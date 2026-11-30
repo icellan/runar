@@ -58,8 +58,35 @@
 // Does NOT prove: script validity of the deploy tx, forwarding of the other
 // DeployOptions fields, that the generated terminal / stateless / prepare /
 // finalize methods compile (still unreferenced here), or any other tier.
+//
+// F-0020 adds two more generated wrappers, each wrapped in its own namespace
+// (every wrapper with a terminal method declares a file-level `TerminalOutput`,
+// so two of them cannot share one file scope): a STATELESS one
+// (`StatelessWitness`, from `conformance/sdk-call/stateless-witness.json`) and a
+// stateful one with a TERMINAL method (`Escrow`, from
+// `conformance/sdk-codegen/fixtures/stateful-escrow.json`). Every stateless and
+// every stateful-terminal method passed the wrapper's own `TerminalOutput`
+// slice to `sdk.resolveTerminalOutputs`, which takes `[]const sdk.TerminalOutput`
+// (a distinct struct type), so none of them compiled; lazy analysis hid it
+// because no test referenced those methods.
+// Proves: the generated stateless `peek` / `spend` / `prepareSpend` +
+// `finalizeSpend` compile and broadcast a tx byte-equal to the TS-stamped
+// vector; a non-null `outputs` list reaches the tx as the terminal output
+// (given as `script_hex` or as `address`); the generated stateful-terminal
+// `release` / `prepareRelease` / `finalizeRelease` compile against the real SDK.
+// Escrow's non-terminal `claim` is dropped before generating: it would declare a
+// second `OutputSpec` that is ambiguous with MergeCounter's file-level one.
+// Does NOT prove: that the Escrow methods RUN correctly (its fixture carries a
+// placeholder script, so they are only semantically analysed, never called),
+// the prepare/finalize peers of a stateful NON-terminal method,
+// on-chain acceptance of any tx (no ScriptVM in the Zig tier), the state
+// accessors, wrappers for param types beyond bigint / PubKey / Sig, a build
+// from a standalone `zig fetch` copy, OOM-injection behaviour, or other tiers.
 const std = @import("std");
 const sdk = @import("runar-zig");
+
+const STATELESS_VECTOR_PATH = "../../conformance/sdk-call/stateless-witness.json";
+const ESCROW_FIXTURE_PATH = "../../conformance/sdk-codegen/fixtures/stateful-escrow.json";
 
 const VECTOR_PATH = "../../conformance/sdk-call/stateful-merge-prepared.json";
 
@@ -327,6 +354,144 @@ const TEST_BLOCK_STATEFUL =
     \\
 ;
 
+const TEST_BLOCK_F0020 =
+    \\
+    \\const STATELESS_VECTOR = "../../conformance/sdk-call/stateless-witness.json";
+    \\
+    \\const StatelessScenario = enum { peek, spend, prepare_finalize_spend, peek_with_script_output, peek_with_address_output };
+    \\
+    \\/// Drives the generated STATELESS wrapper on the N-412 vector and returns an
+    \\/// owned copy of the broadcast tx. For the three vector scenarios the tx is
+    \\/// also compared byte-for-byte with the TS reference.
+    \\fn runStatelessWrapper(scenario: StatelessScenario) ![]u8 {
+    \\    const allocator = testing.allocator;
+    \\    const raw = try std.Io.Dir.cwd().readFileAlloc(testing.io, STATELESS_VECTOR, allocator, .limited(8 * 1024 * 1024));
+    \\    defer allocator.free(raw);
+    \\    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, raw, .{});
+    \\    defer parsed.deinit();
+    \\    const v = parsed.value.object;
+    \\    const expected = v.get("expected").?.object;
+    \\    const artifact_json = try std.json.Stringify.valueAlloc(allocator, v.get("artifact").?, .{});
+    \\    defer allocator.free(artifact_json);
+    \\    var artifact = try sdk.RunarArtifact.fromJson(allocator, artifact_json);
+    \\    defer artifact.deinit();
+    \\
+    \\    const cu = v.get("contractUtxo").?.object;
+    \\    const fu = v.get("fundingUtxo").?.object;
+    \\    const contract_utxo = sdk.UTXO{
+    \\        .txid = cu.get("txid").?.string,
+    \\        .output_index = @intCast(cu.get("outputIndex").?.integer),
+    \\        .satoshis = cu.get("satoshis").?.integer,
+    \\        .script = cu.get("script").?.string,
+    \\    };
+    \\    const funding_utxo = sdk.UTXO{
+    \\        .txid = fu.get("txid").?.string,
+    \\        .output_index = @intCast(fu.get("outputIndex").?.integer),
+    \\        .satoshis = fu.get("satoshis").?.integer,
+    \\        .script = fu.get("script").?.string,
+    \\    };
+    \\
+    \\    var prov = sdk.MockProvider.init(allocator, "testnet");
+    \\    defer prov.deinit();
+    \\    var signer = try sdk.LocalSigner.fromHex(v.get("privKeyHex").?.string);
+    \\    {
+    \\        const addr = try signer.signer().getAddress(allocator);
+    \\        defer allocator.free(addr);
+    \\        try prov.addUtxo(addr, funding_utxo);
+    \\    }
+    \\    try prov.addKnownOutpoint(contract_utxo.txid, contract_utxo.output_index, contract_utxo.script, contract_utxo.satoshis);
+    \\
+    \\    var wrapper = try stateless_wrapper.StatelessWitnessContract.fromUtxo(allocator, &artifact, contract_utxo);
+    \\    defer wrapper.deinit();
+    \\    wrapper.connect(prov.provider(), signer.signer());
+    \\    try wrapper.inner.setPrevOutScript(0, v.get("prevOutScriptHex").?.string);
+    \\
+    \\    var want: ?std.json.ObjectMap = null;
+    \\    switch (scenario) {
+    \\        .peek => {
+    \\            want = expected.get("peek").?.object;
+    \\            const txid = try wrapper.peek(5, null);
+    \\            allocator.free(txid);
+    \\        },
+    \\        .spend => {
+    \\            want = expected.get("spend").?.object;
+    \\            const txid = try wrapper.spend(v.get("pubKeyHex").?.string, null);
+    \\            allocator.free(txid);
+    \\        },
+    \\        .prepare_finalize_spend => {
+    \\            want = expected.get("spend").?.object;
+    \\            var prepared = try wrapper.prepareSpend(v.get("pubKeyHex").?.string, null);
+    \\            defer prepared.deinit(allocator);
+    \\            const txid = try wrapper.finalizeSpend(&prepared, want.?.get("signatureHex").?.string);
+    \\            allocator.free(txid);
+    \\        },
+    \\        .peek_with_script_output => {
+    \\            const outs = [_]stateless_wrapper.TerminalOutput{
+    \\                .{ .satoshis = 7000, .script_hex = v.get("prevOutScriptHex").?.string },
+    \\            };
+    \\            const txid = try wrapper.peek(5, &outs);
+    \\            allocator.free(txid);
+    \\        },
+    \\        .peek_with_address_output => {
+    \\            // The signer's own address: its P2PKH script is prevOutScriptHex.
+    \\            const addr = try signer.signer().getAddress(allocator);
+    \\            defer allocator.free(addr);
+    \\            const outs = [_]stateless_wrapper.TerminalOutput{.{ .satoshis = 7000, .address = addr }};
+    \\            const txid = try wrapper.peek(5, &outs);
+    \\            allocator.free(txid);
+    \\        },
+    \\    }
+    \\
+    \\    const sent = prov.getBroadcastedTxs();
+    \\    try testing.expectEqual(@as(usize, 1), sent.len);
+    \\    if (want) |w| try testing.expectEqualStrings(w.get("referenceTxHex").?.string, sent[0]);
+    \\    return allocator.dupe(u8, sent[0]);
+    \\}
+    \\
+    \\test "F-0020: generated stateless peek(x, null) compiles and matches the TS vector" {
+    \\    const tx = try runStatelessWrapper(.peek);
+    \\    testing.allocator.free(tx);
+    \\}
+    \\
+    \\test "F-0020: generated stateless spend(pubKey, null) compiles and matches the TS vector" {
+    \\    const tx = try runStatelessWrapper(.spend);
+    \\    testing.allocator.free(tx);
+    \\}
+    \\
+    \\test "F-0020: generated stateless prepareSpend/finalizeSpend compile and match the TS vector" {
+    \\    const tx = try runStatelessWrapper(.prepare_finalize_spend);
+    \\    testing.allocator.free(tx);
+    \\}
+    \\
+    \\test "F-0020: generated stateless method forwards a non-null outputs list as the terminal output" {
+    \\    const allocator = testing.allocator;
+    \\    // 7000 sat as 8-byte LE, followed by the 25-byte P2PKH script it pays.
+    \\    const terminal_out = "581b000000000000" ++ "1976a914751e76e8199196d454941c45d1b3a323f1433bd688ac";
+    \\    const plain = try runStatelessWrapper(.peek);
+    \\    defer allocator.free(plain);
+    \\    try testing.expectEqual(@as(usize, 0), countOf(plain, terminal_out));
+    \\    const by_script = try runStatelessWrapper(.peek_with_script_output);
+    \\    defer allocator.free(by_script);
+    \\    try testing.expectEqual(@as(usize, 1), countOf(by_script, terminal_out));
+    \\    const by_address = try runStatelessWrapper(.peek_with_address_output);
+    \\    defer allocator.free(by_address);
+    \\    try testing.expectEqual(@as(usize, 1), countOf(by_address, terminal_out));
+    \\}
+    \\
+    \\test "F-0020: generated stateful terminal Sig methods compile against the SDK" {
+    \\    // Taking each function's address forces Zig to analyse its body, which a
+    \\    // merely-declared (never referenced) method escapes. The Escrow fixture's
+    \\    // script is a placeholder, so these are compiled, not called.
+    \\    const E = escrow_wrapper.EscrowContract;
+    \\    _ = &E.release;
+    \\    _ = &E.prepareRelease;
+    \\    _ = &E.finalizeRelease;
+    \\    const outs = [_]escrow_wrapper.TerminalOutput{.{ .satoshis = 1, .script_hex = "51" }};
+    \\    try testing.expectEqual(@as(usize, 1), outs.len);
+    \\}
+    \\
+;
+
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
@@ -356,11 +521,52 @@ pub fn main(init: std.process.Init) !void {
     const import_end_marker = "const sdk = @import(\"runar-zig\");\n\n";
     const import_end = std.mem.indexOf(u8, stateful_src, import_end_marker).? + import_end_marker.len;
 
+    // F-0020: a stateless wrapper and a stateful wrapper with a terminal method.
+    const sl_raw = try std.Io.Dir.cwd().readFileAlloc(io, STATELESS_VECTOR_PATH, allocator, .limited(8 * 1024 * 1024));
+    defer allocator.free(sl_raw);
+    const sl_parsed = try std.json.parseFromSlice(std.json.Value, allocator, sl_raw, .{});
+    defer sl_parsed.deinit();
+    const sl_json = try std.json.Stringify.valueAlloc(allocator, sl_parsed.value.object.get("artifact").?, .{});
+    defer allocator.free(sl_json);
+    var stateless_artifact = try sdk.RunarArtifact.fromJson(allocator, sl_json);
+    defer stateless_artifact.deinit();
+    const stateless_src = try sdk.generateZig(allocator, &stateless_artifact);
+    defer allocator.free(stateless_src);
+    const stateless_import_end = std.mem.indexOf(u8, stateless_src, import_end_marker).? + import_end_marker.len;
+
+    const escrow_raw = try std.Io.Dir.cwd().readFileAlloc(io, ESCROW_FIXTURE_PATH, allocator, .limited(1024 * 1024));
+    defer allocator.free(escrow_raw);
+    var escrow_parsed = try std.json.parseFromSlice(std.json.Value, allocator, escrow_raw, .{});
+    defer escrow_parsed.deinit();
+    // Keep only the terminal methods (see the F-0020 header note on `OutputSpec`).
+    {
+        const methods = &escrow_parsed.value.object.getPtr("abi").?.object.getPtr("methods").?.array;
+        var i: usize = 0;
+        while (i < methods.items.len) {
+            const is_terminal = if (methods.items[i].object.get("isTerminal")) |t| t.bool else false;
+            if (is_terminal) i += 1 else _ = methods.orderedRemove(i);
+        }
+        if (methods.items.len == 0) return error.EscrowFixtureHasNoTerminalMethod;
+    }
+    const escrow_json = try std.json.Stringify.valueAlloc(allocator, escrow_parsed.value, .{});
+    defer allocator.free(escrow_json);
+    var escrow_artifact = try sdk.RunarArtifact.fromJson(allocator, escrow_json);
+    defer escrow_artifact.deinit();
+    const escrow_src = try sdk.generateZig(allocator, &escrow_artifact);
+    defer allocator.free(escrow_src);
+    const escrow_import_end = std.mem.indexOf(u8, escrow_src, import_end_marker).? + import_end_marker.len;
+
     var buf: [4096]u8 = undefined;
     var w = std.Io.File.stdout().writer(io, &buf);
     try w.interface.writeAll(wrapper_src);
     try w.interface.writeAll(stateful_src[import_end..]);
+    try w.interface.writeAll("const stateless_wrapper = struct {\n");
+    try w.interface.writeAll(stateless_src[stateless_import_end..]);
+    try w.interface.writeAll("};\n\nconst escrow_wrapper = struct {\n");
+    try w.interface.writeAll(escrow_src[escrow_import_end..]);
+    try w.interface.writeAll("};\n");
     try w.interface.writeAll(TEST_BLOCK);
     try w.interface.writeAll(TEST_BLOCK_STATEFUL);
+    try w.interface.writeAll(TEST_BLOCK_F0020);
     try w.interface.flush();
 }

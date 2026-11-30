@@ -416,7 +416,12 @@ fn emitMethodBody(
     // (plus any `funding_utxos`) as inputs.
     const dispatch = if (is_prepare) "prepareCall" else "call";
     if (terminal and is_stateful) {
-        try appendFmt(out, allocator, "        const resolved_outputs = try sdk.resolveTerminalOutputs(self.allocator, outputs);\n", .{});
+        // The wrapper's `TerminalOutput` is a distinct (layout-identical) type
+        // from `sdk.TerminalOutput`, so convert element-wise (F-0020).
+        try appendFmt(out, allocator, "        const sdk_terminal = try self.allocator.alloc(sdk.TerminalOutput, outputs.len);\n", .{});
+        try appendFmt(out, allocator, "        defer self.allocator.free(sdk_terminal);\n", .{});
+        try appendFmt(out, allocator, "        for (outputs, 0..) |o, i| sdk_terminal[i] = .{{ .satoshis = o.satoshis, .address = o.address, .script_hex = o.script_hex }};\n", .{});
+        try appendFmt(out, allocator, "        const resolved_outputs = try sdk.resolveTerminalOutputs(self.allocator, sdk_terminal);\n", .{});
         try appendFmt(out, allocator, "        defer sdk.freeResolvedTerminalOutputs(self.allocator, resolved_outputs);\n", .{});
         try appendFmt(out, allocator, "        const sdk_opts: ?sdk.CallOptions = .{{ .terminal_outputs = resolved_outputs }};\n", .{});
         try appendFmt(out, allocator, "        return self.inner.{s}(\"{s}\", &sdk_args, null, null, sdk_opts);\n",
@@ -446,7 +451,13 @@ fn emitMethodBody(
         // the default flow (provider-fetched funding + change to signer).
         try appendFmt(out, allocator, "        var resolved_outputs: ?[]sdk.ContractOutput = null;\n", .{});
         try appendFmt(out, allocator, "        defer if (resolved_outputs) |ro| sdk.freeResolvedTerminalOutputs(self.allocator, ro);\n", .{});
-        try appendFmt(out, allocator, "        if (outputs) |os| resolved_outputs = try sdk.resolveTerminalOutputs(self.allocator, os);\n", .{});
+        // Same element-wise `TerminalOutput` conversion as the stateful branch (F-0020).
+        try appendFmt(out, allocator, "        if (outputs) |os| {{\n", .{});
+        try appendFmt(out, allocator, "            const sdk_terminal = try self.allocator.alloc(sdk.TerminalOutput, os.len);\n", .{});
+        try appendFmt(out, allocator, "            defer self.allocator.free(sdk_terminal);\n", .{});
+        try appendFmt(out, allocator, "            for (os, 0..) |o, i| sdk_terminal[i] = .{{ .satoshis = o.satoshis, .address = o.address, .script_hex = o.script_hex }};\n", .{});
+        try appendFmt(out, allocator, "            resolved_outputs = try sdk.resolveTerminalOutputs(self.allocator, sdk_terminal);\n", .{});
+        try appendFmt(out, allocator, "        }}\n", .{});
         try appendFmt(out, allocator, "        const sdk_opts: ?sdk.CallOptions = if (resolved_outputs) |ro| .{{ .terminal_outputs = ro }} else null;\n", .{});
         try appendFmt(out, allocator, "        return self.inner.{s}(\"{s}\", &sdk_args, null, null, sdk_opts);\n",
             .{ dispatch, m.name });
