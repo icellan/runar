@@ -1536,7 +1536,16 @@ module RunarCompiler
         match_tok(TOK_DO)
         skip_newlines
 
+        # Snapshot/restore @declared_locals around the loop body so locals declared inside
+        # the loop do not leak into the surrounding scope, and pre-declare the
+        # loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+        # rather than a shadowing declaration (F-0028: the loop variable is
+        # read-only, and a shadow here hid the write from that rule). Mirrors
+        # 01-parse-ruby.ts.
+        locals_before_body = @declared_locals.dup
+        @declared_locals << var_name
         body = parse_statements
+        @declared_locals = locals_before_body
         expect(TOK_END, "end")
 
         # Construct a C-style for loop AST node (same as TS reference)

@@ -427,6 +427,20 @@ ${Array.from({ length: 129 }, (_, i) => `  private h${i}(x: bigint): bigint { re
     ),
   },
   {
+    // F-0028. The seven-tier gate for this rule is
+    // conformance/negatives/f0028-loop-variable-read-only.test.ts.
+    target: 'inside the loop body: the loop variable is read-only',
+    name: 'loop-variable-write',
+    source: stateless(
+      `    let s: bigint = 0n;
+    for (let i = 0n; i < 4n; i++) {
+      s = s + i;
+      i = i + 1n;
+    }
+    assert(s > x + this.a);`,
+    ),
+  },
+  {
     target: 'For loop update must advance the loop variable by one',
     name: 'loop-update-non-unit',
     source: stateless(

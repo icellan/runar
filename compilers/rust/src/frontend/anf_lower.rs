@@ -2316,6 +2316,14 @@ fn lower_for_statement(
         "_i".to_string()
     };
 
+    // F-0028 backstop. The trip count above comes from the header alone and
+    // the iterator is rebound on every lap, so a body write to it would be
+    // ignored and the source's skipped lap would still run. The validator
+    // refuses this with a location; `lower_to_anf` is public, so refuse here too.
+    if !super::loop_var_write::find_loop_variable_writes(body, &iter_var).is_empty() {
+        panic!("{}", super::loop_var_write::loop_variable_read_only_message(&iter_var));
+    }
+
     // Lower body into sub-context. The body repeats, so every read anywhere in
     // it is a read that happens after any given statement inside it.
     let mut body_reads = reads_after.clone();

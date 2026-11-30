@@ -1388,7 +1388,16 @@ public final class RbParser {
 
             match(TK.DO);
             skipNewlines();
+            // Snapshot/restore declaredLocals around the loop body so locals declared inside
+            // the loop do not leak into the surrounding scope, and pre-declare the
+            // loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+            // rather than a shadowing declaration (F-0028: the loop variable is
+            // read-only, and a shadow here hid the write from that rule). Mirrors
+            // 01-parse-ruby.ts.
+            Set<String> localsBeforeBody = new HashSet<>(declaredLocals);
+            declaredLocals.add(varName);
             List<Statement> body = parseStatements();
+            declaredLocals = localsBeforeBody;
             expect(TK.END, "end");
 
             SourceLocation varLoc = new SourceLocation(file, iterTok.line, iterTok.col);

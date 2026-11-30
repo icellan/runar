@@ -2011,6 +2011,14 @@ func (ctx *lowerCtx) lowerForStatement(stmt ForStmt, readsAfter map[string]bool)
 		))
 	}
 
+	// F-0028 backstop. The trip count above comes from the header alone and the
+	// iterator is rebound on every lap, so a body write to it would be ignored
+	// and the source's skipped lap would still run. The validator refuses this
+	// with a location; LowerToANF is exported, so refuse here too.
+	if len(findLoopVariableWrites(stmt.Body, stmt.Init.Name)) > 0 {
+		panic(LoopVariableReadOnlyMessage(stmt.Init.Name))
+	}
+
 	// Lower body into sub-context. The body repeats, so every read anywhere in
 	// it is a read that happens after any given statement inside it.
 	bodyReads := make(map[string]bool, len(readsAfter))

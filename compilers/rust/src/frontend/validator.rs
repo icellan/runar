@@ -1575,6 +1575,17 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
                 validate_expression(init_expr, errors);
             }
 
+            // F-0028: the loop variable is read-only in the body (see
+            // loop_var_write.rs).
+            if let Statement::VariableDecl { name, .. } = init.as_ref() {
+                for loc in super::loop_var_write::find_loop_variable_writes(body, name) {
+                    errors.push(Diagnostic::error(
+                        super::loop_var_write::loop_variable_read_only_message(name),
+                        Some(loc),
+                    ));
+                }
+            }
+
             // Validate body
             for s in body {
                 validate_statement(s, contract, errors);

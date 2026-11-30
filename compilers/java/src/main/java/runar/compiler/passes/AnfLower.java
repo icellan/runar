@@ -1938,6 +1938,17 @@ public final class AnfLower {
                         + Loop.MAX_LOOP_COUNT + ".");
             }
 
+            // F-0028 backstop. The trip count above comes from the header
+            // alone and the iterator is rebound on every lap, so a body write
+            // to it would be ignored and the source's skipped lap would still
+            // run. The validator refuses this with a location; lowering is
+            // callable without it, so refuse here too.
+            if (stmt.init() != null
+                && !runar.compiler.frontend.LoopVarWrite.find(stmt.body(), stmt.init().name()).isEmpty()) {
+                throw new IllegalStateException(
+                    runar.compiler.frontend.LoopVarWrite.message(stmt.init().name()));
+            }
+
             // The body repeats, so every read anywhere in it is a read that
             // happens after any given statement inside it.
             Set<String> bodyReads = new HashSet<>(readsAfter);

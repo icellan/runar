@@ -20,6 +20,7 @@ const continuation_binding = @import("continuation_binding.zig");
 const reserved_names = @import("reserved_names.zig");
 const input_limits = @import("../frontend/input_limits.zig");
 const continuation_rules = @import("continuation_rules.zig");
+const loop_var_write = @import("loop_var_write.zig");
 
 const Allocator = std.mem.Allocator;
 const ContractNode = types.ContractNode;
@@ -2109,6 +2110,21 @@ fn validateStatement(
             // fewer outputs than the transaction creates. This tier was one of
             // the two that silently emitted the wrong covenant.
             try validateNoOutputIntrinsicInLoop(allocator, contract, f, errors);
+            // F-0028: the loop variable is read-only in the body (see
+            // loop_var_write.zig).
+            {
+                var writes: loop_var_write.Writes = .empty;
+                defer writes.deinit(allocator);
+                try loop_var_write.find(allocator, f.body, f.var_name, &writes);
+                for (writes.items) |loc| {
+                    try errors.append(allocator, .{
+                        .owned_message = true,
+                        .message = try std.fmt.allocPrint(allocator, loop_var_write.MESSAGE_FMT, .{f.var_name}),
+                        .severity = .@"error",
+                        .location = loc orelse f.source_loc,
+                    });
+                }
+            }
             for (f.body) |s| try validateStatement(allocator, contract, s, errors);
         },
         .if_stmt => |if_s| {

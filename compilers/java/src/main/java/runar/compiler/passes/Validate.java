@@ -1490,6 +1490,14 @@ public final class Validate {
             }
             validateForUpdate(f);
             validateNoOutputIntrinsicInLoop(f);
+            // F-0028: the loop variable is read-only in the body (see
+            // frontend/LoopVarWrite.java).
+            if (f.init() != null) {
+                for (SourceLocation loc
+                        : runar.compiler.frontend.LoopVarWrite.find(f.body(), f.init().name())) {
+                    error(runar.compiler.frontend.LoopVarWrite.message(f.init().name()), loc);
+                }
+            }
             for (Statement s : f.body()) {
                 validateStatement(s);
             }

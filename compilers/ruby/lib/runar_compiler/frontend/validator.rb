@@ -13,6 +13,7 @@ require_relative "reserved_names"
 require_relative "input_limits"
 require_relative "continuation_rules"
 require_relative "continuation_binding"
+require_relative "loop_var_write"
 
 module RunarCompiler
   module Frontend
@@ -1333,6 +1334,11 @@ module RunarCompiler
         validate_expression(stmt.init.init)
         validate_for_update(stmt)
         validate_no_output_intrinsic_in_loop(stmt)
+        # F-0028: the loop variable is read-only in the body (see
+        # loop_var_write.rb).
+        LoopVarWrite.find(stmt.body, stmt.init.name).each do |loc|
+          add_error(LoopVarWrite.message(stmt.init.name), loc: loc)
+        end
         stmt.body.each { |s| validate_statement(s) }
       end
 

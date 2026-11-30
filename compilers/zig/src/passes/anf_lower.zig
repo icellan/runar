@@ -22,6 +22,7 @@ const stateful_scaffold = @import("../ir/stateful_scaffold.zig");
 const continuation_binding = @import("continuation_binding.zig");
 const typecheck = @import("typecheck.zig");
 const validate = @import("validate.zig");
+const loop_var_write = @import("loop_var_write.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -130,6 +131,13 @@ pub const LowerError = error{
     /// refuses it with a located diagnostic; this is the backstop for callers
     /// that lower without validating (N-006).
     OutputIntrinsicInLoop,
+    /// A write to the loop variable inside the loop body (F-0028). The unroll
+    /// takes its trip count from the header alone and rebinds the iterator on
+    /// every lap, so the write would be ignored and the source's skipped lap
+    /// would still run. `passes/validate.zig` refuses it with a located
+    /// diagnostic; this is the backstop for callers that lower without
+    /// validating.
+    LoopVariableWrite,
     /// An output intrinsic inside a ternary arm (N-049). Each arm lowers into a
     /// sub-context whose output refs never reach the method's continuation
     /// hash. `passes/validate.zig` refuses it first; this is the backstop for
@@ -2321,6 +2329,17 @@ fn lowerForStatement(ctx: *LowerCtx, for_s: types.ForStmt, reads_after: *const N
             .{ count, ctx.enclosing_loop_count, total_loop_count, types.MAX_LOOP_COUNT },
         );
         return LowerError.LoopCountTooLarge;
+    }
+
+    // F-0028 backstop: see `LowerError.LoopVariableWrite`.
+    {
+        var writes: loop_var_write.Writes = .empty;
+        defer writes.deinit(ctx.allocator);
+        try loop_var_write.find(ctx.allocator, for_s.body, for_s.var_name, &writes);
+        if (writes.items.len > 0) {
+            ctx.setDiagnostic(loop_var_write.MESSAGE_FMT, .{for_s.var_name});
+            return LowerError.LoopVariableWrite;
+        }
     }
 
     // Lower body. The body repeats, so every read anywhere in it is a read that

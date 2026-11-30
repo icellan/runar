@@ -1201,6 +1201,11 @@ func (ctx *validationContext) validateForStatement(stmt ForStmt) {
 	ctx.validateExpression(stmt.Init.Init)
 	ctx.validateForUpdate(stmt)
 	ctx.validateNoOutputIntrinsicInLoop(stmt)
+	// F-0028: the loop variable is read-only in the body (see loop_var_write.go).
+	for _, loc := range findLoopVariableWrites(stmt.Body, stmt.Init.Name) {
+		l := loc
+		ctx.addErrorWithLoc(LoopVariableReadOnlyMessage(stmt.Init.Name), &l)
+	}
 	for _, s := range stmt.Body {
 		ctx.validateStatement(s)
 	}

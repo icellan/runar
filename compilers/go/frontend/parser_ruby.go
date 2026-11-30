@@ -1585,7 +1585,16 @@ func (p *rbParser) parseForStatement(loc SourceLocation) Statement {
 	p.match(rbTokDo)
 	p.skipNewlines()
 
+	// Snapshot/restore declaredLocals around the loop body so locals declared inside
+	// the loop do not leak into the surrounding scope, and pre-declare the
+	// loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+	// rather than a shadowing declaration (F-0028: the loop variable is
+	// read-only, and a shadow here hid the write from that rule). Mirrors
+	// 01-parse-ruby.ts.
+	localsBeforeBody := copyStringSet(p.declaredLocals)
+	p.declaredLocals[varName] = true
 	body := p.parseStatements()
+	p.declaredLocals = localsBeforeBody
 	p.expect(rbTokEnd)
 
 	// Construct a C-style for loop AST node

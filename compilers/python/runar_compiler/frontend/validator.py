@@ -43,6 +43,10 @@ from runar_compiler.frontend.ast_nodes import (
 )
 from runar_compiler.frontend.diagnostic import Diagnostic, Severity
 from runar_compiler.frontend.input_limits import MAX_CALL_DEPTH, call_depth_message
+from runar_compiler.frontend.loop_var_write import (
+    find_loop_variable_writes,
+    loop_variable_read_only_message,
+)
 from runar_compiler.frontend.typecheck import _expr_loc
 
 
@@ -1020,6 +1024,11 @@ class _ValidationContext:
             self._validate_expression(stmt.init.init)
         self._validate_for_update(stmt)
         self._validate_no_output_intrinsic_in_loop(stmt)
+        # F-0028: the loop variable is read-only in the body (see
+        # loop_var_write.py).
+        if stmt.init is not None:
+            for loc in find_loop_variable_writes(stmt.body, stmt.init.name):
+                self._add_error(loop_variable_read_only_message(stmt.init.name), loc)
         for s in stmt.body:
             self._validate_statement(s)
 

@@ -21,6 +21,7 @@ import { isReservedSourceName } from './reserved-names.js';
 import { InputLimits } from 'runar-ir-schema';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { releaseTrapWarning } from './continuation-rules.js';
+import { findLoopVariableWrites } from './loop-var-write.js';
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -1141,10 +1142,36 @@ function validateForStatement(
 
   validateNoOutputIntrinsicInLoop(stmt, ctx);
 
+  // F-0028: the loop variable is read-only in the body (see loop-var-write.ts).
+  for (const loc of findLoopVariableWrites(stmt.body, stmt.init.name)) {
+    ctx.errors.push(loopVariableReadOnlyDiagnostic(stmt.init.name, loc));
+  }
+
   // Validate body
   for (const s of stmt.body) {
     validateStatement(s, ctx);
   }
+}
+
+/**
+ * The F-0028 diagnostic, shared verbatim with the other six tiers and with the
+ * pass-4 backstop in `04-anf-lower.ts`. The message stays an inline template
+ * at this `makeDiagnostic` call so the diagnostic-coverage extractor
+ * (`__tests__/support/diagnostic-sites.ts`) can reduce it to a template.
+ */
+function loopVariableReadOnlyDiagnostic(name: string, loc?: SourceLocation): CompilerDiagnostic {
+  return makeDiagnostic(
+    `Cannot assign to '${name}' inside the loop body: the loop variable is read-only. `
+    + 'The unrolled loop binds it to start + k*step on every lap and takes its trip count '
+    + 'from the loop header alone, so a write to it in the body would not change which laps run',
+    'error',
+    loc,
+  );
+}
+
+/** The F-0028 message text, for the pass-4 backstop. */
+export function loopVariableReadOnlyMessage(name: string): string {
+  return loopVariableReadOnlyDiagnostic(name).message;
 }
 
 /**

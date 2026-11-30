@@ -17,6 +17,7 @@ require_relative "ast_nodes"
 require_relative "sighash_directive"
 require_relative "typecheck"
 require_relative "validator"
+require_relative "loop_var_write"
 
 module RunarCompiler
   module Frontend
@@ -1710,6 +1711,15 @@ module RunarCompiler
           raise "For loop unrolls to #{shape[:count]} iterations nested inside an " \
                 "enclosing loop of total count #{@enclosing_loop_count}, producing " \
                 "#{total_loop_count} total iterations, exceeding the maximum loop count of #{max_count}."
+        end
+
+        # F-0028 backstop. The trip count above comes from the header alone and
+        # the iterator is rebound on every lap, so a body write to it would be
+        # ignored and the source's skipped lap would still run. The validator
+        # refuses this with a location; lowering is callable without it, so
+        # refuse here too.
+        unless LoopVarWrite.find(stmt.body, stmt.init.name).empty?
+          raise LoopVarWrite.message(stmt.init.name)
         end
 
         # Lower body into sub-context. The body repeats, so every read anywhere

@@ -1871,7 +1871,16 @@ impl<'a> RbParser<'a> {
         self.match_tok(&Token::Do);
         self.skip_newlines();
 
+        // Snapshot/restore declared_locals around the loop body so locals declared inside
+        // the loop do not leak into the surrounding scope, and pre-declare the
+        // loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+        // rather than a shadowing declaration (F-0028: the loop variable is
+        // read-only, and a shadow here hid the write from that rule). Mirrors
+        // 01-parse-ruby.ts.
+        let locals_before_body = self.declared_locals.clone();
+        self.declared_locals.insert(var_name.clone());
         let body = self.parse_statements();
+        self.declared_locals = locals_before_body;
         self.expect(&Token::End);
 
         // Construct a C-style for loop AST node

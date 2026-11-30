@@ -67,6 +67,10 @@ from runar_compiler.frontend.side_effect_summary import (
 )
 from runar_compiler.frontend.sighash_directive import SIGHASH_DEFAULT
 from runar_compiler.frontend.continuation_binding import TWIN_BINDING_FIELD
+from runar_compiler.frontend.loop_var_write import (
+    find_loop_variable_writes,
+    loop_variable_read_only_message,
+)
 from runar_compiler.ir.loader import MAX_LOOP_COUNT
 
 
@@ -1475,6 +1479,17 @@ class _LowerCtx:
                 f"enclosing loop of total count {self.enclosing_loop_count}, "
                 f"producing {total_loop_count} total iterations, exceeding the "
                 f"maximum loop count of {MAX_LOOP_COUNT}."
+            )
+
+        # F-0028 backstop. The trip count above comes from the header alone and
+        # the iterator is rebound on every lap, so a body write to it would be
+        # ignored and the source's skipped lap would still run. The validator
+        # refuses this with a location; ``lower_to_anf`` is public, so refuse
+        # here too.
+        if stmt.init is not None and find_loop_variable_writes(stmt.body, stmt.init.name):
+            raise ValueError(
+                f"{_at(stmt.source_location)}"
+                f"{loop_variable_read_only_message(stmt.init.name)}"
             )
 
         # Lower body into sub-context. The body repeats, so every read anywhere

@@ -39,7 +39,12 @@ import type { SideEffectSummary } from './side-effect-summary.js';
 import { SIGHASH_DEFAULT } from './sighash-directive.js';
 import { emitOutpointBinding, emitStatefulContinuation, emitStatefulPrologue } from './stateful-scaffold.js';
 import { injectContinuationBinding, TWIN_BINDING_FIELD } from './continuation-binding.js';
-import { loopOutputIntrinsicMessage, ternaryOutputIntrinsicMessage } from './02-validate.js';
+import {
+  loopOutputIntrinsicMessage,
+  loopVariableReadOnlyMessage,
+  ternaryOutputIntrinsicMessage,
+} from './02-validate.js';
+import { findLoopVariableWrites } from './loop-var-write.js';
 import type { MethodNode, PropertyNode } from '../ir/runar-ast.js';
 import type { BindingVariant } from '../ir/anf-ir.js';
 import { UnknownANFKindError } from 'runar-ir-schema';
@@ -1898,6 +1903,14 @@ function lowerForStatement(
         `${ctx.enclosingLoopCount}, producing ${totalLoopCount} total iterations, exceeding the ` +
         `maximum loop count of ${MAX_LOOP_COUNT}.`,
     );
+  }
+
+  // F-0028 backstop. The trip count above comes from the header alone and the
+  // iterator is rebound on every lap, so a body write to it would be ignored
+  // and the source's skipped lap would still run. The validator refuses this
+  // with a location; `lowerToANF` is a public export, so refuse here too.
+  if (findLoopVariableWrites(stmt.body, stmt.init.name).length > 0) {
+    throw new Error(loopVariableReadOnlyMessage(stmt.init.name));
   }
 
   // Lower body into sub-context. The body repeats, so every read anywhere in

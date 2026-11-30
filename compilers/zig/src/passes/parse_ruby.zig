@@ -1873,7 +1873,16 @@ const Parser = struct {
         _ = self.match(.kw_do);
         self.skipNewlines();
 
+        // Snapshot/restore declared_locals around the loop body so locals declared inside
+        // the loop do not leak into the surrounding scope, and pre-declare the
+        // loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+        // rather than a shadowing declaration (F-0028: the loop variable is
+        // read-only, and a shadow here hid the write from that rule). Mirrors
+        // 01-parse-ruby.ts.
+        const locals_before_body = self.cloneDeclaredLocals();
+        self.declared_locals.put(self.allocator, var_name, {}) catch {};
         const body = self.parseStatements();
+        self.restoreDeclaredLocals(locals_before_body);
         _ = self.expect(.kw_end);
 
         // Extract integer values for the ForStmt (which uses init_value and bound)
