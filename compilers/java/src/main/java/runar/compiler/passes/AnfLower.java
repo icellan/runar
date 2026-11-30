@@ -3330,8 +3330,35 @@ public final class AnfLower {
             || v instanceof UnaryOp;
     }
 
+    /**
+     * Whether {@code name} is a compiler temp, {@code t<digits>} — the family
+     * reserved-names refuses as a source identifier.
+     */
+    private static boolean isTempName(String name) {
+        if (name.length() < 2 || name.charAt(0) != 't') return false;
+        for (int i = 1; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (ch < '0' || ch > '9') return false;
+        }
+        return true;
+    }
+
+    /**
+     * Whether an arm prefix (or an else-if's condition setup) can be hoisted out
+     * of its arm by {@code liftBranchUpdateProps}: every binding is a pure
+     * computation AND is bound to a compiler temp.
+     *
+     * <p>The temp-name half is F-0027. The lift copies these bindings under
+     * FRESH temp names, so a binding named after a local or a parameter slot —
+     * a reassignment such as {@code k = p + 5n} inside the arm — stopped
+     * rebinding that name, and the excluded {@code if} declared no results
+     * either: code after the chain read the pre-branch value on every path (a
+     * guard bypass, or an unspendable method). Such a chain is not lifted; its
+     * {@code if} declares results like any other.
+     */
     private static boolean allBindingsSideEffectFree(List<AnfBinding> bindings) {
         for (AnfBinding b : bindings) {
+            if (!isTempName(b.name())) return false;
             if (!isSideEffectFree(b.value())) return false;
         }
         return true;

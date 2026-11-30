@@ -3220,8 +3220,23 @@ function isAssertFalseElse(bindings: ANFBinding[]): boolean {
   return false;
 }
 
+/**
+ * Whether an arm prefix (or an else-if's condition setup) can be hoisted out of
+ * its arm by `liftBranchUpdateProps`: every binding is a pure computation AND
+ * is bound to a compiler temp.
+ *
+ * The temp-name half is F-0027. The lift copies these bindings under FRESH
+ * temp names, so a binding named after a local or a parameter slot — a
+ * reassignment such as `k = p + 5n` inside the arm — stopped rebinding that
+ * name, and the excluded `if` declared no results either: code after the chain
+ * read the pre-branch value on every path (a guard bypass, or an unspendable
+ * method). Such a chain is not lifted; its `if` declares results like any
+ * other. `t<digits>` is exactly the temp family (reserved-names.ts refuses it
+ * as a source identifier).
+ */
 function allBindingsSideEffectFree(bindings: ANFBinding[]): boolean {
   return bindings.every(b => {
+    if (!/^t[0-9]+$/.test(b.name)) return false;
     const k = b.value.kind;
     return k === 'load_prop' || k === 'load_param' || k === 'load_const' ||
            k === 'bin_op' || k === 'unary_op';

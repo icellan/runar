@@ -4267,8 +4267,30 @@ fn isSideEffectFree(v: ANFValue) bool {
     };
 }
 
+/// Whether `name` is a compiler temp, `t<digits>` — the family reserved-names
+/// refuses as a source identifier.
+fn isTempName(name: []const u8) bool {
+    if (name.len < 2 or name[0] != 't') return false;
+    for (name[1..]) |ch| {
+        if (ch < '0' or ch > '9') return false;
+    }
+    return true;
+}
+
+/// Whether an arm prefix (or an else-if's condition setup) can be hoisted out
+/// of its arm by `liftBranchUpdateProps`: every binding is a pure computation
+/// AND is bound to a compiler temp.
+///
+/// The temp-name half is F-0027. The lift copies these bindings under FRESH
+/// temp names, so a binding named after a local or a parameter slot — a
+/// reassignment such as `k = p + 5n` inside the arm — stopped rebinding that
+/// name, and the excluded `if` declared no results either: code after the
+/// chain read the pre-branch value on every path (a guard bypass, or an
+/// unspendable method). Such a chain is not lifted; its `if` declares results
+/// like any other.
 fn allBindingsSideEffectFree(bindings: []const ANFBinding) bool {
     for (bindings) |b| {
+        if (!isTempName(b.name)) return false;
         if (!isSideEffectFree(b.value)) return false;
     }
     return true;

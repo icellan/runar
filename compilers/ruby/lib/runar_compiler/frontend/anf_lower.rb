@@ -3369,10 +3369,22 @@ module RunarCompiler
     end
     private_class_method :_max_temp_index
 
-    # Check if all bindings are side-effect-free (safe to hoist).
+    # Whether an arm prefix (or an else-if's condition setup) can be hoisted out
+    # of its arm by `_lift_branch_update_props`: every binding is a pure
+    # computation AND is bound to a compiler temp (`t<digits>`, the family
+    # reserved-names refuses as a source identifier).
+    #
+    # The temp-name half is F-0027. The lift copies these bindings under FRESH
+    # temp names, so a binding named after a local or a parameter slot -- a
+    # reassignment such as `k = p + 5n` inside the arm -- stopped rebinding that
+    # name, and the excluded `if` declared no results either: code after the
+    # chain read the pre-branch value on every path (a guard bypass, or an
+    # unspendable method). Such a chain is not lifted; its `if` declares
+    # results like any other.
     def self._all_side_effect_free?(bindings)
       bindings.all? do |b|
-        %w[load_prop load_param load_const bin_op unary_op].include?(b.value.kind)
+        b.name.match?(/\At[0-9]+\z/) &&
+          %w[load_prop load_param load_const bin_op unary_op].include?(b.value.kind)
       end
     end
     private_class_method :_all_side_effect_free?

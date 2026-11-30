@@ -3253,9 +3253,37 @@ func isSideEffectFree(v *ir.ANFValue) bool {
 	}
 }
 
+// isTempName reports whether name is a compiler temp, `t<digits>` — the family
+// reserved-names refuses as a source identifier.
+func isTempName(name string) bool {
+	if len(name) < 2 || name[0] != 't' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// allBindingsSideEffectFree reports whether an arm prefix (or an else-if's
+// condition setup) can be hoisted out of its arm by `liftBranchUpdateProps`:
+// every binding is a pure computation AND is bound to a compiler temp.
+//
+// The temp-name half is F-0027. The lift copies these bindings under FRESH
+// temp names, so a binding named after a local or a parameter slot — a
+// reassignment such as `k = p + 5n` inside the arm — stopped rebinding that
+// name, and the excluded `if` declared no results either: code after the chain
+// read the pre-branch value on every path (a guard bypass, or an unspendable
+// method). Such a chain is not lifted; its `if` declares results like any
+// other.
 func allBindingsSideEffectFree(bindings []ir.ANFBinding) bool {
 	for i := range bindings {
 		if !isSideEffectFree(&bindings[i].Value) {
+			return false
+		}
+		if !isTempName(bindings[i].Name) {
 			return false
 		}
 	}

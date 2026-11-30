@@ -3066,8 +3066,33 @@ def _is_side_effect_free(v: ANFValue) -> bool:
     return v.kind in ("load_prop", "load_param", "load_const", "bin_op", "unary_op")
 
 
+def _is_temp_name(name: str) -> bool:
+    """Whether *name* is a compiler temp, ``t<digits>`` — the family
+    reserved-names refuses as a source identifier."""
+    digits = name[1:]
+    return (
+        name[:1] == "t"
+        and digits != ""
+        and all("0" <= ch <= "9" for ch in digits)
+    )
+
+
 def _all_bindings_side_effect_free(bindings: list[ANFBinding]) -> bool:
-    return all(_is_side_effect_free(b.value) for b in bindings)
+    """Whether an arm prefix (or an else-if's condition setup) can be hoisted
+    out of its arm by ``_lift_branch_update_props``: every binding is a pure
+    computation AND is bound to a compiler temp.
+
+    The temp-name half is F-0027. The lift copies these bindings under FRESH
+    temp names, so a binding named after a local or a parameter slot — a
+    reassignment such as ``k = p + 5n`` inside the arm — stopped rebinding that
+    name, and the excluded ``if`` declared no results either: code after the
+    chain read the pre-branch value on every path (a guard bypass, or an
+    unspendable method). Such a chain is not lifted; its ``if`` declares
+    results like any other.
+    """
+    return all(
+        _is_temp_name(b.name) and _is_side_effect_free(b.value) for b in bindings
+    )
 
 
 def _extract_branch_update(

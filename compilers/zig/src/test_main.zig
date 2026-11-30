@@ -162,6 +162,7 @@ test {
     _ = @import("tests/n109_unknown_property_type.zig");
     _ = @import("tests/n114_read_dispatch_property_target.zig");
     _ = @import("tests/branch_lift_then_arm.zig");
+    _ = @import("tests/f0027_lift_local_rebind.zig");
     _ = @import("tests/readonly_property_assignment.zig");
     _ = @import("tests/property_initializer_literal.zig");
     _ = @import("tests/loop_bound_narrowing.zig");

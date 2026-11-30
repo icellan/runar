@@ -3824,8 +3824,30 @@ fn is_side_effect_free(value: &ANFValue) -> bool {
     )
 }
 
+/// Whether `name` is a compiler temp, `t<digits>` — the family reserved-names
+/// refuses as a source identifier.
+fn is_temp_name(name: &str) -> bool {
+    match name.strip_prefix('t') {
+        Some(digits) => !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()),
+        None => false,
+    }
+}
+
+/// Whether an arm prefix (or an else-if's condition setup) can be hoisted out
+/// of its arm by `lift_branch_update_props`: every binding is a pure
+/// computation AND is bound to a compiler temp.
+///
+/// The temp-name half is F-0027. The lift copies these bindings under FRESH
+/// temp names, so a binding named after a local or a parameter slot — a
+/// reassignment such as `k = p + 5n` inside the arm — stopped rebinding that
+/// name, and the excluded `if` declared no results either: code after the
+/// chain read the pre-branch value on every path (a guard bypass, or an
+/// unspendable method). Such a chain is not lifted; its `if` declares results
+/// like any other.
 fn all_bindings_side_effect_free(bindings: &[ANFBinding]) -> bool {
-    bindings.iter().all(|b| is_side_effect_free(&b.value))
+    bindings
+        .iter()
+        .all(|b| is_temp_name(&b.name) && is_side_effect_free(&b.value))
 }
 
 /// Extract the update_prop target from a branch's bindings.
