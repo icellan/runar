@@ -292,8 +292,11 @@ pub fn resolveTerminalOutputs(
     outputs: []const types.TerminalOutput,
 ) ![]types.ContractOutput {
     var resolved = try allocator.alloc(types.ContractOutput, outputs.len);
+    // F-0021: free only the slots written so far. The slice is allocated
+    // undefined, so walking all of it on error freed garbage pointers.
+    var filled: usize = 0;
     errdefer {
-        for (resolved) |co| if (co.script.len > 0) allocator.free(@constCast(co.script));
+        for (resolved[0..filled]) |co| if (co.script.len > 0) allocator.free(@constCast(co.script));
         allocator.free(resolved);
     }
     for (outputs, 0..) |o, i| {
@@ -304,6 +307,7 @@ pub fn resolveTerminalOutputs(
         else
             return error.InvalidTerminalOutput;
         resolved[i] = .{ .script = script_hex, .satoshis = o.satoshis };
+        filled = i + 1;
     }
     return resolved;
 }

@@ -787,16 +787,12 @@ pub const RunarContract = struct {
         errdefer self.allocator.free(txid);
 
         // Track the deployed UTXO
-        if (self.current_utxo) |*old| {
-            var mu = old.*;
-            mu.deinit(self.allocator);
-        }
-        self.current_utxo = .{
-            .txid = try self.allocator.dupe(u8, txid),
+        try self.replaceCurrentUtxo(.{
+            .txid = txid,
             .output_index = 0,
             .satoshis = options.satoshis,
-            .script = try self.allocator.dupe(u8, locking_script),
-        };
+            .script = locking_script,
+        });
 
         self.allocator.free(signed_tx);
         return txid;
@@ -1397,6 +1393,10 @@ pub const RunarContract = struct {
             // resolvedArgs` fallback at sdk_contract.go:584).
             if (per_input_args == null) {
                 var clone_slice = try self.allocator.alloc(types.StateValue, resolved_args.len);
+                // F-0021: the errdefer below walks the WHOLE slice, so every
+                // slot must hold a value that is safe to deinit before the
+                // first fallible clone; the slice is allocated undefined.
+                @memset(clone_slice, .{ .int = 0 });
                 errdefer {
                     for (clone_slice) |*sv| sv.deinit(self.allocator);
                     self.allocator.free(clone_slice);
@@ -1412,6 +1412,10 @@ pub const RunarContract = struct {
             // auto-resolved exactly like the primary call.
             const per = per_input_args.?;
             var slice = try self.allocator.alloc(types.StateValue, per.len);
+            // F-0021: the errdefer below walks the WHOLE slice, so every
+            // slot must hold a value that is safe to deinit before the
+            // first fallible clone; the slice is allocated undefined.
+            @memset(slice, .{ .int = 0 });
             errdefer {
                 for (slice) |*sv| sv.deinit(self.allocator);
                 self.allocator.free(slice);
@@ -1636,8 +1640,12 @@ pub const RunarContract = struct {
             for (sig_indices.items) |idx| {
                 const real_sig = try sign.sign(self.allocator, signed_tx, 0, contract_utxo.script, contract_utxo.satoshis, null);
                 defer self.allocator.free(real_sig);
+                // F-0021: allocate the replacement BEFORE releasing the old value; a
+                // failed allocation after the release left a freed pointer in the
+                // slot for the cleanup to free again.
+                const sig_owned = try self.allocator.dupe(u8, real_sig);
                 resolved_args[idx].deinit(self.allocator);
-                resolved_args[idx] = .{ .bytes = try self.allocator.dupe(u8, real_sig) };
+                resolved_args[idx] = .{ .bytes = sig_owned };
             }
 
             // Rebuild the unlocking script with real signatures
@@ -1884,8 +1892,15 @@ pub const RunarContract = struct {
             };
             change_amount = rebuild_result.change_amount;
 
+            // F-0021: copy BEFORE releasing the old tx. Freeing first left the
+            // `errdefer free(signed_tx)` holding a dangling pointer, so a
+            // failed dupe freed the old tx a second time.
+            const rebuilt_tx = self.allocator.dupe(u8, rebuild_result.tx_hex) catch |err| {
+                rebuild_result.deinit(self.allocator);
+                return err;
+            };
             self.allocator.free(signed_tx);
-            signed_tx = try self.allocator.dupe(u8, rebuild_result.tx_hex);
+            signed_tx = rebuilt_tx;
             rebuild_result.deinit(self.allocator);
         }
 
@@ -1959,8 +1974,12 @@ pub const RunarContract = struct {
             const real_prevouts = try extractAllPrevoutsHex(self.allocator, signed_tx);
             defer self.allocator.free(real_prevouts);
             for (prevouts_indices.items) |idx| {
+                // F-0021: allocate the replacement BEFORE releasing the old value; a
+                // failed allocation after the release left a freed pointer in the
+                // slot for the cleanup to free again.
+                const prevouts_owned = try self.allocator.dupe(u8, real_prevouts);
                 resolved_args[idx].deinit(self.allocator);
-                resolved_args[idx] = .{ .bytes = try self.allocator.dupe(u8, real_prevouts) };
+                resolved_args[idx] = .{ .bytes = prevouts_owned };
             }
         }
 
@@ -2028,13 +2047,13 @@ pub const RunarContract = struct {
         // fully spent (no continuation) — drop the current UTXO. For
         // non-terminal stateful calls, the continuation lives at output 0
         // of the broadcast tx.
-        if (self.current_utxo) |*old| {
-            var mu = old.*;
-            mu.deinit(self.allocator);
-        }
         if (suppress_continuation) {
             // Terminal call or zero-mutable stateful spend: fully spent, no
             // continuation UTXO to track.
+            if (self.current_utxo) |*old| {
+                var mu = old.*;
+                mu.deinit(self.allocator);
+            }
             self.current_utxo = null;
         } else if (has_raw_ordered) {
             // Finding G1: raw outputs pushed ahead of the state continuation, so
@@ -2050,19 +2069,19 @@ pub const RunarContract = struct {
                     break;
                 }
             }
-            self.current_utxo = .{
-                .txid = try self.allocator.dupe(u8, txid),
+            try self.replaceCurrentUtxo(.{
+                .txid = txid,
                 .output_index = cont_idx,
                 .satoshis = cont_sats,
-                .script = try self.allocator.dupe(u8, new_locking_script),
-            };
+                .script = new_locking_script,
+            });
         } else {
-            self.current_utxo = .{
-                .txid = try self.allocator.dupe(u8, txid),
+            try self.replaceCurrentUtxo(.{
+                .txid = txid,
                 .output_index = 0,
                 .satoshis = new_satoshis,
-                .script = try self.allocator.dupe(u8, new_locking_script),
-            };
+                .script = new_locking_script,
+            });
         }
 
         self.allocator.free(signed_tx);
@@ -2750,14 +2769,22 @@ pub const RunarContract = struct {
                 new_locking_script, stateful_new_satoshis, stateful_change_address,
                 additional_utxos.items, fee_rate, stateful_build_opts_ptr,
             ) catch {
-                self.allocator.free(first_unlock);
+                // F-0021: `first_unlock` is owned by the errdefer above, which
+                // this error return runs; freeing it here too freed it twice.
                 ptx_result.deinit(self.allocator);
                 return ContractError.CallFailed;
             };
             change_amount = rebuild_result.change_amount;
 
+            // F-0021: copy BEFORE releasing the old tx. Freeing first left the
+            // `errdefer free(signed_tx)` holding a dangling pointer, so a
+            // failed dupe freed the old tx a second time.
+            const rebuilt_tx = self.allocator.dupe(u8, rebuild_result.tx_hex) catch |err| {
+                rebuild_result.deinit(self.allocator);
+                return err;
+            };
             self.allocator.free(signed_tx);
-            signed_tx = try self.allocator.dupe(u8, rebuild_result.tx_hex);
+            signed_tx = rebuilt_tx;
             rebuild_result.deinit(self.allocator);
             self.allocator.free(first_unlock);
         }
@@ -3002,8 +3029,12 @@ pub const RunarContract = struct {
         // recorded sig index (replacing the 72-byte zero placeholder).
         for (signatures, 0..) |sig_hex, i| {
             const idx = prepared.sig_indices[i];
+            // F-0021: allocate the replacement BEFORE releasing the old value; a
+            // failed allocation after the release left a freed pointer in the
+            // slot for the cleanup to free again.
+            const sig_owned = try self.allocator.dupe(u8, sig_hex);
             prepared.resolved_args[idx].deinit(self.allocator);
-            prepared.resolved_args[idx] = .{ .bytes = try self.allocator.dupe(u8, sig_hex) };
+            prepared.resolved_args[idx] = .{ .bytes = sig_owned };
         }
 
         // Rebuild the unlocking script. Stateful flow uses the saved
@@ -3047,16 +3078,12 @@ pub const RunarContract = struct {
         const is_terminal_prepared = prepared.new_locking_script.len == 0;
         if (prepared.is_stateful and !is_terminal_prepared) {
             // Stateful non-terminal: track the new contract continuation UTXO.
-            if (self.current_utxo) |*old| {
-                var mu = old.*;
-                mu.deinit(self.allocator);
-            }
-            self.current_utxo = .{
-                .txid = try self.allocator.dupe(u8, txid),
+            try self.replaceCurrentUtxo(.{
+                .txid = txid,
                 .output_index = 0,
                 .satoshis = prepared.new_satoshis,
-                .script = try self.allocator.dupe(u8, prepared.new_locking_script),
-            };
+                .script = prepared.new_locking_script,
+            });
         } else {
             // Stateless or stateful-terminal: contract UTXO consumed.
             if (self.current_utxo) |*old| {
@@ -3233,8 +3260,12 @@ pub const RunarContract = struct {
                                 continue;
                             }
                         }
+                        // F-0021: allocate the replacement BEFORE releasing the old value; a
+                        // failed allocation after the release left a freed pointer in the
+                        // slot for the cleanup to free again.
+                        const ov_owned = try ov.clone(self.allocator);
                         per_input_args[oi].deinit(self.allocator);
-                        per_input_args[oi] = try ov.clone(self.allocator);
+                        per_input_args[oi] = ov_owned;
                     }
                 }
             }
@@ -3463,12 +3494,21 @@ pub const RunarContract = struct {
 
     /// Set state values directly.
     pub fn setState(self: *RunarContract, new_state: []const types.StateValue) !void {
-        for (self.state) |*s| s.deinit(self.allocator);
-        if (self.state.len > 0) self.allocator.free(self.state);
+        // F-0021: build the copy BEFORE releasing the old state. Releasing
+        // first and then failing to allocate left `self.state` pointing at
+        // freed memory (read by the next call, freed again by `deinit`).
         var vals = try self.allocator.alloc(types.StateValue, new_state.len);
+        var filled: usize = 0;
+        errdefer {
+            for (vals[0..filled]) |*s| s.deinit(self.allocator);
+            self.allocator.free(vals);
+        }
         for (new_state, 0..) |s, i| {
             vals[i] = try s.clone(self.allocator);
+            filled = i + 1;
         }
+        for (self.state) |*s| s.deinit(self.allocator);
+        if (self.state.len > 0) self.allocator.free(self.state);
         self.state = vals;
     }
 
@@ -3477,20 +3517,35 @@ pub const RunarContract = struct {
         return self.current_utxo;
     }
 
-    /// Set the current UTXO.
-    pub fn setCurrentUtxo(self: *RunarContract, utxo: ?types.UTXO) !void {
+    /// Replace the tracked UTXO with a copy of `utxo`. F-0021: the copy is
+    /// made BEFORE the old one is released. Releasing first and then failing
+    /// to allocate left `current_utxo` pointing at freed memory, which the
+    /// next read used and `deinit` freed a second time.
+    fn replaceCurrentUtxo(self: *RunarContract, utxo: types.UTXO) !void {
+        const txid = try self.allocator.dupe(u8, utxo.txid);
+        errdefer self.allocator.free(txid);
+        const script = try self.allocator.dupe(u8, utxo.script);
         if (self.current_utxo) |*old| {
             var mu = old.*;
             mu.deinit(self.allocator);
         }
+        self.current_utxo = .{
+            .txid = txid,
+            .output_index = utxo.output_index,
+            .satoshis = utxo.satoshis,
+            .script = script,
+        };
+    }
+
+    /// Set the current UTXO.
+    pub fn setCurrentUtxo(self: *RunarContract, utxo: ?types.UTXO) !void {
         if (utxo) |u| {
-            self.current_utxo = .{
-                .txid = try self.allocator.dupe(u8, u.txid),
-                .output_index = u.output_index,
-                .satoshis = u.satoshis,
-                .script = try self.allocator.dupe(u8, u.script),
-            };
+            try self.replaceCurrentUtxo(u);
         } else {
+            if (self.current_utxo) |*old| {
+                var mu = old.*;
+                mu.deinit(self.allocator);
+            }
             self.current_utxo = null;
         }
     }
