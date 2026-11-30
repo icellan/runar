@@ -19,9 +19,10 @@ import (
 //
 // Cap height is 0 for our config: commit is a single root.
 
-// Dimensions mirrors `p3_matrix::Dimensions` (only `height` is used by the
-// base-field verify_batch for the tree-of-batches arity logic; `width` is
-// only needed by the ExtensionMmcs adapter which multiplies by EF::DIMENSION).
+// Dimensions mirrors `p3_matrix::Dimensions`. `height` drives the
+// tree-of-batches arity logic; `width` is the exact number of base-field
+// values VerifyBatch requires in that matrix's opened row (the ExtensionMmcs
+// adapter multiplies it by EF::DIMENSION).
 type Dimensions struct {
 	Width  int
 	Height int
@@ -32,7 +33,8 @@ type Dimensions struct {
 //
 // Arguments mirror Plonky3 `Mmcs::verify_batch`:
 //   - commit: the commitment (here a single-root MerkleCap with len 1).
-//   - dimensions: per-matrix (width, height); base impl only consults heights.
+//   - dimensions: per-matrix (width, height); each opened row must be exactly
+//                 `width` values long.
 //   - index: row index in the tallest matrix.
 //   - openedValues: openedValues[i] is the row of matrix i opened at
 //                   `index >> (max_log_height - log_height_i)`.
@@ -53,6 +55,16 @@ func VerifyBatch(
 
 	if len(dimensions) != len(openedValues) {
 		return fmt.Errorf("verify_batch: dim count %d != opened count %d", len(dimensions), len(openedValues))
+	}
+
+	// Row widths (F-0019). Same-height matrices are hashed as the plain
+	// concatenation of their rows, so the digest does not record where one
+	// row ends and the next begins; only this check stops a prover moving
+	// that boundary.
+	for i, d := range dimensions {
+		if len(openedValues[i]) != d.Width {
+			return fmt.Errorf("verify_batch: matrix %d row width %d != declared width %d", i, len(openedValues[i]), d.Width)
+		}
 	}
 
 	// Sort matrices tallest-first while preserving original index for value lookup.

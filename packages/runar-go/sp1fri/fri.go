@@ -204,9 +204,15 @@ func openInput(
 		for i, m := range commit.matrices {
 			batchHeights[i] = 1 << m.logHeightAfterBlowup
 		}
+		// A matrix's width is the number of evaluations the verifier expects
+		// at each of its points. One opened at no point has no columns to read.
 		batchDims := make([]Dimensions, len(batchHeights))
 		for i, h := range batchHeights {
-			batchDims[i] = Dimensions{Width: 0, Height: h}
+			width := 0
+			if pts := commit.matrices[i].points; len(pts) > 0 {
+				width = len(pts[0].values)
+			}
+			batchDims[i] = Dimensions{Width: width, Height: h}
 		}
 
 		// reduced_index = index >> (log_global_max_height - log2(max_h))

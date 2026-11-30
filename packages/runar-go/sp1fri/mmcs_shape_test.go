@@ -29,8 +29,7 @@ import (
 //
 // What they do not prove: that VerifyBatch is sound against digest-level
 // forgeries (Poseidon2 collision resistance is assumed); anything about row
-// widths, which VerifyBatch still does not check (callers pass Width 0 and
-// check widths themselves); the maxHeight == 1 edge (depth 0), which is only
+// widths (checked since F-0019, see mmcs_width_test.go); the maxHeight == 1 edge (depth 0), which is only
 // reasoned about, not exercised; or that Verify/VerifyWithConfig were
 // exploitable — both batches they pass are single-height, where a wide cap is
 // still a binding vector commitment.
