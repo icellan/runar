@@ -552,25 +552,35 @@ impl RunarContract {
         Ok(hex_out)
     }
 
+    /// Move the connected provider and signer out of `self` for the duration
+    /// of one call, so the callee can borrow `self` mutably without aliasing
+    /// them. The caller MUST hand both back through `restore_connected` on
+    /// every return path. Nothing is taken unless both are connected.
+    fn take_connected(&mut self) -> Result<(Box<dyn Provider>, Box<dyn Signer>), String> {
+        if self.connected_provider.is_none() {
+            return Err("No provider connected. Call connect() first.".to_string());
+        }
+        match (self.connected_provider.take(), self.connected_signer.take()) {
+            (Some(provider), Some(signer)) => Ok((provider, signer)),
+            (provider, signer) => {
+                self.connected_provider = provider;
+                self.connected_signer = signer;
+                Err("No signer connected. Call connect() first.".to_string())
+            }
+        }
+    }
+
+    fn restore_connected(&mut self, provider: Box<dyn Provider>, signer: Box<dyn Signer>) {
+        self.connected_provider = Some(provider);
+        self.connected_signer = Some(signer);
+    }
+
     /// Deploy using the connected provider and signer.
     pub fn deploy_connected(&mut self, options: &DeployOptions) -> Result<(String, TransactionData), String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
-            "No provider connected. Call connect() first.".to_string()
-        })?;
-        let signer = self.connected_signer.as_ref().ok_or_else(|| {
-            "No signer connected. Call connect() first.".to_string()
-        })?;
-        // We need to borrow provider mutably and signer immutably.
-        // Since both are behind Option<Box<...>>, we can use raw pointer tricks,
-        // but it's simpler to just take them out temporarily.
-        // Actually, let's just delegate to the explicit method.
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        let signer_ptr: *const dyn Signer = &**signer;
-        // SAFETY: We hold &mut self, so no other references exist.
-        // provider_ptr and signer_ptr are both derived from fields of self.
-        unsafe {
-            self.deploy_inner(&mut *provider_ptr, &*signer_ptr, options)
-        }
+        let (mut provider, signer) = self.take_connected()?;
+        let result = self.deploy_inner(&mut *provider, &*signer, options);
+        self.restore_connected(provider, signer);
+        result
     }
 
     /// Call a method using the connected provider and signer.
@@ -580,17 +590,10 @@ impl RunarContract {
         args: &[SdkValue],
         options: Option<&CallOptions>,
     ) -> Result<(String, TransactionData), String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
-            "No provider connected. Call connect() first.".to_string()
-        })?;
-        let signer = self.connected_signer.as_ref().ok_or_else(|| {
-            "No signer connected. Call connect() first.".to_string()
-        })?;
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        let signer_ptr: *const dyn Signer = &**signer;
-        unsafe {
-            self.call_inner(&mut *provider_ptr, &*signer_ptr, method_name, args, options)
-        }
+        let (mut provider, signer) = self.take_connected()?;
+        let result = self.call_inner(&mut *provider, &*signer, method_name, args, options);
+        self.restore_connected(provider, signer);
+        result
     }
 
     /// Prepare a method call using the connected provider and signer.
@@ -600,17 +603,10 @@ impl RunarContract {
         args: &[SdkValue],
         options: Option<&CallOptions>,
     ) -> Result<PreparedCall, String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
-            "No provider connected. Call connect() first.".to_string()
-        })?;
-        let signer = self.connected_signer.as_ref().ok_or_else(|| {
-            "No signer connected. Call connect() first.".to_string()
-        })?;
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        let signer_ptr: *const dyn Signer = &**signer;
-        unsafe {
-            self.prepare_call(method_name, args, &mut *provider_ptr, &*signer_ptr, options)
-        }
+        let (mut provider, signer) = self.take_connected()?;
+        let result = self.prepare_call(method_name, args, &mut *provider, &*signer, options);
+        self.restore_connected(provider, signer);
+        result
     }
 
     /// Finalize a prepared call using the connected provider.
@@ -619,13 +615,12 @@ impl RunarContract {
         prepared: &PreparedCall,
         signatures: &HashMap<usize, String>,
     ) -> Result<(String, TransactionData), String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
+        let mut provider = self.connected_provider.take().ok_or_else(|| {
             "No provider connected. Call connect() first.".to_string()
         })?;
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        unsafe {
-            self.finalize_call(prepared, signatures, &mut *provider_ptr)
-        }
+        let result = self.finalize_call(prepared, signatures, &mut *provider);
+        self.connected_provider = Some(provider);
+        result
     }
 
     // -----------------------------------------------------------------------
@@ -4442,6 +4437,166 @@ mod tests {
         let result = contract.call("spend", &[], &mut provider, &signer, None);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("not deployed"));
+    }
+
+    // -----------------------------------------------------------------------
+    // F-0005: the `*_connected` methods must not alias `&mut self`
+    // -----------------------------------------------------------------------
+    //
+    // What these prove: `contract.rs` reaches the connected provider/signer
+    // without any raw-pointer escape hatch (source assertion, the red test),
+    // and the connected path still deploys, calls, prepares and finalizes,
+    // stays connected after both a success and an error, and reports the
+    // same "not connected" errors. Run under Miri
+    // (`cargo +nightly miri test --lib f0005`) they also exercise all four
+    // methods under Stacked / Tree Borrows.
+    //
+    // What they do NOT prove: spendability (synthetic OP_TRUE artifact,
+    // MockSigner, always-ack provider — SDK wiring only), nor that the
+    // connection survives a PANIC inside the callee (it does not: the boxes
+    // are restored on return, not by a drop guard).
+
+    fn f0005_spend_artifact() -> RunarArtifact {
+        make_artifact(
+            "51",
+            abi_with_methods(vec![AbiMethod {
+                name: "spend".to_string(),
+                params: vec![],
+                is_public: true, is_terminal: None, uses_code_part: None,
+                sig_hash_type: None,
+            }]),
+        )
+    }
+
+    fn f0005_connected_contract() -> RunarContract {
+        let mut contract = RunarContract::new(f0005_spend_artifact(), vec![]);
+        let signer = MockSigner::new();
+        let mut provider = MockProvider::always_ack("testnet");
+        let address = signer.get_address().unwrap();
+        for txid_byte in ["aa", "bb", "cc"] {
+            provider.add_utxo(&address, Utxo {
+                txid: txid_byte.repeat(32),
+                output_index: 0,
+                satoshis: 100_000,
+                script: format!("76a914{}88ac", "00".repeat(20)),
+            });
+        }
+        contract.connect(Box::new(provider), Box::new(signer));
+        contract
+    }
+
+    fn f0005_deploy_options() -> DeployOptions {
+        DeployOptions {
+            satoshis: 50_000,
+            change_address: None,
+            funding_signer: None,
+            acknowledge_unsound: vec![],
+        }
+    }
+
+    /// The red test: before the fix `contract.rs` held four blocks that
+    /// turned `self.connected_provider` / `self.connected_signer` into raw
+    /// pointers and dereferenced them while `&mut self` was reborrowed.
+    #[test]
+    fn f0005_contract_rs_has_no_raw_pointer_escape_hatch() {
+        // Built at compile time so this test's own source never matches.
+        let keyword = concat!("un", "safe");
+        let source = include_str!("contract.rs");
+        let offenders: Vec<String> = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                let code = line.split("//").next().unwrap_or("");
+                code.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|word| word == keyword)
+            })
+            .map(|(i, line)| format!("contract.rs:{}: {}", i + 1, line.trim()))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "contract.rs must reach the connected provider/signer through safe borrows:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    /// Guard (green before and after the fix): deploy + call over the
+    /// connected pair, and the pair is still connected afterwards.
+    #[test]
+    fn f0005_deploy_and_call_connected_keep_the_connection() {
+        let mut contract = f0005_connected_contract();
+
+        let (txid, _tx) = contract.deploy_connected(&f0005_deploy_options()).unwrap();
+        assert_eq!(txid.len(), 64);
+        assert_eq!(contract.get_utxo().unwrap().txid, txid);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+
+        let (call_txid, _tx) = contract.call_connected("spend", &[], None).unwrap();
+        assert_eq!(call_txid.len(), 64);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+    }
+
+    /// Guard: prepare + finalize over the connected pair.
+    #[test]
+    fn f0005_prepare_and_finalize_connected_keep_the_connection() {
+        let mut contract = f0005_connected_contract();
+        contract.deploy_connected(&f0005_deploy_options()).unwrap();
+
+        let prepared = contract.prepare_call_connected("spend", &[], None).unwrap();
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+
+        let (txid, _tx) = contract
+            .finalize_call_connected(&prepared, &HashMap::new())
+            .unwrap();
+        assert_eq!(txid.len(), 64);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+    }
+
+    /// Guard: an `Err` from the callee must not drop the connection.
+    #[test]
+    fn f0005_connection_survives_a_failing_connected_call() {
+        let mut contract = f0005_connected_contract();
+
+        // Not deployed yet, so the call is refused.
+        let err = contract.call_connected("spend", &[], None).unwrap_err();
+        assert!(err.contains("not deployed"), "{}", err);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+
+        let err = contract.prepare_call_connected("spend", &[], None).unwrap_err();
+        assert!(err.contains("not deployed"), "{}", err);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+
+        // The same pair still deploys and calls afterwards.
+        contract.deploy_connected(&f0005_deploy_options()).unwrap();
+        contract.call_connected("spend", &[], None).unwrap();
+    }
+
+    /// Guard: the "not connected" errors are unchanged.
+    #[test]
+    fn f0005_connected_methods_require_connect() {
+        let mut contract = RunarContract::new(f0005_spend_artifact(), vec![]);
+        let no_provider = "No provider connected. Call connect() first.";
+
+        assert_eq!(contract.deploy_connected(&f0005_deploy_options()).unwrap_err(), no_provider);
+        assert_eq!(contract.call_connected("spend", &[], None).unwrap_err(), no_provider);
+        assert_eq!(
+            contract.prepare_call_connected("spend", &[], None).unwrap_err(),
+            no_provider
+        );
+
+        // finalize needs a PreparedCall; build one over an explicit pair.
+        let mut other = f0005_connected_contract();
+        other.deploy_connected(&f0005_deploy_options()).unwrap();
+        let prepared = other.prepare_call_connected("spend", &[], None).unwrap();
+        assert_eq!(
+            contract.finalize_call_connected(&prepared, &HashMap::new()).unwrap_err(),
+            no_provider
+        );
     }
 
     #[test]
