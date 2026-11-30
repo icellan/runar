@@ -10,7 +10,9 @@ require_relative "../frontend/validator"
 #
 # A ref is trusted when EVERY binding of that name in the method (flattened in
 # pre-order: a binding, then its then / else / body) is:
-#   - load_prop;
+#   - load_prop of a name properties declares (F-0017: stack lowering resolves
+#     an undeclared property by name on the stack, where a spender's parameter
+#     or a local can sit under it);
 #   - an integer load_const;
 #   - load_const "@ref:<x>" with <x> trusted;
 #   - load_param of a PRIVATE method whose every method_call site (at least
@@ -62,6 +64,8 @@ module RunarCompiler
           end
         end
 
+        declared_props = Set.new(program.properties.map(&:name))
+
         trusted_params = {}
         privates.each_key { |n| trusted_params[n] = Set.new }
 
@@ -74,7 +78,7 @@ module RunarCompiler
           ok = values.all? do |v|
             case v.kind
             when "load_prop"
-              true
+              declared_props.include?(v.name)
             when "load_const"
               if !v.const_big_int.nil?
                 true

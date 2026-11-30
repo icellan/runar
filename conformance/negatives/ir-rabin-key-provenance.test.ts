@@ -31,6 +31,13 @@ import { isCiEnv } from '../env.js';
  * What it does NOT prove: anything about the source path (each tier's N-205 /
  * F-286 frontend tests and conformance/negatives N240–N242 cover that), or
  * that an accepted program's key is a strong one.
+ *
+ * F-0017: a `load_prop` is trusted only when `properties` declares its name.
+ * The two `key-is-load-prop-of-undeclared-name-*` cases prove every tier
+ * refuses an undeclared name that stack lowering would resolve to a
+ * spender-controlled stack slot. They do NOT prove that an undeclared
+ * `load_prop` is refused where no verifyRabinSig key depends on it, nor that a
+ * DECLARED mutable property cannot be shadowed by a same-named binding.
  */
 
 const RABIN_PUBKEY =
@@ -337,6 +344,32 @@ const CASES: Case[] = [
       binding(carry, (out.value.stateValues as string[])[0]!).value = { kind: 'load_param', name: 'newKey' };
     }),
     error: refuse('carry', keyWrite('key')),
+  },
+  {
+    // F-0017: `load_prop` of a name `properties` does not declare. Stack
+    // lowering resolves an undeclared property by NAME on the stack, so this
+    // reads the public parameter `k` — the spender passes n = 1, sig = 0 —
+    // while the provenance rule trusted every `load_prop` unconditionally.
+    name: 'key-is-load-prop-of-undeclared-name-aliasing-public-param',
+    ir: mutate(ORACLE, (ir) => {
+      const settle = method(ir, 'settle');
+      settle.params.push({ name: 'k', type: 'RabinPubKey' });
+      binding(settle, 't5').value = { kind: 'load_prop', name: 'k' };
+    }),
+    error: refuse('settle', RABIN_PUBKEY),
+  },
+  {
+    // F-0017, same hole through a local: the undeclared name is a binding
+    // that holds the spender's parameter.
+    name: 'key-is-load-prop-of-undeclared-name-aliasing-local',
+    ir: mutate(ORACLE, (ir) => {
+      const settle = method(ir, 'settle');
+      settle.params.push({ name: 'n', type: 'RabinPubKey' });
+      const at = settle.body.findIndex((b) => b.name === 't5');
+      settle.body.splice(at, 0, { name: 'spenderKey', value: { kind: 'load_param', name: 'n' } });
+      binding(settle, 't5').value = { kind: 'load_prop', name: 'spenderKey' };
+    }),
+    error: refuse('settle', RABIN_PUBKEY),
   },
 ];
 

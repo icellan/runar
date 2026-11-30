@@ -13,7 +13,10 @@ import (
 // mutable key property compiled.
 //
 // A ref is trusted when EVERY binding of that name in the method (flattened
-// pre-order: a binding, then its then, else, body) is: load_prop; an integer
+// pre-order: a binding, then its then, else, body) is: load_prop of a name
+// properties declares (F-0017: stack lowering resolves an undeclared property
+// by name on the stack, where a spender's parameter or a local can sit under
+// it); an integer
 // load_const; load_const "@ref:<x>" with <x> trusted; load_param of a private
 // method whose every method_call site (at least one) passes a trusted ref in
 // that position (least fixed point); or an `if` with no results, both arms
@@ -82,6 +85,10 @@ func AssertRabinKeyProvenance(program *ANFProgram) error {
 			}
 		}
 	}
+	declaredProps := map[string]bool{}
+	for _, p := range program.Properties {
+		declaredProps[p.Name] = true
+	}
 	trustedParams := map[string]map[int]bool{}
 	for name := range privates {
 		trustedParams[name] = map[int]bool{}
@@ -113,7 +120,7 @@ func AssertRabinKeyProvenance(program *ANFProgram) error {
 			trusted := false
 			switch v.Kind {
 			case "load_prop":
-				trusted = true
+				trusted = declaredProps[v.Name]
 			case "load_const":
 				if v.ConstBigInt != nil {
 					trusted = true
