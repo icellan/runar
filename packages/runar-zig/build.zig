@@ -24,8 +24,23 @@ fn createConfiguredRootModule(
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // F-0022: the compiler frontend lives outside this package
+    // (`build.zig.zon` `.paths`), so a `zig fetch` copy does not carry it.
+    // Pointing `runar_frontend` at the missing file made every consumer build
+    // fail, frontend user or not. A fetched copy gets a stand-in that is a
+    // compile error on first use instead: the SDK builds, and
+    // `compileCheckSource` / `compileCheckFile` refuse at build time.
+    const has_compiler_frontend = blk: {
+        const frontend_path = b.pathFromRoot("../../compilers/zig/src/frontend_api.zig");
+        const file = b.build_root.handle.openFile(b.graph.io, frontend_path, .{}) catch break :blk false;
+        file.close(b.graph.io);
+        break :blk true;
+    };
     const frontend_module = b.createModule(.{
-        .root_source_file = b.path("../../compilers/zig/src/frontend_api.zig"),
+        .root_source_file = if (has_compiler_frontend)
+            b.path("../../compilers/zig/src/frontend_api.zig")
+        else
+            b.path("src/frontend_unavailable.zig"),
         .target = target,
         .optimize = optimize,
     });
@@ -128,6 +143,37 @@ pub fn build(b: *std.Build) void {
     const f0007_probe_step = b.step("compile-check-nontest", "Call compileCheckFile from a non-test executable (F-0007)");
     f0007_probe_step.dependOn(&run_f0007_probe.step);
     test_step.dependOn(&run_f0007_probe.step);
+
+    // ── F-0022 standalone-fetch check ──
+    // Every in-repo consumer reaches this package by path, where
+    // `../../compilers` resolves and `.paths` is never applied, so none of
+    // them could notice that a fetched copy did not build. This test fetches
+    // the package for real into a scratch project and builds against it; see
+    // src/standalone_fetch_f0022_test.zig.
+    const f0022_test = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/standalone_fetch_f0022_test.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+        .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .simple },
+    });
+    const run_f0022_test = b.addRunArtifact(f0022_test);
+    run_f0022_test.setEnvironmentVariable("RUNAR_ZIG_EXE", b.graph.zig_exe);
+    run_f0022_test.setEnvironmentVariable("RUNAR_ZIG_PKG_DIR", b.pathFromRoot("."));
+    // The scratch directory lives outside this package (a scratch project
+    // inside it would be staged into itself) and is named after this build
+    // root, so two checkouts running the test at once do not share it.
+    run_f0022_test.setEnvironmentVariable(
+        "RUNAR_ZIG_WORK_DIR",
+        b.graph.global_cache_root.join(b.allocator, &.{ "tmp", b.fmt("runar-zig-f0022-{x}", .{
+            std.hash.Wyhash.hash(0, b.pathFromRoot(".")),
+        }) }) catch @panic("OOM"),
+    );
+    run_f0022_test.has_side_effects = true;
+    const f0022_step = b.step("standalone-fetch-check", "Build against a real zig fetch copy of this package (F-0022)");
+    f0022_step.dependOn(&run_f0022_test.step);
+    test_step.dependOn(&run_f0022_test.step);
 
     // ── Analyzer CLI executable (used by tools/analyzer-runner/zig.sh) ──
     const analyzer_cli_module = b.createModule(.{

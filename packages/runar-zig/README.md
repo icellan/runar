@@ -425,6 +425,12 @@ returns whether the contract is acceptable Rúnar. It does not produce
 hex script — for that, run the Rúnar CLI or one of the language compilers
 and load the resulting JSON via `RunarArtifact.fromJson`.
 
+The wrapper needs the compiler frontend in `compilers/zig/`, which is not
+part of the fetched package. `compileCheckSource` and `compileCheckFile`
+therefore only build inside a checkout of the runar repository; from a
+`zig fetch` copy, calling either is a compile error that says so. The rest
+of the SDK builds from a fetched copy.
+
 Two helpers are exported:
 
 ```zig
