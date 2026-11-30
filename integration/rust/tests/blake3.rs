@@ -12,8 +12,25 @@
 use crate::helpers::*;
 use runar_lang::sdk::{DeployOptions, RunarContract, SdkValue};
 
+/// The BLAKE3 IV as a chaining value: eight 32-bit words, each little-endian
+/// (0x6a09e667 -> 67 e6 09 6a). F-0012: this constant used to be the
+/// big-endian word dump, which after BUG-101 is not the IV but a byte-swapped
+/// chaining value, and nothing used it.
 const BLAKE3_IV_HEX: &str =
-    "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19";
+    "67e6096a85ae67bb72f36e3c3af54fa57f520e518c68059babd9831f19cde05b";
+
+/// Standard BLAKE3 hash of the 64 bytes 0x00..=0x3f (the input the official
+/// test vectors use at input_len = 64). The literal is pinned, not derived
+/// from this repo's compiler; examples/ts/blake3 cross-checks it against a
+/// reference tied to the official empty-string KAT. A 64-byte message is
+/// exactly one block, so its hash is
+/// one compression of the IV with block_len = 64 and CHUNK_START | CHUNK_END |
+/// ROOT, which is what `blake3Compress(IV, block)` computes.
+const KAT_BLOCK_HEX: &str =
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+     202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f";
+const KAT_HASH_HEX: &str =
+    "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98";
 
 fn blake3_test_source() -> &'static str {
     r#"
@@ -75,13 +92,12 @@ fn test_blake3_deploy_and_call_compress() {
     let mut provider = create_provider();
     let (signer, _wallet) = create_funded_wallet(&mut provider);
 
-    // Use the placeholder expected hash; the regtest test only exercises
-    // deploy here. Full hash-equality is covered by the offline interpreter
-    // tests in `examples/ts/blake3/`.
-    let expected = "00".repeat(32);
+    // F-0012: this test used to commit to a placeholder all-zero hash and stop
+    // at deploy, so despite its name the node never ran the BLAKE3 script.
+    // It now commits to a pinned standard BLAKE3 hash and spends.
     let mut contract = RunarContract::new(
         artifact,
-        vec![SdkValue::Bytes(expected.clone())],
+        vec![SdkValue::Bytes(KAT_HASH_HEX.to_string())],
     );
 
     let (deploy_txid, _tx) = contract
@@ -93,6 +109,62 @@ fn test_blake3_deploy_and_call_compress() {
         .expect("blake3 deploy failed");
     assert!(!deploy_txid.is_empty());
     assert_eq!(deploy_txid.len(), 64);
+
+    // The node executes blake3Compress(IV, block) and compares it with the
+    // pinned hash. Proves the compiled compression matches BLAKE3 for this
+    // one vector on a real node; it is one vector, not a KAT sweep.
+    let (call_txid, _tx) = contract
+        .call(
+            "verifyCompress",
+            &[
+                SdkValue::Bytes(BLAKE3_IV_HEX.to_string()),
+                SdkValue::Bytes(KAT_BLOCK_HEX.to_string()),
+            ],
+            &mut provider,
+            &*signer,
+            None,
+        )
+        .expect("blake3 verifyCompress call failed");
+    assert_eq!(call_txid.len(), 64);
+}
+
+/// Control for the test above: the same spend against a commitment one bit off
+/// the pinned hash must be refused by the node, so the acceptance is not a
+/// script that accepts anything.
+#[test]
+#[cfg_attr(not(feature = "regtest"), ignore)]
+fn test_blake3_call_compress_wrong_hash_rejected() {
+    skip_if_no_node();
+
+    let artifact = compile_source(blake3_test_source(), "Blake3Verify.runar.ts");
+
+    let mut provider = create_provider();
+    let (signer, _wallet) = create_funded_wallet(&mut provider);
+
+    let mut wrong = KAT_HASH_HEX.to_string();
+    wrong.replace_range(0..2, "4f");
+    let mut contract = RunarContract::new(artifact, vec![SdkValue::Bytes(wrong)]);
+
+    contract
+        .deploy(&mut provider, &*signer, &DeployOptions {
+            satoshis: 50_000,
+            change_address: None,
+            ..Default::default()
+        })
+        .expect("blake3 deploy failed");
+
+    let probe = provider.rejection_probe();
+    let result = contract.call(
+        "verifyCompress",
+        &[
+            SdkValue::Bytes(BLAKE3_IV_HEX.to_string()),
+            SdkValue::Bytes(KAT_BLOCK_HEX.to_string()),
+        ],
+        &mut provider,
+        &*signer,
+        None,
+    );
+    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
 }
 
 #[test]

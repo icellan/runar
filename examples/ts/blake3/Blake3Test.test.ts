@@ -14,7 +14,12 @@ const BLAKE3_IV = [
   0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-const BLAKE3_IV_HEX = BLAKE3_IV.map(w => w.toString(16).padStart(8, '0')).join('');
+// The IV as a chaining value: each 32-bit word little-endian (standard
+// BLAKE3). This used to be the big-endian word dump, which after BUG-101 is a
+// byte-swapped chaining value and not the IV (F-0012 / CL-GAP-194).
+const BLAKE3_IV_HEX = BLAKE3_IV
+  .map(w => [w & 0xff, (w >>> 8) & 0xff, (w >>> 16) & 0xff, w >>> 24].map(b => b.toString(16).padStart(2, '0')).join(''))
+  .join('');
 
 const MSG_PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
 
@@ -136,6 +141,27 @@ describe('Blake3Test', () => {
         chainingValue: BLAKE3_IV_HEX,
         block: ALL_ZEROS_BLOCK,
       });
+      expect(result.success).toBe(true);
+    });
+
+    // F-0012 / CL-GAP-194: the tests around this one grade the contract against
+    // the in-file reference only. This one pins a literal: the standard BLAKE3
+    // hash of the 64 bytes 0x00..0x3f (the input the official test vectors
+    // use at input_len = 64; the literal was not re-fetched from upstream
+    // here, but the in-file reference, itself pinned to the official
+    // empty-string KAT above, reproduces it — asserted below).
+    // A 64-byte message is one block, so its hash is a single compression of
+    // the IV with block_len = 64 and CHUNK_START | CHUNK_END | ROOT — exactly
+    // blake3Compress(IV, block). It passes only if BLAKE3_IV_HEX really is the
+    // IV (little-endian words). Proves the interpreter's blake3Compress for
+    // this one vector; the compiled script is pinned by execution elsewhere
+    // (packages/runar-compiler blake3-output.test.ts, integration/*/blake3).
+    it('accepts the official BLAKE3 64-byte known answer with the IV chaining value', () => {
+      const block = Array.from({ length: 64 }, (_, i) => i.toString(16).padStart(2, '0')).join('');
+      const kat = '4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98';
+      expect(referenceBlake3Hash(block)).toBe(kat);
+      const contract = TestContract.fromSource(source, { expected: kat });
+      const result = contract.call('verifyCompress', { chainingValue: BLAKE3_IV_HEX, block });
       expect(result.success).toBe(true);
     });
 

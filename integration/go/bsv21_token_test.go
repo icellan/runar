@@ -92,7 +92,10 @@ func TestBSV21_DeployMint(t *testing.T) {
 	}
 }
 
-func TestBSV21_TransferReferencesTokenID(t *testing.T) {
+// Deploy-only: inscribes a BSV-21 transfer JSON on a fresh output and checks
+// it references the token ID. No token UTXO is spent, hence "Inscription" in
+// the name (F-0012).
+func TestBSV21_TransferInscriptionReferencesTokenID(t *testing.T) {
 	artifact := getBSV21Artifact(t)
 	wallet := helpers.NewWallet()
 	helpers.RPCCall("importaddress", wallet.Address, "", false)

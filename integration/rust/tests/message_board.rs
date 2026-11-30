@@ -49,7 +49,7 @@ fn test_message_board_deploy_and_post() {
         })
         .collect();
 
-    let mut contract = RunarContract::new(artifact, constructor_args);
+    let mut contract = RunarContract::new(artifact.clone(), constructor_args);
 
     let (deploy_txid, _tx) = contract
         .deploy(&mut provider, &*signer, &DeployOptions {
@@ -60,4 +60,26 @@ fn test_message_board_deploy_and_post() {
         .expect("deploy failed");
     assert!(!deploy_txid.is_empty());
     assert_eq!(deploy_txid.len(), 64);
+
+    // F-0012: this test stopped here, so despite its name nothing was posted.
+    // post(newMessage) spends the UTXO; the node runs the state-continuation
+    // check. The message is then read back out of the output script the node
+    // accepted, not from the SDK's predicted state.
+    let (post_txid, _tx) = contract
+        .call(
+            "post",
+            &[SdkValue::Bytes("48656c6c6f".to_string())],
+            &mut provider,
+            &*signer,
+            None,
+        )
+        .expect("call post failed");
+    assert_eq!(post_txid.len(), 64);
+
+    let utxo = contract.get_utxo().expect("contract has no UTXO after post");
+    let state = read_on_chain_state(&provider, &artifact, utxo);
+    match state.get("message") {
+        Some(SdkValue::Bytes(m)) => assert_eq!(m, "48656c6c6f", "on-chain message"),
+        other => panic!("on-chain state has no ByteString 'message': {:?}", other),
+    }
 }
