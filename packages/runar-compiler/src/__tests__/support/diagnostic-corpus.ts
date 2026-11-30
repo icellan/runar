@@ -441,6 +441,16 @@ ${Array.from({ length: 129 }, (_, i) => `  private h${i}(x: bigint): bigint { re
     ),
   },
   {
+    // F-0030. The seven-tier gate for this rule is
+    // conformance/negatives/f0030-bare-property-write.test.ts.
+    target: 'Assignment to undeclared variable',
+    name: 'bare-property-write',
+    source: stateful(
+      `    count = this.count + x;
+    assert(x > 0n);`,
+    ),
+  },
+  {
     target: 'For loop update must advance the loop variable by one',
     name: 'loop-update-non-unit',
     source: stateless(

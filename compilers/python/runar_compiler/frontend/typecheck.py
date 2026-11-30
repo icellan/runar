@@ -976,6 +976,27 @@ class _TypeChecker:
         memo[method.name] = inferred
         return inferred
 
+    def _refuse_bare_property_write(self, target, env) -> None:
+        """F-0030: a write whose target is a bare identifier that names no local
+        and no parameter but does name a contract property (``count =
+        this.count + 1n``, a forgotten ``this.``). Reading such a name resolves
+        to the property, so the statement used to type as a property write,
+        while ANF lowering bound a fresh local and emitted no update_prop: the
+        write and, when it was the method's only one, the whole state
+        continuation were dropped. A name that is not a property either is
+        refused by the identifier arm ("Undefined variable"). ``_`` is the
+        discard target."""
+        if not isinstance(target, Identifier) or target.name == "_":
+            return
+        _, declared = env.lookup(target.name)
+        if declared or target.name not in self.prop_types:
+            return
+        self._add_error(
+            f"Assignment to undeclared variable '{target.name}': it is a contract property, "
+            f"not a local variable or parameter. Write the property with its qualified name "
+            f"(this.{target.name})."
+        )
+
     def _refuse_continuation_amount_write(self, target) -> None:
         """F-024 (R14): ``continuationAmount()`` is a read-only view of the
         auto-injected ``_newAmount``. Without this check an assignment to it
@@ -1248,6 +1269,7 @@ class _TypeChecker:
 
         elif isinstance(stmt, AssignmentStmt):
             self._refuse_continuation_amount_write(stmt.target)
+            self._refuse_bare_property_write(stmt.target, env)
             target_type = self._infer_expr_type(stmt.target, env)
             value_type = self._infer_expr_type(stmt.value, env)
             if not is_subtype(value_type, target_type):
@@ -1471,6 +1493,7 @@ class _TypeChecker:
 
         if isinstance(expr, IncrementExpr):
             self._refuse_continuation_amount_write(expr.operand)
+            self._refuse_bare_property_write(expr.operand, env)
             operand_type = self._infer_expr_type(expr.operand, env)
             if not is_bigint_family(operand_type):
                 self._add_error(f"++ operator requires bigint, got '{operand_type}'")
@@ -1478,6 +1501,7 @@ class _TypeChecker:
 
         if isinstance(expr, DecrementExpr):
             self._refuse_continuation_amount_write(expr.operand)
+            self._refuse_bare_property_write(expr.operand, env)
             operand_type = self._infer_expr_type(expr.operand, env)
             if not is_bigint_family(operand_type):
                 self._add_error(f"-- operator requires bigint, got '{operand_type}'")

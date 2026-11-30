@@ -1294,6 +1294,27 @@ class TypeChecker {
     }
   }
 
+  /**
+   * F-0030: a write whose target is a bare identifier that names no local and
+   * no parameter but does name a contract property (`count = this.count + 1n`,
+   * a forgotten `this.`). Reading such a name resolves to the property, so the
+   * statement used to type as a property write, while ANF lowering bound a
+   * fresh local and emitted no `update_prop`: the write and, when it was the
+   * method's only one, the whole state continuation were dropped. A name that
+   * is not a property either is refused by the identifier arm ("Undefined
+   * variable"). `_` is the discard target of the Go / Rust / Zig surfaces.
+   */
+  private refuseBarePropertyWrite(target: Expression, env: TypeEnv, loc: SourceLocation | undefined): void {
+    if (target.kind !== 'identifier' || target.name === '_') return;
+    if (env.lookup(target.name) !== undefined || !this.propTypes.has(target.name)) return;
+    this.errors.push(makeDiagnostic(
+      `Assignment to undeclared variable '${target.name}': it is a contract property, not a local variable or parameter. ` +
+        `Write the property with its qualified name (this.${target.name}).`,
+      'error',
+      loc,
+    ));
+  }
+
   private checkStatement(stmt: Statement, env: TypeEnv): void {
     this.currentStmtLoc = stmt.sourceLocation ?? this.currentStmtLoc;
     switch (stmt.kind) {
@@ -1329,6 +1350,7 @@ class TypeChecker {
 
       case 'assignment': {
         this.refuseContinuationAmountWrite(stmt.target, stmt.sourceLocation);
+        this.refuseBarePropertyWrite(stmt.target, env, stmt.sourceLocation);
         const targetType = this.inferExprType(stmt.target, env);
         const valueType = this.inferExprType(stmt.value, env);
         if (!isSubtype(valueType, targetType)) {
@@ -1607,6 +1629,7 @@ class TypeChecker {
       case 'increment_expr':
       case 'decrement_expr': {
         this.refuseContinuationAmountWrite(expr.operand, expr.sourceLocation);
+        this.refuseBarePropertyWrite(expr.operand, env, expr.sourceLocation ?? this.currentStmtLoc);
         const operandType = this.inferExprType(expr.operand, env);
         if (!isBigintFamily(operandType)) {
           this.errors.push(makeDiagnostic(

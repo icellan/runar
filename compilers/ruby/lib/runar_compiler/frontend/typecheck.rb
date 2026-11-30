@@ -1326,6 +1326,27 @@ module RunarCompiler
         slots
       end
 
+      # F-0030: a write whose target is a bare identifier that names no local
+      # and no parameter but does name a contract property (+count =
+      # this.count + 1n+, a forgotten +this.+). Reading such a name resolves to
+      # the property, so the statement used to type as a property write, while
+      # ANF lowering bound a fresh local and emitted no update_prop: the write
+      # and, when it was the method's only one, the whole state continuation
+      # were dropped. A name that is not a property either is refused by the
+      # identifier arm ("Undefined variable"). +_+ is the discard target.
+      def refuse_bare_property_write(target, env)
+        return unless target.is_a?(Identifier) && target.name != "_"
+
+        _, declared = env.lookup(target.name)
+        return if declared || !@prop_types.key?(target.name)
+
+        add_error(
+          "Assignment to undeclared variable '#{target.name}': it is a contract property, " \
+          "not a local variable or parameter. Write the property with its qualified name " \
+          "(this.#{target.name})."
+        )
+      end
+
       # F-024 (R14): +continuationAmount()+ is a read-only view of the
       # auto-injected +_newAmount+. Without this check an assignment to it
       # would lower as a plain read and silently drop the write.
@@ -1446,6 +1467,7 @@ module RunarCompiler
 
         when AssignmentStmt
           refuse_continuation_amount_write(stmt.target)
+          refuse_bare_property_write(stmt.target, env)
           target_type = infer_expr_type(stmt.target, env)
           value_type = infer_expr_type(stmt.value, env)
           unless Frontend.subtype?(value_type, target_type)
@@ -1665,6 +1687,7 @@ module RunarCompiler
 
         when IncrementExpr
           refuse_continuation_amount_write(expr.operand)
+          refuse_bare_property_write(expr.operand, env)
           operand_type = infer_expr_type(expr.operand, env)
           unless Frontend.bigint_family?(operand_type)
             add_error("++ operator requires bigint, got '#{operand_type}'", expr)
@@ -1673,6 +1696,7 @@ module RunarCompiler
 
         when DecrementExpr
           refuse_continuation_amount_write(expr.operand)
+          refuse_bare_property_write(expr.operand, env)
           operand_type = infer_expr_type(expr.operand, env)
           unless Frontend.bigint_family?(operand_type)
             add_error("-- operator requires bigint, got '#{operand_type}'", expr)

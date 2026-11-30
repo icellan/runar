@@ -759,6 +759,10 @@ pub fn isContinuationAmountCall(e: types.Expression) bool {
     };
 }
 
+/// F-0030: the one diagnostic every tier emits for a write to a bare
+/// identifier that names a contract property and no local or parameter.
+pub const BARE_PROPERTY_WRITE_FMT = "Assignment to undeclared variable '{s}': it is a contract property, not a local variable or parameter. Write the property with its qualified name (this.{s}).";
+
 // ============================================================================
 // Subtyping
 // ============================================================================
@@ -1275,6 +1279,16 @@ const TypeChecker = struct {
         self.addErrorAt(null, fmt, args);
     }
 
+    /// F-0030: refuse a write to the bare name `name` when it is no local and
+    /// no parameter but is a contract property. A name that is not a property
+    /// either is refused by the identifier arm ("Undefined variable"); `_` is
+    /// the discard target.
+    fn refuseBarePropertyWrite(self: *TypeChecker, name: []const u8, env: *TypeEnv) void {
+        if (std.mem.eql(u8, name, "_")) return;
+        if (env.lookup(name) != null or self.prop_types.get(name) == null) return;
+        self.addError(BARE_PROPERTY_WRITE_FMT, .{ name, name });
+    }
+
     /// The signature a call of contract method `name` sees, with a private
     /// method's return type resolved (D12 FE-F4), or null when `name` is not a
     /// contract method.
@@ -1718,6 +1732,14 @@ const TypeChecker = struct {
                     }
                     return;
                 }
+                // F-0030: `count = v` with no `this.` and no local or parameter
+                // named `count`. The surface parsers set `target_is_property`
+                // only for a qualified write, so this is a bare name that
+                // merely coincides with a property. The six peer tiers bound a
+                // fresh local and dropped the state write; this tier's lowering
+                // took its `isProperty` fallback and failed later, by accident.
+                // One rule, one sentence, in all seven.
+                if (!assign.target_is_property) self.refuseBarePropertyWrite(assign.target, env);
                 // D12 FE-F2: `this.cnt = v` for an undeclared `cnt` reached no
                 // state field and silently dropped the continuation.
                 if (assign.target_is_property and self.prop_types.get(assign.target) == null) {
@@ -1964,6 +1986,7 @@ const TypeChecker = struct {
             },
             .increment => |inc| {
                 if (isContinuationAmountCall(inc.operand)) self.addError("{s}", .{CONTINUATION_AMOUNT_READ_ONLY});
+                if (inc.operand == .identifier) self.refuseBarePropertyWrite(inc.operand.identifier, env);
                 // N-019: `inferOperandType`, not `inferExprType` — a FixedArray
                 // element read resolves to the array's declared element type
                 // here, the same way `checkBinaryExpr` resolves its operands.
@@ -1981,6 +2004,7 @@ const TypeChecker = struct {
             },
             .decrement => |dec| {
                 if (isContinuationAmountCall(dec.operand)) self.addError("{s}", .{CONTINUATION_AMOUNT_READ_ONLY});
+                if (dec.operand == .identifier) self.refuseBarePropertyWrite(dec.operand.identifier, env);
                 const operand_type = self.inferOperandType(dec.operand, env);
                 if (!isBigintFamily(operand_type)) {
                     self.addError("-- operator requires bigint, got '{s}'", .{types.runarTypeToString(operand_type)});

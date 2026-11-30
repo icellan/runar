@@ -274,6 +274,28 @@ func (tc *typeChecker) refuseContinuationAmountWrite(target Expression) {
 	}
 }
 
+// refuseBarePropertyWrite (F-0030): a write whose target is a bare identifier
+// that names no local and no parameter but does name a contract property
+// (`count = this.count + 1n`, a forgotten `this.`). Reading such a name resolves
+// to the property, so the statement used to type as a property write, while ANF
+// lowering bound a fresh local and emitted no update_prop: the write and, when
+// it was the method's only one, the whole state continuation were dropped. A
+// name that is not a property either is refused by the identifier arm
+// ("Undefined variable"). `_` is the discard target.
+func (tc *typeChecker) refuseBarePropertyWrite(target Expression, env *typeEnv) {
+	id, ok := target.(Identifier)
+	if !ok || id.Name == "_" {
+		return
+	}
+	if _, declared := env.lookup(id.Name); declared {
+		return
+	}
+	if _, isProp := tc.propTypes[id.Name]; !isProp {
+		return
+	}
+	tc.addError(fmt.Sprintf("Assignment to undeclared variable '%s': it is a contract property, not a local variable or parameter. Write the property with its qualified name (this.%s).", id.Name, id.Name))
+}
+
 // ---------------------------------------------------------------------------
 // Subtyping
 // ---------------------------------------------------------------------------
@@ -1099,6 +1121,7 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 
 	case AssignmentStmt:
 		tc.refuseContinuationAmountWrite(s.Target)
+		tc.refuseBarePropertyWrite(s.Target, env)
 		targetType := tc.inferExprType(s.Target, env)
 		valueType := tc.inferExprType(s.Value, env)
 		if !isSubtype(valueType, targetType) {
@@ -1376,6 +1399,7 @@ func (tc *typeChecker) inferExprType(expr Expression, env *typeEnv) string {
 
 	case IncrementExpr:
 		tc.refuseContinuationAmountWrite(e.Operand)
+		tc.refuseBarePropertyWrite(e.Operand, env)
 		operandType := tc.inferExprType(e.Operand, env)
 		if !isBigintFamily(operandType) {
 			tc.addError(fmt.Sprintf("++ operator requires bigint, got '%s'", operandType))
@@ -1384,6 +1408,7 @@ func (tc *typeChecker) inferExprType(expr Expression, env *typeEnv) string {
 
 	case DecrementExpr:
 		tc.refuseContinuationAmountWrite(e.Operand)
+		tc.refuseBarePropertyWrite(e.Operand, env)
 		operandType := tc.inferExprType(e.Operand, env)
 		if !isBigintFamily(operandType) {
 			tc.addError(fmt.Sprintf("-- operator requires bigint, got '%s'", operandType))

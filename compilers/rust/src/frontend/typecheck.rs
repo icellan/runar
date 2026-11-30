@@ -788,6 +788,24 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// F-0030: a write whose target is a bare identifier that names no local
+    /// and no parameter but does name a contract property (`count =
+    /// this.count + 1n`, a forgotten `this.`). Reading such a name resolves to
+    /// the property, so the statement used to type as a property write, while
+    /// ANF lowering bound a fresh local and emitted no update_prop: the write
+    /// and, when it was the method's only one, the whole state continuation
+    /// were dropped. A name that is not a property either is refused by the
+    /// identifier arm ("Undefined variable"). `_` is the discard target.
+    fn refuse_bare_property_write(&mut self, target: &Expression, env: &TypeEnv) {
+        if let Expression::Identifier { name, .. } = target {
+            if name != "_" && env.lookup(name).is_none() && self.prop_types.contains_key(name) {
+                self.add_error(format!(
+                    "Assignment to undeclared variable '{name}': it is a contract property, not a local variable or parameter. Write the property with its qualified name (this.{name})."
+                ));
+            }
+        }
+    }
+
     /// N-234: a scalar property initializer whose literal type does not
     /// match the declared property type compiled without complaint on every
     /// tier (`readonly x: bigint = toByteString('ab')` emitted a locking
@@ -1064,6 +1082,7 @@ terminal (no state mutation)",
 
             Statement::Assignment { target, value, .. } => {
                 self.refuse_continuation_amount_write(target);
+                self.refuse_bare_property_write(target, env);
                 let target_type = self.infer_expr_type(target, env);
                 let value_type = self.infer_expr_type(value, env);
                 if !is_subtype(&value_type, &target_type) {
@@ -1366,6 +1385,7 @@ terminal (no state mutation)",
             Expression::IncrementExpr { operand, .. }
             | Expression::DecrementExpr { operand, .. } => {
                 self.refuse_continuation_amount_write(operand);
+                self.refuse_bare_property_write(operand, env);
                 let operand_type = self.infer_expr_type(operand, env);
                 if !is_bigint_family(&operand_type) {
                     let op_str = if matches!(expr, Expression::IncrementExpr { .. }) {

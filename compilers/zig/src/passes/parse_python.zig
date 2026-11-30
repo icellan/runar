@@ -1954,6 +1954,14 @@ const Parser = struct {
             self.skipNewlines();
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
+            // F-0030: `name op= e` never declares. `buildAssignment` would
+            // bind a never-bound bare name as a fresh local, and `count += x`
+            // (a forgotten `self.`) then compiled with no state write. The six
+            // peer Python parsers emit an assignment here whether or not the
+            // method bound the name; the type checker refuses the unbound one.
+            if (expr == .identifier) {
+                return .{ .assign = .{ .target = expr.identifier, .value = compound_rhs, .source_loc = loc, .target_is_property = false } };
+            }
             return self.buildAssignment(expr, compound_rhs, loc);
         }
 
