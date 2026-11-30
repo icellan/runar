@@ -522,7 +522,7 @@ module RunarCompiler
         15.times do
           emit.call(_make_stack_op(op: "over"))
           emit.call(_make_stack_op(op: "opcode", code: "OP_0NOTEQUAL"))
-          emit.call(_make_stack_op(op: "if", then_ops: then_ops))
+          emit.call(_make_stack_op(op: "if", then: then_ops))
         end
 
         emit.call(_make_stack_op(op: "drop"))
@@ -708,7 +708,7 @@ module RunarCompiler
           then_branch = [_make_stack_op(op: "opcode", code: "OP_CAT")] + mk_tweak_ops
           else_branch = [_make_stack_op(op: "swap"), _make_stack_op(op: "opcode", code: "OP_CAT")] + mk_tweak_ops
 
-          emit.call(_make_stack_op(op: "if", then_ops: then_branch, else_: else_branch))
+          emit.call(_make_stack_op(op: "if", then: then_branch, else_: else_branch))
         end
 
         emit.call(_make_stack_op(op: "opcode", code: "OP_FROMALTSTACK"))
@@ -849,7 +849,7 @@ module RunarCompiler
             then_branch = [_make_stack_op(op: "opcode", code: "OP_CAT")] + mk_fors_ops
             else_branch = [_make_stack_op(op: "swap"), _make_stack_op(op: "opcode", code: "OP_CAT")] + mk_fors_ops
 
-            emit.call(_make_stack_op(op: "if", then_ops: then_branch, else_: else_branch))
+            emit.call(_make_stack_op(op: "if", then: then_branch, else_: else_branch))
           end
 
           # Drop idx from alt
