@@ -269,7 +269,7 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
     try appendFmt(&out, allocator, "    }}\n\n", .{});
 
     // deploy
-    try appendFmt(&out, allocator, "    pub fn deploy(self: *{s}Contract, options: ?sdk.DeployOptions) ![]u8 {{\n", .{name});
+    try appendFmt(&out, allocator, "    pub fn deploy(self: *{s}Contract, options: sdk.DeployOptions) ![]u8 {{\n", .{name});
     try appendFmt(&out, allocator, "        return self.inner.deploy(null, null, options);\n", .{});
     try appendFmt(&out, allocator, "    }}\n\n", .{});
 

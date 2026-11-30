@@ -46,6 +46,18 @@
 // too, and a test asserts `init(.{count, owner})` yields the same locking
 // script as `RunarContract.init` with the same args in ABI order (and that a
 // different count changes it). Does NOT prove: init for other param types.
+//
+// F-0008 adds a test that calls the generated `deploy`. The wrapper declared
+// `options: ?sdk.DeployOptions` and forwarded it to `RunarContract.deploy`,
+// whose parameter is the non-optional `DeployOptions`; Zig does not coerce an
+// optional to its payload, and lazy analysis hid the error because nothing
+// ever referenced the generated `deploy`.
+// Proves: the generated `deploy` compiles against the real
+// `RunarContract.deploy`, broadcasts one tx through a MockProvider, returns a
+// 64-hex txid, and forwards `satoshis` (the 1000-sat amount is in the tx).
+// Does NOT prove: script validity of the deploy tx, forwarding of the other
+// DeployOptions fields, that the generated terminal / stateless / prepare /
+// finalize methods compile (still unreferenced here), or any other tier.
 const std = @import("std");
 const sdk = @import("runar-zig");
 
@@ -269,6 +281,48 @@ const TEST_BLOCK_STATEFUL =
     \\    const c = try other.getLockingScript();
     \\    defer allocator.free(c);
     \\    try testing.expect(!std.mem.eql(u8, a, c));
+    \\}
+    \\
+    \\test "F-0008: generated deploy(options) compiles and deploys via the SDK" {
+    \\    const allocator = testing.allocator;
+    \\    const raw = try std.Io.Dir.cwd().readFileAlloc(testing.io, VECTOR, allocator, .limited(8 * 1024 * 1024));
+    \\    defer allocator.free(raw);
+    \\    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, raw, .{});
+    \\    defer parsed.deinit();
+    \\    const v = parsed.value.object;
+    \\    const artifact_json = try std.json.Stringify.valueAlloc(allocator, v.get("artifact").?, .{});
+    \\    defer allocator.free(artifact_json);
+    \\    var artifact = try sdk.RunarArtifact.fromJson(allocator, artifact_json);
+    \\    defer artifact.deinit();
+    \\    const owner = v.get("constructorArgs").?.object.get("owner").?.string;
+    \\    const fu = v.get("fundingUtxo").?.object;
+    \\
+    \\    var prov = sdk.MockProvider.init(allocator, "testnet");
+    \\    defer prov.deinit();
+    \\    var signer = try sdk.LocalSigner.fromHex(v.get("privKeyHex").?.string);
+    \\    {
+    \\        const addr = try signer.signer().getAddress(allocator);
+    \\        defer allocator.free(addr);
+    \\        try prov.addUtxo(addr, .{
+    \\            .txid = fu.get("txid").?.string,
+    \\            .output_index = @intCast(fu.get("outputIndex").?.integer),
+    \\            .satoshis = fu.get("satoshis").?.integer,
+    \\            .script = fu.get("script").?.string,
+    \\        });
+    \\    }
+    \\
+    \\    var wrapper = try MergeCounterContract.init(allocator, &artifact, .{ .count = 7, .owner = owner });
+    \\    defer wrapper.deinit();
+    \\    wrapper.connect(prov.provider(), signer.signer());
+    \\
+    \\    const txid = try wrapper.deploy(.{ .satoshis = 1000 });
+    \\    defer allocator.free(txid);
+    \\    try testing.expectEqual(@as(usize, 64), txid.len);
+    \\    for (txid) |ch| try testing.expect(std.ascii.isHex(ch));
+    \\    const sent = prov.getBroadcastedTxs();
+    \\    try testing.expectEqual(@as(usize, 1), sent.len);
+    \\    // 1000 sat as 8-byte LE: the options reached the SDK deploy.
+    \\    try testing.expectEqual(@as(usize, 1), countOf(sent[0], "e803000000000000"));
     \\}
     \\
 ;
