@@ -104,12 +104,17 @@ fn canonicalAppend(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8
             // Byte-order puts U+E000 first; UTF-16 order puts U+1F600 first
             // because the high surrogate 0xD83D < 0xE000.
             const utf16_keys = try allocator.alloc([]u16, kvs.len);
+            // Only the first `transcoded` slots hold a real allocation; the
+            // rest are undefined until written, so a key that fails to
+            // transcode must not have the slots behind it freed (F-0009).
+            var transcoded: usize = 0;
             defer {
-                for (utf16_keys) |k| allocator.free(k);
+                for (utf16_keys[0..transcoded]) |k| allocator.free(k);
                 allocator.free(utf16_keys);
             }
             for (kvs, 0..) |kv, i| {
                 utf16_keys[i] = try std.unicode.utf8ToUtf16LeAlloc(allocator, kv.key);
+                transcoded = i + 1;
             }
             const indices = try allocator.alloc(usize, kvs.len);
             defer allocator.free(indices);
@@ -799,6 +804,53 @@ test "canonicalJson rejects duplicate object keys (audit D3)" {
     };
     const result = canonicalJson(testing.allocator, .{ .Object = &dup });
     try testing.expectError(error.DuplicateObjectKey, result);
+}
+
+// F-0009: object KEYS take a different path from string values — they are
+// transcoded to UTF-16 for sorting before anything is emitted. The key buffer
+// used to be allocated undefined and a `defer` freed EVERY slot, so a key that
+// failed to transcode made the defer free the never-written slots behind it
+// (segfault at 0xaaaa… in Debug, heap corruption in ReleaseFast).
+//
+// What these prove: a bad key at a position that leaves later slots (and, for
+// the OOM sweep, every slot in turn) unwritten is reported as an error, with
+// no invalid free and no leak under `testing.allocator`.
+// What they do not prove: anything about ReleaseFast builds, nor about
+// `signEnvelope`, which reaches this code but is not exercised here. Note a
+// lone-surrogate KEY reports `InvalidUtf8` (the transcoder's verdict), whereas
+// a lone-surrogate VALUE reports `LoneSurrogate`; both are rejections.
+test "canonicalJson rejects invalid UTF-8 in an object key without freeing unwritten slots (F-0009)" {
+    const kvs = [_]Value.KeyValue{
+        .{ .key = "ok", .value = .Null },
+        .{ .key = "\xFF", .value = .Null },
+        .{ .key = "later", .value = .Null },
+    };
+    const out = canonicalJson(testing.allocator, .{ .Object = &kvs });
+    try testing.expectError(error.InvalidUtf8, out);
+}
+
+test "canonicalJson rejects a lone surrogate in an object key without freeing unwritten slots (F-0009)" {
+    const kvs = [_]Value.KeyValue{
+        .{ .key = "ok", .value = .Null },
+        .{ .key = "\xED\xA0\x80", .value = .Null },
+        .{ .key = "later", .value = .Null },
+    };
+    const out = canonicalJson(testing.allocator, .{ .Object = &kvs });
+    try testing.expectError(error.InvalidUtf8, out);
+}
+
+fn f0009CanonicalObject(allocator: std.mem.Allocator) !void {
+    const kvs = [_]Value.KeyValue{
+        .{ .key = "b", .value = .{ .Int = 1 } },
+        .{ .key = "a", .value = .{ .String = "x" } },
+        .{ .key = "c", .value = .Null },
+    };
+    const out = try canonicalJson(allocator, .{ .Object = &kvs });
+    allocator.free(out);
+}
+
+test "canonicalJson survives OOM at every allocation while transcoding object keys (F-0009)" {
+    try testing.checkAllAllocationFailures(testing.allocator, f0009CanonicalObject, .{});
 }
 
 test "canonicalJson rejects lone surrogate in string (audit D6)" {
