@@ -2420,6 +2420,9 @@ fn rabin_private_callee<'a>(expr: &'a Expression, private: &HashMap<String, &Met
                 Expression::Identifier { name, .. } if name == "this" => Some(property.as_str()),
                 _ => None,
             },
+            // F-0025: ANF lowering resolves a bare `f(...)` naming a private
+            // method to that method, so a bare site is a call site too.
+            Expression::Identifier { name, .. } => Some(name.as_str()),
             _ => None,
         };
         if let Some(n) = name {

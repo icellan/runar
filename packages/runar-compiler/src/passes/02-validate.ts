@@ -2166,6 +2166,9 @@ function checkRabinPubKeyProvenance(ctx: ValidationContext): void {
     let name: string | undefined;
     if (c.kind === 'property_access') name = c.property;
     else if (c.kind === 'member_expr' && c.object.kind === 'identifier' && c.object.name === 'this') name = c.property;
+    // F-0025: ANF lowering resolves a bare `f(...)` naming a private method to
+    // that method, so a bare site is a call site like `this.f(...)`.
+    else if (c.kind === 'identifier') name = c.name;
     return name !== undefined && privateMethods.has(name) ? name : undefined;
   };
 

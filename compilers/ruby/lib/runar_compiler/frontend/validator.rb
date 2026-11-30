@@ -975,6 +975,10 @@ module RunarCompiler
             c.property
           elsif c.is_a?(MemberExpr) && c.object.is_a?(Identifier) && c.object.name == "this"
             c.property
+          elsif c.is_a?(Identifier)
+            # F-0025: ANF lowering resolves a bare `f(...)` naming a private
+            # method to that method, so a bare site is a call site too.
+            c.name
           end
         !name.nil? && private_methods.key?(name) ? name : nil
       end

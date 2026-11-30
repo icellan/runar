@@ -522,6 +522,10 @@ public final class Validate {
                 && me.object() instanceof Identifier obj
                 && "this".equals(obj.name())) {
                 name = me.property();
+            } else if (c.callee() instanceof Identifier id) {
+                // F-0025: ANF lowering resolves a bare `f(...)` naming a private
+                // method to that method, so a bare site is a call site too.
+                name = id.name();
             }
             return name != null && privateMethods.containsKey(name) ? name : null;
         }

@@ -2174,6 +2174,10 @@ func (ctx *validationContext) checkRabinPubKeyProvenance() {
 			if id, ok := c.Object.(Identifier); ok && id.Name == "this" {
 				name = c.Property
 			}
+		case Identifier:
+			// F-0025: ANF lowering resolves a bare `f(...)` naming a private
+			// method to that method, so a bare site is a call site too.
+			name = c.Name
 		}
 		if _, ok := private[name]; name == "" || !ok {
 			return "", nil, false

@@ -2069,6 +2069,10 @@ def _check_rabin_pubkey_provenance(ctx: "_ValidationContext") -> None:
             name = c.property
         elif isinstance(c, MemberExpr) and isinstance(c.object, Identifier) and c.object.name == "this":
             name = c.property
+        elif isinstance(c, Identifier):
+            # F-0025: ANF lowering resolves a bare `f(...)` naming a private
+            # method to that method, so a bare site is a call site too.
+            name = c.name
         return name if name is not None and name in private_methods else None
 
     call_sites: dict[str, list[tuple[list[Expression], _RabinScope]]] = {
