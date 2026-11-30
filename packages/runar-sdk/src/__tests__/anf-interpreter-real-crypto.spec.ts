@@ -287,6 +287,126 @@ describe('ANF interpreter — executeOnChainAuthoritative', () => {
     });
   });
 
+  // F-0004: crypto that lives in a PRIVATE helper.
+  //
+  // A private method is a `method_call` in the ANF and the interpreter recurses
+  // into its body. That recursion used to drop the strict context, and with it
+  // `realCrypto`, so a helper's checkSig / checkPreimage fell back to the mock
+  // and returned true: on-chain mode accepted a spend authenticated by the
+  // wrong key.
+  //
+  // The attack input is not a corrupted blob: it is a well-formed, strict-DER,
+  // low-S signature over the CORRECT sighash, made with a key other than the
+  // one the contract is locked to. Only real ECDSA against `this.pk` rejects it.
+  //
+  // Proves: executeOnChainAuthoritative runs real checkSig and real
+  // checkPreimage inside a private helper. Does NOT prove the helper path for
+  // checkMultiSig (same evalCall argument, not separately exercised), nor
+  // anything about the other six SDK tiers' interpreters.
+  describe('crypto inside a private helper (F-0004)', () => {
+    function makeHelperAuthANF(): ANFProgram {
+      // private auth(sig): boolean { return checkSig(sig, this.pk); }
+      // public unlock(sig) { assert(this.auth(sig)); }
+      return {
+        contractName: 'HelperAuth',
+        properties: [{ name: 'pk', type: 'PubKey', readonly: true }],
+        methods: [
+          {
+            name: 'auth',
+            params: [{ name: 'sig', type: 'Sig' }],
+            body: [
+              { name: 't0', value: { kind: 'load_param', name: 'sig' } },
+              { name: 't1', value: { kind: 'load_prop', name: 'pk' } },
+              { name: 't2', value: { kind: 'call', func: 'checkSig', args: ['t0', 't1'] } },
+            ],
+            isPublic: false,
+          },
+          {
+            name: 'unlock',
+            params: [{ name: 'sig', type: 'Sig' }],
+            body: [
+              { name: 't0', value: { kind: 'load_param', name: 'sig' } },
+              { name: 't1', value: { kind: 'load_const', value: '@this' } },
+              { name: 't2', value: { kind: 'method_call', object: 't1', method: 'auth', args: ['t0'] } },
+              { name: 't3', value: { kind: 'assert', value: 't2' } },
+            ],
+            isPublic: true,
+          },
+        ],
+      };
+    }
+
+    function makeHelperPreimageANF(): ANFProgram {
+      // private pre(p): boolean { return checkPreimage(p); }
+      // public unlock(preimage) { assert(this.pre(preimage)); }
+      return {
+        contractName: 'HelperPreimage',
+        properties: [],
+        methods: [
+          {
+            name: 'pre',
+            params: [{ name: 'p', type: 'SigHashPreimage' }],
+            body: [
+              { name: 't0', value: { kind: 'load_param', name: 'p' } },
+              { name: 't1', value: { kind: 'call', func: 'checkPreimage', args: ['t0'] } },
+            ],
+            isPublic: false,
+          },
+          {
+            name: 'unlock',
+            params: [{ name: 'preimage', type: 'SigHashPreimage' }],
+            body: [
+              { name: 't0', value: { kind: 'load_param', name: 'preimage' } },
+              { name: 't1', value: { kind: 'load_const', value: '@this' } },
+              { name: 't2', value: { kind: 'method_call', object: 't1', method: 'pre', args: ['t0'] } },
+              { name: 't3', value: { kind: 'assert', value: 't2' } },
+            ],
+            isPublic: true,
+          },
+        ],
+      };
+    }
+
+    const anf = makeHelperAuthANF();
+    const wrongKeySigHex = (() => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { sign: ecdsaSignRaw } = require('@bsv/sdk/primitives/ECDSA');
+      const { BigNumber } = require('@bsv/sdk');
+      const attacker = PrivateKey.fromHex('11'.repeat(32));
+      const sig = ecdsaSignRaw(new BigNumber(sighash), attacker, true);
+      return (sig.toDER('hex') as string) + '41';
+    })();
+
+    it('control: the right key passes through the helper', () => {
+      expect(() => executeOnChainAuthoritative(
+        anf, 'unlock', {}, { sig: sigDerHex }, [pubHex], { sighash: sighashHex },
+      )).not.toThrow();
+    });
+
+    it('aborts under NULLFAIL when the helper checkSig gets a signature by a different key', () => {
+      expect(() => executeOnChainAuthoritative(
+        anf, 'unlock', {}, { sig: wrongKeySigHex }, [pubHex], { sighash: sighashHex },
+      )).toThrow(NULLFAIL_ABORT);
+    });
+
+    it('throws AssertionFailureError when the helper checkPreimage gets a preimage of another sighash', () => {
+      const preAnf = makeHelperPreimageANF();
+      const preimageHex = 'deadbeefcafebabef00d1234567890abcdef1234';
+      const matching = Hash.hash256(Utils.toArray(preimageHex, 'hex'));
+      // control: the matching sighash passes
+      expect(() => executeOnChainAuthoritative(
+        preAnf, 'unlock', {}, { preimage: preimageHex }, [], { sighash: matching },
+      )).not.toThrow();
+      expect(() => executeOnChainAuthoritative(
+        preAnf, 'unlock', {}, { preimage: preimageHex }, [], { sighash: sighashHex },
+      )).toThrow(AssertionFailureError);
+    });
+
+    it('plain strict mode still mocks a helper checkSig', () => {
+      expect(() => executeStrict(anf, 'unlock', {}, { sig: wrongKeySigHex }, [pubHex])).not.toThrow();
+    });
+  });
+
   // Mode parity: lenient + strict still mock crypto.
   describe('lenient + strict modes still mock crypto (no regression)', () => {
     const anf = makeP2PKHGuardANF();

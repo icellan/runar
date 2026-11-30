@@ -542,6 +542,10 @@ function evalValue(
 ): unknown {
   switch (value.kind) {
     case 'load_param':
+      // F-0004: a private helper's parameter slot holds the caller's stack
+      // item, so its raw bytes (seeded under the param name by evalMethodCall)
+      // follow the load. A public method's params have no entry: this clears.
+      aliasScriptBytes(scriptBytes, value.name, bindingName);
       return env[value.name];
 
     case 'load_prop':
@@ -658,6 +662,10 @@ function evalValue(
         rawOutputs,
         outputs,
         anf,
+        strict,
+        value.args,
+        bindingName,
+        scriptBytes,
       );
 
     case 'if': {
@@ -1517,6 +1525,10 @@ function evalMethodCall(
   rawOutputs: RawOutputEntry[],
   outputs: OrderedOutputEntry[],
   anf?: ANFProgram,
+  strict: StrictCtx | null = null,
+  argNames: string[] = [],
+  bindingName = '',
+  callerScriptBytes: Record<string, number[]> = {},
 ): unknown {
   // Private method calls appear in the ANF with their bodies available
   // in anf.methods. Execute the method body to compute its return value.
@@ -1543,9 +1555,34 @@ function evalMethodCall(
         methodEnv[method.params[i]!.name] = args[i];
       }
 
+      // F-0004: the helper has its own binding-name scope (`t0`, `t1`, ...),
+      // so it gets its own stack-bytes map, never the caller's. The raw bytes
+      // of each argument cross the boundary under the parameter's name.
+      const methodScriptBytes: Record<string, number[]> = {};
+      for (let i = 0; i < method.params.length && i < argNames.length; i++) {
+        const bytes = callerScriptBytes[argNames[i]!];
+        if (bytes !== undefined) methodScriptBytes[method.params[i]!.name] = bytes;
+      }
+
       // Execute the method body — pass real stateDelta so update_prop
-      // mutations in private methods are captured
-      evalBindings(method.body, methodEnv, stateDelta, dataOutputs, rawOutputs, outputs, anf);
+      // mutations in private methods are captured. F-0004: the helper runs
+      // under the CALLER's mode. Dropping `strict` here ran every helper
+      // lenient: its asserts were skipped and, with `realCrypto` gone, its
+      // checkSig / checkMultiSig / checkPreimage returned the mock `true`.
+      evalBindings(
+        method.body, methodEnv, stateDelta, dataOutputs, rawOutputs, outputs, anf, strict, methodScriptBytes,
+      );
+
+      // The call's value IS the helper's last binding: carry its raw bytes out
+      // (or clear a stale entry under the caller's binding name).
+      const returnBytes = method.body.length > 0
+        ? methodScriptBytes[method.body[method.body.length - 1]!.name]
+        : undefined;
+      if (returnBytes !== undefined) {
+        callerScriptBytes[bindingName] = returnBytes;
+      } else {
+        delete callerScriptBytes[bindingName];
+      }
 
       // Propagate property changes back to the caller's env
       for (const prop of anf.properties) {
