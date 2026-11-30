@@ -22,6 +22,7 @@
 
 require 'digest'
 require 'openssl'
+require 'securerandom'
 
 module Runar
   module SLHDSA
@@ -573,7 +574,9 @@ module Runar
     # Top-level: keygen / sign / verify (FIPS 205 Sections 9-10)
     # --------------------------------------------------------------------
 
-    # Generate a keypair. seed_hex must be exactly 3*n bytes (SK.seed || SK.prf || PK.seed).
+    # Generate a keypair. seed_hex, when given, must be exactly 3*n bytes
+    # (SK.seed || SK.prf || PK.seed) and must itself be secret and uniformly
+    # random. With no seed the 3*n bytes come from SecureRandom.
     # Returns { sk: hex (4*n bytes), pk: hex (2*n bytes) }.
     def self.keygen(params, seed_hex = nil)
       n = params[:n]
@@ -584,15 +587,7 @@ module Runar
 
             decoded
           else
-            # Deterministic fallback: hash a fixed label and extend.
-            buf = String.new.b
-            h = Digest::SHA256.digest('slh-dsa-default-seed-for-keygen')
-            while buf.bytesize < 3 * n
-              block = Digest::SHA256.digest(h + [buf.bytesize].pack('N'))
-              take = [32, 3 * n - buf.bytesize].min
-              buf << block.byteslice(0, take)
-            end
-            buf
+            SecureRandom.bytes(3 * n)
           end
 
       sk_seed = s.byteslice(0, n)

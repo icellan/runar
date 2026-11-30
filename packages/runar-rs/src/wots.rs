@@ -10,6 +10,8 @@
 //! Signature: 67 x 32 bytes = 2,144 bytes.
 //! Public key: 64 bytes (pubSeed(32) || pkRoot(32)).
 
+use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::{Digest, Sha256};
 
 const WOTS_W: usize = 16;
@@ -85,19 +87,20 @@ fn wots_all_digits(msg_hash: &[u8]) -> Vec<usize> {
 
 /// Generates a WOTS+ keypair.
 ///
-/// If `seed` is `None`, random keys are generated using SHA-256 of the
-/// current time (sufficient for testing; real applications should use a
-/// proper CSPRNG). If `pub_seed` is `None`, a random one is derived.
+/// If `seed` is `None`, the 67 secret key elements are drawn independently
+/// from the operating system CSPRNG. If `pub_seed` is `None`, it is drawn
+/// from the same CSPRNG. A caller-supplied `seed` derives the secret key
+/// deterministically and must itself be 32 secret, uniformly random bytes.
+///
+/// Panics if the operating system cannot supply randomness; there is no
+/// weaker fallback.
 pub fn wots_keygen(seed: Option<&[u8]>, pub_seed: Option<&[u8]>) -> WotsKeyPair {
     let ps: Vec<u8> = match pub_seed {
         Some(s) => s.to_vec(),
         None => {
-            // Derive a pseudo-random pub_seed from system time
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            let time_bytes = now.as_nanos().to_le_bytes();
-            Sha256::digest(&time_bytes).to_vec()
+            let mut buf = vec![0u8; WOTS_N];
+            OsRng.fill_bytes(&mut buf);
+            buf
         }
     };
 
@@ -113,15 +116,9 @@ pub fn wots_keygen(seed: Option<&[u8]>, pub_seed: Option<&[u8]>) -> WotsKeyPair 
             let h = Sha256::digest(&buf);
             sk.push(h.to_vec());
         } else {
-            // Derive pseudo-random sk from system time + index
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            let mut buf = Vec::with_capacity(24);
-            buf.extend_from_slice(&now.as_nanos().to_le_bytes());
-            buf.extend_from_slice(&(i as u64).to_le_bytes());
-            let h = Sha256::digest(&buf);
-            sk.push(h.to_vec());
+            let mut element = vec![0u8; WOTS_N];
+            OsRng.fill_bytes(&mut element);
+            sk.push(element);
         }
     }
 
@@ -300,5 +297,104 @@ mod tests {
         assert_eq!(kp.sk.len(), 67);
         assert_eq!(kp.pk.len(), 64);
         assert_eq!(kp.pub_seed.len(), 32);
+    }
+
+    /// F-0002: the wall-clock key-recovery attack against a seedless keygen.
+    ///
+    /// The attacker holds only public data: the victim's public key (whose
+    /// first 32 bytes are `pub_seed`), one honest signature, and a bound on
+    /// when the key was created. The pre-fix `wots_keygen(None, None)` set
+    /// `pub_seed = SHA-256(nanos as u128 LE)` and
+    /// `sk[i] = SHA-256(nanos as u128 LE || i as u64 LE)`, so the attacker
+    /// finds the timestamp from `pub_seed`, walks the clock forward to
+    /// recover all 67 secret elements (checking each candidate against the
+    /// honest signature), and signs a message the victim never signed.
+    ///
+    /// PROVES: a seedless key is not derived from the wall clock by that
+    /// derivation, so this attack recovers nothing and forges nothing.
+    ///
+    /// DOES NOT PROVE: that the replacement source is cryptographically
+    /// strong (no test can; that rests on `OsRng`), nor that no OTHER
+    /// low-entropy derivation is in use. The scan is capped at
+    /// `SCAN_NANOS` past the pre-call clock reading to keep the passing
+    /// run fast; the pre-fix code read the clock at function entry, well
+    /// inside that cap.
+    #[test]
+    fn test_seedless_keygen_resists_wall_clock_key_recovery() {
+        const SCAN_NANOS: u128 = 200_000;
+        // Per-element clock walk. Only reached once the timestamp has been
+        // recovered, so its size costs nothing on a passing run. Measured
+        // gaps between the pre-fix clock reads were 13-360 microseconds.
+        const ELEMENT_SCAN_NANOS: u128 = 2_000_000;
+
+        fn now_nanos() -> u128 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        }
+
+        // --- victim ---
+        let before = now_nanos();
+        let victim = wots_keygen(None, None);
+        let honest_msg = b"victim spends output 0";
+        let honest_sig = wots_sign(honest_msg, &victim.sk, &victim.pub_seed);
+        let pk = victim.pk.clone();
+        drop(victim); // the attacker never sees victim.sk
+
+        // --- attacker: pk + one signature + a creation-time bound ---
+        let pub_seed = &pk[..WOTS_N];
+        let t0 = (before..before + SCAN_NANOS)
+            .find(|t| Sha256::digest(t.to_le_bytes())[..] == *pub_seed);
+
+        let forged = t0.and_then(|t0| {
+            let digits = wots_all_digits(&Sha256::digest(honest_msg));
+            let mut t = t0;
+            let mut sk: Vec<Vec<u8>> = Vec::with_capacity(WOTS_LEN);
+            for i in 0..WOTS_LEN {
+                let sig_i = &honest_sig[i * WOTS_N..(i + 1) * WOTS_N];
+                let found = (t..t + ELEMENT_SCAN_NANOS).find_map(|c| {
+                    let mut buf = Vec::with_capacity(24);
+                    buf.extend_from_slice(&c.to_le_bytes());
+                    buf.extend_from_slice(&(i as u64).to_le_bytes());
+                    let cand = Sha256::digest(&buf).to_vec();
+                    (wots_chain(&cand, 0, digits[i], pub_seed, i) == sig_i).then_some((c, cand))
+                })?;
+                t = found.0;
+                sk.push(found.1);
+            }
+            let forged_msg = b"attacker spends output 0";
+            let forged_sig = wots_sign(forged_msg, &sk, pub_seed);
+            wots_verify_impl(forged_msg, &forged_sig, &pk).then_some(forged_sig)
+        });
+
+        assert!(
+            forged.is_none(),
+            "secret key recovered from pk + one signature; forged signature verifies"
+        );
+        assert!(
+            t0.is_none(),
+            "pub_seed is SHA-256 of the wall clock: creation time recovered from the public key"
+        );
+    }
+
+    /// F-0002: seedless keys are independent draws. Secondary to the attack
+    /// test above: distinctness alone also held for the wall-clock
+    /// derivation, so this guards only against a constant fallback.
+    #[test]
+    fn test_seedless_keygen_distinct_keys() {
+        let a = wots_keygen(None, None);
+        let b = wots_keygen(None, None);
+        assert_ne!(a.pub_seed, b.pub_seed);
+        assert_ne!(a.sk, b.sk);
+        // A caller-supplied seed with no pub_seed still gets a random pub_seed
+        // and still derives sk deterministically from the seed.
+        let seed = [0x11_u8; 32];
+        let c = wots_keygen(Some(&seed), None);
+        let d = wots_keygen(Some(&seed), None);
+        assert_eq!(c.sk, d.sk);
+        assert_ne!(c.pub_seed, d.pub_seed);
+        // Elements within one key are independent too.
+        assert_ne!(a.sk[0], a.sk[1]);
     }
 }

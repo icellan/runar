@@ -7,6 +7,8 @@
 //! Based on FIPS 205 (Stateless Hash-Based Digital Signature Standard).
 //! Only the SHA2 instantiation (not SHAKE) is implemented.
 
+use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::{Digest, Sha256};
 
 // ---------------------------------------------------------------------------
@@ -804,23 +806,16 @@ pub struct SlhKeyPair {
 /// Generate an SLH-DSA key pair.
 ///
 /// If `seed` is provided it must be exactly 3*n bytes (SK.seed || SK.prf || PK.seed).
-/// If `None`, a deterministic fallback seed is used (tests should always provide a seed).
+/// If `None`, the 3*n seed bytes are drawn from the operating system CSPRNG;
+/// the call panics if the system cannot supply randomness (there is no weaker
+/// fallback). A caller-supplied seed must itself be secret and uniformly random.
 pub fn slh_keygen(params: &SlhParams, seed: Option<&[u8]>) -> SlhKeyPair {
     let n = params.n;
     let s = match seed {
         Some(s) => s.to_vec(),
         None => {
-            // Deterministic fallback: hash a fixed string and extend
-            let mut result = Vec::with_capacity(3 * n);
-            let h = sha256_hash(b"slh-dsa-default-seed-for-keygen");
-            while result.len() < 3 * n {
-                let mut input = Vec::new();
-                input.extend_from_slice(&h);
-                input.extend_from_slice(&(result.len() as u32).to_be_bytes());
-                let block = sha256_hash(&input);
-                let take = std::cmp::min(32, 3 * n - result.len());
-                result.extend_from_slice(&block[..take]);
-            }
+            let mut result = vec![0u8; 3 * n];
+            OsRng.fill_bytes(&mut result);
             result
         }
     };
@@ -1108,6 +1103,52 @@ mod tests {
 
         // Tampered message should fail
         assert!(!slh_verify(params, b"tampered", &sig, &kp.pk));
+    }
+
+    /// F-0002: `slh_keygen(params, None)` used to expand the public label
+    /// "slh-dsa-default-seed-for-keygen" into SK.seed || SK.prf || PK.seed,
+    /// so every caller on every machine got the same keypair and anyone
+    /// could recompute the secret key.
+    ///
+    /// The attacker here does exactly that: rebuilds the label-derived
+    /// secret key and signs. The forgery must not verify under a seedless
+    /// victim key.
+    ///
+    /// PROVES: a seedless key is not the label-derived key, and two seedless
+    /// keys differ. DOES NOT PROVE: the quality of the entropy source (that
+    /// rests on `OsRng`), and covers SLH-DSA-SHA2-128f only (the seed path
+    /// is shared by all parameter sets; the others are just slow).
+    #[test]
+    fn test_seedless_keygen_is_not_the_public_label_key() {
+        let params = &SLH_SHA2_128F;
+        let n = params.n;
+
+        let victim = slh_keygen(params, None);
+
+        // Attacker: the pre-fix "default seed", computable by anyone.
+        let h = sha256_hash(b"slh-dsa-default-seed-for-keygen");
+        let mut label_seed = Vec::with_capacity(3 * n);
+        while label_seed.len() < 3 * n {
+            let mut input = Vec::new();
+            input.extend_from_slice(&h);
+            input.extend_from_slice(&(label_seed.len() as u32).to_be_bytes());
+            let block = sha256_hash(&input);
+            let take = std::cmp::min(32, 3 * n - label_seed.len());
+            label_seed.extend_from_slice(&block[..take]);
+        }
+        let attacker = slh_keygen(params, Some(&label_seed));
+
+        let msg = b"attacker spends the victim's output";
+        let forged = slh_sign(params, msg, &attacker.sk);
+        assert!(
+            !slh_verify(params, msg, &forged, &victim.pk),
+            "signature made with the public-label secret key verifies under a seedless key"
+        );
+        assert_ne!(victim.sk, attacker.sk);
+
+        let other = slh_keygen(params, None);
+        assert_ne!(victim.sk, other.sk, "two seedless keygens returned the same secret key");
+        assert_ne!(victim.pk, other.pk);
     }
 
     #[test]
