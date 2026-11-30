@@ -607,8 +607,13 @@ const LoopTask = struct {
                     // Iteration `n` binds `start + n*step` (issue #121). Zero-start
                     // counting-up loops (start=0, step=1) reduce to `n`, preserving the
                     // historical byte-for-byte lowering.
-                    const iter_val: i64 = fl.start + @as(i64, @intCast(n)) * fl.step;
-                    try self.emitPushInt(iter_val);
+                    // F-0024: summed in i128. `start` is an i64 at either
+                    // extreme of its range on the `--ir` path, so the i64 sum
+                    // overflowed (an abort in safe builds, undefined behaviour
+                    // in ReleaseFast). A value outside i64 takes the
+                    // arbitrary-precision push, matching the Go tier's bytes.
+                    const iter_val: i128 = @as(i128, fl.start) + @as(i128, n) * fl.step;
+                    try self.emitPushConstInteger(iter_val);
                     try self.stack.push(self.allocator, fl.var_name);
                     self.trackDepth();
 

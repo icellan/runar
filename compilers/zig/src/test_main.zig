@@ -139,6 +139,8 @@ test {
     _ = @import("tests/n098_bytestring_satoshis.zig");
     _ = @import("tests/n005_assert_then_asm.zig");
     _ = @import("tests/f0003_asm_arity_narrowing.zig");
+    _ = @import("tests/f0024_loop_iter_overflow.zig");
+    _ = @import("tests/f0024_ir_union_guards.zig");
     _ = @import("tests/n064_rebind_fold.zig");
     _ = @import("tests/n065_reserved_names.zig");
     _ = @import("tests/n151_raw_script_spans.zig");
