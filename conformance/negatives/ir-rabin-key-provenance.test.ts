@@ -38,6 +38,25 @@ import { isCiEnv } from '../env.js';
  * spender-controlled stack slot. They do NOT prove that an undeclared
  * `load_prop` is refused where no verifyRabinSig key depends on it, nor that a
  * DECLARED mutable property cannot be shadowed by a same-named binding.
+ *
+ * F-0018: the provenance rule reads the key at `args[3]`, and the emitter
+ * consumes the TOP FOUR stack items. A five-argument call
+ * `[dummy, msg, sig, 0, n]` therefore shows the rule a trusted literal while
+ * the script verifies against the spender's `n` (n = 1, sig = 0 forges any
+ * message). The `SURPLUS` cases prove every tier refuses that call, at top
+ * level and inside an if-arm, as an arity violation and without crashing.
+ * They do NOT prove that the tiers word the refusal identically past "it
+ * takes" (Rust appends "exactly"), or the three-argument case.
+ *
+ * F-0018 (revision): the same outcome is reachable with a provenance-clean
+ * FOUR-argument verifyRabinSig, if an earlier builtin call carries a surplus
+ * argument its emitter does not consume. The stack model then runs one item
+ * short of the real stack and every later pick lands one slot off; with the
+ * key loaded before that call and a spender value right after it, the
+ * modulus roll lands on the spender's value. `SURPLUS_ELSEWHERE` proves every
+ * tier refuses `ecPointX(x0, x1)` and `ecNegate(x0, x1)` in that position.
+ * It does NOT prove arity is enforced for every builtin in every tier (two
+ * names are sampled), nor that the Zig script it replaces was spendable.
  */
 
 const RABIN_PUBKEY =
@@ -373,6 +392,85 @@ const CASES: Case[] = [
   },
 ];
 
+/**
+ * F-0018: `verifyRabinSig(dummy, msg, sig, 0, n)`. `args[3]` is the integer
+ * literal 0 (trusted, and it lands in the padding slot); `args[4]` is the
+ * public parameter `n`, which is what the emitted script pops as the modulus.
+ */
+const surplusKeyArg = (ir: Ir): Method => {
+  const settle = method(ir, 'settle');
+  settle.params.push({ name: 'n', type: 'RabinPubKey' });
+  binding(settle, 't4').value = { kind: 'load_const', value: 0 };
+  const at = settle.body.findIndex((b) => b.name === 't6');
+  settle.body.splice(at, 0, { name: 'atk', value: { kind: 'load_param', name: 'n' } });
+  binding(settle, 't6').value.args = ['t5', 'msg', 't3', 't4', 'atk'];
+  return settle;
+};
+
+const SURPLUS: Array<{ name: string; ir: Ir; binding: string }> = [
+  {
+    name: 'surplus-fifth-arg-is-spender-key',
+    ir: mutate(ORACLE, (ir) => {
+      surplusKeyArg(ir);
+    }),
+    binding: 't6',
+  },
+  {
+    // The same call, one level down: the rule must see into an if-arm.
+    name: 'surplus-fifth-arg-is-spender-key-in-if-arm',
+    ir: mutate(ORACLE, (ir) => {
+      const settle = surplusKeyArg(ir);
+      const at = settle.body.findIndex((b) => b.name === 't6');
+      const call = settle.body[at]!.value;
+      settle.body.splice(at, 1, { name: 'c0', value: { kind: 'load_const', value: true } }, {
+        name: 't6',
+        value: {
+          kind: 'if',
+          cond: 'c0',
+          then: [{ name: 't6i', value: call }],
+          else: [{ name: 't6e', value: { kind: 'load_const', value: false } }],
+        },
+      });
+    }),
+    binding: 't6i',
+  },
+];
+/**
+ * F-0018 (revision): `verifyRabinSig(msg, rabinSig, padding, oraclePubKey)` is
+ * untouched and provenance-clean. What changes is in front of it: the key is
+ * loaded first, the spender's `n` right after it, and then `func(x0, x1)`, a
+ * one-argument builtin given two. A lowerer that pushes both and lets the
+ * emitter consume one leaves `x0` on the real stack under the result, so the
+ * roll meant for the key reaches `atk` instead.
+ */
+const surplusElsewhere = (func: string): Ir =>
+  mutate(ORACLE, (ir) => {
+    const settle = method(ir, 'settle');
+    settle.params.push({ name: 'n', type: 'RabinPubKey' });
+    const key = settle.body.splice(
+      settle.body.findIndex((b) => b.name === 't5'),
+      1,
+    )[0]!;
+    settle.body.unshift(
+      key,
+      { name: 'atk', value: { kind: 'load_param', name: 'n' } },
+      { name: 'x0', value: { kind: 'load_const', value: 'aa' } },
+      { name: 'x1', value: { kind: 'load_const', value: 'bb' } },
+      { name: 'x2', value: { kind: 'call', func, args: ['x0', 'x1'] } },
+    );
+  });
+
+const SURPLUS_ELSEWHERE = ['ecPointX', 'ecNegate'].map((func) => ({
+  name: `surplus-arg-on-${func}-before-clean-rabin-call`,
+  func,
+  ir: surplusElsewhere(func),
+}));
+const elsewhereError = (func: string) =>
+  `IR validation: method settle binding x2 calls ${func}() with 2 argument(s); it takes `;
+
+const surplusError = (b: string) =>
+  `IR validation: method settle binding ${b} calls verifyRabinSig() with 5 argument(s); it takes `;
+
 const DIR = mkdtempSync(join(tmpdir(), 'n205-ir-rabin-key-'));
 const write = (name: string, ir: unknown): string => {
   const p = join(DIR, `${name}.ir.json`);
@@ -452,6 +550,63 @@ describe('N-205 (b): --ir verifyRabinSig key provenance (all 7 tiers)', () => {
         expect(status, `${tier.id} accepted ${c.name} (emitted "${out.slice(0, 80)}")`).not.toBe(0);
         expect(diag).not.toMatch(/panic|Traceback|Exception in thread|stack backtrace/);
         expect(diag).toContain(c.error);
+      });
+    }
+  }
+
+  for (const c of SURPLUS) {
+    it(`ts refuses ${c.name} as an arity violation (F-0018)`, () => {
+      let message = '<accepted>';
+      try {
+        tsHex(c.ir);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).toBe(`${surplusError(c.binding)}4`);
+    });
+  }
+
+  for (const tier of available) {
+    for (const c of SURPLUS) {
+      it(`${tier.id} refuses ${c.name} as an arity violation, without crashing (F-0018)`, () => {
+        const { status, out, diag } = runIr(tier, write(c.name, c.ir));
+        expect(status, `${tier.id} accepted ${c.name} (emitted "${out.slice(0, 80)}")`).not.toBe(0);
+        expect(diag).not.toMatch(/panic|Traceback|Exception in thread|stack backtrace/);
+        // Rust words the tail "exactly 4"; the other six "4".
+        expect(diag).toMatch(new RegExp(`${surplusError(c.binding).replace(/[()]/g, '\\$&')}(exactly )?4\\b`));
+      });
+    }
+  }
+
+  it('the surplus-elsewhere cases leave verifyRabinSig a clean four-argument call on the property (F-0018)', () => {
+    for (const c of SURPLUS_ELSEWHERE) {
+      const settle = method(c.ir, 'settle');
+      expect(binding(settle, 't6').value).toEqual(binding(method(ORACLE, 'settle'), 't6').value);
+      expect(binding(settle, 't5').value).toEqual({ kind: 'load_prop', name: 'oraclePubKey' });
+      expect(settle.body.slice(0, 2).map((b) => b.name)).toEqual(['t5', 'atk']);
+    }
+  });
+
+  for (const c of SURPLUS_ELSEWHERE) {
+    it(`ts refuses ${c.name} as an arity violation (F-0018)`, () => {
+      let message = '<accepted>';
+      try {
+        tsHex(c.ir);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).toBe(`${elsewhereError(c.func)}1`);
+    });
+  }
+
+  for (const tier of available) {
+    for (const c of SURPLUS_ELSEWHERE) {
+      it(`${tier.id} refuses ${c.name} as an arity violation, without crashing (F-0018)`, () => {
+        const { status, out, diag } = runIr(tier, write(c.name, c.ir));
+        expect(status, `${tier.id} accepted ${c.name} (emitted "${out.slice(0, 80)}")`).not.toBe(0);
+        expect(diag).not.toMatch(/panic|Traceback|Exception in thread|stack backtrace/);
+        // Rust words the tail "exactly 1"; the other six "1".
+        expect(diag).toMatch(new RegExp(`${elsewhereError(c.func).replace(/[()]/g, '\\$&')}(exactly )?1\\b`));
       });
     }
   }

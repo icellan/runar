@@ -5,6 +5,7 @@ test {
     _ = @import("ir/unknown_anf_kind_test.zig");
     _ = @import("ir/json_size_guard_test.zig");
     _ = @import("ir/n113_ir_trust_boundary_test.zig");
+    _ = @import("ir/f0018_builtin_arity_test.zig");
     _ = @import("ir/n069_required_fields_test.zig");
     _ = @import("ir/f038_parent_class_sighash_test.zig");
     _ = @import("ir/n071_terminal_assert_test.zig");

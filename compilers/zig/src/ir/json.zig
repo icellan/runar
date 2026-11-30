@@ -11,6 +11,7 @@ const reserved_names = @import("../passes/reserved_names.zig");
 const sighash_directive = @import("../frontend/sighash_directive.zig");
 const stateful_scaffold = @import("stateful_scaffold.zig");
 const synthetic_array_chain = @import("synthetic_array_chain.zig");
+const builtin_arity = @import("builtin_arity.zig");
 const rabin_key_provenance = @import("rabin_key_provenance.zig");
 const preimage_rules = @import("preimage_rules.zig");
 const continuation_rules = @import("continuation_rules.zig");
@@ -92,6 +93,9 @@ const ParseError = error{
     // leaves that are not one expansion). Message in lastDiagnostic().
     SyntheticArrayChainMalformed,
     RabinKeyProvenance,
+    // F-0018: a builtin call whose argument count the builtin does not take
+    // (the peers' loader arity table). Message in lastDiagnostic().
+    BuiltinArityMismatch,
     PreimageRuleViolation,
     // D18: a stateful public method writes state behind raw outputs only.
     // Message in lastDiagnostic().
@@ -438,6 +442,14 @@ fn parseProgram(allocator: std.mem.Allocator, root: std.json.Value) !types.ANFPr
 
     // N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
     try checkReservedIrNames(properties, method_list.items);
+
+    // F-0018 (peers: R-163 / R-165): builtin call arity. --ir skips typecheck,
+    // and stack lowering pushes every argument while the emitter consumes a
+    // fixed number, so a surplus argument shifts every later stack pick. See
+    // builtin_arity.zig.
+    for (method_list.items) |m| {
+        builtin_arity.check(m.name, m.body) catch return ParseError.BuiltinArityMismatch;
+    }
 
     // N-071: --ir skips passes/validate.zig, whose ends-with-assert rule is
     // what makes a public method's script a covenant. Stack lowering leaves

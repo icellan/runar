@@ -2881,7 +2881,15 @@ const LowerCtx = struct {
     }
 
     fn lowerCryptoBuiltin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: crypto_builtins.CryptoBuiltin) LowerError!void {
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        // F-0018: exact, not a lower bound. Every argument is pushed and popped
+        // from the stack model, and the emitter consumes a fixed number, so a
+        // surplus argument stays on the real stack and every later pick lands
+        // one slot off (for verifyRabinSig the fifth argument IS the modulus
+        // the script checks). The --ir loader refuses these by name
+        // (ir/builtin_arity.zig); this also covers a name that table does not
+        // carry, such as the `blake3` alias. Same rule in the eight sibling
+        // family lowerers below.
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -2919,7 +2927,7 @@ const LowerCtx = struct {
     }
 
     fn lowerSha256Builtin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: sha256_emitters.Sha256Builtin) LowerError!void {
-        if (args.len < sha256_emitters.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != sha256_emitters.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -2957,7 +2965,7 @@ const LowerCtx = struct {
             .blake3 => blake3_emitters.Blake3Builtin.blake3,
             else => return LowerError.InvalidBuiltin,
         };
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -2989,7 +2997,7 @@ const LowerCtx = struct {
     }
 
     fn lowerPqBuiltin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: crypto_builtins.CryptoBuiltin) LowerError!void {
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3079,7 +3087,7 @@ const LowerCtx = struct {
     }
 
     fn lowerEcBuiltin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: crypto_builtins.CryptoBuiltin) LowerError!void {
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3104,7 +3112,7 @@ const LowerCtx = struct {
     }
 
     fn lowerNistEcBuiltin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: crypto_builtins.CryptoBuiltin) LowerError!void {
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3134,7 +3142,7 @@ const LowerCtx = struct {
             .bb_ext4_mul0, .bb_ext4_mul1, .bb_ext4_mul2, .bb_ext4_mul3 => 8,
             .bb_ext4_inv0, .bb_ext4_inv1, .bb_ext4_inv2, .bb_ext4_inv3 => 4,
         };
-        if (args.len < required) return LowerError.InvalidBuiltin;
+        if (args.len != required) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3164,7 +3172,7 @@ const LowerCtx = struct {
             .kb_ext4_mul0, .kb_ext4_mul1, .kb_ext4_mul2, .kb_ext4_mul3 => 8,
             .kb_ext4_inv0, .kb_ext4_inv1, .kb_ext4_inv2, .kb_ext4_inv3 => 4,
         };
-        if (args.len < required) return LowerError.InvalidBuiltin;
+        if (args.len != required) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3192,7 +3200,7 @@ const LowerCtx = struct {
             .bn254_field_add, .bn254_field_sub, .bn254_field_mul, .bn254_g1_add, .bn254_g1_scalar_mul => 2,
             .bn254_field_inv, .bn254_field_neg, .bn254_g1_negate, .bn254_g1_on_curve => 1,
         };
-        if (args.len < required) return LowerError.InvalidBuiltin;
+        if (args.len != required) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);

@@ -18,7 +18,10 @@
 //! `load_prop` names a verifyRabinSig 4th argument can come from, closed under
 //! "a trusted value written into a key property comes from it". Writes are,
 //! outside the constructor only, `update_prop` and `add_output.stateValues[i]`
-//! (the i-th non-readonly property). Method by method, the first refusal wins:
+//! (the i-th non-readonly property). The loader has already refused a
+//! verifyRabinSig call that does not have exactly four arguments
+//! (builtin_arity.zig, F-0018), so `args[3]` below is the modulus the emitted
+//! script pops. Method by method, the first refusal wins:
 //!   1. every verifyRabinSig call whose 4th argument is untrusted;
 //!   2. every write of a MUTABLE key property whose value is untrusted.
 //! The message travels on required_fields' thread-local diagnostic channel.
