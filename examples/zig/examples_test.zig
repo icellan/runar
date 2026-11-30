@@ -24,7 +24,7 @@ pub const runar = struct {
         allocator: std.mem.Allocator,
         file_path: []const u8,
     ) !void {
-        const result = try runtime.compileCheckFile(allocator, file_path);
+        const result = try runtime.compileCheckFile(allocator, std.testing.io, file_path);
         defer result.deinit(allocator);
         if (!result.ok()) {
             for (result.messages) |message| {

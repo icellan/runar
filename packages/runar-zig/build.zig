@@ -105,6 +105,30 @@ pub fn build(b: *std.Build) void {
     const install_n173_panic_probe = b.addInstallArtifact(n173_panic_probe_exe, .{});
     run_tests.step.dependOn(&install_n173_panic_probe.step);
 
+    // ── F-0007 non-test compileCheckFile probe ──
+    // `compileCheckFile` read through `std.testing.io`, which is a
+    // `@compileError` outside a test binary, so the exported helper could not
+    // be called from any application. Every existing test of it is itself a
+    // test binary and so could not notice. This builds an ordinary executable
+    // against the PUBLIC `runar` module and runs it on a real contract; a
+    // non-zero exit (or a failure to compile) fails `zig build test`.
+    const f0007_probe_module = b.createModule(.{
+        .root_source_file = b.path("src/compile_check_f0007_probe.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    f0007_probe_module.addImport("runar", runar_module);
+    const f0007_probe_exe = b.addExecutable(.{
+        .name = "runar-f0007-compile-check-probe",
+        .root_module = f0007_probe_module,
+    });
+    const run_f0007_probe = b.addRunArtifact(f0007_probe_exe);
+    run_f0007_probe.addFileArg(b.path("../../examples/zig/p2pkh/P2PKH.runar.zig"));
+    run_f0007_probe.expectExitCode(0);
+    const f0007_probe_step = b.step("compile-check-nontest", "Call compileCheckFile from a non-test executable (F-0007)");
+    f0007_probe_step.dependOn(&run_f0007_probe.step);
+    test_step.dependOn(&run_f0007_probe.step);
+
     // ── Analyzer CLI executable (used by tools/analyzer-runner/zig.sh) ──
     const analyzer_cli_module = b.createModule(.{
         .root_source_file = b.path("src/analyzer_cli.zig"),

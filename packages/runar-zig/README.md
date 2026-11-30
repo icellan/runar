@@ -436,9 +436,15 @@ pub fn compileCheckSource(
 
 pub fn compileCheckFile(
     allocator: std.mem.Allocator,
+    io: std.Io,
     file_path: []const u8,
 ) !CompileCheckResult;
 ```
+
+`compileCheckFile` reads the file through the `std.Io` you pass — an
+application's `init.io` (from `pub fn main(init: std.process.Init)`), or
+`std.testing.io` inside a test. There is no ambient default: `std.testing.io`
+does not exist outside a test binary.
 
 `CompileCheckResult` is
 
@@ -1373,6 +1379,7 @@ pub fn compileCheckSource(
 
 pub fn compileCheckFile(
     allocator: std.mem.Allocator,
+    io: std.Io,
     file_path: []const u8,
 ) !CompileCheckResult;
 ```

@@ -95,8 +95,14 @@ pub fn compileCheckSource(
     };
 }
 
+/// `io` is the caller's `std.Io` (an application's `init.io`, a test's
+/// `std.testing.io`). It is a parameter because the only ambient one,
+/// `std.testing.io`, is a `@compileError` outside a test binary: reading
+/// through it made this exported helper uncallable from any application
+/// (F-0007).
 pub fn compileCheckFile(
     allocator: std.mem.Allocator,
+    io: std.Io,
     file_path: []const u8,
 ) !CompileCheckResult {
     // The read bound is the compiler's own input cap, not a private 1 MiB one:
@@ -104,7 +110,7 @@ pub fn compileCheckFile(
     // `StreamTooLong` before `compileCheckSource` ever saw it (R-093). Reading
     // one byte past the cap lets `compileCheckSource` report the overrun as a
     // diagnostic rather than as a read error.
-    const source = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, file_path, allocator, .limited(frontend.MAX_SOURCE_BYTES + 1));
+    const source = try std.Io.Dir.cwd().readFileAlloc(io, file_path, allocator, .limited(frontend.MAX_SOURCE_BYTES + 1));
     defer allocator.free(source);
 
     return compileCheckSource(allocator, source, file_path);
@@ -388,7 +394,7 @@ test "R-093: compileCheckFile accepts a 2 MiB contract the compiler accepts" {
     const full_path = try tmp.dir.realPathFileAlloc(std.testing.io, "Big.runar.zig", allocator);
     defer allocator.free(full_path);
 
-    const result = try compileCheckFile(allocator, full_path);
+    const result = try compileCheckFile(allocator, std.testing.io, full_path);
     defer result.deinit(allocator);
 
     try std.testing.expect(result.ok());
@@ -423,7 +429,7 @@ test "compileCheckFile reads and checks a file" {
     const full_path = try tmp.dir.realPathFileAlloc(std.testing.io, "Simple.runar.zig", std.testing.allocator);
     defer std.testing.allocator.free(full_path);
 
-    const result = try compileCheckFile(std.testing.allocator, full_path);
+    const result = try compileCheckFile(std.testing.allocator, std.testing.io, full_path);
     defer result.deinit(std.testing.allocator);
 
     try std.testing.expect(result.ok());
