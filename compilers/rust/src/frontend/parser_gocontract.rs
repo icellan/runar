@@ -42,7 +42,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{invalid_escape_sequence_message, lex_error, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{invalid_escape_sequence_message, lex_error, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_go_directive_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -506,6 +506,8 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
 
         // Block comments
         if ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '*' {
+            let (l, c) = (line, col);
+            let mut closed = false;
             pos += 2;
             col += 2;
             while pos + 1 < chars.len() {
@@ -516,10 +518,17 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                 if chars[pos] == '*' && chars[pos + 1] == '/' {
                     pos += 2;
                     col += 2;
+                    closed = true;
                     break;
                 }
                 pos += 1;
                 col += 1;
+            }
+            if !closed {
+                // F-0016: a `/*` that reaches end of input is refused. It used
+                // to be skipped silently, taking every statement after it.
+                errors.push(lex_error(UNTERMINATED_BLOCK_COMMENT, file, l, c - 1));
+                pos = chars.len();
             }
             continue;
         }
@@ -1374,7 +1383,8 @@ impl<'a> GoParser<'a> {
             self.skip_semis();
         }
 
-        self.match_tok(&TokenType::RBrace);
+        // F-0016: `}` is required; end of input does not close the body.
+        self.expect_tok(&TokenType::RBrace);
 
         (parent_class, properties)
     }
@@ -1738,7 +1748,8 @@ impl<'a> GoParser<'a> {
             self.skip_statement_separators();
         }
 
-        self.match_tok(&TokenType::RBrace);
+        // F-0016: `}` is required; end of input does not close the body.
+        self.expect_tok(&TokenType::RBrace);
         stmts
     }
 
@@ -2823,6 +2834,10 @@ impl<'a> GoParser<'a> {
                 }
                 _ => { self.advance(); }
             }
+        }
+        if depth > 0 {
+            // F-0016: the skipped body ran to end of input without its `}`.
+            self.expect_tok(&TokenType::RBrace);
         }
     }
 }

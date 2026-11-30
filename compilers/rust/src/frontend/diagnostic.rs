@@ -73,6 +73,10 @@ impl fmt::Display for Diagnostic {
 /// backtick raw strings, which may span lines, only end of file counts.
 pub const UNTERMINATED_STRING_LITERAL: &str = "unterminated string literal";
 
+/// F-0016: a `/*` comment that reaches end of input without its `*/`, on the
+/// hand-written .runar.go and .runar.java surfaces.
+pub const UNTERMINATED_BLOCK_COMMENT: &str = "unterminated block comment";
+
 /// N-121's refusal (user decision R85; the TS reference's `OPTIONAL_CHAINING`)
 /// of a `.runar.ts` `?.`, located at the `?`. Only the first `?.` in a file is
 /// reported.

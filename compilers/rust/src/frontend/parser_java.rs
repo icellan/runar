@@ -49,6 +49,7 @@ use super::ast::{
 use super::diagnostic::{
     bare_java_property_assignment_message, lex_error, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
 };
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
@@ -275,6 +276,8 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> Vec<Token
 
         // Block comment (also handles /** ... */ javadoc)
         if ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '*' {
+            let (l, c) = (line, col);
+            let mut closed = false;
             pos += 2;
             col += 2;
             while pos + 1 < chars.len() {
@@ -285,10 +288,17 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> Vec<Token
                 if chars[pos] == '*' && chars[pos + 1] == '/' {
                     pos += 2;
                     col += 2;
+                    closed = true;
                     break;
                 }
                 pos += 1;
                 col += 1;
+            }
+            if !closed {
+                // F-0016: a `/*` that reaches end of input is refused. It used
+                // to be skipped silently, taking every statement after it.
+                errors.push(lex_error(UNTERMINATED_BLOCK_COMMENT, file, l, c - 1));
+                pos = chars.len();
             }
             continue;
         }
@@ -763,7 +773,8 @@ impl<'a> JavaParser<'a> {
             self.parse_member(&class_name, &mut properties, &mut constructor, &mut methods);
         }
 
-        self.match_tok(&TokenType::RBrace);
+        // F-0016: `}` is required; end of input does not close the body.
+        self.expect_tok(&TokenType::RBrace);
 
         let ctor = constructor.unwrap_or_else(|| synthesize_constructor(&properties, &self.file));
 
@@ -1229,7 +1240,8 @@ impl<'a> JavaParser<'a> {
             }
             self.skip_semis();
         }
-        self.match_tok(&TokenType::RBrace);
+        // F-0016: `}` is required; end of input does not close the body.
+        self.expect_tok(&TokenType::RBrace);
         stmts
     }
 
@@ -2181,7 +2193,7 @@ impl<'a> JavaParser<'a> {
                         break;
                     }
                 }
-                self.match_tok(&TokenType::RBrace);
+                self.expect_tok(&TokenType::RBrace);
                 Some(Expression::ArrayLiteral { elements })
             }
             TokenType::Ident(name) => {
