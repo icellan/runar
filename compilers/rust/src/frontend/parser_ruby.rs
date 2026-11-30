@@ -467,7 +467,10 @@ fn tokenize(
         }
 
         let chars: Vec<char> = line.chars().collect();
-        let start_offset = chars.len() - stripped.len();
+        // F-0023: both sides in chars. `stripped.len()` is a UTF-8 byte count;
+        // subtracting it from a char count underflowed on multi-byte lines
+        // and the wrapped offset skipped the whole statement.
+        let start_offset = chars.len() - stripped.chars().count();
         let mut pos = start_offset;
 
         while pos < chars.len() {
