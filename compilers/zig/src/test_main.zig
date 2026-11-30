@@ -15,6 +15,7 @@ test {
     _ = @import("ir/n115_ir_loop_cap_test.zig");
     _ = @import("ir/f283_ir_loop_product_bound_test.zig");
     _ = @import("ir/n115_ir_float_narrowing_test.zig");
+    _ = @import("ir/f0003_ir_int_narrowing_test.zig");
     _ = @import("ir/n133_loop_start_test.zig");
     _ = @import("tests/n119_ir_cli_clean_stderr.zig");
     _ = @import("tests/n105_ir_read_cap.zig");
@@ -136,6 +137,7 @@ test {
     _ = @import("passes/int_literal.zig");
     _ = @import("tests/n098_bytestring_satoshis.zig");
     _ = @import("tests/n005_assert_then_asm.zig");
+    _ = @import("tests/f0003_asm_arity_narrowing.zig");
     _ = @import("tests/n064_rebind_fold.zig");
     _ = @import("tests/n065_reserved_names.zig");
     _ = @import("tests/n151_raw_script_spans.zig");

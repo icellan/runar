@@ -86,6 +86,12 @@ pub const LowerError = error{
     /// ReleaseFast), so the magnitude has to be refused BEFORE the narrowing.
     /// CL-BUG-088.
     LoopCountTooLarge,
+    /// An `asm({...})` `in_arity` / `out_arity` literal that does not fit the
+    /// `i32` arity of the `raw_script` node. `passes/validate.zig` refuses it
+    /// with a located diagnostic; this is the backstop for callers that lower
+    /// without validating, because the alternative at this site is an
+    /// `@intCast` abort. F-0003.
+    AsmArityOutOfRange,
     /// A call to a private method passes an argument count the method's
     /// parameter list does not match. See `checkPrivateCallArity` (R-189).
     PrivateCallArityMismatch,
@@ -1546,6 +1552,21 @@ const LowerCtx = struct {
         sink.message = std.fmt.allocPrint(self.allocator, fmt, args) catch null;
     }
 
+    /// Narrow an `asm({...})` arity literal to the `i32` the `raw_script` node
+    /// carries, or refuse it. `@intCast` on an out-of-range value is illegal
+    /// behaviour (a safety-checked panic in Debug/ReleaseSafe, undefined
+    /// behaviour in ReleaseFast), and `in_arity: 3000000000` is an ordinary
+    /// `i64` literal. The window is the Go tier's (`ir.IntValueExact`). F-0003.
+    fn asmArity(self: *LowerCtx, comptime which: []const u8, value: i64) LowerError!i32 {
+        return std.math.cast(i32, value) orelse {
+            self.setDiagnostic(
+                "asm() " ++ which ++ ": value {d} is out of range for a compile-time integer",
+                .{value},
+            );
+            return LowerError.AsmArityOutOfRange;
+        };
+    }
+
     /// Refuse a loop whose iteration count overflowed the i64 arithmetic that
     /// computes it. The bound is all that is left to name — the count itself is
     /// the thing that could not be represented.
@@ -2681,13 +2702,13 @@ fn lowerCallExpr(ctx: *LowerCtx, c: *const types.CallExpr) LowerError![]const u8
         }
         if (c.args.len >= 2) {
             switch (c.args[1]) {
-                .literal_int => |i| in_arity = @intCast(i),
+                .literal_int => |i| in_arity = try ctx.asmArity("in_arity", i),
                 else => {},
             }
         }
         if (c.args.len >= 3) {
             switch (c.args[2]) {
-                .literal_int => |i| out_arity = @intCast(i),
+                .literal_int => |i| out_arity = try ctx.asmArity("out_arity", i),
                 else => {},
             }
         }

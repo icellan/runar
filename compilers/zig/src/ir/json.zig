@@ -159,6 +159,18 @@ fn floatToInt(comptime T: type, f: f64) ParseError!T {
     return @intFromFloat(f);
 }
 
+/// Narrow a JSON integer to `T`, or refuse it. F-0003.
+///
+/// The integer twin of `floatToInt`. std.json hands every in-range integer
+/// over as an `i64`, and the fields it lands in are narrower (`i32` arities,
+/// `u32` chain indices). `@intCast` on a value outside the destination is
+/// illegal behaviour — a safety-checked abort in Debug/ReleaseSafe, undefined
+/// behaviour in ReleaseFast — and `"out_arity": 4294967296` is an ordinary
+/// JSON integer, so the range has to be checked BEFORE the narrowing.
+fn narrowInt(comptime T: type, i: i64, comptime refusal: ParseError) ParseError!T {
+    return std.math.cast(T, i) orelse refusal;
+}
+
 /// Walks the raw JSON bytes and returns ParseError.MaxRecursionDepthExceeded
 /// the first time the structural nesting (objects + arrays) exceeds
 /// MAX_IR_NESTING. Runs BEFORE std.json.parseFromSlice so a deeply-nested
@@ -989,12 +1001,12 @@ fn parseRawScript(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !types.
 
     const in_arity_val = obj.get("in_arity") orelse return ParseError.MissingField;
     const in_arity: i32 = switch (in_arity_val) {
-        .integer => |i| @intCast(i),
+        .integer => |i| try narrowInt(i32, i, ParseError.InvalidConstValue),
         .float => |f| blk: {
             const i: i64 = try floatToInt(i64, f);
             const roundtrip: f64 = @floatFromInt(i);
             if (roundtrip != f) return ParseError.InvalidConstValue;
-            break :blk @intCast(i);
+            break :blk try narrowInt(i32, i, ParseError.InvalidConstValue);
         },
         else => return ParseError.UnexpectedValueType,
     };
@@ -1002,12 +1014,12 @@ fn parseRawScript(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !types.
 
     const out_arity_val = obj.get("out_arity") orelse return ParseError.MissingField;
     const out_arity: i32 = switch (out_arity_val) {
-        .integer => |i| @intCast(i),
+        .integer => |i| try narrowInt(i32, i, ParseError.InvalidConstValue),
         .float => |f| blk: {
             const i: i64 = try floatToInt(i64, f);
             const roundtrip: f64 = @floatFromInt(i);
             if (roundtrip != f) return ParseError.InvalidConstValue;
-            break :blk @intCast(i);
+            break :blk try narrowInt(i32, i, ParseError.InvalidConstValue);
         },
         else => return ParseError.UnexpectedValueType,
     };
@@ -1430,7 +1442,7 @@ fn getOptionalI32(obj: std.json.ObjectMap, key: []const u8) i32 {
 fn getU32(obj: std.json.ObjectMap, key: []const u8) !u32 {
     const val = obj.get(key) orelse return ParseError.MissingField;
     return switch (val) {
-        .integer => |i| if (i < 0) ParseError.UnexpectedValueType else @intCast(i),
+        .integer => |i| narrowInt(u32, i, ParseError.UnexpectedValueType),
         else => ParseError.UnexpectedValueType,
     };
 }

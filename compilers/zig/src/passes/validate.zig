@@ -1418,6 +1418,11 @@ fn checkAsmCall(
             if (i < 0) try errors.append(allocator, .{
                 .message = "asm() in_arity must be a non-negative integer literal",
                 .severity = .@"error",
+            }) else if (i > std.math.maxInt(i32)) try errors.append(allocator, .{
+                // F-0003: the raw_script node carries an i32 arity; refuse
+                // here rather than abort on the narrowing in ANF lowering.
+                .message = "asm() in_arity is out of range for a compile-time integer (maximum 2147483647)",
+                .severity = .@"error",
             });
         },
         else => try errors.append(allocator, .{
@@ -1432,6 +1437,10 @@ fn checkAsmCall(
         .literal_int => |i| {
             if (i < 0) try errors.append(allocator, .{
                 .message = "asm() out_arity must be a non-negative integer literal",
+                .severity = .@"error",
+            }) else if (i > std.math.maxInt(i32)) try errors.append(allocator, .{
+                // F-0003: see in_arity above.
+                .message = "asm() out_arity is out of range for a compile-time integer (maximum 2147483647)",
                 .severity = .@"error",
             }) else {
                 out_arity_val = i;
