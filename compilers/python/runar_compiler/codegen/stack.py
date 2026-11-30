@@ -3153,6 +3153,28 @@ class _LoweringContext:
             # before the branch -- true on every path.
             if sink_below > 0:
                 window_size = n_declared + sink_below
+                # F-0031: the lift is only sound for slots the results do not shadow.
+                # `x = x + 1n` copies `x` when the name is read again later, so the
+                # previous value stays behind as a dead slot still NAMED `x`. Lifting
+                # that slot puts it above the adopted result `x`, names resolve to
+                # their shallowest slot, and every later read of `x` takes the stale
+                # value: the script accepts what the source rejects. Refuse instead.
+                # Emits no opcodes, so it moves no bytes; some correctly compiling
+                # programs are now refused (n512 lists the measured ones).
+                for d in range(n_declared, window_size):
+                    dead = self.sm.peek_at_depth(d)
+                    if dead and dead in results:
+                        raise RuntimeError(
+                            f"conditional reassigns local '{dead}' while an earlier "
+                            f"copy of it is still on the stack, and restoring the "
+                            f"stack order after the conditional would make every "
+                            f"later read of '{dead}' take that stale copy. Refusing "
+                            f"rather than emit a script that checks the wrong value: "
+                            f"assign the value computed before the conditional to a "
+                            f"new local instead of reassigning '{dead}'; when the conditional "
+                            f"is nested, that reassignment of '{dead}' may be earlier in "
+                            f"the enclosing branch."
+                        )
                 for _j in range(sink_below):
                     self.emit_op(
                         StackOp(op="push", value=big_int_push(window_size - 1))

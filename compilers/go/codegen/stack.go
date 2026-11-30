@@ -3426,6 +3426,25 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		// depths it recorded before the branch — true on every path.
 		if sinkBelow > 0 {
 			windowSize := nDeclared + sinkBelow
+			// F-0031: the lift is only sound for slots the results do not shadow.
+			// `x = x + 1n` copies `x` when the name is read again later, so the
+			// previous value stays behind as a dead slot still NAMED `x`. Lifting
+			// that slot puts it above the adopted result `x`, names resolve to
+			// their shallowest slot, and every later read of `x` takes the stale
+			// value: the script accepts what the source rejects. Refuse instead.
+			// Emits no opcodes, so it moves no bytes; some correctly compiling
+			// programs are now refused (n512 lists the measured ones).
+			for d := nDeclared; d < windowSize; d++ {
+				dead := ctx.sm.peekAtDepth(d)
+				if dead == "" {
+					continue
+				}
+				for _, r := range results {
+					if r == dead {
+						panic(fmt.Sprintf("conditional reassigns local '%s' while an earlier copy of it is still on the stack, and restoring the stack order after the conditional would make every later read of '%s' take that stale copy. Refusing rather than emit a script that checks the wrong value: assign the value computed before the conditional to a new local instead of reassigning '%s'; when the conditional is nested, that reassignment of '%s' may be earlier in the enclosing branch.", dead, dead, dead, dead))
+					}
+				}
+			}
 			for j := 0; j < sinkBelow; j++ {
 				ctx.emitOp(StackOp{Op: "push", Value: bigIntPush(int64(windowSize - 1))})
 				ctx.sm.push("")

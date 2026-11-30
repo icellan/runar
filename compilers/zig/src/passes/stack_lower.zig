@@ -268,6 +268,11 @@ const LowerError = error{
     /// inherit different parent slots, or the parent's post-ENDIF model is not
     /// the inherited order the arms were rolled into.
     BranchLayoutMismatch,
+    /// F-0031: a conditional reassigns a local while an earlier, dead copy of
+    /// it still sits between the adopted results and the stale slots. The
+    /// post-ENDIF sink would lift that copy above the result and every later
+    /// read of the local would take the stale value, so it is refused.
+    ConditionalReassignsLocalOverStaleCopy,
     /// N-111: a `method_call` passing MORE arguments than the callee declares.
     /// Surplus args were skipped by the binding loop, which is not the same as
     /// ignoring them: an unbound ref is never consumed, so it stays live on the
@@ -6597,6 +6602,24 @@ const LowerCtx = struct {
             // depths it recorded before the branch -- true on every path.
             if (sink_below > 0) {
                 const window_size = n_declared + sink_below;
+                // F-0031: the lift is only sound for slots the results do not shadow.
+                // `x = x + 1n` copies `x` when the name is read again later, so the
+                // previous value stays behind as a dead slot still NAMED `x`. Lifting
+                // that slot puts it above the adopted result `x`, names resolve to
+                // their shallowest slot, and every later read of `x` takes the stale
+                // value: the script accepts what the source rejects. Refuse instead.
+                // Emits no opcodes, so it moves no bytes; some correctly compiling
+                // programs are now refused (n512 lists the measured ones).
+                // The lowerer is an error-enum channel, so the name is the
+                // diagnostic.
+                var dd: usize = n_declared;
+                while (dd < window_size) : (dd += 1) {
+                    if (self.stack.peekAtDepth(dd)) |dead| {
+                        for (ie.results) |r| {
+                            if (std.mem.eql(u8, r, dead)) return LowerError.ConditionalReassignsLocalOverStaleCopy;
+                        }
+                    }
+                }
                 var sj: usize = 0;
                 while (sj < sink_below) : (sj += 1) {
                     // N-231: TS emits `push(window_size - 1) +

@@ -4242,6 +4242,28 @@ public final class StackLower {
                 // needed.
                 if (sinkBelow > 0) {
                     int windowSize = nDeclared + sinkBelow;
+                    // F-0031: the lift is only sound for slots the results do not shadow.
+                    // `x = x + 1n` copies `x` when the name is read again later, so the
+                    // previous value stays behind as a dead slot still NAMED `x`. Lifting
+                    // that slot puts it above the adopted result `x`, names resolve to
+                    // their shallowest slot, and every later read of `x` takes the stale
+                    // value: the script accepts what the source rejects. Refuse instead.
+                    // Emits no opcodes, so it moves no bytes; some correctly compiling
+                    // programs are now refused (n512 lists the measured ones).
+                    for (int d = nDeclared; d < windowSize; d++) {
+                        String dead = sm.peekAtDepth(d);
+                        if (dead != null && !dead.isEmpty() && results.contains(dead)) {
+                            throw new RuntimeException(
+                                "conditional reassigns local '" + dead + "' while an earlier copy of it "
+                                + "is still on the stack, and restoring the stack order after the "
+                                + "conditional would make every later read of '" + dead + "' take that "
+                                + "stale copy. Refusing rather than emit a script that checks the "
+                                + "wrong value: assign the value computed before the conditional to "
+                                + "a new local instead of reassigning '" + dead + "'; when the "
+                                + "conditional is nested, that reassignment of '" + dead + "' may be "
+                                + "earlier in the enclosing branch.");
+                        }
+                    }
                     for (int j = 0; j < sinkBelow; j++) {
                         emitOp(new PushOp(PushValue.of(windowSize - 1)));
                         sm.push("");

@@ -4149,6 +4149,23 @@ impl LoweringContext {
             // it recorded before the branch — true on every path.
             if sink_below > 0 {
                 let window_size = n_declared + sink_below;
+                // F-0031: the lift is only sound for slots the results do not shadow.
+                // `x = x + 1n` copies `x` when the name is read again later, so the
+                // previous value stays behind as a dead slot still NAMED `x`. Lifting
+                // that slot puts it above the adopted result `x`, names resolve to
+                // their shallowest slot, and every later read of `x` takes the stale
+                // value: the script accepts what the source rejects. Refuse instead.
+                // Emits no opcodes, so it moves no bytes; some correctly compiling
+                // programs are now refused (n512 lists the measured ones).
+                for d in n_declared..window_size {
+                    let dead = self.sm.peek_at_depth(d);
+                    if !dead.is_empty() && results.iter().any(|r| r.as_str() == dead) {
+                        panic!(
+                            "conditional reassigns local '{0}' while an earlier copy of it is still on the stack, and restoring the stack order after the conditional would make every later read of '{0}' take that stale copy. Refusing rather than emit a script that checks the wrong value: assign the value computed before the conditional to a new local instead of reassigning '{0}'; when the conditional is nested, that reassignment of '{0}' may be earlier in the enclosing branch.",
+                            dead
+                        );
+                    }
+                }
                 for _ in 0..sink_below {
                     self.emit_op(StackOp::Push(PushValue::Int(BigInt::from(
                         (window_size - 1) as i128,
