@@ -88,6 +88,20 @@ func VerifyBatch(
 
 	leafHeightNpt := nextPow2(maxHeight)
 
+	// Shape checks (F-0011). The commitment and the proof are both
+	// prover-authored, so the loop below must not take its depth from the
+	// proof, nor the cap its size from the commitment. The SP1 v6.0.2 config
+	// pins cap height 0, so the commitment is exactly one root and the path
+	// has exactly log2(padded max height) siblings. Without these a prover
+	// could send a wide cap with a short proof and skip the levels at which
+	// the shorter matrices are hashed in, leaving their rows unauthenticated.
+	if len(commit) != 1 {
+		return fmt.Errorf("verify_batch: expected a single-root cap, got %d digests", len(commit))
+	}
+	if want := log2Strict(leafHeightNpt); len(openingProof) != want {
+		return fmt.Errorf("verify_batch: proof depth %d != tree height %d", len(openingProof), want)
+	}
+
 	// Hash all leaf-level matrix openings (those whose height matches the tallest npt).
 	leafCursor := 0
 	var leafElems []uint32
@@ -156,6 +170,11 @@ func VerifyBatch(
 			injected := Poseidon2HashSlice(injectElems)
 			digest = Poseidon2Compress(digest, injected)
 		}
+	}
+
+	// Every matrix must have been hashed in; one that was not is unauthenticated.
+	if leafCursor != len(hs) {
+		return fmt.Errorf("verify_batch: %d of %d matrices not bound by the proof", len(hs)-leafCursor, len(hs))
 	}
 
 	// Compare against the cap.
