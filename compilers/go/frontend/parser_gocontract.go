@@ -872,6 +872,17 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 		}
 
 	case *ast.IfStmt:
+		// F-0014: `if <init>; <cond> { ... }` is refused. The init statement
+		// used to be dropped without a diagnostic, so an assert placed there
+		// never reached the script. Refusing rather than hoisting the init
+		// keeps its scope from widening; the audit reports the other tiers
+		// refuse the form too.
+		if s.Init != nil {
+			initPos := p.fset.Position(s.Init.Pos())
+			p.addError(fmt.Sprintf(
+				"unsupported if init statement at %s:%d:%d — `if <stmt>; <cond>` is not valid in Rúnar contract; move the statement before the if",
+				p.fileName, initPos.Line, p.locAt(initPos).Column))
+		}
 		cond := p.convertExpression(s.Cond)
 		if cond == nil {
 			return nil
