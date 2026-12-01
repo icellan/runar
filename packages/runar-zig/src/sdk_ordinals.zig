@@ -153,6 +153,15 @@ fn readPushData(script_hex: []const u8, offset: usize) ?ReadPushDataResult {
         // OP_0 pushes the empty value; buildInscriptionEnvelope emits it for
         // an empty content type or empty data (F-0059).
         return .{ .data = script_hex[offset..offset], .bytes_read = 2 };
+    } else if ((opcode >= 0x51 and opcode <= 0x60) or opcode == 0x4f) {
+        // OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81.
+        // buildInscriptionEnvelope emits this MINIMALDATA form for those
+        // values (F-0060), so the reader must accept it. The value is not in
+        // the script, so the hex comes from a static table.
+        const op_n_hex = "0102030405060708090a0b0c0d0e0f10";
+        if (opcode == 0x4f) return .{ .data = "81", .bytes_read = 2 };
+        const i = @as(usize, opcode - 0x51) * 2;
+        return .{ .data = op_n_hex[i .. i + 2], .bytes_read = 2 };
     } else if (opcode >= 0x01 and opcode <= 0x4b) {
         const data_len = @as(usize, opcode) * 2;
         if (offset + 2 + data_len > script_hex.len) return null;
@@ -868,5 +877,102 @@ test "F-0059 non-hex push opcode does not parse" {
         const stripped = try stripInscriptionEnvelope(allocator, s);
         defer allocator.free(stripped);
         try std.testing.expectEqualStrings(s, stripped);
+    }
+}
+
+// F-0060 (reader half): a 1-byte inscription field written as OP_1..OP_16 /
+// OP_1NEGATE must parse back. buildInscriptionEnvelope emits that MINIMALDATA
+// form for a 1-byte value in {0x01..0x10, 0x81} (TS, Rust, Python and Ruby
+// push the byte instead), and readPushData did not decode it, so this tier
+// could not find, parse or strip an envelope it had built itself.
+//
+// Proves: for each of the 17 values, an envelope whose data field or content
+// type field is the OP_N opcode parses to exactly what the direct-push form
+// parses to and is stripped cleanly; OP_RESERVED (0x50) and OP_NOP (0x61) are
+// still not pushes; every 1-byte value 0x00..0xff this tier builds
+// round-trips. Does not prove: which byte form the builder should emit (left
+// open; no builder bytes are asserted for these values). fromUtxo is not
+// exercised here (it keeps the chain script verbatim and calls the same
+// parser; the TS and Go tests cover that path).
+const f0060_head = "0063036f726451"; // OP_FALSE OP_IF PUSH3 "ord" OP_1
+const f0060_ct = "0a746578742f706c61696e"; // PUSH10 "text/plain"
+const f0060_data = "026869"; // PUSH2 "hi"
+
+fn f0060ExpectParse(allocator: std.mem.Allocator, script: []const u8, content_type: []const u8, data: []const u8) !void {
+    var parsed = (try parseInscriptionEnvelope(allocator, script)) orelse return error.F0060ParseReturnedNull;
+    defer parsed.deinit(allocator);
+    try std.testing.expectEqualStrings(content_type, parsed.content_type);
+    try std.testing.expectEqualStrings(data, parsed.data);
+}
+
+fn f0060ExpectStripped(allocator: std.mem.Allocator, envelope: []const u8) !void {
+    const script = try std.mem.concat(allocator, u8, &.{ "51", envelope, "52" });
+    defer allocator.free(script);
+    const stripped = try stripInscriptionEnvelope(allocator, script);
+    defer allocator.free(stripped);
+    try std.testing.expectEqualStrings("5152", stripped);
+}
+
+test "F-0060 OP_N in the data or content-type field reads as a 1-byte push" {
+    const allocator = std.testing.allocator;
+    var n: u16 = 1;
+    while (n <= 17) : (n += 1) {
+        // n == 17 stands for OP_1NEGATE (0x4f) pushing 0x81.
+        const op: u8 = if (n == 17) 0x4f else @intCast(0x50 + n);
+        const b: u8 = if (n == 17) 0x81 else @intCast(n);
+        var op_hex: [2]u8 = undefined;
+        var b_hex: [2]u8 = undefined;
+        _ = std.fmt.bufPrint(&op_hex, "{x:0>2}", .{op}) catch unreachable;
+        _ = std.fmt.bufPrint(&b_hex, "{x:0>2}", .{b}) catch unreachable;
+
+        // data field
+        const opn = try std.mem.concat(allocator, u8, &.{ f0060_head, f0060_ct, "00", &op_hex, "68" });
+        defer allocator.free(opn);
+        const direct = try std.mem.concat(allocator, u8, &.{ f0060_head, f0060_ct, "00", "01", &b_hex, "68" });
+        defer allocator.free(direct);
+        try f0060ExpectParse(allocator, direct, "text/plain", &b_hex);
+        try f0060ExpectParse(allocator, opn, "text/plain", &b_hex);
+        try f0060ExpectStripped(allocator, opn);
+
+        // content-type field: must parse to what the direct form parses to
+        const ct_opn = try std.mem.concat(allocator, u8, &.{ f0060_head, &op_hex, "00", f0060_data, "68" });
+        defer allocator.free(ct_opn);
+        const ct_direct = try std.mem.concat(allocator, u8, &.{ f0060_head, "01", &b_hex, "00", f0060_data, "68" });
+        defer allocator.free(ct_direct);
+        var want = (try parseInscriptionEnvelope(allocator, ct_direct)) orelse return error.F0060DirectFormNull;
+        defer want.deinit(allocator);
+        try f0060ExpectParse(allocator, ct_opn, want.content_type, want.data);
+        try f0060ExpectStripped(allocator, ct_opn);
+    }
+}
+
+test "F-0060 OP_RESERVED and OP_NOP are not pushes" {
+    const allocator = std.testing.allocator;
+    for ([_][]const u8{
+        f0060_head ++ f0060_ct ++ "00" ++ "50" ++ "68",
+        f0060_head ++ f0060_ct ++ "00" ++ "61" ++ "68",
+        f0060_head ++ "50" ++ "00" ++ f0060_data ++ "68",
+        f0060_head ++ "61" ++ "00" ++ f0060_data ++ "68",
+    }) |s| {
+        if (try parseInscriptionEnvelope(allocator, s)) |parsed| {
+            var p = parsed;
+            p.deinit(allocator);
+            return error.F0060NonPushParsed;
+        }
+        const stripped = try stripInscriptionEnvelope(allocator, s);
+        defer allocator.free(stripped);
+        try std.testing.expectEqualStrings(s, stripped);
+    }
+}
+
+test "F-0060 every 1-byte value this tier builds round-trips" {
+    const allocator = std.testing.allocator;
+    var i: u16 = 0;
+    while (i < 256) : (i += 1) {
+        var b_hex: [2]u8 = undefined;
+        _ = std.fmt.bufPrint(&b_hex, "{x:0>2}", .{@as(u8, @intCast(i))}) catch unreachable;
+        const envelope = try buildInscriptionEnvelope(allocator, "text/plain", &b_hex);
+        defer allocator.free(envelope);
+        try f0060ExpectParse(allocator, envelope, "text/plain", &b_hex);
     }
 }

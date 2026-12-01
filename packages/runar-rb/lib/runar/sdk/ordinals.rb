@@ -101,6 +101,11 @@ module Runar
           # OP_0 pushes the empty value; build_inscription_envelope emits it
           # for an empty content type or empty data (F-0059).
           ['', 2]
+        elsif (opcode >= 0x51 && opcode <= 0x60) || opcode == 0x4F
+          # OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81.
+          # The Go, Java and Zig builders emit this MINIMALDATA form for
+          # those values (F-0060), so every reader must accept it.
+          [format('%02x', opcode == 0x4F ? 0x81 : opcode - 0x50), 2]
         elsif opcode >= 0x01 && opcode <= 0x4B
           data_len = opcode * 2
           return nil if offset + 2 + data_len > script_hex.length

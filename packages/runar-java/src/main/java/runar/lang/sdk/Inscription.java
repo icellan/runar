@@ -85,19 +85,46 @@ public record Inscription(String contentType, String data) {
     private static Inscription parseEnvelopeBody(String hex, int pos) {
         if (!hex.startsWith("51", pos)) return null;
         pos += 2;
-        long[] ct = readPush(hex, pos);
-        if (ct == null) return null;
-        pos += (int) ct[2];
+        String ctHex = readField(hex, pos);
+        if (ctHex == null) return null;
+        pos += fieldSize(hex, pos);
         if (!hex.startsWith("00", pos)) return null;
         pos += 2;
-        long[] data = readPush(hex, pos);
-        if (data == null) return null;
-        pos += (int) data[2];
+        String dataHex = readField(hex, pos);
+        if (dataHex == null) return null;
+        pos += fieldSize(hex, pos);
         if (!hex.startsWith("68", pos)) return null;
-        String ctHex = hex.substring((int) ct[0], (int) (ct[0] + ct[1]));
-        String dataHex = hex.substring((int) data[0], (int) (data[0] + data[1]));
         String contentType = new String(java.util.HexFormat.of().parseHex(ctHex), StandardCharsets.UTF_8);
         return new Inscription(contentType, dataHex);
+    }
+
+    /**
+     * Reads one envelope field at {@code offset} as hex, or {@code null}.
+     * Besides {@link #readPush}, accepts OP_1..OP_16 / OP_1NEGATE as the 1-byte
+     * value 0x01..0x10 / 0x81: {@link #buildEnvelope} emits that MINIMALDATA
+     * form for those values (F-0060). Kept out of {@link #readPush}, which also
+     * drives the outer script walk.
+     */
+    private static String readField(String hex, int offset) {
+        Integer opN = opNValue(hex, offset);
+        if (opN != null) return String.format("%02x", opN);
+        long[] push = readPush(hex, offset);
+        if (push == null) return null;
+        return hex.substring((int) push[0], (int) (push[0] + push[1]));
+    }
+
+    /** Hex chars consumed by the field {@link #readField} accepted at {@code offset}. */
+    private static int fieldSize(String hex, int offset) {
+        if (opNValue(hex, offset) != null) return 2;
+        return (int) readPush(hex, offset)[2];
+    }
+
+    private static Integer opNValue(String hex, int offset) {
+        if (offset + 2 > hex.length()) return null;
+        int op = Integer.parseInt(hex.substring(offset, offset + 2), 16);
+        if (op >= 0x51 && op <= 0x60) return op - 0x50;
+        if (op == 0x4f) return 0x81;
+        return null;
     }
 
     private static boolean isPushData(String hex, int offset) {

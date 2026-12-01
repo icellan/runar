@@ -113,6 +113,14 @@ func readPushData(scriptHex string, offset int) (data string, bytesRead int, ok 
 		// OP_0 pushes the empty value; BuildInscriptionEnvelope emits it for
 		// an empty content type or empty data (F-0059).
 		return "", 2, true
+	} else if (opcode >= 0x51 && opcode <= 0x60) || opcode == 0x4f {
+		// OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81.
+		// BuildInscriptionEnvelope emits this MINIMALDATA form for those
+		// values (F-0060), so the reader must accept it.
+		if opcode == 0x4f {
+			return "81", 2, true
+		}
+		return fmt.Sprintf("%02x", opcode-0x50), 2, true
 	} else if opcode >= 0x01 && opcode <= 0x4b {
 		dataLen := int(opcode) * 2
 		if offset+2+dataLen > len(scriptHex) {

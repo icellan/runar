@@ -133,6 +133,12 @@ fn read_push_data(script_hex: &str, offset: usize) -> Option<(String, usize)> {
         // OP_0 pushes the empty value; build_inscription_envelope emits it
         // for an empty content type or empty data (F-0059).
         return Some((String::new(), 2));
+    } else if (0x51..=0x60).contains(&opcode) || opcode == 0x4f {
+        // OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81.
+        // The Go, Java and Zig builders emit this MINIMALDATA form for those
+        // values (F-0060), so every reader must accept it.
+        let b = if opcode == 0x4f { 0x81 } else { opcode - 0x50 };
+        return Some((format!("{:02x}", b), 2));
     } else if opcode >= 0x01 && opcode <= 0x4b {
         let data_len = opcode as usize * 2;
         if offset + 2 + data_len > script_hex.len() {
