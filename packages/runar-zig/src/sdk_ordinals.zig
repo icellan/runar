@@ -149,7 +149,11 @@ fn readPushData(script_hex: []const u8, offset: usize) ?ReadPushDataResult {
     if (offset + 2 > script_hex.len) return null;
     const opcode = hexByteAt(script_hex, offset) orelse return null;
 
-    if (opcode >= 0x01 and opcode <= 0x4b) {
+    if (opcode == 0x00) {
+        // OP_0 pushes the empty value; buildInscriptionEnvelope emits it for
+        // an empty content type or empty data (F-0059).
+        return .{ .data = script_hex[offset..offset], .bytes_read = 2 };
+    } else if (opcode >= 0x01 and opcode <= 0x4b) {
         const data_len = @as(usize, opcode) * 2;
         if (offset + 2 + data_len > script_hex.len) return null;
         return .{ .data = script_hex[offset + 2 .. offset + 2 + data_len], .bytes_read = 2 + data_len };
@@ -771,4 +775,98 @@ test "BSV-20 round-trip through envelope" {
 
     try std.testing.expectEqualStrings(insc.content_type, parsed.content_type);
     try std.testing.expectEqualStrings(insc.data, parsed.data);
+}
+
+// F-0059: an inscription envelope with empty data or an empty content type
+// must parse back. buildInscriptionEnvelope emits OP_0 (0x00) for an empty
+// field; readPushData only understood 0x01..0x4e, so parseInscriptionEnvelope
+// returned null and stripInscriptionEnvelope left the envelope in place.
+//
+// Proves: empty data, empty content type, both empty, and data lengths at
+// each push-opcode boundary (1, 75, 76, 255, 256, 65535, 65536 bytes) are
+// found, parsed back and stripped, also embedded between other opcodes.
+// Does not prove: 1-byte payloads 0x01..0x10 / 0x81, which this tier builds
+// as OP_1..OP_16 / OP_1NEGATE (F-0060, a separate item); the 1-byte case here
+// uses 0xff / 0xab. Builder bytes are unchanged.
+fn f0059RoundTrip(allocator: std.mem.Allocator, content_type: []const u8, data: []const u8) !void {
+    const envelope = try buildInscriptionEnvelope(allocator, content_type, data);
+    defer allocator.free(envelope);
+    const script = try std.mem.concat(allocator, u8, &.{ "51", envelope, "52" });
+    defer allocator.free(script);
+
+    for ([_][]const u8{ envelope, script }) |s| {
+        var parsed = (try parseInscriptionEnvelope(allocator, s)) orelse return error.F0059ParseReturnedNull;
+        defer parsed.deinit(allocator);
+        try std.testing.expectEqualStrings(content_type, parsed.content_type);
+        try std.testing.expectEqualStrings(data, parsed.data);
+    }
+
+    const stripped = try stripInscriptionEnvelope(allocator, script);
+    defer allocator.free(stripped);
+    try std.testing.expectEqualStrings("5152", stripped);
+}
+
+test "F-0059 envelope with empty data round-trips" {
+    const allocator = std.testing.allocator;
+    const envelope = try buildInscriptionEnvelope(allocator, "text/plain", "");
+    defer allocator.free(envelope);
+    try std.testing.expectEqualStrings("0063036f7264510a746578742f706c61696e000068", envelope);
+    try f0059RoundTrip(allocator, "text/plain", "");
+}
+
+test "F-0059 envelope with empty content type round-trips" {
+    const allocator = std.testing.allocator;
+    const envelope = try buildInscriptionEnvelope(allocator, "", "0a0b");
+    defer allocator.free(envelope);
+    try std.testing.expectEqualStrings("0063036f7264510000020a0b68", envelope);
+    try f0059RoundTrip(allocator, "", "0a0b");
+}
+
+test "F-0059 envelope with both fields empty round-trips" {
+    const allocator = std.testing.allocator;
+    const envelope = try buildInscriptionEnvelope(allocator, "", "");
+    defer allocator.free(envelope);
+    try std.testing.expectEqualStrings("0063036f72645100000068", envelope);
+    try f0059RoundTrip(allocator, "", "");
+}
+
+test "F-0059 envelope data at push boundaries round-trips" {
+    const allocator = std.testing.allocator;
+    for ([_]usize{ 1, 75, 76, 255, 256, 65535, 65536 }) |n| {
+        const ff = try allocator.alloc(u8, n * 2);
+        defer allocator.free(ff);
+        const ab = try allocator.alloc(u8, n * 2);
+        defer allocator.free(ab);
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            @memcpy(ff[i * 2 .. i * 2 + 2], "ff");
+            @memcpy(ab[i * 2 .. i * 2 + 2], "ab");
+        }
+        try f0059RoundTrip(allocator, "application/octet-stream", ff);
+        try f0059RoundTrip(allocator, "", ab);
+    }
+}
+
+// F-0059 negative: a push opcode that is not two hex digits is not OP_0.
+// Proves: an envelope whose content-type or data push byte is non-hex
+// ("zz", "0z", " 0", "+0") is not found or parsed and strip returns the input
+// unchanged (hexByteAt rejects any non-hex nibble). Does not prove: non-hex
+// bytes in PUSHDATA length fields are rejected.
+test "F-0059 non-hex push opcode does not parse" {
+    const allocator = std.testing.allocator;
+    for ([_][]const u8{
+        "0063036f726451zz00zz68",
+        "0063036f7264510z000068",
+        "0063036f726451 0000068",
+        "0063036f726451+0000068",
+    }) |s| {
+        if (try parseInscriptionEnvelope(allocator, s)) |parsed| {
+            var p = parsed;
+            p.deinit(allocator);
+            return error.F0059NonHexParsed;
+        }
+        const stripped = try stripInscriptionEnvelope(allocator, s);
+        defer allocator.free(stripped);
+        try std.testing.expectEqualStrings(s, stripped);
+    }
 }

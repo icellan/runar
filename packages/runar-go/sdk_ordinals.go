@@ -108,7 +108,12 @@ func readPushData(scriptHex string, offset int) (data string, bytesRead int, ok 
 	}
 	opcode, _ := strconv.ParseUint(scriptHex[offset:offset+2], 16, 8)
 
-	if opcode >= 0x01 && opcode <= 0x4b {
+	// Compare the exact two hex chars: a failed ParseUint also yields 0.
+	if scriptHex[offset:offset+2] == "00" {
+		// OP_0 pushes the empty value; BuildInscriptionEnvelope emits it for
+		// an empty content type or empty data (F-0059).
+		return "", 2, true
+	} else if opcode >= 0x01 && opcode <= 0x4b {
 		dataLen := int(opcode) * 2
 		if offset+2+dataLen > len(scriptHex) {
 			return "", 0, false

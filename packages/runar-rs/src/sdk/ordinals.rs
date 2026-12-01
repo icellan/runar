@@ -128,7 +128,12 @@ fn read_push_data(script_hex: &str, offset: usize) -> Option<(String, usize)> {
     }
     let opcode = u8::from_str_radix(&script_hex[offset..offset + 2], 16).ok()?;
 
-    if opcode >= 0x01 && opcode <= 0x4b {
+    // Compare the exact two hex chars: from_str_radix("+0", 16) is also 0.
+    if &script_hex[offset..offset + 2] == "00" {
+        // OP_0 pushes the empty value; build_inscription_envelope emits it
+        // for an empty content type or empty data (F-0059).
+        return Some((String::new(), 2));
+    } else if opcode >= 0x01 && opcode <= 0x4b {
         let data_len = opcode as usize * 2;
         if offset + 2 + data_len > script_hex.len() {
             return None;

@@ -43,4 +43,107 @@ public record Inscription(String contentType, String data) {
         sb.append("68"); // OP_ENDIF
         return sb.toString();
     }
+
+    /**
+     * Parses the first inscription envelope found in a script, or returns
+     * {@code null} when there is none. Mirrors {@code parseInscriptionEnvelope}
+     * in the TS / Go / Rust / Python / Zig / Ruby SDKs: the script is walked
+     * opcode by opcode, and each field is read as OP_0 (empty, which
+     * {@link #buildEnvelope} emits for an empty field), a direct push
+     * (0x01..0x4b) or OP_PUSHDATA1/2/4. Non-hex or odd-length input gives
+     * {@code null}.
+     */
+    public static Inscription parseEnvelope(String scriptHex) {
+        if (scriptHex == null || (scriptHex.length() & 1) != 0) return null;
+        // ASCII hex only: Character.digit and Integer.parseInt also accept
+        // non-ASCII digits such as fullwidth U+FF10.
+        for (int i = 0; i < scriptHex.length(); i++) {
+            char c = scriptHex.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return null;
+        }
+        int len = scriptHex.length();
+        int offset = 0;
+        while (offset + 2 <= len) {
+            // OP_FALSE OP_IF PUSH3 "ord"
+            if (scriptHex.startsWith("0063036f7264", offset)) {
+                Inscription found = parseEnvelopeBody(scriptHex, offset + 12);
+                if (found != null) return found;
+                offset += 2; // skip OP_FALSE
+                continue;
+            }
+            long[] push = readPush(scriptHex, offset);
+            long step = push != null ? push[2] : 2;
+            if (push == null && isPushData(scriptHex, offset)) break; // truncated push
+            if (step > len - offset) break;
+            offset += (int) step;
+        }
+        return null;
+    }
+
+    /** Reads {@code OP_1 <ct-push> OP_0 <data-push> OP_ENDIF} at {@code pos}. */
+    private static Inscription parseEnvelopeBody(String hex, int pos) {
+        if (!hex.startsWith("51", pos)) return null;
+        pos += 2;
+        long[] ct = readPush(hex, pos);
+        if (ct == null) return null;
+        pos += (int) ct[2];
+        if (!hex.startsWith("00", pos)) return null;
+        pos += 2;
+        long[] data = readPush(hex, pos);
+        if (data == null) return null;
+        pos += (int) data[2];
+        if (!hex.startsWith("68", pos)) return null;
+        String ctHex = hex.substring((int) ct[0], (int) (ct[0] + ct[1]));
+        String dataHex = hex.substring((int) data[0], (int) (data[0] + data[1]));
+        String contentType = new String(java.util.HexFormat.of().parseHex(ctHex), StandardCharsets.UTF_8);
+        return new Inscription(contentType, dataHex);
+    }
+
+    private static boolean isPushData(String hex, int offset) {
+        int op = Integer.parseInt(hex.substring(offset, offset + 2), 16);
+        return op >= 0x01 && op <= 0x4e;
+    }
+
+    /**
+     * Reads one push at {@code offset}: returns {dataStartHex, dataLenHex,
+     * totalHexConsumed}, or {@code null} if the opcode is not a push or the
+     * push runs past the end. Lengths are {@code long} so an OP_PUSHDATA4
+     * length >= 0x80000000 cannot go negative.
+     */
+    private static long[] readPush(String hex, int offset) {
+        int len = hex.length();
+        if (offset + 2 > len) return null;
+        int op = Integer.parseInt(hex.substring(offset, offset + 2), 16);
+        long header;
+        long dataLen;
+        if (op == 0x00) {
+            return new long[] {offset + 2, 0, 2}; // OP_0: empty push
+        } else if (op <= 0x4b) {
+            header = 2;
+            dataLen = op;
+        } else if (op == 0x4c) {
+            if (offset + 4 > len) return null;
+            header = 4;
+            dataLen = Integer.parseInt(hex.substring(offset + 2, offset + 4), 16);
+        } else if (op == 0x4d) {
+            if (offset + 6 > len) return null;
+            header = 6;
+            dataLen = Integer.parseInt(hex.substring(offset + 2, offset + 4), 16)
+                | ((long) Integer.parseInt(hex.substring(offset + 4, offset + 6), 16) << 8);
+        } else if (op == 0x4e) {
+            if (offset + 10 > len) return null;
+            header = 10;
+            dataLen = 0;
+            for (int i = 3; i >= 0; i--) {
+                dataLen = (dataLen << 8)
+                    | Integer.parseInt(hex.substring(offset + 2 + 2 * i, offset + 4 + 2 * i), 16);
+            }
+        } else {
+            return null;
+        }
+        long total = header + dataLen * 2;
+        if (total > len - offset) return null;
+        return new long[] {offset + header, dataLen * 2, total};
+    }
 }

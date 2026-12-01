@@ -97,7 +97,11 @@ module Runar
 
         opcode = script_hex[offset, 2].to_i(16)
 
-        if opcode >= 0x01 && opcode <= 0x4B
+        if script_hex[offset, 2] == '00'
+          # OP_0 pushes the empty value; build_inscription_envelope emits it
+          # for an empty content type or empty data (F-0059).
+          ['', 2]
+        elsif opcode >= 0x01 && opcode <= 0x4B
           data_len = opcode * 2
           return nil if offset + 2 + data_len > script_hex.length
 

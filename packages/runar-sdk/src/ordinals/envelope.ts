@@ -105,7 +105,12 @@ function readPushData(
   if (offset + 2 > scriptHex.length) return null;
   const opcode = parseInt(scriptHex.slice(offset, offset + 2), 16);
 
-  if (opcode >= 0x01 && opcode <= 0x4b) {
+  // Compare the exact two hex chars: parseInt('0z', 16) is also 0.
+  if (scriptHex.slice(offset, offset + 2) === '00') {
+    // OP_0 pushes the empty value; buildInscriptionEnvelope emits it for an
+    // empty content type or empty data (F-0059).
+    return { data: '', bytesRead: 2 };
+  } else if (opcode >= 0x01 && opcode <= 0x4b) {
     const dataLen = opcode * 2;
     if (offset + 2 + dataLen > scriptHex.length) return null;
     return { data: scriptHex.slice(offset + 2, offset + 2 + dataLen), bytesRead: 2 + dataLen };
