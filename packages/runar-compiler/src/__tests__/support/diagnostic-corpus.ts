@@ -427,6 +427,59 @@ ${Array.from({ length: 129 }, (_, i) => `  private h${i}(x: bigint): bigint { re
     ),
   },
   {
+    // F-0033, call rule (.runar.py / .rs / .go / .move). The seven-tier gate
+    // is conformance/negatives/f0033-builtin-capture-by-renamed-helper.test.ts.
+    target: "Private method '*' is named like a built-in function (ignoring case and underscores), so the call to '*' is ambiguous; rename the method.",
+    name: 'builtin-call-captured-by-helper',
+    fileName: 'Shadow.runar.py',
+    source: `from runar import SmartContract, PubKey, Sig, public, assert_, check_sig
+
+
+class Shadow(SmartContract):
+    owner: PubKey
+
+    def __init__(self, owner: PubKey):
+        super().__init__(owner)
+        self.owner = owner
+
+    def _check_sig(self, sig: Sig, pk: PubKey) -> bool:
+        return True
+
+    @public
+    def unlock(self, sig: Sig):
+        assert_(check_sig(sig, self.owner))
+`,
+  },
+  {
+    // F-0033, declaration rule (.runar.zig / .runar.rb / .runar.sol / .runar.java). Same gate.
+    target: "Private method '*' is named like a built-in function (ignoring case and underscores), which a .runar.* source cannot tell apart from the built-in; rename the method.",
+    name: 'builtin-named-helper-declaration',
+    fileName: 'Shadow.runar.rb',
+    source: `require 'runar'
+
+class Shadow < Runar::SmartContract
+  prop :owner, PubKey
+
+  def initialize(owner)
+    super(owner)
+    @owner = owner
+  end
+
+  runar_public sig: Sig
+  def unlock(sig)
+    assert check_sig(sig, @owner)
+  end
+
+  private
+
+  params sig: Sig, pk: PubKey
+  def _check_sig(sig, pk)
+    true
+  end
+end
+`,
+  },
+  {
     // F-0028. The seven-tier gate for this rule is
     // conformance/negatives/f0028-loop-variable-read-only.test.ts.
     target: 'inside the loop body: the loop variable is read-only',

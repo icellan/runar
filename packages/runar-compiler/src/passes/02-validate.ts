@@ -22,6 +22,7 @@ import { InputLimits } from 'runar-ir-schema';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { releaseTrapWarning } from './continuation-rules.js';
 import { findLoopVariableWrites } from './loop-var-write.js';
+import { builtinLookalikeKey, isBuiltinLookalikeName } from '../ir/builtin-arity.js';
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -53,6 +54,7 @@ export function validate(contract: ContractNode): ValidationResult {
   checkReservedNames(ctx);
   checkRedeclarations(ctx);
   checkDuplicateMethods(ctx);
+  checkBuiltinCapturedByPrivateMethod(ctx);
   // N-180: the Rabin-provenance and sighash passes walk the private-method
   // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
   // refuses, so stop here.
@@ -179,6 +181,67 @@ function checkDuplicateMethods(ctx: ValidationContext): void {
       ));
     }
     seen.add(method.name);
+  }
+}
+
+/**
+ * F-0033: a private method cannot capture a call the source spells as a
+ * built-in. The type checker resolves a bare call `f(...)` to the builtin;
+ * ANF lowering resolves the same name to a private method when one exists.
+ * Surface parsers make the two names collide where the author wrote them
+ * differently (`def _check_sig` vs `check_sig(...)`, a method `checkSig` vs
+ * `runar.CheckSig(...)`), and the contract compiled to the helper's body with
+ * no OP_CHECKSIG. Names are compared ignoring case and underscores (see
+ * `isBuiltinLookalikeName`). Two rules, keyed on the source format:
+ *
+ *   - `.runar.py` / `.runar.rs` / `.runar.go` / `.runar.move`: a method is
+ *     called through its receiver there, so a bare callee is the built-in.
+ *     Refuse the bare call when a private method is spelled the same way. The
+ *     helper stays legal while it is only called through the receiver.
+ *   - `.runar.zig` / `.runar.rb` / `.runar.sol` / `.runar.java`: a bare name
+ *     there can also call an own method, and several parsers rewrite it into
+ *     a receiver call before this pass, so the call cannot be told apart
+ *     here. Refuse the private method at its declaration.
+ *
+ * `.runar.ts` is not covered: a private method named exactly like a built-in
+ * there is F-0029.
+ */
+function checkBuiltinCapturedByPrivateMethod(ctx: ValidationContext): void {
+  // The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+  const format = /\.runar\.([a-z]+)$/.exec((ctx.contract.sourceFile ?? '').toLowerCase())?.[1] ?? '';
+  const atCall = format === 'py' || format === 'rs' || format === 'go' || format === 'move';
+  const atDeclaration = format === 'zig' || format === 'rb' || format === 'sol' || format === 'java';
+  if (!atCall && !atDeclaration) return;
+
+  const lookalikes = new Map<string, MethodNode>();
+  for (const method of ctx.contract.methods) {
+    if (method.visibility !== 'private' || !isBuiltinLookalikeName(method.name)) continue;
+    const key = builtinLookalikeKey(method.name);
+    if (!lookalikes.has(key)) lookalikes.set(key, method);
+    if (atDeclaration) {
+      ctx.errors.push(makeDiagnostic(
+        `Private method '${method.name}' is named like a built-in function (ignoring case and underscores), which a .runar.${format} source cannot tell apart from the built-in; rename the method.`,
+        'error',
+        method.sourceLocation,
+      ));
+    }
+  }
+  if (!atCall || lookalikes.size === 0) return;
+
+  const reported = new Set<string>();
+  for (const method of ctx.contract.methods) {
+    walkExpressionsInBodyDeep(method.body, (expr) => {
+      if (expr.kind !== 'call_expr' || expr.callee.kind !== 'identifier') return;
+      const key = builtinLookalikeKey(expr.callee.name);
+      const shadow = lookalikes.get(key);
+      if (!shadow || reported.has(key)) return;
+      reported.add(key);
+      ctx.errors.push(makeDiagnostic(
+        `Private method '${shadow.name}' is named like a built-in function (ignoring case and underscores), so the call to '${expr.callee.name}' is ambiguous; rename the method.`,
+        'error',
+        expr.sourceLocation,
+      ));
+    });
   }
 }
 

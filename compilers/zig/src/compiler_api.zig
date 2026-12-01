@@ -115,10 +115,21 @@ pub fn validateForFile(
     contract: types.ContractNode,
     file_name: []const u8,
 ) !validate_pass.ValidationResult {
-    return if (detectFormat(file_name) == .runar_zig)
-        validate_pass.validateZig(work, contract)
-    else
-        validate_pass.validate(work, contract);
+    // The format also selects the F-0033 rules, which depend on how a surface
+    // spells a call to a built-in.
+    const format: []const u8 = switch (detectFormat(file_name)) {
+        .runar_zig => "zig",
+        .runar_ts => "ts",
+        .runar_sol => "sol",
+        .runar_move => "move",
+        .runar_go => "go",
+        .runar_rs => "rs",
+        .runar_py => "py",
+        .runar_rb => "rb",
+        .runar_java => "java",
+        .unknown => "",
+    };
+    return validate_pass.validateForFormat(work, contract, format);
 }
 
 /// The shared `@sighash` refusal (N-244) for a non-TS surface, as a static

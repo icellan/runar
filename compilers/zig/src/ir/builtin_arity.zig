@@ -159,6 +159,36 @@ const builtin_arity = std.StaticStringMap([]const usize).initComptime(.{
     .{ "within", &.{3} },
 });
 
+/// Whether `a` and `b` are the same name ignoring ASCII case and underscores.
+pub fn lookalike(a: []const u8, b: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < a.len and a[i] == '_') i += 1;
+        while (j < b.len and b[j] == '_') j += 1;
+        if (i == a.len or j == b.len) return i == a.len and j == b.len;
+        if (std.ascii.toLower(a[i]) != std.ascii.toLower(b[j])) return false;
+        i += 1;
+        j += 1;
+    }
+}
+
+/// F-0033: whether `name` is spelled like a built-in function, ignoring case
+/// and underscores. The builtin set is the one all seven tiers share (this
+/// table plus the variadic `merkleRootPoseidon2KB`). The comparison is loose
+/// because the snake_case surfaces spell builtins differently (`safe_div`,
+/// `verify_wots`) and the tiers do not agree on the AST name such a spelling
+/// gets as a METHOD name (`safediv` in some, `safeDiv` in others); folding
+/// both onto one key is what makes the seven verdicts agree. `int_to_str` is
+/// the one spelling of a builtin (`int2str`) the comparison does not fold.
+pub fn isBuiltinLookalikeName(name: []const u8) bool {
+    if (lookalike(name, "merkleRootPoseidon2KB") or lookalike(name, "intToStr")) return true;
+    for (builtin_arity.keys()) |b| {
+        if (lookalike(name, b)) return true;
+    }
+    return false;
+}
+
 /// Refuse the first builtin call in `m` -- nested `if` arms and `loop` bodies
 /// included -- whose argument count its builtin does not take. The message
 /// travels on required_fields' diagnostic channel.

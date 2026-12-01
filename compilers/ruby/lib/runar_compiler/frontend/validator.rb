@@ -14,6 +14,7 @@ require_relative "input_limits"
 require_relative "continuation_rules"
 require_relative "continuation_binding"
 require_relative "loop_var_write"
+require_relative "typecheck"
 
 module RunarCompiler
   module Frontend
@@ -102,6 +103,7 @@ module RunarCompiler
       ctx.check_reserved_names
       ctx.check_redeclarations
       ctx.check_duplicate_methods
+      ctx.check_builtin_captured_by_private_method
       # N-180: the Rabin-provenance and sighash passes walk the private-method
       # call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
       # refuses, so stop here.
@@ -728,6 +730,92 @@ module RunarCompiler
                       loc: m.source_location)
           end
           seen[m.name] = true
+        end
+      end
+
+      # The Go-only builtins. This tier has no signature for them (a call is
+      # an unknown function here), but they are built-in names in the set all
+      # seven tiers share, so F-0033 covers them too.
+      GO_ONLY_BUILTIN_NAMES = %w[
+        assertGroth16WitnessAssisted assertGroth16WitnessAssistedWithMSM
+        bn254MultiPairing3 bn254MultiPairing4 bn254Pairing groth16PublicInput
+        merkleRootPoseidon2KB verifySP1FRI
+      ].freeze
+
+      # F-0033: a private method cannot capture a call the source spells as a
+      # built-in. The type checker resolves a bare call +f(...)+ to the
+      # builtin; ANF lowering resolves the same name to a private method when
+      # one exists. Surface parsers make the two names collide where the
+      # author wrote them differently (+def _check_sig+ vs +check_sig(...)+, a
+      # method +checkSig+ vs +runar.CheckSig(...)+), and the contract compiled
+      # to the helper's body with no OP_CHECKSIG. Two rules, keyed on the
+      # source format:
+      #
+      #   - .runar.py / .runar.rs / .runar.go / .runar.move: a method is
+      #     called through its receiver there, so a bare callee is the
+      #     built-in. Refuse the bare call when a private method is spelled
+      #     the same way. The helper stays legal while it is only called
+      #     through the receiver.
+      #   - .runar.zig / .runar.rb / .runar.sol / .runar.java: a bare name
+      #     there can also call an own method, and several parsers rewrite it
+      #     into a receiver call before this pass, so the call cannot be told
+      #     apart here. Refuse the private method at its declaration.
+      #
+      # .runar.ts is not covered: a private method named exactly like a
+      # built-in there is F-0029.
+      #
+      # The comparison ignores case and underscores: the snake_case surfaces
+      # spell builtins differently (safe_div, verify_wots) and the tiers do
+      # not agree on the AST name such a spelling gets as a METHOD name
+      # (safediv in some, safeDiv in others); folding both onto one key is
+      # what makes the seven verdicts agree. int_to_str is the one spelling of
+      # a builtin (int2str) the key does not fold.
+      #
+      # The builtin set is the one all seven tiers share. This tier's
+      # signature table also carries computeStateOutput, which the compiler
+      # emits and no source can call (COMPILER_INTERNAL_BUILTINS); no other
+      # tier's set has it, so it is left out here.
+      def check_builtin_captured_by_private_method
+        # The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+        source_file = @contract.source_file.to_s.downcase
+        i = source_file.rindex(".runar.")
+        format = i ? source_file[(i + ".runar.".length)..] : ""
+        at_call = %w[py rs go move].include?(format)
+        at_declaration = %w[zig rb sol java].include?(format)
+        return unless at_call || at_declaration
+
+        key = ->(name) { name.to_s.delete("_").downcase }
+        builtin_keys = {}
+        (BUILTIN_FUNCTIONS.keys - COMPILER_INTERNAL_BUILTINS + GO_ONLY_BUILTIN_NAMES + ["intToStr"]).each { |b| builtin_keys[key.call(b)] = true }
+        lookalikes = {}
+        (@contract.methods || []).each do |m|
+          k = key.call(m.name)
+          next unless m.visibility == "private" && builtin_keys.key?(k)
+
+          lookalikes[k] ||= m.name
+          next unless at_declaration
+
+          add_error("Private method '#{m.name}' is named like a built-in function " \
+                    "(ignoring case and underscores), which a .runar.#{format} source cannot " \
+                    "tell apart from the built-in; rename the method.",
+                    loc: m.source_location)
+        end
+        return unless at_call && !lookalikes.empty?
+
+        reported = {}
+        (@contract.methods || []).each do |m|
+          walk_expressions_in_body(m.body, proc do |expr|
+            next unless expr.is_a?(CallExpr) && expr.callee.is_a?(Identifier)
+
+            k = key.call(expr.callee.name)
+            next unless lookalikes.key?(k) && !reported.key?(k)
+
+            reported[k] = true
+            add_error("Private method '#{lookalikes[k]}' is named like a built-in function " \
+                      "(ignoring case and underscores), so the call to '#{expr.callee.name}' " \
+                      "is ambiguous; rename the method.",
+                      loc: expr.callee.source_location || m.source_location)
+          end)
         end
       end
 

@@ -107,6 +107,7 @@ public final class Validate {
         ctx.checkReservedNames();
         ctx.checkRedeclarations();
         ctx.checkDuplicateMethods();
+        ctx.checkBuiltinCapturedByPrivateMethod();
         ctx.warnStrippedReadonlyFields();
         // N-180: the Rabin-provenance and sighash passes walk the private-method
         // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
@@ -1950,6 +1951,69 @@ public final class Validate {
                     error("method '" + m.name() + "' is already declared in this contract and cannot be re-declared",
                         m.sourceLocation());
                 }
+            }
+        }
+
+        /**
+         * F-0033: a private method cannot capture a call the source spells as
+         * a built-in. The type checker resolves a bare call {@code f(...)} to
+         * the builtin; ANF lowering resolves the same name to a private method
+         * when one exists. Surface parsers make the two names collide where
+         * the author wrote them differently ({@code def _check_sig} vs
+         * {@code check_sig(...)}, a method {@code checkSig} vs
+         * {@code runar.CheckSig(...)}), and the contract compiled to the
+         * helper's body with no OP_CHECKSIG. Names are compared ignoring case
+         * and underscores (see {@link BuiltinArity#isBuiltinLookalikeName}).
+         * Two rules, keyed on the source format:
+         * <ul>
+         *   <li>{@code .runar.py} / {@code .runar.rs} / {@code .runar.go} /
+         *       {@code .runar.move}: a method is called through its receiver
+         *       there, so a bare callee is the built-in. Refuse the bare call
+         *       when a private method is spelled the same way. The helper
+         *       stays legal while it is only called through the receiver.</li>
+         *   <li>{@code .runar.zig} / {@code .runar.rb} / {@code .runar.sol} /
+         *       {@code .runar.java}: a bare name there can also call an own
+         *       method, and several parsers rewrite it into a receiver call
+         *       before this pass, so the call cannot be told apart here.
+         *       Refuse the private method at its declaration.</li>
+         * </ul>
+         * {@code .runar.ts} is not covered: a private method named exactly
+         * like a built-in there is F-0029.
+         */
+        void checkBuiltinCapturedByPrivateMethod() {
+            // The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+            String sourceFile = contract.sourceFile() == null ? "" : contract.sourceFile().toLowerCase(java.util.Locale.ROOT);
+            int i = sourceFile.lastIndexOf(".runar.");
+            String format = i >= 0 ? sourceFile.substring(i + ".runar.".length()) : "";
+            boolean atCall = format.equals("py") || format.equals("rs") || format.equals("go") || format.equals("move");
+            boolean atDeclaration = format.equals("zig") || format.equals("rb") || format.equals("sol") || format.equals("java");
+            if (!atCall && !atDeclaration) return;
+
+            Map<String, String> lookalikes = new HashMap<>();
+            for (MethodNode m : contract.methods()) {
+                if (m.visibility() != Visibility.PRIVATE || !BuiltinArity.isBuiltinLookalikeName(m.name())) continue;
+                lookalikes.putIfAbsent(BuiltinArity.lookalikeKey(m.name()), m.name());
+                if (atDeclaration) {
+                    error("Private method '" + m.name() + "' is named like a built-in function "
+                        + "(ignoring case and underscores), which a .runar." + format + " source cannot "
+                        + "tell apart from the built-in; rename the method.",
+                        m.sourceLocation());
+                }
+            }
+            if (!atCall || lookalikes.isEmpty()) return;
+
+            Set<String> reported = new HashSet<>();
+            for (MethodNode m : contract.methods()) {
+                walkExpressionsInBody(m.body(), expr -> {
+                    if (!(expr instanceof CallExpr c) || !(c.callee() instanceof Identifier id)) return;
+                    String key = BuiltinArity.lookalikeKey(id.name());
+                    String shadow = lookalikes.get(key);
+                    if (shadow == null || !reported.add(key)) return;
+                    error("Private method '" + shadow + "' is named like a built-in function "
+                        + "(ignoring case and underscores), so the call to '" + id.name() + "' "
+                        + "is ambiguous; rename the method.",
+                        id.sourceLocation() != null ? id.sourceLocation() : m.sourceLocation());
+                });
             }
         }
 

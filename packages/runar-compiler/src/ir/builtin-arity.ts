@@ -168,3 +168,27 @@ export function builtinArityViolation(func: string, args: number): string | null
   if (allowed.length === 1) return String(allowed[0]);
   return `${allowed.slice(0, -1).join(', ')} or ${allowed[allowed.length - 1]}`;
 }
+
+/** Case- and underscore-insensitive spelling of a name (F-0033). */
+export function builtinLookalikeKey(name: string): string {
+  return name.replace(/_/g, '').toLowerCase();
+}
+
+// `int_to_str` is the one snake_case spelling of a builtin (`int2str`) that
+// the key above does not already fold onto it.
+const BUILTIN_LOOKALIKE_KEYS: ReadonlySet<string> = new Set(
+  [...Object.keys(BUILTIN_ARITY), 'merkleRootPoseidon2KB', 'intToStr'].map(builtinLookalikeKey),
+);
+
+/**
+ * F-0033: whether `name` is spelled like a built-in function, ignoring case
+ * and underscores. The builtin set is the one all seven tiers share (this
+ * table plus the variadic `merkleRootPoseidon2KB`). The comparison is loose
+ * because the snake_case surfaces spell builtins differently (`safe_div`,
+ * `verify_wots`) and the tiers do not agree on the AST name such a spelling
+ * gets as a METHOD name (`safediv` in some, `safeDiv` in others); folding
+ * both onto one key is what makes the seven verdicts agree.
+ */
+export function isBuiltinLookalikeName(name: string): boolean {
+  return BUILTIN_LOOKALIKE_KEYS.has(builtinLookalikeKey(name));
+}

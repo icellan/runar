@@ -110,6 +110,7 @@ def validate(contract: ContractNode) -> ValidationResult:
     ctx.check_reserved_names()
     ctx.check_redeclarations()
     ctx.check_duplicate_methods()
+    ctx.check_builtin_captured_by_private_method()
     # N-180: the Rabin-provenance and sighash passes walk the private-method
     # call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
     # refuses, so stop here.
@@ -312,6 +313,85 @@ class _ValidationContext:
     # -------------------------------------------------------------------
     # GK-BUG-015: duplicate method names
     # -------------------------------------------------------------------
+
+    def check_builtin_captured_by_private_method(self) -> None:
+        """F-0033: a private method cannot capture a call the source spells
+        as a built-in. The type checker resolves a bare call ``f(...)`` to the
+        builtin; ANF lowering resolves the same name to a private method when
+        one exists. Surface parsers make the two names collide where the
+        author wrote them differently (``def _check_sig`` vs
+        ``check_sig(...)``, a method ``checkSig`` vs ``runar.CheckSig(...)``),
+        and the contract compiled to the helper's body with no OP_CHECKSIG.
+        Two rules, keyed on the source format:
+
+        - ``.runar.py`` / ``.runar.rs`` / ``.runar.go`` / ``.runar.move``: a
+          method is called through its receiver there, so a bare callee is the
+          built-in. Refuse the bare call when a private method is spelled the
+          same way. The helper stays legal while it is only called through
+          the receiver.
+        - ``.runar.zig`` / ``.runar.rb`` / ``.runar.sol`` / ``.runar.java``: a
+          bare name there can also call an own method, and several parsers
+          rewrite it into a receiver call before this pass, so the call cannot
+          be told apart here. Refuse the private method at its declaration.
+
+        ``.runar.ts`` is not covered: a private method named exactly like a
+        built-in there is F-0029.
+        """
+        # The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+        source_file = (self.contract.source_file or "").lower()
+        i = source_file.rfind(".runar.")
+        fmt = source_file[i + len(".runar."):] if i >= 0 else ""
+        at_call = fmt in ("py", "rs", "go", "move")
+        at_declaration = fmt in ("zig", "rb", "sol", "java")
+        if not at_call and not at_declaration:
+            return
+
+        # The comparison ignores case and underscores: the snake_case surfaces
+        # spell builtins differently (safe_div, verify_wots) and the tiers do
+        # not agree on the AST name such a spelling gets as a METHOD name
+        # (safediv in some, safeDiv in others); folding both onto one key is
+        # what makes the seven verdicts agree. int_to_str is the one spelling
+        # of a builtin (int2str) the key does not fold. The builtin set is the
+        # one all seven tiers share (here, the two typecheck tables).
+        from runar_compiler.frontend.typecheck import BUILTIN_FUNCTIONS, GO_ONLY_BUILTINS
+
+        def key(name: str) -> str:
+            return name.replace("_", "").lower()
+
+        builtin_keys = {key(b) for b in (*BUILTIN_FUNCTIONS, *GO_ONLY_BUILTINS)} | {"inttostr"}
+        lookalikes: dict[str, str] = {}
+        for method in self.contract.methods:
+            k = key(method.name)
+            if method.visibility != "private" or k not in builtin_keys:
+                continue
+            lookalikes.setdefault(k, method.name)
+            if at_declaration:
+                self._add_error(
+                    f"Private method '{method.name}' is named like a built-in function "
+                    f"(ignoring case and underscores), which a .runar.{fmt} source cannot "
+                    "tell apart from the built-in; rename the method.",
+                    loc=method.source_location,
+                )
+        if not at_call or not lookalikes:
+            return
+
+        reported: set[str] = set()
+        for method in self.contract.methods:
+            def visit(expr: Expression, method=method) -> None:
+                if not isinstance(expr, CallExpr) or not isinstance(expr.callee, Identifier):
+                    return
+                k = key(expr.callee.name)
+                if k not in lookalikes or k in reported:
+                    return
+                reported.add(k)
+                self._add_error(
+                    f"Private method '{lookalikes[k]}' is named like a built-in function "
+                    f"(ignoring case and underscores), so the call to '{expr.callee.name}' "
+                    "is ambiguous; rename the method.",
+                    loc=expr.callee.source_location or method.source_location,
+                )
+
+            _walk_expressions_in_body(method.body, visit)
 
     def check_duplicate_methods(self) -> None:
         """A contract cannot declare two methods with the same name. Every

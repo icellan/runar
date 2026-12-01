@@ -42,6 +42,7 @@ pub fn validate(contract: &ContractNode) -> ValidationResult {
     check_reserved_names(contract, &mut errors);
     check_redeclarations(contract, &mut errors);
     check_duplicate_methods(contract, &mut errors);
+    check_builtin_captured_by_private_method(contract, &mut errors);
     // N-180: the Rabin-provenance and sighash passes walk the private-method
     // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
     // refuses, so stop here.
@@ -104,6 +105,106 @@ fn check_duplicate_methods(contract: &ContractNode, errors: &mut Vec<Diagnostic>
                 Some(m.source_location.clone()),
             ));
         }
+    }
+}
+
+/// A name's case- and underscore-insensitive spelling.
+fn builtin_lookalike_key(name: &str) -> String {
+    name.chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase()
+}
+
+/// The keys of every built-in function name. A method name whose key is in
+/// this set is spelled like a builtin, ignoring case and underscores. The
+/// comparison is loose because the snake_case surfaces spell builtins
+/// differently (`safe_div`, `verify_wots`) and the tiers do not agree on the
+/// AST name such a spelling gets as a METHOD name (`safediv` in some,
+/// `safeDiv` in others); folding both onto one key is what makes the seven
+/// verdicts agree. `int_to_str` is the one spelling of a builtin (`int2str`)
+/// the key does not fold.
+fn builtin_lookalike_keys() -> HashSet<String> {
+    let mut keys: HashSet<String> = super::typecheck::builtin_function_names()
+        .iter()
+        .map(|b| builtin_lookalike_key(b))
+        .collect();
+    keys.insert("inttostr".to_string());
+    keys
+}
+
+/// F-0033: a private method cannot capture a call the source spells as a
+/// built-in. The type checker resolves a bare call `f(...)` to the builtin;
+/// ANF lowering resolves the same name to a private method when one exists.
+/// Surface parsers make the two names collide where the author wrote them
+/// differently (`def _check_sig` vs `check_sig(...)`, a method `checkSig` vs
+/// `runar.CheckSig(...)`), and the contract compiled to the helper's body with
+/// no OP_CHECKSIG. Two rules, keyed on the source format:
+///
+///   - `.runar.py` / `.runar.rs` / `.runar.go` / `.runar.move`: a method is
+///     called through its receiver there, so a bare callee is the built-in.
+///     Refuse the bare call when a private method is spelled the same way.
+///     The helper stays legal while it is only called through the receiver.
+///   - `.runar.zig` / `.runar.rb` / `.runar.sol` / `.runar.java`: a bare name
+///     there can also call an own method, and several parsers rewrite it into
+///     a receiver call before this pass, so the call cannot be told apart
+///     here. Refuse the private method at its declaration.
+///
+/// `.runar.ts` is not covered: a private method named exactly like a built-in
+/// there is F-0029.
+fn check_builtin_captured_by_private_method(contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
+    // The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+    let source_file = contract.source_file.to_ascii_lowercase();
+    let format = match source_file.rfind(".runar.") {
+        Some(i) => &source_file[i + ".runar.".len()..],
+        None => "",
+    };
+    let at_call = matches!(format, "py" | "rs" | "go" | "move");
+    let at_declaration = matches!(format, "zig" | "rb" | "sol" | "java");
+    if !at_call && !at_declaration {
+        return;
+    }
+    if !contract.methods.iter().any(|m| m.visibility == Visibility::Private) {
+        return;
+    }
+
+    let keys = builtin_lookalike_keys();
+    let mut lookalikes: HashMap<String, String> = HashMap::new();
+    for m in &contract.methods {
+        let key = builtin_lookalike_key(&m.name);
+        if m.visibility != Visibility::Private || !keys.contains(&key) {
+            continue;
+        }
+        lookalikes.entry(key).or_insert_with(|| m.name.clone());
+        if at_declaration {
+            errors.push(Diagnostic::error(
+                format!(
+                    "Private method '{}' is named like a built-in function (ignoring case and underscores), which a .runar.{} source cannot tell apart from the built-in; rename the method.",
+                    m.name, format
+                ),
+                Some(m.source_location.clone()),
+            ));
+        }
+    }
+    if !at_call || lookalikes.is_empty() {
+        return;
+    }
+
+    let mut reported: HashSet<String> = HashSet::new();
+    for m in &contract.methods {
+        walk_expressions_in_body(&m.body, &mut |expr: &Expression| {
+            let Expression::CallExpr { callee, .. } = expr else { return };
+            let Expression::Identifier { name, source_location } = callee.as_ref() else { return };
+            let key = builtin_lookalike_key(name);
+            let Some(shadow) = lookalikes.get(&key) else { return };
+            if !reported.insert(key) {
+                return;
+            }
+            errors.push(Diagnostic::error(
+                format!(
+                    "Private method '{}' is named like a built-in function (ignoring case and underscores), so the call to '{}' is ambiguous; rename the method.",
+                    shadow, name
+                ),
+                Some(source_location.clone().unwrap_or_else(|| m.source_location.clone())),
+            ));
+        });
     }
 }
 

@@ -57,6 +57,7 @@ func Validate(contract *ContractNode) *ValidationResult {
 	ctx.checkReservedNames()
 	ctx.checkRedeclarations()
 	ctx.checkDuplicateMethods()
+	ctx.checkBuiltinCapturedByPrivateMethod()
 	// N-180: the Rabin-provenance and sighash passes walk the private-method
 	// call graph; past MaxCallDepth that walk is the very depth the limit
 	// refuses, so stop here.
@@ -176,6 +177,105 @@ func (ctx *validationContext) checkDuplicateMethods() {
 			ctx.addErrorWithLoc(fmt.Sprintf("method '%s' is already declared in this contract and cannot be re-declared", m.Name), &l)
 		}
 		seen[m.Name] = true
+	}
+}
+
+// builtinLookalikeKey is a name's case- and underscore-insensitive spelling.
+func builtinLookalikeKey(name string) string {
+	return strings.ToLower(strings.ReplaceAll(name, "_", ""))
+}
+
+// isBuiltinLookalikeName reports whether name is spelled like a built-in
+// function, ignoring case and underscores. The builtin set is the one all
+// seven tiers share (the arity table plus the variadic merkleRootPoseidon2KB).
+// The comparison is loose because the snake_case surfaces spell builtins
+// differently (safe_div, verify_wots) and the tiers do not agree on the AST
+// name such a spelling gets as a METHOD name (safediv in some, safeDiv in
+// others); folding both onto one key is what makes the seven verdicts agree.
+// int_to_str is the one spelling of a builtin (int2str) the key does not fold.
+func isBuiltinLookalikeName(name string) bool {
+	key := builtinLookalikeKey(name)
+	if key == "merklerootposeidon2kb" || key == "inttostr" {
+		return true
+	}
+	for b := range ir.BuiltinArity {
+		if builtinLookalikeKey(b) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// checkBuiltinCapturedByPrivateMethod is F-0033: a private method cannot
+// capture a call the source spells as a built-in. The type checker resolves a
+// bare call f(...) to the builtin; ANF lowering resolves the same name to a
+// private method when one exists. Surface parsers make the two names collide
+// where the author wrote them differently (`def _check_sig` vs
+// `check_sig(...)`, a method `checkSig` vs `runar.CheckSig(...)`), and the
+// contract compiled to the helper's body with no OP_CHECKSIG. Two rules, keyed
+// on the source format:
+//
+//   - .runar.py / .runar.rs / .runar.go / .runar.move: a method is called
+//     through its receiver there, so a bare callee is the built-in. Refuse the
+//     bare call when a private method is spelled the same way. The helper
+//     stays legal while it is only called through the receiver.
+//   - .runar.zig / .runar.rb / .runar.sol / .runar.java: a bare name there
+//     can also call an own method, and several parsers rewrite it into a
+//     receiver call before this pass, so the call cannot be told apart here.
+//     Refuse the private method at its declaration.
+//
+// .runar.ts is not covered: a private method named exactly like a built-in
+// there is F-0029.
+func (ctx *validationContext) checkBuiltinCapturedByPrivateMethod() {
+	// The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+	sourceFile := strings.ToLower(ctx.contract.SourceFile)
+	format := ""
+	if i := strings.LastIndex(sourceFile, ".runar."); i >= 0 {
+		format = sourceFile[i+len(".runar."):]
+	}
+	atCall := format == "py" || format == "rs" || format == "go" || format == "move"
+	atDeclaration := format == "zig" || format == "rb" || format == "sol" || format == "java"
+	if !atCall && !atDeclaration {
+		return
+	}
+
+	lookalikes := make(map[string]string)
+	for _, m := range ctx.contract.Methods {
+		if m.Visibility != "private" || !isBuiltinLookalikeName(m.Name) {
+			continue
+		}
+		key := builtinLookalikeKey(m.Name)
+		if _, ok := lookalikes[key]; !ok {
+			lookalikes[key] = m.Name
+		}
+		if atDeclaration {
+			l := m.SourceLocation
+			ctx.addErrorWithLoc(fmt.Sprintf("Private method '%s' is named like a built-in function (ignoring case and underscores), which a .runar.%s source cannot tell apart from the built-in; rename the method.", m.Name, format), &l)
+		}
+	}
+	if !atCall || len(lookalikes) == 0 {
+		return
+	}
+
+	reported := make(map[string]bool)
+	for _, m := range ctx.contract.Methods {
+		walkExpressionsInBodyWithLoc(m.Body, func(expr Expression, loc *SourceLocation) {
+			call, ok := expr.(CallExpr)
+			if !ok {
+				return
+			}
+			callee, ok := call.Callee.(Identifier)
+			if !ok {
+				return
+			}
+			key := builtinLookalikeKey(callee.Name)
+			shadow, ok := lookalikes[key]
+			if !ok || reported[key] {
+				return
+			}
+			reported[key] = true
+			ctx.addErrorWithLoc(fmt.Sprintf("Private method '%s' is named like a built-in function (ignoring case and underscores), so the call to '%s' is ambiguous; rename the method.", shadow, callee.Name), loc)
+		})
 	}
 }
 

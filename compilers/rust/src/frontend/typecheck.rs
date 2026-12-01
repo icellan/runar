@@ -72,6 +72,23 @@ struct FuncSig {
     params: Vec<&'static str>,
     return_type: &'static str,
 }
+/// F-0033: every built-in function name, in the one set all seven tiers share:
+/// the signature table plus the Go-only families this tier names only to
+/// refuse them (`go_only_builtin_family`).
+pub(crate) fn builtin_function_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = builtin_functions().keys().copied().collect();
+    names.extend([
+        "merkleRootPoseidon2KB",
+        "assertGroth16WitnessAssisted",
+        "assertGroth16WitnessAssistedWithMSM",
+        "groth16PublicInput",
+        "bn254Pairing",
+        "bn254MultiPairing3",
+        "bn254MultiPairing4",
+        "verifySP1FRI",
+    ]);
+    names
+}
 
 /// Allowed argument counts per builtin, for validating ANF IR that never went
 /// through this pass (R-128 / R-165).

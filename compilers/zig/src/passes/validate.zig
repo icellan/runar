@@ -21,6 +21,7 @@ const reserved_names = @import("reserved_names.zig");
 const input_limits = @import("../frontend/input_limits.zig");
 const continuation_rules = @import("continuation_rules.zig");
 const loop_var_write = @import("loop_var_write.zig");
+const builtin_arity = @import("../ir/builtin_arity.zig");
 
 const Allocator = std.mem.Allocator;
 const ContractNode = types.ContractNode;
@@ -56,19 +57,28 @@ const ConstructorValidationMode = enum {
 /// (continuation_binding.zig; idempotent).
 /// Caller owns the returned slices and must free them with the same allocator.
 pub fn validate(allocator: Allocator, contract: ContractNode) !ValidationResult {
-    return validateWithMode(allocator, contract, .generic);
+    return validateWithMode(allocator, contract, .generic, "");
 }
 
 /// Validate a Zig AST against Runar language subset constraints.
 /// Zig constructors use `init` field assignment, not `super(...)`.
 pub fn validateZig(allocator: Allocator, contract: ContractNode) !ValidationResult {
-    return validateWithMode(allocator, contract, .zig);
+    return validateWithMode(allocator, contract, .zig, "zig");
+}
+
+/// Validate an AST parsed from a `.runar.<format>` source (`format` is the
+/// lower-case suffix: "ts", "py", "zig", ...). Same as `validate` /
+/// `validateZig`, plus the rules that depend on the source format (F-0033).
+pub fn validateForFormat(allocator: Allocator, contract: ContractNode, format: []const u8) !ValidationResult {
+    const mode: ConstructorValidationMode = if (std.mem.eql(u8, format, "zig")) .zig else .generic;
+    return validateWithMode(allocator, contract, mode, format);
 }
 
 fn validateWithMode(
     allocator: Allocator,
     contract: ContractNode,
     mode: ConstructorValidationMode,
+    format: []const u8,
 ) !ValidationResult {
     var errors: std.ArrayListUnmanaged(CompilerDiagnostic) = .empty;
     defer errors.deinit(allocator);
@@ -82,6 +92,7 @@ fn validateWithMode(
     try checkReservedNames(allocator, contract, &errors);
     try checkRedeclarations(allocator, contract, &errors);
     try checkDuplicateMethods(allocator, contract, &errors);
+    try checkBuiltinCapturedByPrivateMethod(allocator, contract, format, &errors);
     // N-180: the Rabin-provenance and sighash passes walk the private-method
     // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
     // refuses, so stop here.
@@ -198,6 +209,151 @@ fn checkDuplicateMethods(
         if (!gop.found_existing) continue;
         const msg = try std.fmt.allocPrint(allocator, "method '{s}' is already declared in this contract and cannot be re-declared", .{m.name});
         try errors.append(allocator, .{ .message = msg, .location = m.source_loc, .severity = .@"error", .owned_message = true });
+    }
+}
+
+/// F-0033: a private method cannot capture a call the source spells as a
+/// built-in. The type checker resolves a bare call `f(...)` to the builtin;
+/// ANF lowering resolves the same name to a method when one exists. Surface
+/// parsers make the two names collide where the author wrote them differently
+/// (`def _check_sig` vs `check_sig(...)`, a method `checkSig` vs
+/// `runar.CheckSig(...)`), and the contract compiled to the helper's body with
+/// no OP_CHECKSIG. Names are compared ignoring case and underscores (see
+/// `builtin_arity.isBuiltinLookalikeName`). Two rules, keyed on the source
+/// format:
+///
+///   - `.runar.py` / `.runar.rs` / `.runar.go` / `.runar.move`: a method is
+///     called through its receiver there, so a bare callee is the built-in.
+///     Refuse the bare call when a private method is spelled the same way.
+///     The helper stays legal while it is only called through the receiver.
+///   - `.runar.zig` / `.runar.rb` / `.runar.sol` / `.runar.java`: a bare name
+///     there can also call an own method, and several tiers' parsers rewrite
+///     it into a receiver call before this pass, so the call cannot be told
+///     apart there. Refuse the private method at its declaration.
+///
+/// `.runar.ts` is not covered: a private method named exactly like a built-in
+/// there is F-0029.
+fn checkBuiltinCapturedByPrivateMethod(
+    allocator: Allocator,
+    contract: ContractNode,
+    format: []const u8,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    const eql = std.mem.eql;
+    const at_call = eql(u8, format, "py") or eql(u8, format, "rs") or eql(u8, format, "go") or eql(u8, format, "move");
+    const at_declaration = eql(u8, format, "zig") or eql(u8, format, "rb") or eql(u8, format, "sol") or eql(u8, format, "java");
+    if (!at_call and !at_declaration) return;
+
+    for (contract.methods, 0..) |m, idx| {
+        if (m.is_public or !builtin_arity.isBuiltinLookalikeName(m.name)) continue;
+        if (at_declaration) {
+            const msg = try std.fmt.allocPrint(allocator, "Private method '{s}' is named like a built-in function (ignoring case and underscores), which a .runar.{s} source cannot tell apart from the built-in; rename the method.", .{ m.name, format });
+            try errors.append(allocator, .{ .message = msg, .location = m.source_loc, .severity = .@"error", .owned_message = true });
+            continue;
+        }
+        // One diagnostic per spelling: skip a later method spelled like an earlier one.
+        var repeat = false;
+        for (contract.methods[0..idx]) |prev| {
+            if (!prev.is_public and builtin_arity.lookalike(prev.name, m.name)) repeat = true;
+        }
+        if (repeat) continue;
+        for (contract.methods) |caller| {
+            var hit: BareCallHit = .{ .location = caller.source_loc };
+            if (!findBareCallSpelledLike(caller.body, m.name, &hit)) continue;
+            const msg = try std.fmt.allocPrint(allocator, "Private method '{s}' is named like a built-in function (ignoring case and underscores), so the call to '{s}' is ambiguous; rename the method.", .{ m.name, hit.callee });
+            try errors.append(allocator, .{ .message = msg, .location = hit.location, .severity = .@"error", .owned_message = true });
+            break;
+        }
+    }
+}
+
+const BareCallHit = struct { callee: []const u8 = "", location: ?SourceLocation = null };
+
+/// The first bare call (`f(...)`, not `x.f(...)`) in `stmts` whose callee is
+/// spelled like `name`, ignoring case and underscores.
+fn findBareCallSpelledLike(stmts: []const Statement, name: []const u8, hit: *BareCallHit) bool {
+    for (stmts) |stmt| {
+        switch (stmt) {
+            .expr_stmt => |e| {
+                if (e.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(e.expr, name, hit)) return true;
+            },
+            .const_decl => |cd| {
+                if (cd.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(cd.value, name, hit)) return true;
+            },
+            .let_decl => |ld| {
+                if (ld.source_loc) |l| hit.location = l;
+                if (ld.value) |v| {
+                    if (exprHasBareCallSpelledLike(v, name, hit)) return true;
+                }
+            },
+            .assign => |a| {
+                if (a.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(a.value, name, hit)) return true;
+            },
+            .if_stmt => |if_s| {
+                if (if_s.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(if_s.condition, name, hit)) return true;
+                if (findBareCallSpelledLike(if_s.then_body, name, hit)) return true;
+                if (if_s.else_body) |eb| {
+                    if (findBareCallSpelledLike(eb, name, hit)) return true;
+                }
+            },
+            .for_stmt => |fs| {
+                if (fs.update) |u| {
+                    if (findBareCallSpelledLike(&.{u.*}, name, hit)) return true;
+                }
+                if (findBareCallSpelledLike(fs.body, name, hit)) return true;
+            },
+            .assert_stmt => |a| {
+                if (a.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(a.condition, name, hit)) return true;
+            },
+            .return_stmt => |r| {
+                if (r.source_loc) |l| hit.location = l;
+                if (r.value) |v| {
+                    if (exprHasBareCallSpelledLike(v, name, hit)) return true;
+                }
+            },
+        }
+    }
+    return false;
+}
+
+fn exprHasBareCallSpelledLike(expr: Expression, name: []const u8, hit: *BareCallHit) bool {
+    switch (expr) {
+        .call => |c| {
+            if (builtin_arity.lookalike(c.callee, name)) {
+                hit.callee = c.callee;
+                return true;
+            }
+            for (c.args) |arg| {
+                if (exprHasBareCallSpelledLike(arg, name, hit)) return true;
+            }
+            return false;
+        },
+        .method_call => |mc| {
+            for (mc.args) |arg| {
+                if (exprHasBareCallSpelledLike(arg, name, hit)) return true;
+            }
+            return false;
+        },
+        .binary_op => |b| return exprHasBareCallSpelledLike(b.left, name, hit) or exprHasBareCallSpelledLike(b.right, name, hit),
+        .unary_op => |u| return exprHasBareCallSpelledLike(u.operand, name, hit),
+        .ternary => |t| return exprHasBareCallSpelledLike(t.condition, name, hit) or
+            exprHasBareCallSpelledLike(t.then_expr, name, hit) or
+            exprHasBareCallSpelledLike(t.else_expr, name, hit),
+        .index_access => |ia| return exprHasBareCallSpelledLike(ia.object, name, hit) or exprHasBareCallSpelledLike(ia.index, name, hit),
+        .increment => |inc| return exprHasBareCallSpelledLike(inc.operand, name, hit),
+        .decrement => |dec| return exprHasBareCallSpelledLike(dec.operand, name, hit),
+        .array_literal => |al| {
+            for (al) |e| {
+                if (exprHasBareCallSpelledLike(e, name, hit)) return true;
+            }
+            return false;
+        },
+        .literal_int, .literal_bigint, .literal_bool, .literal_bytes, .identifier, .property_access => return false,
     }
 }
 
