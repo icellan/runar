@@ -2054,6 +2054,14 @@ function parsePropertyAccessExpression(
 
   // General member access: obj.method
   const object = parseExpression(objExpr, file, errors);
+  // F-0039: `(this).x`, `(this as T).x`, `this!.x`. parseExpression erases
+  // parentheses, `as` and `!`, so a receiver that comes back as `this` IS the
+  // contract receiver. Left as a member_expr, a write through it was not a
+  // property write and every rule that names a property access (readonly,
+  // affine use) did not see the read.
+  if (object.kind === 'identifier' && object.name === 'this') {
+    return { kind: 'property_access', property: propName, sourceLocation: locFromNode(node, file) };
+  }
   return { kind: 'member_expr', object, property: propName, sourceLocation: locFromNode(node, file) };
 }
 

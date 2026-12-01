@@ -2545,6 +2545,15 @@ func (p *parseContext) parseMemberExpression(node *sitter.Node) Expression {
 		object = Identifier{Name: "unknown"}
 	}
 
+	// F-0039: `(this).x`, `(this as T).x`, `this!.x`. parseExpression erases
+	// the wrappers, so a receiver that comes back as `this` IS the contract
+	// receiver. Left as a MemberExpr, a write through it was not a property
+	// write and every rule that names a property access (readonly, affine
+	// use) did not see the read.
+	if id, ok := object.(Identifier); ok && id.Name == "this" {
+		return PropertyAccessExpr{Property: propName, SourceLocation: p.loc(objNode)}
+	}
+
 	return MemberExpr{Object: object, Property: propName}
 }
 

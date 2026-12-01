@@ -1944,6 +1944,12 @@ impl<'a> JavaParser<'a> {
                             args,
                             asm_return_type: None,
                         });
+                    } else if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
+                        // F-0039: `(this).foo`. A parenthesised `this` reaches
+                        // the postfix loop as Identifier("this"); it is the
+                        // same property access `this.foo` is (see the `This`
+                        // arm of parse_primary).
+                        expr = Expression::PropertyAccess { property: prop, source_location: None };
                     } else {
                         expr = Expression::MemberExpr {
                             object: Box::new(expr),

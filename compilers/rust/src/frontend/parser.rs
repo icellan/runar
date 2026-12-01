@@ -1429,6 +1429,19 @@ fn parse_assign_target(
             SimpleAssignTarget::Member(member) => {
                 parse_member_expression(member, file, errors, cm)
             }
+            // F-0039: `(this.a) = v`, `(this.a as bigint) = v`, `this.a! = v`.
+            // The wrappers are erased everywhere else; a wrapped identifier or
+            // member is the same target. Anything else wrapped keeps the
+            // refusal below.
+            SimpleAssignTarget::Paren(p) if is_wrapped_lvalue(&p.expr) => {
+                parse_expression(&p.expr, file, errors, cm)
+            }
+            SimpleAssignTarget::TsAs(a) if is_wrapped_lvalue(&a.expr) => {
+                parse_expression(&Expr::TsAs(a.clone()), file, errors, cm)
+            }
+            SimpleAssignTarget::TsNonNull(n) if is_wrapped_lvalue(&n.expr) => {
+                parse_expression(&n.expr, file, errors, cm)
+            }
             _ => {
                 errors.push(Diagnostic::error("Unsupported assignment target", Some(real_loc(cm, file, target.span().lo))));
                 Expression::Identifier {
@@ -1444,6 +1457,18 @@ fn parse_assign_target(
                 source_location: None,
             }
         }
+    }
+}
+
+/// Whether `expr`, with parentheses, `as` and `!` peeled, is an identifier or
+/// a member access: the shapes `parse_assign_target` accepts unwrapped.
+fn is_wrapped_lvalue(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(p) => is_wrapped_lvalue(&p.expr),
+        Expr::TsAs(a) => is_wrapped_lvalue(&a.expr),
+        Expr::TsNonNull(n) => is_wrapped_lvalue(&n.expr),
+        Expr::Ident(_) | Expr::Member(_) => true,
+        _ => false,
     }
 }
 
@@ -2429,6 +2454,19 @@ fn parse_member_expression(
 
     // General member access: obj.method
     let object = parse_expression(&member.obj, file, errors, cm);
+    // F-0039: `(this).x`, `(this as T).x`, `this!.x`. parse_expression erases
+    // the wrappers, so a receiver that comes back as `this` IS the contract
+    // receiver. Left as a MemberExpr, a write through it was not a property
+    // write and every rule that names a property access (readonly, affine
+    // use) did not see the read.
+    if let Expression::Identifier { name, source_location } = &object {
+        if name == "this" {
+            return Expression::PropertyAccess {
+                property: prop_name,
+                source_location: source_location.clone(),
+            };
+        }
+    }
     Expression::MemberExpr {
         object: Box::new(object),
         property: prop_name,

@@ -753,9 +753,15 @@ public final class JavaParser {
                     );
                 };
             }
-            // this.foo → PropertyAccessExpr("foo")
-            if (ms.getExpression().getKind() == Tree.Kind.IDENTIFIER &&
-                ((IdentifierTree) ms.getExpression()).getName().contentEquals("this")) {
+            // this.foo → PropertyAccessExpr("foo"). F-0039: so is `(this).foo`;
+            // parentheses are erased everywhere else, and left as a MemberExpr
+            // a write through it was not a property write.
+            ExpressionTree receiver = ms.getExpression();
+            while (receiver instanceof ParenthesizedTree paren) {
+                receiver = paren.getExpression();
+            }
+            if (receiver.getKind() == Tree.Kind.IDENTIFIER &&
+                ((IdentifierTree) receiver).getName().contentEquals("this")) {
                 return new PropertyAccessExpr(ms.getIdentifier().toString());
             }
             return new MemberExpr(convertExpression(ms.getExpression(), filename, cu), ms.getIdentifier().toString());
