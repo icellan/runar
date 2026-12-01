@@ -622,3 +622,30 @@ describe("R-089 — add_output.preimage accepts the '' sentinel", () => {
     ).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// F-0055 — the `script` hex pattern crashed the validator on large real
+// artifacts. `^([0-9a-fA-F]{2})*$` uses a CAPTURING repeated group, which V8's
+// backtracking regex engine recurses through once per byte; the Go tier's
+// bn254-pairing artifact (9,446,292 hex chars) made `validateArtifact` THROW
+// `RangeError: Maximum call stack size exceeded` instead of returning a result.
+// A non-capturing group matches exactly the same strings without the
+// recursion. Proves: a ~10 MB script validates and an odd-length / non-hex one
+// is still rejected. Does not prove: anything about the same pattern on ANF
+// `bytes` literals in anf-ir.schema.json (left unchanged; none that large).
+// ---------------------------------------------------------------------------
+
+describe('F-0055: artifact script pattern on large scripts', () => {
+  const big = 'ab'.repeat(5_000_000);
+
+  it('validates a 10M-hex-char script without throwing', () => {
+    const artifact = { ...makeValidArtifact(), script: big };
+    expect(() => validateArtifact(artifact)).not.toThrow();
+    expect(validateArtifact(artifact).valid).toBe(true);
+  });
+
+  it('still rejects an odd-length or non-hex large script', () => {
+    expect(validateArtifact({ ...makeValidArtifact(), script: big + 'a' }).valid).toBe(false);
+    expect(validateArtifact({ ...makeValidArtifact(), script: big + 'zz' }).valid).toBe(false);
+  });
+});

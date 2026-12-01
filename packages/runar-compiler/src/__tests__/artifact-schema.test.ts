@@ -206,6 +206,109 @@ describe('artifact schema — real compile output', () => {
 });
 
 // ---------------------------------------------------------------------------
+// F-0055 (CL-BUG-124 / AG-BUG-074 item 2) — `codePartLenSlots` and
+// `unsoundPrimitives` are declared on `RunarArtifact` in all three TS
+// declarations (see tests/r245-artifact-definition-sync.test.ts) but were
+// missing from the JSON schema, whose root is `additionalProperties: false`.
+// `validateArtifact` therefore rejected every real artifact carrying a
+// deploy-time `verify_code_part_len` pin: all seven tiers emit
+// `codePartLenSlots: [{byteOffset}]` for CodeSepMatrix, state-covenant and
+// state-covenant-mechanics (swept against the go/rust/python/zig/ruby/java
+// CLIs while fixing this; the shape is identical in every tier).
+//
+// What this proves: the TS compiler's own output for a contract with
+// `codePartLenSlots` validates; the schema's root property set covers every
+// field the shared `RunarArtifact` interface declares (the JSON schema is a
+// FOURTH description of the artifact that the R-245 gate does not read); an
+// artifact carrying `unsoundPrimitives` validates; the new `$defs` stay strict.
+// What it does not prove: no tier emits `unsoundPrimitives` at HEAD (F-007
+// made the only such builtin a compile error), so that case is a hand-built
+// artifact, not compiler output. The native tiers are not run here — this
+// suite needs no compiler binaries — so cross-tier coverage rests on the
+// shape being shared, which is pinned by the strict `CodePartLenSlot` $def.
+// ---------------------------------------------------------------------------
+
+describe('F-0055: artifact schema accepts codePartLenSlots / unsoundPrimitives', () => {
+  const compileCodeSepMatrix = () => {
+    const rel = 'conformance/sdk-vertical/contracts/CodeSepMatrix.runar.ts';
+    const result = compile(loadExample(rel), { fileName: 'CodeSepMatrix.runar.ts' });
+    expect(result.success).toBe(true);
+    expect(result.artifact).toBeDefined();
+    return toPlainJson(result.artifact) as Record<string, unknown>;
+  };
+
+  const explain = (r: ReturnType<typeof validateArtifact>) =>
+    r.valid ? '' : r.errors.map((e) => `  ${e.path}: ${e.message} [${e.keyword}]`).join('\n');
+
+  it('validates the real TS artifact of CodeSepMatrix, which carries codePartLenSlots', () => {
+    const plain = compileCodeSepMatrix();
+    // Not vacuous: the field under test is really there.
+    const slots = plain.codePartLenSlots as Array<{ byteOffset: number }> | undefined;
+    expect(Array.isArray(slots) && slots.length > 0).toBe(true);
+    expect(slots).toEqual([{ byteOffset: 490 }, { byteOffset: 1320 }]);
+
+    const r = validateArtifact(plain);
+    if (!r.valid) {
+      throw new Error('validateArtifact rejected a fresh CodeSepMatrix artifact:\n' + explain(r));
+    }
+    expect(r.valid).toBe(true);
+  });
+
+  it('validates an artifact carrying unsoundPrimitives (older-compiler shape the SDK gates read)', () => {
+    const plain = { ...compileCodeSepMatrix(), unsoundPrimitives: ['verifySP1FRI'] };
+    const r = validateArtifact(plain);
+    if (!r.valid) {
+      throw new Error('validateArtifact rejected an artifact carrying unsoundPrimitives:\n' + explain(r));
+    }
+    expect(r.valid).toBe(true);
+  });
+
+  it('keeps the new fields strict', () => {
+    const base = compileCodeSepMatrix();
+    for (const bad of [
+      { codePartLenSlots: [{ byteOffset: -1 }] },
+      { codePartLenSlots: [{ byteOffset: 1.5 }] },
+      { codePartLenSlots: [{}] },
+      { codePartLenSlots: [{ byteOffset: 490, extra: 1 }] },
+      { codePartLenSlots: { byteOffset: 490 } },
+      { unsoundPrimitives: [''] },
+      { unsoundPrimitives: [7] },
+      { unsoundPrimitives: 'verifySP1FRI' },
+    ]) {
+      expect(validateArtifact({ ...base, ...bad }).valid, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('declares every RunarArtifact field the shared TS interface declares', () => {
+    // The JSON schema is the fourth description of the artifact; the R-245
+    // gate compares only the three TS ones. A field added there and not here
+    // is rejected by `additionalProperties: false` on real output.
+    const src = loadExample('packages/runar-ir-schema/src/artifact.ts');
+    const start = src.indexOf('export interface RunarArtifact {');
+    expect(start).toBeGreaterThan(-1);
+    const fields: string[] = [];
+    let depth = 0;
+    for (const raw of src.slice(start).split('\n')) {
+      if (depth === 1) {
+        const m = raw.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\??\s*:/);
+        if (m) fields.push(m[1]!);
+      }
+      depth += (raw.match(/\{/g) ?? []).length;
+      depth -= (raw.match(/\}/g) ?? []).length;
+      if (depth === 0 && raw.includes('}')) break;
+    }
+    expect(fields).toContain('codePartLenSlots');
+    expect(fields).toContain('unsoundPrimitives');
+
+    const schema = JSON.parse(
+      loadExample('packages/runar-ir-schema/src/schemas/artifact.schema.json'),
+    ) as { properties: Record<string, unknown> };
+    const missing = fields.filter((f) => !(f in schema.properties));
+    expect(missing, 'RunarArtifact fields missing from artifact.schema.json').toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // R-089 — the checked-in conformance goldens ARE the ANF wire format.
 //
 // The schemas are strict (`additionalProperties: false` on every object), so
