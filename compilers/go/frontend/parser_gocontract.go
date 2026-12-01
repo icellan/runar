@@ -845,6 +845,27 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 		if !ok {
 			return nil
 		}
+		// F-0038: one statement declares one name with one value. The loop
+		// below returns on the first name of the first spec that carries a
+		// value, so every further name, value and spec used to vanish with
+		// no diagnostic: `var x runar.Int = a, runar.Assert(ok)` lost the
+		// assert, and `var x, b = a, 7` left later reads of b bound to an
+		// outer b. Refused rather than lowered: the other six tiers refuse
+		// these forms on .runar.go, and Go binds all names after evaluating
+		// all values, which a statement-by-statement lowering would not.
+		if genDecl.Tok == token.VAR || genDecl.Tok == token.CONST {
+			multiple := len(genDecl.Specs) > 1
+			for _, spec := range genDecl.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok && (len(vs.Names) > 1 || len(vs.Values) > 1) {
+					multiple = true
+				}
+			}
+			if multiple {
+				p.addError(fmt.Sprintf(
+					"unsupported multiple declaration at %s:%d:%d — a `%s` statement must declare exactly one name with exactly one value in Rúnar contract; write one declaration per statement",
+					p.fileName, pos.Line, p.locAt(pos).Column, genDecl.Tok.String()))
+			}
+		}
 		for _, spec := range genDecl.Specs {
 			valueSpec, ok := spec.(*ast.ValueSpec)
 			if !ok {
@@ -935,6 +956,13 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 
 	case *ast.ReturnStmt:
 		var value Expression
+		// F-0038: only Results[0] is kept below, so `return a, b` used to
+		// lose b with no diagnostic. A Rúnar method returns one value.
+		if len(s.Results) > 1 {
+			p.addError(fmt.Sprintf(
+				"unsupported multi-value return at %s:%d:%d — a Rúnar method returns at most one value",
+				p.fileName, pos.Line, p.locAt(pos).Column))
+		}
 		if len(s.Results) > 0 {
 			value = p.convertExpression(s.Results[0])
 		}
