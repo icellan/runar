@@ -310,6 +310,77 @@ module RunarCompiler
       "Method '#{method}' returns a value on some paths but not on every path"
     end
 
+    # F-0040: the one wording every tier emits.
+    def self.non_tail_return_message(method)
+      "Method '#{method}': this `return` is not the last statement executed on its path. " \
+        "R\u00fanar has no early exit, so the statements after it would still run and a " \
+        "later `return` would replace its value. A `return` may only end the method, " \
+        "end an arm of a trailing if/else, or end the then-arm of a guard " \
+        "`if (c) { ... return x; }` with no else that is itself in such a position. " \
+        "It may not appear in a loop body. Restructure the helper as an if/else."
+    end
+
+    # F-0040: every `return` in +stmts+ that is not the last statement executed
+    # on its path.
+    #
+    # The ANF lowerer gives a helper the value of its LAST lowered binding. It
+    # rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+    # ends in a `return`, followed by more statements (the rest becomes the
+    # else-arm). Any other `return` that is not last on its path is not an exit:
+    # the statements after it still run and a later `return` replaces its value,
+    # so a guard helper with `return false` nested two ifs deep and a trailing
+    # `return true` compiled to always-true.
+    #
+    # This walk mirrors the lowerer's statement loop and reports every `return`
+    # the rewrite does not cover. It lives beside N-511 (not in the validator)
+    # so that it is reported together with the other per-method type errors.
+    def self.non_tail_returns(stmts)
+      stmts ||= []
+      found = []
+      stmts.each_with_index do |st, i|
+        last = i == stmts.length - 1
+        # The one early-exit shape the lowerer rewrites: the rest of the list
+        # becomes the else-arm, so both are in tail position.
+        if st.is_a?(IfStmt) && (st.else_.nil? || st.else_.empty?) && !last && ends_with_return?(st.then)
+          found.concat(non_tail_returns(st.then))
+          found.concat(non_tail_returns(stmts[(i + 1)..]))
+          return found
+        end
+        if !last
+          found.concat(all_returns([st]))
+        elsif st.is_a?(IfStmt)
+          found.concat(non_tail_returns(st.then))
+          found.concat(non_tail_returns(st.else_))
+        elsif st.is_a?(ForStmt)
+          found.concat(all_returns(st.body))
+        end
+      end
+      found
+    end
+
+    # F-0040: every `return` in +stmts+, at any nesting depth.
+    def self.all_returns(stmts)
+      (stmts || []).flat_map do |st|
+        case st
+        when ReturnStmt then [st]
+        when IfStmt then all_returns(st.then) + all_returns(st.else_)
+        when ForStmt then all_returns(st.body)
+        else []
+        end
+      end
+    end
+
+    # F-0040: the lowerer's _branch_ends_with_return: the list ends in a
+    # `return`, or in an if/else whose arms both do.
+    def self.ends_with_return?(stmts)
+      last = (stmts || []).last
+      return true if last.is_a?(ReturnStmt)
+      if last.is_a?(IfStmt) && !last.else_.nil? && !last.else_.empty?
+        return ends_with_return?(last.then) && ends_with_return?(last.else_)
+      end
+      false
+    end
+
     # N-511: whether a statement list returns a value on every path. A list
     # returns when one of its statements does; `return <value>` returns; an
     # `if` returns only when it has an else and both arms return; a loop or an
@@ -997,6 +1068,14 @@ module RunarCompiler
           elsif missing && @current_return_types.any? { |t| t != "void" }
             @errors << Diagnostic.new(message: Frontend.undeclared_missing_return_message(method.name),
                                       severity: Severity::ERROR, loc: method.source_location)
+          end
+        end
+
+        # F-0040: in a private method, a `return` must be in tail position.
+        if method.visibility == "private"
+          Frontend.non_tail_returns(method.body).each do |ret|
+            @errors << Diagnostic.new(message: Frontend.non_tail_return_message(method.name),
+                                      severity: Severity::ERROR, loc: ret.source_location)
           end
         end
 

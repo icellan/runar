@@ -1181,6 +1181,15 @@ class _TypeChecker:
                     loc=method.source_location,
                 ))
 
+        # F-0040: in a private method, a `return` must be in tail position.
+        if method.visibility == "private":
+            for ret in _non_tail_returns(method.body):
+                self.errors.append(Diagnostic(
+                    message=non_tail_return_message(method.name),
+                    severity=Severity.ERROR,
+                    loc=ret.source_location,
+                ))
+
         # Crit-3 — reject mixing requireOutputP2PKH with addDataOutput in the
         # same method body. The intrinsic's compile-time output-offset
         # computation assumes a fixed 34-byte stride per output, which is
@@ -2382,6 +2391,81 @@ def missing_return_message(method: str, declared: str) -> str:
 def undeclared_missing_return_message(method: str) -> str:
     """N-511: the one wording every tier emits for a helper with no declared type."""
     return f"Method '{method}' returns a value on some paths but not on every path"
+
+
+def non_tail_return_message(method: str) -> str:
+    """F-0040: the one wording every tier emits."""
+    return (
+        f"Method '{method}': this `return` is not the last statement executed on "
+        "its path. R\u00fanar has no early exit, so the statements after it would "
+        "still run and a later `return` would replace its value. A `return` may "
+        "only end the method, end an arm of a trailing if/else, or end the "
+        "then-arm of a guard `if (c) { ... return x; }` with no else that is "
+        "itself in such a position. It may not appear in a loop body. "
+        "Restructure the helper as an if/else."
+    )
+
+
+def _non_tail_returns(stmts: list) -> list:
+    """F-0040: every ``return`` in ``stmts`` that is not the last statement executed
+    on its path.
+
+    The ANF lowerer gives a helper the value of its LAST lowered binding. It
+    rewrites exactly one early-exit shape: an ``if`` with no else whose then-arm
+    ends in a ``return``, followed by more statements (the rest becomes the
+    else-arm). Any other ``return`` that is not last on its path is not an exit:
+    the statements after it still run and a later ``return`` replaces its value,
+    so a guard helper with ``return false`` nested two ifs deep and a trailing
+    ``return true`` compiled to always-true.
+
+    This walk mirrors the lowerer's statement loop and reports every ``return``
+    the rewrite does not cover. It lives beside N-511 (not in the validator) so
+    that it is reported together with the other per-method type errors.
+    """
+    found: list = []
+    for i, stmt in enumerate(stmts):
+        last = i == len(stmts) - 1
+        # The one early-exit shape the lowerer rewrites: the rest of the list
+        # becomes the else-arm, so both are in tail position.
+        if isinstance(stmt, IfStmt) and not stmt.else_ and not last and _ends_with_return(stmt.then):
+            found.extend(_non_tail_returns(stmt.then))
+            found.extend(_non_tail_returns(stmts[i + 1:]))
+            return found
+        if not last:
+            found.extend(_all_returns([stmt]))
+        elif isinstance(stmt, IfStmt):
+            found.extend(_non_tail_returns(stmt.then))
+            found.extend(_non_tail_returns(stmt.else_ or []))
+        elif isinstance(stmt, ForStmt):
+            found.extend(_all_returns(stmt.body))
+    return found
+
+
+def _all_returns(stmts: list) -> list:
+    """F-0040: every ``return`` in ``stmts``, at any nesting depth."""
+    found: list = []
+    for s in stmts:
+        if isinstance(s, ReturnStmt):
+            found.append(s)
+        elif isinstance(s, IfStmt):
+            found.extend(_all_returns(s.then))
+            found.extend(_all_returns(s.else_ or []))
+        elif isinstance(s, ForStmt):
+            found.extend(_all_returns(s.body))
+    return found
+
+
+def _ends_with_return(stmts: list) -> bool:
+    """F-0040: the lowerer's ``_branch_ends_with_return``: the list ends in a
+    ``return``, or in an if/else whose arms both do."""
+    if not stmts:
+        return False
+    last = stmts[-1]
+    if isinstance(last, ReturnStmt):
+        return True
+    if isinstance(last, IfStmt) and last.else_:
+        return _ends_with_return(last.then) and _ends_with_return(last.else_)
+    return False
 
 
 def _returns_on_every_path(stmts: list) -> bool:

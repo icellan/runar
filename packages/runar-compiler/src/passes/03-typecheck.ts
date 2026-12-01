@@ -1120,6 +1120,17 @@ class TypeChecker {
       }
     }
 
+    // F-0040: in a private method, a `return` must be in tail position.
+    if (method.visibility === 'private') {
+      for (const ret of nonTailReturns(method.body)) {
+        this.errors.push(makeDiagnostic(
+          nonTailReturnMessage(method.name),
+          'error',
+          ret.sourceLocation ?? method.sourceLocation,
+        ));
+      }
+    }
+
     // F-075: every guard below reads the method's effects from the shared
     // side-effect summary, which follows the private-helper call graph. That is
     // the same analysis ANF lowering uses to inject the continuation, and ANF
@@ -3006,6 +3017,86 @@ export function missingReturnMessage(method: string, declared: string): string {
 /** N-511: the one wording every tier emits for a helper with no declared type. */
 export function undeclaredMissingReturnMessage(method: string): string {
   return `Method '${method}' returns a value on some paths but not on every path`;
+}
+
+/** F-0040: the one wording every tier emits. */
+export function nonTailReturnMessage(method: string): string {
+  return `Method '${method}': this \`return\` is not the last statement executed on its path. ` +
+    'Rúnar has no early exit, so the statements after it would still run and a later ' +
+    '`return` would replace its value. A `return` may only end the method, end an arm ' +
+    'of a trailing if/else, or end the then-arm of a guard `if (c) { ... return x; }` ' +
+    'with no else that is itself in such a position. It may not appear in a loop body. ' +
+    'Restructure the helper as an if/else.';
+}
+
+type ReturnStatementNode = Extract<Statement, { kind: 'return_statement' }>;
+
+/**
+ * F-0040: every `return` in `stmts` that is not the last statement executed on
+ * its path.
+ *
+ * The ANF lowerer gives a helper the value of its LAST lowered binding. It
+ * rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+ * ends in a `return`, followed by more statements (the rest becomes the
+ * else-arm; see `lowerStatements` in 04-anf-lower.ts). Any other `return` that
+ * is not last on its path is not an exit: the statements after it still run
+ * and a later `return` replaces its value. So
+ *
+ *   private ok(a: bigint, b: bigint): boolean {
+ *     if (a > 0n) { if (b !== this.secret) { return false; } }
+ *     return true;
+ *   }
+ *
+ * compiled to a helper that is always true, and the public method asserting
+ * it was spendable by anyone, while TestContract (which exits at the first
+ * `return`) rejected the same input.
+ *
+ * This walk mirrors `lowerStatements` and reports every `return` the rewrite
+ * does not cover. No early exit is implemented; the author has to restructure.
+ * It lives beside N-511 (not in the validator) so that it is reported together
+ * with the other per-method type errors.
+ */
+function nonTailReturns(stmts: Statement[]): ReturnStatementNode[] {
+  const found: ReturnStatementNode[] = [];
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i]!;
+    const last = i === stmts.length - 1;
+    // The one early-exit shape the lowerer rewrites: the rest of the list
+    // becomes the else-arm, so both are in tail position. `!stmt.else` is the
+    // lowerer's own test: an explicit empty `else {}` is NOT rewritten by this
+    // tier, so a return before it is not in tail position here.
+    if (stmt.kind === 'if_statement' && !stmt.else && !last && endsWithReturn(stmt.then)) {
+      found.push(...nonTailReturns(stmt.then), ...nonTailReturns(stmts.slice(i + 1)));
+      return found;
+    }
+    if (!last) {
+      found.push(...allReturns([stmt]));
+    } else if (stmt.kind === 'if_statement') {
+      found.push(...nonTailReturns(stmt.then), ...nonTailReturns(stmt.else ?? []));
+    } else if (stmt.kind === 'for_statement') {
+      found.push(...allReturns(stmt.body));
+    }
+  }
+  return found;
+}
+
+/** F-0040: every `return` in `stmts`, at any nesting depth. */
+function allReturns(stmts: Statement[]): ReturnStatementNode[] {
+  return stmts.flatMap((s): ReturnStatementNode[] => {
+    if (s.kind === 'return_statement') return [s];
+    if (s.kind === 'if_statement') return [...allReturns(s.then), ...allReturns(s.else ?? [])];
+    if (s.kind === 'for_statement') return allReturns(s.body);
+    return [];
+  });
+}
+
+/** F-0040: the lowerer's `branchEndsWithReturn`: ends in a `return`, or in an if/else whose arms both do. */
+function endsWithReturn(stmts: Statement[]): boolean {
+  const last = stmts[stmts.length - 1];
+  if (!last) return false;
+  if (last.kind === 'return_statement') return true;
+  if (last.kind === 'if_statement' && last.else) return endsWithReturn(last.then) && endsWithReturn(last.else);
+  return false;
 }
 
 /**

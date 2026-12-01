@@ -440,7 +440,7 @@ ReturnStatement
 - **Labeled statements, break, continue**: **disallowed**.
 - **Throw statements**: **disallowed** (use `assert(false)`).
 - **Try/catch/finally**: **disallowed**.
-- **Return statements**: legal only in a **private** method, where `return e;` supplies the value the call site is inlined with (`spec/semantics.md` §4.6). There is **no early exit** in Rúnar: statement sequencing (`spec/semantics.md` §4.7) is unconditional, so a `return` never skips the statements that follow it. A `return` in a **public** method is an **error** (see §6, Public Methods).
+- **Return statements**: legal only in a **private** method, where `return e;` supplies the value the call site is inlined with (`spec/semantics.md` §4.6). There is **no early exit** in Rúnar: statement sequencing (`spec/semantics.md` §4.7) is unconditional, so a `return` never skips the statements that follow it. A `return` in a private method MUST therefore be in **tail position** (`spec/semantics.md` §4.6): the last statement of the method, of an arm of a trailing `if`, or of the then-arm of a guard `if (c) { ...; return x; }` with no `else`, whose following statements the compiler moves into the `else` arm. A `return` in a loop body, in any other `if`, or followed by another statement is an **error** (`conformance/negatives/f0040-non-tail-return.test.ts`). A `return` in a **public** method is an **error** (see §6, Public Methods).
 
 ---
 

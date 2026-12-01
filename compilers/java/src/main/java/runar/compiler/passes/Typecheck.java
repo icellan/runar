@@ -742,6 +742,12 @@ public final class Typecheck {
                 }
             }
 
+            // F-0040: in a private method, a `return` must be in tail position.
+            if (m.visibility() != Visibility.PUBLIC) {
+                walkNonTailReturns(m.body(), r ->
+                    errors.add(format(nonTailReturnMessage(m.name()), r.sourceLocation())));
+            }
+
             // A public method must not return a value.
             if (m.visibility() == Visibility.PUBLIC) {
                 walkReturns(m.body(), r -> {
@@ -2033,6 +2039,72 @@ public final class Typecheck {
     /** N-511: the one wording every tier emits for a helper with no declared type. */
     public static String undeclaredMissingReturnMessage(String method) {
         return "Method '" + method + "' returns a value on some paths but not on every path";
+    }
+
+    /** F-0040: the one wording every tier emits. */
+    public static String nonTailReturnMessage(String method) {
+        return "Method '" + method
+            + "': this `return` is not the last statement executed on its path."
+            + " Rúnar has no early exit, so the statements after it would still run and a"
+            + " later `return` would replace its value. A `return` may only end the method,"
+            + " end an arm of a trailing if/else, or end the then-arm of a guard"
+            + " `if (c) { ... return x; }` with no else that is itself in such a position."
+            + " It may not appear in a loop body. Restructure the helper as an if/else.";
+    }
+
+    /**
+     * F-0040: reports every {@code return} in {@code stmts} that is not the
+     * last statement executed on its path.
+     *
+     * <p>AnfLower gives a helper the value of its LAST lowered binding. It
+     * rewrites exactly one early-exit shape: an {@code if} with no else whose
+     * then-arm ends in a {@code return}, followed by more statements (the rest
+     * becomes the else-arm). Any other {@code return} that is not last on its
+     * path is not an exit: the statements after it still run and a later
+     * {@code return} replaces its value, so a guard helper with
+     * {@code return false} nested two ifs deep and a trailing
+     * {@code return true} compiled to always-true.
+     *
+     * <p>This walk mirrors {@code AnfLower.lowerStatements} and reports every
+     * {@code return} the rewrite does not cover. It lives beside N-511 (not in
+     * Validate) so that it is reported together with the other per-method type
+     * errors.
+     */
+    static void walkNonTailReturns(List<Statement> stmts, ReturnSink sink) {
+        if (stmts == null) return;
+        for (int i = 0; i < stmts.size(); i++) {
+            Statement s = stmts.get(i);
+            boolean last = i == stmts.size() - 1;
+            if (s instanceof IfStatement f
+                && (f.elseBody() == null || f.elseBody().isEmpty())
+                && !last
+                && endsWithReturn(f.thenBody())) {
+                // The one early-exit shape the lowerer rewrites: the rest of
+                // the list becomes the else-arm, so both are in tail position.
+                walkNonTailReturns(f.thenBody(), sink);
+                walkNonTailReturns(stmts.subList(i + 1, stmts.size()), sink);
+                return;
+            }
+            if (!last) {
+                walkReturns(List.of(s), sink);
+            } else if (s instanceof IfStatement f) {
+                walkNonTailReturns(f.thenBody(), sink);
+                walkNonTailReturns(f.elseBody(), sink);
+            } else if (s instanceof ForStatement f) {
+                walkReturns(f.body(), sink);
+            }
+        }
+    }
+
+    /** F-0040: AnfLower's {@code branchEndsWithReturn}: ends in a return, or in an if/else whose arms both do. */
+    static boolean endsWithReturn(List<Statement> stmts) {
+        if (stmts == null || stmts.isEmpty()) return false;
+        Statement last = stmts.get(stmts.size() - 1);
+        if (last instanceof ReturnStatement) return true;
+        if (last instanceof IfStatement f && f.elseBody() != null) {
+            return endsWithReturn(f.thenBody()) && endsWithReturn(f.elseBody());
+        }
+        return false;
     }
 
     /**

@@ -1537,6 +1537,16 @@ const TypeChecker = struct {
             }
         }
 
+        // F-0040: in a private method, a `return` must be in tail position.
+        if (!method.is_public) {
+            var non_tail: std.ArrayListUnmanaged(?types.SourceLocation) = .empty;
+            defer non_tail.deinit(self.allocator);
+            collectNonTailReturns(self.allocator, method.body, &non_tail);
+            for (non_tail.items) |loc| {
+                self.addErrorAt(loc orelse method.source_loc, NON_TAIL_RETURN_FMT, .{method.name});
+            }
+        }
+
         // Crit-3 (BSVM Phase 13) — reject mixing requireOutputP2PKH with
         // addDataOutput in the same method body. v1 of the intrinsic assumes
         // a fixed 34-byte per-output stride; a variable-length OP_RETURN
@@ -3014,6 +3024,89 @@ pub const MISSING_RETURN_FMT = "Method '{s}' declares return type '{s}' but does
 
 /// N-511: the one wording every tier emits for a helper with no declared type.
 pub const UNDECLARED_MISSING_RETURN_FMT = "Method '{s}' returns a value on some paths but not on every path";
+
+/// F-0040: the one wording every tier emits.
+pub const NON_TAIL_RETURN_FMT = "Method '{s}': this `return` is not the last statement executed on its path. R\u{00fa}nar has no early exit, so the statements after it would still run and a later `return` would replace its value. A `return` may only end the method, end an arm of a trailing if/else, or end the then-arm of a guard `if (c) {{ ... return x; }}` with no else that is itself in such a position. It may not appear in a loop body. Restructure the helper as an if/else.";
+
+/// F-0040: the location of every `return` in `stmts` that is not the last
+/// statement executed on its path.
+///
+/// The ANF lowerer gives a helper the value of its LAST lowered binding. It
+/// rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+/// ends in a `return`, followed by more statements (the rest becomes the
+/// else-arm). Any other `return` that is not last on its path is not an exit:
+/// the statements after it still run and a later `return` replaces its value,
+/// so a guard helper with `return false` nested two ifs deep and a trailing
+/// `return true` compiled to always-true.
+///
+/// This walk mirrors the lowerer's statement loop and reports every `return`
+/// the rewrite does not cover. It lives beside N-511 (not in the validator) so
+/// that it is reported together with the other per-method type errors.
+fn collectNonTailReturns(
+    allocator: std.mem.Allocator,
+    stmts: []const types.Statement,
+    out: *std.ArrayListUnmanaged(?types.SourceLocation),
+) void {
+    for (stmts, 0..) |st, i| {
+        const last = i + 1 == stmts.len;
+        if (st == .if_stmt) {
+            const f = st.if_stmt;
+            const no_else = if (f.else_body) |eb| eb.len == 0 else true;
+            // The one early-exit shape the lowerer rewrites: the rest of the
+            // list becomes the else-arm, so both are in tail position.
+            if (no_else and !last and endsWithReturn(f.then_body)) {
+                collectNonTailReturns(allocator, f.then_body, out);
+                collectNonTailReturns(allocator, stmts[i + 1 ..], out);
+                return;
+            }
+        }
+        if (!last) {
+            collectAllReturns(allocator, stmts[i .. i + 1], out);
+            continue;
+        }
+        switch (st) {
+            .if_stmt => |f| {
+                collectNonTailReturns(allocator, f.then_body, out);
+                if (f.else_body) |eb| collectNonTailReturns(allocator, eb, out);
+            },
+            .for_stmt => |f| collectAllReturns(allocator, f.body, out),
+            else => {},
+        }
+    }
+}
+
+/// F-0040: every `return` in `stmts`, at any nesting depth.
+fn collectAllReturns(
+    allocator: std.mem.Allocator,
+    stmts: []const types.Statement,
+    out: *std.ArrayListUnmanaged(?types.SourceLocation),
+) void {
+    for (stmts) |st| {
+        switch (st) {
+            .return_stmt => |r| out.append(allocator, r.source_loc) catch {},
+            .if_stmt => |f| {
+                collectAllReturns(allocator, f.then_body, out);
+                if (f.else_body) |eb| collectAllReturns(allocator, eb, out);
+            },
+            .for_stmt => |f| collectAllReturns(allocator, f.body, out),
+            else => {},
+        }
+    }
+}
+
+/// F-0040: the lowerer's `branchEndsWithReturn`: the list ends in a `return`,
+/// or in an if/else whose arms both do.
+fn endsWithReturn(stmts: []const types.Statement) bool {
+    if (stmts.len == 0) return false;
+    switch (stmts[stmts.len - 1]) {
+        .return_stmt => return true,
+        .if_stmt => |f| {
+            if (f.else_body) |eb| return endsWithReturn(f.then_body) and endsWithReturn(eb);
+            return false;
+        },
+        else => return false,
+    }
+}
 
 /// N-511: whether a statement list returns a value on every path. A list
 /// returns when one of its statements does; `return <value>` returns; an `if`

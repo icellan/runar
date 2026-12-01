@@ -368,6 +368,35 @@ export class Neg extends SmartContract {
 `,
   },
   {
+    // F-0040: a `return` nested in a non-trailing `if` of a private helper.
+    target: 'is not the last statement executed on its path',
+    name: 'private-helper-non-tail-return',
+    source: `import { SmartContract, assert } from 'runar-lang';
+
+export class Neg extends SmartContract {
+  readonly a: bigint;
+
+  constructor(a: bigint) {
+    super(a);
+    this.a = a;
+  }
+
+  private ok(x: bigint, y: bigint): boolean {
+    if (x > 0n) {
+      if (y !== this.a) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public go(x: bigint, y: bigint) {
+    assert(this.ok(x, y));
+  }
+}
+`,
+  },
+  {
     target: 'Recursion detected',
     name: 'recursive-helper',
     source: `import { SmartContract, assert } from 'runar-lang';

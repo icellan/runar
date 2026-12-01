@@ -1002,6 +1002,15 @@ impl<'a> TypeChecker<'a> {
             }
         }
 
+        // F-0040: in a private method, a `return` must be in tail position.
+        if method.visibility != Visibility::Public {
+            let mut non_tail: Vec<SourceLocation> = Vec::new();
+            collect_non_tail_returns(&method.body, &mut non_tail);
+            for loc in non_tail {
+                self.errors.push(Diagnostic::error(non_tail_return_message(&method.name), Some(loc)));
+            }
+        }
+
         // Crit-3 — reject mixing requireOutputP2PKH with addDataOutput in
         // the same method body. The intrinsic's compile-time output-offset
         // computation assumes a fixed 34-byte stride per output, which is
@@ -2661,6 +2670,94 @@ pub fn missing_return_message(method: &str, declared: &str) -> String {
 /// N-511: the one wording every tier emits for a helper with no declared type.
 pub fn undeclared_missing_return_message(method: &str) -> String {
     format!("Method '{}' returns a value on some paths but not on every path", method)
+}
+
+/// F-0040: the one wording every tier emits.
+pub fn non_tail_return_message(method: &str) -> String {
+    format!(
+        "Method '{}': this `return` is not the last statement executed on its path. \
+         Rúnar has no early exit, so the statements after it would still run and a \
+         later `return` would replace its value. A `return` may only end the method, \
+         end an arm of a trailing if/else, or end the then-arm of a guard \
+         `if (c) {{ ... return x; }}` with no else that is itself in such a position. \
+         It may not appear in a loop body. Restructure the helper as an if/else.",
+        method
+    )
+}
+
+/// F-0040: every `return` in `stmts` that is not the last statement executed
+/// on its path.
+///
+/// The ANF lowerer gives a helper the value of its LAST lowered binding. It
+/// rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+/// ends in a `return`, followed by more statements (the rest becomes the
+/// else-arm). Any other `return` that is not last on its path is not an exit:
+/// the statements after it still run and a later `return` replaces its value,
+/// so a guard helper with `return false` nested two ifs deep and a trailing
+/// `return true` compiled to always-true.
+///
+/// This walk mirrors the lowerer's statement loop and reports every `return`
+/// the rewrite does not cover. It lives beside N-511 (not in the validator) so
+/// that it is reported together with the other per-method type errors.
+fn collect_non_tail_returns(stmts: &[Statement], out: &mut Vec<SourceLocation>) {
+    for (i, stmt) in stmts.iter().enumerate() {
+        let last = i + 1 == stmts.len();
+        if let Statement::IfStatement { then_branch, else_branch, .. } = stmt {
+            // The one early-exit shape the lowerer rewrites: the rest of the
+            // list becomes the else-arm, so both are in tail position.
+            // `else_branch.is_none()` is the lowerer's own test: an explicit
+            // empty `else {}` is NOT rewritten by this tier, so a return
+            // before it is not in tail position here.
+            if else_branch.is_none() && !last && ends_with_return(then_branch) {
+                collect_non_tail_returns(then_branch, out);
+                collect_non_tail_returns(&stmts[i + 1..], out);
+                return;
+            }
+        }
+        if !last {
+            collect_all_returns(std::slice::from_ref(stmt), out);
+            continue;
+        }
+        match stmt {
+            Statement::IfStatement { then_branch, else_branch, .. } => {
+                collect_non_tail_returns(then_branch, out);
+                if let Some(else_body) = else_branch {
+                    collect_non_tail_returns(else_body, out);
+                }
+            }
+            Statement::ForStatement { body, .. } => collect_all_returns(body, out),
+            _ => {}
+        }
+    }
+}
+
+/// F-0040: every `return` in `stmts`, at any nesting depth.
+fn collect_all_returns(stmts: &[Statement], out: &mut Vec<SourceLocation>) {
+    for stmt in stmts {
+        match stmt {
+            Statement::ReturnStatement { source_location, .. } => out.push(source_location.clone()),
+            Statement::IfStatement { then_branch, else_branch, .. } => {
+                collect_all_returns(then_branch, out);
+                if let Some(else_body) = else_branch {
+                    collect_all_returns(else_body, out);
+                }
+            }
+            Statement::ForStatement { body, .. } => collect_all_returns(body, out),
+            _ => {}
+        }
+    }
+}
+
+/// F-0040: the lowerer's `branch_ends_with_return`: the list ends in a
+/// `return`, or in an if/else whose arms both do.
+fn ends_with_return(stmts: &[Statement]) -> bool {
+    match stmts.last() {
+        Some(Statement::ReturnStatement { .. }) => true,
+        Some(Statement::IfStatement { then_branch, else_branch: Some(else_body), .. }) => {
+            ends_with_return(then_branch) && ends_with_return(else_body)
+        }
+        _ => false,
+    }
 }
 
 /// N-511: whether a statement list returns a value on every path. A list

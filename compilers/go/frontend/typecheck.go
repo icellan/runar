@@ -785,6 +785,58 @@ func UndeclaredMissingReturnMsg(method string) string {
 	return fmt.Sprintf("Method '%s' returns a value on some paths but not on every path", method)
 }
 
+// NonTailReturnMsg is F-0040's refusal; one wording in every tier.
+func NonTailReturnMsg(method string) string {
+	return fmt.Sprintf(
+		"Method '%s': this `return` is not the last statement executed on its path. "+
+			"Rúnar has no early exit, so the statements after it would still run and a "+
+			"later `return` would replace its value. A `return` may only end the method, "+
+			"end an arm of a trailing if/else, or end the then-arm of a guard "+
+			"`if (c) { ... return x; }` with no else that is itself in such a position. "+
+			"It may not appear in a loop body. Restructure the helper as an if/else.",
+		method)
+}
+
+// nonTailReturns is F-0040's rule: it returns every `return` in stmts that is
+// not the last statement executed on its path.
+//
+// The ANF lowerer gives a helper the value of its LAST lowered binding. It
+// rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+// ends in a `return`, followed by more statements (the rest becomes the
+// else-arm; see lowerStatements). Any other `return` that is not last on its
+// path is not an exit: the statements after it still run and a later `return`
+// replaces its value. `if (a > 0) { if (b != s) { return false } } return true`
+// compiled to a helper that is always true.
+//
+// This walk mirrors lowerStatements and reports every `return` the rewrite
+// does not cover. It lives beside N-511 (not in the validator) so that it is
+// reported together with the other per-method type errors.
+func nonTailReturns(stmts []Statement) []ReturnStmt {
+	var found []ReturnStmt
+	for i, stmt := range stmts {
+		last := i == len(stmts)-1
+		ifStmt, isIf := stmt.(IfStmt)
+		// The one early-exit shape the lowerer rewrites: the rest of the
+		// list becomes the else-arm, so both are in tail position.
+		if isIf && len(ifStmt.Else) == 0 && !last && branchEndsWithReturn(ifStmt.Then) {
+			found = append(found, nonTailReturns(ifStmt.Then)...)
+			found = append(found, nonTailReturns(stmts[i+1:])...)
+			return found
+		}
+		if !last {
+			found = append(found, findReturnStatements([]Statement{stmt})...)
+			continue
+		}
+		if isIf {
+			found = append(found, nonTailReturns(ifStmt.Then)...)
+			found = append(found, nonTailReturns(ifStmt.Else)...)
+		} else if forStmt, ok := stmt.(ForStmt); ok {
+			found = append(found, findReturnStatements(forStmt.Body)...)
+		}
+	}
+	return found
+}
+
 // returnsOnEveryPath is N-511's rule: a statement list returns a value on
 // every path when one of its statements does; `return <value>` returns; an
 // `if` returns only when it has an else and both arms return; a loop or an
@@ -1045,6 +1097,14 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 					break
 				}
 			}
+		}
+	}
+
+	// F-0040: in a private method, a `return` must be in tail position.
+	if method.Visibility != "public" {
+		for _, ret := range nonTailReturns(method.Body) {
+			loc := ret.SourceLocation
+			tc.addErrorWithLoc(NonTailReturnMsg(method.Name), &loc)
 		}
 	}
 

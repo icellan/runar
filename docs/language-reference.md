@@ -532,6 +532,28 @@ private helper(x: bigint): bigint {
 }
 ```
 
+Rúnar has no early exit. A `return` must be the last statement executed on its
+path, and the compiler refuses any other `return`:
+
+```typescript
+private pick(x: bigint): bigint {
+  if (x > 5n) { return 5n; }      // OK: a guard. The rest of the method becomes its else-arm.
+  if (x > 0n) { return x; } else { return 0n; }   // OK: arms of the trailing if/else
+}
+
+private ok(a: bigint, b: bigint): boolean {
+  if (a > 0n) {
+    if (b !== this.secret) { return false; }   // error: an `if` nested in a non-trailing `if`
+  }
+  return true;
+}
+```
+
+A `return` inside a loop body, inside an `if`/`else` that is followed by more
+statements, or followed by another statement is an error. Restructure the
+helper as an `if`/`else`, or as guards at its top level. The full rule is in
+`spec/semantics.md` §4.6.
+
 ---
 
 ## Built-in Functions

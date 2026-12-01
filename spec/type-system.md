@@ -427,7 +427,9 @@ A construct checks `p` only when every execution of it does:
 - a `return` ends its path: a private method checks `p` only if every
   `return` in it (including one inside a loop or a nested `if`) and its
   fall-through end are each reached after the check. An `if` arm that returns
-  drops out of the join after that `if`.
+  drops out of the join after that `if`. (A `return` that is not in tail
+  position, such as one inside a loop, is itself a compile error:
+  `spec/semantics.md` §4.6.)
 
 The rule applies to every parameter of type `SigHashPreimage` on a public
 method, stateless or stateful. The implicit `txPreimage` of a
