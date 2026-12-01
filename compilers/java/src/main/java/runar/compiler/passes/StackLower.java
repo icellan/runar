@@ -1254,6 +1254,12 @@ public final class StackLower {
             }
         }
 
+        // F-0048: only a method holding a recordable call pays for the walk
+        // (helpers are not searched: a call there is never recorded).
+        if (someReachableBinding(method.body(), null, new java.util.HashSet<>(), StackLower::isGetStateScript)) {
+            recordConsumableStateProps(method.body(), new java.util.HashSet<>(), properties,
+                privateMethods == null ? Map.of() : privateMethods, ctx.gssConsumable);
+        }
         ctx.lowerBindings(method.body(), method.isPublic());
 
         // Strip excess stack items below the top-of-stack boolean (CLEANSTACK).
@@ -1391,7 +1397,62 @@ public final class StackLower {
             Map<String, AnfMethod> privateMethods,
             java.util.Set<String> seen) {
         return someReachableBinding(body, privateMethods, seen,
-            v -> v instanceof LoadProp lp && varLenProps.contains(lp.name()));
+            v -> (v instanceof LoadProp lp && varLenProps.contains(lp.name()))
+                // F-0048: getStateScript() reads every mutable property.
+                || (!varLenProps.isEmpty() && isGetStateScript(v)));
+    }
+
+    /** True for a {@code this.getStateScript()} binding, in either ANF spelling. */
+    private static boolean isGetStateScript(AnfValue v) {
+        return v instanceof GetStateScript || (v instanceof MethodCall mc && "getStateScript".equals(mc.method()));
+    }
+
+    /**
+     * F-0048: the mutable properties {@code bindings} read, at any if / loop
+     * depth and through private helpers: a load_prop reads its property, a
+     * getStateScript() reads every mutable property.
+     */
+    private static Set<String> stateReadsIn(
+            List<AnfBinding> bindings, List<AnfProperty> properties, Map<String, AnfMethod> privateMethods) {
+        List<String> mutable = new ArrayList<>();
+        for (AnfProperty p : properties) if (!p.readonly()) mutable.add(p.name());
+        Set<String> reads = new java.util.HashSet<>();
+        someReachableBinding(bindings, privateMethods, new java.util.HashSet<>(), v -> {
+            if (isGetStateScript(v)) reads.addAll(mutable);
+            else if (v instanceof LoadProp lp && mutable.contains(lp.name())) reads.add(lp.name());
+            return false;
+        });
+        return reads;
+    }
+
+    /**
+     * F-0048: which mutable-property slots each getStateScript() may CONSUME.
+     * Recorded only for a call in the method body or an if arm of it (any
+     * depth): there "later" is well defined, and a property no later binding
+     * reads ({@code readAfter} carries what the enclosing scopes read after the
+     * arm) is consumed exactly as before. A call in a loop body runs again on
+     * the next iteration and a call in a private helper can be inlined at
+     * several sites, so those are not recorded and copy every slot; the
+     * leftover slots are removed by the method's final cleanup.
+     */
+    private static void recordConsumableStateProps(
+            List<AnfBinding> bindings, Set<String> readAfter, List<AnfProperty> properties,
+            Map<String, AnfMethod> privateMethods, Map<AnfValue, Set<String>> out) {
+        Set<String> after = new java.util.HashSet<>(readAfter);
+        for (int i = bindings.size() - 1; i >= 0; i--) {
+            AnfValue v = bindings.get(i).value();
+            if (isGetStateScript(v)) {
+                Set<String> consumable = new java.util.HashSet<>();
+                for (AnfProperty p : properties) {
+                    if (!p.readonly() && !after.contains(p.name())) consumable.add(p.name());
+                }
+                out.put(v, consumable);
+            } else if (v instanceof If iv) {
+                recordConsumableStateProps(iv.thenBranch(), after, properties, privateMethods, out);
+                recordConsumableStateProps(iv.elseBranch(), after, properties, privateMethods, out);
+            }
+            after.addAll(stateReadsIn(List.of(bindings.get(i)), properties, privateMethods));
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1452,6 +1513,14 @@ public final class StackLower {
          * by every branch-arm context of one contract (like privateMethods).
          */
         Map<String, Set<String>> helperReadsMemo = new HashMap<>();
+        /**
+         * F-0048: for each getStateScript() in the method body or an if arm of
+         * it (keyed by the ANF value's identity: records compare by value), the
+         * mutable properties it may CONSUME, those no later binding reads.
+         * Shared by every arm context. A call not in the map (loop body,
+         * inlined helper) copies every slot.
+         */
+        Map<AnfValue, Set<String>> gssConsumable = new java.util.IdentityHashMap<>();
         boolean insideBranch;
         /**
          * R-010, contract-level: true when ANY public method of this contract
@@ -1650,6 +1719,7 @@ public final class StackLower {
             c.sm.slots.addAll(this.sm.slots);
             c.privateMethods = this.privateMethods;
             c.helperReadsMemo = this.helperReadsMemo; // shared: one contract
+            c.gssConsumable = this.gssConsumable; // F-0048
             // Issue #130: a `load_param` for a shadowed param inside a branch
             // body must resolve to the same reserved renamed slot the parent set
             // up (the parent copied its renamed slot names into c.sm above).
@@ -2171,7 +2241,7 @@ public final class StackLower {
             } else if (v instanceof Call c) {
                 lowerCall(name, c.func(), c.args(), idx, lastUses);
             } else if (v instanceof MethodCall mc) {
-                return lowerMethodCall(name, mc.object(), mc.method(), mc.args(), idx, lastUses);
+                return lowerMethodCall(name, mc.object(), mc.method(), mc.args(), idx, lastUses, mc);
             } else if (v instanceof If iv) {
                 return new IfTask(name, iv.cond(), iv.thenBranch(), iv.elseBranch(),
                     iv.results() == null ? List.of() : iv.results(), idx, lastUses, false);
@@ -2182,7 +2252,7 @@ public final class StackLower {
             } else if (v instanceof UpdateProp up) {
                 lowerUpdateProp(up.name(), up.value(), idx, lastUses);
             } else if (v instanceof GetStateScript) {
-                lowerGetStateScript(name);
+                lowerGetStateScript(name, v);
             } else if (v instanceof CheckPreimage cp) {
                 lowerCheckPreimage(name, cp.preimage(), cp.sighashFlag(), cp.bindingVariant(), idx, lastUses);
             } else if (v instanceof DeserializeState ds) {
@@ -3407,13 +3477,18 @@ public final class StackLower {
         /** Returns the inlining task for a private-method call (N-264), else {@code null}. */
         LowerTask lowerMethodCall(String bindingName, String obj, String method,
                              List<String> args, int idx, Map<String, Integer> lastUses) {
+            return lowerMethodCall(bindingName, obj, method, args, idx, lastUses, null);
+        }
+
+        LowerTask lowerMethodCall(String bindingName, String obj, String method,
+                             List<String> args, int idx, Map<String, Integer> lastUses, AnfValue value) {
             if ("getStateScript".equals(method)) {
                 if (sm.has(obj)) {
                     bringToTop(obj, true);
                     emitOp(new DropOp());
                     sm.pop();
                 }
-                lowerGetStateScript(bindingName);
+                lowerGetStateScript(bindingName, value);
                 return null;
             }
             AnfMethod pm = privateMethods.get(method);
@@ -4668,7 +4743,7 @@ public final class StackLower {
 
         // ---------------- get_state_script ----------------
 
-        void lowerGetStateScript(String bindingName) {
+        void lowerGetStateScript(String bindingName, AnfValue value) {
             List<AnfProperty> stateProps = new ArrayList<>();
             for (AnfProperty p : properties) if (!p.readonly()) stateProps.add(p);
 
@@ -4678,10 +4753,17 @@ public final class StackLower {
                 return;
             }
 
+            // F-0048: a slot is consumed only when nothing after this call
+            // reads the property. That always holds for the auto-injected
+            // continuation (the last reader), so its bytes are unchanged; a
+            // user call followed by a read copies, or every later read fell
+            // back to the deploy-time placeholder and the continuation to a
+            // literal 0.
+            Set<String> consumable = value == null ? null : gssConsumable.get(value);
             boolean first = true;
             for (AnfProperty prop : stateProps) {
                 if (sm.has(prop.name())) {
-                    bringToTop(prop.name(), true);
+                    bringToTop(prop.name(), consumable != null && consumable.contains(prop.name()));
                 } else if (prop.initialValue() != null) {
                     pushPropertyValue(prop.initialValue());
                     sm.push("");

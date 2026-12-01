@@ -800,8 +800,64 @@ module RunarCompiler::Codegen
   # @return [Boolean]
   def self.method_reads_var_len_state?(bindings, var_len_props, private_methods = nil, seen = nil)
     some_reachable_binding?(bindings, private_methods, seen) do |b|
-      b.value.kind == "load_prop" && var_len_props.include?(b.value.name)
+      (b.value.kind == "load_prop" && var_len_props.include?(b.value.name)) ||
+        # F-0048: getStateScript() reads every mutable property.
+        (!var_len_props.empty? && get_state_script?(b.value))
     end
+  end
+
+  # True for a this.getStateScript() binding, in either ANF spelling.
+  def self.get_state_script?(v)
+    v.kind == "get_state_script" || (v.kind == "method_call" && v.method == "getStateScript")
+  end
+
+  # F-0048: the mutable properties +bindings+ read, at any if / loop depth and
+  # through private helpers: a load_prop reads its property, a
+  # getStateScript() reads every mutable property.
+  def self.state_reads_in(bindings, properties, private_methods)
+    mutable = properties.reject(&:readonly).map(&:name)
+    reads = Set.new
+    some_reachable_binding?(bindings, private_methods, nil) do |b|
+      if get_state_script?(b.value)
+        reads.merge(mutable)
+      elsif b.value.kind == "load_prop" && mutable.include?(b.value.name)
+        reads.add(b.value.name)
+      end
+      false
+    end
+    reads
+  end
+
+  # F-0048: which mutable-property slots each getStateScript() may CONSUME.
+  # Recorded only for a call in the method body or an if arm of it (any
+  # depth): there "later" is well defined, and a property no later binding
+  # reads (+read_after+ carries what the enclosing scopes read after the arm)
+  # is consumed exactly as before. A call in a loop body runs again on the
+  # next iteration and a call in a private helper can be inlined at several
+  # sites, so those are not recorded and copy every slot; the leftover slots
+  # are removed by the method's final cleanup.
+  def self.record_consumable_state_props(bindings, read_after, properties, private_methods, out)
+    mutable = properties.reject(&:readonly).map(&:name)
+    after = read_after.dup
+    bindings.reverse_each do |b|
+      v = b.value
+      if get_state_script?(v)
+        out[v] = mutable.reject { |n| after.include?(n) }
+      elsif v.kind == "if"
+        record_consumable_state_props(v.then || [], after, properties, private_methods, out)
+        record_consumable_state_props(v.else_ || [], after, properties, private_methods, out)
+      end
+      after.merge(state_reads_in([b], properties, private_methods))
+    end
+  end
+
+  # F-0048: fill +ctx.gss_consumable+ for one method; only a method holding a
+  # recordable call pays for the walk (helpers are not searched: a call there
+  # is never recorded).
+  def self.record_gss_consumable(ctx, method, properties, private_methods)
+    return unless some_reachable_binding?(method.body, nil, nil) { |b| get_state_script?(b.value) }
+
+    record_consumable_state_props(method.body, Set.new, properties, private_methods || {}, ctx.gss_consumable)
   end
 
   # -----------------------------------------------------------------------
@@ -1072,6 +1128,11 @@ module RunarCompiler::Codegen
   class LoweringContext
     # helper_reads_memo: shared by every if-arm context of one contract.
     attr_accessor :helper_reads_memo
+    # F-0048: for each getStateScript() in the method body or an if arm of it
+    # (keyed by the ANF value's identity), the mutable properties it may
+    # CONSUME -- those no later binding reads. Shared by every arm context.
+    # A call not in the map (loop body, inlined helper) copies every slot.
+    attr_accessor :gss_consumable
     attr_accessor :sm, :ops, :max_depth, :properties, :private_methods,
                   :local_bindings, :outer_protected_refs, :inside_branch,
                   :current_source_loc,
@@ -1187,6 +1248,7 @@ module RunarCompiler::Codegen
       @outer_protected_refs = nil
       # Memo for helper_outer_reads, per private method name.
       @helper_reads_memo = {}
+      @gss_consumable = {}.compare_by_identity
       @inside_branch = false
       @current_source_loc = nil
 
@@ -2187,7 +2249,7 @@ module RunarCompiler::Codegen
       when "call"
         _lower_call(name, value.func, value.args || [], binding_index, last_uses)
       when "method_call"
-        return _lower_method_call_task(name, value.object, value.method, value.args || [], binding_index, last_uses)
+        return _lower_method_call_task(name, value.object, value.method, value.args || [], binding_index, last_uses, value)
       when "assert"
         _lower_assert(value.value_ref, binding_index, last_uses, false)
       when "update_prop"
@@ -2213,7 +2275,7 @@ module RunarCompiler::Codegen
         # matters at the continuation-hash composition stage in ANF.
         _lower_add_raw_output(name, value.satoshis, value.script_bytes, binding_index, last_uses)
       when "get_state_script"
-        _lower_get_state_script(name)
+        _lower_get_state_script(name, value)
       when "array_literal"
         _lower_array_literal(name, value.elements || [], binding_index, last_uses)
       when "raw_script"
@@ -2763,7 +2825,7 @@ module RunarCompiler::Codegen
     # -----------------------------------------------------------------
 
     # Returns the inlining task for a private-method call (N-264), else nil.
-    def _lower_method_call_task(binding_name, obj, method_name, args, binding_index, last_uses)
+    def _lower_method_call_task(binding_name, obj, method_name, args, binding_index, last_uses, value = nil)
       if method_name == "getStateScript"
         # Consume the @this object reference
         if @sm.has?(obj)
@@ -2771,7 +2833,7 @@ module RunarCompiler::Codegen
           emit_op({ op: "drop" })
           @sm.pop
         end
-        _lower_get_state_script(binding_name)
+        _lower_get_state_script(binding_name, value)
         return nil
       end
 
@@ -3047,6 +3109,7 @@ module RunarCompiler::Codegen
       then_ctx.inside_branch = true
       then_ctx.private_methods = @private_methods
       then_ctx.helper_reads_memo = @helper_reads_memo
+      then_ctx.gss_consumable = @gss_consumable # F-0048
       # R-010: branch arms lower in a FRESH context, so the contract-level
       # OP_CODESEPARATOR decision has to be carried in explicitly. Without this a
       # checkPreimage inside an if-branch emits a stray per-method separator,
@@ -3098,6 +3161,7 @@ module RunarCompiler::Codegen
         else_ctx.inside_branch = true
         else_ctx.private_methods = @private_methods
         else_ctx.helper_reads_memo = @helper_reads_memo
+        else_ctx.gss_consumable = @gss_consumable # F-0048
         else_ctx.script_level_code_separator = @script_level_code_separator
         else_ctx.renamed_params = @renamed_params.dup # N-007, see then_ctx above
         else_ctx.array_elements = @array_elements.transform_values(&:dup) # F-081, see then_ctx above
@@ -5150,7 +5214,7 @@ module RunarCompiler::Codegen
     # get_state_script
     # -----------------------------------------------------------------
 
-    def _lower_get_state_script(binding_name)
+    def _lower_get_state_script(binding_name, value = nil)
       state_props = @properties.reject(&:readonly)
 
       if state_props.empty?
@@ -5159,10 +5223,16 @@ module RunarCompiler::Codegen
         return
       end
 
+      # F-0048: a slot is consumed only when nothing after this call reads
+      # the property. That always holds for the auto-injected continuation
+      # (the last reader), so its bytes are unchanged; a user call followed by
+      # a read copies, or every later read fell back to the deploy-time
+      # placeholder and the continuation to a literal 0.
+      consumable = (value && @gss_consumable[value]) || []
       first = true
       state_props.each do |prop|
         if @sm.has?(prop.name)
-          bring_to_top(prop.name, true) # consume
+          bring_to_top(prop.name, consumable.include?(prop.name))
         elsif !prop.initial_value.nil?
           _push_property_value(prop.initial_value, prop.name)
           @sm.push("")
@@ -5999,6 +6069,7 @@ module RunarCompiler::Codegen
       end
     end
 
+    record_gss_consumable(ctx, method, properties, private_methods) # F-0048
     # Pass terminalAssert=true for public methods
     ctx.lower_bindings(method.body, method.is_public)
 
@@ -6033,6 +6104,7 @@ module RunarCompiler::Codegen
     param_names = method.params.map(&:name)
 
     ctx = LoweringContext.new(param_names, properties)
+    record_gss_consumable(ctx, method, properties, nil) # F-0048
     ctx.lower_bindings(method.body, method.is_public)
 
     # Clean up excess stack items below the top-of-stack boolean (CLEANSTACK).

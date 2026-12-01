@@ -1832,7 +1832,7 @@ class LoweringContext {
         this.lowerCall(name, value.func, value.args, bindingIndex, lastUses);
         break;
       case 'method_call':
-        yield this.lowerMethodCallTask(name, value.object, value.method, value.args, bindingIndex, lastUses);
+        yield this.lowerMethodCallTask(name, value.object, value.method, value.args, bindingIndex, lastUses, value);
         break;
       case 'if':
         yield this.lowerIfTask(name, value.cond, value.then, value.else, value.results ?? [], bindingIndex, lastUses);
@@ -1847,7 +1847,7 @@ class LoweringContext {
         this.lowerUpdateProp(value.name, value.value, bindingIndex, lastUses);
         break;
       case 'get_state_script':
-        this.lowerGetStateScript(name);
+        this.lowerGetStateScript(name, value);
         break;
       case 'check_preimage':
         this.lowerCheckPreimage(name, value.preimage, value.sighashFlag, value.bindingVariant, bindingIndex, lastUses);
@@ -2698,6 +2698,7 @@ class LoweringContext {
     args: string[],
     bindingIndex: number,
     lastUses: Map<string, number>,
+    value?: ANFValue,
   ): LowerTask {
     // Method calls on `this` are treated as builtin calls
     // e.g. this.getStateScript(), this.buildP2PKH(addr)
@@ -2708,7 +2709,7 @@ class LoweringContext {
         this.emitOp({ op: 'drop' });
         this.stackMap.pop();
       }
-      this.lowerGetStateScript(bindingName);
+      this.lowerGetStateScript(bindingName, value);
       return;
     }
 
@@ -3964,7 +3965,7 @@ class LoweringContext {
     this.trackDepth();
   }
 
-  private lowerGetStateScript(bindingName: string): void {
+  private lowerGetStateScript(bindingName: string, value?: ANFValue): void {
     // Emit state serialization: concatenate all non-readonly properties.
     // For bigint properties, use OP_NUM2BIN with 8-byte width to convert
     // to fixed-width byte representation before concatenation.
@@ -3981,12 +3982,17 @@ class LoweringContext {
     }
 
     // Bring each state property to the top and concatenate.
-    // Use consume=true: the raw property value is dead after serialization
-    // (only the serialized stateBytes are needed for state hash verification).
+    // F-0048: a slot is consumed only when nothing after this call reads the
+    // property (see `consumableStateProps`). That is always the case for the
+    // auto-injected continuation, the last reader, so its bytes are
+    // unchanged. A user call followed by a read copies instead: consuming it
+    // made every later `this.<field>` read fall back to the deploy-time
+    // placeholder and the continuation to a literal 0.
+    const consumable = value !== undefined ? getStateScriptConsumable.get(value) : undefined;
     let first = true;
     for (const prop of stateProps) {
       if (this.stackMap.has(prop.name)) {
-        this.bringToTop(prop.name, true);
+        this.bringToTop(prop.name, consumable?.has(prop.name) ?? false);
       } else if (prop.initialValue !== undefined) {
         this.pushValue(prop.initialValue);
         this.stackMap.push(null);
@@ -7498,8 +7504,68 @@ function methodReadsVarLenState(
   return someReachableBinding(
     bindings,
     privateMethods,
-    (b) => b.value.kind === 'load_prop' && varLenProps.has(b.value.name),
+    // F-0048: `getStateScript()` reads every mutable property.
+    (b) => (b.value.kind === 'load_prop' && varLenProps.has(b.value.name))
+      || (varLenProps.size > 0 && isGetStateScript(b.value)),
   );
+}
+
+/** True for a `this.getStateScript()` binding, in either ANF spelling. */
+function isGetStateScript(v: ANFValue): boolean {
+  return v.kind === 'get_state_script' || (v.kind === 'method_call' && v.method === 'getStateScript');
+}
+
+/**
+ * The mutable properties `bindings` READ, at any `if` / `loop` depth and
+ * through private helpers: a `load_prop` reads its property, a
+ * `getStateScript()` reads every mutable property.
+ */
+function stateReadsIn(
+  bindings: ANFBinding[],
+  properties: ANFProperty[],
+  privateMethods: Map<string, ANFMethod>,
+): Set<string> {
+  const mutable = properties.filter(p => !p.readonly).map(p => p.name);
+  const reads = new Set<string>();
+  someReachableBinding(bindings, privateMethods, (b) => {
+    if (isGetStateScript(b.value)) for (const n of mutable) reads.add(n);
+    else if (b.value.kind === 'load_prop' && mutable.includes(b.value.name)) reads.add(b.value.name);
+    return false;
+  });
+  return reads;
+}
+
+/**
+ * F-0048: which mutable-property slots each `getStateScript()` may CONSUME.
+ *
+ * Recorded only for a call in the method's own body or an `if` arm of it
+ * (any depth): there "later" is well defined, and a property no later binding
+ * reads (`readAfter` carries what the enclosing scopes read after the arm) is
+ * consumed exactly as before. A call in a loop body runs again on the next
+ * iteration and a call in a private helper can be inlined at several sites,
+ * so those are not recorded and copy every slot; the leftover slots are
+ * removed by the method's final cleanup.
+ */
+const getStateScriptConsumable = new WeakMap<ANFValue, Set<string>>();
+
+function recordConsumableStateProps(
+  bindings: ANFBinding[],
+  readAfter: ReadonlySet<string>,
+  properties: ANFProperty[],
+  privateMethods: Map<string, ANFMethod>,
+): void {
+  const mutable = properties.filter(p => !p.readonly).map(p => p.name);
+  let after = new Set(readAfter);
+  for (let i = bindings.length - 1; i >= 0; i--) {
+    const v = bindings[i]!.value;
+    if (isGetStateScript(v)) {
+      getStateScriptConsumable.set(v, new Set(mutable.filter(n => !after.has(n))));
+    } else if (v.kind === 'if') {
+      recordConsumableStateProps(v.then, after, properties, privateMethods);
+      recordConsumableStateProps(v.else, after, properties, privateMethods);
+    }
+    after = new Set([...after, ...stateReadsIn([bindings[i]!], properties, privateMethods)]);
+  }
 }
 
 /**
@@ -7636,6 +7702,12 @@ function lowerMethod(
         ctx.emitFixedWidthParamGate(param.name, param.type);
       }
     }
+  }
+
+  // Only a method holding a recordable call pays for the walk (helpers are
+  // not searched: a call there is never recorded).
+  if (someReachableBinding(method.body, undefined, (b) => isGetStateScript(b.value))) {
+    recordConsumableStateProps(method.body, new Set(), properties, privateMethods);
   }
 
   // Pass terminalAssert=true for public methods so the last assert leaves

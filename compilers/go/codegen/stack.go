@@ -892,6 +892,12 @@ type loweringContext struct {
 	localBindings            map[string]bool     // binding names in current lowerBindings scope; used by @ref: handler
 	outerProtectedRefs       map[string]bool     // parent-scope refs that must not be consumed (used after current if-branch)
 	insideBranch             bool                // true when executing inside an if-branch; update_prop skips old-value removal
+	// F-0048: gssAfter is the set of mutable properties the ENCLOSING scopes
+	// read after the binding list now being lowered (gssBindings), or nil when
+	// that list is a loop body or an inlined helper body. lowerGetStateScript
+	// consumes a property slot only when nothing after it reads the property.
+	gssAfter    map[string]bool
+	gssBindings []ir.ANFBinding
 	currentSourceLoc         *ir.SourceLocation  // Debug: source location to attach to next emitted StackOps
 	constValues              map[string]*big.Int // compile-time constant values tracked for extraction (e.g., Merkle depth)
 	arrayLengths             map[string]int      // element counts for array_literal bindings (used by checkMultiSig)
@@ -1908,6 +1914,9 @@ func (ctx *loweringContext) lowerBindingsWithArrays(bindings []ir.ANFBinding, te
 	for _, b := range bindings {
 		ctx.localBindings[b.Name] = true
 	}
+	prevGssBindings := ctx.gssBindings
+	ctx.gssBindings = bindings
+	defer func() { ctx.gssBindings = prevGssBindings }()
 	lastUses := computeLastUsesWithArrays(bindings, inheritedArrays)
 	ctx.extendLastUsesForHelpers(bindings, lastUses)
 
@@ -1980,7 +1989,7 @@ func (ctx *loweringContext) lowerBinding(binding *ir.ANFBinding, bindingIndex in
 	case "update_prop":
 		ctx.lowerUpdateProp(value.Name, value.ValueRef, bindingIndex, lastUses)
 	case "get_state_script":
-		ctx.lowerGetStateScript(name)
+		ctx.lowerGetStateScript(name, bindingIndex)
 	case "check_preimage":
 		ctx.lowerCheckPreimage(name, value.Preimage, value.SighashFlag, value.BindingVariant, bindingIndex, lastUses)
 	case "deserialize_state":
@@ -2631,7 +2640,7 @@ func (ctx *loweringContext) lowerMethodCall(bindingName, object string, method s
 	}
 
 	if method == "getStateScript" {
-		ctx.lowerGetStateScript(bindingName)
+		ctx.lowerGetStateScript(bindingName, bindingIndex)
 		return
 	}
 
@@ -2731,8 +2740,12 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 		ctx.outerProtectedRefs = protectedRefs
 	}
 
-	// Lower the method body
+	// Lower the method body. F-0048: a helper can be inlined at several
+	// sites, so a getStateScript() in its body never consumes state slots.
+	prevGssAfter := ctx.gssAfter
+	ctx.gssAfter = nil
 	ctx.lowerBindings(method.Body, false)
+	ctx.gssAfter = prevGssAfter
 	ctx.outerProtectedRefs = prevProtected
 
 	// Restore shadowed names so the caller's scope sees its original entries.
@@ -2911,6 +2924,13 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	thenCtx := newLoweringContext(nil, ctx.properties)
 	thenCtx.sm = ctx.sm.clone()
 	thenCtx.outerProtectedRefs = protectedRefs
+	// F-0048: what the enclosing scopes read after this `if`. Only an arm
+	// that holds a getStateScript() consults it.
+	var armGssAfter map[string]bool
+	if holdsGetStateScript(thenBindings) || holdsGetStateScript(elseBindings) {
+		armGssAfter = ctx.gssAfterBinding(bindingIndex)
+	}
+	thenCtx.gssAfter = armGssAfter
 	// R-010: branch arms lower in a FRESH context, so the contract-level
 	// OP_CODESEPARATOR decision has to be carried in explicitly. Without this a
 	// checkPreimage inside an if-branch emits a stray per-method separator,
@@ -2966,6 +2986,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	elseCtx := newLoweringContext(nil, ctx.properties)
 	elseCtx.sm = ctx.sm.clone()
 	elseCtx.outerProtectedRefs = protectedRefs
+	elseCtx.gssAfter = armGssAfter
 	elseCtx.scriptLevelCodeSeparator = ctx.scriptLevelCodeSeparator
 	elseCtx.privateMethods = ctx.privateMethods // N-051, see thenCtx above
 	elseCtx.helperReadsMemo = ctx.helperReadsMemo
@@ -3599,6 +3620,11 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 }
 
 func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.ANFBinding, iterVar string, start *big.Int, step int, loopBindingIndex int, enclosingLastUses map[string]int) {
+	// F-0048: the body runs again on the next iteration, so a getStateScript()
+	// in it never consumes state slots.
+	prevGssAfter := ctx.gssAfter
+	ctx.gssAfter = nil
+	defer func() { ctx.gssAfter = prevGssAfter }()
 	// Iteration i binds `start + i*step` (issue #121). Older ANF payloads
 	// without start/step describe zero-start counting-up loops.
 	if start == nil {
@@ -3816,7 +3842,74 @@ func (ctx *loweringContext) lowerUpdateProp(propName, valueRef string, bindingIn
 	ctx.trackDepth()
 }
 
-func (ctx *loweringContext) lowerGetStateScript(bindingName string) {
+// gssAfterBinding (F-0048) is the set of mutable properties read after binding
+// `index` of the current list, by that list or an enclosing scope; nil when
+// the list is a loop body or an inlined helper body.
+func (ctx *loweringContext) gssAfterBinding(index int) map[string]bool {
+	if ctx.gssAfter == nil {
+		return nil
+	}
+	after := make(map[string]bool, len(ctx.gssAfter))
+	for n := range ctx.gssAfter {
+		after[n] = true
+	}
+	if index+1 < len(ctx.gssBindings) {
+		stateReadsIn(ctx.gssBindings[index+1:], ctx.properties, ctx.privateMethods, map[string]bool{}, after)
+	}
+	return after
+}
+
+// holdsGetStateScript reports a getStateScript() at any if / loop depth.
+func holdsGetStateScript(bindings []ir.ANFBinding) bool {
+	for i := range bindings {
+		v := &bindings[i].Value
+		if isGetStateScript(v) || (v.Kind == "if" && (holdsGetStateScript(v.Then) || holdsGetStateScript(v.Else))) ||
+			(v.Kind == "loop" && holdsGetStateScript(v.Body)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGetStateScript(v *ir.ANFValue) bool {
+	return v.Kind == "get_state_script" || (v.Kind == "method_call" && v.Method == "getStateScript")
+}
+
+// stateReadsIn (F-0048) adds to `reads` every mutable property `bindings`
+// read, at any if / loop depth and through private helpers: a load_prop reads
+// its property, a getStateScript() reads every mutable property.
+func stateReadsIn(bindings []ir.ANFBinding, properties []ir.ANFProperty, privateMethods map[string]*ir.ANFMethod, seen map[string]bool, reads map[string]bool) {
+	for i := range bindings {
+		v := &bindings[i].Value
+		if isGetStateScript(v) {
+			for _, p := range properties {
+				if !p.Readonly {
+					reads[p.Name] = true
+				}
+			}
+		} else if v.Kind == "load_prop" {
+			for _, p := range properties {
+				if !p.Readonly && p.Name == v.Name {
+					reads[p.Name] = true
+				}
+			}
+		}
+		switch v.Kind {
+		case "if":
+			stateReadsIn(v.Then, properties, privateMethods, seen, reads)
+			stateReadsIn(v.Else, properties, privateMethods, seen, reads)
+		case "loop":
+			stateReadsIn(v.Body, properties, privateMethods, seen, reads)
+		case "method_call":
+			if target, ok := privateMethods[v.Method]; ok && !seen[target.Name] {
+				seen[target.Name] = true
+				stateReadsIn(target.Body, properties, privateMethods, seen, reads)
+			}
+		}
+	}
+}
+
+func (ctx *loweringContext) lowerGetStateScript(bindingName string, bindingIndex int) {
 	var stateProps []ir.ANFProperty
 	for _, p := range ctx.properties {
 		if !p.Readonly {
@@ -3830,10 +3923,16 @@ func (ctx *loweringContext) lowerGetStateScript(bindingName string) {
 		return
 	}
 
+	// F-0048: a slot is consumed only when nothing after this call reads the
+	// property. That always holds for the auto-injected continuation (the
+	// last reader), so its bytes are unchanged; a user call followed by a read
+	// copies, or every later read fell back to the deploy-time placeholder
+	// and the continuation to a literal 0.
+	after := ctx.gssAfterBinding(bindingIndex)
 	first := true
 	for _, prop := range stateProps {
 		if ctx.sm.has(prop.Name) {
-			ctx.bringToTop(prop.Name, true) // consume: raw value dead after serialization
+			ctx.bringToTop(prop.Name, after != nil && !after[prop.Name])
 		} else if prop.InitialValue != nil {
 			ctx.pushPropertyValue(prop.InitialValue, prop.Name)
 			ctx.sm.push("")
@@ -6774,6 +6873,10 @@ func methodReadsVarLenStateRec(
 		if b.Value.Kind == "load_prop" && varLenProps[b.Value.Name] {
 			return true
 		}
+		// F-0048: getStateScript() reads every mutable property.
+		if len(varLenProps) > 0 && isGetStateScript(&b.Value) {
+			return true
+		}
 		if b.Value.Kind == "if" {
 			if methodReadsVarLenStateRec(b.Value.Then, varLenProps, privateMethods, seen) ||
 				methodReadsVarLenStateRec(b.Value.Else, varLenProps, privateMethods, seen) {
@@ -6937,6 +7040,9 @@ func lowerMethodWithPrivateMethodsAndOptions(method *ir.ANFMethod, properties []
 			}
 		}
 	}
+
+	// F-0048: the method body is the outermost scope; nothing reads after it.
+	ctx.gssAfter = map[string]bool{}
 
 	// Pass terminalAssert=true for public methods so the last assert leaves
 	// its value on the stack (Bitcoin Script requires a truthy top-of-stack).

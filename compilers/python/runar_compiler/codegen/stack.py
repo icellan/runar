@@ -1022,6 +1022,11 @@ class _LoweringContext:
         self.outer_protected_refs: Optional[set[str]] = None
         # Memo for helper_outer_reads, per private method name.
         self._helper_reads_memo: dict[str, frozenset[str]] = {}
+        # F-0048: for each getStateScript() in the method body or an if arm of
+        # it (keyed by id() of the ANF value), the mutable properties it may
+        # CONSUME -- those no later binding reads. Shared by every arm context.
+        # A call not in the map (loop body, inlined helper) copies every slot.
+        self._gss_consumable: dict[int, frozenset[str]] = {}
         self.inside_branch: bool = False
         self.current_source_loc: Optional[SourceLocation] = None
         self.const_values: dict[str, int | str | bool] = {}
@@ -1901,7 +1906,8 @@ class _LoweringContext:
         elif kind == "call":
             self._lower_call(name, value.func, value.args, binding_index, last_uses)
         elif kind == "method_call":
-            yield self._lower_method_call_task(name, value.object, value.method, value.args, binding_index, last_uses)
+            yield self._lower_method_call_task(name, value.object, value.method, value.args, binding_index, last_uses,
+                                               value)
         elif kind == "if":
             yield self._lower_if_task(name, value.cond, value.then, value.else_,
                                       value.results or [], binding_index, last_uses)
@@ -1913,7 +1919,7 @@ class _LoweringContext:
         elif kind == "update_prop":
             self._lower_update_prop(value.name, value.value_ref, binding_index, last_uses)
         elif kind == "get_state_script":
-            self._lower_get_state_script(name)
+            self._lower_get_state_script(name, value)
         elif kind == "check_preimage":
             self._lower_check_preimage(name, value.preimage, value.sighash_flag, binding_index, last_uses,
                                        binding_variant=value.binding_variant)
@@ -2410,14 +2416,15 @@ class _LoweringContext:
     # -----------------------------------------------------------------
 
     def _lower_method_call_task(self, binding_name: str, _obj: str, method: str,
-                                args: list[str], binding_index: int, last_uses: dict[str, int]) -> _LowerTask:
+                                args: list[str], binding_index: int, last_uses: dict[str, int],
+                                value=None) -> _LowerTask:
         if method == "getStateScript":
             # Consume the @this object reference — compile-time concept, not a runtime value.
             if self.sm.has(_obj):
                 self.bring_to_top(_obj, True)
                 self.emit_op(StackOp(op="drop"))
                 self.sm.pop()
-            self._lower_get_state_script(binding_name)
+            self._lower_get_state_script(binding_name, value)
             return
 
         # Check if this is a private method call that should be inlined
@@ -2686,6 +2693,7 @@ class _LoweringContext:
         # a different scope for that.
         then_ctx.private_methods = self.private_methods
         then_ctx._helper_reads_memo = self._helper_reads_memo  # shared: one contract
+        then_ctx._gss_consumable = self._gss_consumable  # F-0048
         # F-015 / issue #130: the arm's cloned stack carries the parent's
         # reserved ``__param_<name>`` slot for a param that shadows a mutable
         # property, so the arm must resolve ``load_param`` through the same
@@ -2727,6 +2735,7 @@ class _LoweringContext:
         else_ctx.script_level_code_separator = self.script_level_code_separator
         else_ctx.private_methods = self.private_methods  # N-051, see then_ctx above
         else_ctx._helper_reads_memo = self._helper_reads_memo  # shared: one contract
+        else_ctx._gss_consumable = self._gss_consumable  # F-0048
         else_ctx.renamed_params = self.renamed_params  # F-015, see then_ctx above
         # F-081, see then_ctx above
         else_ctx.array_elements = {k: list(v) for k, v in self.array_elements.items()}
@@ -3515,7 +3524,7 @@ class _LoweringContext:
     # get_state_script
     # -----------------------------------------------------------------
 
-    def _lower_get_state_script(self, binding_name: str) -> None:
+    def _lower_get_state_script(self, binding_name: str, value=None) -> None:
         state_props = [p for p in self.properties if not p.readonly]
 
         if not state_props:
@@ -3523,10 +3532,16 @@ class _LoweringContext:
             self.sm.push(binding_name)
             return
 
+        # F-0048: a slot is consumed only when nothing after this call reads
+        # the property. That always holds for the auto-injected continuation
+        # (the last reader), so its bytes are unchanged; a user call followed
+        # by a read copies, or every later read fell back to the deploy-time
+        # placeholder and the continuation to a literal 0.
+        consumable = self._gss_consumable.get(id(value), frozenset()) if value is not None else frozenset()
         first = True
         for prop in state_props:
             if self.sm.has(prop.name):
-                self.bring_to_top(prop.name, True)  # consume
+                self.bring_to_top(prop.name, prop.name in consumable)
             elif prop.initial_value is not None:
                 self._push_property_value(prop.initial_value, prop.name)
                 self.sm.push("")
@@ -6290,8 +6305,55 @@ def _method_reads_var_len_state(
     deploy-time constructor placeholder instead of the live on-chain state."""
     return _some_reachable_binding(
         bindings, private_methods, seen,
-        lambda b: b.value.kind == "load_prop" and getattr(b.value, "name", None) in var_len_props,
+        lambda b: (b.value.kind == "load_prop" and getattr(b.value, "name", None) in var_len_props)
+        # F-0048: getStateScript() reads every mutable property.
+        or (bool(var_len_props) and _is_get_state_script(b.value)),
     )
+
+
+def _is_get_state_script(v) -> bool:
+    """True for a ``this.getStateScript()`` binding, in either ANF spelling."""
+    return v.kind == "get_state_script" or (v.kind == "method_call" and getattr(v, "method", None) == "getStateScript")
+
+
+def _state_reads_in(bindings, properties, private_methods) -> set[str]:
+    """F-0048: the mutable properties ``bindings`` read, at any if / loop depth
+    and through private helpers: a load_prop reads its property, a
+    getStateScript() reads every mutable property."""
+    mutable = [p.name for p in properties if not p.readonly]
+    reads: set[str] = set()
+
+    def visit(b) -> bool:
+        if _is_get_state_script(b.value):
+            reads.update(mutable)
+        elif b.value.kind == "load_prop" and getattr(b.value, "name", None) in mutable:
+            reads.add(b.value.name)
+        return False
+
+    _some_reachable_binding(bindings, private_methods, None, visit)
+    return reads
+
+
+def _record_consumable_state_props(bindings, read_after, properties, private_methods, out) -> None:
+    """F-0048: which mutable-property slots each getStateScript() may CONSUME.
+
+    Recorded only for a call in the method body or an if arm of it (any depth):
+    there "later" is well defined, and a property no later binding reads
+    (``read_after`` carries what the enclosing scopes read after the arm) is
+    consumed exactly as before. A call in a loop body runs again on the next
+    iteration and a call in a private helper can be inlined at several sites,
+    so those are not recorded and copy every slot; the leftover slots are
+    removed by the method's final cleanup."""
+    mutable = [p.name for p in properties if not p.readonly]
+    after = set(read_after)
+    for b in reversed(bindings):
+        v = b.value
+        if _is_get_state_script(v):
+            out[id(v)] = frozenset(n for n in mutable if n not in after)
+        elif v.kind == "if":
+            _record_consumable_state_props(getattr(v, "then", None) or [], after, properties, private_methods, out)
+            _record_consumable_state_props(getattr(v, "else_", None) or [], after, properties, private_methods, out)
+        after |= _state_reads_in([b], properties, private_methods)
 
 
 # ---------------------------------------------------------------------------
@@ -6586,6 +6648,10 @@ def _lower_method_with_private_methods(
                 ctx.emit_fixed_width_param_gate(p.name, p.type)
 
     # Pass terminalAssert=true for public methods
+    # F-0048: only a method holding a recordable call pays for the walk
+    # (helpers are not searched: a call there is never recorded).
+    if _some_reachable_binding(method.body, None, None, lambda b: _is_get_state_script(b.value)):
+        _record_consumable_state_props(method.body, set(), properties, private_methods, ctx._gss_consumable)
     ctx.lower_bindings(method.body, method.is_public)
 
     # Clean up excess stack items below the top-of-stack boolean (CLEANSTACK).

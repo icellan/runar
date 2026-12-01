@@ -1497,6 +1497,11 @@ struct LoweringContext {
     /// Memo for `helper_outer_reads`, per private method name; shared by
     /// every branch-arm context of one contract (like `private_methods`).
     helper_reads_memo: std::rc::Rc<std::cell::RefCell<HashMap<String, HashSet<String>>>>,
+    /// F-0048: for each `getStateScript()` in the method body or an `if` arm
+    /// of it (keyed by the ANF value's address), the mutable properties it may
+    /// CONSUME — those no later binding reads. Shared by every arm context.
+    /// A call not in the map (loop body, inlined helper) copies every slot.
+    gss_consumable: std::rc::Rc<HashMap<*const ANFValue, HashSet<String>>>,
 }
 
 /// The caller-scope stack slots a private method reads: every `load_param`
@@ -1611,6 +1616,7 @@ impl LoweringContext {
             array_elements: HashMap::new(),
             renamed_params: HashMap::new(),
             helper_reads_memo: std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())),
+            gss_consumable: std::rc::Rc::new(HashMap::new()),
         };
 
         // Issue #130 (stack layer): a method param whose name collides with a
@@ -2565,7 +2571,7 @@ impl LoweringContext {
                 method,
                 args,
             } => {
-                return self.lower_method_call_task(name, object, method, args, binding_index, last_uses, arena);
+                return self.lower_method_call_task(name, object, method, args, binding_index, last_uses, arena, &binding.value);
             }
             ANFValue::If {
                 cond,
@@ -2594,7 +2600,7 @@ impl LoweringContext {
                 self.lower_update_prop(prop_name, value, binding_index, last_uses);
             }
             ANFValue::GetStateScript {} => {
-                self.lower_get_state_script(name);
+                self.lower_get_state_script(name, &binding.value);
             }
             ANFValue::CheckPreimage { preimage, sighash_flag, binding_variant } => {
                 self.lower_check_preimage(name, preimage, *sighash_flag, binding_variant.as_deref(), binding_index, last_uses);
@@ -3275,6 +3281,7 @@ impl LoweringContext {
         binding_index: usize,
         last_uses: &HashMap<String, usize>,
         arena: &'a HashMap<String, ANFMethod>,
+        value: &ANFValue,
     ) -> Option<LowerTask<'a>> {
         // Consume the @this object reference — it's a compile-time concept,
         // not a runtime value. Without this, 0n stays on the stack.
@@ -3285,7 +3292,7 @@ impl LoweringContext {
         }
 
         if method == "getStateScript" {
-            self.lower_get_state_script(binding_name);
+            self.lower_get_state_script(binding_name, value);
             return None;
         }
 
@@ -3599,6 +3606,7 @@ impl LoweringContext {
         // is not a different scope for inlining.
         then_ctx.private_methods = self.private_methods.clone();
         then_ctx.helper_reads_memo = std::rc::Rc::clone(&self.helper_reads_memo);
+        then_ctx.gss_consumable = std::rc::Rc::clone(&self.gss_consumable); // F-0048
         // N-007 / issue #130: the arm's cloned stack carries the parent's
         // reserved `__param_<name>` slot for a param that shadows a mutable
         // property, so the arm must resolve `load_param` through the same map.
@@ -3668,6 +3676,7 @@ impl LoweringContext {
         else_ctx.script_level_code_separator = self.script_level_code_separator;
         else_ctx.private_methods = self.private_methods.clone(); // N-051, see then_ctx above
         else_ctx.helper_reads_memo = std::rc::Rc::clone(&self.helper_reads_memo);
+        else_ctx.gss_consumable = std::rc::Rc::clone(&self.gss_consumable); // F-0048
         else_ctx.renamed_params = self.renamed_params.clone(); // N-007, see then_ctx above
         else_ctx.array_elements = self.array_elements.clone(); // F-081, see then_ctx above
         else_ctx.array_lengths = self.array_lengths.clone();
@@ -4496,7 +4505,7 @@ impl LoweringContext {
         self.track_depth();
     }
 
-    fn lower_get_state_script(&mut self, binding_name: &str) {
+    fn lower_get_state_script(&mut self, binding_name: &str, value: &ANFValue) {
         let state_props: Vec<ANFProperty> = self
             .properties
             .iter()
@@ -4510,10 +4519,17 @@ impl LoweringContext {
             return;
         }
 
+        // F-0048: a slot is consumed only when nothing after this call reads
+        // the property. That always holds for the auto-injected continuation
+        // (the last reader), so its bytes are unchanged; a user call followed
+        // by a read copies, or every later read fell back to the deploy-time
+        // placeholder and the continuation to a literal 0.
+        let consumable = self.gss_consumable.get(&(value as *const ANFValue)).cloned();
         let mut first = true;
         for prop in &state_props {
             if self.sm.has(&prop.name) {
-                self.bring_to_top(&prop.name, true); // consume: raw value dead after serialization
+                let consume = consumable.as_ref().map_or(false, |c| c.contains(&prop.name));
+                self.bring_to_top(&prop.name, consume);
             } else if let Some(ref val) = prop.initial_value {
                 self.push_json_value(val, &prop.name);
                 self.sm.push("");
@@ -7890,7 +7906,88 @@ fn method_reads_var_len_state(
 ) -> bool {
     some_reachable_binding(bindings, private_methods, |v| {
         matches!(v, ANFValue::LoadProp { name, .. } if var_len_props.contains(name))
+            // F-0048: getStateScript() reads every mutable property.
+            || (!var_len_props.is_empty() && is_get_state_script(v))
     })
+}
+
+/// True for a `this.getStateScript()` binding, in either ANF spelling.
+fn is_get_state_script(v: &ANFValue) -> bool {
+    matches!(v, ANFValue::GetStateScript {})
+        || matches!(v, ANFValue::MethodCall { method, .. } if method == "getStateScript")
+}
+
+/// F-0048: add to `reads` every mutable property `bindings` read, at any
+/// if / loop depth and through private helpers: a load_prop reads its
+/// property, a getStateScript() reads every mutable property.
+fn state_reads_in(
+    bindings: &[ANFBinding],
+    properties: &[ANFProperty],
+    private_methods: &HashMap<String, ANFMethod>,
+    reads: &mut HashSet<String>,
+) {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut work: Vec<&[ANFBinding]> = vec![bindings];
+    while let Some(list) = work.pop() {
+        for b in list {
+            if is_get_state_script(&b.value) {
+                for p in properties.iter().filter(|p| !p.readonly) {
+                    reads.insert(p.name.clone());
+                }
+            } else if let ANFValue::LoadProp { name, .. } = &b.value {
+                if properties.iter().any(|p| !p.readonly && &p.name == name) {
+                    reads.insert(name.clone());
+                }
+            }
+            match &b.value {
+                ANFValue::If { then, else_branch, .. } => {
+                    work.push(else_branch);
+                    work.push(then);
+                }
+                ANFValue::Loop { body, .. } => work.push(body),
+                ANFValue::MethodCall { method, .. } => {
+                    if let Some(target) = private_methods.get(method) {
+                        if seen.insert(target.name.clone()) {
+                            work.push(&target.body);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// F-0048: which mutable-property slots each `getStateScript()` may CONSUME.
+/// Recorded only for a call in the method body or an `if` arm of it (any
+/// depth): there "later" is well defined, and a property no later binding
+/// reads (`read_after` carries what the enclosing scopes read after the arm)
+/// is consumed exactly as before. A call in a loop body runs again on the
+/// next iteration and a call in a private helper can be inlined at several
+/// sites, so those are not recorded and copy every slot; the leftover slots
+/// are removed by the method's final cleanup.
+fn record_consumable_state_props(
+    bindings: &[ANFBinding],
+    read_after: &HashSet<String>,
+    properties: &[ANFProperty],
+    private_methods: &HashMap<String, ANFMethod>,
+    out: &mut HashMap<*const ANFValue, HashSet<String>>,
+) {
+    let mut after = read_after.clone();
+    for b in bindings.iter().rev() {
+        if is_get_state_script(&b.value) {
+            let consumable = properties
+                .iter()
+                .filter(|p| !p.readonly && !after.contains(&p.name))
+                .map(|p| p.name.clone())
+                .collect();
+            out.insert(&b.value as *const ANFValue, consumable);
+        } else if let ANFValue::If { then, else_branch, .. } = &b.value {
+            record_consumable_state_props(then, &after, properties, private_methods, out);
+            record_consumable_state_props(else_branch, &after, properties, private_methods, out);
+        }
+        state_reads_in(std::slice::from_ref(b), properties, private_methods, &mut after);
+    }
 }
 
 /// Whether a method's unlocking script carries the `_codePart` implicit
@@ -8000,6 +8097,13 @@ fn lower_method_with_private_methods(
 
     // Pass terminal_assert=true for public methods so the last assert leaves
     // its value on the stack (Bitcoin Script requires a truthy top-of-stack).
+    // F-0048: only a method holding a recordable call pays for the walk
+    // (helpers are not searched: a call there is never recorded).
+    if some_reachable_binding(&method.body, None, is_get_state_script) {
+        let mut consumable = HashMap::new();
+        record_consumable_state_props(&method.body, &HashSet::new(), properties, private_methods, &mut consumable);
+        ctx.gss_consumable = std::rc::Rc::new(consumable);
+    }
     ctx.lower_bindings_in(&method.body, method.is_public, private_methods);
 
     // Clean up excess stack items below the top-of-stack boolean (CLEANSTACK).

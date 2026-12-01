@@ -442,6 +442,7 @@ const BindingsTask = struct {
             const idx = t.idx;
             const binding = t.bindings[idx];
             self.current_idx = idx;
+            self.current_binding = &t.bindings[idx]; // F-0048
             self.current_source_loc = binding.source_loc;
             const child: ?LowerTask = if (terminal_assert_idx != null and idx == terminal_assert_idx.?)
                 switch (binding.value) {
@@ -662,6 +663,7 @@ const LoopTask = struct {
                 const idx = t.j.?;
                 const binding = fl.body_bindings[idx];
                 self.current_idx = idx;
+                self.current_binding = null; // F-0048: a loop body never consumes state
                 if (binding.source_loc) |loc| self.current_source_loc = loc;
                 const child = self.lowerBindingTask(binding) catch |err| {
                     self.current_source_loc = t.loop_loc;
@@ -808,6 +810,15 @@ const LowerCtx = struct {
     /// computes each helper's reads once.
     helper_reads_memo: std.StringHashMapUnmanaged(NameSet) = .empty,
     shared_helper_reads: ?*std.StringHashMapUnmanaged(NameSet) = null,
+    /// F-0048: for each `getStateScript()` in the method body or an `if` arm
+    /// of it (keyed by the binding's address in its ANF slice), the mutable
+    /// properties it may CONSUME -- those no later binding reads. A branch-arm
+    /// context points `shared_gss` at its parent's. A call not in the map
+    /// (loop body, inlined helper) copies every slot.
+    gss_consumable: GssMap = .empty,
+    shared_gss: ?*const GssMap = null,
+    /// The binding `BindingsTask` is lowering (null inside a loop body).
+    current_binding: ?*const types.ANFBinding = null,
     updated_props: std.StringHashMapUnmanaged(void),
     max_depth: u32,
     /// Method params whose names collide with a MUTABLE property, mapped to the
@@ -875,6 +886,13 @@ const LowerCtx = struct {
         var it_hr = self.helper_reads_memo.valueIterator();
         while (it_hr.next()) |set| set.deinit(self.allocator);
         self.helper_reads_memo.deinit(self.allocator);
+        var it_gss = self.gss_consumable.valueIterator();
+        while (it_gss.next()) |set| set.deinit(self.allocator);
+        self.gss_consumable.deinit(self.allocator);
+    }
+
+    fn gssMap(self: *const LowerCtx) *const GssMap {
+        return self.shared_gss orelse &self.gss_consumable;
     }
 
     /// The caller-scope slots `method` reads (see `helperOuterReads`).
@@ -4655,12 +4673,19 @@ const LowerCtx = struct {
             return;
         }
 
+        // F-0048: a slot is consumed only when nothing after this call reads
+        // the property. That always holds for the auto-injected continuation
+        // (the last reader), so its bytes are unchanged; a user call followed
+        // by a read copies, or every later read fell back to the deploy-time
+        // placeholder and the continuation to a literal 0.
+        const consumable: ?NameSet = if (self.current_binding) |b| self.gssMap().get(b) else null;
         var first = true;
         for (self.program.properties) |prop| {
             if (prop.readonly) continue;
 
             if (self.stack.findDepth(prop.name) != null) {
-                try self.bringToTop(prop.name, true);
+                const consume = if (consumable) |c| c.contains(prop.name) else false;
+                try self.bringToTop(prop.name, consume);
             } else if (prop.initial_value) |iv| {
                 switch (iv) {
                     .boolean => |b| try self.emitPushBool(b),
@@ -5904,6 +5929,8 @@ const LowerCtx = struct {
         errdefer t.destroy();
         t.then_ctx.shared_helper_reads = self.helperReadsMemo();
         t.else_ctx.shared_helper_reads = self.helperReadsMemo();
+        t.then_ctx.shared_gss = self.gssMap(); // F-0048
+        t.else_ctx.shared_gss = self.gssMap();
         const ie = &t.ie;
         // The ANF wire format has no version field, and `--ir` / `--ir-parity`
         // are documented surfaces that feed a checked-in ANF JSON straight into
@@ -7352,6 +7379,11 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
 
         // Use body or bindings (whichever is populated)
         const bindings = if (method.body.len > 0) method.body else method.bindings;
+        // F-0048: only a method holding a recordable call pays for the walk.
+        if (holdsGetStateScript(bindings)) {
+            var none: NameSet = .empty;
+            try recordConsumableStateProps(allocator, bindings, &none, program.properties, program.methods, &ctx.gss_consumable);
+        }
         try ctx.lowerBindings(bindings, method.is_public);
         // CLEANSTACK: drop excess items left below the top-of-stack boolean.
         // cleanupExcessStack() is a no-op when depth <= 1, so running it for
@@ -7781,30 +7813,51 @@ fn methodUsesCheckPreimage(
     bindings: []const types.ANFBinding,
     methods: []const types.ANFMethod,
 ) bool {
-    return methodUsesCheckPreimageRec(bindings, methods, 0);
+    return methodUsesCheckPreimageRec(bindings, methods, null);
 }
 
-const MAX_PREIMAGE_RECURSION_DEPTH: u32 = 64;
+/// F-0048: the private helpers on the current call path of a predicate walk,
+/// as a parent-linked chain held on the native stack. A helper already on the
+/// path is not entered again, which is all a call cycle needs; there is NO
+/// depth cap. The cap that used to stand here (64 hops, answering "false")
+/// made `methodReadsVarLenStateRec` report "reads no state" for a read 65 or
+/// more helper hops deep, so Zig alone skipped `_codePart` and the
+/// deserialization. Same rule as the per-descent `seen` map in Go's
+/// `methodUsesCheckPreimageRec` / `methodReadsVarLenStateRec`.
+const HelperPath = struct {
+    name: []const u8,
+    prev: ?*const HelperPath,
+
+    fn contains(path: ?*const HelperPath, name: []const u8) bool {
+        var cur = path;
+        while (cur) |p| : (cur = p.prev) {
+            if (std.mem.eql(u8, p.name, name)) return true;
+        }
+        return false;
+    }
+};
 
 fn methodUsesCheckPreimageRec(
     bindings: []const types.ANFBinding,
     methods: []const types.ANFMethod,
-    depth: u32,
+    path: ?*const HelperPath,
 ) bool {
-    if (depth > MAX_PREIMAGE_RECURSION_DEPTH) return false;
     for (bindings) |binding| {
         switch (binding.value) {
             .check_preimage => return true,
             .@"if" => |ie| {
-                if (methodUsesCheckPreimageRec(ie.then, methods, depth)) return true;
-                if (methodUsesCheckPreimageRec(ie.@"else", methods, depth)) return true;
+                if (methodUsesCheckPreimageRec(ie.then, methods, path)) return true;
+                if (methodUsesCheckPreimageRec(ie.@"else", methods, path)) return true;
             },
             .loop => |loop| {
-                if (methodUsesCheckPreimageRec(loop.body, methods, depth)) return true;
+                if (methodUsesCheckPreimageRec(loop.body, methods, path)) return true;
             },
             .method_call => |mc| {
                 if (findPrivateMethod(methods, mc.method)) |target| {
-                    if (methodUsesCheckPreimageRec(methodBindings(target), methods, depth + 1)) return true;
+                    if (!HelperPath.contains(path, target.name)) {
+                        const next: HelperPath = .{ .name = target.name, .prev = path };
+                        if (methodUsesCheckPreimageRec(methodBindings(target), methods, &next)) return true;
+                    }
                 }
             },
             else => {},
@@ -7892,8 +7945,8 @@ fn methodUsesCodePart(bindings: []const types.ANFBinding) bool {
 /// `method_call`. `lowerMethodCall` INLINES private methods into the caller's
 /// stack context, so that load_prop really does execute here — recurse through
 /// private method bodies exactly like `methodUsesCheckPreimageRec` does (same
-/// `findPrivateMethod` lookup the inliner uses, same depth guard against
-/// mutually recursive helpers). Without it a public method whose only
+/// `findPrivateMethod` lookup the inliner uses, same `HelperPath` guard against
+/// mutually recursive helpers, no depth cap). Without it a public method whose only
 /// var-length state read sits behind a helper silently skips `_codePart` and
 /// falls back to the deploy-time constant instead of the live on-chain state.
 fn methodReadsVarLenState(
@@ -7909,7 +7962,7 @@ fn methodReadsVarLenState(
         }
     }
     if (!has_var_len) return false;
-    return methodReadsVarLenStateRec(bindings, properties, methods, has_var_len, 0);
+    return methodReadsVarLenStateRec(bindings, properties, methods, has_var_len, null);
 }
 
 fn methodReadsVarLenStateRec(
@@ -7917,9 +7970,8 @@ fn methodReadsVarLenStateRec(
     properties: []const types.ANFProperty,
     methods: []const types.ANFMethod,
     has_var_len: bool,
-    depth: u32,
+    path: ?*const HelperPath,
 ) bool {
-    if (depth > MAX_PREIMAGE_RECURSION_DEPTH) return false;
     for (bindings) |binding| {
         switch (binding.value) {
             .load_prop => |lp| {
@@ -7932,16 +7984,22 @@ fn methodReadsVarLenStateRec(
                         std.mem.eql(u8, prop.name, lp.name)) return true;
                 }
             },
+            // F-0048: getStateScript() reads every mutable property.
+            .get_state_script => if (has_var_len) return true,
             .@"if" => |ie| {
-                if (methodReadsVarLenStateRec(ie.then, properties, methods, has_var_len, depth) or
-                    methodReadsVarLenStateRec(ie.@"else", properties, methods, has_var_len, depth)) return true;
+                if (methodReadsVarLenStateRec(ie.then, properties, methods, has_var_len, path) or
+                    methodReadsVarLenStateRec(ie.@"else", properties, methods, has_var_len, path)) return true;
             },
             .loop => |loop| {
-                if (methodReadsVarLenStateRec(loop.body, properties, methods, has_var_len, depth)) return true;
+                if (methodReadsVarLenStateRec(loop.body, properties, methods, has_var_len, path)) return true;
             },
             .method_call => |mc| {
+                if (has_var_len and std.mem.eql(u8, mc.method, "getStateScript")) return true; // F-0048
                 if (findPrivateMethod(methods, mc.method)) |target| {
-                    if (methodReadsVarLenStateRec(methodBindings(target), properties, methods, has_var_len, depth + 1)) return true;
+                    if (!HelperPath.contains(path, target.name)) {
+                        const next: HelperPath = .{ .name = target.name, .prev = path };
+                        if (methodReadsVarLenStateRec(methodBindings(target), properties, methods, has_var_len, &next)) return true;
+                    }
                 }
             },
             else => {},
@@ -7964,6 +8022,111 @@ pub fn methodUsesCodePartFull(
 
 
 const NameSet = std.StringHashMapUnmanaged(void);
+const GssMap = std.AutoHashMapUnmanaged(*const types.ANFBinding, NameSet);
+
+/// True for a `this.getStateScript()` binding, in either ANF spelling.
+fn isGetStateScript(v: types.ANFValue) bool {
+    return switch (v) {
+        .get_state_script => true,
+        .method_call => |mc| std.mem.eql(u8, mc.method, "getStateScript"),
+        else => false,
+    };
+}
+
+/// A `getStateScript()` at any if / loop depth (helpers not searched).
+fn holdsGetStateScript(bindings: []const types.ANFBinding) bool {
+    for (bindings) |b| {
+        if (isGetStateScript(b.value)) return true;
+        switch (b.value) {
+            .@"if" => |ie| if (holdsGetStateScript(ie.then) or holdsGetStateScript(ie.@"else")) return true,
+            .loop => |loop| if (holdsGetStateScript(loop.body)) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// F-0048: add to `reads` every mutable property `bindings` read, at any
+/// if / loop depth and through private helpers: a load_prop reads its
+/// property, a getStateScript() reads every mutable property. Each helper is
+/// walked once (`seen`), with no depth cap: a cap that stops early reports
+/// "no read after", which consumes the slot -- the defect this guards.
+fn stateReadsIn(
+    allocator: std.mem.Allocator,
+    bindings: []const types.ANFBinding,
+    properties: []const types.ANFProperty,
+    methods: []const types.ANFMethod,
+    reads: *NameSet,
+    seen: *NameSet,
+) !void {
+    for (bindings) |b| {
+        if (isGetStateScript(b.value)) {
+            for (properties) |prop| if (!prop.readonly) try reads.put(allocator, prop.name, {});
+        }
+        switch (b.value) {
+            .load_prop => |lp| for (properties) |prop| {
+                if (!prop.readonly and std.mem.eql(u8, prop.name, lp.name)) try reads.put(allocator, prop.name, {});
+            },
+            .@"if" => |ie| {
+                try stateReadsIn(allocator, ie.then, properties, methods, reads, seen);
+                try stateReadsIn(allocator, ie.@"else", properties, methods, reads, seen);
+            },
+            .loop => |loop| try stateReadsIn(allocator, loop.body, properties, methods, reads, seen),
+            .method_call => |mc| if (findPrivateMethod(methods, mc.method)) |target| {
+                if (!seen.contains(target.name)) {
+                    try seen.put(allocator, target.name, {});
+                    try stateReadsIn(allocator, methodBindings(target), properties, methods, reads, seen);
+                }
+            },
+            else => {},
+        }
+    }
+}
+
+/// F-0048: which mutable-property slots each `getStateScript()` may CONSUME.
+/// Recorded only for a call in the method body or an `if` arm of it (any
+/// depth): there "later" is well defined, and a property no later binding
+/// reads (`read_after` carries what the enclosing scopes read after the arm)
+/// is consumed exactly as before. A call in a loop body runs again on the
+/// next iteration and a call in a private helper can be inlined at several
+/// sites, so those are not recorded and copy every slot; the leftover slots
+/// are removed by the method's final cleanup.
+fn recordConsumableStateProps(
+    allocator: std.mem.Allocator,
+    bindings: []const types.ANFBinding,
+    read_after: *const NameSet,
+    properties: []const types.ANFProperty,
+    methods: []const types.ANFMethod,
+    out: *GssMap,
+) !void {
+    var after = try read_after.clone(allocator);
+    defer after.deinit(allocator);
+    var i = bindings.len;
+    while (i > 0) {
+        i -= 1;
+        const b = &bindings[i];
+        if (isGetStateScript(b.value)) {
+            var consumable: NameSet = .empty;
+            errdefer consumable.deinit(allocator);
+            for (properties) |prop| {
+                if (!prop.readonly and !after.contains(prop.name)) try consumable.put(allocator, prop.name, {});
+            }
+            if (try out.fetchPut(allocator, b, consumable)) |old| {
+                var prev = old.value;
+                prev.deinit(allocator);
+            }
+        } else switch (b.value) {
+            .@"if" => |ie| {
+                try recordConsumableStateProps(allocator, ie.then, &after, properties, methods, out);
+                try recordConsumableStateProps(allocator, ie.@"else", &after, properties, methods, out);
+            },
+            else => {},
+        }
+        var seen: NameSet = .empty;
+        defer seen.deinit(allocator);
+        try stateReadsIn(allocator, bindings[i .. i + 1], properties, methods, &after, &seen);
+    }
+}
 
 /// The caller-scope stack slots a private method reads: every `load_param`
 /// name that is not one of its own parameters and every `load_prop` name that
