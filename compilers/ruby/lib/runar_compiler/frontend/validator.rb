@@ -1212,6 +1212,17 @@ module RunarCompiler
       def validate_method(method)
         method.params.each do |param|
           reject_unknown_param_type(param, "method '#{method.name}'", method.source_location)
+          # F-0036: a parameter with no type annotation. Only the Python and
+          # Ruby surfaces can spell one (`def m(this)`, `def m(x)` with no
+          # `runar_public x: T`); it used to reach the ABI as a parameter of
+          # type "" that no SDK can encode.
+          t = param.type
+          if t.nil? || (t.is_a?(CustomType) && t.name == "unknown")
+            add_error(
+              "Parameter '#{param.name}' in method '#{method.name}' must have a type annotation",
+              loc: method.source_location
+            )
+          end
         end
 
         # `return` is a PRIVATE-helper construct only (NEW-012).

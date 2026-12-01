@@ -1014,6 +1014,18 @@ public final class Validate {
                     );
                 }
                 rejectUnknownParamType(p, "method '" + m.name() + "'", m.sourceLocation());
+                // F-0036: a parameter with no type annotation. Only the Python
+                // and Ruby surfaces can spell one (`def m(this)`, `def m(x)`
+                // with no `runar_public x: T`); it used to reach the ABI as a
+                // parameter of type "" that no SDK can encode.
+                if (p.type() == null
+                    || (p.type() instanceof CustomType ct && ct.name().equals("unknown"))) {
+                    error(
+                        "Parameter '" + p.name() + "' in method '" + m.name()
+                            + "' must have a type annotation",
+                        m.sourceLocation()
+                    );
+                }
             }
 
             // `return` is a PRIVATE-helper construct only (NEW-012).

@@ -1157,6 +1157,19 @@ fn validateMethods(
                 });
             }
             try rejectUnknownParamType(allocator, errors, p, "method", method.name, method.source_loc);
+            // F-0036: a parameter with no type annotation. Only the Python and
+            // Ruby surfaces can spell one (`def m(this)`, `def m(x)` with no
+            // `runar_public x: T`); it used to reach the ABI as a parameter of
+            // type "" that no SDK can encode. `spelled_type` is empty when no
+            // annotation was written and "unknown" when that word was.
+            if (p.type_info == .unknown and (p.spelled_type.len == 0 or std.mem.eql(u8, p.spelled_type, "unknown"))) {
+                try errors.append(allocator, .{
+                    .message = try std.fmt.allocPrint(allocator, "Parameter '{s}' in method '{s}' must have a type annotation", .{ p.name, method.name }),
+                    .owned_message = true,
+                    .severity = .@"error",
+                    .location = method.source_loc,
+                });
+            }
         }
 
         // `return` is a PRIVATE-helper construct only (NEW-012).

@@ -575,6 +575,17 @@ func (ctx *validationContext) rejectUnknownParamType(param ParamNode, where stri
 	ctx.addErrorWithLoc(fmt.Sprintf("type '%s' of parameter '%s' in %s is not a Rúnar type", ct.Name, param.Name, where), loc)
 }
 
+// paramTypeIsMissing reports a parameter that carries no type annotation
+// (F-0036): the Python parser leaves the type nil, the Ruby parser stores the
+// "unknown" placeholder.
+func paramTypeIsMissing(t TypeNode) bool {
+	if t == nil {
+		return true
+	}
+	ct, ok := t.(CustomType)
+	return ok && ct.Name == "unknown"
+}
+
 // ---------------------------------------------------------------------------
 // Constructor validation
 // ---------------------------------------------------------------------------
@@ -849,6 +860,16 @@ func (ctx *validationContext) validateMethod(method MethodNode) {
 			)
 		}
 		ctx.rejectUnknownParamType(param, fmt.Sprintf("method '%s'", method.Name), &method.SourceLocation)
+		// F-0036: a parameter with no type annotation. Only the Python and
+		// Ruby surfaces can spell one (`def m(this)`, `def m(x)` with no
+		// `runar_public x: T`); it used to reach the ABI as a parameter of
+		// type "" that no SDK can encode.
+		if paramTypeIsMissing(param.Type) {
+			ctx.addErrorWithLoc(
+				fmt.Sprintf("Parameter '%s' in method '%s' must have a type annotation", param.Name, method.Name),
+				&method.SourceLocation,
+			)
+		}
 	}
 
 	// `return` is a PRIVATE-helper construct only (NEW-012).

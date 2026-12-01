@@ -756,6 +756,19 @@ class _ValidationContext:
             self._reject_unknown_param_type(
                 param, f"method '{method.name}'", method.source_location
             )
+            # F-0036: a parameter with no type annotation. Only the Python and
+            # Ruby surfaces can spell one (``def m(this)``, ``def m(x)`` with
+            # no ``runar_public x: T``); it used to reach the ABI as a
+            # parameter of type "" that no SDK can encode. The Python parser
+            # leaves the type None, the Ruby parser stores "unknown".
+            if param.type is None or (
+                isinstance(param.type, CustomType) and param.type.name == "unknown"
+            ):
+                self._add_error(
+                    f"Parameter '{param.name}' in method '{method.name}' "
+                    "must have a type annotation",
+                    loc=method.source_location,
+                )
 
         # `return` is a PRIVATE-helper construct only (NEW-012).
         if method.visibility == "public":
