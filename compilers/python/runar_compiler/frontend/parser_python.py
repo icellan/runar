@@ -30,7 +30,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_method_message, unexpected_class_body_token_message, unexpected_token_after_class_message, unsupported_statement_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, parameter_rebind_in_block_message, reject_unknown_return_type, static_method_message, unexpected_class_body_token_message, unexpected_token_after_class_message, unsupported_statement_message
 from runar_compiler.frontend.identifier_collision import collision_diagnostics
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
@@ -670,14 +670,25 @@ class _PyParser:
         # binding's name. Snapshot/restored around if-branches and loop bodies
         # exactly as the Ruby parser's ``declared_locals``.
         self.declared_locals: set[str] = set()
+        # F-0035: the current method's parameters (AST names), and the
+        # statement-list nesting (1 is the method body itself).
+        self.method_params: set[str] = set()
+        self.block_depth = 0
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
         self._nest = NestingCounter()
 
-    def _bind_local(self, name: str, typ, init: Expression, loc: SourceLocation) -> Statement:
+    def _bind_local(self, name: str, raw_name: str, typ, init: Expression, loc: SourceLocation) -> Statement:
         """N-046: ``name = init`` is an assignment when the method already
         bound ``name``, otherwise a declaration."""
         if name in self.declared_locals:
             return AssignmentStmt(target=Identifier(name=name), value=init, source_location=loc)
+        # F-0035: a block-local declaration that shadows a parameter is refused.
+        if self.block_depth > 1 and name in self.method_params:
+            self.errors.append(Diagnostic(
+                message=parameter_rebind_in_block_message(raw_name),
+                severity=Severity.ERROR,
+                loc=loc,
+            ))
         self.declared_locals.add(name)
         return VariableDeclStmt(name=name, type=typ, mutable=True, init=init, source_location=loc)
 
@@ -1033,6 +1044,7 @@ class _PyParser:
         self.declared_locals = set()
 
         params = self.parse_params()
+        self.method_params = {p.name for p in params}
 
         if self.match(TOK_ARROW):
             self.advance()  # skip return type
@@ -1119,6 +1131,7 @@ class _PyParser:
         self.declared_locals = set()
 
         params = self.parse_params()
+        self.method_params = {p.name for p in params}
 
         declared_ret = None
         if self.match(TOK_ARROW):
@@ -1181,6 +1194,7 @@ class _PyParser:
         self.expect(TOK_INDENT)
 
         stmts: list[Statement] = []
+        self.block_depth += 1
         while not self.check(TOK_DEDENT) and not self.check(TOK_EOF):
             self.skip_newlines()
             if self.check(TOK_DEDENT) or self.check(TOK_EOF):
@@ -1189,6 +1203,7 @@ class _PyParser:
             if stmt is not None:
                 stmts.append(stmt)
             self._expect_statement_end()
+        self.block_depth -= 1
 
         self.match(TOK_DEDENT)
         return stmts
@@ -1430,7 +1445,7 @@ class _PyParser:
                 init = BigIntLiteral(value=0)
             self.skip_newlines()
             # N-046: rebinding a local of this method is an assignment in Python.
-            return self._bind_local(var_name, typ_node, init, loc)
+            return self._bind_local(var_name, name_tok.value, typ_node, init, loc)
 
         target_tok = self.peek()
         expr = self.parse_expression()
@@ -1448,7 +1463,8 @@ class _PyParser:
                     self.declared.append((target_tok.value, expr.name))
                 # N-046: rebinding a local of this method is an assignment in
                 # Python (function-scoped).
-                return self._bind_local(expr.name, None, value, loc)
+                raw_name = target_tok.value if target_tok.kind == TOK_IDENT else expr.name
+                return self._bind_local(expr.name, raw_name, None, value, loc)
             return AssignmentStmt(target=expr, value=value, source_location=loc)
 
         # Compound assignments

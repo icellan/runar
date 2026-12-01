@@ -815,6 +815,16 @@ public final class PyParser {
          * Ruby parser's declaredLocals.
          */
         Set<String> declaredLocals = new HashSet<>();
+        /** F-0035: the current method's parameters (AST names). */
+        Set<String> methodParams = new HashSet<>();
+        /** F-0035: statement-list nesting; 1 is the method body itself. */
+        int blockDepth = 0;
+
+        /** F-0035: record the parameters of the method being parsed. */
+        void setMethodParams(List<ParamNode> params) {
+            methodParams = new HashSet<>();
+            for (ParamNode p : params) methodParams.add(p.name());
+        }
 
         PyParserImpl(String fileName) {
             this.fileName = fileName;
@@ -824,9 +834,14 @@ public final class PyParser {
          * N-046: {@code name = init} is an assignment when the method already
          * bound {@code name}, otherwise a declaration.
          */
-        Statement bindLocal(String name, TypeNode type, Expression init, SourceLocation location) {
+        Statement bindLocal(String name, String rawName, TypeNode type, Expression init, SourceLocation location) {
             if (declaredLocals.contains(name)) {
                 return new AssignmentStatement(new Identifier(name), init, location);
+            }
+            // F-0035: a block-local declaration that shadows a parameter is refused.
+            if (blockDepth > 1 && methodParams.contains(name)) {
+                errors.add(LexDiag.at(fileName, location.line(), location.column(),
+                    LexDiag.parameterRebindInBlock(rawName)));
             }
             declaredLocals.add(name);
             return new VariableDeclStatement(name, type, init, location);
@@ -1241,6 +1256,7 @@ public final class PyParser {
             declaredLocals = new HashSet<>();
 
             List<ParamNode> params = parseParams();
+            setMethodParams(params);
 
             if (match(TokKind.ARROW)) {
                 advance(); // skip return type
@@ -1283,6 +1299,7 @@ public final class PyParser {
             declaredLocals = new HashSet<>();
 
             List<ParamNode> params = parseParams();
+            setMethodParams(params);
 
             TypeNode declaredReturn = null;
             if (match(TokKind.ARROW)) {
@@ -1339,6 +1356,7 @@ public final class PyParser {
             expect(TokKind.INDENT);
 
             List<Statement> stmts = new ArrayList<>();
+            blockDepth++;
             while (!check(TokKind.DEDENT) && !check(TokKind.EOF)) {
                 skipNewlines();
                 if (check(TokKind.DEDENT) || check(TokKind.EOF)) break;
@@ -1346,6 +1364,7 @@ public final class PyParser {
                 if (s != null) stmts.add(s);
                 expectStatementEnd();
             }
+            blockDepth--;
             match(TokKind.DEDENT);
             return stmts;
         }
@@ -1619,7 +1638,7 @@ public final class PyParser {
                 }
                 skipNewlines();
                 // N-046: rebinding a local of this method is an assignment in Python.
-                return bindLocal(varName, typeNode, init, location);
+                return bindLocal(varName, nameTok.value, typeNode, init, location);
             }
 
             Token targetTok = peek();
@@ -1638,7 +1657,8 @@ public final class PyParser {
                     if (targetTok.kind == TokKind.IDENT) idents.declare(targetTok.value, id.name());
                     // N-046: rebinding a local of this method is an assignment
                     // in Python (function-scoped).
-                    return bindLocal(id.name(), null, value, location);
+                    return bindLocal(id.name(), targetTok.kind == TokKind.IDENT ? targetTok.value : id.name(),
+                        null, value, location);
                 }
                 return new AssignmentStatement(expr, value, location);
             }

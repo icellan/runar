@@ -141,6 +141,10 @@ type rbParser struct {
 	pos           int
 	errors        []Diagnostic
 	declaredLocals map[string]bool // track locally declared variables per method scope
+	// F-0035: the current method's parameters (AST names), and the
+	// statement-list nesting (1 is the method body itself).
+	methodParams map[string]bool
+	blockDepth   int
 
 	// F-017: declared (spelling, Rúnar name) pairs.
 	idents declaredIdents
@@ -1218,6 +1222,10 @@ func (p *rbParser) parseMethod(pendingVisibility string, pendingParamTypes map[s
 		params = p.parseParams(pendingParamTypes)
 		p.expect(rbTokRParen)
 	}
+	p.methodParams = make(map[string]bool, len(params))
+	for _, param := range params {
+		p.methodParams[param.Name] = true
+	}
 
 	p.skipNewlines()
 
@@ -1340,6 +1348,9 @@ func (p *rbParser) autoGenerateConstructor(properties []PropertyNode) MethodNode
 
 func (p *rbParser) parseStatements() []Statement {
 	var stmts []Statement
+
+	p.blockDepth++
+	defer func() { p.blockDepth-- }()
 
 	for !p.check(rbTokEnd) && !p.check(rbTokElsif) &&
 		!p.check(rbTokElse) && !p.check(rbTokEOF) {
@@ -1754,6 +1765,10 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 			}
 		}
 		// First assignment: variable declaration
+		// F-0035: a block-local declaration that shadows a parameter is refused.
+		if p.blockDepth > 1 && p.methodParams[camelName] {
+			p.errors = append(p.errors, Diagnostic{Message: ParameterRebindInBlockMsg(rawName), Severity: SeverityError, Loc: &loc})
+		}
 		p.declaredLocals[camelName] = true
 		return VariableDeclStmt{
 			Name:           camelName,

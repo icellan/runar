@@ -787,6 +787,10 @@ const Parser = struct {
     nest: input_limits.NestingCounter = .{},
     nest_error: ?[]const u8 = null,
     declared_locals: std.StringHashMapUnmanaged(void),
+    /// F-0035: the current method's parameters, and the statement-list
+    /// nesting (1 is the method body itself).
+    method_params: []const ParamNode = &.{},
+    block_depth: u32 = 0,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: identifier_collision.DeclaredIdents = .{},
 
@@ -1419,6 +1423,7 @@ const Parser = struct {
             params = self.parseParams(param_types);
             _ = self.expect(.rparen);
         }
+        self.method_params = params;
 
         self.skipNewlines();
 
@@ -1642,6 +1647,8 @@ const Parser = struct {
     fn parseStatements(self: *Parser) []Statement {
         var stmts: std.ArrayListUnmanaged(Statement) = .empty;
 
+        self.block_depth += 1;
+        defer self.block_depth -= 1;
         while (!self.check(.kw_end) and !self.check(.kw_elsif) and
             !self.check(.kw_else) and !self.check(.eof))
         {
@@ -2067,6 +2074,8 @@ const Parser = struct {
                 return .{ .assign = .{ .target = camel_name, .value = value, .source_loc = loc } };
             }
             // First assignment: variable declaration (let)
+            // F-0035: a block-local declaration that shadows a parameter is refused.
+            types.refuseParameterRebindInBlock(self.allocator, &self.errors, self.file_name, loc, self.method_params, self.block_depth, camel_name, tok.text);
             self.declared_locals.put(self.allocator, camel_name, {}) catch {};
             return .{ .let_decl = .{ .name = camel_name, .value = value, .source_loc = loc } };
         }

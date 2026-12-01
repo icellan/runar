@@ -730,6 +730,10 @@ module RunarCompiler
         @errors = []
         # Track locally declared variables per method scope
         @declared_locals = Set.new
+        # F-0035: the current method's parameters (AST names), and the
+        # statement-list nesting (1 is the method body itself).
+        @method_params = Set.new
+        @block_depth = 0
         # F-017: (source spelling, Rúnar name) of every declared identifier.
         @declared = []
       end
@@ -1212,6 +1216,7 @@ module RunarCompiler
         else
           params = []
         end
+        @method_params = Set.new(params.map(&:name))
 
         skip_newlines
 
@@ -1319,6 +1324,7 @@ module RunarCompiler
         # Parse statements until +end+, +elsif+, +else+, or EOF.
         stmts = []
 
+        @block_depth += 1
         while peek.kind != TOK_END && peek.kind != TOK_ELSIF &&
               peek.kind != TOK_ELSE && peek.kind != TOK_EOF
           skip_newlines
@@ -1329,6 +1335,7 @@ module RunarCompiler
           stmts << stmt unless stmt.nil?
           skip_newlines
         end
+        @block_depth -= 1
 
         stmts
       end
@@ -1681,6 +1688,10 @@ module RunarCompiler
               value: value,
               source_location: current_loc
             )
+          end
+          # F-0035: a block-local declaration that shadows a parameter is refused.
+          if @block_depth > 1 && @method_params.include?(camel_name)
+            @errors << "#{@file}:#{name_tok.line}:#{name_tok.col}: #{Frontend.parameter_rebind_in_block_message(raw_name)}"
           end
           @declared_locals << camel_name
           return VariableDeclStmt.new(

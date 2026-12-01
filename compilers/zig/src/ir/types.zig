@@ -363,6 +363,34 @@ pub fn appendUnwritableTarget(allocator: std.mem.Allocator, errors: *std.ArrayLi
     errors.append(allocator, f) catch @panic("out of memory");
 }
 
+/// F-0035 (the TS reference's `parameterRebindInBlockMessage`). `.runar.py`
+/// and `.runar.rb` have no declaration keyword, so a plain `name = expr` whose
+/// name is not yet a local of the method declares one. When the name is a
+/// parameter and the statement sits in an if branch or a loop body, that
+/// declaration is block-local and reads after the block see the caller's
+/// argument. The argument is the parameter as written in the source.
+pub const PARAMETER_REBIND_IN_BLOCK_FMT = "'{s}' is a method parameter, and this format has no declaration keyword: " ++
+    "assigning to it inside an if branch or loop body would declare a new block-local variable " ++
+    "and leave the parameter unchanged after the block. " ++
+    "Copy the parameter into a local variable before the block and assign to that instead.";
+
+/// F-0035: refuse `name = value` when it would declare a block-local that
+/// shadows a parameter of the method. `depth` is the statement-list nesting
+/// (1 is the method body itself); the caller has already established that
+/// `name` is not a local of the method. The refusal MUST be recorded, so an
+/// allocation failure is a hard stop (see `appendUnwritableTarget`).
+pub fn refuseParameterRebindInBlock(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, params: []const ParamNode, depth: u32, name: []const u8, raw_name: []const u8) void {
+    if (depth <= 1) return;
+    for (params) |p| {
+        if (!std.mem.eql(u8, p.name, name)) continue;
+        // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+        const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+        const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: " ++ PARAMETER_REBIND_IN_BLOCK_FMT, .{ file_name, loc.line, col, raw_name }) catch @panic("out of memory");
+        errors.append(allocator, f) catch @panic("out of memory");
+        return;
+    }
+}
+
 /// Whether an assignment target expression is rooted at `this.<prop>` —
 /// directly, or through an index-access chain (`this.grid[i][j]`). Used by
 /// every surface parser to populate `Assign.target_is_property`.

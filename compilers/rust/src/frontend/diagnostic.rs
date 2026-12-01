@@ -138,6 +138,22 @@ pub fn unexpected_token_after_class_message(token: &str) -> String {
     format!("Unexpected token after class end: '{}'", token)
 }
 
+/// F-0035's refusal (the TS reference's `parameterRebindInBlockMessage`).
+/// `.runar.py` and `.runar.rb` have no declaration keyword, so a plain
+/// `name = expr` whose name is not yet a local of the method declares one. When
+/// the name is a parameter and the statement sits in an if branch or a loop
+/// body, that declaration is block-local and reads after the block see the
+/// caller's argument. `name` is the parameter as written in the source.
+pub fn parameter_rebind_in_block_message(name: &str) -> String {
+    format!(
+        "'{}' is a method parameter, and this format has no declaration keyword: \
+         assigning to it inside an if branch or loop body would declare a new block-local variable \
+         and leave the parameter unchanged after the block. \
+         Copy the parameter into a local variable before the block and assign to that instead.",
+        name
+    )
+}
+
 /// N-050's refusal of a static or class-level method (the TS reference's
 /// `staticMethodMessage`): `static` on .runar.ts / .runar.java,
 /// `@staticmethod` / `@classmethod` on .runar.py, `def self.m` on .runar.rb,

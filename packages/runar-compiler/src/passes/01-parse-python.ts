@@ -31,7 +31,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, NestingCounter, withNestingLimit } from './source-limits.js';
@@ -656,6 +656,18 @@ class PyParser {
    * first bound inside a branch stays branch-local as before.
    */
   private declaredLocals: Set<string> = new Set();
+  /** F-0035: the current method's parameters (AST names). */
+  private methodParams: Set<string> = new Set();
+  /** F-0035: statement-list nesting; 1 is the method body itself. */
+  private blockDepth = 0;
+
+  /** F-0035: refuse a block-local declaration that shadows a parameter. */
+  private refuseParameterRebindInBlock(name: string, rawName: string, loc: SourceLocation): void {
+    if (this.blockDepth > 1 && this.methodParams.has(name) && !this.declaredLocals.has(name)) {
+      this.errors.push(makeDiagnostic(parameterRebindInBlockMessage(rawName), 'error', loc));
+    }
+  }
+
 
   constructor(tokens: Token[], file: string, errors: CompilerDiagnostic[] = []) {
     this.tokens = tokens;
@@ -1040,6 +1052,7 @@ class PyParser {
     this.expect('(');
     const params = this.parseParams();
     this.expect(')');
+    this.methodParams = new Set(params.map(p => p.name));
 
     // Optional return type annotation: -> Type
     let declaredReturn: TypeNode | undefined;
@@ -1177,6 +1190,7 @@ class PyParser {
   private parseStatements(): Statement[] {
     const stmts: Statement[] = [];
 
+    this.blockDepth++;
     while (this.peek().type !== 'DEDENT' && this.peek().type !== 'eof') {
       this.skipNewlines();
       if (this.peek().type === 'DEDENT' || this.peek().type === 'eof') break;
@@ -1186,6 +1200,7 @@ class PyParser {
       this.expectStatementEnd();
       this.skipNewlines();
     }
+    this.blockDepth--;
 
     return stmts;
   }
@@ -1556,6 +1571,7 @@ class PyParser {
       if (this.declaredLocals.has(name)) {
         return { kind: 'assignment', target: { kind: 'identifier', name }, value: init, sourceLocation: loc };
       }
+      this.refuseParameterRebindInBlock(name, rawName, loc);
       this.declaredLocals.add(name);
       return {
         kind: 'variable_decl',
@@ -1579,6 +1595,7 @@ class PyParser {
       if (this.declaredLocals.has(name)) {
         return { kind: 'assignment', target: { kind: 'identifier', name }, value, sourceLocation: loc };
       }
+      this.refuseParameterRebindInBlock(name, rawName, loc);
       this.declaredLocals.add(name);
       return {
         kind: 'variable_decl',

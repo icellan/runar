@@ -141,6 +141,18 @@ type pyParser struct {
 	// binding's name. Snapshot/restored around if-branches and loop bodies
 	// exactly as the Ruby parser's declaredLocals.
 	declaredLocals map[string]bool
+	// F-0035: the current method's parameters (AST names), and the
+	// statement-list nesting (1 is the method body itself).
+	methodParams map[string]bool
+	blockDepth   int
+}
+
+// setMethodParams (F-0035) records the parameters of the method being parsed.
+func (p *pyParser) setMethodParams(params []ParamNode) {
+	p.methodParams = make(map[string]bool, len(params))
+	for _, param := range params {
+		p.methodParams[param.Name] = true
+	}
 }
 
 func (p *pyParser) snapshotLocals() map[string]bool {
@@ -162,9 +174,13 @@ func (p *pyParser) restoreLocals(saved map[string]bool) {
 
 // bindLocal (N-046) returns the statement for `name = init`: an assignment
 // when the method already bound name, otherwise a declaration.
-func (p *pyParser) bindLocal(name string, typ TypeNode, init Expression, loc SourceLocation) Statement {
+func (p *pyParser) bindLocal(name string, rawName string, typ TypeNode, init Expression, loc SourceLocation) Statement {
 	if p.declaredLocals[name] {
 		return AssignmentStmt{Target: Identifier{Name: name}, Value: init, SourceLocation: loc}
+	}
+	// F-0035: a block-local declaration that shadows a parameter is refused.
+	if p.blockDepth > 1 && p.methodParams[name] {
+		p.errors = append(p.errors, Diagnostic{Message: ParameterRebindInBlockMsg(rawName), Severity: SeverityError, Loc: &loc})
 	}
 	if p.declaredLocals == nil {
 		p.declaredLocals = make(map[string]bool)
@@ -1352,6 +1368,7 @@ func (p *pyParser) parsePyConstructor(properties []PropertyNode) MethodNode {
 	p.declaredLocals = make(map[string]bool)
 
 	params := p.parsePyParams()
+	p.setMethodParams(params)
 
 	// Parse optional return type annotation
 	if p.match(pyTokArrow) {
@@ -1415,6 +1432,7 @@ func (p *pyParser) parsePyMethod(visibility string) MethodNode {
 	p.declaredLocals = make(map[string]bool)
 
 	params := p.parsePyParams()
+	p.setMethodParams(params)
 
 	// Parse optional return type annotation: -> Type
 	var returnType TypeNode
@@ -1490,6 +1508,8 @@ func (p *pyParser) parsePyBlock() []Statement {
 	p.skipNewlines()
 	p.expect(pyTokIndent)
 
+	p.blockDepth++
+	defer func() { p.blockDepth-- }()
 	var stmts []Statement
 	for !p.check(pyTokDedent) && !p.check(pyTokEOF) {
 		p.skipNewlines()
@@ -1818,7 +1838,7 @@ func (p *pyParser) parsePyExprOrAssignStatement(loc SourceLocation) Statement {
 		}
 		p.skipNewlines()
 		// N-046: rebinding a local of this method is an assignment in Python.
-		return p.bindLocal(varName, typNode, init, loc)
+		return p.bindLocal(varName, nameTok.value, typNode, init, loc)
 	}
 
 	targetTok := p.peek()
@@ -1842,7 +1862,11 @@ func (p *pyParser) parsePyExprOrAssignStatement(loc SourceLocation) Statement {
 			// Treat bare "name = expr" as a variable declaration for simple
 			// identifiers — or, N-046, an assignment when the method already
 			// bound the name (Python is function-scoped).
-			return p.bindLocal(ident.Name, nil, value, loc)
+			rawName := ident.Name
+			if targetTok.kind == pyTokIdent {
+				rawName = targetTok.value
+			}
+			return p.bindLocal(ident.Name, rawName, nil, value, loc)
 		}
 		return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 	}

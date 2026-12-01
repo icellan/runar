@@ -143,6 +143,23 @@ export function staticMethodMessage(name: string): string {
 }
 
 /**
+ * F-0035: `.runar.py` and `.runar.rb` have no declaration keyword, so a plain
+ * `name = expr` whose name is not yet a local of the method DECLARES one. When
+ * the name is a parameter and the statement sits in an if branch or a loop
+ * body, that declaration is block-local: reads after the block see the
+ * caller's argument, not the value just written. Every tier's Python and Ruby
+ * parser refuses it with this diagnostic. `name` is the parameter as written
+ * in the source. (The same statement at the top level of a method is refused
+ * by the validator's re-declaration rule.)
+ */
+export function parameterRebindInBlockMessage(name: string): string {
+  return `'${name}' is a method parameter, and this format has no declaration keyword: `
+    + 'assigning to it inside an if branch or loop body would declare a new block-local variable '
+    + 'and leave the parameter unchanged after the block. '
+    + 'Copy the parameter into a local variable before the block and assign to that instead.';
+}
+
+/**
  * N-331: a method whose RETURN-type annotation names a type that is not a
  * Rúnar type. The AST has no return-type field, so every surface parser checks
  * the annotation where it is spelled, with this one diagnostic. `typeName` is

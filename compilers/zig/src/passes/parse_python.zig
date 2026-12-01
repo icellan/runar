@@ -839,6 +839,10 @@ const Parser = struct {
     /// Snapshot/restored around if-branches and loop bodies exactly as the
     /// Ruby parser's `declared_locals`.
     declared_locals: std.StringHashMapUnmanaged(void) = .empty,
+    /// F-0035: the current method's parameters, and the statement-list
+    /// nesting (1 is the method body itself).
+    method_params: []const ParamNode = &.{},
+    block_depth: u32 = 0,
 
     /// N-046: a copy of the tracked locals (restored after a branch / body).
     fn snapshotLocals(self: *Parser) std.StringHashMapUnmanaged(void) {
@@ -851,10 +855,12 @@ const Parser = struct {
 
     /// N-046: `name = value` is an assignment when the method already bound
     /// `name`, otherwise a declaration.
-    fn bindLocal(self: *Parser, name: []const u8, type_info: ?RunarType, type_name: []const u8, value: Expression, loc: types.SourceLocation) Statement {
+    fn bindLocal(self: *Parser, name: []const u8, raw_name: []const u8, type_info: ?RunarType, type_name: []const u8, value: Expression, loc: types.SourceLocation) Statement {
         if (self.declared_locals.contains(name)) {
             return .{ .assign = .{ .target = name, .value = value, .source_loc = loc, .target_is_property = false } };
         }
+        // F-0035: a block-local declaration that shadows a parameter is refused.
+        types.refuseParameterRebindInBlock(self.allocator, &self.errors, self.file_name, loc, self.method_params, self.block_depth, name, raw_name);
         self.declared_locals.put(self.allocator, name, {}) catch {};
         if (type_info) |ti| {
             return .{ .let_decl = .{ .name = name, .type_info = ti, .value = value, .source_loc = loc, .type_name = type_name } };
@@ -1363,6 +1369,7 @@ const Parser = struct {
         self.declared_locals = .empty;
 
         const params = self.parsePyParams();
+        self.method_params = params;
 
         // Optional return type: -> Type
         if (self.match(.arrow)) {
@@ -1517,6 +1524,7 @@ const Parser = struct {
         self.declared_locals = .empty;
 
         const params = self.parsePyParams();
+        self.method_params = params;
 
         // Optional return type: -> Type. N-331 refuses an unknown name. `None`
         // is Python's spelling of "returns nothing". D12 FE-F4: the declared
@@ -1591,6 +1599,8 @@ const Parser = struct {
         self.skipNewlines();
         _ = self.expect(.indent);
         var stmts: std.ArrayListUnmanaged(Statement) = .empty;
+        self.block_depth += 1;
+        defer self.block_depth -= 1;
         while (self.current.kind != .dedent and self.current.kind != .eof) {
             self.skipNewlines();
             if (self.current.kind == .dedent or self.current.kind == .eof) break;
@@ -1922,10 +1932,10 @@ const Parser = struct {
                 if (self.match(.assign)) {
                     const val = self.parseExpression() orelse return null;
                     self.skipNewlines();
-                    return self.bindLocal(var_name, ti, types.typeNodeName(tn), val, loc);
+                    return self.bindLocal(var_name, name_tok.text, ti, types.typeNodeName(tn), val, loc);
                 } else {
                     self.skipNewlines();
-                    return self.bindLocal(var_name, ti, types.typeNodeName(tn), .{ .literal_int = 0 }, loc);
+                    return self.bindLocal(var_name, name_tok.text, ti, types.typeNodeName(tn), .{ .literal_int = 0 }, loc);
                 }
             }
         }
@@ -1944,7 +1954,7 @@ const Parser = struct {
             if (expr == .identifier and target_tok.kind == .ident) {
                 _ = self.idents.declare(self.allocator, target_tok.text, expr.identifier);
             }
-            return self.buildAssignment(expr, value, loc);
+            return self.buildAssignment(expr, if (target_tok.kind == .ident) target_tok.text else "", value, loc);
         }
 
         // Compound assignments
@@ -1963,14 +1973,16 @@ const Parser = struct {
             if (expr == .identifier) {
                 return .{ .assign = .{ .target = expr.identifier, .value = compound_rhs, .source_loc = loc, .target_is_property = false } };
             }
-            return self.buildAssignment(expr, compound_rhs, loc);
+            return self.buildAssignment(expr, "", compound_rhs, loc);
         }
 
         self.skipNewlines();
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 
-    fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
+    /// `raw_name` is the source spelling of an identifier target (F-0035), or
+    /// "" when the target is not a single identifier token.
+    fn buildAssignment(self: *Parser, target: Expression, raw_name: []const u8, value: Expression, loc: types.SourceLocation) ?Statement {
         if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
             types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
             return null;
@@ -1984,7 +1996,7 @@ const Parser = struct {
                 // In Python, bare `name = expr` in method body is a variable
                 // declaration -- or, N-046, an assignment when the method
                 // already bound the name (Python is function-scoped).
-                return self.bindLocal(id, null, "", value, loc);
+                return self.bindLocal(id, if (raw_name.len > 0) raw_name else id, null, "", value, loc);
             },
             .index_access => |ia| {
                 // self.arr[idx] = value — carry the full target so

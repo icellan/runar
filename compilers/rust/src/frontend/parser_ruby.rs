@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    lex_error, static_method_message, unexpected_class_body_token_message,
+    lex_error, parameter_rebind_in_block_message, static_method_message, unexpected_class_body_token_message,
     unexpected_token_after_class_message, unsupported_statement_message,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -905,6 +905,10 @@ struct RbParser<'a> {
     errors: &'a mut Vec<String>,
     /// Track locally declared variables per method scope to distinguish decl from assignment.
     declared_locals: std::collections::HashSet<String>,
+    /// F-0035: the current method's parameters (AST names).
+    method_params: std::collections::HashSet<String>,
+    /// F-0035: statement-list nesting; 1 is the method body itself.
+    block_depth: usize,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: super::identifier_collision::DeclaredIdents,
     /// F-213 measure (A): parse nesting.
@@ -925,6 +929,8 @@ impl<'a> RbParser<'a> {
             file,
             errors,
             declared_locals: std::collections::HashSet::new(),
+            method_params: std::collections::HashSet::new(),
+            block_depth: 0,
             idents: Default::default(),
             nest: NestingCounter::new(),
         }
@@ -1521,6 +1527,7 @@ impl<'a> RbParser<'a> {
         } else {
             Vec::new()
         };
+        self.method_params = params.iter().map(|p| p.name.clone()).collect();
 
         self.skip_newlines();
 
@@ -1602,6 +1609,7 @@ impl<'a> RbParser<'a> {
     fn parse_statements(&mut self) -> Vec<Statement> {
         let mut stmts = Vec::new();
 
+        self.block_depth += 1;
         while *self.peek() != Token::End
             && *self.peek() != Token::Elsif
             && *self.peek() != Token::Else
@@ -1621,6 +1629,7 @@ impl<'a> RbParser<'a> {
             }
             self.skip_newlines();
         }
+        self.block_depth -= 1;
 
         stmts
     }
@@ -2074,6 +2083,10 @@ impl<'a> RbParser<'a> {
                 };
             } else {
                 // First assignment: variable declaration
+                // F-0035: a block-local declaration that shadows a parameter is refused.
+                if self.block_depth > 1 && self.method_params.contains(&camel_name) {
+                    self.errors.push(parameter_rebind_in_block_message(&raw_name));
+                }
                 self.declared_locals.insert(camel_name.clone());
                 return Statement::VariableDecl {
                     name: camel_name,

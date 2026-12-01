@@ -33,6 +33,7 @@ import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
 import {
   makeDiagnostic,
+  parameterRebindInBlockMessage,
   staticMethodMessage,
   unexpectedClassBodyTokenMessage,
   unexpectedTokenAfterClassMessage,
@@ -610,6 +611,18 @@ class RbParser {
 
   /** Track locally declared variables per method scope to distinguish decl from assignment. */
   private declaredLocals: Set<string> = new Set();
+  /** F-0035: the current method's parameters (AST names). */
+  private methodParams: Set<string> = new Set();
+  /** F-0035: statement-list nesting; 1 is the method body itself. */
+  private blockDepth = 0;
+
+  /** F-0035: refuse a block-local declaration that shadows a parameter. */
+  private refuseParameterRebindInBlock(name: string, rawName: string, loc: SourceLocation): void {
+    if (this.blockDepth > 1 && this.methodParams.has(name) && !this.declaredLocals.has(name)) {
+      this.errors.push(makeDiagnostic(parameterRebindInBlockMessage(rawName), 'error', loc));
+    }
+  }
+
 
   /** F-017: (source spelling, Rúnar name) of every declared identifier. */
   private declared: Array<[string, string]> = [];
@@ -1154,6 +1167,7 @@ class RbParser {
     } else {
       params = [];
     }
+    this.methodParams = new Set(params.map(p => p.name));
 
     this.skipNewlines();
 
@@ -1262,6 +1276,7 @@ class RbParser {
   private parseStatements(): Statement[] {
     const stmts: Statement[] = [];
 
+    this.blockDepth++;
     while (this.peek().type !== 'end' && this.peek().type !== 'elsif'
            && this.peek().type !== 'else' && this.peek().type !== 'eof') {
       this.skipNewlines();
@@ -1272,6 +1287,7 @@ class RbParser {
       if (stmt) stmts.push(stmt);
       this.skipNewlines();
     }
+    this.blockDepth--;
 
     return stmts;
   }
@@ -1663,6 +1679,7 @@ class RbParser {
         };
       } else {
         // First assignment: variable declaration
+        this.refuseParameterRebindInBlock(camelName, rawName, loc);
         this.declaredLocals.add(camelName);
         return {
           kind: 'variable_decl',

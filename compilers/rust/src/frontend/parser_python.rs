@@ -41,7 +41,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, static_method_message,
+    invalid_escape_sequence_message, lex_error, parameter_rebind_in_block_message, static_method_message,
     unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -1013,6 +1013,10 @@ struct PyParser<'a> {
     /// Snapshot/restored around if-branches and loop bodies exactly as the
     /// Ruby parser's `declared_locals`.
     declared_locals: std::collections::HashSet<String>,
+    /// F-0035: the current method's parameters (AST names).
+    method_params: std::collections::HashSet<String>,
+    /// F-0035: statement-list nesting; 1 is the method body itself.
+    block_depth: usize,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
 }
@@ -1032,6 +1036,8 @@ impl<'a> PyParser<'a> {
             errors,
             idents: DeclaredIdents::default(),
             declared_locals: std::collections::HashSet::new(),
+            method_params: std::collections::HashSet::new(),
+            block_depth: 0,
             nest: NestingCounter::new(),
         }
     }
@@ -1068,13 +1074,18 @@ impl<'a> PyParser<'a> {
 
     /// N-046: the statement for `name = init` — an assignment when the method
     /// already bound `name`, otherwise a declaration.
-    fn bind_local(&mut self, name: String, var_type: Option<TypeNode>, init: Expression) -> Statement {
+    fn bind_local(&mut self, name: String, raw_name: &str, var_type: Option<TypeNode>, init: Expression) -> Statement {
         if self.declared_locals.contains(&name) {
             return Statement::Assignment {
                 target: Expression::Identifier { name, source_location: None },
                 value: init,
                 source_location: self.loc(),
             };
+        }
+        // F-0035: a block-local declaration that shadows a parameter is refused.
+        if self.block_depth > 1 && self.method_params.contains(&name) {
+            let loc = self.loc();
+            self.errors.push(Diagnostic::error(parameter_rebind_in_block_message(raw_name), Some(loc)));
         }
         self.declared_locals.insert(name.clone());
         Statement::VariableDecl {
@@ -1501,6 +1512,7 @@ impl<'a> PyParser<'a> {
         self.expect(&Token::LParen);
         let params = self.parse_params();
         self.expect(&Token::RParen);
+        self.method_params = params.iter().map(|p| p.name.clone()).collect();
 
         // Optional return type annotation: -> Type
         let mut return_type = None;
@@ -1611,6 +1623,7 @@ impl<'a> PyParser<'a> {
     fn parse_statements(&mut self) -> Vec<Statement> {
         let mut stmts = Vec::new();
 
+        self.block_depth += 1;
         while *self.peek() != Token::Dedent && *self.peek() != Token::Eof {
             self.skip_newlines();
             if *self.peek() == Token::Dedent || *self.peek() == Token::Eof {
@@ -1623,6 +1636,7 @@ impl<'a> PyParser<'a> {
             self.expect_statement_end();
             self.skip_newlines();
         }
+        self.block_depth -= 1;
 
         stmts
     }
@@ -2098,7 +2112,7 @@ impl<'a> PyParser<'a> {
 
             // N-046: rebinding a local of this method is an assignment in Python.
             let name = self.idents.declare(&raw_name, map_builtin_name(&raw_name));
-            return self.bind_local(name, Some(type_node), init);
+            return self.bind_local(name, &raw_name, Some(type_node), init);
         }
 
         // Check for simple name = expr pattern (no type annotation)
@@ -2108,7 +2122,7 @@ impl<'a> PyParser<'a> {
             let value = self.parse_expression();
             // N-046: rebinding a local of this method is an assignment in Python.
             let name = self.idents.declare(&raw_name, map_builtin_name(&raw_name));
-            return self.bind_local(name, None, value);
+            return self.bind_local(name, &raw_name, None, value);
         }
 
         // Parse as expression first

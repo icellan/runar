@@ -38,6 +38,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
+    parameter_rebind_in_block_message,
     static_method_message,
     unexpected_class_body_token_message,
     unexpected_token_after_class_message,
@@ -727,6 +728,10 @@ class _RbParser:
         self._errors: list[str] = []
         # Track locally declared variables per method scope
         self._declared_locals: set[str] = set()
+        # F-0035: the current method's parameters (AST names), and the
+        # statement-list nesting (1 is the method body itself).
+        self._method_params: set[str] = set()
+        self._block_depth = 0
         # F-017: (source spelling, Rúnar name) of every declared identifier.
         self._declared: list[tuple[str, str]] = []
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
@@ -1200,6 +1205,7 @@ class _RbParser:
             self._expect(TOK_RPAREN, ")")
         else:
             params = []
+        self._method_params = {p.name for p in params}
 
         self._skip_newlines()
 
@@ -1310,6 +1316,7 @@ class _RbParser:
         """Parse statements until ``end``, ``elsif``, ``else``, or EOF."""
         stmts: list[Statement] = []
 
+        self._block_depth += 1
         while self._peek().kind not in (
             TOK_END, TOK_ELSIF, TOK_ELSE, TOK_EOF
         ):
@@ -1321,6 +1328,7 @@ class _RbParser:
             if stmt is not None:
                 stmts.append(stmt)
             self._skip_newlines()
+        self._block_depth -= 1
 
         return stmts
 
@@ -1641,6 +1649,9 @@ class _RbParser:
                     value=value,
                     source_location=loc,
                 )
+            # F-0035: a block-local declaration that shadows a parameter is refused.
+            if self._block_depth > 1 and camel_name in self._method_params:
+                self._errors.append(parameter_rebind_in_block_message(raw_name))
             self._declared_locals.add(camel_name)
             return VariableDeclStmt(
                 name=camel_name,

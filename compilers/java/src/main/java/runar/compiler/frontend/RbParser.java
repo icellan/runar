@@ -670,6 +670,10 @@ public final class RbParser {
         /** F-213 measure (A): parse nesting. */
         final SourceNesting.Counter nest = new SourceNesting.Counter();
         Set<String> declaredLocals = new HashSet<>();
+        /** F-0035: the current method's parameters (AST names). */
+        Set<String> methodParams = new HashSet<>();
+        /** F-0035: statement-list nesting; 1 is the method body itself. */
+        int blockDepth = 0;
         /** F-017: declared (spelling, Rúnar name) pairs. */
         final IdentifierCollision.Declared idents = new IdentifierCollision.Declared();
 
@@ -1137,6 +1141,8 @@ public final class RbParser {
             } else {
                 params = new ArrayList<>();
             }
+            methodParams = new HashSet<>();
+            for (ParamNode p : params) methodParams.add(p.name());
             skipNewlines();
 
             List<Statement> body = parseStatements();
@@ -1204,6 +1210,7 @@ public final class RbParser {
 
         List<Statement> parseStatements() {
             List<Statement> stmts = new ArrayList<>();
+            blockDepth++;
             while (peek().kind != TK.END && peek().kind != TK.ELSIF
                 && peek().kind != TK.ELSE && peek().kind != TK.EOF) {
                 skipNewlines();
@@ -1214,6 +1221,7 @@ public final class RbParser {
                 if (s != null) stmts.add(s);
                 skipNewlines();
             }
+            blockDepth--;
             return stmts;
         }
 
@@ -1498,6 +1506,11 @@ public final class RbParser {
                 String camel = idents.declare(rawName, snakeToCamel(rawName));
                 if (declaredLocals.contains(camel)) {
                     return new AssignmentStatement(new Identifier(camel), value, l);
+                }
+                // F-0035: a block-local declaration that shadows a parameter is refused.
+                if (blockDepth > 1 && methodParams.contains(camel)) {
+                    errors.add(file + ":" + nameTok.line + ":" + nameTok.col + ": "
+                        + LexDiag.parameterRebindInBlock(rawName));
                 }
                 declaredLocals.add(camel);
                 return new VariableDeclStatement(camel, null, value, l);

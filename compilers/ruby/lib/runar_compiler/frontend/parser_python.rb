@@ -667,13 +667,22 @@ module RunarCompiler
         # binding's name. Snapshot/restored around if-branches and loop bodies
         # exactly as the Ruby parser's @declared_locals.
         @declared_locals = Set.new
+        # F-0035: the current method's parameters (AST names), and the
+        # statement-list nesting (1 is the method body itself).
+        @method_params = Set.new
+        @block_depth = 0
       end
 
       # N-046: `name = init` is an assignment when the method already bound
       # +name+, otherwise a declaration.
-      def bind_local(name, type, init, location)
+      def bind_local(name, raw_name, type, init, location)
         if @declared_locals.include?(name)
           return AssignmentStmt.new(target: Identifier.new(name: name), value: init, source_location: location)
+        end
+        # F-0035: a block-local declaration that shadows a parameter is refused.
+        if @block_depth > 1 && @method_params.include?(name)
+          @errors << Diagnostic.new(message: Frontend.parameter_rebind_in_block_message(raw_name),
+                                    severity: Severity::ERROR, loc: location)
         end
         @declared_locals.add(name)
         VariableDeclStmt.new(name: name, type: type, mutable: true, init: init, source_location: location)
@@ -1046,6 +1055,7 @@ module RunarCompiler
         expect(TOK_LPAREN)
         params = parse_params
         expect(TOK_RPAREN)
+        @method_params = Set.new(params.map(&:name))
 
         # Optional return type: -> Type
         declared_ret = nil
@@ -1179,6 +1189,7 @@ module RunarCompiler
       def parse_statements
         stmts = []
 
+        @block_depth += 1
         while !check(TOK_DEDENT) && !check(TOK_EOF)
           skip_newlines
           break if check(TOK_DEDENT) || check(TOK_EOF)
@@ -1188,6 +1199,7 @@ module RunarCompiler
           expect_statement_end
           skip_newlines
         end
+        @block_depth -= 1
 
         stmts
       end
@@ -1548,7 +1560,7 @@ module RunarCompiler
                    BigIntLiteral.new(value: 0)
                  end
           # N-046: rebinding a local of this method is an assignment in Python.
-          return bind_local(declare(raw_name), type_node, init, location)
+          return bind_local(declare(raw_name), raw_name, type_node, init, location)
         end
 
         # Simple name = expr (variable declaration without type)
@@ -1557,7 +1569,7 @@ module RunarCompiler
           advance # '='
           value = parse_expression
           # N-046: rebinding a local of this method is an assignment in Python.
-          return bind_local(declare(raw_name), nil, value, location)
+          return bind_local(declare(raw_name), raw_name, nil, value, location)
         end
 
         # Parse as expression first
