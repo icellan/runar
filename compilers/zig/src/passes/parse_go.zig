@@ -1379,6 +1379,7 @@ const Parser = struct {
                 .fixed_array_element = parsed_type.fixed_array_element,
                 .fixed_array_nested_length = parsed_type.fixed_array_nested_length,
                 .fixed_array_leaf = parsed_type.fixed_array_leaf,
+                .fixed_array_depth = parsed_type.fixed_array_depth,
             }) catch {};
         }
 
@@ -1426,6 +1427,8 @@ const Parser = struct {
         fixed_array_nested_length: u32 = 0,
         /// D12 FE-F1: leaf type of a nested array (see PropertyNode).
         fixed_array_leaf: RunarType = .unknown,
+        /// F-0034: FixedArray nesting depth (see PropertyNode).
+        fixed_array_depth: u32 = 0,
     };
 
     /// Parse a Go field type, capturing FixedArray shape on outer + nested
@@ -1477,6 +1480,7 @@ const Parser = struct {
                 .fixed_array_element = inner.type_info,
                 .fixed_array_nested_length = nested,
                 .fixed_array_leaf = leaf,
+                .fixed_array_depth = 1 + inner.fixed_array_depth,
             };
         }
 
@@ -2169,7 +2173,10 @@ const Parser = struct {
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
-        _ = self;
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -2192,7 +2199,9 @@ const Parser = struct {
                 return .{ .assign = .{ .target = base, .value = value, .index_target = ia, .source_loc = loc, .target_is_property = is_prop } };
             },
             else => {
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }

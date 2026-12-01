@@ -788,6 +788,7 @@ const Parser = struct {
             .fixed_array_element = fa_elem,
             .fixed_array_nested_length = fa_nested_len,
             .fixed_array_leaf = fa_leaf,
+            .fixed_array_depth = types.fixedArrayDepth(parsed_type.type_node),
         };
     }
 
@@ -1475,6 +1476,11 @@ const Parser = struct {
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
             _ = self.expect(.semicolon);
+            if (!types.isWritableTarget(expr) or (expr == .identifier and std.mem.eql(u8, expr.identifier, "self"))) {
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, expr);
+                return null;
+            }
             const bo = binOpFromCompoundAssign(ok);
             const target_name = extractAssignTarget(expr);
             const bin = self.allocator.create(BinaryOp) catch return null;
@@ -1494,6 +1500,11 @@ const Parser = struct {
             if (expr == .identifier and std.mem.eql(u8, expr.identifier, "_")) {
                 if (rhs == .identifier) return null;
                 return Statement{ .expr_stmt = .{ .expr = rhs, .source_loc = loc } };
+            }
+            if (!types.isWritableTarget(expr) or (expr == .identifier and std.mem.eql(u8, expr.identifier, "self"))) {
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, expr);
+                return null;
             }
             const target_name = extractAssignTarget(expr);
             // `self.arr[idx] = value` — carry the index-access target on

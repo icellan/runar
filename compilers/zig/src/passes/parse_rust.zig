@@ -779,6 +779,7 @@ const Parser = struct {
                                     .fixed_array_element = fa_elem,
                                     .fixed_array_nested_length = fa_nested_len,
                                     .fixed_array_leaf = fa_leaf,
+                                    .fixed_array_depth = types.fixedArrayDepth(field_type),
                                 }) catch {};
                             }
                         } else {
@@ -1579,7 +1580,11 @@ const Parser = struct {
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
-        _ = self;
+        // `self` is the receiver keyword on this surface, not a local.
+        if (((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) or (target == .identifier and std.mem.eql(u8, target.identifier, "self"))) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -1609,7 +1614,9 @@ const Parser = struct {
                 } };
             },
             else => {
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }

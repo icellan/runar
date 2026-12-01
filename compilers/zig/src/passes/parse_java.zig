@@ -1111,6 +1111,7 @@ const Parser = struct {
             .source_loc = self.tokenSourceLoc(name_tok),
             .fixed_array_length = fixed_length,
             .fixed_array_element = fixed_element,
+            .fixed_array_depth = types.fixedArrayDepth(type_node),
         }) catch {};
     }
 
@@ -1699,7 +1700,10 @@ const Parser = struct {
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
-        _ = self;
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -1717,7 +1721,9 @@ const Parser = struct {
                 return .{ .assign = .{ .target = base, .value = value, .index_target = ia, .source_loc = loc, .target_is_property = is_prop } };
             },
             else => {
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }

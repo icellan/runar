@@ -63,6 +63,11 @@ public final class Typecheck {
     public static final String CONTINUATION_AMOUNT_READ_ONLY =
         "continuationAmount() is read-only and cannot be assigned";
 
+    /** F-0034: the one diagnostic every tier emits for a write to a non-lvalue. */
+    public static final String INVALID_ASSIGNMENT_TARGET =
+        "Invalid assignment target: only a local variable, a parameter, a contract property "
+            + "or an element of a FixedArray property can be assigned.";
+
     private Typecheck() {}
 
     /** N-464: the N-463 expression position rule, for the validator's anchors. */
@@ -472,6 +477,55 @@ public final class Typecheck {
         }
 
         /**
+         * F-0034: a write ({@code =}, {@code op=}, {@code ++}, {@code --})
+         * whose target is not something that can be written. ANF lowering
+         * writes exactly three target kinds: a local or parameter
+         * (Identifier), a contract property (PropertyAccessExpr) and a
+         * FixedArray property element (IndexAccessExpr, whose root the
+         * validator checks). Every other target -- a ternary, an array
+         * pattern, a call, an arithmetic expression, a literal, a member
+         * chain -- was lowered as a READ of the target, so the write and,
+         * when it was the method's only one, the whole state continuation
+         * were dropped. A write to continuationAmount() keeps its own F-024
+         * diagnostic.
+         *
+         * <p>An index chain is an element only while it stays inside the root
+         * property's declared FixedArray nesting: {@code this.arr[i][0n] = v}
+         * on a 1-D {@code arr} indexes a bigint, which is not an lvalue, and
+         * was lowered as a read the same way. Refused here when the root is a
+         * FixedArray property; any other index root keeps the validator's
+         * N-002 diagnostic.
+         */
+        void refuseNonLvalueWrite(Expression target) {
+            if (target instanceof IndexAccessExpr) {
+                int depth = 0;
+                Expression root = target;
+                while (root instanceof IndexAccessExpr ia) {
+                    depth++;
+                    root = ia.object();
+                }
+                if (!(root instanceof PropertyAccessExpr pa)) return;
+                String type = propTypes.getOrDefault(pa.property(), "");
+                int nesting = 0;
+                while (type.endsWith("[]")) {
+                    nesting++;
+                    type = type.substring(0, type.length() - 2);
+                }
+                if (nesting > 0 && depth > nesting) error(INVALID_ASSIGNMENT_TARGET);
+                return;
+            }
+            if (target instanceof Identifier || target instanceof PropertyAccessExpr) {
+                return;
+            }
+            if (target instanceof CallExpr c
+                && c.callee() instanceof Identifier id
+                && "continuationAmount".equals(id.name())) {
+                return;
+            }
+            error(INVALID_ASSIGNMENT_TARGET);
+        }
+
+        /**
          * F-0030: a write whose target is a bare identifier that names no
          * local and no parameter but does name a contract property
          * ({@code count = this.count + 1n}, a forgotten {@code this.}).
@@ -848,6 +902,7 @@ public final class Typecheck {
             } else if (s instanceof AssignmentStatement a) {
                 refuseContinuationAmountWrite(a.target());
                 refuseBarePropertyWrite(a.target(), env);
+                refuseNonLvalueWrite(a.target());
                 String targetType = inferExpr(a.target(), env);
                 String valueType = inferExpr(a.value(), env);
                 if (!isSubtype(valueType, targetType)) {
@@ -1055,6 +1110,7 @@ public final class Typecheck {
             if (e instanceof IncrementExpr ie) {
                 refuseContinuationAmountWrite(ie.operand());
                 refuseBarePropertyWrite(ie.operand(), env);
+                refuseNonLvalueWrite(ie.operand());
                 String t = inferExpr(ie.operand(), env);
                 if (!isBigintFamily(t)) {
                     error("++ operator requires bigint, got '" + t + "'");
@@ -1064,6 +1120,7 @@ public final class Typecheck {
             if (e instanceof DecrementExpr de) {
                 refuseContinuationAmountWrite(de.operand());
                 refuseBarePropertyWrite(de.operand(), env);
+                refuseNonLvalueWrite(de.operand());
                 String t = inferExpr(de.operand(), env);
                 if (!isBigintFamily(t)) {
                     error("-- operator requires bigint, got '" + t + "'");

@@ -1430,7 +1430,7 @@ fn parse_assign_target(
                 parse_member_expression(member, file, errors, cm)
             }
             _ => {
-                errors.push(Diagnostic::error("Unsupported assignment target", None));
+                errors.push(Diagnostic::error("Unsupported assignment target", Some(real_loc(cm, file, target.span().lo))));
                 Expression::Identifier {
                     name: "_error".to_string(),
                     source_location: None,
@@ -1438,7 +1438,7 @@ fn parse_assign_target(
             }
         },
         AssignTarget::Pat(_) => {
-            errors.push(Diagnostic::error("Destructuring assignment is not supported", None));
+            errors.push(Diagnostic::error("Destructuring assignment is not supported", Some(real_loc(cm, file, target.span().lo))));
             Expression::Identifier {
                 name: "_error".to_string(),
                 source_location: None,

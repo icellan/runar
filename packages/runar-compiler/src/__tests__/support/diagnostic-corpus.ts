@@ -504,6 +504,16 @@ end
     ),
   },
   {
+    // F-0034. The seven-tier gate for this rule is
+    // conformance/negatives/f0034-non-lvalue-assignment-target.test.ts.
+    target: 'Invalid assignment target',
+    name: 'non-lvalue-assignment-target',
+    source: stateful(
+      `    (x > 0n ? this.count : x) = 5n;
+    assert(x > 0n);`,
+    ),
+  },
+  {
     target: 'For loop update must advance the loop variable by one',
     name: 'loop-update-non-unit',
     source: stateless(

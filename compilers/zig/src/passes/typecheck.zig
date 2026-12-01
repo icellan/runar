@@ -978,6 +978,8 @@ const TypeChecker = struct {
     /// D12 FE-F1: leaf type of each nested `FixedArray<FixedArray<T, M>, N>`
     /// property, so `this.grid[a][b]` is typed `T` as in the TS reference.
     prop_leaf_types: std.StringHashMapUnmanaged(RunarType) = .empty,
+    /// F-0034: declared FixedArray nesting depth of each FixedArray property.
+    prop_array_depths: std.StringHashMapUnmanaged(u32) = .empty,
     method_sigs: std.StringHashMapUnmanaged(FuncSig),
     /// Origin keys of affine values consumed in the current scope.
     /// 2026-04-30 audit finding F6.
@@ -1041,6 +1043,7 @@ const TypeChecker = struct {
         // origin keys for affine tracking.
         for (contract.properties) |prop| {
             try self.prop_types.put(allocator, prop.name, prop.type_info);
+            if (prop.fixed_array_depth > 0) try self.prop_array_depths.put(allocator, prop.name, prop.fixed_array_depth);
             if (prop.type_info == .fixed_array and
                 prop.fixed_array_element != .unknown and
                 prop.fixed_array_element != .fixed_array)
@@ -1104,6 +1107,7 @@ const TypeChecker = struct {
         self.prop_types.deinit(self.allocator);
         self.prop_elem_types.deinit(self.allocator);
         self.prop_leaf_types.deinit(self.allocator);
+        self.prop_array_depths.deinit(self.allocator);
         self.consumed_values.deinit(self.allocator);
         self.affine_aliases.deinit(self.allocator);
         self.repeating_loop_scopes.deinit(self.allocator);
@@ -1277,6 +1281,25 @@ const TypeChecker = struct {
 
     fn addError(self: *TypeChecker, comptime fmt: []const u8, args: anytype) void {
         self.addErrorAt(null, fmt, args);
+    }
+
+    /// F-0034: an index chain is a FixedArray element only while it stays
+    /// inside the root property's declared nesting. `this.arr[i][0] = v` on a
+    /// 1-D `arr` indexes a bigint, which is not an lvalue; it used to compile
+    /// with the write and the state continuation dropped. Refused here when
+    /// the root is a FixedArray property (`prop_array_depths`); any other
+    /// index root keeps the validator's N-002 diagnostic.
+    fn refuseOverIndexedTarget(self: *TypeChecker, target: types.IndexAccess, loc: ?types.SourceLocation) void {
+        var depth: u32 = 1;
+        var root = target.object;
+        while (root == .index_access) {
+            depth += 1;
+            root = root.index_access.object;
+        }
+        if (root != .property_access) return;
+        const name = root.property_access.property;
+        const nesting = self.prop_array_depths.get(name) orelse return;
+        if (depth > nesting) self.addErrorAt(loc, "{s}", .{types.INVALID_ASSIGNMENT_TARGET});
     }
 
     /// F-0030: refuse a write to the bare name `name` when it is no local and
@@ -1710,6 +1733,7 @@ const TypeChecker = struct {
                 // keep doing so (see the N-019 tripwire at the bottom of this
                 // file) — so it is read off the declared property instead.
                 if (assign.index_target != null) {
+                    self.refuseOverIndexedTarget(assign.index_target.?.*, assign.source_loc);
                     _ = self.inferExprType(assign.index_target.?.index, env);
                     const elem_value_type = self.inferExprType(assign.value, env);
                     // Only a direct `this.<prop>[i] = v` is checkable here.
@@ -1987,6 +2011,10 @@ const TypeChecker = struct {
             .increment => |inc| {
                 if (isContinuationAmountCall(inc.operand)) self.addError("{s}", .{CONTINUATION_AMOUNT_READ_ONLY});
                 if (inc.operand == .identifier) self.refuseBarePropertyWrite(inc.operand.identifier, env);
+                // F-0034: `(this.a + 0n)++`, `abs(x)--`: the operand is read,
+                // incremented and never written back.
+                if (!types.isWritableTarget(inc.operand) and !isContinuationAmountCall(inc.operand)) self.addError("{s}", .{types.INVALID_ASSIGNMENT_TARGET});
+                if (inc.operand == .index_access) self.refuseOverIndexedTarget(inc.operand.index_access.*, null);
                 // N-019: `inferOperandType`, not `inferExprType` — a FixedArray
                 // element read resolves to the array's declared element type
                 // here, the same way `checkBinaryExpr` resolves its operands.
@@ -2005,6 +2033,10 @@ const TypeChecker = struct {
             .decrement => |dec| {
                 if (isContinuationAmountCall(dec.operand)) self.addError("{s}", .{CONTINUATION_AMOUNT_READ_ONLY});
                 if (dec.operand == .identifier) self.refuseBarePropertyWrite(dec.operand.identifier, env);
+                // F-0034: `(this.a + 0n)++`, `abs(x)--`: the operand is read,
+                // incremented and never written back.
+                if (!types.isWritableTarget(dec.operand) and !isContinuationAmountCall(dec.operand)) self.addError("{s}", .{types.INVALID_ASSIGNMENT_TARGET});
+                if (dec.operand == .index_access) self.refuseOverIndexedTarget(dec.operand.index_access.*, null);
                 const operand_type = self.inferOperandType(dec.operand, env);
                 if (!isBigintFamily(operand_type)) {
                     self.addError("-- operator requires bigint, got '{s}'", .{types.runarTypeToString(operand_type)});

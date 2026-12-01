@@ -274,6 +274,62 @@ func (tc *typeChecker) refuseContinuationAmountWrite(target Expression) {
 	}
 }
 
+// InvalidAssignmentTarget is the one diagnostic every tier emits for a write
+// to a non-lvalue (F-0034).
+const InvalidAssignmentTarget = "Invalid assignment target: only a local variable, a parameter, a contract property or an element of a FixedArray property can be assigned."
+
+// refuseNonLvalueWrite (F-0034): a write (`=`, `op=`, `++`, `--`) whose target
+// is not something that can be written. ANF lowering writes exactly three
+// target kinds: a local or parameter (Identifier), a contract property
+// (PropertyAccessExpr) and a FixedArray property element (IndexAccessExpr,
+// whose root the validator checks). Every other target -- a ternary, an array
+// pattern, a call, an arithmetic expression, a literal, a member chain -- was
+// lowered as a READ of the target, so the write and, when it was the method's
+// only one, the whole state continuation were dropped. A write to
+// continuationAmount() keeps its own F-024 diagnostic.
+//
+// An index chain is an element only while it stays inside the root property's
+// declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D `arr` indexes a
+// bigint, which is not an lvalue, and was lowered as a read the same way.
+// Refused here when the root is a FixedArray property; any other index root
+// keeps the validator's N-002 diagnostic.
+func (tc *typeChecker) refuseNonLvalueWrite(target Expression) {
+	switch t := target.(type) {
+	case IndexAccessExpr:
+		depth := 0
+		var root Expression = t
+		for {
+			ia, ok := root.(IndexAccessExpr)
+			if !ok {
+				break
+			}
+			depth++
+			root = ia.Object
+		}
+		pa, ok := root.(PropertyAccessExpr)
+		if !ok {
+			return
+		}
+		typ := tc.propTypes[pa.Property]
+		nesting := 0
+		for strings.HasSuffix(typ, "[]") {
+			nesting++
+			typ = strings.TrimSuffix(typ, "[]")
+		}
+		if nesting > 0 && depth > nesting {
+			tc.addError(InvalidAssignmentTarget)
+		}
+		return
+	case Identifier, PropertyAccessExpr:
+		return
+	case CallExpr:
+		if id, ok := t.Callee.(Identifier); ok && id.Name == "continuationAmount" {
+			return
+		}
+	}
+	tc.addError(InvalidAssignmentTarget)
+}
+
 // refuseBarePropertyWrite (F-0030): a write whose target is a bare identifier
 // that names no local and no parameter but does name a contract property
 // (`count = this.count + 1n`, a forgotten `this.`). Reading such a name resolves
@@ -1122,6 +1178,7 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 	case AssignmentStmt:
 		tc.refuseContinuationAmountWrite(s.Target)
 		tc.refuseBarePropertyWrite(s.Target, env)
+		tc.refuseNonLvalueWrite(s.Target)
 		targetType := tc.inferExprType(s.Target, env)
 		valueType := tc.inferExprType(s.Value, env)
 		if !isSubtype(valueType, targetType) {
@@ -1400,6 +1457,7 @@ func (tc *typeChecker) inferExprType(expr Expression, env *typeEnv) string {
 	case IncrementExpr:
 		tc.refuseContinuationAmountWrite(e.Operand)
 		tc.refuseBarePropertyWrite(e.Operand, env)
+		tc.refuseNonLvalueWrite(e.Operand)
 		operandType := tc.inferExprType(e.Operand, env)
 		if !isBigintFamily(operandType) {
 			tc.addError(fmt.Sprintf("++ operator requires bigint, got '%s'", operandType))
@@ -1409,6 +1467,7 @@ func (tc *typeChecker) inferExprType(expr Expression, env *typeEnv) string {
 	case DecrementExpr:
 		tc.refuseContinuationAmountWrite(e.Operand)
 		tc.refuseBarePropertyWrite(e.Operand, env)
+		tc.refuseNonLvalueWrite(e.Operand)
 		operandType := tc.inferExprType(e.Operand, env)
 		if !isBigintFamily(operandType) {
 			tc.addError(fmt.Sprintf("-- operator requires bigint, got '%s'", operandType))

@@ -34,6 +34,9 @@ impl TypeCheckResult {
 /// F-024 (R14): the one diagnostic every tier emits for a write to continuationAmount().
 pub const CONTINUATION_AMOUNT_READ_ONLY: &str = "continuationAmount() is read-only and cannot be assigned";
 
+/// The one diagnostic every tier emits for a write to a non-lvalue (F-0034).
+pub const INVALID_ASSIGNMENT_TARGET: &str = "Invalid assignment target: only a local variable, a parameter, a contract property or an element of a FixedArray property can be assigned.";
+
 /// N-321: cap on a typecheck message; mirrored in every tier.
 pub const MAX_DIAGNOSTIC_BYTES: usize = 1024;
 
@@ -805,6 +808,54 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// F-0034: a write (`=`, `op=`, `++`, `--`) whose target is not something
+    /// that can be written. ANF lowering writes exactly three target kinds: a
+    /// local or parameter (Identifier), a contract property (PropertyAccess)
+    /// and a FixedArray property element (IndexAccess, whose root the
+    /// validator checks). Every other target -- a ternary, an array pattern,
+    /// a call, an arithmetic expression, a literal, a member chain -- was
+    /// lowered as a READ of the target, so the write and, when it was the
+    /// method's only one, the whole state continuation were dropped. A write
+    /// to continuationAmount() keeps its own F-024 diagnostic.
+    ///
+    /// An index chain is an element only while it stays inside the root
+    /// property's declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D
+    /// `arr` indexes a bigint, which is not an lvalue, and was lowered as a
+    /// read the same way. Refused here when the root is a FixedArray
+    /// property; any other index root keeps the validator's N-002 diagnostic.
+    fn refuse_non_lvalue_write(&mut self, target: &Expression) {
+        match target {
+            Expression::IndexAccess { .. } => {
+                let mut depth = 0usize;
+                let mut root = target;
+                while let Expression::IndexAccess { object, .. } = root {
+                    depth += 1;
+                    root = object.as_ref();
+                }
+                if let Expression::PropertyAccess { property, .. } = root {
+                    let mut typ = self.prop_types.get(property).map(|t| t.as_str()).unwrap_or("");
+                    let mut nesting = 0usize;
+                    while let Some(inner) = typ.strip_suffix("[]") {
+                        nesting += 1;
+                        typ = inner;
+                    }
+                    if nesting > 0 && depth > nesting {
+                        self.add_error(INVALID_ASSIGNMENT_TARGET);
+                    }
+                }
+                return;
+            }
+            Expression::Identifier { .. } | Expression::PropertyAccess { .. } => return,
+            Expression::CallExpr { callee, .. }
+                if matches!(callee.as_ref(), Expression::Identifier { name, .. } if name == "continuationAmount") =>
+            {
+                return
+            }
+            _ => {}
+        }
+        self.add_error(INVALID_ASSIGNMENT_TARGET);
+    }
+
     /// F-0030: a write whose target is a bare identifier that names no local
     /// and no parameter but does name a contract property (`count =
     /// this.count + 1n`, a forgotten `this.`). Reading such a name resolves to
@@ -1100,6 +1151,7 @@ terminal (no state mutation)",
             Statement::Assignment { target, value, .. } => {
                 self.refuse_continuation_amount_write(target);
                 self.refuse_bare_property_write(target, env);
+                self.refuse_non_lvalue_write(target);
                 let target_type = self.infer_expr_type(target, env);
                 let value_type = self.infer_expr_type(value, env);
                 if !is_subtype(&value_type, &target_type) {
@@ -1403,6 +1455,7 @@ terminal (no state mutation)",
             | Expression::DecrementExpr { operand, .. } => {
                 self.refuse_continuation_amount_write(operand);
                 self.refuse_bare_property_write(operand, env);
+                self.refuse_non_lvalue_write(operand);
                 let operand_type = self.infer_expr_type(operand, env);
                 if !is_bigint_family(&operand_type) {
                     let op_str = if matches!(expr, Expression::IncrementExpr { .. }) {

@@ -955,6 +955,7 @@ const Parser = struct {
                 .fixed_array_element = fa_elem,
                 .fixed_array_nested_length = fa_nested_len,
                 .fixed_array_leaf = fa_leaf,
+                .fixed_array_depth = types.fixedArrayDepth(type_node),
                 .embed_always = embed_always,
                 // N-109: the spelled type name + the field-name token, for the
                 // validator's unsupported-type diagnostic. Diagnostics only.
@@ -1772,6 +1773,10 @@ const Parser = struct {
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -1807,11 +1812,15 @@ const Parser = struct {
                     self.addError("continuationAmount() is read-only and cannot be assigned");
                     return null;
                 }
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
             else => {
                 // For more complex targets, use identifier name if possible
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }

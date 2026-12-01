@@ -203,6 +203,11 @@ module RunarCompiler
     # F-024 (R14): the one diagnostic every tier emits for a write to continuationAmount().
     CONTINUATION_AMOUNT_READ_ONLY = "continuationAmount() is read-only and cannot be assigned"
 
+    # F-0034: the one diagnostic every tier emits for a write to a non-lvalue.
+    INVALID_ASSIGNMENT_TARGET =
+      "Invalid assignment target: only a local variable, a parameter, a contract property " \
+      "or an element of a FixedArray property can be assigned."
+
     # -------------------------------------------------------------------
     # Subtyping
     # -------------------------------------------------------------------
@@ -1347,6 +1352,48 @@ module RunarCompiler
         )
       end
 
+      # F-0034: a write (+=+, +op=+, +++, +--+) whose target is not something
+      # that can be written. ANF lowering writes exactly three target kinds: a
+      # local or parameter (Identifier), a contract property
+      # (PropertyAccessExpr) and a FixedArray property element
+      # (IndexAccessExpr, whose root the validator checks). Every other target
+      # -- a ternary, an array pattern, a call, an arithmetic expression, a
+      # literal, a member chain -- was lowered as a READ of the target, so the
+      # write and, when it was the method's only one, the whole state
+      # continuation were dropped. A write to continuationAmount() keeps its
+      # own F-024 diagnostic.
+      #
+      # An index chain is an element only while it stays inside the root
+      # property's declared FixedArray nesting: +this.arr[i][0n] = v+ on a 1-D
+      # +arr+ indexes a bigint, which is not an lvalue, and was lowered as a
+      # read the same way. Refused here when the root is a FixedArray
+      # property; any other index root keeps the validator's N-002 diagnostic.
+      def refuse_non_lvalue_write(target)
+        if target.is_a?(IndexAccessExpr)
+          depth = 0
+          root = target
+          while root.is_a?(IndexAccessExpr)
+            depth += 1
+            root = root.object
+          end
+          return unless root.is_a?(PropertyAccessExpr)
+
+          type = @prop_types[root.property].to_s
+          nesting = 0
+          while type.end_with?("[]")
+            nesting += 1
+            type = type[0..-3]
+          end
+          add_error(INVALID_ASSIGNMENT_TARGET) if nesting.positive? && depth > nesting
+          return
+        end
+        return if target.is_a?(Identifier) || target.is_a?(PropertyAccessExpr)
+        return if target.is_a?(CallExpr) && target.callee.is_a?(Identifier) &&
+                  target.callee.name == "continuationAmount"
+
+        add_error(INVALID_ASSIGNMENT_TARGET)
+      end
+
       # F-024 (R14): +continuationAmount()+ is a read-only view of the
       # auto-injected +_newAmount+. Without this check an assignment to it
       # would lower as a plain read and silently drop the write.
@@ -1468,6 +1515,7 @@ module RunarCompiler
         when AssignmentStmt
           refuse_continuation_amount_write(stmt.target)
           refuse_bare_property_write(stmt.target, env)
+          refuse_non_lvalue_write(stmt.target)
           target_type = infer_expr_type(stmt.target, env)
           value_type = infer_expr_type(stmt.value, env)
           unless Frontend.subtype?(value_type, target_type)
@@ -1688,6 +1736,7 @@ module RunarCompiler
         when IncrementExpr
           refuse_continuation_amount_write(expr.operand)
           refuse_bare_property_write(expr.operand, env)
+          refuse_non_lvalue_write(expr.operand)
           operand_type = infer_expr_type(expr.operand, env)
           unless Frontend.bigint_family?(operand_type)
             add_error("++ operator requires bigint, got '#{operand_type}'", expr)
@@ -1697,6 +1746,7 @@ module RunarCompiler
         when DecrementExpr
           refuse_continuation_amount_write(expr.operand)
           refuse_bare_property_write(expr.operand, env)
+          refuse_non_lvalue_write(expr.operand)
           operand_type = infer_expr_type(expr.operand, env)
           unless Frontend.bigint_family?(operand_type)
             add_error("-- operator requires bigint, got '#{operand_type}'", expr)

@@ -184,6 +184,11 @@ pub const PropertyNode = struct {
     /// so the type checker can type `this.grid[a][b]` as the TS reference does.
     /// `.unknown` for flat arrays and for deeper nesting.
     fixed_array_leaf: RunarType = .unknown,
+    /// F-0034: how many `FixedArray` levels the declared type nests (1 for
+    /// `FixedArray<T, N>`, 2 for a grid, and so on, at any depth); 0 when the
+    /// property is not a FixedArray. Populated by every surface parser. The
+    /// type checker refuses an index-chain write target deeper than this.
+    fixed_array_depth: u32 = 0,
     /// The type name as the author spelled it (`typeNodeName` of the parsed
     /// `TypeNode`). Diagnostics only — no pass branches on it. Populated by
     /// every surface parser; empty on synthesized properties (the FixedArray
@@ -271,6 +276,18 @@ pub fn declaredReturnType(t: RunarType) ?RunarType {
     return if (t == .unknown or t == .fixed_array) null else t;
 }
 
+/// F-0034: the `FixedArray` nesting depth of a declared type (0 when it is
+/// not a FixedArray). See `PropertyNode.fixed_array_depth`.
+pub fn fixedArrayDepth(tn: TypeNode) u32 {
+    var depth: u32 = 0;
+    var node = tn;
+    while (node == .fixed_array_type) {
+        depth += 1;
+        node = node.fixed_array_type.element.*;
+    }
+    return depth;
+}
+
 /// D12 FE-F4: as `declaredReturnType`, for a parser that has the TypeNode, so
 /// a FixedArray return type is kept (the TS reference types it `T[]`; see
 /// `declaredReturnTypeName` for its spelling).
@@ -299,6 +316,52 @@ pub fn spelledIfUnknown(ti: RunarType, spelled: []const u8) []const u8 {
 }
 pub const ANFParam = ParamNode;
 pub const AssignmentNode = struct { target: []const u8, value: Expression };
+
+/// F-0034: the one diagnostic every tier emits for a write to a non-lvalue.
+pub const INVALID_ASSIGNMENT_TARGET = "Invalid assignment target: only a local variable, a parameter, a contract property or an element of a FixedArray property can be assigned.";
+
+/// F-0034: whether `target` can be written (`=`, `op=`, `++`, `--`): a local
+/// or parameter, a contract property, or an index chain over one of those.
+/// `this` on its own is not a value, and a member of anything but the
+/// contract (`x.a = v`; every surface parser spells the contract receiver
+/// "this") is not a contract property: `Assign` keeps only the member name, so
+/// it used to be written as `this.a`.
+///
+/// This is the SHAPE half of the rule; it carries no types. For an index
+/// chain the validator checks that the root is a FixedArray property (N-002)
+/// and the type checker (`refuseOverIndexedTarget`) that the chain is no
+/// deeper than that property's declared nesting.
+pub fn isWritableTarget(target: Expression) bool {
+    return switch (target) {
+        .identifier => |id| !std.mem.eql(u8, id, "this"),
+        .property_access => |pa| std.mem.eql(u8, pa.object, "this"),
+        .index_access => |ia| isWritableTarget(ia.object),
+        else => false,
+    };
+}
+
+/// F-0034: record the refusal of an assignment whose target is not writable,
+/// located at the statement. This tier's `Assign` node carries a NAME, not an
+/// expression, so the surface parsers refuse here; they used to collapse such
+/// a target to a local named "unknown", which compiled (dropping the write
+/// and the state continuation) whenever a local of that name was in scope and
+/// failed in stack lowering, unlocated, otherwise. A write to
+/// continuationAmount() keeps its own F-024 sentence.
+///
+/// The caller drops the statement once this returns, so the refusal MUST be
+/// recorded: an allocation failure here is a hard stop, never a statement
+/// that vanishes with no error. The surface parsers' statement builders
+/// return `?Statement` and cannot carry an error union, hence the panic.
+pub fn appendUnwritableTarget(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, target: Expression) void {
+    const msg: []const u8 = switch (target) {
+        .call => |c| if (std.mem.eql(u8, c.callee, "continuationAmount")) "continuationAmount() is read-only and cannot be assigned" else INVALID_ASSIGNMENT_TARGET,
+        else => INVALID_ASSIGNMENT_TARGET,
+    };
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}", .{ file_name, loc.line, col, msg }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
 
 /// Whether an assignment target expression is rooted at `this.<prop>` —
 /// directly, or through an index-access chain (`this.grid[i][j]`). Used by

@@ -875,6 +875,11 @@ interface MethodConsumption {
   props: string[];
 }
 
+/** F-0034: the one diagnostic every tier emits for a write to a non-lvalue. */
+const INVALID_ASSIGNMENT_TARGET =
+  'Invalid assignment target: only a local variable, a parameter, a contract property ' +
+  'or an element of a FixedArray property can be assigned.';
+
 // ---------------------------------------------------------------------------
 // Type checker
 // ---------------------------------------------------------------------------
@@ -1315,6 +1320,43 @@ class TypeChecker {
     ));
   }
 
+  /**
+   * F-0034: a write (`=`, `op=`, `++`, `--`) whose target is not something
+   * that can be written. ANF lowering writes exactly three target kinds: a
+   * local or parameter (`identifier`), a contract property
+   * (`property_access`) and a FixedArray property element (`index_access`,
+   * whose root is checked by the validator). Every other target -- a ternary
+   * (`(c ? this.a : this.b) = 5n`), an array pattern
+   * (`[this.a, this.b] = [this.b, this.a]`), a call, an arithmetic
+   * expression, a literal, a member chain -- was lowered as a READ of the
+   * target, so the write and, when it was the method's only one, the whole
+   * state continuation were dropped. `continuationAmount() = e` keeps its own
+   * F-024 diagnostic.
+   *
+   * An index chain is an element only while it stays inside the root
+   * property's declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D
+   * `arr` indexes a bigint, which is not an lvalue, and was lowered as a read
+   * the same way. Refused here when the root is a FixedArray property; any
+   * other index root keeps the validator's N-002 diagnostic.
+   */
+  private refuseNonLvalueWrite(target: Expression, loc: SourceLocation | undefined): void {
+    if (target.kind === 'index_access') {
+      let depth = 0;
+      let root: Expression = target;
+      while (root.kind === 'index_access') { depth++; root = root.object; }
+      if (root.kind !== 'property_access') return;
+      let type = this.propTypes.get(root.property) ?? '';
+      let nesting = 0;
+      while (type.endsWith('[]')) { nesting++; type = type.slice(0, -2); }
+      if (nesting === 0 || depth <= nesting) return;
+      this.errors.push(makeDiagnostic(INVALID_ASSIGNMENT_TARGET, 'error', loc));
+      return;
+    }
+    if (target.kind === 'identifier' || target.kind === 'property_access') return;
+    if (target.kind === 'call_expr' && target.callee.kind === 'identifier' && target.callee.name === 'continuationAmount') return;
+    this.errors.push(makeDiagnostic(INVALID_ASSIGNMENT_TARGET, 'error', loc));
+  }
+
   private checkStatement(stmt: Statement, env: TypeEnv): void {
     this.currentStmtLoc = stmt.sourceLocation ?? this.currentStmtLoc;
     switch (stmt.kind) {
@@ -1351,6 +1393,7 @@ class TypeChecker {
       case 'assignment': {
         this.refuseContinuationAmountWrite(stmt.target, stmt.sourceLocation);
         this.refuseBarePropertyWrite(stmt.target, env, stmt.sourceLocation);
+        this.refuseNonLvalueWrite(stmt.target, stmt.sourceLocation);
         const targetType = this.inferExprType(stmt.target, env);
         const valueType = this.inferExprType(stmt.value, env);
         if (!isSubtype(valueType, targetType)) {
@@ -1630,6 +1673,7 @@ class TypeChecker {
       case 'decrement_expr': {
         this.refuseContinuationAmountWrite(expr.operand, expr.sourceLocation);
         this.refuseBarePropertyWrite(expr.operand, env, expr.sourceLocation ?? this.currentStmtLoc);
+        this.refuseNonLvalueWrite(expr.operand, expr.sourceLocation ?? this.currentStmtLoc);
         const operandType = this.inferExprType(expr.operand, env);
         if (!isBigintFamily(operandType)) {
           this.errors.push(makeDiagnostic(

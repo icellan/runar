@@ -1231,6 +1231,8 @@ const Parser = struct {
         nested_length: u32 = 0,
         /// D12 FE-F1: leaf type of a nested array (see PropertyNode).
         leaf: RunarType = .unknown,
+        /// F-0034: FixedArray nesting depth (see PropertyNode).
+        depth: u32 = 0,
     };
 
     /// Parse a Ruby type, mirroring `parser_ruby.rb` / `parser_ruby.go` /
@@ -1267,6 +1269,7 @@ const Parser = struct {
                 .element = element_info,
                 .nested_length = if (inner.info == .fixed_array) inner.length else 0,
                 .leaf = if (inner.info == .fixed_array) inner.element else .unknown,
+                .depth = 1 + inner.depth,
             };
         }
 
@@ -1386,6 +1389,7 @@ const Parser = struct {
             .fixed_array_element = rb_type.element,
             .fixed_array_nested_length = rb_type.nested_length,
             .fixed_array_leaf = rb_type.leaf,
+            .fixed_array_depth = rb_type.depth,
         };
     }
 
@@ -2094,7 +2098,10 @@ const Parser = struct {
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
-        _ = self;
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -2123,7 +2130,9 @@ const Parser = struct {
                 } };
             },
             else => {
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }

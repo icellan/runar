@@ -2310,7 +2310,10 @@ fn validateIndexAssignmentTarget(
     const ia = a.index_target orelse return;
     var root = ia.object;
     while (root == .index_access) root = root.index_access.object;
-    if (root == .property_access) {
+    // F-0034: the receiver must be the contract. `x.arr[0] = v` names a
+    // FixedArray property through some other value; it used to be written as
+    // `this.arr[0]`.
+    if (root == .property_access and std.mem.eql(u8, root.property_access.object, "this")) {
         for (contract.properties) |p| {
             if (std.mem.eql(u8, p.name, root.property_access.property) and p.type_info == .fixed_array) return;
         }

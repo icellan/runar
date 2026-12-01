@@ -636,6 +636,12 @@ BUILTIN_FUNCTIONS: dict[str, FuncSig] = {
 # F-024 (R14): the one diagnostic every tier emits for a write to continuationAmount().
 CONTINUATION_AMOUNT_READ_ONLY = "continuationAmount() is read-only and cannot be assigned"
 
+# F-0034: the one diagnostic every tier emits for a write to a non-lvalue.
+INVALID_ASSIGNMENT_TARGET = (
+    "Invalid assignment target: only a local variable, a parameter, a contract property "
+    "or an element of a FixedArray property can be assigned."
+)
+
 
 # ---------------------------------------------------------------------------
 # Subtyping
@@ -997,6 +1003,47 @@ class _TypeChecker:
             f"(this.{target.name})."
         )
 
+    def _refuse_non_lvalue_write(self, target) -> None:
+        """F-0034: a write (``=``, ``op=``, ``++``, ``--``) whose target is not
+        something that can be written. ANF lowering writes exactly three target
+        kinds: a local or parameter (Identifier), a contract property
+        (PropertyAccessExpr) and a FixedArray property element
+        (IndexAccessExpr, whose root the validator checks). Every other target
+        -- a ternary, an array pattern, a call, an arithmetic expression, a
+        literal, a member chain -- was lowered as a READ of the target, so the
+        write and, when it was the method's only one, the whole state
+        continuation were dropped. A write to continuationAmount() keeps its
+        own F-024 diagnostic.
+
+        An index chain is an element only while it stays inside the root
+        property's declared FixedArray nesting: ``this.arr[i][0n] = v`` on a
+        1-D ``arr`` indexes a bigint, which is not an lvalue, and was lowered
+        as a read the same way. Refused here when the root is a FixedArray
+        property; any other index root keeps the validator's N-002
+        diagnostic."""
+        if isinstance(target, IndexAccessExpr):
+            depth = 0
+            root = target
+            while isinstance(root, IndexAccessExpr):
+                depth += 1
+                root = root.object
+            if not isinstance(root, PropertyAccessExpr):
+                return
+            typ = self.prop_types.get(root.property, "")
+            nesting = 0
+            while typ.endswith("[]"):
+                nesting += 1
+                typ = typ[:-2]
+            if nesting > 0 and depth > nesting:
+                self._add_error(INVALID_ASSIGNMENT_TARGET)
+            return
+        if isinstance(target, (Identifier, PropertyAccessExpr)):
+            return
+        if (isinstance(target, CallExpr) and isinstance(target.callee, Identifier)
+                and target.callee.name == "continuationAmount"):
+            return
+        self._add_error(INVALID_ASSIGNMENT_TARGET)
+
     def _refuse_continuation_amount_write(self, target) -> None:
         """F-024 (R14): ``continuationAmount()`` is a read-only view of the
         auto-injected ``_newAmount``. Without this check an assignment to it
@@ -1270,6 +1317,7 @@ class _TypeChecker:
         elif isinstance(stmt, AssignmentStmt):
             self._refuse_continuation_amount_write(stmt.target)
             self._refuse_bare_property_write(stmt.target, env)
+            self._refuse_non_lvalue_write(stmt.target)
             target_type = self._infer_expr_type(stmt.target, env)
             value_type = self._infer_expr_type(stmt.value, env)
             if not is_subtype(value_type, target_type):
@@ -1494,6 +1542,7 @@ class _TypeChecker:
         if isinstance(expr, IncrementExpr):
             self._refuse_continuation_amount_write(expr.operand)
             self._refuse_bare_property_write(expr.operand, env)
+            self._refuse_non_lvalue_write(expr.operand)
             operand_type = self._infer_expr_type(expr.operand, env)
             if not is_bigint_family(operand_type):
                 self._add_error(f"++ operator requires bigint, got '{operand_type}'")
@@ -1502,6 +1551,7 @@ class _TypeChecker:
         if isinstance(expr, DecrementExpr):
             self._refuse_continuation_amount_write(expr.operand)
             self._refuse_bare_property_write(expr.operand, env)
+            self._refuse_non_lvalue_write(expr.operand)
             operand_type = self._infer_expr_type(expr.operand, env)
             if not is_bigint_family(operand_type):
                 self._add_error(f"-- operator requires bigint, got '{operand_type}'")
