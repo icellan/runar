@@ -21,7 +21,7 @@
  * are simply computed at the wrong depth and the method epilogue's cleanup is
  * short (or long) by that many slots.
  *
- * The sixth arm with this shape, `lowerKBPoseidon2Builtin`, already guards
+ * The sixth arm with this shape, `refuseGoOnlyPoseidon2Call`, already guards
  * (`requires exactly 16 arguments`) — which is the wording this fix follows.
  *
  * REACHABILITY: NOT reachable from source — every one of these builtins has a

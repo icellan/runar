@@ -47,8 +47,6 @@ import {
   emitKBExt4Inv0, emitKBExt4Inv1, emitKBExt4Inv2, emitKBExt4Inv3,
 } from './koalabear-codegen.js';
 import { emitMerkleRootSha256, emitMerkleRootHash256 } from './merkle-codegen.js';
-import { emitPoseidon2KBPermute, emitPoseidon2KBCompress } from './poseidon2-koalabear-codegen.js';
-import { emitPoseidon2MerkleRoot } from './poseidon2-merkle-codegen.js';
 import {
   emitP256Add, emitP256Mul, emitP256MulGen, emitP256Negate, emitP256OnCurve,
   emitP256EncodeCompressed, emitVerifyECDSA_P256,
@@ -2390,16 +2388,11 @@ class LoweringContext {
       return;
     }
 
-    // KoalaBear Poseidon2 builtins
-    if (func === 'poseidon2KBPermute' || func === 'poseidon2KBCompress') {
-      this.lowerKBPoseidon2Builtin(bindingName, func, args, bindingIndex, lastUses);
-      return;
-    }
-
-    // KoalaBear Poseidon2 Merkle proof verification
-    if (func === 'poseidon2MerkleRoot') {
-      this.lowerPoseidon2MerkleRoot(bindingName, args, bindingIndex, lastUses);
-      return;
+    // F-0054: Poseidon2 KoalaBear names no Rúnar surface spells and no other
+    // tier accepts. Refused, never lowered (see refuseGoOnlyPoseidon2Call).
+    if (func === 'poseidon2KBPermute' || func === 'poseidon2KBCompress' ||
+        func === 'poseidon2MerkleRoot') {
+      this.refuseGoOnlyPoseidon2Call(bindingName, func, args);
     }
 
     // Merkle proof verification builtins
@@ -6668,94 +6661,40 @@ class LoweringContext {
   }
 
   // =========================================================================
-  // KoalaBear Poseidon2 builtins — delegates to poseidon2-koalabear-codegen.ts
+  // F-0054: Go-only Poseidon2 KoalaBear call names, refused on every path
   // =========================================================================
 
-  private lowerKBPoseidon2Builtin(
-    bindingName: string,
-    func: string,
-    args: string[],
-    bindingIndex: number,
-    lastUses: Map<string, number>,
-  ): void {
-    // poseidon2KBPermute(s0, s1, ..., s15): 16 args → 16-element result
-    // poseidon2KBCompress(s0, s1, ..., s15): 16 args → 8-element result
-    // For our stack lowering purposes the codegen functions handle the
-    // internal stack manipulation; we just bring all args to top then call.
-    const expectedArgs = 16;
-    if (args.length !== expectedArgs) {
-      throw new Error(`${func} requires exactly ${expectedArgs} arguments, got ${args.length}`);
+  /**
+   * `poseidon2KBPermute`, `poseidon2KBCompress` and `poseidon2MerkleRoot` are
+   * not Rúnar builtins: no surface spells them (the typechecker answers
+   * "Unknown function"), and Go, Rust, Python, Zig, Ruby and Java all refuse
+   * them on `--ir`. Go's Poseidon2 KoalaBear builtin is `merkleRootPoseidon2KB`
+   * (Go refuses `verifySP1FRI` at its frontend, R-147), and the family is scoped to the Go tier by project
+   * policy, whose rule for the other tiers is "refuse it, or match Go byte for
+   * byte". There is no Go call of these names to match, so this refuses.
+   *
+   * It used to lower them, reachable only through `--from-ir` /
+   * `compileFromANF` (no frontend runs there): the arms popped the arguments
+   * and recorded ONE stack-map slot while the permute emitter leaves 16 items
+   * and compress 8, so every later PICK/ROLL in the method was 15 (or 7) slots
+   * off; and the Merkle arm used a 4-argument ABI matching no tier's
+   * `merkleRootPoseidon2KB`, without its canonical-limb gates or root pack.
+   *
+   * The 16-argument guard comes first and keeps its words (R-063 pins it).
+   * The emitter modules are left in place: `fiat-shamir-kb-codegen.ts` still
+   * imports the KoalaBear one; `poseidon2-merkle-codegen.ts` has no importer
+   * left (whether to delete it is the open R-037 policy question).
+   */
+  private refuseGoOnlyPoseidon2Call(bindingName: string, func: string, args: string[]): never {
+    if (func !== 'poseidon2MerkleRoot' && args.length !== 16) {
+      throw new Error(`${func} requires exactly 16 arguments, got ${args.length}`);
     }
-
-    for (const arg of args) {
-      this.bringToTop(arg, this.operandConsume(arg, args, bindingIndex, lastUses));
-    }
-    for (let i = 0; i < args.length; i++) this.stackMap.pop();
-
-    const emitFn = (op: StackOp) => this.emitOp(op);
-
-    switch (func) {
-      case 'poseidon2KBPermute': emitPoseidon2KBPermute(emitFn); break;
-      case 'poseidon2KBCompress': emitPoseidon2KBCompress(emitFn); break;
-      default: throw new Error(`Unknown KoalaBear Poseidon2 builtin: ${func}`);
-    }
-
-    this.stackMap.push(bindingName);
-    this.trackDepth();
-  }
-
-  // =========================================================================
-  // Poseidon2 Merkle proof verification — delegates to poseidon2-merkle-codegen.ts
-  // =========================================================================
-
-  private lowerPoseidon2MerkleRoot(
-    bindingName: string,
-    args: string[],
-    bindingIndex: number,
-    lastUses: Map<string, number>,
-  ): void {
-    // poseidon2MerkleRoot(leaf0..7, proof, index, depth)
-    // args: [leaf0..leaf7 (8 elems), proof (8*depth elems), index, depth]
-    // For simplicity we model this as: args = [leaf, proof, index, depth]
-    // where leaf is a conceptual name for all 8 leaf elements.
-    // The actual calling convention expects exactly 4 args at the ANF level.
-    if (args.length !== 4) {
-      throw new Error(`poseidon2MerkleRoot requires exactly 4 arguments (leaf, proof, index, depth)`);
-    }
-
-    // Extract depth constant from ANF binding
-    const depthArg = args[3]!;
-    const depthValue = this.getConstantValue(depthArg);
-    if (depthValue === null || typeof depthValue !== 'bigint') {
-      throw new Error(
-        `poseidon2MerkleRoot: depth (4th argument) must be a compile-time constant integer literal. ` +
-        `Got a runtime value for '${depthArg}'.`,
-      );
-    }
-    const depth = Number(depthValue);
-    if (depth < 1 || depth > 32) {
-      throw new Error(`poseidon2MerkleRoot: depth must be between 1 and 32, got ${depth}`);
-    }
-
-    // Remove depth value from the real stack FIRST (consumed at compile time).
-    if (this.stackMap.has(depthArg)) {
-      this.bringToTop(depthArg, true);
-      this.emitOp({ op: 'drop' });
-      this.stackMap.pop();
-    }
-
-    // Bring leaf, proof, index to stack top
-    for (let i = 0; i < 3; i++) {
-      const arg = args[i]!;
-      this.bringToTop(arg, this.operandConsume(arg, args, bindingIndex, lastUses));
-    }
-    for (let i = 0; i < 3; i++) this.stackMap.pop();
-
-    const emitFn = (op: StackOp) => this.emitOp(op);
-    emitPoseidon2MerkleRoot(emitFn, depth);
-
-    this.stackMap.push(bindingName);
-    this.trackDepth();
+    throw new Error(
+      `stack lowering: call to unknown function "${func}" (binding "${bindingName}"). ` +
+        `It is not a Rúnar builtin: Poseidon2 KoalaBear is scoped to the Go tier by project policy ` +
+        `(CLAUDE.md, "EVM/STARK proof-system primitives"); the Go tier's Poseidon2 surface is ` +
+        `merkleRootPoseidon2KB, and no tier compiles this name.`,
+    );
   }
 
   // =========================================================================
