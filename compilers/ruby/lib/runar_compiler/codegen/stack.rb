@@ -4285,10 +4285,14 @@ module RunarCompiler::Codegen
 
       # Bring all runtime args (leaf*8 + proof*depth*8 + index) to stack top in order
       runtime_arg_count = n_args - 1 # all except depth
+      gate_fn = ->(op) { emit_op(op) }
       runtime_arg_count.times do |i|
         arg = args[i]
         consume = _operand_consume(arg, args, binding_index, last_uses)
         bring_to_top(arg, consume)
+        # F-0046: every leaf/sibling limb must be canonical (0 <= x < p); the
+        # index (last runtime arg) has its own R-120 gate. Mirrors Go.
+        Poseidon2Merkle.emit_poseidon2_kb_canonical_limb_gate(gate_fn) if i < runtime_arg_count - 1
       end
       # Pop all runtime args — the codegen consumes them and produces 8 results
       runtime_arg_count.times { @sm.pop }

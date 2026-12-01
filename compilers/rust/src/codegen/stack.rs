@@ -6998,9 +6998,15 @@ impl LoweringContext {
 
         // Bring all runtime args (leaf*8 + proof*depth*8 + index) to the top in order.
         let runtime_arg_count = n_args - 1;
-        for arg in &args[..runtime_arg_count] {
+        for (i, arg) in args[..runtime_arg_count].iter().enumerate() {
             let consume = self.operand_consume(arg, args, binding_index, last_uses);
             self.bring_to_top(arg, consume);
+            // F-0046: every leaf/sibling limb must be canonical (0 <= x < p);
+            // the index (last runtime arg) has its own R-120 gate. Mirrors Go.
+            if i < runtime_arg_count - 1 {
+                let emit = &mut |op: StackOp| self.push_delegated_op(op);
+                super::poseidon2_merkle::emit_poseidon2_kb_canonical_limb_gate(emit);
+            }
         }
         // The codegen consumes them and leaves root_0..root_7 ...
         for _ in 0..runtime_arg_count {

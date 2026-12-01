@@ -7538,6 +7538,11 @@ func (ctx *loweringContext) lowerMerkleRootPoseidon2KB(bindingName string, args 
 		arg := args[i]
 		consume := ctx.operandConsume(arg, args, bindingIndex, lastUses)
 		ctx.bringToTop(arg, consume)
+		// F-0046: every leaf/sibling limb must be a canonical KoalaBear element
+		// (the index, the last runtime arg, has its own R-120 gate).
+		if i < runtimeArgCount-1 {
+			EmitPoseidon2KBCanonicalLimbGate(func(op StackOp) { ctx.emitOp(op) })
+		}
 	}
 	// Pop all runtime args — the codegen consumes them and produces 8 results
 	for i := 0; i < runtimeArgCount; i++ {

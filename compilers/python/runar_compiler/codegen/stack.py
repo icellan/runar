@@ -5983,19 +5983,24 @@ class _LoweringContext:
             self.sm.pop()
 
         # Bring all runtime args (leaf*8 + proof*depth*8 + index) to stack top in order
+        from runar_compiler.codegen.poseidon2_merkle import (
+            emit_poseidon2_kb_canonical_limb_gate,
+            emit_poseidon2_merkle_root,
+            emit_poseidon2_root_pack,
+        )
         runtime_arg_count = n_args - 1  # all except depth
         for i in range(runtime_arg_count):
             arg = args[i]
             consume = self._operand_consume(arg, args, binding_index, last_uses)
             self.bring_to_top(arg, consume)
+            # F-0046: every leaf/sibling limb must be canonical (0 <= x < p);
+            # the index (last runtime arg) has its own R-120 gate. Mirrors Go.
+            if i < runtime_arg_count - 1:
+                emit_poseidon2_kb_canonical_limb_gate(lambda op: self.emit_op(op))
         # Pop all runtime args -- the codegen consumes them and produces 8 results
         for _ in range(runtime_arg_count):
             self.sm.pop()
 
-        from runar_compiler.codegen.poseidon2_merkle import (
-            emit_poseidon2_merkle_root,
-            emit_poseidon2_root_pack,
-        )
         emit_fn = lambda op: self.emit_op(op)
         emit_poseidon2_merkle_root(emit_fn, depth)
 

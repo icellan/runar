@@ -3275,8 +3275,17 @@ const LowerCtx = struct {
 
         // Bring all runtime args (leaf*8 + proof*depth*8 + index) to stack top in order.
         const runtime_args = args[0 .. n_args - 1];
-        for (runtime_args) |arg| {
+        for (runtime_args, 0..) |arg, i| {
             try self.bringToTopOperand(arg, args);
+            // F-0046: every leaf/sibling limb must be canonical (0 <= x < p);
+            // the index (last runtime arg) has its own R-120 gate. Mirrors Go.
+            if (i < runtime_args.len - 1) {
+                var gate = try poseidon2_merkle.buildPoseidon2KBCanonicalLimbGateOps(self.allocator);
+                defer gate.deinit();
+                for (gate.ops) |op| {
+                    try self.emitEcStackOp(op);
+                }
+            }
         }
         // Pop all runtime args -- the codegen consumes them and produces 8 results.
         for (runtime_args) |_| {

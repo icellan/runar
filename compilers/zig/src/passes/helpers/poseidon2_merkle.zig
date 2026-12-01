@@ -260,6 +260,37 @@ pub fn buildPoseidon2RootPackOps(allocator: Allocator) !EcOpBundle {
     };
 }
 
+/// KoalaBear field prime p = 2^31 - 2^24 + 1 (same value as KB_P in
+/// koalabear_emitters.zig, which does not export it).
+const kb_field_p: i64 = 2130706433;
+
+/// buildPoseidon2KBCanonicalLimbGateOps asserts the stack top is a canonical
+/// KoalaBear element, 0 <= x < p, leaving it in place (F-0046). Direct port
+/// of Go's `EmitPoseidon2KBCanonicalLimbGate`: without it every integer
+/// congruent to a leaf/sibling limb yields the same root (the compress reduces
+/// mod p), so the limb value the contract holds is attacker-chosen within its
+/// residue class.
+pub fn buildPoseidon2KBCanonicalLimbGateOps(allocator: Allocator) !EcOpBundle {
+    var ops: std.ArrayListUnmanaged(StackOp) = .empty;
+    errdefer {
+        ec.deinitOpsRecursive(allocator, ops.items);
+        ops.deinit(allocator);
+    }
+    try ops.append(allocator, .{ .opcode = "OP_DUP" });
+    try ops.append(allocator, .{ .push = .{ .integer = 0 } });
+    try ops.append(allocator, .{ .push = .{ .integer = kb_field_p } });
+    try ops.append(allocator, .{ .opcode = "OP_WITHIN" });
+    try ops.append(allocator, .{ .opcode = "OP_VERIFY" });
+
+    const ops_slice = try ops.toOwnedSlice(allocator);
+    const empty_owned = try allocator.alloc([]u8, 0);
+    return .{
+        .allocator = allocator,
+        .ops = ops_slice,
+        .owned_bytes = empty_owned,
+    };
+}
+
 // ===========================================================================
 // Tests
 // ===========================================================================
