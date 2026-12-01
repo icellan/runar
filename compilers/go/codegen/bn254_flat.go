@@ -489,8 +489,14 @@ func (f *flatEmitter) fp2MulByNonResidue() {
 
 	// r0 = (9*a0 - a1) mod q  -- fetch a1 for subtraction
 	f.over()          // a0 a1 9a0 a1c  (copies a1 from depth 2 after previous push)
-	// Stack: a0 a1 9a0 a1c. TOS=a1c, TOS-1=9a0. fSub: (9a0-a1c+q)%q.
-	f.fSub()          // a0 a1 r0
+	// Stack: a0 a1 9a0 a1c. TOS=a1c, TOS-1=9a0.
+	// r0 = 9a0 - a1c, reduced with the double mod. Callers (Fp6Mul, Fp6Inv)
+	// pass the unreduced sum from Fp2AddUnreduced, so a1 can reach 2p-2
+	// while a0 is 0; fSub's single (diff+q)%q would then leave the negative
+	// residue 2-p (BSV OP_MOD keeps the dividend's sign). Mirrors the
+	// tracker path in bn254Fp2MulByNonResidue (F-0051).
+	f.fSubU()           // a0 a1 (9a0-a1c)
+	f.modFullIfNeeded() // a0 a1 r0
 
 	// Compute r1 = (a0 + 9*a1) mod q
 	f.swap()          // a0 r0 a1
