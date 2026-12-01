@@ -438,9 +438,19 @@ export function verifyRabinSig(
   const padBytes = hexToBytes(padding as string);
   const padBN = rabinBytesToUnsignedLE(padBytes);
   if (padBN >= RABIN_PADDING_LIMIT) return false;
+  // F-0045: a RabinSig bigint is pushed as a Script number and the script's
+  // F-144 normalization reads those sign-magnitude bytes as UNSIGNED, so a
+  // negative sig means that unsigned value on chain (-s is NOT s).
+  let sigU: bigint = sig;
+  if (sigU < 0n) {
+    const m = -sigU;
+    const bits = BigInt(m.toString(2).length);
+    const len = (bits + 7n) / 8n;
+    sigU = bits % 8n === 0n ? m + (0x80n << (8n * len)) : m + (1n << (8n * len - 1n));
+  }
   // Mirrors the on-chain `sig < n` gate (F-368): `sig + k*n` aborts in the script.
-  if (sig >= pubkey) return false;
-  const lhs = ((sig * sig + padBN) % pubkey + pubkey) % pubkey;
+  if (sigU >= pubkey) return false;
+  const lhs = ((sigU * sigU + padBN) % pubkey + pubkey) % pubkey;
   const rhs = (hashBN % pubkey + pubkey) % pubkey;
   return lhs === rhs;
 }

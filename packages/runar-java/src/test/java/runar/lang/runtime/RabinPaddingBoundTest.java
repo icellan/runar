@@ -87,6 +87,54 @@ class RabinPaddingBoundTest {
         assertFalse(MockCrypto.verifyRabinSig(m, sig.add(N.shiftLeft(1)), pad, N), "sig + 2n accepted");
     }
 
+    /**
+     * F-0045: a RabinSig is pushed as a Script number and the script reads its
+     * sign-magnitude bytes as UNSIGNED (F-144 normalization), so {@code -sig}
+     * is a different value on chain and the spend is refused, although
+     * {@code (-sig)^2 = sig^2}. Proves: {@code -sig} and {@code -(n - sig)} are
+     * rejected. Real-Spend agreement for these cases is proven on the TS tier
+     * (runar-testing f0045-rabin-negative-sig-vm.test.ts); this tier has no
+     * Script VM.
+     */
+    @Test
+    void rejectsNegatedSignature() {
+        byte[] msg = "attack at dawn".getBytes();
+        BigInteger[] sigAndPad = sign(msg);
+        BigInteger sig = sigAndPad[0];
+        ByteString pad = new ByteString(unsignedToLE(sigAndPad[1]));
+        ByteString m = new ByteString(msg);
+
+        assertTrue(MockCrypto.verifyRabinSig(m, sig, pad, N), "canonical sig rejected");
+        assertFalse(MockCrypto.verifyRabinSig(m, sig.negate(), pad, N), "-sig accepted");
+        assertFalse(MockCrypto.verifyRabinSig(m, N.subtract(sig).negate(), pad, N), "-(n - sig) accepted");
+    }
+
+    /**
+     * F-0045 counterpart: a NEGATIVE value whose Script-number bytes are the
+     * unsigned encoding of an honest sig u is accepted on chain (the TS test
+     * proves it on real Spend), so the off-chain verifier must accept it too.
+     * Guards against a blanket {@code sig < 0 -> false} that is stricter than
+     * the script.
+     */
+    @Test
+    void acceptsNegativeValueWhoseScriptNumberBytesEncodeHonestSig() {
+        for (int i = 0; i < 2000; i++) {
+            byte[] msg = ("alias " + i).getBytes();
+            BigInteger[] sigAndPad = sign(msg);
+            for (BigInteger u : new BigInteger[]{sigAndPad[0], N.subtract(sigAndPad[0])}) {
+                byte[] raw = unsignedToLE(u);
+                if ((raw[raw.length - 1] & 0xff) < 0x81) continue;
+                BigInteger alias = u.subtract(BigInteger.ONE.shiftLeft(8 * raw.length - 1)).negate();
+                assertArrayEquals(raw, MockCrypto.encodeScriptNumber(alias), "alias construction");
+                ByteString pad = new ByteString(unsignedToLE(sigAndPad[1]));
+                assertTrue(MockCrypto.verifyRabinSig(new ByteString(msg), alias, pad, N),
+                        "negative sig whose Script-number bytes encode an honest sig rejected");
+                return;
+            }
+        }
+        fail("no alias-shaped honest signature found");
+    }
+
     // --- honest signer (test-only) -------------------------------------
 
     /** Returns {sig, padding} with padding < 65536 such that (sig^2 + padding) mod n == H(msg) mod n. */
