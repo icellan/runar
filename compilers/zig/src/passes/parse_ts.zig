@@ -722,7 +722,15 @@ const Parser = struct {
                 depth += 1;
                 _ = self.bump();
             } else if (self.current.kind == .rbrace) {
-                if (depth <= 0) return;
+                if (depth <= 0) {
+                    // F-0037: a `}` that closes nothing. Every caller is a
+                    // top-level loop that calls again until the end of the
+                    // file, so returning here without consuming it looped
+                    // forever. Refuse it, as the TS tier does, and move on.
+                    self.addError("Declaration or statement expected, got '}'");
+                    _ = self.bump();
+                    return;
+                }
                 depth -= 1;
                 _ = self.bump();
                 if (depth == 0) return;
@@ -1274,6 +1282,7 @@ const Parser = struct {
         }
 
         const name = self.current.text;
+        const name_line = self.current.line;
         _ = self.bump();
 
         // FixedArray<T, N>
@@ -1303,8 +1312,11 @@ const Parser = struct {
             return .{ .custom_type = name };
         }
 
-        // Skip generic type args: Type<...>
-        if (self.current.kind == .lt) {
+        // Skip generic type args: Type<...>. F-0037: a TypeScript keyword
+        // type takes no type arguments, so the `<` after one is the less-than
+        // operator (`a as bigint < b` is `(a as bigint) < b`).
+        // Nor does a `<` on a later line open type arguments (TypeScript's rule).
+        if (self.current.kind == .lt and !inList(&ts_keyword_types, name) and self.current.line == name_line) {
             self.skipTypeArgs();
         }
 
@@ -1340,15 +1352,134 @@ const Parser = struct {
         return resolveTsTypeName(name);
     }
 
+    /// F-0037: TypeScript keyword and literal types. None takes type
+    /// arguments, so a `<` after one is the less-than operator. Measured
+    /// against the TS tier: `a as K < b` compiles to `a < b` for each (and
+    /// `number` is refused, N-359).
+    const ts_keyword_types = [_][]const u8{
+        "bigint", "boolean", "number",    "string", "any",  "unknown", "never", "void",
+        "object", "symbol",  "undefined", "null",   "this", "true",    "false",
+    };
+
+    /// F-0037: type operators that precede a type inside a type argument list.
+    const ts_type_prefix_operators = [_][]const u8{ "typeof", "keyof", "readonly", "unique", "infer" };
+
+    fn inList(list: []const []const u8, name: []const u8) bool {
+        for (list) |item| {
+            if (std.mem.eql(u8, item, name)) return true;
+        }
+        return false;
+    }
+
+    /// Skip a `<...>` type argument list.
+    ///
+    /// F-0037: the skip is bounded by the shape of a type list. It used to
+    /// count only `<` and `>`, so `a as Foo < b; assert(...); c > d` deleted
+    /// every token up to the next `>`, statements included. Now a token that
+    /// cannot continue a type list is an error:
+    ///   - outside brackets, two operands may not be adjacent, and `(` or `{`
+    ///     may not follow an operand (no call, no next statement);
+    ///   - `(...)` holds no nested `(`, and no bracket group holds a `(`;
+    ///   - `;` is legal only directly inside `{...}`; brackets must balance;
+    ///   - no operator, `=`, `>>` or `>=` anywhere.
+    /// After the error the rest of the list is skipped for recovery only, and
+    /// only as far as it stays balanced: never past a `;` outside brackets, a
+    /// closing bracket it did not open, or the end of the file.
     fn skipTypeArgs(self: *Parser) void {
         if (self.current.kind != .lt) return;
         _ = self.bump();
-        var depth: i32 = 1;
-        while (depth > 0 and self.current.kind != .eof) {
-            if (self.current.kind == .lt) depth += 1;
-            if (self.current.kind == .gt) depth -= 1;
+        var angle: i32 = 1;
+        // Open `(`, `[` and `{` groups. No depth cap: the Python, Ruby and
+        // Java tiers have none, and a 65-deep tuple type compiled before.
+        var groups: std.ArrayListUnmanaged(TokenKind) = .empty;
+        defer groups.deinit(self.allocator);
+        var operand = false;
+        var failed = false;
+        while (angle > 0) {
+            const k = self.current.kind;
+            if (failed) {
+                switch (k) {
+                    .eof => return,
+                    .lparen, .lbracket, .lbrace => groups.append(self.allocator, k) catch return,
+                    .rparen, .rbracket, .rbrace => {
+                        const n = groups.items.len;
+                        if (n == 0 or !closes(groups.items[n - 1], k)) return;
+                        groups.items.len = n - 1;
+                    },
+                    .semicolon => if (groups.items.len == 0) return,
+                    .lt => if (groups.items.len == 0) {
+                        angle += 1;
+                    },
+                    .gt => if (groups.items.len == 0) {
+                        angle -= 1;
+                    },
+                    else => {},
+                }
+                _ = self.bump();
+                continue;
+            }
+            const n = groups.items.len;
+            const saved_angle = angle;
+            // The token is consumed only when `ok`; the group change is
+            // applied then too, so a refused token leaves `groups` as it was.
+            var push = false;
+            var pop = false;
+            var ok = true;
+            if (n > 0) {
+                switch (k) {
+                    .lbracket, .lbrace => push = true,
+                    .rparen, .rbracket, .rbrace => {
+                        ok = closes(groups.items[n - 1], k);
+                        pop = true;
+                        operand = true;
+                    },
+                    .semicolon => ok = groups.items[n - 1] == .lbrace,
+                    .ident, .number, .string_literal, .comma, .dot, .pipe, .ampersand, .colon, .question, .arrow, .lt, .gt => {},
+                    else => ok = false,
+                }
+            } else switch (k) {
+                .ident, .number, .string_literal => {
+                    ok = !operand;
+                    operand = !(k == .ident and inList(&ts_type_prefix_operators, self.current.text));
+                },
+                .lparen, .lbrace, .lbracket => {
+                    ok = k == .lbracket or !operand;
+                    push = true;
+                },
+                .lt => {
+                    ok = operand;
+                    angle += 1;
+                    operand = false;
+                },
+                .gt => {
+                    ok = operand;
+                    angle -= 1;
+                },
+                .comma, .pipe, .ampersand, .dot, .arrow => {
+                    ok = operand;
+                    operand = false;
+                },
+                else => ok = false,
+            }
+            if (!ok) {
+                self.addErrorFmt("'>' expected to close the type argument list, got '{s}'", .{self.current.text});
+                failed = true;
+                angle = saved_angle;
+                continue;
+            }
+            if (pop) groups.items.len = n - 1;
+            if (push) groups.append(self.allocator, k) catch {
+                self.addError("out of memory in a type argument list");
+                return;
+            };
             _ = self.bump();
         }
+    }
+
+    fn closes(open: TokenKind, close: TokenKind) bool {
+        return (open == .lparen and close == .rparen) or
+            (open == .lbracket and close == .rbracket) or
+            (open == .lbrace and close == .rbrace);
     }
 
     pub fn resolveTsTypeName(name: []const u8) TypeNode {

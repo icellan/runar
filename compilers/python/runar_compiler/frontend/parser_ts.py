@@ -443,6 +443,17 @@ _VALID_BASE_CLASSES = frozenset((
 
 # F-064: statement keywords the TS reference refuses, mapped to the
 # ts.SyntaxKind name its "Unsupported statement kind" diagnostic reports.
+# F-0037: TypeScript keyword and literal types. None takes type arguments, so
+# a `<` after one is the less-than operator. Measured against the TS tier:
+# `a as K < b` compiles to `a < b` for each (and `number` is refused, N-359).
+_TS_KEYWORD_TYPES = frozenset((
+    "bigint", "boolean", "number", "string", "any", "unknown", "never", "void",
+    "object", "symbol", "undefined", "null", "this", "true", "false",
+))
+
+# F-0037: type operators that precede a type inside a type argument list.
+_TS_TYPE_PREFIX_OPERATORS = frozenset(("typeof", "keyof", "readonly", "unique", "infer"))
+
 _UNSUPPORTED_STATEMENT_KEYWORDS = {
     "while": "WhileStatement",
     "do": "DoStatement",
@@ -615,6 +626,14 @@ class _TsParser:
                 self.advance()
             elif tok.kind == TOK_RBRACE:
                 if depth <= 0:
+                    # F-0037: a `}` that closes nothing. Every caller is the
+                    # top-level loop, which calls again until the end of the
+                    # file, so returning here without consuming it looped
+                    # forever. Refuse it, as the TS tier does, and move on.
+                    self.add_error(
+                        f"line {tok.line}: Declaration or statement expected, got '}}'"
+                    )
+                    self.advance()
                     return
                 depth -= 1
                 self.advance()
@@ -1062,8 +1081,11 @@ class _TsParser:
                 return FixedArrayType(element=elem_type, length=size)
             return CustomType(name=name)
 
-        # Generic types we don't support — skip type args
-        if self.check(TOK_LT):
+        # Generic types we don't support — skip type args. F-0037: a TypeScript
+        # keyword type takes no type arguments, so the `<` after one is the
+        # less-than operator (`a as bigint < b` is `(a as bigint) < b`).
+        # Nor does a `<` on a later line open type arguments (TypeScript's rule).
+        if self.check(TOK_LT) and name not in _TS_KEYWORD_TYPES and self.peek().line == tok.line:
             self._skip_type_args()
 
         # Array type: bigint[] etc.
@@ -1086,15 +1108,66 @@ class _TsParser:
         return _parse_ts_type_name(name)
 
     def _skip_type_args(self) -> None:
-        """Skip a <...> type argument list."""
+        """Skip a <...> type argument list.
+
+        F-0037: the skip is bounded by the shape of a type list. It used to
+        count only `<` and `>`, so `a as Foo < b; assert(...); c > d` deleted
+        every token up to the next `>`, statements included. Now a token that
+        cannot continue a type list is an error and is not consumed:
+          - outside brackets, two operands may not be adjacent, and `(` or `{`
+            may not follow an operand (no call, no next statement);
+          - `(...)` holds no nested `(`, and no bracket group holds a `(`;
+          - `;` is legal only directly inside `{...}`; brackets must balance;
+          - no operator, `=`, `>>` or `>=` anywhere.
+        """
         if not self.match(TOK_LT):
             return
-        depth = 1
-        while depth > 0 and not self.check(TOK_EOF):
-            if self.check(TOK_LT):
-                depth += 1
-            elif self.check(TOK_GT):
-                depth -= 1
+        closers = {TOK_LPAREN: TOK_RPAREN, TOK_LBRACKET: TOK_RBRACKET, TOK_LBRACE: TOK_RBRACE}
+        angle = 1
+        groups: list[int] = []
+        operand = False
+        while angle > 0:
+            tok = self.peek()
+            k = tok.kind
+            ok = True
+            if groups:
+                if k in (TOK_LBRACKET, TOK_LBRACE):
+                    groups.append(k)
+                elif k in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
+                    ok = k == closers[groups.pop()]
+                    operand = True
+                elif k == TOK_SEMICOLON:
+                    ok = groups[-1] == TOK_LBRACE
+                else:
+                    ok = k in (
+                        TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_COMMA, TOK_DOT, TOK_PIPE,
+                        TOK_AMP, TOK_COLON, TOK_QUESTION, TOK_ARROW, TOK_LT, TOK_GT,
+                    )
+            elif k in (TOK_IDENT, TOK_NUMBER, TOK_STRING):
+                ok = not operand
+                operand = not (k == TOK_IDENT and tok.value in _TS_TYPE_PREFIX_OPERATORS)
+            elif k in (TOK_LPAREN, TOK_LBRACE):
+                ok = not operand
+                groups.append(k)
+            elif k == TOK_LBRACKET:
+                groups.append(k)
+            elif k == TOK_LT:
+                ok = operand
+                angle += 1
+                operand = False
+            elif k == TOK_GT:
+                ok = operand
+                angle -= 1
+            elif k in (TOK_COMMA, TOK_PIPE, TOK_AMP, TOK_DOT, TOK_ARROW):
+                ok = operand
+                operand = False
+            else:
+                ok = False
+            if not ok:
+                self.add_error(
+                    f"line {tok.line}: '>' expected to close the type argument list, got {tok.value!r}"
+                )
+                return
             self.advance()
 
     def _peek_next_kind(self) -> int:

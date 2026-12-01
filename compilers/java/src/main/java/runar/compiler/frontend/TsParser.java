@@ -122,6 +122,20 @@ public final class TsParser {
      * F-064: statement keywords the TS reference refuses, mapped to the
      * ts.SyntaxKind name its "Unsupported statement kind" diagnostic reports.
      */
+    /**
+     * F-0037: TypeScript keyword and literal types. None takes type
+     * arguments, so a {@code <} after one is the less-than operator. Measured
+     * against the TS tier: {@code a as K < b} compiles to {@code a < b} for
+     * each (and {@code number} is refused, N-359).
+     */
+    private static final java.util.Set<String> TS_KEYWORD_TYPES = java.util.Set.of(
+        "bigint", "boolean", "number", "string", "any", "unknown", "never", "void",
+        "object", "symbol", "undefined", "null", "this", "true", "false");
+
+    /** F-0037: type operators that precede a type inside a type argument list. */
+    private static final java.util.Set<String> TS_TYPE_PREFIX_OPERATORS =
+        java.util.Set.of("typeof", "keyof", "readonly", "unique", "infer");
+
     private static final java.util.Map<String, String> UNSUPPORTED_STATEMENT_KEYWORDS = java.util.Map.ofEntries(
         java.util.Map.entry("while", "WhileStatement"),
         java.util.Map.entry("do", "DoStatement"),
@@ -847,6 +861,14 @@ public final class TsParser {
                     advance();
                 } else if (t.kind == TOK_RBRACE) {
                     if (depth <= 0) {
+                        // F-0037: a `}` that closes nothing. Every caller is
+                        // the top-level loop, which calls again until the end
+                        // of the file, so returning here without consuming it
+                        // looped forever. Refuse it, as the TS tier does, and
+                        // move on.
+                        addError(String.format(
+                            "line %d: Declaration or statement expected, got '}'", t.line));
+                        advance();
                         return;
                     }
                     depth--;
@@ -1254,8 +1276,13 @@ public final class TsParser {
                 return new CustomType(name);
             }
 
-            // Generic types we don't support — skip type args
-            if (check(TOK_LT)) {
+            // Generic types we don't support — skip type args. F-0037: a
+            // TypeScript keyword type takes no type arguments, so the `<`
+            // after one is the less-than operator (`a as bigint < b` is
+            // `(a as bigint) < b`).
+            // Nor does a `<` on a later line open type arguments
+            // (TypeScript's rule).
+            if (check(TOK_LT) && !TS_KEYWORD_TYPES.contains(name) && peek().line == tok.line) {
                 skipTypeArgs();
             }
 
@@ -1279,16 +1306,82 @@ public final class TsParser {
             return parseTsTypeName(name);
         }
 
+        /**
+         * Skip a {@code <...>} type argument list.
+         *
+         * <p>F-0037: the skip is bounded by the shape of a type list. It used
+         * to count only {@code <} and {@code >}, so
+         * {@code a as Foo < b; assert(...); c > d} deleted every token up to
+         * the next {@code >}, statements included. Now a token that cannot
+         * continue a type list is an error and is not consumed:
+         * <ul>
+         *   <li>outside brackets, two operands may not be adjacent, and
+         *       {@code (} or <code>{</code> may not follow an operand (no
+         *       call, no next statement);</li>
+         *   <li>{@code (...)} holds no nested {@code (}, and no bracket group
+         *       holds a {@code (};</li>
+         *   <li>{@code ;} is legal only directly inside <code>{...}</code>;
+         *       brackets must balance;</li>
+         *   <li>no operator, {@code =}, {@code >>} or {@code >=} anywhere.</li>
+         * </ul>
+         */
         void skipTypeArgs() {
             if (!match(TOK_LT)) {
                 return;
             }
-            int depth = 1;
-            while (depth > 0 && !check(TOK_EOF)) {
-                if (check(TOK_LT)) {
-                    depth++;
-                } else if (check(TOK_GT)) {
-                    depth--;
+            int angle = 1;
+            java.util.ArrayDeque<Integer> groups = new java.util.ArrayDeque<>();
+            boolean operand = false;
+            while (angle > 0) {
+                Token tok = peek();
+                int k = tok.kind;
+                boolean ok;
+                if (!groups.isEmpty()) {
+                    int open = groups.peek();
+                    if (k == TOK_LBRACKET || k == TOK_LBRACE) {
+                        ok = true;
+                        groups.push(k);
+                    } else if (k == TOK_RPAREN || k == TOK_RBRACKET || k == TOK_RBRACE) {
+                        ok = (open == TOK_LPAREN && k == TOK_RPAREN)
+                            || (open == TOK_LBRACKET && k == TOK_RBRACKET)
+                            || (open == TOK_LBRACE && k == TOK_RBRACE);
+                        groups.pop();
+                        operand = true;
+                    } else if (k == TOK_SEMICOLON) {
+                        ok = open == TOK_LBRACE;
+                    } else {
+                        ok = k == TOK_IDENT || k == TOK_NUMBER || k == TOK_STRING || k == TOK_COMMA
+                            || k == TOK_DOT || k == TOK_PIPE || k == TOK_AMP || k == TOK_COLON
+                            || k == TOK_QUESTION || k == TOK_ARROW || k == TOK_LT || k == TOK_GT;
+                    }
+                } else if (k == TOK_IDENT || k == TOK_NUMBER || k == TOK_STRING) {
+                    ok = !operand;
+                    operand = !(k == TOK_IDENT && TS_TYPE_PREFIX_OPERATORS.contains(tok.value));
+                } else if (k == TOK_LPAREN || k == TOK_LBRACE) {
+                    ok = !operand;
+                    groups.push(k);
+                } else if (k == TOK_LBRACKET) {
+                    ok = true;
+                    groups.push(k);
+                } else if (k == TOK_LT) {
+                    ok = operand;
+                    angle++;
+                    operand = false;
+                } else if (k == TOK_GT) {
+                    ok = operand;
+                    angle--;
+                } else if (k == TOK_COMMA || k == TOK_PIPE || k == TOK_AMP || k == TOK_DOT
+                    || k == TOK_ARROW) {
+                    ok = operand;
+                    operand = false;
+                } else {
+                    ok = false;
+                }
+                if (!ok) {
+                    addError(String.format(
+                        "line %d: '>' expected to close the type argument list, got '%s'",
+                        tok.line, tok.value));
+                    return;
                 }
                 advance();
             }

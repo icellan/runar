@@ -621,7 +621,15 @@ module RunarCompiler
             depth += 1
             advance
           elsif tok.kind == TOK_RBRACE
-            return if depth <= 0
+            if depth <= 0
+              # F-0037: a `}` that closes nothing. Every caller is the
+              # top-level loop, which calls again until the end of the file,
+              # so returning here without consuming it looped forever. Refuse
+              # it, as the TS tier does, and move on.
+              add_error("line #{tok.line}: Declaration or statement expected, got '}'")
+              advance
+              return
+            end
 
             depth -= 1
             advance
@@ -1106,8 +1114,11 @@ module RunarCompiler
           return CustomType.new(name: name)
         end
 
-        # Generic types we don't support -- skip type args
-        if check(TOK_LT)
+        # Generic types we don't support -- skip type args. F-0037: a TypeScript
+        # keyword type takes no type arguments, so the `<` after one is the
+        # less-than operator (`a as bigint < b` is `(a as bigint) < b`).
+        # Nor does a `<` on a later line open type arguments (TypeScript's rule).
+        if check(TOK_LT) && !TS_KEYWORD_TYPES.include?(name) && peek.line == tok.line
           skip_type_args
         end
 
@@ -1129,15 +1140,80 @@ module RunarCompiler
         Frontend.parse_ts_type_name(name)
       end
 
+      # F-0037: TypeScript keyword and literal types. None takes type
+      # arguments, so a `<` after one is the less-than operator. Measured
+      # against the TS tier: `a as K < b` compiles to `a < b` for each (and
+      # `number` is refused, N-359).
+      TS_KEYWORD_TYPES = %w[
+        bigint boolean number string any unknown never void
+        object symbol undefined null this true false
+      ].freeze
+
+      # F-0037: type operators that precede a type inside a type argument list.
+      TS_TYPE_PREFIX_OPERATORS = %w[typeof keyof readonly unique infer].freeze
+
+      TYPE_ARG_CLOSERS = { TOK_LPAREN => TOK_RPAREN, TOK_LBRACKET => TOK_RBRACKET, TOK_LBRACE => TOK_RBRACE }.freeze
+      TYPE_ARG_GROUP_TOKENS = [
+        TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_COMMA, TOK_DOT, TOK_PIPE,
+        TOK_AMP, TOK_COLON, TOK_QUESTION, TOK_ARROW, TOK_LT, TOK_GT
+      ].freeze
+
+      # Skip a <...> type argument list.
+      #
+      # F-0037: the skip is bounded by the shape of a type list. It used to
+      # count only `<` and `>`, so `a as Foo < b; assert(...); c > d` deleted
+      # every token up to the next `>`, statements included. Now a token that
+      # cannot continue a type list is an error and is not consumed:
+      #   - outside brackets, two operands may not be adjacent, and `(` or `{`
+      #     may not follow an operand (no call, no next statement);
+      #   - `(...)` holds no nested `(`, and no bracket group holds a `(`;
+      #   - `;` is legal only directly inside `{...}`; brackets must balance;
+      #   - no operator, `=`, `>>` or `>=` anywhere.
       def skip_type_args
         return unless match(TOK_LT)
 
-        depth = 1
-        while depth > 0 && !check(TOK_EOF)
-          if check(TOK_LT)
-            depth += 1
-          elsif check(TOK_GT)
-            depth -= 1
+        angle = 1
+        groups = []
+        operand = false
+        while angle > 0
+          tok = peek
+          k = tok.kind
+          ok = true
+          if !groups.empty?
+            if [TOK_LBRACKET, TOK_LBRACE].include?(k)
+              groups.push(k)
+            elsif [TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(k)
+              ok = k == TYPE_ARG_CLOSERS[groups.pop]
+              operand = true
+            elsif k == TOK_SEMICOLON
+              ok = groups.last == TOK_LBRACE
+            else
+              ok = TYPE_ARG_GROUP_TOKENS.include?(k)
+            end
+          elsif [TOK_IDENT, TOK_NUMBER, TOK_STRING].include?(k)
+            ok = !operand
+            operand = !(k == TOK_IDENT && TS_TYPE_PREFIX_OPERATORS.include?(tok.value))
+          elsif [TOK_LPAREN, TOK_LBRACE].include?(k)
+            ok = !operand
+            groups.push(k)
+          elsif k == TOK_LBRACKET
+            groups.push(k)
+          elsif k == TOK_LT
+            ok = operand
+            angle += 1
+            operand = false
+          elsif k == TOK_GT
+            ok = operand
+            angle -= 1
+          elsif [TOK_COMMA, TOK_PIPE, TOK_AMP, TOK_DOT, TOK_ARROW].include?(k)
+            ok = operand
+            operand = false
+          else
+            ok = false
+          end
+          unless ok
+            add_error("line #{tok.line}: '>' expected to close the type argument list, got #{tok.value.inspect}")
+            return
           end
           advance
         end
