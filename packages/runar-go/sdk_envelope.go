@@ -17,8 +17,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -104,7 +107,7 @@ func canonicalAppend(out []byte, value any, seen map[uintptr]bool, depth int) ([
 	case float64:
 		return appendFloat(out, v)
 	case json.Number:
-		return append(out, v.String()...), nil
+		return appendJSONNumber(out, v)
 	case []any:
 		// G1: depth guard on entry to the container, before iterating children.
 		if depth > MaxWireNesting {
@@ -163,6 +166,43 @@ func canonicalAppend(out []byte, value any, seen map[uintptr]bool, depth int) ([
 	return nil, fmt.Errorf("canonical JSON: unsupported type %T", value)
 }
 
+// jsonNumberToken is the RFC 8259 §6 number grammar. json.Number is a plain
+// string type, so a caller can hand CanonicalJSON any text in one; only a real
+// number token may reach the signed bytes.
+var jsonNumberToken = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+
+// appendJSONNumber canonicalises a json.Number (what encoding/json yields under
+// UseNumber, e.g. for VerifyEnvelopeResult.Data). F-0041: it used to be
+// appended verbatim, so "1.50" / "1e3" / "-0" / "1.0" kept their source
+// spelling where the TS reference (JSON.parse + JSON.stringify) and every other
+// tier emit the ECMA-262 form, and a non-number string was spliced in raw.
+//
+//   - not a number token: refused.
+//   - a token with a fraction or exponent: parsed as a double and emitted
+//     through appendFloat, exactly like a float64 leaf (+-Inf on overflow is
+//     refused; underflow to zero emits 0).
+//   - an integer token: its digits are emitted exactly, as Go's int64/uint64
+//     arms do, with "-0" written "0". Integers beyond 2^53 therefore stay exact
+//     here (as in the Python/Java/Ruby tiers) while TS rounds them to a double;
+//     that integer-domain policy is a separate cross-tier item, not decided here.
+func appendJSONNumber(out []byte, n json.Number) ([]byte, error) {
+	s := string(n)
+	if !jsonNumberToken.MatchString(s) {
+		return nil, fmt.Errorf("canonical JSON: json.Number %q is not a JSON number", s)
+	}
+	if strings.ContainsAny(s, ".eE") {
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil && !math.IsInf(f, 0) {
+			return nil, fmt.Errorf("canonical JSON: json.Number %q: %v", s, err)
+		}
+		return appendFloat(out, f)
+	}
+	if s == "-0" {
+		return append(out, '0'), nil
+	}
+	return append(out, s...), nil
+}
+
 // appendFloat formats f matching ES Number.prototype.toString. Rejects NaN/Inf.
 // Integer-valued floats within safe-integer range serialize without a decimal point
 // (e.g. 42 not 42.0), matching the JS spec.
@@ -170,7 +210,10 @@ func appendFloat(out []byte, f float64) ([]byte, error) {
 	if f != f { // NaN
 		return nil, fmt.Errorf("canonical JSON: NaN not supported")
 	}
-	if f > 1e308 || f < -1e308 {
+	// F-0041: the finite doubles in (1e308, MaxFloat64] are ordinary numbers
+	// (ECMA-262 prints them, e.g. 1.7976931348623157e+308); only +-Inf is
+	// refused, as in every other tier.
+	if math.IsInf(f, 0) {
 		return nil, fmt.Errorf("canonical JSON: Infinity not supported")
 	}
 	if f == 0 {
