@@ -3238,8 +3238,22 @@ public final class AnfLower {
             if (e instanceof IncrementExpr) return 1;
             if (e instanceof DecrementExpr) return -1;
         }
-        // Fall back to the comparison direction for other unit-step spellings
-        // (e.g. `i = i + 1`): `<`/`<=` counts up, `>`/`>=` counts down.
+        // `i = i.plus(ONE)` / `i = i.minus(ONE)` (and zig's `i += 1` / `i -= 1`)
+        // reach the AST as `i = i + 1` / `i = i - 1`. Read the direction off the
+        // operator rather than guessing it from the comparison: a source loop
+        // `i.lt(3); i = i.minus(ONE)` never terminates, and taking the sign from
+        // `<` compiled it as an upward three-lap loop. With the operator's sign
+        // the count computation refuses the mismatch, as it does for `i--` under
+        // `<` and as the Rust (R-029) and Zig tiers already did (F-0053).
+        if (update instanceof AssignmentStatement asg
+                && asg.value() instanceof BinaryExpr bv) {
+            String vop = bv.op().canonical();
+            if (vop.equals("+")) return 1;
+            if (vop.equals("-")) return -1;
+        }
+        // Fall back to the comparison direction for the effect-free no-op
+        // sentinel a while-shaped frontend synthesizes when the source carries
+        // no continue expression: `<`/`<=` counts up, `>`/`>=` counts down.
         if (stmt.condition() instanceof BinaryExpr be) {
             String op = be.op().canonical();
             if (op.equals(">") || op.equals(">=")) return -1;

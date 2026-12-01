@@ -2072,8 +2072,20 @@ function extractLoopStep(
     if (e.kind === 'increment_expr') return 1;
     if (e.kind === 'decrement_expr') return -1;
   }
-  // Fall back to the comparison direction for other unit-step spellings
-  // (e.g. `i = i + 1n`): `<`/`<=` counts up, `>`/`>=` counts down.
+  // `i += 1` / `i -= 1` reach the AST as `i = i + 1` / `i = i - 1` (zig,
+  // java and go surfaces). Read the direction off the operator rather than
+  // guessing it from the comparison: `while (i < 3) : (i -= 1)` never
+  // terminates in the source, and taking the sign from `<` compiled it as an
+  // upward three-lap loop. With the operator's sign `extractLoopShape` refuses
+  // the mismatch ("counting down (i--) must use '>' or '>='"), as it does for
+  // `i--` under `<` and as the Rust (R-029) and Zig tiers already did (F-0053).
+  if (update.kind === 'assignment' && update.value.kind === 'binary_expr') {
+    if (update.value.op === '+') return 1;
+    if (update.value.op === '-') return -1;
+  }
+  // Fall back to the comparison direction for the effect-free no-op sentinel
+  // a while-shaped frontend synthesizes when the source carries no continue
+  // expression: `<`/`<=` counts up, `>`/`>=` counts down.
   if (stmt.condition.kind === 'binary_expr') {
     const op = stmt.condition.op;
     if (op === '>' || op === '>=') return -1;

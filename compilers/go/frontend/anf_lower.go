@@ -2185,8 +2185,27 @@ func extractLoopStep(stmt ForStmt) int {
 			return -1
 		}
 	}
-	// Fall back to the comparison direction for other unit-step spellings
-	// (e.g. `i = i + 1n`): `<`/`<=` counts up, `>`/`>=` counts down.
+	// `i += 1` / `i -= 1` reach the AST as `i = i + 1` / `i = i - 1` (zig,
+	// java and go surfaces). Read the direction off the operator rather than
+	// guessing it from the comparison: `while (i < 3) : (i -= 1)` never
+	// terminates in the source, and taking the sign from `<` compiled it as an
+	// upward three-lap loop. With the operator's sign the count computation
+	// refuses the mismatch ("counting down (i--) must use '>' or '>='"), as
+	// it does for `i--` under `<` and as the Rust (R-029) and Zig tiers
+	// already did (F-0053).
+	if a, ok := stmt.Update.(AssignmentStmt); ok {
+		if bin, ok := a.Value.(BinaryExpr); ok {
+			switch bin.Op {
+			case "+":
+				return 1
+			case "-":
+				return -1
+			}
+		}
+	}
+	// Fall back to the comparison direction for the effect-free no-op sentinel
+	// a while-shaped frontend synthesizes when the source carries no continue
+	// expression: `<`/`<=` counts up, `>`/`>=` counts down.
 	if bin, ok := stmt.Condition.(BinaryExpr); ok {
 		if bin.Op == ">" || bin.Op == ">=" {
 			return -1
