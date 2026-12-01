@@ -546,152 +546,168 @@ func bn254Fp2MulFlat(t *BN254Tracker, a0, a1, b0, b1, r0, r1 string) {
 	// If so, skip the toTop calls entirely.
 	L := len(t.nm)
 	if L >= 4 && t.nm[L-4] == a0 && t.nm[L-3] == a1 && t.nm[L-2] == b0 && t.nm[L-1] == b1 {
-		fe := newFlatEmitterWithThreshold(t.e, L, t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:L-4]
 		fe.fp2Mul()
 		t.nm = append(t.nm, r0, r1)
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.toTop(a0)
 	t.toTop(a1)
 	t.toTop(b0)
 	t.toTop(b1)
-	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	fe := t.newFlat()
 	t.nm = t.nm[:len(t.nm)-4]
 	fe.fp2Mul()
 	t.nm = append(t.nm, r0, r1)
+	t.syncFlatSizes(fe)
 }
 
 // bn254Fp2AddFlat is a flat-emission replacement for bn254Fp2Add.
 func bn254Fp2AddFlat(t *BN254Tracker, a0, a1, b0, b1, r0, r1 string) {
 	L := len(t.nm)
 	if L >= 4 && t.nm[L-4] == a0 && t.nm[L-3] == a1 && t.nm[L-2] == b0 && t.nm[L-1] == b1 {
-		fe := newFlatEmitterWithThreshold(t.e, L, t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:L-4]
 		fe.fp2Add()
 		t.nm = append(t.nm, r0, r1)
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.toTop(a0)
 	t.toTop(a1)
 	t.toTop(b0)
 	t.toTop(b1)
-	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	fe := t.newFlat()
 	t.nm = t.nm[:len(t.nm)-4]
 	fe.fp2Add()
 	t.nm = append(t.nm, r0, r1)
+	t.syncFlatSizes(fe)
 }
 
 // bn254Fp2SubFlat is a flat-emission replacement for bn254Fp2Sub.
 func bn254Fp2SubFlat(t *BN254Tracker, a0, a1, b0, b1, r0, r1 string) {
 	L := len(t.nm)
 	if L >= 4 && t.nm[L-4] == a0 && t.nm[L-3] == a1 && t.nm[L-2] == b0 && t.nm[L-1] == b1 {
-		fe := newFlatEmitterWithThreshold(t.e, L, t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:L-4]
 		fe.fp2Sub()
 		t.nm = append(t.nm, r0, r1)
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.toTop(a0)
 	t.toTop(a1)
 	t.toTop(b0)
 	t.toTop(b1)
-	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	fe := t.newFlat()
 	t.nm = t.nm[:len(t.nm)-4]
 	fe.fp2Sub()
 	t.nm = append(t.nm, r0, r1)
+	t.syncFlatSizes(fe)
 }
 
 // bn254Fp2SqrFlat is a flat-emission replacement for bn254Fp2Sqr.
 func bn254Fp2SqrFlat(t *BN254Tracker, a0, a1, r0, r1 string) {
 	L := len(t.nm)
 	if L >= 2 && t.nm[L-2] == a0 && t.nm[L-1] == a1 {
-		fe := newFlatEmitterWithThreshold(t.e, L, t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:L-2]
 		fe.fp2Sqr()
 		t.nm = append(t.nm, r0, r1)
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.toTop(a0)
 	t.toTop(a1)
-	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	fe := t.newFlat()
 	t.nm = t.nm[:len(t.nm)-2]
 	fe.fp2Sqr()
 	t.nm = append(t.nm, r0, r1)
+	t.syncFlatSizes(fe)
 }
 
 // bn254Fp2AddUnreducedFlat is a flat-emission replacement for bn254Fp2AddUnreduced.
 func bn254Fp2AddUnreducedFlat(t *BN254Tracker, a0, a1, b0, b1, r0, r1 string) {
 	L := len(t.nm)
 	if L >= 4 && t.nm[L-4] == a0 && t.nm[L-3] == a1 && t.nm[L-2] == b0 && t.nm[L-1] == b1 {
-		fe := newFlatEmitterWithThreshold(t.e, L, t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:L-4]
 		fe.fp2AddU()
 		t.nm = append(t.nm, r0, r1)
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.toTop(a0)
 	t.toTop(a1)
 	t.toTop(b0)
 	t.toTop(b1)
-	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	fe := t.newFlat()
 	t.nm = t.nm[:len(t.nm)-4]
 	fe.fp2AddU()
 	t.nm = append(t.nm, r0, r1)
+	t.syncFlatSizes(fe)
 }
 
 // bn254Fp2NegFlat is a flat-emission replacement for bn254Fp2Neg.
 func bn254Fp2NegFlat(t *BN254Tracker, a0, a1, r0, r1 string) {
 	L := len(t.nm)
 	if L >= 2 && t.nm[L-2] == a0 && t.nm[L-1] == a1 {
-		fe := newFlatEmitterWithThreshold(t.e, L, t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:L-2]
 		fe.fp2Neg()
 		t.nm = append(t.nm, r0, r1)
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.toTop(a0)
 	t.toTop(a1)
-	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	fe := t.newFlat()
 	t.nm = t.nm[:len(t.nm)-2]
 	fe.fp2Neg()
 	t.nm = append(t.nm, r0, r1)
+	t.syncFlatSizes(fe)
 }
 
 // bn254Fp2MulByNonResidueFlat is a flat-emission replacement for bn254Fp2MulByNonResidue.
 func bn254Fp2MulByNonResidueFlat(t *BN254Tracker, a0, a1, r0, r1 string) {
 	L := len(t.nm)
 	if L >= 2 && t.nm[L-2] == a0 && t.nm[L-1] == a1 {
-		fe := newFlatEmitterWithThreshold(t.e, L, t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:L-2]
 		fe.fp2MulByNonResidue()
 		t.nm = append(t.nm, r0, r1)
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.toTop(a0)
 	t.toTop(a1)
-	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	fe := t.newFlat()
 	t.nm = t.nm[:len(t.nm)-2]
 	fe.fp2MulByNonResidue()
 	t.nm = append(t.nm, r0, r1)
+	t.syncFlatSizes(fe)
 }
 
 // bn254Fp2ConjugateFlat is a flat-emission replacement for bn254Fp2Conjugate.
 func bn254Fp2ConjugateFlat(t *BN254Tracker, a0, a1, r0, r1 string) {
 	L := len(t.nm)
 	if L >= 2 && t.nm[L-2] == a0 && t.nm[L-1] == a1 {
-		fe := newFlatEmitterWithThreshold(t.e, L, t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:L-2]
 		fe.fp2Conj()
 		t.nm = append(t.nm, r0, r1)
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.toTop(a0)
 	t.toTop(a1)
-	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	fe := t.newFlat()
 	t.nm = t.nm[:len(t.nm)-2]
 	fe.fp2Conj()
 	t.nm = append(t.nm, r0, r1)
+	t.syncFlatSizes(fe)
 }
 
 // bn254Fp2MulByFrobCoeffFlat is a flat-emission replacement for bn254Fp2MulByFrobCoeff.
@@ -700,18 +716,20 @@ func bn254Fp2MulByFrobCoeffFlat(t *BN254Tracker, aPrefix string, coeff [2]*big.I
 	a1 := aPrefix + "_1"
 	L := len(t.nm)
 	if L >= 2 && t.nm[L-2] == a0 && t.nm[L-1] == a1 {
-		fe := newFlatEmitterWithThreshold(t.e, L, t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:L-2]
 		fe.fp2MulByConst(coeff[0], coeff[1])
 		t.nm = append(t.nm, rPrefix+"_0", rPrefix+"_1")
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.toTop(a0)
 	t.toTop(a1)
-	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	fe := t.newFlat()
 	t.nm = t.nm[:len(t.nm)-2]
 	fe.fp2MulByConst(coeff[0], coeff[1])
 	t.nm = append(t.nm, rPrefix+"_0", rPrefix+"_1")
+	t.syncFlatSizes(fe)
 }
 
 // =========================================================================

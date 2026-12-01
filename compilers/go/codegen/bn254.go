@@ -83,6 +83,9 @@ type BN254Tracker struct {
 	// modThreshold controls deferred mod reduction in the flat emitter.
 	// 0 = always reduce (default), >0 = only reduce when estimated byte size exceeds threshold.
 	modThreshold int
+	// sz records the estimated byte size of named slots produced by the flat
+	// emitter (deferred-mod outputs). Names absent from it are reduced values.
+	sz map[string]int
 }
 
 // NewBN254Tracker creates a new tracker with initial named stack slots.
@@ -234,17 +237,20 @@ func (t *BN254Tracker) findDepth(name string) int {
 }
 
 func (t *BN254Tracker) pushBigInt(n string, v *big.Int) {
+	delete(t.sz, n)
 	t.e(StackOp{Op: "push", Value: PushValue{Kind: "bigint", BigInt: new(big.Int).Set(v)}})
 	t.nm = append(t.nm, n)
 }
 
 func (t *BN254Tracker) pushInt(n string, v int64) {
+	delete(t.sz, n)
 	t.e(StackOp{Op: "push", Value: bigIntPush(v)})
 	t.nm = append(t.nm, n)
 }
 
 func (t *BN254Tracker) dup(n string) {
 	t.e(StackOp{Op: "dup"})
+	t.copySize(len(t.nm)-1, n)
 	t.nm = append(t.nm, n)
 }
 
@@ -257,6 +263,7 @@ func (t *BN254Tracker) drop() {
 
 func (t *BN254Tracker) over(n string) {
 	t.e(StackOp{Op: "over"})
+	t.copySize(len(t.nm)-2, n)
 	t.nm = append(t.nm, n)
 }
 
@@ -317,6 +324,7 @@ func (t *BN254Tracker) pick(d int, n string) {
 	t.nm = append(t.nm, "")
 	t.e(StackOp{Op: "pick", Depth: d})
 	t.nm = t.nm[:len(t.nm)-1] // pop the push placeholder
+	t.copySize(len(t.nm)-1-d, n)
 	t.nm = append(t.nm, n)
 }
 
@@ -337,25 +345,105 @@ func (t *BN254Tracker) toAlt() {
 
 func (t *BN254Tracker) fromAlt(n string) {
 	t.op("OP_FROMALTSTACK")
+	delete(t.sz, n)
 	t.nm = append(t.nm, n)
 }
 
 func (t *BN254Tracker) rename(n string) {
 	if len(t.nm) > 0 {
+		t.copySize(len(t.nm)-1, n)
 		t.nm[len(t.nm)-1] = n
+	}
+}
+
+// slotSize returns the estimated byte size of the slot named n.
+func (t *BN254Tracker) slotSize(n string) int {
+	if v, ok := t.sz[n]; ok {
+		return v
+	}
+	return 48
+}
+
+// copySize gives name n the size estimate of the slot at index idx.
+func (t *BN254Tracker) copySize(idx int, n string) {
+	if idx < 0 || idx >= len(t.nm) {
+		delete(t.sz, n)
+		return
+	}
+	if v, ok := t.sz[t.nm[idx]]; ok {
+		t.sz[n] = v
+	} else {
+		delete(t.sz, n)
+	}
+}
+
+// copySizeMap copies a size map for a sub-tracker that starts from the
+// same stack.
+func copySizeMap(m map[string]int) map[string]int {
+	if m == nil {
+		return nil
+	}
+	c := make(map[string]int, len(m))
+	for k, v := range m {
+		c[k] = v
+	}
+	return c
+}
+
+// newFlat builds a flat emitter over the current stack, seeded with the
+// tracked size of every slot.
+func (t *BN254Tracker) newFlat() *flatEmitter {
+	fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+	for i, n := range t.nm {
+		fe.sizes[i] = t.slotSize(n)
+	}
+	return fe
+}
+
+// syncFlatSizes records the flat emitter's size estimates for the two
+// output slots it left on top of the stack.
+func (t *BN254Tracker) syncFlatSizes(fe *flatEmitter) {
+	if t.sz == nil {
+		t.sz = map[string]int{}
+	}
+	L, F := len(t.nm), len(fe.sizes)
+	for k := 1; k <= 2 && k <= L && k <= F; k++ {
+		if v := fe.sizes[F-k]; v > 48 {
+			t.sz[t.nm[L-k]] = v
+		} else {
+			delete(t.sz, t.nm[L-k])
+		}
 	}
 }
 
 // rawBlock emits raw opcodes; tracker only records net stack effect.
 // produce="" means no output pushed.
 func (t *BN254Tracker) rawBlock(consume []string, produce string, fn func(emit func(StackOp))) {
+	// Size bound for the produced slot (F-0050): if any consumed slot holds a
+	// tracked unreduced value and the block does not end in OP_MOD, bound the
+	// output by the sum of the consumed sizes (covers OP_MUL / OP_ADD / OP_SUB).
+	tracked, sum := false, 0
 	for i := len(consume) - 1; i >= 0; i-- {
 		if len(t.nm) > 0 {
+			n := t.nm[len(t.nm)-1]
+			if _, ok := t.sz[n]; ok {
+				tracked = true
+			}
+			sum += t.slotSize(n)
 			t.nm = t.nm[:len(t.nm)-1]
 		}
 	}
-	fn(t.e)
+	lastMod := false
+	fn(func(op StackOp) {
+		lastMod = op.Op == "opcode" && op.Code == "OP_MOD"
+		t.e(op)
+	})
 	if produce != "" {
+		if tracked && !lastMod {
+			t.sz[produce] = sum
+		} else {
+			delete(t.sz, produce)
+		}
 		t.nm = append(t.nm, produce)
 	}
 }
@@ -1020,6 +1108,7 @@ func bn254BuildJacobianAddAffineInline(e func(StackOp), t *BN254Tracker, strict 
 	it.primeCacheActive = t.primeCacheActive
 	it.qAtBottom = t.qAtBottom
 	it.modThreshold = t.modThreshold
+	it.sz = copySizeMap(t.sz)
 
 	// ------------------------------------------------------------------
 	// Doubling-case detection: H = ax*jz^2 - jx == 0 ?
@@ -1075,6 +1164,7 @@ func bn254BuildJacobianAddAffineInline(e func(StackOp), t *BN254Tracker, strict 
 	doublingTracker.primeCacheActive = it.primeCacheActive
 	doublingTracker.qAtBottom = it.qAtBottom
 	doublingTracker.modThreshold = it.modThreshold
+	doublingTracker.sz = copySizeMap(it.sz)
 	bn254G1JacobianDouble(doublingTracker)
 
 	// ------------------------------------------------------------------
@@ -1086,12 +1176,22 @@ func bn254BuildJacobianAddAffineInline(e func(StackOp), t *BN254Tracker, strict 
 	addTracker.primeCacheActive = it.primeCacheActive
 	addTracker.qAtBottom = it.qAtBottom
 	addTracker.modThreshold = it.modThreshold
+	addTracker.sz = copySizeMap(it.sz)
 	bn254BuildJacobianAddAffineStandard(addTracker)
 
 	// Both branches leave (jx, jy, jz) replacing the originals with the
 	// same stack layout.
 	it.e(StackOp{Op: "if", Then: doublingOps, Else: addOps})
 	it.nm = doublingTracker.nm
+	// Size invariant (F-0050): only the branch name list is merged back; the
+	// branch trackers' size tables (doublingTracker.sz, addTracker.sz) are
+	// discarded, and so is it.sz (the caller keeps its own t.sz). That is safe
+	// only while these G1 Jacobian branches produce no flat (deferred-mod)
+	// outputs: every field op in them ends in OP_MOD, so they create no tracked
+	// entry, and any stale parent entry for a reused name can only
+	// over-estimate (an extra reduction, never an under-sized bound). If a
+	// flat Fp2/Fp6/Fp12 op is ever emitted inside these branches, its output
+	// size must be merged back (max of the two branches) or it is lost.
 }
 
 // ===========================================================================
