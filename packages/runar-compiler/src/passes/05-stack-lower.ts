@@ -4113,14 +4113,18 @@ class LoweringContext {
     this.bringToTop('_codePart', false);
     // --- Stack: [..., stateBytes, codePart] ---
 
-    // Append OP_RETURN + stateBytes
-    this.emitOp({ op: 'push', value: new Uint8Array([0x6a]) });
-    this.stackMap.push(null);
-    this.emitOp({ op: 'opcode', code: 'OP_CAT' });
-    this.stackMap.pop();
-    this.stackMap.pop();
-    this.stackMap.push(null);
-    // --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+    // Append OP_RETURN + stateBytes. F-0052: the separator only when there
+    // is a state section (as lowerAddOutput, R-010): with zero mutable
+    // properties the deployed script is the bare code part.
+    if (this.hasStateSection()) {
+      this.emitOp({ op: 'push', value: new Uint8Array([0x6a]) });
+      this.stackMap.push(null);
+      this.emitOp({ op: 'opcode', code: 'OP_CAT' });
+      this.stackMap.pop();
+      this.stackMap.pop();
+      this.stackMap.push(null);
+    }
+    // --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
     this.emitOp({ op: 'swap' });
     this.stackMap.swap();
@@ -4209,14 +4213,17 @@ class LoweringContext {
     this.bringToTop('_codePart', false);
     // --- Stack: [..., stateBytes, codePart] ---
 
-    // Step 4: Append OP_RETURN + stateBytes
-    this.emitOp({ op: 'push', value: new Uint8Array([0x6a]) });
-    this.stackMap.push(null);
-    this.emitOp({ op: 'opcode', code: 'OP_CAT' });
-    this.stackMap.pop();
-    this.stackMap.pop();
-    this.stackMap.push(null);
-    // --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+    // Step 4: Append OP_RETURN + stateBytes. F-0052: the separator only
+    // when there is a state section (as lowerAddOutput, R-010).
+    if (this.hasStateSection()) {
+      this.emitOp({ op: 'push', value: new Uint8Array([0x6a]) });
+      this.stackMap.push(null);
+      this.emitOp({ op: 'opcode', code: 'OP_CAT' });
+      this.stackMap.pop();
+      this.stackMap.pop();
+      this.stackMap.push(null);
+    }
+    // --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
     this.emitOp({ op: 'swap' });
     this.stackMap.swap();

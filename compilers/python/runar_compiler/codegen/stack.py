@@ -3639,14 +3639,16 @@ class _LoweringContext:
         self.bring_to_top("_codePart", False)
         # --- Stack: [..., stateBytes, codePart] ---
 
-        # Append OP_RETURN + stateBytes
-        self.emit_op(StackOp(op="push", value=PushValue(kind="bytes", bytes_val=bytes([0x6A]))))
-        self.sm.push("")
-        self.emit_op(StackOp(op="opcode", code="OP_CAT"))
-        self.sm.pop()
-        self.sm.pop()
-        self.sm.push("")
-        # --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+        # Append OP_RETURN + stateBytes. F-0052: the separator only when
+        # there is a state section (as _lower_add_output, R-010).
+        if self._has_state_section():
+            self.emit_op(StackOp(op="push", value=PushValue(kind="bytes", bytes_val=bytes([0x6A]))))
+            self.sm.push("")
+            self.emit_op(StackOp(op="opcode", code="OP_CAT"))
+            self.sm.pop()
+            self.sm.pop()
+            self.sm.push("")
+        # --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
         self.emit_op(StackOp(op="swap"))
         self.sm.swap()
@@ -3729,14 +3731,16 @@ class _LoweringContext:
         self.bring_to_top("_codePart", False)
         # --- Stack: [..., stateBytes, codePart] ---
 
-        # Step 4: Append OP_RETURN + stateBytes
-        self.emit_op(StackOp(op="push", value=PushValue(kind="bytes", bytes_val=bytes([0x6A]))))
-        self.sm.push("")
-        self.emit_op(StackOp(op="opcode", code="OP_CAT"))
-        self.sm.pop()
-        self.sm.pop()
-        self.sm.push("")
-        # --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+        # Step 4: Append OP_RETURN + stateBytes. F-0052: the separator only when
+        # there is a state section (as _lower_add_output, R-010).
+        if self._has_state_section():
+            self.emit_op(StackOp(op="push", value=PushValue(kind="bytes", bytes_val=bytes([0x6A]))))
+            self.sm.push("")
+            self.emit_op(StackOp(op="opcode", code="OP_CAT"))
+            self.sm.pop()
+            self.sm.pop()
+            self.sm.push("")
+        # --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
         self.emit_op(StackOp(op="swap"))
         self.sm.swap()

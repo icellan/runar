@@ -4635,14 +4635,17 @@ impl LoweringContext {
         self.bring_to_top("_codePart", false);
         // --- Stack: [..., stateBytes, codePart] ---
 
-        // Append OP_RETURN + stateBytes
-        self.emit_op(StackOp::Push(PushValue::Bytes(vec![0x6a])));
-        self.sm.push("");
-        self.emit_op(StackOp::Opcode("OP_CAT".into()));
-        self.sm.pop();
-        self.sm.pop();
-        self.sm.push("");
-        // --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+        // Append OP_RETURN + stateBytes. F-0052: the separator only when
+        // there is a state section (as lower_add_output, R-010).
+        if self.has_state_section() {
+            self.emit_op(StackOp::Push(PushValue::Bytes(vec![0x6a])));
+            self.sm.push("");
+            self.emit_op(StackOp::Opcode("OP_CAT".into()));
+            self.sm.pop();
+            self.sm.pop();
+            self.sm.push("");
+        }
+        // --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
         self.emit_op(StackOp::Swap);
         self.sm.swap();
@@ -4725,14 +4728,17 @@ impl LoweringContext {
         self.bring_to_top("_codePart", false);
         // --- Stack: [..., stateBytes, codePart] ---
 
-        // Step 4: Append OP_RETURN + stateBytes
-        self.emit_op(StackOp::Push(PushValue::Bytes(vec![0x6a])));
-        self.sm.push("");
-        self.emit_op(StackOp::Opcode("OP_CAT".into()));
-        self.sm.pop();
-        self.sm.pop();
-        self.sm.push("");
-        // --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+        // Step 4: Append OP_RETURN + stateBytes. F-0052: the separator only when
+        // there is a state section (as lower_add_output, R-010).
+        if self.has_state_section() {
+            self.emit_op(StackOp::Push(PushValue::Bytes(vec![0x6a])));
+            self.sm.push("");
+            self.emit_op(StackOp::Opcode("OP_CAT".into()));
+            self.sm.pop();
+            self.sm.pop();
+            self.sm.push("");
+        }
+        // --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
         self.emit_op(StackOp::Swap);
         self.sm.swap();

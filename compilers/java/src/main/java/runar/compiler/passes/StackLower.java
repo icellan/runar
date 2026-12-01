@@ -5793,11 +5793,15 @@ public final class StackLower {
 
             bringToTop("_codePart", false);
 
-            emitOp(new PushOp(PushValue.ofHex("6a")));
-            sm.push("");
-            emitOp(new OpcodeOp("OP_CAT"));
-            sm.pop(); sm.pop();
-            sm.push("");
+            // F-0052: the separator only when there is a state section (as
+            // lowerAddOutput, R-010).
+            if (hasStateSection()) {
+                emitOp(new PushOp(PushValue.ofHex("6a")));
+                sm.push("");
+                emitOp(new OpcodeOp("OP_CAT"));
+                sm.pop(); sm.pop();
+                sm.push("");
+            }
 
             emitOp(new SwapOp());
             sm.swap();
@@ -5852,11 +5856,15 @@ public final class StackLower {
             bringToTop(stateBytes, operandConsume(stateBytes, args, idx, lastUses));
             bringToTop("_codePart", false);
 
-            emitOp(new PushOp(PushValue.ofHex("6a")));
-            sm.push("");
-            emitOp(new OpcodeOp("OP_CAT"));
-            sm.pop(); sm.pop();
-            sm.push("");
+            // F-0052: the separator only when there is a state section (as
+            // lowerAddOutput, R-010).
+            if (hasStateSection()) {
+                emitOp(new PushOp(PushValue.ofHex("6a")));
+                sm.push("");
+                emitOp(new OpcodeOp("OP_CAT"));
+                sm.pop(); sm.pop();
+                sm.push("");
+            }
 
             emitOp(new SwapOp());
             sm.swap();

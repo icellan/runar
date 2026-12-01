@@ -4030,14 +4030,17 @@ func (ctx *loweringContext) lowerComputeStateOutputHash(bindingName string, args
 	ctx.bringToTop("_codePart", false)
 	// --- Stack: [..., stateBytes, codePart] ---
 
-	// Append OP_RETURN + stateBytes
-	ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x6a}}})
-	ctx.sm.push("")
-	ctx.emitOp(StackOp{Op: "opcode", Code: "OP_CAT"})
-	ctx.sm.pop()
-	ctx.sm.pop()
-	ctx.sm.push("")
-	// --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+	// Append OP_RETURN + stateBytes. F-0052: the separator only when there
+	// is a state section (as lowerAddOutput, R-010).
+	if ctx.hasStateSection() {
+		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x6a}}})
+		ctx.sm.push("")
+		ctx.emitOp(StackOp{Op: "opcode", Code: "OP_CAT"})
+		ctx.sm.pop()
+		ctx.sm.pop()
+		ctx.sm.push("")
+	}
+	// --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
 	ctx.emitOp(StackOp{Op: "swap"})
 	ctx.sm.swap()
@@ -4121,14 +4124,17 @@ func (ctx *loweringContext) lowerComputeStateOutput(bindingName string, args []s
 	ctx.bringToTop("_codePart", false)
 	// --- Stack: [..., stateBytes, codePart] ---
 
-	// Step 4: Append OP_RETURN + stateBytes
-	ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x6a}}})
-	ctx.sm.push("")
-	ctx.emitOp(StackOp{Op: "opcode", Code: "OP_CAT"})
-	ctx.sm.pop()
-	ctx.sm.pop()
-	ctx.sm.push("")
-	// --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+	// Step 4: Append OP_RETURN + stateBytes. F-0052: the separator only when there
+	// is a state section (as lowerAddOutput, R-010).
+	if ctx.hasStateSection() {
+		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x6a}}})
+		ctx.sm.push("")
+		ctx.emitOp(StackOp{Op: "opcode", Code: "OP_CAT"})
+		ctx.sm.pop()
+		ctx.sm.pop()
+		ctx.sm.push("")
+	}
+	// --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
 	ctx.emitOp(StackOp{Op: "swap"})
 	ctx.sm.swap()

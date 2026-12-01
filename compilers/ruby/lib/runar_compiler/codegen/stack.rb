@@ -5630,9 +5630,12 @@ module RunarCompiler::Codegen
       # Bring _codePart to top (PICK -- never consume)
       bring_to_top("_codePart", false)
 
-      # Append OP_RETURN + stateBytes
-      emit_push_bytes([0x6A].pack("C")); @sm.push("")
-      emit_opcode("OP_CAT"); @sm.pop; @sm.pop; @sm.push("")
+      # Append OP_RETURN + stateBytes. F-0052: the separator only when
+      # there is a state section (as lower_add_output, R-010).
+      if _has_state_section
+        emit_push_bytes([0x6A].pack("C")); @sm.push("")
+        emit_opcode("OP_CAT"); @sm.pop; @sm.pop; @sm.push("")
+      end
 
       emit_op({ op: "swap" }); @sm.swap
       emit_opcode("OP_CAT"); @sm.pop; @sm.pop; @sm.push("")
@@ -5689,9 +5692,12 @@ module RunarCompiler::Codegen
       # Step 3: Bring _codePart to top (PICK -- never consume)
       bring_to_top("_codePart", false)
 
-      # Step 4: Append OP_RETURN + stateBytes
-      emit_push_bytes([0x6A].pack("C")); @sm.push("")
-      emit_opcode("OP_CAT"); @sm.pop; @sm.pop; @sm.push("")
+      # Step 4: Append OP_RETURN + stateBytes. F-0052: the separator only when
+      # there is a state section (as lower_add_output, R-010).
+      if _has_state_section
+        emit_push_bytes([0x6A].pack("C")); @sm.push("")
+        emit_opcode("OP_CAT"); @sm.pop; @sm.pop; @sm.push("")
+      end
       emit_op({ op: "swap" }); @sm.swap
       emit_opcode("OP_CAT"); @sm.pop; @sm.pop; @sm.push("")
 

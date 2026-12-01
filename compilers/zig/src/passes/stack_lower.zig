@@ -5321,12 +5321,16 @@ const LowerCtx = struct {
         try self.bringToTopOperand(args[1], args);
         try self.bringToTop("_codePart", false);
 
-        try self.emitPushData(&stateful_templates.op_return_byte);
-        try self.stack.push(self.allocator, null);
-        try self.emitOp(.op_cat);
-        _ = self.stack.pop();
-        _ = self.stack.pop();
-        try self.stack.push(self.allocator, null);
+        // F-0052: the separator only when there is a state section (as
+        // lowerAddOutput, R-010).
+        if (self.hasStateSection()) {
+            try self.emitPushData(&stateful_templates.op_return_byte);
+            try self.stack.push(self.allocator, null);
+            try self.emitOp(.op_cat);
+            _ = self.stack.pop();
+            _ = self.stack.pop();
+            try self.stack.push(self.allocator, null);
+        }
 
         try self.emitOp(.op_swap);
         const code_part_with_op_return = self.stack.pop();
@@ -5403,12 +5407,16 @@ const LowerCtx = struct {
         _ = self.stack.pop();
 
         try self.bringToTop("_codePart", false);
-        try self.emitPushData(&stateful_templates.op_return_byte);
-        try self.stack.push(self.allocator, null);
-        try self.emitOp(.op_cat);
-        _ = self.stack.pop();
-        _ = self.stack.pop();
-        try self.stack.push(self.allocator, null);
+        // F-0052: the separator only when there is a state section (as
+        // lowerAddOutput, R-010).
+        if (self.hasStateSection()) {
+            try self.emitPushData(&stateful_templates.op_return_byte);
+            try self.stack.push(self.allocator, null);
+            try self.emitOp(.op_cat);
+            _ = self.stack.pop();
+            _ = self.stack.pop();
+            try self.stack.push(self.allocator, null);
+        }
 
         try self.emitSwapTracked();
         try self.emitOp(.op_cat);
