@@ -65,6 +65,36 @@ VERSION=$(grep '"version"' "$ROOT/package.json" | head -1 | sed 's/.*"version": 
 echo "Publishing v$VERSION"
 echo ""
 
+# --- Release checkout (F-0088) ---
+# Everything below builds from this checkout and uploads the result as
+# v$VERSION, so the checkout must BE v$VERSION: HEAD at the commit the tag
+# names, with no uncommitted change to a tracked file. Untracked files are
+# tolerated: the release gates leave scratch output behind (e.g.
+# conformance/sdk-vertical/.tmp/) and the builds below write ignored outputs.
+echo "=== Release checkout ==="
+if [ -n "$DRY_RUN" ]; then
+  echo "[dry-run] require HEAD == v$VERSION^{commit} and no tracked changes  # abort otherwise"
+else
+  if ! tag_commit=$(git -C "$ROOT" rev-parse --verify --quiet "refs/tags/v$VERSION^{commit}"); then
+    echo "Error: tag v$VERSION does not exist; publish only a tagged release." >&2
+    exit 1
+  fi
+  head_commit=$(git -C "$ROOT" rev-parse HEAD)
+  if [ "$head_commit" != "$tag_commit" ]; then
+    echo "Error: HEAD ($head_commit) is not the commit tagged v$VERSION ($tag_commit)." >&2
+    echo "  Check out v$VERSION before publishing it." >&2
+    exit 1
+  fi
+  dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no)
+  if [ -n "$dirty" ]; then
+    echo "Error: the v$VERSION checkout has uncommitted changes to tracked files:" >&2
+    echo "$dirty" >&2
+    exit 1
+  fi
+  echo "  ✓ HEAD is v$VERSION ($tag_commit), no tracked changes"
+fi
+echo ""
+
 # --- Pre-flight checks ---
 # In --dry-run these only report; a missing credential must not stop you from
 # inspecting the plan. In a real publish every one of them is fatal or skips

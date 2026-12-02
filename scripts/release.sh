@@ -6,8 +6,9 @@ set -euo pipefail
 # Full release flow: verify, bump versions, tag the Go modules, push, publish.
 #
 # --- Composition contract with scripts/bump-version.sh -----------------------
-# bump-version.sh OWNS `git add -A`, `git commit` and `git tag v<version>`; see
-# its bump_version() tail. This script must NOT repeat them. It used to, and
+# bump-version.sh OWNS `git add -u` (after refusing a tree with tracked
+# changes, so it stages only its own rewrites), `git commit` and
+# `git tag v<version>`; see its bump_version() tail. This script must NOT repeat them. It used to, and
 # under `set -euo pipefail` the duplicate `git commit` exits 1 ("nothing to
 # commit, working tree clean") and the duplicate `git tag` exits 128 ("tag
 # already exists") — aborting the release *after* the bump was committed and
@@ -138,6 +139,71 @@ gate_toolchains() {
     return 1
   fi
   echo "  ok: toolchains present (${GATE_TOOLCHAINS[*]})"
+}
+
+# --- Gate: release checkout --------------------------------------------------
+# F-0088. What gets tagged and published is HEAD plus the version bump, so HEAD
+# must be exactly what the operator means to release:
+#   * a clean tree (tracked AND untracked: anything untracked would sit next to
+#     the build the gates verify, and used to be swept into the release commit);
+#   * on the release branch (RUNAR_RELEASE_BRANCH, default main);
+#   * identical to its upstream after a fetch. Ahead means unreviewed local
+#     commits ship; behind means `git push` is rejected AFTER bump-version.sh
+#     has already committed and tagged locally (the half-finished release the
+#     composition contract above warns about);
+#   * no v$NEW / Go-module tag yet: bump-version.sh would commit, then die on
+#     `git tag`.
+# Runs first, under --skip-tests too: it is integrity, not a test gate.
+RELEASE_BRANCH="${RUNAR_RELEASE_BRANCH:-main}"
+
+gate_release_checkout() {
+  local new="$1"
+  local dirty branch remote head upstream t
+  if [ -n "$DRY_RUN" ]; then
+    echo "[dry-run] git fetch, then require: clean tree, branch $RELEASE_BRANCH, HEAD == its upstream, no v$new tags  # abort otherwise"
+    return 0
+  fi
+  if ! dirty=$(git -C "$ROOT" status --porcelain); then
+    echo "FAIL: $ROOT is not a git checkout." >&2
+    return 1
+  fi
+  if [ -n "$dirty" ]; then
+    echo "FAIL: the working tree is not clean:" >&2
+    echo "$dirty" >&2
+    echo "      Commit, discard or remove these before releasing." >&2
+    return 1
+  fi
+  branch=$(git -C "$ROOT" symbolic-ref --quiet --short HEAD || true)
+  if [ "$branch" != "$RELEASE_BRANCH" ]; then
+    echo "FAIL: HEAD is on '${branch:-detached HEAD}', not the release branch '$RELEASE_BRANCH'." >&2
+    echo "      (override with RUNAR_RELEASE_BRANCH=<branch>)" >&2
+    return 1
+  fi
+  remote=$(git -C "$ROOT" config "branch.$branch.remote" || true)
+  if [ -z "$remote" ] || ! git -C "$ROOT" rev-parse --verify --quiet '@{upstream}' >/dev/null; then
+    echo "FAIL: branch '$branch' has no upstream; the release would push and tag an unpublished commit." >&2
+    return 1
+  fi
+  if ! git -C "$ROOT" fetch --quiet "$remote"; then
+    echo "FAIL: could not fetch '$remote' to compare HEAD with its upstream." >&2
+    return 1
+  fi
+  head=$(git -C "$ROOT" rev-parse HEAD)
+  upstream=$(git -C "$ROOT" rev-parse '@{upstream}')
+  if [ "$head" != "$upstream" ]; then
+    echo "FAIL: HEAD ($head) is not its upstream ($upstream)." >&2
+    echo "      Pull or push first; release only a commit the upstream already has." >&2
+    return 1
+  fi
+  # A bare `--check` labels its plan with the current, already-released
+  # version, whose tags exist by design; only a real target must be untagged.
+  for t in "v$new" "compilers/go/v$new" "packages/runar-go/v$new"; do
+    if { [ -z "$CHECK" ] || [ "$new" != "$OLD" ]; } && git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$t" >/dev/null; then
+      echo "FAIL: tag $t already exists." >&2
+      return 1
+    fi
+  done
+  echo "  ok: clean $RELEASE_BRANCH at $head, in sync with its upstream, no v$new tags"
 }
 
 # --- Gate: 7-tier golden conformance ----------------------------------------
@@ -310,6 +376,13 @@ cd "$ROOT"
 
 OLD=$(grep '"version"' package.json | head -1 | sed 's/.*"version": "\([^"]*\)".*/\1/')
 
+# F-0088: bump-version.sh strips one leading `v` and tags v<stripped>. Strip it
+# here too, before Step 0, so the tag-exists gate, the Go module tags, the push
+# and the bump all name the same version. Unnormalised, `release.sh v1.2.3`
+# checked for tag `vv1.2.3`, missed an existing `v1.2.3`, and bump-version.sh
+# committed and then died on `git tag`.
+NEW="${NEW#v}"
+
 # --check exists to answer "would a release pass right now?", which needs no
 # target version. Anything else does.
 if [ -z "$NEW" ]; then
@@ -321,6 +394,14 @@ if [ -z "$NEW" ]; then
   fi
 fi
 
+# Plain semver (optional -prerelease / +build), as Cargo.toml and
+# pyproject.toml require. Rejects `vv1.2.3` (still prefixed after the strip).
+if ! printf '%s\n' "$NEW" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+  echo "Error: '$NEW' is not a version (expected e.g. 1.2.3 or 1.2.3-rc.1)." >&2
+  usage >&2
+  exit 1
+fi
+
 echo "=== Release v$NEW (current: v$OLD) ==="
 if [ -n "$DRY_RUN" ]; then
   echo "=== DRY RUN — no command below is executed ==="
@@ -328,6 +409,11 @@ fi
 if [ -n "$CHECK" ]; then
   echo "=== CHECK — gates run for real; nothing is committed, tagged, pushed or published ==="
 fi
+echo ""
+
+# --- Step 0: Release checkout ------------------------------------------------
+echo "--- Step 0: Release checkout ---"
+gate_release_checkout "$NEW"
 echo ""
 
 # --- Step 1: Toolchains ------------------------------------------------------

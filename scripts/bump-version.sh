@@ -432,6 +432,24 @@ bump_version() {
     exit 1
   fi
 
+  # F-0088: the release commit is staged with `git add -u`, i.e. every tracked
+  # file that changed. That equals "exactly the files this function rewrote"
+  # only if nothing tracked was modified or staged beforehand, so refuse such a
+  # tree here, before the first rewrite. Untracked files are allowed: `add -u`
+  # never stages them (this used to be `git add -A`, which committed and tagged
+  # stray .pid logs, scratch dirs and old .gem files along with the release).
+  local dirty
+  if ! dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no); then
+    echo "Error: $ROOT is not a git checkout; cannot commit and tag a release."
+    exit 1
+  fi
+  if [ -n "$dirty" ]; then
+    echo "Error: the working tree has uncommitted changes to tracked files:"
+    echo "$dirty"
+    echo "Commit or discard them first; the release commit must hold only the bump."
+    exit 1
+  fi
+
   echo "Bumping $OLD → $NEW"
   echo ""
 
@@ -607,7 +625,7 @@ bump_version() {
     "$ROOT/packages/runar-sdk/src/__tests__/ordinals-contract.test.ts"
   sed -i '' "s/compiler_version='$OLD'/compiler_version='$NEW'/g" \
     "$ROOT/packages/runar-py/tests/test_ordinals.py"
-  sed -i '' "s/'compilerVersion'\(\s*\)=> '$OLD'/'compilerVersion'\1=> '$NEW'/g" \
+  sed -i '' "s/'compilerVersion'\([[:space:]]*\)=> '$OLD'/'compilerVersion'\1=> '$NEW'/g" \
     "$ROOT/packages/runar-rb/spec/sdk/ordinals_spec.rb"
   echo "  ✓ Ordinals test version expectations (TS / Python / Ruby)"
 
@@ -625,9 +643,10 @@ bump_version() {
 
   # Commit and tag
   echo "Committing and tagging..."
-  git add -A
-  git commit -m "chore: bump all compiler and package versions to $NEW"
-  git tag "v$NEW"
+  # Only the rewrites: the tree was clean of tracked changes on entry (above).
+  git -C "$ROOT" add -u
+  git -C "$ROOT" commit -m "chore: bump all compiler and package versions to $NEW"
+  git -C "$ROOT" tag "v$NEW"
   echo "  ✓ committed and tagged v$NEW"
   echo ""
   echo "Push with:  git push origin main --tags"
