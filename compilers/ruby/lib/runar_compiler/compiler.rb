@@ -1389,8 +1389,15 @@ module RunarCompiler
       d = { "kind" => v.kind }
       d["name"] = v.name unless v.name.nil?
       unless v.raw_value.nil?
-        # raw_value is already JSON-ready (string, number, bool)
-        d["value"] = if v.raw_value.is_a?(String)
+        # raw_value holds JSON text on the source path (anf_lower.rb
+        # JSON.generate) but the decoded JSON value on the IR path (the
+        # loader) and from anf_optimize's make_const_hex / make_ref. A bare
+        # string equals its decoded twin const_string; emit it as-is. F-0091:
+        # re-parsing it turned the ByteString hex "3030" into the Integer
+        # 3030 and "1e10" into a Float in the artifact's anf.
+        d["value"] = if v.raw_value.is_a?(String) && v.raw_value == v.const_string
+                       v.raw_value
+                     elsif v.raw_value.is_a?(String)
                        begin
                          JSON.parse(v.raw_value)
                        rescue JSON::ParserError
