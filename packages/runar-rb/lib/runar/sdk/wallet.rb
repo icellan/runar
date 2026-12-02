@@ -25,6 +25,7 @@ require 'uri'
 require 'digest'
 require_relative 'types'
 require_relative 'provider'
+require_relative 'gorillapool_provider'
 require_relative 'signer'
 require_relative 'deployment'
 require_relative 'bip143'
@@ -176,7 +177,19 @@ module Runar
         raw = @tx_cache[txid]
         raise "WalletProvider: transaction #{txid} not found in cache" unless raw
 
-        TransactionData.new(txid: txid, version: 1, raw: raw)
+        # F-0081: this used to return TransactionData.new(txid:, version: 1, raw:)
+        # without parsing the hex, so every tx had no inputs and no outputs.
+        # Decode it as the other Ruby providers do, and refuse hex that is not
+        # a whole transaction (matches TS WalletProvider.getTransaction).
+        unless raw.is_a?(String) && raw.match?(/\A(?:[0-9a-fA-F]{2})+\z/)
+          raise "WalletProvider: cached hex for #{txid} is not an even-length hex string"
+        end
+
+        begin
+          GorillaPoolProvider.decode_raw_tx(txid, [raw].pack('H*'))
+        rescue StandardError => e
+          raise "WalletProvider: cached hex for #{txid} did not parse as a transaction: #{e.message}"
+        end
       end
 
       def get_raw_transaction(txid)
