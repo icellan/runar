@@ -230,7 +230,7 @@ describe('CompanionVerifier', () => {
       expect(r.success).toBe(true);
     });
 
-    it('a companion attested by the second allowlisted attestor', () => {
+    it('a companion naming the second allowlisted attestor', () => {
       const r = verify(makeVerifier(), buildParentTx(tokenFullScript(ATTESTOR2)));
       expect(r.success).toBe(true);
     });
@@ -296,4 +296,52 @@ describe('CompanionVerifier', () => {
       expect(r.success).toBe(false);
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// F-0068 (CL-BUG-264 + CX-DOC-022): the documented trust model must match
+// what the verifier establishes.
+//
+// AttributedToken's `attestor` is an unconstrained constructor argument and
+// only `revoke` checks a signature against it, so anyone can deploy a
+// genuine-template token naming a public allowlisted key, with any amount and
+// status 1 (the 'accepts a valid companion' test above builds exactly such a
+// token from CHARLIE's PUBLIC key alone). Step 6a therefore proves allowlist
+// membership of the ENCODED key, not that the attestor authorised issuance.
+//
+// What this proves: the example's sources and the pattern doc no longer claim
+// issuance authorisation / counterfeit-proofing / a "tested" pattern, and
+// each states the limit explicitly.
+// What this does NOT prove: any on-chain issuance binding. That property does
+// not exist in this example; closing it needs a genesis-binding design.
+// ---------------------------------------------------------------------------
+
+describe('documented trust model (F-0068)', () => {
+  const repoRoot = join(__dirname, '..', '..', '..');
+  // Strip JSDoc / line-comment leaders so a phrase wrapped across comment
+  // lines still matches, then collapse whitespace.
+  const norm = (s: string) => s.replace(/\n\s*(\*(?!\/)|\/\/)/g, ' ').replace(/\s+/g, ' ');
+  const files: Record<string, string> = {
+    'AttributedToken.runar.ts': norm(tokenSource),
+    'CompanionVerifier.runar.ts': norm(verifierSource),
+    'docs/cross-covenant-pattern.md': norm(readFileSync(join(repoRoot, 'docs', 'cross-covenant-pattern.md'), 'utf8')),
+  };
+
+  const OVERCLAIMS: RegExp[] = [
+    /who attested\/minted this token/i,
+    /defeats attribute-planting counterfeits/i,
+    /indivisible provenance/i,
+    /hand-written, tested pattern/i,
+  ];
+
+  for (const [name, text] of Object.entries(files)) {
+    it(`${name} does not claim issuance authorisation or execution coverage it lacks`, () => {
+      const hits = OVERCLAIMS.filter((re) => re.test(text)).map(String);
+      expect(hits).toEqual([]);
+    });
+
+    it(`${name} states that the attestor check is not authenticated issuance`, () => {
+      expect(/not authenticated issuance/i.test(text), `${name} lacks the explicit limit statement`).toBe(true);
+    });
+  }
 });

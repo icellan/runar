@@ -103,6 +103,19 @@ slot-excised *template* hash instead of an exact script hash — see the
 the parent tx binds a specific UTXO, not just a script shape, and
 per-instance attribute values survive the identity check.
 
+What the attribute check proves is narrower than "attested". The verifier
+checks that the companion runs the expected template and that the attestor key
+encoded in it is on an allowlist. That is not authenticated issuance:
+`AttributedToken` takes `attestor` as a plain constructor argument and checks
+its signature only in `revoke`, so anyone can deploy a genuine-template token
+naming a public allowlisted key, with any amount and status 1, and the
+verifier accepts it. Treat the encoded key as a revocation key, not as proof
+that the attestor minted or approved the token. Binding issuance to the
+attestor needs an extra check (for example, walking back to a genesis output
+the attestor signed), which the example does not have. The example is also
+exercised only under the interpreter: its compiled script is never executed
+(see `docs/testing-guide.md`, "UNCOVERED").
+
 ## Use in BSV-EVM
 
 The bridge covenant uses this pattern to read the state covenant's latest
@@ -147,7 +160,7 @@ witness-bridge pattern above, packaged.
 > parsing the authenticated current transaction, selecting the input, fetching
 > and hashing its parent tx, matching the outpoint txid, bounds-checking vout
 > and extracting that output's script — a v2-sized change, and one this repo
-> already ships as a hand-written, tested pattern in `companion-verifier`.
+> already ships as a hand-written pattern in `companion-verifier` (interpreter-tested only).
 > Renaming the symbol at v1 would break every downstream caller and every
 > surface parser without changing the emitted script by one byte.
 

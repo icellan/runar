@@ -29,20 +29,20 @@ import type { PubKey, Sig, ByteString, Sha256 } from 'runar-lang';
  *  4. STRUCTURAL WALK -- deterministic parse of the parent's bytes (bounded
  *     multi-input skip, 1..3 inputs) to output 0's locking script.
  *  5. TEMPLATE IDENTITY -- hash256 of that script with the attribute slots
- *     EXCISED must equal the known template hash. This proves the companion
- *     IS an instance of the expected contract and defeats attribute-planting
- *     counterfeits.
+ *     EXCISED must equal the known template hash: the companion runs the
+ *     expected contract's code, so a hand-built look-alike script fails.
  *  6. ATTRIBUTE EXTRACTION + PREDICATE -- substr the fixed-width slots; apply
- *     the predicate (here: allowlist membership + category equality + state
- *     threshold; any predicate over the extracted bytes works).
+ *     the predicate (here: allowlist membership of the ENCODED attestor key +
+ *     category equality + state threshold; any byte predicate works).
  *  7. OUTPUT BINDING -- hash256(expectedOutputs) === hashOutputs(preimage), so
  *     ALL covenants in the tx agree on one output set (terminal form).
  *
- * SECURITY NOTE on excised slots: the template hash is a SHAPE commitment.
- * Every excised slot is attacker-controlled bytes until the covenant
- * value-checks it -- which is why step 6 checks BOTH slots (allowlist for
- * the attestor, exact OP_N compare for the category). Never excise a slot
- * you do not also value-check.
+ * NOT AUTHENTICATED ISSUANCE: step 6a proves only that the attestor key baked
+ * into the companion is on the allowlist. AttributedToken takes `attestor` as
+ * a plain constructor argument and checks its signature only in `revoke`, so
+ * anyone can deploy a genuine-template token naming a public allowlisted key,
+ * with any amount and status 1, and it passes. The template hash is a SHAPE
+ * commitment: excised slots are attacker bytes; value-check every one (6a, 6b).
  *
  * SIGN-BYTE DISCIPLINE: every bin2num on parsed bytes is padded with a
  * trailing zero byte (`cat(bytes, PAD00)`) so values whose top bit is set can

@@ -23,7 +23,16 @@ import type { PubKey, Sig, ByteString } from 'runar-lang';
  *    precisely so both become constructorSlots a downstream verifier can
  *    extract. This is the load-bearing rule of the whole pattern.
  *  - **Amount is divisible; attribution is not.** `split` conserves `amount`
- *    across children; the attribute slots are indivisible provenance.
+ *    across children; the attribute slots are inherited unchanged.
+ *
+ * NOT AUTHENTICATED ISSUANCE: the attribute slots are whatever the deployer
+ * passed to the constructor. Nothing requires the attestor's signature at
+ * mint, so anyone can deploy this exact template naming any public key as
+ * `attestor`, with any amount and status 1. The `attestor` slot is a
+ * revocation key (it authorises `revoke`), not proof that the attestor issued
+ * or approved the token. A verifier that allowlist-matches it (see
+ * CompanionVerifier) learns which key is encoded, nothing more; binding
+ * issuance to the attestor would need a genesis check this example lacks.
  *
  * ATTRIBUTE SLOT ENCODING (fixed-layout template requirement):
  *  - `attestor` is a 33-byte pubkey push -- a fixed-width 33-byte slot.
@@ -49,9 +58,10 @@ class AttributedToken extends StatefulSmartContract {
   /** Lifecycle status: 1 = Active, 3 = Retired, 4 = Revoked. Mutable. */
   status: bigint;
 
-  /** ATTRIBUTE SLOT #1: who attested/minted this token. Readonly, baked into
-   *  the code part -- the field a downstream CompanionVerifier extracts and
-   *  checks against its allowlist. */
+  /** ATTRIBUTE SLOT #1: the attestor's revocation key, as chosen by the
+   *  deployer (NOT evidence that this key minted or approved the token).
+   *  Readonly, baked into the code part -- the field a downstream
+   *  CompanionVerifier extracts and checks against its allowlist. */
   readonly attestor: PubKey;
   /** ATTRIBUTE SLOT #2: category enum (1..16 ONLY -- see encoding note above).
    *  Readonly, baked as a single OP_N opcode byte. */
