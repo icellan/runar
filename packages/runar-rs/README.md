@@ -1011,8 +1011,8 @@ Derived from `map_type_to_rust` in `src/sdk/codegen.rs`:
 |-----------------------------------------------------------------------------------------|---------------------|-------------------------|
 | `bigint`                                                                                | `BigInt`            | `SdkValue::BigInt(_)`   |
 | `boolean`                                                                               | `bool`              | `SdkValue::Bool(_)`     |
-| `Sig`, `PubKey`                                                                         | `String` (elided)   | `SdkValue::Auto`        |
-| `ByteString`, `Addr`, `Ripemd160`, `Sha256`, `Point`, `SigHashPreimage`                 | `String` (hex)      | `SdkValue::Bytes(_)`    |
+| `Sig`                                                                                   | `String` (elided from method signatures) | `SdkValue::Auto`        |
+| `PubKey`, `ByteString`, `Addr`, `Ripemd160`, `Sha256`, `Point`, `SigHashPreimage`       | `String` (hex)      | `SdkValue::Bytes(_)`    |
 | anything else                                                                           | `SdkValue`          | passed through verbatim |
 
 Method names that would shadow the wrapper's own surface (`connect`,

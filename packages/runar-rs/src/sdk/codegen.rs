@@ -25,7 +25,11 @@ fn map_type_to_rust(abi_type: &str) -> &'static str {
 /// Build the Rust expression to convert a typed param into SdkValue.
 fn rust_sdk_value_expr(abi_type: &str, var_name: &str) -> String {
     match abi_type {
-        "Sig" | "PubKey" => "SdkValue::Auto".to_string(),
+        // F-0062: a PubKey is a caller value (owner, recipient, ...) and is
+        // passed through as bytes, as the TS reference generator does. `Auto`
+        // would make `RunarContract::new` panic in a constructor and make
+        // `prepare_call` substitute the signer's key in a method.
+        "Sig" => "SdkValue::Auto".to_string(),
         "bigint" => format!("SdkValue::BigInt({})", var_name),
         "boolean" => format!("SdkValue::Bool({})", var_name),
         _ => format!("SdkValue::Bytes({})", var_name),
@@ -1106,6 +1110,7 @@ mod tests {
         assert_eq!(rust_sdk_value_expr("bigint", "count"), "SdkValue::BigInt(count)");
         assert_eq!(rust_sdk_value_expr("boolean", "flag"), "SdkValue::Bool(flag)");
         assert_eq!(rust_sdk_value_expr("Sig", "sig"), "SdkValue::Auto");
+        assert_eq!(rust_sdk_value_expr("PubKey", "pk"), "SdkValue::Bytes(pk)");
         assert_eq!(
             rust_sdk_value_expr("ByteString", "data"),
             "SdkValue::Bytes(data)"
