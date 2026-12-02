@@ -161,6 +161,15 @@ or `WalletProvider<W>` (Section 12), and `MockSigner` → `LocalSigner` or
 regtest node lives in
 [`integration/rust/tests/counter.rs`](../../integration/rust/tests/counter.rs).
 
+`RPCProvider` transport rules: an `https://` node URL goes over TLS with
+certificate and hostname verification (ureq + rustls, webpki roots, no
+redirects). A plain `http://` URL (or a scheme-less `host:port`) may carry the
+RPC user and password only to a loopback host: `localhost`, `127.0.0.0/8` or
+`[::1]`. Any other `http://` URL with credentials is refused before a socket
+opens, as is a URL with `user:pass@` in it. There is no opt-in. This is a
+breaking change: to reach a remote node, put TLS in front of it or tunnel its
+RPC port to localhost.
+
 ---
 
 ## 3. Core Concepts
