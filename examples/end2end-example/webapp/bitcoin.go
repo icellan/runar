@@ -59,6 +59,12 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// Error makes a node's JSON-RPC error object an error value. rpcCall wraps it,
+// so errors.As(err, new(*rpcError)) tells a caller the node received the
+// request and answered it, as opposed to a transport failure or an unreadable
+// reply, where the request's effect is unknown (F-0100).
+func (e *rpcError) Error() string { return fmt.Sprintf("%s (code %d)", e.Message, e.Code) }
+
 func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 	if params == nil {
 		params = []interface{}{}
@@ -82,17 +88,28 @@ func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 	defer resp.Body.Close()
 
 	respBody, _ := io.ReadAll(resp.Body)
+	var rpcResp rpcResponse
+	jsonErr := json.Unmarshal(respBody, &rpcResp)
 	if resp.StatusCode != 200 {
+		// bitcoind sends RPC errors as HTTP 500 (404 for an unknown method,
+		// 400 for a bad request) with a JSON error body. Keep that error object
+		// typed: it means the node answered. Any other status (a gateway's
+		// 502/504, say) is not taken as the node's answer even if its body
+		// looks like one.
+		bitcoindStatus := resp.StatusCode == http.StatusInternalServerError ||
+			resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadRequest
+		if bitcoindStatus && jsonErr == nil && rpcResp.Error != nil {
+			return nil, fmt.Errorf("RPC %s HTTP %d: %w", method, resp.StatusCode, rpcResp.Error)
+		}
 		return nil, fmt.Errorf("RPC %s HTTP %d: %s", method, resp.StatusCode, string(respBody))
 	}
 
-	var rpcResp rpcResponse
-	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
-		return nil, fmt.Errorf("RPC %s: bad JSON: %w", method, err)
+	if jsonErr != nil {
+		return nil, fmt.Errorf("RPC %s: bad JSON: %w", method, jsonErr)
 	}
 
 	if rpcResp.Error != nil {
-		return nil, fmt.Errorf("RPC %s: %s", method, rpcResp.Error.Message)
+		return nil, fmt.Errorf("RPC %s: %w", method, rpcResp.Error)
 	}
 
 	return rpcResp.Result, nil
@@ -252,7 +269,9 @@ func broadcastTx(txHex string) (string, error) {
 		return "", err
 	}
 	var txid string
-	json.Unmarshal(result, &txid)
+	if err := json.Unmarshal(result, &txid); err != nil || txid == "" {
+		return "", fmt.Errorf("sendrawtransaction: unreadable txid in reply %s", string(result))
+	}
 	return txid, nil
 }
 

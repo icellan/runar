@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/icellan/runar/compilers/go/ir"
 )
 
@@ -67,6 +68,14 @@ type GameState struct {
 	LockingScript string `json:"-"`
 	ContractTxid  string `json:"contractTxid"`
 	ContractVout  uint32 `json:"-"`
+
+	// pendingFundingTx is the signed funding tx of this round when its
+	// broadcast got no answer from the node (F-0100): it may be in the
+	// mempool, paying into a script only this game's keys can spend. While it
+	// is set the bets are frozen and a retry only ever reconciles or resends
+	// these exact bytes; rebuilding could orphan a contract the app has no
+	// record of. Empty otherwise.
+	pendingFundingTx string
 
 	AlicePubKey string `json:"alicePubKey"`
 	BobPubKey   string `json:"bobPubKey"`
@@ -357,9 +366,19 @@ func handleBet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// F-0100: both bets are set in "betting" only after deployContract failed
+	// for this round. When nothing reached the node, no contract can exist and
+	// the round's bets start over from this request. When a funding tx may
+	// have been broadcast, the bets are frozen: a request restating a recorded
+	// bet retries the deploy, any other is refused below as "already bet".
+	if game.AliceBet != "" && game.BobBet != "" && game.pendingFundingTx == "" {
+		game.AliceBet, game.BobBet = "", ""
+	}
+	retry := game.pendingFundingTx != ""
+
 	switch req.Player {
 	case "alice":
-		if game.AliceBet != "" {
+		if game.AliceBet != "" && !(retry && game.AliceBet == req.Choice) {
 			jsonError(w, "alice already bet", 400)
 			return
 		}
@@ -372,7 +391,7 @@ func handleBet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "bob":
-		if game.BobBet != "" {
+		if game.BobBet != "" && !(retry && game.BobBet == req.Choice) {
 			jsonError(w, "bob already bet", 400)
 			return
 		}
@@ -451,25 +470,34 @@ func settleRound(game *GameState, price int64) (txHex, winner, winnerP2PKH strin
 
 // deployContract builds and broadcasts the contract funding tx for ONE
 // visitor's game (R-152: it used to reach for the package-level singleton).
+//
+// F-0100: a failure before the node accepted the tx leaves the game in
+// "betting" with both bets set; handleBet then lets the visitor retry. A
+// retry after an unknown broadcast outcome reuses pendingFundingTx instead of
+// compiling and building again.
 func deployContract(game *GameState) error {
-	scriptHex, err := gameLockingScript(game)
-	if err != nil {
-		return fmt.Errorf("compile: %w", err)
-	}
-	game.LockingScript = scriptHex
-
 	aliceContrib := uint64(contractSats / 2)
 	bobContrib := uint64(contractSats) - aliceContrib
 
-	txHex, err := buildFundingTx(game.Alice, game.Bob, game.AliceUTXO, game.BobUTXO, scriptHex, contractSats)
-	if err != nil {
-		return fmt.Errorf("build funding tx: %w", err)
+	txHex := game.pendingFundingTx
+	if txHex == "" {
+		scriptHex, err := gameLockingScript(game)
+		if err != nil {
+			return fmt.Errorf("compile: %w", err)
+		}
+		game.LockingScript = scriptHex
+
+		txHex, err = buildFundingTx(game.Alice, game.Bob, game.AliceUTXO, game.BobUTXO, scriptHex, contractSats)
+		if err != nil {
+			return fmt.Errorf("build funding tx: %w", err)
+		}
 	}
 
-	txid, err := broadcastTx(txHex)
+	txid, err := sendFundingTx(game, txHex)
 	if err != nil {
-		return fmt.Errorf("broadcast funding tx: %w", err)
+		return err
 	}
+	game.pendingFundingTx = ""
 
 	// F-0099: record the contract the moment the node accepts the funding tx.
 	// From here the coins sit in a script only this game's keys can spend, so
@@ -512,6 +540,76 @@ func deployContract(game *GameState) error {
 	}
 
 	return nil
+}
+
+// sendFundingTx gets txHex into the node's mempool and returns its txid.
+//
+// It tells apart the two ways a broadcast can fail (F-0100):
+//   - nothing sent: the node answered the send with a JSON-RPC error object AND
+//     answered a lookup of the tx's txid with "not found" (-5). Only that pair
+//     proves no contract exists, so only then may the caller build again. An
+//     error object alone does not: a node or a gateway in front of it can
+//     accept the tx and still reply with an error.
+//   - outcome unknown: anything else (transport error, lost or unreadable
+//     reply, a lookup that fails any other way). The tx may be in the mempool,
+//     so the exact bytes are kept in game.pendingFundingTx and every later
+//     attempt first asks the node for that txid and otherwise resends the same
+//     bytes. Once pending, a node refusal does not clear it either: the node
+//     may be refusing because it already has the tx (or a block does).
+//
+// Whenever the node has the txid, the tx is adopted as sent.
+func sendFundingTx(game *GameState, txHex string) (string, error) {
+	tx, err := transaction.NewTransactionFromHex(txHex)
+	if err != nil {
+		return "", fmt.Errorf("parse funding tx: %w", err)
+	}
+	localTxid := tx.TxID().String()
+
+	if game.pendingFundingTx != "" && nodeHasTx(localTxid) == txKnown {
+		return localTxid, nil
+	}
+
+	txid, err := broadcastTx(txHex)
+	if err == nil {
+		return txid, nil
+	}
+	var nodeErr *rpcError
+	if game.pendingFundingTx == "" && errors.As(err, &nodeErr) {
+		switch nodeHasTx(localTxid) {
+		case txKnown:
+			return localTxid, nil
+		case txNotFound:
+			return "", fmt.Errorf("broadcast funding tx (refused by the node, nothing sent; bet again to retry): %w", err)
+		}
+	}
+	game.pendingFundingTx = txHex
+	return "", fmt.Errorf("broadcast funding tx (outcome unknown; bet the same choice again to retry the same transaction): %w", err)
+}
+
+type txLookup int
+
+const (
+	txUnknown txLookup = iota
+	txKnown
+	txNotFound
+)
+
+// rpcNoSuchTx is bitcoind's RPC_INVALID_ADDRESS_OR_KEY, which
+// getrawtransaction returns for "No such mempool or blockchain transaction".
+const rpcNoSuchTx = -5
+
+// nodeHasTx asks the node whether it holds txid. Only a node answer counts:
+// a typed -5 error is txNotFound, any other failure is txUnknown.
+func nodeHasTx(txid string) txLookup {
+	_, err := rpcCall("getrawtransaction", txid, true)
+	if err == nil {
+		return txKnown
+	}
+	var nodeErr *rpcError
+	if errors.As(err, &nodeErr) && nodeErr.Code == rpcNoSuchTx {
+		return txNotFound
+	}
+	return txUnknown
 }
 
 func handleReveal(w http.ResponseWriter, r *http.Request) {
