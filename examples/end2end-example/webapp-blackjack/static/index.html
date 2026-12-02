@@ -756,6 +756,7 @@
   </template>
 </div>
 
+<script src="/static/deal-order.js"></script>
 <script>
 function blackjack() {
   return {
@@ -924,23 +925,13 @@ function blackjack() {
         pass: chainMatch
       });
 
-      const cardsDealt = [];
-      if (deckOrder && a.players) {
-        let pos = 0;
-        for (const p of a.players) {
-          if (p.hand) {
-            for (const c of p.hand) cardsDealt.push({ pos: pos++, expected: deckOrder[cardsDealt.length], actual: c, who: p.name });
-          }
-        }
-        if (a.dealerHand) {
-          for (const c of a.dealerHand) cardsDealt.push({ pos: pos++, expected: deckOrder[cardsDealt.length], actual: c, who: 'Dealer' });
-        }
-      }
+      // F-0077: walk the deck in the server's deal order (static/deal-order.js).
+      const cardsDealt = dealtCardChecks(a);
 
       const dealOk = cardsDealt.length > 0 && cardsDealt.every(d => d.expected && d.actual && d.expected.rank === d.actual.rank && d.expected.suit === d.actual.suit);
       const dealDetail = cardsDealt.map(d => {
         const ok = d.expected && d.actual && d.expected.rank === d.actual.rank && d.expected.suit === d.actual.suit;
-        return (ok ? 'OK' : 'MISMATCH') + '  deck[' + d.pos + '] = ' + d.expected.rank + ':' + d.expected.suit + '  ->  ' + d.who;
+        return (ok ? 'OK' : 'MISMATCH') + '  deck[' + d.pos + '] = ' + (d.expected ? d.expected.rank + ':' + d.expected.suit : 'none') + '  ->  ' + d.who;
       }).join('\n');
 
       steps.push({
