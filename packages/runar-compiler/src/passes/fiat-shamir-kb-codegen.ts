@@ -302,7 +302,7 @@ export class FiatShamirState {
 
     // Assert _fs_pow_check == 0
     t.pushInt('_fs_pow_zero', 0n);
-    t.rawBlock(['_fs_pow_check', '_fs_pow_zero'], '', (e) => {
+    t.rawBlock(['_fs_pow_check', '_fs_pow_zero'], null, (e) => {
       e({ op: 'opcode', code: 'OP_NUMEQUAL' });
       e({ op: 'opcode', code: 'OP_VERIFY' });
     });
