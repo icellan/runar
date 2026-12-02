@@ -106,7 +106,9 @@ type GameState struct {
 
 	Contracts  []ContractState `json:"-"`
 	PlayerWallets []*Wallet    `json:"-"`
-	PlayerUTXOs   []*UTXO      `json:"-"`
+	// PlayerUTXOs[i] is every UTXO seat i holds (funding change and settle
+	// payouts); the seat's balance is their sum (F-0076).
+	PlayerUTXOs   [][]*UTXO    `json:"-"`
 	HouseUTXOs    []*UTXO      `json:"-"`
 
 	Log       []LogEntry  `json:"log"`
@@ -304,7 +306,7 @@ func handleNewGame(w http.ResponseWriter, r *http.Request) {
 	game.Log = append(game.Log, LogEntry{Message: "House funded: 1,000,000 sats", Txid: houseTxid, Type: "fund"})
 
 	game.PlayerWallets = make([]*Wallet, req.NumPlayers)
-	game.PlayerUTXOs = make([]*UTXO, req.NumPlayers)
+	game.PlayerUTXOs = make([][]*UTXO, req.NumPlayers)
 	game.Players = make([]PlayerSeat, req.NumPlayers)
 
 	for i := 0; i < req.NumPlayers; i++ {
@@ -355,7 +357,7 @@ func handleNewGame(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, fmt.Sprintf("find player %d utxo: %v", i+1, err), 500)
 			return
 		}
-		game.PlayerUTXOs[i] = utxo
+		game.PlayerUTXOs[i] = []*UTXO{utxo}
 		game.PlayerWallets[i].Balance = int64(utxo.Satoshis)
 		game.Players[i].Balance = game.PlayerWallets[i].Balance
 	}
@@ -451,13 +453,14 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 	baseThreshold := int64(game.Round * 1000)
 
 	for i := 0; i < game.NumPlayers; i++ {
-		if game.PlayerUTXOs[i] == nil || len(game.HouseUTXOs) == 0 {
+		fund, rest := takeFundingUTXO(game.PlayerUTXOs[i], betSats)
+		if fund == nil || len(game.HouseUTXOs) == 0 {
 			jsonError(w, fmt.Sprintf("no UTXO for player %d or house", i+1), 500)
 			return
 		}
 
 		cs, newPlayerUTXO, newHouseUTXO, err := deployPlayerContract(
-			game.PlayerWallets[i], game.PlayerUTXOs[i],
+			game.PlayerWallets[i], fund,
 			game.House, game.HouseUTXOs[0],
 			game.OracleKeys.N, baseThreshold+int64(i),
 		)
@@ -469,13 +472,13 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 		cs.PlayerIndex = i
 		game.Contracts[i] = *cs
 
+		// F-0076: the funding input is spent; the seat keeps its other UTXOs
+		// plus the change (if any), and its balance is what it now holds.
 		if newPlayerUTXO != nil {
-			game.PlayerUTXOs[i] = newPlayerUTXO
-			game.PlayerWallets[i].Balance = int64(newPlayerUTXO.Satoshis)
-		} else {
-			game.PlayerUTXOs[i] = nil
-			game.PlayerWallets[i].Balance -= betSats
+			rest = append(rest, newPlayerUTXO)
 		}
+		game.PlayerUTXOs[i] = rest
+		game.PlayerWallets[i].Balance = sumUTXOs(rest)
 		game.Players[i].Balance = game.PlayerWallets[i].Balance
 		game.Players[i].ContractTxid = cs.ContractTxid
 
@@ -535,6 +538,33 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 	})
 
 	jsonResponse(w, stateResponse(game))
+}
+
+// takeFundingUTXO picks the largest UTXO covering stake (so the change stays
+// above dust as long as possible) and returns it with the remaining UTXOs. It
+// returns nil when no single UTXO covers the stake.
+func takeFundingUTXO(utxos []*UTXO, stake uint64) (*UTXO, []*UTXO) {
+	best := -1
+	for i, u := range utxos {
+		if u.Satoshis >= stake && (best < 0 || u.Satoshis > utxos[best].Satoshis) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return nil, utxos
+	}
+	rest := make([]*UTXO, 0, len(utxos)-1)
+	rest = append(rest, utxos[:best]...)
+	rest = append(rest, utxos[best+1:]...)
+	return utxos[best], rest
+}
+
+func sumUTXOs(utxos []*UTXO) int64 {
+	var total int64
+	for _, u := range utxos {
+		total += int64(u.Satoshis)
+	}
+	return total
 }
 
 // R-152: see stateResponse.
@@ -805,12 +835,10 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 		if game.Players[i].SettleTxid != "" {
 			utxos, _ := findAllUTXOs(game.Players[i].SettleTxid, game.PlayerWallets[i].P2PKH)
 			if len(utxos) > 0 {
-				game.PlayerUTXOs[i] = utxos[0]
-				game.PlayerWallets[i].Balance = int64(utxos[0].Satoshis)
-				if game.PlayerUTXOs[i] != nil && game.Players[i].Outcome == "push" {
-					old := game.PlayerUTXOs[i]
-					game.PlayerWallets[i].Balance = int64(old.Satoshis)
-				}
+				// F-0076: the payout joins the seat's holdings. It used to
+				// replace them, orphaning the funding change UTXO.
+				game.PlayerUTXOs[i] = append(game.PlayerUTXOs[i], utxos...)
+				game.PlayerWallets[i].Balance = sumUTXOs(game.PlayerUTXOs[i])
 				game.Players[i].Balance = game.PlayerWallets[i].Balance
 			}
 

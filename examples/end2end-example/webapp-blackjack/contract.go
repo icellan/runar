@@ -98,7 +98,7 @@ func deployPlayerContract(player *Wallet, playerUTXO *UTXO, house *Wallet, house
 		return nil, nil, nil, fmt.Errorf("compile: %w", err)
 	}
 
-	txHex, err := buildDualFundingTx(player, house, playerUTXO, houseUTXO, scriptHex, contractSats)
+	txHex, err := buildDualFundingTx(player, house, playerUTXO, houseUTXO, scriptHex, betSats, houseSats)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("build funding tx: %w", err)
 	}

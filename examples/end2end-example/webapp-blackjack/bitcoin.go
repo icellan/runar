@@ -293,7 +293,19 @@ func buildFundingTx(funder *Wallet, funderUTXO *UTXO, lockingScriptHex string, c
 	return tx.String(), nil
 }
 
-func buildDualFundingTx(player, house *Wallet, playerUTXO, houseUTXO *UTXO, lockingScriptHex string, contractSats uint64) (string, error) {
+// buildDualFundingTx locks playerStake + houseStake in the contract and returns
+// each party's change from its OWN input: the player gets playerUTXO minus
+// playerStake, the house gets houseUTXO minus houseStake (F-0076: the change
+// used to be pooled and split 50/50, paying house funds to the player). Like
+// buildFundingTx it pays no fee. A change amount at or below dust is dropped.
+func buildDualFundingTx(player, house *Wallet, playerUTXO, houseUTXO *UTXO, lockingScriptHex string, playerStake, houseStake uint64) (string, error) {
+	if playerUTXO.Satoshis < playerStake {
+		return "", fmt.Errorf("player input %d sats is below the player stake %d", playerUTXO.Satoshis, playerStake)
+	}
+	if houseUTXO.Satoshis < houseStake {
+		return "", fmt.Errorf("house input %d sats is below the house stake %d", houseUTXO.Satoshis, houseStake)
+	}
+
 	tx := transaction.NewTransaction()
 
 	playerUnlocker, err := p2pkh.Unlock(player.PrivKey, nil)
@@ -317,20 +329,18 @@ func buildDualFundingTx(player, house *Wallet, playerUTXO, houseUTXO *UTXO, lock
 		return "", fmt.Errorf("parse lock script: %w", err)
 	}
 	tx.AddOutput(&transaction.TransactionOutput{
-		Satoshis:      contractSats,
+		Satoshis:      playerStake + houseStake,
 		LockingScript: lockScript,
 	})
 
-	changeSats := playerUTXO.Satoshis + houseUTXO.Satoshis - contractSats
-	if changeSats > 546 {
-		playerChange := changeSats / 2
-		houseChange := changeSats - playerChange
-
+	if playerChange := playerUTXO.Satoshis - playerStake; playerChange > 546 {
 		playerChangeScript, _ := script.NewFromHex(player.P2PKH)
 		tx.AddOutput(&transaction.TransactionOutput{
 			Satoshis:      playerChange,
 			LockingScript: playerChangeScript,
 		})
+	}
+	if houseChange := houseUTXO.Satoshis - houseStake; houseChange > 546 {
 		houseChangeScript, _ := script.NewFromHex(house.P2PKH)
 		tx.AddOutput(&transaction.TransactionOutput{
 			Satoshis:      houseChange,
