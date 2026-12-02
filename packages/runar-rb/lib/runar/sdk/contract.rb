@@ -939,6 +939,9 @@ module Runar
 
         # D25: the ALL|FORKID digest when the covenant mode differs.
         sighash = user_sig_digest(final_preimage, signed_tx, contract_utxo, code_sep_idx, method_name)
+        if (final_preimage.nil? || final_preimage.empty?) && !sig_indices.empty?
+          sighash = no_covenant_user_sig_digest(method_name, signed_tx, contract_utxo, code_sep_idx, parent_stateful)
+        end
 
         prepared = build_prepared_call(
           sighash, final_preimage, signed_tx,
@@ -1407,6 +1410,106 @@ module Runar
         )
       end
 
+      # F-0083/F1: may public method +method_index+ execute an OP_CODESEPARATOR
+      # of +script_hex+? False only when every separator provably sits inside
+      # ANOTHER public method's dispatch branch (OP_DUP <k> OP_NUMEQUAL OP_IF
+      # OP_DROP .. OP_ELSE for k < n-1, <n-1> OP_NUMEQUALVERIFY .. OP_ENDIF for
+      # the last). Separators outside every branch (e.g. a prologue), a
+      # single-method script, a malformed push or an unrecognised dispatch shape
+      # all answer true, so the caller fails closed.
+      def method_may_execute_code_separator?(script_hex, num_public, method_index)
+        return true unless script_hex.length.even? && script_hex.match?(/\A\h*\z/)
+
+        b = [script_hex].pack('H*').bytes
+        ops = []
+        i = 0
+        while i < b.length
+          o = b[i]
+          hdr = 1
+          n = 0
+          if o.between?(0x01, 0x4b)
+            n = o
+          elsif o == 0x4c && i + 1 < b.length
+            hdr = 2
+            n = b[i + 1]
+          elsif o == 0x4d && i + 2 < b.length
+            hdr = 3
+            n = b[i + 1] | (b[i + 2] << 8)
+          elsif o == 0x4e && i + 4 < b.length
+            hdr = 5
+            n = b[i + 1] | (b[i + 2] << 8) | (b[i + 3] << 16) | (b[i + 4] << 24)
+          elsif [0x4c, 0x4d, 0x4e, 0x65, 0x66].include?(o) # truncated push / OP_VERIF / OP_VERNOTIF
+            return true
+          end
+          e = i + hdr + n
+          return true if e > b.length
+
+          ops << [o, i, e]
+          i = e
+        end
+        seps = ops.each_index.select { |j| ops[j][0] == 0xab }
+        return false if seps.empty?
+        return true if num_public <= 1
+
+        eq = ->(j, h) { j < ops.length && script_hex[ops[j][1] * 2...ops[j][2] * 2] == h }
+        body_end = lambda do |from|
+          depth = 0
+          (from...ops.length).each do |j|
+            case ops[j][0]
+            when 0x63, 0x64 then depth += 1
+            when 0x68
+              return j if depth.zero?
+
+              depth -= 1
+            when 0x67
+              return j if depth.zero?
+            end
+          end
+          -1
+        end
+        others = []
+        p = 0
+        p += 1 while p < ops.length && [0x61, 0xab].include?(ops[p][0]) # OP_NOP / OP_CODESEPARATOR prologue
+        (0...(num_public - 1)).each do |k|
+          return true unless eq.call(p, '76') && eq.call(p + 1, State.encode_script_int(k)) &&
+                             eq.call(p + 2, '9c') && eq.call(p + 3, '63') && eq.call(p + 4, '75')
+
+          finish = body_end.call(p + 5)
+          return true if finish.negative? || ops[finish][0] != 0x67
+
+          others << [p + 5, finish] if k != method_index
+          p = finish + 1
+        end
+        return true unless eq.call(p, State.encode_script_int(num_public - 1)) && eq.call(p + 1, '9d')
+
+        finish = body_end.call(p + 2)
+        return true if finish.negative? || ops[finish][0] != 0x68
+
+        others << [p + 2, finish] if num_public - 1 != method_index
+        seps.any? { |j| others.none? { |a, z| j >= a && j < z } }
+      end
+
+      # F-0083: a stateless Sig method with no checkPreimage has no covenant
+      # preimage, but its user Sigs still need a digest to sign: BIP-143
+      # ALL|FORKID of input 0 over the subscript +call+ signs with (full locking
+      # script unless the contract is parent_stateful).
+      # The parent_stateful arm is not reached by any test: a stateful method
+      # always carries a covenant preimage, so it never gets here.
+      # F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig needs
+      # a post-separator subscript the SDK cannot determine without a covenant
+      # preimage -- fail closed with no digest.
+      def no_covenant_user_sig_digest(method_name, tx_hex, utxo, code_sep_idx, parent_stateful)
+        unless parent_stateful
+          names = get_public_methods.map(&:name)
+          idx = names.index(method_name)
+          return '' if idx.nil? || method_may_execute_code_separator?(utxo.script, names.length, idx)
+        end
+        compute_bip143_sighash(
+          SDK.compute_op_push_tx_preimage(tx_hex, 0, utxo.script, utxo.satoshis,
+                                          parent_stateful ? code_sep_idx : -1, SDK::SIGHASH_ALL_FORKID)
+        )
+      end
+
       # ---------------------------------------------------------------------------
       # Initialisation helpers
       # ---------------------------------------------------------------------------
@@ -1617,6 +1720,9 @@ module Runar
 
         # D25: the ALL|FORKID digest when the covenant mode differs.
         sighash = user_sig_digest(final_preimage, term_tx, contract_utxo, code_sep_idx, method_name)
+        if (final_preimage.nil? || final_preimage.empty?) && !sig_indices.empty?
+          sighash = no_covenant_user_sig_digest(method_name, term_tx, contract_utxo, code_sep_idx, parent_stateful)
+        end
 
         PreparedCall.new(
           sighash: sighash,

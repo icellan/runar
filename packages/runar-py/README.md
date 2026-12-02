@@ -377,9 +377,16 @@ prepared = contract.prepare_call(
     provider=provider, signer=signer,
 )
 
-# `prepared.sighash` is the 32-byte BIP-143 digest the external signer must sign:
-# hash256(preimage) = sha256(sha256(preimage)), ECDSA-signed DIRECTLY with no
-# further hashing (the same message the on-chain OP_CHECKSIG verifies).
+# `prepared.sighash` is the 32-byte input-0 BIP-143 ALL|FORKID digest the
+# external signer must sign (every Sig of the method signs this one value):
+# sha256(sha256(BIP-143 preimage)), ECDSA-signed DIRECTLY with no further
+# hashing (the same message the on-chain OP_CHECKSIG verifies). It equals
+# hash256(prepared.preimage) only when the covenant preimage is ALL|FORKID; a
+# stateless Sig method without checkPreimage has an empty preimage but still
+# gets a sighash. It is empty when there is no covenant preimage and the method
+# has no Sig, or when it executes an OP_CODESEPARATOR with no covenant
+# preimage (the SDK cannot determine the post-separator subscript there, so it
+# hands out no digest).
 # `prepared.tx_hex` is the built transaction (P2PKH funding inputs already signed).
 # `prepared.sig_indices` lists which arg positions need external Sig values.
 

@@ -239,6 +239,111 @@ def _nil_non_sig_arg_error(where: str, param, index: int) -> ValueError:
     )
 
 
+def _method_may_execute_code_separator(script_hex: str, num_public: int, method_index: int) -> bool:
+    """F-0083/F1: may public method ``method_index`` execute an
+    OP_CODESEPARATOR of ``script_hex``? False only when every separator
+    provably sits inside ANOTHER public method's dispatch branch
+    (``OP_DUP <k> OP_NUMEQUAL OP_IF OP_DROP .. OP_ELSE`` for k < n-1,
+    ``<n-1> OP_NUMEQUALVERIFY .. OP_ENDIF`` for the last). Separators outside
+    every branch (e.g. a prologue), a single-method script, a malformed push
+    or an unrecognised dispatch shape all answer True, so the caller fails
+    closed."""
+    try:
+        b = bytes.fromhex(script_hex)
+    except ValueError:
+        return True
+    ops: list[tuple[int, int, int]] = []
+    i = 0
+    while i < len(b):
+        o, hdr, n = b[i], 1, 0
+        if 0x01 <= o <= 0x4B:
+            n = o
+        elif o == 0x4C and i + 1 < len(b):
+            hdr, n = 2, b[i + 1]
+        elif o == 0x4D and i + 2 < len(b):
+            hdr, n = 3, int.from_bytes(b[i + 1:i + 3], "little")
+        elif o == 0x4E and i + 4 < len(b):
+            hdr, n = 5, int.from_bytes(b[i + 1:i + 5], "little")
+        elif o in (0x4C, 0x4D, 0x4E, 0x65, 0x66):  # truncated push / OP_VERIF / OP_VERNOTIF
+            return True
+        e = i + hdr + n
+        if e > len(b):
+            return True
+        ops.append((o, i, e))
+        i = e
+    seps = [j for j, op in enumerate(ops) if op[0] == 0xAB]
+    if not seps:
+        return False
+    if num_public <= 1:
+        return True
+
+    def eq(j: int, h: str) -> bool:
+        return j < len(ops) and b[ops[j][1]:ops[j][2]].hex() == h
+
+    def body_end(start: int) -> int:
+        depth = 0
+        for j in range(start, len(ops)):
+            o = ops[j][0]
+            if o in (0x63, 0x64):
+                depth += 1
+            elif o == 0x68:
+                if depth == 0:
+                    return j
+                depth -= 1
+            elif o == 0x67 and depth == 0:
+                return j
+        return -1
+
+    others: list[tuple[int, int]] = []
+    p = 0
+    while p < len(ops) and ops[p][0] in (0x61, 0xAB):  # OP_NOP / OP_CODESEPARATOR prologue
+        p += 1
+    for k in range(num_public - 1):
+        if not (eq(p, "76") and eq(p + 1, _encode_script_number(k)) and eq(p + 2, "9c")
+                and eq(p + 3, "63") and eq(p + 4, "75")):
+            return True
+        end = body_end(p + 5)
+        if end < 0 or ops[end][0] != 0x67:
+            return True
+        if k != method_index:
+            others.append((p + 5, end))
+        p = end + 1
+    if not (eq(p, _encode_script_number(num_public - 1)) and eq(p + 1, "9d")):
+        return True
+    end = body_end(p + 2)
+    if end < 0 or ops[end][0] != 0x68:
+        return True
+    if num_public - 1 != method_index:
+        others.append((p + 2, end))
+    return any(not any(a <= j < z for a, z in others) for j in seps)
+
+
+def _no_covenant_user_sig_digest(
+    artifact: RunarArtifact, method_name: str,
+    tx_hex: str, utxo: Utxo, code_sep_idx: int, parent_stateful: bool,
+) -> str:
+    """F-0083: a stateless Sig method with no checkPreimage has no covenant
+    preimage, but its user Sigs still need a digest to sign: BIP-143
+    ALL|FORKID of input 0 over the subscript ``call()`` signs with (full
+    locking script unless the contract is ``parent_stateful``).
+
+    The ``parent_stateful`` arm is not reached by any test: a stateful method
+    always carries a covenant preimage, so it never gets here.
+
+    F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig needs a
+    post-separator subscript the SDK cannot determine without a covenant
+    preimage — fail closed with no digest."""
+    if not parent_stateful:
+        public = [m.name for m in artifact.abi.methods if m.is_public]
+        if (method_name not in public
+                or _method_may_execute_code_separator(utxo.script, len(public), public.index(method_name))):
+            return ""
+    return _compute_bip143_sighash(compute_op_push_tx_preimage(
+        tx_hex, 0, utxo.script, utxo.satoshis,
+        code_sep_idx if parent_stateful else -1, 0x41,
+    ))
+
+
 def _compute_bip143_sighash(preimage_hex: str) -> str:
     """Compute the BIP-143 sighash digest -- ``hash256(preimage)``, i.e.
     ``sha256(sha256(preimage))`` -- that is ACTUALLY ECDSA-signed by
@@ -1646,6 +1751,10 @@ class RunarContract:
         sighash = self._user_sig_digest(
             final_preimage, signed_tx, contract_utxo, code_sep_idx, method_sig_hash_type,
         )
+        if not final_preimage and sig_indices:
+            sighash = _no_covenant_user_sig_digest(
+                self.artifact, method_name, signed_tx, contract_utxo, code_sep_idx, parent_stateful,
+            )
 
         return PreparedCall(
             sighash=sighash,
@@ -2242,6 +2351,10 @@ class RunarContract:
         sighash = self._user_sig_digest(
             final_preimage, term_tx, contract_utxo, term_code_sep_idx, term_sig_hash_type,
         )
+        if not final_preimage and sig_indices:
+            sighash = _no_covenant_user_sig_digest(
+                self.artifact, method_name, term_tx, contract_utxo, term_code_sep_idx, parent_stateful,
+            )
 
         return PreparedCall(
             sighash=sighash,

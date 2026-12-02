@@ -328,6 +328,36 @@ fn user_sig_digest(
     Ok(compute_bip143_sighash(&all_preimage))
 }
 
+/// F-0083: a stateless Sig method with no checkPreimage has no covenant
+/// preimage, but its user Sigs still need a digest to sign: BIP-143
+/// ALL|FORKID of input 0 over the subscript `call()` signs with (full locking
+/// script unless the contract is `parent_stateful`).
+/// The `parent_stateful` arm is not reached by any test: a stateful method
+/// always carries a covenant preimage, so it never gets here.
+/// F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig needs a
+/// post-separator subscript the SDK cannot determine without a covenant
+/// preimage — fail closed with no digest.
+fn no_covenant_user_sig_digest(
+    artifact: &RunarArtifact,
+    method_name: &str,
+    tx_hex: &str,
+    script: &str,
+    satoshis: i64,
+    code_sep_idx: i64,
+    parent_stateful: bool,
+) -> Result<String, String> {
+    if !parent_stateful {
+        let public: Vec<&AbiMethod> = artifact.abi.methods.iter().filter(|m| m.is_public).collect();
+        match public.iter().position(|m| m.name == method_name) {
+            Some(idx) if !method_may_execute_code_separator(script, public.len(), idx) => {}
+            _ => return Ok(String::new()),
+        }
+    }
+    let sep = if parent_stateful { code_sep_idx } else { -1 };
+    let pre = compute_op_push_tx_preimage_with_code_sep_sighash(tx_hex, 0, script, satoshis, sep, 0x41)?;
+    Ok(compute_bip143_sighash(&pre))
+}
+
 fn compute_bip143_sighash(preimage_hex: &str) -> String {
     if preimage_hex.is_empty() {
         return String::new();
@@ -2049,10 +2079,15 @@ impl RunarContract {
         // signers must sign — hash256(preimage), NOT sha256(preimage)).
         // D25: user Sigs are ALL|FORKID, so under another covenant mode the
         // digest is recomputed over the same tx under ALL|FORKID.
-        let sighash = user_sig_digest(
+        let mut sighash = user_sig_digest(
             &final_preimage, &signed_tx, &current_utxo.script, current_utxo.satoshis,
             code_sep_idx, sig_hash_type,
         )?;
+        if final_preimage.is_empty() && !sig_indices.is_empty() {
+            sighash = no_covenant_user_sig_digest(
+                &self.artifact, method_name, &signed_tx, &current_utxo.script, current_utxo.satoshis, code_sep_idx, parent_stateful,
+            )?;
+        }
 
         // Convert contract_outputs to ContractOutputEntry for PreparedCall
         let prepared_contract_outputs: Vec<ContractOutputEntry> = contract_outputs
@@ -2479,10 +2514,15 @@ impl RunarContract {
         // Compute sighash from preimage (C19: the true BIP-143 digest external
         // signers must sign — hash256(preimage), NOT sha256(preimage)).
         // D25: the ALL|FORKID digest for user Sigs (see user_sig_digest).
-        let sighash = user_sig_digest(
+        let mut sighash = user_sig_digest(
             &final_preimage, &term_tx, &current_utxo.script, current_utxo.satoshis,
             term_code_sep_idx, term_sig_hash_type,
         )?;
+        if final_preimage.is_empty() && !sig_indices.is_empty() {
+            sighash = no_covenant_user_sig_digest(
+                &self.artifact, method_name, &term_tx, &current_utxo.script, current_utxo.satoshis, term_code_sep_idx, parent_stateful,
+            )?;
+        }
 
         Ok(PreparedCall {
             sighash,
@@ -3473,6 +3513,95 @@ fn encode_arg(value: &SdkValue) -> String {
             panic!("encode_arg: SdkValue::Array must be flattened before encoding")
         }
     }
+}
+
+/// F-0083/F1: may public method `method_index` execute an OP_CODESEPARATOR of
+/// `script_hex`? False only when every separator provably sits inside ANOTHER
+/// public method's dispatch branch (`OP_DUP <k> OP_NUMEQUAL OP_IF OP_DROP ..
+/// OP_ELSE` for k < n-1, `<n-1> OP_NUMEQUALVERIFY .. OP_ENDIF` for the last).
+/// Separators outside every branch (e.g. a prologue), a single-method script,
+/// a malformed push or an unrecognised dispatch shape all answer true, so the
+/// caller fails closed.
+fn method_may_execute_code_separator(script_hex: &str, num_public: usize, method_index: usize) -> bool {
+    let b: Vec<u8> = match (0..script_hex.len())
+        .step_by(2)
+        .map(|i| script_hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect::<Option<Vec<u8>>>()
+    {
+        Some(v) if script_hex.len() % 2 == 0 => v,
+        _ => return true,
+    };
+    let mut ops: Vec<(u8, usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let o = b[i];
+        let (hdr, n) = match o {
+            0x01..=0x4b => (1, o as usize),
+            0x4c if i + 1 < b.len() => (2, b[i + 1] as usize),
+            0x4d if i + 2 < b.len() => (3, b[i + 1] as usize | (b[i + 2] as usize) << 8),
+            0x4e if i + 4 < b.len() => (5, u32::from_le_bytes([b[i + 1], b[i + 2], b[i + 3], b[i + 4]]) as usize),
+            0x4c..=0x4e | 0x65 | 0x66 => return true, // truncated push / OP_VERIF / OP_VERNOTIF
+            _ => (1, 0),
+        };
+        let e = i + hdr + n;
+        if e > b.len() {
+            return true;
+        }
+        ops.push((o, i, e));
+        i = e;
+    }
+    let seps: Vec<usize> = ops.iter().enumerate().filter(|(_, o)| o.0 == 0xab).map(|(j, _)| j).collect();
+    if seps.is_empty() {
+        return false;
+    }
+    if num_public <= 1 {
+        return true;
+    }
+    let eq = |j: usize, h: &str| j < ops.len() && script_hex[ops[j].1 * 2..ops[j].2 * 2] == *h;
+    let body_end = |from: usize| -> Option<usize> {
+        let mut depth = 0usize;
+        for j in from..ops.len() {
+            match ops[j].0 {
+                0x63 | 0x64 => depth += 1,
+                0x68 if depth == 0 => return Some(j),
+                0x68 => depth -= 1,
+                0x67 if depth == 0 => return Some(j),
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut others: Vec<(usize, usize)> = Vec::new();
+    let mut p = 0usize;
+    while p < ops.len() && (ops[p].0 == 0x61 || ops[p].0 == 0xab) {
+        p += 1; // OP_NOP / OP_CODESEPARATOR prologue
+    }
+    for k in 0..num_public - 1 {
+        if !(eq(p, "76") && eq(p + 1, &encode_script_number(k as i64)) && eq(p + 2, "9c") && eq(p + 3, "63") && eq(p + 4, "75")) {
+            return true;
+        }
+        match body_end(p + 5) {
+            Some(end) if ops[end].0 == 0x67 => {
+                if k != method_index {
+                    others.push((p + 5, end));
+                }
+                p = end + 1;
+            }
+            _ => return true,
+        }
+    }
+    if !(eq(p, &encode_script_number((num_public - 1) as i64)) && eq(p + 1, "9d")) {
+        return true;
+    }
+    match body_end(p + 2) {
+        Some(end) if ops[end].0 == 0x68 => {
+            if num_public - 1 != method_index {
+                others.push((p + 2, end));
+            }
+        }
+        _ => return true,
+    }
+    seps.iter().any(|&j| !others.iter().any(|&(a, z)| j >= a && j < z))
 }
 
 /// Encode an integer as a Bitcoin Script number opcode or push data.

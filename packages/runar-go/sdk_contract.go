@@ -2150,6 +2150,11 @@ func (c *RunarContract) prepareCallInner(
 	if sighashErr != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall: %w", sighashErr)
 	}
+	if finalPreimage == "" && len(sigIndices) > 0 {
+		if sighash, sighashErr = c.noCovenantUserSigDigest(methodName, signedTx, contractUtxo, codeSepIdx, parentStateful); sighashErr != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall: %w", sighashErr)
+		}
+	}
 
 	return &PreparedCall{
 		Sighash:              sighash,
@@ -3355,6 +3360,11 @@ func (c *RunarContract) prepareCallTerminal(
 	if sighashErr != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall terminal: %w", sighashErr)
 	}
+	if finalPreimage == "" && len(sigIndices) > 0 {
+		if sighash, sighashErr = c.noCovenantUserSigDigest(methodName, termTx, contractUtxo, termCodeSepIdx, parentStateful); sighashErr != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall terminal: %w", sighashErr)
+		}
+	}
 
 	return &PreparedCall{
 		Sighash:              sighash,
@@ -3465,6 +3475,152 @@ func (c *RunarContract) userSigDigest(covenantPreimage, txHex string, utxo UTXO,
 		return "", fmt.Errorf("user-signature (ALL|FORKID) digest: %w", err)
 	}
 	return computeBip143Sighash(hex.EncodeToString(pre)), nil
+}
+
+// noCovenantUserSigDigest (F-0083): a stateless Sig method with no
+// checkPreimage has no covenant preimage, but its user Sigs still need a
+// digest to sign: BIP-143 ALL|FORKID of input 0 over the subscript Call()
+// signs with (full locking script unless the contract is parentStateful).
+// The parentStateful arm is not reached by any test: a stateful method always
+// carries a covenant preimage, so it never gets here.
+// F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig needs a
+// post-separator subscript the SDK cannot determine without a covenant
+// preimage — fail closed with no digest.
+func (c *RunarContract) noCovenantUserSigDigest(methodName, txHex string, utxo UTXO, codeSepIdx int, parentStateful bool) (string, error) {
+	sepIdx := -1
+	if parentStateful {
+		sepIdx = codeSepIdx
+	} else {
+		public := c.getPublicMethods()
+		methodIndex := -1
+		for i, m := range public {
+			if m.Name == methodName {
+				methodIndex = i
+			}
+		}
+		if methodIndex < 0 || methodMayExecuteCodeSeparator(utxo.Script, len(public), methodIndex) {
+			return "", nil
+		}
+	}
+	pre, err := ComputeOpPushTxPreimageWithSigHash(txHex, 0, utxo.Script, utxo.Satoshis, sepIdx, 0x41)
+	if err != nil {
+		return "", fmt.Errorf("user-signature digest: %w", err)
+	}
+	return computeBip143Sighash(hex.EncodeToString(pre)), nil
+}
+
+// methodMayExecuteCodeSeparator (F-0083/F1): may public method methodIndex
+// execute an OP_CODESEPARATOR of scriptHex? False only when every separator
+// provably sits inside ANOTHER public method's dispatch branch
+// (`OP_DUP <k> OP_NUMEQUAL OP_IF OP_DROP .. OP_ELSE` for k < n-1,
+// `<n-1> OP_NUMEQUALVERIFY .. OP_ENDIF` for the last). Separators outside every
+// branch (e.g. a prologue), a single-method script, a malformed push or an
+// unrecognised dispatch shape all answer true, so the caller fails closed.
+func methodMayExecuteCodeSeparator(scriptHex string, numPublic, methodIndex int) bool {
+	b, err := hex.DecodeString(scriptHex)
+	if err != nil {
+		return true
+	}
+	type op struct {
+		op   byte
+		s, e int
+	}
+	var ops []op
+	for i := 0; i < len(b); {
+		o, hdr, n := b[i], 1, 0
+		switch {
+		case o >= 0x01 && o <= 0x4b:
+			n = int(o)
+		case o == 0x4c && i+1 < len(b):
+			hdr, n = 2, int(b[i+1])
+		case o == 0x4d && i+2 < len(b):
+			hdr, n = 3, int(b[i+1])|int(b[i+2])<<8
+		case o == 0x4e && i+4 < len(b):
+			hdr, n = 5, int(b[i+1])|int(b[i+2])<<8|int(b[i+3])<<16|int(b[i+4])<<24
+		case o >= 0x4c && o <= 0x4e, o == 0x65, o == 0x66: // truncated push / OP_VERIF / OP_VERNOTIF
+			return true
+		}
+		e := i + hdr + n
+		if n < 0 || e > len(b) {
+			return true
+		}
+		ops = append(ops, op{o, i, e})
+		i = e
+	}
+	var seps []int
+	for j, o := range ops {
+		if o.op == 0xab {
+			seps = append(seps, j)
+		}
+	}
+	if len(seps) == 0 {
+		return false
+	}
+	if numPublic <= 1 {
+		return true
+	}
+	eq := func(j int, h string) bool {
+		return j < len(ops) && hex.EncodeToString(b[ops[j].s:ops[j].e]) == h
+	}
+	bodyEnd := func(from int) int {
+		depth := 0
+		for j := from; j < len(ops); j++ {
+			switch ops[j].op {
+			case 0x63, 0x64:
+				depth++
+			case 0x68:
+				if depth == 0 {
+					return j
+				}
+				depth--
+			case 0x67:
+				if depth == 0 {
+					return j
+				}
+			}
+		}
+		return -1
+	}
+	var others [][2]int
+	p := 0
+	for p < len(ops) && (ops[p].op == 0x61 || ops[p].op == 0xab) { // OP_NOP / OP_CODESEPARATOR prologue
+		p++
+	}
+	for k := 0; k < numPublic-1; k++ {
+		if !(eq(p, "76") && eq(p+1, encodeScriptNumber(int64(k))) && eq(p+2, "9c") && eq(p+3, "63") && eq(p+4, "75")) {
+			return true
+		}
+		end := bodyEnd(p + 5)
+		if end < 0 || ops[end].op != 0x67 {
+			return true
+		}
+		if k != methodIndex {
+			others = append(others, [2]int{p + 5, end})
+		}
+		p = end + 1
+	}
+	if !(eq(p, encodeScriptNumber(int64(numPublic-1))) && eq(p+1, "9d")) {
+		return true
+	}
+	end := bodyEnd(p + 2)
+	if end < 0 || ops[end].op != 0x68 {
+		return true
+	}
+	if numPublic-1 != methodIndex {
+		others = append(others, [2]int{p + 2, end})
+	}
+	for _, j := range seps {
+		inOther := false
+		for _, r := range others {
+			if j >= r[0] && j < r[1] {
+				inOther = true
+			}
+		}
+		if !inOther {
+			return true
+		}
+	}
+	return false
 }
 
 func computeBip143Sighash(preimageHex string) string {

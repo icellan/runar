@@ -109,6 +109,9 @@ export interface PreparedCall {
    * BIP-143 sighash (hex) — `hash256(preimage)`, i.e. `sha256(sha256(...))`.
    * External signers ECDSA-sign these 32 bytes DIRECTLY, with no further
    * hashing (see `WalletSigner.signHash`).
+   * F-0083: with no covenant preimage it is still the input-0 ALL|FORKID
+   * digest for the method's Sig(s), or '' when the method executes an
+   * OP_CODESEPARATOR (subscript unknown; fail closed).
    */
   sighash: string;
   /** Full BIP-143 preimage (hex). */

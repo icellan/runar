@@ -727,6 +727,9 @@ pub struct PreparedCall {
     /// BIP-143 sighash digest (hex) — `hash256(preimage)`, i.e.
     /// `sha256(sha256(preimage))`. External signers ECDSA-sign these 32 bytes
     /// DIRECTLY, with no further hashing.
+    /// F-0083: with no covenant preimage it is still the input-0 ALL|FORKID
+    /// digest for the method's Sig(s), or "" when the method executes an
+    /// OP_CODESEPARATOR (subscript unknown; fail closed).
     pub sighash: String,
     /// Full BIP-143 preimage (hex).
     pub preimage: String,

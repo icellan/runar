@@ -178,6 +178,9 @@ type PreparedCall struct {
 	// signature parameter is accepted for call-site compatibility but ignored
 	// (see its "_ = opSigHex" discard), so there was nothing for an external
 	// signer to produce or push here. Mirrors F-369's TS fix.
+	// F-0083: with no covenant preimage Sighash is still the input-0
+	// ALL|FORKID digest for the method's Sig(s), or "" when the method
+	// executes an OP_CODESEPARATOR (subscript unknown; fail closed).
 	Sighash    string `json:"sighash"`    // 64-char hex — hash256(preimage), the BIP-143 digest external signers ECDSA-sign directly
 	Preimage   string `json:"preimage"`   // hex — full BIP-143 preimage
 	TxHex      string `json:"txHex"`      // hex — built TX (for backward compat / JSON serialization)

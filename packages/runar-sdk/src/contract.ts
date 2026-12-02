@@ -1434,7 +1434,9 @@ export class RunarContract {
 
       // Compute sighash from preimage (C19: the true BIP-143 digest external
       // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
-      const sighash = this.userSigDigest(finalPreimage, termTx, contractUtxo, methodIndex);
+      const sighash = this.userSigDigest(
+        finalPreimage, termTx, contractUtxo, methodIndex, sigIndices.length > 0, parentStateful,
+      );
 
       return {
         sighash,
@@ -2245,7 +2247,9 @@ export class RunarContract {
 
     // Compute sighash from preimage (C19: the true BIP-143 digest external
     // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
-    const sighash = this.userSigDigest(finalPreimage, tx, contractUtxo, methodIndex);
+    const sighash = this.userSigDigest(
+      finalPreimage, tx, contractUtxo, methodIndex, sigIndices.length > 0, parentStateful,
+    );
 
     return {
       sighash,
@@ -2939,8 +2943,27 @@ export class RunarContract {
     tx: BsvTransaction,
     utxo: UTXO,
     methodIndex: number,
+    hasSigParams = false,
+    parentStateful = false,
   ): string {
-    if (!covenantPreimage) return '';
+    if (!covenantPreimage) {
+      if (!hasSigParams) return '';
+      // F-0083: a stateless Sig method with no checkPreimage has no covenant
+      // preimage, but its user Sigs still need a digest to sign: BIP-143
+      // ALL|FORKID of input 0 over the same subscript call() signs with
+      // (full locking script unless the contract is parentStateful).
+      // The parentStateful arm is not reached by any test: a stateful method
+      // always carries a covenant preimage, so it never gets here.
+      // F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig
+      // needs a post-separator subscript the SDK cannot determine without a
+      // covenant preimage — fail closed with no digest.
+      if (!parentStateful) {
+        const numPublic = this.artifact.abi.methods.filter((m) => m.isPublic).length;
+        if (methodMayExecuteCodeSeparator(utxo.script, numPublic, methodIndex)) return '';
+      }
+      const sub = parentStateful ? this.getSubscriptForSigning(utxo.script, methodIndex) : utxo.script;
+      return computeBip143Sighash(computeOpPushTxPreimage(tx, 0, sub, utxo.satoshis, undefined, 0x41).preimageHex);
+    }
     const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex);
     if (sigHashType === 0x41) return computeBip143Sighash(covenantPreimage);
     const { preimageHex } = computeOpPushTxPreimage(tx, 0, utxo.script, utxo.satoshis, codeSepIdx, 0x41);
@@ -3553,6 +3576,64 @@ function buildNamedArgs(
  * `hash256(preimage)` computation (not `sha256(preimage)`) to every other
  * tier's `PreparedCall.sighash` equivalent (Go/Rust/Python).
  */
+/**
+ * F-0083/F1: may public method `methodIndex` execute an OP_CODESEPARATOR of
+ * `scriptHex`? False only when every separator provably sits inside ANOTHER
+ * public method's dispatch branch (`OP_DUP <k> OP_NUMEQUAL OP_IF OP_DROP ..
+ * OP_ELSE` for k < n-1, `<n-1> OP_NUMEQUALVERIFY .. OP_ENDIF` for the last).
+ * Separators outside every branch (e.g. a prologue), a single-method script,
+ * a malformed push or an unrecognised dispatch shape all answer true, so the
+ * caller fails closed.
+ */
+function methodMayExecuteCodeSeparator(scriptHex: string, numPublic: number, methodIndex: number): boolean {
+  const n = scriptHex.length / 2;
+  const byte = (k: number) => parseInt(scriptHex.slice(k * 2, k * 2 + 2), 16);
+  const ops: { op: number; s: number; e: number }[] = [];
+  for (let i = 0; i < n;) {
+    const op = byte(i);
+    let hdr = 1;
+    let len = 0;
+    if (op >= 0x01 && op <= 0x4b) len = op;
+    else if (op === 0x4c) { hdr = 2; len = byte(i + 1); }
+    else if (op === 0x4d) { hdr = 3; len = byte(i + 1) | (byte(i + 2) << 8); }
+    else if (op === 0x4e) { hdr = 5; len = (byte(i + 1) | (byte(i + 2) << 8) | (byte(i + 3) << 16)) + byte(i + 4) * 0x1000000; }
+    else if (op === 0x65 || op === 0x66) return true; // OP_VERIF/OP_VERNOTIF: unknown shape
+    const e = i + hdr + len;
+    if (e > n || Number.isNaN(len)) return true;
+    ops.push({ op, s: i, e });
+    i = e;
+  }
+  const seps = ops.flatMap((o, j) => (o.op === 0xab ? [j] : []));
+  if (seps.length === 0) return false;
+  if (numPublic <= 1) return true;
+  const eq = (j: number, hex: string) => j < ops.length && scriptHex.slice(ops[j]!.s * 2, ops[j]!.e * 2) === hex;
+  const bodyEnd = (from: number): number => {
+    let depth = 0;
+    for (let j = from; j < ops.length; j++) {
+      const o = ops[j]!.op;
+      if (o === 0x63 || o === 0x64) depth++;
+      else if (o === 0x68) { if (depth === 0) return j; depth--; }
+      else if (o === 0x67 && depth === 0) return j;
+    }
+    return -1;
+  };
+  const others: [number, number][] = [];
+  let p = 0;
+  while (p < ops.length && (ops[p]!.op === 0x61 || ops[p]!.op === 0xab)) p++; // OP_NOP / OP_CODESEPARATOR prologue
+  for (let k = 0; k < numPublic - 1; k++) {
+    if (!(eq(p, '76') && eq(p + 1, encodeScriptNumber(BigInt(k))) && eq(p + 2, '9c') && eq(p + 3, '63') && eq(p + 4, '75'))) return true;
+    const end = bodyEnd(p + 5);
+    if (end < 0 || ops[end]!.op !== 0x67) return true;
+    if (k !== methodIndex) others.push([p + 5, end]);
+    p = end + 1;
+  }
+  if (!(eq(p, encodeScriptNumber(BigInt(numPublic - 1))) && eq(p + 1, '9d'))) return true;
+  const end = bodyEnd(p + 2);
+  if (end < 0 || ops[end]!.op !== 0x68) return true;
+  if (numPublic - 1 !== methodIndex) others.push([p + 2, end]);
+  return seps.some((j) => !others.some(([a, b]) => j >= a && j < b));
+}
+
 function computeBip143Sighash(preimageHex: string): string {
   const preimageBytes = Utils.toArray(preimageHex, 'hex');
   return Utils.toHex(Hash.hash256(preimageBytes));

@@ -565,8 +565,16 @@ signing are `sighash`, `preimage`, `tx_hex`, and `sig_indices`. There is no
 ON-CHAIN, so there is no spender-supplied signature to expose. The remaining
 fields are opaque — `finalize_call` consumes them.
 
-`prepared.sighash` is `hash256(preimage)` — `sha256(sha256(preimage))`, the
-BIP-143 digest `OP_CHECKSIG` verifies against. External signers (including
+`prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest —
+`sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's
+`Sig` argument(s) against; every `Sig` of the method signs this one value. It
+equals `hash256(prepared.preimage)` only when the method's covenant preimage is
+itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty
+`prepared.preimage` but still gets a `sighash` (over the full locking script).
+`sighash` is empty when there is no covenant preimage and the method has no
+`Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the
+SDK cannot determine the post-separator subscript there, so it hands out no
+digest rather than a wrong one. External signers (including
 `WalletSigner::sign_hash`) ECDSA-sign it **directly**, with no further hashing.
 
 ### 7c. BRC-100 wallet signing (`WalletProvider<W>` + `WalletSigner<W>`)
