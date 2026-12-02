@@ -3270,7 +3270,9 @@ func (c *RunarContract) prepareCallTerminal(
 				changeHex = changePushHex + encodeArg(int64(0))
 			}
 			preimageHexStr := hex.EncodeToString(preimage)
-			unlockStr := c.buildStatefulPrefix("", false) +
+			// F-0069: carry _codePart when the method uses it (issue #100 terminal
+			// var-length-state readers), as FinalizeCall and the TS reference do.
+			unlockStr := c.buildStatefulPrefix("", methodUsesCodePart) +
 				argsHex +
 				changeHex +
 				EncodePushData(preimageHexStr) +
