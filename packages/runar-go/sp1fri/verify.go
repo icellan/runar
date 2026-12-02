@@ -39,6 +39,16 @@ func VerifyWithConfig(proof *Proof, publicValues []uint32, cfg FriVerifierConfig
 		return fmt.Errorf("verify: public values len mismatch: want %d got %d",
 			cfg.numPublicValues, len(publicValues))
 	}
+	// Public values must be canonical KoalaBear elements. The transcript
+	// (Poseidon2 sponge) and the AIR lift both work mod p, so v and v+p would
+	// alias: a proof for v would also "verify" a claimed u32 output v+p that
+	// was never proven (F-0067). Fail closed before any absorption.
+	for i, v := range publicValues {
+		if v >= KbPrime {
+			return fmt.Errorf("verify: non-canonical public value [%d] = %d (must be < KoalaBear p = %d)",
+				i, v, KbPrime)
+		}
+	}
 
 	// ----- 1. Shape checks (verifier.rs lines 320-352) ------------------------
 	degreeBits := int(proof.DegreeBits)
