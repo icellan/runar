@@ -686,11 +686,19 @@ function evalValue(
     }
 
     case 'loop': {
-      const { count, body, iterVar } = value;
+      const { body, iterVar } = value;
       // Iteration `i` binds `iterVar = start + i*step` (issue #121). Older ANF
       // payloads without start/step describe zero-start counting-up loops.
-      const start = (value as { start?: bigint }).start ?? 0n;
-      const step = BigInt((value as { step?: number }).step ?? 1);
+      // The artifact is JSON on the wire: the TS/Ruby compilers write these
+      // as "Nn" strings, the canonical ANF and Go as JSON numbers (F-0079).
+      const raw = value as { start?: unknown; step?: unknown; count?: unknown };
+      const start = loopInt('start', raw.start, 0n);
+      const step = loopInt('step', raw.step, 1n);
+      const countBig = loopInt('count', raw.count, undefined);
+      if (countBig < 0n || countBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error(`ANF interpreter: loop count ${countBig} is out of range`);
+      }
+      const count = Number(countBig);
       let lastVal: unknown;
       for (let i = 0; i < count; i++) {
         env[iterVar] = start + BigInt(i) * step;
@@ -1725,6 +1733,21 @@ function sha256FinalizeFn(stateArg: unknown, remainingArg: unknown, bitLenArg: u
 // ---------------------------------------------------------------------------
 // Numeric helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * Strictly decode a loop field (`start` / `step` / `count`) from its wire
+ * shape: a bigint, a safe-integer JSON number, or a decimal string with an
+ * optional `n` suffix. `undefined` (field absent) takes `fallback`; anything
+ * else, including null, a float, or a number past 2^53 whose precision
+ * JSON.parse already lost, is refused rather than coerced (F-0079).
+ */
+function loopInt(field: string, v: unknown, fallback: bigint | undefined): bigint {
+  if (v === undefined && fallback !== undefined) return fallback;
+  if (typeof v === 'bigint') return v;
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);
+  if (typeof v === 'string' && /^-?\d+n?$/.test(v)) return BigInt(v.endsWith('n') ? v.slice(0, -1) : v);
+  throw new Error(`ANF interpreter: loop ${field} ${JSON.stringify(v) ?? String(v)} is not an integer`);
+}
 
 function toBigInt(v: unknown): bigint {
   if (typeof v === 'bigint') return v;
