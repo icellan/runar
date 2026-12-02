@@ -126,8 +126,9 @@ run_lang() {
         cd python
         if [ ! -d .venv ]; then
           (python3.13 -m venv .venv 2>/dev/null || python3 -m venv .venv)
-          .venv/bin/pip install -q -r requirements.txt
         fi
+        # Every run, so an existing venv picks up raised floors (bsv-sdk>=2.5.0).
+        .venv/bin/pip install -q -r requirements.txt
         RPC_URL="$rpc_url" RPC_USER=bitcoin RPC_PASS=bitcoin \
           PYTHONPATH=../../compilers/python:../../packages/runar-py \
           .venv/bin/python -m pytest -v

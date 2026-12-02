@@ -1,2 +1,2 @@
 pytest>=7.0
-bsv-sdk>=1.0
+bsv-sdk>=2.5.0

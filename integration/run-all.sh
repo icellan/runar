@@ -74,13 +74,18 @@ fi
 
 echo ""
 echo "=== Python integration tests ==="
-# Ensure venv exists with dependencies
+# Ensure venv exists with dependencies. The install runs every time, not only
+# when the venv is created, so an existing venv is brought up to the current
+# requirements.txt floors (e.g. bsv-sdk>=2.5.0) instead of keeping a stale SDK.
 if [ ! -d python/.venv ]; then
   echo "Creating Python venv..."
   (cd python && python3.13 -m venv .venv 2>/dev/null || python3 -m venv .venv)
-  (cd python && .venv/bin/pip install -q -r requirements.txt)
 fi
-if (cd python && PYTHONPATH=../../compilers/python:../../packages/runar-py .venv/bin/python -m pytest -v); then
+# A failed install counts as a Python failure; it must not abort the run
+# under `set -e` and skip every later tier.
+PY_DEPS_OK=true
+(cd python && .venv/bin/pip install -q -r requirements.txt) || PY_DEPS_OK=false
+if $PY_DEPS_OK && (cd python && PYTHONPATH=../../compilers/python:../../packages/runar-py .venv/bin/python -m pytest -v); then
   echo "--- Python: PASSED ---"
 else
   echo "--- Python: FAILED ---"
