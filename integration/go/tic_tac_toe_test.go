@@ -309,7 +309,7 @@ func TestTicTacToe_JoinAfterPlayingRejected(t *testing.T) {
 	before := provider.BroadcastAttempts
 	_, _, err = contract.Call("join",
 		[]interface{}{playerO.PubKeyHex(), nil},
-		provider, playerOSigner, &runar.CallOptions{Satoshis: 15000}) // N-027: paid, so only the status guard can reject it
+		provider, playerOSigner, &runar.CallOptions{Satoshis: 15000}) // N-027: paid; rejected by the status guard and by F-0097 (input 2 * bet != bet)
 	if err == nil {
 		t.Fatalf("expected second join to be rejected, but it succeeded")
 	}

@@ -16,7 +16,7 @@ var (
 func newGame() *TicTacToe {
 	g := &TicTacToe{
 		PlayerX:   playerXPK,
-		BetAmount: 5000,
+		BetAmount: 10000, // F-0097: join requires the input (mock ExtractAmount = 10000) to equal the bet
 	}
 	g.init()
 	return g
@@ -67,7 +67,7 @@ func TestTicTacToe_JoinRejectsWhenPlaying(t *testing.T) {
 // (continuation = 10000) passes F-024's `>= input` floor but not join's rule,
 // and neither does a continuation one satoshi short or over.
 func TestTicTacToe_JoinRejectsWrongPayment(t *testing.T) {
-	for _, continuation := range []int64{10000, 10000 + 5000 - 1, 10000 + 5000 + 1} {
+	for _, continuation := range []int64{10000, 10000 + 10000 - 1, 10000 + 10000 + 1} {
 		func() {
 			defer runar.SetMockContinuationAmount(continuation)()
 			defer func() {

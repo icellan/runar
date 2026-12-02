@@ -127,8 +127,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "oracle-price-wrong-receiver-sig")) return probeOraclePriceWrongReceiverSig();
     if (std.mem.eql(u8, probe_case, "tictactoe-join-twice")) return probeTicTacToeJoinTwice();
     if (std.mem.eql(u8, probe_case, "tictactoe-join-unpaid")) return probeTicTacToeJoinWithContinuation(10000);
-    if (std.mem.eql(u8, probe_case, "tictactoe-join-short")) return probeTicTacToeJoinWithContinuation(10000 + 100 - 1);
-    if (std.mem.eql(u8, probe_case, "tictactoe-join-over")) return probeTicTacToeJoinWithContinuation(10000 + 100 + 1);
+    if (std.mem.eql(u8, probe_case, "tictactoe-join-short")) return probeTicTacToeJoinWithContinuation(10000 + ttt_joinable_bet - 1);
+    if (std.mem.eql(u8, probe_case, "tictactoe-join-over")) return probeTicTacToeJoinWithContinuation(10000 + ttt_joinable_bet + 1);
     if (std.mem.eql(u8, probe_case, "tictactoe-move-wrong-player")) return probeTicTacToeMoveWrongPlayer();
     if (std.mem.eql(u8, probe_case, "tictactoe-move-occupied-cell")) return probeTicTacToeMoveOccupiedCell();
     if (std.mem.eql(u8, probe_case, "tictactoe-cancel-before-join-wrong-sig")) return probeTicTacToeCancelBeforeJoinWrongSig();
@@ -706,6 +706,12 @@ fn probeOraclePriceWrongReceiverSig() !void {
     contract.settle(price, &[_]u8{0x00}, padding, runar.signTestMessage(runar.BOB));
 }
 
+/// F-0097: join also asserts extractAmount(txPreimage) == betAmount, and the
+/// off-chain extractAmount is 10000, so every probe that must get PAST join (to
+/// fail at a later assert) declares a 10000 bet. With the old 100 bet those
+/// probes would abort at the F-0097 assert and pass vacuously.
+const ttt_joinable_bet: i64 = 10000;
+
 /// Join paying exactly the bet: extractAmount (the input, player X's bet) is
 /// 10000 off-chain, so the continuation is 10000 + betAmount (N-027).
 fn ticTacToeJoinPaying(game: *TicTacToe, ctx: runar.StatefulContext, joiner: runar.TestKeyPair) void {
@@ -718,7 +724,7 @@ fn probeTicTacToeJoinTwice() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     ticTacToeJoinPaying(&game, ctx, runar.BOB);
     ticTacToeJoinPaying(&game, ctx, runar.CHARLIE);
 }
@@ -729,7 +735,7 @@ fn probeTicTacToeJoinWithContinuation(amount: i64) !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     _ = runar.setMockContinuationAmount(amount);
     game.join(ctx, runar.BOB.pubKey, runar.signTestMessage(runar.BOB));
 }
@@ -738,7 +744,7 @@ fn probeTicTacToeMoveWrongPlayer() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     ticTacToeJoinPaying(&game, ctx, runar.BOB);
     game.move(0, runar.BOB.pubKey, runar.signTestMessage(runar.BOB));
 }
@@ -747,7 +753,7 @@ fn probeTicTacToeMoveOccupiedCell() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     ticTacToeJoinPaying(&game, ctx, runar.BOB);
     game.move(0, runar.ALICE.pubKey, runar.signTestMessage(runar.ALICE));
     game.move(0, runar.BOB.pubKey, runar.signTestMessage(runar.BOB));
@@ -777,9 +783,9 @@ fn probeTicTacToeCancelBeforeJoinWrongOutput() !void {
 fn probeTicTacToeCancelWrongSigX() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
-    const out1 = payoutOutput(100, runar.ALICE.pubKey);
-    const out2 = payoutOutput(100, runar.BOB.pubKey);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
+    const out1 = payoutOutput(ttt_joinable_bet, runar.ALICE.pubKey);
+    const out2 = payoutOutput(ttt_joinable_bet, runar.BOB.pubKey);
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
         .outputHash = runar.hash256(runar.cat(out1, out2)),
     }));
@@ -790,9 +796,9 @@ fn probeTicTacToeCancelWrongSigX() !void {
 fn probeTicTacToeCancelWrongSigO() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
-    const out1 = payoutOutput(100, runar.ALICE.pubKey);
-    const out2 = payoutOutput(100, runar.BOB.pubKey);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
+    const out1 = payoutOutput(ttt_joinable_bet, runar.ALICE.pubKey);
+    const out2 = payoutOutput(ttt_joinable_bet, runar.BOB.pubKey);
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
         .outputHash = runar.hash256(runar.cat(out1, out2)),
     }));
@@ -803,7 +809,7 @@ fn probeTicTacToeCancelWrongSigO() !void {
 fn probeTicTacToeCancelWrongOutput() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
         .outputHash = runar.hash256("wrong-output"),
     }));

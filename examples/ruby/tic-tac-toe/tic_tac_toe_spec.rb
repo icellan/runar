@@ -6,7 +6,7 @@ require_relative 'TicTacToe.runar'
 PLAYER_X  = Runar::TestKeys::ALICE.pub_key
 PLAYER_O  = Runar::TestKeys::BOB.pub_key
 ZERO_PK   = '00' * 33
-BET_AMOUNT = 1000
+BET_AMOUNT = 10_000 # F-0097: join requires the input (mock extract_amount = 10_000) to equal the bet
 
 # Create a TicTacToe contract in the initial (waiting) state.
 def make_game(**overrides)

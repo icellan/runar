@@ -87,7 +87,8 @@ func TestTicTacToeV2_ByteIdenticalToV1(t *testing.T) {
 	// N-397 took it 7801 -> 7798: the folder sees through `count = @ref:t`, so countOccupied's first `count + 1n` folds to 1 (OP_OVER OP_SWAP OP_ADD gone).
 	// PR B (#180/#213) took it 7762 -> 7804: six entry width gates (+7 each): Join and Move gate their PubKey (it reaches state/comparison, so it is not checkSig-only) and the injected _changePKH; MoveAndWin and MoveAndTie gate their PubKey (their changePKH is an explicit ByteString, no injected one); the two Cancel methods have no fixed-width params.
 	// D25 took it 7804 -> 7715: join and move (the only continuation methods; moveAndWin / moveAndTie / cancel* are terminal) are mutate-only, so the contract commits them under SIGHASH_SINGLE|FORKID and drops their change params and change segment (-89). The TS tier emits the same 7715 bytes.
-	const expectedBytes = 7715 // Ports #170: -36 (six C=1 binding blobs); W1: +18 bytes, six 32-bit-extractor zero-pad sites; F-024: +36; N-027: +17; N-045: +8; N-216: -2; N-376: -54; N-397: -3; PR B: +42; D25: -89
+	// F-0097 took it 7715 -> 7729: join also asserts extractAmount(txPreimage) == betAmount, so the deploy must hold exactly the bet (+14).
+	const expectedBytes = 7729 // Ports #170: -36 (six C=1 binding blobs); W1: +18 bytes, six 32-bit-extractor zero-pad sites; F-024: +36; N-027: +17; N-045: +8; N-216: -2; N-376: -54; N-397: -3; PR B: +42; D25: -89; F-0097: +14
 	if v1Bytes != expectedBytes {
 		t.Errorf("v1 script length = %d bytes, want %d", v1Bytes, expectedBytes)
 	}

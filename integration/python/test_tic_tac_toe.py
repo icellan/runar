@@ -270,5 +270,5 @@ class TestTicTacToe:
                 "join",
                 [intruder_wallet["pubKeyHex"], None],
                 provider, intruder_wallet["signer"],
-                CallOptions(satoshis=15000),  # paid (N-027): only the status guard can reject it
+                CallOptions(satoshis=15000),  # paid (N-027); rejected by the status guard and by F-0097 (input 2 * bet != bet)
             )
