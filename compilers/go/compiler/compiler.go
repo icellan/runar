@@ -289,6 +289,26 @@ func CompileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifa
 	return compileFromProgram(program, opts...)
 }
 
+// checkProgramRules is the ANF-level refusal gate every entry point that
+// compiles a contract to a script must run before stack lowering.
+// F-0101: it used to live inline in compileFromProgram only, so the
+// *WithResult entry points (the playground's path) never ran it and compiled
+// contracts `runar-go --source` refuses.
+func checkProgramRules(program *ir.ANFProgram) error {
+	// R-012 / F-007: the IR entry points never run frontend.Validate, so the
+	// verifySP1FRI refusal has to be re-asserted here against the ANF
+	// observable. Unconditional: the verifier is not implemented for v1.
+	// See sp1_fri_ir_guard.go.
+	if err := guardUnsoundSP1FriIR(program); err != nil {
+		return err
+	}
+
+	// F-004: re-assert the validator rules that decide covenant vs
+	// anyone-can-spend (terminal assert, no readonly writes) on the ANF.
+	// See ir_frontend_rules.go.
+	return checkIRFrontendRules(program)
+}
+
 func compileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifact, error) {
 	o := mergeOptions(opts)
 
@@ -305,18 +325,7 @@ func compileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifa
 	clonedProgram.Properties = append([]ir.ANFProperty(nil), program.Properties...)
 	program = &clonedProgram
 
-	// R-012 / F-007: the IR entry points never run frontend.Validate, so the
-	// verifySP1FRI refusal has to be re-asserted here against the ANF
-	// observable. Unconditional: the verifier is not implemented for v1.
-	// See sp1_fri_ir_guard.go.
-	if err := guardUnsoundSP1FriIR(program); err != nil {
-		return nil, err
-	}
-
-	// F-004: re-assert the validator rules that decide covenant vs
-	// anyone-can-spend (terminal assert, no readonly writes) on the ANF.
-	// See ir_frontend_rules.go.
-	if err := checkIRFrontendRules(program); err != nil {
+	if err := checkProgramRules(program); err != nil {
 		return nil, err
 	}
 
@@ -929,6 +938,17 @@ func CompileFromSourceStrWithResult(source string, fileName string, opts ...Comp
 		return result
 	}
 	result.ANF = anfProgram
+
+	// F-0101: the same ANF refusal gate compileFromProgram runs (SP1 FRI
+	// guard + checkIRFrontendRules), in the same place: after lowering and
+	// before constructor args are baked. Without it this path compiled
+	// contracts the CLI refuses (an unpinned D26 locktime gate in a bare-called
+	// helper; a terminal stateful method with no assert).
+	if err := checkProgramRules(result.ANF); err != nil {
+		result.Diagnostics = append(result.Diagnostics, frontend.MakeDiagnostic(
+			err.Error(), frontend.SeverityError, nil))
+		return result
+	}
 
 	// Bake constructor args into ANF properties.
 	if errs := applyConstructorArgs(result.ANF, o.ConstructorArgs); len(errs) > 0 {

@@ -210,9 +210,16 @@ type MinIntent struct {
 
 func (c *MinIntent) Bind() {
 	s := runar.ExtractPrevOutputScript(0, c.H)
-	_ = s
+	runar.Assert(runar.Len(s) > 0)
 }
 `
+	// F-0101: Bind used to end with `_ = s` and no assert. Every entry point
+	// except the unguarded *WithResult path refused that (IR terminal-assert
+	// rule), so this test only passed because the path skipped the gate. The
+	// terminal assert consumes the extracted script. It appends
+	// OP_SIZE OP_NIP OP_0 OP_GREATERTHAN after the bridge; the bridge's
+	// OP_HASH256 OP_SWAP OP_EQUALVERIFY is byte-identical and still the LAST
+	// OP_HASH256, so the equality-window check below is unchanged in meaning.
 	result := CompileFromSourceStrWithResult(source, "MinIntent.runar.go")
 	if !result.Success {
 		var msgs []string
