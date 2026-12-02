@@ -3006,6 +3006,10 @@ public final class RunarContract {
 
         String contractUnlock;
         List<byte[]> sighashes;
+        // F-0080: the OP_PUSH_TX layout finalizeCall rebuilds input 0 from
+        // (preimage, codePart, selector). Without it finalizeCall falls back to
+        // the args-only stateless unlock and drops the preimage and _codePart.
+        PushTxLayout pushTxLayout = null;
 
         // Issue #123: the method's declared @sighash mode (default 0x41). Threaded
         // into the covenant preimage/sig AND the digest external signers produce.
@@ -3049,6 +3053,16 @@ public final class RunarContract {
                 /*changePkhHex (terminal: no change)*/ null,
                 0L, methodNeedsNewAmount, 0L, preimageHex,
                 intentWitnessHex
+            );
+            // Same arguments as contractUnlock above, so finishPushTx rebuilds
+            // exactly this unlock with the real Sigs spliced in. Terminal: no
+            // continuation (newLockingScript null clears the tracked UTXO).
+            pushTxLayout = new PushTxLayout(
+                tx, resolved, userSighash, methodSigHash, preimageHex,
+                /*changePkhHex*/ null, /*changeAmount*/ 0L, methodNeedsNewAmount,
+                /*newSats*/ 0L, /*newLockingScript*/ null,
+                /*continuationIndex*/ 0, /*continuationSats*/ 0L,
+                intentWitnessHex, /*isStateful*/ false
             );
         } else {
             // Pure stateless terminal — finalizeCall splices Sig pushes
@@ -3098,7 +3112,7 @@ public final class RunarContract {
             finalTx.toHex(), sighashes, sigIndices,
             methodName, resolved, currentUtxo, /*isStateful*/ false,
             /*continuation*/ null, /*newLockingScriptHex*/ null, /*newSatoshis*/ 0L,
-            intentWitnessHex
+            intentWitnessHex, pushTxLayout
         );
     }
 

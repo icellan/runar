@@ -54,7 +54,8 @@ public final class PreparedCall {
     /**
      * N-145: the OP_PUSH_TX layout (stateful / txPreimage methods) the
      * primary unlock is rebuilt from — exactly what {@code call()} splices.
-     * {@code null} on the legacy stateless and terminal paths.
+     * Also set on the stateful / txPreimage terminal path (F-0080).
+     * {@code null} on the legacy stateless paths.
      */
     final RunarContract.PushTxLayout pushTx;
     /**
