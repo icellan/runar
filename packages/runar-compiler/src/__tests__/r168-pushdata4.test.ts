@@ -43,3 +43,21 @@ describe('R-168: compiler reads OP_PUSHDATA4 the SDKs emit', () => {
     expect(() => decodePushData(Uint8Array.of(0x4e, 0x01, 0x00))).toThrow(/PUSHDATA4/);
   });
 });
+
+// F-0078: decodePushData read the OP_PUSHDATA4 length with a signed
+// `b3 << 24`, so a length >= 0x80000000 came out negative: `end` landed
+// before the payload, the truncation check passed, and `next` pointed
+// BACKWARDS (for `4e fb ff ff ff`, back to offset 0), so a caller walking
+// pushes by `next` would loop.
+// Proves: a high-bit length reads unsigned and is rejected as a truncated
+// payload, never returned as a short push with a backwards `next`.
+// Does not prove: anything about genuine pushes of 2 GiB or more.
+describe('F-0078: decodePushData reads the OP_PUSHDATA4 length as unsigned', () => {
+  it.each([
+    ['0xffffffff', [0x4e, 0xff, 0xff, 0xff, 0xff]],
+    ['0xfffffffb (next would be 0)', [0x4e, 0xfb, 0xff, 0xff, 0xff]],
+    ['0x80000000 with bytes after it', [0x4e, 0x00, 0x00, 0x00, 0x80, 0xaa, 0xbb]],
+  ])('length %s is a truncated payload', (_name, bytes) => {
+    expect(() => decodePushData(Uint8Array.from(bytes), 0)).toThrow(/truncated OP_PUSHDATA4 payload/);
+  });
+});

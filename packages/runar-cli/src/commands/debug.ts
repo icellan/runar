@@ -115,7 +115,9 @@ export async function debugCommand(artifactPath: string, options: DebugOptions):
       if (byte >= 0x01 && byte <= 0x4b) i += byte;
       else if (byte === 0x4c && i < scriptBytes.length) { i += 1 + scriptBytes[i]!; }
       else if (byte === 0x4d && i + 1 < scriptBytes.length) { i += 2 + (scriptBytes[i]! | (scriptBytes[i + 1]! << 8)); }
-      else if (byte === 0x4e && i + 3 < scriptBytes.length) { i += 4 + (scriptBytes[i]! | (scriptBytes[i + 1]! << 8) | (scriptBytes[i + 2]! << 16) | (scriptBytes[i + 3]! << 24)); }
+      // F-0078: unsigned. A signed `b3 << 24` made lengths >= 0x80000000
+      // negative and walked `i` backwards, so the count never terminated.
+      else if (byte === 0x4e && i + 3 < scriptBytes.length) { i += 4 + ((scriptBytes[i]! | (scriptBytes[i + 1]! << 8) | (scriptBytes[i + 2]! << 16) | (scriptBytes[i + 3]! << 24)) >>> 0); }
     }
   }
 

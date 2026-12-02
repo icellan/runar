@@ -267,3 +267,65 @@ describe('debug source mapping is locking-indexed (GK-BUG-014)', () => {
     expect(lines[hit + 2]?.trim(), out).toMatch(/^c\.ts:5\s+B5 push three$/);
   }, 150_000);
 });
+
+// ---------------------------------------------------------------------------
+// F-0078: the opcode counter in `debug` read the OP_PUSHDATA4 length with a
+// signed `b3 << 24`, so a length >= 0x80000000 came out negative and the
+// cursor moved backwards: `4e ff ff ff ff` was counted as 2 opcodes (a
+// phantom one read from the length bytes) and `4e fb ff ff ff` put the cursor
+// back at 0 and spun forever before the session even started.
+//
+// Proves: the counter reads the length unsigned, so both scripts count as one
+// opcode and the session reaches a verdict (the ScriptVM rejects the
+// malformed push) instead of hanging.
+// Does not prove: anything about the ScriptVM's own push parsing.
+// ---------------------------------------------------------------------------
+describe('debug opcode count reads OP_PUSHDATA4 length unsigned (F-0078)', () => {
+  const HERE = path.dirname(fileURLToPath(import.meta.url));
+  const ROOT = path.resolve(HERE, '../../../..');
+  const CLI = path.join(ROOT, 'packages/runar-cli/src/bin.ts');
+  const WALL_CAP_MS = 30_000;
+
+  function loader(): string {
+    for (const p of [
+      path.join(ROOT, 'conformance/node_modules/tsx/dist/loader.mjs'),
+      path.join(ROOT, 'node_modules/tsx/dist/loader.mjs'),
+    ]) {
+      if (fs.existsSync(p)) return pathToFileURL(p).href;
+    }
+    throw new Error('no tsx loader');
+  }
+
+  function runDebug(scriptHex: string): { error?: Error; status: number | null; out: string } {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-debug-pd4-'));
+    const artifact = path.join(dir, 'a.json');
+    fs.writeFileSync(artifact, JSON.stringify({
+      contractName: 'T',
+      script: scriptHex,
+      asm: '',
+      abi: { constructor: { params: [] }, methods: [] },
+    }));
+    try {
+      const res = spawnSync(process.execPath, ['--import', loader(), CLI, 'debug', artifact], {
+        cwd: ROOT,
+        input: 'c\n',
+        encoding: 'utf-8',
+        timeout: WALL_CAP_MS,
+      });
+      return { error: res.error, status: res.status, out: `${res.stdout ?? ''}${res.stderr ?? ''}` };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each([
+    ['4effffffff'],
+    ['4efbffffff'],
+  ])('%s counts as one opcode and the session ends with a verdict', (scriptHex) => {
+    const { error, status, out } = runDebug(scriptHex);
+    expect(error, `killed after ${WALL_CAP_MS} ms (hang)`).toBeUndefined();
+    expect(out).toContain('(5 bytes, 1 opcodes)');
+    expect(out).toContain('Script failed.');
+    expect(status).not.toBe(0);
+  }, WALL_CAP_MS + 10_000);
+});

@@ -306,11 +306,14 @@ export function disassemble(script: Uint8Array): string {
         parts.push('OP_PUSHDATA4 [TRUNCATED]');
         break;
       }
+      // F-0078: unsigned. A signed `b3 << 24` made lengths >= 0x80000000
+      // negative, so the bounds check passed and the cursor moved backwards.
       const len =
-        script[i]! |
-        (script[i + 1]! << 8) |
-        (script[i + 2]! << 16) |
-        (script[i + 3]! << 24);
+        (script[i]! |
+          (script[i + 1]! << 8) |
+          (script[i + 2]! << 16) |
+          (script[i + 3]! << 24)) >>>
+        0;
       i += 4;
       const data = script.slice(i, i + len);
       parts.push(bytesToHex(data));
