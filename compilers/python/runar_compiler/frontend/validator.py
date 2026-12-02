@@ -2269,6 +2269,21 @@ def _check_rabin_pubkey_provenance(ctx: "_ValidationContext") -> None:
     # Every write to a property outside the constructor: (prop, value, scope,
     # loc). ``value`` is None for ++/--, which no value makes trusted.
     mutable_props = [p.name for p in contract.properties if not p.readonly]
+    # F-0075: addOutput values are positional over the EXPANDED state slots
+    # (pass 3b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+    # each slot carries the name of the declared property it belongs to.
+    add_output_slots: list[str] = []
+
+    def push_slots(name: str, t) -> None:
+        if isinstance(t, FixedArrayType) and t.length > 0:
+            for _ in range(t.length):
+                push_slots(name, t.element)
+            return
+        add_output_slots.append(name)
+
+    for p in contract.properties:
+        if not p.readonly:
+            push_slots(p.name, p.type)
     writes: list[tuple[str, Expression | None, _RabinScope, object]] = []
 
     def written_prop(target: Expression | None, scope: _RabinScope) -> str | None:
@@ -2321,13 +2336,13 @@ def _check_rabin_pubkey_provenance(ctx: "_ValidationContext") -> None:
                     writes.append((prop, None, scope, loc))
             elif output_callee(e) == "addOutput":
                 # addOutput(satoshis, ...values): values are positional over
-                # the mutable properties in declaration order. A single
+                # the expanded mutable state slots in declaration order. A single
                 # array-literal value list (the Zig tuple form) is unpacked,
                 # as ANF lowering's _flatten_add_output_args does.
                 values = e.args[1].elements if len(e.args) == 2 and isinstance(e.args[1], ArrayLiteralExpr) else e.args[1:]
                 for i, value in enumerate(values):
-                    if i < len(mutable_props):
-                        writes.append((mutable_props[i], value, scope, loc))
+                    if i < len(add_output_slots):
+                        writes.append((add_output_slots[i], value, scope, loc))
         _walk_expressions_in_body_deep(scope.method.body, collect_writes)
 
     grew = True

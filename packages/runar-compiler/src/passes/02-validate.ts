@@ -2364,6 +2364,18 @@ function checkRabinPubKeyProvenance(ctx: ValidationContext): void {
   interface PropWrite { prop: string; value: Expression | undefined; scope: Scope; loc: SourceLocation }
   const writes: PropWrite[] = [];
   const mutableProps = contract.properties.filter((p) => !p.readonly).map((p) => p.name);
+  // F-0075: addOutput values are positional over the EXPANDED state slots
+  // (pass 03b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+  // each slot carries the name of the declared property it belongs to.
+  const addOutputSlots: string[] = [];
+  const pushSlots = (name: string, type: TypeNode): void => {
+    if (type.kind === 'fixed_array_type' && type.length > 0) {
+      for (let i = 0; i < type.length; i++) pushSlots(name, type.element);
+    } else {
+      addOutputSlots.push(name);
+    }
+  };
+  for (const p of contract.properties) if (!p.readonly) pushSlots(p.name, p.type);
   const writtenProp = (target: Expression, scope: Scope): string | undefined => {
     if (target.kind === 'property_access') return target.property;
     if (target.kind === 'member_expr' && target.object.kind === 'identifier' && target.object.name === 'this') {
@@ -2408,12 +2420,12 @@ function checkRabinPubKeyProvenance(ctx: ValidationContext): void {
         if (prop !== undefined) writes.push({ prop, value: undefined, scope, loc });
       } else if (outputIntrinsicCallName(e) === 'addOutput' && e.kind === 'call_expr') {
         // addOutput(satoshis, ...values): values are positional over the
-        // mutable properties in declaration order. A single array-literal
+        // expanded mutable state slots in declaration order. A single array-literal
         // value list (`addOutput(sats, [a, b])`, the Zig tuple form) is
         // unpacked, as ANF lowering's flattenAddOutputArgs does.
         const values = e.args.length === 2 && e.args[1]!.kind === 'array_literal' ? e.args[1].elements : e.args.slice(1);
         values.forEach((value, i) => {
-          const prop = mutableProps[i];
+          const prop = addOutputSlots[i];
           if (prop !== undefined) writes.push({ prop, value, scope, loc });
         });
       }

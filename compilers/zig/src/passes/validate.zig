@@ -3084,11 +3084,26 @@ fn checkRabinPubKeyProvenance(
     for (contract.properties) |p| {
         if (!p.readonly) try mutable_props.append(a, p.name);
     }
+    // F-0075: addOutput values are positional over the EXPANDED state slots
+    // (pass 3b turns `arr: FixedArray<T, N>` into N leaves, nested arrays
+    // included), so each slot carries the name of the declared property it
+    // belongs to. Leaf count mirrors typecheck's collectStateSlots.
+    var add_output_slots: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (contract.properties) |p| {
+        if (p.readonly) continue;
+        var leaves: u32 = 1;
+        if (p.type_info == .fixed_array and p.fixed_array_length > 0) {
+            leaves = p.fixed_array_length;
+            if (p.fixed_array_element == .fixed_array and p.fixed_array_nested_length > 0) leaves *= p.fixed_array_nested_length;
+        }
+        var k: u32 = 0;
+        while (k < leaves) : (k += 1) try add_output_slots.append(a, p.name);
+    }
     const WriteCollector = struct {
         a: Allocator,
         contract: ContractNode,
         scope: *const RabinScope,
-        mutable_props: []const []const u8,
+        add_output_slots: []const []const u8,
         writes: *std.ArrayListUnmanaged(RabinPropWrite),
         fn visit(self: @This(), expr: Expression, loc: ?SourceLocation) !void {
             const where = loc orelse self.scope.loc;
@@ -3102,13 +3117,13 @@ fn checkRabinPubKeyProvenance(
                 .method_call => |mc| {
                     if (!std.mem.eql(u8, mc.method, "addOutput") or mc.args.len < 1) return;
                     // addOutput(satoshis, ...values): values are positional
-                    // over the mutable properties in declaration order.
+                    // over the expanded mutable state slots in declaration order.
                     // The `.{a, b}` tuple form carries them in one array
                     // literal, as ANF lowering (`lowerAddOutputArgs`) reads it.
                     const values: []const Expression = if (mc.args.len == 2 and mc.args[1] == .array_literal) mc.args[1].array_literal else mc.args[1..];
                     for (values, 0..) |value, i| {
-                        if (i < self.mutable_props.len) {
-                            try self.writes.append(self.a, .{ .prop = self.mutable_props[i], .value = value, .scope = self.scope, .loc = where });
+                        if (i < self.add_output_slots.len) {
+                            try self.writes.append(self.a, .{ .prop = self.add_output_slots[i], .value = value, .scope = self.scope, .loc = where });
                         }
                     }
                 },
@@ -3118,7 +3133,7 @@ fn checkRabinPubKeyProvenance(
     };
     for (scopes[1..]) |*sc| {
         try rabinCollectAssignments(a, contract, sc, sc.body, sc.loc, &writes);
-        try rabinWalkStmts(sc.body, sc.loc, WriteCollector{ .a = a, .contract = contract, .scope = sc, .mutable_props = mutable_props.items, .writes = &writes });
+        try rabinWalkStmts(sc.body, sc.loc, WriteCollector{ .a = a, .contract = contract, .scope = sc, .add_output_slots = add_output_slots.items, .writes = &writes });
     }
 
     var grew = true;

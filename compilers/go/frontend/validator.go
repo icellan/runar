@@ -2435,11 +2435,24 @@ func (ctx *validationContext) checkRabinPubKeyProvenance() {
 		loc   SourceLocation
 	}
 	var writes []propWrite
-	var mutableProps []string
+	// F-0075: addOutput values are positional over the EXPANDED state slots
+	// (pass 3b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+	// each slot carries the name of the declared property it belongs to.
+	var addOutputSlots []string
+	var pushSlots func(name string, t TypeNode)
+	pushSlots = func(name string, t TypeNode) {
+		if arr, ok := t.(FixedArrayType); ok && arr.Length > 0 {
+			for i := 0; i < arr.Length; i++ {
+				pushSlots(name, arr.Element)
+			}
+			return
+		}
+		addOutputSlots = append(addOutputSlots, name)
+	}
 	mutable := map[string]bool{}
 	for _, p := range contract.Properties {
 		if !p.Readonly {
-			mutableProps = append(mutableProps, p.Name)
+			pushSlots(p.Name, p.Type)
 			mutable[p.Name] = true
 		}
 	}
@@ -2507,13 +2520,13 @@ func (ctx *validationContext) checkRabinPubKeyProvenance() {
 					return
 				}
 				// addOutput(satoshis, ...values): values are positional over
-				// the mutable properties in declaration order. A single
+				// the expanded mutable state slots in declaration order. A single
 				// array-literal value list (the Zig tuple form) is unpacked,
 				// as ANF lowering's flattenAddOutputArgs does.
 				args := flattenAddOutputArgs(v.Args)
 				for i := 1; i < len(args); i++ {
-					if i-1 < len(mutableProps) {
-						writes = append(writes, propWrite{mutableProps[i-1], args[i], sc, loc})
+					if i-1 < len(addOutputSlots) {
+						writes = append(writes, propWrite{addOutputSlots[i-1], args[i], sc, loc})
 					}
 				}
 			}

@@ -671,6 +671,18 @@ module RunarCompiler
         end
 
         mutable_props = @contract.properties.reject(&:readonly).map(&:name)
+        # F-0075: addOutput values are positional over the EXPANDED state slots
+        # (pass 3b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+        # each slot carries the name of the declared property it belongs to.
+        add_output_slots = []
+        push_slots = lambda do |name, type|
+          if type.is_a?(FixedArrayType) && type.length.to_i.positive?
+            type.length.times { push_slots.call(name, type.element) }
+            next
+          end
+          add_output_slots << name
+        end
+        @contract.properties.reject(&:readonly).each { |p| push_slots.call(p.name, p.type) }
         # value nil = ++/--, which no value makes trusted.
         writes = []
         scopes.each do |scope|
@@ -686,12 +698,12 @@ module RunarCompiler
                   (e.callee.is_a?(PropertyAccessExpr) || e.callee.is_a?(MemberExpr)) &&
                   e.callee.property == "addOutput"
               # addOutput(satoshis, ...values): values are positional over the
-              # mutable properties in declaration order. A single array-literal
+              # expanded mutable state slots in declaration order. A single array-literal
               # value list (the Zig tuple form) is unpacked, as ANF lowering's
               # _flatten_add_output_args does.
               values = e.args.length == 2 && e.args[1].is_a?(ArrayLiteralExpr) ? e.args[1].elements : e.args.drop(1)
               values.each_with_index do |value, i|
-                prop = mutable_props[i]
+                prop = add_output_slots[i]
                 writes << { prop: prop, value: value, scope: scope, loc: loc } unless prop.nil?
               end
             end

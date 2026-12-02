@@ -383,6 +383,20 @@ public final class Validate {
 
             List<String> mutableProps = new ArrayList<>();
             for (PropertyNode p : contract.properties()) if (!p.readonly()) mutableProps.add(p.name());
+            // F-0075: addOutput values are positional over the EXPANDED state
+            // slots (pass 3b turns `arr: FixedArray<T, N>` into N leaves,
+            // recursively), so each slot carries its declared property's name.
+            List<String> addOutputSlots = new ArrayList<>();
+            for (PropertyNode p : contract.properties()) {
+                if (p.readonly()) continue;
+                int leaves = 1;
+                TypeNode t = p.type();
+                while (t instanceof FixedArrayType fa && fa.length() > 0) {
+                    leaves *= fa.length();
+                    t = fa.element();
+                }
+                for (int k = 0; k < leaves; k++) addOutputSlots.add(p.name());
+            }
             List<PropWrite> writes = new ArrayList<>();
             for (Scope scope : scopes) {
                 if (scope.isConstructor) continue;
@@ -397,7 +411,7 @@ public final class Validate {
                         if (prop != null) writes.add(new PropWrite(prop, null, scope, loc));
                     } else if (e instanceof CallExpr c && "addOutput".equals(calleeProperty(c))) {
                         // addOutput(satoshis, ...values): positional over the
-                        // mutable properties in declaration order. A single
+                        // expanded mutable state slots in declaration order. A single
                         // array-literal value list (the Zig tuple form) is
                         // unpacked, as AnfLower.flattenAddOutputArgs does.
                         List<Expression> args = c.args();
@@ -406,8 +420,8 @@ public final class Validate {
                             args.addAll(al.elements());
                         }
                         for (int i = 1; i < args.size(); i++) {
-                            if (i - 1 < mutableProps.size()) {
-                                writes.add(new PropWrite(mutableProps.get(i - 1), args.get(i), scope, loc));
+                            if (i - 1 < addOutputSlots.size()) {
+                                writes.add(new PropWrite(addOutputSlots.get(i - 1), args.get(i), scope, loc));
                             }
                         }
                     }

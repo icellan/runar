@@ -2790,6 +2790,24 @@ fn check_rabin_pubkey_provenance(contract: &ContractNode, errors: &mut Vec<Diagn
     // index). `None` is ++/--, which no value makes trusted.
     let mutable_props: Vec<&str> =
         contract.properties.iter().filter(|p| !p.readonly).map(|p| p.name.as_str()).collect();
+    // F-0075: addOutput values are positional over the EXPANDED state slots
+    // (pass 3b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+    // each slot carries the name of the declared property it belongs to.
+    fn push_slots<'a>(name: &'a str, t: &TypeNode, out: &mut Vec<&'a str>) {
+        if let TypeNode::FixedArray { element, length } = t {
+            if *length > 0 {
+                for _ in 0..*length {
+                    push_slots(name, element, out);
+                }
+                return;
+            }
+        }
+        out.push(name);
+    }
+    let mut add_output_slots: Vec<&str> = Vec::new();
+    for p in contract.properties.iter().filter(|p| !p.readonly) {
+        push_slots(p.name.as_str(), &p.prop_type, &mut add_output_slots);
+    }
     let mut writes: Vec<(String, Option<Expression>, usize)> = Vec::new();
     for (si, scope) in scopes.iter().enumerate() {
         if scope.is_constructor {
@@ -2811,12 +2829,12 @@ fn check_rabin_pubkey_provenance(contract: &ContractNode, errors: &mut Vec<Diagn
                 };
                 if is_add_output {
                     // addOutput(satoshis, ...values): positional over the
-                    // mutable properties in declaration order. A single
+                    // expanded mutable state slots in declaration order. A single
                     // array-literal value list (the Zig tuple form) is
                     // unpacked, as ANF lowering's flatten_add_output_args does.
                     let flat = crate::frontend::anf_lower::flatten_add_output_args(args);
                     for (i, value) in flat.iter().skip(1).enumerate() {
-                        if let Some(prop) = mutable_props.get(i) {
+                        if let Some(prop) = add_output_slots.get(i) {
                             writes.push((prop.to_string(), Some(value.clone()), si));
                         }
                     }
