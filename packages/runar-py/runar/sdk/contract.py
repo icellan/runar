@@ -2226,6 +2226,16 @@ class RunarContract:
             fee_unlock = encode_push_data(fee_sig) + encode_push_data(fee_pub_key)
             term_tx = insert_unlocking_script(term_tx, fee_input_idx, fee_unlock)
 
+        # Sign the funding inputs (F-0071), which follow the optional fee input.
+        # Same reasoning as the fee input: their BIP-143 sighash does not cover
+        # input 0's scriptSig, and they belong to funding_signer (#134).
+        funding_base_idx = 1 + (1 if fee_utxo else 0)
+        for j, fu in enumerate(funding_utxos):
+            fu_idx = funding_base_idx + j
+            fu_sig = funding_signer.sign(term_tx, fu_idx, fu.script, fu.satoshis)
+            fu_unlock = encode_push_data(fu_sig) + encode_push_data(funding_signer.get_public_key())
+            term_tx = insert_unlocking_script(term_tx, fu_idx, fu_unlock)
+
         # Compute sighash from preimage (C19: the true BIP-143 digest external
         # signers must sign -- hash256(preimage), NOT sha256(preimage)).
         # D25: the ALL|FORKID digest when the covenant mode differs.
