@@ -552,8 +552,26 @@ public final class TypedContractGenerator {
         String javaT = javaType(field.type(), imports);
         b.append("    /** Decoded state field {@code ").append(field.name()).append("}. */\n");
         b.append("    public ").append(javaT).append(' ').append(safeMethodName(field.name())).append("() {\n");
-        b.append("        return (").append(javaT).append(") inner.state(\"").append(field.name()).append("\");\n");
+        b.append("        return ").append(fromSdkStateValue("inner.state(\"" + field.name() + "\")", field, javaT))
+            .append(";\n");
         b.append("    }\n\n");
+    }
+
+    /**
+     * F-0070: expression converting the raw value {@code RunarContract.state}
+     * holds into the accessor's Java type. A plain cast threw
+     * ClassCastException: byte-typed state is a hex String (the typed ctor
+     * passes {@code .toHex()}, {@code StateSerializer.deserialize} returns
+     * hex) and an initialised bigint is the artifact's {@code "0n"} String.
+     */
+    private static String fromSdkStateValue(String expr, StateField field, String javaT) {
+        return switch (field.type()) {
+            case "bigint", "int" ->
+                "runar.lang.sdk.StateSerializer.stateBigInteger(" + expr + ", \"" + field.name() + "\")";
+            case "Sig", "PubKey", "Addr", "ByteString", "Ripemd160", "Sha256", "Point", "SigHashPreimage" ->
+                javaT + ".fromHex((String) " + expr + ")";
+            default -> "(" + javaT + ") " + expr;
+        };
     }
 
     // ---------------------------------------------------------------------

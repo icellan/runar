@@ -553,6 +553,16 @@ public final class StateSerializer {
     // JSON "n" suffix (e.g. "0n", "1000n"), is a num2bin value. null used to
     // write 0, and BigInteger accepts "+5"; anything else failed without
     // naming the field.
+    /**
+     * F-0070: a bigint state value as {@link RunarContract#state(String)}
+     * holds it (BigInteger, Long, Integer, or a decimal String such as an
+     * artifact initialValue {@code "0n"}) as a BigInteger, refusing anything
+     * else. Used by the typed wrappers {@code TypedContractGenerator} emits.
+     */
+    public static BigInteger stateBigInteger(Object value, String fieldName) {
+        return toBigInteger(value, fieldName, "bigint");
+    }
+
     static BigInteger toBigInteger(Object value, String label, String fieldType) {
         if (value instanceof BigInteger b) return b;
         if (value instanceof Long l) return BigInteger.valueOf(l);

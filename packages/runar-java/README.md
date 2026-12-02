@@ -947,7 +947,7 @@ public final class CounterWrapper {
     }
 
     public BigInteger count() {
-        return (BigInteger) inner.state("count");
+        return runar.lang.sdk.StateSerializer.stateBigInteger(inner.state("count"), "count");
     }
 }
 ```
@@ -991,11 +991,16 @@ For each stateful state field, the generator emits a typed accessor:
 
 ```java
 public BigInteger count() {
-    return (BigInteger) inner.state("count");
+    return runar.lang.sdk.StateSerializer.stateBigInteger(inner.state("count"), "count");
 }
 ```
 
-The cast is generated using the same ABI-type table as method params.
+The return type comes from the same ABI-type table as method params. The
+body converts the raw state value rather than casting it: byte-typed fields
+are held as hex strings, so a `PubKey` field reads back as
+`PubKey.fromHex((String) inner.state("owner"))`, and a bigint field may be a
+`BigInteger`, `Long` or decimal string (an initialised property's
+`initialValue`), which `StateSerializer.stateBigInteger` normalises.
 
 ### Compiling the generated source
 
