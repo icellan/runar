@@ -132,6 +132,98 @@ def load_ir(source: str) -> ANFProgram:
     except ValueError as exc:
         raise ValueError(f"decoding constants: {exc}") from exc
 
+    _validate_decoded(program)
+
+    return program
+
+
+def validate_program(program: ANFProgram) -> None:
+    """The loader's rules, run on a program handed over as an object.
+
+    F-0090: ``compile_from_program`` runs them too, so a program handed to
+    the API as an object is refused exactly as the same program read from an
+    IR file is. Raises ``ValueError`` with the loader's diagnostic.
+
+    The float-syntax (N-131) and required-fields (N-069) passes read the JSON
+    document, and besides field presence the required-fields pass carries
+    rules about values a typed program can still violate: the check_preimage
+    sighashFlag set, a public method's flag against its declared sigHashType,
+    bindingVariant, the parentClass enum and non-empty identifiers. Both run
+    here over the program's own serialization (the --emit-ir shape the loader
+    reads), with the loader's own functions and diagnostics, in the loader's
+    order. The size and nesting bounds are not run: they guard the JSON
+    decoder, which the object path never enters.
+    """
+    # The --emit-ir serializer, not compiler._serialize_anf_program (the
+    # artifact's copy), which omits array_literal ``elements``.
+    from runar_compiler.__main__ import _anf_to_camel_dict
+
+    from .input_limits import IRFloatValueError, reject_json_constant, reject_json_float
+
+    try:
+        text = json.dumps(_anf_to_camel_dict(program), default=str)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"IR validation: {exc}") from exc
+    try:
+        doc = json.loads(text, parse_float=reject_json_float, parse_constant=reject_json_constant)
+    except IRFloatValueError as exc:
+        raise ValueError(str(exc)) from exc
+    assert_required_ir_fields(doc)
+    # N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
+    _assert_no_reserved_ir_names(program)
+    _assert_constants_decoded(program, doc)
+    _validate_decoded(program)
+
+
+_DECODED_CONST_FIELDS = ("const_bool", "const_int", "const_big_int", "const_string")
+
+
+def _assert_constants_decoded(program: ANFProgram, doc: dict) -> None:
+    """Hold the program's decoded constants to the raw values its
+    serialization carries.
+
+    F-0090 r3: the checks above read the serialization (``raw_value``), while
+    codegen reads the decoded twins (``const_bool`` / ``const_int`` /
+    ``const_string``; the rule modules read ``const_big_int``) and pushes 0
+    for a ``load_const`` that has none. The loader fills them
+    (``decode_constants``); a program built with ``anf_program_from_dict``
+    alone, or edited after loading, may not have them, and then compiled to a
+    script whose constants were all OP_0.
+
+    The serialization is decoded the way the loader decodes it (so a constant
+    the loader cannot decode is refused with the loader's diagnostic), and
+    each twin must equal, in type and value, what that decode produces.
+    Refuse-only: nothing is filled in for the caller. Loop ``start`` needs no
+    check: Python holds it decoded only.
+    """
+    shadow = anf_program_from_dict(doc)
+    try:
+        decode_constants(shadow)
+    except ValueError as exc:
+        raise ValueError(f"decoding constants: {exc}") from exc
+    for got, want in zip(program.methods, shadow.methods):
+        _compare_decoded_bindings(got.name, got.body or [], want.body or [])
+
+
+def _compare_decoded_bindings(method: str, got: list, want: list) -> None:
+    for g, w in zip(got, want):
+        gv, wv = g.value, w.value
+        if gv.kind == "load_const":
+            for f in _DECODED_CONST_FIELDS:
+                a, b = getattr(gv, f), getattr(wv, f)
+                if type(a) is not type(b) or a != b:
+                    raise ValueError(
+                        f"IR validation: method {method} binding {g.name}: the decoded "
+                        f"load_const value does not match its serialized value "
+                        f"{json.dumps(gv.raw_value, default=str)}; decode the program "
+                        f"with decode_constants (as the IR loader does) before compiling it"
+                    )
+        for gs, ws in ((gv.then, wv.then), (gv.else_, wv.else_), (gv.body, wv.body)):
+            if gs:
+                _compare_decoded_bindings(method, gs, ws or [])
+
+
+def _validate_decoded(program: ANFProgram) -> None:
     # D15 / GK-BUG-015: a repeated method name, before anything looks a
     # method up by name.
     assert_unique_method_names(program)
@@ -166,8 +258,6 @@ def load_ir(source: str) -> ANFProgram:
         d25_error = continuation_binding_error(program)
         if d25_error:
             raise ValueError(d25_error)
-
-    return program
 
 
 def _assert_no_reserved_ir_names(program: ANFProgram) -> None:

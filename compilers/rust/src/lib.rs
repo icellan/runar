@@ -1026,6 +1026,27 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
     refusal::init();
     reject_unsupported_stop_after_pass_options(opts)?;
 
+    // F-0090: a program that did not come from this tier's frontend is held to
+    // the IR loader's program rules first, in the loader's order, so a
+    // caller-built program is refused exactly as the same program read from
+    // an IR file is (the loader path runs them twice; they are pure checks).
+    // The float-syntax (N-131), required-fields (N-069, which also carries the
+    // value rules: check_preimage sighashFlag set, flag vs the method's
+    // declared sigHashType, bindingVariant, the parentClass enum, non-empty
+    // identifiers) and reserved-name walks read JSON, so they run over the
+    // program's own serialization (the shape the loader reads), with the
+    // loader's own functions and diagnostics. The size and nesting bounds are
+    // not run: they guard the JSON decoder, which this path never enters.
+    if preimage_rules_apply {
+        let json = serde_json::to_string(program).map_err(|e| format!("IR validation: {e}"))?;
+        if let Some(e) = ir::input_limits::assert_no_json_floats(json.as_bytes()) {
+            return Err(e.to_string());
+        }
+        ir::required_fields::assert_required_ir_fields(&json)?;
+        ir::loader::assert_no_reserved_ir_names(&json)?;
+        ir::loader::validate_ir(program)?;
+    }
+
     // N-265: the source validator's `check_no_recursion` (cycle rule + N-180's
     // MAX_CALL_DEPTH bound) never runs on the `--ir` path either. Stack
     // lowering (codegen/stack.rs's `inline_method_call`) inlines every

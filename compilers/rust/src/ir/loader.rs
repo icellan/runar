@@ -68,7 +68,7 @@ pub fn load_ir_from_str(json_str: &str) -> Result<ANFProgram, String> {
 /// (packages/runar-compiler/src/index.ts), over the raw JSON so it runs before
 /// any other structural check, as there. Runs after the N-069 field check, so
 /// every array / string it reads has the right JSON type.
-fn assert_no_reserved_ir_names(json_str: &str) -> Result<(), String> {
+pub(crate) fn assert_no_reserved_ir_names(json_str: &str) -> Result<(), String> {
     use crate::frontend::reserved_names::{is_reserved_ir_name, reserved_name_message};
     use serde_json::Value;
 
@@ -291,7 +291,10 @@ fn is_hex_string(s: &str) -> bool {
     s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn validate_ir(program: &ANFProgram) -> Result<(), String> {
+/// The loader's rules that read the decoded program rather than the JSON text.
+/// F-0090: `compile_from_program_with_options` runs them too, so a program
+/// handed to the API is refused exactly as the same program read from IR is.
+pub fn validate_ir(program: &ANFProgram) -> Result<(), String> {
     // N-207 / N-408: empty contractName, property / method / param names and
     // types and binding names are refused by assert_required_ir_fields
     // (required_fields.rs) with one shared diagnostic, before this runs.

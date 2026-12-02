@@ -620,7 +620,7 @@ def compile_from_ir(
 ) -> Artifact:
     """Read an ANF IR JSON file and compile it to a Runar artifact."""
     program = _load_ir(ir_path)
-    return compile_from_program(
+    return _compile_from_program(
         program, disable_constant_folding=True, constructor_args=constructor_args)
 
 
@@ -631,7 +631,7 @@ def compile_from_ir_bytes(
 ) -> Artifact:
     """Compile from raw ANF IR JSON bytes."""
     program = _load_ir_from_bytes(data)
-    return compile_from_program(
+    return _compile_from_program(
         program, disable_constant_folding=True, constructor_args=constructor_args)
 
 
@@ -645,7 +645,29 @@ def compile_from_program(
     N-095: ``constructor_args`` is validated and baked exactly as the source
     pipeline does (and as TS ``compileFromANF`` / Rust F-103 do), before
     folding and the EC optimizer. The caller's program is not mutated.
+
+    F-0090: the program is first held to the IR loader's rules
+    (``validate_program``), so a caller-built program is refused exactly as
+    the same program read from an IR file is. The IR-file and source entry
+    points call ``_compile_from_program`` directly: the loader has already
+    run these rules, and the source path's ANF comes from this tier's own
+    frontend.
     """
+    from runar_compiler.ir.loader import validate_program
+
+    validate_program(program)
+    return _compile_from_program(
+        program,
+        disable_constant_folding=disable_constant_folding,
+        constructor_args=constructor_args,
+    )
+
+
+def _compile_from_program(
+    program: ANFProgram,
+    disable_constant_folding: bool = False,
+    constructor_args: dict[str, object] | None = None,
+) -> Artifact:
     if constructor_args:
         program = copy.copy(program)
         program.properties = [copy.copy(p) for p in program.properties]
@@ -755,7 +777,7 @@ def compile_from_source_collecting_warnings(
     _apply_constructor_args(program, constructor_args)
 
     # Feed into existing compilation pipeline (passes 4.25-6)
-    artifact = compile_from_program(program, disable_constant_folding=disable_constant_folding)
+    artifact = _compile_from_program(program, disable_constant_folding=disable_constant_folding)
 
     # R-237: the issue-#109 notice for a readonly field DCE drops. This tier
     # HAS the check — `_warn_dropped_readonly_fields`, called from

@@ -192,7 +192,7 @@ func CompileFromIR(irPath string, opts ...CompileOptions) (*Artifact, error) {
 		return nil, fmt.Errorf("loading IR: %w", err)
 	}
 
-	return CompileFromProgram(program, disableFoldForIRInput(opts)...)
+	return compileFromProgram(program, disableFoldForIRInput(opts)...)
 }
 
 // CompileFromIRBytes compiles from raw ANF IR JSON bytes.
@@ -202,7 +202,7 @@ func CompileFromIRBytes(data []byte, opts ...CompileOptions) (*Artifact, error) 
 		return nil, fmt.Errorf("loading IR: %w", err)
 	}
 
-	return CompileFromProgram(program, disableFoldForIRInput(opts)...)
+	return compileFromProgram(program, disableFoldForIRInput(opts)...)
 }
 
 // disableFoldForIRInput forces the ANF constant-folding pass off when the
@@ -276,7 +276,20 @@ func TypeCheckOptionsFor(o CompileOptions) (frontend.TypeCheckOptions, error) {
 }
 
 // CompileFromProgram compiles a parsed ANF program to a Rúnar artifact.
+//
+// F-0090: the program is held to the IR loader's rules first (ir.ValidateProgram),
+// so a caller-built program is refused exactly as the same program read from an
+// IR file is. The IR-file and source entry points call compileFromProgram
+// directly: the loader has already run these rules, and the source path's ANF
+// comes from this tier's own frontend.
 func CompileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifact, error) {
+	if err := ir.ValidateProgram(program); err != nil {
+		return nil, err
+	}
+	return compileFromProgram(program, opts...)
+}
+
+func compileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifact, error) {
 	o := mergeOptions(opts)
 
 	// F-223: applyConstructorArgs below mutates Properties slice elements in
@@ -581,7 +594,7 @@ func CompileFromSourceCollectingWarnings(sourcePath string, opts ...CompileOptio
 	// purpose is collecting warnings emitted none of these.
 	warnings = append(warnings, frontend.CollectEmbedAlwaysDCEWarnings(expandedContract, program)...)
 
-	artifact, err := CompileFromProgram(program, o)
+	artifact, err := compileFromProgram(program, o)
 	if err != nil {
 		return nil, nil, err
 	}

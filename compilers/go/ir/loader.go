@@ -2,6 +2,7 @@ package ir
 
 import (
 	"fmt"
+	"math/big"
 	"os"
 	"strings"
 
@@ -54,34 +55,160 @@ func LoadIRFromBytes(data []byte) (*ANFProgram, error) {
 		return nil, fmt.Errorf("decoding constants: %w", err)
 	}
 
-	// N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
-	if err := assertNoReservedIRNames(&program); err != nil {
-		return nil, err
-	}
-
-	// D15 / GK-BUG-015: a repeated method name, before anything looks a
-	// method up by name.
-	if err := AssertUniqueMethodNames(&program); err != nil {
-		return nil, err
-	}
-
-	if err := ValidateIR(&program); err != nil {
-		return nil, err
-	}
-
-	// N-096: a syntheticArrayChain must be one expand-fixed-arrays could have
-	// written (shared rule and diagnostic, 7 tiers).
-	if err := AssertSyntheticArrayChains(&program); err != nil {
-		return nil, err
-	}
-
-	// N-205: F-286's verifyRabinSig key provenance, and the write rule for a
-	// mutable key property (shared rule and diagnostics, 7 tiers).
-	if err := AssertRabinKeyProvenance(&program); err != nil {
+	if err := validateDecodedProgram(&program); err != nil {
 		return nil, err
 	}
 
 	return &program, nil
+}
+
+// ValidateProgram runs the loader's rules on a program handed over as an
+// object, in the loader's order. F-0090: compiler.CompileFromProgram runs it,
+// so a program handed to the API as an object is refused exactly as the same
+// program read from an IR file is.
+//
+// The required-fields pass (assertRequiredIRFields) reads the JSON document,
+// and besides field presence it carries rules about values that the typed
+// program can still violate: the check_preimage sighashFlag set, a public
+// method's flag against its declared sigHashType, bindingVariant, the
+// parentClass enum and non-empty identifiers. It runs here over the program's
+// own serialization (the --emit-ir shape the loader reads), so the object path
+// and the file path share one implementation and one set of diagnostics. The
+// size and nesting bounds are not run: they guard the JSON decoder, which the
+// object path never enters.
+func ValidateProgram(program *ANFProgram) error {
+	data, err := json.Marshal(program)
+	if err != nil {
+		return fmt.Errorf("IR validation: %w", err)
+	}
+	if err := assertRequiredIRFields(data); err != nil {
+		return err
+	}
+	if err := assertConstantsDecoded(program, data); err != nil {
+		return err
+	}
+	return validateDecodedProgram(program)
+}
+
+// assertConstantsDecoded holds the program's decoded constants to the raw
+// values its serialization carries. F-0090 r3: the checks above read the
+// serialization (RawValue, StartRaw), while codegen reads the decoded twins
+// (ConstBool / ConstBigInt / ConstString / ConstInt, loop Start) and pushes 0
+// for a load_const that has none. The loader fills them (DecodeConstants); a
+// program built with json.Unmarshal alone, or edited after loading, may not
+// have them, and then compiled to a script whose constants were all OP_0.
+//
+// The serialization is decoded the way the loader decodes it (so a constant
+// the loader cannot decode is refused with the loader's diagnostic), and each
+// twin must equal what that decode produces. Refuse-only: nothing is filled
+// in for the caller.
+func assertConstantsDecoded(program *ANFProgram, data []byte) error {
+	var shadow ANFProgram
+	if err := json.Unmarshal(data, &shadow); err != nil {
+		return fmt.Errorf("invalid IR JSON: %w", err)
+	}
+	if err := DecodeConstants(&shadow); err != nil {
+		return fmt.Errorf("decoding constants: %w", err)
+	}
+	for mi := range program.Methods {
+		m := &program.Methods[mi]
+		if err := compareDecodedBindings(m.Name, m.Body, shadow.Methods[mi].Body); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func compareDecodedBindings(method string, got, want []ANFBinding) error {
+	for i := range got {
+		g, w := &got[i].Value, &want[i].Value
+		undecoded := func(what string) error {
+			return fmt.Errorf("IR validation: method %s binding %s: %s does not match its serialized value %s; "+
+				"decode the program with ir.DecodeConstants (as the IR loader does) before compiling it",
+				method, got[i].Name, what, describeRaw(g))
+		}
+		switch g.Kind {
+		case "load_const":
+			if !eqPtr(g.ConstBool, w.ConstBool) || !eqPtr(g.ConstString, w.ConstString) ||
+				!eqPtr(g.ConstInt, w.ConstInt) || !eqBig(g.ConstBigInt, w.ConstBigInt) {
+				return undecoded("the decoded load_const value")
+			}
+		case "if":
+			if err := compareDecodedBindings(method, g.Then, w.Then); err != nil {
+				return err
+			}
+			if err := compareDecodedBindings(method, g.Else, w.Else); err != nil {
+				return err
+			}
+		case "loop":
+			// Codegen reads a nil Start as 0, the value the serialization
+			// writes for an absent start.
+			start := g.Start
+			if start == nil {
+				start = big.NewInt(0)
+			}
+			if !eqBig(start, w.Start) {
+				return undecoded("the decoded loop start")
+			}
+			if err := compareDecodedBindings(method, g.Body, w.Body); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func describeRaw(v *ANFValue) string {
+	if v.Kind == "loop" {
+		if len(v.StartRaw) > 0 {
+			return string(v.StartRaw)
+		}
+		return "0"
+	}
+	return string(v.RawValue)
+}
+
+func eqPtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func eqBig(a, b *big.Int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Cmp(b) == 0
+}
+
+// validateDecodedProgram is the loader's rules that read the decoded program
+// (not the JSON text), in the loader's order.
+func validateDecodedProgram(program *ANFProgram) error {
+	// N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
+	if err := assertNoReservedIRNames(program); err != nil {
+		return err
+	}
+
+	// D15 / GK-BUG-015: a repeated method name, before anything looks a
+	// method up by name.
+	if err := AssertUniqueMethodNames(program); err != nil {
+		return err
+	}
+
+	if err := ValidateIR(program); err != nil {
+		return err
+	}
+
+	// N-096: a syntheticArrayChain must be one expand-fixed-arrays could have
+	// written (shared rule and diagnostic, 7 tiers).
+	if err := AssertSyntheticArrayChains(program); err != nil {
+		return err
+	}
+
+	// N-205: F-286's verifyRabinSig key provenance, and the write rule for a
+	// mutable key property (shared rule and diagnostics, 7 tiers).
+	return AssertRabinKeyProvenance(program)
 }
 
 // MaxLoopCount is the maximum number of loop iterations allowed in a single
