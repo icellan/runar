@@ -1261,9 +1261,10 @@ jobs:
         # rules (N-370), so a regression in a live compile that was never
         # re-stamped into a golden is invisible without it. Known anchor rows in
         # anchor-known-issues.json stay tolerated exactly as the runner decides.
-        # run.ts reports an unavailable tier as a SKIP row and still exits 0, so
-        # this step also fails on any SKIP row: all seven compilers are
-        # downloaded in this job and must actually have run.
+        # run.ts reports an unavailable tier as a SKIP row; under CI it also
+        # exits non-zero on any SKIP (F-0096), and this step keeps failing on
+        # any SKIP row as well: all seven compilers are downloaded in this job
+        # and must actually have run.
         run: out=$(mktemp) && npx tsx conformance/source-map/run.ts > "$out" 2>&1; rc=$?; cat "$out"; test $rc -eq 0 && ! grep -Eq ' SKIP( |$)' "$out"
       - name: Derived-artifact freshness
         # Analyzer reports, sdk-output input.json / locking hex, source-map
