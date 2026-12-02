@@ -156,9 +156,13 @@ func jsonError(w http.ResponseWriter, msg string, code int) {
 func handleInit(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -270,7 +274,7 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 func handleState(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
+	game := readSessionFor(w, r)
 	game.mu.Lock()
 	defer game.mu.Unlock()
 	jsonResponse(w, game)
@@ -279,9 +283,13 @@ func handleState(w http.ResponseWriter, r *http.Request) {
 func handleNewRound(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -317,9 +325,13 @@ func handleNewRound(w http.ResponseWriter, r *http.Request) {
 func handleBet(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -459,10 +471,11 @@ func deployContract(game *GameState) error {
 		return fmt.Errorf("broadcast funding tx: %w", err)
 	}
 
-	if err := mine(1); err != nil {
-		return fmt.Errorf("mine: %w", err)
-	}
-
+	// F-0099: record the contract the moment the node accepts the funding tx.
+	// From here the coins sit in a script only this game's keys can spend, so
+	// the game must be "deployed" (protected from session eviction, and the
+	// phase reveal settles from) even if mining the block below fails. The
+	// wallet change lookups use getrawtransaction, which sees mempool txs.
 	game.ContractTxid = txid
 	game.ContractVout = 0
 
@@ -494,15 +507,23 @@ func deployContract(game *GameState) error {
 		Type:    "deploy",
 	})
 
+	if err := mine(1); err != nil {
+		return fmt.Errorf("mine: %w", err)
+	}
+
 	return nil
 }
 
 func handleReveal(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -584,9 +605,9 @@ func handleReveal(w http.ResponseWriter, r *http.Request) {
 func handleLang(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	switch r.Method {
 	case "GET":
+		game := readSessionFor(w, r)
 		game.mu.Lock()
 		defer game.mu.Unlock()
 		jsonResponse(w, map[string]interface{}{
@@ -599,6 +620,11 @@ func handleLang(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			jsonError(w, "bad request", 400)
+			return
+		}
+		game, release := acquireSession(w, r)
+		defer release()
+		if game == nil {
 			return
 		}
 		game.mu.Lock()

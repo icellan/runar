@@ -244,9 +244,13 @@ func hasUnsettledContract(game *GameState) bool {
 func handleNewGame(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -379,7 +383,7 @@ func handleNewGame(w http.ResponseWriter, r *http.Request) {
 func handleState(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
+	game := readSessionFor(w, r)
 	game.mu.Lock()
 	defer game.mu.Unlock()
 	jsonResponse(w, stateResponse(game))
@@ -388,9 +392,13 @@ func handleState(w http.ResponseWriter, r *http.Request) {
 func handleDeal(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -580,9 +588,13 @@ func findNextActivePlayer(game *GameState, current int) int {
 func handleAction(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -653,9 +665,13 @@ func handleAction(w http.ResponseWriter, r *http.Request) {
 func handleDealer(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -925,7 +941,7 @@ func buildAuditData(game *GameState) *AuditData {
 func handleAudit(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
+	game := readSessionFor(w, r)
 	game.mu.Lock()
 	defer game.mu.Unlock()
 
@@ -959,9 +975,13 @@ func handleTx(w http.ResponseWriter, r *http.Request) {
 func handleNewRound(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
