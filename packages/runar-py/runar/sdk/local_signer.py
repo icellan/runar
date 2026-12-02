@@ -61,8 +61,22 @@ class LocalSigner(Signer):
     to the bundled pure-Python ECDSA implementation in :mod:`runar.ecdsa`.
     """
 
-    def __init__(self, key_hex: str):
-        """Create a LocalSigner from a 64-char hex private key."""
+    def __init__(self, key_hex: str, network: str = 'mainnet'):
+        """Create a LocalSigner from a 64-char hex private key.
+
+        ``network`` selects the address version byte: ``'mainnet'`` (0x00,
+        ``1...``, the default), or ``'testnet'`` / ``'regtest'`` (0x6f,
+        ``m...``/``n...``). Any other value is refused.
+        """
+        if network == 'mainnet':
+            self._address_version = 0x00
+        elif network in ('testnet', 'regtest'):
+            self._address_version = 0x6F
+        else:
+            raise ValueError(
+                f"LocalSigner: unsupported network {network!r} "
+                "(expected 'mainnet', 'testnet' or 'regtest')"
+            )
         if _BSV_SDK_AVAILABLE:
             self._backend = 'bsv'
             self._priv_key = PrivateKey(bytes.fromhex(key_hex))
@@ -100,6 +114,12 @@ class LocalSigner(Signer):
         return self._pub_key_hex
 
     def get_address(self) -> str:
+        if self._address_version != 0x00:
+            # testnet/regtest: Base58Check(0x6f || HASH160(compressed pubkey))
+            pkh = ripemd160_digest(
+                hashlib.sha256(bytes.fromhex(self.get_public_key())).digest()
+            )
+            return _base58check_encode(bytes([self._address_version]) + pkh)
         if self._backend == 'bsv':
             return self._pub_key.address()
         return self._address

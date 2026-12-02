@@ -16,11 +16,19 @@ final class Base58Check {
 
     /** Encodes a 20-byte pubkey hash as a mainnet (0x00) P2PKH address. */
     static String encodeMainnetP2PKH(byte[] pubKeyHash20) {
+        return encodeP2PKH(0x00, pubKeyHash20);
+    }
+
+    /**
+     * Encodes a 20-byte pubkey hash as a P2PKH address with the given version
+     * byte: 0x00 mainnet, 0x6f testnet/regtest.
+     */
+    static String encodeP2PKH(int version, byte[] pubKeyHash20) {
         if (pubKeyHash20.length != 20) {
             throw new IllegalArgumentException("pubkey hash must be 20 bytes");
         }
         byte[] payload = new byte[21];
-        payload[0] = 0x00;
+        payload[0] = (byte) version;
         System.arraycopy(pubKeyHash20, 0, payload, 1, 20);
         byte[] checksum = Hash160.doubleSha256(payload);
         byte[] full = new byte[25];

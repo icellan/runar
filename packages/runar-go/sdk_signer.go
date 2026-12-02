@@ -45,6 +45,29 @@ var wifRegex = regexp.MustCompile(`^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$`)
 // ExternalSigner with hardware wallet callbacks instead.
 type LocalSigner struct {
 	privKey *ec.PrivateKey
+	// testnet selects the 0x6f P2PKH version byte (testnet/regtest) for
+	// GetAddress; false (the default) keeps the mainnet 0x00 byte.
+	testnet bool
+}
+
+// NewLocalSignerWithNetwork is NewLocalSigner with an explicit address
+// network: "mainnet" (0x00, `1...`), or "testnet" / "regtest" (0x6f,
+// `m...`/`n...`). Any other value is refused.
+func NewLocalSignerWithNetwork(keyInput, network string) (*LocalSigner, error) {
+	var testnet bool
+	switch network {
+	case "mainnet":
+	case "testnet", "regtest":
+		testnet = true
+	default:
+		return nil, fmt.Errorf("LocalSigner: unsupported network %q (expected \"mainnet\", \"testnet\" or \"regtest\")", network)
+	}
+	s, err := NewLocalSigner(keyInput)
+	if err != nil {
+		return nil, err
+	}
+	s.testnet = testnet
+	return s, nil
 }
 
 // NewLocalSigner creates a LocalSigner from a private key.
@@ -75,9 +98,10 @@ func (s *LocalSigner) GetPublicKey() (string, error) {
 	return hex.EncodeToString(s.privKey.PubKey().Compressed()), nil
 }
 
-// GetAddress returns the mainnet BSV P2PKH address.
+// GetAddress returns the BSV P2PKH address: mainnet unless the signer was
+// built by NewLocalSignerWithNetwork for testnet/regtest.
 func (s *LocalSigner) GetAddress() (string, error) {
-	addr, err := script.NewAddressFromPublicKey(s.privKey.PubKey(), true)
+	addr, err := script.NewAddressFromPublicKey(s.privKey.PubKey(), !s.testnet)
 	if err != nil {
 		return "", fmt.Errorf("LocalSigner: address derivation failed: %w", err)
 	}

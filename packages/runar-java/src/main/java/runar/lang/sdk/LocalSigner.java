@@ -39,6 +39,28 @@ public final class LocalSigner implements Signer {
     private final String address;
 
     public LocalSigner(String privKeyHex) {
+        this(privKeyHex, "mainnet");
+    }
+
+    /**
+     * Constructs a signer whose {@link #address()} is encoded for
+     * {@code network}: {@code "mainnet"} (version byte 0x00, {@code 1...}), or
+     * {@code "testnet"} / {@code "regtest"} (0x6f, {@code m...}/{@code n...}).
+     *
+     * @throws IllegalArgumentException on any other network value
+     */
+    public LocalSigner(String privKeyHex, String network) {
+        int addressVersion;
+        if ("mainnet".equals(network)) {
+            addressVersion = 0x00;
+        } else if ("testnet".equals(network) || "regtest".equals(network)) {
+            addressVersion = 0x6f;
+        } else {
+            throw new IllegalArgumentException(
+                "LocalSigner: unsupported network " + network
+                + " (expected mainnet, testnet or regtest)"
+            );
+        }
         if (privKeyHex == null || !privKeyHex.matches("^[0-9a-fA-F]{64}$")) {
             throw new IllegalArgumentException(
                 "LocalSigner: expected a 64-char hex private key"
@@ -50,7 +72,7 @@ public final class LocalSigner implements Signer {
         }
         ECPoint pub = CURVE.getG().multiply(privKey).normalize();
         this.compressedPubKey = pub.getEncoded(true);
-        this.address = Base58Check.encodeMainnetP2PKH(Hash160.hash160(compressedPubKey));
+        this.address = Base58Check.encodeP2PKH(addressVersion, Hash160.hash160(compressedPubKey));
     }
 
     /**

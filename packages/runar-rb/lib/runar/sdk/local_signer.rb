@@ -73,10 +73,22 @@ module Runar
       # Create a LocalSigner from a hex-encoded private key.
       #
       # @param key_hex [String] 64-character hex private key
+      # @param network [String] address network: 'mainnet' (0x00, the
+      #   default), or 'testnet' / 'regtest' (0x6f). Any other value is refused.
+      # @raise [ArgumentError] on an unsupported network
       # @raise [RuntimeError] when neither bsv-sdk nor the pure-Ruby fallback
       #                       is usable (essentially never)
-      def initialize(key_hex)
+      def initialize(key_hex, network: 'mainnet')
         super()
+
+        @address_version =
+          case network
+          when 'mainnet' then 0x00
+          when 'testnet', 'regtest' then 0x6f
+          else
+            raise ArgumentError,
+                  "LocalSigner: unsupported network #{network.inspect} (expected 'mainnet', 'testnet' or 'regtest')"
+          end
 
         if BSV_SDK_AVAILABLE
           @backend = :bsv
@@ -106,10 +118,16 @@ module Runar
         @pub_key_hex
       end
 
-      # Return the BSV mainnet P2PKH address for this key.
+      # Return the BSV P2PKH address for this key: mainnet (0x00) unless the
+      # signer was built with network: 'testnet' / 'regtest' (0x6f).
       #
       # @return [String] Base58Check address
       def get_address
+        unless @address_version.zero?
+          sha = Digest::SHA256.digest([get_public_key].pack('H*'))
+          pkh = OpenSSL::Digest.new('ripemd160').digest(sha)
+          return BIP143.base58check_encode([@address_version].pack('C') + pkh)
+        end
         return @public_key.address if @backend == :bsv
 
         @address

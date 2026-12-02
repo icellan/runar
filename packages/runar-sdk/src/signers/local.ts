@@ -13,6 +13,17 @@ import { PrivateKey, TransactionSignature, Hash, Transaction, Script } from '@bs
 const SIGHASH_ALL_FORKID = 0x41;
 
 /**
+ * Network the signer's P2PKH address is encoded for. Mainnet uses version
+ * byte 0x00 (`1...`); testnet and regtest use 0x6f (`m...`/`n...`).
+ */
+export type LocalSignerNetwork = 'mainnet' | 'testnet' | 'regtest';
+
+export interface LocalSignerOptions {
+  /** Address network. Defaults to 'mainnet'. */
+  network?: LocalSignerNetwork;
+}
+
+/**
  * Local (in-process) signer that holds a private key in memory.
  *
  * Suitable for CLI tooling and testing. Not recommended for production
@@ -21,14 +32,35 @@ const SIGHASH_ALL_FORKID = 0x41;
 export class LocalSigner implements Signer {
   private readonly bsvPrivKey: PrivateKey;
   private readonly privateKeyHex: string;
+  private readonly addressPrefix: number;
 
   /**
    * Create a LocalSigner from a private key.
    *
    * @param keyInput - Either a 64-char hex string (raw 32-byte key) or a
    *                   WIF-encoded private key (Base58Check, starts with 5/K/L).
+   * @param options  - Optional `network` for the address ('mainnet' default,
+   *                   'testnet' or 'regtest'). Any other value is refused.
    */
-  constructor(keyInput: string) {
+  constructor(keyInput: string, options?: LocalSignerOptions) {
+    // Mainnet is the default only when `options` or `options.network` is
+    // omitted. A non-object options argument (e.g. a positional 'testnet')
+    // or a null network is refused rather than silently read as mainnet.
+    if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+      throw new Error(
+        `LocalSigner: options must be an object such as { network: 'testnet' }, got ${options === null ? 'null' : Array.isArray(options) ? 'array' : typeof options}`,
+      );
+    }
+    const network = options?.network === undefined ? 'mainnet' : options.network;
+    if (network === 'mainnet') {
+      this.addressPrefix = 0x00;
+    } else if (network === 'testnet' || network === 'regtest') {
+      this.addressPrefix = 0x6f;
+    } else {
+      throw new Error(
+        `LocalSigner: unsupported network '${String(network)}' (expected 'mainnet', 'testnet' or 'regtest')`,
+      );
+    }
     if (/^[0-9a-fA-F]{64}$/.test(keyInput)) {
       // Raw hex private key
       this.bsvPrivKey = PrivateKey.fromHex(keyInput);
@@ -51,8 +83,9 @@ export class LocalSigner implements Signer {
   }
 
   async getAddress(): Promise<string> {
-    // Bitcoin address = Base58Check( 0x00 + HASH160(pubkey) )
-    return this.bsvPrivKey.toAddress();
+    // Bitcoin address = Base58Check( version + HASH160(pubkey) ), version
+    // 0x00 on mainnet, 0x6f on testnet/regtest.
+    return this.bsvPrivKey.toAddress([this.addressPrefix]);
   }
 
   /** Get the raw private key hex (for integration with @bsv/sdk). */

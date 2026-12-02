@@ -32,7 +32,7 @@ export { txToTransactionData } from './providers/provider.js';
 
 // Signers
 export { LocalSigner, MockSigner, ExternalSigner, WalletSigner } from './signers/index.js';
-export type { Signer, SignCallback, WalletSignerOptions } from './signers/index.js';
+export type { Signer, SignCallback, WalletSignerOptions, LocalSignerNetwork, LocalSignerOptions } from './signers/index.js';
 
 // Contract
 export {
