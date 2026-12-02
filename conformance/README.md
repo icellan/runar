@@ -296,8 +296,8 @@ looked like a successful compile and its half-drained stdout became that tier's
 
 Both blamed six innocent tiers for a resource problem. The invariant now pinned
 in `runner/__tests__/subprocess-integrity.test.ts`: **a child that did not exit
-under its own control has no output worth reading**, and neither `--hex` stdout
-nor a `tolerateHexFailure` fallback may be taken from one.
+under its own control has no output worth reading**, and no `--hex` stdout may
+be taken from one.
 
 Tuning knobs when a loaded host trips this:
 

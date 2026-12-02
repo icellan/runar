@@ -744,13 +744,6 @@ interface NativeCompilerSpec {
    */
   combined: boolean;
   timeoutMs: number;
-  /**
-   * When true, a non-zero exit is tolerated AS LONG AS the IR was produced;
-   * scriptHex is then left empty. Preserves the Java one-shot path's historical
-   * leniency (`compareScript` still treats success-with-empty-hex as a
-   * mismatch, so nothing is silently swallowed).
-   */
-  tolerateHexFailure?: boolean;
 }
 
 const NATIVE_COMPILERS: Record<Exclude<CompilerId, 'ts'>, NativeCompilerSpec> = {
@@ -759,7 +752,7 @@ const NATIVE_COMPILERS: Record<Exclude<CompilerId, 'ts'>, NativeCompilerSpec> = 
   python: { id: 'python', find: () => findPythonCompiler(), cwd: PYTHON_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs() },
   zig: { id: 'zig', find: findZigBinary, cwd: ZIG_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs() },
   ruby: { id: 'ruby', find: findRubyBinary, cwd: RUBY_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs() },
-  java: { id: 'java', find: findJavaBinary, cwd: JAVA_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs(), tolerateHexFailure: true },
+  java: { id: 'java', find: findJavaBinary, cwd: JAVA_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs() },
 };
 
 /**
@@ -777,9 +770,9 @@ const combinedModeUnsupported = new Set<CompilerId>();
 /**
  * Reject any result whose child did not exit under its own control.
  *
- * Every caller below branches on `res.code`, and several are deliberately
- * lenient about a non-zero status (`tolerateHexFailure`, the stale-binary
- * probe). That leniency is only ever sound for a compiler that RAN and
+ * Every caller below branches on `res.code`, and the stale-binary probe is
+ * deliberately lenient about a non-zero status. That leniency is only ever
+ * sound for a compiler that RAN and
  * decided to fail. A SIGKILLed child has no verdict at all — it has a
  * half-drained pipe — so it must be rejected before any of that logic runs.
  */
@@ -851,7 +844,7 @@ async function runNativeCompiler(
         runOpts,
       );
       // An abnormal death (timeout / signal / over-cap capture) short-circuits
-      // EVERY branch below, `tolerateHexFailure` included. Whatever landed in
+      // EVERY branch below. Whatever landed in
       // stdout or in the IR file is a torn half-write, not compiler output, and
       // must never reach the parity comparison as this tier's script.
       requireCleanExit(spec, res, '--hex --emit-ir-to');
@@ -861,9 +854,6 @@ async function runNativeCompiler(
         if (res.code === 0) {
           irOutput = readFileSync(irFile, 'utf-8').trim();
           scriptHexOutput = requireHex(spec, res, '--hex --emit-ir-to');
-        } else if (spec.tolerateHexFailure) {
-          irOutput = readFileSync(irFile, 'utf-8').trim();
-          scriptHexOutput = '';
         } else {
           throw new Error(
             `${spec.id} --hex --emit-ir-to ${describeExit(res)}: ${res.stderr || res.stdout}`,
@@ -905,8 +895,6 @@ async function runNativeCompiler(
       requireCleanExit(spec, hexRes, '--hex');
       if (hexRes.code === 0) {
         scriptHexOutput = requireHex(spec, hexRes, '--hex');
-      } else if (spec.tolerateHexFailure) {
-        scriptHexOutput = '';
       } else {
         throw new Error(`${spec.id} --hex ${describeExit(hexRes)}: ${hexRes.stderr || hexRes.stdout}`);
       }
@@ -1173,10 +1161,12 @@ const JAVA_DAEMON_HARNESS_RE =
   /daemon timeout after|daemon exited unexpectedly|daemon banner timeout|daemon already stopped/i;
 
 /**
- * Assemble the one-shot Java `CompilerOutput` from the raw `--emit-ir` and
- * `--hex` process results. This is exactly what `runJavaCompiler` returns in
- * one-shot mode (`RUNAR_JAVA_DAEMON=0`); it is exported so the failure ladder
- * can be unit-tested without a JVM.
+ * Assemble a one-shot Java `CompilerOutput` from raw `--emit-ir` and `--hex`
+ * process results. NOT on the live path (F-0087): one-shot mode
+ * (`RUNAR_JAVA_DAEMON=0`) runs through the shared `runNativeCompiler` driver,
+ * which enforces the same ladder — see `runJavaCompiler` and
+ * `__tests__/java-one-shot-live.test.ts`. Kept because
+ * `__tests__/java-one-shot.test.ts` pins this ladder as a pure function.
  *
  * Fails closed on three cases the previous inline code let through:
  *   1. a non-zero `--hex` exit (was silently downgraded to `scriptHex = ''`
@@ -1226,9 +1216,9 @@ export function buildJavaOneShotOutput(
  * Run the Java compiler on the given source. Returns undefined if the
  * Java compiler jar is not available. Both the daemon and one-shot paths
  * fail closed on an empty-but-"successful" result (see
- * `javaEmptyOutputError` / `buildJavaOneShotOutput`).
+ * `javaEmptyOutputError`), and on a non-zero exit of the hex stage.
  */
-async function runJavaCompiler(source: string, sourceFile: string): Promise<CompilerOutput | undefined> {
+export async function runJavaCompiler(source: string, sourceFile: string): Promise<CompilerOutput | undefined> {
   const start = performance.now();
 
   // Daemon mode: send a single JSON-RPC request, get IR + hex back in one shot.
@@ -1301,8 +1291,23 @@ async function runJavaCompiler(source: string, sourceFile: string): Promise<Comp
   }
 
   // One-shot mode (original behaviour, for `RUNAR_JAVA_DAEMON=0`). Uses the
-  // shared native driver, which prefers the single-spawn `--emit-ir-to` form.
-  return runNativeCompiler(NATIVE_COMPILERS.java, source, sourceFile);
+  // shared native driver, which prefers the single-spawn `--emit-ir-to` form
+  // and throws on a non-zero exit like the other five native tiers.
+  const out = await runNativeCompiler(NATIVE_COMPILERS.java, source, sourceFile);
+  if (out?.success) {
+    const emptyErr = javaEmptyOutputError(out.irJson, out.scriptHex);
+    if (emptyErr) {
+      return {
+        irJson: '',
+        scriptHex: '',
+        scriptAsm: '',
+        success: false,
+        error: `${emptyErr} (exit 0)`,
+        durationMs: out.durationMs,
+      };
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

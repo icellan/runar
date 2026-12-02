@@ -1,8 +1,10 @@
 // ---------------------------------------------------------------------------
 // C23 — the Java one-shot path must not report an "empty success".
 //
-// `buildJavaOneShotOutput` is exactly what `runJavaCompiler` returns when the
-// daemon is disabled (`RUNAR_JAVA_DAEMON=0`). The failure mode this pins down:
+// `buildJavaOneShotOutput` is the one-shot failure ladder as a pure function.
+// It is NOT what `runJavaCompiler` executes when the daemon is disabled
+// (`RUNAR_JAVA_DAEMON=0`) — that goes through the shared native driver and is
+// pinned by `java-one-shot-live.test.ts` (F-0087). The failure mode this pins down:
 // the jar exits 0 but writes nothing to stdout (crashed after the exit-code
 // path, wrong flag, redirected output, truncated pipe). The old inline code
 // returned `success: true` with `irJson: ''` / `scriptHex: ''`, and the
