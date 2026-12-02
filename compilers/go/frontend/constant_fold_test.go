@@ -609,6 +609,28 @@ func TestFoldConstants_FoldsInsideLoopBody(t *testing.T) {
 	assertLoadConstBigInt(t, loopVal.Body[0], 30)
 }
 
+// F-0092: a loop's iteration variable shadows an outer binding of the same
+// name inside the body. The stack lowerer resolves a body read of `i` to the
+// per-iteration slot, so folding it to the outer constant compiled a script
+// that used 99 on every lap. Proves the fold leaves such a read alone; does not
+// prove the emitted script (see TestF0092_FoldOnMatchesFoldOff in compiler/).
+func TestFoldConstants_LoopIterVarShadowsOuterConstant(t *testing.T) {
+	p := makeTestANFProgram([]ir.ANFMethod{
+		makeTestMethod("m", []ir.ANFBinding{
+			b("one", mkInt(1)),
+			b("i", mkInt(99)),
+			b("t0", ir.ANFValue{
+				Kind:    "loop",
+				Count:   3,
+				IterVar: "i",
+				Body:    []ir.ANFBinding{b("t1", binOp("*", "i", "one"))},
+			}),
+		}),
+	})
+	result := foldConstantsOnly(p)
+	assertNotFolded(t, result.Methods[0].Body[2].Value.Body[0], "bin_op")
+}
+
 // ---------------------------------------------------------------------------
 // Non-foldable values pass through
 // ---------------------------------------------------------------------------

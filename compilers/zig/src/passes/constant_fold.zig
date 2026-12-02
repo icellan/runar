@@ -638,6 +638,10 @@ fn foldValue(allocator: Allocator, value: ANFValue, env: *ConstEnv) anyerror!ANF
             var body_env = try cloneEnv(allocator, env);
             defer body_env.deinit();
             removeBoundNames(&body_env, loop_node.body);
+            // F-0092: the iteration variable shadows any outer binding of the
+            // same name inside the body (stack lowering resolves a body read of
+            // it to the per-iteration slot), so an outer constant must not fold it.
+            _ = body_env.remove(loop_node.iter_var);
             const folded_body = try foldBindings(allocator, loop_node.body, &body_env);
             removeBoundNames(env, loop_node.body);
 
@@ -1698,6 +1702,46 @@ test "fold constants inside loop body" {
             try testing.expectEqual(@as(usize, 3), folded_loop.body.len);
             try expectConst(.{ .integer = 15 }, folded_loop.body[2]);
         },
+        else => return error.TestExpectedEqual,
+    }
+}
+
+// F-0092: the loop's iteration variable shadows an outer binding of the same
+// name inside the body (stack lowering resolves a body read of `i` to the
+// per-iteration slot), so the outer constant 99 must not fold it. Proves the
+// fold leaves the read alone; source cannot reach the shape (the ANF lowerer
+// alpha-renames a colliding loop variable).
+test "loop iterVar shadows an outer constant of the same name" {
+    const allocator = testing.allocator;
+    var env = ConstEnv.init(allocator);
+    defer env.deinit();
+
+    var loop_body = [_]ANFBinding{
+        makeBinding("t1", .{ .bin_op = .{ .op = "*", .left = "i", .right = "one" } }),
+    };
+    const loop_node = try allocator.create(types.ANFLoop);
+    defer allocator.destroy(loop_node);
+    loop_node.* = .{ .count = 3, .body = &loop_body, .iter_var = "i" };
+
+    const bindings = [_]ANFBinding{
+        makeBinding("one", makeLoadConst(.{ .integer = 1 })),
+        makeBinding("i", makeLoadConst(.{ .integer = 99 })),
+        makeBinding("t0", .{ .loop = loop_node }),
+    };
+    const result = try foldBindings(allocator, &bindings, &env);
+    defer {
+        switch (result[2].value) {
+            .loop => |new_loop| {
+                allocator.free(new_loop.body);
+                allocator.destroy(new_loop);
+            },
+            else => {},
+        }
+        allocator.free(result);
+    }
+
+    switch (result[2].value) {
+        .loop => |folded_loop| try testing.expect(folded_loop.body[0].value == .bin_op),
         else => return error.TestExpectedEqual,
     }
 }
