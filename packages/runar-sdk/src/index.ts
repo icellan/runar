@@ -40,6 +40,7 @@ export {
   encodeArg,
   encodePushData,
   encodeScriptNumber,
+  patchCodePartLenSlots,
   EMPTY_SIG,
   isEmptySig,
   isLikelyOrCheckSigMethod,

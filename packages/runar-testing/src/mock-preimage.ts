@@ -18,7 +18,7 @@ import {
   Hash,
   BigNumber,
 } from '@bsv/sdk';
-import { encodeArg } from 'runar-sdk';
+import { encodeArg, encodeScriptNumber, patchCodePartLenSlots } from 'runar-sdk';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -268,35 +268,102 @@ function encodeVarint(n: number): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Build the code part of the locking script by substituting constructor args
- * into the artifact's script at the specified byte offsets.
+ * Build the code part of the locking script the way `RunarContract` deploys
+ * it (F-0064): constructor args into `constructorSlots`, the ADJUSTED
+ * OP_CODESEPARATOR index into every `codeSepIndexSlots` placeholder, and the
+ * deployed code-part length into every `codePartLenSlots` pin field.
  *
  * Args are encoded with the SDK's `encodeArg` (minimal script-number /
  * push-data encodings) so the code part — and anything hashed from it — is
- * byte-identical to the script `RunarContract` deploys.
+ * byte-identical to the script `RunarContract` deploys. The codeSep-slot and
+ * offset arithmetic mirrors `RunarContract._resolvedCodeSepSlotValues` /
+ * `adjustCodeSepOffset`; the pin patch is the SDK's own `patchCodePartLenSlots`.
+ *
+ * A constructor arg missing from `constructorArgs` leaves its OP_0
+ * placeholder in place (legacy behaviour) and contributes no offset shift.
  */
+function ctorSlotEncodings(
+  artifact: RunarArtifact,
+  constructorArgs: Record<string, bigint | boolean | string>,
+): Array<{ byteOffset: number; encoded: string }> {
+  const out: Array<{ byteOffset: number; encoded: string }> = [];
+  for (const slot of artifact.constructorSlots ?? []) {
+    const paramName = artifact.abi.constructor.params[slot.paramIndex]?.name;
+    if (!paramName) continue;
+    const value = constructorArgs[paramName];
+    if (value === undefined) continue;
+    out.push({ byteOffset: slot.byteOffset, encoded: encodeArg(value) });
+  }
+  return out;
+}
+
+/** Adjusted codeSep index per `codeSepIndexSlots` entry (ascending template order). */
+function resolvedCodeSepSlotValues(
+  artifact: RunarArtifact,
+  ctorSubs: ReadonlyArray<{ byteOffset: number; encoded: string }>,
+): Array<{ templateByteOffset: number; adjustedValue: number }> {
+  const sorted = [...(artifact.codeSepIndexSlots ?? [])].sort(
+    (a, b) => a.byteOffset - b.byteOffset,
+  );
+  const result: Array<{ templateByteOffset: number; adjustedValue: number }> = [];
+  for (const slot of sorted) {
+    let shift = 0;
+    for (const cs of ctorSubs) {
+      if (cs.byteOffset < slot.codeSepIndex) shift += cs.encoded.length / 2 - 1;
+    }
+    for (const prev of result) {
+      if (prev.templateByteOffset < slot.codeSepIndex) {
+        shift += encodeScriptNumber(BigInt(prev.adjustedValue)).length / 2 - 1;
+      }
+    }
+    result.push({ templateByteOffset: slot.byteOffset, adjustedValue: slot.codeSepIndex + shift });
+  }
+  return result;
+}
+
+/** All template substitutions (constructor args + codeSep index slots). */
+function templateSubstitutions(
+  artifact: RunarArtifact,
+  constructorArgs: Record<string, bigint | boolean | string>,
+): Array<{ byteOffset: number; encoded: string }> {
+  const ctorSubs = ctorSlotEncodings(artifact, constructorArgs);
+  const subs = [...ctorSubs];
+  for (const rs of resolvedCodeSepSlotValues(artifact, ctorSubs)) {
+    subs.push({
+      byteOffset: rs.templateByteOffset,
+      encoded: encodeScriptNumber(BigInt(rs.adjustedValue)),
+    });
+  }
+  return subs;
+}
+
+/** Map a template byte offset to its offset in the substituted script. */
+function adjustTemplateOffset(
+  baseOffset: number,
+  subs: ReadonlyArray<{ byteOffset: number; encoded: string }>,
+): number {
+  let shift = 0;
+  for (const s of subs) {
+    if (s.byteOffset < baseOffset) shift += s.encoded.length / 2 - 1;
+  }
+  return baseOffset + shift;
+}
+
 function buildCodePart(
   artifact: RunarArtifact,
   constructorArgs: Record<string, bigint | boolean | string>,
 ): string {
   let script = artifact.script;
-  if (artifact.constructorSlots && artifact.constructorSlots.length > 0) {
-    // Sort slots descending by byteOffset to avoid shifting issues
-    const slots = [...artifact.constructorSlots].sort(
-      (a, b) => b.byteOffset - a.byteOffset,
-    );
-    for (const slot of slots) {
-      const paramName = artifact.abi.constructor.params[slot.paramIndex]?.name;
-      if (!paramName) continue;
-      const value = constructorArgs[paramName];
-      if (value === undefined) continue;
-      const encoded = encodeArg(value);
-      const hexOffset = slot.byteOffset * 2;
-      // Replace the OP_0 placeholder (2 hex chars) with the encoded value
-      script = script.slice(0, hexOffset) + encoded + script.slice(hexOffset + 2);
-    }
+  const subs = templateSubstitutions(artifact, constructorArgs);
+  if (subs.length === 0) return script;
+  // Apply descending by byteOffset so each splice leaves lower offsets valid.
+  const desc = [...subs].sort((a, b) => b.byteOffset - a.byteOffset);
+  for (const sub of desc) {
+    const hexOffset = sub.byteOffset * 2;
+    // Replace the OP_0 placeholder (2 hex chars) with the encoded value
+    script = script.slice(0, hexOffset) + sub.encoded + script.slice(hexOffset + 2);
   }
-  return script;
+  return patchCodePartLenSlots(artifact, script, subs, script.length / 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -427,6 +494,12 @@ export function buildStatefulPreimage(
   // The separator byte (0xab) is excluded from scriptCode.
   let scriptCode: string;
   if (codeSepIndex !== undefined) {
+    // F-0064: the template index shifted by every slot expansion before it
+    // (what RunarContract.getSubscriptForSigning signs over).
+    codeSepIndex = adjustTemplateOffset(
+      codeSepIndex,
+      templateSubstitutions(artifact, constructorArgs),
+    );
     scriptCode = lockingScript.slice((codeSepIndex + 1) * 2);
   } else {
     scriptCode = lockingScript;
