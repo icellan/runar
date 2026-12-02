@@ -619,27 +619,32 @@ fn try_rewrite(
             }
             let point_arg = &args[0];
             let scalar_arg = &args[1];
-            let scalar_val = value_map.get(scalar_arg.as_str())?;
+            let scalar_val = value_map.get(scalar_arg.as_str());
 
             // Rule 4: ecMul(x, 0) -> INFINITY, keeping ecMul's operand gate (N-104)
-            if is_const_int(scalar_val, 0) {
+            if scalar_val.is_some_and(|v| is_const_int(v, 0)) {
                 emit_operand_gate(true, &binding.name, point_arg, extra_bindings, used_names);
                 return Some(make_load_const_hex(INFINITY_HEX));
             }
 
             // Rule 3: ecMul(x, 1) -> x (alias), keeping ecMul's operand gate (N-104)
-            if is_const_int(scalar_val, 1) {
+            if scalar_val.is_some_and(|v| is_const_int(v, 1)) {
                 emit_operand_gate(true, &binding.name, point_arg, extra_bindings, used_names);
                 return Some(make_alias(point_arg));
             }
 
-            // Rule 12: ecMul(G, k) -> ecMulGen(k)
+            // Rule 12: ecMul(G, k) -> ecMulGen(k). Never reads the scalar's value
+            // and re-emits its name at this same binding, so it fires even when
+            // the scalar is a rebound name with no resolvable value (F-0094), as
+            // in the other five tiers.
             if arg_is_g(point_arg, value_map) {
                 return Some(ANFValue::Call {
                     func: "ecMulGen".to_string(),
                     args: vec![scalar_arg.clone()],
                 });
             }
+
+            let scalar_val = scalar_val?;
 
             // Rule 9: ecMul(ecMul(p, k1), k2) -> ecMul(p, k1*k2)
             if let Some(point_val) = value_map.get(point_arg.as_str()) {
@@ -1627,6 +1632,50 @@ mod tests {
             ANFValue::Call { func, args } => {
                 assert_eq!(func, "ecMulGen", "expected ecMulGen, got {func}");
                 assert_eq!(args, &["t1"], "expected args [t1], got {args:?}");
+            }
+            other => panic!("expected Call(ecMulGen), got {other:?}"),
+        }
+    }
+
+    // F-0094: `let k = x; k = k + 1n; ecMul(G, k)` binds `k` twice, so `k` is a
+    // REBOUND name with no position-independent value. Rule 12 never reads the
+    // scalar's value and re-emits `k` at the very same binding, so it must still
+    // fire, as it does in Go (ec-rules.json `$k` is a top-level var), Python,
+    // Ruby, Zig and Java. Rust used to bail on the unresolvable scalar before
+    // trying Rule 12: a cross-tier hex divergence. Proves only that Rule 12
+    // fires here; script-level parity is in the F-0094 report's 7-tier run.
+    #[test]
+    fn test_rule12_fires_on_rebound_scalar_f0094() {
+        let bindings = vec![
+            load_const_hex("g", &g_hex()),
+            ANFBinding {
+                name: "x".to_string(),
+                value: ANFValue::LoadParam { name: "x".to_string() },
+                source_loc: None,
+            },
+            load_const_hex("k", "@ref:x"),
+            load_const_int("one", 1),
+            ANFBinding {
+                name: "t0".to_string(),
+                value: ANFValue::BinOp {
+                    op: "+".to_string(),
+                    left: "k".to_string(),
+                    right: "one".to_string(),
+                    result_type: None,
+                },
+                source_loc: None,
+            },
+            load_const_hex("k", "@ref:t0"),
+            call_binding("t1", "ecMul", vec!["g", "k"]),
+            assert_binding("t2", "t1"),
+        ];
+        let result = optimize_ec(make_program(bindings));
+        let body = get_method_body(&result);
+        let t1 = find_binding(body, "t1").expect("expected binding t1");
+        match &t1.value {
+            ANFValue::Call { func, args } => {
+                assert_eq!(func, "ecMulGen", "expected ecMulGen, got {func}");
+                assert_eq!(args, &["k"], "expected args [k], got {args:?}");
             }
             other => panic!("expected Call(ecMulGen), got {other:?}"),
         }

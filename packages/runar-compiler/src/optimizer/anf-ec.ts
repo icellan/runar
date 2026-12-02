@@ -511,25 +511,29 @@ function tryRewrite(
       const pointArg = args[0]!;
       const scalarArg = args[1]!;
       const scalarVal = resolveArg(scalarArg, valueMap);
-      if (!scalarVal) return null;
 
       // Rule 4: ecMul(x, 0) → INFINITY, keeping ecMul's operand gate (N-104)
-      if (isConstInt(scalarVal, 0n)) {
+      if (scalarVal && isConstInt(scalarVal, 0n)) {
         emitMulOperandGate(binding.name, pointArg, newBindings, usedNames);
         return makeLoadConst(INFINITY_HEX);
       }
 
       // Rule 3: ecMul(x, 1) → x (alias), keeping ecMul's operand gate (N-104)
-      if (isConstInt(scalarVal, 1n)) {
+      if (scalarVal && isConstInt(scalarVal, 1n)) {
         emitMulOperandGate(binding.name, pointArg, newBindings, usedNames);
         // Return a reference to the point argument
         return { kind: 'load_const', value: `@ref:${pointArg}` } as ANFValue;
       }
 
-      // Rule 12: ecMul(k, G) → ecMulGen(k)
+      // Rule 12: ecMul(k, G) → ecMulGen(k). Never reads the scalar's value and
+      // re-emits its name at this same binding, so it fires even when the
+      // scalar is a rebound name with no resolvable value (F-0094), as in the
+      // other five tiers.
       if (argIsG(pointArg, valueMap)) {
         return { kind: 'call', func: 'ecMulGen', args: [scalarArg] };
       }
+
+      if (!scalarVal) return null;
 
       // Rule 9: ecMul(ecMul(p, k1), k2) → ecMul(p, k1*k2)
       const pointVal = resolveArg(pointArg, valueMap);

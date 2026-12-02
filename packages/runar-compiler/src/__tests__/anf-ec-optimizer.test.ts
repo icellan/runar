@@ -238,6 +238,34 @@ describe('ANF EC Optimizer', () => {
         expect(t1!.value.args[0]).toBe('t0');
       }
     });
+
+    // F-0094: `let k = x; k = k + 1n; ecMul(G, k)` binds `k` twice, so `k` is
+    // a REBOUND name with no position-independent value. Rule 12 never reads
+    // the scalar's value and re-emits `k` at the very same binding, so it must
+    // still fire — as it does in Go (ec-rules.json `$k` is a top-level var,
+    // which carries no stability requirement), Python, Ruby, Zig and Java.
+    // TS used to bail on the unresolvable scalar before trying Rule 12, a
+    // cross-tier hex divergence (847,818 vs 847,814 hex chars for that source).
+    // Proves: Rule 12 fires on a rebound scalar and keeps the literal name.
+    // Does not prove: script-level parity (see the F-0094 report's 7-tier run).
+    it('F-0094: fires when the scalar is a rebound name', () => {
+      const program = makeProgram([
+        makeMethod('m', [
+          b('g', { kind: 'load_const', value: G_HEX }),
+          b('x', { kind: 'load_param', name: 'x' }),
+          b('k', { kind: 'load_const', value: '@ref:x' }),
+          b('one', { kind: 'load_const', value: 1n }),
+          b('t0', { kind: 'bin_op', op: '+', left: 'k', right: 'one' }),
+          b('k', { kind: 'load_const', value: '@ref:t0' }),
+          b('t1', { kind: 'call', func: 'ecMul', args: ['g', 'k'] }),
+          b('t2', { kind: 'assert', value: 't1' }),
+        ]),
+      ]);
+      const result = optimizeEC(program);
+      const t1 = findBinding(result, 't1');
+      expect(t1).toBeDefined();
+      expect(t1!.value).toEqual({ kind: 'call', func: 'ecMulGen', args: ['k'] });
+    });
   });
 
   describe('does not optimize non-EC calls', () => {
