@@ -1347,7 +1347,7 @@ NIST P-256 helpers. [p256.go](p256.go).
 
 #### `P384Add` / `Mul` / `MulGen` / `Negate` / `OnCurve` / `EncodeCompressed` / `Keygen` / `Sign` / `VerifyECDSAP384` and the `P384Point` / `P384KeyPair` types
 
-NIST P-384 helpers. [p384.go](p384.go).
+NIST P-384 helpers. [p384.go](p384.go). `P384Sign` and `VerifyECDSAP384` hash the raw message with SHA-256, not SHA-384, matching the on-chain `verifyECDSA_P384`; a standard `SHA384withECDSA` signature never verifies.
 
 #### `Point`
 

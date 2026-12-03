@@ -1028,7 +1028,7 @@ Real NIST P-256 key generation and signing.
 
 #### `p384_keygen() -> P384KeyPair` / `p384_sign(key_pair, message) -> bytes`
 
-Real NIST P-384 key generation and signing.
+Real NIST P-384 key generation and signing. `p384_sign` hashes `message` with SHA-256 (not SHA-384) before signing, matching the on-chain `verifyECDSA_P384`.
 
 #### `percent_of(value: int, percent: int) -> int`
 
@@ -1084,7 +1084,7 @@ Substring (slice) of a byte string.
 
 #### `verify_ecdsa_p256(msg, sig, pubkey) -> bool` / `verify_ecdsa_p384`
 
-Real NIST P-256 / P-384 ECDSA verification. `sig` is `r[32] || s[32]` (or `[48]` for P-384), `pubkey` is the compressed encoding.
+Real NIST P-256 / P-384 ECDSA verification. `sig` is `r[32] || s[32]` (or `[48]` for P-384), `pubkey` is the compressed encoding. `msg` is the raw message: it is hashed with SHA-256 for BOTH curves, matching the on-chain verifier, so a P-384 signature made with SHA-384 (`SHA384withECDSA`) never verifies.
 
 #### `verify_rabin_sig(msg, sig, padding, pub_key) -> bool`
 

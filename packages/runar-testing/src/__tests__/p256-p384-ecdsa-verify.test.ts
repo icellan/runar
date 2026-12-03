@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createSign, generateKeyPairSync } from 'node:crypto';
+import { createHash, createSign, createVerify, generateKeyPairSync } from 'node:crypto';
 import { emitMethod, emitVerifyECDSA_P256, emitVerifyECDSA_P384 } from 'runar-compiler';
 import type { StackOp } from 'runar-ir-schema';
 import { ScriptVM } from '../index.js';
@@ -157,6 +157,28 @@ for (const [name, c] of Object.entries(CURVES) as Array<[string, Curve]>) {
 
     it('rejects the same signature under a different message', () => {
       expect(verify(c, msgHex + '00', sigHex, compressed)).toBe(false);
+    });
+
+    // F-0116 hash contract (characterization, not a red-then-green proof: the
+    // codegen is unchanged). Both verifiers compute e = SHA-256(msg) in script,
+    // all 32 bytes, no truncation — P-384 included; there is no SHA-384 path
+    // (#137). These two cases pin the two ways a standard signer gets it wrong,
+    // each with an OpenSSL control showing the signature itself is genuine.
+    // They do not prove anything about a future SHA-384 verifier (AG-BUG-032,
+    // a user decision).
+    it('rejects a genuine SHA-384 (SHA384withECDSA) signature over the same message', () => {
+      const s384 = createSign('sha384');
+      s384.update(Buffer.from(msgHex, 'hex'));
+      const der384 = s384.sign(privateKey) as Buffer;
+      const v = createVerify('sha384');
+      v.update(Buffer.from(msgHex, 'hex'));
+      expect(v.verify(publicKey, der384), 'OpenSSL control: the SHA-384 signature is valid').toBe(true);
+      expect(verify(c, msgHex, derToRaw(c, der384), compressed)).toBe(false);
+    });
+
+    it('rejects a pre-hashed message: passing SHA-256(msg) checks SHA-256(SHA-256(msg))', () => {
+      const digestHex = createHash('sha256').update(Buffer.from(msgHex, 'hex')).digest('hex');
+      expect(verify(c, digestHex, sigHex, compressed)).toBe(false);
     });
 
     it('rejects the same signature under the other pubkey parity', () => {

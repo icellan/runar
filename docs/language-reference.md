@@ -933,8 +933,8 @@ The same construction over the two NIST prime curves, `secp256r1` and `secp384r1
 | `p256Negate` / `p384Negate` | `(p) => Point` | Point negation: `(x, p - y)` |
 | `p256OnCurve` / `p384OnCurve` | `(p) => boolean` | Curve equation **and** coordinate canonicity (`x < p`, `y < p`) |
 | `p256EncodeCompressed` / `p384EncodeCompressed` | `(p) => ByteString` | 33- / 49-byte compressed encoding (`02`/`03` prefix + x) |
-| `verifyECDSA_P256` | `(msg, sig, pubkey) => boolean` | ECDSA verify: 64-byte `sig` = `r[32]‖s[32]`, 33-byte compressed `pubkey` |
-| `verifyECDSA_P384` | `(msg, sig, pubkey) => boolean` | ECDSA verify: 96-byte `sig` = `r[48]‖s[48]`, 49-byte compressed `pubkey` |
+| `verifyECDSA_P256` | `(msg, sig, pubkey) => boolean` | ECDSA verify over `e = SHA-256(msg)` (the script hashes `msg`; pass the raw message, not a digest): 64-byte `sig` = `r[32]‖s[32]`, 33-byte compressed `pubkey` |
+| `verifyECDSA_P384` | `(msg, sig, pubkey) => boolean` | ECDSA verify over `e = SHA-256(msg)`, **not SHA-384** (see the note below; pass the raw message, not a digest): 96-byte `sig` = `r[48]‖s[48]`, 49-byte compressed `pubkey` |
 
 #### `verifyECDSA_*` argument validation
 
@@ -945,7 +945,7 @@ Both verifiers are **total**: every input returns a boolean, none aborts the scr
 - a `pubkey` prefix byte other than `0x02` or `0x03` (SEC1 §2.3.4).
 - a `pubkey` whose `x` is `>= p`, or whose `x³ - 3x + b` is a quadratic non-residue (the decompressed point would be off the curve, on the twist).
 
-> **`verifyECDSA_P384` hashes with SHA-256, not SHA-384.** The message is hashed with `OP_SHA256` on both curves, because SHA-384 is SHA-512-based and 64-bit word arithmetic is not expressible in Bitcoin Script (see issue #137). Two consequences: a signer using the standard `SHA384withECDSA` / `ecdsa-with-SHA384` algorithm identifier produces signatures that **can never verify** here — it must sign `SHA-256(msg)` explicitly; and the effective collision resistance of the scheme is 128-bit, not the 192-bit the P-384 group size suggests. Choose P-384 for group-size or compliance reasons, not for hash strength.
+> **`verifyECDSA_P384` hashes with SHA-256, not SHA-384.** The message is hashed with `OP_SHA256` on both curves, because SHA-384 is SHA-512-based and 64-bit word arithmetic is not expressible in Bitcoin Script (see issue #137). Two consequences: a signer using the standard `SHA384withECDSA` / `ecdsa-with-SHA384` algorithm identifier produces signatures that **can never verify** here — it must sign with ECDSA-with-SHA-256 (`SHA256withECDSA`) on the P-384 key, or with raw ECDSA over the 32-byte `SHA-256(msg)` digest (used whole, no truncation), while the contract is handed the raw `msg` — passing the digest as `msg` gets `SHA-256(SHA-256(msg))` checked and never verifies; and the effective collision resistance of the scheme is 128-bit, not the 192-bit the P-384 group size suggests. Choose P-384 for group-size or compliance reasons, not for hash strength.
 
 > **Signatures are malleable: no low-S normalisation.** `(r, s)` and `(r, n - s)` both verify, as they do in unmodified ECDSA — this is deliberate. Enforcing low-S (BIP-62 style) would reject conforming FIPS 186-5 signatures from standard signers: OpenSSL does not produce low-S, and WebAuthn authenticators routinely emit high-S. On a NIST-curve second factor that turns an interop detail into an unspendable output, which is exactly the liveness regression the totality rule above exists to avoid. If a contract needs a *unique* identifier for a signing event, derive it from the message or from `r` alone, not from the whole signature blob.
 

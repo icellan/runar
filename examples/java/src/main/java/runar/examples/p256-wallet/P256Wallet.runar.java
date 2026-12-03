@@ -28,8 +28,11 @@ import static runar.lang.Builtins.verifyECDSA_P256;
  * </ol>
  *
  * <p>The secp256k1 signature bytes ARE the message that P-256 signs. This
- * means a hardware-security-module or browser WebAuthn key (which speaks
- * P-256) can gate Bitcoin spending without any new opcode.
+ * means a hardware security module (or any signer that can sign
+ * caller-chosen bytes with a P-256 key) can gate Bitcoin spending without
+ * any new opcode. A browser WebAuthn / passkey authenticator cannot: it only
+ * ever signs authenticatorData || SHA-256(clientDataJSON), never arbitrary
+ * bytes, so it can never produce the P-256 signature this contract checks.
  *
  * <h2>Constructor</h2>
  * <ul>

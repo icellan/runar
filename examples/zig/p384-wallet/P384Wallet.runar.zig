@@ -15,6 +15,19 @@ const runar = @import("runar");
 // FIPS-140 validated HSM (which often speaks P-384) can gate Bitcoin spending
 // without any new opcode.
 //
+// WARNING: verifyECDSA_P384 hashes the message with SHA-256, not SHA-384.
+// The script computes e = SHA-256(msg), all 32 bytes, as a big-endian
+// integer with no truncation. Here msg is exactly the bytes passed as `sig`
+// (on chain: the DER signature plus its sighash-type byte). Bitcoin Script
+// has no SHA-384: it is SHA-512-based and needs 64-bit words (issue #137).
+// The P-384 signer must use ECDSA-with-SHA-256 (SHA256withECDSA) on the
+// P-384 key over those raw bytes, or raw ECDSA over their 32-byte SHA-256
+// digest; do not pre-hash the bytes handed to the contract.
+// Standard SHA384withECDSA / ecdsa-with-SHA384 signatures never verify, so
+// an HSM or key policy that only allows SHA-384 with P-384 can never spend
+// this output. Confirm the signer can do SHA-256 on a P-384 key before
+// funding. See docs/language-reference.md (verifyECDSA_* notes).
+//
 // Locking Script Layout
 //
 //   Unlocking: <p384Sig(96B)> <p384PubKey(49B)> <ecdsaSig(~72B)> <ecdsaPubKey(33B)>

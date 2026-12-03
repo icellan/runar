@@ -705,14 +705,20 @@ BuiltinFunction_NistEC
     | 'p384Negate'             /* p384Negate(p: P384Point): P384Point */
     | 'p384OnCurve'            /* p384OnCurve(p: P384Point): boolean */
     | 'p384EncodeCompressed'   /* p384EncodeCompressed(p: P384Point): ByteString */
-    | 'verifyECDSA_P256'       /* verifyECDSA_P256(msgHash: ByteString, sig: ByteString, pubKey: ByteString): boolean */
-    | 'verifyECDSA_P384'       /* verifyECDSA_P384(msgHash: ByteString, sig: ByteString, pubKey: ByteString): boolean */
+    | 'verifyECDSA_P256'       /* verifyECDSA_P256(msg: ByteString, sig: ByteString, pubKey: ByteString): boolean */
+    | 'verifyECDSA_P384'       /* verifyECDSA_P384(msg: ByteString, sig: ByteString, pubKey: ByteString): boolean */
     ;
 ```
 
 The NIST curves are a separate production because they carry a separate script
 -size warning: a single `verifyECDSA_P256` call exceeds the BSV default
 `maxscriptsizepolicy` on its own. See `docs/language-reference.md`.
+
+Both verifiers hash their first argument with SHA-256 inside the script
+(`e = SHA-256(msg)`, all 32 bytes, no truncation): `msg` is the raw message,
+not a digest. `verifyECDSA_P384` does NOT use SHA-384 (Bitcoin Script has no
+SHA-512 family, #137), so standard `SHA384withECDSA` signatures never verify;
+the P-384 signer must use ECDSA-with-SHA-256.
 
 ### Byte-String Operations
 
