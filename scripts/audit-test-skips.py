@@ -52,6 +52,9 @@ Exit codes (bitwise OR):
     4  the inventory document contradicts itself (unparseable row,
        unknown category, footer/table count mismatch, Gap row with no
        issue reference).
+   16  one or more unmatched rows: a row cites a file that still carries
+       skips, but no live skip in that file pairs with the row's scope
+       (the skip it documented was deleted or moved to another scope).
 """
 
 from __future__ import annotations
@@ -847,6 +850,25 @@ def main() -> int:
                 file=sys.stderr,
             )
         rc |= 2
+
+    # F-0120: `reconcile` always computed these, and nothing read them. STALE
+    # (rc 2) only fires when the cited file has NO skip left, so a phantom row
+    # in a file that still carries another skip passed silently. Reported as
+    # its own class so it is visible which failures are this kind.
+    unmatched = sorted(rec.unmatched_rows, key=lambda t: (t[0].line_in_md, t[2]))
+    if unmatched:
+        print(
+            "UNMATCHED inventory rows (the file still has skips, but none pairs "
+            "with this row's scope):",
+            file=sys.stderr,
+        )
+        for row, path, line in unmatched:
+            print(
+                f"  docs/test-skips.md:{row.line_in_md} cites {path}:{line}  "
+                f"{row.test_cell}",
+                file=sys.stderr,
+            )
+        rc |= 16
 
     if integrity:
         print("INVENTORY document contradicts itself:", file=sys.stderr)
