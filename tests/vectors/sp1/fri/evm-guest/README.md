@@ -127,10 +127,10 @@ proof is a fixture-replacement exercise, not a verifier change.
 curl -L https://sp1.succinct.xyz | bash
 sp1up --version 6.0.2
 
-cd ~/gitcheckout/bsv-evm
+cd /path/to/bsv-evm
 git checkout <pinned-sha>    # see bsv-evm/RUNAR-FRI-VERIFIER.md Section 2.1
 
-cd ~/gitcheckout/bsv-evm/guest/evm
+cd /path/to/bsv-evm/guest/evm
 cargo prove build --release
 cargo prove prove \
   --input ../../tests/sp1/input.bin \
@@ -139,10 +139,10 @@ cargo prove prove \
 
 cargo run --bin sp1-extract-stark \
   /tmp/sp1_evm_stark.bin \
-  ~/gitcheckout/runar/tests/vectors/sp1/fri/evm-guest/proof.bin
+  /path/to/runar/tests/vectors/sp1/fri/evm-guest/proof.bin
 
 sp1-sdk dump-public-values /tmp/sp1_evm_stark.bin \
-  > ~/gitcheckout/runar/tests/vectors/sp1/fri/evm-guest/public_values.hex
+  > /path/to/runar/tests/vectors/sp1/fri/evm-guest/public_values.hex
 sp1-sdk dump-vk-hash \
-  > ~/gitcheckout/runar/tests/vectors/sp1/fri/evm-guest/vk_hash.hex
+  > /path/to/runar/tests/vectors/sp1/fri/evm-guest/vk_hash.hex
 ```

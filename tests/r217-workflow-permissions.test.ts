@@ -15,7 +15,12 @@
  * This covers ONE of the finding's three asks. The other two — pinning each
  * third-party action by commit SHA, and pinning the elan installer by SHA-256 —
  * need the real digests, which cannot be produced offline and must not be
- * guessed. They are recorded in REMEDIATION-progress.md with the exact list.
+ * guessed. Commit 19e5bdc4d (R-217) summarises them. The lists themselves are
+ * regenerated from the workflows, not kept in a file: grep .github/workflows
+ * for `uses:` lines whose ref is not a 40-hex commit SHA, and for the
+ * `elan-init.sh` install sites. (That commit message points at
+ * REMEDIATION-progress.md, a remediation working file that never held them and
+ * has since been removed from the tree.)
  */
 
 import { describe, it, expect } from 'vitest';

@@ -622,7 +622,7 @@ def preflight(args: argparse.Namespace) -> None:
         raise SystemExit(
             f"missing TypeScript dist output: {TS_DIST}\n"
             "build it first with:\n"
-            "  cd /Users/satchmo/code/runar && pnpm --filter runar-compiler build"
+            f"  cd {ROOT} && pnpm --filter runar-compiler build"
         )
     if shutil.which(args.node_bin) is None:
         raise SystemExit(f"missing required executable: {args.node_bin}")
@@ -630,7 +630,7 @@ def preflight(args: argparse.Namespace) -> None:
         raise SystemExit(
             f"missing Rust binary: {args.rust_bin}\n"
             "build it first with:\n"
-            "  cd /Users/satchmo/code/runar/compilers/rust && cargo build --release"
+            f"  cd {ROOT / 'compilers' / 'rust'} && cargo build --release"
         )
 
 
@@ -746,7 +746,7 @@ def main() -> int:
         raise SystemExit(
             f"missing Zig binary: {args.zig_bin}\n"
             "build it first with:\n"
-            "  cd /Users/satchmo/code/runar/compilers/zig && zig build -Doptimize=ReleaseFast"
+            f"  cd {ROOT / 'compilers' / 'zig'} && zig build -Doptimize=ReleaseFast"
         )
 
     results: list[dict] = []
