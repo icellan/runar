@@ -1226,22 +1226,46 @@ const Parser = struct {
         var params: std.ArrayListUnmanaged(ParamNode) = .empty;
 
         while (self.current.kind != .rparen and self.current.kind != .eof) {
-            // Skip modifiers in constructor params
+            // F-0108: constructor parameter properties (`public x: T`,
+            // `readonly x: T`, ...) and optional `x?: T` used to be accepted
+            // with the modifier / `?` silently dropped. spec/grammar.md §7
+            // allows only `Identifier ':' Type`, so refuse them.
+            var first_modifier: ?[]const u8 = null;
             while (self.current.kind == .ident and
                 (std.mem.eql(u8, self.current.text, "public") or
                 std.mem.eql(u8, self.current.text, "private") or
                 std.mem.eql(u8, self.current.text, "protected") or
                 std.mem.eql(u8, self.current.text, "readonly")))
             {
-                _ = self.bump();
+                const mod_tok = self.bump();
+                if (first_modifier == null) first_modifier = mod_tok.text;
             }
 
-            if (self.current.kind != .ident) break;
+            if (self.current.kind != .ident) {
+                // F-0108: `unlock(a: bigint, readonly)` used to consume the
+                // modifier, break here, and drop the parameter from the ABI.
+                if (first_modifier) |m| {
+                    self.addErrorFmt("parameter '{s}' must have an explicit type annotation (a bare modifier is not a parameter)", .{m});
+                }
+                break;
+            }
             const name_tok = self.bump();
             const param_name = name_tok.text;
 
-            // Optional '?' for optional params
-            _ = self.match(.question);
+            if (std.mem.eql(u8, param_name, "this")) {
+                // F-0108: a TS `this: T` parameter is not a real argument; it
+                // used to become an ABI parameter named `this`.
+                self.addError("'this' parameter is not supported in Rúnar contracts");
+            }
+
+            if (first_modifier) |m| {
+                self.addErrorFmt("parameter '{s}': parameter modifiers ({s}) are not supported in Rúnar contracts; declare the property and assign it in the constructor", .{ param_name, m });
+            }
+
+            if (self.current.kind == .question) {
+                self.addErrorFmt("parameter '{s}': optional parameters ('?') are not supported in Rúnar contracts", .{param_name});
+                _ = self.bump();
+            }
 
             // Type annotation: : Type
             var type_name: []const u8 = "";

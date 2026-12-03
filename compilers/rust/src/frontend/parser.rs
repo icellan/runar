@@ -539,9 +539,26 @@ fn parse_constructor_params(
                 }
             }
             ParamOrTsParamProp::TsParamProp(ts_param) => {
+                // F-0108: a constructor parameter property (`public x: T`,
+                // `readonly x: T`, ...) was accepted with its modifier
+                // skipped. Refuse it like every other tier.
+                let param_name = match &ts_param.param {
+                    TsParamPropParam::Ident(ident) => ident.id.sym.to_string(),
+                    TsParamPropParam::Assign(_) => "<pattern>".to_string(),
+                };
+                errors.push(Diagnostic::error(format!(
+                    "Parameter '{}': parameter modifiers (public/private/protected/readonly/override) are not supported in Rúnar contracts; declare the property and assign it in the constructor",
+                    param_name
+                ), None));
                 match &ts_param.param {
                     TsParamPropParam::Ident(ident) => {
                         let name = ident.id.sym.to_string();
+                        if ident.id.optional {
+                            errors.push(Diagnostic::error(format!(
+                                "Parameter '{}': optional parameters ('?') are not supported in Rúnar contracts",
+                                name
+                            ), None));
+                        }
                         let param_type = if let Some(ref ann) = ident.type_ann {
                             parse_type_node(&ann.type_ann, file, errors)
                         } else {
@@ -966,6 +983,23 @@ fn parse_param_pat(
     match pat {
         Pat::Ident(ident) => {
             let name = ident.id.sym.to_string();
+            // F-0108: a TypeScript `this: T` parameter is not a real argument;
+            // it used to become an ABI parameter named `this`.
+            if name == "this" {
+                errors.push(Diagnostic::error(
+                    "'this' parameter is not supported in Rúnar contracts",
+                    None,
+                ));
+                return None;
+            }
+            // F-0108: `a?: T` was accepted with the `?` dropped. spec/grammar.md
+            // §7 allows only `Identifier ':' Type`.
+            if ident.id.optional {
+                errors.push(Diagnostic::error(format!(
+                    "Parameter '{}': optional parameters ('?') are not supported in Rúnar contracts",
+                    name
+                ), None));
+            }
             let param_type = if let Some(ref ann) = ident.type_ann {
                 parse_type_node(&ann.type_ann, file, errors)
             } else {
@@ -1947,7 +1981,16 @@ fn parse_call_expression(
     let args: Vec<Expression> = call
         .args
         .iter()
-        .map(|arg| parse_expression(&arg.expr, file, errors, cm))
+        .map(|arg| {
+            // F-0108 (CL-GAP-260): `f(...xs)` used to parse as `f(xs)`.
+            if let Some(spread) = arg.spread {
+                errors.push(Diagnostic::error(
+                    "Unsupported expression kind: SpreadElement (spread arguments are not supported in Rúnar contracts)",
+                    Some(real_loc(cm, file, spread.lo)),
+                ));
+            }
+            parse_expression(&arg.expr, file, errors, cm)
+        })
         .collect();
 
     Expression::CallExpr {
@@ -1992,6 +2035,19 @@ fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> 
                 "asm() expects exactly one object-literal argument {{ body, in_arity?, out_arity? }}, got {} arguments",
                 call.args.len()
             ),
+            None,
+        ));
+        return Expression::CallExpr {
+            callee,
+            args: Vec::new(),
+            asm_return_type,
+        };
+    }
+
+    // F-0108: `asm(...{ .. })` used to be read as `asm({ .. })`.
+    if call.args[0].spread.is_some() {
+        errors.push(Diagnostic::error(
+            "Unsupported expression kind: SpreadElement (spread arguments are not supported in asm())",
             None,
         ));
         return Expression::CallExpr {
@@ -2228,6 +2284,14 @@ fn encode_asm_array_body(
                             "push() takes exactly one literal argument, got {}",
                             call.args.len()
                         ),
+                        None,
+                    ));
+                    continue;
+                }
+                // F-0108: `push(...x)` used to be read as `push(x)`.
+                if call.args[0].spread.is_some() {
+                    errors.push(Diagnostic::error(
+                        "push() argument must be a literal value; spread arguments are not supported",
                         None,
                     ));
                     continue;

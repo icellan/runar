@@ -699,6 +699,57 @@ function parseParams(
     const name = param.getName();
     const typeNodeTsm = param.getTypeNode();
 
+    // F-0108: spec/grammar.md §7 allows only `Identifier ':' Type`. Refuse
+    // every other parameter form at the parameter instead of normalising it
+    // to a plain required parameter (which silently reshapes the ABI or the
+    // constructor).
+    const paramLoc = locFromNode(param, file);
+    if (!Node.isIdentifier(param.getNameNode())) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': destructuring (binding pattern) parameters are not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    if (name === 'this') {
+      // A TypeScript `this: T` parameter is not a real argument; it used to
+      // become an ABI parameter named `this`.
+      errors.push(makeDiagnostic(
+        `'this' parameter is not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    if (param.isRestParameter()) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': rest parameters are not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    if (param.hasQuestionToken()) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': optional parameters ('?') are not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    if (param.hasInitializer()) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': default parameter values are not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    const modifiers = param.getModifiers();
+    if (modifiers.length > 0) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': parameter modifiers (${modifiers.map((m) => m.getText()).join(' ')}) are not supported in Rúnar contracts; declare the property and assign it in the constructor`,
+        'error',
+        paramLoc,
+      ));
+    }
+
     let type: TypeNode;
     if (typeNodeTsm) {
       type = parseTypeNode(typeNodeTsm, file, errors);

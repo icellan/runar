@@ -1198,16 +1198,39 @@ public final class TsParser {
             List<ParamNode> params = new ArrayList<>();
 
             while (!check(TOK_RPAREN) && !check(TOK_EOF)) {
+                // F-0108: constructor parameter properties (`public x: T`,
+                // `readonly x: T`, ...) and optional `x?: T` used to be
+                // accepted with the modifier / `?` silently dropped.
+                // spec/grammar.md §7 allows only `Identifier ':' Type`.
+                List<String> modifiers = new ArrayList<>();
                 while (peek().kind == TOK_IDENT
                     && (peek().value.equals("public") || peek().value.equals("private")
                         || peek().value.equals("protected") || peek().value.equals("readonly"))) {
-                    advance();
+                    modifiers.add(advance().value);
                 }
 
                 Token nameTok = expect(TOK_IDENT);
                 String paramName = nameTok.value;
 
-                match(TOK_QUESTION);
+                if (paramName.equals("this")) {
+                    // F-0108: a TS `this: T` parameter is not a real argument;
+                    // it used to become an ABI parameter named `this`.
+                    addError(String.format(
+                        "line %d: 'this' parameter is not supported in Rúnar contracts", nameTok.line));
+                }
+
+                if (!modifiers.isEmpty()) {
+                    addError(String.format(
+                        "line %d: parameter '%s': parameter modifiers (%s) are not supported in Rúnar contracts; "
+                            + "declare the property and assign it in the constructor",
+                        nameTok.line, paramName, String.join(" ", modifiers)));
+                }
+
+                if (match(TOK_QUESTION)) {
+                    addError(String.format(
+                        "line %d: parameter '%s': optional parameters ('?') are not supported in Rúnar contracts",
+                        nameTok.line, paramName));
+                }
 
                 TypeNode typ = null;
                 if (match(TOK_COLON)) {

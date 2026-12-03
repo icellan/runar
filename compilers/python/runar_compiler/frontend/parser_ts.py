@@ -1008,17 +1008,38 @@ class _TsParser:
         params: list[ParamNode] = []
 
         while not self.check(TOK_RPAREN) and not self.check(TOK_EOF):
-            # Skip modifiers in constructor params (public, private, readonly)
+            # F-0108: constructor parameter properties (`public x: T`,
+            # `readonly x: T`, ...) and optional `x?: T` used to be accepted
+            # with the modifier / `?` silently dropped. spec/grammar.md §7
+            # allows only `Identifier ':' Type`, so refuse them.
+            modifiers: list[str] = []
             while self.peek().kind == TOK_IDENT and self.peek().value in (
                 "public", "private", "protected", "readonly",
             ):
-                self.advance()
+                modifiers.append(self.advance().value)
 
             name_tok = self.expect(TOK_IDENT)
             param_name = name_tok.value
 
-            # Optional ? for optional params
-            self.match(TOK_QUESTION)
+            if param_name == "this":
+                # F-0108: a TS `this: T` parameter is not a real argument; it
+                # used to become an ABI parameter named `this`.
+                self.add_error(
+                    f"line {name_tok.line}: 'this' parameter is not supported in Rúnar contracts"
+                )
+
+            if modifiers:
+                self.add_error(
+                    f"line {name_tok.line}: parameter '{param_name}': parameter modifiers "
+                    f"({' '.join(modifiers)}) are not supported in Rúnar contracts; "
+                    f"declare the property and assign it in the constructor"
+                )
+
+            if self.match(TOK_QUESTION):
+                self.add_error(
+                    f"line {name_tok.line}: parameter '{param_name}': optional parameters ('?') "
+                    f"are not supported in Rúnar contracts"
+                )
 
             typ: TypeNode | None = None
             if self.match(TOK_COLON):

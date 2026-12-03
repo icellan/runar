@@ -1077,6 +1077,18 @@ func (p *parseContext) parseParam(node *sitter.Node) *ParamNode {
 	var name string
 	var typ TypeNode
 
+	// F-0108: spec/grammar.md §7 allows only `Identifier ':' Type`. Every
+	// other parameter form is refused at the parameter. Before this, a default
+	// value or `?` was dropped, a modifier was skipped, and a rest or binding
+	// pattern (no `identifier` child) made the parameter vanish from the ABI.
+	loc := p.loc(node)
+	refused := false
+	refuse := func(msg string) {
+		refused = true
+		p.errors = append(p.errors, Diagnostic{Message: msg, Severity: SeverityError, Loc: &loc})
+	}
+	paramText := p.nodeText(node)
+
 	for i := 0; i < int(node.ChildCount()); i++ {
 		child := node.Child(i)
 		switch child.Type() {
@@ -1084,10 +1096,34 @@ func (p *parseContext) parseParam(node *sitter.Node) *ParamNode {
 			name = p.nodeText(child)
 		case "type_annotation":
 			typ = p.parseTypeAnnotation(child)
+		case "rest_pattern":
+			refuse(fmt.Sprintf("Parameter '%s': rest parameters are not supported in Rúnar contracts", p.nodeText(child)))
+		case "object_pattern", "array_pattern":
+			refuse(fmt.Sprintf("Parameter '%s': destructuring (binding pattern) parameters are not supported in Rúnar contracts", p.nodeText(child)))
+		case "?":
+			refuse(fmt.Sprintf("Parameter '%s': optional parameters ('?') are not supported in Rúnar contracts", paramText))
+		case "=":
+			refuse(fmt.Sprintf("Parameter '%s': default parameter values are not supported in Rúnar contracts", paramText))
+		case "accessibility_modifier", "readonly", "override_modifier":
+			refuse(fmt.Sprintf("Parameter '%s': parameter modifiers (%s) are not supported in Rúnar contracts; declare the property and assign it in the constructor", paramText, p.nodeText(child)))
+		case "this":
+			refuse(fmt.Sprintf("Parameter '%s': 'this' parameter is not supported in Rúnar contracts", paramText))
+		case "comment":
+			// Trivia inside a parameter is harmless.
+		default:
+			// Anything else (a `decorator`, or any node kind not modelled
+			// here) is not `Identifier ':' Type`: refuse it rather than
+			// ignore it.
+			refuse(fmt.Sprintf("Parameter '%s': unsupported parameter syntax (%s); Rúnar parameters must be 'name: Type'", paramText, child.Type()))
 		}
 	}
 
 	if name == "" {
+		// Rest / binding patterns are diagnosed above; any other form without
+		// a plain identifier is refused rather than silently dropped.
+		if !refused {
+			refuse(fmt.Sprintf("Parameter '%s': unsupported parameter form; Rúnar parameters must be 'name: Type'", paramText))
+		}
 		return nil
 	}
 

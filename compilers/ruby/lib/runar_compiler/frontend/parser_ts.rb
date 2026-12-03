@@ -1039,16 +1039,34 @@ module RunarCompiler
         params = []
 
         while !check(TOK_RPAREN) && !check(TOK_EOF)
-          # Skip modifiers in constructor params (public, private, readonly)
+          # F-0108: constructor parameter properties (`public x: T`,
+          # `readonly x: T`, ...) and optional `x?: T` used to be accepted
+          # with the modifier / `?` silently dropped. spec/grammar.md §7
+          # allows only `Identifier ':' Type`, so refuse them.
+          modifiers = []
           while peek.kind == TOK_IDENT && %w[public private protected readonly].include?(peek.value)
-            advance
+            modifiers << advance.value
           end
 
           name_tok = expect(TOK_IDENT)
           param_name = name_tok.value
 
-          # Optional ? for optional params
-          match(TOK_QUESTION)
+          if param_name == "this"
+            # F-0108: a TS `this: T` parameter is not a real argument; it
+            # used to become an ABI parameter named `this`.
+            add_error("line #{name_tok.line}: 'this' parameter is not supported in Rúnar contracts")
+          end
+
+          unless modifiers.empty?
+            add_error("line #{name_tok.line}: parameter '#{param_name}': parameter modifiers " \
+                      "(#{modifiers.join(' ')}) are not supported in Rúnar contracts; " \
+                      "declare the property and assign it in the constructor")
+          end
+
+          if match(TOK_QUESTION)
+            add_error("line #{name_tok.line}: parameter '#{param_name}': optional parameters ('?') " \
+                      "are not supported in Rúnar contracts")
+          end
 
           typ = nil
           if match(TOK_COLON)
