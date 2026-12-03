@@ -1,6 +1,6 @@
 {
   "_comment": "Known-and-accepted HIGH/CRITICAL advisories for the TypeScript/JS dependency graph, as reported by `pnpm audit --json`. The dependency-audit workflow FAILS on any HIGH/CRITICAL advisory that is NOT listed here, so a newly published advisory blocks a merge on the day it lands. Entries are not permanent: each names the direct dependent that pulls the package in and the surface it is reachable from, so the fix is always \"upgrade that dependent\", never \"extend this file\".",
-  "_policy": "HIGH/CRITICAL -> fail unless listed; MEDIUM/LOW -> reported, not enforced. Mirrors the six non-TS tiers in the same workflow.",
+  "_policy": "HIGH/CRITICAL -> fail unless listed; MEDIUM/LOW -> reported, not enforced. Differs from the go/rust/python/ruby/java jobs in the same workflow, which fail on any advisory their scanner reports (F-0118).",
   "_baselined": "2026-09-12",
   "_surfaces": {
     "test-tooling": "Reachable only from the test runner. Not published, not reachable from a compiled contract.",

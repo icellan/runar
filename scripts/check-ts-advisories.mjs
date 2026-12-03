@@ -7,10 +7,16 @@
  * command appeared nowhere else in the repository, so the tier with the largest
  * third-party surface had no dependency scanning at all.
  *
- * Policy, matching the other six tiers in that workflow:
+ * Policy:
  *   HIGH / CRITICAL  -> fail, unless the advisory is listed in
  *                       `audits/ts-dependency-advisories.json`
  *   MEDIUM / LOW     -> reported, not enforced
+ *
+ * This is NOT the policy of the other tiers in that workflow: the go, rust,
+ * python, ruby and java scanner jobs fail on ANY advisory they report, with no
+ * severity filter (F-0118 — this comment used to claim it matched them). The
+ * workflow header states the per-tier difference; `ENFORCED` below is the
+ * single source of truth that tests/r241-dependency-audit-policy.test.ts reads.
  *
  * The baseline is not an amnesty. It exists because 21 HIGH/CRITICAL advisories
  * were already present when the gate was written, all of them in test, release
