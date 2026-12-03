@@ -4,7 +4,7 @@
 //!
 //! The hybrid ECDSA + WOTS+ wallet is covered separately by
 //! `post_quantum_wallet.rs`. This test covers the bare WOTS+ verification
-//! primitive — script compiles, has plausible size (~10 KB), a valid
+//! primitive — script compiles, has plausible size (~20 KB), a valid
 //! signature unlocks it and a tampered one does not (offline in the strict
 //! ScriptVm, and on regtest).
 //!
@@ -94,7 +94,7 @@ fn test_wots_naive_compile() {
 fn test_wots_naive_script_size() {
     let artifact = compile_contract(NAIVE_SOURCE_PATH);
     let script_bytes = artifact.script.len() / 2;
-    // WOTS+ scripts are typically ~10 KB.
+    // WOTS+ scripts are typically ~20 KB.
     assert!(
         script_bytes > 5_000,
         "WOTS+ naive script too small: {} bytes",

@@ -30,7 +30,7 @@ package integration
 //   - pubKey: 33-byte compressed ECDSA public key
 //
 // Script Size
-//   ~10 KB -- dominated by the inline WOTS+ verification logic.
+//   ~20 KB -- dominated by the inline WOTS+ verification logic.
 //
 // Test Approach
 //   Deployment tests use hash commitments of test keys. Full spending tests
@@ -77,7 +77,7 @@ func TestPostQuantumWallet_Compile(t *testing.T) {
 func TestPostQuantumWallet_ScriptSize(t *testing.T) {
 	artifact := getPQWArtifact(t)
 	scriptBytes := len(artifact.Script) / 2
-	// Hybrid ECDSA+WOTS+ scripts should be approximately 10 KB
+	// Hybrid ECDSA+WOTS+ scripts should be approximately 20 KB
 	if scriptBytes < 5000 || scriptBytes > 50000 {
 		t.Fatalf("expected script size 5-50 KB, got %d bytes", scriptBytes)
 	}

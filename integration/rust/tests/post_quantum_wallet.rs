@@ -25,7 +25,7 @@
 //!   - pubKey: 33-byte compressed ECDSA public key
 //!
 //! ## Script Size
-//!   ~10 KB — modest because WOTS+ verification is iterative SHA-256 hashing.
+//!   ~20 KB — modest because WOTS+ verification is iterative SHA-256 hashing.
 //!
 //! ## Test Approach
 //!   Deployment tests use hash commitments of test keys. Full spending tests
@@ -67,7 +67,7 @@ fn test_post_quantum_wallet_compile() {
 fn test_post_quantum_wallet_script_size() {
     let artifact = compile_contract("examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts");
     let script_bytes = artifact.script.len() / 2;
-    // WOTS+ scripts are typically ~10 KB
+    // WOTS+ scripts are typically ~20 KB
     assert!(script_bytes > 5000, "script too small: {} bytes", script_bytes);
     assert!(script_bytes < 50000, "script too large: {} bytes", script_bytes);
 }

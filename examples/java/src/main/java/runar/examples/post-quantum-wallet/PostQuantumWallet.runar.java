@@ -45,7 +45,7 @@ import static runar.lang.Builtins.verifyWOTS;
  *       20 bytes.</li>
  * </ul>
  *
- * <h2>Locking script layout (~10 KB)</h2>
+ * <h2>Locking script layout (~20 KB)</h2>
  * <pre>
  *   Unlocking: &lt;wotsSig(2144B)&gt; &lt;wotsPubKey(64B)&gt; &lt;ecdsaSig(~72B)&gt; &lt;ecdsaPubKey(33B)&gt;
  *
@@ -57,7 +57,7 @@ import static runar.lang.Builtins.verifyWOTS;
  *     OP_DUP OP_HASH160 &lt;wotsPubKeyHash(20B)&gt; OP_EQUALVERIFY
  *     // --- WOTS+ verification ---
  *     OP_FROMALTSTACK OP_ROT OP_ROT    // bring ecdsaSig back as WOTS message
- *     &lt;verifyWOTS ~10KB inline&gt;
+ *     &lt;verifyWOTS ~20KB inline&gt;
  * </pre>
  *
  * <h2>Parameter sizes</h2>
