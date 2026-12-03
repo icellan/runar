@@ -512,6 +512,6 @@ In the Bitcoin contract context, the spender provides only `(R, s)` in the unloc
 | Oracle | No | Rabin signatures, `verifyRabinSig`, `num2bin` |
 | Covenant | No | `checkPreimage` for transaction introspection |
 | Auction | Yes | Multiple stateful fields, a NOT-BEFORE locktime gate + finality guard, two spending paths |
-| PostQuantumWallet | No | `verifyWOTS` — WOTS+ one-time PQ signature (~10 KB script) |
+| PostQuantumWallet | No | `verifyWOTS` — WOTS+ one-time PQ signature (~20 KB script) |
 | SPHINCSWallet | No | `verifySLHDSA_SHA2_128s` — SLH-DSA stateless PQ signature (~203 KB script) |
 | SchnorrZKP | No | `ecMulGen`, `ecMul`, `ecAdd`, `ecOnCurve` — on-chain Schnorr ZKP via EC arithmetic |

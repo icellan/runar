@@ -1325,7 +1325,7 @@ expect(contract.call('spend', { msg: toHex(msg), sig: toHex(sig) }).success).toB
 
 These validate that the compiled Bitcoin Script produces the same result as the interpreter:
 
-- `post-quantum-dual-oracle.test.ts` — WOTS+ (10 KB script)
+- `post-quantum-dual-oracle.test.ts` — WOTS+ (~20 KB script)
 - `post-quantum-slh-dual-oracle.test.ts` — SLH-DSA-128s (203 KB script)
 
 Both paths must agree on valid signatures (accept) and invalid signatures (reject).
