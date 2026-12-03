@@ -248,6 +248,13 @@ export interface StatelessSignedOptions {
    * non-minimal push, high-S, extra stack item) of an otherwise valid spend.
    */
   tamperUnlocking?: (pushesHex: string[]) => string;
+  /**
+   * Compile with constant folding OFF (`true`) or ON (`false`, the default).
+   * The committed `expected-script.hex` goldens are fold-OFF; the fold-ON
+   * default is what a user's `compile()` deploys. F-0106: the conformance
+   * fold-equivalence lane passes `true` to replay a spec on the golden bytes.
+   */
+  disableConstantFolding?: boolean;
 }
 
 function findPublicMethod(artifact: RunarArtifact, name: string): ABIMethod {
@@ -260,7 +267,7 @@ export function runStatelessSigned(opts: StatelessSignedOptions): RealExecResult
   const compiled = compile(opts.source, {
     fileName: opts.fileName,
     constructorArgs: opts.constructorArgs,
-    disableConstantFolding: false, // fold-ON deployed bytes
+    disableConstantFolding: opts.disableConstantFolding ?? false, // default: fold-ON deployed bytes
   });
   if (!compiled.success || !compiled.artifact || !compiled.scriptHex) {
     const errs = compiled.diagnostics
@@ -531,6 +538,13 @@ export interface StatefulSpendOptions {
    * that can reject.
    */
   attackerNewState?: Record<string, unknown>;
+  /**
+   * Compile with constant folding OFF (`true`) or ON (`false`, the default).
+   * The committed `expected-script.hex` goldens are fold-OFF; the fold-ON
+   * default is what a user's `compile()` deploys. F-0106: the conformance
+   * fold-equivalence lane passes `true` to replay a spec on the golden bytes.
+   */
+  disableConstantFolding?: boolean;
 }
 
 /** Run `fn` with the artifact's ANF hidden from the SDK when `attacker` is
@@ -709,7 +723,10 @@ function auditCallShape(callTx: Transaction, deployTx: Transaction, opts: Statef
 }
 
 export async function runStatefulSpend(opts: StatefulSpendOptions): Promise<RealExecResult> {
-  const compiled = compile(opts.source, { fileName: opts.fileName });
+  const compiled = compile(opts.source, {
+    fileName: opts.fileName,
+    disableConstantFolding: opts.disableConstantFolding ?? false, // default: fold-ON deployed bytes
+  });
   if (!compiled.artifact) {
     const errs = (compiled.diagnostics || [])
       .filter((d) => d.severity === 'error')
