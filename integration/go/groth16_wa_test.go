@@ -30,6 +30,11 @@ import (
 // locking script on the regtest BSV node and executes a REAL SP1 v6.0.0
 // proof against it.
 //
+// The script deployed here is the RAW, statement-unbound verifier (no
+// public-input pin, no owner signature). It tests the verifier math on a
+// real node and is not a deployment pattern: see
+// buildRawUnboundGroth16WAVerifierScriptForTest and groth16_wa_sdk_test.go.
+//
 // The fixtures come from tests/vectors/sp1/v6.0.0/ and are identical to
 // the ones used by packages/runar-go/bn254witness/sp1_script_test.go. If
 // the go-sdk interpreter test (`TestGroth16WA_EndToEnd_SP1Proof_Script`)
@@ -186,6 +191,41 @@ func bigToG2(p [4]*big.Int) (bn254.G2Affine, error) {
 	return out, nil
 }
 
+// buildRawUnboundGroth16WAVerifierScriptForTest emits the RAW witness-assisted
+// Groth16 verifier (codegen.EmitGroth16VerifierWitnessAssisted) for the given
+// VK config as locking-script hex. The VK is baked in at emit time and there
+// are no constructor slots. Only the verifier body is emitted (no
+// method-dispatch framing), since Emit() wraps single-method programs with no
+// preamble.
+//
+// TEST-ONLY. SOUNDNESS WARNING: this script does NOT bind public inputs and
+// carries no owner signature. The prover supplies the prepared-inputs
+// accumulator and the script only on-curve checks it, so it attests that SOME
+// statement was proven under this VK, not a specific one: anyone holding an
+// honest proof of any statement can spend it, and an observer can re-attach a
+// broadcast witness to a transaction paying themselves. It exists so this file
+// can exercise the verifier math on a real node. Never use it to protect funds.
+// The deployable verifier is compiler.CompileGroth16WA / `runarc groth16-wa`
+// (pinned public inputs + ownerPubKey OP_CHECKSIGVERIFY) driven through
+// runar.Groth16WAContract; see groth16_wa_sdk_test.go.
+//
+// It used to be the exported helpers.BuildGroth16WALockingScript, which
+// described the output as UTXO protection (F-0104). Keeping it in this
+// build-tagged _test.go file makes it unimportable.
+func buildRawUnboundGroth16WAVerifierScriptForTest(config codegen.Groth16Config) (string, error) {
+	var ops []codegen.StackOp
+	codegen.EmitGroth16VerifierWitnessAssisted(func(op codegen.StackOp) {
+		ops = append(ops, op)
+	}, config)
+
+	method := codegen.StackMethod{Name: "groth16wa", Ops: ops}
+	result, err := codegen.Emit([]codegen.StackMethod{method})
+	if err != nil {
+		return "", fmt.Errorf("emit raw groth16 WA verifier script: %w", err)
+	}
+	return result.ScriptHex, nil
+}
+
 // Cache the built locking script + witness across tests so we don't pay the
 // (few seconds of) emit + witness generation cost four times over.
 type groth16WAFixture struct {
@@ -234,9 +274,9 @@ func getGroth16WAFixture(t *testing.T) *groth16WAFixture {
 			DeltaNegG2:       vk.DeltaNegG2,
 		}
 
-		lockingHex, err := helpers.BuildGroth16WALockingScript(config)
+		lockingHex, err := buildRawUnboundGroth16WAVerifierScriptForTest(config)
 		if err != nil {
-			groth16WAError = fmt.Errorf("BuildGroth16WALockingScript: %w", err)
+			groth16WAError = fmt.Errorf("buildRawUnboundGroth16WAVerifierScriptForTest: %w", err)
 			return
 		}
 

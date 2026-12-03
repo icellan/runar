@@ -1,6 +1,8 @@
 // Package bn254witness produces witness bundles for the Rúnar
-// witness-assisted BN254 Groth16 verifier emitted by
-// compilers/go/codegen.EmitGroth16VerifierWitnessAssisted.
+// witness-assisted BN254 Groth16 verifiers emitted by compilers/go/codegen:
+// the deployable, MSM-binding EmitGroth16VerifierWitnessAssistedWithMSM
+// (built by `runarc groth16-wa` / compiler.CompileGroth16WA) and the raw
+// EmitGroth16VerifierWitnessAssisted used by tests.
 //
 // # Why witness-assisted verification
 //
@@ -32,7 +34,7 @@
 //	vk, err := bn254witness.LoadSP1VKFromFile("vk.json")
 //	proof, err := bn254witness.ParseSP1RawProof(rawProofHex)
 //	pubs, err := bn254witness.LoadSP1PublicInputs("groth16_public_inputs.txt")
-//	w, err := bn254witness.GenerateWitness(vk, proof, pubs)
+//	w, err := bn254witness.BuildFromProofWithInputs(vk, proof, pubs)
 //	ops := w.ToStackOps()
 //
 // Gnark path — build the VK from gnark-crypto affine points directly
@@ -40,12 +42,22 @@
 //
 //	vk := bn254witness.NewVerifyingKeyFromPositive(alphaG1, betaG2, gammaG2, deltaG2, icG1)
 //	proof := bn254witness.GnarkProofToWitnessInputs(arG1, bsG2, krsG1)
-//	w, err := bn254witness.GenerateWitness(vk, proof, pubs)
+//	w, err := bn254witness.BuildFromProofWithInputs(vk, proof, pubs)
 //
-// In both paths the resulting Witness is fed into codegen-generated
-// Groth16Config via PrecomputeAlphaNegBeta and then into
-// codegen.EmitGroth16VerifierWitnessAssisted. See
-// integration/go/helpers/groth16.go for the full deploy/spend flow.
+// BuildFromProofWithInputs emits the MSM-binding layout that the deployable
+// verifier consumes. That verifier is built by `runarc groth16-wa` /
+// compiler.CompileGroth16WA with the public inputs pinned and an owner key
+// slot, and is deployed and spent through runar.Groth16WAContract
+// (NewGroth16WAContract, Deploy, CallWithWitness). See README.md's quick
+// start and integration/go/groth16_wa_sdk_test.go for the full flow.
+//
+// GenerateWitness emits the layout of the raw verifier,
+// codegen.EmitGroth16VerifierWitnessAssisted. SOUNDNESS WARNING: the raw
+// verifier does NOT bind public inputs. The prover supplies the
+// prepared-inputs accumulator and the script only on-curve checks it, so
+// the script attests that SOME statement was proven under the VK, not a
+// specific one, and it carries no owner signature. Use it for tests of the
+// verifier math only, never to lock funds.
 //
 // # Fp2 ordering
 //

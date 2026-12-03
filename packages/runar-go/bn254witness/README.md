@@ -1,10 +1,12 @@
 # bn254witness
 
 Off-chain witness generator for the Rúnar witness-assisted BN254 Groth16
-verifier. This is the Go-side companion to the on-chain verifier emitted
-by `compilers/go/codegen.EmitGroth16VerifierWitnessAssisted`: it takes a
-verifying key, a proof, and a list of public input scalars, and produces
-the exact stack initialization sequence the emitted script expects.
+verifier. This is the Go-side companion to the on-chain verifier that
+`runarc groth16-wa` / `compiler.CompileGroth16WA` builds (the MSM-binding
+`codegen.EmitGroth16VerifierWitnessAssistedWithMSM`, with the public inputs
+pinned and the spend bound to an owner key): it takes a verifying key, a
+proof, and a list of public input scalars, and produces the exact stack
+initialization sequence the emitted script expects.
 
 ## Purpose
 
@@ -55,93 +57,133 @@ This package is the off-chain half of that protocol.
 
 ## Quick start — SP1 path
 
+A deployable Groth16 verifier pins two things into the locking script: the
+verifying key and the public inputs of the one statement it accepts. It
+also opens with `<ownerPubKey> OP_CHECKSIGVERIFY`, so a spend must be signed
+by the owner key fixed at deploy time. Build it with `runarc groth16-wa`
+(or `compiler.CompileGroth16WA` from Go) and drive it with
+`runar.Groth16WAContract`:
+
+```
+runar-compiler-go groth16-wa --vk <vk.json> --out <artifact.json> --pub <scalar> [--pub <scalar> ...] [--name <ContractName>] [--modulo-threshold <int>]
+```
+
+The same flow from Go, against the checked-in SP1 v6.0.0 fixtures:
+
 ```go
 package main
 
 import (
-    "fmt"
+    "encoding/json"
     "os"
     "path/filepath"
     "strings"
 
-    "github.com/icellan/runar/compilers/go/codegen"
+    "github.com/icellan/runar/compilers/go/compiler"
+    runar "github.com/icellan/runar/packages/runar-go"
     "github.com/icellan/runar/packages/runar-go/bn254witness"
 )
 
-func main() {
+func deployAndSpend(provider runar.Provider, signer runar.Signer, changeAddress string) error {
     fixDir := filepath.Join("tests", "vectors", "sp1", "v6.0.0")
+    vkPath := filepath.Join(fixDir, "vk.json")
 
-    // 1. Load the VK. β/γ/δ are already negated in the file — this is a
-    //    pure deserialization step with no transformation.
-    vk, err := bn254witness.LoadSP1VKFromFile(filepath.Join(fixDir, "vk.json"))
+    // 1. Load the VK. β/γ/δ are already negated in the file.
+    vk, err := bn254witness.LoadSP1VKFromFile(vkPath)
     if err != nil {
-        panic(err)
+        return err
     }
 
     // 2. Parse the raw Groth16 proof bytes. The gnark-native G2 byte
     //    layout is imag-first; this helper swaps to Rúnar (real, imag).
     rawHex, err := os.ReadFile(filepath.Join(fixDir, "groth16_raw_proof.hex"))
     if err != nil {
-        panic(err)
+        return err
     }
     proof, err := bn254witness.ParseSP1RawProof(strings.TrimSpace(string(rawHex)))
     if err != nil {
-        panic(err)
+        return err
     }
 
-    // 3. Load public inputs (one decimal scalar per line).
+    // 3. Load the public inputs (one decimal scalar per line). These are
+    //    the statement the verifier will accept, and nothing else.
     publicInputs, err := bn254witness.LoadSP1PublicInputs(
         filepath.Join(fixDir, "groth16_public_inputs.txt"),
     )
     if err != nil {
-        panic(err)
+        return err
     }
 
-    // 4. Run the off-chain witness generator. This performs the triple
-    //    Miller loop with gradient capture, the prepared-inputs MSM, and
-    //    the final exponentiation witness computation.
-    w, err := bn254witness.GenerateWitness(vk, proof, publicInputs)
+    // 4. Compile the verifier with the VK and the public inputs pinned.
+    //    PublicInputs is required: CompileGroth16WA refuses without it.
+    //    Round-trip through the artifact JSON to get the SDK's artifact
+    //    type, exactly as loading a `runarc groth16-wa` output file does.
+    compiled, err := compiler.CompileGroth16WA(vkPath, compiler.Groth16WAOpts{PublicInputs: publicInputs})
     if err != nil {
-        panic(err)
+        return err
     }
-
-    // 5. Precompute MillerLoop(α, -β). The verifier multiplies this
-    //    constant into the triple Miller loop accumulator before the
-    //    single shared final exponentiation, so it must be baked into
-    //    the codegen config (not the witness).
-    alphaNegBetaFp12, err := bn254witness.PrecomputeAlphaNegBeta(vk.AlphaG1, vk.BetaNegG2)
+    artifactJSON, err := compiler.ArtifactToJSON(compiled)
     if err != nil {
-        panic(err)
+        return err
+    }
+    var artifact runar.RunarArtifact
+    if err := json.Unmarshal(artifactJSON, &artifact); err != nil {
+        return err
     }
 
-    // 6. Emit the verifier script. Note that this is usually hidden
-    //    behind helpers.BuildGroth16WALockingScript in deployment code.
-    config := codegen.Groth16Config{
-        ModuloThreshold:  0, // schoolbook bignum is slow; see Performance notes
-        AlphaNegBetaFp12: alphaNegBetaFp12,
-        GammaNegG2:       vk.GammaNegG2,
-        DeltaNegG2:       vk.DeltaNegG2,
+    // 5. Deploy, binding the output to the owner key. Every spend must
+    //    carry this key's signature.
+    g := runar.NewGroth16WAContract(&artifact)
+    ownerPub, err := signer.GetPublicKey()
+    if err != nil {
+        return err
     }
-    var verifierOps []codegen.StackOp
-    codegen.EmitGroth16VerifierWitnessAssisted(func(op codegen.StackOp) {
-        verifierOps = append(verifierOps, op)
-    }, config)
+    if _, _, err := g.Deploy(provider, signer, ownerPub, runar.DeployOptions{Satoshis: 50000}); err != nil {
+        return err
+    }
 
-    // 7. The unlocking script is the witness pushes, in the order
-    //    ToStackOps emits them.
-    witnessOps := w.ToStackOps()
+    // 6. Build the witness in the MSM-binding layout the compiled
+    //    verifier consumes (gradients, residue witness, the public-input
+    //    scalars, prepared inputs, proof.B subgroup gradients, proof).
+    w, err := bn254witness.BuildFromProofWithInputs(vk, proof, publicInputs)
+    if err != nil {
+        return err
+    }
 
-    fmt.Printf("witness ops=%d  verifier ops=%d\n", len(witnessOps), len(verifierOps))
+    // 7. Spend. The unlock is the witness followed by the owner's
+    //    signature over the spending transaction.
+    _, _, err = g.CallWithWitness(provider, signer, w, changeAddress, "")
+    return err
 }
 ```
 
-For deploying and spending, use `integration/go/helpers`:
+`integration/go/groth16_wa_sdk_test.go` runs this flow against a regtest
+node. `compilers/go/compiler/groth16_wa_binding_test.go`
+(`TestCompileGroth16WA_RejectsProofOfAnUnpinnedStatement`) checks that the
+compiled script rejects an honest proof of a different statement under the
+same verifying key.
 
-- `helpers.BuildGroth16WALockingScript(config)` takes a `codegen.Groth16Config`
-  (produced in step 6) and returns the locking script hex for the UTXO.
-- `helpers.BuildGroth16WAUnlockingScript(w)` takes a `*bn254witness.Witness`
-  (produced in step 4) and returns the unlocking script hex for the spending
-  transaction.
+## Raw verifier — unbound statement, tests only
+
+`codegen.EmitGroth16VerifierWitnessAssisted` emits the raw verifier that the
+`GenerateWitness` layout feeds. It does NOT bind public inputs: the prover
+supplies the prepared-inputs accumulator `IC[0] + Σ pubⱼ · IC[j+1]` and the
+script only checks that it is on the curve. The script therefore attests
+that SOME statement was proven under the verifying key, not a specific one.
+A prover picks a public-input vector they can satisfy, mints an honest proof
+for it, and spends. The raw script also has no owner signature, so anyone
+who sees a broadcast witness can re-attach it to a transaction paying
+themselves. Never use it to lock funds. The DSL and `--ir` paths refuse it
+(GK-BUG-006), and `integration/go/helpers` no longer exports the
+`BuildGroth16WALockingScript` builder that used to deploy it (F-0104).
+
+This package's script tests and `integration/go/groth16_wa_test.go` use the
+raw verifier to exercise the pairing math in isolation. The test-only
+builder in that file is `buildRawUnboundGroth16WAVerifierScriptForTest`;
+the unlocking script is `helpers.BuildGroth16WAUnlockingScript(w)` over a
+`GenerateWitness` bundle. The raw verifier needs a `codegen.Groth16Config`
+built from `PrecomputeAlphaNegBeta(vk.AlphaG1, vk.BetaNegG2)`, `vk.GammaNegG2`
+and `vk.DeltaNegG2`.
 
 ## Conventions
 
@@ -264,16 +306,21 @@ as the canonical runnable example.
 
 ## Related packages
 
+- `compilers/go/compiler` — `CompileGroth16WA`, the `runarc groth16-wa`
+  backend that builds the deployable, statement- and owner-bound verifier
+  artifact.
 - `compilers/go/codegen` — emits the on-chain verifier script
-  (`EmitGroth16VerifierWitnessAssisted`) and exposes the NAF / field
+  (`EmitGroth16VerifierWitnessAssistedWithMSM`) and exposes the NAF / field
   prime constants this package must stay aligned with
   (`Bn254SixXPlus2NAF`, `Bn254FieldPrime`).
+- `packages/runar-go` — `Groth16WAContract` (`NewGroth16WAContract`,
+  `Deploy`, `CallWithWitness`) deploys and spends that artifact.
+- `integration/go/groth16_wa_sdk_test.go` — end-to-end regtest test of
+  the bound flow: compile, deploy with an owner key, spend with an SP1 v6
+  proof.
 - `integration/go/helpers/groth16.go` — wraps `ToStackOps` to build
-  unlocking scripts and wraps `EmitGroth16VerifierWitnessAssisted` to
-  build locking scripts, using the raw Bitcoin Script push-data encoder.
-- `integration/go/groth16_wa_test.go` — end-to-end regtest test that
-  deploys the verifier, spends it with an SP1 v6 proof, and confirms
-  the transaction is accepted by a BSV node.
+  unlocking scripts with the raw Bitcoin Script push-data encoder. It
+  builds no locking scripts.
 
 ## API summary
 
