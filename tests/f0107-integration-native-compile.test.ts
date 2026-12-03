@@ -158,10 +158,10 @@ function pythonAvailable(): boolean {
 
 describe('F-0107: tier-compiled bytes match the TS reference (offline)', () => {
   const sources = inlineRubySources();
-  const pythonOk = pythonAvailable();
+  const hasPython = pythonAvailable();
 
   it('at least one of the two switched tiers (ruby, python) is available — a zero-tier run proves nothing', () => {
-    expect([rubyBinary !== null, pythonOk].filter(Boolean).length).toBeGreaterThanOrEqual(1);
+    expect([rubyBinary !== null, hasPython].filter(Boolean).length).toBeGreaterThanOrEqual(1);
   });
 
   it('found every inline source the eleven Ruby specs compile', () => {
@@ -195,7 +195,7 @@ describe('F-0107: tier-compiled bytes match the TS reference (offline)', () => {
     }
   });
 
-  describe.skipIf(!pythonOk)('python', () => {
+  describe.skipIf(!hasPython)('python', () => {
     it('examples/ts/tic-tac-toe/TicTacToe.runar.ts matches', async () => {
       const rel = 'examples/ts/tic-tac-toe/TicTacToe.runar.ts';
       const expected = await tsArtifact(readFileSync(join(ROOT, rel), 'utf-8'), 'TicTacToe.runar.ts');
