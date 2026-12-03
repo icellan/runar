@@ -412,6 +412,212 @@ func generateG1ScalarMulVectors() []G1Vector {
 }
 
 // ---------------------------------------------------------------------------
+// Adversarial G1 vectors (F-0111)
+// ---------------------------------------------------------------------------
+//
+// Before F-0111 every add in bn254_g1.json was iG + jG with i, j in 1..5 and
+// every scalar_mul used base G. These append, after the scalar-mul block and
+// from their own seeds (>= 150), so every earlier vector stays byte-identical.
+// Cases whose inputs or result are O, or whose inputs are off-curve, go to
+// bn254_g1_adversarial.json instead: TestBN254G1_OnCurve
+// (packages/runar-go/bn254_vectors_test.go) requires every point in
+// bn254_g1.json to be on the curve, and O = (0, 0) is not.
+
+// wideG1 returns k*G for a deterministic k in (2^250, r): a point that is not a
+// small multiple of G.
+func wideG1(rng *rand.Rand) bn254.G1Affine {
+	_, _, g1Gen, _ := bn254.Generators()
+	return mulG1(g1Gen, wideBig(rng, fr.Modulus()))
+}
+
+func g1AddVec(a, b bn254.G1Affine, desc string) G1Vector {
+	var sum bn254.G1Affine
+	sum.Add(&a, &b)
+	ax, ay := g1ToHex(&a)
+	bx, by := g1ToHex(&b)
+	ex, ey := g1ToHex(&sum)
+	return G1Vector{Op: "add", Ax: ax, Ay: ay, Bx: strPtr(bx), By: strPtr(by), ExpectedX: ex, ExpectedY: ey, Description: desc}
+}
+
+// g1ScalarMulVec records k*P. The expected value is computed on k mod r, so a
+// scalar >= r checks the reduction, not gnark's handling of an oversized scalar.
+func g1ScalarMulVec(p bn254.G1Affine, k *big.Int, desc string) G1Vector {
+	res := mulG1(p, new(big.Int).Mod(k, fr.Modulus()))
+	px, py := g1ToHex(&p)
+	ex, ey := g1ToHex(&res)
+	return G1Vector{Op: "scalar_mul", Ax: px, Ay: py, Scalar: strPtr(fmt.Sprintf("%064x", k)), ExpectedX: ex, ExpectedY: ey, Description: desc}
+}
+
+// generateG1AdversarialOnCurveVectors: on-curve, non-identity inputs and
+// results only (appended to bn254_g1.json).
+func generateG1AdversarialOnCurveVectors() []G1Vector {
+	var vecs []G1Vector
+	r := fr.Modulus()
+
+	rng := rand.New(rand.NewSource(150))
+	for i := 0; i < 5; i++ {
+		vecs = append(vecs, g1AddVec(wideG1(rng), wideG1(rng), fmt.Sprintf("adversarial: wide P + wide Q #%d", i)))
+	}
+	rng = rand.New(rand.NewSource(151))
+	for i := 0; i < 5; i++ {
+		p := wideG1(rng)
+		vecs = append(vecs, g1AddVec(p, p, fmt.Sprintf("adversarial: doubling via add, wide P + P #%d", i)))
+	}
+	rng = rand.New(rand.NewSource(152))
+	for i := 0; i < 3; i++ {
+		p, q := wideG1(rng), wideG1(rng)
+		var negQ bn254.G1Affine
+		negQ.Neg(&q)
+		vecs = append(vecs, g1AddVec(p, negQ, fmt.Sprintf("adversarial: wide P + (-Q) #%d", i)))
+	}
+	rng = rand.New(rand.NewSource(153))
+	for i := 0; i < 5; i++ {
+		p := wideG1(rng)
+		vecs = append(vecs, g1ScalarMulVec(p, wideBig(rng, r), fmt.Sprintf("adversarial: wide scalar * non-generator base #%d", i)))
+	}
+	rng = rand.New(rand.NewSource(154))
+	base := wideG1(rng)
+	max256 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+	for _, c := range []struct {
+		k    *big.Int
+		desc string
+	}{
+		{new(big.Int).Sub(r, big.NewInt(1)), "(r-1) * P = -P"},
+		{new(big.Int).Add(r, big.NewInt(1)), "(r+1) * P = P (scalar >= r reduces mod r)"},
+		{new(big.Int).Add(r, big.NewInt(5)), "(r+5) * P = 5P (scalar >= r reduces mod r)"},
+		{max256, "(2^256-1) * P (largest 32-byte scalar, reduces mod r)"},
+	} {
+		vecs = append(vecs, g1ScalarMulVec(base, c.k, "adversarial: "+c.desc))
+	}
+	return vecs
+}
+
+// G1AdvVector extends G1Vector with the outcomes that do not fit it: an
+// on-curve predicate answer and a documented abort.
+type G1AdvVector struct {
+	Op              string  `json:"op"`
+	Ax              string  `json:"ax"`
+	Ay              string  `json:"ay"`
+	Bx              *string `json:"bx,omitempty"`
+	By              *string `json:"by,omitempty"`
+	Scalar          *string `json:"scalar,omitempty"`
+	ExpectedX       *string `json:"expected_x,omitempty"`
+	ExpectedY       *string `json:"expected_y,omitempty"`
+	ExpectedOnCurve *bool   `json:"expected_on_curve,omitempty"`
+	ExpectAbort     bool    `json:"expect_abort,omitempty"`
+	Description     string  `json:"description"`
+}
+
+type G1AdvVectorFile struct {
+	Field    string        `json:"field"`
+	Curve    string        `json:"curve"`
+	Identity string        `json:"identity"`
+	Vectors  []G1AdvVector `json:"vectors"`
+}
+
+func advFrom(v G1Vector) G1AdvVector {
+	return G1AdvVector{Op: v.Op, Ax: v.Ax, Ay: v.Ay, Bx: v.Bx, By: v.By, Scalar: v.Scalar,
+		ExpectedX: strPtr(v.ExpectedX), ExpectedY: strPtr(v.ExpectedY), Description: v.Description}
+}
+
+// generateG1AdversarialVectors: O results, off-curve inputs, and the F-091
+// omega-partner abort (bn254_g1_adversarial.json).
+//
+// NOT emitted, on purpose:
+//   - any O operand to add (O + O, O + Q, Q + O: F-0084, a deferred user
+//     decision). For Q != O the native Bn254G1Add answers Q and the compiled
+//     script returns an off-curve value; O + O agrees today only because the
+//     script's Fermat inverse gives inv(0) = 0. Either outcome of F-0084 could
+//     change what these vectors must say.
+//   - non-canonical encodings such as (1+p, 2): the script's R-141 gate rejects
+//     them, the native Bn254G1OnCurve reduces mod p and accepts.
+//
+// gnark is never asked to add or multiply an off-curve point.
+func generateG1AdversarialVectors() []G1AdvVector {
+	var vecs []G1AdvVector
+	_, _, g1Gen, _ := bn254.Generators()
+	r := fr.Modulus()
+	rng := rand.New(rand.NewSource(155))
+	wide := wideG1(rng)
+	var negG, negWide bn254.G1Affine
+	negG.Neg(&g1Gen)
+	negWide.Neg(&wide)
+	vecs = append(vecs,
+		advFrom(g1AddVec(g1Gen, negG, "adversarial: G + (-G) = O")),
+		advFrom(g1AddVec(wide, negWide, "adversarial: wide P + (-P) = O")),
+	)
+	for _, c := range []struct {
+		p    bn254.G1Affine
+		k    *big.Int
+		desc string
+	}{
+		{g1Gen, big.NewInt(0), "0 * G = O"},
+		{wide, big.NewInt(0), "0 * wide P = O"},
+		{g1Gen, new(big.Int).Set(r), "r * G = O"},
+		{wide, new(big.Int).Set(r), "r * wide P = O"},
+		{wide, new(big.Int).Lsh(r, 1), "2r * wide P = O"},
+	} {
+		vecs = append(vecs, advFrom(g1ScalarMulVec(c.p, c.k, "adversarial: "+c.desc)))
+	}
+
+	// on_curve. Non-O answers come from gnark's IsOnCurve. O is pinned false:
+	// gnark calls O on the curve, but the Rúnar contract (native
+	// Bn254G1OnCurve and the compiled EmitBN254G1OnCurve) evaluates
+	// y^2 == x^3 + 3 directly, and 0 != 3.
+	onCurve := func(x, y *big.Int, desc string) {
+		var p bn254.G1Affine
+		p.X.SetBigInt(x)
+		p.Y.SetBigInt(y)
+		ok := p.IsOnCurve()
+		if p.IsInfinity() {
+			ok = false
+		}
+		xh, yh := g1ToHex(&p)
+		vecs = append(vecs, G1AdvVector{Op: "on_curve", Ax: xh, Ay: yh, ExpectedOnCurve: &ok, Description: "adversarial: " + desc})
+	}
+	wx, wy := new(big.Int), new(big.Int)
+	wide.X.BigInt(wx)
+	wide.Y.BigInt(wy)
+	onCurve(big.NewInt(1), big.NewInt(2), "on_curve(G) = true (control)")
+	onCurve(wx, wy, "on_curve(wide P) = true (control)")
+	onCurve(big.NewInt(0), big.NewInt(0), "on_curve(O) = false (contract: O is not an affine curve point)")
+	onCurve(big.NewInt(1), big.NewInt(3), "on_curve(1, 3) = false (wrong y for G.x)")
+	onCurve(wx, new(big.Int).Mod(new(big.Int).Add(wy, big.NewInt(1)), fpP), "on_curve(P.x, P.y+1) = false (wrong y for a wide x)")
+	onCurve(big.NewInt(1), big.NewInt(0), "on_curve(1, 0) = false (order-2 point on y^2 = x^3 - 1, invalid-curve shape)")
+	onCurve(big.NewInt(0), big.NewInt(1), "on_curve(0, 1) = false (order-3 point on y^2 = x^3 + 1, invalid-curve shape)")
+
+	// F-091 omega-partner pairs: Q = (w*Px, -Py) with w a primitive cube root
+	// of unity. Q is on the curve, Px != Qx and Py + Qy == 0, and both the
+	// native Bn254G1Add and the compiled script refuse (panic / abort).
+	var w fp.Element
+	exp := new(big.Int).Div(new(big.Int).Sub(fpP, big.NewInt(1)), big.NewInt(3))
+	for g := uint64(2); ; g++ {
+		base := fpFromU64(g)
+		w.Exp(base, exp)
+		if !w.IsOne() {
+			break
+		}
+	}
+	var w2 fp.Element
+	w2.Square(&w)
+	partner := func(p bn254.G1Affine, c *fp.Element, desc string) {
+		var q bn254.G1Affine
+		q.X.Mul(&p.X, c)
+		q.Y.Neg(&p.Y)
+		if !q.IsOnCurve() {
+			panic("omega partner is not on the curve")
+		}
+		ax, ay := g1ToHex(&p)
+		bx, by := g1ToHex(&q)
+		vecs = append(vecs, G1AdvVector{Op: "add", Ax: ax, Ay: ay, Bx: strPtr(bx), By: strPtr(by), ExpectAbort: true, Description: "adversarial: " + desc})
+	}
+	partner(g1Gen, &w, "G + (w*G.x, -G.y) aborts (F-091 omega-partner, slope 0/0)")
+	partner(wide, &w2, "wide P + (w^2*P.x, -P.y) aborts (F-091 omega-partner, slope 0/0)")
+
+	return vecs
+}
+
+// ---------------------------------------------------------------------------
 // Pairing vector generators
 // ---------------------------------------------------------------------------
 
@@ -719,6 +925,7 @@ func main() {
 	addVecs := generateG1AddVectors()
 	smVecs := generateG1ScalarMulVectors()
 	allG1 := append(addVecs, smVecs...)
+	allG1 = append(allG1, generateG1AdversarialOnCurveVectors()...)
 	g1File := G1VectorFile{
 		Field:   "bn254",
 		Curve:   "y^2 = x^3 + 3",
@@ -732,6 +939,22 @@ func main() {
 		log.Fatalf("write g1: %v", err)
 	}
 	fmt.Printf("Generated %d G1 vectors\n", len(allG1))
+
+	// Adversarial G1 vectors (F-0111)
+	advVecs := generateG1AdversarialVectors()
+	advData, err := json.MarshalIndent(G1AdvVectorFile{
+		Field:    "bn254",
+		Curve:    "y^2 = x^3 + 3",
+		Identity: "the point at infinity O is encoded as 64 zero bytes (0, 0)",
+		Vectors:  advVecs,
+	}, "", "  ")
+	if err != nil {
+		log.Fatalf("json marshal g1 adversarial: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(vectorsDir, "bn254_g1_adversarial.json"), advData, 0o644); err != nil {
+		log.Fatalf("write g1 adversarial: %v", err)
+	}
+	fmt.Printf("Generated %d adversarial G1 vectors\n", len(advVecs))
 
 	// Pairing vectors
 	pairingVecs := generatePairingVectors()

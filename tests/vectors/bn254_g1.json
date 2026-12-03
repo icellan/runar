@@ -746,6 +746,217 @@
       "expected_x": "025d0a56d54de574eb177e2bee4033a1a611e155b4fe9331ae5d2d8c9a3e8e17",
       "expected_y": "20e537b1dd5b6ce65b50b8ac7308b0e477ec97116f8250b2f922146cdce0c950",
       "description": "random full-width scalar #29 * G"
+    },
+    {
+      "op": "add",
+      "ax": "05a6d632adbbb4acdb49d542bf599150379dd0d2632829c76a10d3890681af6d",
+      "ay": "00f696bb56c70e8aa86dbc43871c7f7d7e9bb266c002263884ec9c661bb2c281",
+      "bx": "0dfd9667283a534c3e94bcb466b8fd99753848817ba1d615ac98dd4ece6d2127",
+      "by": "14ed31d9f4c82c5fcab9583574b21db70bf550c7c3fde4009dd1bcafee0a2816",
+      "expected_x": "2db72d5ec997732a1100435e7bc8c9f177bbce4e6c21d3e21afd6152e53747b8",
+      "expected_y": "254fffaaf67dc2de0302795027a5aeaa8ad1b5a71372d8369f1fd5c6c6a02285",
+      "description": "adversarial: wide P + wide Q #0"
+    },
+    {
+      "op": "add",
+      "ax": "0b8b32f610c4992c7f19ed9863d118e4b65b7c243ac3c06bd7fba6d67fbb238d",
+      "ay": "2d0250770e15df2b4a2ac0801fecd0ce305d6bf883937da14f751cfbb0dd46d2",
+      "bx": "23a21515b311493ec7855e2347b5bba4ec2937ed9432c7ab8b2f5345ffffc6de",
+      "by": "2bccb8c0710eda593820c77a71dc06899cfa66750f564623fbd2f30a71bb55fa",
+      "expected_x": "1e0654cb4dd522df6b04e8ced758495e829ecfed7dc3630d0ac8d7da594d0549",
+      "expected_y": "038563796ef7795174c2b0c18848eba7d166cb7303c1d56dc92595f50ce00a05",
+      "description": "adversarial: wide P + wide Q #1"
+    },
+    {
+      "op": "add",
+      "ax": "0255e455c2f27d253a7d1de75050171e34f353bd00a18a5cf124f547dd36d889",
+      "ay": "2471a7fc41ccd0580443aaf109f81be226b46bbd24030c81b1785d03d32311eb",
+      "bx": "0ee6949600f20f547f0dc4ad448a537a973530542c8cb352d4edd247b9ab1c7a",
+      "by": "039995e5a5a8eedc32b1737fa6182db97bfc9a47c7c57e95d105f5b1e9b9d55f",
+      "expected_x": "0469e6c6a4e671ed09c778713b0dd0d53688a4b6ceeb1720c613471ce71bf2bb",
+      "expected_y": "143a5b2c53c8fc980ccb8ecbcbb3b5b53fd16a477cd86e4f54b33aa2fd28edd2",
+      "description": "adversarial: wide P + wide Q #2"
+    },
+    {
+      "op": "add",
+      "ax": "119820d640d78d2bda490c9a26d2fb3b512ceae846aa6fb565e7ad3c8b339154",
+      "ay": "16c7f577be95b15aec3861787fa4ceaae413e59990531698d6848ee2b7bbd41c",
+      "bx": "0ea177937676ce2797eb0aeb1b67b2101265dd106272ac6f705c29ab7708e199",
+      "by": "2769bb86c12901c0212af6b17558edbb0ea1101205aa35a943b547b29d3d7a17",
+      "expected_x": "0d95d34e805d95e5b93afb235c05ce517d18cc9fc1e845dd0de5030b1dbf6eac",
+      "expected_y": "28fedd2aa86a456dca647d1dc32c552b9ad379470052dbf2729c64d15c57332c",
+      "description": "adversarial: wide P + wide Q #3"
+    },
+    {
+      "op": "add",
+      "ax": "22d63e452f987922a66a167aa89e742cb9dbaa485e2ada980b15b3f9af0dced6",
+      "ay": "0da165601f576875b342a757459d1756691e4ab0b5fd802503f5607f77f060f4",
+      "bx": "2fabb127f63f71d72816241c496253944f0d0bb59b4711e4522a2db8c57407e0",
+      "by": "03ce9135493fe8d336ee969dc358fca1d0f20d7a7b82b3ce1cf1bdb12552d030",
+      "expected_x": "05557efd75d4c8fee28fc25a8a67f6cd7198373643b7f7eff2f45bbda0f0753b",
+      "expected_y": "040a0291659e97f56f18f7cf295da9dcf80dcb909db2e25fa088fc75dd8fb977",
+      "description": "adversarial: wide P + wide Q #4"
+    },
+    {
+      "op": "add",
+      "ax": "15dcce371cc5fbc45180fe196af7dfe586045902bc406974c574290619c5d1ff",
+      "ay": "2b99ca0e6eb81f818169ca5371724c252eb64c97d312fb50ca93c8d6c5ad0262",
+      "bx": "15dcce371cc5fbc45180fe196af7dfe586045902bc406974c574290619c5d1ff",
+      "by": "2b99ca0e6eb81f818169ca5371724c252eb64c97d312fb50ca93c8d6c5ad0262",
+      "expected_x": "1af68a594ab4453ba2bd295b8c266f229f580a666252a092408fccaa5b48ac16",
+      "expected_y": "24a67704a3b30b36f46f8f2499b1d37c53685cf0f20cc01d1b61a8d65c7867eb",
+      "description": "adversarial: doubling via add, wide P + P #0"
+    },
+    {
+      "op": "add",
+      "ax": "2b0025b6bb69273c45d449f85d5e3e3194cbe0fee6859e436b2c62e943dc0fe6",
+      "ay": "17407bea1cc929d328ff157613dc979c80de396685972b53a3193b995274e449",
+      "bx": "2b0025b6bb69273c45d449f85d5e3e3194cbe0fee6859e436b2c62e943dc0fe6",
+      "by": "17407bea1cc929d328ff157613dc979c80de396685972b53a3193b995274e449",
+      "expected_x": "2143d6c7d692edda6ce846a354991808240ef2ed22d6e9b7b7e674b436dda3b8",
+      "expected_y": "1e71e1e9d3aced9962f31e573d9b32f6c638b57c9ddf158bed9baf5c13f513d5",
+      "description": "adversarial: doubling via add, wide P + P #1"
+    },
+    {
+      "op": "add",
+      "ax": "1a71764e02570237e57768f109c2dfb4007d96d421f5b3c930beae97431bbd57",
+      "ay": "2bdb13803af584bf394cae23c044b955d4fa81e82deb8f148c94020bfc9e02fb",
+      "bx": "1a71764e02570237e57768f109c2dfb4007d96d421f5b3c930beae97431bbd57",
+      "by": "2bdb13803af584bf394cae23c044b955d4fa81e82deb8f148c94020bfc9e02fb",
+      "expected_x": "0b366ba20713b983873db148a831e22795bd51fa6b297196abc6a88f3cbdfeaa",
+      "expected_y": "1cef69180311b5623040280ac6d83d68b59dff067a7cd7664ab6d27ff8fa57c2",
+      "description": "adversarial: doubling via add, wide P + P #2"
+    },
+    {
+      "op": "add",
+      "ax": "0ee5e712b5938e7c7520f0ce1494cabf1acdb93a1d14c4712bf19d523f67b695",
+      "ay": "2df9d828395aa7ff2ff45b2c7d40c3f15cd3ffb902660437754e0b47050161a5",
+      "bx": "0ee5e712b5938e7c7520f0ce1494cabf1acdb93a1d14c4712bf19d523f67b695",
+      "by": "2df9d828395aa7ff2ff45b2c7d40c3f15cd3ffb902660437754e0b47050161a5",
+      "expected_x": "099377cd55469262a6c26cbe9a3231b6dd37d921429a445a7ddb18c31259363b",
+      "expected_y": "00acfc049f987d4b91a4d0634017692a389e744b48d9ad6cf4875b61a91387f3",
+      "description": "adversarial: doubling via add, wide P + P #3"
+    },
+    {
+      "op": "add",
+      "ax": "0a2571b701bfb6a36abb44189c51783a931bec418bd482eea1b9d2a0339fa29b",
+      "ay": "1157a0bac940578103d1538adc397eb2d5c4b4d8002ff0d7941bfedd8b8a301d",
+      "bx": "0a2571b701bfb6a36abb44189c51783a931bec418bd482eea1b9d2a0339fa29b",
+      "by": "1157a0bac940578103d1538adc397eb2d5c4b4d8002ff0d7941bfedd8b8a301d",
+      "expected_x": "087479c5f7a49b934554f43baa065969e9d29f21e338331d3eaf37675fc53fda",
+      "expected_y": "05784b5c2bc43798b67483a852eb77c1bbaf5193307e873f5a619cd054f734c5",
+      "description": "adversarial: doubling via add, wide P + P #4"
+    },
+    {
+      "op": "add",
+      "ax": "0b3c3f86a1ff86d791da77a2fb186e14c6ca790a418c1fcf16b36d90a9d7c4c0",
+      "ay": "16e377bcc46695b01d223a1d7b798062443f0bf45c035f6518e9ddc74047df3e",
+      "bx": "26ef3658e9c1f053b6040ef55fdc1bc7843c0510257a24992595dcf7bffca791",
+      "by": "2d5d1dcf8e6cc053ae7d8d19327d8ef79a747ed00a1453bab95974ae86989bdb",
+      "expected_x": "0441cee7db94bb99993a55c760bd1ee319b3333d69ad050b3ad67e66aab30528",
+      "expected_y": "16987e4e7b536fdf98fb91fd229999e33b717e4f192e3098ee1ccb65c5eec1b1",
+      "description": "adversarial: wide P + (-Q) #0"
+    },
+    {
+      "op": "add",
+      "ax": "0fecf1912132cd4d139acea87d49559b77ab845c2bebaf224f1a2f8e1b5ef48a",
+      "ay": "0111895459a2e5c6b947f62a7fefe9b0f9220ba35a68df5d29d4f33059bfe677",
+      "bx": "1aba8a51d54d12135e796e3dfa9fd048327813da28b0f08724dae79fa13a17c2",
+      "by": "1c30a3319190c3cc2cb604aa82d6d210f9e71f7645601617ebd8dda451105a42",
+      "expected_x": "1c2482f61b9ddb8aca921a9579b42b67cbd5ce350ae7945138c8b4814451bda4",
+      "expected_y": "2361183e86f453d6928fe1eebf67131579d4dad741b591e490126b04ff926c7a",
+      "description": "adversarial: wide P + (-Q) #1"
+    },
+    {
+      "op": "add",
+      "ax": "0c8047ab8ddc773f1ad464b0d781319139edf320d9866017d180a0f88343594b",
+      "ay": "10ab1fb050e5c553624a8c47eea4332e99934927d735946ac7cc981c89c0f283",
+      "bx": "2e31ab74e7a1399f4e1da6f6a34ccfde6c0342af421ab3ba8df1318870be1571",
+      "by": "2b55b94ad4ee3dd413f984743a8cca8408f4fde80e762d483319ee0c5bfc7faa",
+      "expected_x": "2140c240bb38945be8e659ddf953d3219ec7e26c8375b9e1ed0c983aaf243c4f",
+      "expected_y": "271cf61dd53b2bf64bf792213e5d6f46e3b30c85488d4fd3300c93815489240f",
+      "description": "adversarial: wide P + (-Q) #2"
+    },
+    {
+      "op": "scalar_mul",
+      "ax": "2702067540b93a4a03bcc84b55307e531ac1a27f264a2cb946291d0e9c7b36ae",
+      "ay": "08c0e298ab2f7282e509c7e810fe91142db7aa070585fefd580c64ee4c9cf6fc",
+      "scalar": "25a68126099c7bdbf601ef20b85588c4b6d5877b69561944c7d6f0e4374332c6",
+      "expected_x": "0a211205e64a629924ad24e0630b7a60a759196c7f2f7993f30c4b3e9571ab93",
+      "expected_y": "0b39dfb9c769ce5d9b7d6ff9bbcc2543da81e718b59042d997c73ad238b50f41",
+      "description": "adversarial: wide scalar * non-generator base #0"
+    },
+    {
+      "op": "scalar_mul",
+      "ax": "2e515b4f30fbceda98b68582d9516653dd097d37039973ef7524479e27205b4d",
+      "ay": "104ed9e12f7ffa35cc5b4a311707d810b035bac71ac3740b31f39e72b4fc9179",
+      "scalar": "091b3ed0d8384d78616f3ed46575c88f6765903c6e6bcf2c2f67b08dd3f1d15a",
+      "expected_x": "21909f2989abd601cdff1f50ec50262fedbc355cdc161a094c08dd3ca4c20f62",
+      "expected_y": "16dcece9aea5522fcfd57ffa14632cca5a6657e50a0f3447f43fc344c75feb35",
+      "description": "adversarial: wide scalar * non-generator base #1"
+    },
+    {
+      "op": "scalar_mul",
+      "ax": "05efce2df17d33b89a08c12de329dd05713af2eb005e9c27fe02a2c6663d16a4",
+      "ay": "0ab59d8ce7429a1dba031726a7e59e329061bf401c4977c581a261832bf0b44e",
+      "scalar": "1278d75e3908474fd17081dc2665120f3f82ad548c736b0cbed0d9705663e156",
+      "expected_x": "1c751294d679481fe73b939af94b81fb2a756f05f5711f269a0932813109fe6a",
+      "expected_y": "0f6f96f470e3011d1edb011b66e307a3db228a592ca83379355d1fa74ad89529",
+      "description": "adversarial: wide scalar * non-generator base #2"
+    },
+    {
+      "op": "scalar_mul",
+      "ax": "1fb1fb6d09b43a0606e367ebaba3ec4214c3f80a89a3afb5496c0bf6663ea90c",
+      "ay": "1837e740f79a01274e90479691c4a60de6064a6b60b40979f8380230228d483b",
+      "scalar": "2d10f9f99530ef71519edb5374703cb0c0a3cf0cae8d2caf44202e0dad2f3fdb",
+      "expected_x": "0156372c1ae22b5d5b8b41e301987d78fc9de8620b20a97005bfb29c96c4d0ec",
+      "expected_y": "052b0c1cc4df32eeed09d1d4dc9c12309cb5f38908d89762f7fe5082f81adeb7",
+      "description": "adversarial: wide scalar * non-generator base #3"
+    },
+    {
+      "op": "scalar_mul",
+      "ax": "27aff6103020569dace3bee97b841bfc390bdb1b4f39cbc84767d9f7e5c23821",
+      "ay": "0f9503e67854405438f775cfa520a228be164ff633329919853d9fec5bd4766c",
+      "scalar": "103922959546b748354cf17cf13def53eb792fa738eee891250a3991cadfeb55",
+      "expected_x": "2d58417390f7c8366e4c75e01481c561cce24abdba4b8353640753448392fb22",
+      "expected_y": "09bb2cff7dbe620ebaea11dd7d611a42d0dbc3717cd2e1d15de34243d3a1a66d",
+      "description": "adversarial: wide scalar * non-generator base #4"
+    },
+    {
+      "op": "scalar_mul",
+      "ax": "200492eac5349765c072dcc224a30bca8321bb679850538383eadc8070cba9fd",
+      "ay": "08d2b542c95c611dcb06a91145a2956643a3d6bc858ef7bd38496a848bbaaf70",
+      "scalar": "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000",
+      "expected_x": "200492eac5349765c072dcc224a30bca8321bb679850538383eadc8070cba9fd",
+      "expected_y": "2791993017d53f0bed499ca53bdec2f753dd93d4e2e2d2d003d721924cc24dd7",
+      "description": "adversarial: (r-1) * P = -P"
+    },
+    {
+      "op": "scalar_mul",
+      "ax": "200492eac5349765c072dcc224a30bca8321bb679850538383eadc8070cba9fd",
+      "ay": "08d2b542c95c611dcb06a91145a2956643a3d6bc858ef7bd38496a848bbaaf70",
+      "scalar": "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000002",
+      "expected_x": "200492eac5349765c072dcc224a30bca8321bb679850538383eadc8070cba9fd",
+      "expected_y": "08d2b542c95c611dcb06a91145a2956643a3d6bc858ef7bd38496a848bbaaf70",
+      "description": "adversarial: (r+1) * P = P (scalar \u003e= r reduces mod r)"
+    },
+    {
+      "op": "scalar_mul",
+      "ax": "200492eac5349765c072dcc224a30bca8321bb679850538383eadc8070cba9fd",
+      "ay": "08d2b542c95c611dcb06a91145a2956643a3d6bc858ef7bd38496a848bbaaf70",
+      "scalar": "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000006",
+      "expected_x": "09fee5b9cacbdbd850ae6fa1636aae358bc52bb66f2b222194b08c73d52215c4",
+      "expected_y": "1463d4585d26a8bfaef0ac1bce6242b61b6ac24938d8c83901537506fc759875",
+      "description": "adversarial: (r+5) * P = 5P (scalar \u003e= r reduces mod r)"
+    },
+    {
+      "op": "scalar_mul",
+      "ax": "200492eac5349765c072dcc224a30bca8321bb679850538383eadc8070cba9fd",
+      "ay": "08d2b542c95c611dcb06a91145a2956643a3d6bc858ef7bd38496a848bbaaf70",
+      "scalar": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expected_x": "0d5a4fa1198f1b823a21995cd90fa95a34408adfbadafa14343cf8016635c222",
+      "expected_y": "1738b34c7f0de54a33fcf24e6b20f5b938a52367e2f17d701e35610dfadee5f4",
+      "description": "adversarial: (2^256-1) * P (largest 32-byte scalar, reduces mod r)"
     }
   ]
 }
