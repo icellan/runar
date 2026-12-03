@@ -11,7 +11,14 @@ keywords = ["bitcoin", "smart-contracts", "bsv", "compiler"]
 categories = ["compilers"]
 
 [dependencies]
-serde = { version = "=1.0.203", features = ["derive"] }
+# F-0114: a range, not an exact `=1.0.203` pin. runar-lang path-depends on
+# this crate, so an exact pin forced every downstream consumer onto serde
+# 1.0.203 and made e.g. `serde_json = "1.0.149"` (needs serde >= 1.0.220)
+# unresolvable. The upper bound is a REQUIREMENT: swc_common 0.37.5 does
+# `pub use serde::__private`, which serde 1.0.225 removed (measured: 1.0.224
+# compiles, 1.0.225 and 1.0.228 fail with E0432). Drop the bound when swc is
+# upgraded. Gated by tests/f0114-rust-published-crates-no-exact-pins.test.ts.
+serde = { version = ">=1.0.203, <1.0.225", features = ["derive"] }
 serde_json = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 hex = "0.4"
