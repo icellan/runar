@@ -109,23 +109,6 @@ const HOME_PATH_ALLOWLIST: ReadonlyArray<{ file: string; match: string; count: n
     count: 2,
     reason: 'the F-0105 comment names the layout the tilde rule exists to catch',
   },
-  {
-    file: 'tests/vectors/sp1/v6.0.0/vk.json',
-    match: '/Users/siggioskarsson',
-    count: 1,
-    reason:
-      'PENDING (F-0105): the `source` field leaks a home path, but the file is a golden/vector under ' +
-      'conformance/scripts/check-golden-provenance.mjs and any edit needs a provenance-allowlist ' +
-      'sign-off from the maintainer. Remove this entry when the file is fixed.',
-  },
-  {
-    file: 'examples/go/SP1Verifier.groth16.vk.json',
-    match: '/Users/siggioskarsson',
-    count: 1,
-    reason:
-      'PENDING (F-0105): byte-identical `cp` of tests/vectors/sp1/v6.0.0/vk.json (see ' +
-      'examples/go/SP1Verifier_README.md); fix together with it. Remove this entry then.',
-  },
 ];
 
 /** Every tracked regular file (symlinks, mode 120000, and submodules, 160000, excluded). */

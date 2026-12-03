@@ -1,7 +1,11 @@
 package runar
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"math/big"
+	"os"
 	"strings"
 	"testing"
 
@@ -27,6 +31,40 @@ import (
 //     unit-test harness.
 // ---------------------------------------------------------------------------
 
+// sp1V6VKDigest is the sha256 of the raw bytes of the SP1 v6.0.0 vk.json,
+// which is what CompileGroth16WA emits as groth16WA.vkDigest
+// (compilers/go/compiler/groth16_wa.go hashes the file bytes, not the parsed
+// key). TestGroth16WASDK_VKDigestMatchesSP1V6VKFile keeps it equal to the file.
+const sp1V6VKDigest = "055ddccb01b925b2f28fcb5ba33ee615e5537c7fe4f0e7442be04953973bcd3a"
+
+// TestGroth16WASDK_VKDigestMatchesSP1V6VKFile (F-0112): the fake artifact's
+// vkDigest is meant to be the digest of the real SP1 v6.0.0 VK, so an edit to
+// that file (F-0112 scrubbed a developer home path from its `source` field)
+// must move this literal too, and the examples/go copy, which the README
+// documents as a byte-identical `cp`, must stay byte-identical.
+//
+// Proves: the literal equals sha256 of tests/vectors/sp1/v6.0.0/vk.json, and
+// examples/go/SP1Verifier.groth16.vk.json has the same bytes. Does not prove:
+// that the VK values are SP1's (see tests/vectors/sp1/v6.0.0/README.md), nor
+// anything about the compiled verifier script, which never reads `source`.
+func TestGroth16WASDK_VKDigestMatchesSP1V6VKFile(t *testing.T) {
+	vectors, err := os.ReadFile(compileCheckRepoPath(t, "tests/vectors/sp1/v6.0.0/vk.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	example, err := os.ReadFile(compileCheckRepoPath(t, "examples/go/SP1Verifier.groth16.vk.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(vectors, example) {
+		t.Errorf("examples/go/SP1Verifier.groth16.vk.json is no longer a byte-identical copy of tests/vectors/sp1/v6.0.0/vk.json")
+	}
+	sum := sha256.Sum256(vectors)
+	if got := hex.EncodeToString(sum[:]); got != sp1V6VKDigest {
+		t.Errorf("sha256(tests/vectors/sp1/v6.0.0/vk.json) = %s, sp1V6VKDigest = %s", got, sp1V6VKDigest)
+	}
+}
+
 // buildFakeGroth16WAArtifact returns a minimal RunarArtifact with the
 // Groth16WA metadata field populated. The script is a trivial
 // OP_1/OP_TRUE locking script so that MockProvider deploy/spend round
@@ -45,7 +83,7 @@ func buildFakeGroth16WAArtifact() *RunarArtifact {
 		},
 		Groth16WA: &Groth16WAMeta{
 			NumPubInputs: 5,
-			VKDigest:     "ba315d87303b212ac0c221881a34468013e6afc6b865e2abe3d68ad1c500c1d7",
+			VKDigest:     sp1V6VKDigest,
 		},
 	}
 }
@@ -87,7 +125,7 @@ func TestGroth16WASDK_NewGroth16WAContract_Happy(t *testing.T) {
 	if g.NumPubInputs() != 5 {
 		t.Errorf("NumPubInputs = %d, want 5", g.NumPubInputs())
 	}
-	if g.VKDigest() != "ba315d87303b212ac0c221881a34468013e6afc6b865e2abe3d68ad1c500c1d7" {
+	if g.VKDigest() != sp1V6VKDigest {
 		t.Errorf("VKDigest mismatch: %s", g.VKDigest())
 	}
 	if g.CurrentUTXO() != nil {

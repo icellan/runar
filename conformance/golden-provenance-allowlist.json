@@ -3931,6 +3931,15 @@
       "reviewer": "fix-session: F-0111",
       "review-status": "reviewed",
       "date": "2026-12-03"
+    },
+    {
+      "path": "tests/vectors/sp1/v6.0.0/vk.json",
+      "sha256": "055ddccb01b925b2f28fcb5ba33ee615e5537c7fe4f0e7442be04953973bcd3a",
+      "verified-against": "intentional-spec-change",
+      "reason": "F-0112: metadata-only edit. The free-form `source` field held a developer home path (/Users/<name>/.sp1/circuits/groth16/v6.0.0/Groth16Verifier.sol) and now reads <sp1-circuits>/groth16/v6.0.0/Groth16Verifier.sol. One line changed, 3,287 -> 3,266 bytes; no VK value moved. Verified against: (1) scripted comparison of the parsed JSON before and after, the only differing key is `source` and the key sets are equal; (2) `source` has no reader (SP1VKFile.Source is unused and spec/groth16_wa_vk.schema.json documents it as ignored by the compiler); (3) runar-compiler-go groth16-wa over the old and the new file with the fixture's five public inputs emits the identical 1,526,870-byte script, the artifacts differ only in buildTimestamp and groth16WA.vkDigest (sha256 of the raw file, ba315d87... -> 055ddccb...), which no golden embeds. examples/go/SP1Verifier.groth16.vk.json carries the same edit and stays byte-identical; TestGroth16WASDK_VKDigestMatchesSP1V6VKFile pins both the digest and the copy.",
+      "reviewer": "fix-session: F-0112",
+      "review-status": "reviewed",
+      "date": "2026-12-03"
     }
   ]
 }

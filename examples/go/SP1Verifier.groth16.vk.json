@@ -3,7 +3,7 @@
   "curve": "bn254",
   "numPubInputs": 5,
   "convention": "SP1 / Rúnar — β, γ, δ stored pre-negated on G2 side, Fp2 as (x0=real, x1=imag)",
-  "source": "/Users/siggioskarsson/.sp1/circuits/groth16/v6.0.0/Groth16Verifier.sol",
+  "source": "<sp1-circuits>/groth16/v6.0.0/Groth16Verifier.sol",
   "alphaG1": {
     "x": "18193098175943527192735001101109759089299489218029277024981049303509728390714",
     "y": "13002098922164504856448878431298858958287263223238113532689647401549143136802"

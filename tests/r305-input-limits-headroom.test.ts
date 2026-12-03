@@ -8,7 +8,7 @@
  *
  *   - `MAX_STRING_BYTES = 4 MiB` claimed "~3× headroom" against "the largest
  *     checked-in hex pushdata (witness-assisted Groth16 VK)". The named
- *     artifact, `examples/go/SP1Verifier.groth16.vk.json`, is 3,287 bytes in
+ *     artifact, `examples/go/SP1Verifier.groth16.vk.json`, is 3,266 bytes in
  *     total. The real binding case is a compiled script carried as hex:
  *     `conformance/tests/p384-wallet/expected-script.hex` is 3,926,724 hex
  *     characters — 93.6% of the bound, 1.07× headroom. Someone reading "~3×"
