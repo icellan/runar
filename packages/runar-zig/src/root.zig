@@ -1,5 +1,4 @@
 const std = @import("std");
-const build_options = @import("build_options");
 
 pub const base = @import("base.zig");
 pub const builtins = @import("builtins.zig");
@@ -362,7 +361,4 @@ test {
     _ = @import("builtins_n173_panic_text_test.zig");
     _ = @import("builtins_d12_ec_mod_reduce_test.zig");
     _ = @import("leak_detector_probe_test.zig");
-    if (build_options.has_bsvz_runar_harness) {
-        _ = @import("script_integration_test.zig");
-    }
 }

@@ -1118,20 +1118,14 @@ zig build test
 
 ### 13b. Integration testing
 
-[src/script_integration_test.zig](src/script_integration_test.zig) is
-gated behind the optional `bsvz_runar_harness` build option. When the
-harness is present the test set wires up:
-
-1. The TypeScript compiler (`packages/runar-compiler/dist/index.js`) to
-   compile a Rúnar source string into hex.
-2. The bsvz Script VM with the Rúnar harness shim to execute the
-   compiled hex against a constructed unlocking script.
-3. End-to-end assertions like "P2PKH unlock with the correct sig
-   succeeds and with a wrong sig fails".
-
-Tests skip cleanly with `error.SkipZigTest` when either the Node-built
-compiler dist or the bsvz harness file isn't present, so `zig build
-test` does not require a Node toolchain.
+This package does not execute compiled scripts in-process: the Zig tier
+ships no Script VM (the bsvz script engine does not build under the
+repo's Zig 0.16 toolchain, and no hand-written VM is allowed). An earlier
+`src/script_integration_test.zig` was compiled only when a sibling
+`../bsvz` checkout supplied a harness file; no build ever had it, so the
+file was never compiled or run, and it was removed (F-0109). Off-chain
+checks here go through the ANF interpreter; script execution is covered
+by the on-chain suite below.
 
 The on-chain integration suite that exercises real BSV regtest lives
 outside this package at [integration/zig/](../../integration/zig/) and
