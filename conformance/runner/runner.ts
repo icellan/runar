@@ -1806,7 +1806,10 @@ export function printParserCoverageReport(report: ParserCoverageReport): void {
 //     runner's job.
 //   * Reference tier is Go when active, else the first active tier. Every
 //     other active tier must match it, and the reference must match
-//     `expected-script.hex` when that golden exists.
+//     `expected-script.hex`.
+//   * F-0113: every selected fixture gets a row. A fixture whose
+//     `expected-ir.json` or `expected-script.hex` is missing or blank FAILS
+//     (it used to be dropped, or to pass having compared no bytes).
 
 /** The tiers driven by `--ir-parity`, in the ci.yml loop's original order. */
 const IR_PARITY_COMPILERS: readonly Exclude<CompilerId, 'ts'>[] = [
@@ -1881,17 +1884,43 @@ export async function runAllIrParityChecks(
   // CI safety net: a missing binary must not silently shrink the tier set.
   assertAllCompilersAvailableInCi();
 
-  const testDirs = discoverFixtureDirs(testsDir, options)
-    .filter((d) => existsSync(join(d, 'expected-ir.json')));
+  // F-0113: every selected fixture is accounted for. A fixture without
+  // expected-ir.json used to be filtered out here and never reported.
+  const testDirs = discoverFixtureDirs(testsDir, options);
 
   const limit = makeLimiter(defaultConcurrency());
   const results = await Promise.all(testDirs.map((testDir) => limit(async (): Promise<IrParityFixtureResult> => {
     const fixture = basename(testDir);
     const irPath = join(testDir, 'expected-ir.json');
+    const goldenPath = join(testDir, 'expected-script.hex');
     const allowlist = readFixtureCompilerAllowlist(testDir);
 
     const inScope = IR_PARITY_COMPILERS.filter((c) => !allowlist || allowlist.has(c));
     const allowlistExcluded = IR_PARITY_COMPILERS.filter((c) => allowlist !== null && !allowlist.has(c));
+
+    // F-0113: fail closed on a missing or blank golden. Both goldens are
+    // required of every fixture (there is no documented "no script golden"
+    // marker), and on a one-tier fixture expected-script.hex is the ONLY
+    // oracle: without it the row compared no bytes yet reported ok.
+    const goldenErrors: string[] = [];
+    for (const [file, path] of [['expected-ir.json', irPath], ['expected-script.hex', goldenPath]] as const) {
+      if (!existsSync(path)) {
+        goldenErrors.push(`${fixture}: golden ${file} is missing`);
+      } else if (readFileSync(path, 'utf-8').replace(/\s/g, '') === '') {
+        goldenErrors.push(`${fixture}: golden ${file} is empty (blank or whitespace-only)`);
+      }
+    }
+    if (goldenErrors.length > 0) {
+      return {
+        fixture,
+        status: 'failed',
+        activeCompilers: [],
+        allowlistExcluded,
+        unavailable: [],
+        hexByCompiler: {},
+        errors: goldenErrors,
+      };
+    }
 
     if (inScope.length === 0) {
       // Allowlist had no overlap with the six non-TS tiers (e.g. a ts-only
@@ -1963,17 +1992,15 @@ export async function runAllIrParityChecks(
       }
     }
 
-    // Golden comparison against expected-script.hex (fold-OFF stamped).
-    const goldenPath = join(testDir, 'expected-script.hex');
-    if (existsSync(goldenPath)) {
-      const expected = readFileSync(goldenPath, 'utf-8').replace(/\s/g, '').toLowerCase();
-      if (expected !== '' && refHex !== expected) {
-        errors.push(
-          `${reference} output does not match golden file\n` +
-          `    ${reference}: ${refHex}\n` +
-          `    expected:  ${expected}`,
-        );
-      }
+    // Golden comparison against expected-script.hex (fold-OFF stamped). Its
+    // presence and non-blankness were checked above (F-0113).
+    const expected = readFileSync(goldenPath, 'utf-8').replace(/\s/g, '').toLowerCase();
+    if (refHex !== expected) {
+      errors.push(
+        `${reference} output does not match golden file\n` +
+        `    ${reference}: ${refHex}\n` +
+        `    expected:  ${expected}`,
+      );
     }
 
     return {
@@ -2017,7 +2044,7 @@ export function printIrParityReport(report: IrParityReport): void {
   const ok = report.results.filter((r) => r.status === 'ok').length;
   const skipped = report.results.filter((r) => r.status === 'skipped').length;
   const failed = report.results.filter((r) => r.status === 'failed').length;
-  console.log(`  ${ok} ok, ${failed} failed, ${skipped} skipped (${report.results.length} fixtures with expected-ir.json)`);
+  console.log(`  ${ok} ok, ${failed} failed, ${skipped} skipped (${report.results.length} selected fixtures)`);
   console.log('');
 }
 

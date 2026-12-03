@@ -160,7 +160,7 @@ cd conformance && npx tsx runner/index.ts --parser-only
 
 #### Cross-tier IR → hex parity (`--ir-parity`) — the single source of truth
 
-The runner's `--ir-parity` mode (CI step "Run IR -> hex cross-tier parity") compiles every fixture's checked-in `expected-ir.json` with all six **non-TS** tiers and requires byte-identical script hex plus equality with `expected-script.hex`. It gates each tier's `--ir` loader + Stack-IR + emit path, complementing the source-driven `--multi-format` mode (which is where the TypeScript tier is covered).
+The runner's `--ir-parity` mode (CI step "Run IR -> hex cross-tier parity") compiles every fixture's checked-in `expected-ir.json` with all six **non-TS** tiers and requires byte-identical script hex plus equality with `expected-script.hex`. It gates each tier's `--ir` loader + Stack-IR + emit path, complementing the source-driven `--multi-format` mode (which is where the TypeScript tier is covered). Every selected fixture gets a row: a fixture whose `expected-ir.json` or `expected-script.hex` is missing, empty or whitespace-only fails the gate with an error naming the fixture and the file (F-0113), because on a one-tier fixture the golden is the only oracle. Gated by `runner/__tests__/ir-parity-missing-golden.test.ts`.
 
 Unlike `--parser-only`, this gate **is** scoped by the per-fixture `compilers` allowlist — hex parity is exactly what the allowlist governs. A fixture whose allowlist has no overlap with the six non-TS tiers is skipped. The mode always runs fold-OFF (`--disable-constant-folding`), regardless of `RUNAR_DISABLE_CONSTANT_FOLDING`, because the goldens were stamped fold-OFF; fold-ON parity is `--multi-format`'s job.
 
