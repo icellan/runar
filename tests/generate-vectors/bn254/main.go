@@ -111,6 +111,26 @@ func g1ToHex(p *bn254.G1Affine) (string, string) {
 // strPtr returns a pointer to a string (for optional JSON fields).
 func strPtr(s string) *string { return &s }
 
+// wideBig draws a deterministic integer in (2^250, modulus) from the seeded rng.
+// F-0102: the original random operands were SetUint64(rng.Uint64()), all below
+// 2^64, so no random fp_mul product ever reached p and no random G1 scalar
+// touched the upper ~190 bits. Full-width cases are APPENDED after the original
+// loops, from their own seeds, so every pre-existing vector stays byte-identical.
+func wideBig(rng *rand.Rand, modulus *big.Int) *big.Int {
+	lo := new(big.Int).Lsh(big.NewInt(1), 250)
+	lo.Add(lo, big.NewInt(1))
+	span := new(big.Int).Sub(modulus, lo) // values in [lo, modulus)
+	buf := make([]byte, 40)
+	for i := range buf {
+		buf[i] = byte(rng.Intn(256))
+	}
+	v := new(big.Int).SetBytes(buf)
+	v.Mod(v, span)
+	return v.Add(v, lo)
+}
+
+const wideCount = 30
+
 var fpP *big.Int
 
 func init() {
@@ -155,6 +175,12 @@ func generateFpAddVectors() []FpVector {
 		add(a, b, fmt.Sprintf("random #%d", i))
 	}
 
+	// Full-width random values (F-0102): sums of two > 2^250 operands wrap past p.
+	wrng := rand.New(rand.NewSource(142))
+	for i := 0; i < wideCount; i++ {
+		add(fpFromBig(wideBig(wrng, fpP)), fpFromBig(wideBig(wrng, fpP)), fmt.Sprintf("random full-width #%d", i))
+	}
+
 	return vecs
 }
 
@@ -187,6 +213,12 @@ func generateFpSubVectors() []FpVector {
 		a.SetUint64(rng.Uint64())
 		b.SetUint64(rng.Uint64())
 		sub(a, b, fmt.Sprintf("random #%d", i))
+	}
+
+	// Full-width random values (F-0102): about half have a < b and wrap below 0.
+	wrng := rand.New(rand.NewSource(143))
+	for i := 0; i < wideCount; i++ {
+		sub(fpFromBig(wideBig(wrng, fpP)), fpFromBig(wideBig(wrng, fpP)), fmt.Sprintf("random full-width #%d", i))
 	}
 
 	return vecs
@@ -223,6 +255,12 @@ func generateFpMulVectors() []FpVector {
 		mul(a, b, fmt.Sprintf("random #%d", i))
 	}
 
+	// Full-width random values (F-0102): every product is ~2^500 and reduces mod p.
+	wrng := rand.New(rand.NewSource(144))
+	for i := 0; i < wideCount; i++ {
+		mul(fpFromBig(wideBig(wrng, fpP)), fpFromBig(wideBig(wrng, fpP)), fmt.Sprintf("random full-width #%d", i))
+	}
+
 	return vecs
 }
 
@@ -249,6 +287,12 @@ func generateFpInvVectors() []FpVector {
 		var a fp.Element
 		a.SetUint64(rng.Uint64() | 1) // ensure non-zero
 		inv(a, fmt.Sprintf("random inv #%d", i))
+	}
+
+	// Full-width random values (F-0102).
+	wrng := rand.New(rand.NewSource(145))
+	for i := 0; i < wideCount; i++ {
+		inv(fpFromBig(wideBig(wrng, fpP)), fmt.Sprintf("random full-width inv #%d", i))
 	}
 
 	return vecs
@@ -345,6 +389,22 @@ func generateG1ScalarMulVectors() []G1Vector {
 			Op: "scalar_mul", Ax: gx, Ay: gy, Scalar: strPtr(sc),
 			ExpectedX: ex, ExpectedY: ey,
 			Description: fmt.Sprintf("random scalar #%d * G", i),
+		})
+	}
+
+	// Full-width random scalars in (2^250, r) (F-0102): the ladder's upper bits.
+	wrng := rand.New(rand.NewSource(146))
+	for i := 0; i < wideCount; i++ {
+		var result bn254.G1Affine
+		sBig := wideBig(wrng, fr.Modulus())
+		result.ScalarMultiplication(&g1Gen, sBig)
+		ex, ey := g1ToHex(&result)
+		gx, gy := g1ToHex(&g1Gen)
+		sc := fmt.Sprintf("%064x", sBig)
+		vecs = append(vecs, G1Vector{
+			Op: "scalar_mul", Ax: gx, Ay: gy, Scalar: strPtr(sc),
+			ExpectedX: ex, ExpectedY: ey,
+			Description: fmt.Sprintf("random full-width scalar #%d * G", i),
 		})
 	}
 

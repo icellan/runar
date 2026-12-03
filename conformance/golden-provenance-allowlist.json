@@ -3877,6 +3877,51 @@
       "verified-against": "differential-oracle",
       "reason": "D12 BM-F1 (bin2num-sign-byte): bin2num of 0x8000 into a state field must yield 128, as OP_BIN2NUM reads the sign from the LAST byte (here a 0x00 padding byte). The Zig SDK interpreter stripped the padding before reading the sign and derived the wrong value, so its continuation was refused. New file; no existing golden moved. Independent evidence: cross-interpreter.test.ts's script oracle deploys the source and spends it on the real @bsv/sdk Spend, checking the pinned state against the continuation the covenant accepts; all seven ANF drivers reproduce this golden in cross-interpreter-strict.test.ts (RUNAR_ANF_DRIVERS_STRICT=1, 557/557).",
       "reviewer": "fix-session: D12 SDK batch"
+    },
+    {
+      "path": "tests/vectors/bn254_fp_add.json",
+      "sha256": "5d3148d6a2b6c750538ec602721c9e361a4504b499de3e8603bf6406f48558c8",
+      "verified-against": "second-implementation",
+      "reason": "F-0102: APPEND-ONLY widening. 30 full-width cases appended per op (every operand in (2^250, p), or G1 scalar in (2^250, r)) by tests/generate-vectors/bn254/main.go from new seeds 142-146, after the original loops, so every pre-existing vector is byte-identical to the prior commit (element-by-element prefix compare). Before this, every random operand was SetUint64(rng.Uint64()) < 2^64: no random fp_mul product ever reduced mod p and no random G1 scalar touched the upper ~190 bits. Regenerated against gnark-crypto v0.14.0 and reproduced byte for byte on two runs. All appended expected values cross-checked against an independent bigint implementation (modular arithmetic for fp, affine double-and-add for G1). Gated by tests/f0102-bn254-vector-operand-width.test.ts; consumed by compilers/go/codegen TestBN254Field*_Script and packages/runar-go *_GnarkVectors, all passing.",
+      "reviewer": "fix-session: F-0102",
+      "review-status": "reviewed",
+      "date": "2026-12-03"
+    },
+    {
+      "path": "tests/vectors/bn254_fp_sub.json",
+      "sha256": "06d3bb6cfd27b2d1a6acc019b93310d10448d0d3ccc58848f988a1bb48ba15a7",
+      "verified-against": "second-implementation",
+      "reason": "F-0102: APPEND-ONLY widening. 30 full-width cases appended per op (every operand in (2^250, p), or G1 scalar in (2^250, r)) by tests/generate-vectors/bn254/main.go from new seeds 142-146, after the original loops, so every pre-existing vector is byte-identical to the prior commit (element-by-element prefix compare). Before this, every random operand was SetUint64(rng.Uint64()) < 2^64: no random fp_mul product ever reduced mod p and no random G1 scalar touched the upper ~190 bits. Regenerated against gnark-crypto v0.14.0 and reproduced byte for byte on two runs. All appended expected values cross-checked against an independent bigint implementation (modular arithmetic for fp, affine double-and-add for G1). Gated by tests/f0102-bn254-vector-operand-width.test.ts; consumed by compilers/go/codegen TestBN254Field*_Script and packages/runar-go *_GnarkVectors, all passing.",
+      "reviewer": "fix-session: F-0102",
+      "review-status": "reviewed",
+      "date": "2026-12-03"
+    },
+    {
+      "path": "tests/vectors/bn254_fp_mul.json",
+      "sha256": "bedbc0a40ea5a88fcad862bbd17acf6bf319d554883f5730637ab809ec755bfa",
+      "verified-against": "second-implementation",
+      "reason": "F-0102: APPEND-ONLY widening. 30 full-width cases appended per op (every operand in (2^250, p), or G1 scalar in (2^250, r)) by tests/generate-vectors/bn254/main.go from new seeds 142-146, after the original loops, so every pre-existing vector is byte-identical to the prior commit (element-by-element prefix compare). Before this, every random operand was SetUint64(rng.Uint64()) < 2^64: no random fp_mul product ever reduced mod p and no random G1 scalar touched the upper ~190 bits. Regenerated against gnark-crypto v0.14.0 and reproduced byte for byte on two runs. All appended expected values cross-checked against an independent bigint implementation (modular arithmetic for fp, affine double-and-add for G1). Gated by tests/f0102-bn254-vector-operand-width.test.ts; consumed by compilers/go/codegen TestBN254Field*_Script and packages/runar-go *_GnarkVectors, all passing.",
+      "reviewer": "fix-session: F-0102",
+      "review-status": "reviewed",
+      "date": "2026-12-03"
+    },
+    {
+      "path": "tests/vectors/bn254_fp_inv.json",
+      "sha256": "b24f935c092fd825cd68254692ac3730b1549995b9409b3d97ad78076271e0e6",
+      "verified-against": "second-implementation",
+      "reason": "F-0102: APPEND-ONLY widening. 30 full-width cases appended per op (every operand in (2^250, p), or G1 scalar in (2^250, r)) by tests/generate-vectors/bn254/main.go from new seeds 142-146, after the original loops, so every pre-existing vector is byte-identical to the prior commit (element-by-element prefix compare). Before this, every random operand was SetUint64(rng.Uint64()) < 2^64: no random fp_mul product ever reduced mod p and no random G1 scalar touched the upper ~190 bits. Regenerated against gnark-crypto v0.14.0 and reproduced byte for byte on two runs. All appended expected values cross-checked against an independent bigint implementation (modular arithmetic for fp, affine double-and-add for G1). Gated by tests/f0102-bn254-vector-operand-width.test.ts; consumed by compilers/go/codegen TestBN254Field*_Script and packages/runar-go *_GnarkVectors, all passing.",
+      "reviewer": "fix-session: F-0102",
+      "review-status": "reviewed",
+      "date": "2026-12-03"
+    },
+    {
+      "path": "tests/vectors/bn254_g1.json",
+      "sha256": "402ce3ba37d919d54a88ac68d6163d5facd7719490dbf6d9208bc03d2cc152ff",
+      "verified-against": "second-implementation",
+      "reason": "F-0102: APPEND-ONLY widening. 30 full-width cases appended per op (every operand in (2^250, p), or G1 scalar in (2^250, r)) by tests/generate-vectors/bn254/main.go from new seeds 142-146, after the original loops, so every pre-existing vector is byte-identical to the prior commit (element-by-element prefix compare). Before this, every random operand was SetUint64(rng.Uint64()) < 2^64: no random fp_mul product ever reduced mod p and no random G1 scalar touched the upper ~190 bits. Regenerated against gnark-crypto v0.14.0 and reproduced byte for byte on two runs. All appended expected values cross-checked against an independent bigint implementation (modular arithmetic for fp, affine double-and-add for G1). Gated by tests/f0102-bn254-vector-operand-width.test.ts; consumed by compilers/go/codegen TestBN254Field*_Script and packages/runar-go *_GnarkVectors, all passing.",
+      "reviewer": "fix-session: F-0102",
+      "review-status": "reviewed",
+      "date": "2026-12-03"
     }
   ]
 }
