@@ -84,13 +84,13 @@ The Solidity-like and Move-style trees are NOT a 16-contract subset — each car
 
 ## SDK Usage Reference
 
-The `sdk-usage/` directory contains reference code snippets (not runnable) showing how to use the deployment SDK in TypeScript, Go, and Rust:
+The `sdk-usage/` directory contains reference programs showing how to compile, deploy and spend eight representative contracts with the deployment SDK in TypeScript, Go, and Rust:
 
-- `sdk-usage-typescript.ts` — TypeScript SDK usage patterns
-- `sdk-usage-go.go` — Go SDK usage patterns
-- `sdk-usage-rust.rs` — Rust SDK usage patterns
+- `sdk-usage-typescript.ts` — TypeScript SDK usage (`runar-sdk`)
+- `sdk-usage-go.go` — Go SDK usage (`packages/runar-go`); `cd examples/sdk-usage && go run sdk-usage-go.go`
+- `sdk-usage-rust.rs` — Rust SDK usage (`runar::sdk`); `cd examples/rust && cargo run --example sdk_usage_rust`
 
-These are documentation files showing common SDK patterns (deploy, call, state management). They are not executable contracts.
+Each one deploys and spends against its SDK's validating `MockProvider`. `tests/f0103-sdk-usage-references-compile.test.ts` typechecks and runs the TypeScript and Go files, and checks every method name and argument count against the compiled ABIs; CI compiles the Rust one with `cargo test` in `examples/rust`. Python, Zig, Ruby and Java usage references do not exist yet.
 
 ---
 

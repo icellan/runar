@@ -263,3 +263,10 @@ path = "compiler-directives/Directives_test.rs"
 [[test]]
 name = "embed_tags"
 path = "compiler-directives/EmbedTags_test.rs"
+
+# F-0103: the Rust SDK usage reference. `cargo test` compiles examples, so the
+# CI "Rust SDK" job (cd examples/rust && cargo test) fails if it stops building
+# against the in-tree SDK. Run it with `cargo run --example sdk_usage_rust`.
+[[example]]
+name = "sdk_usage_rust"
+path = "../sdk-usage/sdk-usage-rust.rs"
