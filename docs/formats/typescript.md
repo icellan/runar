@@ -231,7 +231,7 @@ Built-ins are imported from `runar-lang`. The type checker rejects calls to anyt
 | `checkMultiSig` | `(sigs: Sig[], pks: PubKey[]) => boolean` | Multi-sig verification. |
 | `checkPreimage` | `(pre: SigHashPreimage) => boolean` | BIP-143 preimage check (auto-injected for stateful). |
 | `verifyRabinSig` | `(msg, sig, pad, pk) => boolean` | Rabin signature verification. |
-| `verifyWOTS` | `(msg, sig, pubkey) => boolean` | WOTS+ one-time signature (~10 KB script). |
+| `verifyWOTS` | `(msg, sig, pubkey) => boolean` | WOTS+ one-time signature (~20 KB script). |
 | `verifySLHDSA_SHA2_{128,192,256}{s,f}` | `(msg, sig, pubkey) => boolean` | SLH-DSA / FIPS 205 (200–900 KB scripts). |
 
 ### Hashing
