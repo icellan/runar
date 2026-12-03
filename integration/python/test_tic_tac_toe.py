@@ -26,7 +26,7 @@ import pytest
 
 from conftest import (
     assert_node_rejected,
-    compile_contract_ts, create_provider, create_funded_wallet, create_wallet,
+    compile_contract, create_provider, create_funded_wallet, create_wallet,
 )
 from runar.sdk import RunarContract, DeployOptions, CallOptions, TerminalOutput
 
@@ -38,13 +38,13 @@ class TestTicTacToe:
 
     def test_compile(self):
         """Compile the TicTacToe contract."""
-        artifact = compile_contract_ts("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
+        artifact = compile_contract("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
         assert artifact
         assert artifact.contract_name == "TicTacToe"
 
     def test_deploy(self):
         """Deploy TicTacToe with player X's pubkey and bet amount."""
-        artifact = compile_contract_ts("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
+        artifact = compile_contract("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
 
         provider = create_provider()
         player_x_wallet = create_funded_wallet(provider)
@@ -64,7 +64,7 @@ class TestTicTacToe:
 
     def test_join(self):
         """Deploy and call join -- Player O enters the game."""
-        artifact = compile_contract_ts("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
+        artifact = compile_contract("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
 
         provider = create_provider()
         player_x_wallet = create_funded_wallet(provider)
@@ -93,7 +93,7 @@ class TestTicTacToe:
 
     def test_move(self):
         """Deploy, join, then make a move -- Player X places at position 4."""
-        artifact = compile_contract_ts("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
+        artifact = compile_contract("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
 
         provider = create_provider()
         player_x_wallet = create_funded_wallet(provider)
@@ -129,7 +129,7 @@ class TestTicTacToe:
 
     def test_full_game(self):
         """Deploy, join, play moves, X wins top row with moveAndWin."""
-        artifact = compile_contract_ts("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
+        artifact = compile_contract("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
 
         provider = create_provider()
         player_x_wallet = create_funded_wallet(provider)
@@ -197,7 +197,7 @@ class TestTicTacToe:
 
     def test_wrong_player_rejected(self):
         """Move with wrong player's signer should be rejected (checkSig fails)."""
-        artifact = compile_contract_ts("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
+        artifact = compile_contract("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
 
         provider = create_provider()
         player_x_wallet = create_funded_wallet(provider)
@@ -236,7 +236,7 @@ class TestTicTacToe:
 
     def test_join_after_playing_rejected(self):
         """Calling join after the game has already started should be rejected."""
-        artifact = compile_contract_ts("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
+        artifact = compile_contract("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
 
         provider = create_provider()
         player_x_wallet = create_funded_wallet(provider)

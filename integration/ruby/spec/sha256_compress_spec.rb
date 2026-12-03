@@ -35,19 +35,7 @@ SHA256_IV_HEX = SHA256_IV.map { |w| w.to_s(16).rjust(8, '0') }.join.freeze
 # (echoed via the locking script) round-trips through deploy/call.
 
 def compile_source_sha256(source, file_name)
-  script = <<~JS
-    (async () => {
-      const { compile } = await import('#{PROJECT_ROOT}/packages/runar-compiler/dist/index.js');
-      const result = compile(#{source.inspect}, { fileName: #{file_name.inspect} });
-      if (!result.success) { console.error(JSON.stringify(result.diagnostics)); process.exit(1); }
-      const json = JSON.stringify(result.artifact, (k, v) => typeof v === 'bigint' ? v.toString() + 'n' : v);
-      process.stdout.write(json);
-    })();
-  JS
-  node = ENV['NODE_BIN'] || 'node'
-  output = `#{node} -e #{Shellwords.escape(script)} 2>&1`
-  raise "Compile failed: #{output}" unless Process.last_status&.success?
-  Runar::SDK::RunarArtifact.from_json(output)
+  compile_inline_source(source, file_name)
 end
 
 # Reference SHA-256 single-block compression (RFC 6234 §6.2).
