@@ -1,9 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: ./scripts/publish-all.sh [--dry-run]
+# Usage: ./scripts/publish-all.sh [--dry-run] [--skip rust|python|ruby]...
 # Publishes all packages in the correct dependency order.
 # Assumes versions are already bumped, committed, tagged, and pushed.
+#
+# --- Fail closed on a missing publish tool (F-0119) --------------------------
+# Every tool a registry upload needs (cargo; twine and `python3 -m build`;
+# gem) is checked BEFORE anything is built or published, and a missing one is
+# fatal, naming every missing tool at once. It used to print "Warning: ...
+# skipping" and publish npm anyway, so a machine without one toolchain shipped
+# a release with whole language tiers silently absent (and a missing
+# `python3 -m build` was not checked at all: it died after npm and crates.io
+# were already published). To publish without a tier anyway, say so:
+# `--skip rust`, `--skip python`, `--skip ruby` (repeatable). A skipped tier is
+# announced in the pre-flight and again at the end.
+#
+# --- npm dist-tag for prereleases (F-0119) -----------------------------------
+# A version with a prerelease part (1.0.0-rc.1) is published with
+# `--tag <identifier>` (the leading letters of the first prerelease
+# identifier: rc, beta, alpha, ...; `next` when there are none, e.g. 1.0.0-1),
+# so it never becomes the `latest` that a plain `npm install` resolves. Build
+# metadata (+...) is ignored. A stable version passes no --tag.
 #
 # --- --dry-run is a PLAN PRINTER --------------------------------------------
 # It prints every command prefixed `[dry-run] ` and executes none of them —
@@ -32,13 +50,32 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DRY_RUN=""
-if [ "${1:-}" = "--dry-run" ]; then
-  DRY_RUN=1
+SKIP_RUST=0
+SKIP_PYTHON=0
+SKIP_RUBY=0
+usage() {
+  echo "Usage: $0 [--dry-run] [--skip rust|python|ruby]..." >&2
+  exit 1
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    --skip)
+      [ $# -ge 2 ] || usage
+      case "$2" in
+        rust) SKIP_RUST=1 ;;
+        python) SKIP_PYTHON=1 ;;
+        ruby) SKIP_RUBY=1 ;;
+        *) echo "Error: --skip takes rust, python or ruby (got '$2')." >&2; usage ;;
+      esac
+      shift ;;
+    *) usage ;;
+  esac
+  shift
+done
+if [ -n "$DRY_RUN" ]; then
   echo "=== DRY RUN — no command below is executed ==="
   echo ""
-elif [ $# -gt 0 ]; then
-  echo "Usage: $0 [--dry-run]" >&2
-  exit 1
 fi
 
 # Every registry-touching command goes through run_in (or the per-tier helpers
@@ -63,6 +100,22 @@ run_in() {
 
 VERSION=$(grep '"version"' "$ROOT/package.json" | head -1 | sed 's/.*"version": "\([^"]*\)".*/\1/')
 echo "Publishing v$VERSION"
+
+# npm dist-tag: see the header. Strip build metadata, then look for a
+# prerelease part.
+NPM_DIST_TAG=""
+version_core="${VERSION%%+*}"
+case "$version_core" in
+  *-*)
+    pre_ident="${version_core#*-}"
+    pre_ident="${pre_ident%%.*}"
+    NPM_DIST_TAG="next"
+    if [[ "$pre_ident" =~ ^([A-Za-z]+) ]] && [ "${BASH_REMATCH[1]}" != "latest" ]; then
+      NPM_DIST_TAG="${BASH_REMATCH[1]}"
+    fi
+    echo "  prerelease: npm dist-tag '$NPM_DIST_TAG' (not latest)"
+    ;;
+esac
 echo ""
 
 # --- Release checkout (F-0088) ---
@@ -96,19 +149,40 @@ fi
 echo ""
 
 # --- Pre-flight checks ---
-# In --dry-run these only report; a missing credential must not stop you from
-# inspecting the plan. In a real publish every one of them is fatal or skips
-# exactly one clearly-named tier.
+# Everything here runs before the OTP prompt, the build and any upload. In
+# --dry-run the checks only report; a missing tool must not stop you from
+# inspecting the plan. In a real publish a missing tool for any tier that was
+# not explicitly --skip'ed is fatal (F-0119): no tier is ever dropped silently.
 echo "=== Pre-flight checks ==="
 
+[ "$SKIP_RUST" = "1" ]   && echo "  ! Rust crates SKIPPED by --skip rust: crates.io will not get v$VERSION"
+[ "$SKIP_PYTHON" = "1" ] && echo "  ! Python packages SKIPPED by --skip python: PyPI will not get v$VERSION"
+[ "$SKIP_RUBY" = "1" ]   && echo "  ! Ruby gem SKIPPED by --skip ruby: RubyGems will not get v$VERSION"
+
+MISSING=""
+missing() { MISSING="$MISSING
+    - $1"; }
+if [ "$SKIP_RUST" = "0" ]; then
+  command -v cargo >/dev/null 2>&1 || missing "cargo (crates.io; --skip rust)"
+fi
+if [ "$SKIP_PYTHON" = "0" ]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    missing "python3 (PyPI; --skip python)"
+  else
+    if ! command -v twine >/dev/null 2>&1 && ! python3 -m twine --version >/dev/null 2>&1; then
+      missing "twine (PyPI; pip3 install twine; --skip python)"
+    fi
+    python3 -m build --version >/dev/null 2>&1 || missing "python3 -m build (PyPI; pip3 install build; --skip python)"
+  fi
+fi
+if [ "$SKIP_RUBY" = "0" ]; then
+  command -v gem >/dev/null 2>&1 || missing "gem (RubyGems; --skip ruby)"
+fi
+
 if [ -n "$DRY_RUN" ]; then
-  SKIP_RUST=0
-  SKIP_PYTHON=0
-  SKIP_RUBY=0
   echo "  (dry run: credential and toolchain checks reported, not enforced)"
-  command -v npm   >/dev/null 2>&1 || echo "  ! npm not found"
-  command -v cargo >/dev/null 2>&1 || echo "  ! cargo not found"
-  command -v gem   >/dev/null 2>&1 || echo "  ! gem not found"
+  command -v npm >/dev/null 2>&1 || echo "  ! npm not found"
+  [ -z "$MISSING" ] || echo "  ! missing publish tools:$MISSING"
 else
   if ! npm whoami &>/dev/null; then
     echo "Error: not logged in to npm. Run: npm adduser"
@@ -116,33 +190,14 @@ else
   fi
   echo "  ✓ npm authenticated"
 
-  if ! cargo login --help &>/dev/null; then
-    echo "Warning: cargo not found, skipping Rust publish"
-    SKIP_RUST=1
-  else
-    SKIP_RUST=0
-    echo "  ✓ cargo available"
+  if [ -n "$MISSING" ]; then
+    echo "Error: missing publish tools; nothing has been built or published:$MISSING" >&2
+    echo "  Install them, or drop a tier consciously with --skip rust|python|ruby." >&2
+    exit 1
   fi
-
-  if command -v twine &>/dev/null; then
-    SKIP_PYTHON=0
-    echo "  ✓ twine available"
-  elif python3 -m twine --version &>/dev/null 2>&1; then
-    SKIP_PYTHON=0
-    echo "  ✓ twine available (via python3 -m)"
-  else
-    echo "Warning: twine not found, skipping Python publish"
-    echo "  Install with: pip3 install build twine"
-    SKIP_PYTHON=1
-  fi
-
-  if command -v gem &>/dev/null; then
-    SKIP_RUBY=0
-    echo "  ✓ gem available"
-  else
-    echo "Warning: gem not found, skipping Ruby publish"
-    SKIP_RUBY=1
-  fi
+  [ "$SKIP_RUST" = "0" ]   && echo "  ✓ cargo available"
+  [ "$SKIP_PYTHON" = "0" ] && echo "  ✓ twine and python3 -m build available"
+  [ "$SKIP_RUBY" = "0" ]   && echo "  ✓ gem available"
 fi
 
 # --- Prompt for npm OTP ---
@@ -175,6 +230,9 @@ echo "=== Publishing npm packages ==="
 # argument, and an unquoted $OTP_FLAG is a word-splitting bug waiting for an
 # OTP with a shell metacharacter in it.
 npm_publish_args=(-r publish --access public --no-git-checks)
+if [ -n "$NPM_DIST_TAG" ]; then
+  npm_publish_args+=(--tag "$NPM_DIST_TAG")
+fi
 if [ -n "$NPM_OTP" ]; then
   npm_publish_args+=(--otp "$NPM_OTP")
 fi
@@ -346,5 +404,13 @@ echo "  not resolve until a publishing target is chosen — see"
 echo "  docs/java-tier-plan.md, open question 2 (Maven Central vs GitHub"
 echo "  Packages). This line exists so the gap is visible at release time."
 echo ""
+
+if [ "$SKIP_RUST$SKIP_PYTHON$SKIP_RUBY" != "000" ]; then
+  echo "=== SKIPPED by operator (--skip) ==="
+  [ "$SKIP_RUST" = "1" ]   && echo "  Rust crates SKIPPED: crates.io does not have v$VERSION"
+  [ "$SKIP_PYTHON" = "1" ] && echo "  Python packages SKIPPED: PyPI does not have v$VERSION"
+  [ "$SKIP_RUBY" = "1" ]   && echo "  Ruby gem SKIPPED: RubyGems does not have v$VERSION"
+  echo ""
+fi
 
 echo "=== All done ==="
