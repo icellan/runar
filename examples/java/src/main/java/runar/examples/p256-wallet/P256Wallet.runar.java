@@ -34,6 +34,16 @@ import static runar.lang.Builtins.verifyECDSA_P256;
  * ever signs authenticatorData || SHA-256(clientDataJSON), never arbitrary
  * bytes, so it can never produce the P-256 signature this contract checks.
  *
+ * WARNING: the P-256 signature is malleable. verifyECDSA_P256 accepts both
+ * (r, s) and (r, n - s); it does not enforce low-S. The P-256 signature
+ * sits in the unlocking script and the secp256k1 sighash does not cover it,
+ * so anyone relaying the spend can replace s with n - s and broadcast an
+ * equally valid transaction with a different txid. The spend still pays the
+ * same outputs (only s changes), but do not track
+ * or deduplicate an unconfirmed spend by txid, and never use the P-256
+ * signature bytes as a unique id or nullifier. See
+ * docs/language-reference.md (verifyECDSA_* notes).
+ *
  * <h2>Constructor</h2>
  * <ul>
  *   <li>{@code ecdsaPubKeyHash} ({@link Addr}, readonly) -- HASH160 of the
@@ -52,7 +62,7 @@ import static runar.lang.Builtins.verifyECDSA_P256;
  *     OP_DUP OP_HASH160 &lt;ecdsaPubKeyHash&gt; OP_EQUALVERIFY OP_CHECKSIG OP_VERIFY
  *     // --- P-256 pubkey commitment ---
  *     OP_DUP OP_HASH160 &lt;p256PubKeyHash&gt; OP_EQUALVERIFY
- *     // --- P-256 verification (~200 KB inline) ---
+ *     // --- P-256 verification (verifyECDSA_P256 inline) ---
  *     OP_FROMALTSTACK OP_ROT OP_ROT
  *     &lt;verifyECDSA_P256 inline&gt;
  * </pre>

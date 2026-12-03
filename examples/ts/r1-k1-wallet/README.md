@@ -24,6 +24,14 @@ but the recovery mnemonic is also a complete spending credential. Keep the
 mnemonic and its passphrase offline, store them separately, and record the exact
 derivation path. Compromise of the recovery material bypasses the YubiKey.
 
+The R1 signature is malleable. `verifyECDSA_P256` accepts both `(r, s)` and
+`(r, n - s)` (no low-S rule), and the BIP-143 preimage the R1 path checks does
+not cover the unlocking script that carries the signature. Anyone relaying an
+R1 spend can therefore replace s with n - s and broadcast an equally valid
+transaction with a different txid. The outputs it pays are unchanged, because
+only s changes, but do not track or deduplicate an unconfirmed
+spend by txid, and never use the R1 signature bytes as a unique id.
+
 PIV touch proves that a person physically approved a signing operation; it does
 not prove that the person reviewed the transaction. A YubiKey has no trusted
 transaction display, so compromised host software could present a different
