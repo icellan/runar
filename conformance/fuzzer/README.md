@@ -274,7 +274,8 @@ otherwise. Step names are matched verbatim by the doc test.
 | Fuzz (PR gate — tri-modal execution oracle, fixed seed) | `fuzz` | PR only | `--tri-modal` | 200 property runs, TS tier only |
 | Fuzz (PR gate — contract-level IR -> hex, fixed seed) | `fuzz` | PR only | `--ir --hex --render native` | 40 stateless contracts, 7 tiers |
 | Fuzz (PR gate — stateful contract-level IR -> hex, fixed seed) | `fuzz` | PR only | `--ir --hex --stateful --render native` | 40 contracts, 7 tiers |
-| Fuzz (ANF differential, all 7 tiers) | `fuzz` | non-PR | `--anf` | rotating seed, fold-OFF only (no nightly `--fold-on`) |
+| Fuzz (ANF differential, all 7 tiers) | `fuzz` | non-PR | `--anf` | rotating seed, fold-OFF |
+| Fuzz (ANF differential fold-ON, all 7 tiers, rotating seed) | `fuzz` | non-PR | `--anf --fold-on` | rotating seed, same count/budget as the fold-OFF row, rendered `.runar.ts`, fails if folding changed no program (F-0122) |
 | Fuzz (execution oracle, rotating seed) | `fuzz` | non-PR | `--execute` | 500 contracts, TS tier only |
 | Fuzz (tri-modal execution oracle, rotating seed) | `fuzz` | non-PR | `--tri-modal` | 1000 property runs, TS tier only |
 | Fuzz (contract-level IR -> hex, rotating seed) | `fuzz` | non-PR | `--ir --hex --render native` | 200 contracts, 7 tiers |

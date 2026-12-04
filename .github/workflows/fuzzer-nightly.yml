@@ -393,6 +393,32 @@ jobs:
             --compilers ts,go,rust,python,zig,ruby,java \
             --output /tmp/anf-fuzz-report.json
 
+      # ----- F-0122: the fold-ON twin of the step above, on the same rotating
+      # ----- seed. Until this step existed the fold-ON ANF differential ran
+      # ----- ONLY on pull_request, over one fixed corpus (seed 424242, 40
+      # ----- programs), so the mode every CLI ships by default never saw a
+      # ----- program outside those 40. Same argv as the PR fold-ON gate plus
+      # ----- the resolved seed / count / budget; an early-stopped (incomplete)
+      # ----- or vacuous (folding changed nothing) run fails, as on the PR path.
+      # ----- `tests/f0122-fold-on-fuzz-rotating-seed.test.ts` pins it.
+      - name: Fuzz (ANF differential fold-ON, all 7 tiers, rotating seed)
+        if: github.event_name != 'pull_request'
+        working-directory: conformance
+        env:
+          SEED: ${{ steps.params.outputs.seed }}
+          NUM: ${{ steps.params.outputs.num }}
+          BUDGET: ${{ steps.params.outputs.budget }}
+        run: |
+          set -euo pipefail
+          node_modules/.bin/tsx fuzzer/index.ts \
+            --anf \
+            --fold-on \
+            --num "$NUM" \
+            --seed "$SEED" \
+            --time-budget-ms "$BUDGET" \
+            --compilers ts,go,rust,python,zig,ruby,java \
+            --output /tmp/anf-fuzz-report-foldon.json
+
       # ----- Nightly source-vs-script EXECUTION oracle (TS-GAP-001 randomized /
       # ----- TS-GAP-005): a larger rotating-seed corpus than the fixed-seed PR
       # ----- gate, hard-failing on any interpreter-vs-ScriptVM accept/reject
@@ -506,6 +532,7 @@ jobs:
             conformance/fuzz-findings-trimodal/
             conformance/fuzz-findings-ir/
             /tmp/anf-fuzz-report.json
+            /tmp/anf-fuzz-report-foldon.json
             /tmp/anf-exec-nightly.json
             /tmp/anf-trimodal-nightly.json
             /tmp/ir-fuzz-nightly.json
