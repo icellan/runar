@@ -589,10 +589,13 @@ struct TypeChecker<'a> {
     /// and aliased origins resolved via affine_aliases. 2026-04-30 audit
     /// finding F6.
     consumed_values: HashSet<String>,
-    /// Maps a local variable name to the canonical affine origin it
+    /// Maps a local variable name to the canonical affine origins it
     /// aliases. Populated when a variable_decl of affine type is
-    /// initialized from another affine origin.
-    affine_aliases: HashMap<String, String>,
+    /// initialized from another affine origin, and (F-0129) when any
+    /// local's initializer carries affine origins: `const b: ByteString =
+    /// sig`, `c ? sig : sig2`, `[sig, sig2]`. A key may repeat (an array
+    /// literal naming one Sig twice).
+    affine_aliases: HashMap<String, Vec<String>>,
     /// F-110: for every enclosing loop that may run two or more times, the
     /// env scope index its init/body bindings live at (innermost last). A
     /// bounded loop is unrolled `count` times, so consuming an affine value
@@ -1150,10 +1153,24 @@ terminal (no state mutation)",
                 // Record affine alias so a subsequent consume of the
                 // local resolves back to the original origin.
                 // 2026-04-30 audit finding F6.
-                if is_affine_type(&decl_type) {
+                // F-0129: also when the local is NOT affine-typed but its
+                // initializer carries affine origins (an upcast to
+                // ByteString, a ternary, an array literal), so the lineage
+                // survives the binding.
+                let mut origins = self.affine_origins_of_expr(init, env);
+                if origins.is_empty() && is_affine_type(&decl_type) {
                     if let Some(origin) = self.affine_origin_of_expr(init) {
-                        self.affine_aliases.insert(name.clone(), origin);
+                        origins = vec![origin];
                     }
+                }
+                // A local with no origins shadows any alias of the same name
+                // for the rest of its scope; the enclosing scope's alias comes
+                // back when the scope ends (aliases are saved and restored per
+                // block).
+                if origins.is_empty() {
+                    self.affine_aliases.remove(name);
+                } else {
+                    self.affine_aliases.insert(name.clone(), origins);
                 }
             }
 
@@ -1188,15 +1205,21 @@ terminal (no state mutation)",
                 // against the consumed set as it stood before the if;
                 // afterwards a value consumed in either arm counts as consumed.
                 let consumed_before = self.consumed_values.clone();
+                // F-0129: aliases follow lexical scope; each arm's
+                // declarations are dropped when the arm ends.
+                let aliases_before = self.affine_aliases.clone();
                 env.push_scope();
                 self.check_statements(then_branch, env);
                 env.pop_scope();
+                self.affine_aliases = aliases_before;
                 let consumed_after_then =
                     std::mem::replace(&mut self.consumed_values, consumed_before);
                 if let Some(else_stmts) = else_branch {
+                    let aliases_before_else = self.affine_aliases.clone();
                     env.push_scope();
                     self.check_statements(else_stmts, env);
                     env.pop_scope();
+                    self.affine_aliases = aliases_before_else;
                 }
                 self.consumed_values.extend(consumed_after_then);
             }
@@ -1210,6 +1233,7 @@ terminal (no state mutation)",
             } => {
                 let loop_scope = env.scopes.len() as i64;
                 let repeats = loop_may_run_twice(init, condition);
+                let aliases_before_loop = self.affine_aliases.clone();
                 env.push_scope();
                 self.check_statement(init, env);
                 let cond_type = self.infer_expr_type(condition, env);
@@ -1239,6 +1263,7 @@ terminal (no state mutation)",
                     self.repeating_loop_scopes.pop();
                 }
                 env.pop_scope();
+                self.affine_aliases = aliases_before_loop;
             }
 
             Statement::ExpressionStatement { expression, .. } => {
@@ -2472,35 +2497,31 @@ terminal (no state mutation)",
             }
 
             let arg = &args[param_index];
-            let arg_type = match self.affine_expr_type(arg, env) {
-                Some(t) => t,
-                None => continue,
-            };
-            if !is_affine_type(&arg_type) {
-                continue;
-            }
+            // F-0129: every affine origin the argument carries is consumed
+            // -- each element of an array literal (`checkMultiSig([sig,
+            // sig], ..)`), an upcast alias, `toByteString(sig)`, either arm
+            // of a ternary.
+            for origin in self.affine_origins_of_expr(arg, env) {
+                // Render a short label (source-form) for the diagnostic.
+                let label = match arg {
+                    Expression::Identifier { name, .. } => name.clone(),
+                    Expression::PropertyAccess { property, .. } => format!("this.{}", property),
+                    _ => match origin.strip_prefix("prop:") {
+                        Some(prop) => format!("this.{}", prop),
+                        None => origin.clone(),
+                    },
+                };
 
-            let origin = match self.affine_origin_of_expr(arg) {
-                Some(o) => o,
-                None => continue,
-            };
-
-            // Render a short label (source-form) for the diagnostic.
-            let label = match arg {
-                Expression::Identifier { name, .. } => name.clone(),
-                Expression::PropertyAccess { property, .. } => format!("this.{}", property),
-                _ => origin.clone(),
-            };
-
-            if self.consumed_values.contains(&origin)
-                || self.consumed_per_loop_iteration(&origin, env)
-            {
-                self.add_error_at(
-                    format!("affine value '{}' has already been consumed", label),
-                    arg,
-                );
-            } else {
-                self.consumed_values.insert(origin);
+                if self.consumed_values.contains(&origin)
+                    || self.consumed_per_loop_iteration(&origin, env)
+                {
+                    self.add_error_at(
+                        format!("affine value '{}' has already been consumed", label),
+                        arg,
+                    );
+                } else {
+                    self.consumed_values.insert(origin);
+                }
             }
         }
 
@@ -2571,25 +2592,73 @@ terminal (no state mutation)",
     /// "prop:<name>" namespace; everything else returns None.
     fn affine_origin_of_expr(&self, expr: &Expression) -> Option<String> {
         match expr {
-            Expression::Identifier { name, .. } => Some(
-                self.affine_aliases
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| name.clone()),
-            ),
+            // Reached only for an identifier with no recorded alias
+            // (F-0129: aliased identifiers resolve through
+            // affine_origins_of_expr first).
+            Expression::Identifier { name, .. } => {
+                if self.affine_aliases.contains_key(name) {
+                    None
+                } else {
+                    Some(name.clone())
+                }
+            }
             Expression::PropertyAccess { property, .. } => Some(format!("prop:{}", property)),
             _ => None,
         }
     }
 
-    /// Look up the type of an expression for affine purposes.
-    /// Identifiers come from the env; property accesses from the
-    /// prop-types map.
-    fn affine_expr_type(&self, expr: &Expression, env: &TypeEnv) -> Option<TType> {
+    /// F-0129: the affine origin keys an expression carries, one entry per
+    /// affine value it can evaluate to (so a key may repeat):
+    ///   - an aliased local: its recorded origins;
+    ///   - an affine-typed identifier or property: its own origin;
+    ///   - an array literal: its elements' origins, concatenated;
+    ///   - a ternary: each origin at the larger of its counts in the two
+    ///     arms (one arm runs, so `c ? sig : sig` carries `sig` once);
+    ///   - `toByteString(x)`, an identity cast: x's origins.
+    /// Anything else carries none. Mirrors affineOriginsOfExpr in the TS
+    /// reference 03-typecheck.ts.
+    fn affine_origins_of_expr(&self, expr: &Expression, env: &TypeEnv) -> Vec<String> {
         match expr {
-            Expression::Identifier { name, .. } => env.lookup(name).cloned(),
-            Expression::PropertyAccess { property, .. } => self.prop_types.get(property).cloned(),
-            _ => None,
+            Expression::Identifier { name, .. } => {
+                if let Some(aliased) = self.affine_aliases.get(name) {
+                    return aliased.clone();
+                }
+                match env.lookup(name) {
+                    Some(t) if is_affine_type(t) => vec![name.clone()],
+                    _ => Vec::new(),
+                }
+            }
+            Expression::PropertyAccess { property, .. } => match self.prop_types.get(property) {
+                Some(t) if is_affine_type(t) => vec![format!("prop:{}", property)],
+                _ => Vec::new(),
+            },
+            Expression::ArrayLiteral { elements } => elements
+                .iter()
+                .flat_map(|e| self.affine_origins_of_expr(e, env))
+                .collect(),
+            Expression::TernaryExpr { consequent, alternate, .. } => {
+                let mut result = self.affine_origins_of_expr(consequent, env);
+                let alternate = self.affine_origins_of_expr(alternate, env);
+                let mut seen: HashSet<&String> = HashSet::new();
+                for origin in &alternate {
+                    if !seen.insert(origin) {
+                        continue;
+                    }
+                    let want = alternate.iter().filter(|o| *o == origin).count();
+                    let have = result.iter().filter(|o| *o == origin).count();
+                    for _ in have..want {
+                        result.push(origin.clone());
+                    }
+                }
+                result
+            }
+            Expression::CallExpr { callee, args, .. } => match callee.as_ref() {
+                Expression::Identifier { name, .. } if name == "toByteString" && args.len() == 1 => {
+                    self.affine_origins_of_expr(&args[0], env)
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
         }
     }
 }
@@ -3470,6 +3539,53 @@ class C extends SmartContract {
             let errs = f063_type_errors(&source);
             if want.is_empty() {
                 assert!(errs.is_empty(), "{}: got: {:?}", body, errs);
+            } else {
+                assert!(errs.iter().any(|e| e.contains(want)), "{}: expected {:?}, got: {:?}", body, want, errs);
+            }
+        }
+    }
+
+    /// F-0129: an affine Sig reaching the consuming call through an array
+    /// literal, a ByteString upcast alias, toByteString(..) or a ternary is
+    /// still consumed, while distinct Sigs, one consumption per arm, a ternary
+    /// of one Sig consumed once and an alias that is only read stay legal.
+    /// Proves the type checker's verdict only (this tier also refuses
+    /// ByteString -> Sig for a lattice reason, F-0975; the affine diagnostic
+    /// must appear regardless). The seven-tier CLI matrix is
+    /// conformance/runner/__tests__/f0129-affine-lineage.test.ts.
+    #[test]
+    fn f0129_affine_lineage() {
+        let cases: &[(&str, &str)] = &[
+            ("assert(checkMultiSig([sig, sig], [this.pk, this.pk2]));", "affine value 'sig' has already been consumed"),
+            ("assert(checkMultiSig([sig], [this.pk])); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"),
+            ("const sigs = [sig, sig]; assert(checkMultiSig(sigs, [this.pk, this.pk2]));", "affine value 'sigs' has already been consumed"),
+            ("const b: ByteString = sig; assert(checkSig(b, this.pk)); assert(checkSig(b, this.pk2));", "affine value 'b' has already been consumed"),
+            ("assert(checkSig(toByteString(sig), this.pk)); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"),
+            ("assert(checkSig(flag ? sig : sig, this.pk)); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"),
+            ("const s: Sig = flag ? sig : sig2; assert(checkSig(s, this.pk)); assert(checkSig(sig2, this.pk2));", "affine value 'sig2' has already been consumed"),
+            ("assert(checkMultiSig([sig, sig2], [this.pk, this.pk2]));", ""),
+            ("const sigs = [sig, sig2]; assert(checkMultiSig(sigs, [this.pk, this.pk2]));", ""),
+            ("if (flag) { assert(checkMultiSig([sig], [this.pk])); } else { assert(checkSig(sig, this.pk2)); }", ""),
+            ("assert(checkSig(flag ? sig : sig, this.pk));", ""),
+            ("const b: ByteString = sig; assert(len(b) > 0n); assert(checkSig(sig, this.pk));", ""),
+            ("const b: Sig = sig; const t: Sig = flag ? b : sig2; assert(len(t) > 0n); assert(checkSig(b, this.pk)); assert(checkSig(sig2, this.pk2));", ""),
+            ("if (flag) { const b: ByteString = sig; assert(len(b) > 0n); } else { const b: ByteString = other; assert(checkSig(b, this.pk)); } assert(checkSig(sig, this.pk2));", ""),
+            ("if (flag) { const b: ByteString = sig; assert(len(b) > 0n); } const b: ByteString = other; assert(checkSig(b, this.pk)); assert(checkSig(sig, this.pk2));", ""),
+            ("const b: ByteString = sig; if (flag) { const b: ByteString = other; assert(len(b) > 0n); } assert(checkSig(b, this.pk)); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"),
+            ("const b: ByteString = sig; if (flag) { const b: ByteString = sig2; assert(checkSig(b, this.pk)); assert(checkSig(sig2, this.pk2)); } assert(len(b) > 0n);", "affine value 'sig2' has already been consumed"),
+            ("assert(checkSig(flag ? sig : sig2, this.pk)); assert(checkSig(flag ? sig2 : sig, this.pk2));", "has already been consumed"),
+        ];
+        for (body, want) in cases {
+            let source = format!(
+                "class C extends SmartContract {{\n  readonly pk: PubKey;\n  readonly pk2: PubKey;\n  constructor(pk: PubKey, pk2: PubKey) {{ super(pk, pk2); this.pk = pk; this.pk2 = pk2; }}\n  public m(sig: Sig, sig2: Sig, flag: boolean, other: ByteString) {{\n    {}\n    assert(true);\n  }}\n}}\n",
+                body
+            );
+            let errs = f063_type_errors(&source);
+            if want.is_empty() {
+                // This tier also refuses ByteString -> Sig on its lattice
+                // (F-0975), so an allowed shape must only be free of the
+                // affine diagnostic.
+                assert!(!errs.iter().any(|e| e.contains("has already been consumed")), "{}: got: {:?}", body, errs);
             } else {
                 assert!(errs.iter().any(|e| e.contains(want)), "{}: expected {:?}, got: {:?}", body, want, errs);
             }

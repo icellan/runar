@@ -575,9 +575,12 @@ type typeChecker struct {
 	// F6.
 	consumedValues   map[string]bool
 	// affineAliases maps a local variable name to the canonical
-	// affine origin it aliases. Populated when a variable_decl of
-	// affine type is initialized from another affine origin.
-	affineAliases    map[string]string
+	// affine origins it aliases. Populated when a variable_decl of
+	// affine type is initialized from another affine origin, and
+	// (F-0129) when any local's initializer carries affine origins:
+	// `const b: ByteString = sig`, `c ? sig : sig2`, `[sig, sig2]`.
+	// A key may repeat (an array literal naming one Sig twice).
+	affineAliases    map[string][]string
 	// repeatingLoopScopes holds, for every enclosing loop that may run two or
 	// more times, the env scope index its init/body bindings live at
 	// (innermost last). A bounded loop is unrolled count times, so consuming
@@ -634,7 +637,7 @@ func newTypeChecker(contract *ContractNode) *typeChecker {
 		propTypes:      make(map[string]string),
 		methodSigs:     make(map[string]funcSig),
 		consumedValues: make(map[string]bool),
-		affineAliases:  make(map[string]string),
+		affineAliases:  make(map[string][]string),
 		privateMethods: make(map[string]*MethodNode),
 		inferredReturns: make(map[string]string),
 	}
@@ -1034,7 +1037,7 @@ func (tc *typeChecker) checkConstructor() {
 
 	// Reset affine tracking for this scope
 	tc.consumedValues = make(map[string]bool)
-	tc.affineAliases = make(map[string]string)
+	tc.affineAliases = make(map[string][]string)
 
 	for _, param := range ctor.Params {
 		env.define(param.Name, typeNodeToString(param.Type))
@@ -1055,7 +1058,7 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 
 	// Reset affine tracking for this method
 	tc.consumedValues = make(map[string]bool)
-	tc.affineAliases = make(map[string]string)
+	tc.affineAliases = make(map[string][]string)
 
 	for _, param := range method.Params {
 		env.define(param.Name, typeNodeToString(param.Type))
@@ -1229,10 +1232,22 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 		// Record affine alias when the new local is affine-typed and
 		// its initializer is itself an affine origin (param or
 		// contract property). 2026-04-30 audit finding F6.
-		if affineTypes[declType] {
+		// F-0129: also when the local is NOT affine-typed but its
+		// initializer carries affine origins (an upcast to ByteString, a
+		// ternary, an array literal), so the lineage survives the binding.
+		origins := tc.affineOriginsOfExpr(s.Init, env)
+		if len(origins) == 0 && affineTypes[declType] {
 			if origin := tc.affineOriginOfExpr(s.Init); origin != "" {
-				tc.affineAliases[s.Name] = origin
+				origins = []string{origin}
 			}
+		}
+		// A local with no origins shadows any alias of the same name for
+		// the rest of its scope; the enclosing scope's alias comes back when
+		// the scope ends (see snapshotAffineAliases).
+		if len(origins) > 0 {
+			tc.affineAliases[s.Name] = origins
+		} else {
+			delete(tc.affineAliases, s.Name)
 		}
 
 	case AssignmentStmt:
@@ -1257,15 +1272,19 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 		for origin := range tc.consumedValues {
 			consumedBefore[origin] = true
 		}
+		aliasesBefore := tc.snapshotAffineAliases()
 		env.pushScope()
 		tc.checkStatements(s.Then, env)
 		env.popScope()
+		tc.affineAliases = aliasesBefore
 		consumedAfterThen := tc.consumedValues
 		tc.consumedValues = consumedBefore
 		if len(s.Else) > 0 {
+			aliasesBeforeElse := tc.snapshotAffineAliases()
 			env.pushScope()
 			tc.checkStatements(s.Else, env)
 			env.popScope()
+			tc.affineAliases = aliasesBeforeElse
 		}
 		for origin := range consumedAfterThen {
 			tc.consumedValues[origin] = true
@@ -1274,6 +1293,7 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 	case ForStmt:
 		loopScope := len(env.scopes)
 		repeats := loopMayRunTwice(s)
+		aliasesBeforeLoop := tc.snapshotAffineAliases()
 		env.pushScope()
 		tc.checkStatement(s.Init, env)
 		condType := tc.inferExprType(s.Condition, env)
@@ -1296,6 +1316,7 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 			tc.repeatingLoopScopes = tc.repeatingLoopScopes[:len(tc.repeatingLoopScopes)-1]
 		}
 		env.popScope()
+		tc.affineAliases = aliasesBeforeLoop
 
 	case ExpressionStmt:
 		tc.inferExprType(s.Expr, env)
@@ -2229,28 +2250,25 @@ func (tc *typeChecker) checkAffineConsumption(funcName string, args []Expression
 		}
 
 		arg := args[paramIndex]
-		argType := tc.affineExprType(arg, env)
-		if argType == "" || !affineTypes[argType] {
-			continue
-		}
+		// F-0129: every affine origin the argument carries is consumed --
+		// each element of an array literal (`checkMultiSig([sig, sig], ..)`),
+		// an upcast alias, `toByteString(sig)`, either arm of a ternary.
+		for _, origin := range tc.affineOriginsOfExpr(arg, env) {
+			// Render a short label (source-form) for the diagnostic.
+			label := origin
+			if id, ok := arg.(Identifier); ok {
+				label = id.Name
+			} else if pa, ok := arg.(PropertyAccessExpr); ok {
+				label = "this." + pa.Property
+			} else if strings.HasPrefix(origin, "prop:") {
+				label = "this." + strings.TrimPrefix(origin, "prop:")
+			}
 
-		origin := tc.affineOriginOfExpr(arg)
-		if origin == "" {
-			continue
-		}
-
-		// Render a short label (source-form) for the diagnostic.
-		label := origin
-		if id, ok := arg.(Identifier); ok {
-			label = id.Name
-		} else if pa, ok := arg.(PropertyAccessExpr); ok {
-			label = "this." + pa.Property
-		}
-
-		if tc.consumedValues[origin] || tc.consumedPerLoopIteration(origin, env) {
-			tc.addErrorAt(fmt.Sprintf("affine value '%s' has already been consumed", label), arg)
-		} else {
-			tc.consumedValues[origin] = true
+			if tc.consumedValues[origin] || tc.consumedPerLoopIteration(origin, env) {
+				tc.addErrorAt(fmt.Sprintf("affine value '%s' has already been consumed", label), arg)
+			} else {
+				tc.consumedValues[origin] = true
+			}
 		}
 	}
 
@@ -2306,7 +2324,7 @@ func (tc *typeChecker) consumedParamIndices(method MethodNode) methodConsumption
 	env := newTypeEnv()
 	tc.currentMethodLoc = &method.SourceLocation
 	tc.consumedValues = make(map[string]bool)
-	tc.affineAliases = make(map[string]string)
+	tc.affineAliases = make(map[string][]string)
 	for _, param := range method.Params {
 		env.define(param.Name, typeNodeToString(param.Type))
 	}
@@ -2378,8 +2396,10 @@ func loopMayRunTwice(s ForStmt) bool {
 // expression has no traceable affine origin.
 func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
 	if id, ok := expr.(Identifier); ok {
-		if aliased, exists := tc.affineAliases[id.Name]; exists {
-			return aliased
+		// Reached only for an identifier with no recorded alias (F-0129:
+		// aliased identifiers resolve through affineOriginsOfExpr first).
+		if _, exists := tc.affineAliases[id.Name]; exists {
+			return ""
 		}
 		return id.Name
 	}
@@ -2389,20 +2409,83 @@ func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
 	return ""
 }
 
-// affineExprType returns the type of an expression for affine
-// purposes (env lookup for identifiers; property-type map for
-// `this.x`). Returns "" when no type can be resolved.
-func (tc *typeChecker) affineExprType(expr Expression, env *typeEnv) string {
-	if id, ok := expr.(Identifier); ok {
-		if t, found := env.lookup(id.Name); found {
-			return t
+// snapshotAffineAliases copies the alias map (F-0129). Aliases follow
+// lexical scope: the copy taken before a block is restored after it, so a
+// same-named local in a sibling arm, or after the block, does not inherit an
+// alias recorded inside it, and an enclosing alias is honoured again after an
+// inner shadow. The lists are never mutated in place, so a shallow copy is
+// enough.
+func (tc *typeChecker) snapshotAffineAliases() map[string][]string {
+	saved := make(map[string][]string, len(tc.affineAliases))
+	for name, origins := range tc.affineAliases {
+		saved[name] = origins
+	}
+	return saved
+}
+
+// affineOriginsOfExpr returns the affine origin keys an expression
+// carries, one entry per affine value it can evaluate to (so a key may
+// repeat) (F-0129):
+//   - an aliased local: its recorded origins;
+//   - an affine-typed identifier or property: its own origin;
+//   - an array literal: its elements' origins, concatenated;
+//   - a ternary: each origin at the larger of its counts in the two arms
+//     (one arm runs, so `c ? sig : sig` carries `sig` once);
+//   - `toByteString(x)`, an identity cast: x's origins.
+//
+// Anything else carries none. Mirrors affineOriginsOfExpr in the TS
+// reference 03-typecheck.ts.
+func (tc *typeChecker) affineOriginsOfExpr(expr Expression, env *typeEnv) []string {
+	switch e := expr.(type) {
+	case Identifier:
+		if aliased, exists := tc.affineAliases[e.Name]; exists {
+			return append([]string(nil), aliased...)
 		}
-		return ""
+		if t, found := env.lookup(e.Name); found && affineTypes[t] {
+			return []string{e.Name}
+		}
+		return nil
+	case PropertyAccessExpr:
+		if affineTypes[tc.propTypes[e.Property]] {
+			return []string{"prop:" + e.Property}
+		}
+		return nil
+	case ArrayLiteralExpr:
+		var result []string
+		for _, el := range e.Elements {
+			result = append(result, tc.affineOriginsOfExpr(el, env)...)
+		}
+		return result
+	case TernaryExpr:
+		result := tc.affineOriginsOfExpr(e.Consequent, env)
+		alternate := tc.affineOriginsOfExpr(e.Alternate, env)
+		count := func(list []string, origin string) int {
+			n := 0
+			for _, o := range list {
+				if o == origin {
+					n++
+				}
+			}
+			return n
+		}
+		seen := map[string]bool{}
+		for _, origin := range alternate {
+			if seen[origin] {
+				continue
+			}
+			seen[origin] = true
+			for extra := count(alternate, origin) - count(result, origin); extra > 0; extra-- {
+				result = append(result, origin)
+			}
+		}
+		return result
+	case CallExpr:
+		if id, ok := e.Callee.(Identifier); ok && id.Name == "toByteString" && len(e.Args) == 1 {
+			return tc.affineOriginsOfExpr(e.Args[0], env)
+		}
+		return nil
 	}
-	if pa, ok := expr.(PropertyAccessExpr); ok {
-		return tc.propTypes[pa.Property]
-	}
-	return ""
+	return nil
 }
 
 // ---------------------------------------------------------------------------

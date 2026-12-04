@@ -1586,9 +1586,23 @@ module RunarCompiler
             decl_type = init_type
           end
           # Affine alias tracking — 2026-04-30 audit finding F6.
-          if AFFINE_TYPES.include?(decl_type)
+          # F-0129: also when the local is NOT affine-typed but its
+          # initializer carries affine origins (an upcast to ByteString, a
+          # ternary, an array literal), so the lineage survives the binding.
+          # The alias holds a list of origin keys; a key may repeat (an
+          # array literal naming one Sig twice).
+          origins = affine_origins_of_expr(stmt.init, env)
+          if origins.empty? && AFFINE_TYPES.include?(decl_type)
             origin = affine_origin_of_expr(stmt.init)
-            @affine_aliases[stmt.name] = origin unless origin.nil?
+            origins = [origin] unless origin.nil?
+          end
+          # A local with no origins shadows any alias of the same name for
+          # the rest of its scope; the enclosing scope's alias comes back when
+          # the scope ends (aliases are saved and restored per block).
+          if origins.empty?
+            @affine_aliases.delete(stmt.name)
+          else
+            @affine_aliases[stmt.name] = origins
           end
 
         when AssignmentStmt
@@ -1610,21 +1624,28 @@ module RunarCompiler
           # the consumed set as it stood before the if; afterwards a value
           # consumed in either arm counts as consumed.
           consumed_before = @consumed_values.dup
+          # F-0129: aliases follow lexical scope; each arm's declarations are
+          # dropped when the arm ends.
+          aliases_before = @affine_aliases.dup
           env.push_scope
           check_statements(stmt.then, env)
           env.pop_scope
+          @affine_aliases = aliases_before
           consumed_after_then = @consumed_values
           @consumed_values = consumed_before
           unless stmt.else_.empty?
+            aliases_before_else = @affine_aliases.dup
             env.push_scope
             check_statements(stmt.else_, env)
             env.pop_scope
+            @affine_aliases = aliases_before_else
           end
           @consumed_values.merge!(consumed_after_then)
 
         when ForStmt
           loop_scope = env.depth
           repeats = Frontend.loop_may_run_twice?(stmt)
+          aliases_before_loop = @affine_aliases.dup
           env.push_scope
           check_statement(stmt.init, env)
           cond_type = infer_expr_type(stmt.condition, env)
@@ -1643,6 +1664,7 @@ module RunarCompiler
           check_statements(stmt.body, env)
           @repeating_loop_scopes.pop if repeats
           env.pop_scope
+          @affine_aliases = aliases_before_loop
 
         when ExpressionStmt
           infer_expr_type(stmt.expr, env)
@@ -2338,25 +2360,26 @@ module RunarCompiler
           next if param_index >= args.length
 
           arg = args[param_index]
-          arg_type = affine_expr_type(arg, env)
-          next if arg_type.nil? || !AFFINE_TYPES.include?(arg_type)
+          # F-0129: every affine origin the argument carries is consumed --
+          # each element of an array literal (`checkMultiSig([sig, sig], ..)`),
+          # an upcast alias, `toByteString(sig)`, either arm of a ternary.
+          affine_origins_of_expr(arg, env).each do |origin|
+            label =
+              if arg.is_a?(Identifier)
+                arg.name
+              elsif arg.is_a?(PropertyAccessExpr)
+                "this.#{arg.property}"
+              elsif origin.start_with?("prop:")
+                "this.#{origin.delete_prefix('prop:')}"
+              else
+                origin
+              end
 
-          origin = affine_origin_of_expr(arg)
-          next if origin.nil?
-
-          label =
-            if arg.is_a?(Identifier)
-              arg.name
-            elsif arg.is_a?(PropertyAccessExpr)
-              "this.#{arg.property}"
+            if @consumed_values[origin] || consumed_per_loop_iteration?(origin, env)
+              add_error("affine value '#{label}' has already been consumed", arg)
             else
-              origin
+              @consumed_values[origin] = true
             end
-
-          if @consumed_values[origin] || consumed_per_loop_iteration?(origin, env)
-            add_error("affine value '#{label}' has already been consumed", arg)
-          else
-            @consumed_values[origin] = true
           end
         end
 
@@ -2432,20 +2455,52 @@ module RunarCompiler
       def affine_origin_of_expr(expr)
         return nil if expr.nil?
         if expr.is_a?(Identifier)
-          @affine_aliases[expr.name] || expr.name
+          # Reached only for an identifier with no recorded alias (F-0129:
+          # aliased identifiers resolve through affine_origins_of_expr).
+          @affine_aliases.key?(expr.name) ? nil : expr.name
         elsif expr.is_a?(PropertyAccessExpr)
           "prop:#{expr.property}"
         end
       end
 
-      # Look up the type of an expression for affine purposes.
-      def affine_expr_type(expr, env)
-        return nil if expr.nil?
-        if expr.is_a?(Identifier)
-          arg_type, found = env.lookup(expr.name)
-          found ? arg_type : nil
-        elsif expr.is_a?(PropertyAccessExpr)
-          @prop_types[expr.property]
+      # F-0129: the affine origin keys an expression carries, one entry per
+      # affine value it can evaluate to (so a key may repeat):
+      #   - an aliased local: its recorded origins;
+      #   - an affine-typed identifier or property: its own origin;
+      #   - an array literal: its elements' origins, concatenated;
+      #   - a ternary: each origin at the larger of its counts in the two
+      #     arms (one arm runs, so `c ? sig : sig` carries `sig` once);
+      #   - `toByteString(x)`, an identity cast: x's origins.
+      # Anything else carries none. Mirrors affineOriginsOfExpr in the TS
+      # reference 03-typecheck.ts.
+      def affine_origins_of_expr(expr, env)
+        case expr
+        when Identifier
+          return @affine_aliases[expr.name].dup if @affine_aliases.key?(expr.name)
+
+          t, found = env.lookup(expr.name)
+          found && AFFINE_TYPES.include?(t) ? [expr.name] : []
+        when PropertyAccessExpr
+          AFFINE_TYPES.include?(@prop_types[expr.property]) ? ["prop:#{expr.property}"] : []
+        when ArrayLiteralExpr
+          (expr.elements || []).flat_map { |e| affine_origins_of_expr(e, env) }
+        when TernaryExpr
+          result = affine_origins_of_expr(expr.consequent, env)
+          alternate = affine_origins_of_expr(expr.alternate, env)
+          alternate.uniq.each do |origin|
+            extra = alternate.count(origin) - result.count(origin)
+            extra.times { result << origin } if extra > 0
+          end
+          result
+        when CallExpr
+          callee = expr.callee
+          if callee.is_a?(Identifier) && callee.name == "toByteString" && (expr.args || []).length == 1
+            affine_origins_of_expr(expr.args[0], env)
+          else
+            []
+          end
+        else
+          []
         end
       end
     end

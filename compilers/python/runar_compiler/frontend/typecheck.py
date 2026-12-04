@@ -904,10 +904,13 @@ class _TypeChecker:
         # Origin keys of affine values consumed in the current scope.
         # 2026-04-30 audit finding F6.
         self.consumed_values: dict[str, bool] = {}
-        # Maps a local variable name to the canonical affine origin
+        # Maps a local variable name to the canonical affine origins
         # it aliases. Populated when a VariableDeclStmt of affine
-        # type is initialized from another affine origin.
-        self.affine_aliases: dict[str, str] = {}
+        # type is initialized from another affine origin, and (F-0129)
+        # when any local's initializer carries affine origins:
+        # `const b: ByteString = sig`, `c ? sig : sig2`, `[sig, sig2]`.
+        # A key may repeat (an array literal naming one Sig twice).
+        self.affine_aliases: dict[str, list[str]] = {}
         # F-110: for every enclosing loop that may run two or more times, the
         # env scope index its init/body bindings live at (innermost last). A
         # bounded loop is unrolled ``count`` times, so consuming an affine
@@ -1318,10 +1321,24 @@ class _TypeChecker:
             # and its initializer is itself an affine origin
             # (parameter or contract property). 2026-04-30 audit
             # finding F6.
-            if decl_type in _AFFINE_TYPES and stmt.init is not None:
-                origin = self._affine_origin_of_expr(stmt.init)
-                if origin is not None:
-                    self.affine_aliases[stmt.name] = origin
+            # F-0129: also when the local is NOT affine-typed but its
+            # initializer carries affine origins (an upcast to ByteString,
+            # a ternary, an array literal), so the lineage survives the
+            # binding.
+            origins: list[str] = []
+            if stmt.init is not None:
+                origins = self._affine_origins_of_expr(stmt.init, env)
+                if not origins and decl_type in _AFFINE_TYPES:
+                    origin = self._affine_origin_of_expr(stmt.init)
+                    if origin is not None:
+                        origins = [origin]
+            # A local with no origins shadows any alias of the same name for
+            # the rest of its scope; the enclosing scope's alias comes back
+            # when the scope ends (aliases are saved and restored per block).
+            if origins:
+                self.affine_aliases[stmt.name] = origins
+            else:
+                self.affine_aliases.pop(stmt.name, None)
 
         elif isinstance(stmt, AssignmentStmt):
             self._refuse_continuation_amount_write(stmt.target)
@@ -1342,20 +1359,27 @@ class _TypeChecker:
             # against the consumed set as it stood before the if; afterwards a
             # value consumed in either arm counts as consumed.
             consumed_before = dict(self.consumed_values)
+            # F-0129: aliases follow lexical scope; each arm's declarations
+            # are dropped when the arm ends.
+            aliases_before = dict(self.affine_aliases)
             env.push_scope()
             self._check_statements(stmt.then, env)
             env.pop_scope()
+            self.affine_aliases = aliases_before
             consumed_after_then = self.consumed_values
             self.consumed_values = consumed_before
             if stmt.else_:
+                aliases_before_else = dict(self.affine_aliases)
                 env.push_scope()
                 self._check_statements(stmt.else_, env)
                 env.pop_scope()
+                self.affine_aliases = aliases_before_else
             self.consumed_values.update(consumed_after_then)
 
         elif isinstance(stmt, ForStmt):
             loop_scope = env.depth
             repeats = _loop_may_run_twice(stmt)
+            aliases_before_loop = dict(self.affine_aliases)
             env.push_scope()
             self._check_statement(stmt.init, env)
             cond_type = self._infer_expr_type(stmt.condition, env)
@@ -1378,6 +1402,7 @@ class _TypeChecker:
             if repeats:
                 self._repeating_loop_scopes.pop()
             env.pop_scope()
+            self.affine_aliases = aliases_before_loop
 
         elif isinstance(stmt, ExpressionStmt):
             self._infer_expr_type(stmt.expr, env)
@@ -2238,29 +2263,28 @@ class _TypeChecker:
                 continue
 
             arg = args[param_index]
-            arg_type = self._affine_expr_type(arg, env)
-            if arg_type is None or arg_type not in _AFFINE_TYPES:
-                continue
+            # F-0129: every affine origin the argument carries is consumed --
+            # each element of an array literal (`checkMultiSig([sig, sig],
+            # ..)`), an upcast alias, `toByteString(sig)`, either arm of a
+            # ternary.
+            for origin in self._affine_origins_of_expr(arg, env):
+                # Render a short label (source-form) for the diagnostic.
+                if isinstance(arg, Identifier):
+                    label = arg.name
+                elif isinstance(arg, PropertyAccessExpr):
+                    label = f"this.{arg.property}"
+                elif origin.startswith("prop:"):
+                    label = f"this.{origin[len('prop:'):]}"
+                else:
+                    label = origin
 
-            origin = self._affine_origin_of_expr(arg)
-            if origin is None:
-                continue
-
-            # Render a short label (source-form) for the diagnostic.
-            if isinstance(arg, Identifier):
-                label = arg.name
-            elif isinstance(arg, PropertyAccessExpr):
-                label = f"this.{arg.property}"
-            else:
-                label = origin
-
-            if self.consumed_values.get(origin, False) or self._consumed_per_loop_iteration(origin, env):
-                self._add_error(
-                    f"affine value '{label}' has already been consumed",
-                    arg,
-                )
-            else:
-                self.consumed_values[origin] = True
+                if self.consumed_values.get(origin, False) or self._consumed_per_loop_iteration(origin, env):
+                    self._add_error(
+                        f"affine value '{label}' has already been consumed",
+                        arg,
+                    )
+                else:
+                    self.consumed_values[origin] = True
 
         # N-288: the call also consumes every property the method consumes.
         for origin in consumed_props:
@@ -2302,19 +2326,49 @@ class _TypeChecker:
         Identifiers consult the alias map; property accesses use a
         ``prop:<name>`` namespace."""
         if isinstance(expr, Identifier):
-            return self.affine_aliases.get(expr.name, expr.name)
+            # Reached only for an identifier with no recorded alias (F-0129:
+            # aliased identifiers resolve through _affine_origins_of_expr).
+            return None if expr.name in self.affine_aliases else expr.name
         if isinstance(expr, PropertyAccessExpr):
             return f"prop:{expr.property}"
         return None
 
-    def _affine_expr_type(self, expr: Expression, env: _TypeEnv) -> str | None:
-        """Look up the type of an expression for affine purposes."""
+    def _affine_origins_of_expr(self, expr: Expression, env: _TypeEnv) -> list[str]:
+        """F-0129: the affine origin keys an expression carries, one entry
+        per affine value it can evaluate to (so a key may repeat):
+
+        - an aliased local: its recorded origins;
+        - an affine-typed identifier or property: its own origin;
+        - an array literal: its elements' origins, concatenated;
+        - a ternary: each origin at the larger of its counts in the two arms
+          (one arm runs, so ``c ? sig : sig`` carries ``sig`` once);
+        - ``toByteString(x)``, an identity cast: x's origins.
+
+        Anything else carries none. Mirrors affineOriginsOfExpr in the TS
+        reference 03-typecheck.ts."""
         if isinstance(expr, Identifier):
-            arg_type, found = env.lookup(expr.name)
-            return arg_type if found else None
+            if expr.name in self.affine_aliases:
+                return list(self.affine_aliases[expr.name])
+            t, found = env.lookup(expr.name)
+            return [expr.name] if found and t in _AFFINE_TYPES else []
         if isinstance(expr, PropertyAccessExpr):
-            return self.prop_types.get(expr.property)
-        return None
+            return [f"prop:{expr.property}"] if self.prop_types.get(expr.property) in _AFFINE_TYPES else []
+        if isinstance(expr, ArrayLiteralExpr):
+            return [o for e in expr.elements for o in self._affine_origins_of_expr(e, env)]
+        if isinstance(expr, TernaryExpr):
+            result = self._affine_origins_of_expr(expr.consequent, env)
+            alternate = self._affine_origins_of_expr(expr.alternate, env)
+            for origin in dict.fromkeys(alternate):
+                result.extend([origin] * (alternate.count(origin) - result.count(origin)))
+            return result
+        if (
+            isinstance(expr, CallExpr)
+            and isinstance(expr.callee, Identifier)
+            and expr.callee.name == "toByteString"
+            and len(expr.args) == 1
+        ):
+            return self._affine_origins_of_expr(expr.args[0], env)
+        return []
 
 
 # ---------------------------------------------------------------------------

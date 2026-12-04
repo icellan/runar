@@ -348,9 +348,12 @@ public final class Typecheck {
         SourceLocation currentMethodLoc;
         SourceLocation currentStmtLoc;
         Map<String, Boolean> consumed = new HashMap<>();
-        // Maps a local name to the canonical affine origin it
-        // aliases. 2026-04-30 audit finding F6.
-        Map<String, String> affineAliases = new HashMap<>();
+        // Maps a local name to the canonical affine origins it
+        // aliases. 2026-04-30 audit finding F6. F-0129: also recorded when
+        // any local's initializer carries affine origins (`const b:
+        // ByteString = sig`, `c ? sig : sig2`, `[sig, sig2]`); a key may
+        // repeat (an array literal naming one Sig twice).
+        Map<String, List<String>> affineAliases = new HashMap<>();
         // F-110: for every enclosing loop that may run two or more times, the
         // env scope index its init/body bindings live at (innermost last). A
         // bounded loop is unrolled `count` times, so consuming an affine value
@@ -899,11 +902,23 @@ public final class Typecheck {
                     declType = initType;
                 }
                 // Affine alias tracking — 2026-04-30 audit F6.
-                if (AFFINE_TYPES.contains(declType)) {
+                // F-0129: also when the local is NOT affine-typed but its
+                // initializer carries affine origins (an upcast to
+                // ByteString, a ternary, an array literal), so the lineage
+                // survives the binding.
+                List<String> origins = affineOriginsOfExpr(v.init(), env);
+                if (origins.isEmpty() && AFFINE_TYPES.contains(declType)) {
                     String origin = affineOriginOfExpr(v.init());
-                    if (origin != null) {
-                        affineAliases.put(v.name(), origin);
-                    }
+                    if (origin != null) origins = List.of(origin);
+                }
+                // A local with no origins shadows any alias of the same name
+                // for the rest of its scope; the enclosing scope's alias
+                // comes back when the scope ends (aliases are saved and
+                // restored per block).
+                if (origins.isEmpty()) {
+                    affineAliases.remove(v.name());
+                } else {
+                    affineAliases.put(v.name(), origins);
                 }
             } else if (s instanceof AssignmentStatement a) {
                 refuseContinuationAmountWrite(a.target());
@@ -934,20 +949,27 @@ public final class Typecheck {
                 // against the consumed set as it stood before the if;
                 // afterwards a value consumed in either arm counts as consumed.
                 Map<String, Boolean> consumedBefore = new HashMap<>(consumed);
+                // F-0129: aliases follow lexical scope; each arm's
+                // declarations are dropped when the arm ends.
+                Map<String, List<String>> aliasesBefore = new HashMap<>(affineAliases);
                 env.push();
                 checkStatements(i.thenBody(), env);
                 env.pop();
+                affineAliases = aliasesBefore;
                 Map<String, Boolean> consumedAfterThen = consumed;
                 consumed = consumedBefore;
                 if (i.elseBody() != null) {
+                    Map<String, List<String>> aliasesBeforeElse = new HashMap<>(affineAliases);
                     env.push();
                     checkStatements(i.elseBody(), env);
                     env.pop();
+                    affineAliases = aliasesBeforeElse;
                 }
                 consumed.putAll(consumedAfterThen);
             } else if (s instanceof ForStatement f) {
                 int loopScope = env.depth();
                 boolean repeats = loopMayRunTwice(f);
+                Map<String, List<String>> aliasesBeforeLoop = new HashMap<>(affineAliases);
                 env.push();
                 if (f.init() != null) {
                     checkStatement(f.init(), env);
@@ -975,6 +997,7 @@ public final class Typecheck {
                 checkStatements(f.body(), env);
                 if (repeats) repeatingLoopScopes.pop();
                 env.pop();
+                affineAliases = aliasesBeforeLoop;
             } else if (s instanceof ExpressionStatement e) {
                 inferExpr(e.expression(), env);
             } else if (s instanceof ReturnStatement r) {
@@ -1857,20 +1880,22 @@ public final class Typecheck {
             for (int idx : indices) {
                 if (idx >= args.size()) continue;
                 Expression arg = args.get(idx);
-                String argType = affineExprType(arg, env);
-                if (argType == null || !AFFINE_TYPES.contains(argType)) continue;
-                String origin = affineOriginOfExpr(arg);
-                if (origin == null) continue;
+                // F-0129: every affine origin the argument carries is
+                // consumed -- each element of an array literal
+                // (`checkMultiSig([sig, sig], ..)`), an upcast alias,
+                // `toByteString(sig)`, either arm of a ternary.
+                for (String origin : affineOriginsOfExpr(arg, env)) {
+                    String label;
+                    if (arg instanceof Identifier aid) label = aid.name();
+                    else if (arg instanceof PropertyAccessExpr pa) label = "this." + pa.property();
+                    else if (origin.startsWith("prop:")) label = "this." + origin.substring("prop:".length());
+                    else label = origin;
 
-                String label;
-                if (arg instanceof Identifier aid) label = aid.name();
-                else if (arg instanceof PropertyAccessExpr pa) label = "this." + pa.property();
-                else label = origin;
-
-                if (Boolean.TRUE.equals(consumed.get(origin)) || consumedPerLoopIteration(origin, env)) {
-                    errorAt("affine value '" + label + "' has already been consumed", arg);
-                } else {
-                    consumed.put(origin, true);
+                    if (Boolean.TRUE.equals(consumed.get(origin)) || consumedPerLoopIteration(origin, env)) {
+                        errorAt("affine value '" + label + "' has already been consumed", arg);
+                    } else {
+                        consumed.put(origin, true);
+                    }
                 }
             }
 
@@ -1961,8 +1986,10 @@ public final class Typecheck {
         /** Resolve the canonical affine origin for an expression. */
         private String affineOriginOfExpr(Expression expr) {
             if (expr instanceof Identifier id) {
-                String aliased = affineAliases.get(id.name());
-                return aliased != null ? aliased : id.name();
+                // Reached only for an identifier with no recorded alias
+                // (F-0129: aliased identifiers resolve through
+                // affineOriginsOfExpr first).
+                return affineAliases.containsKey(id.name()) ? null : id.name();
             }
             if (expr instanceof PropertyAccessExpr pa) {
                 return "prop:" + pa.property();
@@ -1970,11 +1997,47 @@ public final class Typecheck {
             return null;
         }
 
-        /** Look up the type of an expression for affine purposes. */
-        private String affineExprType(Expression expr, Env env) {
-            if (expr instanceof Identifier id) return env.lookup(id.name());
-            if (expr instanceof PropertyAccessExpr pa) return propTypes.get(pa.property());
-            return null;
+        /**
+         * F-0129: the affine origin keys an expression carries, one entry
+         * per affine value it can evaluate to (so a key may repeat): an
+         * aliased local, its recorded origins; an affine-typed identifier or
+         * property, its own origin; an array literal, its elements' origins
+         * concatenated; a ternary, each origin at the larger of its counts in
+         * the two arms (one arm runs, so {@code c ? sig : sig} carries
+         * {@code sig} once); {@code toByteString(x)}, an identity cast, x's
+         * origins. Anything else carries none. Mirrors
+         * {@code affineOriginsOfExpr} in the TS reference 03-typecheck.ts.
+         */
+        private List<String> affineOriginsOfExpr(Expression expr, Env env) {
+            List<String> result = new ArrayList<>();
+            if (expr instanceof Identifier id) {
+                List<String> aliased = affineAliases.get(id.name());
+                if (aliased != null) {
+                    result.addAll(aliased);
+                } else {
+                    String t = env.lookup(id.name());
+                    if (t != null && AFFINE_TYPES.contains(t)) result.add(id.name());
+                }
+            } else if (expr instanceof PropertyAccessExpr pa) {
+                String t = propTypes.get(pa.property());
+                if (t != null && AFFINE_TYPES.contains(t)) result.add("prop:" + pa.property());
+            } else if (expr instanceof ArrayLiteralExpr al) {
+                for (Expression e : al.elements()) result.addAll(affineOriginsOfExpr(e, env));
+            } else if (expr instanceof TernaryExpr te) {
+                result.addAll(affineOriginsOfExpr(te.consequent(), env));
+                List<String> alternate = affineOriginsOfExpr(te.alternate(), env);
+                for (String origin : new java.util.LinkedHashSet<>(alternate)) {
+                    int want = java.util.Collections.frequency(alternate, origin);
+                    int have = java.util.Collections.frequency(result, origin);
+                    for (int i = have; i < want; i++) result.add(origin);
+                }
+            } else if (expr instanceof CallExpr ce
+                && ce.callee() instanceof Identifier cid
+                && cid.name().equals("toByteString")
+                && ce.args().size() == 1) {
+                result.addAll(affineOriginsOfExpr(ce.args().get(0), env));
+            }
+            return result;
         }
     }
 

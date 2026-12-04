@@ -119,6 +119,7 @@ test {
     _ = @import("tests/r073_fixed_array_element_type.zig");
     _ = @import("tests/f110_affine_loop_consumption.zig");
     _ = @import("tests/f222_affine_if_else_arms.zig");
+    _ = @import("tests/f0129_affine_lineage.zig");
     _ = @import("tests/n109_affine_helper_consumption.zig");
     _ = @import("tests/n288_affine_property_helper_consumption.zig");
     _ = @import("tests/f265_substr_literal_start_bound.zig");

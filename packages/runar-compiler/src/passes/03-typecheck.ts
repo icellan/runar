@@ -903,11 +903,14 @@ class TypeChecker {
   private consumedValues: Set<string> = new Set();
 
   /**
-   * Maps a local variable name to the affine origin key it aliases.
+   * Maps a local variable name to the affine origin keys it aliases.
    * Populated when a `variable_decl` of an affine-typed identifier or
-   * property access is encountered.
+   * property access is encountered, and (F-0129) when any local's
+   * initializer carries affine origins: `const b: ByteString = sig`,
+   * `const s = c ? sig : sig2`, `const sigs = [sig, sig2]`. A key may
+   * repeat (an array literal naming one Sig twice).
    */
-  private affineAliases: Map<string, string> = new Map();
+  private affineAliases: Map<string, string[]> = new Map();
 
   /**
    * F-110: for every enclosing loop that may run two or more times, the env
@@ -1391,12 +1394,22 @@ class TypeChecker {
         // contract property), bind the local name to that origin so
         // a subsequent consume of either the local or the origin is
         // detected as a double-consume.
+        // F-0129: also when the local is NOT affine-typed but its
+        // initializer carries affine origins (an upcast to ByteString, a
+        // ternary, an array literal), so the lineage survives the binding.
         const declType = stmt.type ? typeNodeToTType(stmt.type) : initType;
-        if (AFFINE_TYPES.has(declType)) {
+        let origins = this.affineOriginsOfExpr(stmt.init, env);
+        if (origins.length === 0 && AFFINE_TYPES.has(declType)) {
           const origin = this.affineOriginOfExpr(stmt.init);
-          if (origin) {
-            this.affineAliases.set(stmt.name, origin);
-          }
+          if (origin) origins = [origin];
+        }
+        // A local with no origins shadows any alias of the same name for
+        // the rest of its scope; the enclosing scope's alias comes back
+        // when the scope ends (see withScopedAliases).
+        if (origins.length > 0) {
+          this.affineAliases.set(stmt.name, origins);
+        } else {
+          this.affineAliases.delete(stmt.name);
         }
         break;
       }
@@ -1431,13 +1444,13 @@ class TypeChecker {
         // consumed in either arm counts as consumed.
         const consumedBefore = new Set(this.consumedValues);
         env.pushScope();
-        this.checkStatements(stmt.then, env, stmt.sourceLocation);
+        this.withScopedAliases(() => this.checkStatements(stmt.then, env, stmt.sourceLocation));
         env.popScope();
         const consumedAfterThen = this.consumedValues;
         this.consumedValues = consumedBefore;
         if (stmt.else) {
           env.pushScope();
-          this.checkStatements(stmt.else, env, stmt.sourceLocation);
+          this.withScopedAliases(() => this.checkStatements(stmt.else!, env, stmt.sourceLocation));
           env.popScope();
         }
         for (const origin of consumedAfterThen) this.consumedValues.add(origin);
@@ -1448,6 +1461,7 @@ class TypeChecker {
         const loopScope = env.depth;
         const repeats = loopMayRunTwice(stmt);
         env.pushScope();
+        const aliasesBeforeLoop = new Map(this.affineAliases);
         // Check init
         this.checkStatement(stmt.init, env);
         // Check condition
@@ -1471,6 +1485,7 @@ class TypeChecker {
         if (repeats) this.repeatingLoopScopes.push(loopScope);
         this.checkStatements(stmt.body, env, stmt.sourceLocation);
         if (repeats) this.repeatingLoopScopes.pop();
+        this.affineAliases = aliasesBeforeLoop;
         env.popScope();
         break;
       }
@@ -2779,28 +2794,28 @@ class TypeChecker {
       if (paramIndex >= args.length) continue;
 
       const arg = args[paramIndex]!;
-      const argType = this.affineExprType(arg, env);
-      if (!argType || !AFFINE_TYPES.has(argType)) continue;
+      // F-0129: every affine origin the argument carries is consumed --
+      // each element of an array literal (`checkMultiSig([sig, sig], ..)`),
+      // an upcast alias, `toByteString(sig)`, either arm of a ternary.
+      for (const origin of this.affineOriginsOfExpr(arg, env)) {
+        // Render a short label for the diagnostic — local name,
+        // alias, or `this.<prop>` form. We print the source label
+        // (not the canonical origin) so the error message points
+        // back at the call-site expression.
+        const label = arg.kind === 'identifier' ? arg.name
+          : arg.kind === 'property_access' ? `this.${arg.property}`
+          : origin.startsWith('prop:') ? `this.${origin.slice('prop:'.length)}`
+          : origin;
 
-      const origin = this.affineOriginOfExpr(arg);
-      if (!origin) continue;
-
-      // Render a short label for the diagnostic — local name,
-      // alias, or `this.<prop>` form. We print the source label
-      // (not the canonical origin) so the error message points
-      // back at the call-site expression.
-      const label = arg.kind === 'identifier' ? arg.name
-        : arg.kind === 'property_access' ? `this.${arg.property}`
-        : origin;
-
-      if (this.consumedValues.has(origin) || this.consumedPerLoopIteration(origin, env)) {
-        this.errors.push(makeDiagnostic(
-          `affine value '${label}' has already been consumed`,
-          'error',
-          arg.sourceLocation,
-        ));
-      } else {
-        this.consumedValues.add(origin);
+        if (this.consumedValues.has(origin) || this.consumedPerLoopIteration(origin, env)) {
+          this.errors.push(makeDiagnostic(
+            `affine value '${label}' has already been consumed`,
+            'error',
+            arg.sourceLocation,
+          ));
+        } else {
+          this.consumedValues.add(origin);
+        }
       }
     }
 
@@ -2898,8 +2913,9 @@ class TypeChecker {
    */
   private affineOriginOfExpr(expr: Expression): string | undefined {
     if (expr.kind === 'identifier') {
-      const aliased = this.affineAliases.get(expr.name);
-      return aliased ?? expr.name;
+      // Reached only for an identifier with no recorded alias (F-0129:
+      // aliased identifiers resolve through affineOriginsOfExpr first).
+      return this.affineAliases.has(expr.name) ? undefined : expr.name;
     }
     if (expr.kind === 'property_access') {
       return `prop:${expr.property}`;
@@ -2908,18 +2924,61 @@ class TypeChecker {
   }
 
   /**
-   * Type-check helper: returns the inferred type of an expression
-   * for affine purposes, defaulting to env lookup for identifiers
-   * and the property-type map for `this.x`.
+   * F-0129: aliases follow lexical scope. Aliases recorded (or shadowed) by
+   * declarations inside a block are dropped when the block ends, so a
+   * same-named local in a sibling arm, or after the block, does not inherit
+   * them, and an enclosing alias is honoured again after an inner shadow.
    */
-  private affineExprType(expr: Expression, env: TypeEnv): TType | undefined {
-    if (expr.kind === 'identifier') {
-      return env.lookup(expr.name) ?? undefined;
+  private withScopedAliases(body: () => void): void {
+    const saved = new Map(this.affineAliases);
+    body();
+    this.affineAliases = saved;
+  }
+
+  /**
+   * F-0129: the affine origin keys an expression carries, one entry per
+   * affine value it can evaluate to (so a key may repeat):
+   *   - an aliased local: its recorded origins;
+   *   - an affine-typed identifier or property: its own origin;
+   *   - an array literal: its elements' origins, concatenated;
+   *   - a ternary: each origin at the larger of its counts in the two arms
+   *     (one arm runs, so `c ? sig : sig` carries `sig` once);
+   *   - `toByteString(x)`, an identity cast: x's origins.
+   * Anything else carries none.
+   */
+  private affineOriginsOfExpr(expr: Expression, env: TypeEnv): string[] {
+    switch (expr.kind) {
+      case 'identifier': {
+        // A copy: callers (the ternary case) append to the result.
+        const aliased = this.affineAliases.get(expr.name);
+        if (aliased) return [...aliased];
+        const t = env.lookup(expr.name);
+        return t && AFFINE_TYPES.has(t) ? [expr.name] : [];
+      }
+      case 'property_access': {
+        const t = this.propTypes.get(expr.property);
+        return t && AFFINE_TYPES.has(t) ? [`prop:${expr.property}`] : [];
+      }
+      case 'array_literal':
+        return expr.elements.flatMap(e => this.affineOriginsOfExpr(e, env));
+      case 'ternary_expr': {
+        const result = this.affineOriginsOfExpr(expr.consequent, env);
+        const alternate = this.affineOriginsOfExpr(expr.alternate, env);
+        for (const origin of new Set(alternate)) {
+          const extra = alternate.filter(o => o === origin).length
+            - result.filter(o => o === origin).length;
+          for (let i = 0; i < extra; i++) result.push(origin);
+        }
+        return result;
+      }
+      case 'call_expr':
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'toByteString' && expr.args.length === 1) {
+          return this.affineOriginsOfExpr(expr.args[0]!, env);
+        }
+        return [];
+      default:
+        return [];
     }
-    if (expr.kind === 'property_access') {
-      return this.propTypes.get(expr.property);
-    }
-    return undefined;
   }
 }
 

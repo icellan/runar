@@ -984,10 +984,14 @@ const TypeChecker = struct {
     /// Origin keys of affine values consumed in the current scope.
     /// 2026-04-30 audit finding F6.
     consumed_values: std.StringHashMapUnmanaged(bool),
-    /// Maps a local name to the canonical affine origin key it
+    /// Maps a local name to the canonical affine origin keys it
     /// aliases. Populated by `const_decl` / `let_decl` of an affine
-    /// type whose initializer is itself an affine origin.
-    affine_aliases: std.StringHashMapUnmanaged([]const u8),
+    /// type whose initializer is itself an affine origin, and (F-0129)
+    /// by any local whose initializer carries affine origins (an upcast
+    /// to ByteString, a ternary, an array literal). A key may repeat (an
+    /// array literal naming one Sig twice). The slices are owned (free
+    /// with `clearAffineAliases`); the keys inside them are borrowed.
+    affine_aliases: std.StringHashMapUnmanaged([]const []const u8),
     /// F-110: for every enclosing loop that may run two or more times, the
     /// env scope index its loop variable and body bindings live at (innermost
     /// last). A bounded loop is unrolled `count` times, so consuming an affine
@@ -1109,6 +1113,7 @@ const TypeChecker = struct {
         self.prop_leaf_types.deinit(self.allocator);
         self.prop_array_depths.deinit(self.allocator);
         self.consumed_values.deinit(self.allocator);
+        self.clearAffineAliases();
         self.affine_aliases.deinit(self.allocator);
         self.repeating_loop_scopes.deinit(self.allocator);
         var keys_it = self.prop_origin_keys.iterator();
@@ -1176,7 +1181,7 @@ const TypeChecker = struct {
         var env = try TypeEnv.init(self.allocator);
         defer env.deinit();
         self.consumed_values.clearRetainingCapacity();
-        self.affine_aliases.clearRetainingCapacity();
+        self.clearAffineAliases();
         self.stateful_ctx_params.clearRetainingCapacity();
         for (method.params) |param| {
             // N-453: the handle is not a value, so it is not bound: a bare
@@ -1436,7 +1441,7 @@ const TypeChecker = struct {
         defer env.deinit();
 
         self.consumed_values.clearRetainingCapacity();
-        self.affine_aliases.clearRetainingCapacity();
+        self.clearAffineAliases();
         self.stateful_ctx_params.clearRetainingCapacity();
 
         const ctor = self.contract.constructor;
@@ -1466,7 +1471,7 @@ const TypeChecker = struct {
         defer env.deinit();
 
         self.consumed_values.clearRetainingCapacity();
-        self.affine_aliases.clearRetainingCapacity();
+        self.clearAffineAliases();
         self.stateful_ctx_params.clearRetainingCapacity();
 
         for (method.params) |param| {
@@ -1695,7 +1700,7 @@ const TypeChecker = struct {
                     env.define(decl.name, init_type);
                     break :blk init_type;
                 };
-                self.recordAffineAlias(decl.name, decl.value, decl_type);
+                self.recordAffineAlias(decl.name, decl.value, decl_type, env);
             },
             .let_decl => |decl| {
                 if (decl.value) |val| {
@@ -1715,7 +1720,7 @@ const TypeChecker = struct {
                         env.define(decl.name, init_type);
                         break :blk init_type;
                     };
-                    self.recordAffineAlias(decl.name, val, decl_type);
+                    self.recordAffineAlias(decl.name, val, decl_type, env);
                 } else {
                     // N-325: N-323 only checked the initializer branch, so a
                     // declaration WITHOUT one (`var q runar.TTT`) still compiled.
@@ -1726,6 +1731,9 @@ const TypeChecker = struct {
                         }
                     }
                     env.define(decl.name, decl.type_info orelse .unknown);
+                    // F-0129: no initializer, no origins: shadows any alias
+                    // of the same name for the rest of its scope.
+                    self.removeAffineAlias(decl.name);
                 }
             },
             .assign => |assign| {
@@ -1813,22 +1821,33 @@ const TypeChecker = struct {
                     self.addError("out of memory tracking affine consumption", .{});
                     return;
                 };
+                // F-0129: aliases follow lexical scope; each arm's
+                // declarations are dropped when the arm ends.
+                var aliases_before = self.snapshotAffineAliases() orelse {
+                    consumed_before.deinit(self.allocator);
+                    return;
+                };
                 env.pushScope() catch {
                     consumed_before.deinit(self.allocator);
+                    freeAliasMap(self.allocator, &aliases_before);
                     return;
                 };
                 self.checkStatements(if_s.then_body, env);
                 env.popScope();
+                self.restoreAffineAliases(aliases_before);
                 var consumed_after_then = self.consumed_values;
                 self.consumed_values = consumed_before;
                 defer consumed_after_then.deinit(self.allocator);
                 if (if_s.else_body) |else_body| {
+                    var aliases_before_else = self.snapshotAffineAliases() orelse return;
                     env.pushScope() catch {
+                        freeAliasMap(self.allocator, &aliases_before_else);
                         self.addError("out of memory tracking affine consumption", .{});
                         return;
                     };
                     self.checkStatements(else_body, env);
                     env.popScope();
+                    self.restoreAffineAliases(aliases_before_else);
                 }
                 var it = consumed_after_then.keyIterator();
                 while (it.next()) |origin| {
@@ -1840,7 +1859,12 @@ const TypeChecker = struct {
             },
             .for_stmt => |for_s| {
                 const loop_scope = env.scopes.items.len;
-                env.pushScope() catch return;
+                // F-0129: aliases declared in the loop body end with it.
+                var aliases_before_loop = self.snapshotAffineAliases() orelse return;
+                env.pushScope() catch {
+                    freeAliasMap(self.allocator, &aliases_before_loop);
+                    return;
+                };
                 env.define(for_s.var_name, .bigint);
                 // N-061 / R-065: the update clause used to be skipped entirely
                 // here (and discarded outright by the parsers), so
@@ -1858,6 +1882,7 @@ const TypeChecker = struct {
                     self.repeating_loop_scopes.append(self.allocator, loop_scope) catch {
                         self.addError("out of memory tracking loop scopes", .{});
                         env.popScope();
+                        self.restoreAffineAliases(aliases_before_loop);
                         return;
                     };
                     pushed = true;
@@ -1865,6 +1890,7 @@ const TypeChecker = struct {
                 self.checkStatements(for_s.body, env);
                 if (pushed) _ = self.repeating_loop_scopes.pop();
                 env.popScope();
+                self.restoreAffineAliases(aliases_before_loop);
             },
             .expr_stmt => |expr| {
                 _ = self.inferExprType(expr.expr, env);
@@ -2662,11 +2688,20 @@ const TypeChecker = struct {
                         }
                     },
                     else => {
-                        // Non-literal array (e.g. an identifier
-                        // referring to an array param). Infer for
-                        // side-effects but cannot validate without
-                        // first-class array types. Future work.
-                        _ = self.inferExprType(arg, env);
+                        // Non-literal array (e.g. an identifier bound to
+                        // an array literal, which infers as `.unknown`
+                        // without first-class array types). F-0129: any
+                        // argument that infers to a known scalar type is
+                        // not an array at all and is refused here, as the
+                        // peer tiers refuse it, rather than reaching stack
+                        // lowering.
+                        const arg_type = self.inferExprType(arg, env);
+                        if (arg_type != .unknown) {
+                            self.addError(
+                                "argument {d} of checkMultiSig(): expected '{s}[]', got '{s}'",
+                                .{ i + 1, labels[i], types.runarTypeToString(arg_type) },
+                            );
+                        }
                     },
                 }
             }
@@ -2877,25 +2912,35 @@ const TypeChecker = struct {
             if (param_index >= args.len) continue;
 
             const arg = args[param_index];
-            const arg_type = self.affineExprType(arg, env) orelse continue;
-            if (!isAffineType(arg_type)) continue;
-
-            const origin = self.affineOriginOfExpr(arg) orelse continue;
-
-            // Diagnostic label (source-form) — derived inline from
-            // the arg shape so we don't have to allocate.
-            const consumed = (self.consumed_values.get(origin) orelse false) or
-                self.consumedPerLoopIteration(origin, env);
-            if (consumed) {
-                const at = argLoc(arg_locs, args, param_index);
-                switch (arg) {
-                    .identifier => |name| self.addErrorAt(at, "affine value '{s}' has already been consumed", .{name}),
-                    .property_access => |pa| self.addErrorAt(at, "affine value 'this.{s}' has already been consumed", .{pa.property}),
-                    else => self.addErrorAt(at, "affine value '{s}' has already been consumed", .{origin}),
+            // F-0129: every affine origin the argument carries is consumed
+            // -- each element of an array literal (`checkMultiSig([sig,
+            // sig], ..)`), an upcast alias, `toByteString(sig)`, either arm
+            // of a ternary.
+            var origins: std.ArrayListUnmanaged([]const u8) = .empty;
+            defer origins.deinit(self.allocator);
+            self.affineOriginsOfExpr(arg, env, &origins) catch {
+                self.addError("out of memory checking affine consumption in '{s}'", .{func_name});
+                return;
+            };
+            for (origins.items) |origin| {
+                // Diagnostic label (source-form) — derived inline from
+                // the arg shape so we don't have to allocate.
+                const consumed = (self.consumed_values.get(origin) orelse false) or
+                    self.consumedPerLoopIteration(origin, env);
+                if (consumed) {
+                    const at = argLoc(arg_locs, args, param_index);
+                    switch (arg) {
+                        .identifier => |name| self.addErrorAt(at, "affine value '{s}' has already been consumed", .{name}),
+                        .property_access => |pa| self.addErrorAt(at, "affine value 'this.{s}' has already been consumed", .{pa.property}),
+                        else => if (std.mem.startsWith(u8, origin, "prop:"))
+                            self.addErrorAt(at, "affine value 'this.{s}' has already been consumed", .{origin["prop:".len..]})
+                        else
+                            self.addErrorAt(at, "affine value '{s}' has already been consumed", .{origin}),
+                    }
+                    continue;
                 }
-                continue;
+                self.consumed_values.put(self.allocator, origin, true) catch {};
             }
-            self.consumed_values.put(self.allocator, origin, true) catch {};
         }
 
         // N-288: the call also consumes every property the method consumes.
@@ -2933,32 +2978,159 @@ const TypeChecker = struct {
     /// free the returned slice.
     fn affineOriginOfExpr(self: *TypeChecker, expr: Expression) ?[]const u8 {
         return switch (expr) {
-            .identifier => |name| blk: {
-                if (self.affine_aliases.get(name)) |aliased| break :blk aliased;
-                break :blk name;
-            },
+            // Reached only for an identifier with no recorded alias
+            // (F-0129: aliased identifiers resolve through
+            // affineOriginsOfExpr first).
+            .identifier => |name| if (self.affine_aliases.contains(name)) null else name,
             .property_access => |pa| self.prop_origin_keys.get(pa.property),
             else => null,
         };
     }
 
-    /// Look up the type of an expression for affine purposes.
-    fn affineExprType(self: *TypeChecker, expr: Expression, env: *TypeEnv) ?RunarType {
-        return switch (expr) {
-            .identifier => |name| env.lookup(name),
-            .property_access => |pa| self.prop_types.get(pa.property),
-            else => null,
-        };
+    /// F-0129: append to `out` the affine origin keys `expr` carries, one
+    /// entry per affine value it can evaluate to (so a key may repeat):
+    ///   - an aliased local: its recorded origins;
+    ///   - an affine-typed identifier or property: its own origin;
+    ///   - an array literal: its elements' origins, concatenated;
+    ///   - a ternary: each origin at the larger of its counts in the two
+    ///     arms (one arm runs, so `c ? sig : sig` carries `sig` once);
+    ///   - `toByteString(x)`, an identity cast: x's origins.
+    /// Anything else carries none. The keys are borrowed (AST names or
+    /// `prop_origin_keys` entries). Mirrors affineOriginsOfExpr in the TS
+    /// reference 03-typecheck.ts.
+    fn affineOriginsOfExpr(self: *TypeChecker, expr: Expression, env: *TypeEnv, out: *std.ArrayListUnmanaged([]const u8)) error{OutOfMemory}!void {
+        switch (expr) {
+            .identifier => |name| {
+                if (self.affine_aliases.get(name)) |aliased| {
+                    try out.appendSlice(self.allocator, aliased);
+                } else if (env.lookup(name)) |t| {
+                    if (isAffineType(t)) try out.append(self.allocator, name);
+                }
+            },
+            .property_access => |pa| {
+                const t = self.prop_types.get(pa.property) orelse return;
+                if (!isAffineType(t)) return;
+                const key = self.prop_origin_keys.get(pa.property) orelse return;
+                try out.append(self.allocator, key);
+            },
+            .array_literal => |elems| for (elems) |elem| try self.affineOriginsOfExpr(elem, env, out),
+            .ternary => |t| {
+                const base = out.items.len;
+                try self.affineOriginsOfExpr(t.then_expr, env, out);
+                var alternate: std.ArrayListUnmanaged([]const u8) = .empty;
+                defer alternate.deinit(self.allocator);
+                try self.affineOriginsOfExpr(t.else_expr, env, &alternate);
+                for (alternate.items, 0..) |origin, i| {
+                    // Visit each distinct origin once (its first occurrence).
+                    if (countOrigin(alternate.items[0..i], origin) > 0) continue;
+                    const want = countOrigin(alternate.items, origin);
+                    var have = countOrigin(out.items[base..], origin);
+                    while (have < want) : (have += 1) try out.append(self.allocator, origin);
+                }
+            },
+            .call => |c| {
+                if (std.mem.eql(u8, c.callee, "toByteString") and c.args.len == 1) {
+                    try self.affineOriginsOfExpr(c.args[0], env, out);
+                }
+            },
+            else => {},
+        }
     }
 
-    /// Helper used by const_decl / let_decl: when the new local is
-    /// affine-typed and its initializer has a traceable affine
-    /// origin, record the alias so consumption checks resolve back
-    /// to the origin.
-    fn recordAffineAlias(self: *TypeChecker, name: []const u8, init_expr: Expression, decl_type: RunarType) void {
-        if (!isAffineType(decl_type)) return;
-        const origin = self.affineOriginOfExpr(init_expr) orelse return;
-        self.affine_aliases.put(self.allocator, name, origin) catch {};
+    fn countOrigin(list: []const []const u8, origin: []const u8) usize {
+        var n: usize = 0;
+        for (list) |o| {
+            if (std.mem.eql(u8, o, origin)) n += 1;
+        }
+        return n;
+    }
+
+    /// Free every alias slice and empty the map (F-0129: the values are
+    /// owned).
+    fn clearAffineAliases(self: *TypeChecker) void {
+        var it = self.affine_aliases.valueIterator();
+        while (it.next()) |v| self.allocator.free(v.*);
+        self.affine_aliases.clearRetainingCapacity();
+    }
+
+    const AffineAliasMap = std.StringHashMapUnmanaged([]const []const u8);
+
+    /// Free every value of an alias map and the map itself.
+    fn freeAliasMap(allocator: Allocator, map: *AffineAliasMap) void {
+        var it = map.valueIterator();
+        while (it.next()) |v| allocator.free(v.*);
+        map.deinit(allocator);
+    }
+
+    /// F-0129: aliases follow lexical scope. A deep copy of the alias map
+    /// taken before a block is restored after it (`restoreAffineAliases`), so
+    /// a same-named local in a sibling arm, or after the block, does not
+    /// inherit an alias recorded inside it, and an enclosing alias is honoured
+    /// again after an inner shadow. The copy owns its own value slices. On
+    /// allocation failure the error is reported (the lineage would otherwise
+    /// be lost silently) and null is returned.
+    fn snapshotAffineAliases(self: *TypeChecker) ?AffineAliasMap {
+        var copy: AffineAliasMap = .empty;
+        var it = self.affine_aliases.iterator();
+        while (it.next()) |entry| {
+            const value = self.allocator.dupe([]const u8, entry.value_ptr.*) catch {
+                freeAliasMap(self.allocator, &copy);
+                self.addError("out of memory tracking affine aliases", .{});
+                return null;
+            };
+            copy.put(self.allocator, entry.key_ptr.*, value) catch {
+                self.allocator.free(value);
+                freeAliasMap(self.allocator, &copy);
+                self.addError("out of memory tracking affine aliases", .{});
+                return null;
+            };
+        }
+        return copy;
+    }
+
+    /// Replace the alias map with `saved` (taken by `snapshotAffineAliases`),
+    /// freeing the current one.
+    fn restoreAffineAliases(self: *TypeChecker, saved: AffineAliasMap) void {
+        freeAliasMap(self.allocator, &self.affine_aliases);
+        self.affine_aliases = saved;
+    }
+
+    /// Drop `name`'s alias, if any, freeing its value.
+    fn removeAffineAlias(self: *TypeChecker, name: []const u8) void {
+        if (self.affine_aliases.fetchRemove(name)) |kv| self.allocator.free(kv.value);
+    }
+
+    /// Helper used by const_decl / let_decl: when the new local's
+    /// initializer carries affine origins (F-0129: whatever the local's
+    /// declared type), or the local is affine-typed and its initializer
+    /// has a traceable origin, record the alias so consumption checks
+    /// resolve back to the origin.
+    fn recordAffineAlias(self: *TypeChecker, name: []const u8, init_expr: Expression, decl_type: RunarType, env: *TypeEnv) void {
+        var origins: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer origins.deinit(self.allocator);
+        self.affineOriginsOfExpr(init_expr, env, &origins) catch return self.aliasOutOfMemory();
+        if (origins.items.len == 0 and isAffineType(decl_type)) {
+            if (self.affineOriginOfExpr(init_expr)) |origin| {
+                origins.append(self.allocator, origin) catch return self.aliasOutOfMemory();
+            }
+        }
+        // A local with no origins shadows any alias of the same name for the
+        // rest of its scope; the enclosing scope's alias comes back when the
+        // scope ends (see snapshotAffineAliases).
+        if (origins.items.len == 0) return self.removeAffineAlias(name);
+        const owned = self.allocator.dupe([]const u8, origins.items) catch return self.aliasOutOfMemory();
+        const gop = self.affine_aliases.getOrPut(self.allocator, name) catch {
+            self.allocator.free(owned);
+            return self.aliasOutOfMemory();
+        };
+        if (gop.found_existing) self.allocator.free(gop.value_ptr.*);
+        gop.value_ptr.* = owned;
+    }
+
+    /// Losing an alias would silently lose lineage, so an allocation failure
+    /// while recording one is reported, not swallowed.
+    fn aliasOutOfMemory(self: *TypeChecker) void {
+        self.addError("out of memory tracking affine aliases", .{});
     }
 };
 
