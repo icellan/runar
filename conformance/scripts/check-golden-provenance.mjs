@@ -125,11 +125,17 @@ const GOLDEN_MATCHERS = [
   // from the TS reference's `executeStrict` and then requires all other
   // built per-tier drivers to reproduce them byte-for-byte, so a silent
   // hand-edit here is exactly the issue-#122 risk: nothing but the TS
-  // reference's own (possibly buggy) output would ever check it. Scoped
-  // to `expected-strict/` only — the lenient `expected/` and
-  // `expected-real-crypto/` families are a separate registration should a
-  // future change need to move them.
-  (p) => /^conformance\/anf-interpreter\/expected-strict\/[^/]+\.json$/.test(p),
+  // reference's own (possibly buggy) output would ever check it.
+  // F-0124: widened from `expected-strict/` alone to EVERY `expected*/`
+  // family. The lenient `expected/` goldens and the `expected-real-crypto/`
+  // goldens are stamped by the same TS reference interpreter and replayed by
+  // every per-tier driver, and the wire-format gate already counts
+  // `conformance/anf-interpreter/expected*/*.json` as a strong byte-artifact
+  // pin; leaving them unregistered let a PR rewrite them with no provenance
+  // entry at all. The `inputs/`, `programs/` and `drivers/` beside them are
+  // inputs and code, not goldens, and stay excluded.
+  // tests/golden-provenance-gate-covers-anf-interpreter.test.ts pins this.
+  (p) => /^conformance\/anf-interpreter\/expected[^/]*\/[^/]+\.json$/.test(p),
   // Cross-SDK CALL vectors and their compiler pins (N-038, registered per the
   // README's "Introducing a NEW golden family" procedure, user decision R68).
   // `sdk-call/generate.ts` stamps the vector (`<name>.json`) from the TS SDK and

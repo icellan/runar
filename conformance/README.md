@@ -575,7 +575,7 @@ Goldens are **self-produced** by the very implementation under test — `pnpm ru
 - `conformance/sdk-vertical/artifacts/*.json` (the compiled artifacts those cases splice; `constructorSlots[].byteOffset` and `codeSeparatorIndices` live here)
 - `conformance/analyzer/**/expected-analyzer-report.json`
 - `conformance/source-map/**/expected-source-map.json`
-- `conformance/anf-interpreter/expected-strict/*.json` (strict-mode ANF-interpreter execution goldens, registered F-164 round 2)
+- `conformance/anf-interpreter/expected*/*.json` (ANF-interpreter execution goldens: `expected-strict/` registered F-164 round 2; `expected/` and `expected-real-crypto/` registered F-0124)
 - `conformance/sdk-call/*.{json,hex}` (cross-SDK call vectors and the compiler pins they are derived from, registered N-038; the `.runar.ts` contract source beside them is input and not guarded)
 - `conformance/script-size-baseline.json`
 - `packages/decompiler/coverage-baseline.json`
