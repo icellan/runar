@@ -1104,3 +1104,44 @@ pub const InitSurvives = struct {
 		t.Errorf("expected initializer BigIntLiteral(99), got %v", loProp.Initializer)
 	}
 }
+
+// F-0132: a stateful field with no default that a method writes only by index
+// (`self.vals[1] = v`, `self.grid[0][1] += v`) is state, not readonly. Before
+// the fix the walk only recognised a bare `self.<prop>` target. A field that is
+// only read, even inside another write's index (`self.other[self.ro[0]]`),
+// stays readonly. The program as a whole is refused later (a FixedArray
+// constructor parameter); this pins only the parser's flag.
+func TestParseZig_IndexedWriteIsMutable_F0132(t *testing.T) {
+	source := []byte(`const runar = @import("runar");
+
+pub const Arr = struct {
+    pub const Contract = runar.StatefulSmartContract;
+
+    vals: [3]i64,
+    grid: [2][2]i64,
+    other: [2]i64,
+    ro: [2]i64,
+
+    pub fn init(vals: [3]i64, grid: [2][2]i64, other: [2]i64, ro: [2]i64) Arr {
+        return .{ .vals = vals, .grid = grid, .other = other, .ro = ro };
+    }
+
+    pub fn set(self: *Arr, v: i64) void {
+        self.vals[1] = v;
+        self.grid[0][1] += v;
+        self.other[self.ro[0]] = v;
+        runar.assert(self.ro[1] == 0);
+    }
+};
+`)
+	result := ParseSource(source, "Arr.runar.zig")
+	if result.Contract == nil {
+		t.Fatalf("expected contract, got nil (errors: %v)", result.ErrorStrings())
+	}
+	want := map[string]bool{"vals": false, "grid": false, "other": false, "ro": true}
+	for _, p := range result.Contract.Properties {
+		if w, ok := want[p.Name]; ok && p.Readonly != w {
+			t.Errorf("property %s: readonly = %v, want %v", p.Name, p.Readonly, w)
+		}
+	}
+}

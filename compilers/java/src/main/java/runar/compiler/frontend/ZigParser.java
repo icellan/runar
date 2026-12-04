@@ -1898,9 +1898,22 @@ public final class ZigParser {
         for (Statement s : body) collectMutatedInStmt(s, out);
     }
 
+    /**
+     * The property an assignment target writes: {@code self.p} and also an
+     * indexed write into it, {@code self.p[i]} or {@code self.p[i][j]}
+     * (F-0132). Only the indexed object is followed; a property read inside
+     * an index expression is not a write. Null when the target is no property.
+     */
+    private static String writtenProperty(Expression target) {
+        Expression node = target;
+        while (node instanceof IndexAccessExpr ia) node = ia.object();
+        return node instanceof PropertyAccessExpr pa ? pa.property() : null;
+    }
+
     private static void collectMutatedInStmt(Statement s, Set<String> out) {
         if (s instanceof AssignmentStatement as) {
-            if (as.target() instanceof PropertyAccessExpr pa) out.add(pa.property());
+            String written = writtenProperty(as.target());
+            if (written != null) out.add(written);
             collectMutatedInExpr(as.target(), out);
             collectMutatedInExpr(as.value(), out);
         } else if (s instanceof VariableDeclStatement vds) {

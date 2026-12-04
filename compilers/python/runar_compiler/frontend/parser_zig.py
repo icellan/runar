@@ -1853,10 +1853,24 @@ def _collect_mutated_properties(body, out):
         _collect_mutated_in_stmt(stmt, out)
 
 
+def _written_property(target):
+    """The property an assignment target writes: ``self.p`` and also an
+    indexed write into it, ``self.p[i]`` or ``self.p[i][j]`` (F-0132). Only
+    the indexed object is followed; a property read inside an index
+    expression is not a write. None when the target is no property."""
+    node = target
+    while isinstance(node, IndexAccessExpr):
+        node = node.object
+    if isinstance(node, PropertyAccessExpr):
+        return node.property
+    return None
+
+
 def _collect_mutated_in_stmt(stmt, out):
     if isinstance(stmt, AssignmentStmt):
-        if isinstance(stmt.target, PropertyAccessExpr):
-            out.add(stmt.target.property)
+        written = _written_property(stmt.target)
+        if written is not None:
+            out.add(written)
         _collect_mutated_in_expr(stmt.target, out)
         _collect_mutated_in_expr(stmt.value, out)
     elif isinstance(stmt, VariableDeclStmt):

@@ -2506,3 +2506,47 @@ fn loopStartLiteral(expr: types.Expression) ?i64 {
         else => null,
     };
 }
+
+// F-0132: a stateful field with no default that a method writes only by index
+// is state, not readonly. A single index (`self.vals[1] = v`) was already
+// recognised here; a nested one (`self.grid[0][1] += v`) was not, because the
+// assignment's flat target name is "unknown" for it. A field that is only
+// read, even inside another write's index (`self.other[self.ro[0]]`), stays
+// readonly. The program as a whole is refused later (a FixedArray constructor
+// parameter); this pins only the parser's flag.
+test "F-0132 indexed writes make a FixedArray field mutable" {
+    const source =
+        \\const runar = @import("runar");
+        \\pub const Arr = struct {
+        \\    pub const Contract = runar.StatefulSmartContract;
+        \\    vals: [3]i64,
+        \\    grid: [2][2]i64,
+        \\    other: [2]i64,
+        \\    ro: [2]i64,
+        \\    pub fn init(vals: [3]i64, grid: [2][2]i64, other: [2]i64, ro: [2]i64) Arr {
+        \\        return .{ .vals = vals, .grid = grid, .other = other, .ro = ro };
+        \\    }
+        \\    pub fn set(self: *Arr, v: i64) void {
+        \\        self.vals[1] = v;
+        \\        self.grid[0][1] += v;
+        \\        self.other[self.ro[0]] = v;
+        \\        runar.assert(self.ro[1] == 0);
+        \\    }
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = parseZig(arena.allocator(), source, "Arr.runar.zig");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    const c = r.contract.?;
+    try std.testing.expectEqual(@as(usize, 4), c.properties.len);
+    try std.testing.expectEqualStrings("vals", c.properties[0].name);
+    try std.testing.expect(!c.properties[0].readonly);
+    try std.testing.expectEqualStrings("grid", c.properties[1].name);
+    try std.testing.expect(!c.properties[1].readonly);
+    try std.testing.expectEqualStrings("other", c.properties[2].name);
+    try std.testing.expect(!c.properties[2].readonly);
+    try std.testing.expectEqualStrings("ro", c.properties[3].name);
+    try std.testing.expect(c.properties[3].readonly);
+}

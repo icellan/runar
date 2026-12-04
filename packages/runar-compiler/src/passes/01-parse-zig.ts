@@ -1393,7 +1393,13 @@ class ZigParser extends ParserCore<ZigToken> {
       if (!node || typeof node !== 'object') return false;
       const obj = node as Record<string, unknown>;
       if (obj.kind === 'assignment') {
-        const target = obj.target as Record<string, unknown> | undefined;
+        let target = obj.target as Record<string, unknown> | undefined;
+        // F-0132: an indexed write `self.p[i] = v` (or `self.p[i][j]`) writes
+        // `p`. Follow the indexed object, never the index: a property read
+        // inside an index expression is not a write.
+        while (target && target.kind === 'index_access') {
+          target = target.object as Record<string, unknown> | undefined;
+        }
         if (target) {
           // Check member_access: this.<propName>
           if (target.kind === 'member_access') {

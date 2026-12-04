@@ -1991,12 +1991,21 @@ module RunarCompiler
         (body || []).each { |stmt| _collect_mutated_in_stmt(stmt, out) }
       end
 
+      # The property an assignment target writes: `self.p` and also an
+      # indexed write into it, `self.p[i]` or `self.p[i][j]` (F-0132). Only
+      # the indexed object is followed; a property read inside an index
+      # expression is not a write. nil when the target is no property.
+      def _written_property(target)
+        node = target
+        node = node.object while node.is_a?(IndexAccessExpr)
+        node.is_a?(PropertyAccessExpr) ? node.property : nil
+      end
+
       def _collect_mutated_in_stmt(stmt, out)
         case stmt
         when AssignmentStmt
-          if stmt.target.is_a?(PropertyAccessExpr)
-            out.add(stmt.target.property)
-          end
+          written = _written_property(stmt.target)
+          out.add(written) if written
           _collect_mutated_in_expr(stmt.target, out)
           _collect_mutated_in_expr(stmt.value, out)
         when VariableDeclStmt
