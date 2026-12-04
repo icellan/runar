@@ -701,6 +701,8 @@ The golden-provenance gate above asks *"you changed a golden — prove the new b
 changed ∩ wire-format paths ≠ ∅   ∧   changed ∩ STRONG pin paths = ∅   ⇒   CI fails
 ```
 
+The rule is applied **per wire family**: every family that moved needs a strong pin from the globs `WIRE_FAMILY_PIN_GLOBS` (in `scripts/wire-format-pr-audit.ts`) declares for *that* family, with the reason. A strong pin of an unrelated family does not count — a compiler golden says nothing about a hand-rolled BIP-143 serializer — and a family with no declared mapping (today `sdk-transaction-assembly`) fails closed until one is added (F-0125). A real-crypto witness counts only for the witness kinds `WITNESS_KIND_REQUIREMENTS` allows (a `stateless-signed` witness runs no SDK, a `precompiled-hex` one runs neither compiler nor SDK), and a witness whose content the gate cannot read counts for no family.
+
 **Why "strong" (2026-08-06).** The rule used to accept *any* pin, weak ones included, and only print a `⚠` when every pin was weak. Replaying the literal changed set of `bd7ec284` — the incident commit this whole section exists for — through the gate exited **0**: that commit co-added `packages/runar-sdk/src/__tests__/encode-push-data-minimaldata.test.ts`, whose name matches the `*minimaldata*` tier-local pin glob, and one weak pin was enough. A round-trip-class test added in the *same* commit as the encoder it exercises is not independent evidence of anything — it is the encoder graded against its own inverse, and it asserted the wrong framing as correct. The weak-pin allowance had been granted because `conformance/sdk-vertical/**` did not exist yet; it does now (39 cases × 7 tiers of absolute compiler↔SDK pins), so a strong pin is available to every wire-format change. `conformance/scripts/__tests__/wire-format-pr-audit.test.ts` carries the replay as a named regression (`bd7ec284 (the incident this gate exists for)`).
 
 **Before you push a change to any wire-format path, do one of these:**
@@ -722,14 +724,16 @@ changed ∩ wire-format paths ≠ ∅   ∧   changed ∩ STRONG pin paths = ∅
 
    Entries are **per exact path** (no globs) and every field is required. `expires` is capped at **180 days** after `date` and is a **hard failure** once passed — a wire waiver is always temporary. `sha256` **content-pins** the exact reviewed version of the file (same mechanism as `golden-provenance-allowlist.json`), so an exception granted for a comment-only touch cannot silently cover the *next* change to the same file; a stale pin is printed as `NOT applied` and the gate fails. Every applied exception is **printed on every run**, and the *entry count is asserted to be zero* by the gate's own test suite — adding one means editing that assertion in the same PR, in the open.
 
-**Which paths count as wire format.** The authoritative list is `WIRE_FORMAT_RULES` in [`scripts/wire-format-pr-audit.ts`](scripts/wire-format-pr-audit.ts) — it is **not duplicated here**, so it cannot drift out of sync. Nine families:
+**Which paths count as wire format.** The authoritative list is `WIRE_FORMAT_RULES` in [`scripts/wire-format-pr-audit.ts`](scripts/wire-format-pr-audit.ts) — it is **not duplicated here**, so it cannot drift out of sync. Eleven families:
 
 | Family | What it frames |
 |---|---|
 | `sdk-state-serialization` | State-section framing written into the deployed locking script, + `STATE_FIELD_WIDTHS` (the one width/encoding table the compiler *and* the SDK read) |
-| `push-data-encoding` | Push-data / MINIMALDATA opcode selection (`encodeArg`, `encodePushData`) |
+| `push-data-encoding` | Push-data / MINIMALDATA opcode selection in the seven SDKs (`encodeArg`, `encodePushData`) |
+| `compiler-push-encoding` | The compiler's push-data / MINIMALDATA selection (`push-encoding.ts`) |
 | `constructor-slot-splicing` | Constructor-arg splicing at `constructorSlots` offsets |
-| `codeseparator-emit-and-artifact` | `OP_CODESEPARATOR` emission + the artifact fields (and JSON schema) SDKs read |
+| `codeseparator-emit-and-artifact` | `OP_CODESEPARATOR` emission + the artifact fields (and JSON schema) the compiler writes |
+| `sdk-artifact-readers` | The six non-TS SDKs' readers of those artifact fields |
 | `sighash-scriptcode` | BIP-143 scriptCode built from the codeSeparator offsets |
 | `bip143-sighash-preimage` | Hand-rolled BIP-143 signing-preimage serialization (Rust/Python/Ruby/Java) |
 | `state-framing-stack-lower` | `OP_RETURN` / P2PKH output framing + `addOutput` ordering — emitted by **anf-lower** as well as stack-lower |

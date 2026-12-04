@@ -18,6 +18,12 @@
 //
 //     changed ∩ WIRE_FORMAT_GLOBS ≠ ∅   ∧   changed ∩ STRONG_PIN_GLOBS = ∅  ⇒  FAIL
 //
+// applied PER WIRE FAMILY (F-0125): each family that moved needs a strong pin
+// from the globs WIRE_FAMILY_PIN_GLOBS declares for THAT family. One strong pin
+// of an unrelated family is not evidence (a compiler golden says nothing about
+// a hand-rolled BIP-143 serializer), and a family with no declared mapping
+// fails closed.
+//
 // The STRONG qualifier is load-bearing, and was added on 2026-08-06 after the
 // gate was replayed against the literal changed set of `bd7ec284` — the very
 // commit it was built to catch — and exited 0. That commit CO-ADDED
@@ -44,6 +50,17 @@
 // This is deliberately a *process* gate, not a correctness proof. It cannot tell
 // a right encoding from a wrong one. It only refuses to let a wire change ship
 // with no evidence that anyone looked at the resulting bytes.
+//
+// Stated limits of the per-family rule (F-0125):
+//   * it maps by FAMILY, not by tier and not by causation: a pin counts when
+//     it executes the family's code in SOME tier (the witnesses are TS-only),
+//     and nothing checks that the pin moved because of THIS change;
+//   * it maps by FILE: the Zig BIP-143 signing serializer `computeBip143Sighash`
+//     lives in `sdk_contract.zig`, globbed under `constructor-slot-splicing`. No
+//     pin executes it, and an sdk-output locking hex satisfies that family, so
+//     a Zig signing-preimage change still passes on a deploy-time pin;
+//   * the mapping is a judgement derived from what each pin's generator or
+//     runner executes; the reason for each edge is next to it.
 //
 // What a pin is NOT (2026-08 adversarial audit of this gate — every one of these
 // was executed against the CLI and got a clean exit 0):
@@ -81,7 +98,8 @@
 //       Read a newline-delimited changed set (CI can feed it directly).
 //   Flags: --root <dir>, --json, --warn-only (report but exit 0).
 //
-// Exit code: 0 = satisfied (or warn-only); 1 = wire change with no pin; 2 =
+// Exit code: 0 = satisfied (or warn-only); 1 = a wire family changed with no
+// moved strong pin that evidences it (or a malformed exception entry); 2 =
 // usage / internal error.
 // -----------------------------------------------------------------------------
 
@@ -126,7 +144,7 @@ export const WIRE_FORMAT_RULES: readonly WireFormatRule[] = [
   },
   {
     family: 'push-data-encoding',
-    what: 'push-data / MINIMALDATA opcode selection (encodeArg, encodePushData) — 7 SDKs + compiler',
+    what: 'push-data / MINIMALDATA opcode selection (encodeArg, encodePushData) — 7 SDKs',
     globs: [
       'packages/runar-sdk/src/script-utils.ts',
       'packages/runar-go/sdk_script_utils.go',
@@ -135,8 +153,15 @@ export const WIRE_FORMAT_RULES: readonly WireFormatRule[] = [
       'packages/runar-zig/src/sdk_script_utils.zig',
       'packages/runar-rb/lib/runar/sdk/script_utils.rb',
       'packages/runar-java/src/main/java/runar/lang/sdk/ScriptUtils.java',
-      'packages/runar-compiler/src/passes/push-encoding.ts',
     ],
+  },
+  {
+    // Split from push-data-encoding (F-0125): the compiler's encoder writes
+    // into the compiler goldens, the SDK encoders above never do (no compiler
+    // calls them), so the two halves are evidenced by different pins.
+    family: 'compiler-push-encoding',
+    what: 'push-data / MINIMALDATA opcode selection in the compiler (every literal push it emits)',
+    globs: ['packages/runar-compiler/src/passes/push-encoding.ts'],
   },
   {
     family: 'constructor-slot-splicing',
@@ -155,7 +180,7 @@ export const WIRE_FORMAT_RULES: readonly WireFormatRule[] = [
   },
   {
     family: 'codeseparator-emit-and-artifact',
-    what: 'OP_CODESEPARATOR emission + the artifact fields (constructorSlots, codeSeparatorIndex/Indices) SDKs read',
+    what: 'OP_CODESEPARATOR emission + the artifact fields (constructorSlots, codeSeparatorIndex/Indices) the compiler writes and the shared schema types',
     globs: [
       'packages/runar-compiler/src/passes/06-emit.ts',
       'packages/runar-compiler/src/artifact/assembler.ts',
@@ -172,6 +197,15 @@ export const WIRE_FORMAT_RULES: readonly WireFormatRule[] = [
       'compilers/zig/src/codegen/emit.zig',
       'compilers/ruby/lib/runar_compiler/codegen/emit.rb',
       'compilers/java/src/main/java/runar/compiler/passes/Emit.java',
+    ],
+  },
+  {
+    // Split from codeseparator-emit-and-artifact (F-0125): these SDK readers
+    // parse the artifact fields the compiler emits, but no compiler output can
+    // move because of them, so a compiler golden is not evidence for them.
+    family: 'sdk-artifact-readers',
+    what: 'SDK-side readers of the artifact fields (constructorSlots, codeSeparatorIndex/Indices) — 6 SDKs; TS reads runar-ir-schema',
+    globs: [
       'packages/runar-go/sdk_types.go',
       'packages/runar-rs/src/sdk/types.rs',
       'packages/runar-py/runar/sdk/types.py',
@@ -311,7 +345,7 @@ export const WIRE_FORMAT_ANCHORS: readonly WireFormatAnchor[] = [
 export const WIRE_FORMAT_GLOBS: readonly string[] = WIRE_FORMAT_RULES.flatMap((r) => r.globs);
 
 // --- Pin paths --------------------------------------------------------------
-// A diff to any of these satisfies the rule. Two classes, and the distinction is
+// Two classes, and the distinction is
 // the file's CONTENT, not its directory (gate audit P0-3d — a plain
 // `path.startsWith('conformance/')` used to promote any file under conformance/,
 // including a brand-new markdown note, to "cross-component byte evidence"):
@@ -319,7 +353,9 @@ export const WIRE_FORMAT_GLOBS: readonly string[] = WIRE_FORMAT_RULES.flatMap((r
 //   * byte-artifact pins — the file's content IS the wire bytes (or a byte-level
 //     assertion about them): compiler goldens, cross-SDK locking hex, the
 //     compiler↔SDK vertical pins, the cross-tier ANF-interpreter expectations,
-//     the BIP-143 fixture, and the real-crypto witnesses.
+//     the BIP-143 fixture, and the real-crypto witnesses. A moved one satisfies
+//     the rule only for the wire families WIRE_FAMILY_PIN_GLOBS maps it to
+//     (F-0125), and a witness only for the kinds WITNESS_KIND_REQUIREMENTS allows.
 //   * weak pins — evidence ABOUT bytes rather than the bytes themselves: the
 //     named tier-local MINIMALDATA / state-framing / codesep / constructor-slot
 //     tests, and the construct ledger. They are reported as moved evidence but
@@ -425,6 +461,222 @@ export function pinKindOf(path: string): PinKind | null {
 /** Pins whose content IS the wire bytes, rather than a claim about them. */
 function isStrongPin(path: string): boolean {
   return pinKindOf(path) === 'byte-artifact';
+}
+
+// --- Which strong pins can evidence which wire family (F-0125) --------------
+// A strong pin only counts for the wire families whose bytes it actually
+// carries. The rule used to be "any strong pin satisfies every wire hit", so a
+// hand-rolled BIP-143 serializer change shipped next to an unrelated compiler
+// golden passed: a compiler golden comes out of a pipeline that never runs the
+// BIP-143 signer. Each entry names the BYTE_ARTIFACT_PIN_GLOBS whose bytes are
+// produced by (or replayed through) code of that family, with the reason.
+//
+// Granularity is the FAMILY, not the tier: a pin counts when it executes code
+// of the family in SOME tier. The real-crypto witnesses run the TypeScript SDK
+// only, yet count for seven-SDK families; sdk-output embeds TS-compiled
+// artifacts, yet counts for the seven-compiler lowering family.
+//
+// Real-crypto witnesses additionally count only for the witness KINDS that
+// execute the family's code (WITNESS_KIND_REQUIREMENTS), and a witness whose
+// content the gate cannot read counts for no family at all.
+//
+// A wire family with NO entry fails closed: the gate names it and tells the
+// editor to add a mapping here. It never falls back to "any strong pin".
+// `sdk-transaction-assembly` is deliberately unmapped: no strong pin exercises
+// TransactionBuilder.java, sdk_call.zig or multi-contract.ts today (no
+// conformance generator or runner calls them), so its changes need a new pin
+// family or a reviewed exception.
+//
+// Known residual (file-level granularity): the Zig tier's BIP-143 signing
+// serializer, `computeBip143Sighash`, lives in `sdk_contract.zig`, which is
+// globbed under `constructor-slot-splicing`. No pin executes it
+// (`sdk_bip143_interop_test.zig` imports sdk_oppushtx / sdk_envelope /
+// sdk_signer, not sdk_contract), and an sdk-output locking hex satisfies that
+// family, so a Zig signing-preimage change still passes on a deploy-time pin.
+
+const COMPILER_GOLDEN_PINS = [
+  'conformance/tests/**/expected-*.json',
+  'conformance/tests/**/expected-script.hex',
+] as const;
+const SDK_OUTPUT_PINS = ['conformance/sdk-output/tests/*/expected-*.hex'] as const;
+const SDK_VERTICAL_PINS = [
+  'conformance/sdk-vertical/cases/*/expected-*.hex',
+  'conformance/sdk-vertical/cases/*/expected-*.json',
+  'conformance/sdk-vertical/artifacts/*.json',
+] as const;
+const ANF_INTERPRETER_PINS = ['conformance/anf-interpreter/expected*/*.json'] as const;
+const BIP143_FIXTURE_PINS = ['conformance/sdk-bip143/fixtures.json'] as const;
+const REAL_CRYPTO_WITNESS_PINS = ['conformance/witnesses/real-crypto/*.json'] as const;
+
+export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> = {
+  // The state section is part of the deployed locking script: sdk-output pins
+  // it across the seven SDKs (the C2 state family, per sdk-vertical/README.md
+  // "Scope boundaries"); sdk-vertical's expected-locking.hex carries the
+  // stateful rows' initial state tail as all seven tiers write it; a stateful
+  // witness deploys, spends on the real engine and reads back expectedState. A
+  // compiler golden does NOT count: #110 changed the SDK serializers and no
+  // compiler output could move.
+  'sdk-state-serialization': [...SDK_OUTPUT_PINS, ...SDK_VERTICAL_PINS, ...REAL_CRYPTO_WITNESS_PINS],
+  // The SDK encoders write constructor args and state into the deployed
+  // script: sdk-output and sdk-vertical (SPEC/SEMANTIC layers over the value
+  // class matrix) pin those bytes; a stateful witness deploys through the SDK.
+  // A compiler golden does NOT count: no compiler calls the SDK encoders.
+  'push-data-encoding': [...SDK_OUTPUT_PINS, ...SDK_VERTICAL_PINS, ...REAL_CRYPTO_WITNESS_PINS],
+  // The compiler encoder writes every literal push into the compiled script:
+  // the goldens, the TS-compiled artifacts inside sdk-output / sdk-vertical, and
+  // the script a stateful or stateless-signed witness compiles and runs.
+  'compiler-push-encoding': [
+    ...COMPILER_GOLDEN_PINS,
+    ...SDK_OUTPUT_PINS,
+    ...SDK_VERTICAL_PINS,
+    ...REAL_CRYPTO_WITNESS_PINS,
+  ],
+  // Splicing happens at deploy time in the SDK: sdk-vertical is the C3 pin for
+  // it, sdk-output is the spliced locking script, a stateful witness deploys
+  // through RunarContract.
+  'constructor-slot-splicing': [...SDK_OUTPUT_PINS, ...SDK_VERTICAL_PINS, ...REAL_CRYPTO_WITNESS_PINS],
+  // Emit moves the compiler goldens; sdk-vertical is the C4 pin (codesep
+  // indices vs the real opcode walk, plus the compiled artifacts); sdk-output
+  // embeds compiled artifacts and splices at their constructorSlots; a stateful
+  // witness signs across the real OP_CODESEPARATOR on the real engine.
+  'codeseparator-emit-and-artifact': [
+    ...COMPILER_GOLDEN_PINS,
+    ...SDK_VERTICAL_PINS,
+    ...SDK_OUTPUT_PINS,
+    ...REAL_CRYPTO_WITNESS_PINS,
+  ],
+  // Every SDK driver in sdk-output and sdk-vertical parses the artifact before
+  // it can produce a locking script or a readback verdict. Compiler goldens do
+  // NOT count (no compiler output moves because an SDK reader changed), and
+  // neither do the witnesses: they run the TS SDK, which reads the artifact
+  // through runar-ir-schema, not through any file of this family.
+  'sdk-artifact-readers': [...SDK_OUTPUT_PINS, ...SDK_VERTICAL_PINS],
+  // The OP_PUSH_TX scriptCode is checked by sdk-vertical D5/X1/X2 (baked index,
+  // TS getSubscriptForSigning, a real reseal spend) and by every stateful
+  // witness (real checkPreimage). The BIP-143 fixture IS included, on purpose:
+  // the interop tests replay it through the oppushtx modules of six tiers
+  // (bip143_interop.rs `compute_op_push_tx_with_code_sep_sighash`,
+  // test_bip143_interop.py `compute_op_push_tx`, Bip143InteropTest.java
+  // `OpPushTx.preimage`, sdk_bip143_interop_test.go `ComputeOpPushTxWithSigHash`,
+  // Zig via sdk_oppushtx.zig), so it is the only byte pin that executes the
+  // non-TS files of this family. Limit: those replays pass codeSepIndex -1 /
+  // the whole prevScript, so a BF move does not exercise the codeSeparator CUT
+  // itself — only the preimage serialization around it.
+  'sighash-scriptcode': [...SDK_VERTICAL_PINS, ...REAL_CRYPTO_WITNESS_PINS, ...BIP143_FIXTURE_PINS],
+  // Only the cross-tier BIP-143 fixture is recomputed by the hand-rolled
+  // Rust/Python/Ruby/Java serializers this family globs. The witnesses are
+  // TS-only (TS delegates BIP-143 to @bsv/sdk), so they never run these files.
+  'bip143-sighash-preimage': [...BIP143_FIXTURE_PINS],
+  // anf-lower + stack-lower output IS the compiler golden; sdk-output and
+  // sdk-vertical embed TS-compiled artifacts; a witness compiles the script and
+  // runs it on the real engine. The anf-interpreter expectations do NOT count:
+  // they carry post-state values and output sequences, not script bytes, so no
+  // lowering change can move them (their `programs/` also hold .runar.ts
+  // sources that cross-interpreter.test.ts compiles, but the compiled script is
+  // not what the expectation files pin).
+  'state-framing-stack-lower': [
+    ...COMPILER_GOLDEN_PINS,
+    ...SDK_OUTPUT_PINS,
+    ...SDK_VERTICAL_PINS,
+    ...REAL_CRYPTO_WITNESS_PINS,
+  ],
+  // The cross-tier ANF-interpreter expectations are replayed by all seven SDK
+  // interpreters; a stateful witness's expectedState is the TS interpreter's
+  // post-state, confirmed by the real engine.
+  'sdk-anf-interpreter': [...ANF_INTERPRETER_PINS, ...REAL_CRYPTO_WITNESS_PINS],
+};
+
+export interface WitnessKindRequirement {
+  /** Witness `kind` values that execute this family's code. */
+  readonly kinds: readonly string[];
+  /** The witness must also carry at least one spend with `expectedState`. */
+  readonly needsExpectedState: boolean;
+}
+
+/**
+ * Which real-crypto witnesses can evidence each family that lists
+ * REAL_CRYPTO_WITNESS_PINS (F-0125 review). A family that lists the witness
+ * glob but has no entry here accepts no witness (fail closed).
+ *   * `stateful` — deploy → call through the TS SDK (RunarContract) with a
+ *     real checkPreimage continuation, on @bsv/sdk's Spend.
+ *   * `stateless-signed` — the TS compiler bakes the constructor args and the
+ *     script runs on Spend; no SDK deploy, no OP_PUSH_TX, no interpreter state.
+ *   * `precompiled-hex` — runs a committed hex as-is; executes neither the
+ *     compiler nor the SDK, so it is never evidence for these families.
+ */
+export const WITNESS_KIND_REQUIREMENTS: Readonly<Record<string, WitnessKindRequirement>> = {
+  'sdk-state-serialization': { kinds: ['stateful'], needsExpectedState: false },
+  'push-data-encoding': { kinds: ['stateful'], needsExpectedState: false },
+  'compiler-push-encoding': { kinds: ['stateful', 'stateless-signed'], needsExpectedState: false },
+  'constructor-slot-splicing': { kinds: ['stateful'], needsExpectedState: false },
+  'codeseparator-emit-and-artifact': { kinds: ['stateful'], needsExpectedState: false },
+  'sighash-scriptcode': { kinds: ['stateful'], needsExpectedState: false },
+  'state-framing-stack-lower': { kinds: ['stateful', 'stateless-signed'], needsExpectedState: false },
+  'sdk-anf-interpreter': { kinds: ['stateful'], needsExpectedState: true },
+};
+
+/** What the gate could read out of a witness's current content. */
+interface WitnessInfo {
+  kind: string | null;
+  hasExpectedState: boolean;
+}
+
+function witnessInfoOf(after: string | null): WitnessInfo | null {
+  if (after === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(after);
+  } catch {
+    return null;
+  }
+  const kind = (parsed as { kind?: unknown } | null)?.kind;
+  const spends = (parsed as { spends?: unknown } | null)?.spends;
+  return {
+    kind: typeof kind === 'string' ? kind : null,
+    hasExpectedState:
+      Array.isArray(spends) &&
+      spends.some((s) => s !== null && typeof s === 'object' && 'expectedState' in (s as object)),
+  };
+}
+
+/** Mapping lookups use own keys only, so a family named like a prototype key cannot resolve to one. */
+function ownEntry<T>(table: Readonly<Record<string, T>>, key: string): T | null {
+  return Object.hasOwn(table, key) ? table[key]! : null;
+}
+
+/** Can this moved strong pin evidence this family? */
+function pinCoversFamily(
+  pin: string,
+  family: string,
+  acceptable: readonly string[],
+  witnesses: ReadonlyMap<string, WitnessInfo>,
+): boolean {
+  if (!matchesAnyGlob(pin, acceptable)) return false;
+  if (!matchesAnyGlob(pin, REAL_CRYPTO_WITNESS_PINS)) return true;
+  const req = ownEntry(WITNESS_KIND_REQUIREMENTS, family);
+  const info = witnesses.get(pin);
+  if (!req || !info || info.kind === null) return false;
+  return req.kinds.includes(info.kind) && (!req.needsExpectedState || info.hasExpectedState);
+}
+
+function acceptedPinsText(family: string, acceptable: readonly string[]): string {
+  const req = ownEntry(WITNESS_KIND_REQUIREMENTS, family);
+  return acceptable
+    .map((g) => {
+      if (!REAL_CRYPTO_WITNESS_PINS.includes(g as (typeof REAL_CRYPTO_WITNESS_PINS)[number])) return g;
+      if (!req) return `${g} (no witness kind accepted)`;
+      return `${g} (kind ${req.kinds.join('/')}${req.needsExpectedState ? ' with expectedState' : ''}, content readable)`;
+    })
+    .join(', ');
+}
+
+export interface UncoveredFamily {
+  readonly family: string;
+  readonly what: string;
+  /** The wire paths of this family that count against the PR. */
+  readonly paths: readonly string[];
+  /** Strong-pin globs that would evidence it, or null when no mapping is declared. */
+  readonly acceptable: readonly string[] | null;
 }
 
 // --- Content access ---------------------------------------------------------
@@ -719,7 +971,7 @@ export interface AuditResult {
   pinHits: string[];
   /** Pin paths whose diff moved only free text — reported, but not evidence. */
   immaterialPins: string[];
-  /** Content-sensitive pins whose diff could not be inspected; counted, but named. */
+  /** Content-sensitive pins whose diff could not be inspected; listed, but they evidence no wire family. */
   unverifiedPins: string[];
   /** Exceptions that actually suppressed a wire hit — always reported. */
   exceptionsUsed: WireFormatException[];
@@ -727,6 +979,11 @@ export interface AuditResult {
   exceptionsRejected: ExceptionRejection[];
   /** True when the only pins are weak (round-trip-class / prose evidence). */
   weakPinOnly: boolean;
+  /**
+   * Wire families with no moved strong pin able to evidence them (F-0125).
+   * Non-empty ⇒ failure, even when strong pins of OTHER families moved.
+   */
+  uncoveredFamilies: UncoveredFamily[];
   /** Malformed exception entries. Non-empty ⇒ hard failure. */
   problems: string[];
   /** Human-readable report. */
@@ -774,6 +1031,8 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
   const pinHits: string[] = [];
   const immaterialPins: string[] = [];
   const unverifiedPins: string[] = [];
+  /** Kind / expectedState of each witness whose current content was readable. */
+  const witnesses = new Map<string, WitnessInfo>();
   for (const p of paths) {
     if (pinKindOf(p) === null) continue;
     if (!matchesAnyGlob(p, CONTENT_SENSITIVE_PIN_GLOBS)) {
@@ -782,12 +1041,18 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
     }
     const c = content?.pinContent(p);
     if (!c) {
-      // Fail open on the PIN side only — never block a PR because git could not
-      // produce a base blob — but name it, so it cannot pass unnoticed.
+      // Content could not be read (no ContentAccess, or git could not produce a
+      // blob). The pin is still listed in pinHits and named in unverifiedPins,
+      // but its kind is unknown, so it evidences NO wire family (F-0125): when
+      // it is the only evidence for a family, the gate fails closed.
       unverifiedPins.push(p);
       pinHits.push(p);
     } else if (pinDiffIsMaterial(c.before, c.after)) {
       pinHits.push(p);
+      if (matchesAnyGlob(p, REAL_CRYPTO_WITNESS_PINS)) {
+        const info = witnessInfoOf(c.after);
+        if (info) witnesses.set(p, info);
+      }
     } else {
       immaterialPins.push(p);
     }
@@ -799,8 +1064,26 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
   // reported (it IS evidence — just not evidence that any cross-component byte
   // was compared), but it cannot close a wire-format change on its own: that is
   // precisely how `bd7ec284` passed this gate when the drill replayed it.
-  const ok =
-    problems.length === 0 && (wireHits.length === 0 || pinHits.some(isStrongPin));
+  // And a strong pin only satisfies the wire families it can evidence
+  // (WIRE_FAMILY_PIN_GLOBS, F-0125): every family hit needs its own.
+  const strongPins = pinHits.filter(isStrongPin);
+  const hitsByFamily = new Map<string, { rule: WireFormatRule; paths: string[] }>();
+  for (const p of wireHits) {
+    const rule = wireFamilyOf(p)!;
+    const entry = hitsByFamily.get(rule.family) ?? { rule, paths: [] };
+    entry.paths.push(p);
+    hitsByFamily.set(rule.family, entry);
+  }
+  const uncoveredFamilies: UncoveredFamily[] = [];
+  for (const [family, { rule, paths: famPaths }] of hitsByFamily) {
+    const acceptable = ownEntry(WIRE_FAMILY_PIN_GLOBS, family);
+    if (acceptable !== null && strongPins.some((p) => pinCoversFamily(p, family, acceptable, witnesses))) {
+      continue;
+    }
+    uncoveredFamilies.push({ family, what: rule.what, paths: famPaths, acceptable });
+  }
+
+  const ok = problems.length === 0 && uncoveredFamilies.length === 0;
 
   return {
     ok,
@@ -811,6 +1094,7 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
     exceptionsUsed,
     exceptionsRejected,
     weakPinOnly,
+    uncoveredFamilies,
     problems,
     message: renderMessage({
       ok,
@@ -821,6 +1105,7 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
       exceptionsUsed,
       exceptionsRejected,
       weakPinOnly,
+      uncoveredFamilies,
       problems,
     }),
   };
@@ -858,7 +1143,10 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   }
 
   if (res.unverifiedPins.length > 0) {
-    lines.push('Pin(s) counted but unverified — their before/after content could not be verified:');
+    lines.push(
+      'Pin(s) listed but unverified — their before/after content could not be verified, so they ' +
+        'do NOT satisfy any wire family (a witness\'s kind cannot be read without its content):',
+    );
     for (const p of res.unverifiedPins) lines.push(`    ? ${p}`);
     lines.push('    Run the gate in a repository with the base ref fetched (fetch-depth: 0).');
     lines.push('');
@@ -877,7 +1165,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     return lines.join('\n');
   }
 
-  if (res.pinHits.length > 0 && !res.weakPinOnly) {
+  if (res.uncoveredFamilies.length === 0) {
     lines.push(
       `✓ Must-move-a-golden gate: ${res.wireHits.length} wire-format path(s) changed, ` +
         `${res.pinHits.length} pinned byte artifact(s) moved with them.`,
@@ -906,7 +1194,8 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('state section the compiler no longer agreed with. Replaying that commit through');
     lines.push('this gate used to exit 0 on the strength of that one file.');
     lines.push('');
-    lines.push('Move ONE cross-component byte pin as well (all three families exist today):');
+    lines.push('Move a cross-component byte pin as well — one that evidences EACH wire family below');
+    lines.push('(the pins each family accepts are listed under it). The strong-pin families are:');
     lines.push('        conformance/sdk-vertical/cases/*/expected-*      (compiler↔SDK vertical pin)');
     lines.push('        conformance/sdk-output/tests/*/expected-*.hex    (cross-SDK locking hex)');
     lines.push('        conformance/tests/**/expected-*                  (compiler golden)');
@@ -914,7 +1203,17 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/sdk-bip143/fixtures.json             (cross-tier sighash preimage)');
     lines.push('        conformance/witnesses/real-crypto/*.json         (spends + expectedState)');
     lines.push('');
-    lines.push('The wire-format path(s) that need it:');
+    lines.push('The wire-format path(s) that need it, by family:');
+  } else if (res.pinHits.some(isStrongPin)) {
+    lines.push(
+      `${res.uncoveredFamilies.length} wire-format family(ies) changed and no strong pin able to ` +
+        'evidence them moved. Strong pins DID move, but none of them carries bytes of these ' +
+        'families (F-0125 — a pin only counts for the families declared in WIRE_FAMILY_PIN_GLOBS):',
+    );
+    lines.push('');
+    for (const p of res.pinHits.filter(isStrongPin)) lines.push(`      ~ ${p}  (does not cover the families below)`);
+    lines.push('');
+    lines.push('The uncovered family(ies), and the pins that would evidence each:');
   } else {
     lines.push(
       `${res.wireHits.length} wire-format implementation path(s) changed and NOT ONE pinned byte ` +
@@ -922,15 +1221,18 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     );
   }
   lines.push('');
-  const byFamily = new Map<string, string[]>();
-  for (const p of res.wireHits) {
-    const fam = wireFamilyOf(p)!;
-    const key = `${fam.family} — ${fam.what}`;
-    byFamily.set(key, [...(byFamily.get(key) ?? []), p]);
-  }
-  for (const [family, members] of byFamily) {
-    lines.push(`  [${family}]`);
-    for (const m of members) lines.push(`      ✗ ${m}`);
+  for (const u of res.uncoveredFamilies) {
+    lines.push(`  [${u.family} — ${u.what}]`);
+    for (const m of u.paths) lines.push(`      ✗ ${m}`);
+    if (u.acceptable === null) {
+      lines.push(
+        '      NO PIN MAPPING DECLARED for this family — no strong pin can satisfy it. Add an entry ' +
+          'to WIRE_FAMILY_PIN_GLOBS in conformance/scripts/wire-format-pr-audit.ts (with the reason ' +
+          'that pin carries this family\'s bytes), or use an exception (3) below.',
+      );
+    } else {
+      lines.push(`      accepted pins: ${acceptedPinsText(u.family, u.acceptable)}`);
+    }
   }
   lines.push('');
   lines.push('A wire-format change that moves ZERO pinned bytes is untested by definition:');
