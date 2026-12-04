@@ -2121,8 +2121,14 @@ function lowerReturnStatement(
     // `let count = 0n; if (...) { count += 1n; } return count;`).  Without
     // this, the last binding is the if, not `count`, so inlineMethodCall in
     // stack lowering can't find the return value.
+    //
+    // F-0131: an EMPTY context needs the load too. `if (c) { return r; }` with
+    // `r` an outer local lowers its arm into a fresh sub-context in which
+    // `lowerIdentifier` emits nothing, so without the load the arm carried no
+    // value and the helper silently returned something else (always 0 in the
+    // measured cases), in every tier.
     const lastBinding = ctx.bindings[ctx.bindings.length - 1];
-    if (lastBinding && lastBinding.name !== ref) {
+    if (!lastBinding || lastBinding.name !== ref) {
       ctx.emit({ kind: 'load_const', value: `@ref:${ref}` });
     }
   }

@@ -1755,12 +1755,11 @@ fn lower_statement_with_reads(
                 // count += 1n; } return count;`). Without this, the last binding
                 // is the if, not `count`, so inline_method_call in stack lowering
                 // can't find the return value.
-                if let Some(last) = ctx.bindings.last() {
-                    if last.name != ref_name {
-                        ctx.emit(ANFValue::LoadConst {
-                            value: serde_json::Value::String(format!("@ref:{}", ref_name)),
-                        });
-                    }
+                // F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+                if ctx.bindings.last().map_or(true, |last| last.name != ref_name) {
+                    ctx.emit(ANFValue::LoadConst {
+                        value: serde_json::Value::String(format!("@ref:{}", ref_name)),
+                    });
                 }
             }
         }

@@ -1514,7 +1514,8 @@ func (ctx *lowerCtx) lowerStatementWithReads(stmt Statement, readsAfter map[stri
 			// `let count = 0n; if (...) { count += 1n; } return count;`). Without
 			// this, the last binding is the if, not `count`, so inlineMethodCall in
 			// stack lowering can't find the return value.
-			if len(ctx.bindings) > 0 && ctx.bindings[len(ctx.bindings)-1].Name != ref {
+			// F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+			if len(ctx.bindings) == 0 || ctx.bindings[len(ctx.bindings)-1].Name != ref {
 				ctx.emit(makeLoadConstString("@ref:" + ref))
 			}
 		}

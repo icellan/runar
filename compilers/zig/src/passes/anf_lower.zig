@@ -1924,7 +1924,8 @@ fn lowerStatementWithReads(ctx: *LowerCtx, stmt: Statement, reads_after: *const 
             if (maybe_expr) |expr| {
                 const ref = try lowerExprToRef(ctx, expr);
                 // If the returned ref is not the last emitted binding, emit explicit load
-                if (ctx.bindings.items.len > 0 and !std.mem.eql(u8, ctx.bindings.items[ctx.bindings.items.len - 1].name, ref)) {
+                // F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+                if (ctx.bindings.items.len == 0 or !std.mem.eql(u8, ctx.bindings.items[ctx.bindings.items.len - 1].name, ref)) {
                     _ = try ctx.emit(makeLoadConstString(ctx.allocator, try refString(ctx.allocator, ref)));
                 }
             }

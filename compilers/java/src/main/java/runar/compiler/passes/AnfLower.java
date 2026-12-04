@@ -1463,7 +1463,8 @@ public final class AnfLower {
                         // If the returned ref is not the name of the last emitted
                         // binding, emit an explicit load so the return value is
                         // the last (top-of-stack) binding.
-                        if (!bindings.isEmpty() && !bindings.get(bindings.size() - 1).name().equals(ref)) {
+                        // F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+                        if (bindings.isEmpty() || !bindings.get(bindings.size() - 1).name().equals(ref)) {
                             emit(makeLoadConstString("@ref:" + ref));
                         }
                     }

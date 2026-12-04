@@ -1214,7 +1214,8 @@ class _LowerCtx:
                 # return count;`).  Without this, the last binding is the if, not
                 # `count`, so _inline_method_call in stack lowering can't find the
                 # return value.
-                if self.bindings and self.bindings[-1].name != ref:
+                # F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+                if not self.bindings or self.bindings[-1].name != ref:
                     self.emit(_make_load_const_string(f"@ref:{ref}"))
 
         self.current_source_loc = None
