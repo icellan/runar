@@ -250,6 +250,9 @@ public final class AnfLoader {
         // D26: IR input skips typecheck's locktime-domain rule (stateless and
         // stateful programs alike; see LocktimeDomain).
         LocktimeDomain.checkIr(methods);
+        // F-0128: IR input skips the validator's @sighash field-usage rules
+        // (#123); see IrSighashUsage.
+        IrSighashUsage.check(methods, effectiveClass);
         // D25: a StatefulSmartContract's continuations must be bound to their
         // input (SINGLE, or the hidden spent-outpoint field); checked last
         // among the IR frontend rules so every earlier, more specific

@@ -1082,6 +1082,9 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
         // D26: IR input skips typecheck's locktime-domain rule (stateless and
         // stateful programs alike); see frontend/locktime_domain.rs.
         frontend::locktime_domain::assert_ir_locktime_domain(program)?;
+        // F-0128: IR input skips the validator's @sighash field-usage rules
+        // (#123); see ir/sighash_usage.rs.
+        ir::sighash_usage::assert_ir_sighash_usage(program, &parent_class)?;
         // D25: a StatefulSmartContract's continuations must be bound to their
         // input (SINGLE, or the hidden spent-outpoint field); checked last
         // among the IR frontend rules so every earlier, more specific

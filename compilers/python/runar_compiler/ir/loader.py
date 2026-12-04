@@ -15,6 +15,7 @@ from .stateful_scaffold import continuation_binding_error, stateful_scaffold_err
 from .continuation_rules import dropped_continuation_error
 from .synthetic_array_chain import assert_synthetic_array_chains
 from .preimage_rules import assert_preimage_rules, assert_unique_method_names
+from .sighash_usage import assert_ir_sighash_usage
 from .locktime_domain import locktime_domain_error
 from .rabin_key_provenance import assert_rabin_key_provenance
 from .types import (
@@ -249,6 +250,10 @@ def _validate_decoded(program: ANFProgram) -> None:
     d26_error = locktime_domain_error(program)
     if d26_error:
         raise ValueError(f"IR validation: {d26_error}")
+
+    # F-0128: IR input skips the validator's @sighash field-usage rules
+    # (#123); see sighash_usage.py.
+    assert_ir_sighash_usage(program, _effective_parent_class(program))
 
     # D25: a StatefulSmartContract's continuations must be bound to their
     # input (SINGLE, or the hidden spent-outpoint field); checked last among

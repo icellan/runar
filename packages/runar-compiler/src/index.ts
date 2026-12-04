@@ -124,6 +124,7 @@ import { expandFixedArrays } from './passes/03b-expand-fixed-arrays.js';
 import { injectContinuationBinding } from './passes/continuation-binding.js';
 import { lowerToANF } from './passes/04-anf-lower.js';
 import { assertIrPreimageRules, assertIrUniqueMethodNames } from './passes/ir-preimage-rules.js';
+import { assertIrSighashUsage } from './passes/ir-sighash-usage.js';
 import { lowerToStack, bakedPropPushOrigin } from './passes/05-stack-lower.js';
 import { emit } from './passes/06-emit.js';
 import { optimizeStackIR } from './optimizer/peephole.js';
@@ -716,6 +717,11 @@ export function compileFromANF(
   // D26: IR input skips 02-validate's locktime-domain rule (stateless and
   // stateful programs alike); see locktime-domain.ts.
   assertIrLocktimeDomain(anf);
+
+  // F-0128: IR input skips 02-validate's @sighash field-usage rules (#123):
+  // a relaxed sigHashType must not read a preimage field it zeroes or bind an
+  // output it does not commit to; see ir-sighash-usage.ts.
+  assertIrSighashUsage(anf, irParentClass);
 
   // D25: a StatefulSmartContract's continuations must be bound to their input
   // (SINGLE, or the hidden spent-outpoint field); checked last among the IR

@@ -10,6 +10,7 @@ pub mod loader;
 pub mod preimage_rules;
 pub mod rabin_key_provenance;
 pub mod required_fields;
+pub mod sighash_usage;
 pub mod synthetic_array_chain;
 pub mod unknown_anf_kind_error;
 

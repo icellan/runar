@@ -21,6 +21,7 @@ require_relative "stateful_scaffold"
 require_relative "synthetic_array_chain"
 require_relative "rabin_key_provenance"
 require_relative "preimage_rules"
+require_relative "sighash_usage"
 require_relative "continuation_rules"
 require_relative "locktime_domain"
 
@@ -141,6 +142,10 @@ module RunarCompiler
       # D26: IR input skips typecheck's locktime-domain rule (stateless and
       # stateful programs alike; see locktime_domain.rb).
       LocktimeDomain.assert!(program)
+
+      # F-0128: IR input skips the validator's @sighash field-usage rules
+      # (#123); see sighash_usage.rb.
+      SighashUsage.assert!(program, _effective_parent_class(program))
 
       # D25: a StatefulSmartContract's continuations must be bound to their
       # input (SINGLE, or the hidden spent-outpoint field); checked last among

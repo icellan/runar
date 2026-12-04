@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compileFromANF, loadANFFromJSON } from '../../packages/runar-compiler/src/index.js';
+import { compile, compileFromANF, loadANFFromJSON } from '../../packages/runar-compiler/src/index.js';
 import { BrokenTier, IR_TIER_IDS, REPO, Tier, buildIrTiers, verdict } from './tier-harness.js';
 import { isCiEnv } from '../env.js';
 
@@ -117,6 +117,44 @@ function allBase(edit: (method: Json, checkPreimage: Json) => void): Json {
 }
 
 /**
+ * F-0128: the NONE-base controls (0x42, 0xc2). `reset` binds a state
+ * continuation through hashOutputs, which NONE does not commit to: the source
+ * compiler refuses that under @sighash NONE (#123), and since F-0128 so does
+ * every tier's --ir path. The NONE controls are therefore the frontend's own
+ * IR for a SOUND stateful NONE method: a terminal `close` (no continuation)
+ * whose prologue binds `check_preimage sighashFlag = f`, with `sigHashType = f`
+ * and the pinned sighash-type constant (t5) = f, the same flag/declared
+ * agreement the ALL / SINGLE controls carry.
+ */
+function noneBase(flag: number): Json {
+  const directive = flag === 0x42 ? 'NONE|FORKID' : 'NONE|ANYONECANPAY|FORKID';
+  const src = `import { StatefulSmartContract, assert, extractOutpoint } from 'runar-lang';
+import type { ByteString } from 'runar-lang';
+
+class NoneClose extends StatefulSmartContract {
+  readonly h: ByteString;
+  n: bigint;
+  constructor(h: ByteString, n: bigint) { super(h, n); this.h = h; this.n = n; }
+  /** @sighash ${directive} */
+  public close(): void { assert(extractOutpoint(this.txPreimage) === this.h); }
+}
+`;
+  const r = compile(src, { fileName: 'NoneClose.runar.ts', disableConstantFolding: true });
+  if (!r.success || !r.anf) throw new Error(`NoneClose (${directive}): ${r.diagnostics.map((d) => d.message).join('; ')}`);
+  const ir = JSON.parse(
+    JSON.stringify(r.anf, (k, v: unknown) => (k === 'sourceLoc' ? undefined : typeof v === 'bigint' ? Number(v) : v)),
+  ) as Json;
+  const m = ir.methods.find((x: Json) => x.name === 'close');
+  const cp = m?.body[1]?.value;
+  const pinned = m?.body[5]?.value;
+  if (m?.sigHashType !== flag || cp?.kind !== 'check_preimage' || cp.sighashFlag !== flag ||
+      pinned?.kind !== 'load_const' || pinned.value !== flag) {
+    throw new Error(`NoneClose (${directive}) no longer binds check_preimage ${flag} under sigHashType ${flag}`);
+  }
+  return ir;
+}
+
+/**
  * The nested control: a check_preimage inside an `if` arm or a `loop` body.
  * No golden nests one, so this is the smallest program all six CLIs accept
  * (with the parameter also asserted at the top level, which D15 requires)
@@ -201,7 +239,8 @@ const ACCEPTED: Array<{ name: string; ir: Json; flag: number }> = [
     name: `flag 0x${f.toString(16)} with sigHashType 0x${f.toString(16)}`,
     // N-101: the auto-injected sighash-type assert (increment.t5) pins the
     // declared mode too, as the frontend emits it for `@sighash`.
-    ir: ((f & 0x1f) === 0x03 ? single : allBase)((m, cp) => {
+    // F-0128: a NONE base gets a sound NONE method (see noneBase).
+    ir: (f & 0x1f) === 0x02 ? noneBase(f) : ((f & 0x1f) === 0x03 ? single : allBase)((m, cp) => {
       const from = m.sigHashType ?? 0x41;
       cp.sighashFlag = f;
       m.sigHashType = f;

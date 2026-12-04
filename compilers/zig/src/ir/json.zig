@@ -14,6 +14,7 @@ const synthetic_array_chain = @import("synthetic_array_chain.zig");
 const builtin_arity = @import("builtin_arity.zig");
 const rabin_key_provenance = @import("rabin_key_provenance.zig");
 const preimage_rules = @import("preimage_rules.zig");
+const sighash_usage = @import("sighash_usage.zig");
 const continuation_rules = @import("continuation_rules.zig");
 const locktime_domain = @import("locktime_domain.zig");
 const call_depth = @import("call_depth.zig");
@@ -103,6 +104,10 @@ const ParseError = error{
     // D26: a public method compares the locktime against a lower bound on
     // a path with no asserted domain pin. Message in lastDiagnostic().
     LocktimeDomain,
+    // F-0128: a public method's declared sigHashType zeroes a preimage field
+    // it reads, or does not commit to outputs it binds. Message in
+    // lastDiagnostic().
+    SighashUsageViolation,
     /// D25: a StatefulSmartContract continuation not bound to its input
     /// (stateful_scaffold.checkContinuationBinding).
     ContinuationUnbound,
@@ -581,6 +586,12 @@ fn parseProgram(allocator: std.mem.Allocator, root: std.json.Value) !types.ANFPr
     // stateful programs alike; see locktime_domain.zig).
     locktime_domain.check(allocator, method_list.items) catch |err| switch (err) {
         error.LocktimeDomain => return ParseError.LocktimeDomain,
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    // F-0128: IR input skips the validator's @sighash field-usage rules
+    // (#123); see sighash_usage.zig.
+    sighash_usage.check(allocator, method_list.items, effective_class == .stateful_smart_contract) catch |err| switch (err) {
+        error.SighashUsageViolation => return ParseError.SighashUsageViolation,
         error.OutOfMemory => return error.OutOfMemory,
     };
     // D25: a StatefulSmartContract's continuations must be bound to their

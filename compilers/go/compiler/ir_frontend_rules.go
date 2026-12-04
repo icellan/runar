@@ -87,6 +87,11 @@ func checkIRFrontendRules(program *ir.ANFProgram) error {
 	if err := frontend.AssertIRLocktimeDomain(program); err != nil {
 		return err
 	}
+	// F-0128: IR input skips the validator's @sighash field-usage rules
+	// (#123); see ir_sighash_usage.go.
+	if err := checkIRSighashUsage(program, parentClass); err != nil {
+		return err
+	}
 	// D25: a StatefulSmartContract's continuations must be bound to their input
 	// (SINGLE, or the hidden spent-outpoint field); checked last among the IR
 	// frontend rules so every earlier, more specific diagnostic keeps precedence.

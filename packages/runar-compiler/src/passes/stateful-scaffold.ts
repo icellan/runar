@@ -268,7 +268,7 @@ function containsKind(bindings: ANFBinding[], kinds: ReadonlySet<string>): boole
  * add_output / add_raw_output a state output, add_data_output a data output,
  * at any depth and through `method_call`s to private methods.
  */
-function irMethodShape(program: ANFProgram, method: ANFMethod): ContinuationShape {
+export function irMethodShape(program: ANFProgram, method: ANFMethod): ContinuationShape {
   const effects = {
     mutatesState: false, hasStateOutput: false, hasDataOutput: false,
     usesPreimage: false, callsRequireOutputP2PKH: false, requiresOutputP2PKHZero: false,
