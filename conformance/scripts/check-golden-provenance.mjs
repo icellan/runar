@@ -36,6 +36,17 @@
 //       sha256 pin is content-addressed, so the entry self-invalidates on any
 //       later, different regeneration of the same file.
 //
+// DELETIONS count too (F-0123). Every runner golden read sits behind
+// `existsSync`, so deleting a golden silently turns its fixture's comparison
+// rows vacuous while the suite stays green — the same "validated against
+// nothing" outcome as a silent regeneration. Renames are diffed as delete +
+// add, so renaming a golden away is a deletion of the old path. A deleted
+// golden can only be justified by an allowlist TOMBSTONE: an entry with
+// `"deleted": true` and NO `sha256` (there is no new content to pin), plus the
+// usual `verified-against` / `reason` / `reviewer`, and — unlike legacy
+// content entries — a mandatory `"review-status": "reviewed"`. A tombstone
+// justifies nothing while the file still exists.
+//
 // The gate is intentionally a *provenance* gate, not a correctness proof: it
 // cannot itself prove a golden is right, but it forces every golden change to
 // surface an independent cross-check or an explicit, reviewable, content-pinned
@@ -45,7 +56,8 @@
 //
 // Usage:
 //   node conformance/scripts/check-golden-provenance.mjs [--base <ref>]
-//       Auto-detect the changed set via `git diff --name-only --diff-filter=ACMRT <base>...HEAD`.
+//       Auto-detect the changed set via
+//       `git diff --name-only --no-renames --diff-filter=ACMRTD <base>...HEAD`.
 //       <base> defaults to $GOLDEN_GATE_BASE, else origin/main.
 //   node conformance/scripts/check-golden-provenance.mjs --files a,b,c
 //       Use an explicit comma-separated changed set (content read from --root).
@@ -231,7 +243,20 @@ function loadAllowlist(root) {
 function entryProblems(entry) {
   const problems = [];
   if (typeof entry.path !== 'string' || entry.path.length === 0) problems.push('missing "path"');
-  if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256 || '')) {
+  if (entry.deleted !== undefined && entry.deleted !== true) {
+    problems.push('"deleted" must be omitted or exactly true');
+  }
+  if (entry.deleted === true) {
+    // Deletion tombstone (F-0123): there is no new content to pin, so a
+    // `sha256` here could only be ambiguous — reject rather than guess which
+    // meaning the author intended.
+    if (entry.sha256 !== undefined && entry.sha256 !== null) {
+      problems.push('a "deleted": true tombstone must not carry a "sha256" (there is no content to pin)');
+    }
+    if (entry['review-status'] !== 'reviewed') {
+      problems.push('a "deleted": true tombstone must carry "review-status": "reviewed"');
+    }
+  } else if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256 || '')) {
     problems.push('missing/invalid "sha256" (must be 64 hex chars)');
   }
   if (!VALID_VERIFIED_AGAINST.has(entry['verified-against'])) {
@@ -306,6 +331,29 @@ function checkProvenance({ changedFiles, root }) {
   const unjustified = [];
 
   for (const g of goldenChanges) {
+    // Deleted golden (F-0123): only a reviewed allowlist tombstone justifies
+    // it. A witness content pin cannot — there is no content to pin.
+    if (!existsSync(join(root, g))) {
+      const entry = byPath.get(g);
+      if (entry && entry.deleted === true) {
+        justified.push({
+          path: g,
+          via: 'allowlist-deletion',
+          detail: `deleted; verified-against=${entry['verified-against']} reviewer=${entry.reviewer}`,
+        });
+      } else {
+        unjustified.push({
+          path: g,
+          reason:
+            'golden DELETED (or renamed away) without a deletion tombstone. The runner skips a ' +
+            'missing golden silently, so this fixture\'s rows would compare against nothing. ' +
+            'Restore the file, or add an allowlist entry { "path", "deleted": true, ' +
+            '"verified-against", "reason", "reviewer", "review-status": "reviewed" } (no sha256)',
+        });
+      }
+      continue;
+    }
+
     // Path (A): content-pinned cross-check — the fixture's own witness co-changed
     // AND pins this golden's NEW sha256 in `goldenHashes`. A bare witness touch no
     // longer suffices: the differential-execution oracle compiles fresh from
@@ -347,14 +395,17 @@ function checkProvenance({ changedFiles, root }) {
 
     // Path (B): allowlist entry pinned to this golden's NEW content hash.
     const entry = byPath.get(g);
+    if (entry && entry.deleted === true) {
+      unjustified.push({
+        path: g,
+        reason: 'allowlist entry is a "deleted": true tombstone but the file exists — a ' +
+          'tombstone justifies nothing while the golden is present; replace it with a ' +
+          'content-pinned entry for the current bytes',
+      });
+      continue;
+    }
     if (entry) {
       const abs = join(root, g);
-      if (!existsSync(abs)) {
-        // Renamed/removed in working tree but reported changed — treat as
-        // unjustified with a clear message rather than crash.
-        unjustified.push({ path: g, reason: `allowlisted but file not present at ${g}` });
-        continue;
-      }
       const actual = sha256OfFile(abs);
       if (actual === entry.sha256) {
         justified.push({
@@ -391,14 +442,17 @@ function checkProvenance({ changedFiles, root }) {
 // --- Changed-set discovery --------------------------------------------------
 function gitChangedFiles(root, base) {
   // Three-dot: diff against the merge-base of <base> and HEAD = the PR's true
-  // changed set (matches the repo's review convention). --diff-filter=ACMRT
-  // excludes pure Deletions (removing a golden is not a regeneration risk).
+  // changed set (matches the repo's review convention). Deletions ARE included
+  // (F-0123): removing a golden makes the runner skip its comparison silently,
+  // so it is a provenance event, not a no-op. `--no-renames` reports a rename as
+  // delete-old + add-new, so renaming a golden away is seen as its deletion
+  // (with --name-only a detected rename would print only the NEW path).
   const range = `${base}...HEAD`;
   let out;
   try {
     out = execFileSync(
       'git',
-      ['-C', root, 'diff', '--name-only', '--diff-filter=ACMRT', range],
+      ['-C', root, 'diff', '--name-only', '--no-renames', '--diff-filter=ACMRTD', range],
       { encoding: 'utf8' },
     );
   } catch (e) {

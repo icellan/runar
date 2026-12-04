@@ -72,7 +72,10 @@ const STALE_PIN_BUDGET = 0;
 
 interface Entry {
   path?: string;
-  sha256?: string;
+  sha256?: string | null;
+  // F-0123 deletion tombstone: justifies the removal of a golden. It pins no
+  // content (no sha256) and its path must NOT exist.
+  deleted?: boolean;
 }
 
 function entries(): Entry[] {
@@ -95,13 +98,27 @@ describe('the golden-provenance allowlist describes the tree, not just a PR', ()
     expect(all.length).toBeGreaterThan(200);
   });
 
-  it('every entry carries both a path and a sha256', () => {
-    const malformed = all.filter((e) => !e.path || !e.sha256);
+  const content = all.filter((e) => e.deleted !== true);
+  const tombstones = all.filter((e) => e.deleted === true);
+
+  it('every content entry carries both a path and a sha256', () => {
+    const malformed = content.filter((e) => !e.path || !e.sha256);
     expect(malformed.map((e) => e.path ?? '<no path>')).toEqual([]);
   });
 
+  it('every deletion tombstone carries a path and NO sha256, and its path is gone', () => {
+    const malformed = tombstones.filter(
+      (e) => !e.path || (e.sha256 !== undefined && e.sha256 !== null) || existsSync(join(ROOT, e.path)),
+    );
+    expect(
+      malformed.map((e) => e.path ?? '<no path>'),
+      'a "deleted": true entry must have a path, no sha256, and name a file that ' +
+        'does not exist — a tombstone for a present file justifies nothing',
+    ).toEqual([]);
+  });
+
   it('every pinned path still exists', () => {
-    const gone = all
+    const gone = content
       .map((e) => e.path!)
       .filter((p) => !existsSync(join(ROOT, p)));
     expect(
@@ -112,7 +129,7 @@ describe('the golden-provenance allowlist describes the tree, not just a PR', ()
   });
 
   it('carries exactly the budgeted number of stale pins, and no more', () => {
-    const stale = all
+    const stale = content
       .filter((e) => e.path && e.sha256 && existsSync(join(ROOT, e.path)))
       .filter((e) => sha256Of(join(ROOT, e.path!)) !== e.sha256)
       .map((e) => e.path!);

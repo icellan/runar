@@ -580,7 +580,7 @@ Goldens are **self-produced** by the very implementation under test — `pnpm ru
 - `conformance/script-size-baseline.json`
 - `packages/decompiler/coverage-baseline.json`
 
-(The authoritative matcher list lives in `GOLDEN_MATCHERS` in `conformance/scripts/check-golden-provenance.mjs` — extend it there when a new golden family is added.) Pure **deletions** are ignored (removing a golden is not a regeneration risk); non-golden changes are a no-op.
+(The authoritative matcher list lives in `GOLDEN_MATCHERS` in `conformance/scripts/check-golden-provenance.mjs` — extend it there when a new golden family is added.) **Deletions count** (F-0123): every runner golden read sits behind `existsSync`, so deleting a golden silently turns its fixture's rows vacuous while the suite stays green. The diff runs with `--no-renames`, so renaming a golden away is a deletion of the old path. A deleted golden is justified only by an allowlist **tombstone** — `{"path", "deleted": true, "verified-against", "reason", "reviewer", "review-status": "reviewed"}` with **no** `sha256` (there is no content to pin; `review-status` is mandatory here, not optional). A tombstone justifies nothing while the file still exists. Non-golden changes are a no-op.
 
 > The sdk-vertical goldens are guarded **even though** `expected-code-part.hex` and `expected-vertical.json` are written from an independent re-implementation (`sdk-vertical/reference/`, which imports nothing from `packages/**`). "Derived from an independent oracle" is a reason to *trust* a regeneration, not a reason to skip *reviewing* one: that reference lives in this repo and can be changed by the same PR that moves the bytes. `sdk-vertical/cases/*/input.json` is deliberately **not** guarded — it is a verbatim copy of the guarded `artifacts/*.json` plus literal constructor args, written by the same `generate.ts` run, and a lone hand-edit turns the vertical runner red against derived goldens it cannot also move.
 
@@ -646,7 +646,7 @@ A brand-new family of self-produced goldens is a two-step obligation, and step 2
 
 1. **Register the family.** Add a matcher to `GOLDEN_MATCHERS` in `conformance/scripts/check-golden-provenance.mjs`, add the glob to the guarded list in this README, and state in the matcher's comment why any *near*-golden in the same directory is deliberately excluded (the way `sdk-vertical/cases/*/input.json` is). An unregistered family is not "provisionally trusted"; it is ungated.
 
-2. **Stamp every file in it.** Additions count as changes (`--diff-filter=ACMRT`), so the introducing PR must justify each new golden exactly like a regeneration. There is no grandfather clause, and that is deliberate: the first version of a golden is the one nobody has ever compared against anything.
+2. **Stamp every file in it.** Additions count as changes (`--diff-filter=ACMRTD`), so the introducing PR must justify each new golden exactly like a regeneration. There is no grandfather clause, and that is deliberate: the first version of a golden is the one nobody has ever compared against anything.
 
 ```bash
 # List every changed/added golden with its sha256, ready to paste into
