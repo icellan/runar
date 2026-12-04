@@ -1135,6 +1135,19 @@ module RunarCompiler::Codegen
     attr_accessor :gss_consumable
     attr_accessor :sm, :ops, :max_depth, :properties, :private_methods,
                   :local_bindings, :outer_protected_refs, :inside_branch,
+                  # F-0130: also set on the arms of an +if+ without results that is nested
+                  # in such an arm (it then carries the enclosing results).
+                  # F-0130: set on the arm of an +if+ that declares results,
+                  # as [parent name counts, declared results]. nil everywhere
+                  # else, and while an inlined helper's body is lowered. See
+                  # drop_rebind_predecessors.
+                  :declared_arm,
+                  # F-0130: true while an inlined helper's body is lowered,
+                  # and in every arm context created under it. An +if+ there
+                  # never sets declared_arm: the helper's bindings are numbered
+                  # from t0 again, so a name its loop body binds can also name
+                  # a slot of the CALLER that is live across the call.
+                  :in_inlined_helper,
                   :current_source_loc,
                   # R-010: true when the emitter supplies the script-level
                   # OP_CODESEPARATOR, so _lower_check_preimage must not emit
@@ -1250,6 +1263,8 @@ module RunarCompiler::Codegen
       @helper_reads_memo = {}
       @gss_consumable = {}.compare_by_identity
       @inside_branch = false
+      @declared_arm = nil
+      @in_inlined_helper = false
       @current_source_loc = nil
 
       # #130 (stack layer): a method param whose name collides with a MUTABLE
@@ -1956,6 +1971,57 @@ module RunarCompiler::Codegen
           emit_op({ op: "drop" })
           @sm.pop
         end
+      end
+    end
+
+    # F-0130: a loop body in the arm of an +if+ that declares results has just
+    # bound +name+. When +name+ is an enclosing name that is not one of those
+    # results, drop the slots it supersedes, so the arm goes on holding the
+    # name exactly as often as the parent does, the new value on top.
+    #
+    # An arm rebinds such a name in place when the rebinding consumes the old
+    # slot. A loop body often cannot: a local it rebinds and reads back
+    # (`acc += 1n; b = acc;`) is loop-carried, so the old slot is COPIED, and a
+    # plain assignment (`x = i;`) never reads the old slot at all. The arm then
+    # held the name once more than the parent, the live value on top of the
+    # stale one. +inherited_slots+ matches a name's DEEPEST occurrences to the
+    # parent, so the trim to the declared results kept the stale slot and
+    # dropped the live one, and everything after the +if+ read the pre-+if+
+    # value: a script that accepts what the source rejects, byte-identical in
+    # all seven tiers.
+    #
+    # Done here, at the rebinding, because this is the one place the new slot
+    # is known to BE that name's new value: a block-scoped shadow has its own
+    # ANF name (`x@1`), and an inlined helper's parameters and locals, which
+    # can share a caller's name, are lowered with +declared_arm+ cleared (and
+    # an +if+ inside the helper never sets it, see +in_inlined_helper+).
+    # Dropping the extra same-named slots at the end of the arm instead cannot
+    # tell a rebinding from such a helper leftover.
+    #
+    # Emits nothing outside such an arm, for a result, or for a name the arm
+    # still holds no more often than the parent.
+    def drop_rebind_predecessors(name)
+      return if @declared_arm.nil?
+
+      parent_counts, results = @declared_arm
+      return if results.include?(name)
+
+      held = parent_counts[name]
+      return if held.zero?
+      return if @sm.depth.zero? || @sm.peek_at_depth(0) != name
+
+      loop do
+        count = 0
+        predecessor = -1
+        (0...@sm.depth).each do |d|
+          next if @sm.peek_at_depth(d) != name
+
+          count += 1
+          predecessor = d if count == 2
+        end
+        return if count <= held
+
+        drop_slot_at_depth(predecessor)
       end
     end
 
@@ -2922,6 +2988,8 @@ module RunarCompiler::Codegen
       # whose last caller use IS this call may be consumed by the helper's own
       # last read.
       prev_protected = @outer_protected_refs
+      prev_declared_arm = @declared_arm # F-0130, restored after the body
+      prev_in_inlined_helper = @in_inlined_helper
       protected_refs = Set.new(prev_protected || [])
       _helper_reads(method).each do |n|
         protected_refs.add(n) if (last_uses[n] || -1) > binding_index && @sm.has?(n)
@@ -2930,9 +2998,16 @@ module RunarCompiler::Codegen
       RunarCompiler::Codegen.seq_task(
         lambda do
           @outer_protected_refs = protected_refs unless protected_refs.empty?
+          # F-0130: the helper's own bindings are not rebindings of the
+          # caller's names, even where they share one. See
+          # drop_rebind_predecessors.
+          @declared_arm = nil
+          @in_inlined_helper = true
           _lower_bindings_task(method.body, false)
         end,
         lambda do
+          @in_inlined_helper = prev_in_inlined_helper
+          @declared_arm = prev_declared_arm
           @outer_protected_refs = prev_protected
           _inline_method_call_tail(binding_name, method, shadowed)
           nil
@@ -3107,6 +3182,20 @@ module RunarCompiler::Codegen
       then_ctx.sm = @sm.clone
       then_ctx.outer_protected_refs = protected_refs
       then_ctx.inside_branch = true
+      # F-0130: see drop_rebind_predecessors. An +if+ that declares results
+      # trims its arms down to them, so its arms get the rule. An +if+ WITHOUT
+      # results nested in such an arm gets it too, against its own parent's
+      # counts and with the enclosing results: whatever its arms leave behind
+      # flows straight into the enclosing arm's trim. Every other +if+ keeps
+      # its existing paths.
+      enclosing_results = results
+      enclosing_results = @declared_arm[1] if enclosing_results.empty? && !@declared_arm.nil?
+      declared_arm =
+        if !enclosing_results.empty? && !terminal_assert && !@in_inlined_helper
+          [@sm.name_counts, enclosing_results]
+        end
+      then_ctx.declared_arm = declared_arm
+      then_ctx.in_inlined_helper = @in_inlined_helper
       then_ctx.private_methods = @private_methods
       then_ctx.helper_reads_memo = @helper_reads_memo
       then_ctx.gss_consumable = @gss_consumable # F-0048
@@ -3159,6 +3248,8 @@ module RunarCompiler::Codegen
         else_ctx.sm = @sm.clone
         else_ctx.outer_protected_refs = protected_refs
         else_ctx.inside_branch = true
+        else_ctx.declared_arm = declared_arm # F-0130, see then_ctx
+        else_ctx.in_inlined_helper = @in_inlined_helper
         else_ctx.private_methods = @private_methods
         else_ctx.helper_reads_memo = @helper_reads_memo
         else_ctx.gss_consumable = @gss_consumable # F-0048
@@ -3813,6 +3904,7 @@ module RunarCompiler::Codegen
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
+          drop_rebind_predecessors(body[j].name) # F-0130
           @current_source_loc = loop_loc
           j += 1
         end
@@ -3861,6 +3953,7 @@ module RunarCompiler::Codegen
             child = lower_binding_task(b, j, lu)
             break if child
 
+            drop_rebind_predecessors(b.name) # F-0130
             @current_source_loc = loop_loc
             j += 1
           end

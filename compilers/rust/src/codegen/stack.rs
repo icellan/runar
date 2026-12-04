@@ -1305,6 +1305,9 @@ struct InlineTask<'a> {
     /// and the caller's own, restored after the body.
     protected: Option<HashSet<String>>,
     prev_protected: Option<HashSet<String>>,
+    /// F-0130: the caller's `declared_arm`, cleared while the body lowers.
+    prev_declared_arm: Option<std::rc::Rc<(HashMap<String, usize>, Vec<String>)>>,
+    prev_in_inlined_helper: bool,
 }
 
 impl<'a> InlineTask<'a> {
@@ -1314,10 +1317,18 @@ impl<'a> InlineTask<'a> {
             if let Some(p) = self.protected.take() {
                 ctx.outer_protected_refs = Some(p);
             }
+            // F-0130: the helper's own bindings are not rebindings of the
+            // caller's names, even where they share one. See
+            // `drop_rebind_predecessors`.
+            self.prev_declared_arm = ctx.declared_arm.take();
+            self.prev_in_inlined_helper = ctx.in_inlined_helper;
+            ctx.in_inlined_helper = true;
             // Lower the method body
             let task = BindingsTask::start(ctx, &self.method.body, false, None);
             return LowerStep::Child(LowerTask::Bindings(task));
         }
+        ctx.in_inlined_helper = self.prev_in_inlined_helper;
+        ctx.declared_arm = self.prev_declared_arm.take();
         ctx.outer_protected_refs = self.prev_protected.take();
         ctx.inline_method_call_tail(self.binding_name, self.method, &self.shadowed);
         LowerStep::Done
@@ -1348,6 +1359,9 @@ impl<'a> LoopTask<'a> {
     fn step(&mut self, ctx: &mut LoweringContext, arena: &'a HashMap<String, ANFMethod>) -> LowerStep<'a> {
         if self.awaiting_child {
             self.awaiting_child = false;
+            if let Some(j) = self.j {
+                ctx.drop_rebind_predecessors(&self.body[j].name); // F-0130
+            }
             ctx.current_source_loc = self.loop_loc.clone();
             self.j = self.j.map(|j| j + 1);
         }
@@ -1404,6 +1418,7 @@ impl<'a> LoopTask<'a> {
                     self.awaiting_child = true;
                     return LowerStep::Child(child);
                 }
+                ctx.drop_rebind_predecessors(&binding.name); // F-0130
                 ctx.current_source_loc = self.loop_loc.clone();
                 j += 1;
             }
@@ -1480,6 +1495,19 @@ struct LoweringContext {
     /// True when executing inside an if-branch. update_prop skips old-value
     /// removal so that the same-property detection in lower_if can handle it.
     inside_branch: bool,
+    /// F-0130: also set on the arms of an `if` without results that is nested
+    /// in such an arm (it then carries the enclosing results).
+    /// F-0130: set on the arm of an `if` that declares results, as
+    /// `(parent name counts, declared results)`. `None` everywhere else, and
+    /// while an inlined helper's body is lowered. See
+    /// `drop_rebind_predecessors`.
+    declared_arm: Option<std::rc::Rc<(HashMap<String, usize>, Vec<String>)>>,
+    /// F-0130: true while an inlined helper's body is lowered, and in every
+    /// arm context created under it. An `if` there never sets `declared_arm`:
+    /// the helper's bindings are numbered from `t0` again, so a name its loop
+    /// body binds can also name a slot of the CALLER that is live across the
+    /// call.
+    in_inlined_helper: bool,
     /// Current source location from the ANF binding being lowered.
     current_source_loc: Option<crate::ir::SourceLocation>,
     /// Tracks compile-time constant values by binding name (for Merkle depth extraction, etc.).
@@ -1610,6 +1638,8 @@ impl LoweringContext {
             local_bindings: HashSet::new(),
             outer_protected_refs: None,
             inside_branch: false,
+            declared_arm: None,
+            in_inlined_helper: false,
             current_source_loc: None,
             const_values: HashMap::new(),
             array_lengths: HashMap::new(),
@@ -2385,6 +2415,64 @@ impl LoweringContext {
                 self.emit_op(StackOp::Drop);
                 self.sm.pop();
             }
+        }
+    }
+
+    /// F-0130: a loop body in the arm of an `if` that declares results has just
+    /// bound `name`. When `name` is an enclosing name that is not one of those
+    /// results, drop the slots it supersedes, so the arm goes on holding the
+    /// name exactly as often as the parent does, the new value on top.
+    ///
+    /// An arm rebinds such a name in place when the rebinding consumes the old
+    /// slot. A loop body often cannot: a local it rebinds and reads back
+    /// (`acc += 1n; b = acc;`) is loop-carried, so the old slot is COPIED, and
+    /// a plain assignment (`x = i;`) never reads the old slot at all. The arm
+    /// then held the name once more than the parent, the live value on top of
+    /// the stale one. `inherited_slots` matches a name's DEEPEST occurrences to
+    /// the parent, so the trim to the declared results kept the stale slot and
+    /// dropped the live one, and everything after the `if` read the pre-`if`
+    /// value: a script that accepts what the source rejects, byte-identical in
+    /// all seven tiers.
+    ///
+    /// Done here, at the rebinding, because this is the one place the new slot
+    /// is known to BE that name's new value: a block-scoped shadow has its own
+    /// ANF name (`x@1`), and an inlined helper's parameters and locals, which
+    /// can share a caller's name, are lowered with `declared_arm` cleared (and
+    /// an `if` inside the helper never sets it, see `in_inlined_helper`).
+    /// Dropping the extra same-named slots at the end of the arm instead
+    /// cannot tell a rebinding from such a helper leftover.
+    ///
+    /// Emits nothing outside such an arm, for a result, or for a name the arm
+    /// still holds no more often than the parent.
+    fn drop_rebind_predecessors(&mut self, name: &str) {
+        let Some(arm) = self.declared_arm.clone() else { return };
+        let (parent_counts, results) = (&arm.0, &arm.1);
+        if results.iter().any(|r| r == name) {
+            return;
+        }
+        let held = parent_counts.get(name).copied().unwrap_or(0);
+        if held == 0 {
+            return;
+        }
+        if self.sm.depth() == 0 || self.sm.peek_at_depth(0) != name {
+            return;
+        }
+        loop {
+            let mut count = 0;
+            let mut predecessor = 0;
+            for d in 0..self.sm.depth() {
+                if self.sm.peek_at_depth(d) != name {
+                    continue;
+                }
+                count += 1;
+                if count == 2 {
+                    predecessor = d;
+                }
+            }
+            if count <= held {
+                return;
+            }
+            self.drop_slot_at_depth(predecessor);
         }
     }
 
@@ -3407,7 +3495,16 @@ impl LoweringContext {
             }
         }
         let protected = if protected_refs.is_empty() { None } else { Some(protected_refs) };
-        LowerTask::Inline(InlineTask { binding_name, method, shadowed, body_lowered: false, protected, prev_protected })
+        LowerTask::Inline(InlineTask {
+            binding_name,
+            method,
+            shadowed,
+            body_lowered: false,
+            protected,
+            prev_protected,
+            prev_declared_arm: None,
+            prev_in_inlined_helper: false,
+        })
     }
 
     /// The part of `inline_method_call` after the body is lowered (N-264).
@@ -3622,6 +3719,24 @@ impl LoweringContext {
         then_ctx.array_elements = self.array_elements.clone();
         then_ctx.array_lengths = self.array_lengths.clone();
         then_ctx.inside_branch = true;
+        // F-0130: see `drop_rebind_predecessors`. Only an `if` that declares
+        // results trims its arms down to them; every other `if` keeps its
+        // existing paths. The else-arm takes the same value in `lower_if_mid`.
+        then_ctx.in_inlined_helper = self.in_inlined_helper;
+        // An `if` WITHOUT results nested in such an arm gets the rule too,
+        // against its own parent's counts and with the enclosing results:
+        // whatever its arms leave behind flows straight into the enclosing
+        // arm's trim.
+        let enclosing_results: Option<Vec<String>> = if !results.is_empty() {
+            Some(results.to_vec())
+        } else {
+            self.declared_arm.as_ref().map(|arm| arm.1.clone())
+        };
+        if let Some(enclosing_results) = enclosing_results {
+            if !terminal_assert && !self.in_inlined_helper {
+                then_ctx.declared_arm = Some(std::rc::Rc::new((self.sm.name_counts(), enclosing_results)));
+            }
+        }
         LowerTask::If(Box::new(IfTask {
             binding_name,
             then_bindings,
@@ -3681,6 +3796,8 @@ impl LoweringContext {
         else_ctx.array_elements = self.array_elements.clone(); // F-081, see then_ctx above
         else_ctx.array_lengths = self.array_lengths.clone();
         else_ctx.inside_branch = true;
+        else_ctx.declared_arm = then_ctx.declared_arm.clone(); // F-0130, see then_ctx
+        else_ctx.in_inlined_helper = self.in_inlined_helper;
         else_ctx
     }
 

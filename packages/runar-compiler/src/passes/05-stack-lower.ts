@@ -834,6 +834,22 @@ class LoweringContext {
   private localBindings: Set<string> = new Set();
   /** Parent-scope refs that must not be consumed (used after the current if-branch). */
   private outerProtectedRefs: Set<string> | null = null;
+  /**
+   * F-0130: also set on the arms of an `if` without results that is nested
+   * in such an arm (it then carries the enclosing results).
+   *
+   * F-0130: set on the arm of an `if` that declares results. How often the
+   * parent holds each name, and the declared results. `null` everywhere else,
+   * and while an inlined helper's body is lowered. See `dropRebindPredecessors`.
+   */
+  private declaredArm: { parentCounts: Map<string, number>; results: readonly string[] } | null = null;
+  /**
+   * F-0130: true while an inlined helper's body is lowered, and in every arm
+   * context created under it. An `if` there never sets `declaredArm`: the
+   * helper's bindings are numbered from `t0` again, so a name its loop body
+   * binds can also name a slot of the CALLER that is live across the call.
+   */
+  private inInlinedHelper = false;
   /** True when executing inside an if-branch. update_prop skips old-value
    *  removal so that the same-property detection in lowerIf can handle it. */
   private _insideBranch = false;
@@ -1621,6 +1637,53 @@ class LoweringContext {
         this.emitOp({ op: 'drop' });
         this.stackMap.pop();
       }
+    }
+  }
+
+  /**
+   * F-0130: a loop body in the arm of an `if` that declares results has just
+   * bound `name`. When `name` is an enclosing name that is not one of those
+   * results, drop the slots it supersedes, so the arm goes on holding the name
+   * exactly as often as the parent does, the new value on top.
+   *
+   * An arm rebinds such a name in place when the rebinding consumes the old
+   * slot. A loop body often cannot: a local it rebinds and reads back
+   * (`acc += 1n; b = acc;`) is loop-carried, so the old slot is COPIED, and a
+   * plain assignment (`x = i;`) never reads the old slot at all. The arm then
+   * held the name once more than the parent, the live value on top of the
+   * stale one. `inheritedSlots` matches a name's DEEPEST occurrences to the
+   * parent, so the trim to the declared results kept the stale slot and
+   * dropped the live one, and everything after the `if` read the pre-`if`
+   * value: a script that accepts what the source rejects, byte-identical in
+   * all seven tiers.
+   *
+   * Done here, at the rebinding, because this is the one place the new slot is
+   * known to BE that name's new value: a block-scoped shadow has its own ANF
+   * name (`x@1`), and an inlined helper's parameters and locals, which can
+   * share a caller's name, are lowered with `declaredArm` cleared (and an `if`
+   * inside the helper never sets it, see `inInlinedHelper`). Dropping
+   * the extra same-named slots at the end of the arm instead cannot tell a
+   * rebinding from such a helper leftover.
+   *
+   * Emits nothing outside such an arm, for a result, or for a name the arm
+   * still holds no more often than the parent.
+   */
+  private dropRebindPredecessors(name: string): void {
+    const arm = this.declaredArm;
+    if (arm === null || arm.results.includes(name)) return;
+    const held = arm.parentCounts.get(name) ?? 0;
+    if (held === 0) return;
+    if (this.stackMap.depth === 0 || this.stackMap.peekAtDepth(0) !== name) return;
+    for (;;) {
+      let count = 0;
+      let predecessor = -1;
+      for (let d = 0; d < this.stackMap.depth; d++) {
+        if (this.stackMap.peekAtDepth(d) !== name) continue;
+        count++;
+        if (count === 2) predecessor = d;
+      }
+      if (count <= held) return;
+      this.dropSlotAtDepth(predecessor);
     }
   }
 
@@ -2807,7 +2870,15 @@ class LoweringContext {
       if ((lastUses.get(n) ?? -1) > bindingIndex && this.stackMap.has(n)) protectedRefs.add(n);
     }
     this.outerProtectedRefs = protectedRefs.size > 0 ? protectedRefs : prevProtected;
+    // F-0130: the helper's own bindings are not rebindings of the caller's
+    // names, even where they share one. See `dropRebindPredecessors`.
+    const prevDeclaredArm = this.declaredArm;
+    const prevInInlinedHelper = this.inInlinedHelper;
+    this.declaredArm = null;
+    this.inInlinedHelper = true;
     yield this.lowerBindingsTask(method.body);
+    this.inInlinedHelper = prevInInlinedHelper;
+    this.declaredArm = prevDeclaredArm;
     this.outerProtectedRefs = prevProtected;
 
     // Restore shadowed names so the caller's scope sees its original entries.
@@ -3014,6 +3085,24 @@ class LoweringContext {
     // "array_literal metadata missing".
     thenCtx.inheritArrays(this);
     thenCtx._insideBranch = true;
+    // F-0130: see `dropRebindPredecessors`. An `if` that declares results
+    // trims its arms down to them, so its arms get the rule. An `if` WITHOUT
+    // results nested in such an arm gets it too, against its own parent's
+    // counts and with the enclosing results: whatever its arms leave behind
+    // flows straight into the enclosing arm's trim. Every other `if` keeps its
+    // existing paths.
+    let declaredArm: { parentCounts: Map<string, number>; results: readonly string[] } | null = null;
+    const enclosingResults = results.length > 0 ? results : this.declaredArm?.results;
+    if (enclosingResults !== undefined && !terminalAssert && !this.inInlinedHelper) {
+      const parentCounts = new Map<string, number>();
+      for (let d = 0; d < this.stackMap.depth; d++) {
+        const n = this.stackMap.peekAtDepth(d);
+        if (n !== null) parentCounts.set(n, (parentCounts.get(n) ?? 0) + 1);
+      }
+      declaredArm = { parentCounts, results: enclosingResults };
+    }
+    thenCtx.declaredArm = declaredArm;
+    thenCtx.inInlinedHelper = this.inInlinedHelper;
     yield thenCtx.lowerBindingsTask(thenBindings, terminalAssert, this.arrayElements);
 
     thenCtx.drainBranchPrivateResidue(preIfNames);
@@ -3062,6 +3151,8 @@ class LoweringContext {
     for (const [param, slot] of this.renamedParams) elseCtx.renamedParams.set(param, slot); // N-007, see thenCtx
     elseCtx.inheritArrays(this); // F-081, see thenCtx
     elseCtx._insideBranch = true;
+    elseCtx.declaredArm = declaredArm; // F-0130, see thenCtx
+    elseCtx.inInlinedHelper = this.inInlinedHelper;
     yield elseCtx.lowerBindingsTask(elseBindings, terminalAssert, this.arrayElements);
 
     elseCtx.drainBranchPrivateResidue(preIfNames);
@@ -3851,6 +3942,7 @@ class LoweringContext {
       for (let j = 0; j < body.length; j++) {
         this.currentSourceLoc = body[j]!.sourceLoc ?? loopLoc;
         yield this.lowerBindingTask(body[j]!, j, lastUses);
+        this.dropRebindPredecessors(body[j]!.name); // F-0130
         this.currentSourceLoc = loopLoc;
       }
 

@@ -1028,6 +1028,19 @@ class _LoweringContext:
         # A call not in the map (loop body, inlined helper) copies every slot.
         self._gss_consumable: dict[int, frozenset[str]] = {}
         self.inside_branch: bool = False
+        # F-0130: also set on the arms of an ``if`` without results that is nested
+        # in such an arm (it then carries the enclosing results).
+        # F-0130: set on the arm of an ``if`` that declares results, as
+        # ``(parent name counts, declared results)``. None everywhere else, and
+        # while an inlined helper's body is lowered. See
+        # ``_drop_rebind_predecessors``.
+        self.declared_arm: Optional[tuple[dict[str, int], list[str]]] = None
+        # F-0130: True while an inlined helper's body is lowered, and in every
+        # arm context created under it. An ``if`` there never sets
+        # ``declared_arm``: the helper's bindings are numbered from ``t0``
+        # again, so a name its loop body binds can also name a slot of the
+        # CALLER that is live across the call.
+        self.in_inlined_helper: bool = False
         self.current_source_loc: Optional[SourceLocation] = None
         self.const_values: dict[str, int | str | bool] = {}
         # Element counts for array_literal bindings (used by checkMultiSig).
@@ -1665,6 +1678,58 @@ class _LoweringContext:
                 self.sm.push(rolled)
                 self.emit_op(StackOp(op="drop"))
                 self.sm.pop()
+
+    def _drop_rebind_predecessors(self, name: str) -> None:
+        """F-0130: a loop body in the arm of an ``if`` that declares results
+        has just bound ``name``. When ``name`` is an enclosing name that is not
+        one of those results, drop the slots it supersedes, so the arm goes on
+        holding the name exactly as often as the parent does, the new value on
+        top.
+
+        An arm rebinds such a name in place when the rebinding consumes the old
+        slot. A loop body often cannot: a local it rebinds and reads back
+        (``acc += 1n; b = acc;``) is loop-carried, so the old slot is COPIED,
+        and a plain assignment (``x = i;``) never reads the old slot at all.
+        The arm then held the name once more than the parent, the live value on
+        top of the stale one. ``_inherited_slots`` matches a name's DEEPEST
+        occurrences to the parent, so the trim to the declared results kept the
+        stale slot and dropped the live one, and everything after the ``if``
+        read the pre-``if`` value: a script that accepts what the source
+        rejects, byte-identical in all seven tiers.
+
+        Done here, at the rebinding, because this is the one place the new slot
+        is known to BE that name's new value: a block-scoped shadow has its own
+        ANF name (``x@1``), and an inlined helper's parameters and locals,
+        which can share a caller's name, are lowered with ``declared_arm``
+        cleared (and an ``if`` inside the helper never sets it, see
+        ``in_inlined_helper``). Dropping the extra same-named slots at the end of the arm
+        instead cannot tell a rebinding from such a helper leftover.
+
+        Emits nothing outside such an arm, for a result, or for a name the arm
+        still holds no more often than the parent.
+        """
+        if self.declared_arm is None:
+            return
+        parent_counts, results = self.declared_arm
+        if name in results:
+            return
+        held = parent_counts.get(name, 0)
+        if held == 0:
+            return
+        if self.sm.depth() == 0 or self.sm.peek_at_depth(0) != name:
+            return
+        while True:
+            count = 0
+            predecessor = -1
+            for d in range(self.sm.depth()):
+                if self.sm.peek_at_depth(d) != name:
+                    continue
+                count += 1
+                if count == 2:
+                    predecessor = d
+            if count <= held:
+                return
+            self.drop_slot_at_depth(predecessor)
 
     def _inherited_slots(self, parent: StackMap) -> list[int]:
         """The slots this arm inherited from the parent, as arm stack indices
@@ -2518,7 +2583,15 @@ class _LoweringContext:
                 protected_refs.add(n)
         if protected_refs:
             self.outer_protected_refs = protected_refs
+        # F-0130: the helper's own bindings are not rebindings of the caller's
+        # names, even where they share one. See _drop_rebind_predecessors.
+        prev_declared_arm = self.declared_arm
+        prev_in_inlined_helper = self.in_inlined_helper
+        self.declared_arm = None
+        self.in_inlined_helper = True
         yield self._lower_bindings_task(method.body, False)
+        self.in_inlined_helper = prev_in_inlined_helper
+        self.declared_arm = prev_declared_arm
         self.outer_protected_refs = prev_protected
 
         # Restore shadowed names so the caller's scope sees its original entries.
@@ -2709,6 +2782,22 @@ class _LoweringContext:
         then_ctx.array_elements = {k: list(v) for k, v in self.array_elements.items()}
         then_ctx.array_lengths = dict(self.array_lengths)
         then_ctx.inside_branch = True
+        # F-0130: see _drop_rebind_predecessors. An ``if`` that declares
+        # results trims its arms down to them, so its arms get the rule. An
+        # ``if`` WITHOUT results nested in such an arm gets it too, against its
+        # own parent's counts and with the enclosing results: whatever its arms
+        # leave behind flows straight into the enclosing arm's trim. Every other
+        # ``if`` keeps its existing paths.
+        enclosing_results = results
+        if not enclosing_results and self.declared_arm is not None:
+            enclosing_results = self.declared_arm[1]
+        declared_arm = (
+            (self.sm.name_counts(), enclosing_results)
+            if enclosing_results and not terminal_assert and not self.in_inlined_helper
+            else None
+        )
+        then_ctx.declared_arm = declared_arm
+        then_ctx.in_inlined_helper = self.in_inlined_helper
         yield then_ctx._lower_bindings_task(then_bindings, terminal_assert, self.array_elements)
 
         then_ctx.drain_branch_private_residue(pre_if_names)
@@ -2741,6 +2830,8 @@ class _LoweringContext:
         else_ctx.array_elements = {k: list(v) for k, v in self.array_elements.items()}
         else_ctx.array_lengths = dict(self.array_lengths)
         else_ctx.inside_branch = True
+        else_ctx.declared_arm = declared_arm  # F-0130, see then_ctx
+        else_ctx.in_inlined_helper = self.in_inlined_helper
         yield else_ctx._lower_bindings_task(else_bindings, terminal_assert, self.array_elements)
 
         else_ctx.drain_branch_private_residue(pre_if_names)
@@ -3428,6 +3519,7 @@ class _LoweringContext:
                 if binding.source_loc is not None:
                     self.current_source_loc = binding.source_loc
                 yield self._lower_binding_task(binding, j, last_uses)
+                self._drop_rebind_predecessors(binding.name)  # F-0130
                 self.current_source_loc = loop_loc
 
             # Clean up the iteration variable if it was not consumed

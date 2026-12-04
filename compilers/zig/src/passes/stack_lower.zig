@@ -499,13 +499,25 @@ const InlineTask = struct {
     protected: std.StringHashMapUnmanaged(void) = .empty,
     has_protected: bool = false,
     prev_protected: ?*const std.StringHashMapUnmanaged(void) = null,
+    /// F-0130: the caller's `declared_arm`, cleared while the body lowers.
+    prev_declared_arm: ?DeclaredArm = null,
+    prev_in_inlined_helper: bool = false,
 
     fn step(t: *InlineTask) LowerError!?LowerTask {
         if (!t.body_lowered) {
             t.body_lowered = true;
             if (t.has_protected) t.ctx.outer_protected_refs = &t.protected;
+            // F-0130: the helper's own bindings are not rebindings of the
+            // caller's names, even where they share one. See
+            // `dropRebindPredecessors`.
+            t.prev_declared_arm = t.ctx.declared_arm;
+            t.prev_in_inlined_helper = t.ctx.in_inlined_helper;
+            t.ctx.declared_arm = null;
+            t.ctx.in_inlined_helper = true;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
+        t.ctx.in_inlined_helper = t.prev_in_inlined_helper;
+        t.ctx.declared_arm = t.prev_declared_arm;
         t.ctx.outer_protected_refs = t.prev_protected;
         try t.ctx.inlineMethodCallTail(t);
         return null;
@@ -535,12 +547,22 @@ const InlineTask = struct {
 /// `lowerIfExpr` as a resumable task (N-264). `destroy` runs what the
 /// recursive version's `defer`s did: deinit both arm contexts and the
 /// protected-ref / pre-if-name / base-stack snapshots.
+/// F-0130: what the arm of an `if` that declares results knows about that
+/// `if`: how often the parent holds each name (owned by the `IfTask`), and the
+/// declared results.
+const DeclaredArm = struct {
+    parent_counts: *const std.StringHashMapUnmanaged(usize),
+    results: []const []const u8,
+};
+
 const IfTask = struct {
     parent: *LowerCtx,
     bind_name: []const u8,
     ie: types.ANFIfExpr,
     terminal_assert: bool,
     base_stack: StackMap = .{},
+    /// F-0130: how often the parent holds each name, for `declared_arm`.
+    parent_counts: std.StringHashMapUnmanaged(usize) = .empty,
     pre_if_names: std.StringHashMapUnmanaged(void) = .empty,
     protected_refs: std.StringHashMapUnmanaged(void) = .empty,
     then_ctx: LowerCtx,
@@ -572,6 +594,7 @@ const IfTask = struct {
         t.then_ctx.deinit();
         t.protected_refs.deinit(allocator);
         t.pre_if_names.deinit(allocator);
+        t.parent_counts.deinit(allocator);
         t.base_stack.deinit(allocator);
         allocator.destroy(t);
     }
@@ -603,6 +626,7 @@ const LoopTask = struct {
         const fl = &t.fl;
         if (t.awaiting_child) {
             t.awaiting_child = false;
+            try self.dropRebindPredecessors(fl.body_bindings[t.j.?].name); // F-0130
             self.current_source_loc = t.loop_loc;
             t.j = t.j.? + 1;
         }
@@ -673,6 +697,7 @@ const LoopTask = struct {
                     t.awaiting_child = true;
                     return c;
                 }
+                try self.dropRebindPredecessors(binding.name); // F-0130
                 self.current_source_loc = t.loop_loc;
                 t.j = idx + 1;
             }
@@ -801,6 +826,18 @@ const LowerCtx = struct {
     copy_ref_aliases: bool,
     current_idx: usize,
     in_branch: bool,
+    /// F-0130: also set on the arms of an `if` without results that is nested
+    /// in such an arm (it then carries the enclosing results).
+    /// F-0130: set on the arm of an `if` that declares results. Null everywhere
+    /// else, and while an inlined helper's body is lowered. See
+    /// `dropRebindPredecessors`.
+    declared_arm: ?DeclaredArm = null,
+    /// F-0130: true while an inlined helper's body is lowered, and in every
+    /// arm context created under it. An `if` there never sets `declared_arm`:
+    /// the helper's bindings are numbered from `t0` again, so a name its loop
+    /// body binds can also name a slot of the CALLER that is live across the
+    /// call.
+    in_inlined_helper: bool = false,
     /// Refs from the enclosing scope that must not be consumed inside branches
     /// (used by lowerIfExpr to protect outer values). Mirrors TS
     /// `outerProtectedRefs` — a pointer so it can be shared without copying.
@@ -1327,7 +1364,12 @@ const LowerCtx = struct {
     // ========================================================================
 
     fn bringToTop(self: *LowerCtx, name: []const u8, consume: bool) !void {
-        const d = self.stack.findDepth(name) orelse return LowerError.VariableNotFound;
+        const d = self.stack.findDepth(name) orelse {
+            // F-0130 review: name the value, as the six peers do. The error
+            // set carries no payload, so the name goes to the log.
+            std.log.warn("stack lowering: value '{s}' not found on stack", .{name});
+            return LowerError.VariableNotFound;
+        };
 
         if (d == 0 and !consume) {
             try self.emitOp(.op_dup);
@@ -1543,6 +1585,57 @@ const LowerCtx = struct {
         std.mem.sort(usize, drain_depths.items, {}, std.sort.desc(usize));
         for (drain_depths.items) |depth| {
             try removeBranchValueAtDepth(self, depth);
+        }
+    }
+
+    /// F-0130: a loop body in the arm of an `if` that declares results has just
+    /// bound `name`. When `name` is an enclosing name that is not one of those
+    /// results, drop the slots it supersedes, so the arm goes on holding the
+    /// name exactly as often as the parent does, the new value on top.
+    ///
+    /// An arm rebinds such a name in place when the rebinding consumes the old
+    /// slot. A loop body often cannot: a local it rebinds and reads back
+    /// (`acc += 1n; b = acc;`) is loop-carried, so the old slot is COPIED, and
+    /// a plain assignment (`x = i;`) never reads the old slot at all. The arm
+    /// then held the name once more than the parent, the live value on top of
+    /// the stale one. `inheritedSlots` matches a name's DEEPEST occurrences to
+    /// the parent, so the trim to the declared results kept the stale slot and
+    /// dropped the live one, and everything after the `if` read the pre-`if`
+    /// value: a script that accepts what the source rejects, byte-identical in
+    /// all seven tiers.
+    ///
+    /// Done here, at the rebinding, because this is the one place the new slot
+    /// is known to BE that name's new value: a block-scoped shadow has its own
+    /// ANF name (`x@1`), and an inlined helper's parameters and locals, which
+    /// can share a caller's name, are lowered with `declared_arm` cleared (and
+    /// an `if` inside the helper never sets it, see `in_inlined_helper`).
+    /// Dropping the extra same-named slots at the end of the arm instead
+    /// cannot tell a rebinding from such a helper leftover.
+    ///
+    /// Emits nothing outside such an arm, for a result, or for a name the arm
+    /// still holds no more often than the parent.
+    fn dropRebindPredecessors(self: *LowerCtx, name: []const u8) !void {
+        const arm = self.declared_arm orelse return;
+        for (arm.results) |r| {
+            if (std.mem.eql(u8, r, name)) return;
+        }
+        const held = arm.parent_counts.get(name) orelse 0;
+        if (held == 0) return;
+        if (self.stack.depth() == 0) return;
+        const top = self.stack.peekAtDepth(0) orelse return;
+        if (!std.mem.eql(u8, top, name)) return;
+        while (true) {
+            var count: usize = 0;
+            var predecessor: usize = 0;
+            var d: usize = 0;
+            while (d < self.stack.depth()) : (d += 1) {
+                const slot = self.stack.peekAtDepth(d) orelse continue;
+                if (!std.mem.eql(u8, slot, name)) continue;
+                count += 1;
+                if (count == 2) predecessor = d;
+            }
+            if (count <= held) return;
+            try removeBranchValueAtDepth(self, predecessor);
         }
     }
 
@@ -6069,6 +6162,26 @@ const LowerCtx = struct {
         then_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
         then_ctx.force_copy_bindings = try cloneVoidMap(self.allocator, self.force_copy_bindings);
         then_ctx.in_branch = true;
+        // F-0130: see `dropRebindPredecessors`. Only an `if` that declares
+        // results trims its arms down to them; every other `if` keeps its
+        // existing paths. The else-arm takes the same value in `lowerIfMid`.
+        then_ctx.in_inlined_helper = self.in_inlined_helper;
+        // An `if` WITHOUT results nested in such an arm gets the rule too,
+        // against its own parent's counts and with the enclosing results:
+        // whatever its arms leave behind flows straight into the enclosing
+        // arm's trim.
+        const enclosing_results: ?[]const []const u8 = if (ie.results.len > 0)
+            ie.results
+        else if (self.declared_arm) |arm|
+            arm.results
+        else
+            null;
+        if (enclosing_results) |er| {
+            if (!t.terminal_assert and !self.in_inlined_helper) {
+                t.parent_counts = try t.base_stack.nameCounts(self.allocator);
+                then_ctx.declared_arm = .{ .parent_counts = &t.parent_counts, .results = er };
+            }
+        }
         then_ctx.copy_ref_aliases = self.copy_ref_aliases;
         then_ctx.script_level_code_separator = self.script_level_code_separator;
         // N-007 / issue #130: the arm's cloned stack carries the parent's
@@ -6123,6 +6236,8 @@ const LowerCtx = struct {
         else_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
         else_ctx.force_copy_bindings = try cloneVoidMap(self.allocator, self.force_copy_bindings);
         else_ctx.in_branch = true;
+        else_ctx.declared_arm = then_ctx.declared_arm; // F-0130, see then_ctx
+        else_ctx.in_inlined_helper = self.in_inlined_helper;
         else_ctx.copy_ref_aliases = self.copy_ref_aliases;
         else_ctx.script_level_code_separator = self.script_level_code_separator;
         else_ctx.renamed_params = try self.renamed_params.clone(self.allocator); // N-007, see then_ctx

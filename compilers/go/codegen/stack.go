@@ -886,6 +886,17 @@ type loweringContext struct {
 	privateMethods map[string]*ir.ANFMethod
 	// helperReadsMemo memoizes helperOuterReads per private method name.
 	helperReadsMemo map[string]map[string]bool
+	// F-0130: also set on the arms of an `if` without results that is nested
+	// in such an arm (it then carries the enclosing results).
+	// F-0130: set on the arm of an `if` that declares results. nil everywhere
+	// else, and while an inlined helper's body is lowered. See
+	// dropRebindPredecessors.
+	declaredArm *declaredArmInfo
+	// F-0130: true while an inlined helper's body is lowered, and in every arm
+	// context created under it. An `if` there never sets declaredArm: the
+	// helper's bindings are numbered from t0 again, so a name its loop body
+	// binds can also name a slot of the CALLER that is live across the call.
+	inInlinedHelper bool
 	// R-010: true when Emit supplies the script-level OP_CODESEPARATOR, so
 	// lowerCheckPreimage must not emit its own.
 	scriptLevelCodeSeparator bool                // private methods available for inlining
@@ -1737,6 +1748,71 @@ func (ctx *loweringContext) drainBranchPrivateResidue(preIfNames map[string]bool
 			ctx.emitOp(StackOp{Op: "drop"})
 			ctx.sm.pop()
 		}
+	}
+}
+
+// declaredArmInfo (F-0130) is what the arm of an `if` that declares results
+// knows about that `if`: how often the parent holds each name, and the
+// declared results.
+type declaredArmInfo struct {
+	parentCounts map[string]int
+	results      []string
+}
+
+// dropRebindPredecessors (F-0130): a loop body in the arm of an `if` that
+// declares results has just bound `name`. When `name` is an enclosing name
+// that is not one of those results, drop the slots it supersedes, so the arm
+// goes on holding the name exactly as often as the parent does, the new value
+// on top.
+//
+// An arm rebinds such a name in place when the rebinding consumes the old
+// slot. A loop body often cannot: a local it rebinds and reads back
+// (`acc += 1n; b = acc;`) is loop-carried, so the old slot is COPIED, and a
+// plain assignment (`x = i;`) never reads the old slot at all. The arm then
+// held the name once more than the parent, the live value on top of the stale
+// one. inheritedSlots matches a name's DEEPEST occurrences to the parent, so
+// the trim to the declared results kept the stale slot and dropped the live
+// one, and everything after the `if` read the pre-`if` value: a script that
+// accepts what the source rejects, byte-identical in all seven tiers.
+//
+// Done here, at the rebinding, because this is the one place the new slot is
+// known to BE that name's new value: a block-scoped shadow has its own ANF
+// name (`x@1`), and an inlined helper's parameters and locals, which can share
+// a caller's name, are lowered with declaredArm cleared (and an `if` inside
+// the helper never sets it, see inInlinedHelper). Dropping the extra
+// same-named slots at the end of the arm instead cannot tell a rebinding from
+// such a helper leftover.
+//
+// Emits nothing outside such an arm, for a result, or for a name the arm
+// still holds no more often than the parent.
+func (ctx *loweringContext) dropRebindPredecessors(name string) {
+	arm := ctx.declaredArm
+	if arm == nil || containsRef(arm.results, name) {
+		return
+	}
+	held := arm.parentCounts[name]
+	if held == 0 {
+		return
+	}
+	if ctx.sm.depth() == 0 || ctx.sm.peekAtDepth(0) != name {
+		return
+	}
+	for {
+		count := 0
+		predecessor := -1
+		for d := 0; d < ctx.sm.depth(); d++ {
+			if ctx.sm.peekAtDepth(d) != name {
+				continue
+			}
+			count++
+			if count == 2 {
+				predecessor = d
+			}
+		}
+		if count <= held {
+			return
+		}
+		ctx.dropSlotAtDepth(predecessor)
 	}
 }
 
@@ -2744,7 +2820,15 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	// sites, so a getStateScript() in its body never consumes state slots.
 	prevGssAfter := ctx.gssAfter
 	ctx.gssAfter = nil
+	// F-0130: the helper's own bindings are not rebindings of the caller's
+	// names, even where they share one. See dropRebindPredecessors.
+	prevDeclaredArm := ctx.declaredArm
+	prevInInlinedHelper := ctx.inInlinedHelper
+	ctx.declaredArm = nil
+	ctx.inInlinedHelper = true
 	ctx.lowerBindings(method.Body, false)
+	ctx.inInlinedHelper = prevInInlinedHelper
+	ctx.declaredArm = prevDeclaredArm
 	ctx.gssAfter = prevGssAfter
 	ctx.outerProtectedRefs = prevProtected
 
@@ -2960,6 +3044,21 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	// "array_literal metadata missing".
 	thenCtx.inheritArrays(ctx)
 	thenCtx.insideBranch = true
+	// F-0130: see dropRebindPredecessors. An `if` that declares results trims
+	// its arms down to them, so its arms get the rule. An `if` WITHOUT results
+	// nested in such an arm gets it too, against its own parent's counts and
+	// with the enclosing results: whatever its arms leave behind flows straight
+	// into the enclosing arm's trim. Every other `if` keeps its existing paths.
+	var declaredArm *declaredArmInfo
+	enclosingResults := results
+	if len(enclosingResults) == 0 && ctx.declaredArm != nil {
+		enclosingResults = ctx.declaredArm.results
+	}
+	if len(enclosingResults) > 0 && !ta && !ctx.inInlinedHelper {
+		declaredArm = &declaredArmInfo{parentCounts: countNamedSlots(ctx.sm), results: enclosingResults}
+	}
+	thenCtx.declaredArm = declaredArm
+	thenCtx.inInlinedHelper = ctx.inInlinedHelper
 	thenCtx.lowerBindingsWithArrays(thenBindings, ta, ctx.arrayElements)
 
 	thenCtx.drainBranchPrivateResidue(preIfNames)
@@ -2996,6 +3095,8 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	}
 	elseCtx.inheritArrays(ctx) // F-081, see thenCtx above
 	elseCtx.insideBranch = true
+	elseCtx.declaredArm = declaredArm // F-0130, see thenCtx
+	elseCtx.inInlinedHelper = ctx.inInlinedHelper
 	elseCtx.lowerBindingsWithArrays(elseBindings, ta, ctx.arrayElements)
 
 	elseCtx.drainBranchPrivateResidue(preIfNames)
@@ -3750,6 +3851,7 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 				ctx.currentSourceLoc = binding.SourceLoc
 			}
 			ctx.lowerBinding(&binding, j, lastUses)
+			ctx.dropRebindPredecessors(binding.Name) // F-0130
 			ctx.currentSourceLoc = loopLoc
 		}
 

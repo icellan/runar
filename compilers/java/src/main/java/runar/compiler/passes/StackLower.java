@@ -1523,6 +1523,23 @@ public final class StackLower {
         Map<AnfValue, Set<String>> gssConsumable = new java.util.IdentityHashMap<>();
         boolean insideBranch;
         /**
+         * F-0130: also set on the arms of an {@code if} without results that is nested
+         * in such an arm (it then carries the enclosing results).
+         *
+         * F-0130: set on the arm of an {@code if} that declares results. Null
+         * everywhere else, and while an inlined helper's body is lowered. See
+         * {@link #dropRebindPredecessors}.
+         */
+        DeclaredArm declaredArm;
+        /**
+         * F-0130: true while an inlined helper's body is lowered, and in every
+         * arm context created under it. An {@code if} there never sets
+         * {@code declaredArm}: the helper's bindings are numbered from
+         * {@code t0} again, so a name its loop body binds can also name a slot
+         * of the CALLER that is live across the call.
+         */
+        boolean inInlinedHelper;
+        /**
          * R-010, contract-level: true when ANY public method of this contract
          * authenticates a {@code _codePart} witness, in which case the emitter
          * puts a single OP_CODESEPARATOR at offset 1 of the locking script and
@@ -1958,6 +1975,56 @@ public final class StackLower {
                     emitOp(new DropOp());
                     sm.pop();
                 }
+            }
+        }
+
+        /**
+         * F-0130: a loop body in the arm of an {@code if} that declares results
+         * has just bound {@code name}. When {@code name} is an enclosing name
+         * that is not one of those results, drop the slots it supersedes, so
+         * the arm goes on holding the name exactly as often as the parent does,
+         * the new value on top.
+         *
+         * <p>An arm rebinds such a name in place when the rebinding consumes
+         * the old slot. A loop body often cannot: a local it rebinds and reads
+         * back ({@code acc += 1n; b = acc;}) is loop-carried, so the old slot
+         * is COPIED, and a plain assignment ({@code x = i;}) never reads the old
+         * slot at all. The arm then held the name once more than the parent,
+         * the live value on top of the stale one. {@code inheritedSlots}
+         * matches a name's DEEPEST occurrences to the parent, so the trim to
+         * the declared results kept the stale slot and dropped the live one,
+         * and everything after the {@code if} read the pre-{@code if} value: a
+         * script that accepts what the source rejects, byte-identical in all
+         * seven tiers.
+         *
+         * <p>Done here, at the rebinding, because this is the one place the new
+         * slot is known to BE that name's new value: a block-scoped shadow has
+         * its own ANF name ({@code x@1}), and an inlined helper's parameters
+         * and locals, which can share a caller's name, are lowered with
+         * {@code declaredArm} cleared (and an {@code if} inside the helper
+         * never sets it, see {@code inInlinedHelper}). Dropping the extra same-named slots at
+         * the end of the arm instead cannot tell a rebinding from such a helper
+         * leftover.
+         *
+         * <p>Emits nothing outside such an arm, for a result, or for a name the
+         * arm still holds no more often than the parent.
+         */
+        void dropRebindPredecessors(String name) {
+            DeclaredArm arm = declaredArm;
+            if (arm == null || arm.results().contains(name)) return;
+            int held = arm.parentCounts().getOrDefault(name, 0);
+            if (held == 0) return;
+            if (sm.depth() == 0 || !name.equals(sm.peekAtDepth(0))) return;
+            while (true) {
+                int count = 0;
+                int predecessor = -1;
+                for (int d = 0; d < sm.depth(); d++) {
+                    if (!name.equals(sm.peekAtDepth(d))) continue;
+                    count++;
+                    if (count == 2) predecessor = d;
+                }
+                if (count <= held) return;
+                dropSlotAtDepth(predecessor);
             }
         }
 
@@ -3519,6 +3586,8 @@ public final class StackLower {
             private final List<Map<String, String>> shadowed = new ArrayList<>();
             private boolean bodyLowered;
             private Set<String> prevProtected;
+            private DeclaredArm prevDeclaredArm;
+            private boolean prevInInlinedHelper;
 
             InlineTask(String bindingName, AnfMethod m, List<String> args,
                        int idx, Map<String, Integer> lastUses) {
@@ -3547,8 +3616,17 @@ public final class StackLower {
                         if (last != null && last > idx && sm.has(n)) protectedRefs.add(n);
                     }
                     if (!protectedRefs.isEmpty()) outerProtectedRefs = protectedRefs;
+                    // F-0130: the helper's own bindings are not rebindings of
+                    // the caller's names, even where they share one. See
+                    // dropRebindPredecessors.
+                    prevDeclaredArm = declaredArm;
+                    prevInInlinedHelper = inInlinedHelper;
+                    declaredArm = null;
+                    inInlinedHelper = true;
                     return new BindingsTask(m.body(), false, null);
                 }
+                inInlinedHelper = prevInInlinedHelper;
+                declaredArm = prevDeclaredArm;
                 outerProtectedRefs = prevProtected;
                 inlineMethodCallTail(bindingName, m, shadowed);
                 return null;
@@ -3647,6 +3725,13 @@ public final class StackLower {
          * exactly as it did before the multi-result contract existed.
          */
         /** The state {@code lowerIf}'s three phases share across its two arms (N-264). */
+        /**
+         * F-0130: what the arm of an {@code if} that declares results knows
+         * about that {@code if}: how often the parent holds each name, and the
+         * declared results.
+         */
+        record DeclaredArm(Map<String, Integer> parentCounts, List<String> results) {}
+
         static final class IfFrame {
             String bindingName;
             String cond;
@@ -3846,6 +3931,19 @@ public final class StackLower {
             LoweringContext thenCtx = subContext();
             thenCtx.outerProtectedRefs = protectedRefs;
             thenCtx.insideBranch = true;
+            // F-0130: see dropRebindPredecessors. Only an `if` that declares
+            // results trims its arms down to them; every other `if` keeps its
+            // existing paths. The else-arm takes the same value in lowerIfMid.
+            thenCtx.inInlinedHelper = inInlinedHelper;
+            // An `if` WITHOUT results nested in such an arm gets the rule too,
+            // against its own parent's counts and with the enclosing results:
+            // whatever its arms leave behind flows straight into the enclosing
+            // arm's trim.
+            List<String> enclosingResults =
+                !results.isEmpty() ? results : (declaredArm != null ? declaredArm.results() : null);
+            if (enclosingResults != null && !f.terminalAssert && !inInlinedHelper) {
+                thenCtx.declaredArm = new DeclaredArm(sm.nameCounts(), enclosingResults);
+            }
             f.protectedRefs = protectedRefs;
             f.preIfNames = preIfNames;
             f.thenCtx = thenCtx;
@@ -3881,6 +3979,8 @@ public final class StackLower {
             LoweringContext elseCtx = subContext();
             elseCtx.outerProtectedRefs = protectedRefs;
             elseCtx.insideBranch = true;
+            elseCtx.declaredArm = thenCtx.declaredArm; // F-0130, see thenCtx
+            elseCtx.inInlinedHelper = inInlinedHelper;
             f.elseCtx = elseCtx;
         }
 
@@ -4595,6 +4695,7 @@ public final class StackLower {
                     localBindings = newLocal;
                 } else if (awaitingChild) {
                     awaitingChild = false;
+                    dropRebindPredecessors(body.get(j).name()); // F-0130
                     currentSourceLoc = loopLoc;
                     j++;
                 }
@@ -4657,6 +4758,7 @@ public final class StackLower {
                             awaitingChild = true;
                             return child;
                         }
+                        dropRebindPredecessors(b.name()); // F-0130
                         currentSourceLoc = loopLoc;
                         j++;
                     }
