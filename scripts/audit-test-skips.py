@@ -52,6 +52,9 @@ Exit codes (bitwise OR):
     4  the inventory document contradicts itself (unparseable row,
        unknown category, footer/table count mismatch, Gap row with no
        issue reference).
+    8  the un-anchored count differs from UNANCHORED_PIN: a skip sits in a
+       documented file but no row names the scope it lives in (or anchors
+       were repaired and the pin was not lowered).
    16  one or more unmatched rows: a row cites a file that still carries
        skips, but no live skip in that file pairs with the row's scope
        (the skip it documented was deleted or moved to another scope).
@@ -78,15 +81,24 @@ EXCLUDE_RE = re.compile(
 )
 
 SKIP_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    # JavaScript / TypeScript (vitest)
+    # JavaScript / TypeScript (vitest). F-0121: the `test` callee and the
+    # `xit` / `xdescribe` aliases were invisible, as were .mjs/.mts/.cjs test
+    # files. The new forms require a CALL (`(` after the token) so prose that
+    # merely names the idiom in a comment block is not a skip site; the
+    # original `describe`/`it` form is unchanged.
     (
-        ".ts .tsx .js",
-        re.compile(r"\b(?:describe|it)\.skip\b|\b(?:describe|it)\.skipIf\b"),
+        ".ts .tsx .js .mjs .mts .cjs",
+        re.compile(
+            r"\b(?:describe|it)\.skip\b|\b(?:describe|it)\.skipIf\b"
+            r"|\btest\.skip(?:If)?\s*\(|\bx(?:it|describe)\s*\("
+        ),
     ),
     # Go
     (
         ".go",
-        re.compile(r"\bt\.Skip(?:f)?\b"),
+        # F-0121: `t.SkipNow()` was invisible (`\b` does not fire between
+        # `Skip` and `Now`).
+        re.compile(r"\bt\.Skip(?:f|Now)?\b"),
     ),
     # Python. `pytest.importorskip(...)` is a skip surface too (F-324): it
     # was previously invisible here, so a module gated on an optional
@@ -97,14 +109,25 @@ SKIP_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         ".py",
         re.compile(
-            r"@pytest\.mark\.skip\b|pytest\.mark\.skipif\b|pytest\.skip\(|@unittest\.skip\b"
+            # F-0121: `@unittest.skipIf` / `@unittest.skipUnless` were
+            # invisible: `\b` does not fire inside `skipIf`.
+            r"@pytest\.mark\.skip\b|pytest\.mark\.skipif\b|pytest\.skip\("
+            r"|@unittest\.skip(?:If|Unless)?\b"
             r"|pytest\.importorskip\(|pytest\.mark\.xfail\b|pytest\.xfail\("
         ),
     ),
-    # Rust — `#[ignore]` and `#[ignore = "..."]` (with reason).
+    # Rust — `#[ignore]` and `#[ignore = "..."]` (with reason). F-0121:
+    # plus the conditional `#[cfg_attr(<cond>, ignore)]` /
+    # `#[cfg_attr(<cond>, ignore = "...")]`, which ignores the test whenever
+    # <cond> holds. Anchored on `, ignore` as the LAST attribute argument so
+    # an unrelated `cfg_attr` (`#[cfg_attr(test, allow(unused))]`) or a
+    # predicate that merely mentions the word does not match.
     (
         ".rs",
-        re.compile(r"#\[ignore(?:\s*=\s*\"[^\"]*\")?\]|#\[cfg\(ignore\)\]"),
+        re.compile(
+            r"#\[ignore(?:\s*=\s*\"[^\"]*\")?\]|#\[cfg\(ignore\)\]"
+            r"|#\[cfg_attr\([^\]]*,\s*ignore\s*(?:=\s*\"[^\"]*\"\s*)?\)\]"
+        ),
     ),
     # Java (JUnit 5). `@EnabledIf\w*` / `@DisabledIf\w*` deliberately cover the
     # GENERIC `@EnabledIf("method")` / `@DisabledIf("method")` forms as well as
@@ -119,10 +142,12 @@ SKIP_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         ),
     ),
     # Ruby (RSpec / Minitest). Matches both `skip(...)` and the bare
-    # `skip 'reason'` form RSpec accepts.
+    # `skip 'reason'` form RSpec accepts. F-0121: plus the `skip:` /
+    # `pending:` METADATA form (`it 'x', skip: 'reason' do`,
+    # `context 'y', skip: ... do`), which skips every example in the block.
     (
         ".rb",
-        re.compile(r"\b(?:skip|pending|xit|xdescribe)[\s(]"),
+        re.compile(r"\b(?:skip|pending|xit|xdescribe)[\s(]|\b(?:skip|pending):\s"),
     ),
     # Zig — `return error.SkipZigTest` is the standard test-runner skip
     # idiom in 0.16.
@@ -206,6 +231,9 @@ def _is_comment_line(line: str, ext: str) -> bool:
         ".ts": ("//",),
         ".tsx": ("//",),
         ".js": ("//",),
+        ".mjs": ("//",),
+        ".mts": ("//",),
+        ".cjs": ("//",),
         ".java": ("//",),
         ".zig": ("//",),
         ".py": ("#",),
@@ -227,7 +255,7 @@ def _is_test_file(rel_path: str, ext: str) -> bool:
     name = parts[-1]
     # JS/TS — vitest uses *.test.ts / *.spec.ts; the runar-testing
     # `__tests__` convention is also used.
-    if ext in (".ts", ".tsx", ".js"):
+    if ext in (".ts", ".tsx", ".js", ".mjs", ".mts", ".cjs"):
         return (
             ".test." in name
             or ".spec." in name
@@ -240,12 +268,14 @@ def _is_test_file(rel_path: str, ext: str) -> bool:
     # Python: pytest convention is test_*.py / *_test.py inside tests/ or alongside.
     if ext == ".py":
         return name.startswith("test_") or name.endswith("_test.py")
-    # Rust: integration tests live in tests/ subdirs; unit tests inline
-    # within src/ are usually flagged with `#[cfg(test)]` blocks. Restricting
-    # to tests/ is fine here because the only #[ignore] markers we have are
-    # in tests/wallet_client_integration.rs.
+    # Rust: integration tests live in tests/ subdirs; unit tests live inline
+    # in `#[cfg(test)]` modules anywhere under src/. F-0121: restricting to
+    # tests/ left every inline module unscanned. Every .rs file is eligible:
+    # the Rust patterns are attribute shapes (`#[ignore]`,
+    # `#[cfg_attr(..., ignore)]`) that only mean "skip this test", so, like
+    # Zig below, there is no production-code false positive to filter out.
     if ext == ".rs":
-        return "tests" in parts or name.endswith("_test.rs")
+        return True
     # Java: src/test/ trees.
     if ext == ".java":
         return "test" in parts and "java" in parts
@@ -535,7 +565,14 @@ _DECL_BACKWARD: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:describe|it)(?:\.skipIf\s*\((?:[^()]|\([^()]*\))*\))?\s*\(\s*`([^`$]*)"), "test"),
     (re.compile(r"^\s*(?:public|private|protected|static|final|abstract|default|\s)*void\s+(\w+)\s*\("), "test"),
     (re.compile(r"^\s*test\s+\"([^\"]+)\""), "test"),
-    (re.compile(r"^\s*(?:def\s+(test_\w+)|(?:it|test|describe)\s+['\"]([^'\"]+)['\"])"), "test"),
+    # F-0121: RSpec `context` is a named example group like `describe`; the
+    # `skip:` metadata form puts the skip on the `context` line (or its
+    # continuation), so without it that skip resolved to an unrelated
+    # example further up the file.
+    (re.compile(r"^\s*(?:def\s+(test_\w+)|(?:it|test|describe|context)\s+['\"]([^'\"]+)['\"])"), "test"),
+    # F-0121: vitest `test.skip('t'`, `xit('t'`, `xdescribe('t'` name their own
+    # title, the same way the `.skipIf(cond)('t'` form above does.
+    (re.compile(r"\b(?:test\.skip|xit|xdescribe)\s*\(\s*['\"`]([^'\"`$]+)"), "test"),
     (re.compile(r"^\s*(?:public|private|protected|static|final|abstract|\s)*(?:@interface|interface|class)\s+(\w+)"), "class"),
 ]
 
@@ -1148,6 +1185,47 @@ def self_test() -> int:
                   'pytestmark = pytest.mark.xfail(reason="x")', 'marks=pytest.mark.xfail'):
         if not python_pat.search(probe):
             failures.append(f"Python skip pattern does not match {probe!r}")
+
+    # F-0121: idioms the patterns used to miss, one probe each, plus the
+    # near-misses that must stay silent. `tests/f0121-*.test.ts` proves the
+    # same idioms end to end (discovered, orphaned, then anchored by a row).
+    def _pat(ext: str) -> re.Pattern[str]:
+        return next(p for label, p in SKIP_PATTERNS if ext in label.split())
+
+    js_skip = "test" + ".skip"  # split so this file never reads as a skip site
+    idiom_probes: list[tuple[str, str, bool]] = [
+        (".rs", '#[cfg_attr(not(feature = "regtest"), ignore)]', True),
+        (".rs", '#[cfg_attr(not(feature = "regtest"), ignore = "needs a node")]', True),
+        (".rs", "#[cfg_attr(test, allow(unused))]", False),
+        (".rs", '#[cfg_attr(feature = "ignore_me", derive(Debug))]', False),
+        (".ts", js_skip + "('slow', () => {})", True),
+        (".ts", js_skip + "If(!nodeUp)('node', () => {})", True),
+        (".ts", "x" + "it('parked', () => {})", True),
+        (".ts", "x" + "describe('parked', () => {})", True),
+        (".ts", " * names `" + js_skip + "` in prose", False),
+        (".mjs", "it" + ".skip('m', () => {})", True),
+        (".mts", "it" + ".skip('m', () => {})", True),
+        (".cjs", "it" + ".skip('m', () => {})", True),
+        (".go", "\tt.SkipNow()", True),
+        (".go", "\tt.Skipper()", False),
+        (".py", '@unittest.skipIf(True, "why")', True),
+        (".py", '@unittest.skipUnless(False, "why")', True),
+        (".rb", "  it 'x', skip: 'not yet' do", True),
+        (".rb", "  it 'x', pending: 'later' do", True),
+        (".rb", "          skip: (cond ? false : 'why') do", True),
+        (".rb", "  run(skipper: 1, skip_count: 2)", False),
+    ]
+    for ext, probe, want in idiom_probes:
+        if bool(_pat(ext).search(probe)) != want:
+            failures.append(
+                f"{ext} skip pattern {'misses' if want else 'falsely matches'} {probe!r}"
+            )
+    for ext in (".mjs", ".mts", ".cjs"):
+        if not _is_test_file(f"tests/x.test{ext}", ext):
+            failures.append(f"_is_test_file does not treat tests/x.test{ext} as a test file")
+    # Inline `#[cfg(test)]` modules live under src/, not tests/.
+    if not _is_test_file("packages/runar-rs/src/lib.rs", ".rs"):
+        failures.append("_is_test_file skips Rust src/ files, so inline test modules go unscanned")
 
     # A bare, unindented `pytest.importorskip(...)` must anchor to MODULE
     # scope, not to whichever `def` happens to sit nearest it — in
