@@ -14,6 +14,7 @@ import type {
   AssignmentStatement,
   PropertyAccessExpr,
   TernaryExpr,
+  Expression,
 } from '../ir/index.js';
 
 // ---------------------------------------------------------------------------
@@ -1477,5 +1478,59 @@ class Foo < Runar::SmartContract
         expect(result.contract).not.toBeNull();
       }
     });
+  });
+});
+
+// F-0133: Ruby binds `!` tighter than `==` (`!a == b` is `(!a) == b`), only the
+// keyword `not` sits below `==`, and `x!=y` lexes as `x != y`. The parser used
+// to read `!a == b` as `!(a == b)` and lex `x!=y` as `x!` `=` `y`. This checks
+// the AST shape; conformance/runner/__tests__/f0133-ruby-bang-precedence.test.ts
+// checks the compiled bytes against the .runar.ts twin in all seven tiers.
+describe('F-0133: `!` precedence and `x!=y` lexing', () => {
+  const bang = (body: string) => `
+class Bang < Runar::SmartContract
+  prop :k, Bigint
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+  runar_public a: Boolean, b: Boolean, x: Bigint, y: Bigint
+  def check(a, b, x, y)
+${body}
+  end
+end
+`;
+
+  function assertArg(body: string): Expression {
+    const result = parseRubySource(bang(body), 'Bang.runar.rb');
+    expect(result.errors.filter(e => e.severity === 'error')).toEqual([]);
+    const check = result.contract!.methods.find(m => m.name === 'check')!;
+    return ((check.body[0] as ExpressionStatement).expression as CallExpr).args[0]!;
+  }
+
+  it('parses `!a == b` as `(!a) === b`', () => {
+    const e = assertArg('    assert !a == b') as BinaryExpr;
+    expect(e.kind).toBe('binary_expr');
+    expect(e.op).toBe('===');
+    const left = e.left as UnaryExpr;
+    expect(left.kind).toBe('unary_expr');
+    expect(left.op).toBe('!');
+    expect((left.operand as Identifier).name).toBe('a');
+    expect((e.right as Identifier).name).toBe('b');
+  });
+
+  it('lexes `x!=y` as `x != y`', () => {
+    const e = assertArg('    assert x!=y') as BinaryExpr;
+    expect(e.kind).toBe('binary_expr');
+    expect(e.op).toBe('!==');
+    expect((e.left as Identifier).name).toBe('x');
+    expect((e.right as Identifier).name).toBe('y');
+  });
+
+  it('still parses `not a == b` as `!(a == b)`', () => {
+    const e = assertArg('    assert not a == b') as UnaryExpr;
+    expect(e.kind).toBe('unary_expr');
+    expect(e.op).toBe('!');
+    expect((e.operand as BinaryExpr).op).toBe('===');
   });
 });

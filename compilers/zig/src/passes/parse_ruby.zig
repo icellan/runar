@@ -465,8 +465,12 @@ const Tokenizer = struct {
                 if (isIdentStart(ch)) {
                     const id_start = pos;
                     while (pos < raw_line.len and isIdentPart(raw_line[pos])) pos += 1;
-                    // Ruby convention: trailing ? or ! on method names
-                    if (pos < raw_line.len and (raw_line[pos] == '?' or raw_line[pos] == '!')) {
+                    // Ruby convention: trailing ? or ! on method names. F-0133:
+                    // a `!` followed by `=` is the `!=` operator, not part of
+                    // the name (`x!=y` is `x != y` in Ruby).
+                    if (pos < raw_line.len and (raw_line[pos] == '?' or
+                        (raw_line[pos] == '!' and !(pos + 1 < raw_line.len and raw_line[pos + 1] == '='))))
+                    {
                         pos += 1;
                     }
                     const word = raw_line[id_start..pos];
@@ -2233,7 +2237,10 @@ const Parser = struct {
     }
 
     fn parseLogicalNot(self: *Parser) ?Expression {
-        if (self.check(.kw_not) or self.check(.bang)) {
+        // F-0133: only the keyword `not` binds below `==`/`<`. `!` binds
+        // tighter than every binary operator (`!a == b` is `(!a) == b` in
+        // Ruby), so it is parsed in parseUnary.
+        if (self.check(.kw_not)) {
             const op_loc = self.tokenSourceLoc(self.bump());
             const operand = self.nestedParse(Expression, Parser.parseLogicalNot) orelse return null;
             const uop = self.allocator.create(UnaryOp) catch return null;
@@ -3127,4 +3134,63 @@ fn loopStartLiteral(expr: types.Expression) ?i64 {
         },
         else => null,
     };
+}
+
+// F-0133: Ruby binds `!` tighter than `==` (`!a == b` is `(!a) == b`), only
+// the keyword `not` sits below `==`, and `x!=y` lexes as `x != y`. The parser
+// used to read `!a == b` as `!(a == b)` and lex `x!=y` as `x!` `=` `y`.
+// Cross-tier bytes are checked in
+// conformance/runner/__tests__/f0133-ruby-bang-precedence.test.ts.
+fn f0133AssertCond(allocator: Allocator, comptime body: []const u8) !Expression {
+    const source = "class Bang < Runar::SmartContract\n" ++
+        "  prop :k, Bigint\n" ++
+        "  def initialize(k)\n" ++
+        "    super(k)\n" ++
+        "    @k = k\n" ++
+        "  end\n" ++
+        "  runar_public a: Boolean, b: Boolean, x: Bigint, y: Bigint\n" ++
+        "  def check(a, b, x, y)\n" ++
+        body ++ "\n" ++
+        "  end\n" ++
+        "end\n";
+    const r = parseRuby(allocator, source, "Bang.runar.rb");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    const c = r.contract.?;
+    for (c.methods) |m| {
+        if (std.mem.eql(u8, m.name, "check")) return m.body[0].assert_stmt.condition;
+    }
+    return error.NoCheckMethod;
+}
+
+test "F-0133 rb `!a == b` parses as `(!a) == b`" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try f0133AssertCond(arena.allocator(), "    assert !a == b");
+    try std.testing.expect(e == .binary_op);
+    try std.testing.expectEqual(types.BinOperator.eq, e.binary_op.op);
+    try std.testing.expect(e.binary_op.left == .unary_op);
+    try std.testing.expectEqual(types.UnaryOperator.not, e.binary_op.left.unary_op.op);
+    try std.testing.expectEqualStrings("a", e.binary_op.left.unary_op.operand.identifier);
+    try std.testing.expectEqualStrings("b", e.binary_op.right.identifier);
+}
+
+test "F-0133 rb `x!=y` lexes as `x != y`" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try f0133AssertCond(arena.allocator(), "    assert x!=y");
+    try std.testing.expect(e == .binary_op);
+    try std.testing.expectEqual(types.BinOperator.neq, e.binary_op.op);
+    try std.testing.expectEqualStrings("x", e.binary_op.left.identifier);
+    try std.testing.expectEqualStrings("y", e.binary_op.right.identifier);
+}
+
+test "F-0133 rb `not a == b` still parses as `!(a == b)`" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try f0133AssertCond(arena.allocator(), "    assert not a == b");
+    try std.testing.expect(e == .unary_op);
+    try std.testing.expectEqual(types.UnaryOperator.not, e.unary_op.op);
+    try std.testing.expect(e.unary_op.operand == .binary_op);
+    try std.testing.expectEqual(types.BinOperator.eq, e.unary_op.operand.binary_op.op);
 }

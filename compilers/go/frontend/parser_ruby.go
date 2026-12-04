@@ -438,8 +438,10 @@ func (p *rbParser) tokenize(source string) []rbToken {
 				for pos < len(line) && rbIsIdentPart(line[pos]) {
 					pos++
 				}
-				// Check for trailing ? or ! (Ruby convention)
-				if pos < len(line) && (line[pos] == '?' || line[pos] == '!') {
+				// Check for trailing ? or ! (Ruby convention). F-0133: a `!`
+				// followed by `=` is the `!=` operator, not part of the name
+				// (`x!=y` is `x != y` in Ruby).
+				if pos < len(line) && (line[pos] == '?' || (line[pos] == '!' && !(pos+1 < len(line) && line[pos+1] == '='))) {
 					pos++
 				}
 				val := line[start:pos]
@@ -1856,7 +1858,10 @@ func (p *rbParser) parseAnd() Expression {
 
 func (p *rbParser) parseNot() Expression {
 	opLoc := p.loc()
-	if p.match(rbTokNot) || p.match(rbTokBang) {
+	// F-0133: only the keyword `not` binds below `==`/`<`. `!` binds tighter
+	// than every binary operator (`!a == b` is `(!a) == b` in Ruby), so it is
+	// parsed in parseUnary.
+	if p.match(rbTokNot) {
 		operand := nested(&p.nest, p.loc(), p.parseNot)
 		return UnaryExpr{Op: "!", Operand: operand, SourceLocation: opLoc}
 	}

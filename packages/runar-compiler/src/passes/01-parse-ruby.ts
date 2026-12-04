@@ -346,8 +346,10 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
           val += line[pos];
           pos++;
         }
-        // Check for trailing ? or ! (Ruby convention)
-        if (pos < line.length && (line[pos] === '?' || line[pos] === '!')) {
+        // Check for trailing ? or ! (Ruby convention). F-0133: a `!` followed
+        // by `=` is the `!=` operator, not part of the name (`x!=y` is
+        // `x != y` in Ruby).
+        if (pos < line.length && (line[pos] === '?' || (line[pos] === '!' && line[pos + 1] !== '='))) {
           val += line[pos];
           pos++;
         }
@@ -1768,7 +1770,10 @@ class RbParser {
   private parseNot(): Expression {
     // N-491: a unary node is located at its operator, as `.runar.ts` locates it.
     const at = this.loc();
-    if (this.peek().type === 'not' || this.peek().type === '!') {
+    // F-0133: only the keyword `not` binds below `==`/`<`. `!` binds tighter
+    // than every binary operator (`!a == b` is `(!a) == b` in Ruby), so it is
+    // parsed in parseUnary.
+    if (this.peek().type === 'not') {
       this.advance();
       const operand = this.nest.nested(this.loc(), () => this.parseNot());
       return { kind: 'unary_expr', op: '!', operand, sourceLocation: at };

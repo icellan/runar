@@ -629,8 +629,12 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 name_start = pos
                 while pos < len(line) and _is_ident_part(line[pos]):
                     pos += 1
-                # Ruby trailing ? or ! (e.g. empty?, include!)
-                if pos < len(line) and line[pos] in ("?", "!"):
+                # Ruby trailing ? or ! (e.g. empty?, include!). F-0133: a `!`
+                # followed by `=` is the `!=` operator, not part of the name
+                # (`x!=y` is `x != y` in Ruby).
+                if pos < len(line) and (
+                    line[pos] == "?" or (line[pos] == "!" and line[pos + 1:pos + 2] != "=")
+                ):
                     pos += 1
                 word = line[name_start:pos]
                 kw = _KEYWORDS.get(word)
@@ -1716,7 +1720,10 @@ class _RbParser:
 
     def _parse_not(self) -> Expression:
         op_loc = self._loc()
-        if self._peek().kind in (TOK_NOT, TOK_BANG):
+        # F-0133: only the keyword `not` binds below `==`/`<`. `!` binds tighter
+        # than every binary operator (`!a == b` is `(!a) == b` in Ruby), so it
+        # is parsed in _parse_unary.
+        if self._peek().kind == TOK_NOT:
             self._advance()
             with self._nest.nested(self._loc):
                 operand = self._parse_not()

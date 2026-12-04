@@ -821,8 +821,13 @@ fn tokenize(
                 {
                     pos += 1;
                 }
-                // Check for trailing ? or ! (Ruby method convention)
-                if pos < chars.len() && (chars[pos] == '?' || chars[pos] == '!') {
+                // Check for trailing ? or ! (Ruby method convention). F-0133:
+                // a `!` followed by `=` is the `!=` operator, not part of the
+                // name (`x!=y` is `x != y` in Ruby).
+                if pos < chars.len()
+                    && (chars[pos] == '?'
+                        || (chars[pos] == '!' && chars.get(pos + 1) != Some(&'=')))
+                {
                     pos += 1;
                 }
                 let word: String = chars[start..pos].iter().collect();
@@ -2212,7 +2217,10 @@ impl<'a> RbParser<'a> {
 
     fn parse_not(&mut self) -> Expression {
         let op_loc = self.loc();
-        if *self.peek() == Token::Not || *self.peek() == Token::Bang {
+        // F-0133: only the keyword `not` binds below `==`/`<`. `!` binds
+        // tighter than every binary operator (`!a == b` is `(!a) == b` in
+        // Ruby), so it is parsed in parse_unary.
+        if *self.peek() == Token::Not {
             self.advance();
             let operand = self.nested(zero(), |p| p.parse_not());
             Expression::UnaryExpr {
@@ -3269,6 +3277,68 @@ end
         assert_eq!(contract.methods[0].visibility, Visibility::Private);
         assert_eq!(contract.methods[1].name, "verify");
         assert_eq!(contract.methods[1].visibility, Visibility::Public);
+    }
+
+    // F-0133: Ruby binds `!` tighter than `==` (`!a == b` is `(!a) == b`), only
+    // the keyword `not` sits below `==`, and `x!=y` lexes as `x != y`. The
+    // parser used to read `!a == b` as `!(a == b)` and lex `x!=y` as `x!` `=`
+    // `y`. Cross-tier bytes are checked in
+    // conformance/runner/__tests__/f0133-ruby-bang-precedence.test.ts.
+    fn f0133_assert_arg(body: &str) -> Expression {
+        let source = format!(
+            "class Bang < Runar::SmartContract\n  prop :k, Bigint\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n  runar_public a: Boolean, b: Boolean, x: Bigint, y: Bigint\n  def check(a, b, x, y)\n{}\n  end\nend\n",
+            body
+        );
+        let result = parse_ruby(&source, Some("Bang.runar.rb"));
+        assert!(result.errors.is_empty(), "{:?}: errors: {:?}", body, result.errors);
+        let contract = result.contract.unwrap();
+        let check = contract.methods.iter().find(|m| m.name == "check").unwrap();
+        match &check.body[0] {
+            Statement::ExpressionStatement { expression: Expression::CallExpr { args, .. }, .. } => args[0].clone(),
+            other => panic!("{:?}: unexpected statement {:?}", body, other),
+        }
+    }
+
+    fn f0133_ident(e: &Expression) -> &str {
+        match e {
+            Expression::Identifier { name, .. } => name,
+            other => panic!("want identifier, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_bang_binds_tighter_than_eq_f0133() {
+        match f0133_assert_arg("    assert !a == b") {
+            Expression::BinaryExpr { op: BinaryOp::StrictEq, left, right, .. } => {
+                match *left {
+                    Expression::UnaryExpr { op: UnaryOp::Not, ref operand, .. } => assert_eq!(f0133_ident(operand), "a"),
+                    ref other => panic!("want left (!a), got {:?}", other),
+                }
+                assert_eq!(f0133_ident(&right), "b");
+            }
+            other => panic!("`!a == b`: want (!a) === b, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_tight_not_equal_lexes_f0133() {
+        match f0133_assert_arg("    assert x!=y") {
+            Expression::BinaryExpr { op: BinaryOp::StrictNe, left, right, .. } => {
+                assert_eq!(f0133_ident(&left), "x");
+                assert_eq!(f0133_ident(&right), "y");
+            }
+            other => panic!("`x!=y`: want x !== y, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_not_keyword_stays_low_f0133() {
+        match f0133_assert_arg("    assert not a == b") {
+            Expression::UnaryExpr { op: UnaryOp::Not, operand, .. } => {
+                assert!(matches!(*operand, Expression::BinaryExpr { op: BinaryOp::StrictEq, .. }), "got {:?}", operand);
+            }
+            other => panic!("`not a == b`: want !(a === b), got {:?}", other),
+        }
     }
 }
 

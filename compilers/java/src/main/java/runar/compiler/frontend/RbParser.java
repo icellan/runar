@@ -610,9 +610,13 @@ public final class RbParser {
                     while (pos < line.length() && isIdentPart(line.charAt(pos))) {
                         pos++;
                     }
-                    // Trailing ? or ! makes it a Ruby method ident (e.g. empty?)
+                    // Trailing ? or ! makes it a Ruby method ident (e.g. empty?).
+                    // F-0133: a `!` followed by `=` is the `!=` operator, not
+                    // part of the name (`x!=y` is `x != y` in Ruby).
                     if (pos < line.length()
-                        && (line.charAt(pos) == '?' || line.charAt(pos) == '!')) {
+                        && (line.charAt(pos) == '?'
+                            || (line.charAt(pos) == '!'
+                                && !(pos + 1 < line.length() && line.charAt(pos + 1) == '=')))) {
                         pos++;
                     }
                     String word = line.substring(nameStart, pos);
@@ -1576,7 +1580,10 @@ public final class RbParser {
 
         Expression parseNot() {
             SourceLocation opLoc = loc();
-            if (peek().kind == TK.NOT || peek().kind == TK.BANG) {
+            // F-0133: only the keyword `not` binds below `==`/`<`. `!` binds
+            // tighter than every binary operator (`!a == b` is `(!a) == b` in
+            // Ruby), so it is parsed in parseUnary.
+            if (peek().kind == TK.NOT) {
                 advance();
                 Expression operand = nest.nested(this::parseNot);
                 return new UnaryExpr(Expression.UnaryOp.NOT, operand, opLoc);

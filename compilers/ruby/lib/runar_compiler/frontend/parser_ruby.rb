@@ -617,8 +617,10 @@ module RunarCompiler
             while pos < line.length && ident_part?(line[pos])
               pos += 1
             end
-            # Ruby trailing ? or ! (e.g. empty?, include!)
-            if pos < line.length && (line[pos] == "?" || line[pos] == "!")
+            # Ruby trailing ? or ! (e.g. empty?, include!). F-0133: a `!`
+            # followed by `=` is the `!=` operator, not part of the name
+            # (`x!=y` is `x != y` in Ruby).
+            if pos < line.length && (line[pos] == "?" || (line[pos] == "!" && line[pos + 1] != "="))
               pos += 1
             end
             word = line[name_start...pos]
@@ -1767,7 +1769,10 @@ module RunarCompiler
 
       def parse_not
         op_loc = loc
-        if peek.kind == TOK_NOT || peek.kind == TOK_BANG
+        # F-0133: only the keyword `not` binds below `==`/`<`. `!` binds tighter
+        # than every binary operator (`!a == b` is `(!a) == b` in Ruby), so it
+        # is parsed in parse_unary.
+        if peek.kind == TOK_NOT
           advance
           operand = nested { parse_not }
           return UnaryExpr.new(op: "!", operand: operand, source_location: op_loc)

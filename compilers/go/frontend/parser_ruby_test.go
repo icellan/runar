@@ -481,3 +481,66 @@ func TestRubyParser_EmptySource(t *testing.T) {
 		t.Error("expected errors or nil contract for empty source, got neither")
 	}
 }
+
+// F-0133: Ruby binds `!` tighter than `==` (`!a == b` is `(!a) == b`), only the
+// keyword `not` sits below `==`, and `x!=y` lexes as `x != y`. The parser used
+// to read `!a == b` as `!(a == b)` and lex `x!=y` as `x!` `=` `y`. Cross-tier
+// bytes are checked in conformance/runner/__tests__/f0133-ruby-bang-precedence.test.ts.
+func f0133AssertArg(t *testing.T, body string) Expression {
+	t.Helper()
+	source := []byte(`class Bang < Runar::SmartContract
+  prop :k, Bigint
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+  runar_public a: Boolean, b: Boolean, x: Bigint, y: Bigint
+  def check(a, b, x, y)
+` + body + `
+  end
+end
+`)
+	result := ParseSource(source, "Bang.runar.rb")
+	if len(result.Errors) > 0 || result.Contract == nil {
+		t.Fatalf("parse errors for %q: %v", body, result.Errors)
+	}
+	for _, m := range result.Contract.Methods {
+		if m.Name == "check" {
+			call := m.Body[0].(ExpressionStmt).Expr.(CallExpr)
+			return call.Args[0]
+		}
+	}
+	t.Fatalf("no check method")
+	return nil
+}
+
+func TestParseRuby_BangBindsTighterThanEq_F0133(t *testing.T) {
+	e, ok := f0133AssertArg(t, "    assert !a == b").(BinaryExpr)
+	if !ok || e.Op != "===" {
+		t.Fatalf("`!a == b`: want BinaryExpr ===, got %#v", f0133AssertArg(t, "    assert !a == b"))
+	}
+	left, ok := e.Left.(UnaryExpr)
+	if !ok || left.Op != "!" || left.Operand.(Identifier).Name != "a" {
+		t.Fatalf("`!a == b`: want left (!a), got %#v", e.Left)
+	}
+	if e.Right.(Identifier).Name != "b" {
+		t.Fatalf("`!a == b`: want right b, got %#v", e.Right)
+	}
+}
+
+func TestParseRuby_TightNotEqualLexes_F0133(t *testing.T) {
+	e, ok := f0133AssertArg(t, "    assert x!=y").(BinaryExpr)
+	if !ok || e.Op != "!==" || e.Left.(Identifier).Name != "x" || e.Right.(Identifier).Name != "y" {
+		t.Fatalf("`x!=y`: want x !== y, got %#v", e)
+	}
+}
+
+func TestParseRuby_NotKeywordStaysLow_F0133(t *testing.T) {
+	e, ok := f0133AssertArg(t, "    assert not a == b").(UnaryExpr)
+	if !ok || e.Op != "!" {
+		t.Fatalf("`not a == b`: want UnaryExpr !, got %#v", e)
+	}
+	if inner, ok := e.Operand.(BinaryExpr); !ok || inner.Op != "===" {
+		t.Fatalf("`not a == b`: want !(a === b), got %#v", e.Operand)
+	}
+}
