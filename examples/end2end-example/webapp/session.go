@@ -100,7 +100,9 @@ func sessionHoldsLiveKeys(s *session) bool {
 	defer g.mu.Unlock()
 	// F-0100: a funding tx whose broadcast outcome is unknown may already pay
 	// into this game's contract script.
-	return g.Phase == "deployed" || g.pendingFundingTx != ""
+	// F-0127: a committed settle spend may be in the mempool; the round's
+	// result lives only here until it completes.
+	return g.Phase == "deployed" || g.pendingFundingTx != "" || g.pendingSettle != nil
 }
 
 // lookupSessionLocked returns the live session for the request's cookie, or

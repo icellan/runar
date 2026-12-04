@@ -77,6 +77,15 @@ type GameState struct {
 	// record of. Empty otherwise.
 	pendingFundingTx string
 
+	// pendingSettle is this round's settlement once it is committed: the
+	// oracle price, the winner and the signed settle spend (F-0127). It is set
+	// before the spend is broadcast and cleared only when the round completes,
+	// or when the node proves nothing was sent. While it is set, a reveal never
+	// rolls a new price: it adopts the spend by txid or resends these exact
+	// bytes, so a spend the node may already hold is never contradicted by a
+	// second one. Nil otherwise.
+	pendingSettle *pendingSettle
+
 	AlicePubKey string `json:"alicePubKey"`
 	BobPubKey   string `json:"bobPubKey"`
 	AliceAddr   string `json:"aliceAddr"`
@@ -98,6 +107,18 @@ type GameState struct {
 	Oracle *RabinKey `json:"-"`
 
 	Log []LogEntry `json:"log"`
+}
+
+// pendingSettle is a committed settlement of the current round (F-0127).
+type pendingSettle struct {
+	oracle      int
+	winner      string
+	winnerP2PKH string
+	txHex       string
+	// mayBeSent is set once a broadcast of txHex got any outcome other than
+	// "nothing sent"; from then on a node refusal no longer proves the spend
+	// is absent.
+	mayBeSent bool
 }
 
 type LogEntry struct {
@@ -563,27 +584,44 @@ func sendFundingTx(game *GameState, txHex string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("parse funding tx: %w", err)
 	}
-	localTxid := tx.TxID().String()
-
-	if game.pendingFundingTx != "" && nodeHasTx(localTxid) == txKnown {
-		return localTxid, nil
-	}
-
-	txid, err := broadcastTx(txHex)
+	txid, nothingSent, err := sendTxOnce(txHex, tx.TxID().String(), game.pendingFundingTx != "")
 	if err == nil {
 		return txid, nil
 	}
-	var nodeErr *rpcError
-	if game.pendingFundingTx == "" && errors.As(err, &nodeErr) {
-		switch nodeHasTx(localTxid) {
-		case txKnown:
-			return localTxid, nil
-		case txNotFound:
-			return "", fmt.Errorf("broadcast funding tx (refused by the node, nothing sent; bet again to retry): %w", err)
-		}
+	if nothingSent {
+		return "", fmt.Errorf("broadcast funding tx (refused by the node, nothing sent; bet again to retry): %w", err)
 	}
 	game.pendingFundingTx = txHex
 	return "", fmt.Errorf("broadcast funding tx (outcome unknown; bet the same choice again to retry the same transaction): %w", err)
+}
+
+// sendTxOnce broadcasts txHex (whose txid is localTxid) and returns the txid
+// the node holds. mayBeSent says an earlier attempt may already have reached
+// the node; the tx is then first looked up and adopted if the node has it.
+//
+// On failure, nothingSent is true only when this is a first attempt, the node
+// answered the send with a typed JSON-RPC error, AND it answered a lookup of
+// localTxid with a typed -5 "not found". Every other failure may have left the
+// tx in the mempool, and the caller must keep the exact bytes (F-0100, F-0127).
+func sendTxOnce(txHex, localTxid string, mayBeSent bool) (txid string, nothingSent bool, err error) {
+	if mayBeSent && nodeHasTx(localTxid) == txKnown {
+		return localTxid, false, nil
+	}
+
+	txid, err = broadcastTx(txHex)
+	if err == nil {
+		return txid, false, nil
+	}
+	var nodeErr *rpcError
+	if !mayBeSent && errors.As(err, &nodeErr) {
+		switch nodeHasTx(localTxid) {
+		case txKnown:
+			return localTxid, false, nil
+		case txNotFound:
+			return "", true, err
+		}
+	}
+	return "", false, err
 }
 
 type txLookup int
@@ -633,24 +671,49 @@ func handleReveal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	oracle := rand.Intn(100) + 1
+	// F-0127: the price, winner and settle spend are committed in the game
+	// before the broadcast and survive every failure that may have reached the
+	// node. A reveal with a committed settlement finishes that one; only a
+	// settlement the node proved it never received may be rolled again.
+	ps := game.pendingSettle
+	if ps == nil {
+		oracle := rand.Intn(100) + 1
+		txHex, winner, winnerP2PKH, err := settleRound(game, int64(oracle))
+		if err != nil {
+			jsonError(w, fmt.Sprintf("build settle tx: %v", err), 500)
+			return
+		}
+		ps = &pendingSettle{oracle: oracle, winner: winner, winnerP2PKH: winnerP2PKH, txHex: txHex}
+		game.pendingSettle = ps
+	}
+	oracle, winner, winnerP2PKH := ps.oracle, ps.winner, ps.winnerP2PKH
 
-	txHex, winner, winnerP2PKH, err := settleRound(game, int64(oracle))
+	settleTx, err := transaction.NewTransactionFromHex(ps.txHex)
 	if err != nil {
-		jsonError(w, fmt.Sprintf("build settle tx: %v", err), 500)
+		if !ps.mayBeSent {
+			game.pendingSettle = nil
+		}
+		jsonError(w, fmt.Sprintf("parse settle tx: %v", err), 500)
 		return
 	}
-
-	spendTxid, err := broadcastTx(txHex)
+	spendTxid, nothingSent, err := sendTxOnce(ps.txHex, settleTx.TxID().String(), ps.mayBeSent)
 	if err != nil {
-		jsonError(w, fmt.Sprintf("broadcast spending tx: %v", err), 500)
+		if nothingSent {
+			game.pendingSettle = nil
+			jsonError(w, fmt.Sprintf("broadcast spending tx (refused by the node, nothing sent; reveal again to retry): %v", err), 500)
+			return
+		}
+		ps.mayBeSent = true
+		jsonError(w, fmt.Sprintf("broadcast spending tx (outcome unknown; reveal again to retry the same transaction): %v", err), 500)
 		return
 	}
+	ps.mayBeSent = true
 
 	if err := mine(1); err != nil {
-		jsonError(w, fmt.Sprintf("mine: %v", err), 500)
+		jsonError(w, fmt.Sprintf("mine: %v (settle tx %s is broadcast; reveal again to finish this round)", err, spendTxid), 500)
 		return
 	}
+	game.pendingSettle = nil
 
 	winnerUTXOs, _ := findAllUTXOs(spendTxid, winnerP2PKH)
 	if winner == "alice" {

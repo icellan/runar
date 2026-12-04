@@ -395,6 +395,9 @@ async function revealOracle() {
     oracleBox.classList.remove('rolling');
     oracleBox.textContent = 'ERR';
     setStatus('Error: ' + e.message);
+    // F-0127: the server keeps a committed settlement and asks for another
+    // reveal to finish it, so the button has to come back.
+    document.getElementById('reveal-area').classList.remove('hidden');
   } finally {
     busy = false;
   }
