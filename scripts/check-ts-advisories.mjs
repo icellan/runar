@@ -30,6 +30,11 @@
  * Usage:
  *   node scripts/check-ts-advisories.mjs                 # runs pnpm audit itself
  *   node scripts/check-ts-advisories.mjs --input a.json  # reads a saved report
+ *
+ * Exit status: 0 clean, 1 policy failure (unlisted HIGH/CRITICAL or stale
+ * baseline entry), 2 harness failure (no usable `pnpm audit --json` report:
+ * registry/network error JSON, non-JSON or empty output, wrong shape, or a
+ * report that contradicts itself or pnpm's exit status). F-0126.
  */
 import { readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
@@ -40,24 +45,93 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BASELINE = 'audits/ts-dependency-advisories.json';
 const ENFORCED = new Set(['high', 'critical']);
 
+/** Exit 2: the gate could not obtain a usable report. Never a clean verdict. */
+function harnessFailure(msg) {
+  console.error(`check-ts-advisories: harness failure, not a clean scan: ${msg}`);
+  process.exit(2);
+}
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const COUNTED = ['low', 'moderate', 'high', 'critical'];
+const SEVERITIES = new Set(['info', ...COUNTED]);
+
+function parseReport(text, source) {
+  if (text.trim() === '') harnessFailure(`${source} produced no output`);
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    harnessFailure(`${source} output is not JSON (${e.message}): ${text.trim().slice(0, 120)}`);
+  }
+}
+
+// F-0126: returns { report, status }. `status` is the child's exit status, or
+// null for --input (a saved report carries none).
 function readReport() {
   const i = process.argv.indexOf('--input');
   if (i >= 0 && process.argv[i + 1]) {
-    return JSON.parse(readFileSync(process.argv[i + 1], 'utf8'));
+    const file = process.argv[i + 1];
+    return { report: parseReport(readFileSync(file, 'utf8'), file), status: null };
   }
-  // `pnpm audit` exits non-zero whenever it finds anything, so the exit status
-  // is not the signal — the parsed report is. Capture stdout either way.
+  // `pnpm audit --json` exits 1 when it finds anything AND when the registry
+  // request fails (it then prints `{"error":{...}}` on stdout), so exit 1 alone
+  // means neither "clean" nor "report". The status is kept and cross-checked
+  // against the report in validateReport(); anything other than 0 or 1 (a
+  // signal, command not found, a crash) is a harness failure outright.
   let out = '';
+  let status = 0;
   try {
     out = execSync('pnpm audit --json', { cwd: REPO, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   } catch (err) {
     out = err.stdout ?? '';
+    status = err.status;
   }
-  if (out.trim() === '') {
-    console.error('pnpm audit produced no output — treating as a harness failure, not a clean scan.');
-    process.exit(2);
+  if (status !== 0 && status !== 1) {
+    harnessFailure(`pnpm audit exited with status ${status ?? 'null (killed by a signal)'}`);
   }
-  return JSON.parse(out);
+  return { report: parseReport(out, 'pnpm audit'), status };
+}
+
+// F-0126: accept only the report shape pnpm builds (an `advisories` map plus
+// `metadata.vulnerabilities` counts). An error object, an npm-v7 report (which
+// has no `advisories` map, so this script would read it as empty), unknown
+// severities, and counts that contradict the advisory map are all harness
+// failures: each of them used to collapse into "no advisories".
+function validateReport(report, status) {
+  if (!isObject(report)) harnessFailure(`report is not a JSON object`);
+  if ('error' in report) {
+    const e = report.error;
+    harnessFailure(`audit returned an error: ${isObject(e) ? `${e.code ?? '?'} ${e.message ?? e.summary ?? ''}` : JSON.stringify(e)}`);
+  }
+  if (!isObject(report.advisories)) harnessFailure(`report has no \`advisories\` object`);
+  const counts = report.metadata?.vulnerabilities;
+  if (!isObject(counts)) harnessFailure(`report has no \`metadata.vulnerabilities\` object`);
+  for (const [k, n] of Object.entries(counts)) {
+    if (!Number.isInteger(n) || n < 0) harnessFailure(`metadata.vulnerabilities.${k} is not a count: ${JSON.stringify(n)}`);
+  }
+  for (const k of COUNTED) {
+    if (!(k in counts)) harnessFailure(`metadata.vulnerabilities.${k} is missing`);
+  }
+  const seen = new Set();
+  for (const [key, a] of Object.entries(report.advisories)) {
+    if (!isObject(a) || typeof a.module_name !== 'string' || a.module_name === '') {
+      harnessFailure(`advisory ${key} has no module_name`);
+    }
+    if (!SEVERITIES.has(a.severity)) harnessFailure(`advisory ${key} has unknown severity ${JSON.stringify(a.severity)}`);
+    if (a.severity in counts && counts[a.severity] === 0) {
+      harnessFailure(`advisory ${key} is ${a.severity} but metadata counts 0 ${a.severity}`);
+    }
+    seen.add(a.severity);
+  }
+  // An enforced severity that metadata counts but the advisory map omits would
+  // pass this gate unseen (pnpm-level ignores or audit-level filtering; the
+  // baseline is meant to be the only exemption mechanism).
+  for (const s of ENFORCED) {
+    if (counts[s] > 0 && !seen.has(s)) harnessFailure(`metadata counts ${counts[s]} ${s} but no ${s} advisory is listed`);
+  }
+  const total = Object.values(counts).reduce((x, y) => x + y, 0);
+  const any = Object.keys(report.advisories).length > 0;
+  if (status === 0 && any) harnessFailure(`pnpm audit exited 0 but reported advisories`);
+  if (status === 1 && !any && total === 0) harnessFailure(`pnpm audit exited 1 with an empty report`);
 }
 
 function advisoryId(a, key) {
@@ -67,8 +141,9 @@ function advisoryId(a, key) {
 const baseline = JSON.parse(readFileSync(join(REPO, BASELINE), 'utf8'));
 const allowed = new Map(baseline.advisories.map((e) => [`${e.module}::${e.advisory}`, e]));
 
-const report = readReport();
-const advisories = report.advisories ?? {};
+const { report, status } = readReport();
+validateReport(report, status);
+const advisories = report.advisories;
 
 const reported = new Map();
 for (const [key, a] of Object.entries(advisories)) {
@@ -79,7 +154,7 @@ for (const [key, a] of Object.entries(advisories)) {
 const unlisted = [...reported.entries()].filter(([k]) => !allowed.has(k));
 const stale = [...allowed.keys()].filter((k) => !reported.has(k));
 
-const counts = report.metadata?.vulnerabilities ?? {};
+const counts = report.metadata.vulnerabilities;
 console.log(
   `pnpm audit: critical=${counts.critical ?? 0} high=${counts.high ?? 0} ` +
     `moderate=${counts.moderate ?? 0} low=${counts.low ?? 0}`,
