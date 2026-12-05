@@ -37,9 +37,13 @@ import { enforceDriverGate } from './driver-gate.js';
 //   - the six per-SDK drivers (`--mode=on-chain`).
 //
 // NULLFAIL (BIP146, user decision R73.2, N-198): a failed OP_CHECKMULTISIG
-// with ANY non-empty signature aborts the script on a BSV node. `Spend` has no
-// NULLFAIL and pushes false, so for the `nullfail` vectors Spend is NOT the
-// oracle; its describe pins that divergence instead of adjudicating it.
+// with ANY non-empty signature aborts the script on a BSV node. F-0148: the
+// oracle enforces it too — `ScriptExecutionContract` builds its `Spend` through
+// `newConsensusSpend`, which returns a `NullFailSpend` (runar-sdk
+// `nullfail-spend.ts`; plain `Spend` applies NULLFAIL only behind explicit
+// verify flags) — so the oracle aborts the `nullfail` vectors as a node does
+// (packages/runar-sdk/docs/anf-interpreter-contract.md, the `checkMultiSig`
+// paragraph).
 //
 // What this proves: a valid 2-of-3 (all three signer pairs) succeeds in every
 // SDK on-chain interpreter as it does under Spend; a wrong or out-of-order
@@ -49,8 +53,8 @@ import { enforceDriverGate } from './driver-gate.js';
 // second signature with no sighash-type byte aborts, N-255); and an all-empty
 // failing multisig pushes false and lets the other arm carry the spend.
 //
-// What this does not prove: (a) NULLFAIL against a node — no engine here
-// enforces it independently of the interpreters; (b) thresholds other than
+// What this does not prove: (a) NULLFAIL against a live node — the oracle's
+// NULLFAIL is runar-sdk's `NullFailSpend` wrapper, not node code; (b) thresholds other than
 // 2-of-3, or N > M (the compiler refuses it; each interpreter aborts as Spend
 // does, untested here); (c) the runar-testing TestContract interpreter, which
 // is not an SDK interpreter; (d) the value of the sighash-type byte, which
@@ -75,7 +79,7 @@ interface Vector {
   name: string;
   s1: string; s2: string; pk1: string; pk2: string; pk3: string; sigB: string;
   outcome: Outcome;
-  /** Aborts on a node under NULLFAIL; Spend (no NULLFAIL) does not. */
+  /** Aborts under NULLFAIL, on a node and on the oracle (F-0148). */
   nullfail?: boolean;
   reason?: string;
 }
@@ -141,13 +145,17 @@ describe('N-259: the vectors and the probe are what they claim', () => {
 
 describe('N-259 oracle: Spend.validate() on the compiled probe', () => {
   for (const v of vectors.cases) {
-    // A `nullfail` vector: Spend pushes false (no NULLFAIL), so the outcome is
-    // whatever sigB makes of it. That is Spend's verdict, not a node's.
-    const spend: Outcome = v.nullfail ? (v.sigB === '' ? 'assert' : 'false') : v.outcome;
+    // A `nullfail` vector (F-0148): the oracle enforces NULLFAIL, so a failing
+    // multisig with a non-empty signature aborts. The sigB === '' vector keeps
+    // its pinned 'assert' verdict (the spend fails without an encoding error).
+    const spend: Outcome | 'nullfail' = v.nullfail ? (v.sigB === '' ? 'assert' : 'nullfail') : v.outcome;
     it(`${v.name} → ${spend}`, () => {
       const r = script.execute('unlock', [v.s1, v.s2, v.pk1, v.pk2, v.pk3, v.sigB, vectors.pubB]);
       if (spend === 'succeeds' || spend === 'false') {
         expect(r).toEqual({ success: true });
+      } else if (spend === 'nullfail') {
+        expect(r.success).toBe(false);
+        expect(r.error).toMatch(/requires failing signatures to be empty/);
       } else if (spend === 'aborts') {
         expect(r.success).toBe(false);
         // Spend's encoding gates throw their own message from inside OP_CHECKMULTISIG.
