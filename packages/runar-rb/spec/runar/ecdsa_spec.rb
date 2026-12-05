@@ -339,5 +339,56 @@ RSpec.describe Runar::ECDSA do
       expect(described_class.ecdsa_verify(high_s_sig, pk, other, low_s: false)).to be false
     end
   end
+  # F-0137 (AG-BUG-041, SDK half): a public key whose x (or y) coordinate is
+  # >= p is not a valid SEC1 encoding. The verifier used to reduce it mod p and
+  # verify against the reduced point, so a signature valid under the real key
+  # also "verified" under 02||(x+p), 04||(x+p)||y and 04||x||(y+p). A node's
+  # libsecp256k1 refuses those keys, as do the Rust, Zig and Java tiers.
+  #
+  # x + p fits in 32 bytes only for x < 2**256 - p (~4.3e9), so the vectors use
+  # x = 1 (for the x+p forms) and y = 1 (for the y+p form). Their discrete logs
+  # are unknown, so each signature is forged for a chosen digest: a, b fixed,
+  # R = a*G + b*Q, r = R.x mod n, s = r/b mod n, z = a*s mod n; then (r, s)
+  # verifies over z under Q. That fixes the digest, which is why these call
+  # ecdsa_verify directly rather than the envelope or check_sig (both hash a
+  # fixed message). Each case first shows the same signature verifying under
+  # the canonical key, so the refusal is about the encoding.
+  #
+  # Not proven here: anything about low-S (unchanged; low_s is exercised both
+  # ways only so the envelope's low_s: false path is covered), or the TS / Go
+  # tiers, which still accept a reduced key.
+  describe '.ecdsa_verify non-canonical public key coordinates (F-0137)' do
+    x1_sig = ['304402203d9a8c026fc2a0d7caaac7febf6656f4b9f0b080c9f6b3f3cadcff9cba270bf1' \
+              '02205016550b70ca6af1fa1a6e4b09ff52d1b35a341569550886a31bd5748b48c7db'].pack('H*')
+    x1_digest = ['fb14eb4deee0d13a5b6f5f6ae69f2a812bcdc07a9b61c10c06385dc93a051c14'].pack('H*')
+    x1_y = '4218f20ae6c646b363db68605822fb14264ca8d2587fdd6fbc750d587e76a7ee'
+    one = '0000000000000000000000000000000000000000000000000000000000000001'
+    one_plus_p = 'fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc30'
+    y1_x = '1fe1e5ef3fceb5c135ab7741333ce5a6e80d68167653f6b2b24bcbcfaaaff507'
+    y1_sig = ['3044022069595b2857eaa689de98a5b56bd054e8ca56ab7474a1de72b37764b751986643' \
+              '0220120a71ac391af81735ef1c44781df9f86e9180353ae0c45dcdfdc2509b5922fb'].pack('H*')
+    y1_digest = ['b4acad942bf55344ef4c52dab5e82a73c282c42d91f53f5739a4e1a210e753c2'].pack('H*')
+
+    cases = {
+      'compressed 02||(x+p)' => [x1_sig, x1_digest, "02#{one}", "02#{one_plus_p}"],
+      'uncompressed 04||(x+p)||y' => [x1_sig, x1_digest, "04#{one}#{x1_y}", "04#{one_plus_p}#{x1_y}"],
+      'uncompressed 04||x||(y+p)' => [y1_sig, y1_digest, "04#{y1_x}#{one}", "04#{y1_x}#{one_plus_p}"]
+    }
+
+    cases.each do |label, (sig, digest, canonical_hex, bad_hex)|
+      [true, false].each do |low_s|
+        it "refuses #{label} (low_s: #{low_s}) while the canonical key verifies" do
+          canonical = [canonical_hex].pack('H*')
+          bad = [bad_hex].pack('H*')
+          expect(described_class.ecdsa_verify(sig, canonical, digest, low_s: low_s, sighash_byte: false)).to be true
+          expect(described_class.ecdsa_verify(sig, bad, digest, low_s: low_s, sighash_byte: false)).to be false
+        end
+      end
+
+      it "decompress_public_key raises ArgumentError for #{label}" do
+        expect { described_class.decompress_public_key(bad_hex) }.to raise_error(ArgumentError)
+      end
+    end
+  end
 end
 # rubocop:enable Metrics/BlockLength

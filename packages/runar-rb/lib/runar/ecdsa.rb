@@ -357,6 +357,8 @@ module Runar
 
       x = bytes[1, 32].pack('C*').unpack1('H*').to_i(16)
       y = bytes[33, 32].pack('C*').unpack1('H*').to_i(16)
+      # F-0137: a coordinate >= p is not a SEC1 encoding; refuse, never reduce.
+      raise ArgumentError, 'Public key coordinate is not less than p' if x >= CURVE_P || y >= CURVE_P
       raise ArgumentError, 'Point not on curve' unless on_curve_secp256k1?(x, y)
 
       [x, y]
@@ -366,6 +368,9 @@ module Runar
     # rubocop:disable Metrics/AbcSize
     def decompress_compressed_pubkey(bytes, prefix)
       x    = bytes[1, 32].pack('C*').unpack1('H*').to_i(16)
+      # F-0137: x >= p is not a SEC1 encoding; refuse, never reduce mod p.
+      raise ArgumentError, 'Public key x coordinate is not less than p' if x >= CURVE_P
+
       y_sq = (x.pow(3, CURVE_P) + 7) % CURVE_P
       y    = y_sq.pow((CURVE_P + 1) / 4, CURVE_P)
 
