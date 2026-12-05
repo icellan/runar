@@ -92,6 +92,13 @@ func P256Add(a, b P256Point) P256Point {
 // P256Mul performs scalar multiplication k * p on the P-256 curve.
 func P256Mul(p P256Point, k *big.Int) P256Point {
 	px, py := p256XYFromPoint(p)
+	// R-157: the compiled p256Mul OP_VERIFYs `onCurve(P) OR P == O` before
+	// its ladder (cEmitPointGate), whose +3n trick is sound only for points
+	// of order n. Gate here rather than rely on crypto/elliptic, which
+	// documents invalid-point behaviour as undefined.
+	if !(px.Sign() == 0 && py.Sign() == 0) && !P256OnCurve(p) {
+		panic("runar: P256Mul: point is neither on P-256 nor the point at infinity")
+	}
 	curve := elliptic.P256()
 	// D12 NIST-F2: the compiled script reduces k mod n, so a negative scalar
 	// negates the point; k.Bytes() is |k| and dropped the sign.
@@ -114,6 +121,12 @@ func P256MulGen(k *big.Int) P256Point {
 func P256Negate(p P256Point) P256Point {
 	px, py := p256XYFromPoint(p)
 	fieldP := elliptic.P256().Params().P
+	// R-117: the compiled p256Negate OP_VERIFYs x < p AND y < p before any
+	// field arithmetic (cEmitCoordCanonVerify). Without this, (x0 + p, y0) —
+	// a second spelling of an on-curve point — was silently negated.
+	if px.Cmp(fieldP) >= 0 || py.Cmp(fieldP) >= 0 {
+		panic("runar: P256Negate: point coordinate is not a canonical field element (x and y must be < p)")
+	}
 	negY := new(big.Int).Sub(fieldP, py)
 	negY.Mod(negY, fieldP)
 	return p256PointFromXY(px, negY)
@@ -121,6 +134,13 @@ func P256Negate(p P256Point) P256Point {
 
 // P256OnCurve reports whether the given point lies on the P-256 curve.
 func P256OnCurve(p P256Point) bool {
+	// N-184: a predicate over untrusted bytes must stay total. The compiled
+	// p256OnCurve ANDs a width flag into its result (emitPointLengthGate)
+	// instead of aborting, so a wrong-width blob is `false`, not a panic.
+	// p256XYFromPoint panics on the wrong width, so check first.
+	if len([]byte(p)) != 64 {
+		return false
+	}
 	px, py := p256XYFromPoint(p)
 	// Reject the point at infinity (0, 0) — not a valid curve point.
 	if px.Sign() == 0 && py.Sign() == 0 {
