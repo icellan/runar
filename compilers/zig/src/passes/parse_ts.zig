@@ -2665,21 +2665,32 @@ const Parser = struct {
         return hex;
     }
 
+    /// Copy of a number token's text without `_` digit separators, as long
+    /// as the text itself. Caller owns the result.
+    fn stripDigitSeparators(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+        const out = try allocator.alloc(u8, text.len - std.mem.count(u8, text, "_"));
+        var len: usize = 0;
+        for (text) |ch| {
+            if (ch != '_') {
+                out[len] = ch;
+                len += 1;
+            }
+        }
+        return out;
+    }
+
     /// Encode a single literal argument of push(...) inside an asm() body
     /// array. Writes the encoded bytes to `writer`. Returns false (with a
     /// diagnostic pushed) if the literal is unrecognised.
     fn encodeAsmPushLiteral(self: *Parser, writer: anytype) !void {
         if (self.current.kind == .number) {
             const tok = self.bump();
-            var stripped_buf: [64]u8 = undefined;
-            var stripped_len: usize = 0;
-            for (tok.text) |ch| {
-                if (ch != '_' and stripped_len < stripped_buf.len) {
-                    stripped_buf[stripped_len] = ch;
-                    stripped_len += 1;
-                }
-            }
-            const stripped = stripped_buf[0..stripped_len];
+            // F-0134: sized from the literal, never a fixed buffer. A
+            // `[64]u8` copy here dropped every digit past the 64th, and the
+            // truncated text then went to the oversize fallback below as a
+            // different number (secp256k1 n, 2^256 - 1, ...).
+            const stripped = try stripDigitSeparators(self.allocator, tok.text);
+            defer self.allocator.free(stripped);
             const val = std.fmt.parseInt(i64, stripped, 0) catch |err| {
                 // A decimal literal whose magnitude overflows `i64` is still
                 // a valid Bitcoin Script number (e.g. the 256-bit secp256k1
@@ -2706,29 +2717,19 @@ const Parser = struct {
                 return;
             }
             const tok = self.bump();
-            var stripped_buf: [64]u8 = undefined;
-            var stripped_len: usize = 0;
-            for (tok.text) |ch| {
-                if (ch != '_' and stripped_len < stripped_buf.len) {
-                    stripped_buf[stripped_len] = ch;
-                    stripped_len += 1;
-                }
-            }
-            const stripped = stripped_buf[0..stripped_len];
+            // F-0134: sized from the literal (see the positive branch).
+            const stripped = try stripDigitSeparators(self.allocator, tok.text);
+            defer self.allocator.free(stripped);
             const val_abs = std.fmt.parseInt(i64, stripped, 0) catch |err| {
                 // Same oversize-magnitude fallback as the positive branch
                 // above, with a '-' prefixed onto the digits before handing
                 // them to the arbitrary-precision decimal push encoder.
                 if (err == error.Overflow) {
-                    var neg_buf: [65]u8 = undefined;
-                    if (stripped.len < neg_buf.len) {
-                        neg_buf[0] = '-';
-                        @memcpy(neg_buf[1 .. 1 + stripped.len], stripped);
-                        const neg_decimal = neg_buf[0 .. stripped.len + 1];
-                        if (opcodes.encodeScriptNumberFromDecimal(self.allocator, writer, neg_decimal)) |_| {
-                            return;
-                        } else |_| {}
-                    }
+                    const neg_decimal = try std.fmt.allocPrint(self.allocator, "-{s}", .{stripped});
+                    defer self.allocator.free(neg_decimal);
+                    if (opcodes.encodeScriptNumberFromDecimal(self.allocator, writer, neg_decimal)) |_| {
+                        return;
+                    } else |_| {}
                 }
                 self.addErrorFmt("push() argument is not a valid integer literal: '{s}'", .{tok.text});
                 return;
