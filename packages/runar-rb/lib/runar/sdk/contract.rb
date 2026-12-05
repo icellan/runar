@@ -308,8 +308,13 @@ module Runar
         raw_tx = result[:raw_tx] || result['raw_tx']
         output_index = 0
 
-        # Cache the raw tx if available.
-        @provider.cache_tx(txid, raw_tx) if raw_tx && !raw_tx.empty?
+        # Cache the raw tx if available. F-0150: the wallet's raw_tx must hash
+        # to the txid it reported, or the cache would hold another
+        # transaction's bytes under this txid.
+        if raw_tx && !raw_tx.empty?
+          WalletProvider.verify_raw_tx_txid(txid, raw_tx)
+          @provider.cache_tx(txid, raw_tx)
+        end
 
         @current_utxo = Utxo.new(
           txid: txid,

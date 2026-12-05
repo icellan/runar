@@ -185,29 +185,45 @@ module Runar
           raise "WalletProvider: cached hex for #{txid} is not an even-length hex string"
         end
 
+        # F-0150: the cache is keyed by whatever txid the writer chose (an
+        # overlay answer, a wallet's create_action result, a caller's cache_tx).
+        # Refuse bytes that are not the requested transaction, so from_txid
+        # never adopts another transaction's outputs.
+        body_txid = WalletProvider.verify_raw_tx_txid(txid, raw)
+
         begin
-          GorillaPoolProvider.decode_raw_tx(txid, [raw].pack('H*'))
+          GorillaPoolProvider.decode_raw_tx(body_txid, [raw].pack('H*'))
         rescue StandardError => e
           raise "WalletProvider: cached hex for #{txid} did not parse as a transaction: #{e.message}"
         end
       end
 
       def get_raw_transaction(txid)
-        return @tx_cache[txid] if @tx_cache.key?(txid)
+        if @tx_cache.key?(txid)
+          # F-0150: the cache can be filled by a path that did not verify, so a
+          # hit is checked too.
+          WalletProvider.verify_raw_tx_txid(txid, @tx_cache[txid])
+          return @tx_cache[txid]
+        end
 
         # Try overlay service if configured
         if @overlay_url
+          raw = nil
           begin
             require 'net/http'
             uri = URI("#{@overlay_url}/api/tx/#{txid}/hex")
             resp = Net::HTTP.get_response(uri)
-            if resp.is_a?(Net::HTTPSuccess)
-              raw = resp.body.strip
-              @tx_cache[txid] = raw
-              return raw
-            end
+            raw = resp.body.to_s.strip if resp.is_a?(Net::HTTPSuccess)
           rescue StandardError
             # Overlay unreachable
+          end
+          if raw
+            # F-0150: the overlay is untrusted. Its answer must hash to the
+            # requested txid before it is cached or returned. Checked outside
+            # the rescue above so a mismatch is reported, not swallowed.
+            WalletProvider.verify_raw_tx_txid(txid, raw)
+            @tx_cache[txid] = raw
+            return raw
           end
         end
 
@@ -327,6 +343,24 @@ module Runar
 
       def get_fee_rate
         @fee_rate
+      end
+
+      # F-0150: require raw_hex to be whole bytes of hex whose double-SHA256,
+      # byte-reversed, is txid (the WoC / GorillaPool providers' rule).
+      # Returns the computed (lower-case) txid; raises otherwise. Shared by
+      # this provider's cache reads and RunarContract#deploy_with_wallet.
+      def self.verify_raw_tx_txid(txid, raw_hex)
+        unless raw_hex.is_a?(String) && raw_hex.match?(/\A(?:[0-9a-fA-F]{2})+\z/)
+          raise "WalletProvider: raw transaction for #{txid} is not a non-empty even-length hex string"
+        end
+
+        raw = [raw_hex].pack('H*')
+        body_txid = Digest::SHA256.digest(Digest::SHA256.digest(raw)).reverse.unpack1('H*')
+        unless body_txid == txid.to_s.downcase
+          raise "WalletProvider: txid mismatch: raw transaction for #{txid} hashes to #{body_txid}"
+        end
+
+        body_txid
       end
     end
 
