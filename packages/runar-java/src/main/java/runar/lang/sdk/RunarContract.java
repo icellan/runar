@@ -1043,6 +1043,12 @@ public final class RunarContract {
                 resolved.set(i, "00".repeat(72));
             } else if ("PubKey".equals(type) && resolved.get(i) == null) {
                 resolved.set(i, ScriptUtils.bytesToHex(signer.pubKey()));
+            } else if (!isStateful && "SigHashPreimage".equals(type) && resolved.get(i) == null) {
+                // F-0147: a caller-visible preimage slot (zero-mutable-field
+                // StatefulSmartContract, or a stateless txPreimage method).
+                // buildPushTxUnlock overwrites it with the real preimage; the
+                // stand-in only keeps the null out of PreparedCall (List.copyOf).
+                resolved.set(i, "00".repeat(181));
             } else if (isAutoPrevoutsParam(userParams.get(i), resolved.get(i))) {
                 // `allPrevouts` is the documented auto-compute slot: the covenant
                 // hashes every input's outpoint, so its value only exists once the
@@ -2131,9 +2137,24 @@ public final class RunarContract {
         // call-site compatibility but ignored.
 
         // User args (already resolved).
+        //
+        // F-0147: when the contract is not isStateful (a zero-mutable-field
+        // StatefulSmartContract, or a stateless method taking txPreimage),
+        // the SigHashPreimage param is a user-visible ABI slot, not one the
+        // SDK hides. The preimage goes into THAT slot, once, exactly as the
+        // TS SDK does (resolvedArgs[preimageIndex] = preimage). Pushing the
+        // slot's caller value and then appending the preimage again put an
+        // extra item (a null slot even encoded as the non-hex "02null") on
+        // the stack and made the method unspendable.
+        boolean preimageInSlot = false;
         for (int i = 0; i < userArgs.size(); i++) {
             Object arg = userArgs.get(i);
             String type = i < m.params().size() ? m.params().get(i).type() : "ByteString";
+            if (!artifact.isStateful() && "SigHashPreimage".equals(type)) {
+                sb.append(ScriptUtils.encodePushData(preimageHex));
+                preimageInSlot = true;
+                continue;
+            }
             sb.append(ContractScript.encodeConstructorArg(arg, type));
         }
 
@@ -2148,8 +2169,10 @@ public final class RunarContract {
             sb.append(ContractScript.encodeConstructorArg(java.math.BigInteger.valueOf(newSatoshis), "bigint"));
         }
 
-        // Preimage push.
-        sb.append(ScriptUtils.encodePushData(preimageHex));
+        // Preimage push (stateful layout: after the change/newAmount slots).
+        if (!preimageInSlot) {
+            sb.append(ScriptUtils.encodePushData(preimageHex));
+        }
 
         // Intent-intrinsic witness pushes (`_prevOutScript_*` then
         // `_serialisedOutputs`, ABI order). Empty when the method has no
@@ -2946,6 +2969,10 @@ public final class RunarContract {
             }
             if ("PubKey".equals(type) && resolved.get(i) == null && signer != null) {
                 resolved.set(i, ScriptUtils.bytesToHex(signer.pubKey()));
+            }
+            // F-0147: see planCall -- the builder overwrites this slot.
+            if (!isStateful && "SigHashPreimage".equals(type) && resolved.get(i) == null) {
+                resolved.set(i, "00".repeat(181));
             }
             rejectUnresolvableNullArg(
                 "RunarContract.prepareTerminalCall", m.params().get(i), i, resolved.get(i));
