@@ -233,6 +233,19 @@ public final class StateSerializer {
                 yield String.valueOf(value);
             }
             default -> {
+                // F-0146: a MISSING variable-length value (ByteString, Sig, ...)
+                // is refused too. String.valueOf(null) framed as push data is
+                // the six characters "02null": not hex, so the script either
+                // failed later with a bare NumberFormatException or carried a
+                // state section no reader can parse. An empty ByteString ("")
+                // is a real value and still encodes as OP_0 below.
+                if (value == null) {
+                    throw new IllegalArgumentException(String.format(
+                        "serializeState: state field \"%s\" (%s) has no value. Writing a "
+                            + "placeholder would deploy a state section the contract's own "
+                            + "on-chain reader cannot parse, leaving the output unspendable",
+                        label, fieldType));
+                }
                 String hex = String.valueOf(value);
                 if (hex.isEmpty()) yield "00";
                 yield ScriptUtils.encodePushDataState(hex);
