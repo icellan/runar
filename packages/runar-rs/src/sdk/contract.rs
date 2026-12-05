@@ -1716,7 +1716,12 @@ impl RunarContract {
         // Issue #123: build the OP_PUSH_TX preimage under the method's declared
         // @sighash mode (default 0x41 = ALL|FORKID).
         let sig_hash_type = self.get_sig_hash_type(method_index);
-        let code_part_for_prefix = if method_has_continuation && self.has_code_separator() {
+        // F-0143: gate `_codePart` on the same flag finalize_call uses
+        // (`method_uses_code_part`), not on `method_has_continuation`. A terminal
+        // var-length-state reader (issue #100) has no continuation yet pushes
+        // `_codePart`; sizing the change against an unlock without it made the
+        // broadcast tx (which finalize rebuilds WITH it) underpay its fee.
+        let code_part_for_prefix = if method_uses_code_part && self.has_code_separator() {
             Some(self.get_code_part_hex())
         } else {
             None
@@ -2367,11 +2372,12 @@ impl RunarContract {
         // Build placeholder unlocking script (witness_hex in its ABI slot,
         // before the selector — N-412; the real unlock is built by
         // build_unlock below for stateful methods).
-        // Terminal never needs code part (needsCodePart = false)
+        // F-0143: `_codePart` iff the method's ABI says so (issue #100:
+        // terminal var-length-state readers push it), as finalize_call does.
         let term_unlock_script = if needs_op_push_tx {
             format!(
                 "{}{}",
-                self.build_stateful_prefix(&"00".repeat(72), false),
+                self.build_stateful_prefix(&"00".repeat(72), method_uses_code_part),
                 self.build_unlocking_script_with_witness(method_name, resolved_args, witness_hex)?,
             )
         } else {
@@ -2433,10 +2439,12 @@ impl RunarContract {
                     change_hex.push_str(&super::state::encode_change_pkh(change_pkh_hex)?);
                     change_hex.push_str(&encode_arg(&SdkValue::Int(0)));
                 }
-                // Terminal never needs code part. BUG-100: no op_sig pushed —
-                // the signature is derived on-chain from the preimage.
+                // F-0143: `_codePart` iff the method's ABI says so, matching
+                // finalize_call. BUG-100: no op_sig pushed — the signature is
+                // derived on-chain from the preimage.
                 let unlock = format!(
-                    "{}{}{}{}{}",
+                    "{}{}{}{}{}{}",
+                    self.build_stateful_prefix("", method_uses_code_part),
                     args_hex,
                     change_hex,
                     encode_push_data(&preimage),
