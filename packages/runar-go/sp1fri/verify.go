@@ -1,9 +1,20 @@
 package sp1fri
 
 import (
+	"errors"
 	"fmt"
 	"math/bits"
 )
+
+// ErrNonCanonicalPublicValue is returned (wrapped) when a public value is not
+// a canonical KoalaBear element (>= p). See F-0067.
+var ErrNonCanonicalPublicValue = errors.New("verify: non-canonical public value")
+
+// ErrNonCanonicalProofElement is returned (wrapped) when a proof-side
+// KoalaBear word is not a canonical Montgomery word (>= p). DecodeProof
+// already refuses such words; this gate covers a *Proof built or edited in
+// memory, where Canonical() would otherwise silently reduce w+p to w (F-0136).
+var ErrNonCanonicalProofElement = errors.New("verify: non-canonical proof element")
 
 // Verify is the off-chain Go reference verifier for the SP1 v6.0.2
 // minimal-guest fixture (Fibonacci AIR over KoalaBear, log_blowup=2,
@@ -45,9 +56,12 @@ func VerifyWithConfig(proof *Proof, publicValues []uint32, cfg FriVerifierConfig
 	// was never proven (F-0067). Fail closed before any absorption.
 	for i, v := range publicValues {
 		if v >= KbPrime {
-			return fmt.Errorf("verify: non-canonical public value [%d] = %d (must be < KoalaBear p = %d)",
-				i, v, KbPrime)
+			return fmt.Errorf("%w [%d] = %d (must be < KoalaBear p = %d)",
+				ErrNonCanonicalPublicValue, i, v, KbPrime)
 		}
+	}
+	if err := checkProofCanonical(proof); err != nil {
+		return err
 	}
 
 	// ----- 1. Shape checks (verifier.rs lines 320-352) ------------------------
@@ -360,4 +374,72 @@ func reverseBitsLen(x uint64, n int) uint64 {
 	}
 	r := bits.Reverse64(x)
 	return r >> (64 - uint(n))
+}
+
+// checkProofCanonical refuses any KoalaBear word in the proof that is >= p
+// (F-0136). Pure rejection: no transcript effect.
+func checkProofCanonical(p *Proof) error {
+	where := ""
+	bad := false
+	kb := func(name string, x KbElement) {
+		if !bad && uint32(x) >= KbPrime {
+			bad, where = true, name
+		}
+	}
+	ext := func(name string, es []KbExt4) {
+		for _, e := range es {
+			for _, x := range e {
+				kb(name, x)
+			}
+		}
+	}
+	dig := func(name string, ds []KbDigest) {
+		for _, d := range ds {
+			for _, x := range d {
+				kb(name, x)
+			}
+		}
+	}
+	dig("trace commitment", p.Commitments.Trace)
+	dig("quotient commitment", p.Commitments.QuotientChunks)
+	if p.Commitments.Random != nil {
+		dig("random commitment", *p.Commitments.Random)
+	}
+	ov := &p.OpenedValues
+	ext("trace_local", ov.TraceLocal)
+	for _, o := range []*[]KbExt4{ov.TraceNext, ov.PreprocessedLocal, ov.PreprocessedNext, ov.Random} {
+		if o != nil {
+			ext("opened values", *o)
+		}
+	}
+	for _, qc := range ov.QuotientChunks {
+		ext("quotient_chunks", qc)
+	}
+	fp := &p.OpeningProof
+	for _, c := range fp.CommitPhaseCommits {
+		dig("commit-phase commitment", c)
+	}
+	for _, w := range fp.CommitPowWitnesses {
+		kb("commit pow witness", w)
+	}
+	for _, qp := range fp.QueryProofs {
+		for _, b := range qp.InputProof {
+			for _, row := range b.OpenedValues {
+				for _, x := range row {
+					kb("input opened value", x)
+				}
+			}
+			dig("input opening proof", b.OpeningProof)
+		}
+		for _, st := range qp.CommitPhaseOpenings {
+			ext("sibling value", st.SiblingValues)
+			dig("commit-phase opening proof", st.OpeningProof)
+		}
+	}
+	ext("final_poly", fp.FinalPoly)
+	kb("query pow witness", fp.QueryPowWitness)
+	if bad {
+		return fmt.Errorf("%w (%s word >= KoalaBear p = %d)", ErrNonCanonicalProofElement, where, KbPrime)
+	}
+	return nil
 }
