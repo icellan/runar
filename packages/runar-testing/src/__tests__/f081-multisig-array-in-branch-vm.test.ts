@@ -30,10 +30,21 @@
  * compiler output.
  *
  * What this proves: for each of the seven tiers and each shape (then-arm,
- * else-arm, nested arms, two calls in one arm, a two-iteration loop, an array
- * reused after the loop), the contract compiles, all seven emit the same
- * bytes as TS, the honest spend is ACCEPTED and a spend signed by a key that
- * is not committed (dave) is REJECTED by the real engine.
+ * else-arm, nested arms, and the `+ sigs2` siblings below), the contract
+ * compiles, all seven emit the same bytes as TS, the honest spend is ACCEPTED
+ * and a spend signed by a key that is not committed (dave) is REJECTED by the
+ * real engine.
+ *
+ * F-0129 (affine Sig lineage, spec/type-system.md §4.3): four shapes consume
+ * the SAME `sigs` array twice on one path (straight-line reuse, two calls in
+ * one arm, a two-iteration loop, the array reused after the loop). Every tier
+ * now refuses them with "affine value 'sigs' has already been consumed", so
+ * they are pinned as refusals and their execution rows are gone. Three of
+ * them have a `+ sigs2` sibling that takes the second consumption from a
+ * FRESH Sig array parameter, so the same branch / loop-exit stack paths are
+ * still compiled and executed. The two-iteration loop has no sibling: any Sig
+ * array consumed in a loop body that runs twice is refused, even when each
+ * iteration picks a different array behind an `if` on the counter.
  * What it does NOT prove: arrays declared INSIDE an arm and used after it,
  * arrays passed into private methods, or hostile `--ir` input.
  */
@@ -69,9 +80,19 @@ const ARRAYS = `    const sigs = [sig1];
     const pks = [this.pk1, this.pk2];
 `;
 
+/** ARRAYS plus a second, fresh Sig array for the `+ sigs2` siblings. */
+const ARRAYS2 = `    const sigs = [sig1];
+    const sigs2 = [sig2];
+    const pks = [this.pk1, this.pk2];
+`;
+
+/** F-0129: the diagnostic every tier gives when `sigs` is consumed twice. */
+const F0129_REFUSAL = "affine value 'sigs' has already been consumed";
+
 /** Each shape: its method body, and the `mode` argument that routes the
- *  spend through the checkMultiSig site. */
-const SHAPES: { name: string; body: string; mode: bigint }[] = [
+ *  spend through the checkMultiSig site. `twoSigs` adds a `sig2: Sig`
+ *  parameter (body uses ARRAYS2); `refusedByF0129` pins a compile refusal. */
+const SHAPES: { name: string; body: string; mode: bigint; twoSigs?: boolean; refusedByF0129?: boolean }[] = [
   {
     // Compiled before the fix too: pins that the harness itself accepts and
     // rejects correctly, independent of the branch/loop shapes below.
@@ -84,9 +105,19 @@ const SHAPES: { name: string; body: string; mode: bigint }[] = [
   {
     name: 'straight-line reuse',
     mode: 1n,
+    refusedByF0129: true,
     body: `${ARRAYS}    assert(mode == 1n);
     assert(checkMultiSig(sigs, pks));
     assert(checkMultiSig(sigs, pks));
+`,
+  },
+  {
+    name: 'straight-line reuse + sigs2',
+    mode: 1n,
+    twoSigs: true,
+    body: `${ARRAYS2}    assert(mode == 1n);
+    assert(checkMultiSig(sigs, pks));
+    assert(checkMultiSig(sigs2, pks));
 `,
   },
   {
@@ -126,6 +157,7 @@ const SHAPES: { name: string; body: string; mode: bigint }[] = [
   {
     name: 'two calls in one arm',
     mode: 1n,
+    refusedByF0129: true,
     body: `${ARRAYS}    if (mode == 1n) {
       assert(checkMultiSig(sigs, pks));
       assert(checkMultiSig(sigs, pks));
@@ -135,8 +167,21 @@ const SHAPES: { name: string; body: string; mode: bigint }[] = [
 `,
   },
   {
+    name: 'two calls in one arm + sigs2',
+    mode: 1n,
+    twoSigs: true,
+    body: `${ARRAYS2}    if (mode == 1n) {
+      assert(checkMultiSig(sigs, pks));
+      assert(checkMultiSig(sigs2, pks));
+    } else {
+      assert(mode == 2n);
+    }
+`,
+  },
+  {
     name: 'two-iteration loop',
     mode: 1n,
+    refusedByF0129: true,
     body: `${ARRAYS}    let ok = mode == 1n;
     for (let i = 0n; i < 2n; i++) {
       ok = ok && checkMultiSig(sigs, pks);
@@ -147,6 +192,7 @@ const SHAPES: { name: string; body: string; mode: bigint }[] = [
   {
     name: 'array reused after the loop',
     mode: 1n,
+    refusedByF0129: true,
     body: `${ARRAYS}    let ok = mode == 1n;
     for (let i = 0n; i < 1n; i++) {
       ok = ok && checkMultiSig(sigs, pks);
@@ -155,11 +201,23 @@ const SHAPES: { name: string; body: string; mode: bigint }[] = [
     assert(checkMultiSig(sigs, pks));
 `,
   },
+  {
+    name: 'array reused after the loop + sigs2',
+    mode: 1n,
+    twoSigs: true,
+    body: `${ARRAYS2}    let ok = mode == 1n;
+    for (let i = 0n; i < 1n; i++) {
+      ok = ok && checkMultiSig(sigs, pks);
+    }
+    assert(ok);
+    assert(checkMultiSig(sigs2, pks));
+`,
+  },
 ];
 
-function sourceOf(body: string): string {
+function sourceOf(body: string, twoSigs = false): string {
   return `${HEADER}
-  public unlock(sig1: Sig, mode: bigint) {
+  public unlock(sig1: Sig, ${twoSigs ? 'sig2: Sig, ' : ''}mode: bigint) {
 ${body}  }
 }
 `;
@@ -257,7 +315,7 @@ interface Verdict {
 
 /** Deploy locked to {alice, bob}, spend with a signature from `signerName`,
  *  and replay the contract input on the real Spend engine. */
-async function spend(artifact: RunarArtifact, signerName: string, mode: bigint): Promise<Verdict> {
+async function spend(artifact: RunarArtifact, signerName: string, mode: bigint, twoSigs = false): Promise<Verdict> {
   const funder = testKey('alice');
   const fundSigner = new LocalSigner(funder.privKey);
   const callKey = testKey(signerName);
@@ -276,7 +334,7 @@ async function spend(artifact: RunarArtifact, signerName: string, mode: bigint):
   const deployTx = Transaction.fromHex(provider.getBroadcastedTxs()[0]!);
   try {
     // `null` Sig = auto-signed by the call signer over the real sighash.
-    await contract.call('unlock', [null, mode], provider, callSigner, { dryRun: true });
+    await contract.call('unlock', twoSigs ? [null, null, mode] : [null, mode], provider, callSigner, { dryRun: true });
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     return {
@@ -290,7 +348,27 @@ async function spend(artifact: RunarArtifact, signerName: string, mode: bigint):
 }
 
 for (const shape of SHAPES) {
-  const src = sourceOf(shape.body);
+  const src = sourceOf(shape.body, shape.twoSigs);
+  if (shape.refusedByF0129) {
+    // F-0129: `sigs` is consumed twice on one path. The compile-parity and
+    // honest/attack execution rows cannot apply any more; every tier must
+    // refuse with the affine diagnostic instead.
+    describe(`F-081 [${shape.name}] — refused by F-0129 (affine Sig lineage)`, () => {
+      for (const t of TIERS) {
+        it(`[${t.name}] refuses: ${F0129_REFUSAL}`, () => {
+          let error: string | undefined;
+          try {
+            t.artifact(src);
+          } catch (e) {
+            error = e instanceof Error ? e.message : String(e);
+          }
+          expect(error, `${t.name} compiled a shape F-0129 must refuse`).toBeDefined();
+          expect(error).toContain(F0129_REFUSAL);
+        });
+      }
+    });
+    continue;
+  }
   describe(`F-081 [${shape.name}] — checkMultiSig over arrays declared outside the construct`, () => {
     const artifacts = new Map<string, RunarArtifact>();
     const errors = new Map<string, string>();
@@ -316,14 +394,14 @@ for (const shape of SHAPES) {
       it(`[${t.name}] honest spend (alice) is ACCEPTED`, async () => {
         const a = artifacts.get(t.name);
         expect(a, errors.get(t.name)).toBeDefined();
-        const v = await spend(a!, 'alice', shape.mode);
+        const v = await spend(a!, 'alice', shape.mode, shape.twoSigs);
         expect(v.accepted, v.error).toBe(true);
       });
 
       it(`[${t.name}] ATTACK: a signature from an uncommitted key (dave) is REJECTED`, async () => {
         const a = artifacts.get(t.name);
         expect(a, errors.get(t.name)).toBeDefined();
-        const v = await spend(a!, 'dave', shape.mode);
+        const v = await spend(a!, 'dave', shape.mode, shape.twoSigs);
         expect(v.reachedEngine, `never reached Spend: ${v.error ?? '(accepted)'}`).toBe(true);
         expect(v.accepted).toBe(false);
       });

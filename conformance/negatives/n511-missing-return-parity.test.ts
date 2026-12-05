@@ -407,7 +407,10 @@ const CASES: Case[] = [
     src: "use runar::prelude::*;\n\n#[runar::contract]\nstruct Probe {\n    #[readonly]\n    target: Int,\n}\n\nimpl Probe {\n    fn helper(&self, x: Int) -> Int {\n        if x > 0 { let y = x + 1; y } else { let z = x - 1; z }\n    }\n\n    pub fn verify(&self, a: Int) {\n        assert!(self.helper(a) == self.target);\n    }\n}\n",
   },
   {
-    name: "rs-after-stmts", file: "Probe.runar.rs", want: "accept", hex: "529500a06300670068009c",
+    // F-0131 (28784b726) corrected these bytes on purpose: the pre-N-511 pin
+    // was `529500a06300670068009c`, whose then-arm `{ w }` pushed 0 instead of
+    // `w` (`63 00 67 00 68`). The new bytes keep `w` (`78 7c a0 63 76 67 00 68`).
+    name: "rs-after-stmts", file: "Probe.runar.rs", want: "accept", hex: "529500787ca06376670068009c77",
     src: "use runar::prelude::*;\n\n#[runar::contract]\nstruct Probe {\n    #[readonly]\n    target: Int,\n}\n\nimpl Probe {\n    fn helper(&self, x: Int) -> Int {\n        let w = x * 2; if w > 0 { w } else { 0 }\n    }\n\n    pub fn verify(&self, a: Int) {\n        assert!(self.helper(a) == self.target);\n    }\n}\n",
   },
   {

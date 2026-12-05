@@ -103,7 +103,8 @@ function deriveCodePartLenOnly(honest: RunarArtifact): RunarArtifact {
 
   const pins = [...script.matchAll(PIN_RE)];
   expect(pins).toHaveLength(1);
-  const valueByteOffset = pins[0]!.index! / 2 + 2;
+  const pinAt = pins[0]!.index!;
+  const valueByteOffset = pinAt / 2 + 2;
   script = script.slice(0, valueByteOffset * 2) + '00000000' + script.slice(valueByteOffset * 2 + 8);
 
   const { codeSepIndexSlots: _drop, ...rest } = honest;

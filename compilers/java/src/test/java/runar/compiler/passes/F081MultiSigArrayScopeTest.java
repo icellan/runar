@@ -1,6 +1,8 @@
 package runar.compiler.passes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +31,13 @@ import org.junit.jupiter.api.Test;
  * replays every tier's script on the real {@code @bsv/sdk} Spend engine
  * (honest 1-of-2 accepted, uncommitted-key signature rejected).
  *
- * <p>Proves: Java compiles each shape and emits the TS bytes. Does NOT prove
+ * <p>F-0129 (affine Sig lineage, spec/type-system.md §4.3): four shapes consume
+ * the SAME {@code sigs} array twice on one path (straight-line reuse, two calls
+ * in one arm, a two-iteration loop, the array reused after the loop). Every
+ * tier now refuses them with {@code "affine value 'sigs' has already been
+ * consumed"}, so those four tests pin the refusal instead of the old hex.
+ *
+ * <p>Proves: Java compiles each remaining shape and emits the TS bytes. Does NOT prove
  * on-chain behaviour on its own (the cross-tier Spend test does), arrays
  * declared inside an arm and used after it, or hostile {@code --ir} input.
  */
@@ -159,6 +167,15 @@ class F081MultiSigArrayScopeTest {
         return PipelineTestSupport.hex(src, "Probe.runar.ts");
     }
 
+    /** F-0129: the diagnostic every tier gives when {@code sigs} is consumed twice. */
+    private static final String F0129_REFUSAL = "affine value 'sigs' has already been consumed";
+
+    private static void assertRefusedByF0129(String src) {
+        Exception e = assertThrows(Exception.class, () -> hex(src));
+        assertTrue(String.valueOf(e.getMessage()).contains(F0129_REFUSAL),
+            "expected '" + F0129_REFUSAL + "', got: " + e.getMessage());
+    }
+
     @Test
     void controlStraightLine() throws Exception {
         assertEquals("7c0000537a519d00537a51547a547a52ae", hex(CONTROL_STRAIGHT_LINE));
@@ -166,7 +183,7 @@ class F081MultiSigArrayScopeTest {
 
     @Test
     void straightLineReuse() throws Exception {
-        assertEquals("7c0000537a519d005379515479547952af00537a51547a547a52ae", hex(STRAIGHT_LINE_REUSE));
+        assertRefusedByF0129(STRAIGHT_LINE_REUSE);
     }
 
     @Test
@@ -186,16 +203,16 @@ class F081MultiSigArrayScopeTest {
 
     @Test
     void twoCallsOneArm() throws Exception {
-        assertEquals("7c00005379519c63005379515479547952af00537a51547a547a52ae7767537a529c77777768", hex(TWO_CALLS_ONE_ARM));
+        assertRefusedByF0129(TWO_CALLS_ONE_ARM);
     }
 
     @Test
     void twoIterationLoop() throws Exception {
-        assertEquals("7c0000537a519c007c63005479515579557952ae67006877517c6300547a51557a557a52ae6700547a75537a757b756877", hex(TWO_ITERATION_LOOP));
+        assertRefusedByF0129(TWO_ITERATION_LOOP);
     }
 
     @Test
     void reusedAfterLoop() throws Exception {
-        assertEquals("7c0000537a519c007c63005479515579557952ae670068776900537a51547a547a52ae", hex(REUSED_AFTER_LOOP));
+        assertRefusedByF0129(REUSED_AFTER_LOOP);
     }
 }
