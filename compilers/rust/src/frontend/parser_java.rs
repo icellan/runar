@@ -2133,7 +2133,9 @@ impl<'a> JavaParser<'a> {
                             self.advance();
                             if let TokenType::Number(n) = self.current().typ.clone() {
                                 self.advance();
-                                radix = n as u32;
+                                // An out-of-u32 radix must not wrap into range
+                                // (2^32 + 16 is not 16); 0 is refused below.
+                                radix = u32::try_from(n).unwrap_or(0);
                             }
                         }
                         if matches!(self.current().typ, TokenType::RParen) {
@@ -2145,7 +2147,18 @@ impl<'a> JavaParser<'a> {
                         // 256-bit constants (e.g. the secp256k1 group order
                         // used in schnorr-zkp's s-bound assert) round-trip
                         // losslessly through ANF / Stack IR.
-                        let value = parse_radix_to_bigint(&cleaned, radix).unwrap_or_else(|| BigInt::from(0));
+                        // An unparseable string is a diagnostic, never a
+                        // silent 0 (F-0135), matching the Go tier's message.
+                        let value = match parse_radix_to_bigint(&cleaned, radix) {
+                            Some(v) => v,
+                            None => {
+                                self.error(format!(
+                                    "cannot parse 'new BigInteger({:?}, {})'",
+                                    raw, radix
+                                ));
+                                BigInt::from(0)
+                            }
+                        };
                         return Some(Expression::BigIntLiteral { value });
                     }
                     // Unknown shape: consume balanced parens, emit zero.
@@ -2279,8 +2292,20 @@ impl<'a> JavaParser<'a> {
 /// Parse a digit string in the given radix into an arbitrary-precision
 /// `BigInt`; `None` on invalid digits. Used to capture 256-bit constants (e.g. the secp256k1 group
 /// order in schnorr-zkp's s-bound assert) without truncation.
+///
+/// Accepts what `java.math.BigInteger(String, int)` accepts: one optional
+/// leading `+` or `-`, then at least one digit of `radix` (2..=36). Anything
+/// else (empty, sign only, embedded sign, whitespace) is `None` (F-0135).
 fn parse_radix_to_bigint(s: &str, radix: u32) -> Option<BigInt> {
     if !(2..=36).contains(&radix) {
+        return None;
+    }
+    let (negative, s) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    if s.is_empty() {
         return None;
     }
     let mut value = BigInt::from(0);
@@ -2289,7 +2314,7 @@ fn parse_radix_to_bigint(s: &str, radix: u32) -> Option<BigInt> {
         let d = ch.to_digit(radix)?;
         value = value * &radix_bi + BigInt::from(d);
     }
-    Some(value)
+    Some(if negative { -value } else { value })
 }
 
 ///
@@ -3374,5 +3399,101 @@ mod tests {
         let r = parse_java(src, Some("C.runar.java"));
         let messages: Vec<&str> = r.errors.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(messages, vec!["unsupported annotation @Publlic"]);
+    }
+
+    // -----------------------------------------------------------------------
+    // F-0135 (AG-BUG-039 defect 5): `new BigInteger("<string>" [, radix])`
+    // with a sign. java.math.BigInteger accepts one leading '+' or '-'; this
+    // parser read the string digit-by-digit, met the sign, and silently
+    // folded the whole literal to 0 (`new BigInteger("-100")` compiled as
+    // `x == 0`). Every other unparseable string ("", "12a", "-", " 5") and
+    // an out-of-range radix also became 0 with no diagnostic. The Go, Python,
+    // Ruby and Java tiers fold the signed forms to their value; the Java tier
+    // refuses every malformed string java.math.BigInteger refuses, and this
+    // parser now does too, with Go's "cannot parse 'new BigInteger(...)'".
+    //
+    // Proves: the AST literal the Rust parser produces for each string, and
+    // that the bad strings are diagnostics, not a 0 literal. Does not prove
+    // the emitted script (the cross-tier test
+    // conformance/runner/__tests__/f0135-java-biginteger-signed-string.test.ts
+    // compiles with the real CLIs and runs the bytes on ScriptVM).
+    // -----------------------------------------------------------------------
+
+    fn f0135_parse(arg: &str) -> ParseResult {
+        let src = format!(
+            r#"
+            import java.math.BigInteger;
+            import runar.lang.SmartContract;
+            class C extends SmartContract {{
+                C() {{ super(); }}
+                @Public void check(BigInteger x) {{
+                    assertThat(x == new BigInteger({}));
+                }}
+            }}
+        "#,
+            arg
+        );
+        parse_java(&src, Some("C.runar.java"))
+    }
+
+    fn f0135_literal(arg: &str) -> BigInt {
+        let r = f0135_parse(arg);
+        assert!(r.errors.is_empty(), "{}: errors: {:?}", arg, r.errors);
+        let c = r.contract.expect("should produce a contract");
+        let call = match &c.methods[0].body[0] {
+            Statement::ExpressionStatement { expression, .. } => expression.clone(),
+            other => panic!("expected ExpressionStatement, got {:?}", other),
+        };
+        let args = match call {
+            Expression::CallExpr { args, .. } => args,
+            other => panic!("expected assertThat call, got {:?}", other),
+        };
+        match &args[0] {
+            Expression::BinaryExpr { right, .. } => match right.as_ref() {
+                Expression::BigIntLiteral { value } => value.clone(),
+                other => panic!("{}: expected BigIntLiteral, got {:?}", arg, other),
+            },
+            other => panic!("expected BinaryExpr, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn f0135_new_big_integer_signed_strings_keep_their_sign() {
+        let big = "10000000000000000000000000000000000000000000000000000000000000000000000012345";
+        let big_v: BigInt = big.parse().unwrap();
+        let cases: Vec<(String, BigInt)> = vec![
+            (r#""-100""#.into(), BigInt::from(-100)),
+            (r#""+7""#.into(), BigInt::from(7)),
+            (r#""-0""#.into(), BigInt::from(0)),
+            (r#""100""#.into(), BigInt::from(100)),
+            (format!(r#""-{}""#, big), -big_v.clone()),
+            (format!(r#""+{}""#, big), big_v.clone()),
+            (r#""-ff", 16"#.into(), BigInt::from(-255)),
+            (r#""-FF", 16"#.into(), BigInt::from(-255)),
+            (r#""+ff", 16"#.into(), BigInt::from(255)),
+            (r#""100", 16"#.into(), BigInt::from(256)),
+            (r#""-101", 2"#.into(), BigInt::from(-5)),
+            (r#""-z", 36"#.into(), BigInt::from(-35)),
+        ];
+        for (arg, want) in cases {
+            assert_eq!(f0135_literal(&arg), want, "new BigInteger({})", arg);
+        }
+    }
+
+    #[test]
+    fn f0135_unparseable_big_integer_strings_are_refused_not_zero() {
+        for arg in [
+            r#""""#, r#""12a""#, r#""-""#, r#""+""#, r#""+-5""#, r#""--5""#, r#""5-""#,
+            r#"" 5""#, r#""ff", 10"#, r#""ff", 0"#, r#""ff", 1"#, r#""ff", 37"#,
+            r#""ff", 99"#, r#""10", 4294967312"#,
+        ] {
+            let r = f0135_parse(arg);
+            assert!(
+                r.errors.iter().any(|d| d.message.contains("cannot parse 'new BigInteger(")),
+                "new BigInteger({}) must be refused, got errors {:?}",
+                arg,
+                r.errors
+            );
+        }
     }
 }
