@@ -1272,7 +1272,10 @@ module Runar
           end
         end
 
-        if substitutions.any?
+        # F-0141: a code_part_len_slots-only artifact still needs its length
+        # pins patched; skipping this block deployed the template placeholder
+        # and made every spend fail (matches Java ContractScript.buildCodeScript).
+        if substitutions.any? || @artifact.code_part_len_slots.any?
           substitutions.sort_by! { |s| -s[:byte_offset] }
           substitutions.each do |sub|
             hex_offset = sub[:byte_offset] * 2

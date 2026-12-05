@@ -2610,8 +2610,12 @@ export class RunarContract {
 
     const hasConstructorSlots = this.artifact.constructorSlots && this.artifact.constructorSlots.length > 0;
     const hasCodeSepSlots = this.artifact.codeSepIndexSlots && this.artifact.codeSepIndexSlots.length > 0;
+    // F-0141: a `codePartLenSlots`-only artifact still needs its length pins
+    // patched; skipping this block deployed the template placeholder and made
+    // every spend fail (matches Java `ContractScript.buildCodeScript`).
+    const hasCodePartLenSlots = !!this.artifact.codePartLenSlots && this.artifact.codePartLenSlots.length > 0;
 
-    if (hasConstructorSlots || hasCodeSepSlots) {
+    if (hasConstructorSlots || hasCodeSepSlots || hasCodePartLenSlots) {
       // Build a unified list of all template slot substitutions, then process
       // them in descending byte-offset order so each splice doesn't invalidate
       // the positions of earlier (higher-offset) entries.

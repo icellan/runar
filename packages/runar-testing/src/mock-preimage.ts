@@ -355,7 +355,9 @@ function buildCodePart(
 ): string {
   let script = artifact.script;
   const subs = templateSubstitutions(artifact, constructorArgs);
-  if (subs.length === 0) return script;
+  // F-0141: a `codePartLenSlots`-only artifact still needs its length pins
+  // patched (matches Java `ContractScript.buildCodeScript`).
+  if (subs.length === 0 && !(artifact.codePartLenSlots?.length)) return script;
   // Apply descending by byteOffset so each splice leaves lower offsets valid.
   const desc = [...subs].sort((a, b) => b.byteOffset - a.byteOffset);
   for (const sub of desc) {

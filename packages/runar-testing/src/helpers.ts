@@ -187,7 +187,11 @@ function bakeConstructorArgsIntoScript(
   const hasConstructorSlots = !!slots && slots.length > 0;
   const hasCodeSepSlots =
     !!artifact.codeSepIndexSlots && artifact.codeSepIndexSlots.length > 0;
-  if (!hasConstructorSlots && !hasCodeSepSlots) {
+  // F-0141: a `codePartLenSlots`-only artifact still needs its length pins
+  // patched (matches Java `ContractScript.buildCodeScript`).
+  const hasCodePartLenSlots =
+    !!artifact.codePartLenSlots && artifact.codePartLenSlots.length > 0;
+  if (!hasConstructorSlots && !hasCodeSepSlots && !hasCodePartLenSlots) {
     return artifact.script;
   }
 

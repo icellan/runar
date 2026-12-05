@@ -2727,8 +2727,16 @@ impl RunarContract {
             .code_sep_index_slots
             .as_ref()
             .map_or(false, |s| !s.is_empty());
+        // F-0141: a codePartLenSlots-only artifact still needs its length pins
+        // patched; skipping this block deployed the template placeholder and
+        // made every spend fail (matches Java ContractScript.buildCodeScript).
+        let has_code_part_len_slots = self
+            .artifact
+            .code_part_len_slots
+            .as_ref()
+            .map_or(false, |s| !s.is_empty());
 
-        if has_constructor_slots || has_code_sep_slots {
+        if has_constructor_slots || has_code_sep_slots || has_code_part_len_slots {
             // Build a unified list of all template slot substitutions, then process
             // them in descending byte-offset order so each splice doesn't invalidate
             // the positions of earlier (higher-offset) entries.

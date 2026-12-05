@@ -305,6 +305,7 @@ test {
     _ = @import("sdk_n084_num2bin_state_test.zig");
     _ = @import("sdk_gk_bug_010_bool_state_test.zig");
     _ = @import("sdk_n051_codepart_len_slots_test.zig");
+    _ = @import("sdk_f0141_codepart_len_only_test.zig");
     _ = @import("sdk_n316_matches_artifact_slot_only_test.zig");
     _ = @import("sdk_n317_hostile_utxo_scripts_test.zig");
     _ = @import("sdk_n318_matches_artifact_codesep_value_test.zig");

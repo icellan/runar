@@ -2534,8 +2534,12 @@ class RunarContract:
 
         has_constructor_slots = bool(self.artifact.constructor_slots)
         has_code_sep_slots = bool(self.artifact.code_sep_index_slots)
+        # F-0141: a code_part_len_slots-only artifact still needs its length
+        # pins patched; skipping this block deployed the template placeholder
+        # and made every spend fail (matches Java ContractScript.buildCodeScript).
+        has_code_part_len_slots = bool(self.artifact.code_part_len_slots)
 
-        if has_constructor_slots or has_code_sep_slots:
+        if has_constructor_slots or has_code_sep_slots or has_code_part_len_slots:
             # Build a unified list of all template slot substitutions, then
             # process them in descending byte-offset order so each splice
             # doesn't invalidate the positions of earlier (higher-offset) entries.

@@ -2792,8 +2792,12 @@ func (c *RunarContract) buildCodeScript() string {
 
 	hasConstructorSlots := len(c.Artifact.ConstructorSlots) > 0
 	hasCodeSepSlots := len(c.Artifact.CodeSepIndexSlots) > 0
+	// F-0141: a codePartLenSlots-only artifact still needs its length pins
+	// patched; skipping this block deployed the template placeholder and made
+	// every spend fail (matches Java ContractScript.buildCodeScript).
+	hasCodePartLenSlots := len(c.Artifact.CodePartLenSlots) > 0
 
-	if hasConstructorSlots || hasCodeSepSlots {
+	if hasConstructorSlots || hasCodeSepSlots || hasCodePartLenSlots {
 		// Build a unified list of all template slot substitutions, then process
 		// them in descending byte-offset order so each splice doesn't invalidate
 		// the positions of earlier (higher-offset) entries.
