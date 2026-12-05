@@ -416,6 +416,25 @@ export class RunarInterpreter {
           error: `Missing argument: ${param.name}`,
         };
       }
+      // W3 / BoolBamboozle mirror (F-0149): the compiled script gates every
+      // `boolean` public-method parameter to the ABI encoding {[], [0x01]}
+      // before the body runs (05-stack-lower.ts emitBooleanParamGate, a
+      // bytewise OP_EQUAL). A JS boolean always encodes to one of those; a raw
+      // ByteString or a bigint handed to a boolean parameter may not, and the
+      // deployed script rejects it whatever the body would do with it.
+      if (
+        param.type.kind === 'primitive_type' &&
+        param.type.name === 'boolean' &&
+        arg.kind !== 'boolean' &&
+        !isBooleanAbiEncoding(arg)
+      ) {
+        return {
+          success: false,
+          error:
+            `boolean parameter '${param.name}' is not one of the ABI encodings [] / [01]; ` +
+            'the deployed script rejects it at the boolean parameter gate',
+        };
+      }
       initMap.set(param.name, arg);
     }
 
@@ -621,6 +640,9 @@ export class RunarInterpreter {
         const obj = this.evalExpr(expr.object, env, methods);
         const idx = this.evalExpr(expr.index, env, methods);
         if (obj.kind === 'bytes' && idx.kind === 'bigint') {
+          // The index is OP_SPLIT's position operand on chain: a numeric
+          // consumer, so a non-minimal index aborts there (F-0149).
+          assertMinimalNumericOperand(idx, 'index');
           const i = Number(idx.value);
           if (i < 0 || i >= obj.value.length) {
             throw new Error(`Index out of bounds: ${i}`);
@@ -635,6 +657,8 @@ export class RunarInterpreter {
         if (operand.kind !== 'bigint') {
           throw new Error('Increment requires bigint');
         }
+        // Lowered to OP_ADD with 1: minimal encoding enforced (F-0149).
+        assertMinimalNumericOperand(operand, '++');
         const newVal: RunarValue = { kind: 'bigint', value: operand.value + 1n };
         this.assignTarget(expr.operand, newVal, env);
         return expr.prefix ? newVal : operand;
@@ -645,6 +669,8 @@ export class RunarInterpreter {
         if (operand.kind !== 'bigint') {
           throw new Error('Decrement requires bigint');
         }
+        // Lowered to OP_SUB with 1: minimal encoding enforced (F-0149).
+        assertMinimalNumericOperand(operand, '--');
         const newVal: RunarValue = { kind: 'bigint', value: operand.value - 1n };
         this.assignTarget(expr.operand, newVal, env);
         return expr.prefix ? newVal : operand;
@@ -801,6 +827,8 @@ export class RunarInterpreter {
         if (operand.kind !== 'bigint') {
           throw new Error(`Cannot negate ${operand.kind}`);
         }
+        // OP_NEGATE decodes its operand with minimal encoding enforced (F-0149).
+        assertMinimalNumericOperand(operand, 'unary -');
         return { kind: 'bigint', value: -operand.value };
       }
       case '~': {
@@ -1875,7 +1903,7 @@ export class RunarInterpreter {
         assertMinimalNumericOperand(val, 'boolean coercion');
         return val.value !== 0n;
       case 'bytes':
-        return val.value.length > 0 && val.value.some((b) => b !== 0);
+        return castToBool(val.value);
       case 'void':
         return false;
     }
@@ -2176,6 +2204,29 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+/**
+ * Bitcoin Script CastToBool: false for every encoding of zero, i.e. all bytes
+ * zero except an optional final 0x80 (negative zero). `[0x80]` and
+ * `[0x00 0x80]` are FALSE; `[0x80 0x00]` is TRUE. Mirrors `Spend`'s castToBool.
+ */
+function castToBool(bytes: Uint8Array): boolean {
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] !== 0) {
+      return !(i === bytes.length - 1 && bytes[i] === 0x80);
+    }
+  }
+  return false;
+}
+
+/** True when `v`'s stack bytes are exactly [] or [0x01] (the boolean ABI domain). */
+function isBooleanAbiEncoding(v: RunarValue): boolean {
+  let bytes: Uint8Array;
+  if (v.kind === 'bytes') bytes = v.value;
+  else if (v.kind === 'bigint') bytes = v.scriptBytes ?? encodeScriptNumber(v.value);
+  else return false;
+  return bytes.length === 0 || (bytes.length === 1 && bytes[0] === 0x01);
 }
 
 /**
