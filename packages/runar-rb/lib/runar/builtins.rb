@@ -101,16 +101,18 @@ module Runar
 
     # Real NIST P-256 ECDSA verification using OpenSSL (prime256v1).
     # Used by hybrid wallets that gate spending on a P-256 (WebAuthn / TPM) key.
-    # All inputs are hex-encoded strings; sig is raw 64-byte r||s.
+    # All inputs are hex-encoded strings, whatever their Ruby encoding (F-0139);
+    # sig is raw 64-byte r||s.
     def verify_ecdsa_p256(msg, sig, pubkey)
-      Runar::NistECDSA.p256_verify(msg, sig, pubkey)
+      Runar::NistECDSA.p256_verify_hex(msg, sig, pubkey)
     end
 
     # Real NIST P-384 ECDSA verification using OpenSSL (secp384r1).
     # Used by hybrid wallets that gate spending on a P-384 (FIPS HSM) key.
-    # All inputs are hex-encoded strings; sig is raw 96-byte r||s.
+    # All inputs are hex-encoded strings, whatever their Ruby encoding (F-0139);
+    # sig is raw 96-byte r||s.
     def verify_ecdsa_p384(msg, sig, pubkey)
-      Runar::NistECDSA.p384_verify(msg, sig, pubkey)
+      Runar::NistECDSA.p384_verify_hex(msg, sig, pubkey)
     end
 
     # -- SHA-256 Compression (real implementation, FIPS 180-4) ----------------
