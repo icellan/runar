@@ -54,7 +54,8 @@ module Runar
     # @return [String] hex-encoded 33-byte compressed public key
     def pub_key_from_priv_key(priv_key_hex)
       priv_key = priv_key_hex.to_i(16)
-      px, py = ECPrimitives.point_mul(priv_key, [CURVE_GX, CURVE_GY])
+      # F-0140: a private key, so d*G goes through OpenSSL, not point_mul.
+      px, py = secret_generator_mul(priv_key)
       prefix = py.even? ? 0x02 : 0x03
       ([prefix].pack('C') + int_to_32_bytes(px)).unpack1('H*')
     end
@@ -161,18 +162,25 @@ module Runar
     # @param msg_hash [String] binary 32-byte hash
     # @return [String] binary DER-encoded signature
     # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
+    #
+    # F-0140: the two operations on secrets, R = k*G and k^-1 mod n (and the
+    # s = k^-1 (z + r d) mod n arithmetic around it), go through OpenSSL
+    # instead of the variable-time pure-Ruby ECPrimitives.point_mul /
+    # ECPrimitives.mod_inv, which stay for verification only (public operands).
+    # The nonce is still RFC 6979, so the output bytes are unchanged and stay
+    # identical to the other tiers. See secret_generator_mul for what is and is
+    # not constant-time.
     def ecdsa_sign(priv_key, msg_hash)
       z = msg_hash.unpack1('H*').to_i(16)
       k = rfc6979_k(priv_key, msg_hash)
 
-      rx_pt = ECPrimitives.point_mul(k, [CURVE_GX, CURVE_GY])
+      rx_pt = secret_generator_mul(k)
       raise 'ECDSA signing failed: R is infinity' if rx_pt.nil?
 
       sig_r = rx_pt[0] % CURVE_N
       raise 'ECDSA signing failed: r == 0' if sig_r.zero?
 
-      k_inv = ECPrimitives.mod_inv(k, CURVE_N)
-      sig_s = (k_inv * (z + sig_r * priv_key)) % CURVE_N
+      sig_s = secret_sign_s(k, z, sig_r, priv_key)
       raise 'ECDSA signing failed: s == 0' if sig_s.zero?
 
       # Low-S normalization (BIP 62): if s > n/2, use n - s
@@ -181,6 +189,68 @@ module Runar
       encode_der_signature(sig_r, sig_s)
     end
     # rubocop:enable Metrics/MethodLength, Metrics/AbcSize
+
+    # ---------------------------------------------------------------------------
+    # Secret-scalar arithmetic (F-0140)
+    # ---------------------------------------------------------------------------
+
+    SECP256K1_GROUP = OpenSSL::PKey::EC::Group.new('secp256k1')
+    OSSL_CURVE_N = OpenSSL::BN.new(CURVE_N)
+
+    # k * G for a SECRET scalar k (a private key or an ECDSA nonce), as [x, y].
+    #
+    # Ruby's Point#mul with a single argument is EC_POINT_mul(group, r, NULL,
+    # point, k): one point, one scalar, no generator term. OpenSSL 1.1.1 and
+    # later route exactly that shape to ossl_ec_scalar_mul_ladder, its
+    # Montgomery ladder with a fixed iteration count and coordinate blinding.
+    # The two-argument form (k*P + m*G) would take the variable-time wNAF path,
+    # so it is deliberately not used here.
+    #
+    # Not constant-time around it: k reaches OpenSSL as a Ruby Integer and the
+    # result comes back as one; Integer <-> BN conversion is variable-time in
+    # the scalar's length. There is no pure-Ruby fallback: if OpenSSL cannot
+    # do this, signing fails rather than leaking through point_mul.
+    #
+    # @param k [Integer] scalar in [1, n-1]
+    # @return [Array(Integer, Integer)] affine point
+    def secret_generator_mul(k)
+      point = SECP256K1_GROUP.generator.mul(secret_bn(k))
+      raise 'ECDSA signing failed: k*G is the point at infinity' if point.infinity?
+
+      octets = point.to_bn(:uncompressed).to_s(2).rjust(65, "\x00")
+      [octets[1, 32].unpack1('H*').to_i(16), octets[33, 32].unpack1('H*').to_i(16)]
+    end
+
+    # s = k^-1 * (z + r*d) mod n with the nonce inverse in OpenSSL.
+    #
+    # The inverse is Fermat's k^(n-2) mod n (n is prime), the method OpenSSL's
+    # own ECDSA signer uses (ossl_ec_group_do_inverse_ord). Its exponent is the
+    # public n-2, so the work does not depend on k the way a Euclidean inverse
+    # does; BN_mod_inverse stays Euclid with a k-dependent iteration count even
+    # on its BN_FLG_CONSTTIME path. When the flag is available (see secret_bn)
+    # BN_mod_exp also switches to BN_mod_exp_mont_consttime. The multiply/add
+    # are OpenSSL BN ops too; BN_mod_mul and BN_mod_add are not guaranteed
+    # constant-time.
+    # rubocop:disable Naming/MethodParameterName
+    def secret_sign_s(k, z, r, d)
+      k_inv = secret_bn(k).mod_exp(OSSL_CURVE_N - 2, OSSL_CURVE_N)
+      rd = OpenSSL::BN.new(r).mod_mul(secret_bn(d), OSSL_CURVE_N)
+      k_inv.mod_mul(OpenSSL::BN.new(z).mod_add(rd, OSSL_CURVE_N), OSSL_CURVE_N).to_i
+    end
+    # rubocop:enable Naming/MethodParameterName
+
+    # An OpenSSL::BN for a secret value, flagged BN_FLG_CONSTTIME when the gem
+    # can. BN#set_flags and BN::CONSTTIME first appear in openssl gem 3.0.0
+    # (the gem's History.md); Ruby 3.0, which this gem supports, bundles
+    # openssl gem 2.2.0, so on a stock Ruby 3.0 the flag is skipped. Without
+    # it the ladder in secret_generator_mul is unaffected (it sets the flag on
+    # its own copies), but BN_mod_exp uses its ordinary Montgomery
+    # exponentiation rather than the _consttime variant.
+    def secret_bn(value)
+      bn = OpenSSL::BN.new(value)
+      bn.set_flags(OpenSSL::BN::CONSTTIME) if defined?(OpenSSL::BN::CONSTTIME)
+      bn
+    end
 
     # ---------------------------------------------------------------------------
     # DER encoding / decoding

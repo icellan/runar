@@ -55,6 +55,12 @@ module Runar
       # is the impression that this file is library-backed today.
       # `tests/r213-crypto-backends.test.ts` fails if the gem becomes a declared
       # dependency without this note being revisited.
+      #
+      # F-0140: inside Runar::ECDSA, the operations on secrets (d*G here, k*G
+      # and the nonce inverse when signing) now go through stdlib OpenSSL; the
+      # pure-Ruby curve arithmetic is left to verification, where every
+      # operand is public. RFC 6979 nonce derivation and DER/low-S handling
+      # remain Ruby code, so signatures are byte-identical to before.
       begin
         require 'bsv-sdk'
         BSV_SDK_AVAILABLE = true
@@ -205,10 +211,9 @@ module Runar
 
         @private_int = priv_int
 
-        x, y = Runar::ECPrimitives.point_mul(
-          priv_int,
-          [Runar::ECPrimitives::SECP256K1_GX, Runar::ECPrimitives::SECP256K1_GY]
-        )
+        # F-0140: d*G through OpenSSL's ladder, not the variable-time
+        # pure-Ruby ECPrimitives.point_mul (see ECDSA.secret_generator_mul).
+        x, y = Runar::ECDSA.secret_generator_mul(priv_int)
         prefix = y.even? ? 0x02 : 0x03
         pub_key_bytes = [prefix].pack('C') + [x.to_s(16).rjust(64, '0')].pack('H*')
         @pub_key_hex = pub_key_bytes.unpack1('H*')
