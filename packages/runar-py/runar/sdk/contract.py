@@ -2276,7 +2276,10 @@ class RunarContract:
                 if method_needs_change and change_pkh_hex:
                     change_hex = encode_change_pkh(change_pkh_hex) + _encode_script_number(0)
                 unlock = (
-                    self._build_stateful_prefix('', False) +
+                    # F-0142: push _codePart exactly when the method uses it
+                    # (issue #100 terminal var-length-state readers), as
+                    # finalize_call and the TS reference do.
+                    self._build_stateful_prefix('', method_uses_code_part) +
                     args_hex +
                     change_hex +
                     encode_push_data(preimage) +
