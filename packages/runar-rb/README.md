@@ -1036,7 +1036,7 @@ provider = Runar::SDK::RPCProvider.regtest
 provider.mine(5)
 ```
 
-`get_contract_utxo(script_hash)` uses `scantxoutset` — functional for regtest/testnet but slow on mainnet. For mainnet, use an electrum-style indexer or track UTXOs manually with `RunarContract.from_txid`. Implementation: [`lib/runar/sdk/rpc_provider.rb`](lib/runar/sdk/rpc_provider.rb).
+`get_contract_utxo(script_hash)` raises `NotImplementedError`: node RPC cannot look a UTXO up by script hash (`scantxoutset` needs the full script, not its hash). Track the contract UTXO with `RunarContract.from_txid` after deployment, or use an indexer-backed provider. Implementation: [`lib/runar/sdk/rpc_provider.rb`](lib/runar/sdk/rpc_provider.rb).
 
 ### 12.3 `WhatsOnChainProvider`
 

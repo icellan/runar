@@ -123,33 +123,25 @@ module Runar
         utxos
       end
 
-      # Script-hash UTXO lookup via scantxoutset (best-effort).
+      # Script-hash UTXO lookup is not supported over node RPC.
       #
-      # Uses the scantxoutset RPC to scan the UTXO set for outputs matching
-      # the given script hash. This is functional for regtest/testnet but slow
-      # on mainnet. For production use, consider an electrum-style indexer or
-      # track the UTXO manually with RunarContract#from_txid after deployment.
+      # F-0152: this used to send scantxoutset ["start", ["raw(<script_hash>)"]].
+      # A raw() descriptor takes the full locking-script hex, not a hash of
+      # it, so the node scanned for a script equal to those 32 bytes and never
+      # found the contract UTXO (and returned a Hash, not a Utxo). A script
+      # hash cannot be turned back into a script, so no node RPC can answer
+      # this lookup. It refuses without contacting the node, as the Go
+      # RPCProvider does. Track the UTXO with RunarContract#from_txid after
+      # deployment, or use an indexer-backed provider.
       #
-      # @param script_hash [String] hex-encoded script hash to search for
-      # @return [Hash, nil] UTXO hash with :txid, :output_index, :satoshis, :script keys, or nil
-      def get_contract_utxo(script_hash)
-        result = rpc_call('scantxoutset', 'start', ["raw(#{script_hash})"])
-        unspents = Array(result['unspents'])
-        return nil if unspents.empty?
-
-        u = unspents.first
-        {
-          txid: u['txid'],
-          output_index: u['vout'].to_i,
-          satoshis: (u['amount'].to_f * 1e8).round,
-          script: u['scriptPubKey']
-        }
-      rescue StandardError
+      # @param _script_hash [String] hex-encoded script hash
+      # @raise [NotImplementedError] always
+      def get_contract_utxo(_script_hash)
         raise NotImplementedError,
-              'RPCProvider#get_contract_utxo: scantxoutset RPC failed. ' \
-              'Your node may not support this command. Alternatives: ' \
-              'use an electrum-style indexer, or track the UTXO manually with ' \
-              'RunarContract#from_txid after deployment.'
+              'RPCProvider#get_contract_utxo: lookup by script hash is not ' \
+              'supported over node RPC (scantxoutset needs the full script, ' \
+              'not its hash). Track the UTXO with RunarContract#from_txid ' \
+              'after deployment, or use an indexer-backed provider.'
       end
 
       # Return the network name this provider is connected to.
