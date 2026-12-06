@@ -175,4 +175,6 @@ class RPCProvider(Provider):
         return raw_hex
 
     def get_fee_rate(self) -> int:
-        return 1
+        # BSV standard relay fee: 100 sat/KB, as every other tier's RPC
+        # provider returns (F-0153: was 1, under the relay minimum).
+        return 100

@@ -51,8 +51,9 @@ RSpec.describe Runar::SDK::RPCProvider do
   end
 
   describe '#get_fee_rate' do
-    it 'returns 1 (regtest default)' do
-      expect(described_class.regtest.get_fee_rate).to eq(1)
+    # F-0153: was pinned at 1 sat/KB (the bug); now the 100 sat/KB relay default.
+    it 'returns 100 (BSV relay default)' do
+      expect(described_class.regtest.get_fee_rate).to eq(100)
     end
 
     it 'returns an Integer' do

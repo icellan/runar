@@ -153,12 +153,13 @@ module Runar
 
       # Return fee rate in satoshis per kilobyte.
       #
-      # Returns 1 sat/KB unconditionally — appropriate for regtest. For
-      # production networks, consider wrapping estimatesmartfee.
+      # Returns 100 sat/KB, the standard BSV relay fee and the value every
+      # other tier's RPC provider returns (F-0153: it used to return 1, which
+      # under-paid the relay minimum on every transaction built through it).
       #
       # @return [Integer]
       def get_fee_rate
-        1
+        100
       end
 
       # Generate +n_blocks+ blocks (regtest only).

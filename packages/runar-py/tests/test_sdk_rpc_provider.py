@@ -29,7 +29,8 @@ class TestRPCProviderInit:
 
     def test_get_fee_rate_default(self):
         provider = RPCProvider('http://localhost:8332', 'user', 'pass')
-        assert provider.get_fee_rate() == 1
+        # F-0153: was pinned at 1 sat/KB (the bug); now the 100 sat/KB relay default.
+        assert provider.get_fee_rate() == 100
 
 
 # ---------------------------------------------------------------------------
