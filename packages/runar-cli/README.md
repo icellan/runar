@@ -112,6 +112,8 @@ runar deploy ./artifacts/P2PKH.json \
 
 Verify a deployed contract by fetching the transaction and checking the locking script against the artifact.
 
+The constructor args, the state (stateful contracts) and any inscription are read from the on-chain script, the locking script is rebuilt from the artifact with those values, and the whole script must match byte for byte (exit code 1 otherwise). The values are printed; check that they are the ones you expect.
+
 ```bash
 runar verify abc123def456... --artifact ./artifacts/P2PKH.json --network testnet
 ```

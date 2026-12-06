@@ -112,6 +112,8 @@ runar deploy ./artifacts/P2PKH.json --network testnet --key cN1... --satoshis 10
 
 Verify a deployed contract matches a compiled artifact. Fetches the transaction from the blockchain and compares the on-chain locking script against the artifact's expected script.
 
+The constructor args, the state (stateful contracts) and any inscription are read from the on-chain script and printed on a match; `runar verify` proves the script is the artifact instantiated with those values, so check that they are the ones you expect.
+
 ```bash
 runar verify <txid> --artifact <path> --network <net>
 ```
