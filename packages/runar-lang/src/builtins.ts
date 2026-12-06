@@ -1052,8 +1052,19 @@ export function bn254Pairing(
 }
 
 /**
- * BN254 multi-pairing check over three (G1, G2) pairs plus six precomputed
- * Fp limbs; true when the pairing product is the identity in GT.
+ * BN254 multi-pairing check over three (G1, G2) pairs plus a precomputed
+ * Fp12 factor passed as twelve Fp limbs (`_pre0`..`_pre11`, in gnark order
+ * C0.B0.A0 .. C1.B2.A1). True when
+ * finalExp(MillerLoop(p1,q1) * MillerLoop(p2,q2) * MillerLoop(p3,q3) * pre) == 1,
+ * so `pre` is a Miller-loop output (e.g. MillerLoop(alpha, -beta) of a Groth16
+ * verification key), not a GT element.
+ *
+ * The script checks nothing else about `pre`: whoever chooses it can cancel
+ * the Miller loop of any three points. The Go compiler cannot yet enforce
+ * that the twelve limbs are deploy-time constants, so it REFUSES every call
+ * to this builtin, from source and from IR (F-0160); the other compilers do
+ * not provide it at all. Use bn254MultiPairing4 with the fixed pair (e.g.
+ * alpha, -beta) passed as readonly properties instead.
  */
 export function bn254MultiPairing3(
   _p1: Point, _q1x0: bigint, _q1x1: bigint, _q1y0: bigint, _q1y1: bigint,

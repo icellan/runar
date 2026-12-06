@@ -304,9 +304,10 @@ func checkProgramRules(program *ir.ANFProgram) error {
 		return err
 	}
 
-	// F-0159: any ANF binding that stack lowering would send to the
-	// bn254Pairing builtin arm, refused before fold/DCE so a dead call is
-	// refused too. The source path already refused it in the typechecker.
+	// F-0159 / F-0160: any ANF binding that stack lowering would send to the
+	// bn254Pairing or bn254MultiPairing3 builtin arm, refused before fold/DCE
+	// so a dead call is refused too. The source path already refused it in
+	// the typechecker.
 	if err := checkIRNoBn254Pairing(program); err != nil {
 		return err
 	}
@@ -327,19 +328,29 @@ func checkProgramRules(program *ir.ANFProgram) error {
 //
 // So a contract with a private method literally named bn254Pairing keeps
 // calling it through method_call.
+//
+// F-0160 applies the same resolution to bn254MultiPairing3, whatever the
+// argument count.
+var refusedBN254Builtins = map[string]string{
+	"bn254Pairing":       codegen.BN254PairingRefusal,
+	"bn254MultiPairing3": codegen.BN254MultiPairing3Refusal,
+}
+
 func checkIRNoBn254Pairing(program *ir.ANFProgram) error {
-	privateShadow := false
+	privateShadow := map[string]bool{}
 	for i := range program.Methods {
 		m := &program.Methods[i]
-		if m.Name == "bn254Pairing" && !m.IsPublic {
-			privateShadow = true
+		if _, refused := refusedBN254Builtins[m.Name]; refused && !m.IsPublic {
+			privateShadow[m.Name] = true
 		}
 	}
 	for i := range program.Methods {
 		if err := walkIRBindings(program.Methods[i].Body, func(v *ir.ANFValue) error {
-			if (v.Kind == "call" && v.Func == "bn254Pairing") ||
-				(v.Kind == "method_call" && v.Method == "bn254Pairing" && !privateShadow) {
-				return errors.New(codegen.BN254PairingRefusal)
+			if msg, ok := refusedBN254Builtins[v.Func]; ok && v.Kind == "call" {
+				return errors.New(msg)
+			}
+			if msg, ok := refusedBN254Builtins[v.Method]; ok && v.Kind == "method_call" && !privateShadow[v.Method] {
+				return errors.New(msg)
 			}
 			return nil
 		}); err != nil {

@@ -1907,6 +1907,16 @@ func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
 			}
 			return "bigint"
 		}
+		// F-0160: bn254MultiPairing3 multiplies the pairing product by twelve
+		// limbs nothing constrains; refused outright in every source surface,
+		// and on IR by compiler.checkProgramRules (checkIRNoBn254Pairing).
+		if id.Name == "bn254MultiPairing3" {
+			tc.addError(codegen.BN254MultiPairing3Refusal)
+			for _, arg := range e.Args {
+				tc.inferExprType(arg, env)
+			}
+			return "boolean"
+		}
 		if sig, ok := builtinFunctions[id.Name]; ok {
 			return tc.checkCallArgs(id.Name, sig, e.Args, env)
 		}
