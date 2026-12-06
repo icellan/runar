@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -303,10 +304,49 @@ func checkProgramRules(program *ir.ANFProgram) error {
 		return err
 	}
 
+	// F-0159: any ANF binding that stack lowering would send to the
+	// bn254Pairing builtin arm, refused before fold/DCE so a dead call is
+	// refused too. The source path already refused it in the typechecker.
+	if err := checkIRNoBn254Pairing(program); err != nil {
+		return err
+	}
+
 	// F-004: re-assert the validator rules that decide covenant vs
 	// anyone-can-spend (terminal assert, no readonly writes) on the ANF.
 	// See ir_frontend_rules.go.
 	return checkIRFrontendRules(program)
+}
+
+// checkIRNoBn254Pairing mirrors how codegen/stack.go resolves a binding to the
+// bn254Pairing builtin:
+//   - `call` with func bn254Pairing: lowerCall never consults private methods,
+//     so it always reaches the builtin;
+//   - `method_call` with method bn254Pairing: lowerMethodCall inlines a
+//     PRIVATE (non-public, non-constructor) method of that name if one exists,
+//     and otherwise falls through to lowerCall whatever the object is.
+//
+// So a contract with a private method literally named bn254Pairing keeps
+// calling it through method_call.
+func checkIRNoBn254Pairing(program *ir.ANFProgram) error {
+	privateShadow := false
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if m.Name == "bn254Pairing" && !m.IsPublic {
+			privateShadow = true
+		}
+	}
+	for i := range program.Methods {
+		if err := walkIRBindings(program.Methods[i].Body, func(v *ir.ANFValue) error {
+			if (v.Kind == "call" && v.Func == "bn254Pairing") ||
+				(v.Kind == "method_call" && v.Method == "bn254Pairing" && !privateShadow) {
+				return errors.New(codegen.BN254PairingRefusal)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func compileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifact, error) {

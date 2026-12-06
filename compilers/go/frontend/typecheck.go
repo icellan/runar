@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/icellan/runar/compilers/go/codegen"
 )
 
 // ---------------------------------------------------------------------------
@@ -1891,6 +1893,19 @@ func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
 				tc.inferExprType(arg, env)
 			}
 			return "void"
+		}
+		// F-0159: bn254Pairing returns 12 Fp limbs that no Rúnar type can
+		// hold, so every source-level call is refused here. For IR input,
+		// compiler.checkProgramRules refuses the `call` and the unshadowed
+		// `method_call` spellings (checkIRNoBn254Pairing). Stack lowering
+		// itself does NOT refuse: hand-built ANF passed straight to the
+		// exported codegen.LowerToStack still reaches the 12-limb arm.
+		if id.Name == "bn254Pairing" {
+			tc.addError(codegen.BN254PairingRefusal)
+			for _, arg := range e.Args {
+				tc.inferExprType(arg, env)
+			}
+			return "bigint"
 		}
 		if sig, ok := builtinFunctions[id.Name]; ok {
 			return tc.checkCallArgs(id.Name, sig, e.Args, env)
