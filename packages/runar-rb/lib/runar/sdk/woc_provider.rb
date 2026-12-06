@@ -19,6 +19,19 @@ require_relative 'gorillapool_provider'
 
 module Runar
   module SDK
+    # A WoC request answered with a non-2xx HTTP status (kept in #status).
+    #
+    # F-0155: callers decide "not found" from status == 404, never from the
+    # message text, which embeds the response body.
+    class WocHTTPError < RuntimeError
+      attr_reader :status
+
+      def initialize(message, status)
+        super(message)
+        @status = status
+      end
+    end
+
     class WhatsOnChainProvider < Provider
       # @param network [String] 'mainnet' or 'testnet'
       def initialize(network: 'mainnet')
@@ -126,9 +139,10 @@ module Runar
       def get_contract_utxo(script_hash)
         begin
           listing = api_get("/script/#{script_hash}/unspent")
-        rescue RuntimeError => e
-          # 404 simply means no UTXO found
-          return nil if e.message.include?('404')
+        rescue WocHTTPError => e
+          # An HTTP 404 status means no UTXO found (F-0155: the status, not
+          # the message text, which embeds the response body).
+          return nil if e.status == 404
 
           raise
         end
@@ -241,7 +255,7 @@ module Runar
 
         response = http.request(Net::HTTP::Get.new(uri))
         unless response.is_a?(Net::HTTPSuccess)
-          raise "WoC request failed (#{response.code}): #{response.body}"
+          raise WocHTTPError.new("WoC request failed (#{response.code}): #{response.body}", response.code.to_i)
         end
 
         JSON.parse(response.body)

@@ -71,10 +71,15 @@ pub const CurlHttpTransport = struct {
     // so an escaped body beyond that is refused by curl, which exits
     // non-zero without sending anything, and surfaces here as a transport
     // error. Use StdHttpTransport for larger payloads.
+    // GET has no "-f": that folds every HTTP error status into exit 22 and
+    // hides which one it was. "-w %{http_code}" instead appends the
+    // three-digit status to stdout, and wocGet decides from it: 2xx is the
+    // body, 404 is NotFound, anything else is NetworkError (F-0155).
     const get_argv = [_][]const u8{
-        "curl",              "-sS", "-f",
-        "--connect-timeout", "10",  "--max-time",
-        "60",                "-K",  "-",
+        "curl",              "-sS", "-w",
+        "%{http_code}",      "--connect-timeout", "10",
+        "--max-time",        "60",  "-K",
+        "-",
     };
     const post_argv = [_][]const u8{
         "curl",              "-sS", "-f",
@@ -200,7 +205,18 @@ pub const CurlHttpTransport = struct {
             else => return provider_mod.ProviderError.NetworkError,
         };
         defer allocator.free(config);
-        return self.runCurlStdin(allocator, &get_argv, config) catch provider_mod.ProviderError.NetworkError;
+        const out = self.runCurlStdin(allocator, &get_argv, config) catch |err| switch (err) {
+            error.OutOfMemory => return provider_mod.ProviderError.OutOfMemory,
+            else => return provider_mod.ProviderError.NetworkError,
+        };
+        defer allocator.free(out);
+        // stdout is the body followed by the status from `-w %{http_code}`.
+        if (out.len < 3) return provider_mod.ProviderError.NetworkError;
+        const body_len = out.len - 3;
+        const code = std.fmt.parseInt(u16, out[body_len..], 10) catch return provider_mod.ProviderError.NetworkError;
+        if (code == 404) return provider_mod.ProviderError.NotFound;
+        if (code < 200 or code >= 300) return provider_mod.ProviderError.NetworkError;
+        return allocator.dupe(u8, out[0..body_len]) catch provider_mod.ProviderError.OutOfMemory;
     }
 
     fn wocPost(
@@ -313,6 +329,9 @@ pub const StdHttpTransport = struct {
             .response_writer = &buf.writer,
         });
         const code: u16 = @intFromEnum(res.status);
+        // F-0155: a 404 is distinguishable; wocGet maps it to NotFound, every
+        // other caller still treats it as a failure.
+        if (code == 404) return error.HttpNotFound;
         // A JSON-RPC node answers an error (a refused tx) with HTTP 500 and
         // the error in the body; the RPC caller reads it.
         if ((code < 200 or code >= 300) and !(allow_server_error and code == 500)) return error.NetworkError;
@@ -327,6 +346,7 @@ pub const StdHttpTransport = struct {
         const self: *StdHttpTransport = @ptrCast(@alignCast(ctx));
         return self.doFetch(allocator, .GET, url, null, &.{}, false) catch |err| switch (err) {
             error.OutOfMemory => provider_mod.ProviderError.OutOfMemory,
+            error.HttpNotFound => provider_mod.ProviderError.NotFound,
             else => provider_mod.ProviderError.NetworkError,
         };
     }
@@ -727,4 +747,117 @@ test "F-0006: CurlHttpTransport refuses a NUL body and keeps argv constant" {
         try testing.expectEqualStrings("-K", argv[argv.len - 2]);
         try testing.expectEqualStrings("-", argv[argv.len - 1]);
     }
+}
+
+// ---------------------------------------------------------------------------
+// F-0155 (AG-BUG-071): WhatsOnChainProvider.getContractUtxo maps NotFound to
+// null ("no contract UTXO"), but neither production transport ever returned
+// NotFound: curl ran with `-f`, which folds every HTTP error into exit 22, and
+// StdHttpTransport turned every non-2xx status into NetworkError. A genuine
+// HTTP 404 therefore surfaced as a generic error.
+//
+// Proves, for BOTH real transports against a loopback stub (no
+// RUN_LIVE_HTTP gate): a real HTTP 404 on the listing is null; a 500 for a
+// script hash containing the digits 404, and a 500 whose body says "404 not
+// found", are NetworkError (the status decides, not URL or body text); an
+// empty 200 listing is null; a refused connection for such a script hash is
+// NetworkError.
+//
+// Does not prove: TLS, redirects, or what the live WoC API answers.
+// ---------------------------------------------------------------------------
+
+const F0155Stub = struct {
+    const net = std.Io.net;
+
+    io: std.Io,
+    server: net.Server,
+    status_line: []const u8,
+    body: []const u8,
+
+    fn listen(io: std.Io, status_line: []const u8, body: []const u8) !F0155Stub {
+        var addr: net.IpAddress = .{ .ip4 = net.Ip4Address.loopback(0) };
+        return .{ .io = io, .server = try addr.listen(io, .{}), .status_line = status_line, .body = body };
+    }
+
+    fn port(self: *const F0155Stub) u16 {
+        return self.server.socket.address.getPort();
+    }
+
+    /// Serves exactly one request with the fixed status and body.
+    fn run(self: *F0155Stub) void {
+        const stream = self.server.accept(self.io) catch return;
+        defer stream.close(self.io);
+        var rbuf: [8192]u8 = undefined;
+        var sr = stream.reader(self.io, &rbuf);
+        const r = &sr.interface;
+        while (std.mem.indexOf(u8, r.buffered(), "\r\n\r\n") == null) r.fillMore() catch return;
+        var wbuf: [1024]u8 = undefined;
+        var sw = stream.writer(self.io, &wbuf);
+        const w = &sw.interface;
+        w.print("HTTP/1.1 {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ self.status_line, self.body.len }) catch return;
+        w.writeAll(self.body) catch return;
+        w.flush() catch return;
+    }
+};
+
+const F0155_HASH_404 = "ab404cd000000000000000000000000000000000000000000000000000000000";
+const F0155_HASH_PLAIN = "ab00000000000000000000000000000000000000000000000000000000000000";
+
+/// One getContractUtxo call through `transport` against a stub answering
+/// `status_line` + `body`.
+fn f0155Probe(
+    io: std.Io,
+    transport: woc_mod.HttpTransport,
+    status_line: []const u8,
+    body: []const u8,
+    script_hash: []const u8,
+) !bool {
+    var stub = try F0155Stub.listen(io, status_line, body);
+    defer stub.server.deinit(io);
+    const thread = try std.Thread.spawn(.{}, F0155Stub.run, .{&stub});
+    defer thread.join();
+
+    const base = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}", .{stub.port()});
+    defer testing.allocator.free(base);
+    var woc = woc_mod.WhatsOnChainProvider.init(testing.allocator, .mainnet);
+    woc.base_url = base;
+    woc.setTransport(transport);
+    const got = try woc.provider().getContractUtxo(testing.allocator, script_hash);
+    return got == null;
+}
+
+fn f0155Expect(io: std.Io, transport: woc_mod.HttpTransport) !void {
+    // A genuine HTTP 404 is "no contract UTXO".
+    try testing.expect(try f0155Probe(io, transport, "404 Not Found", "Not Found", F0155_HASH_404));
+    // An empty 200 listing is also null.
+    try testing.expect(try f0155Probe(io, transport, "200 OK", "[]", F0155_HASH_404));
+    // A 500 is an error even when the URL or the body contains "404".
+    try testing.expectError(
+        provider_mod.ProviderError.NetworkError,
+        f0155Probe(io, transport, "500 Internal Server Error", "Internal Server Error", F0155_HASH_404),
+    );
+    try testing.expectError(
+        provider_mod.ProviderError.NetworkError,
+        f0155Probe(io, transport, "500 Internal Server Error", "upstream said 404 not found", F0155_HASH_PLAIN),
+    );
+    // A refused connection (no HTTP status at all) is an error.
+    var woc = woc_mod.WhatsOnChainProvider.init(testing.allocator, .mainnet);
+    woc.base_url = "http://127.0.0.1:1";
+    woc.setTransport(transport);
+    try testing.expectError(
+        provider_mod.ProviderError.NetworkError,
+        woc.provider().getContractUtxo(testing.allocator, F0155_HASH_404),
+    );
+}
+
+test "F-0155: CurlHttpTransport maps HTTP 404 to NotFound and other statuses to NetworkError" {
+    const t = try CurlHttpTransport.init(testing.allocator);
+    defer t.deinit();
+    try f0155Expect(t.threaded.io(), t.wocTransport());
+}
+
+test "F-0155: StdHttpTransport maps HTTP 404 to NotFound and other statuses to NetworkError" {
+    const t = try StdHttpTransport.init(testing.allocator);
+    defer t.deinit();
+    try f0155Expect(t.threaded.io(), t.wocTransport());
 }

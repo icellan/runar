@@ -18,6 +18,18 @@ from runar.sdk.input_limits import MAX_SCRIPT_BYTES
 from runar.sdk.gorillapool import _decode_raw_tx
 
 
+class WocHTTPError(RuntimeError):
+    """A WoC request answered with a non-2xx HTTP status (kept in ``status``).
+
+    F-0155: callers decide "not found" from ``status == 404``, never from the
+    message text, which embeds the request path and the response body.
+    """
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
 class WhatsOnChainProvider(Provider):
     """Implements Provider using the WhatsOnChain REST API."""
 
@@ -37,8 +49,9 @@ class WhatsOnChainProvider(Provider):
             return resp.read()
         except HTTPError as e:
             body = e.read()
-            raise RuntimeError(
-                f'WoC GET {path} failed ({e.code}): {body.decode("utf-8", errors="replace")}'
+            raise WocHTTPError(
+                f'WoC GET {path} failed ({e.code}): {body.decode("utf-8", errors="replace")}',
+                e.code,
             ) from e
 
     def _post_json(self, path: str, data: dict) -> bytes:
@@ -160,9 +173,10 @@ class WhatsOnChainProvider(Provider):
         """
         try:
             raw = self._get(f'/script/{script_hash}/unspent')
-        except RuntimeError as e:
-            # 404 means no UTXO found
-            if '404' in str(e):
+        except WocHTTPError as e:
+            # An HTTP 404 status means no UTXO found (F-0155: the status, not
+            # the message text, which embeds the script hash and the body).
+            if e.status == 404:
                 return None
             raise
 

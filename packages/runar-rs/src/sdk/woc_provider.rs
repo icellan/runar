@@ -43,6 +43,20 @@ impl WhatsOnChainProvider {
             .map_err(|e| format!("WoC GET {} read body: {}", url, e))
     }
 
+    /// Like `http_get`, but an HTTP 404 status is `Ok(None)` (F-0155). The
+    /// decision reads ureq's numeric status, never the error text, which
+    /// embeds the URL. Every other failure is the same error `http_get` gives.
+    fn http_get_or_404(&self, url: &str) -> Result<Option<String>, String> {
+        match ureq::get(url).call() {
+            Ok(resp) => resp
+                .into_string()
+                .map(Some)
+                .map_err(|e| format!("WoC GET {} read body: {}", url, e)),
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(format!("WoC GET {} failed: {}", url, e)),
+        }
+    }
+
     /// Fetch GET /tx/{txid}/hex and require its double-SHA256 (reversed) to
     /// equal `txid` before parsing it (F-040 / N-041). Returns the parsed tx
     /// and the verified raw hex.
@@ -207,15 +221,9 @@ impl Provider for WhatsOnChainProvider {
     /// `script_hash`. Any failure is an error.
     fn get_contract_utxo(&self, script_hash: &str) -> Result<Option<Utxo>, String> {
         let url = format!("{}/script/{}/unspent", self.base_url, script_hash);
-        let body = match self.http_get(&url) {
-            Ok(b) => b,
-            Err(e) => {
-                // 404 simply means no UTXO found
-                if e.contains("404") {
-                    return Ok(None);
-                }
-                return Err(e);
-            }
+        // An HTTP 404 status simply means no UTXO found.
+        let Some(body) = self.http_get_or_404(&url)? else {
+            return Ok(None);
         };
 
         let listing: Value = serde_json::from_str(&body)
@@ -560,5 +568,91 @@ mod tests {
                 Err(e) => assert!(e.contains(want), "{}: error {:?} does not contain {:?}", name, e, want),
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // F-0155 (AG-BUG-071): get_contract_utxo decided "no UTXO" with
+    // `e.contains("404")`. The error text embeds the request URL, so a genuine
+    // HTTP 500 (or a connection failure) for a script hash containing the
+    // digits 404 was reported as Ok(None) instead of an error.
+    // Proves, with a loopback stub answering a fixed status: Ok(None) only for
+    // a real HTTP 404 status; a 500 for a script hash containing 404 is Err;
+    // a 500 whose body says "404 not found" is Err; a connection failure for
+    // such a hash is Err; an empty 200 listing is Ok(None).
+    // Does NOT prove anything about the live WoC API's status codes.
+    // -----------------------------------------------------------------------
+
+    const F0155_HASH_404: &str = "ab404cd000000000000000000000000000000000000000000000000000000000";
+    const F0155_HASH_PLAIN: &str = "ab00000000000000000000000000000000000000000000000000000000000000";
+
+    /// HTTP server answering every request with `status_line` and `body`.
+    fn serve_status(status_line: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    status_line,
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{}", addr)
+    }
+
+    fn f0155_woc(base_url: String) -> WhatsOnChainProvider {
+        let mut p = WhatsOnChainProvider::new("mainnet");
+        p.base_url = base_url;
+        p
+    }
+
+    #[test]
+    fn f0155_http_500_for_hash_containing_404_is_error() {
+        let p = f0155_woc(serve_status("500 Internal Server Error", "Internal Server Error"));
+        let got = p.get_contract_utxo(F0155_HASH_404);
+        assert!(got.is_err(), "HTTP 500 must be an error, got {:?}", got);
+    }
+
+    #[test]
+    fn f0155_http_500_with_404_in_body_is_error() {
+        let p = f0155_woc(serve_status("500 Internal Server Error", "upstream said 404 not found"));
+        let got = p.get_contract_utxo(F0155_HASH_PLAIN);
+        assert!(got.is_err(), "HTTP 500 must be an error, got {:?}", got);
+    }
+
+    #[test]
+    fn f0155_genuine_http_404_is_none() {
+        let p = f0155_woc(serve_status("404 Not Found", "Not Found"));
+        let got = p.get_contract_utxo(F0155_HASH_404);
+        assert!(matches!(got, Ok(None)), "HTTP 404 must be Ok(None), got {:?}", got);
+    }
+
+    #[test]
+    fn f0155_empty_listing_is_none() {
+        let p = f0155_woc(serve_status("200 OK", "[]"));
+        let got = p.get_contract_utxo(F0155_HASH_404);
+        assert!(matches!(got, Ok(None)), "empty listing must be Ok(None), got {:?}", got);
+    }
+
+    #[test]
+    fn f0155_connection_failure_for_hash_containing_404_is_error() {
+        // Bind then drop a listener so the port is (almost certainly) closed.
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let p = f0155_woc(format!("http://127.0.0.1:{}", port));
+        let got = p.get_contract_utxo(F0155_HASH_404);
+        assert!(got.is_err(), "a connection failure must be an error, got {:?}", got);
     }
 }
