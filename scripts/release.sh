@@ -40,7 +40,11 @@ set -euo pipefail
 #                  conformance/script-size-baseline.json), invoked directly and
 #                  count-asserted — see assert_script_size_summary for why the
 #                  `pnpm --filter` form was a no-op.
-#   6. test:all    build + unit + conformance + examples + e2e + wallet-client
+#   6. test:all    build + unit + conformance + examples + e2e + wallet-client,
+#                  after gate_native_outputs has checked that the Go / Rust /
+#                  Zig / Java compiler outputs exist, and with
+#                  RUNAR_REQUIRE_NATIVE_COMPILERS=1 so no cross-tier block
+#                  can skip (F-0154).
 #
 # Gate 6 is `pnpm run test:all`, not `pnpm run test:ci`. test:ci additionally
 # requires a live regtest node (`RUNAR_INTEGRATION_STRICT=1 integration:all`)
@@ -139,6 +143,46 @@ gate_toolchains() {
     return 1
   fi
   echo "  ok: toolchains present (${GATE_TOOLCHAINS[*]})"
+}
+
+# --- Gate: native compiler outputs -------------------------------------------
+# F-0154. The runar-testing files that drive the Go / Rust / Zig / Java CLIs
+# SKIP a block whose binary is not built, unless CI=true, GITHUB_ACTIONS=true or
+# RUNAR_REQUIRE_NATIVE_COMPILERS=1 says skipping is not allowed. Before that gate
+# existed they were this release's only hard check that the native CLIs were
+# built: Step 2 builds TS + Rust only, gate_toolchains checks commands rather
+# than outputs, and the conformance runner only warns on a missing binary. So
+# check the four outputs here, and run the suite with the require flag set
+# (turbo forwards it; see turbo.json).
+NATIVE_OUTPUTS=(
+  "compilers/go/runar-go|cd compilers/go && go build -o runar-go ."
+  "compilers/rust/target/release/runar-compiler-rust|cd compilers/rust && cargo build --release"
+  "compilers/zig/zig-out/bin/runar-zig|cd compilers/zig && zig build -Doptimize=ReleaseSafe"
+  "compilers/java/build/libs/*.jar|cd compilers/java && ./gradlew jar"
+)
+
+gate_native_outputs() {
+  local entry path build missing=()
+  if [ -n "$DRY_RUN" ]; then
+    for entry in "${NATIVE_OUTPUTS[@]}"; do
+      echo "[dry-run] test -e ${entry%%|*}  # else abort: ${entry#*|}"
+    done
+    return 0
+  fi
+  for entry in "${NATIVE_OUTPUTS[@]}"; do
+    path="${entry%%|*}"
+    build="${entry#*|}"
+    # compgen -G expands the jar glob; a plain path matches itself if it exists.
+    compgen -G "$ROOT/$path" >/dev/null || missing+=("$path (build: $build)")
+  done
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "FAIL: native compiler outputs not built:" >&2
+    for entry in "${missing[@]}"; do echo "      $entry" >&2; done
+    echo "      The cross-tier test files would skip them; a skipped tier is" >&2
+    echo "      UNMEASURED, not passing — aborting rather than releasing on it." >&2
+    return 1
+  fi
+  echo "  ok: native compiler outputs present (go, rust, zig, java)"
 }
 
 # --- Gate: release checkout --------------------------------------------------
@@ -450,7 +494,8 @@ else
   gate pnpm run typecheck
   gate_conformance_golden
   gate_script_size
-  gate pnpm run test:all
+  gate_native_outputs
+  gate env RUNAR_REQUIRE_NATIVE_COMPILERS=1 pnpm run test:all
 fi
 echo ""
 

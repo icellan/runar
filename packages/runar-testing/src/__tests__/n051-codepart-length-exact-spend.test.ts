@@ -54,7 +54,7 @@
  * DEPLOYER, who chooses the code anyway.
  */
 
-import { describe, it, expect } from 'vitest';
+import { it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -64,6 +64,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript, encodePushD
 import { LockingScript, Transaction, UnlockingScript } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n051-'));
@@ -310,7 +311,7 @@ const TIERS = ['ts', ...Object.keys(NATIVE)];
 
 for (const tier of TIERS) {
   for (const disableFold of [true, false]) {
-    describe(`N-051 [${tier}, fold ${disableFold ? 'off' : 'on'}] — the code-part length pin is exact at deploy time`, () => {
+    describeNative([tier], `N-051 [${tier}, fold ${disableFold ? 'off' : 'on'}] — the code-part length pin is exact at deploy time`, () => {
       const artifact = artifactFor(tier, disableFold);
 
       it('the deployed pin is an equality on the deployed code-part length, patched through codePartLenSlots', () => {

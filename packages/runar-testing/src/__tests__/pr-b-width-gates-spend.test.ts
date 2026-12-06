@@ -50,6 +50,7 @@ import { STATE_FIELD_WIDTHS } from 'runar-ir-schema';
 import { Hash, LockingScript, Transaction, UnlockingScript, Utils } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { describeNative, itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-prb-'));
@@ -391,7 +392,7 @@ for (const tier of TIERS) {
   for (const disableFold of [true, false]) {
     const tag = `[${tier}, fold ${disableFold ? 'off' : 'on'}]`;
 
-    describe(`#213 ${tag} — _changePKH is width-checked`, () => {
+    describeNative([tier], `#213 ${tag} — _changePKH is width-checked`, () => {
       const artifact = artifactFor(tier, RAW_SRC, 'RawPay.runar.ts', disableFold);
 
       it('honest pay ACCEPTED, and the re-witnessed honest tx (harness control) ACCEPTED', async () => {
@@ -415,7 +416,7 @@ for (const tier of TIERS) {
       }, 120_000);
     });
 
-    describe(`#180 ${tag} — Lock.lock(p: Point) is width-checked`, () => {
+    describeNative([tier], `#180 ${tag} — Lock.lock(p: Point) is width-checked`, () => {
       const artifact = artifactFor(tier, LOCK_SRC, 'Lock.runar.ts', disableFold);
 
       it('honest 64-byte p ACCEPTED; the created output needs exactly p', async () => {
@@ -442,7 +443,7 @@ for (const tier of TIERS) {
       }, 120_000);
     });
 
-    describe(`D13 ${tag} — a PubKey spliced into an output is width-checked`, () => {
+    describeNative([tier], `D13 ${tag} — a PubKey spliced into an output is width-checked`, () => {
       const artifact = artifactFor(tier, P2PK_SRC, 'PayToKey.runar.ts', disableFold);
 
       it('honest 33-byte pk ACCEPTED', async () => {
@@ -459,7 +460,7 @@ for (const tier of TIERS) {
       }, 120_000);
     });
 
-    describe(`D13 ${tag} — P2PKH keeps its standard template`, () => {
+    describeNative([tier], `D13 ${tag} — P2PKH keeps its standard template`, () => {
       const artifact = artifactFor(tier, P2PKH_SRC, 'P2PKH.runar.ts', disableFold);
 
       it('script bytes equal the basic-p2pkh golden (no gate on a verified-only PubKey)', () => {
@@ -485,7 +486,7 @@ function hits(script: string, pattern: string): number {
 
 describe('PR B — every tier emits the entry gate exactly once per gated parameter', () => {
   for (const tier of TIERS) {
-    it(`[${tier}] Lock.lock: Point gate (depth 3) then _changePKH gate (depth 2), once each`, () => {
+    itNative([tier], `[${tier}] Lock.lock: Point gate (depth 3) then _changePKH gate (depth 2), once each`, () => {
       const a = artifactFor(tier, LOCK_SRC, 'Lock.runar.ts', true);
       // params [p, _changePKH, _changeAmount, txPreimage] (no _newAmount: the
       // method has a raw output), txPreimage on top:
@@ -495,20 +496,20 @@ describe('PR B — every tier emits the entry gate exactly once per gated parame
       expect(hits(a.script, '8201149d')).toBe(1);
     }, 120_000);
 
-    it(`[${tier}] PayToKey.pay: a spliced PubKey gets OP_SIZE 0x21 OP_NUMEQUALVERIFY`, () => {
+    itNative([tier], `[${tier}] PayToKey.pay: a spliced PubKey gets OP_SIZE 0x21 OP_NUMEQUALVERIFY`, () => {
       const a = artifactFor(tier, P2PK_SRC, 'PayToKey.runar.ts', true);
       expect(a.script).toContain('5379820121' + '9d75');
       expect(hits(a.script, '8201219d')).toBe(1);
     }, 120_000);
 
-    it(`[${tier}] a PubKey leaving a ternary arm or a private helper's return is gated (no laundering)`, () => {
+    itNative([tier], `[${tier}] a PubKey leaving a ternary arm or a private helper's return is gated (no laundering)`, () => {
       const t = artifactFor(tier, TERNARY_SRC, 'PickKey.runar.ts', true);
       expect(hits(t.script, '8201219d'), 'both arms\' keys').toBe(2);
       const h = artifactFor(tier, HELPER_RET_SRC, 'IdKey.runar.ts', true);
       expect(hits(h.script, '8201219d'), 'helper return').toBe(1);
     }, 120_000);
 
-    it(`[${tier}] a cyclic merged-local alias terminates and gates the PubKey once`, () => {
+    itNative([tier], `[${tier}] a cyclic merged-local alias terminates and gates the PubKey once`, () => {
       const a = artifactFor(tier, MERGED_ALIAS_SRC, 'MergedKey.runar.ts', true);
       // One entry gate on bidderKey (params [bidderKey, bidAmount, _changePKH,
       // _changeAmount, txPreimage]: depth 4 -> 54 79)
@@ -517,7 +518,7 @@ describe('PR B — every tier emits the entry gate exactly once per gated parame
       expect(hits(a.script, '8201219d')).toBe(2);
     }, 120_000);
 
-    it(`[${tier}] RawPay.pay: _changePKH gated once`, () => {
+    itNative([tier], `[${tier}] RawPay.pay: _changePKH gated once`, () => {
       const a = artifactFor(tier, RAW_SRC, 'RawPay.runar.ts', true);
       expect(hits(a.script, '8201149d')).toBe(1);
     }, 120_000);

@@ -44,7 +44,7 @@
  * serializers are pinned against these frames by each SDK's own boundary test.
  */
 
-import { describe, it, expect } from 'vitest';
+import { it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -54,6 +54,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript, findLastOpR
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n044-'));
@@ -225,7 +226,7 @@ const ATTACK_LENGTHS = [128, 32768];
 
 for (const tier of TIERS) {
   for (const disableFold of [true, false]) {
-    describe(`N-044 [${tier}, fold ${disableFold ? 'off' : 'on'}] — PUSHDATA state lengths are unsigned`, () => {
+    describeNative([tier], `N-044 [${tier}, fold ${disableFold ? 'off' : 'on'}] — PUSHDATA state lengths are unsigned`, () => {
       const artifact = artifactFor(tier, disableFold);
 
       for (const len of ATTACK_LENGTHS) {

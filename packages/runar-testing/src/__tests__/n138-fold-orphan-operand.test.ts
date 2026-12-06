@@ -28,6 +28,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from '
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { compile } from 'runar-compiler';
+import { itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n138-'));
@@ -101,10 +102,10 @@ describe('N-138 — folded-away operand bindings are pruned, in every tier', () 
     });
 
     for (const tier of Object.keys(NATIVE)) {
-      it(`${tier} ${c.name} fold-ON has no orphaned push`, () => {
+      itNative([tier], `${tier} ${c.name} fold-ON has no orphaned push`, () => {
         expect(nativeHex(tier, c.name, src, true)).toBe(c.foldOn);
       });
-      it(`${tier} ${c.name} fold-OFF is unchanged`, () => {
+      itNative([tier], `${tier} ${c.name} fold-OFF is unchanged`, () => {
         expect(nativeHex(tier, c.name, src, false)).toBe(c.foldOff);
       });
     }

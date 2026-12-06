@@ -75,7 +75,8 @@
  * THE RULE this suite pins: the comparison opcode follows the builtin's
  * declared return type, in every tier, byte for byte.
  *
- * A missing toolchain FAILS this suite rather than skipping it.
+ * A missing toolchain FAILS this suite in CI (CI=true / RUNAR_REQUIRE_NATIVE_COMPILERS=1);
+ * on an unbuilt dev clone the native blocks are SKIPPED, visibly (F-0154).
  *
  * GK-GAP-010 / R3-GK010-GAPS: the preimages are method PARAMETERS that each
  * method asserts with `assert(checkPreimage(p))` first (a readonly
@@ -95,6 +96,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { compile } from 'runar-compiler';
 import { ScriptVM } from '../index.js';
+import { ALL_NATIVE, itNative } from './helpers/native-compilers.js';
 import { afterPreimageChecks } from './helpers/after-preimage-checks.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
@@ -440,7 +442,7 @@ describe('N-054 preimage extractor result typing', () => {
   // -------------------------------------------------------------------------
   // Cross-tier parity + per-extractor correctness
   // -------------------------------------------------------------------------
-  it('the six bigint extractors compare NUMERICALLY in all seven tiers', () => {
+  itNative(ALL_NATIVE, 'the six bigint extractors compare NUMERICALLY in all seven tiers', () => {
     const hex = afterPreimageChecks(compileEverywhere(NUMERIC_SRC, 'N054Numeric.runar.ts'), PROLOGUE.numeric);
     const ops = opcodes(hex);
     expect(count(ops, [OP_NUMEQUAL, OP_NUMEQUALVERIFY]),
@@ -451,7 +453,7 @@ describe('N-054 preimage extractor result typing', () => {
     expect(ops.filter((o) => o === 0x81).length).toBe(6);
   });
 
-  it('the seven byte extractors compare BYTEWISE in all seven tiers', () => {
+  itNative(ALL_NATIVE, 'the seven byte extractors compare BYTEWISE in all seven tiers', () => {
     const hex = afterPreimageChecks(compileEverywhere(BYTES_SRC, 'N054Bytes.runar.ts'), PROLOGUE.bytes);
     const ops = opcodes(hex);
     expect(count(ops, [OP_NUMEQUAL, OP_NUMEQUALVERIFY]),
@@ -463,7 +465,7 @@ describe('N-054 preimage extractor result typing', () => {
     expect(ops.filter((o) => o === 0x81).length).toBe(0);
   });
 
-  it('`+` on a bigint extractor is arithmetic, not concatenation', () => {
+  itNative(ALL_NATIVE, '`+` on a bigint extractor is arithmetic, not concatenation', () => {
     const hex = afterPreimageChecks(compileEverywhere(PLUS_SRC, 'N054Plus.runar.ts'), PROLOGUE.plus);
     const ops = opcodes(hex);
     // Exactly ONE OP_CAT, and it is not the `+`: it is W1's zero-pad in
@@ -504,7 +506,7 @@ describe('N-054 preimage extractor result typing', () => {
   // -------------------------------------------------------------------------
   // Executed semantics: the numeric side rejects valid spends
   // -------------------------------------------------------------------------
-  it('a numeric extractor accepts a witness that encodes the right number differently', () => {
+  itNative(ALL_NATIVE, 'a numeric extractor accepts a witness that encodes the right number differently', () => {
     compileEverywhere(SEQ_SRC, 'N054Seq.runar.ts');
     const p = preimage({ scriptCode: '19' + '76a914' + '99'.repeat(20) + '88ac', sequence: '04000000' });
     const hex = tailHex(SEQ_SRC, 'N054Seq.runar.ts', PROLOGUE.seq);
@@ -530,7 +532,7 @@ describe('N-054 preimage extractor result typing', () => {
   // -------------------------------------------------------------------------
   // Executed semantics: the byte side accepts forgeries
   // -------------------------------------------------------------------------
-  it('a byte extractor rejects a numerically-equal but byte-different scriptCode', () => {
+  itNative(ALL_NATIVE, 'a byte extractor rejects a numerically-equal but byte-different scriptCode', () => {
     compileEverywhere(CODE_SRC, 'N054Code.runar.ts');
     // `extractScriptCode` returns preimage[104 .. len-52], i.e. the varint
     // length prefix AND the script — it is a pure OP_SPLIT, it never parses

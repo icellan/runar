@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -270,6 +270,81 @@ describe('scripts/release.sh — the gates R-049 added', () => {
     }
     expect(status, `gate_toolchains passed with an empty PATH:\n${out}`).not.toBe(0);
     expect(out).toMatch(/missing toolchains/);
+  });
+});
+
+/**
+ * F-0154. The 28 runar-testing files that drive the Go / Zig / Java / Rust CLIs
+ * skip on a dev clone where those binaries are not built, and fail only when
+ * CI=true / GITHUB_ACTIONS=true / RUNAR_REQUIRE_NATIVE_COMPILERS=1 says skipping
+ * is not allowed. Before that gate existed they were this release's only HARD
+ * check that the native CLIs were built (Step 2 builds TS + Rust only, the
+ * toolchain gate checks commands, not outputs, and the conformance runner only
+ * warns). So the release must refuse missing outputs itself, and must run the
+ * suite with the require flag set.
+ */
+function nativeGateAt(root: string): { status: number; out: string } {
+  try {
+    const out = execFileSync(
+      'bash',
+      ['-c', 'RUNAR_RELEASE_LIB=1 . "$1"; gate_native_outputs', 'bash', RELEASE_SH],
+      { cwd: ROOT, encoding: 'utf8', env: { ...process.env, RUNAR_RELEASE_ROOT: root } },
+    );
+    return { status: 0, out };
+  } catch (err) {
+    const e = err as { status?: number; stdout?: string; stderr?: string };
+    return { status: e.status ?? 1, out: (e.stdout ?? '') + (e.stderr ?? '') };
+  }
+}
+
+describe('scripts/release.sh — the native compiler outputs gate (F-0154)', () => {
+  it('runs the native-output check and the require-flagged test suite before mutating', () => {
+    const { steps, status, stdout } = plan('--dry-run', VERSION);
+    expect(status, stdout).toBe(0);
+    const bump = indexOfStep(steps, 'scripts/bump-version.sh');
+    const check = indexOfStep(steps, /test -e .*compilers\/go\/runar-go/);
+    const suite = indexOfStep(steps, /pnpm run test:all/);
+    expect(check, `no native-output check in plan:\n${steps.join('\n')}`).toBeGreaterThanOrEqual(0);
+    expect(check, 'the native-output check must precede the test suite').toBeLessThan(suite);
+    expect(suite).toBeLessThan(bump);
+    expect(steps[suite], 'test:all must run with the native gate held shut').toMatch(
+      /RUNAR_REQUIRE_NATIVE_COMPILERS=1 pnpm run test:all/,
+    );
+  });
+
+  it('aborts, naming each build command, when the native outputs are missing', () => {
+    const empty = mkdtempSync(join(tmpdir(), 'runar-f0154-release-'));
+    const r = nativeGateAt(empty);
+    expect(r.status, `gate_native_outputs passed on an empty tree:\n${r.out}`).not.toBe(0);
+    for (const needle of [
+      'compilers/go/runar-go',
+      'cd compilers/go && go build -o runar-go .',
+      'compilers/rust/target/release/runar-compiler-rust',
+      'cd compilers/rust && cargo build --release',
+      'compilers/zig/zig-out/bin/runar-zig',
+      'cd compilers/zig && zig build -Doptimize=ReleaseSafe',
+      'compilers/java/build/libs',
+      'cd compilers/java && ./gradlew jar',
+    ]) {
+      expect(r.out).toContain(needle);
+    }
+  });
+
+  it('passes when all four outputs exist (control: the gate is not stuck shut)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'runar-f0154-release-'));
+    for (const p of ['compilers/go', 'compilers/rust/target/release', 'compilers/zig/zig-out/bin', 'compilers/java/build/libs']) {
+      mkdirSync(join(root, p), { recursive: true });
+    }
+    for (const p of [
+      'compilers/go/runar-go',
+      'compilers/rust/target/release/runar-compiler-rust',
+      'compilers/zig/zig-out/bin/runar-zig',
+      'compilers/java/build/libs/runar-java-compiler.jar',
+    ]) {
+      writeFileSync(join(root, p), '');
+    }
+    const r = nativeGateAt(root);
+    expect(r.status, r.out).toBe(0);
   });
 });
 

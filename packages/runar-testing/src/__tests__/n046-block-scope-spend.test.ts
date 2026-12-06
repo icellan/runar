@@ -36,7 +36,7 @@
  * spellings; nor hostile `--ir` JSON, which carries its own binding names.
  */
 
-import { describe, it, expect } from 'vitest';
+import { it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -46,6 +46,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runa
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { ALL_NATIVE, describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n046-'));
@@ -255,7 +256,7 @@ async function spend(
 }
 
 for (const tier of TIERS) {
-  describe(`N-046 / N-047 [${tier.name}] — a shadowing declaration never overwrites the outer variable`, () => {
+  describeNative([tier.name], `N-046 / N-047 [${tier.name}] — a shadowing declaration never overwrites the outer variable`, () => {
     const vault = tier.artifact(SCOPE_SNATCHER, 'ShadowVault.runar.ts');
     const vaultIfElse = tier.artifact(SCOPE_SNATCHER_IF_ELSE, 'ShadowVaultIfElse.runar.ts');
     const payout = tier.artifact(SHADOW_GOBLIN, 'OwnerPayout.runar.ts');
@@ -325,7 +326,7 @@ function canonical(value: unknown): unknown {
   return value;
 }
 
-describe('N-046 / N-047 — seven-tier ANF parity of the alpha-renamed bindings', () => {
+describeNative(ALL_NATIVE, 'N-046 / N-047 — seven-tier ANF parity of the alpha-renamed bindings', () => {
   const probes: [string, string, string[]][] = [
     [SCOPE_SNATCHER, 'ShadowVault.runar.ts', ['"name":"authorized"', '"name":"authorized@1"']],
     [SCOPE_SNATCHER_IF_ELSE, 'ShadowVaultIfElse.runar.ts', ['"name":"ok"', '"name":"ok@1"', '"name":"ok@2"']],

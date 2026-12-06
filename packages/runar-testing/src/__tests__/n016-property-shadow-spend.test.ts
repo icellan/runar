@@ -51,7 +51,7 @@
  * that collides with a compiler temp name.
  */
 
-import { describe, it, expect } from 'vitest';
+import { it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -61,6 +61,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runa
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { ALL_NATIVE, describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n016-'));
@@ -228,7 +229,7 @@ async function spend(
 }
 
 for (const tier of TIERS) {
-  describe(`N-016 [${tier.name}] — this.<prop> reads the property, not a same-named local`, () => {
+  describeNative([tier.name], `N-016 [${tier.name}] — this.<prop> reads the property, not a same-named local`, () => {
     const stateless = tier.artifact(STATELESS_SRC, 'Sh.runar.ts');
     const stateful = tier.artifact(STATEFUL_SRC, 'ShW.runar.ts');
 
@@ -323,7 +324,7 @@ function canonical(value: unknown): unknown {
   return value;
 }
 
-describe('N-016 would-be fixture `property-shadow` — seven-tier parity', () => {
+describeNative(ALL_NATIVE, 'N-016 would-be fixture `property-shadow` — seven-tier parity', () => {
   const tierNames = ['ts', ...Object.keys(NATIVE)];
 
   for (const disableFold of [true, false]) {

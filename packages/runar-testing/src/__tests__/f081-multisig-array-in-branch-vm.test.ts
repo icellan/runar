@@ -59,6 +59,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runa
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { ALL_NATIVE, describeNative, itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-f081-'));
@@ -355,7 +356,7 @@ for (const shape of SHAPES) {
     // refuse with the affine diagnostic instead.
     describe(`F-081 [${shape.name}] — refused by F-0129 (affine Sig lineage)`, () => {
       for (const t of TIERS) {
-        it(`[${t.name}] refuses: ${F0129_REFUSAL}`, () => {
+        itNative([t.name], `[${t.name}] refuses: ${F0129_REFUSAL}`, () => {
           let error: string | undefined;
           try {
             t.artifact(src);
@@ -369,7 +370,7 @@ for (const shape of SHAPES) {
     });
     continue;
   }
-  describe(`F-081 [${shape.name}] — checkMultiSig over arrays declared outside the construct`, () => {
+  describeNative(ALL_NATIVE, `F-081 [${shape.name}] — checkMultiSig over arrays declared outside the construct`, () => {
     const artifacts = new Map<string, RunarArtifact>();
     const errors = new Map<string, string>();
     for (const t of TIERS) {

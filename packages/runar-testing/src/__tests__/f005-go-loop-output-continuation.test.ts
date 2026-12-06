@@ -48,6 +48,7 @@ import { newConsensusSpend, CONSENSUS_TX_VERSION } from '../consensus-spend.js';
 import { serializeState } from 'runar-sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { compile, parse, lowerToANF, compileFromANF } from 'runar-compiler';
+import { describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const GO_BIN = join(REPO, 'compilers', 'go', 'runar-go');
@@ -247,7 +248,7 @@ function omittingOutputs(artifact: RunarArtifact): TxOutput[] {
   ];
 }
 
-describe('F-005: Go loop-body outputs and the continuation hash', () => {
+describeNative(['go'], 'F-005: Go loop-body outputs and the continuation hash', () => {
   it('control: top-level payouts — honest spend ACCEPTED, omission REJECTED', () => {
     const { artifact, output } = goCompile(TOP_LEVEL_CONTROL);
     expect(artifact, output).toBeDefined();

@@ -51,6 +51,7 @@ import { tmpdir } from 'node:os';
 import { compile, compileFromANF, foldConstants, loadANFFromJSON } from 'runar-compiler';
 import { LockingScript, UnlockingScript } from '@bsv/sdk';
 import { CONSENSUS_SPEND_CONTEXT, newConsensusSpend } from '../consensus-spend.js';
+import { itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n064-'));
@@ -155,7 +156,7 @@ describe('N-064 / N-065 — the collision probes are refused from source in ever
     });
 
     for (const tier of Object.keys(NATIVE)) {
-      it(`${tier} refuses ${file}`, () => {
+      itNative([tier], `${tier} refuses ${file}`, () => {
         const { status, out } = nativeCompile(tier, file, p.source);
         expect(status, `${tier} accepted ${file}: ${out}`).not.toBe(0);
         expect(out).toContain(want);

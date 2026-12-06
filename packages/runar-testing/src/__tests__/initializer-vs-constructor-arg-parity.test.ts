@@ -51,7 +51,8 @@
  * Six tiers against one, on IR that conformance compares byte for byte — it had
  * simply never fired because no fixture used the shape.
  *
- * A missing toolchain FAILS this suite rather than skipping it.
+ * A missing toolchain FAILS this suite in CI (CI=true / RUNAR_REQUIRE_NATIVE_COMPILERS=1);
+ * on an unbuilt dev clone the native blocks are SKIPPED, visibly (F-0154).
  *
  * ---------------------------------------------------------------------------
  * NEW-002 (separate defect — recorded here, deliberately NOT fixed by this
@@ -95,6 +96,7 @@ import { tmpdir } from 'node:os';
 import { compile } from 'runar-compiler';
 import { RunarContract, MockProvider, LocalSigner } from 'runar-sdk';
 import { PrivateKey } from '@bsv/sdk';
+import { describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-init-ctor-'));
@@ -361,7 +363,7 @@ describe('NEW-001: a constructor argument overrides a property initializer', () 
   });
 
   for (const tier of NATIVE_TIERS) {
-    describe(tier.name, () => {
+    describeNative([tier.name], tier.name, () => {
       for (const [label, src, ctrl, file] of [
         ['same-named ctor param', TS_SAME, TS_SAME_CTRL, 'T.runar.ts'],
         ['differently-named ctor param', TS_SEED, TS_SEED_CTRL, 'U.runar.ts'],

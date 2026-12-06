@@ -38,6 +38,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runa
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const EX = join(REPO, 'examples');
@@ -134,7 +135,7 @@ describe('N-027 — every shipped source, in every tier, is one script per examp
     const reference = tsArtifact(example).script;
     for (const path of paths) {
       for (const [tier, compileIn] of Object.entries(TIERS)) {
-        it(`${example}: ${basename(path)} in ${tier}`, () => {
+        itNative([tier], `${example}: ${basename(path)} in ${tier}`, () => {
           expect(compileIn(path)).toBe(reference);
         }, 300_000);
       }

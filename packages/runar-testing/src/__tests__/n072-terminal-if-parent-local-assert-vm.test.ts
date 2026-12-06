@@ -43,6 +43,7 @@ import { tmpdir } from 'node:os';
 import { compile } from 'runar-compiler';
 import { LockingScript, UnlockingScript } from '@bsv/sdk';
 import { newConsensusSpend, CONSENSUS_SPEND_CONTEXT } from '../consensus-spend.js';
+import { ALL_NATIVE, itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n072-'));
@@ -200,7 +201,7 @@ for (const fold of [false, true]) {
       }
 
       for (const [tier, hex] of hexes) {
-        it(`[${tier}] compiles, and Spend agrees with the source on all 8 witnesses`, () => {
+        itNative([tier], `[${tier}] compiles, and Spend agrees with the source on all 8 witnesses`, () => {
           if (hex instanceof Error) throw hex;
           const wrong: string[] = [];
           for (const a of BOOLS) for (const b of BOOLS) for (const c of BOOLS) {
@@ -211,7 +212,7 @@ for (const fold of [false, true]) {
         });
       }
 
-      it('all seven tiers emit the same bytes', () => {
+      itNative(ALL_NATIVE, 'all seven tiers emit the same bytes', () => {
         const ts = hexes.get('ts');
         for (const [tier, hex] of hexes) expect(hex, `${tier} diverges from ts`).toEqual(ts);
         if (shape.pinnedHex) expect(ts).toBe(shape.pinnedHex);

@@ -29,7 +29,7 @@
  * `n007` alpha-rename tests cover else/ternary arms), or hostile `--ir` input.
  */
 
-import { describe, it, expect } from 'vitest';
+import { it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,6 +39,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runa
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { ALL_NATIVE, describeNative, nativeGate } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n007-'));
@@ -182,17 +183,22 @@ async function spend(artifact: RunarArtifact, state: bigint, count: bigint, flag
   };
 }
 
-const artifacts = new Map(TIERS.map((t) => [t.name, t.artifact()]));
+// F-0154: compiled while collecting, so a tier whose binary is not built (and
+// that the gate skips) is not compiled at all.
+const artifacts = new Map(
+  TIERS.filter((t) => nativeGate([t.name]).action === 'run').map((t) => [t.name, t.artifact()]),
+);
 
-describe('N-007 — all seven tiers emit the same script for the probe', () => {
+describeNative(ALL_NATIVE, 'N-007 — all seven tiers emit the same script for the probe', () => {
   it('every tier matches ts byte for byte', () => {
     const ts = artifacts.get('ts')!.script;
     for (const [name, a] of artifacts) expect(a.script, `${name} diverges from ts`).toBe(ts);
   });
 });
 
-for (const [name, artifact] of artifacts) {
-  describe(`N-007 [${name}] — a shadowing param read inside an if-arm is the witness argument`, () => {
+for (const { name } of TIERS) {
+  describeNative([name], `N-007 [${name}] — a shadowing param read inside an if-arm is the witness argument`, () => {
+    const artifact = artifacts.get(name)!;
     const STATE = 5n;
 
     it('ATTACK set(7, true) with on-chain count = 5 is REJECTED (the arm must check 7, not the state)', async () => {
