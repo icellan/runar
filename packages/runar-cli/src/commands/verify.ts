@@ -79,7 +79,7 @@ export async function verifyCommand(
     console.log(`  Artifact script:            ${truncateHex(artifact.script)}`);
     console.log('');
   } catch (err) {
-    console.error(`Failed to fetch transaction: ${(err as Error).message}`);
+    console.error(`Failed to fetch transaction: ${escapeForTerminal((err as Error).message, 2000, false)}`);
     process.exitCode = 1;
     return;
   }

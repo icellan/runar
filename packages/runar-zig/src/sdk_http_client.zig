@@ -798,6 +798,14 @@ const F0155Stub = struct {
         w.writeAll(self.body) catch return;
         w.flush() catch return;
     }
+
+    /// Unblocks a stub still parked in accept() (the transport failed before
+    /// connecting), so a failing test reports instead of hanging in join().
+    fn unblock(self: *F0155Stub) void {
+        var addr: net.IpAddress = .{ .ip4 = net.Ip4Address.loopback(self.port()) };
+        const s = addr.connect(self.io, .{ .mode = .stream }) catch return;
+        s.close(self.io);
+    }
 };
 
 const F0155_HASH_404 = "ab404cd000000000000000000000000000000000000000000000000000000000";
@@ -815,7 +823,11 @@ fn f0155Probe(
     var stub = try F0155Stub.listen(io, status_line, body);
     defer stub.server.deinit(io);
     const thread = try std.Thread.spawn(.{}, F0155Stub.run, .{&stub});
-    defer thread.join();
+    var joined = false;
+    defer if (!joined) {
+        stub.unblock();
+        thread.join();
+    };
 
     const base = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}", .{stub.port()});
     defer testing.allocator.free(base);
@@ -823,6 +835,8 @@ fn f0155Probe(
     woc.base_url = base;
     woc.setTransport(transport);
     const got = try woc.provider().getContractUtxo(testing.allocator, script_hash);
+    thread.join();
+    joined = true;
     return got == null;
 }
 
@@ -860,4 +874,35 @@ test "F-0155: StdHttpTransport maps HTTP 404 to NotFound and other statuses to N
     const t = try StdHttpTransport.init(testing.allocator);
     defer t.deinit();
     try f0155Expect(t.threaded.io(), t.wocTransport());
+}
+
+// A transport that fails before it ever connects (curl missing, an
+// `http_proxy` without a `no_proxy` for 127.0.0.1) leaves the F-0155 stub
+// parked in accept(). Proves the probe then reports the transport's error
+// promptly instead of hanging in thread.join().
+//
+// Does not prove: anything about either real transport; the two F-0155 tests
+// above cover those.
+const F0155FailingTransport = struct {
+    fn get(_: *anyopaque, _: std.mem.Allocator, _: []const u8) provider_mod.ProviderError![]u8 {
+        return provider_mod.ProviderError.NetworkError;
+    }
+    fn post(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8, _: []const u8) provider_mod.ProviderError![]u8 {
+        return provider_mod.ProviderError.NetworkError;
+    }
+};
+
+test "F-0155: probe reports a transport that fails before connecting instead of hanging" {
+    const t = try StdHttpTransport.init(testing.allocator);
+    defer t.deinit();
+    var dummy: u8 = 0;
+    const transport: woc_mod.HttpTransport = .{
+        .ctx = @ptrCast(&dummy),
+        .get = F0155FailingTransport.get,
+        .post = F0155FailingTransport.post,
+    };
+    try testing.expectError(
+        provider_mod.ProviderError.NetworkError,
+        f0155Probe(t.threaded.io(), transport, "404 Not Found", "Not Found", F0155_HASH_404),
+    );
 }

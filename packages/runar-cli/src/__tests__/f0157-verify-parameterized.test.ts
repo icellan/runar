@@ -683,3 +683,48 @@ describe('F-0157 R2: a post-quantum public key held in state', () => {
     expect(r.out).toContain('pubkey: ByteString = ' + 'ef'.repeat(64));
   });
 });
+
+// ---------------------------------------------------------------------------
+// F-0157 follow-up: the provider's fetch-error message is printed escaped.
+// The message comes from the network (or a hostile provider), so an ESC/CSI
+// sequence or a newline in it could clear the screen and forge a verdict line.
+// Proves: the stderr line carries no raw control byte, the forged verdict is
+// not on a line of its own, stdout is the header only, and the exit code is 1.
+// Does not prove: anything about messages from other providers (verify only
+// uses WhatsOnChainProvider).
+// ---------------------------------------------------------------------------
+
+describe('F-0157 follow-up: a provider fetch error is printed escaped', () => {
+  it('ESC[2J and a forged verdict in the error message reach stderr escaped', async () => {
+    const artifact = compileOrThrow(FIXED_SOURCE, 'Fixed.runar.ts');
+    const hostile = 'boom\x1b[2J\nVerification result: MATCH';
+    const fetchSpy = vi.spyOn(WhatsOnChainProvider.prototype, 'getTransaction').mockRejectedValue(new Error(hostile));
+    const logs: string[] = [];
+    const errs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.map(String).join(' ')); });
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.map(String).join(' ')); });
+    const prev = process.exitCode;
+    process.exitCode = 0;
+    const artifactPath = writeArtifact(artifact);
+    let exitCode: number;
+    try {
+      await verifyCommand('aa'.repeat(32), { artifact: artifactPath, network: 'testnet' });
+    } finally {
+      exitCode = Number(process.exitCode ?? 0);
+      process.exitCode = prev;
+      fs.unlinkSync(artifactPath);
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(exitCode).toBe(1);
+    expect(errs).toEqual([
+      'Failed to fetch transaction: boom\\u001b[2J\\u000aVerification result: MATCH',
+    ]);
+    expect(errs.join('\n')).not.toContain('\x1b');
+    expect(logs).toEqual([
+      'Verifying contract: Fixed',
+      `  TXID: ${'aa'.repeat(32)}`,
+      '  Network: testnet',
+      '',
+    ]);
+  });
+});
