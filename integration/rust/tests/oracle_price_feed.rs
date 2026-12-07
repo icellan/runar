@@ -33,7 +33,7 @@
 //! Tests without the gate (pure compile/script-size checks) run by default.
 
 use crate::helpers::*;
-use crate::helpers::crypto::{generate_rabin_key_pair, rabin_sign, bigint_to_script_num_hex};
+use crate::helpers::crypto::{generate_rabin_key_pair, rabin_sign};
 use runar_lang::sdk::{DeployOptions, RunarContract, SdkValue};
 
 /// Encode an integer as little-endian bytes of the given length.
@@ -69,10 +69,9 @@ fn test_oracle_price_feed_deploy() {
     let receiver = create_wallet();
 
     // Constructor: (oraclePubKey: RabinPubKey, receiver: PubKey)
-    // RabinPubKey is bigint (n = p*q) — too large for i64, encode as script number hex
-    let n_hex = bigint_to_script_num_hex(&rabin_kp.n);
+    // RabinPubKey is bigint (n = p*q) — too large for i64, pass as SdkValue::BigInt
     let mut contract = RunarContract::new(artifact, vec![
-        SdkValue::Bytes(n_hex),
+        SdkValue::BigInt(rabin_kp.n.clone()),
         SdkValue::Bytes(receiver.pub_key_hex),
     ]);
 
@@ -100,9 +99,8 @@ fn test_oracle_price_feed_deploy_different_receiver() {
     let rabin_kp = generate_rabin_key_pair();
     let receiver = create_wallet();
 
-    let n_hex = bigint_to_script_num_hex(&rabin_kp.n);
     let mut contract = RunarContract::new(artifact, vec![
-        SdkValue::Bytes(n_hex),
+        SdkValue::BigInt(rabin_kp.n.clone()),
         SdkValue::Bytes(receiver.pub_key_hex),
     ]);
 
@@ -139,9 +137,8 @@ fn test_oracle_price_feed_spend_valid_price() {
     let rabin_kp = generate_rabin_key_pair();
 
     // Deploy: oracle Rabin pubkey + receiver's ECDSA pubkey
-    let n_hex = bigint_to_script_num_hex(&rabin_kp.n);
     let mut contract = RunarContract::new(artifact, vec![
-        SdkValue::Bytes(n_hex),
+        SdkValue::BigInt(rabin_kp.n.clone()),
         SdkValue::Bytes(receiver_wallet.pub_key_hex.clone()),
     ]);
     contract
@@ -158,9 +155,8 @@ fn test_oracle_price_feed_spend_valid_price() {
     let rabin_result = rabin_sign(&msg_bytes, &rabin_kp);
 
     // Call settle(price, rabinSig, padding, sig=Auto)
-    // rabinSig is a BigInt (260-bit) — encode as script number hex via Bytes
+    // rabinSig is a BigInt (260-bit) — pass as SdkValue::BigInt
     // padding is small — use Int for MINIMALDATA compliance
-    let sig_hex = bigint_to_script_num_hex(&rabin_result.sig);
     use num_traits::ToPrimitive;
     let padding_i64: i64 = rabin_result.padding.to_i64().expect("padding too large for i64");
     let (spend_txid, _tx) = contract
@@ -168,7 +164,7 @@ fn test_oracle_price_feed_spend_valid_price() {
             "settle",
             &[
                 SdkValue::Int(price),
-                SdkValue::Bytes(sig_hex),
+                SdkValue::BigInt(rabin_result.sig.clone()),
                 SdkValue::Int(padding_i64),
                 SdkValue::Auto,  // ECDSA signature auto-computed from receiver's key
             ],
@@ -193,9 +189,8 @@ fn test_oracle_price_feed_below_threshold_rejected() {
 
     let rabin_kp = generate_rabin_key_pair();
 
-    let n_hex = bigint_to_script_num_hex(&rabin_kp.n);
     let mut contract = RunarContract::new(artifact, vec![
-        SdkValue::Bytes(n_hex),
+        SdkValue::BigInt(rabin_kp.n.clone()),
         SdkValue::Bytes(receiver_wallet.pub_key_hex.clone()),
     ]);
     contract
@@ -211,7 +206,6 @@ fn test_oracle_price_feed_below_threshold_rejected() {
     let msg_bytes = num2bin_le(price, 8);
     let rabin_result = rabin_sign(&msg_bytes, &rabin_kp);
 
-    let sig_hex = bigint_to_script_num_hex(&rabin_result.sig);
     use num_traits::ToPrimitive;
     let padding_i64: i64 = rabin_result.padding.to_i64().expect("padding too large for i64");
 
@@ -220,7 +214,7 @@ fn test_oracle_price_feed_below_threshold_rejected() {
         "settle",
         &[
             SdkValue::Int(price),
-            SdkValue::Bytes(sig_hex),
+            SdkValue::BigInt(rabin_result.sig.clone()),
             SdkValue::Int(padding_i64),
             SdkValue::Auto,
         ],
@@ -244,9 +238,8 @@ fn test_oracle_price_feed_wrong_receiver_rejected() {
 
     let rabin_kp = generate_rabin_key_pair();
 
-    let n_hex = bigint_to_script_num_hex(&rabin_kp.n);
     let mut contract = RunarContract::new(artifact, vec![
-        SdkValue::Bytes(n_hex),
+        SdkValue::BigInt(rabin_kp.n.clone()),
         SdkValue::Bytes(receiver_wallet.pub_key_hex.clone()),
     ]);
     contract
@@ -262,7 +255,6 @@ fn test_oracle_price_feed_wrong_receiver_rejected() {
     let msg_bytes = num2bin_le(price, 8);
     let rabin_result = rabin_sign(&msg_bytes, &rabin_kp);
 
-    let sig_hex = bigint_to_script_num_hex(&rabin_result.sig);
     use num_traits::ToPrimitive;
     let padding_i64: i64 = rabin_result.padding.to_i64().expect("padding too large for i64");
 
@@ -273,7 +265,7 @@ fn test_oracle_price_feed_wrong_receiver_rejected() {
         "settle",
         &[
             SdkValue::Int(price),
-            SdkValue::Bytes(sig_hex),
+            SdkValue::BigInt(rabin_result.sig.clone()),
             SdkValue::Int(padding_i64),
             SdkValue::Auto,
         ],

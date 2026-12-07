@@ -223,6 +223,10 @@ pub const ContractError = error{
     /// N-329: a ByteString-family constructor arg is not an even-length hex
     /// string (it would be spliced into the locking script as raw text).
     InvalidConstructorArg,
+    /// F-0162: a method arg for a numeric (bigint / int / RabinSig /
+    /// RabinPubKey) or boolean param is not a native value (e.g. `.bytes`),
+    /// so it would be pushed as hex bytes instead of the number asked for.
+    InvalidMethodArg,
     NoProviderOrSigner,
     DeployFailed,
     CallFailed,
@@ -278,6 +282,58 @@ fn checkFixedWidthArgs(params: []const types.ABIParam, args: []const types.State
         }
         try state_mod.checkFixedWidthValue(a, p.type_name);
     }
+}
+
+/// F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
+const NUMERIC_ARG_TYPES = [_][]const u8{ "bigint", "int", "RabinSig", "RabinPubKey" };
+const BOOLEAN_ARG_TYPES = [_][]const u8{ "boolean", "bool" };
+
+fn inTypeList(list: []const []const u8, t: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, t)) return true;
+    return false;
+}
+
+/// F-0162: is `v` a native value for a numeric / boolean param whose leaf
+/// type is `leaf`? `encodeArg` dispatches on the value, not the type, and
+/// pushes every `.bytes` as hex: `.bytes = "800001"` for a bigint deadline was
+/// baked as 03 80 00 01 (65664), and a Rabin modulus passed as `.bytes`
+/// became raw bytes. A numeric param takes `.int` or a `.big_int` of decimal
+/// digits (optional leading '-'; `encodeBigScriptNumber` subtracts '0' from
+/// every byte unchecked), a boolean param `.boolean` (bool/int cross-typing is
+/// byte-identical and left alone); `.bytes`, `.empty_sig` and a non-FixedArray
+/// `.array_value` are refused, never parsed. Other leaf types are not checked
+/// here. FixedArray leaves are checked one by one. Same rule in all seven
+/// SDKs (this tier has no null; `.int = 0` is a plain zero for these types).
+fn typedArgOk(v: types.StateValue, leaf: []const u8, fixed_array: bool) bool {
+    const numeric = inTypeList(&NUMERIC_ARG_TYPES, leaf);
+    const boolean = inTypeList(&BOOLEAN_ARG_TYPES, leaf);
+    if (!numeric and !boolean) return true;
+    return switch (v) {
+        .int, .boolean => true,
+        .big_int => |d| blk: {
+            const digits = if (d.len > 0 and d[0] == '-') d[1..] else d;
+            if (digits.len == 0) break :blk false;
+            for (digits) |c| if (c < '0' or c > '9') break :blk false;
+            break :blk true;
+        },
+        .array_value => |items| blk: {
+            if (!fixed_array) break :blk false;
+            for (items) |i| if (!typedArgOk(i, leaf, true)) break :blk false;
+            break :blk true;
+        },
+        .bytes, .empty_sig => false,
+    };
+}
+
+/// F-0162: `typedArgOk` over every (param, arg) pair.
+fn typedArgsOk(params: []const types.ABIParam, args: []const types.StateValue) bool {
+    const n = @min(params.len, args.len);
+    for (params[0..n], args[0..n]) |p, a| {
+        const leaf = state_mod.unwrapFixedArrayLeaf(p.type_name);
+        const fixed_array = std.mem.startsWith(u8, std.mem.trim(u8, p.type_name, " "), "FixedArray<");
+        if (!typedArgOk(a, leaf, fixed_array)) return false;
+    }
+    return true;
 }
 
 /// Constructor param types whose arg is spliced into the locking script as a
@@ -492,6 +548,8 @@ pub const RunarContract = struct {
         const expected = artifact.abi.constructor.params.len;
         if (constructor_args.len != expected) return ContractError.ArgCountMismatch;
         try checkByteStringCtorArgs(artifact.abi.constructor.params, constructor_args);
+        // F-0162: numeric / boolean params take native values.
+        if (!typedArgsOk(artifact.abi.constructor.params, constructor_args)) return ContractError.InvalidConstructorArg;
         try checkPqPubkeyCtorArgs(allocator, artifact, constructor_args);
 
         // Clone constructor args
@@ -952,6 +1010,8 @@ pub const RunarContract = struct {
 
         // N-045 (defence in depth): a fixed-width arg must have its declared width.
         try checkFixedWidthArgs(user_params, args);
+        // F-0162: numeric / boolean args take native values.
+        if (!typedArgsOk(user_params, args)) return ContractError.InvalidMethodArg;
 
         var sig_indices: std.ArrayListUnmanaged(usize) = .empty;
         defer sig_indices.deinit(self.allocator);
@@ -1387,6 +1447,10 @@ pub const RunarContract = struct {
                 }
                 break :blk null;
             };
+            // F-0162: numeric / boolean args take native values.
+            if (per_input_args) |pia| {
+                if (!typedArgsOk(user_params, pia)) return ContractError.InvalidMethodArg;
+            }
 
             // If the caller did not supply per-input args, reuse the primary
             // resolved_args wholesale (same as Go's `extraResolvedArgs[i] =
@@ -2171,6 +2235,8 @@ pub const RunarContract = struct {
         }
         // N-045 (defence in depth): a fixed-width arg must have its declared width.
         try checkFixedWidthArgs(stateless_user_params, args);
+        // F-0162: numeric / boolean args take native values.
+        if (!typedArgsOk(stateless_user_params, args)) return ContractError.InvalidMethodArg;
 
         // ---- Resolve user args ------------------------------------------
         var resolved_args = try self.allocator.alloc(types.StateValue, args.len);
@@ -2454,6 +2520,8 @@ pub const RunarContract = struct {
 
         // N-045 (defence in depth): a fixed-width arg must have its declared width.
         try checkFixedWidthArgs(user_params, args);
+        // F-0162: numeric / boolean args take native values.
+        if (!typedArgsOk(user_params, args)) return ContractError.InvalidMethodArg;
 
         // ---- Resolve args (Sig → 72-byte placeholder) --------------------
         var resolved_args = try self.allocator.alloc(types.StateValue, args.len);

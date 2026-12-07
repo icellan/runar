@@ -454,6 +454,15 @@ impl RunarContract {
 
         if validate_byte_strings {
             check_byte_string_ctor_args(&artifact, &constructor_args);
+            // F-0162: numeric / boolean params take native values; Auto is refused for every type.
+            for (param, arg) in artifact.abi.constructor.params.iter().zip(&constructor_args) {
+                if let Some(problem) = typed_arg_problem(&param.param_type, arg, true) {
+                    panic!(
+                        "RunarContract: constructor arg '{}' ({}) of {} {}",
+                        param.name, param.param_type, artifact.contract_name, problem
+                    );
+                }
+            }
             check_pq_pub_key_ctor_args(&artifact, &constructor_args);
         }
 
@@ -984,6 +993,17 @@ impl RunarContract {
             // emits OP_0 for it.
         }
 
+        // F-0162: numeric / boolean args take native values, and no Auto
+        // survives auto-resolution.
+        for (i, param) in user_params.iter().enumerate() {
+            if let Some(problem) = typed_arg_problem(&param.param_type, &resolved_args[i], true) {
+                return Err(format!(
+                    "RunarContract.prepareCall: method '{}' arg '{}' ({}) {}",
+                    method_name, param.name, param.param_type, problem
+                ));
+            }
+        }
+
         // N-045 (defence in depth): a fixed-width method arg must have its
         // declared width — a covenant may copy it straight into its state.
         for (i, param) in user_params.iter().enumerate() {
@@ -1502,6 +1522,13 @@ impl RunarContract {
                                     let estimated_inputs = 1 + options.and_then(|o| o.additional_contract_inputs.as_ref()).map_or(0, |v| v.len()) + 1;
                                     resolved[i] = SdkValue::Bytes("00".repeat(36 * estimated_inputs));
                                 }
+                            }
+                            // F-0162: numeric / boolean args take native values.
+                            if let Some(problem) = resolved.get(i).and_then(|v| typed_arg_problem(&param.param_type, v, false)) {
+                                return Err(format!(
+                                    "RunarContract.prepareCall (additional contract input): method '{}' arg '{}' ({}) {}",
+                                    method_name, param.name, param.param_type, problem
+                                ));
                             }
                         }
                         all.push(resolved);
@@ -3500,6 +3527,46 @@ fn check_byte_string_ctor_args(artifact: &RunarArtifact, args: &[SdkValue]) {
             panic!("{}", e);
         }
     }
+}
+
+/// F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
+const NUMERIC_ARG_TYPES: &[&str] = &["bigint", "int", "RabinSig", "RabinPubKey"];
+const BOOLEAN_ARG_TYPES: &[&str] = &["boolean", "bool"];
+
+/// F-0162: check a constructor / method arg against its numeric or boolean
+/// ABI type. `encode_arg` dispatches on the value, not the type, and pushes
+/// every `SdkValue::Bytes` as hex: `Bytes("800001")` for a bigint deadline was
+/// baked as 03 80 00 01 (65664), and a Rabin modulus passed as `Bytes` became
+/// raw bytes. A numeric param takes `Int` / `BigInt`, a boolean param `Bool`
+/// (bool/int cross-typing is byte-identical and left alone); `Bytes`, `Auto`,
+/// `EmptySig` and a non-FixedArray `Array` are refused, never parsed. With
+/// `refuse_auto_all`, an unresolved `Auto` (this tier's null) is refused for
+/// every type (callers that auto-resolve `Auto` slots run this after resolving
+/// them). FixedArray leaves are checked one by one. Returns the problem, or
+/// None. Same rule in all seven SDKs.
+fn typed_arg_problem(param_type: &str, value: &SdkValue, refuse_auto_all: bool) -> Option<&'static str> {
+    let mut leaf = param_type.trim();
+    let fixed_array = leaf.starts_with("FixedArray<");
+    while let Some(inner) = leaf.strip_prefix("FixedArray<").and_then(|r| r.strip_suffix('>')) {
+        match inner.rfind(',') {
+            Some(i) => leaf = inner[..i].trim(),
+            None => break,
+        }
+    }
+    fn check(v: &SdkValue, leaf: &str, fixed_array: bool, refuse_auto_all: bool) -> Option<&'static str> {
+        if let (true, SdkValue::Array(items)) = (fixed_array, v) {
+            return items.iter().find_map(|x| check(x, leaf, fixed_array, refuse_auto_all));
+        }
+        let native = matches!(v, SdkValue::Int(_) | SdkValue::BigInt(_) | SdkValue::Bool(_));
+        if NUMERIC_ARG_TYPES.contains(&leaf) {
+            return (!native).then_some("must be an integer (SdkValue::Int or SdkValue::BigInt), not bytes or another value");
+        }
+        if BOOLEAN_ARG_TYPES.contains(&leaf) {
+            return (!native).then_some("must be a boolean (SdkValue::Bool), not bytes or another value");
+        }
+        (refuse_auto_all && matches!(v, SdkValue::Auto)).then_some("must not be SdkValue::Auto")
+    }
+    check(value, leaf, fixed_array, refuse_auto_all)
 }
 
 /// Encode an argument value as a Bitcoin Script push data element.

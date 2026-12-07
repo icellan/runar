@@ -40,6 +40,8 @@ fn mapTypeToZig(abi_type: []const u8) []const u8 {
     if (std.mem.eql(u8, abi_type, "bool")) return "bool";
     // Sig / PubKey / Addr / ByteString / Ripemd160 / Sha256 / Point /
     // SigHashPreimage are all hex-encoded byte strings on the wire.
+    // RabinSig / RabinPubKey are also `[]const u8`, but a DECIMAL string
+    // (passed as `.big_int`, see toStateValueExpr; F-0162 R2).
     return "[]const u8";
 }
 
@@ -51,6 +53,12 @@ fn toStateValueExpr(allocator: std.mem.Allocator, name: []const u8, abi_type: []
     }
     if (std.mem.eql(u8, abi_type, "boolean") or std.mem.eql(u8, abi_type, "bool")) {
         return std.fmt.allocPrint(allocator, ".{{ .boolean = {s} }}", .{name});
+    }
+    // F-0162 R2: a Rabin value is a bigint on the wire (usually > i64), so the
+    // user passes it as a decimal string and it goes in as `.big_int`; the SDK
+    // refuses `.bytes` for these types.
+    if (std.mem.eql(u8, abi_type, "RabinSig") or std.mem.eql(u8, abi_type, "RabinPubKey")) {
+        return std.fmt.allocPrint(allocator, ".{{ .big_int = {s} }}", .{name});
     }
     return std.fmt.allocPrint(allocator, ".{{ .bytes = {s} }}", .{name});
 }
@@ -717,4 +725,46 @@ test "generateZig with no constructor params emits parameterless init" {
     try std.testing.expect(std.mem.indexOf(u8, src, "SimpleConstructorArgs") == null);
     try std.testing.expect(std.mem.indexOf(u8, src, "pub fn init(\n        allocator: std.mem.Allocator,\n        artifact: *sdk.RunarArtifact,\n    )") != null);
     try std.testing.expect(std.mem.indexOf(u8, src, "pub fn execute(") != null);
+}
+
+// F-0162 R2: a RabinPubKey / RabinSig param is a bigint on the wire. The SDK
+// gate refuses `.bytes` for it, so a wrapper that emitted `.{ .bytes = x }`
+// could never construct or call an OraclePriceFeed-shaped contract. The
+// generator must emit `.{ .big_int = x }` (a decimal string).
+test "F-0162: generateZig emits .big_int for RabinPubKey / RabinSig params" {
+    const allocator = std.testing.allocator;
+
+    var settle_params = try allocator.alloc(types.ABIParam, 1);
+    defer allocator.free(settle_params);
+    settle_params[0] = .{ .name = try allocator.dupe(u8, "rabinSig"), .type_name = try allocator.dupe(u8, "RabinSig") };
+    defer {
+        allocator.free(settle_params[0].name);
+        allocator.free(settle_params[0].type_name);
+    }
+    var methods = try allocator.alloc(types.ABIMethod, 1);
+    defer allocator.free(methods);
+    methods[0] = .{ .name = try allocator.dupe(u8, "settle"), .params = settle_params, .is_public = true };
+    defer allocator.free(methods[0].name);
+
+    var ctor_params = try allocator.alloc(types.ABIParam, 1);
+    defer allocator.free(ctor_params);
+    ctor_params[0] = .{ .name = try allocator.dupe(u8, "oraclePubKey"), .type_name = try allocator.dupe(u8, "RabinPubKey") };
+    defer {
+        allocator.free(ctor_params[0].name);
+        allocator.free(ctor_params[0].type_name);
+    }
+
+    const artifact = types.RunarArtifact{
+        .allocator = allocator,
+        .contract_name = "Oracle",
+        .abi = .{ .constructor = .{ .params = ctor_params }, .methods = methods },
+        .state_fields = &.{},
+    };
+    const src = try generateZig(allocator, &artifact);
+    defer allocator.free(src);
+
+    try std.testing.expect(std.mem.indexOf(u8, src, ".{ .big_int = args.oraclePubKey }") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, ".{ .big_int = rabinSig }") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, ".bytes = args.oraclePubKey") == null);
+    try std.testing.expect(std.mem.indexOf(u8, src, ".bytes = rabinSig") == null);
 }

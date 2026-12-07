@@ -86,6 +86,15 @@ module Runar
 
         unless restoring
           check_byte_string_ctor_args(artifact, constructor_args)
+          # F-0162: numeric / boolean params take native values; nil is refused for every type.
+          artifact.abi.constructor_params.zip(constructor_args).each do |param, arg|
+            problem = RunarContract.typed_arg_problem(param.type, arg, true)
+            next if problem.nil?
+
+            raise InvalidConstructorArgError,
+                  "RunarContract: constructor arg '#{param.name}' (#{param.type}) " \
+                  "of #{artifact.contract_name} #{problem}"
+          end
           check_pq_pubkey_ctor_args(artifact, constructor_args)
         end
 
@@ -478,6 +487,16 @@ module Runar
         resolved_args, sig_indices, preimage_index, prevouts_indices =
           resolve_method_args(args, user_params, signer, estimated_inputs: estimated_inputs)
 
+        # F-0162: numeric / boolean args take native values, and no nil
+        # survives auto-resolution (it would be encoded as an empty push).
+        user_params.each_with_index do |param, i|
+          problem = RunarContract.typed_arg_problem(param.type, resolved_args[i], true)
+          next if problem.nil?
+
+          raise ArgumentError,
+                "RunarContract.prepare_call: method '#{method_name}' arg '#{param.name}' (#{param.type}) #{problem}"
+        end
+
         # N-045 (defence in depth): a fixed-width method arg must have its
         # declared width -- a covenant may copy it straight into its state.
         user_params.each_with_index do |param, i|
@@ -760,6 +779,15 @@ module Runar
             case param.type
             when 'Sig'    then input_args[j] = '00' * 72 if input_args[j].nil?
             when 'PubKey' then input_args[j] = signer.get_public_key if input_args[j].nil?
+            end
+            # F-0162: numeric / boolean args take native values, and no nil
+            # survives except the slots filled later (the preimage, allPrevouts).
+            refuse_nil = param.type != 'SigHashPreimage' && !auto_prevouts_param?(param)
+            problem = RunarContract.typed_arg_problem(param.type, input_args[j], refuse_nil)
+            unless problem.nil?
+              raise ArgumentError,
+                    "RunarContract.prepare_call (additional contract input): method '#{method_name}' " \
+                    "arg '#{param.name}' (#{param.type}) #{problem}"
             end
           end
           input_args
@@ -1151,6 +1179,37 @@ module Runar
         end
 
         contract
+      end
+
+      # F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
+      NUMERIC_ARG_TYPES = %w[bigint int RabinSig RabinPubKey].freeze
+      BOOLEAN_ARG_TYPES = %w[boolean bool].freeze
+
+      # F-0162: check a constructor / method arg against its numeric or boolean
+      # ABI type. +encode_arg+ dispatches on the value, not the type, and treats
+      # every String as hex: the decimal string "800001" for a bigint deadline
+      # was baked as 03 80 00 01 (65664), a decimal Rabin modulus string became
+      # raw bytes, and nil became an empty push. A numeric param takes an
+      # Integer, a boolean param true / false (bool/int cross-typing is
+      # byte-identical and left alone); String, nil, Float and everything else
+      # is refused, never parsed. With +refuse_nil_all+, nil is refused for every
+      # type (callers that auto-resolve nil slots run this after resolving
+      # them). FixedArray leaves are checked one by one. Returns the problem, or
+      # nil. Same rule in all seven SDKs.
+      def self.typed_arg_problem(type, value, refuse_nil_all)
+        leaf = State.unwrap_fixed_array_leaf(type)
+        leaves = type.to_s.strip.start_with?('FixedArray<') && value.is_a?(Array) ? value.flatten : [value]
+        native = ->(v) { v.is_a?(Integer) || v == true || v == false }
+        leaves.each do |v|
+          if NUMERIC_ARG_TYPES.include?(leaf)
+            return 'must be an integer (Integer), not a string or other value' unless native.call(v)
+          elsif BOOLEAN_ARG_TYPES.include?(leaf)
+            return 'must be a boolean, not a string or other value' unless native.call(v)
+          elsif refuse_nil_all && v.nil?
+            return 'must not be nil'
+          end
+        end
+        nil
       end
 
       # Normalize a UTXO argument to a Utxo struct.

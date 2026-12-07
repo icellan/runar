@@ -41,7 +41,7 @@ import {
   Spend,
 } from '@bsv/sdk';
 import type { RunarContract } from './contract.js';
-import { encodeArg, encodePushData, encodeScriptNumber } from './contract.js';
+import { encodeArg, encodePushData, encodeScriptNumber, typedArgProblem } from './contract.js';
 import { assertFixedWidthValue } from './state.js';
 import type { Signer } from './signers/index.js';
 import type { UTXO } from './types.js';
@@ -283,6 +283,16 @@ function resolveUnlockMethod(inp: MultiContractCallInput, label: string) {
     throw new Error(
       `${label}: method '${inp.method}' expects ${userParams.length} args, got ${inp.args.length}`,
     );
+  }
+  // F-0162: numeric / boolean args take native values (nulls of the
+  // auto-resolved types are handled where the unlock is built).
+  for (let a = 0; a < userParams.length; a++) {
+    const problem = typedArgProblem(userParams[a]!.type, inp.args[a], false);
+    if (problem !== null) {
+      throw new Error(
+        `${label}: method '${inp.method}' arg '${userParams[a]!.name}' (${userParams[a]!.type}) ${problem}`,
+      );
+    }
   }
   if (methodNeedsChange && !inp.changePKH) {
     throw new Error(

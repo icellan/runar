@@ -80,6 +80,16 @@ public final class RunarContract {
             );
         }
         constructorArgs = checkByteStringCtorArgs(artifact, constructorArgs);
+        // F-0162: numeric / boolean params take native values; null is refused for every type.
+        for (int i = 0; i < constructorArgs.size(); i++) {
+            RunarArtifact.ABIParam p = artifact.abi().constructor().params().get(i);
+            String problem = typedArgProblem(p.type(), constructorArgs.get(i), true);
+            if (problem != null) {
+                throw new InvalidConstructorArgException(
+                    "RunarContract: constructor arg '" + p.name() + "' (" + p.type() + ") of "
+                        + artifact.contractName() + " " + problem);
+            }
+        }
         checkPqPubkeyCtorArgs(artifact, constructorArgs);
         this.constructorArgs = List.copyOf(constructorArgs);
         this.state = new HashMap<>();
@@ -142,6 +152,57 @@ public final class RunarContract {
             out.set(i, norm);
         }
         return out;
+    }
+
+    /** F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1. */
+    private static final java.util.Set<String> NUMERIC_ARG_TYPES =
+        java.util.Set.of("bigint", "int", "RabinSig", "RabinPubKey");
+    private static final java.util.Set<String> BOOLEAN_ARG_TYPES = java.util.Set.of("boolean", "bool");
+
+    /**
+     * F-0162: checks a constructor / method arg against its numeric or
+     * boolean ABI type. {@link ContractScript#encodeConstructorArg} dispatches
+     * on the value: a String is hex push data, except a decimal String for an
+     * {@code int}/{@code bigint} slot, so "800001" meant 800001 for a bigint
+     * but the bytes 80 00 01 for a RabinPubKey modulus, and null became the
+     * text "null". A numeric param takes a Long / Integer / Short / Byte /
+     * BigInteger, a boolean param a Boolean (bool/int cross-typing is
+     * byte-identical and left alone); String, null, Double, byte[] and
+     * everything else is refused, never parsed. With {@code refuseNullAll},
+     * null is refused for every type (callers that auto-resolve null slots
+     * run this after resolving them). FixedArray leaves are checked one by
+     * one. Returns the problem, or null. Same rule in all seven SDKs.
+     */
+    static String typedArgProblem(String type, Object value, boolean refuseNullAll) {
+        String leaf = type.trim();
+        boolean fixedArray = leaf.startsWith("FixedArray<");
+        while (leaf.startsWith("FixedArray<") && leaf.endsWith(">")) {
+            String inner = leaf.substring("FixedArray<".length(), leaf.length() - 1);
+            int comma = inner.lastIndexOf(',');
+            if (comma < 0) break;
+            leaf = inner.substring(0, comma).trim();
+        }
+        return typedLeafProblem(leaf, fixedArray, value, refuseNullAll);
+    }
+
+    private static String typedLeafProblem(String leaf, boolean fixedArray, Object v, boolean refuseNullAll) {
+        if (fixedArray && v instanceof List<?> list) {
+            for (Object x : list) {
+                String p = typedLeafProblem(leaf, true, x, refuseNullAll);
+                if (p != null) return p;
+            }
+            return null;
+        }
+        boolean nativeValue = v instanceof java.math.BigInteger || v instanceof Long || v instanceof Integer
+            || v instanceof Short || v instanceof Byte || v instanceof Boolean;
+        if (NUMERIC_ARG_TYPES.contains(leaf)) {
+            return nativeValue ? null
+                : "must be an integer (Long, Integer or BigInteger), not a string or other value";
+        }
+        if (BOOLEAN_ARG_TYPES.contains(leaf)) {
+            return nativeValue ? null : "must be a boolean, not a string or other value";
+        }
+        return refuseNullAll && v == null ? "must not be null" : null;
     }
 
     /** D12 PQ-F1: pk bytes each post-quantum verifier splits its pk operand at. */
@@ -1065,6 +1126,16 @@ public final class RunarContract {
             }
         }
 
+        // F-0162: numeric / boolean args take native values, and no null
+        // survives auto-resolution (it would be encoded as the text "null").
+        for (int i = 0; i < userParams.size(); i++) {
+            String problem = typedArgProblem(userParams.get(i).type(), resolved.get(i), true);
+            if (problem != null) {
+                throw new IllegalArgumentException("RunarContract." + api + ": method '" + methodName
+                    + "' arg '" + userParams.get(i).name() + "' (" + userParams.get(i).type() + ") " + problem);
+            }
+        }
+
         // N-045 (defence in depth): a fixed-width method arg must have its
         // declared width — a covenant may copy it straight into its state.
         for (int i = 0; i < userParams.size(); i++) {
@@ -1626,6 +1697,13 @@ public final class RunarContract {
                 } else {
                     rejectUnresolvableNullArg(
                         "RunarContract.call(additionalContractInputArgs[" + i + "])", p, j, r.get(j));
+                }
+                // F-0162: numeric / boolean args take native values, and no
+                // null survives auto-resolution (it would be encoded as "null").
+                String problem = typedArgProblem(p.type(), r.get(j), true);
+                if (problem != null) {
+                    throw new IllegalArgumentException("RunarContract.call(additionalContractInputArgs[" + i
+                        + "]): method '" + methodName + "' arg '" + p.name() + "' (" + p.type() + ") " + problem);
                 }
             }
             extraResolved.add(r);
@@ -2765,6 +2843,15 @@ public final class RunarContract {
             }
             rejectUnresolvableNullArg(
                 "RunarContract.prepareCall", m.params().get(i), i, resolved.get(i));
+        }
+
+        // F-0162: numeric / boolean args take native values.
+        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
+            String problem = typedArgProblem(m.params().get(i).type(), resolved.get(i), false);
+            if (problem != null) {
+                throw new IllegalArgumentException("RunarContract.prepareCall: method '" + methodName
+                    + "' arg '" + m.params().get(i).name() + "' (" + m.params().get(i).type() + ") " + problem);
+            }
         }
 
         // N-045 (defence in depth): a fixed-width method arg must have its

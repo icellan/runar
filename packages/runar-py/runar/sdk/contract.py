@@ -387,6 +387,14 @@ class RunarContract:
 
         if not _restoring:
             constructor_args = _check_byte_string_ctor_args(artifact, constructor_args)
+            # F-0162: numeric / boolean params take native values; None is refused for every type.
+            for param, arg in zip(artifact.abi.constructor_params, constructor_args):
+                problem = _typed_arg_problem(param.type, arg, True)
+                if problem is not None:
+                    raise InvalidConstructorArgError(
+                        f"RunarContract: constructor arg '{param.name}' ({param.type}) "
+                        f"of {artifact.contract_name} {problem}"
+                    )
             _check_pq_pubkey_ctor_args(artifact, constructor_args)
 
         self.artifact = artifact
@@ -906,6 +914,16 @@ class RunarContract:
             # None, so it is never added to `sig_indices` and never signed. It
             # stays in `resolved_args` and `_encode_arg` emits OP_0 for it.
 
+        # F-0162: numeric / boolean args take native values, and no None
+        # survives auto-resolution (it would be encoded as the text "None").
+        for i, param in enumerate(user_params):
+            problem = _typed_arg_problem(param.type, resolved_args[i], True)
+            if problem is not None:
+                raise ValueError(
+                    f"RunarContract.prepare_call: method '{method_name}' arg "
+                    f"'{param.name}' ({param.type}) {problem}"
+                )
+
         # N-045 (defence in depth): a fixed-width method arg must have its
         # declared width — a covenant may copy it straight into its state.
         for i, param in enumerate(user_params):
@@ -1342,6 +1360,14 @@ class RunarContract:
                             raise _nil_non_sig_arg_error(
                                 'RunarContract.prepare_call (additional contract input)', param, i)
                         resolved[i] = '00' * (36 * estimated_inputs)
+                    # F-0162: numeric / boolean args take native values, and no
+                    # None survives auto-resolution (it would be encoded as "None").
+                    problem = _typed_arg_problem(param.type, resolved[i], True)
+                    if problem is not None:
+                        raise ValueError(
+                            f"RunarContract.prepare_call (additional contract input): method "
+                            f"'{method_name}' arg '{param.name}' ({param.type}) {problem}"
+                        )
                 resolved_per_input_args.append(resolved)
 
         # Build placeholder unlocking scripts for merge inputs (witness_hex
@@ -2793,6 +2819,46 @@ def _check_byte_string_ctor_args(artifact: RunarArtifact, args: list) -> list:
 
         out[i] = norm(arg)
     return out
+
+
+# F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
+_NUMERIC_ARG_TYPES = frozenset({'bigint', 'int', 'RabinSig', 'RabinPubKey'})
+_BOOLEAN_ARG_TYPES = frozenset({'boolean', 'bool'})
+
+
+def _typed_arg_problem(type_: str, value, refuse_none_all: bool) -> str | None:
+    """F-0162: check a constructor / method arg against its numeric or
+    boolean ABI type. ``_encode_arg`` dispatches on the value, not the type,
+    and treats every ``str`` as hex: the decimal string ``"800001"`` for a
+    bigint deadline was baked as 03 80 00 01 (65664), a decimal Rabin modulus
+    string became raw bytes, and ``None`` became the text ``"None"``. A
+    numeric param takes an ``int``, a boolean param a ``bool`` (bool/int
+    cross-typing is byte-identical and left alone); str, bytes, None, float
+    and everything else is refused, never parsed. With ``refuse_none_all``,
+    None is refused for every type (callers that auto-resolve None slots run
+    this after resolving them). FixedArray leaves are checked one by one.
+    Returns the problem, or None. Same rule in all seven SDKs.
+    """
+    leaf = _unwrap_fixed_array_leaf_type(type_)
+    fixed_array = type_.strip().startswith('FixedArray<')
+
+    def check(v):
+        if fixed_array and isinstance(v, (list, tuple)):
+            for x in v:
+                p = check(x)
+                if p is not None:
+                    return p
+            return None
+        if leaf in _NUMERIC_ARG_TYPES:
+            return None if isinstance(v, int) else (
+                'must be an integer (int), not a string or other value')
+        if leaf in _BOOLEAN_ARG_TYPES:
+            return None if isinstance(v, int) else 'must be a boolean, not a string or other value'
+        if refuse_none_all and v is None:
+            return 'must not be None'
+        return None
+
+    return check(value)
 
 
 # D12 PQ-F1: public-key length each post-quantum verifier splits its pk operand

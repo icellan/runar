@@ -231,6 +231,22 @@ pub fn bigint_to_script_num_hex(n: &BigInt) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+/// Inverse of `bigint_to_script_num_hex`: decode a LE sign-magnitude hex
+/// string into a BigInt, so a helper that returns script-number hex can feed
+/// `SdkValue::BigInt` (F-0162: the SDK refuses `Bytes` for a bigint param).
+pub fn script_num_hex_to_bigint(hex: &str) -> BigInt {
+    let mut bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("invalid hex"))
+        .collect();
+    let negative = bytes.last().map_or(false, |&b| b & 0x80 != 0);
+    if let Some(last) = bytes.last_mut() {
+        *last &= 0x7f;
+    }
+    let magnitude = BigInt::from_bytes_le(num_bigint::Sign::Plus, &bytes);
+    if negative { -magnitude } else { magnitude }
+}
+
 // ---------------------------------------------------------------------------
 // EC scalar helpers (secp256k1)
 // ---------------------------------------------------------------------------

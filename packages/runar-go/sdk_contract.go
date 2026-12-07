@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -159,6 +161,14 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 
 	if checkByteStringArgs {
 		checkByteStringCtorArgs(artifact, constructorArgs)
+		// F-0162: numeric / boolean params take native values; nil is refused for every type.
+		for i, param := range artifact.ABI.Constructor.Params {
+			if p := typedArgProblem(param, constructorArgs[i], true); p != "" {
+				panic(&InvalidConstructorArgError{Message: fmt.Sprintf(
+					"RunarContract: constructor arg '%s' (%s) of %s %s",
+					param.Name, param.Type, artifact.ContractName, p)})
+			}
+		}
 		checkPQPubKeyCtorArgs(artifact, constructorArgs)
 	}
 
@@ -1120,6 +1130,14 @@ func (c *RunarContract) prepareCallInner(
 		}
 	}
 
+	// F-0162: numeric / boolean args take native values, and no nil survives
+	// auto-resolution (it would be encoded as the text "<nil>").
+	for i, param := range userParams {
+		if p := typedArgProblem(param, resolvedArgs[i], true); p != "" {
+			return nil, fmt.Errorf("RunarContract.PrepareCall: method '%s' arg '%s' (%s) %s", methodName, param.Name, param.Type, p)
+		}
+	}
+
 	// N-045 (defence in depth): a fixed-width method arg must have its
 	// declared width — a covenant may copy it straight into its state.
 	for i, param := range userParams {
@@ -1592,6 +1610,10 @@ func (c *RunarContract) prepareCallInner(
 					nExtra := len(options.AdditionalContractInputs)
 					estimatedInputs := 1 + nExtra + 1
 					resolved[j] = strings.Repeat("00", 36*estimatedInputs)
+				}
+				// F-0162: numeric / boolean args take native values, no nil left.
+				if p := typedArgProblem(param, resolved[j], true); p != "" {
+					return nil, fmt.Errorf("RunarContract.PrepareCall (extra input %d): method '%s' arg '%s' (%s) %s", i, methodName, param.Name, param.Type, p)
 				}
 			}
 			extraResolvedArgs[i] = resolved
@@ -3671,8 +3693,97 @@ func encodeArg(value interface{}) string {
 		// constructor slots.
 		return EncodePushData(hex.EncodeToString(v))
 	default:
+		// F-0162: every other Go integer kind (uint32, uint64, int8, a named
+		// int type, ...) and an integral float is a script number. They used
+		// to be formatted with %v and pushed as hex: uint32(800001) became
+		// 03 80 00 01 and uint64(12345) an odd-length push.
+		if n, ok := nativeInteger(v); ok {
+			return encodeBigIntScriptNumber(n)
+		}
 		return EncodePushData(fmt.Sprintf("%v", v))
 	}
+}
+
+// nativeInteger (F-0162) returns v as a *big.Int when it is a Go integer of
+// any kind (named types included), a non-nil *big.Int, or an integral float
+// within the safe-integer range |f| <= 2^53 - 1. Strings, bools and
+// everything else report false.
+func nativeInteger(v interface{}) (*big.Int, bool) {
+	if b, ok := v.(*big.Int); ok {
+		return b, b != nil
+	}
+	if v == nil {
+		return nil, false
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return big.NewInt(rv.Int()), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return new(big.Int).SetUint64(rv.Uint()), true
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		// F-0162 R1: only a SAFE integer (|f| <= 2^53 - 1, the TS tier's
+		// bound) is accepted as a float. Above 2^53 the float is no longer the
+		// integer the caller meant (json.Unmarshal of a Rabin modulus into
+		// interface{} is the vector); pass an integer kind or *big.Int.
+		if math.IsInf(f, 0) || math.IsNaN(f) || f != math.Trunc(f) || math.Abs(f) > 1<<53-1 {
+			return nil, false
+		}
+		n, _ := big.NewFloat(f).Int(nil)
+		return n, true
+	}
+	return nil, false
+}
+
+// numericArgTypes / booleanArgTypes (F-0162): param types whose arg is
+// encoded as a Script number / as OP_0 or OP_1.
+var numericArgTypes = map[string]bool{"bigint": true, "int": true, "RabinSig": true, "RabinPubKey": true}
+var booleanArgTypes = map[string]bool{"boolean": true, "bool": true}
+
+// typedArgProblem (F-0162) checks a constructor / method arg against its
+// numeric or boolean ABI type. encodeArg dispatches on the value, not the
+// type, and treats every string as hex: the decimal string "800001" for a
+// bigint deadline was baked as 03 80 00 01 (65664), a Rabin modulus given as
+// a ByteString became raw bytes, and nil became the text "<nil>". A numeric
+// param takes a Go integer, *big.Int or integral float; a boolean param a
+// bool (bool/int cross-typing is byte-identical and left alone). Strings,
+// ByteString, []byte, nil and structs are refused, never parsed. With
+// refuseNilAll, nil is refused for every type (callers that auto-resolve nil
+// slots run this after resolving them). FixedArray leaves are checked one by
+// one. Returns the problem, or "". Same rule in all seven SDKs.
+func typedArgProblem(param ABIParam, v interface{}, refuseNilAll bool) string {
+	typ := strings.TrimSpace(param.Type)
+	values := []interface{}{v}
+	if strings.HasPrefix(typ, "FixedArray<") {
+		for strings.HasPrefix(typ, "FixedArray<") && strings.HasSuffix(typ, ">") {
+			inner := typ[len("FixedArray<") : len(typ)-1]
+			comma := strings.LastIndex(inner, ",")
+			if comma < 0 {
+				break
+			}
+			typ = strings.TrimSpace(inner[:comma])
+		}
+		// flattenNestedValue normalises []interface{}, []int64, []*big.Int, ...
+		values = flattenNestedValue(v, parseFixedArrayDims(param.Type))
+	}
+	for _, x := range values {
+		_, isInt := nativeInteger(x)
+		_, isBool := x.(bool)
+		switch {
+		case numericArgTypes[typ]:
+			if !isInt && !isBool {
+				return "must be an integer (Go integer, *big.Int, or a float within 2^53), not a string or other value"
+			}
+		case booleanArgTypes[typ]:
+			if !isInt && !isBool {
+				return "must be a boolean, not a string or other value"
+			}
+		case refuseNilAll && x == nil:
+			return "must not be nil"
+		}
+	}
+	return ""
 }
 
 // encodeScriptNumber encodes an integer as a Bitcoin Script opcode or push data.

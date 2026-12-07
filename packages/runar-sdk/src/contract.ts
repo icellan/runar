@@ -504,6 +504,15 @@ export class RunarContract {
 
     if (!restoringFromUtxo) {
       constructorArgs = checkByteStringCtorArgs(artifact, constructorArgs);
+      // F-0162: numeric / boolean params take native values; null is refused for every type.
+      artifact.abi.constructor.params.forEach((p, i) => {
+        const problem = typedArgProblem(p.type, constructorArgs[i], true);
+        if (problem !== null) {
+          throw new InvalidConstructorArgError(
+            `RunarContract: constructor arg '${p.name}' (${p.type}) of ${artifact.contractName} ${problem}`,
+          );
+        }
+      });
       this.constructorArgs = constructorArgs;
       checkPqPubKeyCtorArgs(artifact, constructorArgs);
     }
@@ -1176,6 +1185,17 @@ export class RunarContract {
       // in `resolvedArgs` and `encodeArg` emits OP_0 (empty sig) for it.
     }
 
+    // F-0162: numeric / boolean args take native values, and no null survives
+    // auto-resolution (it would be encoded as the text "null").
+    for (let i = 0; i < userParams.length; i++) {
+      const problem = typedArgProblem(userParams[i]!.type, resolvedArgs[i], true);
+      if (problem !== null) {
+        throw new Error(
+          `RunarContract.prepareCall: method '${methodName}' arg '${userParams[i]!.name}' (${userParams[i]!.type}) ${problem}`,
+        );
+      }
+    }
+
     // N-045 (defence in depth): a fixed-width method arg must have its
     // declared width — a covenant may copy it straight into its state.
     for (let i = 0; i < userParams.length; i++) {
@@ -1810,6 +1830,14 @@ export class RunarContract {
             if (userParams[i]!.type === 'ByteString' && resolved[i] === null) {
               const estimatedInputs = 1 + (options?.additionalContractInputs?.length ?? 0) + 1;
               resolved[i] = '00'.repeat(36 * estimatedInputs);
+            }
+            // F-0162: numeric / boolean args take native values, and no null
+            // survives auto-resolution (it would be encoded as the text "null").
+            const problem = typedArgProblem(userParams[i]!.type, resolved[i], true);
+            if (problem !== null) {
+              throw new Error(
+                `RunarContract.prepareCall: additionalContractInputArgs method '${methodName}' arg '${userParams[i]!.name}' (${userParams[i]!.type}) ${problem}`,
+              );
             }
           }
           return resolved;
@@ -3485,6 +3513,55 @@ function checkByteStringCtorArgs(
     out[i] = norm(args[i]);
   }
   return out;
+}
+
+/** F-0162: param types whose arg is encoded as a Script number. */
+const NUMERIC_ARG_TYPES = new Set(['bigint', 'int', 'RabinSig', 'RabinPubKey']);
+/** F-0162: param types whose arg is encoded as OP_0 / OP_1. */
+const BOOLEAN_ARG_TYPES = new Set(['boolean', 'bool']);
+
+/**
+ * F-0162: refuse a constructor / method arg whose runtime value does not
+ * match its numeric or boolean ABI type. `encodeArg` dispatches on the value,
+ * not the type, and treats every string as hex: the decimal string "800001"
+ * for a `bigint` deadline was baked as the push 03 80 00 01 (65664), a
+ * decimal Rabin modulus string became raw bytes, and null became the text
+ * "null". A numeric param takes a bigint or an integral number, a boolean
+ * param a boolean (bool/int cross-typing is byte-identical and left alone);
+ * strings, null, undefined, bytes and objects are refused, never parsed. With
+ * `refuseNullAll`, null/undefined is refused for every type (callers that
+ * auto-resolve null slots run this after resolving them). FixedArray leaves
+ * are checked one by one. Returns the problem, or null. Same rule in all
+ * seven SDKs.
+ */
+export function typedArgProblem(type: string, value: unknown, refuseNullAll: boolean): string | null {
+  let leaf = type.trim();
+  const fixedArray = leaf.startsWith('FixedArray<');
+  while (leaf.startsWith('FixedArray<') && leaf.endsWith('>')) {
+    const inner = leaf.slice('FixedArray<'.length, -1);
+    const comma = inner.lastIndexOf(',');
+    if (comma < 0) break;
+    leaf = inner.slice(0, comma).trim();
+  }
+  // A `number` must be a SAFE integer: above 2^53 it is no longer the integer
+  // the caller meant (a JSON.parse'd Rabin modulus is the vector), so anything
+  // larger has to arrive as a bigint (F-0162 R1).
+  const isNum = (v: unknown) =>
+    typeof v === 'bigint' || typeof v === 'boolean' || (typeof v === 'number' && Number.isSafeInteger(v));
+  const check = (v: unknown): string | null => {
+    if (fixedArray && Array.isArray(v)) {
+      for (const x of v) {
+        const p = check(x);
+        if (p !== null) return p;
+      }
+      return null;
+    }
+    if (NUMERIC_ARG_TYPES.has(leaf)) return isNum(v) ? null : 'must be an integer (bigint, or a safe-integer number), not a string or other value';
+    if (BOOLEAN_ARG_TYPES.has(leaf)) return isNum(v) ? null : 'must be a boolean, not a string or other value';
+    if (refuseNullAll && (v === null || v === undefined)) return 'must not be null or undefined';
+    return null;
+  };
+  return check(value);
 }
 
 /**
