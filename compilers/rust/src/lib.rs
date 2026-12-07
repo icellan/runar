@@ -1092,6 +1092,10 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
         if parent_class == "StatefulSmartContract" {
             stateful_scaffold::check_ir_continuation_binding(program)?;
         }
+        // F-0164 S2: every operand names an earlier binding on its path
+        // (ir/ref_scope.rs). Last among the IR rules, so every earlier one
+        // keeps its own diagnostic. S1 runs after stack lowering below.
+        ir::ref_scope::assert_ir_ref_scope(program)?;
     }
 
     let mut program = program.clone();
@@ -1123,6 +1127,11 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
 
     // Pass 5: Stack lowering
     let mut stack_methods = lower_to_stack(&optimized)?;
+    // F-0164 S1: unique property names, after lowering so a refusal lowering
+    // raises (an unknown builtin such as bn254MultiPairing3) keeps its message.
+    if preimage_rules_apply {
+        ir::ref_scope::assert_ir_unique_property_names(&optimized)?;
+    }
 
     // Peephole optimization — runs on Stack IR before emission. Uses the
     // source-loc-preserving variant so the artifact's sourceMap survives

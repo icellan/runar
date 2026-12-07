@@ -620,7 +620,7 @@ module RunarCompiler
   # compileFromIR never folds IR input. Force folding off here; peephole still folds.
   def self.compile_from_ir(ir_path, disable_constant_folding: false, constructor_args: nil)
     program = _load_ir(ir_path)
-    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args)
+    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
   end
 
   # Compile from raw ANF IR JSON bytes.
@@ -630,7 +630,7 @@ module RunarCompiler
   # @return [Artifact]
   def self.compile_from_ir_bytes(data, disable_constant_folding: false, constructor_args: nil)
     program = _load_ir_from_bytes(data)
-    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args)
+    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
   end
 
   # Compile a parsed ANF program to a Runar artifact.
@@ -640,8 +640,10 @@ module RunarCompiler
   # @param constructor_args [Hash, nil] property values to bake. N-095: validated
   #   and baked as the source pipeline does (and TS compileFromANF / Rust F-103),
   #   before folding and the EC optimizer. The caller's program is not mutated.
+  # @param ir_input [Boolean] true from the IR entry points: runs F-0164 S1
+  #   (unique property names) after stack lowering.
   # @return [Artifact]
-  def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil)
+  def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil, ir_input: false)
     unless constructor_args.nil? || (!constructor_args.is_a?(Array) && constructor_args.empty?)
       program = program.dup
       program.properties = program.properties.map(&:dup)
@@ -657,6 +659,11 @@ module RunarCompiler
 
     # Pass 5: Stack lowering
     stack_methods = _lower_to_stack(program)
+
+    # F-0164 S1 (IR input only): unique property names, after lowering so a
+    # refusal lowering raises (an unknown builtin such as bn254MultiPairing3)
+    # keeps its own message. S2 runs in the IR loader.
+    IR::RefScope.assert_unique_property_names!(program) if ir_input
 
     # Peephole optimization -- runs on Stack IR before emission.
     stack_methods.each do |sm|

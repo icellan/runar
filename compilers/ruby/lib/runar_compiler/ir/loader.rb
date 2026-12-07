@@ -24,6 +24,7 @@ require_relative "preimage_rules"
 require_relative "sighash_usage"
 require_relative "continuation_rules"
 require_relative "locktime_domain"
+require_relative "ref_scope"
 
 module RunarCompiler
   module IR
@@ -155,6 +156,11 @@ module RunarCompiler
         d25_err = StatefulScaffold.continuation_binding_error(program)
         raise ArgumentError, d25_err if d25_err
       end
+
+      # F-0164 S2: every operand names an earlier binding on its path
+      # (ref_scope.rb). Last, so every earlier IR rule keeps its own
+      # diagnostic. S1 runs after stack lowering (compiler.rb).
+      RefScope.assert!(program)
 
       program
     end

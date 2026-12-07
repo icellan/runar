@@ -138,6 +138,7 @@ import { MAX_LOOP_COUNT } from './ir/index.js';
 import { assertRequiredIrFields } from './ir/anf-required-fields.js';
 import { assertSyntheticArrayChains } from './ir/synthetic-array-chain.js';
 import { assertRabinKeyProvenance } from './ir/rabin-key-provenance.js';
+import { assertIrRefScope, assertIrUniquePropertyNames } from './ir/ir-ref-scope.js';
 import { builtinArityViolation } from './ir/builtin-arity.js';
 import { isReservedIrName, reservedNameMessage } from './passes/reserved-names.js';
 import { assertIrContinuationBinding, assertIrStatefulScaffolding } from './passes/stateful-scaffold.js';
@@ -728,6 +729,11 @@ export function compileFromANF(
   // frontend rules so every earlier, more specific diagnostic keeps precedence.
   if (irParentClass === 'StatefulSmartContract') assertIrContinuationBinding(anf);
 
+  // F-0164 S2: every operand names an earlier binding on its path. Last among
+  // the IR rules, so every earlier one keeps its own diagnostic; see
+  // ir/ir-ref-scope.ts. (S1, unique property names, runs after lowering.)
+  assertIrRefScope(anf);
+
   // Bake constructor args into ANF properties so stack lowering emits real
   // values instead of OP_0 placeholders.
   if (opts.constructorArgs) {
@@ -762,6 +768,9 @@ export function compileFromANF(
   const optimizedAnf = opts.disableEcOptimizer ? anf : optimizeEC(anf);
 
   const stackProgram = lowerToStack(optimizedAnf);
+  // F-0164 S1: unique property names, after lowering so a refusal lowering
+  // raises (an unknown builtin such as bn254MultiPairing3) keeps its message.
+  assertIrUniquePropertyNames(anf);
   if (!opts.disablePeephole) {
     for (const method of stackProgram.methods) {
       method.ops = optimizeStackIR(method.ops);

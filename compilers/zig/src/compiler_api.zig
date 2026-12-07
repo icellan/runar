@@ -13,6 +13,7 @@ const validate_pass = @import("passes/validate.zig");
 const typecheck_pass = @import("passes/typecheck.zig");
 const expand_fixed_arrays = @import("passes/expand_fixed_arrays.zig");
 const continuation_binding = @import("passes/continuation_binding.zig");
+const ref_scope = @import("ir/ref_scope.zig");
 const stateful_scaffold = @import("ir/stateful_scaffold.zig");
 const required_fields = @import("ir/required_fields.zig");
 const ir_json = @import("ir/json.zig");
@@ -494,6 +495,15 @@ pub fn runPipeline(
             error.OutOfMemory => return error.OutOfMemory,
         };
     }
+    // F-0164 (fail closed): the lowered program must also pass the --ir
+    // loader's def-before-use / unique-property rule (ir/ref_scope.zig).
+    ref_scope.check(work, program.properties, program.methods) catch |err| switch (err) {
+        error.RefScopeViolation => {
+            diag.addError(work, "  anf lowering error: ", required_fields.lastDiagnostic() orelse "operand names no earlier binding");
+            return error.ANFLowerFailed;
+        },
+        error.OutOfMemory => return error.OutOfMemory,
+    };
 
     // Pass 4.25: Constant Fold
     if (!opts.disable_constant_folding) {

@@ -621,7 +621,7 @@ def compile_from_ir(
     """Read an ANF IR JSON file and compile it to a Runar artifact."""
     program = _load_ir(ir_path)
     return _compile_from_program(
-        program, disable_constant_folding=True, constructor_args=constructor_args)
+        program, disable_constant_folding=True, constructor_args=constructor_args, ir_input=True)
 
 
 def compile_from_ir_bytes(
@@ -632,7 +632,7 @@ def compile_from_ir_bytes(
     """Compile from raw ANF IR JSON bytes."""
     program = _load_ir_from_bytes(data)
     return _compile_from_program(
-        program, disable_constant_folding=True, constructor_args=constructor_args)
+        program, disable_constant_folding=True, constructor_args=constructor_args, ir_input=True)
 
 
 def compile_from_program(
@@ -660,6 +660,7 @@ def compile_from_program(
         program,
         disable_constant_folding=disable_constant_folding,
         constructor_args=constructor_args,
+        ir_input=True,
     )
 
 
@@ -667,6 +668,7 @@ def _compile_from_program(
     program: ANFProgram,
     disable_constant_folding: bool = False,
     constructor_args: dict[str, object] | None = None,
+    ir_input: bool = False,
 ) -> Artifact:
     if constructor_args:
         program = copy.copy(program)
@@ -683,6 +685,13 @@ def _compile_from_program(
 
     # Pass 5: Stack lowering
     stack_methods = _lower_to_stack(program)
+
+    # F-0164 S1 (IR input only): unique property names, after lowering so a
+    # refusal lowering raises (an unknown builtin such as bn254MultiPairing3)
+    # keeps its own message. S2 runs in the IR loader.
+    if ir_input:
+        from runar_compiler.ir.ref_scope import assert_ir_unique_property_names
+        assert_ir_unique_property_names(program)
 
     # Peephole optimization -- runs on Stack IR before emission.
     for sm in stack_methods:

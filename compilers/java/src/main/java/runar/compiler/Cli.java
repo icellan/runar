@@ -27,6 +27,7 @@ import runar.compiler.passes.Peephole;
 import runar.compiler.passes.PassLocation;
 import runar.compiler.passes.StackLower;
 import runar.compiler.passes.ContinuationBinding;
+import runar.compiler.passes.IrRefScope;
 import runar.compiler.passes.StatefulScaffold;
 import runar.compiler.passes.Typecheck;
 import runar.compiler.passes.Validate;
@@ -62,6 +63,13 @@ public final class Cli {
 
     private final PrintStream out;
     private final PrintStream err;
+    /**
+     * F-0164: set by {@link #compileIr}. Every stack lowering of an IR-input
+     * program then runs S1 (unique property names) right after
+     * {@code StackLower.run}, so a refusal lowering raises (an unknown builtin
+     * such as bn254MultiPairing3) keeps its own message.
+     */
+    private boolean irInput;
 
     public Cli(PrintStream out, PrintStream err) {
         this.out = out;
@@ -317,7 +325,7 @@ public final class Cli {
 
     private int writeSourceMap(AnfProgram anf, String path) {
         try {
-            StackProgram stack = StackLower.run(anf);
+            StackProgram stack = lowerChecked(anf);
             StackProgram optimised = Peephole.run(stack);
             Emit.EmitResultWithSourceMap result = Emit.runResultWithSourceMap(optimised);
             StringBuilder b = new StringBuilder(64 + 80 * result.sourceMap().size());
@@ -368,6 +376,18 @@ public final class Cli {
             err.println("runar-java: ir parse error: " + e.getMessage());
             return 65;
         }
+        // F-0164 S2: every operand names an earlier binding on its path. Run
+        // here, after the loader's own rules (the last of which is D25), and
+        // not inside AnfLoader.parse, whose unit tests parse semantically
+        // incomplete fragments. S1 runs after stack lowering (lowerChecked),
+        // or below for the branches that never lower.
+        irInput = true;
+        try {
+            IrRefScope.checkRefScope(anf.methods());
+        } catch (RuntimeException e) {
+            err.println("runar-java: ir validation error: " + e.getMessage());
+            return 65;
+        }
 
         // Constant folding is a source-pipeline optimization; never re-run it on
         // already-lowered ANF IR. Re-folding pre-lowered IR rewrites bin_ops to
@@ -399,6 +419,19 @@ public final class Cli {
             int rc = writeArtifact(anf, anf.parentClass(), parsed.emitArtifact, parsed.noSourceMap);
             if (rc != 0) return rc;
             if (!parsed.emitIr && !parsed.hex) return 0;
+        }
+
+        if (parsed.emitIr || !parsed.hex) {
+            // F-0164 S1 for the branches that echo the IR without lowering it.
+            // --emit-ir wins over --hex below, so `--emit-ir --hex` (either
+            // order) echoes too and must be checked here; --hex alone lowers
+            // first (lowerChecked), keeping lowering's own refusals ahead.
+            try {
+                IrRefScope.checkUniquePropertyNames(anf.properties());
+            } catch (RuntimeException e) {
+                err.println("runar-java: ir validation error: " + e.getMessage());
+                return 65;
+            }
         }
 
         if (parsed.emitIr) {
@@ -445,7 +478,7 @@ public final class Cli {
     private int writeArtifact(AnfProgram anf, String parentClass, String path, boolean noSourceMap) {
         PassLocation.clear();
         try {
-            StackProgram stack = StackLower.run(anf);
+            StackProgram stack = lowerChecked(anf);
             StackProgram optimised = Peephole.run(stack);
             Emit.EmitResultFull emit = Emit.runResultFull(optimised);
 
@@ -758,10 +791,17 @@ public final class Cli {
         return anf;
     }
 
+    /** StackLower.run, then F-0164 S1 when the program came from {@code --ir}. */
+    private StackProgram lowerChecked(AnfProgram anf) {
+        StackProgram stack = StackLower.run(anf);
+        if (irInput) IrRefScope.checkUniquePropertyNames(anf.properties());
+        return stack;
+    }
+
     private int emitHex(AnfProgram anf) {
         PassLocation.clear();
         try {
-            StackProgram stack = StackLower.run(anf);
+            StackProgram stack = lowerChecked(anf);
             StackProgram optimised = Peephole.run(stack);
             String hex = Emit.run(optimised);
             out.println(hex);

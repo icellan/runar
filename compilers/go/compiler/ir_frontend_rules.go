@@ -96,9 +96,14 @@ func checkIRFrontendRules(program *ir.ANFProgram) error {
 	// (SINGLE, or the hidden spent-outpoint field); checked last among the IR
 	// frontend rules so every earlier, more specific diagnostic keeps precedence.
 	if parentClass == "StatefulSmartContract" {
-		return checkIRContinuationBinding(program)
+		if err := checkIRContinuationBinding(program); err != nil {
+			return err
+		}
 	}
-	return nil
+	// F-0164: unique property names, and every operand names an earlier
+	// binding on its path (ir/ref_scope.go). Last, so every earlier IR rule
+	// keeps its own diagnostic.
+	return ir.AssertIRRefScope(program)
 }
 
 // N-087: the source validator's parentClass rules, which --ir never ran. A

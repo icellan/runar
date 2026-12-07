@@ -1,0 +1,130 @@
+//! F-0164 (part A): `--ir` operands must name an earlier binding on their
+//! path, and property names must be unique.
+//!
+//! Port of packages/runar-compiler/src/ir/ir-ref-scope.ts (shared rule and
+//! diagnostics, 7 tiers); read its header for the full spec. In short: S1 no
+//! two properties share a name; S2 every operand ref (stack lowering's
+//! collectRefs minus `load_param.name` and the `method_call` object, which
+//! lowering drops only when a slot of that name exists; an empty `add_output`
+//! preimage is exempt) names a binding made EARLIER in the same block or an
+//! enclosing one, an enclosing loop's iterVar, or a parameter (always in
+//! scope; F-0164 R2 stays OPEN, see ir-ref-scope.ts). Arm and loop-body
+//! bindings do not escape. Run by main.zig compileFromIR right after
+//! parseANFProgram (whose last rule is D25), before every output mode, and by
+//! compiler_api.zig on the source path after its D25 check; not inside the
+//! parser, whose unit tests parse semantically incomplete fragments. The
+//! message is left on the required_fields diagnostic channel that main.zig
+//! prints.
+
+const std = @import("std");
+const types = @import("types.zig");
+const required_fields = @import("required_fields.zig");
+
+const Allocator = std.mem.Allocator;
+pub const Error = error{ RefScopeViolation, OutOfMemory };
+
+const Scope = std.StringHashMapUnmanaged(void);
+
+fn methodBindings(m: types.ANFMethod) []const types.ANFBinding {
+    return if (m.body.len > 0) m.body else m.bindings;
+}
+
+fn undefinedRef(method: []const u8, binding: []const u8, ref: []const u8) Error {
+    required_fields.setDiag(
+        "IR validation: method '{s}': binding '{s}' reads '{s}', which no earlier binding on its path defines; " ++
+            "an operand must name a binding made before it in the same or an enclosing block (a parameter is read through load_param)",
+        .{ method, binding, ref },
+    );
+    return error.RefScopeViolation;
+}
+
+fn need(scope: *const Scope, method: []const u8, binding: []const u8, ref: []const u8) Error!void {
+    if (!scope.contains(ref)) return undefinedRef(method, binding, ref);
+}
+
+fn needAll(scope: *const Scope, method: []const u8, binding: []const u8, refs: []const []const u8) Error!void {
+    for (refs) |r| try need(scope, method, binding, r);
+}
+
+fn checkOperands(scope: *const Scope, method: []const u8, b: types.ANFBinding) Error!void {
+    const n = b.name;
+    switch (b.value) {
+        .load_const => |lc| switch (lc.value) {
+            .string => |s| if (std.mem.startsWith(u8, s, "@ref:")) try need(scope, method, n, s[5..]),
+            else => {},
+        },
+        .add_output => |ao| {
+            try need(scope, method, n, ao.satoshis);
+            try needAll(scope, method, n, ao.state_values);
+            if (ao.preimage.len > 0) try need(scope, method, n, ao.preimage);
+        },
+        .add_raw_output => |ar| {
+            try need(scope, method, n, ar.satoshis);
+            try need(scope, method, n, ar.script_bytes);
+        },
+        .add_data_output => |ad| {
+            try need(scope, method, n, ad.satoshis);
+            try need(scope, method, n, ad.script_bytes);
+        },
+        .bin_op => |bo| {
+            try need(scope, method, n, bo.left);
+            try need(scope, method, n, bo.right);
+        },
+        .unary_op => |uo| try need(scope, method, n, uo.operand),
+        .call => |c| try needAll(scope, method, n, c.args),
+        .method_call => |mc| try needAll(scope, method, n, mc.args),
+        .@"if" => |iv| try need(scope, method, n, iv.cond),
+        .assert => |a| try need(scope, method, n, a.value),
+        .update_prop => |up| try need(scope, method, n, up.value),
+        .check_preimage => |cp| try need(scope, method, n, cp.preimage),
+        .deserialize_state => |ds| try need(scope, method, n, ds.preimage),
+        .array_literal => |al| try needAll(scope, method, n, al.elements),
+        else => {},
+    }
+}
+
+fn checkBlock(a: Allocator, bindings: []const types.ANFBinding, outer: *const Scope, method: []const u8) Error!void {
+    var scope = try outer.clone(a);
+    for (bindings) |b| {
+        try checkOperands(&scope, method, b);
+        switch (b.value) {
+            .@"if" => |iv| {
+                try checkBlock(a, iv.then, &scope, method);
+                try checkBlock(a, iv.@"else", &scope, method);
+            },
+            .loop => |lp| {
+                var inner = try scope.clone(a);
+                try inner.put(a, lp.iter_var, {});
+                try checkBlock(a, lp.body, &inner, method);
+            },
+            else => {},
+        }
+        try scope.put(a, b.name, {});
+    }
+}
+
+/// S1 then S2, methods in program order; the first refusal wins.
+pub fn check(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var seen: Scope = .empty;
+    for (properties) |p| {
+        const gop = try seen.getOrPut(a, p.name);
+        if (gop.found_existing) {
+            required_fields.setDiag(
+                "IR validation: property '{s}' is declared more than once; " ++
+                    "properties are resolved by name, so one declaration would stand in for the other",
+                .{p.name},
+            );
+            return error.RefScopeViolation;
+        }
+    }
+    for (methods) |m| {
+        const body = methodBindings(m);
+        var seed: Scope = .empty;
+        for (m.params) |p| try seed.put(a, p.name, {});
+        try checkBlock(a, body, &seed, m.name);
+    }
+}

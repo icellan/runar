@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from .required_fields import assert_required_ir_fields
+from .ref_scope import assert_ir_ref_scope
 from .stateful_scaffold import continuation_binding_error, stateful_scaffold_error
 from .continuation_rules import dropped_continuation_error
 from .synthetic_array_chain import assert_synthetic_array_chains
@@ -263,6 +264,11 @@ def _validate_decoded(program: ANFProgram) -> None:
         d25_error = continuation_binding_error(program)
         if d25_error:
             raise ValueError(d25_error)
+
+    # F-0164 S2: every operand names an earlier binding on its path
+    # (ir/ref_scope.py). Last, so every earlier IR rule keeps its own
+    # diagnostic. S1 runs after stack lowering (compiler.py).
+    assert_ir_ref_scope(program)
 
 
 def _assert_no_reserved_ir_names(program: ANFProgram) -> None:
