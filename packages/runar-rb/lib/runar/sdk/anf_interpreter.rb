@@ -807,8 +807,20 @@ module Runar
           # included.
           (value['elements'] || []).map { |ref| env[ref] }
 
+        # F-0161 (TS F-145): an opaque asm span. With out_arity 0 it produces
+        # no value (a check, like a lenient-mode assert); with out_arity >= 1
+        # its result cannot be computed off-chain, so it is refused.
+        when 'raw_script'
+          return nil if value['out_arity'] == 0
+
+          raise "ANF interpreter does not model the ANF binding kind 'raw_script' (binding '#{binding_name}', " \
+                "out_arity #{value['out_arity']}). Its result cannot be computed off-chain."
+
+        # F-0161 (TS F-145): FAIL CLOSED. This returned nil, which let an ANF
+        # kind this interpreter does not model flow silently into state.
         else
-          nil
+          raise "ANF interpreter does not model the ANF binding kind '#{kind}' " \
+                "(binding '#{binding_name}'). Its result cannot be computed off-chain."
         end
       end
       # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
@@ -862,7 +874,9 @@ module Runar
         # simulator matches the on-chain semantics byte-for-byte.
         when '&', '|', '^' then scriptnum_bitwise(op, l, r)
         when '<<', '>>'    then scriptnum_shift(op, l, r)
-        else 0
+        # F-0161 (TS F-145): fail closed instead of inventing 0.
+        else
+          raise "ANF interpreter does not model the binary operator '#{op}' on numeric operands"
         end
       end
       # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength
@@ -955,7 +969,9 @@ module Runar
         # bytes, not native Ruby ~val (e.g. ~5 is -122 on-chain, not -6; ~0 is
         # 0 because 0 encodes to the empty byte string).
         when '~'      then scriptnum_invert(val)
-        else val
+        # F-0161 (TS F-145): fail closed instead of passing the operand through.
+        else
+          raise "ANF interpreter does not model the unary operator '#{op}' on numeric operands"
         end
       end
 
@@ -965,7 +981,10 @@ module Runar
       # @param operand [Object]
       # @return [Object]
       def eval_bytes_unary_op(op, operand)
-        return operand unless op == '~'
+        # F-0161 (TS F-145): fail closed instead of passing the operand through.
+        unless op == '~'
+          raise "ANF interpreter does not model the unary operator '#{op}' on ByteString operands"
+        end
 
         hex_str = (operand || '').to_s
         [hex_str].pack('H*').bytes.map { |b| (~b) & 0xff }.pack('C*').unpack1('H*')
@@ -1263,12 +1282,32 @@ module Runar
         when 'computeStateOutput', 'buildChangeOutput', 'buildDataOutput', 'buildRawOutput', 'super'
           nil
 
-        # An unmodelled builtin (e.g. the Go-scoped BabyBear family, used only
-        # inside asserts) yields nil, as in the Go and Rust interpreters. A nil
-        # that reaches a state field produces a continuation the covenant
-        # refuses, so the call fails closed at broadcast.
+        # Baby Bear (p = 2^31 - 2^27 + 1), as the TS reference models it:
+        # StateCovenant.advanceState needs it to derive its continuation state.
+        # JS bigint `%` truncates toward zero, hence truncate_mod.
+        when 'bbFieldMul'
+          truncate_mod(to_int(args[0]) * to_int(args[1]), 2_013_265_921)
+
+        # Port of the TS reference's merkleRootSha256(leaf, proof, index, depth):
+        # fold `depth` 32-byte siblings from +proof+, bit i of +index+ choosing
+        # which side the sibling goes on.
+        when 'merkleRootSha256'
+          current = (args[0] || '').to_s
+          proof   = (args[1] || '').to_s
+          index   = to_int(args[2])
+          to_int(args[3]).times do |i|
+            sibling = proof[i * 64, 64] || ''
+            current = hash_fn('sha256', ((index >> i) & 1) == 1 ? sibling + current : current + sibling)
+          end
+          current
+
+        # F-0161 (TS A-3 / F-145): FAIL CLOSED. This returned nil, so a state
+        # field or data output derived from an unmodelled builtin (EC, NIST
+        # P-256/P-384, SLH-DSA, WOTS, Rabin, BLAKE3, ...) was silently wrong.
         else
-          nil
+          raise "ANF interpreter does not model the builtin '#{func}'. Its result cannot be " \
+                'computed off-chain, so any state field or data output derived from it would ' \
+                'be silently wrong.'
         end
       end
       # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
@@ -1296,13 +1335,16 @@ module Runar
       # @param anf          [Hash, nil]
       # @return [Object]
       def eval_method_call(_obj, method_name, args, caller_env = nil, state_delta = nil, data_outputs = [], raw_outputs = [], ordered_outputs = [], anf = nil)
-        return nil unless anf && method_name
-
-        private_method = Array(anf['methods']).find do |m|
+        private_method = anf && method_name && Array(anf['methods']).find do |m|
           m['name'] == method_name && !m['isPublic']
         end
 
-        return nil unless private_method
+        # F-0161 (TS F-145): fail closed. No private method of that name exists
+        # in the ANF, so its return value and any state it would mutate are unknown.
+        unless private_method
+          raise "ANF interpreter cannot resolve method_call '#{method_name}': " \
+                'no private method of that name in the ANF IR'
+        end
 
         # Build a new env seeded with property values from the caller.
         new_env = {}
@@ -1589,7 +1631,9 @@ module Runar
           elsif v.match?(/\A-?\d+\z/)
             v.to_i
           else
-            0
+            # F-0161: a non-numeric string read as a number used to become 0,
+            # a value the script never computes. Refuse it.
+            raise "ANF interpreter: #{v.inspect} is not a number and cannot be read as one"
           end
         else
           0

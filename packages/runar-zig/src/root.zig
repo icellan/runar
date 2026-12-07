@@ -320,6 +320,7 @@ test {
     _ = @import("sdk_d12_prepare_state_test.zig");
     _ = @import("sdk_d12_pq_pubkey_length_test.zig");
     _ = @import("sdk_anf_interpreter_d12_test.zig");
+    _ = @import("sdk_anf_interpreter_f0161_test.zig");
     _ = @import("sdk_n227_zero_mutable_field_fee_floor_test.zig");
     _ = @import("sdk_n038_sighash_single_call_test.zig");
     _ = @import("sdk_d25_twin_input_test.zig");

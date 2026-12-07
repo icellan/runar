@@ -140,7 +140,18 @@ impl Val {
         match self {
             Val::Int(n) => *n,
             Val::Bool(b) => if *b { 1 } else { 0 },
-            Val::Bytes(_) => 0,
+            // F-0161 (N1): a ByteString read as a number. A digit-only string
+            // (optionally `n`-suffixed) is read as decimal, as the TS and Ruby
+            // interpreters read it; anything else used to become 0, a value
+            // the script never computes. It is flagged here and refused by
+            // `eval_bindings` through the usual refusal channel.
+            Val::Bytes(s) => match parse_decimal_bytes(s) {
+                Some(n) => n,
+                None => {
+                    NON_NUMERIC_READ.with(|f| f.set(true));
+                    0
+                }
+            },
             // Unreached: every numeric consumer refuses a `Wide` first (N-163).
             Val::Wide(_) => 0,
             Val::Array(_) | Val::Undefined => 0,
@@ -177,6 +188,26 @@ impl Val {
             _ => false,
         }
     }
+}
+
+thread_local! {
+    /// F-0161 (N1): set by `Val::to_i64` when a ByteString that is not a
+    /// decimal number is read as a number. `to_i64` has dozens of callers and
+    /// no error channel, so it records the refusal here; `eval_bindings`
+    /// turns it into an `Err` after the binding that read it. Cleared at the
+    /// start of every `run_method` and whenever it is reported.
+    static NON_NUMERIC_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `Some(n)` for `-?[0-9]+n?` within i64 (the TS / Ruby reading of a numeric
+/// string), `None` otherwise.
+fn parse_decimal_bytes(s: &str) -> Option<i64> {
+    let t = s.strip_suffix('n').unwrap_or(s);
+    let digits = t.strip_prefix('-').unwrap_or(t);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    t.parse::<i64>().ok()
 }
 
 /// Parse a serde_json::Value into a Val.
@@ -922,6 +953,9 @@ fn run_method(
         }
     };
 
+    // F-0161 (N1): no stale non-numeric-read flag from an earlier call.
+    NON_NUMERIC_READ.with(|f| f.set(false));
+
     let mut env: HashMap<String, Val> = HashMap::new();
 
     // Load properties: mutable fields from current_state, non-initialized fields
@@ -1024,6 +1058,7 @@ fn run_method(
         effective_strict,
         &mut script_bytes,
         script_code,
+        true,
     )?;
 
     // Merge delta into current_state
@@ -1049,8 +1084,28 @@ fn eval_bindings(
     strict: Option<&StrictCtx>,
     script_bytes: &mut HashMap<String, Vec<u8>>,
     script_code: Option<&TxFields>,
+    // F-0161 (B1): true for a method's own body (public or private), false for
+    // an `if` arm or a `loop` body.
+    method_body: bool,
 ) -> Result<(), AssertionFailureError> {
-    for binding in bindings {
+    for (idx, binding) in bindings.iter().enumerate() {
+        // F-0161 (B1): `verifyRabinSig` is not modelled. It is answered (with
+        // `Undefined`) only where that answer cannot reach anything but an
+        // on-chain assert: see `rabin_result_is_assert_only`. Everywhere else
+        // it is refused like any other unmodelled builtin.
+        if binding.value.get("kind").and_then(|k| k.as_str()) == Some("call")
+            && binding.value.get("func").and_then(|f| f.as_str()) == Some("verifyRabinSig")
+            && !(method_body && rabin_result_is_assert_only(bindings, idx))
+        {
+            return Err(not_modelled(
+                strict,
+                &binding.name,
+                "the builtin 'verifyRabinSig'. Its result cannot be computed off-chain, so any state \
+                 field, output or branch derived from it would be silently wrong; it is answered only \
+                 when its result feeds nothing but an assert"
+                    .to_string(),
+            ));
+        }
         let val = eval_value(
             &binding.value,
             env,
@@ -1064,9 +1119,55 @@ fn eval_bindings(
             script_bytes,
             script_code,
         )?;
+        // F-0161 (N1): this binding read a non-numeric ByteString as a number.
+        if NON_NUMERIC_READ.with(|f| f.replace(false)) {
+            return Err(AssertionFailureError {
+                method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
+                binding_name: format!(
+                    "{} (ANF interpreter: a ByteString that is not a number was read as one; it is not a number \
+                     and cannot be read as one)",
+                    binding.name
+                ),
+            });
+        }
         env.insert(binding.name.clone(), val);
     }
     Ok(())
+}
+
+/// F-0161 (B1): true when the `verifyRabinSig` call at `bindings[idx]` has no
+/// consumer other than `assert` nodes whose predicate IS that binding. Any
+/// other reference anywhere in the method body (an `update_prop`, an `if`
+/// condition, `&&`, `!`, an `@ref:` alias, an output, nested bodies, a later
+/// binding of the same name) or being the body's last binding (its value is
+/// the method's result) makes it false, so the call is refused.
+fn rabin_result_is_assert_only(bindings: &[ANFBinding], idx: usize) -> bool {
+    if idx + 1 == bindings.len() {
+        return false;
+    }
+    let name = bindings[idx].name.as_str();
+    bindings.iter().enumerate().all(|(i, b)| {
+        if i == idx {
+            return true;
+        }
+        let direct_assert = b.value.get("kind").and_then(|k| k.as_str()) == Some("assert")
+            && b.value.get("value").and_then(|v| v.as_str()) == Some(name);
+        if direct_assert {
+            return b.name != name;
+        }
+        b.name != name && !json_mentions(&b.value, name)
+    })
+}
+
+/// Any string in `v` (other than a `kind` tag) equal to `name` or to
+/// `@ref:<name>`, at any depth.
+fn json_mentions(v: &serde_json::Value, name: &str) -> bool {
+    match v {
+        serde_json::Value::String(s) => s == name || s.strip_prefix("@ref:") == Some(name),
+        serde_json::Value::Array(items) => items.iter().any(|x| json_mentions(x, name)),
+        serde_json::Value::Object(map) => map.iter().any(|(k, x)| k != "kind" && json_mentions(x, name)),
+        _ => false,
+    }
 }
 
 fn eval_value(
@@ -1082,9 +1183,11 @@ fn eval_value(
     script_bytes: &mut HashMap<String, Vec<u8>>,
     script_code: Option<&TxFields>,
 ) -> Result<Val, AssertionFailureError> {
+    // F-0161 (TS F-145): a binding with no kind is not modelled either; it
+    // used to evaluate to `Undefined` and reach state as 0.
     let kind = match value.get("kind").and_then(|k| k.as_str()) {
         Some(k) => k,
-        None => return Ok(Val::Undefined),
+        None => return Err(not_modelled(strict, binding_name, "the ANF binding kind ''".to_string())),
     };
 
     let result = match kind {
@@ -1122,6 +1225,11 @@ fn eval_value(
             let right = env.get(&right_name).cloned().unwrap_or(Val::Undefined);
             if left.is_wide() || right.is_wide() {
                 return Err(wide_refusal(strict, binding_name));
+            }
+            // F-0161 (TS F-145): an operator `eval_bin_op` does not model is
+            // refused, naming it, instead of evaluating to `Int(0)`.
+            if let Some(what) = bin_op_not_modelled(&op, &left, &right, result_type) {
+                return Err(not_modelled(strict, binding_name, what));
             }
 
             // Numeric byte-array ops (& | ^ << >>) thread the operands' real
@@ -1207,10 +1315,21 @@ fn eval_value(
         "unary_op" => {
             let op = str_field(value, "op");
             let operand_name = str_field(value, "operand");
-            let result_type = value.get("resultType").and_then(|v| v.as_str()).unwrap_or("");
+            // F-0161 (B2): every compiler emits `result_type`; `resultType` is
+            // kept only as a fallback.
+            let result_type = value
+                .get("result_type")
+                .or_else(|| value.get("resultType"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let operand = env.get(&operand_name).cloned().unwrap_or(Val::Undefined);
             if operand.is_wide() {
                 return Err(wide_refusal(strict, binding_name));
+            }
+            // F-0161 (TS F-145): an operator `eval_unary_op` does not model is
+            // refused, naming it, instead of passing the operand through.
+            if let Some(what) = unary_op_not_modelled(&op, result_type, operand.is_bytes()) {
+                return Err(not_modelled(strict, binding_name, what));
             }
             // OP_INVERT threads the operand's real stack bytes so `~(2<<8)`
             // inverts the non-minimal [0x00] the shift left (-> -127), not the
@@ -1339,6 +1458,21 @@ fn eval_value(
                     binding_name: binding_name.to_string(),
                 });
             }
+            // F-0161 (TS A-3 / F-145): FAIL CLOSED on a builtin `eval_call`
+            // does not model. It used to evaluate to `Undefined`, so a state
+            // field or data output derived from it (EC, NIST P-256/P-384,
+            // SLH-DSA, WOTS, Rabin, BLAKE3, ...) was silently 0.
+            if !builtin_is_modelled(&func) {
+                return Err(not_modelled(
+                    strict,
+                    binding_name,
+                    format!(
+                        "the builtin '{}'. Its result cannot be computed off-chain, so any state \
+                         field or data output derived from it would be silently wrong",
+                        func
+                    ),
+                ));
+            }
             let real_crypto = strict.and_then(|c| c.real_crypto.as_ref());
             // N-197: OP_CHECKSIG ABORTS on a malformed signature or public-key
             // encoding; it does not push false. Answering false let
@@ -1425,7 +1559,7 @@ fn eval_value(
                 // byte-array-op results get a fresh side map (mirrors the TS
                 // reference, which calls evalBindings with a default `{}`).
                 let mut child_script_bytes: HashMap<String, Vec<u8>> = HashMap::new();
-                eval_bindings(&method.body, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, &mut child_script_bytes, script_code)?;
+                eval_bindings(&method.body, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, &mut child_script_bytes, script_code, true)?;
                 // Copy property updates back to caller env
                 for prop in &anf.properties {
                     if let Some(v) = child_env.get(&prop.name) {
@@ -1439,7 +1573,16 @@ fn eval_value(
                     Val::Undefined
                 }
             } else {
-                Val::Undefined
+                // F-0161 (TS F-145): fail closed. No private method of that
+                // name exists in the ANF, so its return value and any state it
+                // would mutate are unknown.
+                return Err(AssertionFailureError {
+                    method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
+                    binding_name: format!(
+                        "{} (ANF interpreter cannot resolve method_call '{}': no private method of that name in the ANF IR)",
+                        binding_name, method_name
+                    ),
+                });
             }
         }
 
@@ -1453,7 +1596,7 @@ fn eval_value(
                     .collect();
                 // Create child env for the branch
                 let mut child_env = env.clone();
-                eval_bindings(&bindings, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, script_bytes, script_code)?;
+                eval_bindings(&bindings, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, script_bytes, script_code, false)?;
                 // Copy new bindings back
                 for (k, v) in &child_env {
                     env.insert(k.clone(), v.clone());
@@ -1488,7 +1631,7 @@ fn eval_value(
                 for i in 0..count {
                     env.insert(iter_var.clone(), Val::Int(start + i * step));
                     let mut loop_env = env.clone();
-                    eval_bindings(&bindings, &mut loop_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, script_bytes, script_code)?;
+                    eval_bindings(&bindings, &mut loop_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, script_bytes, script_code, false)?;
                     // Copy loop bindings back
                     for (k, v) in &loop_env {
                         env.insert(k.clone(), v.clone());
@@ -1661,10 +1804,111 @@ fn eval_value(
                 .collect(),
         ),
 
-        _ => Val::Undefined,
+        // F-0161 (TS F-145): an opaque asm span. With out_arity 0 it produces
+        // no value (a check, like a lenient-mode assert); with out_arity >= 1
+        // its result cannot be computed off-chain, so it is refused.
+        "raw_script" => {
+            let out_arity = &value["out_arity"];
+            if out_arity.as_u64() == Some(0) {
+                Val::Undefined
+            } else {
+                return Err(not_modelled(
+                    strict,
+                    binding_name,
+                    format!(
+                        "the ANF binding kind 'raw_script' (out_arity {}). Its result cannot be computed off-chain",
+                        out_arity
+                    ),
+                ));
+            }
+        }
+
+        // F-0161 (TS F-145): FAIL CLOSED. This returned `Undefined`, which let
+        // an ANF kind this interpreter does not model flow into state as 0.
+        other => {
+            return Err(not_modelled(
+                strict,
+                binding_name,
+                format!("the ANF binding kind '{}'. Its result cannot be computed off-chain", other),
+            ));
+        }
     };
 
     Ok(result)
+}
+
+/// F-0161: the refusal for a construct this interpreter does not model. It
+/// takes the same channel as every other refusal here (N-163's
+/// `wide_refusal`, the F-134 aborts): an `AssertionFailureError` carrying the
+/// reason in its binding name, which lenient callers receive as an `Err`.
+fn not_modelled(strict: Option<&StrictCtx>, binding_name: &str, what: String) -> AssertionFailureError {
+    AssertionFailureError {
+        method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
+        binding_name: format!("{} (ANF interpreter does not model {})", binding_name, what),
+    }
+}
+
+/// F-0161: `Some(reason)` when `eval_bin_op` has no arm for `op` on these
+/// operands. Must list exactly the operators `eval_bin_op` handles.
+fn bin_op_not_modelled(op: &str, left: &Val, right: &Val, result_type: &str) -> Option<String> {
+    if result_type == "bytes" || (left.is_bytes() && right.is_bytes()) {
+        if matches!(op, "+" | "==" | "===" | "!=" | "!==" | "&" | "|" | "^") {
+            return None;
+        }
+        return Some(format!("the binary operator '{}' on ByteString operands", op));
+    }
+    if matches!(
+        op,
+        "+" | "-" | "*" | "/" | "%" | "==" | "===" | "!=" | "!==" | "<" | "<=" | ">" | ">="
+            | "&&" | "||" | "&" | "|" | "^" | "<<" | ">>"
+    ) {
+        return None;
+    }
+    Some(format!("the binary operator '{}' on numeric operands", op))
+}
+
+/// F-0161: `Some(reason)` when `eval_unary_op` has no arm for `op`. Must list
+/// exactly the operators `eval_unary_op` handles.
+///
+/// A ByteString operand selects bytes mode too (F-0161 B2): only `~` is
+/// modelled on one.
+fn unary_op_not_modelled(op: &str, result_type: &str, operand_is_bytes: bool) -> Option<String> {
+    if result_type == "bytes" || operand_is_bytes {
+        return if op == "~" { None } else { Some(format!("the unary operator '{}' on ByteString operands", op)) };
+    }
+    if matches!(op, "-" | "!" | "~") {
+        None
+    } else {
+        Some(format!("the unary operator '{}' on numeric operands", op))
+    }
+}
+
+/// F-0161: the builtins `eval_call` has an arm for, plus the compiler
+/// scaffolding pseudo-functions (`computeStateOutput`, `buildChangeOutput`,
+/// `super`) whose `Undefined` is the correct off-chain answer (the TS A-3
+/// carve-out). `sha256Compress` / `sha256Finalize` are handled before
+/// `eval_call` is reached. Must stay in step with `eval_call`.
+fn builtin_is_modelled(func: &str) -> bool {
+    matches!(
+        func,
+        "checkSig" | "checkMultiSig" | "checkPreimage"
+            | "sha256" | "hash256" | "hash160" | "ripemd160"
+            | "assert"
+            | "num2bin" | "int2str" | "bin2num" | "cat" | "substr" | "reverseBytes" | "len"
+            | "left" | "right" | "split"
+            | "abs" | "min" | "max" | "within" | "safediv" | "safemod" | "clamp" | "sign"
+            | "pow" | "sqrt" | "gcd" | "divmod" | "log2" | "bool" | "mulDiv" | "percentOf"
+            | "bbFieldMul" | "merkleRootSha256"
+            | "extractLocktime" | "extractAmount" | "extractScriptCode" | "extractVersion"
+            | "extractSequence" | "extractSigHashType" | "extractOutputHash" | "extractOutputs"
+            | "extractHashPrevouts" | "extractHashSequence" | "extractOutpoint"
+            | "computeStateOutput" | "buildChangeOutput" | "super"
+            // NOT modelled (TS refuses it, A-3). `eval_bindings` refuses it
+            // unless its result feeds nothing but an assert (F-0161 B1), the
+            // shape N-163 pins (tests/n163_wide_bigint_fail_closed.rs,
+            // BlackjackBet); only then does it reach here and answer `Undefined`.
+            | "verifyRabinSig"
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1929,7 +2173,9 @@ fn eval_bin_op(op: &str, left: &Val, right: &Val, result_type: &str) -> Result<V
         // mismatch / negative shift) aborts the spend, like the opcode.
         "&" | "|" | "^" => return script_num_bitwise(op, l, r).map(Val::Int),
         "<<" | ">>" => return script_num_shift(op, l, r).map(Val::Int),
-        _ => Val::Int(0),
+        // F-0161: not modelled; refuse rather than invent 0 (the binding site
+        // names the operator via `bin_op_not_modelled` first).
+        _ => return Err(()),
     })
 }
 
@@ -2464,6 +2710,39 @@ fn eval_call(
             (None, None) => Val::Bytes("00".repeat(36)),
         },
 
+        // Baby Bear (p = 2^31 - 2^27 + 1), as the TS reference models it:
+        // StateCovenant.advanceState needs it to derive its continuation
+        // state. i128 so the product cannot wrap; `%` truncates like JS bigint.
+        "bbFieldMul" => {
+            let a = args.first().map(|v| v.to_i64()).unwrap_or(0) as i128;
+            let b = args.get(1).map(|v| v.to_i64()).unwrap_or(0) as i128;
+            Val::Int(((a * b) % 2_013_265_921) as i64)
+        }
+        // Port of the TS reference's merkleRootSha256(leaf, proof, index,
+        // depth): fold `depth` 32-byte siblings from `proof`, bit i of `index`
+        // choosing which side the sibling goes on.
+        "merkleRootSha256" => {
+            let mut current = args.first().map(|v| v.as_hex()).unwrap_or_default();
+            let proof = args.get(1).map(|v| v.as_hex()).unwrap_or_default();
+            let index = args.get(2).map(|v| v.to_i64()).unwrap_or(0);
+            let depth = args.get(3).map(|v| v.to_i64()).unwrap_or(0);
+            for i in 0..depth.max(0) {
+                let start = ((i as usize) * 64).min(proof.len());
+                let end = ((i as usize + 1) * 64).min(proof.len());
+                let sibling = &proof[start..end];
+                let bit = if i < 64 { (index >> i) & 1 } else { if index < 0 { 1 } else { 0 } };
+                let preimage = if bit == 1 { format!("{}{}", sibling, current) } else { format!("{}{}", current, sibling) };
+                current = hash_fn_sha256(&preimage).as_hex();
+            }
+            Val::Bytes(current)
+        }
+
+        // Compiler scaffolding pseudo-functions (TS A-3 carve-out): the SDK
+        // rebuilds these outputs itself, so `Undefined` is the correct answer.
+        "computeStateOutput" | "buildChangeOutput" | "super" => Val::Undefined,
+
+        // Unreached: the binding site refuses any builtin
+        // `builtin_is_modelled` does not list (F-0161).
         _ => Val::Undefined,
     }
 }

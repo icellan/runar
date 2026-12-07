@@ -157,6 +157,10 @@ pub const ANFNode = union(enum) {
     array_literal: struct {
         elements: []const []const u8 = &.{},
     },
+    /// F-0161: an opaque `asm` span. Only `out_arity` matters off-chain: 0 is
+    /// a check that produces no value; anything else (or a malformed arity,
+    /// null) has a result this interpreter cannot compute.
+    raw_script: struct { out_arity: ?i64 = null },
     unknown: void,
 };
 
@@ -194,6 +198,13 @@ pub const StrictError = error{
     /// does not verify (N-198), and where `OP_CHECKMULTISIG` aborts or a node
     /// applies NULLFAIL to a failing multisig (N-259).
     ScriptNumberError,
+    /// F-0161 (TS F-145): the ANF reached a construct this interpreter does
+    /// not model -- an unknown ANF kind (or `raw_script` with out_arity >= 1),
+    /// an unknown builtin, an unknown binary / unary operator, or a
+    /// `method_call` naming no private method. It used to evaluate to a
+    /// fabricated value (none / 0 / "" / the operand / 32 zero bytes), so a
+    /// state field or output derived from it was silently wrong.
+    NotModelled,
 };
 
 /// Context for strict-mode evaluation. Carries the public method name being
@@ -725,7 +736,9 @@ fn runMethod(
     // Arena-backed — freed with everything else at arena.deinit.
     var script_bytes_map = std.StringHashMap([]const u8).init(arena_alloc);
     const eval_ctx: EvalCtx = .{ .strict = strict_ctx_ptr, .mock_env = mock_env, .script_bytes = &script_bytes_map, .ordered_outputs = &ordered_outputs_arena };
-    evalBindings(arena_alloc, meth.body, &env, &state_delta, &data_outputs_arena, &raw_outputs_arena, anf, eval_ctx) catch |err| {
+    // F-0161 (N1): no stale non-numeric-read flag from an earlier call.
+    non_numeric_read = false;
+    evalBindings(arena_alloc, meth.body, &env, &state_delta, &data_outputs_arena, &raw_outputs_arena, anf, eval_ctx, true) catch |err| {
         // On strict-mode AssertionFailure, populate the caller-supplied
         // out_failure_info (if any) so the driver can emit a structured
         // {error, methodName, bindingName} envelope on the wire. Both names
@@ -857,7 +870,10 @@ fn evalBindings(
     raw_outputs: *std.ArrayList(DataOutputEntry),
     anf: *const ANFProgram,
     eval_ctx: EvalCtx,
-) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError }!void {
+    // F-0161 (B1): true for a method's own body (public or private), false for
+    // an `if` arm or a `loop` body.
+    method_body: bool,
+) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled }!void {
     // F-164 (round 2): computed ONCE per bindings slice (cheap — bails out
     // at the first mismatched binding for every non-prologue slice,
     // including every nested if/loop body). See detectAutoInjectedPrologue.
@@ -867,9 +883,83 @@ fn evalBindings(
             ctx.last_binding_name = binding.name;
             ctx.mock_this_prologue_assert = is_prologue and ctx.real_crypto == null and (idx == 2 or idx == 7);
         }
+        // F-0161 (B1): `verifyRabinSig` is not modelled. It is answered (none)
+        // only where that answer can reach nothing but an on-chain assert (see
+        // rabinResultIsAssertOnly); everywhere else it is refused.
+        if (binding.value == .call and std.mem.eql(u8, binding.value.call.func, "verifyRabinSig") and
+            !(method_body and rabinResultIsAssertOnly(bindings, idx)))
+        {
+            return error.NotModelled;
+        }
         const val = try evalNode(allocator, binding.value, binding.name, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx);
+        // F-0161 (N1): this binding read a non-numeric ByteString as a number.
+        if (non_numeric_read) {
+            non_numeric_read = false;
+            return error.NotModelled;
+        }
         try env.put(binding.name, val);
     }
+}
+
+/// F-0161 (B1): true when the `verifyRabinSig` call at `bindings[idx]` has no
+/// consumer other than `assert` nodes whose predicate IS that binding. Any other
+/// reference in the method body (an `update_prop`, an `if` condition, `&&`,
+/// `!`, an `@ref:` alias, an output, nested bodies, a later binding of the same
+/// name) or being the body's last binding (its value is the method's result)
+/// makes it false, so the call is refused.
+fn rabinResultIsAssertOnly(bindings: []const ANFBinding, idx: usize) bool {
+    if (idx + 1 == bindings.len) return false;
+    const name = bindings[idx].name;
+    for (bindings, 0..) |b, i| {
+        if (i == idx) continue;
+        if (std.mem.eql(u8, b.name, name)) return false;
+        if (b.value == .assert_node and std.mem.eql(u8, b.value.assert_node.value, name)) continue;
+        if (nodeMentions(b.value, name)) return false;
+    }
+    return true;
+}
+
+fn refIs(ref: []const u8, name: []const u8) bool {
+    return std.mem.eql(u8, ref, name);
+}
+
+fn refsMention(refs: []const []const u8, name: []const u8) bool {
+    for (refs) |r| if (refIs(r, name)) return true;
+    return false;
+}
+
+fn bindingsMention(bs: []const ANFBinding, name: []const u8) bool {
+    for (bs) |b| {
+        if (refIs(b.name, name) or nodeMentions(b.value, name)) return true;
+    }
+    return false;
+}
+
+/// Any binding reference in `node` (at any depth) naming `name`, including an
+/// `@ref:<name>` alias. Unknown node shapes count as a mention (fail closed).
+fn nodeMentions(node: ANFNode, name: []const u8) bool {
+    return switch (node) {
+        .load_param => |n| refIs(n.name, name),
+        .load_prop => |n| refIs(n.name, name),
+        .load_const => |n| switch (n.value) {
+            .bytes => |b| std.mem.startsWith(u8, b, "@ref:") and refIs(b["@ref:".len..], name),
+            else => false,
+        },
+        .bin_op => |n| refIs(n.left, name) or refIs(n.right, name),
+        .unary_op => |n| refIs(n.operand, name),
+        .call => |n| refsMention(n.args, name),
+        .method_call => |n| refsMention(n.args, name),
+        .if_node => |n| refIs(n.cond, name) or bindingsMention(n.then_branch, name) or bindingsMention(n.else_branch, name),
+        .loop_node => |n| refIs(n.iter_var, name) or bindingsMention(n.body, name),
+        .assert_node => |n| refIs(n.value, name),
+        .update_prop => |n| refIs(n.name, name) or refIs(n.value, name),
+        .add_output => |n| refIs(n.satoshis, name) or refsMention(n.state_values, name),
+        .add_raw_output => |n| refIs(n.satoshis, name) or refIs(n.script_bytes, name),
+        .add_data_output => |n| refIs(n.satoshis, name) or refIs(n.script_bytes, name),
+        .array_literal => |n| refsMention(n.elements, name),
+        .check_preimage, .deserialize_state, .get_state_script, .raw_script => false,
+        .unknown => true,
+    };
 }
 
 fn evalNode(
@@ -885,7 +975,7 @@ fn evalNode(
     raw_outputs: *std.ArrayList(DataOutputEntry),
     anf: *const ANFProgram,
     eval_ctx: EvalCtx,
-) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError }!ANFValue {
+) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled }!ANFValue {
     const strict_ctx = eval_ctx.strict;
     switch (node) {
         .load_param => |lp| {
@@ -1007,6 +1097,9 @@ fn evalNode(
             if (std.mem.eql(u8, uo.op, "-") and toInt(operand) == std.math.minInt(i64)) {
                 return error.ScriptNumberError;
             }
+            // F-0161 (TS F-145): an operator `evalUnaryOp` does not model is
+            // refused instead of passing the operand through.
+            if (!unaryOpModelled(uo.op, uo.result_type)) return error.NotModelled;
             return evalUnaryOp(allocator, uo.op, operand, uo.result_type);
         },
         .call => |c| {
@@ -1092,7 +1185,7 @@ fn evalNode(
                     return .{ .boolean = ok };
                 }
             }
-            const result = evalCall(allocator, c.func, c.args, env, real_crypto, eval_ctx.mock_env);
+            const result = try evalCall(allocator, c.func, c.args, env, real_crypto, eval_ctx.mock_env);
             // N-198: NULLFAIL (BIP146). On a node, a NON-EMPTY signature that
             // does not verify aborts the script; only an empty one pushes
             // false. So the arm of `checkSig(a, A) || checkSig(b, B)` that must
@@ -1117,7 +1210,7 @@ fn evalNode(
         .if_node => |ifn| {
             const cond = env.get(ifn.cond) orelse anf_none;
             const branch = if (isTruthy(cond)) ifn.then_branch else ifn.else_branch;
-            try evalBindings(allocator, branch, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx);
+            try evalBindings(allocator, branch, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx, false);
             if (branch.len > 0) {
                 // ALIAS: the `if` binding adopts the taken arm's last slot.
                 const last_name = branch[branch.len - 1].name;
@@ -1131,7 +1224,7 @@ fn evalNode(
             for (0..ln.count) |i| {
                 // Iteration `i` binds `start + i*step` (issue #121).
                 try env.put(ln.iter_var, .{ .int = ln.start + @as(i64, @intCast(i)) * ln.step });
-                try evalBindings(allocator, ln.body, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx);
+                try evalBindings(allocator, ln.body, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx, false);
                 if (ln.body.len > 0) {
                     // ALIAS: the `loop` binding adopts the body's last slot.
                     const last_name = ln.body[ln.body.len - 1].name;
@@ -1274,9 +1367,15 @@ fn evalNode(
             }
             return .{ .array = elems };
         },
-        .unknown => {
-            return anf_none;
+        // F-0161 (TS F-145): with out_arity 0 an asm span is a check and
+        // produces no value; otherwise its result cannot be computed off-chain.
+        .raw_script => |rs| {
+            if (rs.out_arity) |n| if (n == 0) return anf_none;
+            return error.NotModelled;
         },
+        // F-0161 (TS F-145): FAIL CLOSED on an ANF kind this interpreter does
+        // not model (it used to evaluate to none).
+        .unknown => return error.NotModelled,
     }
 }
 
@@ -1541,7 +1640,7 @@ fn shiftBytes(allocator: std.mem.Allocator, op: u8, val: []const u8, shift: i64)
 // Binary operations
 // ---------------------------------------------------------------------------
 
-fn evalBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right: ANFValue, result_type: []const u8) error{ScriptNumberError}!ANFValue {
+fn evalBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right: ANFValue, result_type: []const u8) error{ ScriptNumberError, NotModelled }!ANFValue {
     // Bytes operations
     if (std.mem.eql(u8, result_type, "bytes") or (left == .bytes and right == .bytes)) {
         return evalBytesBinOp(allocator, op, left, right);
@@ -1583,10 +1682,11 @@ fn evalBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right
     if (std.mem.eql(u8, op, "<<")) return .{ .int = try scriptNumShift('<', l, r) };
     if (std.mem.eql(u8, op, ">>")) return .{ .int = try scriptNumShift('>', l, r) };
 
-    return .{ .int = 0 };
+    // F-0161 (TS F-145): fail closed instead of inventing 0.
+    return error.NotModelled;
 }
 
-fn evalBytesBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right: ANFValue) ANFValue {
+fn evalBytesBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right: ANFValue) error{NotModelled}!ANFValue {
     const l_str = switch (left) {
         .bytes => |b| b,
         else => "",
@@ -1607,7 +1707,16 @@ fn evalBytesBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, 
     if (std.mem.eql(u8, op, "!=") or std.mem.eql(u8, op, "!==")) {
         return .{ .boolean = !std.mem.eql(u8, l_str, r_str) };
     }
-    return .{ .bytes = "" };
+    // F-0161 (TS F-145): fail closed instead of inventing "". ByteString
+    // `& | ^` are not modelled here (nor in TS); they are refused too.
+    return error.NotModelled;
+}
+
+/// F-0161: true when `evalUnaryOp` has an arm for `op`. Must list exactly the
+/// operators `evalUnaryOp` handles (it keeps its non-error signature).
+fn unaryOpModelled(op: []const u8, result_type: []const u8) bool {
+    if (std.mem.eql(u8, result_type, "bytes")) return std.mem.eql(u8, op, "~");
+    return std.mem.eql(u8, op, "-") or std.mem.eql(u8, op, "!") or std.mem.eql(u8, op, "~");
 }
 
 // ---------------------------------------------------------------------------
@@ -1683,8 +1792,11 @@ fn mathBuiltinAborts(func: []const u8, arg_names: []const []const u8, env: *cons
 /// 0..32 here.
 fn mathBuiltinOverflowsI64(func: []const u8, arg_names: []const []const u8, env: *const std.StringHashMap(ANFValue)) bool {
     const eql = std.mem.eql;
-    const a = toInt(getArg(arg_names, 0, env));
-    const b = toInt(getArg(arg_names, 1, env));
+    // F-0161 (N1): read for every builtin, before the name is matched, so a
+    // ByteString argument of a non-numeric builtin (checkSig, sha256, ...) must
+    // not count as a numeric read. The numeric builtins re-read through toInt.
+    const a = toIntQuiet(getArg(arg_names, 0, env));
+    const b = toIntQuiet(getArg(arg_names, 1, env));
     // N-281: `abs(minInt(i64))` has no i64 representation (`-minInt(i64)`
     // overflows); `evalCall`'s `-v` would panic (Debug/ReleaseSafe) or wrap
     // (ReleaseFast) rather than return the on-chain value.
@@ -1769,7 +1881,7 @@ fn evalCall(
     env: *const std.StringHashMap(ANFValue),
     real_crypto: ?*const RealCryptoCtx,
     mock_env: ?*const MockEnv,
-) ANFValue {
+) error{NotModelled}!ANFValue {
     // Crypto — mocked unless real_crypto context is present.
     if (std.mem.eql(u8, func, "checkSig")) {
         if (real_crypto) |rc| {
@@ -1804,6 +1916,15 @@ fn evalCall(
     // On-chain-only — skip
     if (std.mem.eql(u8, func, "buildChangeOutput")) return anf_none;
     if (std.mem.eql(u8, func, "computeStateOutput")) return anf_none;
+    // Compiler scaffolding / prologue calls whose none is the right off-chain
+    // answer (the TS A-3 carve-out). These used to reach the none fallthrough
+    // at the end; F-0161 turned that into a refusal, so they are named here.
+    if (std.mem.eql(u8, func, "super")) return anf_none;
+    if (std.mem.eql(u8, func, "extractSigHashType")) return anf_none;
+    // NOT modelled (TS refuses it, A-3). evalBindings refuses it unless its
+    // result feeds nothing but an assert (F-0161 B1), the shape N-163 pins
+    // (sdk_contract.zig, BlackjackBet); only then does it reach here.
+    if (std.mem.eql(u8, func, "verifyRabinSig")) return anf_none;
 
     // Crypto — real hashes
     if (std.mem.eql(u8, func, "sha256")) return hashFn(allocator, "sha256", getArg(arg_names, 0, env));
@@ -2020,10 +2141,11 @@ fn evalCall(
         return .{ .int = modPow(a, bb_p - 2, bb_p) };
     }
 
-    // Merkle root computation
-    if (std.mem.eql(u8, func, "merkleRootSha256") or std.mem.eql(u8, func, "merkleRootHash256")) {
-        const use_double = std.mem.eql(u8, func, "merkleRootHash256");
-        return computeMerkleRoot(allocator, arg_names, env, use_double);
+    // Merkle root: modelled for merkleRootSha256 (TS parity). merkleRootHash256
+    // is not modelled (TS refuses it too) and falls through to the refusal; it
+    // used to return 32 zero bytes.
+    if (std.mem.eql(u8, func, "merkleRootSha256")) {
+        return computeMerkleRootSha256(allocator, arg_names, env);
     }
 
     // Preimage intrinsics — surface MockEnv overrides if present, else
@@ -2090,7 +2212,10 @@ fn evalCall(
         return .{ .bytes = "" };
     }
 
-    return anf_none;
+    // F-0161 (TS A-3 / F-145): FAIL CLOSED. This returned none, so a state
+    // field or output derived from an unmodelled builtin (EC, NIST
+    // P-256/P-384, SLH-DSA, WOTS, BLAKE3, ...) was silently wrong.
+    return error.NotModelled;
 }
 
 fn evalMethodCall(
@@ -2103,7 +2228,7 @@ fn evalMethodCall(
     raw_outputs: *std.ArrayList(DataOutputEntry),
     anf: *const ANFProgram,
     eval_ctx: EvalCtx,
-) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError }!ANFValue {
+) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled }!ANFValue {
     // Find the private method
     for (anf.methods) |*m| {
         if (!m.is_public and std.mem.eql(u8, m.name, method_name)) {
@@ -2149,7 +2274,7 @@ fn evalMethodCall(
                 // the same interleaved source order the compiler folds.
                 .ordered_outputs = eval_ctx.ordered_outputs,
             };
-            try evalBindings(allocator, m.body, &method_env, state_delta, data_outputs, raw_outputs, anf, method_ctx);
+            try evalBindings(allocator, m.body, &method_env, state_delta, data_outputs, raw_outputs, anf, method_ctx, true);
 
             // Propagate property changes back
             for (anf.properties) |prop| {
@@ -2165,7 +2290,9 @@ fn evalMethodCall(
             return anf_none;
         }
     }
-    return anf_none;
+    // F-0161 (TS F-145): fail closed. No private method of that name exists in
+    // the ANF, so its return value and any state it would mutate are unknown.
+    return error.NotModelled;
 }
 
 // ---------------------------------------------------------------------------
@@ -2481,16 +2608,44 @@ fn getArg(arg_names: []const []const u8, idx: usize, env: *const std.StringHashM
     return env.get(arg_names[idx]) orelse anf_none;
 }
 
+/// F-0161 (N1): set by `toInt` when a ByteString that is not a decimal number
+/// is read as a number. `toInt` has many callers and no error channel, so it
+/// records the refusal here; evalBindings returns error.NotModelled after the
+/// binding that read it. Cleared at the start of every runMethod and whenever
+/// it is reported.
+threadlocal var non_numeric_read: bool = false;
+
+/// `-?[0-9]+n?` within i64, else null.
+fn parseDecimalBytes(b: []const u8) ?i64 {
+    const t = if (b.len > 0 and b[b.len - 1] == 'n') b[0 .. b.len - 1] else b;
+    const digits = if (t.len > 0 and t[0] == '-') t[1..] else t;
+    if (digits.len == 0) return null;
+    for (digits) |c| if (c < '0' or c > '9') return null;
+    return std.fmt.parseInt(i64, t, 10) catch null;
+}
+
+/// `toInt` without recording a non-numeric read (F-0161 N1), for speculative
+/// reads whose value is only used if the builtin turns out to be numeric.
+fn toIntQuiet(v: ANFValue) i64 {
+    const saved = non_numeric_read;
+    defer non_numeric_read = saved;
+    return toInt(v);
+}
+
 fn toInt(v: ANFValue) i64 {
     return switch (v) {
         .int => |n| n,
         .boolean => |b| if (b) @as(i64, 1) else @as(i64, 0),
         .bytes => |b| {
-            // Handle "42n" format from JSON
-            if (b.len > 0 and b[b.len - 1] == 'n') {
-                return std.fmt.parseInt(i64, b[0 .. b.len - 1], 10) catch 0;
-            }
-            return std.fmt.parseInt(i64, b, 10) catch 0;
+            // F-0161 (N1): a ByteString read as a number. A digit-only string
+            // (optionally `n`-suffixed, as JSON bigints are) is read as decimal,
+            // as the TS and Ruby interpreters read it; anything else used to
+            // become 0, a value the script never computes. It is flagged here
+            // and refused by evalBindings (error.NotModelled).
+            return parseDecimalBytes(b) orelse {
+                non_numeric_read = true;
+                return 0;
+            };
         },
         // Arrays and none have no numeric coercion — fall through to 0 to
         // mirror how `asHex` returns "" and the rest of the lenient
@@ -2681,14 +2836,37 @@ fn modPow(base_val: i64, exp_val: i64, modulus: i64) i64 {
 // Merkle root computation
 // ---------------------------------------------------------------------------
 
-fn computeMerkleRoot(allocator: std.mem.Allocator, arg_names: []const []const u8, env: *const std.StringHashMap(ANFValue), use_double: bool) ANFValue {
-    // merkleRootSha256(leaf, path, flags) or merkleRootHash256(leaf, path, flags)
-    // For the interpreter, return a dummy 32-byte hash
-    _ = allocator;
-    _ = arg_names;
-    _ = env;
-    _ = use_double;
-    return .{ .bytes = "00" ** 32 };
+/// Port of the TS reference's merkleRootSha256(leaf, proof, index, depth):
+/// fold `depth` 32-byte siblings from `proof`, bit i of `index` choosing which
+/// side the sibling goes on. F-0161: this used to return 32 zero bytes.
+fn computeMerkleRootSha256(allocator: std.mem.Allocator, arg_names: []const []const u8, env: *const std.StringHashMap(ANFValue)) ANFValue {
+    var current: []const u8 = switch (getArg(arg_names, 0, env)) {
+        .bytes => |b| b,
+        else => "",
+    };
+    const proof: []const u8 = switch (getArg(arg_names, 1, env)) {
+        .bytes => |b| b,
+        else => "",
+    };
+    const index = toInt(getArg(arg_names, 2, env));
+    const depth = toInt(getArg(arg_names, 3, env));
+    var i: i64 = 0;
+    while (i < depth) : (i += 1) {
+        const iu: usize = @intCast(i);
+        const start = @min(iu * 64, proof.len);
+        const end = @min((iu + 1) * 64, proof.len);
+        const sibling = proof[start..end];
+        const bit: i64 = if (i < 64) (index >> @intCast(i)) & 1 else (if (index < 0) 1 else 0);
+        const preimage = (if (bit == 1)
+            std.mem.concat(allocator, u8, &[_][]const u8{ sibling, current })
+        else
+            std.mem.concat(allocator, u8, &[_][]const u8{ current, sibling })) catch return .{ .bytes = "" };
+        current = switch (hashFn(allocator, "sha256", .{ .bytes = preimage })) {
+            .bytes => |b| b,
+            else => "",
+        };
+    }
+    return .{ .bytes = current };
 }
 
 // ---------------------------------------------------------------------------
@@ -2996,9 +3174,14 @@ fn parseANFNode(allocator: std.mem.Allocator, val: std.json.Value) ANFParseError
             .step = step,
         } };
     }
-    // nop — skip
-    if (std.mem.eql(u8, kind, "nop")) return .{ .unknown = {} };
-
+    // F-0161: parsed so evalNode can apply the TS out_arity==0 carve-out; it
+    // used to fall through to `.unknown` (evaluated as none).
+    if (std.mem.eql(u8, kind, "raw_script")) {
+        const out_arity: ?i64 = if (obj.get("out_arity")) |v| (if (v == .integer) v.integer else null) else null;
+        return .{ .raw_script = .{ .out_arity = out_arity } };
+    }
+    // Any other kind (including "nop", which no compiler emits) is `.unknown`,
+    // which evalNode refuses (F-0161).
     return .{ .unknown = {} };
 }
 

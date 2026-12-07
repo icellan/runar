@@ -540,6 +540,7 @@ function evalValue(
   bindingName: string = '<anonymous>',
   scriptBytes: Record<string, number[]> = {},
 ): unknown {
+  assertAnfShape(value, bindingName);
   switch (value.kind) {
     case 'load_param':
       // F-0004: a private helper's parameter slot holds the caller's stack
@@ -792,10 +793,10 @@ function evalValue(
     case 'add_data_output': {
       // Resolve the two arg refs from env and record the data output.
       const sats = toBigInt(env[value.satoshis]);
-      const script = env[value.scriptBytes];
+      const script = outputScript(env[value.scriptBytes], 'add_data_output', bindingName);
       dataOutputs.push({
         satoshis: sats,
-        script: typeof script === 'string' ? script : '',
+        script,
       });
       return undefined;
     }
@@ -807,17 +808,17 @@ function evalValue(
       // off-chain transaction builder can emit the output at the correct
       // index. Crypto built-ins remain mocked even in strict mode.
       const sats = toBigInt(env[value.satoshis]);
-      const script = env[value.scriptBytes];
+      const script = outputScript(env[value.scriptBytes], 'add_raw_output', bindingName);
       rawOutputs.push({
         satoshis: sats,
-        script: typeof script === 'string' ? script : '',
+        script,
       });
       // Also record in the ordered state-class output list so a transaction
       // builder can emit it at the correct source-order index (finding G1).
       outputs.push({
         kind: 'raw',
         satoshis: sats,
-        script: typeof script === 'string' ? script : '',
+        script,
       });
       return undefined;
     }
@@ -874,6 +875,59 @@ function evalValue(
           `(binding '${bindingName}'). Its result cannot be computed off-chain.`,
       );
   }
+}
+
+// ---------------------------------------------------------------------------
+// F-0161: malformed ANF fails closed
+// ---------------------------------------------------------------------------
+
+/**
+ * The fields each ANF kind's arm in `evalValue` READS, and their wire shape.
+ * A missing or mistyped one used to be defaulted (`env[undefined]` computed as
+ * 0n, a missing body iterated nothing) into a state or output the deployed
+ * script never produces. Optional fields (`result_type`, `stateValues`, loop
+ * `start`/`step`, which `loopInt` decodes) are not listed. Kinds absent here
+ * read no field, or are refused by `evalValue`'s own `default` arm.
+ */
+const ANF_REQUIRED_FIELDS: Record<string, ReadonlyArray<readonly [string, 'string' | 'array']>> = {
+  load_param: [['name', 'string']],
+  load_prop: [['name', 'string']],
+  bin_op: [['op', 'string'], ['left', 'string'], ['right', 'string']],
+  unary_op: [['op', 'string'], ['operand', 'string']],
+  call: [['func', 'string'], ['args', 'array']],
+  method_call: [['method', 'string'], ['args', 'array']],
+  if: [['cond', 'string'], ['then', 'array'], ['else', 'array']],
+  loop: [['iterVar', 'string'], ['body', 'array']],
+  update_prop: [['name', 'string'], ['value', 'string']],
+  add_output: [['satoshis', 'string']],
+  add_data_output: [['satoshis', 'string'], ['scriptBytes', 'string']],
+  add_raw_output: [['satoshis', 'string'], ['scriptBytes', 'string']],
+  array_literal: [['elements', 'array']],
+};
+
+function assertAnfShape(value: ANFValue, bindingName: string): void {
+  const fields = ANF_REQUIRED_FIELDS[(value as { kind: string }).kind];
+  if (!fields) return;
+  const v = value as unknown as Record<string, unknown>;
+  for (const [field, shape] of fields) {
+    const ok = shape === 'array' ? Array.isArray(v[field]) : typeof v[field] === 'string';
+    if (!ok) {
+      throw new Error(
+        `ANF interpreter: binding '${bindingName}' of kind '${value.kind}' has a malformed ` +
+          `'${field}' field (expected ${shape === 'array' ? 'an array' : 'a string'}, got ` +
+          `${JSON.stringify(v[field]) ?? String(v[field])}). Refusing rather than defaulting it.`,
+      );
+    }
+  }
+}
+
+/** F-0161: an output's script must be a ByteString; it used to default to ''. */
+function outputScript(script: unknown, kind: string, bindingName: string): string {
+  if (typeof script === 'string') return script;
+  throw new Error(
+    `ANF interpreter: ${kind} (binding '${bindingName}') script is not a ByteString ` +
+      `(got ${typeof script}). Refusing rather than recording an empty script.`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1758,7 +1812,9 @@ function toBigInt(v: unknown): bigint {
     if (/^-?\d+n$/.test(v)) return BigInt(v.slice(0, -1));
     // Handle plain numeric strings
     if (/^-?\d+$/.test(v)) return BigInt(v);
-    return 0n;
+    // F-0161: a non-numeric string read as a number used to become 0n, a
+    // value the script never computes. Refuse it.
+    throw new Error(`ANF interpreter: ${JSON.stringify(v)} is not a number and cannot be read as one`);
   }
   return 0n;
 }
