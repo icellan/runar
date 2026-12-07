@@ -173,6 +173,19 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
     errors.push(makeDiagnostic(UNTERMINATED_STRING_LITERAL, 'error', { file, line, column }));
   }
 
+  // F-0185: only whitespace or a `#` comment may follow a closing triple
+  // quote on its line. These lines are skipped whole, so any code there would
+  // otherwise be dropped silently (e.g. `"""doc"""; assert_(...)`).
+  // Whitespace here is ' ' and '\t' only (the same set in every tier); any
+  // other character, Unicode spaces included, is refused.
+  function refuseCodeAfterClose(line: string, afterClose: number, lineNum: number) {
+    let column = afterClose;
+    while (column < line.length && (line[column] === ' ' || line[column] === '\t')) column++;
+    if (column < line.length && line[column] !== '#') {
+      errors.push(makeDiagnostic(PY_STATEMENT_LINE_BREAK, 'error', { file, line: lineNum, column }));
+    }
+  }
+
   function add(type: TokenType, value: string, line: number, col: number) {
     tokens.push({ type, value, line, column: col });
   }
@@ -186,7 +199,9 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
 
     // If we're inside a multi-line triple-quoted string, skip until closing.
     if (inTripleQuote !== null) {
-      if (line.includes(inTripleQuote)) {
+      const closeAt = line.indexOf(inTripleQuote);
+      if (closeAt !== -1) {
+        refuseCodeAfterClose(line, closeAt + 3, lineNum);
         inTripleQuote = null;
       }
       continue;
@@ -209,6 +224,8 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
         // Multi-line docstring: skip until closing quote found
         inTripleQuote = quote;
         tripleStart = { line: lineNum, column: line.length - stripped.length };
+      } else {
+        refuseCodeAfterClose(line, line.length - stripped.length + closeIdx + 3, lineNum);
       }
       // Either way, skip this line (it's a docstring, not code)
       continue;

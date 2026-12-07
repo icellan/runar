@@ -340,6 +340,20 @@ module RunarCompiler
     # NEWLINE tokens are emitted at the end of each significant line.
     # -----------------------------------------------------------------------
 
+    # F-0185: only whitespace or a `#` comment may follow a closing triple
+    # quote on its line. The tokenizer skips such lines whole, so any code
+    # there would otherwise be dropped silently (e.g. `"""doc"""; assert_(...)`).
+    # `after_close` is the 0-based index just past the closing quotes.
+    # Whitespace here is ' ' and "\t" only (the same set in every tier); any
+    # other character, Unicode spaces included, is refused.
+    def self.refuse_code_after_close(line, after_close, lex, file_name, line_num)
+      col = after_close
+      col += 1 while col < line.length && (line[col] == " " || line[col] == "\t")
+      return if col >= line.length || line[col] == "#"
+
+      lex << Frontend.lex_error(PY_STATEMENT_LINE_BREAK, file_name, line_num, col)
+    end
+
     def self.tokenize_python(source, lex = [], file_name = "")
       tokens = []
       lines = source.split("\n", -1)
@@ -354,7 +368,9 @@ module RunarCompiler
 
         # If inside a multi-line triple-quoted string, skip until closing
         if in_triple_quote
-          if line.include?(in_triple_quote)
+          close_at = line.index(in_triple_quote)
+          if close_at
+            refuse_code_after_close(line, close_at + 3, lex, file_name, line_num)
             in_triple_quote = nil
           end
           next
@@ -371,6 +387,8 @@ module RunarCompiler
           if close_idx.nil?
             in_triple_quote = quote
             triple_start = [line_num, line.length - stripped.length + 1]
+          else
+            refuse_code_after_close(line, line.length - stripped.length + close_idx + 3, lex, file_name, line_num)
           end
           next
         end

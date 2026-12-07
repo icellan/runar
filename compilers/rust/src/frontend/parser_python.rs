@@ -532,6 +532,24 @@ fn scan_py_quoted(chars: &[char], start: usize, quote: char) -> (&[char], usize,
 /// Returns the tokens and, index for index, the (1-based line, 1-based
 /// column — the AST convention; codegen/emit.rs converts) where each one
 /// starts (F-337).
+/// F-0185: only whitespace or a `#` comment may follow a closing triple quote
+/// on its line. The tokenizer skips such lines whole, so any code there would
+/// otherwise be dropped silently (e.g. `"""doc"""; assert_(...)`).
+/// `after_close` is the byte offset just past the closing quotes.
+/// Whitespace here is ' ' and '\t' only (the same set in every tier); any
+/// other character, Unicode spaces included, is refused.
+fn refuse_code_after_close(line: &str, after_close: usize, file: &str, line_num: usize, errors: &mut Vec<Diagnostic>) {
+    let bytes = line.as_bytes();
+    let mut byte_col = after_close;
+    while byte_col < bytes.len() && (bytes[byte_col] == b' ' || bytes[byte_col] == b'\t') {
+        byte_col += 1;
+    }
+    if byte_col < bytes.len() && bytes[byte_col] != b'#' {
+        let col = line[..byte_col].chars().count();
+        errors.push(lex_error(PY_STATEMENT_LINE_BREAK, file, line_num, col));
+    }
+}
+
 fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Token>, Vec<(usize, usize)>) {
     let mut tokens = Vec::new();
     let mut positions: Vec<(usize, usize)> = Vec::new();
@@ -560,7 +578,8 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
         // until we find the closing triple-quote.
         if let Some(q) = in_triple_quote {
             let needle: String = std::iter::repeat(q).take(3).collect();
-            if line.contains(&needle) {
+            if let Some(close_at) = line.find(&needle) {
+                refuse_code_after_close(line, close_at + 3, file, line_num, errors);
                 in_triple_quote = None;
             }
             continue;
@@ -578,8 +597,10 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
             let needle: String = std::iter::repeat(q).take(3).collect();
             // Check for closing triple-quote on the same line (after the opener)
             let after_open = &stripped[3..];
-            if after_open.contains(&needle) {
+            if let Some(close_rel) = after_open.find(&needle) {
                 // Single-line docstring
+                let after_close = (line.len() - stripped.len()) + 3 + close_rel + 3;
+                refuse_code_after_close(line, after_close, file, line_num, errors);
             } else {
                 // Multi-line docstring
                 in_triple_quote = Some(q);
