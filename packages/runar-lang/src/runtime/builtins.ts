@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import { Hash, Signature, PublicKey } from '@bsv/sdk';
+import { wotsPlusVerifyBytes } from './wots-plus.js';
 import type {
   ByteString,
   PubKey,
@@ -440,6 +441,17 @@ export function verifyRabinSig(
 
 export function verifyWOTS(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
   return true;
+}
+
+/**
+ * Real RFC 8391 WOTS+ verification (see `./wots-plus.ts`) — not a stub like
+ * `verifyWOTS` above, so a native test of a contract that uses it can fail on
+ * a bad signature. Malformed hex or wrong lengths return false.
+ */
+export function verifyWOTSPlus(msg: ByteString, sig: ByteString, pubkey: ByteString): boolean {
+  const isHex = (h: string): boolean => h.length % 2 === 0 && /^[0-9a-fA-F]*$/.test(h);
+  if (!isHex(msg) || !isHex(sig) || !isHex(pubkey)) return false;
+  return wotsPlusVerifyBytes(hexToBytes(msg), hexToBytes(sig), hexToBytes(pubkey));
 }
 
 export function verifySLHDSA_SHA2_128s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {

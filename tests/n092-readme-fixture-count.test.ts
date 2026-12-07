@@ -89,14 +89,14 @@ describe('N-092: README conformance fixture count consistency', () => {
 
   // N-314 (user decision R144, "honest n092"): the VERIFIED-modulo NUMERATOR is
   // not the fixture total. Fixtures the Lean model cannot lower at all — the
-  // `goOnlyFixtures` bucket of tests/PipelineGolden.lean (today `bn254-pairing`:
-  // the model has no BN254 pairing lowering) — are classified
-  // DEFERRED-compile-safe-error by pipelineConformance (measured 2026-10-22:
-  // 97 VERIFIED-modulo + 1 DEFERRED of 98). Proves: every README VERIFIED-modulo
-  // numerator equals fixtures minus that bucket, and every DEFERRED claim counts
-  // and names exactly that bucket. Does not prove the Lean classification
-  // itself; only a Lean run measures it.
-  it('VERIFIED-modulo numerator = fixtures minus the Lean-DEFERRED (goOnlyFixtures) bucket', () => {
+  // `leanLoweringMissing` list of tests/PipelineGolden.lean (until 2026-12-07
+  // this read the `goOnlyFixtures` bucket, which stopped being the same set
+  // when an all-tier fixture can land before its Lean lowering) — are classified
+  // DEFERRED-compile-safe-error by pipelineConformance (measured 2026-12-07:
+  // 102 VERIFIED-modulo + 1 DEFERRED of 103). Proves: every README VERIFIED-modulo numerator equals fixtures
+  // minus that list, and every DEFERRED claim counts and names a member of it.
+  // Does not prove the Lean classification itself; only a Lean run measures it.
+  it('VERIFIED-modulo numerator = fixtures minus the Lean-DEFERRED (leanLoweringMissing) set', () => {
     const conformanceTestsDir = path.join(__dirname, '..', 'conformance', 'tests');
     const actualCount = fs.readdirSync(conformanceTestsDir)
       .filter(f => fs.statSync(path.join(conformanceTestsDir, f)).isDirectory()).length;
@@ -104,10 +104,16 @@ describe('N-092: README conformance fixture count consistency', () => {
       path.join(__dirname, '..', 'runar-verification', 'README.md'), 'utf-8');
     const lean = fs.readFileSync(
       path.join(__dirname, '..', 'runar-verification', 'tests', 'PipelineGolden.lean'), 'utf-8');
-    const bucket = lean.match(/def goOnlyFixtures : List String := \[([^\]]*)\]/);
-    expect(bucket, 'goOnlyFixtures bucket not found in PipelineGolden.lean').toBeTruthy();
-    const deferred = [...bucket![1].matchAll(/"([^"]+)"/g)].map(m => m[1]!).sort();
-    expect(deferred, 'the Lean-DEFERRED set changed: re-measure pipelineConformance').toEqual(['bn254-pairing']);
+    // The DEFERRED set is the fixtures the Lean model cannot lower at all,
+    // listed explicitly in `leanLoweringMissing` (not inferred from the
+    // `goOnlyFixtures` bucket: post-quantum-wots-plus ships in all seven
+    // tiers yet had no Lean lowering until Stack/WotsPlus.lean). Measured
+    // 2026-12-07 with that port: 102 VERIFIED-modulo + 1 DEFERRED of 103.
+    const list = lean.match(/def leanLoweringMissing : List String := \[([^\]]*)\]/);
+    expect(list, 'leanLoweringMissing not found in PipelineGolden.lean').toBeTruthy();
+    const deferred = [...list![1].matchAll(/"([^"]+)"/g)].map(m => m[1]!).sort();
+    expect(deferred, 'the Lean-DEFERRED set changed: re-measure pipelineConformance')
+      .toEqual(['bn254-pairing']);
 
     const numerators = [...readme.matchAll(/\*\*(\d+)\/(\d+) VERIFIED-modulo/g)]
       .concat([...readme.matchAll(/^(\d+)\/(\d+) fixtures \(discovered dynamically\) classified/gm)]);

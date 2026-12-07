@@ -1707,6 +1707,8 @@ func rustMapBuiltin(name string) string {
 		return "bool"
 	case "verify_wots":
 		return "verifyWOTS"
+	case "verify_wots_plus":
+		return "verifyWOTSPlus"
 	case "verify_slh_dsa_sha2_128s":
 		return "verifySLHDSA_SHA2_128s"
 	case "verify_slh_dsa_sha2_128f":

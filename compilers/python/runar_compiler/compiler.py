@@ -126,6 +126,7 @@ class Artifact:
 # PK.seed(n)||PK.root(n) with n = 16 / 24 / 32.
 _PQ_PUBKEY_BYTES = {
     "verifyWOTS": 64,
+    "verifyWOTSPlus": 104,
     "verifySLHDSA_SHA2_128s": 32,
     "verifySLHDSA_SHA2_128f": 32,
     "verifySLHDSA_SHA2_192s": 48,

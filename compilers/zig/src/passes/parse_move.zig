@@ -536,6 +536,7 @@ fn mapBuiltin(allocator: Allocator, name: []const u8) []const u8 {
         .{ "sha256_compress", "sha256Compress" },
         .{ "sha256_finalize", "sha256Finalize" },
         .{ "verify_wots", "verifyWOTS" },
+        .{ "verify_wots_plus", "verifyWOTSPlus" },
         .{ "verify_rabin_sig", "verifyRabinSig" },
         .{ "verify_slh_dsa_sha2_128s", "verifySLHDSA_SHA2_128s" },
         .{ "verify_slh_dsa_sha2_128f", "verifySLHDSA_SHA2_128f" },

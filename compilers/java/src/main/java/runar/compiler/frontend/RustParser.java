@@ -247,6 +247,7 @@ public final class RustParser {
     static {
         SPECIAL_BUILTINS.put("bool_cast", "bool");
         SPECIAL_BUILTINS.put("verify_wots", "verifyWOTS");
+        SPECIAL_BUILTINS.put("verify_wots_plus", "verifyWOTSPlus");
         SPECIAL_BUILTINS.put("verify_slh_dsa_sha2_128s", "verifySLHDSA_SHA2_128s");
         SPECIAL_BUILTINS.put("verify_slh_dsa_sha2_128f", "verifySLHDSA_SHA2_128f");
         SPECIAL_BUILTINS.put("verify_slh_dsa_sha2_192s", "verifySLHDSA_SHA2_192s");

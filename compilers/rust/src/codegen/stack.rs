@@ -3019,6 +3019,10 @@ impl LoweringContext {
             return;
         }
 
+        if func_name == "verifyWOTSPlus" {
+            self.lower_verify_wots_plus(binding_name, args, binding_index, last_uses);
+            return;
+        }
         if func_name == "verifyWOTS" {
             self.lower_verify_wots(binding_name, args, binding_index, last_uses);
             return;
@@ -6435,7 +6439,7 @@ impl LoweringContext {
         self.track_depth();
     }
 
-    /// WOTS+ signature verification with RFC 8391 tweakable hash (post-quantum).
+    /// Legacy WOTS+ signature verification (simplified tweak, not RFC 8391).
     /// Brings all 3 args to the top, pops them, delegates to wots::emit_verify_wots,
     /// and pushes the boolean result.
     fn lower_verify_wots(
@@ -6459,6 +6463,32 @@ impl LoweringContext {
 
         // Delegate to wots module
         super::wots::emit_verify_wots(&mut |op| self.push_delegated_op(op));
+
+        self.sm.push(binding_name);
+        self.track_depth();
+    }
+
+    /// RFC 8391 WOTS+ with the XMSS L-tree (wots_plus.rs); same operand
+    /// handling as `lower_verify_wots`.
+    fn lower_verify_wots_plus(
+        &mut self,
+        binding_name: &str,
+        args: &[String],
+        binding_index: usize,
+        last_uses: &HashMap<String, usize>,
+    ) {
+        assert!(
+            args.len() == 3,
+            "verifyWOTSPlus requires exactly 3 arguments (msg, sig, pubkey), got {}",
+            args.len()
+        );
+        for arg in args.iter() {
+            let consume = self.operand_consume(arg, args, binding_index, last_uses);
+            self.bring_to_top(arg, consume);
+        }
+        for _ in 0..3 { self.sm.pop(); }
+
+        super::wots_plus::emit_verify_wots_plus(&mut |op| self.push_delegated_op(op));
 
         self.sm.push(binding_name);
         self.track_depth();

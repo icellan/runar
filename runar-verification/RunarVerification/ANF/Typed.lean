@@ -174,6 +174,7 @@ def builtinSig (func : String) : Option FuncSig :=
   -- Rabin / WOTS+ / SLH-DSA verifiers
   | "verifyRabinSig"  => some { argTypes := [.byteString, .rabinSig, .byteString, .rabinPubKey], returnType := .bool }
   | "verifyWOTS"               => some { argTypes := [.byteString, .byteString, .byteString], returnType := .bool }
+  | "verifyWOTSPlus"           => some { argTypes := [.byteString, .byteString, .byteString], returnType := .bool }
   | "verifySLHDSA_SHA2_128s"   => some { argTypes := [.byteString, .byteString, .byteString], returnType := .bool }
   | "verifySLHDSA_SHA2_128f"   => some { argTypes := [.byteString, .byteString, .byteString], returnType := .bool }
   | "verifySLHDSA_SHA2_192s"   => some { argTypes := [.byteString, .byteString, .byteString], returnType := .bool }

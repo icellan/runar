@@ -147,6 +147,7 @@ public final class RunarContract {
     /** D12 PQ-F1: pk bytes each post-quantum verifier splits its pk operand at. */
     private static final Map<String, Integer> PQ_PUBKEY_BYTES = Map.of(
         "verifyWOTS", 64,
+        "verifyWOTSPlus", 104,
         "verifySLHDSA_SHA2_128s", 32, "verifySLHDSA_SHA2_128f", 32,
         "verifySLHDSA_SHA2_192s", 48, "verifySLHDSA_SHA2_192f", 48,
         "verifySLHDSA_SHA2_256s", 64, "verifySLHDSA_SHA2_256f", 64

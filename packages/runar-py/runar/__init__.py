@@ -24,6 +24,7 @@ from runar.builtins import (
     sqrt, gcd, divmod_, log2, bool_cast,
     mock_sig, mock_pub_key, mock_preimage,
     verify_wots,
+    verify_wots_plus,
     verify_ecdsa_p256,
     verify_ecdsa_p384,
     verify_slh_dsa_sha2_128s, verify_slh_dsa_sha2_128f,
@@ -51,6 +52,7 @@ from runar.test_keys import (
     FRANK, GRACE, HEIDI, IVAN, JUDY,
 )
 from runar.wots import wots_keygen, wots_sign, WOTSKeyPair
+from runar.wots_plus import wots_plus_keygen, wots_plus_sign, WOTSPlusKeyPair
 from runar.slhdsa_impl import slh_keygen, slh_verify, SLHKeyPair
 from runar.p256 import p256_keygen, p256_sign, P256KeyPair
 from runar.p384 import p384_keygen, p384_sign, P384KeyPair
@@ -96,6 +98,7 @@ __all__ = [
     'hash160', 'hash256', 'sha256', 'ripemd160',
     'verify_rabin_sig',
     'verify_wots',
+    'verify_wots_plus',
     'verify_slh_dsa_sha2_128s', 'verify_slh_dsa_sha2_128f',
     'verify_slh_dsa_sha2_192s', 'verify_slh_dsa_sha2_192f',
     'verify_slh_dsa_sha2_256s', 'verify_slh_dsa_sha2_256f',
@@ -148,6 +151,8 @@ __all__ = [
     'mock_sig', 'mock_pub_key', 'mock_preimage',
     # WOTS+ keygen/sign
     'wots_keygen', 'wots_sign', 'WOTSKeyPair',
+    # RFC 8391 WOTS+ keygen/sign (verifyWOTSPlus)
+    'wots_plus_keygen', 'wots_plus_sign', 'WOTSPlusKeyPair',
     # P-256 keygen/sign
     'p256_keygen', 'p256_sign', 'P256KeyPair',
     # P-256 ECDSA verification

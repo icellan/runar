@@ -43,6 +43,7 @@ import RunarVerification.Stack.P256P384
 import RunarVerification.Stack.Rabin
 import RunarVerification.Stack.SlhDsa
 import RunarVerification.Stack.Wots
+import RunarVerification.Stack.WotsPlus
 import RunarVerification.Script.Syntax
 import RunarVerification.Script.Eval
 import RunarVerification.Script.Emit

@@ -14,6 +14,7 @@ require_relative 'runar/ec_primitives'
 require_relative 'runar/ecdsa'
 require_relative 'runar/rabin_sig'
 require_relative 'runar/wots'
+require_relative 'runar/wots_plus'
 require_relative 'runar/slh_dsa'
 require_relative 'runar/nist_ecdsa'
 require_relative 'runar/test_keys'
@@ -140,6 +141,10 @@ module Kernel
 
   def verify_wots(msg, sig, pubkey)
     Runar.verify_wots(msg, sig, pubkey)
+  end
+
+  def verify_wots_plus(msg, sig, pubkey)
+    Runar.verify_wots_plus(msg, sig, pubkey)
   end
 
   def verify_slh_dsa_sha2_128s(msg, sig, pubkey)

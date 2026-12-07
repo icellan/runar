@@ -2722,6 +2722,7 @@ module Runar
       # operand at (WOTS+: pubSeed(32) || pkRoot(32); SLH-DSA: seed(n) || root(n)).
       PQ_PUBKEY_BYTES = {
         'verifyWOTS' => 64,
+        'verifyWOTSPlus' => 104,
         'verifySLHDSA_SHA2_128s' => 32, 'verifySLHDSA_SHA2_128f' => 32,
         'verifySLHDSA_SHA2_192s' => 48, 'verifySLHDSA_SHA2_192f' => 48,
         'verifySLHDSA_SHA2_256s' => 64, 'verifySLHDSA_SHA2_256f' => 64

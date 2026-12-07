@@ -1269,6 +1269,7 @@ func mapGoBuiltin(name string) string {
 		"CheckPreimage":     "checkPreimage",
 		"VerifyRabinSig":    "verifyRabinSig",
 		"VerifyWOTS":              "verifyWOTS",
+		"VerifyWOTSPlus":          "verifyWOTSPlus",
 		"VerifySLHDSA_SHA2_128s":  "verifySLHDSA_SHA2_128s",
 		"VerifySLHDSA_SHA2_128f":  "verifySLHDSA_SHA2_128f",
 		"VerifySLHDSA_SHA2_192s":  "verifySLHDSA_SHA2_192s",

@@ -253,6 +253,7 @@ const RUST_BUILTIN_MAP: Record<string, string> = {
   checkPreimage: 'checkPreimage', verifyRabinSig: 'verifyRabinSig',
   // Post-quantum signature verification
   verifyWOTS: 'verifyWOTS', verifyWots: 'verifyWOTS',
+  verifyWOTSPlus: 'verifyWOTSPlus', verifyWotsPlus: 'verifyWOTSPlus',
   // SLH-DSA: snake_to_camel may produce various forms; map all of them
   verifySlhDsaSha2128s: 'verifySLHDSA_SHA2_128s', verifySlhdsaSha2128s: 'verifySLHDSA_SHA2_128s',
   verifySlhDsaSha2128f: 'verifySLHDSA_SHA2_128f', verifySlhdsaSha2128f: 'verifySLHDSA_SHA2_128f',

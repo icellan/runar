@@ -11,6 +11,7 @@
 
 import { createHash, createVerify, createPublicKey } from 'node:crypto';
 import { wotsVerify as wotsVerifyImpl } from '../crypto/wots.js';
+import { wotsPlusVerify as wotsPlusVerifyImpl } from '../crypto/wots-plus.js';
 import {
   slhVerify as slhVerifyImpl,
   SLH_SHA2_128s, SLH_SHA2_128f,
@@ -1378,6 +1379,12 @@ export class RunarInterpreter {
         const wotsPk = this.toBytes(args[2]!);
         return { kind: 'boolean', value: wotsVerifyImpl(wotsMsg, wotsSig, wotsPk) };
       }
+
+      case 'verifyWOTSPlus':
+        return {
+          kind: 'boolean',
+          value: wotsPlusVerifyImpl(this.toBytes(args[0]!), this.toBytes(args[1]!), this.toBytes(args[2]!)),
+        };
 
       case 'verifySLHDSA_SHA2_128s':
       case 'verifySLHDSA_SHA2_128f':

@@ -49,6 +49,8 @@ class H extends StatefulSmartContract {
 
 const CASES: Array<[string, string, string, number]> = [
   ['verifyWOTS', wots, 'pubkey', 64],
+  // RFC 8391: pubSeed(32) || otsAddress(20) || ltreeAddress(20) || leaf(32).
+  ['verifyWOTSPlus', wots.replace(/verifyWOTS/g, 'verifyWOTSPlus'), 'pubkey', 104],
   ['SLH-DSA 128s', slh('128s'), 'pk', 32],
   ['SLH-DSA 128f', slh('128f'), 'pk', 32],
   ['SLH-DSA 192s', slh('192s'), 'pk', 48],
@@ -122,7 +124,7 @@ describe('PQ-F1: stateless artifacts are checked from pqPubKeyParams', () => {
       it('is stateless and carries the field', () => {
         expect(art.anf).toBeUndefined();
         expect(art.pqPubKeyParams).toEqual([
-          { index: 0, name: prop, scheme: label === 'verifyWOTS' ? 'verifyWOTS' : `verifySLHDSA_SHA2_${label.slice(-4)}`, length: n },
+          { index: 0, name: prop, scheme: label.startsWith('verifyWOTS') ? label : `verifySLHDSA_SHA2_${label.slice(-4)}`, length: n },
         ]);
       });
       for (const len of [0, n - 1, n + 1]) {

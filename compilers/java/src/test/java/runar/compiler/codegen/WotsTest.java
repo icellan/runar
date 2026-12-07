@@ -156,8 +156,15 @@ class WotsTest {
     @Test
     void isWotsBuiltinRejectsUnknown() {
         assertEquals(false, Wots.isWotsBuiltin("verifyWots"));
-        assertEquals(false, Wots.isWotsBuiltin("verifyWOTSPlus"));
+        // verifyWOTSPlus is a real builtin now (RFC 8391); keep a near-miss here.
+        assertEquals(false, Wots.isWotsBuiltin("verifyWOTSPlusPlus"));
+        assertEquals(false, Wots.isWotsBuiltin("verifywotsplus"));
         assertEquals(false, Wots.isWotsBuiltin(""));
+    }
+
+    @Test
+    void isWotsBuiltinAcceptsRfc8391Variant() {
+        assertEquals(true, Wots.isWotsBuiltin("verifyWOTSPlus"));
     }
 
     @Test

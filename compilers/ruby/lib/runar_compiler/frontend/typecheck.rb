@@ -63,6 +63,7 @@ module RunarCompiler
       "checkPreimage"     => FuncSig.new(params: ["SigHashPreimage"], return_type: "boolean"),
       "verifyRabinSig"    => FuncSig.new(params: ["ByteString", "RabinSig", "ByteString", "RabinPubKey"], return_type: "boolean"),
       "verifyWOTS"        => FuncSig.new(params: ["ByteString", "ByteString", "ByteString"], return_type: "boolean"),
+      "verifyWOTSPlus"    => FuncSig.new(params: ["ByteString", "ByteString", "ByteString"], return_type: "boolean"),
       "verifySLHDSA_SHA2_128s" => FuncSig.new(params: ["ByteString", "ByteString", "ByteString"], return_type: "boolean"),
       "verifySLHDSA_SHA2_128f" => FuncSig.new(params: ["ByteString", "ByteString", "ByteString"], return_type: "boolean"),
       "verifySLHDSA_SHA2_192s" => FuncSig.new(params: ["ByteString", "ByteString", "ByteString"], return_type: "boolean"),

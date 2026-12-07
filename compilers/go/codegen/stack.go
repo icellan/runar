@@ -2385,6 +2385,10 @@ func (ctx *loweringContext) lowerCall(bindingName, funcName string, args []strin
 		return
 	}
 
+	if funcName == "verifyWOTSPlus" {
+		ctx.lowerVerifyWOTSPlus(bindingName, args, bindingIndex, lastUses)
+		return
+	}
 	if funcName == "verifyWOTS" {
 		ctx.lowerVerifyWOTS(bindingName, args, bindingIndex, lastUses)
 		return
@@ -6984,6 +6988,25 @@ func (ctx *loweringContext) lowerVerifyWOTS(bindingName string, args []string, b
 	}
 
 	EmitVerifyWOTS(func(op StackOp) { ctx.emitOp(op) })
+
+	ctx.sm.push(bindingName)
+	ctx.trackDepth()
+}
+
+// lowerVerifyWOTSPlus emits RFC 8391 WOTS+ verification with the XMSS L-tree
+// (wots_plus.go), same operand handling as lowerVerifyWOTS.
+func (ctx *loweringContext) lowerVerifyWOTSPlus(bindingName string, args []string, bindingIndex int, lastUses map[string]int) {
+	if len(args) < 3 {
+		panic("verifyWOTSPlus requires 3 arguments: msg, sig, pubkey")
+	}
+	for _, arg := range args {
+		ctx.bringToTop(arg, ctx.operandConsume(arg, args, bindingIndex, lastUses))
+	}
+	for i := 0; i < 3; i++ {
+		ctx.sm.pop()
+	}
+
+	EmitVerifyWOTSPlus(func(op StackOp) { ctx.emitOp(op) })
 
 	ctx.sm.push(bindingName)
 	ctx.trackDepth()

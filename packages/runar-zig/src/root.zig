@@ -218,6 +218,7 @@ pub const blake3Compress = builtins.blake3Compress;
 pub const blake3Hash = builtins.blake3Hash;
 pub const verifyRabinSig = builtins.verifyRabinSig;
 pub const verifyWOTS = builtins.verifyWOTS;
+pub const verifyWOTSPlus = builtins.verifyWOTSPlus;
 pub const verifySLHDSA_SHA2_128s = builtins.verifySLHDSA_SHA2_128s;
 pub const verifySLHDSA_SHA2_128f = builtins.verifySLHDSA_SHA2_128f;
 pub const verifySLHDSA_SHA2_192s = builtins.verifySLHDSA_SHA2_192s;
@@ -356,6 +357,7 @@ test {
     _ = @import("analyzer_opcode_concerns.zig");
     _ = @import("analyzer_conformance_test.zig");
     _ = @import("runtime_vectors_test.zig");
+    _ = @import("wots_plus_test.zig");
     _ = @import("builtins_math_onchain_test.zig");
     _ = @import("builtins_n171_substr_onchain_test.zig");
     _ = @import("builtins_n173_panic_text_test.zig");

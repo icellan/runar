@@ -487,6 +487,7 @@ const BUILTIN_FUNCTIONS: Map<string, FuncSig> = new Map([
   ['checkPreimage',{ params: ['SigHashPreimage'], returnType: 'boolean' }],
   ['verifyRabinSig', { params: ['ByteString', 'RabinSig', 'ByteString', 'RabinPubKey'], returnType: 'boolean' }],
   ['verifyWOTS',   { params: ['ByteString', 'ByteString', 'ByteString'], returnType: 'boolean' }],
+  ['verifyWOTSPlus', { params: ['ByteString', 'ByteString', 'ByteString'], returnType: 'boolean' }],
   ['verifySLHDSA_SHA2_128s', { params: ['ByteString', 'ByteString', 'ByteString'], returnType: 'boolean' }],
   ['verifySLHDSA_SHA2_128f', { params: ['ByteString', 'ByteString', 'ByteString'], returnType: 'boolean' }],
   ['verifySLHDSA_SHA2_192s', { params: ['ByteString', 'ByteString', 'ByteString'], returnType: 'boolean' }],

@@ -165,6 +165,7 @@ fn map_builtin_name(name: &str) -> String {
     // Exact-match special cases (names that don't follow simple snake_case -> camelCase)
     match name {
         "verify_wots" => return "verifyWOTS".to_string(),
+        "verify_wots_plus" => return "verifyWOTSPlus".to_string(),
         "verify_slh_dsa_sha2_128s" => return "verifySLHDSA_SHA2_128s".to_string(),
         "verify_slh_dsa_sha2_128f" => return "verifySLHDSA_SHA2_128f".to_string(),
         "verify_slh_dsa_sha2_192s" => return "verifySLHDSA_SHA2_192s".to_string(),

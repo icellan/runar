@@ -150,6 +150,12 @@ pub fn verify_wots(msg: &[u8], sig: &[u8], pk: &[u8]) -> bool {
     crate::wots::wots_verify_impl(msg, sig, pk)
 }
 
+/// Real RFC 8391 WOTS+ verification against an XMSS leaf (`verifyWOTSPlus`).
+/// `msg` is the 32-byte digest; `pk` is the 104-byte public key.
+pub fn verify_wots_plus(msg: &[u8], sig: &[u8], pk: &[u8]) -> bool {
+    crate::wots_plus::wots_plus_verify(msg, sig, pk)
+}
+
 // SLH-DSA (SPHINCS+) verification. 128s/128f are FIPS 205; the 192/256 sets
 // below are a SHA-256-only variant, not FIPS 205 (SHA-512 needed, #137).
 
@@ -198,6 +204,7 @@ pub use crate::ec::{
 };
 
 pub use crate::wots::{wots_keygen, wots_sign, WotsKeyPair};
+pub use crate::wots_plus::{wots_plus_keygen, wots_plus_sign, WotsPlusKeyPair};
 
 // ---------------------------------------------------------------------------
 // P-256 (NIST P-256 / secp256r1) off-chain helpers for testing

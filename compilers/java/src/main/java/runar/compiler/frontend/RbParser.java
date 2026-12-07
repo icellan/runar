@@ -188,6 +188,7 @@ public final class RbParser {
         m.put("check_multi_sig", "checkMultiSig");
         m.put("check_preimage", "checkPreimage");
         m.put("verify_wots", "verifyWOTS");
+        m.put("verify_wots_plus", "verifyWOTSPlus");
         m.put("verify_slh_dsa_sha2_128s", "verifySLHDSA_SHA2_128s");
         m.put("verify_slh_dsa_sha2_128f", "verifySLHDSA_SHA2_128f");
         m.put("verify_slh_dsa_sha2_192s", "verifySLHDSA_SHA2_192s");

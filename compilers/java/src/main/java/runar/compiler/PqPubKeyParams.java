@@ -35,6 +35,7 @@ final class PqPubKeyParams {
     /** pk bytes each verifier splits its pk operand at: WOTS+ 32||32, SLH-DSA n||n. */
     private static final Map<String, Integer> PQ_PUBKEY_BYTES = Map.of(
         "verifyWOTS", 64,
+        "verifyWOTSPlus", 104,
         "verifySLHDSA_SHA2_128s", 32,
         "verifySLHDSA_SHA2_128f", 32,
         "verifySLHDSA_SHA2_192s", 48,

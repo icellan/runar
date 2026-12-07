@@ -18,6 +18,7 @@ const OrdinalNFT = @import("ordinal-nft/OrdinalNFT.runar.zig").OrdinalNFT;
 const P2Blake3PKH = @import("p2blake3pkh/P2Blake3PKH.runar.zig").P2Blake3PKH;
 const P2PKH = @import("p2pkh/P2PKH.runar.zig").P2PKH;
 const PostQuantumWallet = @import("post-quantum-wallet/PostQuantumWallet.runar.zig").PostQuantumWallet;
+const PostQuantumWOTSPlusWallet = @import("post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet.runar.zig").PostQuantumWOTSPlusWallet;
 const BoundedCounter = @import("property-initializers/BoundedCounter.runar.zig").BoundedCounter;
 // SchnorrZKP omitted — see examples/zig/schnorr-zkp/SchnorrZKP_test.zig
 // for the BUG-001 rationale (native i64 Bigint can't hold the 256-bit
@@ -155,6 +156,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-ecdsa-sig")) return probePostQuantumWalletWrongECDSASig();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-wots-key")) return probePostQuantumWalletWrongWOTSKey();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-invalid-wots-proof")) return probePostQuantumWalletInvalidWOTSProof();
+    if (std.mem.eql(u8, probe_case, "post-quantum-wots-plus-wallet-invalid-proof")) return probeWOTSPlusWalletInvalidProof();
+    if (std.mem.eql(u8, probe_case, "post-quantum-wots-plus-wallet-wrong-digest")) return probeWOTSPlusWalletWrongDigest();
     if (std.mem.eql(u8, probe_case, "sphincs-wallet-wrong-ecdsa-pubkey")) return probeSPHINCSWalletWrongECDSAPubkey();
     if (std.mem.eql(u8, probe_case, "sphincs-wallet-wrong-ecdsa-sig")) return probeSPHINCSWalletWrongECDSASig();
     if (std.mem.eql(u8, probe_case, "sphincs-wallet-wrong-slhdsa-key")) return probeSPHINCSWalletWrongSLHDSAKey();
@@ -987,6 +990,28 @@ fn probePostQuantumWalletInvalidWOTSProof() !void {
     var wots_sig = runar.testing.wotsSignDeterministic(ecdsa_sig, &seed, &pub_seed);
     wots_sig[17] ^= 0xff;
     const contract = PostQuantumWallet.init(runar.hash160(runar.ALICE.pubKey), runar.hash160(&wots_pub_key));
+    contract.spend(&wots_sig, &wots_pub_key, ecdsa_sig, runar.ALICE.pubKey);
+}
+
+const wp_ots = [_]u8{0} ** 19 ++ [_]u8{3};
+const wp_lt = [_]u8{0} ** 15 ++ [_]u8{1} ++ [_]u8{0} ** 3 ++ [_]u8{3};
+const wp_sk = [_]u8{0x42} ** 32;
+const wp_ps = [_]u8{0x13} ** 32;
+
+fn probeWOTSPlusWalletInvalidProof() !void {
+    const ecdsa_sig = runar.signTestMessage(runar.ALICE);
+    const wots_pub_key = runar.testing.wotsPlusKeygen(&wp_sk, &wp_ps, &wp_ots, &wp_lt);
+    var wots_sig = runar.testing.wotsPlusSign(runar.sha256(ecdsa_sig), &wp_sk, &wp_ps, &wp_ots);
+    wots_sig[100] ^= 0xff;
+    const contract = PostQuantumWOTSPlusWallet.init(runar.hash160(runar.ALICE.pubKey), runar.sha256(&wots_pub_key));
+    contract.spend(&wots_sig, &wots_pub_key, ecdsa_sig, runar.ALICE.pubKey);
+}
+
+fn probeWOTSPlusWalletWrongDigest() !void {
+    const ecdsa_sig = runar.signTestMessage(runar.ALICE);
+    const wots_pub_key = runar.testing.wotsPlusKeygen(&wp_sk, &wp_ps, &wp_ots, &wp_lt);
+    const wots_sig = runar.testing.wotsPlusSign(&([_]u8{0x77} ** 32), &wp_sk, &wp_ps, &wp_ots);
+    const contract = PostQuantumWOTSPlusWallet.init(runar.hash160(runar.ALICE.pubKey), runar.sha256(&wots_pub_key));
     contract.spend(&wots_sig, &wots_pub_key, ecdsa_sig, runar.ALICE.pubKey);
 }
 

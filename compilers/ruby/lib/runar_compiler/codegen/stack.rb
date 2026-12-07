@@ -2536,6 +2536,10 @@ module RunarCompiler::Codegen
       end
 
       # WOTS+
+      if func_name == "verifyWOTSPlus"
+        _lower_verify_wots_plus(binding_name, args, binding_index, last_uses)
+        return
+      end
       if func_name == "verifyWOTS"
         _lower_verify_wots(binding_name, args, binding_index, last_uses)
         return
@@ -4057,6 +4061,23 @@ module RunarCompiler::Codegen
       args.length.times { @sm.pop }
       emit_fn = ->(op) { emit_op(op) }
       RunarCompiler::Codegen::WOTS.emit_verify_wots(emit_fn)
+      @sm.push(binding_name)
+      _track_depth
+    end
+
+    # RFC 8391 WOTS+ with the XMSS L-tree (wots_plus.rb); same operand
+    # handling as _lower_verify_wots.
+    def _lower_verify_wots_plus(binding_name, args, binding_index, last_uses)
+      require_relative "wots_plus"
+      raise "verifyWOTSPlus requires 3 arguments: msg, sig, pubkey" if args.length < 3
+
+      args.each do |arg|
+        consume = _operand_consume(arg, args, binding_index, last_uses)
+        bring_to_top(arg, consume)
+      end
+      args.length.times { @sm.pop }
+      emit_fn = ->(op) { emit_op(op) }
+      RunarCompiler::Codegen::WOTSPlus.emit_verify_wots_plus(emit_fn)
       @sm.push(binding_name)
       _track_depth
     end

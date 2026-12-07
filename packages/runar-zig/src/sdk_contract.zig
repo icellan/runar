@@ -348,6 +348,7 @@ fn checkByteStringCtorArgs(params: []const types.ABIParam, args: []const types.S
 /// D12 PQ-F1: pk bytes each post-quantum verifier splits its pk operand at.
 const PQ_PUBKEY_BYTES = [_]struct { func: []const u8, len: usize }{
     .{ .func = "verifyWOTS", .len = 64 },
+    .{ .func = "verifyWOTSPlus", .len = 104 },
     .{ .func = "verifySLHDSA_SHA2_128s", .len = 32 },
     .{ .func = "verifySLHDSA_SHA2_128f", .len = 32 },
     .{ .func = "verifySLHDSA_SHA2_192s", .len = 48 },

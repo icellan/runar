@@ -65,6 +65,10 @@ name = "post_quantum_wallet"
 path = "post-quantum-wallet/PostQuantumWallet_test.rs"
 
 [[test]]
+name = "post_quantum_wots_plus_wallet"
+path = "post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet_test.rs"
+
+[[test]]
 name = "p256_wallet"
 path = "p256-wallet/P256Wallet_test.rs"
 

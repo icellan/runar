@@ -650,6 +650,7 @@ BuiltinFunction_Sig
 ```ebnf
 BuiltinFunction_PQ
     = 'verifyWOTS'                /* verifyWOTS(msg: ByteString, sig: ByteString, pubKey: ByteString): boolean */
+    | 'verifyWOTSPlus'           /* verifyWOTSPlus(msg: ByteString, sig: ByteString, pubKey: ByteString): boolean -- RFC 8391; msg = 32-byte digest, pubKey = 104 B */
     | 'verifySLHDSA_SHA2_128s'   /* verifySLHDSA_SHA2_128s(msg: ByteString, sig: ByteString, pubKey: ByteString): boolean */
     | 'verifySLHDSA_SHA2_128f'   /* verifySLHDSA_SHA2_128f(msg: ByteString, sig: ByteString, pubKey: ByteString): boolean */
     | 'verifySLHDSA_SHA2_192s'   /* verifySLHDSA_SHA2_192s(msg: ByteString, sig: ByteString, pubKey: ByteString): boolean */
