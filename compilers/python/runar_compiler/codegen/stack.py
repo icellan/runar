@@ -537,6 +537,10 @@ class StackMap:
     def has(self, name: str) -> bool:
         return name in self.slots
 
+    def count(self, name: str) -> int:
+        """How many slots carry the given name (F-0165)."""
+        return self.slots.count(name)
+
     def remove_at_depth(self, depth_from_top: int) -> str:
         index = len(self.slots) - 1 - depth_from_top
         if index < 0 or index >= len(self.slots):
@@ -647,19 +651,28 @@ def helper_outer_reads(
     def direct(m: ANFMethod) -> tuple[set[str], list[ANFMethod]]:
         reads: set[str] = set()
         callees: list[ANFMethod] = []
-        work = [m.body or []]
+        # F-0165: ``iters`` holds the iteration variables of the loops
+        # enclosing a block of THIS method. A loop reads its iterator through
+        # ``load_param <iter_var>``, and that read resolves to the iterator's
+        # own slot, never to a caller slot of the same name; counting it made
+        # the caller protect its same-named slot across the call, so a helper
+        # local of that name was left above it and answered the caller's later
+        # read.
+        work: list[tuple[list, frozenset[str]]] = [(m.body or [], frozenset())]
         while work:
-            for b in work.pop():
+            bs, iters = work.pop()
+            for b in bs:
                 v = b.value
                 if v.kind == "load_param":
-                    reads.add(v.name)
+                    if v.name not in iters:
+                        reads.add(v.name)
                 elif v.kind == "load_prop" and v.name not in property_names:
                     reads.add(v.name)
                 elif v.kind == "if":
-                    work.append(v.then or [])
-                    work.append(v.else_ or [])
+                    work.append((v.then or [], iters))
+                    work.append((v.else_ or [], iters))
                 elif v.kind == "loop":
-                    work.append(v.body or [])
+                    work.append((v.body or [], iters | {v.iter_var}))
                 elif v.kind == "method_call":
                     callee = private_methods.get(v.method)
                     if callee is not None:
@@ -3483,6 +3496,9 @@ class _LoweringContext:
             # Iteration ``i`` binds ``start + i*step`` (issue #121); zero-start
             # counting-up loops (start=0, step=1) reduce to ``i``, preserving
             # the historical byte-for-byte lowering.
+            # F-0165: slots already carrying the iterator's name belong to an
+            # enclosing scope (an inlined helper's loop named like a caller local).
+            shadowed = self.sm.count(iter_var)
             self.emit_op(StackOp(op="push", value=big_int_push(start_val + i * step_val)))
             self.sm.push(iter_var)
 
@@ -3533,7 +3549,23 @@ class _LoweringContext:
             # working set of three. Removing it wherever it sits is the same
             # operation drain_branch_private_residue performs, spelled the same
             # way.
-            if self.sm.has(iter_var):
+            #
+            # F-0165: inside an inlined helper, only when the body left the
+            # iterator's OWN slot. A name lookup alone also finds an enclosing
+            # slot of the same name -- the caller's local -- and dropped it
+            # once the body had consumed the iterator. The iterator is pushed
+            # above every such slot and every lookup of the name resolves to it
+            # while it lives, so when the count exceeds `shadowed` the
+            # shallowest match is the iterator. With no collision `shadowed` is
+            # 0: the old condition. Outside a helper the name test is kept as
+            # it was: the frontend alpha-renames a same-method collision
+            # (N-046), so only hand-built --ir reaches one, and its pinned
+            # bytes (F-0092) stay put.
+            if self.in_inlined_helper:
+                own_slot_left = self.sm.count(iter_var) > shadowed
+            else:
+                own_slot_left = self.sm.has(iter_var)
+            if own_slot_left:
                 depth = self.sm.find_depth(iter_var)
                 if depth == 0:
                     self.emit_op(StackOp(op="drop"))

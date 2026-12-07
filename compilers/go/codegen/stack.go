@@ -488,6 +488,17 @@ func (s *stackMap) has(name string) bool {
 	return false
 }
 
+// count returns how many slots carry the given name (F-0165).
+func (s *stackMap) count(name string) int {
+	n := 0
+	for _, slot := range s.slots {
+		if slot == name {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *stackMap) removeAtDepth(depthFromTop int) string {
 	index := len(s.slots) - 1 - depthFromTop
 	if index < 0 || index >= len(s.slots) {
@@ -953,22 +964,35 @@ func helperOuterReads(method *ir.ANFMethod, privateMethods map[string]*ir.ANFMet
 	}
 	visiting[method.Name] = true
 	reads := map[string]bool{}
-	var walk func(bs []ir.ANFBinding)
-	walk = func(bs []ir.ANFBinding) {
+	// F-0165: iters holds the iteration variables of the loops enclosing a
+	// block of THIS method. A loop reads its iterator through load_param
+	// <iterVar>, and that read resolves to the iterator's own slot, never to a
+	// caller slot of the same name; counting it made the caller protect its
+	// same-named slot across the call, so a helper local of that name was left
+	// above it and answered the caller's later read.
+	var walk func(bs []ir.ANFBinding, iters map[string]bool)
+	walk = func(bs []ir.ANFBinding, iters map[string]bool) {
 		for i := range bs {
 			v := &bs[i].Value
 			switch v.Kind {
 			case "load_param":
-				reads[v.Name] = true
+				if !iters[v.Name] {
+					reads[v.Name] = true
+				}
 			case "load_prop":
 				if !propertyNames[v.Name] {
 					reads[v.Name] = true
 				}
 			case "if":
-				walk(v.Then)
-				walk(v.Else)
+				walk(v.Then, iters)
+				walk(v.Else, iters)
 			case "loop":
-				walk(v.Body)
+				inner := make(map[string]bool, len(iters)+1)
+				for k := range iters {
+					inner[k] = true
+				}
+				inner[v.IterVar] = true
+				walk(v.Body, inner)
 			case "method_call":
 				if callee, ok := privateMethods[v.Method]; ok {
 					for n := range helperOuterReads(callee, privateMethods, propertyNames, memo, visiting) {
@@ -978,7 +1002,7 @@ func helperOuterReads(method *ir.ANFMethod, privateMethods map[string]*ir.ANFMet
 			}
 		}
 	}
-	walk(method.Body)
+	walk(method.Body, map[string]bool{})
 	delete(visiting, method.Name)
 	for _, p := range method.Params {
 		delete(reads, p.Name)
@@ -3812,6 +3836,9 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 		// Zero-start counting-up loops (start=0, step=1) reduce to i, preserving
 		// the historical byte-for-byte lowering.
 		iterVal := new(big.Int).Add(start, new(big.Int).Mul(big.NewInt(int64(i)), big.NewInt(int64(step))))
+		// F-0165: slots already carrying the iterator's name belong to an
+		// enclosing scope (an inlined helper's loop named like a caller local).
+		shadowed := ctx.sm.count(iterVar)
 		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bigint", BigInt: iterVal}})
 		ctx.sm.push(iterVar)
 
@@ -3866,7 +3893,22 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 		// compiler refused a contract with a working set of three. Removing it
 		// wherever it sits is the same operation drainBranchPrivateResidue
 		// performs, spelled the same way.
-		if ctx.sm.has(iterVar) {
+		//
+		// F-0165: inside an inlined helper, only when the body left the
+		// iterator's OWN slot. A name lookup alone also finds an enclosing slot
+		// of the same name — the caller's local — and dropped it once the body
+		// had consumed the iterator. The iterator is pushed above every such
+		// slot and every lookup of the name resolves to it while it lives, so
+		// when the count exceeds `shadowed` the shallowest match is the
+		// iterator. With no collision `shadowed` is 0: the old condition.
+		// Outside a helper the name test is kept as it was: the frontend
+		// alpha-renames a same-method collision (N-046), so only hand-built
+		// --ir reaches one, and its pinned bytes (F-0092) stay put.
+		ownSlotLeft := ctx.sm.has(iterVar)
+		if ctx.inInlinedHelper {
+			ownSlotLeft = ctx.sm.count(iterVar) > shadowed
+		}
+		if ownSlotLeft {
 			depth := ctx.sm.findDepth(iterVar)
 			if depth == 0 {
 				ctx.emitOp(StackOp{Op: "drop"})

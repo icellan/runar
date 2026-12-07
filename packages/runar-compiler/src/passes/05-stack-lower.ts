@@ -277,6 +277,13 @@ class StackMap {
     return this.slots.includes(name);
   }
 
+  /** How many slots carry the given name (F-0165). */
+  count(name: string): number {
+    let n = 0;
+    for (const s of this.slots) if (s === name) n++;
+    return n;
+  }
+
   /** Remove a value at a given position from bottom (used after ROLL). */
   removeAtDepth(depthFromTop: number): string | null {
     const index = this.slots.length - 1 - depthFromTop;
@@ -663,14 +670,22 @@ function helperOuterReads(
   const direct = (m: ANFMethod): { reads: Set<string>; callees: ANFMethod[] } => {
     const reads = new Set<string>();
     const callees: ANFMethod[] = [];
-    const work: ANFBinding[][] = [m.body];
+    // F-0165: `iters` holds the iteration variables of the loops enclosing a
+    // block of THIS method. A loop reads its iterator through `load_param
+    // <iterVar>`, and that read resolves to the iterator's own slot, never to
+    // a caller slot of the same name; counting it made the caller protect its
+    // same-named slot across the call, so a helper local of that name was
+    // left above it and answered the caller's later read.
+    const work: Array<{ bs: ANFBinding[]; iters: ReadonlySet<string> }> = [{ bs: m.body, iters: new Set() }];
     while (work.length > 0) {
-      for (const b of work.pop()!) {
+      const { bs, iters } = work.pop()!;
+      for (const b of bs) {
         const v = b.value;
-        if (v.kind === 'load_param') reads.add(v.name);
-        else if (v.kind === 'load_prop' && !propertyNames.has(v.name)) reads.add(v.name);
-        else if (v.kind === 'if') work.push(v.then, v.else);
-        else if (v.kind === 'loop') work.push(v.body);
+        if (v.kind === 'load_param') {
+          if (!iters.has(v.name)) reads.add(v.name);
+        } else if (v.kind === 'load_prop' && !propertyNames.has(v.name)) reads.add(v.name);
+        else if (v.kind === 'if') work.push({ bs: v.then, iters }, { bs: v.else, iters });
+        else if (v.kind === 'loop') work.push({ bs: v.body, iters: new Set([...iters, v.iterVar]) });
         else if (v.kind === 'method_call') {
           const callee = privateMethods.get(v.method);
           if (callee) callees.push(callee);
@@ -3908,6 +3923,9 @@ class LoweringContext {
       // Iteration `i` binds `start + i*step` (issue #121); zero-start
       // counting-up loops (start=0, step=1) reduce to `BigInt(i)`, preserving
       // the historical byte-for-byte lowering.
+      // F-0165: slots already carrying the iterator's name belong to an
+      // enclosing scope (an inlined helper's loop named like a caller local).
+      const shadowed = this.stackMap.count(_iterVar);
       this.emitOp({ op: 'push', value: start + BigInt(i) * BigInt(step) });
       this.stackMap.push(_iterVar);
 
@@ -3961,7 +3979,23 @@ class LoweringContext {
       // Removing it wherever it sits is the same operation
       // `drainBranchPrivateResidue` performs, spelled the same way, so the two
       // stay comparable: OP_NIP at depth 1, ROLL-to-top then OP_DROP below that.
-      if (this.stackMap.has(_iterVar)) {
+      //
+      // F-0165: inside an inlined helper, only when the body left the
+      // iterator's OWN slot. A name lookup alone also finds an enclosing slot
+      // of the same name — the caller's local — and dropped it once the body
+      // had consumed the iterator: the caller's live value was gone and a dead
+      // residue answered its later reads (script accepts what the source
+      // rejects), or a later read was refused. The iterator is pushed above
+      // every such slot and every lookup of the name resolves to it while it
+      // lives, so when the count exceeds `shadowed` the shallowest match is the
+      // iterator. With no collision `shadowed` is 0: the old condition.
+      // Outside a helper the name test is kept as it was: the frontend
+      // alpha-renames a same-method collision (N-046), so only hand-built
+      // `--ir` reaches one, and its pinned bytes (F-0092) stay put.
+      const ownSlotLeft = this.inInlinedHelper
+        ? this.stackMap.count(_iterVar) > shadowed
+        : this.stackMap.has(_iterVar);
+      if (ownSlotLeft) {
         const depth = this.stackMap.findDepth(_iterVar);
         if (depth === 0) {
           this.emitOp({ op: 'drop' });

@@ -167,6 +167,11 @@ module RunarCompiler::Codegen
       @slots.include?(name)
     end
 
+    # How many slots carry the given name (F-0165).
+    def count(name)
+      @slots.count(name)
+    end
+
     # Remove the entry at the given depth from top.
     #
     # @param depth_from_top [Integer]
@@ -284,19 +289,26 @@ module RunarCompiler::Codegen
     direct = lambda do |m|
       reads = Set.new
       callees = []
-      work = [m.body || []]
+      # F-0165: each work item carries the iteration variables of the loops
+      # enclosing that block of THIS method. A loop reads its iterator through
+      # +load_param <iter_var>+, and that read resolves to the iterator's own
+      # slot, never to a caller slot of the same name; counting it made the
+      # caller protect its same-named slot across the call, so a helper local
+      # of that name was left above it and answered the caller's later read.
+      work = [[m.body || [], Set.new]]
       until work.empty?
-        work.pop.each do |b|
+        bs, iters = work.pop
+        bs.each do |b|
           v = b.value
           next if v.nil?
 
           case v.kind
-          when "load_param" then reads.add(v.name)
+          when "load_param" then reads.add(v.name) unless iters.include?(v.name)
           when "load_prop" then reads.add(v.name) unless property_names.include?(v.name)
           when "if"
-            work << (v.then || [])
-            work << (v.else_ || [])
-          when "loop" then work << (v.body || [])
+            work << [v.then || [], iters]
+            work << [v.else_ || [], iters]
+          when "loop" then work << [v.body || [], iters | [v.iter_var]]
           when "method_call"
             callee = private_methods[v.method]
             callees << callee if callee
@@ -3901,6 +3913,7 @@ module RunarCompiler::Codegen
       lu = nil
       loop_loc = nil
       awaiting_child = false
+      shadowed = 0 # F-0165: slots named like the iterator before this lap pushed it
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
@@ -3916,6 +3929,9 @@ module RunarCompiler::Codegen
             # Push the iteration variable value (in case the loop body uses it).
             # Iteration i binds start + i*step (#121); zero-start counting-up loops
             # (start=0, step=1) reduce to i, preserving byte-for-byte lowering.
+            # F-0165: slots already carrying the iterator's name belong to an
+            # enclosing scope (an inlined helper's loop named like a caller local).
+            shadowed = @sm.count(iter_var)
             emit_push_int(start + i * step)
             @sm.push(iter_var)
 
@@ -3969,7 +3985,24 @@ module RunarCompiler::Codegen
           # compiler refused a contract with a working set of three. Removing it
           # wherever it sits is the same operation drain_branch_private_residue
           # performs, spelled the same way.
-          if @sm.has?(iter_var)
+          #
+          # F-0165: inside an inlined helper, only when the body left the
+          # iterator's OWN slot. A name lookup alone also finds an enclosing
+          # slot of the same name -- the caller's local -- and dropped it once
+          # the body had consumed the iterator. The iterator is pushed above
+          # every such slot and every lookup of the name resolves to it while
+          # it lives, so when the count exceeds `shadowed` the shallowest match
+          # is the iterator. With no collision `shadowed` is 0: the old
+          # condition. Outside a helper the name test is kept as it was: the
+          # frontend alpha-renames a same-method collision (N-046), so only
+          # hand-built --ir reaches one, and its pinned bytes (F-0092) stay put.
+          own_slot_left =
+            if @in_inlined_helper
+              @sm.count(iter_var) > shadowed
+            else
+              @sm.has?(iter_var)
+            end
+          if own_slot_left
             depth = @sm.find_depth(iter_var)
             if depth == 0
               emit_op({ op: "drop" })

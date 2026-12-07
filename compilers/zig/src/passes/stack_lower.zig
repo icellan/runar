@@ -78,6 +78,16 @@ pub const StackMap = struct {
         return val;
     }
 
+    /// How many slots carry the given name (F-0165).
+    pub fn count(self: *const StackMap, name: []const u8) usize {
+        var n: usize = 0;
+        for (self.slots.items) |slot_opt| {
+            const slot = slot_opt orelse continue;
+            if (std.mem.eql(u8, slot, name)) n += 1;
+        }
+        return n;
+    }
+
     /// Find the stack depth (0 = top) of a named variable — O(1) via hash map.
     pub fn findDepth(self: *const StackMap, name: []const u8) ?usize {
         var i = self.slots.items.len;
@@ -620,6 +630,8 @@ const LoopTask = struct {
     enclosing_last_uses: std.StringHashMapUnmanaged(usize) = .empty,
     loop_loc: ?types.SourceLocation = null,
     awaiting_child: bool = false,
+    /// F-0165: slots named like the iterator before this lap pushed it.
+    shadowed: usize = 0,
 
     fn step(t: *LoopTask) LowerError!?LowerTask {
         const self = t.ctx;
@@ -643,6 +655,9 @@ const LoopTask = struct {
                     // in ReleaseFast). A value outside i64 takes the
                     // arbitrary-precision push, matching the Go tier's bytes.
                     const iter_val: i128 = @as(i128, fl.start) + @as(i128, n) * fl.step;
+                    // F-0165: slots already carrying the iterator's name belong to an
+                    // enclosing scope (an inlined helper's loop named like a caller local).
+                    t.shadowed = self.stack.count(fl.var_name);
                     try self.emitPushConstInteger(iter_val);
                     try self.stack.push(self.allocator, fl.var_name);
                     self.trackDepth();
@@ -714,8 +729,25 @@ const LoopTask = struct {
                 // alone crossed the peers' MAX_STACK_DEPTH and they refused a
                 // contract with a working set of three. `removeBranchValueAtDepth`
                 // is the same removal `drainBranchPrivateResidue` uses.
-                if (self.stack.findDepth(fl.var_name)) |d| {
-                    try LowerCtx.removeBranchValueAtDepth(self, d);
+                //
+                // F-0165: inside an inlined helper, only when the body left the
+                // iterator's OWN slot. A name lookup alone also finds an enclosing
+                // slot of the same name — the caller's local — and dropped it once
+                // the body had consumed the iterator. The iterator is pushed above
+                // every such slot and every lookup of the name resolves to it while
+                // it lives, so when the count exceeds `shadowed` the shallowest
+                // match is the iterator. With no collision `shadowed` is 0: the old
+                // condition. Outside a helper the name test is kept as it was: the
+                // frontend alpha-renames a same-method collision (N-046), so only
+                // hand-built --ir reaches one, and its pinned bytes (F-0092) stay put.
+                const own_slot_left = if (self.in_inlined_helper)
+                    self.stack.count(fl.var_name) > t.shadowed
+                else
+                    self.stack.findDepth(fl.var_name) != null;
+                if (own_slot_left) {
+                    if (self.stack.findDepth(fl.var_name)) |d| {
+                        try LowerCtx.removeBranchValueAtDepth(self, d);
+                    }
                 }
             t.n += 1;
             t.j = null;
@@ -8285,8 +8317,18 @@ fn helperOuterReads(
     }
     var on_path: NameSet = .empty;
     defer on_path.deinit(allocator);
-    var work: std.ArrayListUnmanaged([]const types.ANFBinding) = .empty;
+    // F-0165: each work item carries the iteration variables of the loops
+    // enclosing that block of THIS method. A loop reads its iterator through
+    // `load_param <iter_var>`, and that read resolves to the iterator's own
+    // slot, never to a caller slot of the same name; counting it made the
+    // caller protect its same-named slot across the call, so a helper local of
+    // that name was left above it and answered the caller's later read. The
+    // per-block name lists live in `iter_arena`.
+    const Work = struct { bs: []const types.ANFBinding, iters: []const []const u8 };
+    var work: std.ArrayListUnmanaged(Work) = .empty;
     defer work.deinit(allocator);
+    var iter_arena = std.heap.ArenaAllocator.init(allocator);
+    defer iter_arena.deinit();
 
     try stack.append(allocator, .{ .m = method });
     while (stack.items.len > 0) {
@@ -8300,11 +8342,17 @@ fn helperOuterReads(
         if (!top.expanded) {
             top.expanded = true;
             work.clearRetainingCapacity();
-            try work.append(allocator, top.m.body);
-            while (work.pop()) |bs| {
-                for (bs) |b| {
+            try work.append(allocator, .{ .bs = top.m.body, .iters = &.{} });
+            while (work.pop()) |w| {
+                for (w.bs) |b| {
                     switch (b.value) {
-                        .load_param => |lp| try top.reads.put(allocator, lp.name, {}),
+                        .load_param => |lp| {
+                            var is_iter = false;
+                            for (w.iters) |it| {
+                                if (std.mem.eql(u8, it, lp.name)) is_iter = true;
+                            }
+                            if (!is_iter) try top.reads.put(allocator, lp.name, {});
+                        },
                         .load_prop => |lp| {
                             var is_prop = false;
                             for (program.properties) |prop| {
@@ -8313,10 +8361,15 @@ fn helperOuterReads(
                             if (!is_prop) try top.reads.put(allocator, lp.name, {});
                         },
                         .@"if" => |ie| {
-                            try work.append(allocator, ie.then);
-                            try work.append(allocator, ie.@"else");
+                            try work.append(allocator, .{ .bs = ie.then, .iters = w.iters });
+                            try work.append(allocator, .{ .bs = ie.@"else", .iters = w.iters });
                         },
-                        .loop => |lp| try work.append(allocator, lp.body),
+                        .loop => |lp| {
+                            const inner = try iter_arena.allocator().alloc([]const u8, w.iters.len + 1);
+                            @memcpy(inner[0..w.iters.len], w.iters);
+                            inner[w.iters.len] = lp.iter_var;
+                            try work.append(allocator, .{ .bs = lp.body, .iters = inner });
+                        },
                         .method_call => |mc| {
                             if (findPrivateMethod(program.methods, mc.method)) |callee| {
                                 try top.callees.append(allocator, callee);

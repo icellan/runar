@@ -498,6 +498,15 @@ public final class StackLower {
             return false;
         }
 
+        /** How many slots carry the given name (F-0165). */
+        int count(String name) {
+            int n = 0;
+            for (String s : slots) {
+                if (name.equals(s)) n++;
+            }
+            return n;
+        }
+
         String removeAtDepth(int depthFromTop) {
             int idx = slots.size() - 1 - depthFromTop;
             if (idx < 0 || idx >= slots.size()) {
@@ -635,20 +644,33 @@ public final class StackLower {
             if (top.reads == null) {
                 top.reads = new java.util.HashSet<>();
                 top.callees = new ArrayList<>();
-                java.util.ArrayDeque<List<AnfBinding>> work = new java.util.ArrayDeque<>();
-                if (top.m.body() != null) work.push(top.m.body());
+                // F-0165: each work item carries the iteration variables of the loops
+                // enclosing that block of THIS method. A loop reads its iterator
+                // through `load_param <iterVar>`, and that read resolves to the
+                // iterator's own slot, never to a caller slot of the same name;
+                // counting it made the caller protect its same-named slot across the
+                // call, so a helper local of that name was left above it and answered
+                // the caller's later read.
+                record Work(List<AnfBinding> bs, Set<String> iters) {}
+                java.util.ArrayDeque<Work> work = new java.util.ArrayDeque<>();
+                if (top.m.body() != null) work.push(new Work(top.m.body(), Set.of()));
                 while (!work.isEmpty()) {
-                    for (AnfBinding b : work.pop()) {
+                    Work w = work.pop();
+                    for (AnfBinding b : w.bs()) {
                         AnfValue v = b.value();
                         if (v instanceof LoadParam lp) {
-                            top.reads.add(lp.name());
+                            if (!w.iters().contains(lp.name())) top.reads.add(lp.name());
                         } else if (v instanceof LoadProp lp) {
                             if (!propertyNames.contains(lp.name())) top.reads.add(lp.name());
                         } else if (v instanceof If iff) {
-                            if (iff.thenBranch() != null) work.push(iff.thenBranch());
-                            if (iff.elseBranch() != null) work.push(iff.elseBranch());
+                            if (iff.thenBranch() != null) work.push(new Work(iff.thenBranch(), w.iters()));
+                            if (iff.elseBranch() != null) work.push(new Work(iff.elseBranch(), w.iters()));
                         } else if (v instanceof Loop lp) {
-                            if (lp.body() != null) work.push(lp.body());
+                            if (lp.body() != null) {
+                                Set<String> inner = new java.util.HashSet<>(w.iters());
+                                if (lp.iterVar() != null) inner.add(lp.iterVar());
+                                work.push(new Work(lp.body(), inner));
+                            }
                         } else if (v instanceof MethodCall mc) {
                             AnfMethod callee = privateMethods.get(mc.method());
                             if (callee != null) top.callees.add(callee);
@@ -4615,6 +4637,8 @@ public final class StackLower {
             private Map<String, Integer> lastUses;
             private runar.compiler.ir.ast.SourceLocation loopLoc;
             private boolean awaitingChild;
+            /** F-0165: slots named like the iterator before this lap pushed it. */
+            private int shadowed;
 
             LoopTask(String bindingName, int count, List<AnfBinding> body, String iterVar,
                      BigInteger start, int step,
@@ -4708,6 +4732,9 @@ public final class StackLower {
                         // zero-start counting-up loops (start=0, step=1) reduce to
                         // BigInteger.valueOf(i), preserving the historical byte-for-byte
                         // lowering.
+                        // F-0165: slots already carrying the iterator's name belong to an
+                        // enclosing scope (an inlined helper's loop named like a caller local).
+                        shadowed = sm.count(iterVar);
                         emitOp(new PushOp(PushValue.of(
                             start.add(BigInteger.valueOf((long) i * step)))));
                         sm.push(iterVar);
@@ -4773,7 +4800,21 @@ public final class StackLower {
                     // a working set of three. Removing it wherever it sits is the same
                     // operation drainBranchPrivateResidue performs, spelled the same
                     // way.
-                    if (sm.has(iterVar)) {
+                    //
+                    // F-0165: inside an inlined helper, only when the body left the
+                    // iterator's OWN slot. A name lookup alone also finds an enclosing
+                    // slot of the same name — the caller's local — and dropped it once
+                    // the body had consumed the iterator. The iterator is pushed above
+                    // every such slot and every lookup of the name resolves to it while
+                    // it lives, so when the count exceeds `shadowed` the shallowest
+                    // match is the iterator. With no collision `shadowed` is 0: the old
+                    // condition. Outside a helper the name test is kept as it was: the
+                    // frontend alpha-renames a same-method collision (N-046), so only
+                    // hand-built --ir reaches one, and its pinned bytes (F-0092) stay put.
+                    boolean ownSlotLeft = inInlinedHelper
+                        ? sm.count(iterVar) > shadowed
+                        : sm.has(iterVar);
+                    if (ownSlotLeft) {
                         int d = sm.findDepth(iterVar);
                         if (d == 0) {
                             emitOp(new DropOp());

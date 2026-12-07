@@ -627,6 +627,11 @@ impl StackMap {
         self.slots.iter().any(|s| s == name)
     }
 
+    /// How many slots carry the given name (F-0165).
+    fn count(&self, name: &str) -> usize {
+        self.slots.iter().filter(|s| s.as_str() == name).count()
+    }
+
     fn remove_at_depth(&mut self, depth_from_top: usize) -> String {
         let index = self.slots.len() - 1 - depth_from_top;
         self.slots.remove(index)
@@ -1353,6 +1358,8 @@ struct LoopTask<'a> {
     last_uses: HashMap<String, usize>,
     loop_loc: Option<crate::ir::SourceLocation>,
     awaiting_child: bool,
+    /// F-0165: slots named like the iterator before this lap pushed it.
+    shadowed: usize,
 }
 
 impl<'a> LoopTask<'a> {
@@ -1373,6 +1380,9 @@ impl<'a> LoopTask<'a> {
                 let i = self.i;
                 // Push the iteration variable value: start + i*step (issue #121).
                 let iter_val = &self.start_bigint + BigInt::from(i as i128) * &self.step_bigint;
+                // F-0165: slots already carrying the iterator's name belong to an
+                // enclosing scope (an inlined helper's loop named like a caller local).
+                self.shadowed = ctx.sm.count(self.iter_var);
                 ctx.emit_op(StackOp::Push(PushValue::Int(iter_val)));
                 ctx.sm.push(self.iter_var);
 
@@ -1434,7 +1444,23 @@ impl<'a> LoopTask<'a> {
             // working set of three. Removing it wherever it sits is the same
             // operation `drain_branch_private_residue` performs, spelled the
             // same way.
-            if ctx.sm.has(self.iter_var) {
+            //
+            // F-0165: inside an inlined helper, only when the body left the
+            // iterator's OWN slot. A name lookup alone also finds an enclosing
+            // slot of the same name — the caller's local — and dropped it once
+            // the body had consumed the iterator. The iterator is pushed above
+            // every such slot and every lookup of the name resolves to it while
+            // it lives, so when the count exceeds `shadowed` the shallowest
+            // match is the iterator. With no collision `shadowed` is 0: the old
+            // condition. Outside a helper the name test is kept as it was: the
+            // frontend alpha-renames a same-method collision (N-046), so only
+            // hand-built --ir reaches one, and its pinned bytes (F-0092) stay put.
+            let own_slot_left = if ctx.in_inlined_helper {
+                ctx.sm.count(self.iter_var) > self.shadowed
+            } else {
+                ctx.sm.has(self.iter_var)
+            };
+            if own_slot_left {
                 match ctx.sm.find_depth(self.iter_var) {
                     Some(0) => {
                         ctx.emit_op(StackOp::Drop);
@@ -1557,12 +1583,21 @@ fn helper_outer_reads(
     ) -> (HashSet<String>, Vec<&'m ANFMethod>) {
         let mut reads = HashSet::new();
         let mut callees = Vec::new();
-        let mut work: Vec<&[ANFBinding]> = vec![&m.body];
-        while let Some(bs) = work.pop() {
+        // F-0165: each work item carries the iteration variables of the loops
+        // enclosing that block of THIS method. A loop reads its iterator
+        // through `load_param <iterVar>`, and that read resolves to the
+        // iterator's own slot, never to a caller slot of the same name;
+        // counting it made the caller protect its same-named slot across the
+        // call, so a helper local of that name was left above it and answered
+        // the caller's later read.
+        let mut work: Vec<(&[ANFBinding], Vec<&'m str>)> = vec![(&m.body, Vec::new())];
+        while let Some((bs, iters)) = work.pop() {
             for b in bs {
                 match &b.value {
                     ANFValue::LoadParam { name } => {
-                        reads.insert(name.clone());
+                        if !iters.contains(&name.as_str()) {
+                            reads.insert(name.clone());
+                        }
                     }
                     ANFValue::LoadProp { name, .. } => {
                         if !property_names.contains(name) {
@@ -1570,10 +1605,14 @@ fn helper_outer_reads(
                         }
                     }
                     ANFValue::If { then, else_branch, .. } => {
-                        work.push(then);
-                        work.push(else_branch);
+                        work.push((then, iters.clone()));
+                        work.push((else_branch, iters.clone()));
                     }
-                    ANFValue::Loop { body, .. } => work.push(body),
+                    ANFValue::Loop { body, iter_var, .. } => {
+                        let mut inner = iters.clone();
+                        inner.push(iter_var.as_str());
+                        work.push((body, inner));
+                    }
                     ANFValue::MethodCall { method, .. } => {
                         if let Some(callee) = private_methods.get(method) {
                             callees.push(callee);
@@ -4558,6 +4597,7 @@ impl LoweringContext {
             last_uses: HashMap::new(),
             loop_loc: None,
             awaiting_child: false,
+            shadowed: 0,
         }))
     }
 
