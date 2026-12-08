@@ -3893,8 +3893,9 @@
       "sha256": "e8cb138ad2910c39abf04e04706c64838e346b9e5a0fb3093794250f3ad324a3",
       "verified-against": "second-implementation",
       "reason": "wotsPubKeyHash retyped ByteString -> Sha256 in all nine formats so the artifact pins its constructor slot at 32 bytes (fixedValueByteLength) and the SDKs refuse any other width; a wrong-width commitment deploys an output no sha256(wotsPubKey) can match. Exactly two strings move (the constructor param and property type); expected-script.hex is byte-unchanged and still matches; seven tiers x nine formats agree in both fold modes. || PREVIOUS (signed off by siggi 2026-12-08): New fixture's canonical ANF; byte-identical across all seven tiers and nine formats in both fold modes, and it lowers to expected-script.hex. Executed, not just compared: conformance/script_execution_test.go TestWOTSPlus_* spends it on go-sdk's consensus interpreter with a real secp256k1 signature over the real BIP-143 sighash and a WOTS+ signature over sha256 of it (honest spend accepted; tampered, wrong-digest and wrong-length spends rejected), and integration/go/wots_plus_test.go spends it on a regtest node (accepted; the same forgeries rejected with ScriptVerifyFailed). The verifier inside it is graded by xmss-reference vectors (packages/runar-testing/src/__tests__/wots-plus-compiled.test.ts). Seven tiers x nine formats emit these bytes under conformance --multi-format in both fold modes.",
-      "reviewer": "fix-session",
-      "date": "2026-12-08"
+      "reviewer": "siggi",
+      "date": "2026-12-08",
+      "review-status": "reviewed"
     },
     {
       "path": "conformance/sdk-output/tests/post-quantum-wots-plus/expected-locking.hex",
