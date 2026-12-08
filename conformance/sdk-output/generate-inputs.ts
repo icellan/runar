@@ -214,6 +214,24 @@ const TEST_SPECS: TestSpec[] = [
     ],
   },
   {
+    name: 'post-quantum-wots-plus-short-hash-refused',
+    source: 'examples/ts/post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet.runar.ts',
+    constructorArgs: [
+      { type: 'Addr', value: ADDR },
+      { type: 'Sha256', value: HASH32.slice(0, 62) },
+    ],
+    expectRefusal: {
+      pattern:
+        "constructor arg 'wotsPubKeyHash' \\(Sha256\\) must be exactly 32 bytes of hex, got 31 bytes" +
+        '|InvalidConstructorArg',
+      reason:
+        'wotsPubKeyHash is a Sha256 slot (fixedValueByteLength 32). The script compares it to ' +
+        'sha256(wotsPubKey), which is always 32 bytes, so a 31-byte value deploys an output no ' +
+        'signature can ever spend. All seven SDKs must refuse it before deploying: six with the ' +
+        'shared message, Zig with its InvalidConstructorArg error tag (N-329: Zig returns a tag).',
+    },
+  },
+  {
     name: 'property-initializers',
     source: 'examples/ts/property-initializers/BoundedCounter.runar.ts',
     constructorArgs: [
