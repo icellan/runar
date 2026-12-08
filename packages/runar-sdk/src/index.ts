@@ -161,3 +161,9 @@ export type {
 
 // R-062: deploy-time gate on builtins the compiler does not claim are sound.
 export { assertUnsoundPrimitivesAcknowledged } from './unsound-primitives.js';
+
+// RFC 8391 WOTS+ hybrid wallet: the compiled template plus a stateless
+// helper (keys, new outputs, spends). One-time keys: see wots-plus-wallet.ts.
+export { WOTS_PLUS_WALLET_TEMPLATE } from './templates/wots-plus-wallet-template.js';
+export { wotsPlusWalletKey, wotsPlusWalletContract, spendWotsPlusWallet } from './wots-plus-wallet.js';
+export type { WotsPlusWalletKey } from './wots-plus-wallet.js';
