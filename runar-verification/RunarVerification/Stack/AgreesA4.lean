@@ -244,7 +244,6 @@ theorem lowerValueP_eq_lowerValue_structuralCall
                 simp [hLowerArgsLiveSingleton,
                       Stack.Lower.StackMap.popN, Stack.Lower.StackMap.push,
                       Stack.Lower.lowerArgs]
-                · intro hAbsurd; exact absurd hAbsurd (by native_decide)
           | cons _ _ =>
               -- More than one arg — not in the predicate.
               simp [structuralCallValue] at h

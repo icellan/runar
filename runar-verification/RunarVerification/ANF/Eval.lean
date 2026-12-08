@@ -5,6 +5,7 @@ import RunarVerification.Stack.NumEncoding
 import RunarVerification.Crypto.HashBackend
 import RunarVerification.Crypto.Secp256k1
 import RunarVerification.Crypto.NistEC
+import RunarVerification.Crypto.WotsPlusSpec
 
 /-!
 # ANF IR — Big-step evaluation (skeleton)
@@ -601,6 +602,12 @@ def verifyRabinSig (msg sig padding pubKey : ByteArray) : Bool :=
   let lhs      := (sigI * sigI + padI) % pubI
   decide ((RunarVerification.Stack.encodeMinimalLE lhs).toList = (sha256 msg).toList)
 axiom verifyWOTS              : ByteArray → ByteArray → ByteArray → Bool
+
+/-- RFC 8391 WOTS+ (WOTSP-SHA2_256, n = 32, w = 16, len = 67) with XMSS L-tree.
+Concrete `def` delegating to `RunarVerification.Crypto.WotsPlusSpec.verifyWOTSPlus`
+over the shared `Crypto.sha256` backend — introduces zero new axioms. -/
+def verifyWOTSPlus (msg sig pubkey : ByteArray) : Bool :=
+  RunarVerification.Crypto.WotsPlusSpec.verifyWOTSPlus sha256 msg sig pubkey
 
 /-! ### SLH-DSA-SHA2 verifier — concrete `def`s (Path 2 B9-a, 2026-05-17)
 
@@ -1772,6 +1779,16 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
           match v.asBytes? with
           | some p => return some (.vBigint (Crypto.ecPointY p))
           | none => return none
+      | _ => return none
+  | "verifyWOTSPlus" =>
+      -- RFC 8391 WOTS+ (WOTSP-SHA2_256 + XMSS L-tree), routed through the
+      -- concrete `WotsPlusSpec.verifyWOTSPlus` over the shared `Crypto.sha256`
+      -- backend. Introduces zero new axioms.
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some m, some s, some p => return some (.vBool (Crypto.verifyWOTSPlus m s p))
+          | _, _, _ => return none
       | _ => return none
   | _ => return none
 

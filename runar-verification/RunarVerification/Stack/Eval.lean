@@ -213,6 +213,23 @@ def asNum? (v : Value) : Option Int :=
 @[simp] theorem asNum?_vBigint (i : Int) : asNum? (.vBigint i) = some i := rfl
 @[simp] theorem asNum?_vBool (b : Bool) :
     asNum? (.vBool b) = some (if b then 1 else 0) := rfl
+@[simp] theorem asNum?_vBytes (b : ByteArray) :
+    asNum? (.vBytes b) = some (decodeMinimalLE b) := rfl
+
+/-- Bitcoin-faithful non-negative index coercion: decodes parsed numeric
+byte-pushes (e.g. `0x01 0x20` = `32` emitted by `OP_SPLIT` / `OP_NUM2BIN`)
+via `asNum?`, matching `asNonNegativeNat?` on `.vBigint` / `.vBool`. -/
+def asNonNegativeNatNum? (v : Value) : Option Nat :=
+  match asNum? v with
+  | some i => if i < 0 then none else some i.toNat
+  | none => none
+
+@[simp] theorem asNonNegativeNatNum?_vBigint (i : Int) :
+    asNonNegativeNatNum? (.vBigint i) = if i < 0 then none else some i.toNat := rfl
+
+@[simp] theorem asNonNegativeNatNum?_vBytes (b : ByteArray) :
+    asNonNegativeNatNum? (.vBytes b) =
+      if decodeMinimalLE b < 0 then none else some (decodeMinimalLE b).toNat := rfl
 
 /-! ### Operand-width regression guards (post-Genesis CScriptNum)
 
@@ -280,6 +297,14 @@ def applyTuck (s : StackState) : EvalResult StackState :=
   match s.stack with
   | a :: b :: rest => .ok { s with stack := a :: b :: a :: rest }
   | _              => .error (.unsupported "OP_TUCK: <2 elements")
+
+/-- `OP_2SWAP`: swaps the top two pairs of stack elements
+(`x1 x2 x3 x4 → x3 x4 x1 x2`; in top-first list order,
+`a :: b :: c :: d :: rest → c :: d :: a :: b :: rest`). -/
+def apply2Swap (s : StackState) : EvalResult StackState :=
+  match s.stack with
+  | a :: b :: c :: d :: rest => .ok { s with stack := c :: d :: a :: b :: rest }
+  | _                        => .error (.unsupported "OP_2SWAP: <4 elements")
 
 /-- `roll d`: rolls the element at structural depth `d` to the top of the stack.
 
@@ -363,7 +388,7 @@ def liftBytesBin (s : StackState) (f : ByteArray → ByteArray → Value) : Eval
   | .ok (vs, s') =>
       match vs with
       | [b, a] =>
-          match asBytes? a, asBytes? b with
+          match asBytesNum? a, asBytesNum? b with
           | some ab, some bb => .ok (s'.push (f ab bb))
           | _, _ => .error (.typeError "binary bytes op expects two byte values")
       | _ => .error (.unsupported "binary bytes op popN bug")
@@ -551,6 +576,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       match applyDrop s with
       | .error e => .error e
       | .ok s1 => applyDrop s1
+  | "OP_2SWAP" => apply2Swap s
   | "OP_TOALTSTACK" =>
       match s.pop? with
       | none => .error (.unsupported "OP_TOALTSTACK: empty stack")
@@ -597,7 +623,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       | .ok (vs, s') =>
           match vs with
           | [b, a] =>
-              match asInt? a, asInt? b with
+              match asNum? a, asNum? b with
               | some ai, some bi =>
                   if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (ai / bi)))
               | _, _ => .error (.typeError "OP_DIV expects ints")
@@ -701,7 +727,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       | .ok (vs, s') =>
           match vs with
           | [idx, v] =>
-              match asBytesNum? v, asNonNegativeNat? idx with
+              match asBytesNum? v, asNonNegativeNatNum? idx with
               | some bs, some i =>
                   if i > bs.size then
                     .error (.unsupported "OP_SPLIT: index past end")
@@ -737,7 +763,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       | .ok (vs, s') =>
           match vs with
           | [size, val] =>
-              match asInt? val, asInt? size with
+              match asNum? val, asNum? size with
               | some n, some target =>
                   if target < 0 then
                     .error (.typeError "OP_NUM2BIN expects non-negative size")
