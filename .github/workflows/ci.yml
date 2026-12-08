@@ -8,6 +8,11 @@ on:
   # A queued merge is the last point at which a change can still be blocked: it
   # is re-tested against the CURRENT base, which a green PR run never saw.
   merge_group:
+  # Once a day: the only trigger, besides a manual dispatch, that runs the
+  # `conformance` job (see its `if:`). 01:37 UTC sits between the fuzzer
+  # (00:00) and Teranode (03:00) nightlies.
+  schedule:
+    - cron: '37 1 * * *'
   workflow_dispatch:
     inputs:
       run_teranode:
@@ -929,6 +934,14 @@ jobs:
   conformance:
     name: Conformance Tests
     needs: [ts-compiler, go-compiler, rust-compiler, python-compiler, zig-compiler, ruby-compiler, java-compiler]
+    # Nightly only (once a day on main, or by manual dispatch), not on pull
+    # requests, pushes or the merge queue: the job runs ~170 min, longer than
+    # is reasonable for a branch. The cost is that a cross-tier byte or
+    # expected-output regression reaches main and surfaces in the next nightly
+    # run. Before merging a codegen change, run this job on the branch by hand
+    # (Actions -> CI -> Run workflow, or `gh workflow run ci.yml --ref <branch>`),
+    # or run conformance locally.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
