@@ -104,10 +104,6 @@
       "check": "Java SDK"
     },
     {
-      "job": "conformance",
-      "check": "Conformance Tests"
-    },
-    {
       "job": "conformance-anf-parity",
       "check": "Conformance — ANF interpreter parity"
     },
@@ -137,6 +133,11 @@
       "job": "integration-teranode",
       "check": "Integration Tests (Teranode — opt-in)",
       "reason": "Guarded by `if: github.event_name == 'workflow_dispatch' && inputs.run_teranode`, so it does not run on a pull request at all. A required check that never reports blocks every merge forever, which is why an opt-in job must stay out of the list."
+    },
+    {
+      "job": "conformance",
+      "check": "Conformance Tests",
+      "reason": "Runs nightly only (ci.yml `schedule`, plus manual workflow_dispatch), guarded by `if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'`, so it never reports on a pull request and cannot be a required status check. Moved off PRs by the maintainer's decision (2026-12-08): the job takes ~170 min. A regression it would catch reaches main and fails the next nightly run."
     }
   ]
 }
