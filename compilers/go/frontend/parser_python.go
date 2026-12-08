@@ -2192,6 +2192,10 @@ func (p *pyParser) parsePyPrimary() Expression {
 			return BoolLiteral{Value: false}
 		}
 		if name == "None" {
+			// X-0014: None as a value is refused (it used to read as 0); the
+			// zero placeholder only keeps the AST well-formed after the error.
+			noneLoc := SourceLocation{File: p.fileName, Line: tok.line, Column: tok.col}
+			p.errors = append(p.errors, Diagnostic{Message: PyNoneValueMsg, Severity: SeverityError, Loc: &noneLoc})
 			return BigIntLiteral{Value: big.NewInt(0)}
 		}
 		if name == "true" {

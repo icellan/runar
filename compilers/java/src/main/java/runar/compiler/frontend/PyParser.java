@@ -1955,7 +1955,12 @@ public final class PyParser {
                 String name = tok.value;
                 if (name.equals("True") || name.equals("true")) return new BoolLiteral(true);
                 if (name.equals("False") || name.equals("false")) return new BoolLiteral(false);
-                if (name.equals("None")) return new BigIntLiteral(BigInteger.ZERO);
+                if (name.equals("None")) {
+                    // X-0014: None as a value is refused (it used to read as
+                    // 0); the zero placeholder only keeps the AST well-formed.
+                    addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.PY_NONE_VALUE));
+                    return new BigIntLiteral(BigInteger.ZERO);
+                }
                 if (name.equals("self")) return new Identifier("self");
                 if (name.equals("super")) return new Identifier("super");
 

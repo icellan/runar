@@ -397,6 +397,20 @@ pub fn refuseParameterRebindInBlock(allocator: std.mem.Allocator, errors: *std.A
 /// requires `= Expression`; the text is the TS reference's verbatim.
 /// Defaulting the local to 0 instead turned `assert(paid >= fee)` into
 /// `paid >= 0`. `raw_name` is the variable name as written in the source.
+/// X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
+/// `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
+/// null value; mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
+/// into `paid >= 0`. The `-> None` return annotation is not a value and stays
+/// legal.
+pub const py_none_value = "None is not supported: Rúnar has no null value; initialise with an explicit value";
+
+pub fn refusePyNoneValue(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation) void {
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: " ++ py_none_value, .{ file_name, loc.line, col }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
 pub fn refuseMissingInitializer(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, raw_name: []const u8) void {
     // The AST column is 1-based; diagnostics print 0-based columns (N-078).
     const col: u32 = if (loc.column > 0) loc.column - 1 else 0;

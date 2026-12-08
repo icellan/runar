@@ -1935,8 +1935,11 @@ module RunarCompiler
           return BoolLiteral.new(value: false)
         end
 
-        # None -> 0
+        # X-0014: None as a value is refused (it used to read as 0); the zero
+        # placeholder only keeps the AST well-formed after the error.
         if tok.kind == TOK_IDENT && tok.value == "None"
+          @errors << Diagnostic.new(message: Frontend::PY_NONE_VALUE, severity: Severity::ERROR,
+                                    loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
           advance
           return BigIntLiteral.new(value: 0)
         end

@@ -140,6 +140,13 @@ module RunarCompiler
       "Variable '#{name}' must have an initializer"
     end
 
+    # X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
+    # `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
+    # null value; mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
+    # into `paid >= 0`. The `-> None` return annotation is not a value and
+    # stays legal.
+    PY_NONE_VALUE = "None is not supported: R\u00FAnar has no null value; initialise with an explicit value"
+
     # When the name is a parameter and the statement sits in an if branch or a
     # loop body, that declaration is block-local and reads after the block see
     # the caller's argument. `name` is the parameter as written in the source.

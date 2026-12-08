@@ -240,6 +240,16 @@ final class LexDiag {
         return at(loc.file(), loc.line(), loc.column(), "Variable '" + name + "' must have an initializer");
     }
 
+    /**
+     * X-0014: {@code None} used as a value in .runar.py ({@code fee = None},
+     * {@code f(None)}, {@code return None}, {@code x == None}, a property
+     * {@code = None}) is refused. Rúnar has no null value; mapping {@code None}
+     * to 0 turned {@code fee = None; assert(paid >= fee)} into {@code paid >= 0}.
+     * The {@code -> None} return annotation is not a value and stays legal.
+     */
+    static final String PY_NONE_VALUE =
+        "None is not supported: R\u00fanar has no null value; initialise with an explicit value";
+
     /** {@code file:line:col: message}. */
     static String at(String file, int line, int col, String message) {
         return file + ":" + line + ":" + col + ": " + message;

@@ -2453,7 +2453,12 @@ const Parser = struct {
                 // Python boolean literals
                 if (std.mem.eql(u8, name, "True") or std.mem.eql(u8, name, "true")) break :blk Expression{ .literal_bool = true };
                 if (std.mem.eql(u8, name, "False") or std.mem.eql(u8, name, "false")) break :blk Expression{ .literal_bool = false };
-                if (std.mem.eql(u8, name, "None")) break :blk Expression{ .literal_int = 0 };
+                if (std.mem.eql(u8, name, "None")) {
+                    // X-0014: None as a value is refused (it used to read as
+                    // 0); the zero placeholder only keeps the AST well-formed.
+                    types.refusePyNoneValue(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(tok));
+                    break :blk Expression{ .literal_int = 0 };
+                }
                 if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "this" };
                 if (std.mem.eql(u8, name, "super")) break :blk Expression{ .identifier = "super" };
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
 from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
+from runar_compiler.frontend.diagnostic import PY_NONE_VALUE  # X-0014
 
 from runar_compiler.frontend.ast_nodes import (
     ArrayLiteralExpr,
@@ -1727,6 +1728,12 @@ class _PyParser:
             if name == "False" or name == "false":
                 return BoolLiteral(value=False)
             if name == "None":
+                # X-0014: None as a value is refused (it used to read as 0);
+                # the zero placeholder only keeps the AST well-formed.
+                self.errors.append(Diagnostic(
+                    message=PY_NONE_VALUE, severity=Severity.ERROR,
+                    loc=SourceLocation(file=self.file_name, line=tok.line, column=tok.col),
+                ))
                 return BigIntLiteral(value=0)
             if name == "self":
                 return Identifier(name="self")

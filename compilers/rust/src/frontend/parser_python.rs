@@ -41,7 +41,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, missing_initializer_message, parameter_rebind_in_block_message, static_method_message,
+    invalid_escape_sequence_message, lex_error, missing_initializer_message, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
     unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -2797,7 +2797,12 @@ impl<'a> PyParser<'a> {
             Token::NumberLit(v) => Expression::BigIntLiteral { value: v },
             Token::TrueLit => Expression::BoolLiteral { value: true },
             Token::FalseLit => Expression::BoolLiteral { value: false },
-            Token::NoneLit => Expression::BigIntLiteral { value: BigInt::from(0) },
+            Token::NoneLit => {
+                // X-0014: None as a value is refused (it used to read as 0);
+                // the zero placeholder only keeps the AST well-formed.
+                self.errors.push(Diagnostic::error(PY_NONE_VALUE.to_string(), Some(lit_loc)));
+                Expression::BigIntLiteral { value: BigInt::from(0) }
+            }
             Token::HexStringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::StringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::SelfKw => {

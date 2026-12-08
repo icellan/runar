@@ -158,6 +158,13 @@ func MissingInitializerMsg(name string) string {
 	return "Variable '" + name + "' must have an initializer"
 }
 
+// PyNoneValueMsg is X-0014's refusal of `None` used as a value in .runar.py
+// (`fee = None`, `f(None)`, `return None`, `x == None`, a property `= None`).
+// Rúnar has no null value; mapping `None` to 0 turned
+// `fee = None; assert(paid >= fee)` into `paid >= 0`. The `-> None` return
+// annotation is not a value and stays legal.
+const PyNoneValueMsg = "None is not supported: Rúnar has no null value; initialise with an explicit value"
+
 // PublicAccessorMsg is F-0255's refusal of a `public` get/set accessor on
 // .runar.ts (the TS reference's publicAccessorMessage). An accessor is never a
 // contract method; a `public` one reads as a spending path that would not

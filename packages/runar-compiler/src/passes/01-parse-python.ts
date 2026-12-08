@@ -31,7 +31,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, missingInitializerMessage, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, missingInitializerMessage, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
@@ -2037,8 +2037,12 @@ class PyParser {
       return { kind: 'identifier', name, sourceLocation: { file: this.file, line: tok.line, column: tok.column } };
     }
 
-    // None -> 0
+    // X-0014: None as a value is refused (it used to read as 0, so
+    // `fee = None` made `assert(paid >= fee)` into `paid >= 0`); the zero
+    // placeholder only keeps the AST well-formed after the error. The `-> None`
+    // return annotation is parsed as a type, not here.
     if (tok.type === 'None') {
+      this.errors.push(makeDiagnostic(PY_NONE_VALUE, 'error', { file: this.file, line: tok.line, column: tok.column }));
       this.advance();
       return { kind: 'bigint_literal', value: 0n };
     }

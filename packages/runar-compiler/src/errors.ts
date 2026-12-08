@@ -174,6 +174,15 @@ export function missingInitializerMessage(name: string): string {
   return `Variable '${name}' must have an initializer`;
 }
 
+/**
+ * X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
+ * `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
+ * null value, and mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
+ * into `paid >= 0`. The `-> None` return annotation is not a value and stays
+ * legal.
+ */
+export const PY_NONE_VALUE = 'None is not supported: Rúnar has no null value; initialise with an explicit value';
+
 export function parameterRebindInBlockMessage(name: string): string {
   return `'${name}' is a method parameter, and this format has no declaration keyword: `
     + 'assigning to it inside an if branch or loop body would declare a new block-local variable '

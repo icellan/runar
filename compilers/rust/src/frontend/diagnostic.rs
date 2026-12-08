@@ -80,6 +80,13 @@ pub fn missing_initializer_message(name: &str) -> String {
     format!("Variable '{}' must have an initializer", name)
 }
 
+/// X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
+/// `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
+/// null value; mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
+/// into `paid >= 0`. The `-> None` return annotation is not a value and stays
+/// legal.
+pub const PY_NONE_VALUE: &str = "None is not supported: Rúnar has no null value; initialise with an explicit value";
+
 pub const UNTERMINATED_STRING_LITERAL: &str = "unterminated string literal";
 
 /// F-0016: a `/*` comment that reaches end of input without its `*/`, on the

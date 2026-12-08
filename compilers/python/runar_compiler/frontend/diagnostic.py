@@ -179,6 +179,14 @@ def missing_initializer_message(name: str) -> str:
     return f"Variable '{name}' must have an initializer"
 
 
+# X-0014: ``None`` used as a value in .runar.py (``fee = None``, ``f(None)``,
+# ``return None``, ``x == None``, a property ``= None``) is refused. Rúnar has
+# no null value; mapping ``None`` to 0 turned ``fee = None; assert(paid >= fee)``
+# into ``paid >= 0``. The ``-> None`` return annotation is not a value and
+# stays legal.
+PY_NONE_VALUE = "None is not supported: Rúnar has no null value; initialise with an explicit value"
+
+
 def parameter_rebind_in_block_message(name: str) -> str:
     """F-0035's refusal (the TS reference's parameterRebindInBlockMessage).
     ``.runar.py`` and ``.runar.rb`` have no declaration keyword, so a plain
