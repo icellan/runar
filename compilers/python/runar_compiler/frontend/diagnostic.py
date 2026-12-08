@@ -169,6 +169,16 @@ def reject_unknown_return_type(
         errors.append(Diagnostic(message=msg, severity=Severity.ERROR, loc=loc))
 
 
+def missing_initializer_message(name: str) -> str:
+    """F-0260: a local declaration with no initializer (``let fee: bigint;``,
+    Move ``let fee;``, Solidity ``int fee;``, Go ``var fee runar.Int``, Python
+    ``fee: Bigint``) is refused. spec/grammar.md's VariableDeclaration
+    production requires ``= Expression``; the text is the TS reference's
+    verbatim. Defaulting the local to 0 instead turned ``assert(paid >= fee)``
+    into ``paid >= 0``. ``name`` is the variable name as written."""
+    return f"Variable '{name}' must have an initializer"
+
+
 def parameter_rebind_in_block_message(name: str) -> str:
     """F-0035's refusal (the TS reference's parameterRebindInBlockMessage).
     ``.runar.py`` and ``.runar.rb`` have no declaration keyword, so a plain

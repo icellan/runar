@@ -1830,6 +1830,12 @@ const Parser = struct {
         }
         const name_tok = self.bump();
 
+        // F-0260 round 2: `let fee!: bigint;` (definite-assignment marker) is
+        // an uninitialised declaration too. Only that spelling is taken here;
+        // `!` with an initializer keeps the refusal it always had.
+        var bang_tok: ?Token = null;
+        if (self.current.kind == .bang and self.nextKind() == .colon) bang_tok = self.bump();
+
         // Optional type annotation
         var ti: ?RunarType = null;
         var spelled: []const u8 = "";
@@ -1840,7 +1846,22 @@ const Parser = struct {
             spelled = types.typeNodeName(tn);
         }
 
-        // Initializer
+        if (bang_tok != null and self.current.kind == .assign) {
+            self.addErrorAt(bang_tok.?, "expected assign, got '!'");
+            return null;
+        }
+
+        // Initializer. F-0260: a declaration without one is refused with the
+        // TS reference's text, whatever follows it (`;`, or a new line with no
+        // `;`, which is legal TypeScript); the zero placeholder only keeps the
+        // AST well-formed after the error.
+        if (self.current.kind != .assign) {
+            types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, loc, name_tok.text);
+            if (self.current.kind == .semicolon) _ = self.bump();
+            const zero: Expression = .{ .literal_int = 0 };
+            if (mutable) return .{ .let_decl = .{ .name = name_tok.text, .type_info = ti, .value = zero, .source_loc = loc, .type_name = spelled } };
+            return .{ .const_decl = .{ .name = name_tok.text, .type_info = ti, .value = zero, .source_loc = loc, .type_name = spelled } };
+        }
         if (self.expect(.assign) == null) return null;
         const val = self.parseExpression() orelse return null;
         if (self.current.kind == .semicolon) _ = self.bump(); // F-064: one terminator; a second `;` is an EmptyStatement
@@ -1928,10 +1949,16 @@ const Parser = struct {
             init_is_const_decl = self.checkIdent("const");
             _ = self.bump();
             if (self.current.kind == .ident) {
+                const decl_loc = self.currentSourceLoc();
                 var_name = self.bump().text;
                 if (self.current.kind == .colon) {
                     _ = self.bump();
                     _ = self.parseTypeAnnotation();
+                }
+                // F-0260: a for-initializer without `= start` is refused with
+                // the TS reference's text; it used to unroll from 0 silently.
+                if (self.current.kind != .assign) {
+                    types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, decl_loc, var_name);
                 }
                 if (self.current.kind == .assign) {
                     _ = self.bump();

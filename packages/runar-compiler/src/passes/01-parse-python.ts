@@ -31,7 +31,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, missingInitializerMessage, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
@@ -1585,6 +1585,10 @@ class PyParser {
       if (this.match('=')) {
         init = this.parseExpression();
       } else {
+        // F-0260: a bare annotation `fee: Bigint` binds nothing in Python and
+        // is refused (spec/grammar.md requires an initializer); the zero
+        // placeholder only keeps the AST well-formed after the error.
+        this.errors.push(makeDiagnostic(missingInitializerMessage(rawName), 'error', loc));
         init = { kind: 'bigint_literal', value: 0n };
       }
       const name = this.declareBinding(rawName);

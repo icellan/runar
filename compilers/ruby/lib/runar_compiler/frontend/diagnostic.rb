@@ -131,6 +131,15 @@ module RunarCompiler
     # F-0035's refusal (the TS reference's parameterRebindInBlockMessage).
     # `.runar.py` and `.runar.rb` have no declaration keyword, so a plain
     # `name = expr` whose name is not yet a local of the method declares one.
+    # F-0260: a local declaration with no initializer (`let fee: bigint;`,
+    # Solidity `int fee;`, Python `fee: Bigint`) is refused. spec/grammar.md's
+    # VariableDeclaration production requires `= Expression`; the text is the
+    # TS reference's verbatim. Defaulting the local to 0 instead turned
+    # `assert(paid >= fee)` into `paid >= 0`. `name` is the name as written.
+    def self.missing_initializer_message(name)
+      "Variable '#{name}' must have an initializer"
+    end
+
     # When the name is a parameter and the statement sits in an if branch or a
     # loop body, that declaration is block-local and reads after the block see
     # the caller's argument. `name` is the parameter as written in the source.

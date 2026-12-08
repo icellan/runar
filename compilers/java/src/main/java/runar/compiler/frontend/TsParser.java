@@ -1725,6 +1725,9 @@ public final class TsParser {
                 init = parseExpression();
             }
             if (init == null) {
+                // F-0260: refused, as the TS reference does; the zero
+                // placeholder only keeps the AST well-formed after the error.
+                addError(LexDiag.missingInitializer(locArg, varName));
                 init = new BigIntLiteral(BigInteger.ZERO);
             }
 

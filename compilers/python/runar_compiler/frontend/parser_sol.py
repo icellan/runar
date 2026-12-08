@@ -7,6 +7,7 @@ Hand-written tokenizer + recursive descent parser for Solidity-like syntax.
 from __future__ import annotations
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
+from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
 
 from runar_compiler.frontend.ast_nodes import (
     ContractNode, PropertyNode, MethodNode, ParamNode, SourceLocation,
@@ -938,6 +939,11 @@ class _SolParser:
         if self.match(TOK_ASSIGN):
             init = self.parse_expression()
         else:
+            # F-0260: refused (spec/grammar.md requires an initializer); the
+            # zero placeholder only keeps the AST well-formed after the error.
+            self.errors.append(Diagnostic(
+                message=missing_initializer_message(var_name), severity=Severity.ERROR, loc=loc,
+            ))
             init = BigIntLiteral(value=0)
 
         self.expect(TOK_SEMICOLON)

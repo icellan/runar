@@ -227,6 +227,19 @@ final class LexDiag {
             + "but the compiler reads it as hex \u2014 write runar.hexToBytes(\"" + lit + "\") for hex bytes";
     }
 
+    /**
+     * F-0260: a local declaration with no initializer ({@code let fee: bigint;},
+     * Move {@code let fee;}, Solidity {@code int fee;}, Go {@code var fee runar.Int},
+     * Python {@code fee: Bigint}) is refused. spec/grammar.md's
+     * VariableDeclaration production requires {@code = Expression}; the text is
+     * the TS reference's verbatim. Defaulting the local to 0 instead turned
+     * {@code assert(paid >= fee)} into {@code paid >= 0}. {@code name} is the
+     * variable name as written in the source.
+     */
+    static String missingInitializer(runar.compiler.ir.ast.SourceLocation loc, String name) {
+        return at(loc.file(), loc.line(), loc.column(), "Variable '" + name + "' must have an initializer");
+    }
+
     /** {@code file:line:col: message}. */
     static String at(String file, int line, int col, String message) {
         return file + ":" + line + ":" + col + ": " + message;

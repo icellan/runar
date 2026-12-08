@@ -1569,7 +1569,13 @@ module RunarCompiler
           init = parse_expression
         end
 
-        init = BigIntLiteral.new(value: 0) if init.nil?
+        if init.nil?
+          # F-0260: refused (spec/grammar.md requires an initializer); the
+          # zero placeholder only keeps the AST well-formed after the error.
+          @errors << Diagnostic.new(message: Frontend.missing_initializer_message(var_name),
+                                    severity: Severity::ERROR, loc: location)
+          init = BigIntLiteral.new(value: 0)
+        end
 
         match(TOK_SEMICOLON) # F-064: one terminator; a second `;` is an EmptyStatement
 

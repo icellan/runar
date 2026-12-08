@@ -7,6 +7,7 @@ Hand-written tokenizer + recursive descent parser for Go contract syntax.
 from __future__ import annotations
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
+from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
 
 import re
 
@@ -1596,6 +1597,12 @@ class _GoParser:
             init = self._parse_expression()
 
         if init is None:
+            # F-0260: `var x T` is refused (spec/grammar.md requires an
+            # initializer; the Go reference refuses `var` without one); the
+            # zero placeholder only keeps the AST well-formed after the error.
+            self.errors.append(Diagnostic(
+                message=missing_initializer_message(name_tok.value), severity=Severity.ERROR, loc=loc,
+            ))
             init = BigIntLiteral(value=0)
 
         self.match(TOK_SEMICOLON)

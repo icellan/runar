@@ -1640,6 +1640,11 @@ public final class PyParser {
                 if (match(TokKind.ASSIGN)) {
                     init = parseExpression();
                 } else {
+                    // F-0260: a bare annotation `fee: Bigint` binds nothing in
+                    // Python and is refused (spec/grammar.md requires an
+                    // initializer); the zero placeholder only keeps the AST
+                    // well-formed after the error.
+                    addError(LexDiag.missingInitializer(location, nameTok.value));
                     init = new BigIntLiteral(BigInteger.ZERO);
                 }
                 skipNewlines();

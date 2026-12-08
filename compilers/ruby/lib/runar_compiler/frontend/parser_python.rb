@@ -1580,6 +1580,12 @@ module RunarCompiler
           init = if match_tok(TOK_EQ)
                    parse_expression
                  else
+                   # F-0260: a bare annotation `fee: Bigint` binds nothing in
+                   # Python and is refused (spec/grammar.md requires an
+                   # initializer); the zero placeholder only keeps the AST
+                   # well-formed after the error.
+                   @errors << Diagnostic.new(message: Frontend.missing_initializer_message(raw_name),
+                                             severity: Severity::ERROR, loc: location)
                    BigIntLiteral.new(value: 0)
                  end
           # N-046: rebinding a local of this method is an assignment in Python.

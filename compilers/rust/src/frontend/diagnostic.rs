@@ -71,6 +71,15 @@ impl fmt::Display for Diagnostic {
 /// literal that reaches a line break or end of file before its closing quote.
 /// On `.runar.rs`, for Python triple-quoted strings and for `.runar.go`
 /// backtick raw strings, which may span lines, only end of file counts.
+/// F-0260: a local declaration with no initializer (Solidity `int fee;`,
+/// Python bare annotation `fee: Bigint`) is refused. spec/grammar.md's
+/// VariableDeclaration production requires `= Expression`; the text is the
+/// TS reference's verbatim. Defaulting the local to 0 instead turned
+/// `assert(paid >= fee)` into `paid >= 0`.
+pub fn missing_initializer_message(name: &str) -> String {
+    format!("Variable '{}' must have an initializer", name)
+}
+
 pub const UNTERMINATED_STRING_LITERAL: &str = "unterminated string literal";
 
 /// F-0016: a `/*` comment that reaches end of input without its `*/`, on the

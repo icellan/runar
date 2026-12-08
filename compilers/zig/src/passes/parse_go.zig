@@ -1859,8 +1859,13 @@ const Parser = struct {
             return .{ .let_decl = .{ .name = var_name, .type_info = ti, .value = val, .source_loc = loc, .type_name = spelled } };
         }
 
-        // var with no initializer
-        return .{ .let_decl = .{ .name = var_name, .type_info = ti, .value = null, .source_loc = loc, .type_name = spelled } };
+        // F-0260 / F-0769: `var x T` with no initializer is refused at parse
+        // with a location (the Go reference refuses it too). It used to reach
+        // ANF with no binding and fail late and unlocated, or compile when
+        // assigned before use. The zero placeholder only keeps the AST
+        // well-formed after the error.
+        types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, loc, name_tok.text);
+        return .{ .let_decl = .{ .name = var_name, .type_info = ti, .value = .{ .literal_int = 0 }, .source_loc = loc, .type_name = spelled } };
     }
 
     fn parseIfStmt(self: *Parser) ?Statement {

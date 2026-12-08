@@ -1839,6 +1839,12 @@ func (p *pyParser) parsePyExprOrAssignStatement(loc SourceLocation) Statement {
 		if p.match(pyTokAssign) {
 			init = p.parsePyExpression()
 		} else {
+			// F-0260: a bare annotation `fee: Bigint` binds nothing in
+			// Python and is refused (spec/grammar.md requires an
+			// initializer); the zero placeholder only keeps the AST
+			// well-formed after the error.
+			declLoc := loc
+			p.errors = append(p.errors, Diagnostic{Message: MissingInitializerMsg(nameTok.value), Severity: SeverityError, Loc: &declLoc})
 			init = BigIntLiteral{Value: big.NewInt(0)}
 		}
 		p.skipNewlines()

@@ -1577,7 +1577,13 @@ const Parser = struct {
             // Solidity style: int i = 0
             _ = self.bump(); // skip type
             if (self.current.kind == .ident) {
+                const decl_loc = self.currentSourceLoc();
                 var_name = self.bump().text;
+                // F-0260: `for (int i; ...)` is refused, as in statement
+                // position; it used to unroll from 0 silently.
+                if (self.current.kind != .assign) {
+                    types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, decl_loc, var_name);
+                }
                 if (self.current.kind == .assign) {
                     _ = self.bump();
                     if (self.current.kind == .number) {
@@ -1593,7 +1599,13 @@ const Parser = struct {
         } else if (self.checkIdent("let") or self.checkIdent("const")) {
             _ = self.bump();
             if (self.current.kind == .ident) {
+                const decl_loc = self.currentSourceLoc();
                 var_name = self.bump().text;
+                // F-0260 round 2: `for (let i; ...)` / `for (const i; ...)`
+                // likewise used to unroll from 0 silently.
+                if (self.current.kind != .assign) {
+                    types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, decl_loc, var_name);
+                }
                 if (self.current.kind == .assign) {
                     _ = self.bump();
                     if (self.current.kind == .number) {
@@ -1695,7 +1707,9 @@ const Parser = struct {
             _ = self.bump();
             val = self.parseExpression();
         } else {
-            // Default to 0 for uninitialized variables
+            // F-0260: refused (spec/grammar.md requires an initializer); the
+            // zero placeholder only keeps the AST well-formed after the error.
+            types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, loc, name_tok.text);
             val = .{ .literal_int = 0 };
         }
 

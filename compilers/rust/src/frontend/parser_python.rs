@@ -41,7 +41,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, parameter_rebind_in_block_message, static_method_message,
+    invalid_escape_sequence_message, lex_error, missing_initializer_message, parameter_rebind_in_block_message, static_method_message,
     unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -2145,6 +2145,7 @@ impl<'a> PyParser<'a> {
 
         // Look ahead: if next token after ident is ':', it's a typed variable decl
         if self.tokens.get(self.pos + 1).map_or(false, |t| *t == Token::Colon) {
+            let decl_loc = self.loc();
             self.advance(); // consume ident
             self.advance(); // consume ':'
 
@@ -2155,6 +2156,11 @@ impl<'a> PyParser<'a> {
             let init = if self.match_tok(&Token::Eq) {
                 self.parse_expression()
             } else {
+                // F-0260: a bare annotation `fee: Bigint` binds nothing in
+                // Python and is refused (spec/grammar.md requires an
+                // initializer); the zero placeholder only keeps the AST
+                // well-formed after the error.
+                self.errors.push(Diagnostic::error(missing_initializer_message(&raw_name), Some(decl_loc)));
                 Expression::BigIntLiteral { value: BigInt::from(0) }
             };
 

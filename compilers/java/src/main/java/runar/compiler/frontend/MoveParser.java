@@ -1112,6 +1112,9 @@ public final class MoveParser {
             if (match(Kind.ASSIGN)) {
                 init = parseExpression();
             } else {
+                // F-0260: refused (spec/grammar.md requires an initializer); the
+                // zero placeholder only keeps the AST well-formed after the error.
+                errors.add(LexDiag.missingInitializer(location, nameTok.value()));
                 init = new BigIntLiteral(BigInteger.ZERO);
             }
 

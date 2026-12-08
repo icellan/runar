@@ -1547,7 +1547,9 @@ const Parser = struct {
             _ = self.bump();
             val = self.parseExpression();
         } else {
-            // Default to 0 if no initializer
+            // F-0260: refused (spec/grammar.md requires an initializer); the
+            // zero placeholder only keeps the AST well-formed after the error.
+            types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, loc, name_tok.text);
             val = Expression{ .literal_int = 0 };
         }
 

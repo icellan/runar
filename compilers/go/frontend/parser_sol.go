@@ -1362,6 +1362,10 @@ func (p *solParser) parseSolVarDecl(loc SourceLocation) Statement {
 	if p.match(solTokAssign) {
 		init = p.parseSolExpression()
 	} else {
+		// F-0260: refused (spec/grammar.md requires an initializer); the
+		// zero placeholder only keeps the AST well-formed after the error.
+		declLoc := loc
+		p.errors = append(p.errors, Diagnostic{Message: MissingInitializerMsg(varName), Severity: SeverityError, Loc: &declLoc})
 		init = BigIntLiteral{Value: big.NewInt(0)}
 	}
 

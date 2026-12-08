@@ -46,7 +46,7 @@ import type {
   ReturnStatement,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral } from './int-literal.js';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 import { parseSolSource } from './01-parse-sol.js';
@@ -1250,6 +1250,9 @@ function parseForStatement(
       if (initExpr) {
         initVal = parseExpression(initExpr, file, errors);
       } else {
+        // F-0260: refused, as in statement position; the loop used to start
+        // silently from 0. The zero placeholder only keeps the AST well-formed.
+        errors.push(makeDiagnostic(missingInitializerMessage(name), 'error', locFromNode(decl, file)));
         initVal = { kind: 'bigint_literal', value: 0n };
       }
 

@@ -162,6 +162,18 @@ export function publicAccessorMessage(name: string): string {
  * in the source. (The same statement at the top level of a method is refused
  * by the validator's re-declaration rule.)
  */
+/**
+ * F-0260: a local declaration with no initializer is refused. spec/grammar.md's
+ * VariableDeclaration production requires `= Expression`. This is the text the
+ * .runar.ts parser (01-parse.ts) has always used; the other surfaces that can
+ * spell an uninitialised local share it. Defaulting the local to 0 instead
+ * turned `assert(paid >= fee)` into `paid >= 0`. `name` is the variable name
+ * as written in the source.
+ */
+export function missingInitializerMessage(name: string): string {
+  return `Variable '${name}' must have an initializer`;
+}
+
 export function parameterRebindInBlockMessage(name: string): string {
   return `'${name}' is a method parameter, and this format has no declaration keyword: `
     + 'assigning to it inside an if branch or loop body would declare a new block-local variable '

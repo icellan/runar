@@ -148,6 +148,16 @@ func StaticMethodMsg(name string) string {
 	return "static methods are not allowed in Rúnar contracts; method '" + name + "' is declared static"
 }
 
+// MissingInitializerMsg is F-0260's refusal of a local declaration with no
+// initializer (`let fee: bigint;`, Move `let fee;`, Solidity `int fee;`,
+// Python `fee: Bigint`). spec/grammar.md's VariableDeclaration production
+// requires `= Expression`. The text is the TS reference's verbatim. Defaulting
+// the local to 0 instead turned `assert(paid >= fee)` into `paid >= 0`.
+// `name` is the variable name as written in the source.
+func MissingInitializerMsg(name string) string {
+	return "Variable '" + name + "' must have an initializer"
+}
+
 // PublicAccessorMsg is F-0255's refusal of a `public` get/set accessor on
 // .runar.ts (the TS reference's publicAccessorMessage). An accessor is never a
 // contract method; a `public` one reads as a spending path that would not

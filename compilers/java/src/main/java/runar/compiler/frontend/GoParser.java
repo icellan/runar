@@ -1662,7 +1662,13 @@ public final class GoParser {
 
             Expression init = null;
             if (match(Tok.ASSIGN)) init = parseExpression();
-            if (init == null) init = new BigIntLiteral(BigInteger.ZERO);
+            if (init == null) {
+                // F-0260: `var x T` is refused (spec/grammar.md requires an
+                // initializer; the Go reference refuses `var` without one); the
+                // zero placeholder only keeps the AST well-formed after the error.
+                addError(LexDiag.missingInitializer(loc, nameTok.value));
+                init = new BigIntLiteral(BigInteger.ZERO);
+            }
 
             match(Tok.SEMICOLON);
             return new VariableDeclStatement(varName, typeNode, init, loc);

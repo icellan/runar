@@ -1507,6 +1507,11 @@ const Parser = struct {
                 if (self.current.kind == .ident) {
                     var_name = self.bump().text;
                 }
+                // F-0260: `for (Bigint i; ...)` is refused with this surface's
+                // statement-position text; it used to unroll from 0 silently.
+                if (self.current.kind != .assign) {
+                    self.addErrorFmt("local variable '{s}' must have an initializer", .{var_name});
+                }
                 if (self.match(.assign)) {
                     // N-129: the non-`number` arm used to DISCARD the parsed
                     // expression, so `for (Bigint i = Bigint.of(3); ...)` — the

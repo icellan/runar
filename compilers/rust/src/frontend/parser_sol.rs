@@ -35,7 +35,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::resolve_native_sighash;
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, type_too_deep, DepthTracker, NestingCounter};
@@ -1278,6 +1278,7 @@ impl<'a> SolParser<'a> {
 
     /// Parse Solidity-style typed variable declaration: `Type name = expr;` or `Type name;`
     fn parse_typed_var_decl(&mut self) -> Statement {
+        let decl_loc = self.loc();
         let type_node = self.parse_type();
         let name = self.expect_ident();
 
@@ -1285,7 +1286,10 @@ impl<'a> SolParser<'a> {
             self.advance();
             self.parse_expression()
         } else {
-            // Type name; — declaration without initializer, default to 0
+            // F-0260: `Type name;` is refused (spec/grammar.md requires an
+            // initializer); the zero placeholder only keeps the AST
+            // well-formed after the error.
+            self.errors.push(Diagnostic::error(missing_initializer_message(&name), Some(decl_loc)));
             Expression::BigIntLiteral { value: BigInt::from(0) }
         };
 

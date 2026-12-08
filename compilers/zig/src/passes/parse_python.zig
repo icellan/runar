@@ -1939,6 +1939,11 @@ const Parser = struct {
                     self.skipNewlines();
                     return self.bindLocal(var_name, name_tok.text, ti, types.typeNodeName(tn), val, loc);
                 } else {
+                    // F-0260: a bare annotation `fee: Bigint` binds nothing in
+                    // Python and is refused (spec/grammar.md requires an
+                    // initializer); the zero placeholder only keeps the AST
+                    // well-formed after the error.
+                    types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, loc, name_tok.text);
                     self.skipNewlines();
                     return self.bindLocal(var_name, name_tok.text, ti, types.typeNodeName(tn), .{ .literal_int = 0 }, loc);
                 }

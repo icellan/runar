@@ -7,6 +7,7 @@ Hand-written tokenizer with INDENT/DEDENT + recursive descent parser.
 from __future__ import annotations
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
+from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
 
 from runar_compiler.frontend.ast_nodes import (
     ArrayLiteralExpr,
@@ -1442,6 +1443,13 @@ class _PyParser:
             if self.match(TOK_ASSIGN):
                 init = self.parse_expression()
             else:
+                # F-0260: a bare annotation `fee: Bigint` binds nothing in
+                # Python and is refused (spec/grammar.md requires an
+                # initializer); the zero placeholder only keeps the AST
+                # well-formed after the error.
+                self.errors.append(Diagnostic(
+                    message=missing_initializer_message(name_tok.value), severity=Severity.ERROR, loc=loc,
+                ))
                 init = BigIntLiteral(value=0)
             self.skip_newlines()
             # N-046: rebinding a local of this method is an assignment in Python.

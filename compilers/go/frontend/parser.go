@@ -1605,6 +1605,10 @@ func (p *parseContext) parseVariableDecl(node *sitter.Node) Statement {
 		return nil
 	}
 	if initExpr == nil {
+		// F-0260: refused, as the TS reference does. The zero placeholder
+		// only keeps the AST well-formed after the error.
+		declLoc := p.loc(declarator)
+		p.errors = append(p.errors, Diagnostic{Message: MissingInitializerMsg(name), Severity: SeverityError, Loc: &declLoc})
 		initExpr = BigIntLiteral{Value: big.NewInt(0)}
 	}
 

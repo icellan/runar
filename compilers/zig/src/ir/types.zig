@@ -391,6 +391,19 @@ pub fn refuseParameterRebindInBlock(allocator: std.mem.Allocator, errors: *std.A
     }
 }
 
+/// F-0260: a local declaration with no initializer (`let fee: bigint;`, Move
+/// `let fee;`, Solidity `int fee;`, Go `var fee runar.Int`, Python
+/// `fee: Bigint`) is refused. spec/grammar.md's VariableDeclaration production
+/// requires `= Expression`; the text is the TS reference's verbatim.
+/// Defaulting the local to 0 instead turned `assert(paid >= fee)` into
+/// `paid >= 0`. `raw_name` is the variable name as written in the source.
+pub fn refuseMissingInitializer(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, raw_name: []const u8) void {
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: Variable '{s}' must have an initializer", .{ file_name, loc.line, col, raw_name }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
 /// Whether an assignment target expression is rooted at `this.<prop>` —
 /// directly, or through an index-access chain (`this.grid[i][j]`). Used by
 /// every surface parser to populate `Assign.target_is_property`.
