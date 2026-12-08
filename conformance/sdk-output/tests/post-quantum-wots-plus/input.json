@@ -13,7 +13,7 @@
           },
           {
             "name": "wotsPubKeyHash",
-            "type": "ByteString"
+            "type": "Sha256"
           }
         ]
       },
@@ -57,8 +57,10 @@
         "paramIndex": 1,
         "byteOffset": 9,
         "name": "wotsPubKeyHash",
-        "type": "ByteString",
-        "valueEncoding": "data"
+        "type": "Sha256",
+        "valueEncoding": "data",
+        "fixedValueByteLength": 32,
+        "fixedPushHeaderBytes": 1
       }
     ],
     "templateDigest": {

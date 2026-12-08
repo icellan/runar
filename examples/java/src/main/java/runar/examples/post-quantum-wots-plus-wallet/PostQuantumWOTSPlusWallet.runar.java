@@ -4,6 +4,7 @@ import runar.lang.SmartContract;
 import runar.lang.annotations.Public;
 import runar.lang.annotations.Readonly;
 import runar.lang.types.Addr;
+import runar.lang.types.Sha256;
 import runar.lang.types.ByteString;
 import runar.lang.types.PubKey;
 import runar.lang.types.Sig;
@@ -24,9 +25,9 @@ import static runar.lang.Builtins.verifyWOTSPlus;
 class PostQuantumWOTSPlusWallet extends SmartContract {
 
     @Readonly Addr ecdsaPubKeyHash;
-    @Readonly ByteString wotsPubKeyHash;
+    @Readonly Sha256 wotsPubKeyHash;
 
-    PostQuantumWOTSPlusWallet(Addr ecdsaPubKeyHash, ByteString wotsPubKeyHash) {
+    PostQuantumWOTSPlusWallet(Addr ecdsaPubKeyHash, Sha256 wotsPubKeyHash) {
         super(ecdsaPubKeyHash, wotsPubKeyHash);
         this.ecdsaPubKeyHash = ecdsaPubKeyHash;
         this.wotsPubKeyHash = wotsPubKeyHash;

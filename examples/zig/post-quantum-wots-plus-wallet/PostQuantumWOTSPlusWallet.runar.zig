@@ -9,9 +9,9 @@ pub const PostQuantumWOTSPlusWallet = struct {
     pub const Contract = runar.SmartContract;
 
     ecdsaPubKeyHash: runar.Addr,
-    wotsPubKeyHash: runar.ByteString,
+    wotsPubKeyHash: runar.Sha256,
 
-    pub fn init(ecdsaPubKeyHash: runar.Addr, wotsPubKeyHash: runar.ByteString) PostQuantumWOTSPlusWallet {
+    pub fn init(ecdsaPubKeyHash: runar.Addr, wotsPubKeyHash: runar.Sha256) PostQuantumWOTSPlusWallet {
         return .{
             .ecdsaPubKeyHash = ecdsaPubKeyHash,
             .wotsPubKeyHash = wotsPubKeyHash,

@@ -10,7 +10,7 @@ pub struct PostQuantumWOTSPlusWallet {
     #[readonly]
     pub ecdsa_pub_key_hash: Addr,
     #[readonly]
-    pub wots_pub_key_hash: ByteString,
+    pub wots_pub_key_hash: Sha256,
 }
 
 impl PostQuantumWOTSPlusWallet {

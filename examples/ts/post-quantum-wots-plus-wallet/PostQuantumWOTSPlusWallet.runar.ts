@@ -1,5 +1,5 @@
 import { SmartContract, assert, hash160, sha256, checkSig, verifyWOTSPlus } from 'runar-lang';
-import type { ByteString, Sig, PubKey, Addr } from 'runar-lang';
+import type { ByteString, Sig, PubKey, Addr, Sha256 } from 'runar-lang';
 
 /**
  * Hybrid ECDSA + RFC 8391 WOTS+ post-quantum wallet.
@@ -38,9 +38,9 @@ import type { ByteString, Sig, PubKey, Addr } from 'runar-lang';
  */
 class PostQuantumWOTSPlusWallet extends SmartContract {
   readonly ecdsaPubKeyHash: Addr;
-  readonly wotsPubKeyHash: ByteString;
+  readonly wotsPubKeyHash: Sha256;
 
-  constructor(ecdsaPubKeyHash: Addr, wotsPubKeyHash: ByteString) {
+  constructor(ecdsaPubKeyHash: Addr, wotsPubKeyHash: Sha256) {
     super(ecdsaPubKeyHash, wotsPubKeyHash);
     this.ecdsaPubKeyHash = ecdsaPubKeyHash;
     this.wotsPubKeyHash = wotsPubKeyHash;

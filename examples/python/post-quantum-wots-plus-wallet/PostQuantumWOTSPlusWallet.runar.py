@@ -7,14 +7,14 @@ The key is committed by SHA-256. One UTXO and one signature per WOTS+ key;
 sign ECDSA with SIGHASH_ALL.
 """
 
-from runar import SmartContract, ByteString, Addr, Sig, PubKey, public, assert_, hash160, sha256, check_sig, verify_wots_plus
+from runar import SmartContract, ByteString, Addr, Sha256, Sig, PubKey, public, assert_, hash160, sha256, check_sig, verify_wots_plus
 
 
 class PostQuantumWOTSPlusWallet(SmartContract):
     ecdsa_pub_key_hash: Addr
-    wots_pub_key_hash: ByteString
+    wots_pub_key_hash: Sha256
 
-    def __init__(self, ecdsa_pub_key_hash: Addr, wots_pub_key_hash: ByteString):
+    def __init__(self, ecdsa_pub_key_hash: Addr, wots_pub_key_hash: Sha256):
         super().__init__(ecdsa_pub_key_hash, wots_pub_key_hash)
         self.ecdsa_pub_key_hash = ecdsa_pub_key_hash
         self.wots_pub_key_hash = wots_pub_key_hash

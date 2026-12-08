@@ -68,7 +68,7 @@
         },
         {
           "name": "wotsPubKeyHash",
-          "type": "ByteString"
+          "type": "Sha256"
         }
       ]
     },
@@ -271,7 +271,7 @@
     {
       "name": "wotsPubKeyHash",
       "readonly": true,
-      "type": "ByteString"
+      "type": "Sha256"
     }
   ]
 }

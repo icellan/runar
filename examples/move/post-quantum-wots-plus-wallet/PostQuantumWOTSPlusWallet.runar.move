@@ -4,12 +4,12 @@
 // One UTXO and one signature per WOTS+ key; sign ECDSA with SIGHASH_ALL.
 // See the .runar.ts twin for details.
 module PostQuantumWOTSPlusWallet {
-    use runar::types::{Addr, Sig, PubKey, ByteString};
+    use runar::types::{Addr, Sig, PubKey, ByteString, Sha256};
     use runar::crypto::{hash160, sha256, check_sig, verifyWOTSPlus};
 
     struct PostQuantumWOTSPlusWallet {
         ecdsa_pub_key_hash: Addr,
-        wots_pub_key_hash: ByteString,
+        wots_pub_key_hash: Sha256,
     }
 
     public fun spend(contract: &PostQuantumWOTSPlusWallet, wots_sig: ByteString, wots_pub_key: ByteString, sig: Sig, pub_key: PubKey) {

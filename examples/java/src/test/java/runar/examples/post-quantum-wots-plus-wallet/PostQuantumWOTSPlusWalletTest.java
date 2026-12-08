@@ -7,6 +7,7 @@ import runar.lang.runtime.WotsPlus;
 import runar.lang.types.Addr;
 import runar.lang.types.ByteString;
 import runar.lang.types.PubKey;
+import runar.lang.types.Sha256;
 import runar.lang.types.Sig;
 
 import java.util.Arrays;
@@ -44,7 +45,7 @@ class PostQuantumWOTSPlusWalletTest {
 
     private ContractSimulator wallet() {
         Addr ecdsaPubKeyHash = MockCrypto.hash160(PK);
-        ByteString wotsPubKeyHash = MockCrypto.sha256(new ByteString(WOTS_PK));
+        Sha256 wotsPubKeyHash = new Sha256(MockCrypto.sha256(new ByteString(WOTS_PK)).toByteArray());
         return ContractSimulator.stateless(new PostQuantumWOTSPlusWallet(ecdsaPubKeyHash, wotsPubKeyHash));
     }
 

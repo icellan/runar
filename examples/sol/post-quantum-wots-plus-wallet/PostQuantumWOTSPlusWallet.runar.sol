@@ -7,9 +7,9 @@ pragma runar ^0.1.0;
 // See the .runar.ts twin for details.
 contract PostQuantumWOTSPlusWallet is SmartContract {
     Addr immutable ecdsaPubKeyHash;
-    ByteString immutable wotsPubKeyHash;
+    Sha256 immutable wotsPubKeyHash;
 
-    constructor(Addr _ecdsaPubKeyHash, ByteString _wotsPubKeyHash) {
+    constructor(Addr _ecdsaPubKeyHash, Sha256 _wotsPubKeyHash) {
         ecdsaPubKeyHash = _ecdsaPubKeyHash;
         wotsPubKeyHash = _wotsPubKeyHash;
     }

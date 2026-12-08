@@ -4,6 +4,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { TestContract, wotsPlusKeygen, wotsPlusSign, ALICE, signTestMessage } from 'runar-testing';
+import { compile } from 'runar-compiler';
+import { RunarContract } from 'runar-sdk';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FILE_NAME = 'PostQuantumWOTSPlusWallet.runar.ts';
@@ -58,5 +60,20 @@ describe('PostQuantumWOTSPlusWallet (TypeScript)', () => {
   it('rejects an ECDSA public key whose hash160 is not committed', () => {
     const wrong = new Uint8Array(33).fill(0xff); wrong[0] = 0x03;
     expect(spend(wotsPlusSign(sha256(ecdsaSig), kp), kp.pubkey, toHex(wrong))).toBe(false);
+  });
+
+  // The committed key hash is a template slot a wallet fills. Typed Sha256, the
+  // artifact pins it at 32 bytes and the SDK refuses any other width: a 31- or
+  // 33-byte value would deploy an output no sha256(wotsPubKey) can ever match.
+  it('pins the wotsPubKeyHash slot at 32 bytes and refuses other widths', () => {
+    const artifact = compile(source, { fileName: FILE_NAME }).artifact!;
+    const slot = artifact.constructorSlots!.find((s) => s.name === 'wotsPubKeyHash')!;
+    expect(slot.type).toBe('Sha256');
+    expect(slot.fixedValueByteLength).toBe(32);
+    const pkh = toHex(hash160(fromHex(ecdsaPubKeyHex)));
+    expect(() => new RunarContract(artifact, [pkh, toHex(sha256(kp.pubkey))]).getLockingScript()).not.toThrow();
+    for (const n of [31, 33]) {
+      expect(() => new RunarContract(artifact, [pkh, 'ab'.repeat(n)])).toThrow(/exactly 32 bytes/);
+    }
   });
 });

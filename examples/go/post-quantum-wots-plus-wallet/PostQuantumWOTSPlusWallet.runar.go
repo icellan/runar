@@ -9,8 +9,8 @@ import runar "github.com/icellan/runar/packages/runar-go"
 // SIGHASH_ALL. See the .runar.ts twin.
 type PostQuantumWOTSPlusWallet struct {
 	runar.SmartContract
-	EcdsaPubKeyHash runar.Addr       `runar:"readonly"`
-	WotsPubKeyHash  runar.ByteString `runar:"readonly"`
+	EcdsaPubKeyHash runar.Addr         `runar:"readonly"`
+	WotsPubKeyHash  runar.Sha256Digest `runar:"readonly"`
 }
 
 func (c *PostQuantumWOTSPlusWallet) Spend(wotsSig runar.ByteString, wotsPubKey runar.ByteString, sig runar.Sig, pubKey runar.PubKey) {

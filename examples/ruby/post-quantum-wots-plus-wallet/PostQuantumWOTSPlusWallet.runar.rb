@@ -10,7 +10,7 @@ require 'runar'
 
 class PostQuantumWOTSPlusWallet < Runar::SmartContract
   prop :ecdsa_pub_key_hash, Addr
-  prop :wots_pub_key_hash, ByteString
+  prop :wots_pub_key_hash, Sha256
 
   def initialize(ecdsa_pub_key_hash, wots_pub_key_hash)
     super(ecdsa_pub_key_hash, wots_pub_key_hash)
