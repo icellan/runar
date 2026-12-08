@@ -61,6 +61,10 @@ export const CORPORA: Corpus[] = [
     id: 'script-size',
     argv: ['conformance/runner/script-size-check.ts'],
   },
+  {
+    id: 'wots-plus-wallet-template',
+    argv: ['packages/runar-sdk/scripts/generate-wots-plus-wallet-template.ts', '--check'],
+  },
 ];
 
 const TSX_CORPORA = new Set([
@@ -68,6 +72,7 @@ const TSX_CORPORA = new Set([
   'sdk-output',
   'source-map',
   'script-size',
+  'wots-plus-wallet-template',
 ]);
 
 function parseArgs(argv: string[]): { dryRun: boolean; only: string[] | null } {
