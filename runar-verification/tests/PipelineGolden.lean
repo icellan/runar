@@ -799,14 +799,20 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- anchors (shards 1, 8, 22 of 22 via RUNAR_VERIFICATION_REGEN=1) were re-derived
 -- LIVE under the new model and returned `[fresh]` and `byte-exact=true` (0–1ms),
 -- so the stored constants are unchanged and only their fingerprints move.
-  ⟨"babybear", .regenLive, "v1:70f:7650792b:392e0946e93eb4e2"⟩,
+-- 2026-12-08 (WOTS+ proof build fix under Lean v4.29.1): AgreesA4.lean and
+-- WotsPlusCompile.lean gained `decide +kernel` closers for the `startsWith
+-- "extract"` dispatch goals, moving the fingerprint to
+-- v1:70f:7651200b:c5a821f08f27fda8. RUNAR_VERIFICATION_REGEN=1 re-derived all
+-- three `.regenLive` anchors live (byte-exact=true), each byte-equal to its
+-- expected-script.hex; constants unchanged, only fingerprints move.
+  ⟨"babybear", .regenLive, "v1:70f:7651200b:c5a821f08f27fda8"⟩,
   ⟨"babybear-ext4",                 .inert,     modelFingerprintAdopted⟩,
   ⟨"convergence-proof",        .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-chained-rewrite",       .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-demo",                  .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-primitives",            .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-unit",                  .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof", .regenLive, "v1:70f:7650792b:392e0946e93eb4e2"⟩,
+  ⟨"merkle-proof", .regenLive, "v1:70f:7651200b:c5a821f08f27fda8"⟩,
   -- p256/p384: `.regenLive` from 2026-07-28 (promoted from `.inherited` once
   -- the Peephole tail-recursion fix let live `compileHex` finish at the stock
   -- 8 MB stack). Demoted to `.inert` on 2026-08-11: the stored constants no
@@ -829,7 +835,7 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
   ⟨"post-quantum-slhdsa-256s", .inert,     modelFingerprintAdopted⟩,
   ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
   ⟨"sphincs-wallet",           .inert,     modelFingerprintAdopted⟩,
-  ⟨"state-covenant", .regenLive, "v1:70f:7650792b:392e0946e93eb4e2"⟩,
+  ⟨"state-covenant", .regenLive, "v1:70f:7651200b:c5a821f08f27fda8"⟩,
 ]
 
 /--
