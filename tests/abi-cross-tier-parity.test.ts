@@ -28,7 +28,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -133,17 +133,22 @@ describe('artifact ABI params agree across tiers', () => {
       const maybe = available.includes(tier) ? it : it.skip;
       maybe(`${c.fixture}: ${tier.id} matches the seven-tier ANF golden`, () => {
         const dir = mkdtempSync(join(tmpdir(), `abi-${tier.id}-`));
-        const artPath = join(dir, 'artifact.json');
-        const spec = tier.artifact(join(ROOT, c.source), artPath);
-        const { cmd, args } = splitCmd(tier.binary);
-        const res = spawnSync(cmd!, [...args, ...spec.argv], {
-          cwd: tier.cwd,
-          encoding: 'utf-8',
-          timeout: 300_000,
-          maxBuffer: 64 * 1024 * 1024,
-        });
-        expect(res.status, `${tier.id} failed: ${(res.stderr ?? '').slice(0, 400)}`).toBe(0);
-        const json = spec.toStdout ? (res.stdout ?? '') : readFileSync(artPath, 'utf-8');
+        let json: string;
+        try {
+          const artPath = join(dir, 'artifact.json');
+          const spec = tier.artifact(join(ROOT, c.source), artPath);
+          const { cmd, args } = splitCmd(tier.binary);
+          const res = spawnSync(cmd!, [...args, ...spec.argv], {
+            cwd: tier.cwd,
+            encoding: 'utf-8',
+            timeout: 300_000,
+            maxBuffer: 64 * 1024 * 1024,
+          });
+          expect(res.status, `${tier.id} failed: ${(res.stderr ?? '').slice(0, 400)}`).toBe(0);
+          json = spec.toStdout ? (res.stdout ?? '') : readFileSync(artPath, 'utf-8');
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
         const names = abiParamNames(json, c.method);
         expect(names, `${tier.id} produced no ABI method '${c.method}'`).not.toBeNull();
         expect(names).toEqual(goldenParamNames(c.fixture, c.method));
