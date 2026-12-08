@@ -92,6 +92,61 @@ def encodeScriptNumber (n : Int) : ByteArray :=
     else
       ByteArray.mk bytes.toArray
 
+private theorem absToBytesLE_zero : absToBytesLE 0 = [] := by
+  rw [absToBytesLE.eq_1]; rfl
+
+private theorem absToBytesLE_lt256 (n : Nat) (h1 : n ≠ 0) (h2 : n < 256) :
+    absToBytesLE n = [UInt8.ofNat (n &&& 0xff)] := by
+  rw [absToBytesLE.eq_1, dif_neg h1]
+  have h0 : n >>> 8 = 0 := by rw [Nat.shiftRight_eq_div_pow]; omega
+  calc UInt8.ofNat (n &&& 0xff) :: absToBytesLE (n >>> 8)
+      = UInt8.ofNat (n &&& 0xff) :: absToBytesLE 0 :=
+        congrArg (fun k => UInt8.ofNat (n &&& 0xff) :: absToBytesLE k) h0
+    _ = [UInt8.ofNat (n &&& 0xff)] :=
+        congrArg (UInt8.ofNat (n &&& 0xff) :: ·) absToBytesLE_zero
+
+private theorem absToBytesLE_256 : absToBytesLE 256 = [0x00, 0x01] := by
+  rw [absToBytesLE.eq_1, dif_neg (by decide : (256 : Nat) ≠ 0)]
+  have h1 : (256 : Nat) >>> 8 = 1 := by decide
+  have hlo : UInt8.ofNat (256 &&& 0xff) = (0x00 : UInt8) := by decide
+  rw [hlo]
+  calc (0x00 : UInt8) :: absToBytesLE (256 >>> 8)
+      = (0x00 : UInt8) :: absToBytesLE 1 := congrArg (fun k => (0x00 : UInt8) :: absToBytesLE k) h1
+    _ = [0x00, 0x01] := by rw [absToBytesLE_lt256 1 (by decide) (by decide)]; rfl
+
+private theorem absToBytesLE_2144 : absToBytesLE 2144 = [0x60, 0x08] := by
+  rw [absToBytesLE.eq_1, dif_neg (by decide : (2144 : Nat) ≠ 0)]
+  have h8 : (2144 : Nat) >>> 8 = 8 := by decide
+  have hlo : UInt8.ofNat (2144 &&& 0xff) = (0x60 : UInt8) := by decide
+  rw [hlo]
+  calc (0x60 : UInt8) :: absToBytesLE (2144 >>> 8)
+      = (0x60 : UInt8) :: absToBytesLE 8 := congrArg (fun k => (0x60 : UInt8) :: absToBytesLE k) h8
+    _ = [0x60, 0x08] := by rw [absToBytesLE_lt256 8 (by decide) (by decide)]; rfl
+
+theorem encodeScriptNumber_20 : encodeScriptNumber 20 = ByteArray.mk #[0x14] := by
+  unfold encodeScriptNumber absNat; dsimp only
+  rw [show Int.natAbs 20 = 20 from rfl, absToBytesLE_lt256 20 (by decide) (by decide)]; decide
+
+theorem encodeScriptNumber_31 : encodeScriptNumber 31 = ByteArray.mk #[0x1f] := by
+  unfold encodeScriptNumber absNat; dsimp only
+  rw [show Int.natAbs 31 = 31 from rfl, absToBytesLE_lt256 31 (by decide) (by decide)]; decide
+
+theorem encodeScriptNumber_32 : encodeScriptNumber 32 = ByteArray.mk #[0x20] := by
+  unfold encodeScriptNumber absNat; dsimp only
+  rw [show Int.natAbs 32 = 32 from rfl, absToBytesLE_lt256 32 (by decide) (by decide)]; decide
+
+theorem encodeScriptNumber_64 : encodeScriptNumber 64 = ByteArray.mk #[0x40] := by
+  unfold encodeScriptNumber absNat; dsimp only
+  rw [show Int.natAbs 64 = 64 from rfl, absToBytesLE_lt256 64 (by decide) (by decide)]; decide
+
+theorem encodeScriptNumber_256 : encodeScriptNumber 256 = ByteArray.mk #[0x00, 0x01] := by
+  unfold encodeScriptNumber absNat; dsimp only
+  rw [show Int.natAbs 256 = 256 from rfl, absToBytesLE_256]; decide
+
+theorem encodeScriptNumber_2144 : encodeScriptNumber 2144 = ByteArray.mk #[0x60, 0x08] := by
+  unfold encodeScriptNumber absNat; dsimp only
+  rw [show Int.natAbs 2144 = 2144 from rfl, absToBytesLE_2144]; decide
+
 /-! ## Push-data encoding (length prefix or PUSHDATA1)
 
 Mirrors `encodePushData` in `06-emit.ts:228-269`. Phase 3a covers

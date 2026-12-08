@@ -789,20 +789,24 @@ the constants had been honest all along.
 -- returned each `[fresh]` and byte-equal to its expected-script.hex, so only
 -- their fingerprints move (81/101).
 def cryptoAxiomPendingProvenance : List AnchorProvenance := [
--- 2026-12-07 (verifyWOTSPlus): Stack/WotsPlus.lean + its Lower.lean dispatch arm and
--- ANF type entries moved the model fingerprint to v1:66f:7273787b:2d978bf35ccd14c6. The three
--- `.regenLive` anchors were re-derived LIVE under the new model (compileHexSafe on
--- each fixture's expected-ir.json): babybear, merkle-proof and state-covenant all
--- byte-equal their expected-script.hex, so the stored constants are unchanged and
--- only their fingerprints move. The new arm is reached only by `verifyWOTSPlus`.
-  ⟨"babybear", .regenLive, "v1:66f:7273787b:2d978bf35ccd14c6"⟩,
+-- 2026-12-08 (WOTS+ formal verification): added Crypto/WotsPlusSpec.lean,
+-- Stack/WotsPlusProof.lean, Stack/WotsPlusEndToEnd.lean, Stack/WotsPlusCompile.lean,
+-- kernel-checked encodeScriptNumber_* lemmas in Script/Emit.lean, 4 general
+-- .ifOp-fixed peephole bridge lemmas in Stack/Peephole.lean, Stack/Eval.lean
+-- OP_TOALTSTACK/OP_FROMALTSTACK/OP_2SWAP/OP_SIZE/OP_XOR/OP_BIN2NUM/OP_NUM2BIN
+-- semantics, and concrete verifyWOTSPlus dispatch in ANF/Eval.lean, moving the
+-- model fingerprint to v1:70f:7650792b:392e0946e93eb4e2. All three `.regenLive`
+-- anchors (shards 1, 8, 22 of 22 via RUNAR_VERIFICATION_REGEN=1) were re-derived
+-- LIVE under the new model and returned `[fresh]` and `byte-exact=true` (0–1ms),
+-- so the stored constants are unchanged and only their fingerprints move.
+  ⟨"babybear", .regenLive, "v1:70f:7650792b:392e0946e93eb4e2"⟩,
   ⟨"babybear-ext4",                 .inert,     modelFingerprintAdopted⟩,
   ⟨"convergence-proof",        .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-chained-rewrite",       .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-demo",                  .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-primitives",            .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-unit",                  .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof", .regenLive, "v1:66f:7273787b:2d978bf35ccd14c6"⟩,
+  ⟨"merkle-proof", .regenLive, "v1:70f:7650792b:392e0946e93eb4e2"⟩,
   -- p256/p384: `.regenLive` from 2026-07-28 (promoted from `.inherited` once
   -- the Peephole tail-recursion fix let live `compileHex` finish at the stock
   -- 8 MB stack). Demoted to `.inert` on 2026-08-11: the stored constants no
@@ -825,7 +829,7 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
   ⟨"post-quantum-slhdsa-256s", .inert,     modelFingerprintAdopted⟩,
   ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
   ⟨"sphincs-wallet",           .inert,     modelFingerprintAdopted⟩,
-  ⟨"state-covenant", .regenLive, "v1:66f:7273787b:2d978bf35ccd14c6"⟩,
+  ⟨"state-covenant", .regenLive, "v1:70f:7650792b:392e0946e93eb4e2"⟩,
 ]
 
 /--
