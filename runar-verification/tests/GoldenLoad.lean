@@ -1,4 +1,5 @@
-import RunarVerification
+import RunarVerification.ANF.Json
+import RunarVerification.ANF.WF
 
 /-!
 # Golden file load test

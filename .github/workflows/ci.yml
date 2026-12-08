@@ -1386,30 +1386,23 @@ jobs:
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | bash -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Cache elan and Lake build
+      - name: Cache elan toolchain
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.elan
-            runar-verification/.lake/build
-          key: runar-verification-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain') }}
+      - name: Cache Lake build
+        uses: actions/cache@v4
+        with:
+          path: runar-verification/.lake/build
+          key: lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
           restore-keys: |
-            runar-verification-${{ runner.os }}-
+            lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
       - name: Build (lean lib + test exes)
         working-directory: runar-verification
         run: |
-          lake build
-          echo "checking every tracked Lean module"
-          while IFS= read -r file; do
-            if [ "$file" = "./lakefile.lean" ]; then
-              continue
-            fi
-            module="${file#./}"
-            module="${module%.lean}"
-            module="${module//\//.}"
-            lake build "$module" >/dev/null
-          done < <(find . -name '*.lean' -not -path './.lake/*' | sort)
-          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance
+          ./scripts/lean-verify.sh
+          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat
       - name: Check TCB drift
         working-directory: runar-verification
         run: ./scripts/check-tcb-drift.sh

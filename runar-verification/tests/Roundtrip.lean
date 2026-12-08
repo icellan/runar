@@ -1,4 +1,4 @@
-import RunarVerification
+import RunarVerification.ANF.Json
 
 /-!
 # Round-trip stability test

@@ -770,8 +770,6 @@ attribute [local irreducible] Peephole.peepholePassAll
   Peephole.peepholePostFold
   Peephole.peepholeChainFold
   Peephole.peepholeRollPickFold
-  Peephole.peepholePassAllFlat
-  Peephole.passAllInner15
 
 set_option maxHeartbeats 1600000 in
 /-- **Tier 1 predicate-side preservation** for the same-name single-const
