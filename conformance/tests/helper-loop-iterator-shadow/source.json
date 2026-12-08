@@ -1,0 +1,13 @@
+{
+  "sources": {
+    ".runar.ts": "./HelperLoopIterShadow.runar.ts",
+    ".runar.sol": "./HelperLoopIterShadow.runar.sol",
+    ".runar.move": "./HelperLoopIterShadow.runar.move",
+    ".runar.go": "./HelperLoopIterShadow.runar.go",
+    ".runar.rs": "./HelperLoopIterShadow.runar.rs",
+    ".runar.py": "./HelperLoopIterShadow.runar.py",
+    ".runar.zig": "./HelperLoopIterShadow.runar.zig",
+    ".runar.rb": "./HelperLoopIterShadow.runar.rb",
+    ".runar.java": "./HelperLoopIterShadow.runar.java"
+  }
+}
