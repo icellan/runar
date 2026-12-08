@@ -938,8 +938,14 @@ describe('wire-format-pr-audit — CLI', () => {
     }
   }
 
+  const cliRoots: string[] = [];
+  afterAll(() => {
+    for (const r of cliRoots) rmSync(r, { recursive: true, force: true });
+  });
+
   function changedFile(paths: string[]): string {
     const root = mkdtempSync(join(tmpdir(), 'wire-audit-cli-'));
+    cliRoots.push(root);
     const file = join(root, 'changed.txt');
     writeFileSync(file, `${paths.join('\n')}\n`);
     return file;
