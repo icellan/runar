@@ -535,6 +535,8 @@ module RunarCompiler
         # Other classes are ignored wherever they sit. Each valid class after
         # the first is an error, and the LAST valid class is the one parsed.
         valid = [] # token index of each valid `class` keyword
+        # F-0193: token index just past each valid class's balanced body.
+        class_end = {}
         until check(TOK_EOF)
           # Skip import statements
           if check_ident("import")
@@ -563,6 +565,7 @@ module RunarCompiler
             # Skip the rest of the header and the balanced class body.
             skip_statement
             if VALID_BASE_CLASSES.include?(base)
+              class_end[class_pos] = @pos
               # The TS reference locates a declaration at its first token
               # (`export` included).
               unless valid.empty?
@@ -591,7 +594,19 @@ module RunarCompiler
         end
 
         @pos = valid.last
-        parse_class
+        contract = parse_class
+        # F-0193: the member loop must end at the class's own `}`. A member it
+        # misread can close the class early and leave later members unread;
+        # refuse that instead of compiling without them.
+        if @pos != class_end[valid.last]
+          tok = peek
+          @errors << Diagnostic.new(
+            message: "Declaration or statement expected, got '#{tok.value}'",
+            severity: Severity::ERROR,
+            loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+          )
+        end
+        contract
       end
 
       # -- Skip helpers -----------------------------------------------------
@@ -766,6 +781,18 @@ module RunarCompiler
           elsif check_ident("readonly")
             is_readonly = true
             advance
+          elsif (check_ident("async") || check_ident("override")) && @pos + 1 < @tokens.length &&
+                [TOK_IDENT, TOK_STAR].include?(@tokens[@pos + 1].kind) &&
+                @tokens[@pos + 1].line == peek.line
+            # F-0193: `async` / `override` do not change a method (the TS
+            # reference keeps it; on a line of their own TS reads them as a
+            # property name). Read as the member NAME, they sent the
+            # member to the skipper, which swallowed every later member.
+            advance
+          elsif check(TOK_STAR) && @pos + 1 < @tokens.length && @tokens[@pos + 1].kind == TOK_IDENT &&
+                @tokens[@pos + 1].line == peek.line
+            # F-0193: the generator `*` does not change a method either.
+            advance
           else
             break
           end
@@ -776,11 +803,32 @@ module RunarCompiler
           return parse_constructor_method(location)
         end
 
+        # F-0193 / F-0255: a get/set accessor is not a contract method (the TS
+        # reference's getMethods() returns none). It is skipped exactly, so it
+        # never ends the parse of the members after it. A `public` one is
+        # refused: its author means a spending path, which would silently not
+        # exist.
+        if (check_ident("get") || check_ident("set")) && @pos + 1 < @tokens.length &&
+           @tokens[@pos + 1].kind == TOK_IDENT
+          advance
+          accessor_name = advance.value
+          if visibility == "public"
+            @errors << Diagnostic.new(message: Frontend.public_accessor_message(accessor_name),
+                                      severity: Severity::ERROR, loc: location)
+          end
+          skip_accessor_rest(location, accessor_name)
+          return nil
+        end
+
         # name followed by ( means method
         # name followed by : or ; means property
         if peek.kind != TOK_IDENT
-          # Skip unknown token
-          advance
+          # F-0193: a member that does not start with a name (a string,
+          # number or computed name, a stray token) is refused. Skipping it
+          # silently one token at a time let its `}` end the class.
+          tok = advance
+          @errors << Diagnostic.new(message: Frontend.unsupported_member_message(tok.value),
+                                    severity: Severity::ERROR, loc: location)
           return nil
         end
 
@@ -798,10 +846,10 @@ module RunarCompiler
           return parse_method(member_name, visibility, location, sighash_text, binding_variant_text)
         end
 
-        if is_static
-          # Not a method: keep the pre-N-050 handling of a static member.
-          skip_to_next_member
-          return nil
+        # F-0193: `x?: T` and `x!: T` are the property `x: T`, as in TS.
+        if (check(TOK_QUESTION) || check(TOK_BANG)) && @pos + 1 < @tokens.length &&
+           @tokens[@pos + 1].kind == TOK_COLON
+          advance
         end
 
         # Property: name: Type (possibly with ; at end)
@@ -817,6 +865,10 @@ module RunarCompiler
           end
 
           skip_semicolons
+
+          # Not a method: keep the pre-N-050 handling of a static member
+          # (dropped), but parsed exactly (F-0193).
+          return nil if is_static
 
           @property_directives.concat(member_directives)
           return PropertyNode.new(
@@ -843,9 +895,136 @@ module RunarCompiler
           )
         end
 
-        # Skip unknown
+        # F-0193: property with no type annotation and an initializer
+        # (`x = 1n`, with or without `;`). Refused, as in TS; parsed exactly so
+        # a missing `;` does not take the next member with it.
+        if check(TOK_ASSIGN)
+          advance
+          initializer = parse_expression
+          skip_semicolons
+          @errors << Diagnostic.new(message: "property '#{member_name}' must have an explicit type annotation",
+                                    severity: Severity::ERROR, loc: location)
+          @property_directives.concat(member_directives)
+          return PropertyNode.new(
+            name: member_name,
+            type: CustomType.new(name: "unknown"),
+            readonly: is_readonly,
+            initializer: initializer,
+            source_location: location,
+            embed_always: embed_always
+          )
+        end
+
+        # F-0193: any other member shape is refused, and the skip after it
+        # stops at the end of that one member.
+        @errors << Diagnostic.new(message: Frontend.unsupported_member_message(member_name),
+                                  severity: Severity::ERROR, loc: location)
         skip_to_next_member
         nil
+      end
+
+      # Skip one bracket group of a get/set accessor; the current token is its
+      # opener. F-0193: `public` / `private` / `protected` followed by a name
+      # or `*` inside it starts a class member (class bodies are strict code,
+      # where those words are reserved), so the accessor was not closed before
+      # it. That is refused: skipping it would drop the member.
+      def skip_balanced
+        depth = 0
+        until check(TOK_EOF)
+          tok = peek
+          kind = tok.kind
+          if kind == TOK_IDENT && %w[public private protected].include?(tok.value) &&
+             @pos + 1 < @tokens.length && [TOK_IDENT, TOK_STAR].include?(@tokens[@pos + 1].kind)
+            @errors << Diagnostic.new(message: Frontend.member_in_accessor_message(tok.value),
+                                      severity: Severity::ERROR,
+                                      loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
+          end
+          if [TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE].include?(kind)
+            depth += 1
+          elsif [TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(kind)
+            depth -= 1
+            if depth <= 0
+              advance
+              return
+            end
+          end
+          advance
+        end
+      end
+
+      # F-0193: words that can stand before a type (so a `{` after them opens
+      # an object type); any other identifier can end one.
+      TYPE_PREFIX_WORDS = %w[keyof typeof readonly unique infer asserts is extends new abstract].freeze
+
+      # F-0193: can +tok+ be the last token of a TypeScript type?
+      def ends_type?(tok)
+        return !TYPE_PREFIX_WORDS.include?(tok.value) if tok.kind == TOK_IDENT
+
+        [TOK_RPAREN, TOK_RBRACKET, TOK_GT, TOK_RSHIFT, TOK_RBRACE, TOK_STRING, TOK_NUMBER].include?(tok.kind)
+      end
+
+      # F-0193: skip a get/set accessor after its name: the parameter list, an
+      # optional return type, and one body, a `;`, or nothing at a line break
+      # (ASI) or before the class's `}`.
+      #
+      # The return-type scan stops at the first token no type can take after
+      # the one before it: a `{` after a token that can end a type is the body;
+      # a token on a later line, or an identifier right after a type, starts
+      # the next member. A `{` after anything else (`:`, `|`, `&`, `=>`, `<`,
+      # `,`, `?`, `(`, `keyof`, `is`, `readonly`, ...) opens an object type.
+      # Whatever it cannot place is refused, never skipped silently.
+      def skip_accessor_rest(location, name)
+        unless check(TOK_LPAREN)
+          @errors << Diagnostic.new(message: Frontend.unsupported_member_message(name),
+                                    severity: Severity::ERROR, loc: location)
+          skip_to_next_member
+          return
+        end
+        skip_balanced
+        prev = @tokens[@pos - 1]
+        if check(TOK_COLON)
+          prev = advance
+          until check(TOK_EOF)
+            tok = peek
+            kind = tok.kind
+            if ends_type?(prev) &&
+               ((tok.line > prev.line && ![TOK_PIPE, TOK_AMP].include?(kind)) ||
+                (kind == TOK_IDENT && !%w[is extends].include?(tok.value)))
+              break
+            end
+
+            if [TOK_LPAREN, TOK_LBRACKET].include?(kind)
+              skip_balanced
+              prev = @tokens[@pos - 1]
+            elsif kind == TOK_LBRACE
+              break if ends_type?(prev)
+
+              skip_balanced
+              prev = @tokens[@pos - 1]
+            elsif [TOK_SEMICOLON, TOK_RBRACE].include?(kind)
+              break
+            else
+              prev = advance
+            end
+          end
+        end
+        tok = peek
+        if tok.kind == TOK_LBRACE && ends_type?(prev)
+          skip_balanced
+          if check(TOK_LBRACE)
+            @errors << Diagnostic.new(message: Frontend.unsupported_member_message(name),
+                                      severity: Severity::ERROR, loc: location)
+          end
+        elsif tok.kind == TOK_SEMICOLON
+          advance
+        elsif ends_type?(prev) && (tok.line > prev.line || tok.kind == TOK_RBRACE)
+          # A body-less accessor ended by a line break or the class's `}`.
+          nil
+        else
+          @errors << Diagnostic.new(message: Frontend.unsupported_member_message(name),
+                                    severity: Severity::ERROR, loc: location)
+          skip_to_next_member
+        end
       end
 
       # N-199 (user decision R75): refuse a `@sighash` / `@embedAlways` marker
@@ -914,6 +1093,9 @@ module RunarCompiler
 
             depth -= 1
             advance
+            # F-0193: the `}` that ends this member's body ends the member.
+            # Running on to the next depth-0 `;` swallowed every later member.
+            return if depth.zero?
           elsif tok.kind == TOK_SEMICOLON && depth == 0
             advance
             return

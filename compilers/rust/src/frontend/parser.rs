@@ -9,7 +9,7 @@ use swc_common::sync::Lrc;
 use swc_common::{BytePos, FileName, SourceMap, Spanned};
 use swc_ecma_ast as swc;
 use swc_ecma_ast::{
-    Accessibility, AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Class,
+    Accessibility, AssignExpr, MethodKind, AssignOp, AssignTarget, CallExpr, Callee, Class,
     ClassMember, Decl, EsVersion, Expr, ExprOrSpread, ForStmt, IfStmt, Lit,
     MemberExpr as SwcMemberExpr, MemberProp, ModuleDecl, ModuleItem, Param, ParamOrTsParamProp,
     Pat, Prop, PropName, PropOrSpread, ReturnStmt, SimpleAssignTarget, Stmt, SuperProp,
@@ -22,7 +22,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OPTIONAL_CHAINING};
+use super::diagnostic::{lex_error, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OPTIONAL_CHAINING};
 use super::int_literal::{invalid_integer_literal, parse_int_literal};
 use super::sighash_directive::lost_directive_message;
 
@@ -600,6 +600,24 @@ fn parse_methods(
 
     for member in &class.body {
         if let ClassMember::Method(method) = member {
+            // F-0255: a get/set accessor is not a contract method (the TS
+            // reference's getMethods() returns none). It used to become a
+            // method here: `public get x() { ... }` a spending entry point. It
+            // is ignored, and refused when `public`: its author means a
+            // spending path, which would silently not exist.
+            if method.kind != MethodKind::Method {
+                if method.accessibility == Some(Accessibility::Public) {
+                    let name = match &method.key {
+                        PropName::Ident(ident) => ident.sym.to_string(),
+                        _ => "<computed>".to_string(),
+                    };
+                    errors.push(Diagnostic::error(
+                        public_accessor_message(&name),
+                        Some(real_loc(cm, file, method.span().lo)),
+                    ));
+                }
+                continue;
+            }
             let name = match &method.key {
                 PropName::Ident(ident) => ident.sym.to_string(),
                 _ => {
@@ -748,7 +766,8 @@ fn report_lost_directives(
     let mut prop_spans = Vec::new();
     for member in &class.body {
         match member {
-            ClassMember::Method(m) => method_spans.extend(leading_comment_spans(comments, m.span().lo, start)),
+            // F-0255: an accessor is not a method; a directive on it is lost.
+            ClassMember::Method(m) if m.kind == MethodKind::Method => method_spans.extend(leading_comment_spans(comments, m.span().lo, start)),
             ClassMember::ClassProp(p) => prop_spans.extend(leading_comment_spans(comments, p.span().lo, start)),
             _ => {}
         }

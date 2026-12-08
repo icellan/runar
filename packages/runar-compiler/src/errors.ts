@@ -143,6 +143,16 @@ export function staticMethodMessage(name: string): string {
 }
 
 /**
+ * F-0255: a `public` get/set accessor on .runar.ts. An accessor is never a
+ * contract method (ts-morph's getMethods() returns none, so it is ignored);
+ * a `public` one reads as a spending path that would silently not exist.
+ * Shared wording with the six other tiers.
+ */
+export function publicAccessorMessage(name: string): string {
+  return `accessor '${name}' is declared public: a get/set accessor is not a contract method and never a spending entry point; declare a public method instead`;
+}
+
+/**
  * F-0035: `.runar.py` and `.runar.rb` have no declaration keyword, so a plain
  * `name = expr` whose name is not yet a local of the method DECLARES one. When
  * the name is a parameter and the statement sits in an if branch or a loop

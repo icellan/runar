@@ -775,6 +775,18 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 			}
 		case "method_definition":
 			name := p.getMethodName(member)
+			// F-0255: a get/set accessor is not a contract method (the TS
+			// reference's getMethods() returns none). It used to become a
+			// method here: `public get x() { ... }` a spending entry point.
+			// It is ignored, and refused when `public`: its author means a
+			// spending path, which would silently not exist.
+			if accessorKind(member) != "" {
+				if hasPublicModifier(p, member) {
+					loc := p.loc(member)
+					p.errors = append(p.errors, Diagnostic{Message: PublicAccessorMsg(name), Severity: SeverityError, Loc: &loc})
+				}
+				continue
+			}
 			if name == "constructor" {
 				ctor := p.parseConstructor(member)
 				constructor = &ctor
@@ -807,6 +819,27 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 		Methods:     methods,
 		SourceFile:  p.fileName,
 	}
+}
+
+// accessorKind returns "get" or "set" for a get/set accessor
+// method_definition, and "" for any other method.
+func accessorKind(member *sitter.Node) string {
+	for i := 0; i < int(member.ChildCount()); i++ {
+		if t := member.Child(i).Type(); t == "get" || t == "set" {
+			return t
+		}
+	}
+	return ""
+}
+
+// hasPublicModifier reports an explicit `public` on a class member.
+func hasPublicModifier(p *parseContext, member *sitter.Node) bool {
+	for i := 0; i < int(member.ChildCount()); i++ {
+		if c := member.Child(i); c.Type() == "accessibility_modifier" && p.nodeText(c) == "public" {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------

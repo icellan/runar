@@ -148,6 +148,15 @@ func StaticMethodMsg(name string) string {
 	return "static methods are not allowed in Rúnar contracts; method '" + name + "' is declared static"
 }
 
+// PublicAccessorMsg is F-0255's refusal of a `public` get/set accessor on
+// .runar.ts (the TS reference's publicAccessorMessage). An accessor is never a
+// contract method; a `public` one reads as a spending path that would not
+// exist.
+func PublicAccessorMsg(name string) string {
+	return "accessor '" + name + "' is declared public: a get/set accessor is not a contract method " +
+		"and never a spending entry point; declare a public method instead"
+}
+
 // UnknownReturnTypeDiagnostic is N-331's refusal of a method whose RETURN-type
 // annotation names a type that is not a Rúnar type (the TS reference's
 // checkReturnType). The AST keeps no return type, so every surface parser calls

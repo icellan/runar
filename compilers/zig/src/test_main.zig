@@ -42,6 +42,7 @@ test {
     _ = @import("tests/f017_identifier_collision.zig");
     _ = @import("tests/n509_redeclare.zig");
     _ = @import("tests/n050_static_methods.zig");
+    _ = @import("tests/f0193_ts_member_skip.zig");
     _ = @import("tests/n303_decorated_init.zig");
     _ = @import("tests/f011_unterminated_literal.zig");
     _ = @import("tests/f203_py_bytes_escape.zig");

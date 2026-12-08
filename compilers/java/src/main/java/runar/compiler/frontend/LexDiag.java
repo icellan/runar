@@ -134,6 +134,35 @@ final class LexDiag {
     }
 
     /**
+     * F-0255: a {@code public} get/set accessor on .runar.ts (the TS
+     * reference's publicAccessorMessage). An accessor is never a contract
+     * method; a {@code public} one reads as a spending path that would not
+     * exist.
+     */
+    static String publicAccessor(String name) {
+        return "accessor '" + name + "' is declared public: a get/set accessor is not a contract method "
+            + "and never a spending entry point; declare a public method instead";
+    }
+
+    /**
+     * F-0193: a class member keyword ({@code public} / {@code private} /
+     * {@code protected} followed by a name) inside a .runar.ts get/set
+     * accessor's brackets: the accessor was not closed before the next member.
+     */
+    static String memberInAccessor(String word) {
+        return "'" + word + "' inside a get/set accessor starts a class member; "
+            + "close the accessor's brackets before it";
+    }
+
+    /**
+     * F-0193: a .runar.ts class member of no shape the hand-written parser
+     * reads (a property, a method or the constructor).
+     */
+    static String unsupportedMember(String name) {
+        return "unsupported class member '" + name + "': expected a property, a method or the constructor";
+    }
+
+    /**
      * N-331: a method whose RETURN-type annotation names a type that is not a
      * Rúnar type (the TS reference's checkReturnType). The AST keeps no return
      * type, so every surface parser calls this where the annotation is

@@ -163,6 +163,17 @@ pub fn static_method_message(name: &str) -> String {
     format!("static methods are not allowed in Rúnar contracts; method '{}' is declared static", name)
 }
 
+/// F-0255: a `public` get/set accessor on .runar.ts (the TS reference's
+/// publicAccessorMessage). An accessor is never a contract method; a `public`
+/// one reads as a spending path that would not exist.
+pub fn public_accessor_message(name: &str) -> String {
+    format!(
+        "accessor '{}' is declared public: a get/set accessor is not a contract method \
+         and never a spending entry point; declare a public method instead",
+        name
+    )
+}
+
 /// N-331's refusal of a method whose RETURN-type annotation names a type that
 /// is not a Rúnar type (the TS reference's `checkReturnType`). The AST keeps no
 /// return type, so every surface parser calls this where the annotation is

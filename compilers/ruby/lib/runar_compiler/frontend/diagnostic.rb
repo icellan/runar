@@ -150,6 +150,28 @@ module RunarCompiler
       "static methods are not allowed in Rúnar contracts; method '#{name}' is declared static"
     end
 
+    # F-0255's refusal of a `public` get/set accessor on .runar.ts (the TS
+    # reference's publicAccessorMessage). An accessor is never a contract
+    # method; a `public` one reads as a spending path that would not exist.
+    def self.public_accessor_message(name)
+      "accessor '#{name}' is declared public: a get/set accessor is not a contract method " \
+        "and never a spending entry point; declare a public method instead"
+    end
+
+    # F-0193's refusal of a class member keyword (`public` / `private` /
+    # `protected` followed by a name) inside a .runar.ts get/set accessor's
+    # brackets: the accessor was not closed before the next member.
+    def self.member_in_accessor_message(word)
+      "'#{word}' inside a get/set accessor starts a class member; " \
+        "close the accessor's brackets before it"
+    end
+
+    # F-0193's refusal of a .runar.ts class member of no shape the
+    # hand-written parser reads (a property, a method or the constructor).
+    def self.unsupported_member_message(name)
+      "unsupported class member '#{name}': expected a property, a method or the constructor"
+    end
+
     # N-331's refusal of a method whose RETURN-type annotation names a type
     # that is not a Rúnar type (the TS reference's checkReturnType). The AST
     # keeps no return type, so every surface parser calls this where the

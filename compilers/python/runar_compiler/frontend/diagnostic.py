@@ -193,6 +193,32 @@ def static_method_message(name: str) -> str:
     return f"static methods are not allowed in Rúnar contracts; method '{name}' is declared static"
 
 
+def public_accessor_message(name: str) -> str:
+    """F-0255's refusal of a ``public`` get/set accessor on .runar.ts (the TS
+    reference's publicAccessorMessage). An accessor is never a contract
+    method; a ``public`` one reads as a spending path that would not exist."""
+    return (
+        f"accessor '{name}' is declared public: a get/set accessor is not a contract method "
+        "and never a spending entry point; declare a public method instead"
+    )
+
+
+def member_in_accessor_message(word: str) -> str:
+    """F-0193's refusal of a class member keyword (``public`` / ``private`` /
+    ``protected`` followed by a name) inside a .runar.ts get/set accessor's
+    brackets: the accessor was not closed before the next member."""
+    return (
+        f"'{word}' inside a get/set accessor starts a class member; "
+        "close the accessor's brackets before it"
+    )
+
+
+def unsupported_member_message(name: str) -> str:
+    """F-0193's refusal of a .runar.ts class member of no shape the
+    hand-written parser reads (a property, a method or the constructor)."""
+    return f"unsupported class member '{name}': expected a property, a method or the constructor"
+
+
 def bare_java_property_assignment_message(name: str) -> str:
     """N-023's (R49) refusal, on the .runar.java surface, of an assignment
     (=, op=, ++, --) to a bare property name that no local or parameter

@@ -879,6 +879,17 @@ const Parser = struct {
             } else if (self.checkIdent("readonly")) {
                 is_readonly = true;
                 _ = self.bump();
+            } else if ((self.checkIdent("async") or self.checkIdent("override")) and
+                (self.nextKind() == .ident or self.nextKind() == .star) and self.nextLine() == self.current.line)
+            {
+                // F-0193: `async` / `override` do not change a method (the TS
+                // reference keeps it; on a line of their own TS reads them as
+                // a property name). Read as the member NAME, they sent the
+                // member to the skipper, which swallowed every later member.
+                _ = self.bump();
+            } else if (self.current.kind == .star and self.nextKind() == .ident and self.nextLine() == self.current.line) {
+                // F-0193: the generator `*` does not change a method either.
+                _ = self.bump();
             } else break;
         }
 
@@ -887,8 +898,24 @@ const Parser = struct {
             return .{ .constructor_method = self.parseConstructorMethod() };
         }
 
-        // Must be an identifier at this point
+        // F-0193 / F-0255: a get/set accessor is not a contract method (the TS
+        // reference's getMethods() returns none). It is skipped exactly, so it
+        // never ends the parse of the members after it. A `public` one is
+        // refused: its author means a spending path, which would silently not
+        // exist.
+        if ((self.checkIdent("get") or self.checkIdent("set")) and self.nextIsIdent()) {
+            _ = self.bump();
+            const accessor_name = self.bump().text;
+            if (is_public) self.addErrorFmt(lex_diag.PUBLIC_ACCESSOR_FMT, .{accessor_name});
+            self.skipAccessorRest(accessor_name);
+            return .none;
+        }
+
+        // Must be an identifier at this point. F-0193: a member that does not
+        // start with a name (a string, number or computed name, a stray token)
+        // is refused, never skipped silently.
         if (self.current.kind != .ident) {
+            self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{self.current.text});
             _ = self.bump();
             return .none;
         }
@@ -911,10 +938,9 @@ const Parser = struct {
             return .{ .method = m };
         }
 
-        if (is_static) {
-            // Not a method: keep the pre-N-050 handling of a static member.
-            self.skipToNextMember();
-            return .none;
+        // F-0193: `x?: T` and `x!: T` are the property `x: T`, as in TS.
+        if ((self.current.kind == .question or self.current.kind == .bang) and self.nextKind() == .colon) {
+            _ = self.bump();
         }
 
         // Property: name: Type
@@ -930,6 +956,10 @@ const Parser = struct {
                 initializer = self.parseExpression();
             }
             self.skipSemicolons();
+
+            // Not a method: keep the pre-N-050 handling of a static member
+            // (dropped), but parsed exactly (F-0193).
+            if (is_static) return .none;
 
             // For SmartContract, all fields are readonly.
             // For StatefulSmartContract, readonly depends on the keyword.
@@ -987,9 +1017,138 @@ const Parser = struct {
             } };
         }
 
-        // Unknown — skip to next member
+        // F-0193: property with no type annotation and an initializer
+        // (`x = 1n`, with or without `;`). Refused, as in TS; parsed exactly so
+        // a missing `;` does not take the next member with it.
+        if (self.current.kind == .assign) {
+            _ = self.bump();
+            const initializer = self.parseExpression();
+            self.skipSemicolons();
+            self.addErrorFmt("property '{s}' must have an explicit type annotation", .{member_name});
+            return .{ .property = .{
+                .name = member_name,
+                .type_info = .unknown,
+                .readonly = is_readonly,
+                .initializer = initializer,
+            } };
+        }
+
+        // F-0193: any other member shape is refused, and the skip after it
+        // stops at the end of that one member.
+        self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{member_name});
         self.skipToNextMember();
         return .none;
+    }
+
+    /// Line of the token after `current` (one-token lookahead).
+    fn nextLine(self: *Parser) u32 {
+        var probe = self.tokenizer;
+        return probe.next().line;
+    }
+
+    /// Kind of the token after `current` (one-token lookahead on a copy of
+    /// the tokenizer).
+    fn nextKind(self: *Parser) TokenKind {
+        var probe = self.tokenizer;
+        return probe.next().kind;
+    }
+
+    /// F-0193: can `tok` be the last token of a TypeScript type? Words that
+    /// can stand before a type (so a `{` after them opens an object type) do
+    /// not end one.
+    fn endsType(tok: Token) bool {
+        return switch (tok.kind) {
+            .ident => blk: {
+                const prefix_words = [_][]const u8{ "keyof", "typeof", "readonly", "unique", "infer", "asserts", "is", "extends", "new", "abstract" };
+                for (prefix_words) |w| {
+                    if (std.mem.eql(u8, tok.text, w)) break :blk false;
+                }
+                break :blk true;
+            },
+            .rparen, .rbracket, .gt, .rshift, .rbrace, .string_literal, .number => true,
+            else => false,
+        };
+    }
+
+    /// Skip one bracket group of a get/set accessor; the current token is its
+    /// opener. Returns its closing token. F-0193: `public` / `private` /
+    /// `protected` followed by a name or `*` inside it starts a class member
+    /// (class bodies are strict code, where those words are reserved), so the
+    /// accessor was not closed before it. That is refused: skipping it would
+    /// drop the member.
+    fn skipBalancedLast(self: *Parser) Token {
+        var depth: i32 = 0;
+        var last = self.current;
+        while (self.current.kind != .eof) {
+            if ((self.checkIdent("public") or self.checkIdent("private") or self.checkIdent("protected")) and
+                (self.nextKind() == .ident or self.nextKind() == .star))
+            {
+                self.addErrorFmt(lex_diag.MEMBER_IN_ACCESSOR_FMT, .{self.current.text});
+            }
+            switch (self.current.kind) {
+                .lparen, .lbracket, .lbrace => depth += 1,
+                .rparen, .rbracket, .rbrace => {
+                    depth -= 1;
+                    if (depth <= 0) return self.bump();
+                },
+                else => {},
+            }
+            last = self.bump();
+        }
+        return last;
+    }
+
+    /// F-0193: skip a get/set accessor after its name: the parameter list, an
+    /// optional return type, and one body, a `;`, or nothing at a line break
+    /// (ASI) or before the class's `}`.
+    ///
+    /// The return-type scan stops at the first token no type can take after
+    /// the one before it: a `{` after a token that can end a type is the body;
+    /// a token on a later line, or an identifier right after a type, starts
+    /// the next member. A `{` after anything else (`:`, `|`, `&`, `=>`, `<`,
+    /// `,`, `?`, `(`, `keyof`, `is`, `readonly`, ...) opens an object type.
+    /// Whatever it cannot place is refused, never skipped silently.
+    fn skipAccessorRest(self: *Parser, name: []const u8) void {
+        if (self.current.kind != .lparen) {
+            self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{name});
+            self.skipToNextMember();
+            return;
+        }
+        var prev = self.skipBalancedLast();
+        if (self.current.kind == .colon) {
+            prev = self.bump();
+            while (self.current.kind != .eof) {
+                const tok = self.current;
+                if (endsType(prev) and
+                    ((tok.line > prev.line and tok.kind != .pipe and tok.kind != .ampersand) or
+                        (tok.kind == .ident and !std.mem.eql(u8, tok.text, "is") and !std.mem.eql(u8, tok.text, "extends"))))
+                {
+                    break;
+                }
+                switch (tok.kind) {
+                    .lparen, .lbracket => prev = self.skipBalancedLast(),
+                    .lbrace => {
+                        if (endsType(prev)) break;
+                        prev = self.skipBalancedLast();
+                    },
+                    .semicolon, .rbrace => break,
+                    else => prev = self.bump(),
+                }
+            }
+        }
+        const tok = self.current;
+        if (tok.kind == .lbrace and endsType(prev)) {
+            _ = self.skipBalancedLast();
+            if (self.current.kind == .lbrace) self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{name});
+        } else if (tok.kind == .semicolon) {
+            _ = self.bump();
+        } else if (endsType(prev) and (tok.line > prev.line or tok.kind == .rbrace)) {
+            // A body-less accessor ended by a line break or the class's `}`.
+            return;
+        } else {
+            self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{name});
+            self.skipToNextMember();
+        }
     }
 
     fn skipToNextMember(self: *Parser) void {
@@ -1002,6 +1161,10 @@ const Parser = struct {
                 if (depth <= 0) return;
                 depth -= 1;
                 _ = self.bump();
+                // F-0193: the `}` that ends this member's body ends the
+                // member. Running on to the next depth-0 `;` swallowed every
+                // later member.
+                if (depth == 0) return;
             } else if (self.current.kind == .semicolon and depth == 0) {
                 _ = self.bump();
                 return;

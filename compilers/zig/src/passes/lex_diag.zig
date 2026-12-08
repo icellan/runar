@@ -59,6 +59,20 @@ pub const JAVA_CHAR_LITERAL = "char literals are unsupported in Rúnar Java cont
 /// method name as written in the source.
 pub const STATIC_METHOD_FMT = "static methods are not allowed in Rúnar contracts; method '{s}' is declared static";
 
+/// F-0255: a `public` get/set accessor on .runar.ts (the TS reference's
+/// publicAccessorMessage). An accessor is never a contract method; a `public`
+/// one reads as a spending path that would not exist.
+pub const PUBLIC_ACCESSOR_FMT = "accessor '{s}' is declared public: a get/set accessor is not a contract method and never a spending entry point; declare a public method instead";
+
+/// F-0193: a class member keyword (`public` / `private` / `protected` followed
+/// by a name) inside a .runar.ts get/set accessor's brackets: the accessor was
+/// not closed before the next member.
+pub const MEMBER_IN_ACCESSOR_FMT = "'{s}' inside a get/set accessor starts a class member; close the accessor's brackets before it";
+
+/// F-0193: a .runar.ts class member of no shape the hand-written parser reads
+/// (a property, a method or the constructor).
+pub const UNSUPPORTED_MEMBER_FMT = "unsupported class member '{s}': expected a property, a method or the constructor";
+
 /// N-331: a method whose RETURN-type annotation names a type that is not a
 /// Rúnar type (the TS reference's `unknownReturnTypeMessage`). The AST keeps no
 /// return type, so every surface parser refuses it where the annotation is

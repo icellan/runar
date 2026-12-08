@@ -46,7 +46,7 @@ import type {
   ReturnStatement,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, OPTIONAL_CHAINING, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral } from './int-literal.js';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 import { parseSolSource } from './01-parse-sol.js';
@@ -519,6 +519,15 @@ function parseMethods(
 
   for (const method of cls.getMethods()) {
     result.push(parseMethod(method, file, errors));
+  }
+
+  // F-0255: get/set accessors are not contract methods and are ignored, but a
+  // `public` one is refused: its author means a spending path that would
+  // silently not exist.
+  for (const accessor of [...cls.getGetAccessors(), ...cls.getSetAccessors()]) {
+    if (accessor.hasModifier(SyntaxKind.PublicKeyword)) {
+      errors.push(makeDiagnostic(publicAccessorMessage(accessor.getName()), 'error', locFromNode(accessor, file)));
+    }
   }
 
   return result;
