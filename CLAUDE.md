@@ -93,7 +93,7 @@ scripts/dev/warm-worktree.sh claim <branch>   # reset a free one to origin/main 
 scripts/dev/warm-worktree.sh release <warm-N>
 ```
 
-Batch several fixes into one PR and watch CI. Run the full battery locally only for byte-moving codegen changes, where the golden sweep has to happen before CI (CI cannot restamp goldens); `affected-tests.py` flags those.
+Batch several fixes into one PR and watch CI. Run the full battery locally only for byte-moving codegen changes, where the golden sweep has to happen before CI (CI cannot restamp goldens); `affected-tests.py` flags those. PR CI does not run the full conformance job (it is nightly-only), so for a byte-moving change either run conformance locally or dispatch it on the branch: `gh workflow run ci.yml --ref <branch>`.
 
 **No build order is required — each tier's suite stands alone.** One Zig test,
 `compilers/zig/src/tests/n086_cross_tier_sighash_fixed_array.zig`, additionally shells
@@ -123,7 +123,7 @@ Each pass is a pure function in `packages/runar-compiler/src/passes/`:
 6. **05-stack-lower.ts** — ANF → Stack IR (Bitcoin Script stack operations)
 7. **06-emit.ts** — Stack IR → hex-encoded Bitcoin Script
 
-The constant folding optimizer (`src/optimizer/constant-fold.ts`) runs between passes 4 and 5 and is **enabled by default** in the user-facing TS / Go / Rust / Python / Zig / Ruby / Java compilers (every CLI ships a `--disable-constant-folding` opt-out for byte-exact replay against the checked-in fold-OFF goldens). The checked-in `expected-ir.json` and `expected-script.hex` files were stamped under fold-OFF. CI exercises **both modes**: the legacy multi-format step passes `--disable-constant-folding` (and verifies cross-tier hex + ANF parity *and* equality with the goldens), and a companion step (`RUNAR_DISABLE_CONSTANT_FOLDING=0`) re-runs the same fixtures with folding ON, enforces cross-tier parity across all 7 tiers, and skips the golden comparison. Any future fold-on cross-tier divergence must either (a) fix the divergent compiler or (b) be allowlisted with a per-fixture justification in `conformance/fold-on-allowlist.json` (see `conformance/README.md`).
+The constant folding optimizer (`src/optimizer/constant-fold.ts`) runs between passes 4 and 5 and is **enabled by default** in the user-facing TS / Go / Rust / Python / Zig / Ruby / Java compilers (every CLI ships a `--disable-constant-folding` opt-out for byte-exact replay against the checked-in fold-OFF goldens). The checked-in `expected-ir.json` and `expected-script.hex` files were stamped under fold-OFF. The CI `conformance` job ("Conformance Tests", ~170 min) runs **nightly only**, once a day on main plus manual dispatch, not on pull requests; it exercises **both modes**: the legacy multi-format step passes `--disable-constant-folding` (and verifies cross-tier hex + ANF parity *and* equality with the goldens), and a companion step (`RUNAR_DISABLE_CONSTANT_FOLDING=0`) re-runs the same fixtures with folding ON, enforces cross-tier parity across all 7 tiers, and skips the golden comparison. Any future fold-on cross-tier divergence must either (a) fix the divergent compiler or (b) be allowlisted with a per-fixture justification in `conformance/fold-on-allowlist.json` (see `conformance/README.md`).
 The peephole optimizer (`src/optimizer/peephole.ts`) runs on Stack IR between passes 5 and 6 (always enabled).
 
 Go, Rust, Python, Zig, Ruby, and Java compilers have their own parser dispatch:
