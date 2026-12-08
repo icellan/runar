@@ -74,6 +74,7 @@
     "post-quantum-slhdsa-256s": 369152,
     "post-quantum-wallet": 19596,
     "post-quantum-wots": 19584,
+    "post-quantum-wots-plus": 39567,
     "price-bet": 90,
     "private-helper-outputs": 2241,
     "property-initializers": 1324,

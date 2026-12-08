@@ -170,8 +170,10 @@ public final class MockCrypto {
     }
 
     /**
-     * WOTS+ (Winternitz One-Time Signature) verification, RFC 8391
-     * compatible with tweakable hash {@code F(pubSeed, ADRS, M)}.
+     * Legacy WOTS+ (Winternitz One-Time Signature) verification. NOT RFC 8391:
+     * a simplified tweak {@code F = SHA-256(pubSeed || chainIdx || stepIdx || X)}
+     * with no PRF keys or bitmasks, and a flat-hash public key. For RFC 8391
+     * see {@link #verifyWOTSPlus} / {@link WotsPlus}.
      * Parameters: w=16, n=32 (SHA-256), len=67. Signature: 67 × 32 = 2144
      * bytes. Public key: 64 bytes (pubSeed‖pkRoot).
      *
@@ -289,6 +291,14 @@ public final class MockCrypto {
             remaining /= WOTS_W;
         }
         return digits;
+    }
+
+    /**
+     * Real RFC 8391 WOTS+ verification against an XMSS leaf ({@code verifyWOTSPlus}).
+     * See {@link WotsPlus}.
+     */
+    public static boolean verifyWOTSPlus(ByteString msg, ByteString sig, ByteString pubKey) {
+        return WotsPlus.verify(msg.toByteArray(), sig.toByteArray(), pubKey.toByteArray());
     }
 
     public static boolean verifySLHDSA_SHA2_128s(ByteString msg, ByteString sig, ByteString pubKey) {

@@ -19,6 +19,7 @@ pub mod sdk;
 pub mod slh_dsa;
 pub mod test_keys;
 pub mod wots;
+pub mod wots_plus;
 
 // Re-export proc-macro attributes so `#[runar::contract]` works.
 pub use runar_lang_macros::{contract, sighash, stateful_contract, unsafe_contract};

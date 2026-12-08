@@ -506,6 +506,7 @@ BUILTIN_FUNCTIONS: dict[str, FuncSig] = {
     "checkPreimage":     FuncSig(params=["SigHashPreimage"], return_type="boolean"),
     "verifyRabinSig":    FuncSig(params=["ByteString", "RabinSig", "ByteString", "RabinPubKey"], return_type="boolean"),
     "verifyWOTS":        FuncSig(params=["ByteString", "ByteString", "ByteString"], return_type="boolean"),
+    "verifyWOTSPlus":    FuncSig(params=["ByteString", "ByteString", "ByteString"], return_type="boolean"),
     "verifySLHDSA_SHA2_128s": FuncSig(params=["ByteString", "ByteString", "ByteString"], return_type="boolean"),
     "verifySLHDSA_SHA2_128f": FuncSig(params=["ByteString", "ByteString", "ByteString"], return_type="boolean"),
     "verifySLHDSA_SHA2_192s": FuncSig(params=["ByteString", "ByteString", "ByteString"], return_type="boolean"),

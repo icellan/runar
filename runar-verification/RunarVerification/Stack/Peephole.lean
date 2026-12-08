@@ -12862,5 +12862,219 @@ op-shape is scoped to the `mathByteEmitNoNip` shape (`abs` / `bin2num` /
 `toByteString` chunks).  No `sorry`, no new axiom; axioms stay 85. -/
 def mathByte_areRunarEmittable_GAP : True := trivial
 
+/-! ## General `.ifOp`-fixed bridge lemmas for all four production peephole passes
+
+These four theorems generalize the `noIfOp` bridge lemmas above to op lists that
+contain `.ifOp` branches (such as RFC 8391 WOTS+ chain steps) whose inner branches
+are already fixed points of the respective peephole pass. -/
+
+private theorem preprocessOp_id_of_ifFixed (op : StackOp)
+    (hIf : ∀ thn els, op = .ifOp thn els →
+      peepholePassAll thn = thn ∧ (∀ e, els = some e → peepholePassAll e = e)) :
+    preprocessOp op = op := by
+  cases op with
+  | ifOp thn els =>
+    have ⟨hT, hE⟩ := hIf thn els rfl
+    cases els with
+    | none =>
+      unfold preprocessOp
+      show StackOp.ifOp (peepholePassAll thn) none = StackOp.ifOp thn none
+      rw [hT]
+    | some e =>
+      unfold preprocessOp
+      show StackOp.ifOp (peepholePassAll thn) (some (peepholePassAll e)) =
+        StackOp.ifOp thn (some e)
+      rw [hT, hE e rfl]
+  | _ => rfl
+
+private theorem preprocessOpListReversedAux_eq_of_ifFixed :
+    ∀ (ops acc : List StackOp),
+      (∀ thn els, .ifOp thn els ∈ ops →
+        peepholePassAll thn = thn ∧ (∀ e, els = some e → peepholePassAll e = e)) →
+      preprocessOpListReversedAux ops acc = ops.reverse ++ acc := by
+  intro ops
+  induction ops with
+  | nil => intro acc _; unfold preprocessOpListReversedAux; simp
+  | cons op rest ih =>
+    intro acc hIf
+    have hOp : preprocessOp op = op :=
+      preprocessOp_id_of_ifFixed op (fun thn els he => by
+        subst he; exact hIf thn els (List.Mem.head _))
+    unfold preprocessOpListReversedAux
+    rw [hOp, ih (op :: acc) (fun thn els hm => hIf thn els (List.Mem.tail _ hm))]
+    simp
+
+theorem peepholePassAll_eq_flat_of_ifFixed
+    (ops : List StackOp)
+    (hIf : ∀ thn els, .ifOp thn els ∈ ops →
+      peepholePassAll thn = thn ∧ (∀ e, els = some e → peepholePassAll e = e)) :
+    peepholePassAll ops = peepholePassAllFlat ops := by
+  rw [peepholePassAll_eq_flat_preprocess ops]
+  unfold preprocessIfOps
+  rw [preprocessOpListReversedAux_eq_of_ifFixed ops [] hIf]
+  simp
+
+private theorem postFoldOp_id_of_ifFixed (op : StackOp)
+    (hIf : ∀ thn els, op = .ifOp thn els →
+      peepholePostFold thn = thn ∧ (∀ e, els = some e → peepholePostFold e = e)) :
+    postFoldOp op = op := by
+  cases op with
+  | ifOp thn els =>
+    have ⟨hT, hE⟩ := hIf thn els rfl
+    cases els with
+    | none =>
+      unfold postFoldOp
+      show StackOp.ifOp (peepholePostFold thn) none = StackOp.ifOp thn none
+      rw [hT]
+    | some e =>
+      unfold postFoldOp
+      show StackOp.ifOp (peepholePostFold thn) (some (peepholePostFold e)) =
+        StackOp.ifOp thn (some e)
+      rw [hT, hE e rfl]
+  | _ => rfl
+
+private theorem postFoldList_eq_of_ifFixed :
+    ∀ (ops : List StackOp),
+      (∀ thn els, .ifOp thn els ∈ ops →
+        peepholePostFold thn = thn ∧ (∀ e, els = some e → peepholePostFold e = e)) →
+      postFoldList ops = ops := by
+  intro ops
+  induction ops with
+  | nil => intro _; rfl
+  | cons op rest ih =>
+    intro hIf
+    have hOp : postFoldOp op = op :=
+      postFoldOp_id_of_ifFixed op (fun thn els he => by
+        subst he; exact hIf thn els (List.Mem.head _))
+    unfold postFoldList
+    rw [hOp, ih (fun thn els hm => hIf thn els (List.Mem.tail _ hm))]
+
+theorem peepholePostFold_eq_flat_of_ifFixed
+    (ops : List StackOp)
+    (hIf : ∀ thn els, .ifOp thn els ∈ ops →
+      peepholePostFold thn = thn ∧ (∀ e, els = some e → peepholePostFold e = e)) :
+    peepholePostFold ops = applyPushOneSub (applyPushOneAdd ops) := by
+  unfold peepholePostFold
+  rw [postFoldList_eq_of_ifFixed ops hIf]
+
+private theorem chainFoldOp_id_of_ifFixed (op : StackOp)
+    (hIf : ∀ thn els, op = .ifOp thn els →
+      peepholeChainFold thn = thn ∧ (∀ e, els = some e → peepholeChainFold e = e)) :
+    chainFoldOp op = op := by
+  cases op with
+  | ifOp thn els =>
+    have ⟨hT, hE⟩ := hIf thn els rfl
+    cases els with
+    | none =>
+      unfold chainFoldOp
+      show StackOp.ifOp (peepholeChainFold thn) none = StackOp.ifOp thn none
+      rw [hT]
+    | some e =>
+      unfold chainFoldOp
+      show StackOp.ifOp (peepholeChainFold thn) (some (peepholeChainFold e)) =
+        StackOp.ifOp thn (some e)
+      rw [hT, hE e rfl]
+  | _ => unfold chainFoldOp; rfl
+
+private theorem chainFoldListTRgo_eq_of_ifFixed :
+    ∀ (ops acc : List StackOp),
+      (∀ thn els, .ifOp thn els ∈ ops →
+        peepholeChainFold thn = thn ∧ (∀ e, els = some e → peepholeChainFold e = e)) →
+      chainFoldListTRgo ops acc = acc.reverse ++ ops := by
+  intro ops
+  induction ops with
+  | nil => intro acc _; unfold chainFoldListTRgo; simp
+  | cons op rest ih =>
+    intro acc hIf
+    have hOp : chainFoldOp op = op :=
+      chainFoldOp_id_of_ifFixed op (fun thn els he => by
+        subst he; exact hIf thn els (List.Mem.head _))
+    unfold chainFoldListTRgo
+    rw [hOp, ih (op :: acc) (fun thn els hm => hIf thn els (List.Mem.tail _ hm))]
+    simp
+
+theorem peepholeChainFold_eq_self_of_ifFixed_stepId
+    (ops : List StackOp)
+    (hIf : ∀ thn els, .ifOp thn els ∈ ops →
+      peepholeChainFold thn = thn ∧ (∀ e, els = some e → peepholeChainFold e = e))
+    (hStep : applyPushAddPushSub (applyPushAddPushAdd ops) = ops) :
+    peepholeChainFold ops = ops := by
+  unfold peepholeChainFold
+  rw [chainFoldListTRgo_eq_of_ifFixed ops [] hIf]
+  simp only [List.reverse_nil, List.nil_append]
+  exact chainFoldFixpointFlat_eq_self_of_stepId 64 ops hStep
+
+private theorem rollPickOp_id_of_ifFixed (op : StackOp)
+    (hIf : ∀ thn els, op = .ifOp thn els →
+      peepholeRollPickFold thn = thn ∧ (∀ e, els = some e → peepholeRollPickFold e = e)) :
+    rollPickOp op = op := by
+  cases op with
+  | ifOp thn els =>
+    have ⟨hT, hE⟩ := hIf thn els rfl
+    cases els with
+    | none =>
+      unfold rollPickOp
+      show StackOp.ifOp (peepholeRollPickFold thn) none = StackOp.ifOp thn none
+      rw [hT]
+    | some e =>
+      unfold rollPickOp
+      show StackOp.ifOp (peepholeRollPickFold thn) (some (peepholeRollPickFold e)) =
+        StackOp.ifOp thn (some e)
+      rw [hT, hE e rfl]
+  | _ => rfl
+
+private theorem rollPickListTRgo_eq_of_ifFixed :
+    ∀ (ops acc : List StackOp),
+      (∀ thn els, .ifOp thn els ∈ ops →
+        peepholeRollPickFold thn = thn ∧ (∀ e, els = some e → peepholeRollPickFold e = e)) →
+      rollPickListTRgo ops acc = acc.reverse ++ ops := by
+  intro ops
+  induction ops with
+  | nil => intro acc _; unfold rollPickListTRgo; simp
+  | cons op rest ih =>
+    intro acc hIf
+    have hOp : rollPickOp op = op :=
+      rollPickOp_id_of_ifFixed op (fun thn els he => by
+        subst he; exact hIf thn els (List.Mem.head _))
+    unfold rollPickListTRgo
+    rw [hOp, ih (op :: acc) (fun thn els hm => hIf thn els (List.Mem.tail _ hm))]
+    simp
+
+theorem peepholeRollPickFold_eq_rot3_of_ifFixed_noSmallRollPick
+    (ops : List StackOp)
+    (hIf : ∀ thn els, .ifOp thn els ∈ ops →
+      peepholeRollPickFold thn = thn ∧ (∀ e, els = some e → peepholeRollPickFold e = e))
+    (hNoSmallRP : ∀ op, op ∈ ops →
+      op ≠ .roll 0 ∧ op ≠ .roll 1 ∧ op ≠ .roll 2 ∧ op ≠ .pick 0 ∧ op ≠ .pick 1) :
+    peepholeRollPickFold ops = applyRot3Elim ops := by
+  unfold peepholeRollPickFold
+  rw [rollPickListTRgo_eq_of_ifFixed ops [] hIf]
+  simp only [List.reverse_nil, List.nil_append]
+  unfold rollPickFixpointFlat
+  have hFold : applyRollPickFold ops = ops := by
+    clear hIf
+    induction ops with
+    | nil => rfl
+    | cons op rest ih =>
+      have hOp : rollPickRewriteOne op = [op] := by
+        have h := hNoSmallRP op (List.Mem.head _)
+        cases op with
+        | roll d =>
+          match d with
+          | 0 => exact absurd rfl h.1
+          | 1 => exact absurd rfl h.2.1
+          | 2 => exact absurd rfl h.2.2.1
+          | _ + 3 => rfl
+        | pick d =>
+          match d with
+          | 0 => exact absurd rfl h.2.2.2.1
+          | 1 => exact absurd rfl h.2.2.2.2
+          | _ + 2 => rfl
+        | _ => rfl
+      unfold applyRollPickFold
+      rw [hOp, ih (fun o hm => hNoSmallRP o (List.Mem.tail _ hm))]
+      rfl
+  rw [hFold]
+
 end Peephole
 end RunarVerification.Stack

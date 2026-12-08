@@ -2509,6 +2509,7 @@ const LowerCtx = struct {
         sign,
         verifyRabinSig,
         verifyWOTS,
+        verifyWOTSPlus,
         ecNegate,
         ecOnCurve,
         ecMulGen,
@@ -2647,6 +2648,7 @@ const LowerCtx = struct {
         .{ "sign", .sign },
         .{ "verifyRabinSig", .verifyRabinSig },
         .{ "verifyWOTS", .verifyWOTS },
+        .{ "verifyWOTSPlus", .verifyWOTSPlus },
         .{ "ecNegate", .ecNegate },
         .{ "ecOnCurve", .ecOnCurve },
         .{ "ecMulGen", .ecMulGen },
@@ -2790,7 +2792,7 @@ const LowerCtx = struct {
             .buildStateOutput, .computeStateOutput => try self.lowerComputeStateOutput(bind_name, args),
             .computeStateOutputHash => try self.lowerComputeStateOutputHash(bind_name, args),
             .verifyRabinSig => try self.lowerCryptoBuiltin(bind_name, args, .verify_rabin_sig),
-            .verifyWOTS => {
+            .verifyWOTS, .verifyWOTSPlus => {
                 const crypto_builtin = crypto_builtins.classify(call.name) orelse return LowerError.InvalidBuiltin;
                 try self.lowerPqBuiltin(bind_name, args, crypto_builtin);
             },

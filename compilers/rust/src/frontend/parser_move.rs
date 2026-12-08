@@ -127,6 +127,7 @@ fn map_builtin_name(name: &str) -> String {
         "tx_preimage" => "txPreimage".to_string(),
         "bool_cast" => "bool".to_string(),
         "verify_wots" => "verifyWOTS".to_string(),
+        "verify_wots_plus" | "verifyWotsPlus" => "verifyWOTSPlus".to_string(),
         "verify_slh_dsa_sha2_128s" | "verifySlhdsaSha2128s" | "verifySlhDsaSha2128s" => "verifySLHDSA_SHA2_128s".to_string(),
         "verify_slh_dsa_sha2_128f" | "verifySlhdsaSha2128f" | "verifySlhDsaSha2128f" => "verifySLHDSA_SHA2_128f".to_string(),
         "verify_slh_dsa_sha2_192s" | "verifySlhdsaSha2192s" | "verifySlhDsaSha2192s" => "verifySLHDSA_SHA2_192s".to_string(),

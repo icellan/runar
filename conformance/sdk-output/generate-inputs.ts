@@ -207,6 +207,13 @@ const TEST_SPECS: TestSpec[] = [
     ],
   },
   {
+    name: 'post-quantum-wots-plus',
+    constructorArgs: [
+      { type: 'Addr', value: ADDR },
+      { type: 'ByteString', value: HASH32 },
+    ],
+  },
+  {
     name: 'property-initializers',
     source: 'examples/ts/property-initializers/BoundedCounter.runar.ts',
     constructorArgs: [

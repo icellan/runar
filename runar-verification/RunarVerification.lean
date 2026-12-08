@@ -6,6 +6,7 @@ import RunarVerification.ANF.TypeCheck
 import RunarVerification.ANF.Eval
 import RunarVerification.Crypto.Secp256k1
 import RunarVerification.Crypto.NistEC
+import RunarVerification.Crypto.WotsPlusSpec
 import RunarVerification.Crypto.Spec
 import RunarVerification.Stack.Syntax
 import RunarVerification.Stack.Eval
@@ -43,6 +44,10 @@ import RunarVerification.Stack.P256P384
 import RunarVerification.Stack.Rabin
 import RunarVerification.Stack.SlhDsa
 import RunarVerification.Stack.Wots
+import RunarVerification.Stack.WotsPlus
+import RunarVerification.Stack.WotsPlusProof
+import RunarVerification.Stack.WotsPlusEndToEnd
+import RunarVerification.Stack.WotsPlusCompile
 import RunarVerification.Script.Syntax
 import RunarVerification.Script.Eval
 import RunarVerification.Script.Emit

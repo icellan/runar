@@ -2220,6 +2220,9 @@ class _LoweringContext:
             self._lower_verify_rabin_sig(binding_name, args, binding_index, last_uses)
             return
 
+        if func_name == "verifyWOTSPlus":
+            self._lower_verify_wots_plus(binding_name, args, binding_index, last_uses)
+            return
         if func_name == "verifyWOTS":
             self._lower_verify_wots(binding_name, args, binding_index, last_uses)
             return
@@ -5635,6 +5638,23 @@ class _LoweringContext:
         # Delegate to the WOTS+ codegen module
         from runar_compiler.codegen.wots import emit_verify_wots
         emit_verify_wots(lambda op: self.emit_op(op))
+
+        self.sm.push(binding_name)
+        self._track_depth()
+
+    def _lower_verify_wots_plus(self, binding_name: str, args: list[str],
+                                binding_index: int, last_uses: dict[str, int]) -> None:
+        """RFC 8391 WOTS+ with the XMSS L-tree (wots_plus.py); same operand
+        handling as _lower_verify_wots."""
+        if len(args) < 3:
+            raise RuntimeError("verifyWOTSPlus requires 3 arguments: msg, sig, pubkey")
+        for arg in args:
+            self.bring_to_top(arg, self._operand_consume(arg, args, binding_index, last_uses))
+        for _ in range(3):
+            self.sm.pop()
+
+        from runar_compiler.codegen.wots_plus import emit_verify_wots_plus
+        emit_verify_wots_plus(lambda op: self.emit_op(op))
 
         self.sm.push(binding_name)
         self._track_depth()

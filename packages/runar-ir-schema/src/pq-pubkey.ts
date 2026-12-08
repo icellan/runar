@@ -14,6 +14,7 @@ import type { PqPubKeyParam } from './artifact.js';
 
 export const PQ_PUBKEY_BYTES: Readonly<Record<string, number>> = {
   verifyWOTS: 64,
+  verifyWOTSPlus: 104,
   verifySLHDSA_SHA2_128s: 32,
   verifySLHDSA_SHA2_128f: 32,
   verifySLHDSA_SHA2_192s: 48,

@@ -17,8 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * Instantiation and {@code spend} tests for {@link PostQuantumWallet}.
  *
  * <p>{@code verifyWOTS} IS implemented in
- * {@link runar.lang.runtime.MockCrypto#verifyWOTS}: a real RFC 8391 WOTS+
- * verifier (w=16, n=32), not a stub. {@link #spendSucceedsWithHonestWotsSignature}
+ * {@link runar.lang.runtime.MockCrypto#verifyWOTS}: a real verifier for the
+ * legacy (simplified, non-RFC 8391) WOTS+ (w=16, n=32), not a stub. {@link #spendSucceedsWithHonestWotsSignature}
  * and {@link #spendFailsOnTamperedWotsSignature} exercise it through the
  * simulator: a WOTS+ keypair is generated with
  * {@link MockCrypto#wotsKeygenDeterministic} and a signature produced with

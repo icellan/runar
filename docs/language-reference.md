@@ -830,6 +830,7 @@ method 'm' compares currentBlockHeight() against a Unix-timestamp bound: current
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `verifyWOTS` | `(msg, sig, pubkey) => boolean` | WOTS+ verification (w=16, SHA-256). One-time use per keypair. Sig: 2,144 B. |
+| `verifyWOTSPlus` | `(msg, sig, pubkey) => boolean` | RFC 8391 WOTS+ (WOTSP-SHA2_256) against an XMSS leaf; checked against the RFC reference implementation. `msg` is the 32-byte digest (not hashed in-script). Pubkey: 104 B `pubSeed‖otsAddress‖ltreeAddress‖leaf`. Sig: 2,144 B. ~40 KB script. One-time use per key. Use under `assert`: a msg ≠ 32 B, sig ≠ 2,144 B or pubkey < 72 B aborts the script (off-chain: false). |
 | `verifySLHDSA_SHA2_128s` | `(msg, sig, pubkey) => boolean` | SLH-DSA-SHA2-128s (FIPS 205). Stateless, multi-use. Sig: 7,856 B. |
 | `verifySLHDSA_SHA2_128f` | `(msg, sig, pubkey) => boolean` | SLH-DSA-SHA2-128f. Fast variant. Sig: 17,088 B. |
 | `verifySLHDSA_SHA2_192s` | `(msg, sig, pubkey) => boolean` | SHA-256-only variant with SLH-DSA-SHA2-192s shapes; not FIPS 205 (see note). Sig: 16,224 B. |

@@ -1075,6 +1075,7 @@ pub const PqPubKeyParam = struct { index: usize, name: []const u8, scheme: []con
 fn pqPubKeyBytes(func: []const u8) ?usize {
     const table = [_]struct { f: []const u8, n: usize }{
         .{ .f = "verifyWOTS", .n = 64 },
+        .{ .f = "verifyWOTSPlus", .n = 104 },
         .{ .f = "verifySLHDSA_SHA2_128s", .n = 32 },
         .{ .f = "verifySLHDSA_SHA2_128f", .n = 32 },
         .{ .f = "verifySLHDSA_SHA2_192s", .n = 48 },

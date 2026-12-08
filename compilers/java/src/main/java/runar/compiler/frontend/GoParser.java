@@ -253,6 +253,7 @@ public final class GoParser {
         GO_BUILTIN_MAP.put("CheckPreimage", "checkPreimage");
         GO_BUILTIN_MAP.put("VerifyRabinSig", "verifyRabinSig");
         GO_BUILTIN_MAP.put("VerifyWOTS", "verifyWOTS");
+        GO_BUILTIN_MAP.put("VerifyWOTSPlus", "verifyWOTSPlus");
         GO_BUILTIN_MAP.put("VerifySLHDSA_SHA2_128s", "verifySLHDSA_SHA2_128s");
         GO_BUILTIN_MAP.put("VerifySLHDSA_SHA2_128f", "verifySLHDSA_SHA2_128f");
         GO_BUILTIN_MAP.put("VerifySLHDSA_SHA2_192s", "verifySLHDSA_SHA2_192s");

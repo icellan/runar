@@ -160,6 +160,7 @@ def stackOpEq : (a b : StackOp) → Decidable (a = b)
   | .rawBytes _, .pickStruct _ | .rawBytes _, .drop | .rawBytes _, .nip | .rawBytes _, .over | .rawBytes _, .rot
   | .rawBytes _, .tuck | .rawBytes _, .opcode _ | .rawBytes _, .ifOp _ _ | .rawBytes _, .placeholder _ _
   | .rawBytes _, .pushCodesepIndex => isFalse (by intro h; cases h)
+termination_by a _ => sizeOf a
 
 def stackOpListEq : (a b : List StackOp) → Decidable (a = b)
   | [], [] => isTrue rfl
@@ -172,6 +173,7 @@ def stackOpListEq : (a b : List StackOp) → Decidable (a = b)
         | isTrue hxs => isTrue (by rw [hx, hxs])
         | isFalse hxs => isFalse (by intro h; injection h with _ h2; exact hxs h2)
       | isFalse hx => isFalse (by intro h; injection h with h1 _; exact hx h1)
+termination_by a _ => sizeOf a
 end
 
 instance instDecEqStackOp : DecidableEq StackOp := stackOpEq

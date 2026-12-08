@@ -75,6 +75,7 @@ export {
   verifyRabinSig,
   // Post-quantum
   verifyWOTS,
+  verifyWOTSPlus,
   verifySLHDSA_SHA2_128s,
   verifySLHDSA_SHA2_128f,
   verifySLHDSA_SHA2_192s,

@@ -90,6 +90,7 @@ var builtinFunctions = map[string]funcSig{
 	"checkPreimage":     {params: []string{"SigHashPreimage"}, returnType: "boolean"},
 	"verifyRabinSig":    {params: []string{"ByteString", "RabinSig", "ByteString", "RabinPubKey"}, returnType: "boolean"},
 	"verifyWOTS":        {params: []string{"ByteString", "ByteString", "ByteString"}, returnType: "boolean"},
+	"verifyWOTSPlus":    {params: []string{"ByteString", "ByteString", "ByteString"}, returnType: "boolean"},
 	"verifySLHDSA_SHA2_128s": {params: []string{"ByteString", "ByteString", "ByteString"}, returnType: "boolean"},
 	"verifySLHDSA_SHA2_128f": {params: []string{"ByteString", "ByteString", "ByteString"}, returnType: "boolean"},
 	"verifySLHDSA_SHA2_192s": {params: []string{"ByteString", "ByteString", "ByteString"}, returnType: "boolean"},

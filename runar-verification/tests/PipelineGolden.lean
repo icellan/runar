@@ -789,14 +789,30 @@ the constants had been honest all along.
 -- returned each `[fresh]` and byte-equal to its expected-script.hex, so only
 -- their fingerprints move (81/101).
 def cryptoAxiomPendingProvenance : List AnchorProvenance := [
-  ⟨"babybear", .regenLive, "v1:65f:7265823b:a0b6499a8b856f41"⟩,
+-- 2026-12-08 (WOTS+ formal verification): added Crypto/WotsPlusSpec.lean,
+-- Stack/WotsPlusProof.lean, Stack/WotsPlusEndToEnd.lean, Stack/WotsPlusCompile.lean,
+-- kernel-checked encodeScriptNumber_* lemmas in Script/Emit.lean, 4 general
+-- .ifOp-fixed peephole bridge lemmas in Stack/Peephole.lean, Stack/Eval.lean
+-- OP_TOALTSTACK/OP_FROMALTSTACK/OP_2SWAP/OP_SIZE/OP_XOR/OP_BIN2NUM/OP_NUM2BIN
+-- semantics, and concrete verifyWOTSPlus dispatch in ANF/Eval.lean, moving the
+-- model fingerprint to v1:70f:7650792b:392e0946e93eb4e2. All three `.regenLive`
+-- anchors (shards 1, 8, 22 of 22 via RUNAR_VERIFICATION_REGEN=1) were re-derived
+-- LIVE under the new model and returned `[fresh]` and `byte-exact=true` (0–1ms),
+-- so the stored constants are unchanged and only their fingerprints move.
+-- 2026-12-08 (WOTS+ proof build fix under Lean v4.29.1): AgreesA4.lean and
+-- WotsPlusCompile.lean gained `decide +kernel` closers for the `startsWith
+-- "extract"` dispatch goals, moving the fingerprint to
+-- v1:70f:7651200b:c5a821f08f27fda8. RUNAR_VERIFICATION_REGEN=1 re-derived all
+-- three `.regenLive` anchors live (byte-exact=true), each byte-equal to its
+-- expected-script.hex; constants unchanged, only fingerprints move.
+  ⟨"babybear", .regenLive, "v1:70f:7651200b:c5a821f08f27fda8"⟩,
   ⟨"babybear-ext4",                 .inert,     modelFingerprintAdopted⟩,
   ⟨"convergence-proof",        .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-chained-rewrite",       .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-demo",                  .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-primitives",            .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-unit",                  .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof", .regenLive, "v1:65f:7265823b:a0b6499a8b856f41"⟩,
+  ⟨"merkle-proof", .regenLive, "v1:70f:7651200b:c5a821f08f27fda8"⟩,
   -- p256/p384: `.regenLive` from 2026-07-28 (promoted from `.inherited` once
   -- the Peephole tail-recursion fix let live `compileHex` finish at the stock
   -- 8 MB stack). Demoted to `.inert` on 2026-08-11: the stored constants no
@@ -819,7 +835,7 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
   ⟨"post-quantum-slhdsa-256s", .inert,     modelFingerprintAdopted⟩,
   ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
   ⟨"sphincs-wallet",           .inert,     modelFingerprintAdopted⟩,
-  ⟨"state-covenant", .regenLive, "v1:65f:7265823b:a0b6499a8b856f41"⟩,
+  ⟨"state-covenant", .regenLive, "v1:70f:7651200b:c5a821f08f27fda8"⟩,
 ]
 
 /--
@@ -989,7 +1005,9 @@ number. It is pinned from both sides:
 -- 2026-11-23 (terminal-loop parity): `stateful-terminal-loop` (byte-exact,
 -- baselineMatches; a terminal stateful method whose assert loop is followed
 -- by the terminal assert): 82 = baselineMatches (79) + (22 - 19).
-def expectedByteExact : Nat := 82
+-- 2026-12-07: `post-quantum-wots-plus` (byte-exact, baselineMatches; RFC 8391
+-- verifyWOTSPlus via Stack/WotsPlus.lean): 83 = baselineMatches (80) + (22 - 19).
+def expectedByteExact : Nat := 83
 
 /--
 Number of fixtures the run must DISCOVER under `conformance/tests`.
@@ -1025,8 +1043,10 @@ compiles to `OP_RUNAR_UNKNOWN_BUILTIN` and is not byte-exact).
 2026-11-23 (terminal-loop parity): 101 -> 102 for `stateful-terminal-loop` (in
 `baselineMatches`; a terminal stateful method ending in an assert loop plus
 the terminal assert).
+2026-12-07: 102 -> 103 for `post-quantum-wots-plus` (RFC 8391 verifyWOTSPlus;
+byte-exact via `Stack/WotsPlus.lean`, in `baselineMatches`).
 -/
-def expectedFixtureTotal : Nat := 102
+def expectedFixtureTotal : Nat := 103
 
 def baselineMatches : List String := [
   -- 2026-09 R-010 Lean port: 20 pre-R-010 matches plus 19 recovered
@@ -1083,6 +1103,7 @@ def baselineMatches : List String := [
   "param-shadow-branch-arm",
   "post-quantum-wallet",
   "post-quantum-wots",
+  "post-quantum-wots-plus",
   "price-bet",
   "private-helper-outputs",
   "property-initializers",
@@ -1136,6 +1157,21 @@ Count: 1 (all former `goOnlyFixtures` have been promoted to
 `bn254-pairing` joined 2026-10-22 — the model has no BN254 pairing lowering).
 -/
 def goOnlyFixtures : List String := [
+  "bn254-pairing"
+]
+
+/--
+Fixtures the Lean model cannot lower at all: `Stack/Lower.lean` has no arm for
+a builtin they call, so the compile stops at `OP_RUNAR_UNKNOWN_BUILTIN` and
+`pipelineConformance` classifies them DEFERRED-compile-safe-error. This is a
+cross-cut, not a bucket: today it equals `goOnlyFixtures` (`bn254-pairing`),
+but an all-tier fixture whose Lean port lags belongs here too, as
+`post-quantum-wots-plus` did until `Stack/WotsPlus.lean` landed. The README's DEFERRED count and
+VERIFIED-modulo numerator are measured against this list by
+`tests/n092-readme-fixture-count.test.ts`; re-measure `pipelineConformance`
+when it changes.
+-/
+def leanLoweringMissing : List String := [
   "bn254-pairing"
 ]
 
@@ -1432,7 +1468,7 @@ double-push bug in `lowerIf` was closed. Baseline 33 → 34.
 -/
 example : baselineMatches.length + goOnlyFixtures.length
         + cryptoAxiomPending.length + mathBuiltinsPending.length
-        + lowerDivergencePending.length = 102 := by rfl
+        + lowerDivergencePending.length = 103 := by rfl
 
 /-! ### Finding #24 — the hand-maintained counts are pinned to the buckets
 

@@ -224,6 +224,7 @@ var byteStringCtorTypes = map[string]bool{
 // PK.seed(n)||PK.root(n) (FIPS 205; n = 16 / 24 / 32).
 var pqPubKeyLen = map[string]int{
 	"verifyWOTS":             64,
+	"verifyWOTSPlus":         104,
 	"verifySLHDSA_SHA2_128s": 32,
 	"verifySLHDSA_SHA2_128f": 32,
 	"verifySLHDSA_SHA2_192s": 48,

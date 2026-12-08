@@ -92,6 +92,7 @@ export {
   verifyRabinSig,
   // Post-quantum (hash-based)
   verifyWOTS,
+  verifyWOTSPlus,
   verifySLHDSA_SHA2_128s,
   verifySLHDSA_SHA2_128f,
   verifySLHDSA_SHA2_192s,

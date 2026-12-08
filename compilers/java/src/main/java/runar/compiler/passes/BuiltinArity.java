@@ -173,6 +173,7 @@ public final class BuiltinArity {
         Map.entry("verifySLHDSA_SHA2_256s", List.of(3)),
         Map.entry("verifySP1FRI", List.of(3)),
         Map.entry("verifyWOTS", List.of(3)),
+        Map.entry("verifyWOTSPlus", List.of(3)),
         Map.entry("within", List.of(3)),
         Map.entry("__never__", List.of(0))
     );

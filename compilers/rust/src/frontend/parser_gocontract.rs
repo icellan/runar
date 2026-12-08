@@ -187,6 +187,7 @@ fn map_go_builtin(name: &str) -> String {
         "CheckPreimage" => "checkPreimage".to_string(),
         "VerifyRabinSig" => "verifyRabinSig".to_string(),
         "VerifyWOTS" => "verifyWOTS".to_string(),
+        "VerifyWOTSPlus" => "verifyWOTSPlus".to_string(),
         "VerifySLHDSA_SHA2_128s" => "verifySLHDSA_SHA2_128s".to_string(),
         "VerifySLHDSA_SHA2_128f" => "verifySLHDSA_SHA2_128f".to_string(),
         "VerifySLHDSA_SHA2_192s" => "verifySLHDSA_SHA2_192s".to_string(),
