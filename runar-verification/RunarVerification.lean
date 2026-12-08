@@ -64,6 +64,7 @@ import RunarVerification.Stack.AgreesLoopAccept
 import RunarVerification.Stack.AgreesLoopCountGeneric
 import RunarVerification.Stack.AgreesLoopWholeMethod
 import RunarVerification.OmnibusLoop
+import RunarVerification.Stack.CompSim.EndToEnd
 import RunarVerification.AxiomAuditCmd
 
 /-!

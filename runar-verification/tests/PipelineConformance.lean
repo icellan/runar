@@ -1,4 +1,5 @@
 import RunarVerification.Pipeline
+import RunarVerification.Stack.CompSim.EndToEnd
 import RunarVerification.ANF.Json
 open RunarVerification ANF Pipeline Stack Script
 
@@ -240,11 +241,17 @@ def checkFixture (irJson : String) : Outcome :=
           match anfPublic with
           | []      => Outcome.deferredNoPublicMethod
           | [anfM]  =>
-              -- Try the direct VERIFIED tier first: structural-ref fragment.
-              -- If any precondition fails, fall back to per-family
-              -- classification through the sub-omnibus dispatch.
-              -- These are the static premises of A15
-              -- (`compileSafe_single_public_observational_correct_unconditional_ref`).
+              -- Try Wave 1a direct VERIFIED tier first: general compositional
+              -- straight-line simulation (`CompSim.compileSafe_compSim_straightLine_acceptAgrees`,
+              -- zero codegen axioms, zero `native_decide`, zero `sorry`).
+              -- Covers both closed contracts directly and constructor-parameterized
+              -- contract templates under `CompSim.bindCanonicalCtorProps`.
+              let pDeployed := CompSim.bindCanonicalCtorProps p
+              if CompSim.compSimStraightLineVerifiedB p
+                 || (CompSim.compSimStraightLineVerifiedB pDeployed && (compileSafe pDeployed).isOk) then
+                Outcome.verified
+              else
+              -- Legacy structural-ref direct VERIFIED tier (A15).
               if Lower.bindingsUseCheckPreimage anfM.body
                  || Lower.bindingsUseCodePart anfM.body
                  || Lower.bodyEndsInAssert anfM.body
@@ -375,9 +382,12 @@ def main : IO Unit := do
   IO.println "================="
   IO.println ""
   IO.println "VERIFIED fixtures are sound without any codegen-soundness"
-  IO.println "axioms: their bodies live inside the structural-ref fragment"
-  IO.println "for which `compileSafe_single_public_observational_correct"
-  IO.println "_unconditional_ref` is an unconditional Lean theorem."
+  IO.println "axioms: they pass either the Wave 1a compositional"
+  IO.println "straight-line theorem (`CompSim.compileSafe_compSim_"
+  IO.println "straightLine_acceptAgrees` — zero codegen axioms, zero"
+  IO.println "`native_decide`, zero `sorry`, `#audit_axioms`-gated) or"
+  IO.println "the legacy structural-ref theorem (`compileSafe_single_"
+  IO.println "public_observational_correct_unconditional_ref`)."
   IO.println ""
   IO.println "VERIFIED-modulo-<family>-codegen-axioms fixtures are sound"
   IO.println "conditional on the corresponding per-family sub-omnibus axiom"
