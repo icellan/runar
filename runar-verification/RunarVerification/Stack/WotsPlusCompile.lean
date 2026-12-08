@@ -1306,7 +1306,7 @@ theorem lower_postQuantumWOTSPlusWallet_eq (ecdsaPKH wotsPKH : ByteArray) :
       [some "t0", some "pubKey", some "sig", some "wotsPubKey", some "wotsSig"]
       "t1" (.call "hash160" ["t0"]) [] false [] =
       ([op "OP_HASH160"], [some "t1", some "pubKey", some "sig", some "wotsPubKey", some "wotsSig"], lb) := by
-    unfold Lower.lowerValueP; simp [Lower.isExtractor]; exact ⟨rfl, rfl⟩
+    unfold Lower.lowerValueP; simp [Lower.isExtractor, show ("hash160".startsWith "extract") = false by decide +kernel]; exact ⟨rfl, rfl⟩
   have s2 : Lower.lowerValueP pm pr Lower.defaultInlineBudget 2 lu [] lb []
       [some "t1", some "pubKey", some "sig", some "wotsPubKey", some "wotsSig"]
       "t2" (.loadProp "ecdsaPubKeyHash") [] false [] =
@@ -1351,7 +1351,7 @@ theorem lower_postQuantumWOTSPlusWallet_eq (ecdsaPKH wotsPKH : ByteArray) :
       [some "t9", some "sig", some "wotsPubKey", some "wotsSig"]
       "t10" (.call "sha256" ["t9"]) [] false [] =
       ([op "OP_SHA256"], [some "t10", some "sig", some "wotsPubKey", some "wotsSig"], lb) := by
-    unfold Lower.lowerValueP; simp [Lower.isExtractor]; exact ⟨rfl, rfl⟩
+    unfold Lower.lowerValueP; simp [Lower.isExtractor]; rfl
   have s11 : Lower.lowerValueP pm pr Lower.defaultInlineBudget 11 lu [] lb []
       [some "t10", some "sig", some "wotsPubKey", some "wotsSig"]
       "t11" (.loadProp "wotsPubKeyHash") [] false [] =
@@ -1376,7 +1376,7 @@ theorem lower_postQuantumWOTSPlusWallet_eq (ecdsaPKH wotsPKH : ByteArray) :
       [some "t14", some "wotsPubKey", some "wotsSig"]
       "t15" (.call "sha256" ["t14"]) [] false [] =
       ([op "OP_SHA256"], [some "t15", some "wotsPubKey", some "wotsSig"], lb) := by
-    unfold Lower.lowerValueP; simp [Lower.isExtractor]; exact ⟨rfl, rfl⟩
+    unfold Lower.lowerValueP; simp [Lower.isExtractor]; rfl
   have s16 : Lower.lowerValueP pm pr Lower.defaultInlineBudget 16 lu [] lb []
       [some "t15", some "wotsPubKey", some "wotsSig"]
       "t16" (.loadParam "wotsSig") [] false [] =
@@ -1391,7 +1391,7 @@ theorem lower_postQuantumWOTSPlusWallet_eq (ecdsaPKH wotsPKH : ByteArray) :
       [some "t17", some "t16", some "t15"]
       "t18" (.call "verifyWOTSPlus" ["t15", "t16", "t17"]) [] false [] =
       ([.rot, .rot, .rot] ++ WotsPlus.wotsPlusBodyOps, [some "t18"], lb) := by
-    unfold Lower.lowerValueP; simp [Lower.isExtractor]; exact ⟨rfl, rfl⟩
+    unfold Lower.lowerValueP; simp [Lower.isExtractor, show ("verifyWOTSPlus".startsWith "extract") = false by decide +kernel]; exact ⟨rfl, rfl⟩
   have s19 : Lower.lowerValueP pm pr Lower.defaultInlineBudget 19 lu [] lb []
       [some "t18"] "t19" (.assert "t18") [] false [] =
       ([op "OP_VERIFY"], [], lb) := by
@@ -1732,7 +1732,7 @@ private theorem lower_verifyWOTSPlusContract_eq :
   have s3 : Lower.lowerValueP pm [] Lower.defaultInlineBudget 3 lu [] lb []
       [some "t2", some "t1", some "t0"] "t3" (.call "verifyWOTSPlus" ["t0", "t1", "t2"]) [] false [] =
       ([.rot, .rot, .rot] ++ WotsPlus.wotsPlusBodyOps, [some "t3"], lb) := by
-    unfold Lower.lowerValueP; simp [Lower.isExtractor]; exact ⟨rfl, rfl⟩
+    unfold Lower.lowerValueP; simp [Lower.isExtractor, show ("verifyWOTSPlus".startsWith "extract") = false by decide +kernel]; exact ⟨rfl, rfl⟩
   have s4 : Lower.lowerValueP pm [] Lower.defaultInlineBudget 4 lu [] lb []
       [some "t3"] "t4" (.assert "t3") [] false [] =
       ([op "OP_VERIFY"], [], lb) := by
