@@ -22,6 +22,7 @@ The SDK does not compile contracts. Source compilation lives in `runar-compiler`
    - [9a. Single-signer (`call`)](#9a-single-signer-call)
    - [9b. Multi-signer (`prepareCall` / `finalizeCall`)](#9b-multi-signer-preparecall--finalizecall)
    - [9c. BRC-100 wallet signing](#9c-brc-100-wallet-signing)
+   - [9e. Post-quantum WOTS+ wallet (`spendWotsPlusWallet`)](#9e-post-quantum-wots-wallet-spendwotspluswallet)
 10. [Stateful contracts](#stateful-contracts)
 11. [UTXO and fee management](#utxo-and-fee-management)
 12. [Typed contract bindings](#typed-contract-bindings)
@@ -312,6 +313,8 @@ const { txid } = await contract.finalizeCall(prepared, signatures);
 
 `prepared.sighash` is `hash256(prepared.preimage)` — `sha256(sha256(preimage))`, the BIP-143 digest `OP_CHECKSIG` verifies against. External signers ECDSA-sign it **directly**, with no further hashing: that is exactly what `WalletSigner.signHash` does (it forwards the value as BRC-100 `hashToDirectlySign`). Do not hash it again — a signature over `sha256(prepared.sighash)` is a signature over the wrong message, and the node rejects the spend. If your signer wants to recompute and verify the digest itself, hand it `prepared.preimage` instead.
 
+**Late arguments.** A byte-string argument whose value is only known after signing (for example a signature computed over the ECDSA signature) can be passed to `prepareCall` as a hex placeholder of the right byte length and supplied as `finalizeCall(prepared, signatures, { [argIndex]: hex })`. The value must have the same byte length as the placeholder, so the transaction size and fee are unchanged; `Sig`/`SigHashPreimage` slots and non-byte-string params are refused, before the `PreparedCall` is consumed. The WOTS+ wallet helper (9e) uses this.
+
 For complete examples, see `packages/runar-sdk/src/__tests__/external-signer.test.ts`.
 
 ### 9c. BRC-100 wallet signing
@@ -387,6 +390,27 @@ The tx you pass is only read (version, lockTime, input outpoints and sequences, 
 - `{ dryRun: true }` replays the built unlock through @bsv/sdk's `Spend` against the tx's exact outputs and throws on failure. Use it whenever you hold the wallet's final tx; the wallet must not alter inputs' outpoints/sequences or outputs afterwards.
 
 There is no pre-sign preimage hook: the preimage is returned next to the unlock.
+
+### 9e. Post-quantum WOTS+ wallet (`spendWotsPlusWallet`)
+
+The SDK ships a compiled hybrid ECDSA + RFC 8391 WOTS+ wallet output (`WOTS_PLUS_WALLET_TEMPLATE`, also published as `templates/post-quantum-wots-plus-wallet.json` for other wallets) and a stateless helper. ECDSA with `SIGHASH_ALL|FORKID` binds the spend to the transaction; a one-time WOTS+ key signs `sha256` of that ECDSA signature. The output commits to `hash160(ECDSA pubkey)` and `sha256(WOTS+ public key)`. Its locking script is 39,619 bytes.
+
+```typescript
+import { wotsPlusWalletKey, wotsPlusWalletContract, spendWotsPlusWallet } from 'runar-sdk';
+
+// One XMSS tree: skSeed is secret, pubSeed public. Each leaf index is one key.
+const key = wotsPlusWalletKey({ skSeed, pubSeed, index: 0 });
+
+// A new output locked to (ECDSA key, WOTS+ key 0).
+const wallet = wotsPlusWalletContract(ecdsaPubKeyHash, key);
+wallet.connect(provider, fundingSigner);
+await wallet.deploy(provider, fundingSigner, { satoshis: 50_000 });
+
+// Spend it. ecdsaSigner holds the key behind ecdsaPubKeyHash.
+await spendWotsPlusWallet(wallet, key, ecdsaSigner);
+```
+
+**One-time keys.** Each WOTS+ key must sign exactly one digest, ever, and the helper does not track that for you. Re-signing a spend after any change to the transaction (a fee bump, a different change output) produces a new ECDSA signature and so a second WOTS+ signature under the same key, which weakens it. Use a fresh index for every output, record an index once it has signed, and do not re-sign a changed transaction with it.
 
 ---
 
