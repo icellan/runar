@@ -23,7 +23,7 @@ import {
   wotsPlusKeygen, wotsPlusSign, wotsPlusDigits, wotsPlusChain, wotsPlusLtree, WOTS_PLUS_PARAMS,
 } from '../crypto/wots-plus.js';
 
-const { N, W, LEN, LEN1 } = WOTS_PLUS_PARAMS;
+const { N, W, LEN, LEN1, PUBKEY_BYTES } = WOTS_PLUS_PARAMS;
 const toHex = (b: Uint8Array): string => Buffer.from(b).toString('hex');
 const hex = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, 'hex'));
 
@@ -208,6 +208,25 @@ describe('verifyWOTSPlus compiled: forgery attempts', () => {
   it('rejects the signature replayed against a different digest', () => {
     expect(spend(new Uint8Array(N).fill(0x77), sig)).toBe(false);
   });
+
+  // The three checksum digits are forced by the 64 message digits (csum), so
+  // an element that verifies at any OTHER digit must break the L-tree. Forge
+  // each checksum chain from a zero start at every digit but the true one.
+  // The forgeries above cannot reach this: they keep the honest checksum
+  // elements in place and only move message-chain values around.
+  it('rejects a checksum chain forged to verify at a digit the message does not allow', () => {
+    const accepted: string[] = [];
+    for (let c = 0; c < LEN - LEN1; c++) {
+      const chain = LEN1 + c;
+      for (let d = 0; d < W; d++) {
+        if (d === digits[chain]) continue;
+        const forged = new Uint8Array(sig);
+        forged.set(wotsPlusChain(new Uint8Array(N), 0, d, kp.pubSeed, kp.otsAddress, chain), chain * N);
+        if (spend(msg, forged)) accepted.push(`${chain}/${d}`);
+      }
+    }
+    expect(accepted).toEqual([]);
+  }, 600_000);
 });
 
 const ARG_SOURCE = `
@@ -254,6 +273,24 @@ describe('verifyWOTSPlus compiled: exact length gates', () => {
     expect(run(msg, sig, plus(kp.pubkey, 0x00))).toBe(false);
     expect(run(msg, sig, kp.pubkey.subarray(0, 103))).toBe(false);
   });
+
+  // The script carries no explicit pubkey gate by design: under 72 bytes a
+  // split aborts, above that a wrong-length leaf fails the final compare.
+  // Pin that at EVERY length, not just the two sizes above — a refactor of
+  // the split order, or an "added" gate, must not turn another size into a
+  // pass.
+  it('pubkey: every length in 0..2*104 except 104 is rejected (the no-gate design, exhaustively)', () => {
+    const variant = (len: number): Uint8Array =>
+      len <= kp.pubkey.length
+        ? kp.pubkey.subarray(0, len)
+        : new Uint8Array(Buffer.concat([kp.pubkey, new Uint8Array(len - kp.pubkey.length).fill(0x5a)]));
+    const accepted: number[] = [];
+    for (let len = 0; len <= 2 * PUBKEY_BYTES; len++) {
+      if (len === PUBKEY_BYTES) continue; // the CONTROL above is the honest size
+      if (run(msg, sig, variant(len))) accepted.push(len);
+    }
+    expect(accepted).toEqual([]);
+  }, 600_000);
 });
 
 describe('verifyWOTSPlus compiled: random reference vectors', () => {
