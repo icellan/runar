@@ -1302,17 +1302,22 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // current-block-height-helper-ternary goldens + witness):
     // compilers/go/codegen/stack.go, compilers/java/src/main/java/runar/compiler/passes/StackLower.java,
     // compilers/rust/src/codegen/stack.rs, compilers/zig/src/passes/stack_lower.zig.
+    // 2026-12-08 — one entry, `packages/runar-sdk/src/contract.ts` (PR #255):
+    // the change adds only finalizeCall's optional `lateArgs` (a byte-string
+    // arg supplied after signing, same byte length as its prepareCall
+    // placeholder). The file is listed under constructor-slot-splicing, but no
+    // splicing, state-framing or locking-script code changed, so no pinned
+    // locking bytes can move; the unlocking bytes it affects are executed on
+    // @bsv/sdk Spend by finalizecall-late-args.test.ts and
+    // wots-plus-wallet.test.ts. Spent, and must be deleted, on the next edit
+    // to contract.ts.
     const entries = loadExceptions(REPO_ROOT);
-    expect(entries.map((e) => e.path).sort()).toEqual([]);
+    expect(entries.map((e) => e.path).sort()).toEqual(['packages/runar-sdk/src/contract.ts']);
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
     // exception, it is a permanent hole.
     for (const e of entries) {
-      expect(e.expires).toBe('2027-05-22');
-      expect(e.reviewer).toBe(
-        e.path === 'compilers/zig/src/passes/stack_lower.zig'
-          ? 'fix-session: zig test stderr quieting'
-          : 'fix-session: N-511 dead-helper deletion',
-      );
+      expect(e.expires).toBe('2027-06-06');
+      expect(e.reviewer).toBe('gh:icellan');
       expect(e.sha256).toMatch(/^[0-9a-f]{64}$/);
     }
   });
