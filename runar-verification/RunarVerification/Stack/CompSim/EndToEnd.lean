@@ -1,0 +1,426 @@
+import RunarVerification.Stack.CompSim.Core
+import RunarVerification.Stack.CompSim.Step
+import RunarVerification.Stack.CompSim.PeepholeType
+import RunarVerification.Stack.CompSim.EmitParse
+import RunarVerification.Pipeline.Defs
+import RunarVerification.Pipeline.Foundation
+import RunarVerification.Pipeline.ConsumeArithUpdate
+import RunarVerification.ANF.WF
+import RunarVerification.AxiomAuditCmd
+
+/-!
+# Compositional End-to-End Straight-Line Compiler Soundness (`CompSim.EndToEnd`)
+
+Composes the four Wave 1a compositional layers into a single **zero-axiom**,
+**zero-`sorry`**, **zero-`native_decide`** end-to-end compiler soundness theorem:
+
+1. `CompSim.Step.sim_lowerMethod_straightLine` (ANF → lowered `StackMethod`,
+   including terminal-assert `OP_VERIFY` elision and excess-stack `OP_NIP` cleanup)
+2. `CompSim.PeepholeType.peepholeMethodOps_runOps_eq_of_typesOK` (full 4-phase
+   peephole pipeline `peepholeRollPickFold ∘ peepholeChainFold ∘ peepholePostFold ∘ peepholePassAll`)
+3. `Pipeline.Soundness.peepholeProgram_single_public_shape` + `Emit.emitFast`
+4. `CompSim.EmitParse.runParsedBytes_emitOpsFast_eq_of_compEmittable` (full
+   byte emission → `Script.Parse.parseScript` → `Stack.Eval.runOps` round-trip)
+
+Any single-public-method contract accepted by the decidable static gate
+`compSimStraightLineVerifiedB` enjoys universal `acceptAgrees` between
+`ANF.Eval.evalBindingsP` and `Pipeline.runParsedBytes` on **every** symbolic
+well-typed entry state — with **only** the 3 standard Lean logical axioms
+(`propext`, `Classical.choice`, `Quot.sound`) plus the shared crypto backends
+(`authBackend` / `hashBackend`), zero codegen axioms, and `native_decide in TCB: false`.
+-/
+
+namespace RunarVerification.Stack
+namespace CompSim
+
+open RunarVerification.ANF
+open RunarVerification.ANF.Eval (Value EvalError EvalResult)
+open RunarVerification.Stack
+open RunarVerification.Stack.Eval (StackState runOps scriptAccepts acceptAgrees)
+open RunarVerification.Script
+
+/-! ## Entry-State Type Alignment (`StackInv` + `TypedEnv` ⇒ `StackMatchesTypes`) -/
+
+/-- Decidable duplicate-free check on a list of parameter names. -/
+def distinctNames : List String → Bool
+  | [] => true
+  | x :: xs => !(xs.contains x) && distinctNames xs
+
+private theorem stackMatchesTypes_of_forall_getElem? :
+    ∀ (vs : List Value) (ts : List ValType),
+      vs.length = ts.length →
+      (∀ (i : Nat) (t : ValType), ts[i]? = some t → ∃ v, vs[i]? = some v ∧ valMatchesType v t) →
+      StackMatchesTypes vs ts
+  | [], [], _, _ => trivial
+  | [], _ :: _, hLen, _ => by simp at hLen
+  | _ :: _, [], hLen, _ => by simp at hLen
+  | v :: vs, t :: ts, hLen, hAll => by
+      have ⟨v0, hv0, hm0⟩ := hAll 0 t rfl
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at hv0
+      subst hv0
+      refine ⟨hm0, stackMatchesTypes_of_forall_getElem? vs ts (Nat.succ.inj hLen) ?_⟩
+      intro i ti hti
+      exact hAll (i + 1) ti hti
+
+private theorem initialParamTypes?_spec :
+    ∀ (params : List ANFParam) (Γ : List (String × ValType)),
+      initialParamTypes? params = some Γ →
+      distinctNames (params.map (·.name)) = true →
+      Γ.length = params.length ∧
+      (∀ (i : Nat) (q : ANFParam) (t : ValType),
+        params[i]? = some q → (Γ.map Prod.snd)[i]? = some t → lookupType Γ q.name = some t)
+  | [], Γ, hΓ, _ => by
+      simp [initialParamTypes?] at hΓ
+      subst hΓ
+      exact ⟨rfl, fun _ _ _ hq _ => by cases hq⟩
+  | p :: ps, Γ, hΓ, hDist => by
+      unfold initialParamTypes? at hΓ
+      simp only [List.mapM_cons, Bind.bind, Option.bind] at hΓ
+      cases hTy : anfTypeToValType p.type with
+      | none => simp [hTy] at hΓ
+      | some t0 =>
+          simp only [hTy, Option.map_some] at hΓ
+          cases hRest : ps.mapM (fun q => (anfTypeToValType q.type).map (q.name, ·)) with
+          | none => simp [hRest] at hΓ
+          | some Γr =>
+              simp only [hRest, pure, Option.some.injEq] at hΓ
+              subst hΓ
+              simp only [List.map_cons, distinctNames, Bool.and_eq_true, Bool.not_eq_true'] at hDist
+              obtain ⟨hNotMem, hDistRest⟩ := hDist
+              have ⟨hLenR, hAllR⟩ := initialParamTypes?_spec ps Γr hRest hDistRest
+              refine ⟨by simp [hLenR], fun i q t hq ht => ?_⟩
+              cases i with
+              | zero =>
+                  simp only [List.map_cons, List.getElem?_cons_zero, Option.some.injEq] at hq ht
+                  subst hq; subst ht
+                  simp [lookupType]
+              | succ j =>
+                  simp only [List.map_cons, List.getElem?_cons_succ] at hq ht
+                  have hMemQ : q.name ∈ ps.map (·.name) := by
+                    have hInPs : q ∈ ps := List.mem_of_getElem? hq
+                    exact List.mem_map.mpr ⟨q, hInPs, rfl⟩
+                  have hNe : p.name ≠ q.name := by
+                    intro heq
+                    rw [← heq] at hMemQ
+                    have hC : (ps.map (·.name)).contains p.name = true := List.contains_iff_mem.mpr hMemQ
+                    rw [hC] at hNotMem; cases hNotMem
+                  have hbeq : (p.name == q.name) = false := beq_false_of_ne hNe
+                  have hRec := hAllR j q t hq ht
+                  unfold lookupType
+                  simp only [List.find?_cons, hbeq]
+                  exact hRec
+
+/-- Entry-state bridge: `StackInv` + `TypedEnv Γ0` + `distinctNames` on the
+declared parameters gives `StackMatchesTypes initialStack.stack (Γ0.map Prod.snd).reverse`. -/
+theorem stackMatchesTypes_of_entry
+    (params : List ANFParam) (Γ0 : List (String × ValType))
+    (anf : ANF.Eval.State) (stk : StackState)
+    (hΓ0 : initialParamTypes? params = some Γ0)
+    (hDist : distinctNames (params.map (·.name)) = true)
+    (hInv : StackInv (params.map (fun q => some q.name)).reverse anf stk)
+    (hT : TypedEnv Γ0 anf) :
+    StackMatchesTypes stk.stack (Γ0.map Prod.snd).reverse := by
+  obtain ⟨hLenΓ, hLookup⟩ := initialParamTypes?_spec params Γ0 hΓ0 hDist
+  have hLenStk : stk.stack.length = (Γ0.map Prod.snd).reverse.length := by
+    rw [hInv.lenEq]; simp [hLenΓ]
+  apply stackMatchesTypes_of_forall_getElem? stk.stack (Γ0.map Prod.snd).reverse hLenStk
+  intro i t ht
+  have hLtRev : i < (Γ0.map Prod.snd).reverse.length := by
+    cases h : (Γ0.map Prod.snd).reverse[i]? with
+    | none => rw [h] at ht; cases ht
+    | some _ => exact (List.getElem?_eq_some_iff.mp h).1
+  have hLtP : i < params.length := by simpa [hLenΓ] using hLtRev
+  have hIdxLt : params.length - 1 - i < params.length := by omega
+  have hIdxLtΓ : params.length - 1 - i < (Γ0.map Prod.snd).length := by simp [hLenΓ]; omega
+  have hRevT : (Γ0.map Prod.snd).reverse[i]? = (Γ0.map Prod.snd)[params.length - 1 - i]? := by
+    rw [List.getElem?_reverse (by simpa [hLenΓ] using hLtRev)]
+    simp [hLenΓ]
+  rw [hRevT] at ht
+  let q := params[params.length - 1 - i]
+  have hq : params[params.length - 1 - i]? = some q := List.getElem?_eq_getElem hIdxLt
+  have hLook : lookupType Γ0 q.name = some t := hLookup (params.length - 1 - i) q t hq ht
+  obtain ⟨v, hRes, hMatchV⟩ := hT q.name t hLook
+  have hSmSlot : (params.map (fun x => some x.name)).reverse[i]? = some (some q.name) := by
+    rw [List.getElem?_reverse (by simp; omega)]
+    simp only [List.length_map, List.getElem?_map, hq, Option.map_some]
+  have hStkSlot : stk.stack[i]? = some v := by
+    rw [hInv.slotEq i q.name hSmSlot, hRes]
+  exact ⟨v, hStkSlot, hMatchV⟩
+
+/-! ## `stackResultEquiv` Preservation of `acceptAgrees` -/
+
+theorem stackResultEquiv_scriptAccepts {r1 r2 : EvalResult StackState}
+    (h : stackResultEquiv r1 r2) :
+    scriptAccepts r1 = scriptAccepts r2 := by
+  cases r1 <;> cases r2 <;> simp [stackResultEquiv, scriptAccepts] at h ⊢
+  subst h; rfl
+
+theorem stackResultEquiv_acceptAgrees {anfRes : EvalResult ANF.Eval.State}
+    {r1 r2 : EvalResult StackState}
+    (hEq : stackResultEquiv r1 r2)
+    (hAcc : acceptAgrees anfRes r2) :
+    acceptAgrees anfRes r1 := by
+  unfold acceptAgrees at hAcc ⊢
+  rw [stackResultEquiv_scriptAccepts hEq]
+  exact hAcc
+
+/-! ## Canonical Constructor-Slot Deployment Helper -/
+
+/-- Canonical non-trivial constant value matching an `ANFType` for certifying
+constructor-parameterized contract templates via `bindConstructorProps`. -/
+def canonicalConstForType : ANFType → Option ConstValue
+  | .bigint     => some (.int 1)
+  | .bool       => some (.bool true)
+  | .byteString => some (.bytes (ByteArray.mk #[0x01, 0x02]))
+  | .addr       => some (.bytes (ByteArray.mk (Array.replicate 20 0x11)))
+  | .ripemd160  => some (.bytes (ByteArray.mk (Array.replicate 20 0x11)))
+  | .sha256     => some (.bytes (ByteArray.mk (Array.replicate 32 0x22)))
+  | .pubKey     => some (.bytes (ByteArray.mk (Array.replicate 33 0x02)))
+  | .sig        => some (.bytes (ByteArray.mk (Array.replicate 71 0x30)))
+  | .point      => some (.bytes (ByteArray.mk (Array.replicate 64 0x44)))
+  | .p256Point  => some (.bytes (ByteArray.mk (Array.replicate 64 0x44)))
+  | .p384Point  => some (.bytes (ByteArray.mk (Array.replicate 96 0x55)))
+  | _           => none
+
+/-- Populate every unbound constructor property (`initialValue = none`) with a
+well-typed canonical value of its declared `ANFType`. -/
+def bindCanonicalCtorProps (p : ANFProgram) : ANFProgram :=
+  let ctorVals := p.properties.filterMap fun prop =>
+    match prop.initialValue with
+    | some _ => none
+    | none => (canonicalConstForType prop.type).map (prop.name, ·)
+  bindConstructorProps p ctorVals
+
+/-! ## Structural Equality on `List StackOp` (for peephole no-op fast path) -/
+
+private def pushValEq : PushVal → PushVal → Bool
+  | .bigint a, .bigint b => a == b
+  | .bool a, .bool b => a == b
+  | .bytes a, .bytes b => a.data == b.data
+  | _, _ => false
+
+private theorem pushValEq_sound : ∀ {a b : PushVal}, pushValEq a b = true → a = b
+  | .bigint a, .bigint b, h => by simp [pushValEq] at h; subst h; rfl
+  | .bool a, .bool b, h => by simp [pushValEq] at h; subst h; rfl
+  | .bytes ⟨a⟩, .bytes ⟨b⟩, h => by simp [pushValEq] at h; subst h; rfl
+
+mutual
+private def stackOpEq : StackOp → StackOp → Bool
+  | .push a, .push b => pushValEq a b
+  | .dup, .dup => true
+  | .swap, .swap => true
+  | .roll a, .roll b => a == b
+  | .pick a, .pick b => a == b
+  | .pickStruct a, .pickStruct b => a == b
+  | .drop, .drop => true
+  | .nip, .nip => true
+  | .over, .over => true
+  | .rot, .rot => true
+  | .tuck, .tuck => true
+  | .opcode a, .opcode b => a == b
+  | .ifOp t1 none, .ifOp t2 none => stackOpsEq t1 t2
+  | .ifOp t1 (some e1), .ifOp t2 (some e2) => stackOpsEq t1 t2 && stackOpsEq e1 e2
+  | .placeholder i1 n1, .placeholder i2 n2 => (i1 == i2) && (n1 == n2)
+  | .pushCodesepIndex, .pushCodesepIndex => true
+  | .rawBytes a, .rawBytes b => a.data == b.data
+  | _, _ => false
+
+private def stackOpsEq : List StackOp → List StackOp → Bool
+  | [], [] => true
+  | a :: as, b :: bs => stackOpEq a b && stackOpsEq as bs
+  | _, _ => false
+end
+
+mutual
+private theorem stackOpEq_sound_aux :
+    ∀ (a b : StackOp), stackOpEq a b = true → a = b
+  | .push x, .push y, h => congrArg StackOp.push (pushValEq_sound h)
+  | .dup, .dup, _ => rfl
+  | .swap, .swap, _ => rfl
+  | .roll x, .roll y, h => by simp [stackOpEq] at h; subst h; rfl
+  | .pick x, .pick y, h => by simp [stackOpEq] at h; subst h; rfl
+  | .pickStruct x, .pickStruct y, h => by simp [stackOpEq] at h; subst h; rfl
+  | .drop, .drop, _ => rfl
+  | .nip, .nip, _ => rfl
+  | .over, .over, _ => rfl
+  | .rot, .rot, _ => rfl
+  | .tuck, .tuck, _ => rfl
+  | .opcode x, .opcode y, h => by simp [stackOpEq] at h; subst h; rfl
+  | .ifOp t1 none, .ifOp t2 none, h =>
+      congrArg (StackOp.ifOp · none) (stackOpsEq_sound_aux t1 t2 h)
+  | .ifOp t1 (some e1), .ifOp t2 (some e2), h => by
+      simp only [stackOpEq, Bool.and_eq_true] at h
+      rw [stackOpsEq_sound_aux t1 t2 h.1, stackOpsEq_sound_aux e1 e2 h.2]
+  | .placeholder i1 n1, .placeholder i2 n2, h => by
+      simp [stackOpEq] at h; obtain ⟨rfl, rfl⟩ := h; rfl
+  | .pushCodesepIndex, .pushCodesepIndex, _ => rfl
+  | .rawBytes ⟨x⟩, .rawBytes ⟨y⟩, h => by simp [stackOpEq] at h; subst h; rfl
+termination_by a _ => sizeOf a
+decreasing_by all_goals simp_wf; try omega
+
+private theorem stackOpsEq_sound_aux :
+    ∀ (xs ys : List StackOp), stackOpsEq xs ys = true → xs = ys
+  | [], [], _ => rfl
+  | a :: as, b :: bs, h => by
+      simp only [stackOpsEq, Bool.and_eq_true] at h
+      rw [stackOpEq_sound_aux a b h.1, stackOpsEq_sound_aux as bs h.2]
+termination_by xs _ => sizeOf xs
+decreasing_by all_goals simp_wf; try omega
+end
+
+/-! ## Decidable End-to-End Verification Gate & Headline Theorem -/
+
+/-- **Decidable Wave 1a static verification gate.**
+
+Returns `true` when `p` is a well-formed single-public-method straight-line
+program whose lowering, 4-phase peephole pass, and byte emission/parsing all
+satisfy the compositional soundness preconditions. -/
+def compSimStraightLineVerifiedB (p : ANFProgram) : Bool :=
+  if !(WF.programIsWF p) then false else
+  match p.methods.filter (·.isPublic) with
+  | [m] =>
+      if m.name == "constructor" then false
+      else if !(distinctNames (m.params.map (·.name))) then false
+      else if !(checkStraightLineMethod p.properties m) then false
+      else
+        match initialParamTypes? m.params with
+        | none => false
+        | some Γ0 =>
+            let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
+            let ts0 := (Γ0.map Prod.snd).reverse
+            let finalOps := Pipeline.peepholeMethodOps loweredOps
+            let peepOK := stackOpsEq finalOps loweredOps || peepholeTypesOK loweredOps ts0
+            peepOK && compEmittableOps finalOps
+  | _ => false
+
+/-- **Headline Wave 1a End-to-End Compiler Soundness Theorem.**
+
+For ANY `ANFProgram` `p` passing the decidable static gate
+`compSimStraightLineVerifiedB p = true`, whenever `Pipeline.compileSafe p = .ok bytes`,
+executing the parsed compiled script bytes via `Pipeline.Soundness.runParsedBytes` agrees
+with `ANF.Eval.evalBindingsP` under consensus-faithful `acceptAgrees` on
+**every** symbolic well-typed entry state `(initialAnf, initialStack)`.
+
+Zero `sorry`, zero `native_decide`, zero codegen axioms. -/
+theorem compileSafe_compSim_straightLine_acceptAgrees
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType)) (bytes : ByteArray)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hVer : compSimStraightLineVerifiedB p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe p = .ok bytes)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  -- 1. Unpack the decidable static gate `hVer`.
+  unfold compSimStraightLineVerifiedB at hVer
+  cases hWF : WF.programIsWF p with
+  | false => simp [hWF] at hVer
+  | true =>
+      simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub] at hVer
+      cases hCtor : (m.name == "constructor") with
+      | true => simp [hCtor] at hVer
+      | false =>
+          have hNameNe : m.name ≠ "constructor" := by
+            intro heq; rw [heq] at hCtor; cases hCtor
+          simp only [hCtor, Bool.false_eq_true, ↓reduceIte] at hVer
+          cases hDist : distinctNames (m.params.map (·.name)) with
+          | false => simp [hDist] at hVer
+          | true =>
+              simp only [hDist, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hVer
+              cases hSL : checkStraightLineMethod p.properties m with
+              | false => simp [hSL] at hVer
+              | true =>
+                  simp only [hSL, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hΓ0,
+                    Bool.and_eq_true, Bool.or_eq_true] at hVer
+                  obtain ⟨hPeepOK, hEmitOK⟩ := hVer
+                  -- 2. Extract exact emitted bytes from `compileSafe p = .ok bytes`.
+                  have hBytesEq : bytes = Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) := by
+                    unfold Pipeline.compileSafe at hComp
+                    cases hVal : Pipeline.validateStackProgram (Pipeline.peepholeProgram (Lower.lower p)) with
+                    | error e => simp [hVal, Bind.bind, Except.bind] at hComp
+                    | ok u =>
+                        simp [hVal, Bind.bind, Except.bind] at hComp
+                        exact hComp.symm
+                  -- 3. Single-public-method shape ⇒ `emitFast = emitOpsFast finalOps`.
+                  have ⟨hPubShape, _⟩ :=
+                    Pipeline.Soundness.peepholeProgram_single_public_shape p m hPub hNameNe
+                  let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
+                  let finalOps := Pipeline.peepholeMethodOps loweredOps
+                  have hEmitSingle : bytes = Emit.emitOpsFast finalOps := by
+                    rw [hBytesEq]
+                    unfold Emit.emitFast
+                    rw [hPubShape]
+                    rfl
+                  -- 4. Emit / Parse round-trip on `finalOps`.
+                  have hParseEquiv :
+                      stackResultEquiv (Pipeline.Soundness.runParsedBytes bytes initialStack)
+                        (runOps finalOps initialStack) := by
+                    rw [hEmitSingle]
+                    have hRT := runParsedBytes_emitOpsFast_eq_of_compEmittable finalOps hEmitOK initialStack
+                    unfold Pipeline.Soundness.runParsedBytes
+                    cases hP : Parse.parseScript (Emit.emitOpsFast finalOps) with
+                    | error e =>
+                        rw [hP] at hRT
+                        cases hR : runOps finalOps initialStack with
+                        | error _ => trivial
+                        | ok _ => rw [hR] at hRT; exact False.elim hRT
+                    | ok parsed =>
+                        rw [hP] at hRT
+                        exact hRT
+                  -- 5. Peephole soundness (`runOps finalOps = runOps loweredOps`).
+                  have hPeepEq : runOps finalOps initialStack = runOps loweredOps initialStack := by
+                    rcases hPeepOK with hNoop | hTyOK
+                    · have hEqOps : finalOps = loweredOps := stackOpsEq_sound_aux finalOps loweredOps hNoop
+                      rw [hEqOps]
+                    · have hMatch0 := stackMatchesTypes_of_entry m.params Γ0 initialAnf initialStack
+                        hΓ0 hDist hInv hT
+                      exact peepholeMethodOps_runOps_eq_of_typesOK loweredOps (Γ0.map Prod.snd).reverse
+                        initialStack hMatch0 hTyOK
+                  -- 6. Straight-line ANF → Stack lowering simulation.
+                  have hSim := sim_lowerMethod_straightLine p m initialAnf initialStack Γ0
+                    hΓ0 hSL hInv hT hProps hParams
+                  -- 7. Compose steps 4, 5, and 6!
+                  rw [← hPeepEq] at hSim
+                  exact stackResultEquiv_acceptAgrees hParseEquiv hSim
+
+/-! ## Machine-Checked Trust-Boundary Audit -/
+
+#audit_axioms compileSafe_compSim_straightLine_acceptAgrees
+
+/-! ## Concrete Zero-`sorry`, Zero-`native_decide` Parametric Anti-Vacuity Instantiations -/
+
+/-- A realistic deployed P2PKH contract parametric in ANY 20-byte `pubKeyHash`
+(representing arbitrary real on-chain deployments). -/
+def deployedP2PKH (pkh : ByteArray) : ANFProgram :=
+  { contractName := "P2PKH"
+    properties := [{ name := "pubKeyHash", type := .addr, readonly := true, initialValue := some (.bytes pkh) }]
+    methods :=
+      [ { name := "unlock"
+          params := [{ name := "sig", type := .sig }, { name := "pubKey", type := .pubKey }]
+          body :=
+            [ ⟨"t0", .loadParam "sig", none⟩
+            , ⟨"t1", .loadParam "pubKey", none⟩
+            , ⟨"t2", .call "hash160" ["t1"], none⟩
+            , ⟨"t3", .loadProp "pubKeyHash", none⟩
+            , ⟨"t4", .binOp "===" "t2" "t3" (some "bytes"), none⟩
+            , ⟨"t5", .assert "t4", none⟩
+            , ⟨"t6", .call "checkSig" ["t0", "t1"], none⟩
+            , ⟨"t7", .assert "t6", none⟩ ]
+          isPublic := true } ] }
+
+/-- Anti-vacuity executable guards: `deployedP2PKH` on a 20-byte `pubKeyHash`
+passes both `compSimStraightLineVerifiedB` and `Pipeline.compileSafe`. -/
+private def p2pkh20 : ANFProgram :=
+  deployedP2PKH (ByteArray.mk #[0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+                                0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11])
+
+#guard compSimStraightLineVerifiedB p2pkh20 == true
+#guard (Pipeline.compileSafe p2pkh20).isOk == true
+
+end CompSim
+end RunarVerification.Stack

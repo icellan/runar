@@ -215,6 +215,17 @@ def evalBinOp (op : String) (l r : Value) (resultType : Option String) :
           | .vBigint x, .vBigint y => return .vBool (decide (x = y))
           | .vBool x, .vBool y => return .vBool (decide (x = y))
           | _, _ => .error (.typeError "===/numeric expects matching scalar values")
+  | "!==", a, b =>
+      match resultType with
+      | some "bytes" =>
+          match a.asBytes?, b.asBytes? with
+          | some ba, some bb => return .vBool (!(decide (ba.toList = bb.toList)))
+          | _, _ => .error (.typeError "!==/bytes expects two byte values")
+      | _ =>
+          match a, b with
+          | .vBigint x, .vBigint y => return .vBool (!(decide (x = y)))
+          | .vBool x, .vBool y => return .vBool (!(decide (x = y)))
+          | _, _ => .error (.typeError "!==/numeric expects matching scalar values")
   | "&", _, _ => bitwiseBytesBin "bin_op &" (· &&& ·) l r
   | "|", _, _ => bitwiseBytesBin "bin_op |" (· ||| ·) l r
   | "^", _, _ => bitwiseBytesBin "bin_op ^" (· ^^^ ·) l r
@@ -1720,6 +1731,16 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
           match v.asBytes? with
           | some b => return some (.vBytes (Crypto.hash256 b))
           | none => return none
+      | _ => return none
+  | "checkSig" =>
+      -- Two-arg ECDSA signature check routed through the shared
+      -- `Crypto.authBackend` (matching `Stack.Eval.runOpcode "OP_CHECKSIG"`).
+      -- Introduces zero new axioms.
+      match args with
+      | [sigV, pkV] =>
+          match sigV.asBytes?, pkV.asBytes? with
+          | some sigB, some pkB => return some (.vBool (Crypto.checkSig sigB pkB))
+          | _, _ => return none
       | _ => return none
   -- secp256k1 EC primitives (in-scope wave-71/72). Each arm routes through
   -- the concrete `Crypto.Secp256k1.*` backend defs already exposed at the top
