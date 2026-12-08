@@ -97,14 +97,23 @@ describe('R-216: Teranode is exercised without a human ticking a box', () => {
 
   it('the scheduled leg is not itself gated behind a dispatch-only condition', () => {
     // The specific shape the finding names: a job that exists but whose `if`
-    // can never be true on a schedule.
-    for (const { file, text } of workflows().filter(({ text }) => invokesTeranode(text))) {
-      if (!isScheduled(text)) continue;
-      expect(
-        codeOnly(text),
-        `${file} schedules Teranode but gates it on workflow_dispatch, so the schedule is dead`,
-      ).not.toMatch(/if:\s*github\.event_name\s*==\s*'workflow_dispatch'[^\n]*run_teranode/);
-    }
+    // can never be true on a schedule. At least one scheduled workflow must
+    // carry a Teranode leg WITHOUT that gate.
+    //
+    // A scheduled workflow may also keep a dispatch-only Teranode job, as long
+    // as some other scheduled leg is live. ci.yml does that: since 2026-12-08
+    // it has a nightly `schedule` for its conformance job, and its manual
+    // `integration-teranode` job stays opt-in by design, while
+    // teranode-nightly.yml is the live scheduled leg. Requiring EVERY scheduled
+    // Teranode workflow to be ungated would forbid ci.yml any schedule at all.
+    const DISPATCH_ONLY = /if:\s*github\.event_name\s*==\s*'workflow_dispatch'[^\n]*run_teranode/;
+    const scheduled = workflows().filter(({ text }) => invokesTeranode(text) && isScheduled(text));
+    const live = scheduled.filter(({ text }) => !DISPATCH_ONLY.test(codeOnly(text)));
+    expect(
+      live.map((w) => w.file),
+      `every scheduled Teranode workflow (${scheduled.map((w) => w.file).join(', ')}) gates it on ` +
+        'workflow_dispatch, so no schedule can ever run it',
+    ).not.toEqual([]);
   });
 
   it('and it stops the stack even when the suite fails', () => {
