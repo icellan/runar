@@ -82,6 +82,19 @@ public final class ParserDispatch {
         if (filename == null || filename.isEmpty()) filename = "contract.runar.ts";
         String lower = filename.toLowerCase(java.util.Locale.ROOT);
 
+        // X-0007: a lone CR is refused before any tokenizer sees it (see
+        // loneCarriageReturnMessage). Not on .runar.py (X-0006 reads it as a
+        // line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+        if (source != null) {
+            for (String ext : LONE_CR_SURFACES) {
+                if (lower.endsWith(ext)) {
+                    String lone = loneCarriageReturnMessage(source);
+                    if (lone != null) throw new ParseException(lone);
+                    break;
+                }
+            }
+        }
+
         // Fail-closed guard on the 8 non-TypeScript surface formats: a
         // {@code @sighash} (#123) / {@code @embedAlways} (#109) COMMENT
         // directive would be silently dropped by those parsers (they ignore
@@ -156,6 +169,40 @@ public final class ParserDispatch {
             throw new ParseException(e.getMessage(), e);
         }
         throw new ParseException(unsupportedExtensionMessage(filename));
+    }
+
+    /**
+     * X-0007: the surfaces on which a lone carriage return ({@code \r} not
+     * followed by {@code \n}) is refused. Most of their tokenizers ended a
+     * {@code //} / {@code #} comment at {@code \n} only, so a lone CR after a
+     * comment hid the next statement (a checkSig assert vanished from the
+     * script) while an editor showed it on its own line; the seven tiers
+     * disagreed per format. {@code .runar.py} is absent (X-0006: a line break
+     * there) and so is {@code .runar.go} (N-439/N-440: discarded inside a
+     * backtick raw literal; open for a user decision). Same list and message
+     * in all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+     */
+    private static final String[] LONE_CR_SURFACES = {
+        ".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java",
+    };
+
+    /**
+     * The shared X-0007 diagnostic for the first lone CR in {@code source}, or
+     * null. Line is 1 + the number of {@code \n} before it; column is 1 + the
+     * UTF-8 bytes between the last {@code \n} and it.
+     */
+    public static String loneCarriageReturnMessage(String source) {
+        int i = source.indexOf('\r');
+        while (i >= 0 && i + 1 < source.length() && source.charAt(i + 1) == '\n') {
+            i = source.indexOf('\r', i + 2);
+        }
+        if (i < 0) return null;
+        int line = 1;
+        for (int j = source.indexOf('\n'); j >= 0 && j < i; j = source.indexOf('\n', j + 1)) line++;
+        int lineStart = source.lastIndexOf('\n', i) + 1;
+        int col = source.substring(lineStart, i).getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
+        return "lone carriage return (\\r not followed by \\n) at line " + line + ", column " + col
+            + " is not allowed in a source file; use \\n or \\r\\n line endings";
     }
 
     /** GK-GAP-005: the diagnostic every tier gives an unrecognised suffix. */

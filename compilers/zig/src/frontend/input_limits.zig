@@ -164,6 +164,47 @@ pub fn sourceSizeGuardErrors(allocator: std.mem.Allocator, source: []const u8) ?
     return out;
 }
 
+/// X-0007: a lone carriage return (`\r` not followed by `\n`) is refused on
+/// .runar.ts/.sol/.move/.rs/.zig/.rb/.java. Most of their tokenizers ended a
+/// `//` / `#` comment at `\n` only, so a lone CR after a comment hid the next
+/// statement (a checkSig assert vanished from the script) while an editor
+/// showed it on its own line; the seven tiers disagreed per format.
+/// `.runar.py` is exempt (X-0006: a line break there) and so is `.runar.go`
+/// (N-439/N-440: discarded inside a backtick raw literal; open for a user
+/// decision). Same rule and message in all seven tiers (TS reference:
+/// 01-parse.ts `LONE_CR_SURFACES`).
+pub const LONE_CR_FMT = "lone carriage return (\\r not followed by \\n) at line {d}, column {d} is not allowed in a source file; use \\n or \\r\\n line endings";
+/// Used only when formatting the positioned message runs out of memory.
+pub const LONE_CR_FALLBACK = "lone carriage return (\\r not followed by \\n) is not allowed in a source file; use \\n or \\r\\n line endings";
+
+/// The first lone CR in `source`: line = 1 + the `\n` before it, column =
+/// 1 + the bytes between the last `\n` and it. Null when there is none.
+pub fn loneCarriageReturn(source: []const u8) ?struct { line: usize, column: usize } {
+    var from: usize = 0;
+    const i = while (std.mem.indexOfScalarPos(u8, source, from, '\r')) |i| {
+        if (i + 1 >= source.len or source[i + 1] != '\n') break i;
+        from = i + 2;
+    } else return null;
+    const line = 1 + std.mem.count(u8, source[0..i], "\n");
+    const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..i], '\n')) |p| p + 1 else 0;
+    return .{ .line = line, .column = i - line_start + 1 };
+}
+
+/// X-0007 refusal as a one-element error list, or null when `source` has no
+/// lone CR. Used by `compiler_api.parseSource` for the lone-CR surfaces and by
+/// their per-format entries (`parseTs`, `parseSol`, `parseMove`, `parseRust`,
+/// `parseRuby`, `parseZig`, `parseJava`): like the size guard (N-136), a
+/// direct call must not get around it.
+pub fn loneCrGuardErrors(allocator: std.mem.Allocator, source: []const u8) ?[][]const u8 {
+    const pos = loneCarriageReturn(source) orelse return null;
+    const text = std.fmt.allocPrint(allocator, LONE_CR_FMT, .{ pos.line, pos.column }) catch return lone_cr_fallback[0..];
+    const out = allocator.alloc([]const u8, 1) catch return lone_cr_fallback[0..];
+    out[0] = text;
+    return out;
+}
+
+var lone_cr_fallback = [_][]const u8{LONE_CR_FALLBACK};
+
 // ---------------------------------------------------------------------------
 // F-213: source nesting limit (see MAX_SOURCE_NESTING above)
 // ---------------------------------------------------------------------------

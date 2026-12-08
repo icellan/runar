@@ -80,6 +80,10 @@ pub fn parse_java(source: &str, file_name: Option<&str>) -> ParseResult {
             source_size_err: Some(sse),
         };
     }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if let Some(r) = super::parser::lone_cr_guard_result(source) {
+        return r;
+    }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
     // a debug build).

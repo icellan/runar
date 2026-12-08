@@ -82,6 +82,15 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 
 	lower := strings.ToLower(fileName)
 
+	// X-0007: a lone CR is refused before any tokenizer sees it (see
+	// LoneCarriageReturnMessage). Not on .runar.py (X-0006 reads it as a line
+	// break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+	if fileName == "" || hasAnySuffix(lower, loneCRSurfaces) {
+		if msg := LoneCarriageReturnMessage(source); msg != "" {
+			return directiveGuardResult(msg)
+		}
+	}
+
 	// The TypeScript surface parser (Parse, the default branch) reads the
 	// `@sighash` (#123, per-method sighash type) and `@embedAlways` (#109,
 	// readonly-field DCE opt-out) directives from COMMENTS. The eight non-TS
@@ -120,6 +129,57 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 		result.Errors = append(result.Errors, checkConstReassignment(result.Contract)...)
 	}
 	return result
+}
+
+// loneCRSurfaces are the surfaces on which X-0007 refuses a lone carriage
+// return (\r not followed by \n). Most of their tokenizers ended a `//` / `#`
+// comment at \n only, so a lone CR after a comment hid the next statement (a
+// checkSig assert vanished from the script) while an editor showed it on its
+// own line; the seven tiers disagreed per format. .runar.py is absent (X-0006:
+// a line break there) and so is .runar.go (N-439/N-440: discarded inside a
+// backtick raw literal; open for a user decision). Same list and message in
+// all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+var loneCRSurfaces = []string{".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"}
+
+func hasAnySuffix(s string, suffixes []string) bool {
+	for _, x := range suffixes {
+		if strings.HasSuffix(s, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// LoneCarriageReturnMessage returns the shared X-0007 diagnostic for the first
+// lone CR in source, or "" when there is none. Line is 1 + the number of '\n'
+// before it; column is 1 + the bytes between the last '\n' and it.
+func LoneCarriageReturnMessage(source []byte) string {
+	i := bytes.IndexByte(source, '\r')
+	for i >= 0 && i+1 < len(source) && source[i+1] == '\n' {
+		j := bytes.IndexByte(source[i+2:], '\r')
+		if j < 0 {
+			return ""
+		}
+		i += 2 + j
+	}
+	if i < 0 {
+		return ""
+	}
+	line := 1 + bytes.Count(source[:i], []byte("\n"))
+	col := i - (bytes.LastIndexByte(source[:i], '\n') + 1) + 1
+	return fmt.Sprintf(`lone carriage return (\r not followed by \n) at line %d, column %d is not allowed in a source file; use \n or \r\n line endings`, line, col)
+}
+
+// loneCRGuardResult is the X-0007 refusal for the exported per-format parsers
+// of the loneCRSurfaces (Parse, ParseSolidity, ParseMove, ParseRustMacro,
+// ParseRuby, ParseZig, ParseJava), which ParseSource also guards: like the
+// size guard (F-177), a direct call must not get around it. Nil when there is
+// no lone CR.
+func loneCRGuardResult(source []byte) *ParseResult {
+	if msg := LoneCarriageReturnMessage(source); msg != "" {
+		return directiveGuardResult(msg)
+	}
+	return nil
 }
 
 // Directive markers for the fail-closed guard. `@embedAlways` is word-boundary
@@ -188,6 +248,10 @@ func Parse(source []byte, fileName string) *ParseResult {
 	// touches it, even when Parse is called directly instead of via
 	// ParseSource. F-177.
 	if res := sourceSizeGuardResult(source); res != nil {
+		return res
+	}
+	// X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+	if res := loneCRGuardResult(source); res != nil {
 		return res
 	}
 	return withNestingLimit(func() *ParseResult { return parseTsSurface(source, fileName) })

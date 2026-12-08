@@ -101,6 +101,11 @@ public final class RustParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         State state = new State(filename);
         List<String> lex = new ArrayList<>();
         state.tokens = tokenize(source, filename, lex);

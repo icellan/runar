@@ -38,7 +38,7 @@ import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { checkReturnType, declaredReturnType, makeDiagnostic, staticMethodMessage, UNTERMINATED_STRING_LITERAL } from '../errors.js';
-import { assertSourceWithinLimits, withNestingLimit } from './source-limits.js';
+import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 
@@ -1431,6 +1431,9 @@ export function parseRustSource(source: string, fileName?: string): ParseResult 
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parseRustSource');
   const file = fileName ?? 'contract.runar.rs';
+  // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+  const loneCr = loneCarriageReturnResult(source, file);
+  if (loneCr) return loneCr;
   const errors: CompilerDiagnostic[] = [];
   const tokens = tokenize(source, file, errors);
   const parser = new RustParser(tokens, file, errors);

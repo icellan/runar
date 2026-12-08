@@ -144,6 +144,10 @@ pub fn parse(source: &str, file_name: Option<&str>) -> ParseResult {
             source_size_err: Some(sse),
         };
     }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if let Some(r) = lone_cr_guard_result(source) {
+        return r;
+    }
     let file = file_name.unwrap_or("contract.ts");
     // F-213: everything that holds or walks the swc AST -- the swc parse, the
     // measure-(A) walk, the conversion, the drop of the swc AST -- runs on its
@@ -859,6 +863,46 @@ fn unsupported_directive_error(source: &str, s: &NonTsSurface) -> Option<String>
         return Some(super::binding_variant_directive::binding_variant_unsupported_message(s.name));
     }
     None
+}
+
+/// X-0007: the surfaces on which a lone carriage return (`\r` not followed by
+/// `\n`) is refused. Most of their tokenizers ended a `//` / `#` comment at
+/// `\n` only, so a lone CR after a comment hid the next statement (a
+/// `checkSig` assert vanished from the script) while an editor showed it on
+/// its own line; the seven tiers disagreed per format. `.runar.py` is absent
+/// (X-0006: a line break there) and so is `.runar.go` (N-439/N-440: discarded
+/// inside a backtick raw literal; open for a user decision). Same list and
+/// message in all seven tiers (TS reference: 01-parse.ts `LONE_CR_SURFACES`).
+const LONE_CR_SURFACES: [&str; 7] = [".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"];
+
+/// The shared X-0007 diagnostic for the first lone CR in `source`, or `None`.
+/// Line is 1 + the number of `\n` before it; column is 1 + the bytes between
+/// the last `\n` and it.
+pub fn lone_carriage_return_message(source: &str) -> Option<String> {
+    let b = source.as_bytes();
+    let mut from = 0;
+    let i = loop {
+        let i = from + b[from..].iter().position(|&c| c == b'\r')?;
+        if b.get(i + 1) != Some(&b'\n') {
+            break i;
+        }
+        from = i + 2;
+    };
+    let line = 1 + b[..i].iter().filter(|&&c| c == b'\n').count();
+    let col = i - b[..i].iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1) + 1;
+    Some(format!(
+        "lone carriage return (\\r not followed by \\n) at line {line}, column {col} is not allowed in a source file; use \\n or \\r\\n line endings"
+    ))
+}
+
+/// X-0007 refusal for the exported per-format parse functions of the
+/// `LONE_CR_SURFACES` (`parse`, `parser_sol::parse_solidity`,
+/// `parser_move::parse_move`, `parser_rustmacro::parse_rust_dsl`,
+/// `parser_ruby::parse_ruby`, `parser_zig::parse_zig`,
+/// `parser_java::parse_java`), which `parse_source` also guards: like the size
+/// guard (N-136), a direct call must not get around it.
+pub(crate) fn lone_cr_guard_result(source: &str) -> Option<ParseResult> {
+    lone_carriage_return_message(source).map(directive_guard_result)
 }
 
 /// Build a fail-closed [`ParseResult`] carrying a single directive-guard error.
@@ -2601,6 +2645,14 @@ fn parse_source_dispatch(source: &str, file_name: Option<&str>) -> ParseResult {
         _ => "contract.runar.ts",
     };
     let lower = name.to_ascii_lowercase();
+    // X-0007: a lone CR is refused before any tokenizer sees it (see
+    // `lone_carriage_return_message`). Not on .runar.py (X-0006 reads it as a
+    // line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+    if LONE_CR_SURFACES.iter().any(|ext| lower.ends_with(ext)) {
+        if let Some(msg) = lone_carriage_return_message(source) {
+            return directive_guard_result(msg);
+        }
+    }
     // Fail-closed directive guard: `@sighash` / `@embedAlways` COMMENTS are
     // read only on the TypeScript (.runar.ts) surface; the eight non-TS surface
     // parsers below ignore comments, so a comment directive there would be

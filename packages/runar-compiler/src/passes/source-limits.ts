@@ -43,6 +43,40 @@ export function assertSourceWithinLimits(source: string, where: string): void {
   }
 }
 
+/**
+ * The first lone CR in `source`, as the shared diagnostic, or null. Line is
+ * 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between the
+ * last `\n` and it. A source without `\r` costs one indexOf and no copy.
+ */
+export function loneCarriageReturnMessage(source: string): { message: string; line: number; column: number } | null {
+  let i = source.indexOf('\r');
+  while (i >= 0 && source.charCodeAt(i + 1) === 10) i = source.indexOf('\r', i + 2);
+  if (i < 0) return null;
+  let line = 1;
+  for (let j = source.indexOf('\n'); j >= 0 && j < i; j = source.indexOf('\n', j + 1)) line++;
+  const lineStart = source.lastIndexOf('\n', i) + 1;
+  const column = Buffer.byteLength(source.slice(lineStart, i), 'utf8') + 1;
+  return {
+    message: `lone carriage return (\\r not followed by \\n) at line ${line}, column ${column} is not allowed in a source file; use \\n or \\r\\n line endings`,
+    line,
+    column,
+  };
+}
+
+/**
+ * X-0007 for the exported per-format parse functions (the R-146 pattern): the
+ * dispatcher refuses a lone CR before dispatching, and these entries refuse it
+ * too, so a direct call cannot get around it. Null when there is no lone CR.
+ */
+export function loneCarriageReturnResult(source: string, file: string): ParseResult | null {
+  const lone = loneCarriageReturnMessage(source);
+  if (!lone) return null;
+  return {
+    contract: null,
+    errors: [makeDiagnostic(lone.message, 'error', { file, line: lone.line, column: lone.column - 1 })],
+  };
+}
+
 // ---------------------------------------------------------------------------
 // F-213: source nesting limit
 // ---------------------------------------------------------------------------

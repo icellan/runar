@@ -169,6 +169,15 @@ module RunarCompiler
     require_relative "frontend/input_limits"
     Frontend::InputLimits.assert_source_bytes_under_limit(source)
 
+    # X-0007: a lone CR is refused before any tokenizer sees it (see
+    # InputLimits.lone_carriage_return_message). Not on .runar.py (X-0006
+    # reads it as a line break) or .runar.go (N-439/N-440: discarded inside a
+    # raw literal).
+    if file_name.downcase.end_with?(*LONE_CR_SURFACES)
+      lone = Frontend::InputLimits.lone_cr_guard_result(source)
+      return lone unless lone.nil?
+    end
+
     # Fail-closed guard for the author-facing comment directives +@sighash+
     # (#123, per-method sighash type) and +@embedAlways+ (#109, readonly-field
     # DCE opt-out). Both are honored ONLY on the +.runar.ts+ surface (matching
@@ -231,6 +240,17 @@ module RunarCompiler
     end
   end
   private_class_method :_parse_source_dispatch
+
+  # X-0007: the surfaces on which a lone carriage return (\r not followed by
+  # \n) is refused. Most of their tokenizers ended a +//+ / +#+ comment at \n
+  # only, so a lone CR after a comment hid the next statement (a checkSig
+  # assert vanished from the script) while an editor showed it on its own
+  # line; the seven tiers disagreed per format. +.runar.py+ is absent (X-0006:
+  # a line break there) and so is +.runar.go+ (N-439/N-440: discarded inside a
+  # backtick raw literal; open for a user decision). Same list and message in
+  # all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+  LONE_CR_SURFACES = %w[.runar.ts .runar.sol .runar.move .runar.rs .runar.zig .runar.rb .runar.java].freeze
+  private_constant :LONE_CR_SURFACES
 
   # Non-TS extension -> [human-readable surface name, format doc, native
   # @sighash spelling, native @embedAlways spelling] for the shared guard

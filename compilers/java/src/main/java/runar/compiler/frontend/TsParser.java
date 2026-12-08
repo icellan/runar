@@ -73,6 +73,11 @@ public final class TsParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         List<CommentInfo> comments = new ArrayList<>();
         List<String> lex = new ArrayList<>();
         List<Token> tokens = tokenize(source, comments, filename, lex);

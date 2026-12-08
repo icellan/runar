@@ -81,6 +81,11 @@ public final class ZigParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         List<String> lex = new ArrayList<>();
         List<Token> tokens = tokenize(source, filename, lex);
         // F-011: refuse an unterminated literal before parsing what follows it.

@@ -95,6 +95,35 @@ module RunarCompiler
         end
       end
 
+      # The shared X-0007 diagnostic for the first lone CR in +source+, or nil.
+      # Line is 1 + the number of "\n" before it; column is 1 + the bytes between
+      # the last "\n" and it. A source without "\r" costs one byte scan.
+      def self.lone_carriage_return_message(source)
+        return nil unless source.include?("\r")
+
+        b = source.b
+        i = b.index("\r")
+        i = b.index("\r", i + 2) while i && b.getbyte(i + 1) == 10
+        return nil if i.nil?
+
+        line = 1 + b.byteslice(0, i).count("\n")
+        col = i - ((b.rindex("\n", i) || -1) + 1) + 1
+        "lone carriage return (\\r not followed by \\n) at line #{line}, column #{col} " \
+          'is not allowed in a source file; use \\n or \\r\\n line endings'
+      end
+
+      # X-0007 refusal for the per-format entries of the lone-CR surfaces
+      # (Frontend.parse_ts, parse_sol, parse_move, parse_rust, parse_ruby,
+      # parse_zig, parse_java), which Compiler._parse_source also guards: like
+      # the size guard (N-136), a direct call must not get around it. Nil when
+      # there is no lone CR.
+      def self.lone_cr_guard_result(source)
+        lone = lone_carriage_return_message(source)
+        return nil if lone.nil?
+
+        ParseResult.new(errors: [Diagnostic.new(message: lone, severity: Severity::ERROR)])
+      end
+
       # Measure (B): the AST nesting of a parsed contract. Returns nil when
       # it is within the limit, else the location to report (a SourceLocation,
       # or false when the offending node carries none). Never recurses more

@@ -38,6 +38,10 @@ func ParseJava(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
+	// X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+	if res := loneCRGuardResult(source); res != nil {
+		return res
+	}
 	return withNestingLimit(func() *ParseResult { return parseJavaSurface(source, fileName) })
 }
 

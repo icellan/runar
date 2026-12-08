@@ -83,6 +83,10 @@ pub fn parseRuby(allocator: Allocator, source: []const u8, file_name: []const u8
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
     var parser = Parser.init(allocator, source, file_name);
     const r = parser.parse();
     // F-213: an over-nested source is refused with the one shared diagnostic,

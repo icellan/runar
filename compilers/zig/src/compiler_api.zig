@@ -218,6 +218,15 @@ pub fn parseSource(work: std.mem.Allocator, source: []const u8, file_name: []con
         return .{ .contract = null, .errors = errs };
     }
 
+    // X-0007: a lone CR is refused before any tokenizer sees it (see
+    // `input_limits.loneCarriageReturn`). Not on .runar.py (X-0006 reads it as a line
+    // break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+    if (format != .runar_py and format != .runar_go) {
+        if (input_limits.loneCrGuardErrors(work, source)) |errs| {
+            return .{ .contract = null, .errors = errs };
+        }
+    }
+
     // Fail-closed guard: the `@sighash` (#123) / `@embedAlways` (#109) COMMENT
     // directives are read only on the `.runar.ts` surface. The other eight
     // surfaces spell both directives natively (N-093) and their parsers ignore

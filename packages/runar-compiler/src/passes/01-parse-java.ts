@@ -51,7 +51,7 @@ import {
   UNTERMINATED_STRING_LITERAL,
 } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
-import { assertSourceWithinLimits, NestingCounter, withNestingLimit } from './source-limits.js';
+import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 
 // ---------------------------------------------------------------------------
@@ -1831,6 +1831,9 @@ export function parseJavaSource(source: string, fileName?: string): ParseResult 
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parseJavaSource');
   const file = fileName ?? 'contract.runar.java';
+  // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+  const loneCr = loneCarriageReturnResult(source, file);
+  if (loneCr) return loneCr;
   const errors: CompilerDiagnostic[] = [];
   const tokens = tokenize(source, file, errors);
   const parser = new JavaParser(tokens, file, errors);

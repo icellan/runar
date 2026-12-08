@@ -83,6 +83,11 @@ public final class SolParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         Parser p = new Parser(filename);
         List<String> lex = new ArrayList<>();
         p.tokens = tokenize(source, filename, lex);

@@ -67,7 +67,7 @@ import type { BindingVariant } from '../ir/anf-ir.js';
 import { normalizeLoopConditions } from './loop-condition.js';
 import { checkConstReassignment } from './const-reassign.js';
 import { OPCODES } from './06-emit.js';
-import { SourceNestingError, withNestingLimit } from './source-limits.js';
+import { loneCarriageReturnMessage, SourceNestingError, withNestingLimit } from './source-limits.js';
 import {
   encodePushBigIntHex,
   encodePushBytesHex,
@@ -167,6 +167,18 @@ export function unsupportedExtensionMessage(fileName: string): string {
   );
 }
 
+/**
+ * X-0007: the surfaces on which a lone carriage return (`\r` not followed by
+ * `\n`) is refused. Most of their tokenizers ended a `//` / `#` comment at
+ * `\n` only, so a lone CR after a comment hid the next statement (a
+ * `checkSig` assert vanished from the script) while an editor showed it on
+ * its own line; the seven tiers disagreed per format. `.runar.py` is absent
+ * (X-0006: a lone CR is a line break there) and so is `.runar.go` (N-439 /
+ * N-440: a lone CR inside a backtick raw literal is discarded; open for a
+ * user decision). The same list and message are in all seven tiers.
+ */
+const LONE_CR_SURFACES = ['.runar.ts', '.runar.sol', '.runar.move', '.runar.rs', '.runar.zig', '.runar.rb', '.runar.java'];
+
 function parseDispatch(source: string, fileName?: string): ParseResult {
   const errors: CompilerDiagnostic[] = [];
   // GK-GAP-005: no file name (undefined or '') means the TypeScript surface;
@@ -186,6 +198,19 @@ function parseDispatch(source: string, fileName?: string): ParseResult {
       `parse: source exceeds MAX_SOURCE_BYTES (limit=${InputLimits.MAX_SOURCE_BYTES}, actual=${sourceBytes})`,
       { limit: InputLimits.MAX_SOURCE_BYTES, actual: sourceBytes },
     );
+  }
+
+  // X-0007: a lone CR is refused before any tokenizer sees it (see
+  // loneCarriageReturnMessage). Not on `.runar.py` (X-0006 reads it as a line
+  // break) or `.runar.go` (N-439/N-440: discarded inside a raw literal).
+  if (LONE_CR_SURFACES.some((ext) => lower.endsWith(ext))) {
+    const lone = loneCarriageReturnMessage(source);
+    if (lone) {
+      return {
+        contract: null,
+        errors: [makeDiagnostic(lone.message, 'error', { file, line: lone.line, column: lone.column - 1 })],
+      };
+    }
   }
 
   // Fail-closed directive guard: reject `@sighash` / `@embedAlways` on any

@@ -123,6 +123,11 @@ public final class JavaParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         // F-213: measure (A) is recomputed over javac's tree (javac's parser
         // cannot be instrumented) BEFORE the converter recurses into it;
         // measure (B) runs on the converted contract. A StackOverflowError

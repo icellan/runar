@@ -77,6 +77,46 @@ def _unsupported_directive_error(
     return None
 
 
+# X-0007: the surfaces on which a lone carriage return (\r not followed by \n)
+# is refused. Most of their tokenizers ended a ``//`` / ``#`` comment at \n
+# only, so a lone CR after a comment hid the next statement (a checkSig assert
+# vanished from the script) while an editor showed it on its own line; the
+# seven tiers disagreed per format. ``.runar.py`` is absent (X-0006: a line
+# break there) and so is ``.runar.go`` (N-439/N-440: discarded inside a
+# backtick raw literal; open for a user decision). Same list and message in all
+# seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+_LONE_CR_SURFACES = (".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java")
+
+
+def lone_carriage_return_message(source: str) -> str | None:
+    """The shared X-0007 diagnostic for the first lone CR in ``source``, or
+    ``None``. Line is 1 + the number of ``\\n`` before it; column is 1 + the
+    UTF-8 bytes between the last ``\\n`` and it."""
+    i = source.find("\r")
+    while i >= 0 and source.startswith("\n", i + 1):
+        i = source.find("\r", i + 2)
+    if i < 0:
+        return None
+    line = 1 + source.count("\n", 0, i)
+    col = len(source[source.rfind("\n", 0, i) + 1:i].encode("utf-8", "surrogatepass")) + 1
+    return (
+        f"lone carriage return (\\r not followed by \\n) at line {line}, column {col} "
+        "is not allowed in a source file; use \\n or \\r\\n line endings"
+    )
+
+
+def lone_cr_guard_result(source: str) -> "ParseResult | None":
+    """X-0007 refusal for the per-format entries of the ``_LONE_CR_SURFACES``
+    (``parse_ts``, ``parse_sol``, ``parse_move``, ``parse_rust``,
+    ``parse_ruby``, ``parse_zig``, ``parse_java``), which ``parse_source`` also
+    guards: like the size guard (N-136), a direct call must not get around it.
+    ``None`` when there is no lone CR."""
+    lone = lone_carriage_return_message(source)
+    if lone is None:
+        return None
+    return ParseResult(errors=[Diagnostic(message=lone, severity=Severity.ERROR)])
+
+
 def unsupported_extension_message(file_name: str) -> str:
     """GK-GAP-005: the diagnostic every tier gives an unrecognised suffix."""
     return (
@@ -122,6 +162,14 @@ def _parse_source_dispatch(source: str, file_name: str) -> ParseResult:
     if not file_name:
         file_name = "contract.runar.ts"
     lower = file_name.lower()
+
+    # X-0007: a lone CR is refused before any tokenizer sees it (see
+    # lone_carriage_return_message). Not on .runar.py (X-0006 reads it as a
+    # line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+    if lower.endswith(_LONE_CR_SURFACES):
+        lone = lone_carriage_return_message(source)
+        if lone is not None:
+            return ParseResult(errors=[Diagnostic(message=lone, severity=Severity.ERROR)])
 
     # Fail-closed directive guard: reject ``@sighash`` / ``@embedAlways`` on any
     # non-TS surface (whose parser ignores comments) before dispatching. The
