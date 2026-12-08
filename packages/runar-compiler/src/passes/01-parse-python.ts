@@ -157,7 +157,11 @@ function scanPyQuoted(line: string, start: number, quote: string): { body: strin
 
 function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): Token[] {
   const tokens: Token[] = [];
-  const lines = source.split('\n');
+  // X-0006: a lone CR (not followed by LF) is a line break, as in CPython and
+  // the Go, Python, Zig and Java tiers. Splitting on '\n' alone let a lone CR
+  // extend a `#` comment over the next statement, which was then dropped.
+  // LF and CRLF sources are unchanged by this rewrite.
+  const lines = source.replace(/\r(?!\n)/g, '\n').split('\n');
   const indentStack: number[] = [0];
 
   // Track state for multi-line expressions (parentheses nesting)

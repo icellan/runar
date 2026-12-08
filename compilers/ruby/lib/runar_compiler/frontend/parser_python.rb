@@ -356,6 +356,11 @@ module RunarCompiler
 
     def self.tokenize_python(source, lex = [], file_name = "")
       tokens = []
+      # X-0006: a lone CR (not followed by LF) is a line break, as in CPython
+      # and the Go, Python, Zig and Java tiers. Splitting on "\n" alone let a
+      # lone CR extend a `#` comment over the next statement, which was then
+      # dropped. LF and CRLF sources are unchanged by this rewrite.
+      source = source.gsub(/\r(?!\n)/, "\n") if source.include?("\r")
       lines = source.split("\n", -1)
       indent_stack = [0]
       paren_depth = 0

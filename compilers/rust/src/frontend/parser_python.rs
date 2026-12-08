@@ -550,11 +550,33 @@ fn refuse_code_after_close(line: &str, after_close: usize, file: &str, line_num:
     }
 }
 
+/// X-0006: replace every `\r` not followed by `\n` with `\n`.
+fn normalize_lone_cr(source: &str) -> std::borrow::Cow<'_, str> {
+    if !source.contains('\r') {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' && chars.peek() != Some(&'\n') {
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Token>, Vec<(usize, usize)>) {
     let mut tokens = Vec::new();
     let mut positions: Vec<(usize, usize)> = Vec::new();
     let mut at: (usize, usize) = (1, 0);
-    let lines: Vec<&str> = source.split('\n').collect();
+    // X-0006: a lone CR (not followed by LF) is a line break, as in CPython
+    // and the Go, Python, Zig and Java tiers. Splitting on '\n' alone let a
+    // lone CR extend a `#` comment over the next statement, which was then
+    // dropped. LF and CRLF sources are unchanged by this rewrite.
+    let normalized = normalize_lone_cr(source);
+    let lines: Vec<&str> = normalized.split('\n').collect();
     let mut indent_stack: Vec<usize> = vec![0];
     let mut paren_depth: usize = 0;
     // When Some(c), we're inside a multi-line triple-quoted string and c is
