@@ -244,6 +244,7 @@ theorem lowerValueP_eq_lowerValue_structuralCall
                 simp [hLowerArgsLiveSingleton,
                       Stack.Lower.StackMap.popN, Stack.Lower.StackMap.push,
                       Stack.Lower.lowerArgs]
+                try (intro hSW; exact absurd hSW (by decide +kernel))
           | cons _ _ =>
               -- More than one arg — not in the predicate.
               simp [structuralCallValue] at h
@@ -1011,8 +1012,6 @@ attribute [local irreducible]
   RunarVerification.Stack.Peephole.peepholePostFold
   RunarVerification.Stack.Peephole.peepholeChainFold
   RunarVerification.Stack.Peephole.peepholeRollPickFold
-  RunarVerification.Stack.Peephole.peepholePassAllFlat
-  RunarVerification.Stack.Peephole.passAllInner15
 
 /-- Method-level wrapper for a single-binding `min(bot, top)` body at
 depth pair (1, 0). `hLowering` discharges by `rfl` / `native_decide`
@@ -1296,8 +1295,6 @@ attribute [local irreducible]
   RunarVerification.Stack.Peephole.peepholePostFold
   RunarVerification.Stack.Peephole.peepholeChainFold
   RunarVerification.Stack.Peephole.peepholeRollPickFold
-  RunarVerification.Stack.Peephole.peepholePassAllFlat
-  RunarVerification.Stack.Peephole.passAllInner15
 
 /-- A single Newton iteration of integer `sqrt`, exactly as emitted by
 `lowerValueP`'s `.call "sqrt"` arm: copies the (n, x) pair underneath,
@@ -1867,8 +1864,6 @@ attribute [local irreducible]
   RunarVerification.Stack.Peephole.peepholePostFold
   RunarVerification.Stack.Peephole.peepholeChainFold
   RunarVerification.Stack.Peephole.peepholeRollPickFold
-  RunarVerification.Stack.Peephole.peepholePassAllFlat
-  RunarVerification.Stack.Peephole.passAllInner15
 
 open RunarVerification.Stack.Eval
   (stepNonIf_opcode applyDup applyNip runOpcode applyTuck applySwap applyDrop
@@ -2351,8 +2346,6 @@ attribute [local irreducible]
   RunarVerification.Stack.Peephole.peepholePostFold
   RunarVerification.Stack.Peephole.peepholeChainFold
   RunarVerification.Stack.Peephole.peepholeRollPickFold
-  RunarVerification.Stack.Peephole.peepholePassAllFlat
-  RunarVerification.Stack.Peephole.passAllInner15
 
 open RunarVerification.Stack.Eval
   (stepNonIf_opcode stepNonIf asBytesNum?_vBigint asBytes?_vBigint_ne_zero
@@ -2722,8 +2715,6 @@ attribute [local irreducible]
   RunarVerification.Stack.Peephole.peepholePostFold
   RunarVerification.Stack.Peephole.peepholeChainFold
   RunarVerification.Stack.Peephole.peepholeRollPickFold
-  RunarVerification.Stack.Peephole.peepholePassAllFlat
-  RunarVerification.Stack.Peephole.passAllInner15
 
 /-- Method-level wrapper for a single-binding `abs(n)` body when the
 operand sits at depth 0 (top of the structural stack map).  Composes
@@ -3054,8 +3045,6 @@ attribute [local irreducible]
   RunarVerification.Stack.Peephole.peepholePostFold
   RunarVerification.Stack.Peephole.peepholeChainFold
   RunarVerification.Stack.Peephole.peepholeRollPickFold
-  RunarVerification.Stack.Peephole.peepholePassAllFlat
-  RunarVerification.Stack.Peephole.passAllInner15
 
 /-! ### Wave 8 — arity-1 builtins at depth 1 -/
 
