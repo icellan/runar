@@ -894,24 +894,57 @@ fn unsupported_directive_error(source: &str, s: &NonTsSurface) -> Option<String>
 /// message in all seven tiers (TS reference: 01-parse.ts `LONE_CR_SURFACES`).
 const LONE_CR_SURFACES: [&str; 7] = [".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"];
 
-/// The shared X-0007 diagnostic for the first lone CR in `source`, or `None`.
-/// Line is 1 + the number of `\n` before it; column is 1 + the bytes between
-/// the last `\n` and it.
+/// X-0008: the surfaces on which a lone CR is allowed but the separators are
+/// not.
+const LONE_CR_EXEMPT_SURFACES: [&str; 2] = [".runar.py", ".runar.go"];
+
+/// The shared diagnostic for the first lone CR (X-0007) or line separator
+/// (X-0008, see [`line_break_guard_message`]) in `source`, or `None`.
 pub fn lone_carriage_return_message(source: &str) -> Option<String> {
+    line_break_guard_message(source, false)
+}
+
+/// One scan for the first refused character: a lone CR (`\r` not followed by
+/// `\n`; skipped when `lone_cr_allowed`, i.e. on .runar.py and .runar.go) or
+/// one of VT, FF, NEL (C2 85), U+2028 (E2 80 A8), U+2029 (E2 80 A9). Editors
+/// may render these as line breaks while the surface tokenizers do not, which
+/// hid a statement after a comment (X-0007, X-0008). Line is 1 + the number of
+/// `\n` before it; column is 1 + the bytes between the last `\n` and it.
+pub fn line_break_guard_message(source: &str, lone_cr_allowed: bool) -> Option<String> {
     let b = source.as_bytes();
-    let mut from = 0;
-    let i = loop {
-        let i = from + b[from..].iter().position(|&c| c == b'\r')?;
-        if b.get(i + 1) != Some(&b'\n') {
-            break i;
+    let n = b.len();
+    let mut hit: Option<(usize, Option<u32>)> = None;
+    for i in 0..n {
+        let found = match b[i] {
+            b'\r' if !lone_cr_allowed && b.get(i + 1) != Some(&b'\n') => Some(None),
+            0x0b | 0x0c => Some(Some(b[i] as u32)),
+            0xc2 if b.get(i + 1) == Some(&0x85) => Some(Some(0x85)),
+            0xe2 if b.get(i + 1) == Some(&0x80) && matches!(b.get(i + 2), Some(0xa8) | Some(0xa9)) => {
+                Some(Some(0x2000 + b[i + 2] as u32 - 0xa8 + 0x28))
+            }
+            _ => None,
+        };
+        if let Some(cp) = found {
+            hit = Some((i, cp));
+            break;
         }
-        from = i + 2;
-    };
+    }
+    let (i, cp) = hit?;
     let line = 1 + b[..i].iter().filter(|&&c| c == b'\n').count();
     let col = i - b[..i].iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1) + 1;
-    Some(format!(
-        "lone carriage return (\\r not followed by \\n) at line {line}, column {col} is not allowed in a source file; use \\n or \\r\\n line endings"
-    ))
+    Some(match cp {
+        None => format!(
+            "lone carriage return (\\r not followed by \\n) at line {line}, column {col} is not allowed in a source file; use \\n or \\r\\n line endings"
+        ),
+        Some(cp) => format!("line separator U+{cp:04X} at line {line}, column {col} is not allowed in a source file"),
+    })
+}
+
+/// X-0008 refusal for `parser_gocontract::parse_go_contract` and
+/// `parser_python::parse_python`: the separators only, a lone CR stays allowed
+/// there.
+pub(crate) fn separator_guard_result(source: &str) -> Option<ParseResult> {
+    line_break_guard_message(source, true).map(directive_guard_result)
 }
 
 /// X-0007 refusal for the exported per-format parse functions of the
@@ -2667,8 +2700,12 @@ fn parse_source_dispatch(source: &str, file_name: Option<&str>) -> ParseResult {
     // X-0007: a lone CR is refused before any tokenizer sees it (see
     // `lone_carriage_return_message`). Not on .runar.py (X-0006 reads it as a
     // line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
-    if LONE_CR_SURFACES.iter().any(|ext| lower.ends_with(ext)) {
-        if let Some(msg) = lone_carriage_return_message(source) {
+    // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+    // every surface, .runar.py and .runar.go included (same scan, same
+    // position rule; the lone-CR part stays off there).
+    let lone_cr_allowed = LONE_CR_EXEMPT_SURFACES.iter().any(|ext| lower.ends_with(ext));
+    if lone_cr_allowed || LONE_CR_SURFACES.iter().any(|ext| lower.ends_with(ext)) {
+        if let Some(msg) = line_break_guard_message(source, lone_cr_allowed) {
             return directive_guard_result(msg);
         }
     }

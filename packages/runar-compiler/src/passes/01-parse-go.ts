@@ -34,7 +34,7 @@ import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { identifierCollisionMessage } from './snake-to-camel.js';
-import { assertSourceWithinLimits, withNestingLimit } from './source-limits.js';
+import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash, unknownGoDirectiveMessage } from './sighash-directive.js';
 
@@ -1716,6 +1716,10 @@ export function parseGoSource(source: string, fileName?: string): ParseResult {
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parseGoSource');
   const file = fileName ?? 'contract.runar.go';
+  // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+  // allowed on .runar.go: N-439/N-440).
+  const sep = loneCarriageReturnResult(source, file, true);
+  if (sep) return sep;
   const errors: CompilerDiagnostic[] = [];
   const directives: GoDirective[] = [];
   const tokens = tokenize(source, file, errors, directives);

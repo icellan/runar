@@ -66,11 +66,25 @@ fn refused() -> Vec<(&'static str, String, usize)> {
     v.push(("two triple-quoted strings on one line", claim(&format!("        \"\"\"a\"\"\" \"\"\"b\"\"\"\n        {}\n", CHECK)), 12));
     // Only ' ' and '\t' count as whitespace after a close, identically in
     // every tier; any other character, alone or before a comment, is refused.
-    for (tag, ch) in [("NBSP", '\u{a0}'), ("U+FEFF", '\u{feff}'), ("U+0085", '\u{85}'), ("NUL", '\0'), ("FF", '\u{c}'), ("U+2028", '\u{2028}')] {
+    for (tag, ch) in [("NBSP", '\u{a0}'), ("U+FEFF", '\u{feff}'), ("NUL", '\0')] {
         let alone: &'static str = Box::leak(format!("{} alone after the close", tag).into_boxed_str());
         let comment: &'static str = Box::leak(format!("{} before a comment", tag).into_boxed_str());
         v.push((alone, claim(&format!("        \"\"\"D.\"\"\"{}\n        {}\n", ch, CHECK)), 12));
         v.push((comment, claim(&format!("        \"\"\"D.\"\"\"{}# c\n        {}\n", ch, CHECK)), 12));
+    }
+    v
+}
+
+/// X-0008: U+0085, FF and U+2028 are now refused before the tokenizer, on
+/// every surface, with the shared separator diagnostic (they used to be rows
+/// of `refused()`, refused with PY_STATEMENT_LINE_BREAK at line 12). Same
+/// sources, still refused, now at the separator's exact line and column.
+fn separator_refused() -> Vec<(String, String, String)> {
+    let mut v = Vec::new();
+    for (cp, ch) in [(0x85u32, '\u{85}'), (0x0c, '\u{c}'), (0x2028, '\u{2028}')] {
+        let diag = format!("line separator U+{cp:04X} at line 12, column 17 is not allowed in a source file");
+        v.push((format!("U+{cp:04X} alone after the close"), claim(&format!("        \"\"\"D.\"\"\"{}\n        {}\n", ch, CHECK)), diag.clone()));
+        v.push((format!("U+{cp:04X} before a comment"), claim(&format!("        \"\"\"D.\"\"\"{}# c\n        {}\n", ch, CHECK)), diag));
     }
     v
 }
@@ -96,6 +110,18 @@ fn f0185_code_after_closing_triple_quote_is_refused() {
             .find(|d| d.message == MSG)
             .unwrap_or_else(|| panic!("{}: want {:?}, got {:?}", name, MSG, all));
         assert_eq!(d.loc.as_ref().map(|l| l.line), Some(line), "{}: wrong line; all: {:?}", name, all);
+        if let Ok(art) = compile_from_source_str(&src, Some("Escrow.runar.py")) {
+            panic!("{}: compiled to {}", name, art.script);
+        }
+    }
+}
+
+#[test]
+fn x0008_separator_after_closing_triple_quote_is_refused() {
+    for (name, src, diag) in separator_refused() {
+        let r = parse_source(&src, Some("Escrow.runar.py"));
+        assert!(r.contract.is_none(), "{}: returned a contract", name);
+        assert_eq!(r.error_strings(), vec![diag], "{}", name);
         if let Ok(art) = compile_from_source_str(&src, Some("Escrow.runar.py")) {
             panic!("{}: compiled to {}", name, art.script);
         }

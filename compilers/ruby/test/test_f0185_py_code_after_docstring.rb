@@ -64,11 +64,24 @@ class F0185PyCodeAfterDocstringTest < Minitest::Test
   ] + [
     # Only ' ' and "\t" count as whitespace after a close, identically in every
     # tier; any other character, alone or before a comment, is refused.
-    ['NBSP', "\u00a0"], ['U+FEFF', "\ufeff"], ['U+0085', "\u0085"], ['NUL', "\0"], ['FF', "\f"], ['U+2028', "\u2028"],
+    ['NBSP', "\u00a0"], ['U+FEFF', "\ufeff"], ['NUL', "\0"],
   ].flat_map do |tag, ch|
     [
       ["#{tag} alone after the close", claim("        \"\"\"D.\"\"\"#{ch}\n        #{CHECK}\n"), 12],
       ["#{tag} before a comment", claim("        \"\"\"D.\"\"\"#{ch}# c\n        #{CHECK}\n"), 12],
+    ]
+  end.freeze
+
+  # X-0008: U+0085, FF and U+2028 are now refused before the tokenizer, on
+  # every surface, with the shared separator diagnostic (they used to be rows
+  # of REFUSED above, refused with PY_STATEMENT_LINE_BREAK at line 12). Same
+  # sources, still refused, now at the separator's exact line and column.
+  SEPARATOR_REFUSED = [[0x85, "\u0085"], [0x0C, "\f"], [0x2028, "\u2028"]].flat_map do |cp, ch|
+    diag = format('line separator U+%04X at line 12, column 17 is not allowed in a source file', cp)
+    tag = format('U+%04X', cp)
+    [
+      ["#{tag} alone after the close", claim("        \"\"\"D.\"\"\"#{ch}\n        #{CHECK}\n"), diag],
+      ["#{tag} before a comment", claim("        \"\"\"D.\"\"\"#{ch}# c\n        #{CHECK}\n"), diag],
     ]
   end.freeze
 
@@ -95,6 +108,15 @@ class F0185PyCodeAfterDocstringTest < Minitest::Test
       refute status.success?, "#{name}: compiled to #{out.strip}"
       assert_match(/Escrow\.runar\.py:#{line}(:\d+)?: #{Regexp.escape(MSG)}$/, "#{err}\n#{out}",
                    "#{name}: want #{MSG.inspect} at line #{line}")
+    end
+  end
+
+  def test_separator_after_closing_triple_quote_is_refused
+    SEPARATOR_REFUSED.each do |name, src, diag|
+      out, err, status = run_cli(src)
+      refute status.success?, "#{name}: compiled to #{out.strip}"
+      assert_includes "#{err}\n#{out}", diag, name
+      refute_includes "#{err}\n#{out}", MSG, "#{name}: refused by the tokenizer, not the X-0008 guard"
     end
   end
 

@@ -89,6 +89,12 @@ public final class GoParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+        // allowed on this surface).
+        String separator = ParserDispatch.lineBreakGuardMessage(source, true);
+        if (separator != null) {
+            throw new ParseException(separator);
+        }
         List<String> lex = new ArrayList<>();
         List<GoDirective> directives = new ArrayList<>();
         List<Token> tokens = tokenize(source, filename, lex, directives);

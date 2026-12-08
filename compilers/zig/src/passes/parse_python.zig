@@ -81,6 +81,11 @@ pub fn parsePython(allocator: Allocator, source: []const u8, file_name: []const 
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
+    // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+    // allowed on this surface).
+    if (input_limits.separatorGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
     var parser = Parser.init(allocator, source, file_name);
     const r = parser.parse();
     // F-213: an over-nested source is refused with the one shared diagnostic,

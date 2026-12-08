@@ -173,8 +173,12 @@ module RunarCompiler
     # InputLimits.lone_carriage_return_message). Not on .runar.py (X-0006
     # reads it as a line break) or .runar.go (N-439/N-440: discarded inside a
     # raw literal).
-    if file_name.downcase.end_with?(*LONE_CR_SURFACES)
-      lone = Frontend::InputLimits.lone_cr_guard_result(source)
+    # X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+    # every surface, .runar.py and .runar.go included (same scan, same position
+    # rule; the lone-CR part stays off there).
+    lone_cr_allowed = file_name.downcase.end_with?(*LONE_CR_EXEMPT_SURFACES)
+    if lone_cr_allowed || file_name.downcase.end_with?(*LONE_CR_SURFACES)
+      lone = Frontend::InputLimits.lone_cr_guard_result(source, lone_cr_allowed)
       return lone unless lone.nil?
     end
 
@@ -251,6 +255,9 @@ module RunarCompiler
   # all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
   LONE_CR_SURFACES = %w[.runar.ts .runar.sol .runar.move .runar.rs .runar.zig .runar.rb .runar.java].freeze
   private_constant :LONE_CR_SURFACES
+  # X-0008: a lone CR is allowed on these two surfaces, the separators are not.
+  LONE_CR_EXEMPT_SURFACES = %w[.runar.py .runar.go].freeze
+  private_constant :LONE_CR_EXEMPT_SURFACES
 
   # Non-TS extension -> [human-readable surface name, format doc, native
   # @sighash spelling, native @embedAlways spelling] for the shared guard

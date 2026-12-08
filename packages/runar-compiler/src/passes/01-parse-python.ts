@@ -34,7 +34,7 @@ import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.j
 import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import type { ParseResult } from './01-parse.js';
-import { assertSourceWithinLimits, NestingCounter, withNestingLimit } from './source-limits.js';
+import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 
 // ---------------------------------------------------------------------------
@@ -2068,6 +2068,10 @@ export function parsePythonSource(source: string, fileName: string): ParseResult
   // R-146: this function is exported from the package index, so the
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parsePythonSource');
+  // X-0008: the dispatcher's separator refusal, here too (a lone CR stays a
+  // line break on .runar.py: X-0006).
+  const sep = loneCarriageReturnResult(source, fileName, true);
+  if (sep) return sep;
   const errors: CompilerDiagnostic[] = [];
   const tokens = tokenize(source, fileName, errors);
   const parser = new PyParser(tokens, fileName, errors);

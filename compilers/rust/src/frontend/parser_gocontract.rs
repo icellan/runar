@@ -63,6 +63,11 @@ pub fn parse_go_contract(source: &str, file_name: Option<&str>) -> ParseResult {
             source_size_err: Some(sse),
         };
     }
+    // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+    // allowed on this surface).
+    if let Some(r) = super::parser::separator_guard_result(source) {
+        return r;
+    }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
     // a debug build).

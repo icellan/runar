@@ -81,6 +81,12 @@ public final class PyParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+        // allowed on this surface).
+        String separator = ParserDispatch.lineBreakGuardMessage(source, true);
+        if (separator != null) {
+            throw new ParseException(separator);
+        }
         PyParserImpl impl = new PyParserImpl(filename);
         List<String> lex = new ArrayList<>();
         List<Token> raw = tokenizeRaw(source, filename, lex);

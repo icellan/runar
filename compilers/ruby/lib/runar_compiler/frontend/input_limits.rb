@@ -95,33 +95,67 @@ module RunarCompiler
         end
       end
 
-      # The shared X-0007 diagnostic for the first lone CR in +source+, or nil.
-      # Line is 1 + the number of "\n" before it; column is 1 + the bytes between
-      # the last "\n" and it. A source without "\r" costs one byte scan.
-      def self.lone_carriage_return_message(source)
-        return nil unless source.include?("\r")
+      # X-0008: VT, FF, NEL (C2 85), U+2028 (E2 80 A8) and U+2029 (E2 80 A9),
+      # as bytes. An editor may render them as line breaks while the surface
+      # tokenizers do not, which hid a statement after a comment; refused
+      # anywhere in a source of every format.
+      SEPARATOR_BYTES = Regexp.new("[\\x0b\\x0c]|\\xc2\\x85|\\xe2\\x80[\\xa8\\xa9]".b, Regexp::NOENCODING)
+      SEPARATOR_OR_LONE_CR_BYTES =
+        Regexp.new("[\\x0b\\x0c]|\\xc2\\x85|\\xe2\\x80[\\xa8\\xa9]|\\r(?!\\n)".b, Regexp::NOENCODING)
+      private_constant :SEPARATOR_BYTES, :SEPARATOR_OR_LONE_CR_BYTES
+
+      # The shared diagnostic for the first refused character in +source+, or
+      # nil: a lone CR (X-0007; not when +lone_cr_allowed+, i.e. on .runar.py
+      # and .runar.go) or one of the X-0008 separators. Line is 1 + the number
+      # of "\n" before it; column is 1 + the bytes between the last "\n" and
+      # it. One byte scan; the binary view is only taken when a candidate byte
+      # is present.
+      def self.line_break_guard_message(source, lone_cr_allowed = false)
+        # Fast path, no copy: a valid UTF-8 source with no candidate character.
+        if source.encoding == Encoding::UTF_8 && source.valid_encoding? &&
+           !source.match?(lone_cr_allowed ? /[\v\f\u0085\u2028\u2029]/ : /[\r\v\f\u0085\u2028\u2029]/)
+          return nil
+        end
 
         b = source.b
-        i = b.index("\r")
-        i = b.index("\r", i + 2) while i && b.getbyte(i + 1) == 10
+        i = b.index(lone_cr_allowed ? SEPARATOR_BYTES : SEPARATOR_OR_LONE_CR_BYTES)
         return nil if i.nil?
 
         line = 1 + b.byteslice(0, i).count("\n")
         col = i - ((b.rindex("\n", i) || -1) + 1) + 1
-        "lone carriage return (\\r not followed by \\n) at line #{line}, column #{col} " \
-          'is not allowed in a source file; use \\n or \\r\\n line endings'
+        cp = case b.getbyte(i)
+             when 13
+               return "lone carriage return (\\r not followed by \\n) at line #{line}, column #{col} " \
+                      'is not allowed in a source file; use \\n or \\r\\n line endings'
+             when 0xc2 then 0x85
+             when 0xe2 then 0x2028 + b.getbyte(i + 2) - 0xa8
+             else b.getbyte(i)
+             end
+        format('line separator U+%04X at line %d, column %d is not allowed in a source file', cp, line, col)
       end
 
-      # X-0007 refusal for the per-format entries of the lone-CR surfaces
-      # (Frontend.parse_ts, parse_sol, parse_move, parse_rust, parse_ruby,
-      # parse_zig, parse_java), which Compiler._parse_source also guards: like
-      # the size guard (N-136), a direct call must not get around it. Nil when
-      # there is no lone CR.
-      def self.lone_cr_guard_result(source)
-        lone = lone_carriage_return_message(source)
+      # The shared diagnostic for the first lone CR (X-0007) or line separator
+      # (X-0008) in +source+, or nil (see line_break_guard_message).
+      def self.lone_carriage_return_message(source)
+        line_break_guard_message(source)
+      end
+
+      # X-0007 / X-0008 refusal for the per-format entries of the lone-CR
+      # surfaces (Frontend.parse_ts, parse_sol, parse_move, parse_rust,
+      # parse_ruby, parse_zig, parse_java), which Compiler._parse_source also
+      # guards: like the size guard (N-136), a direct call must not get around
+      # it. Nil when there is nothing to refuse.
+      def self.lone_cr_guard_result(source, lone_cr_allowed = false)
+        lone = line_break_guard_message(source, lone_cr_allowed)
         return nil if lone.nil?
 
         ParseResult.new(errors: [Diagnostic.new(message: lone, severity: Severity::ERROR)])
+      end
+
+      # X-0008 refusal for Frontend.parse_go and parse_python: the separators
+      # only, a lone CR stays allowed there.
+      def self.separator_guard_result(source)
+        lone_cr_guard_result(source, true)
       end
 
       # Measure (B): the AST nesting of a parsed contract. Returns nil when

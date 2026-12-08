@@ -189,6 +189,7 @@ test {
     _ = @import("tests/n186_source_map_paths.zig");
     _ = @import("tests/f230_unknown_format_parity.zig");
     _ = @import("tests/x0007_lone_cr.zig");
+    _ = @import("tests/x0008_line_separator.zig");
     _ = @import("tests/n034_ec_fusing_rules.zig");
     _ = @import("tests/f086_ec_fresh_name_collision.zig");
     _ = @import("tests/f072_exit_phantom_slot.zig");

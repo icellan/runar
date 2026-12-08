@@ -63,7 +63,7 @@ const REFUSED: Array<[string, string, number]> = [
   ['two triple-quoted strings on one line', claim(`        """a""" """b"""\n        ${CHECK}\n`), 12],
   // Only ' ' and '\t' count as whitespace after a close, identically in every
   // tier; any other character, alone or before a comment, is refused.
-  ...(['\u00a0', '\ufeff', '\u0085', '\0', '\f', '\u2028'] as const).flatMap((ch): Array<[string, string, number]> => {
+  ...(['\u00a0', '\ufeff', '\0'] as const).flatMap((ch): Array<[string, string, number]> => {
     const tag = `U+${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`;
     return [
       [`${tag} alone after the close`, claim(`        """D."""${ch}\n        ${CHECK}\n`), 12],
@@ -71,6 +71,22 @@ const REFUSED: Array<[string, string, number]> = [
     ];
   }),
 ];
+
+// X-0008: U+0085, FF and U+2028 are now refused before the tokenizer, on
+// every surface, with the shared separator diagnostic (they used to be rows of
+// REFUSED above, refused with PY_STATEMENT_LINE_BREAK at line 12). Same
+// sources, still refused, now at the separator's exact line and column.
+const SEPARATOR_REFUSED: Array<[string, string, string]> = (['\u0085', '\f', '\u2028'] as const).flatMap(
+  (ch): Array<[string, string, string]> => {
+    const hex = ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+    const tag = `U+${hex}`;
+    const diag = `line separator U+${hex} at line 12, column 17 is not allowed in a source file`;
+    return [
+      [`${tag} alone after the close`, claim(`        """D."""${ch}\n        ${CHECK}\n`), diag],
+      [`${tag} before a comment`, claim(`        """D."""${ch}# c\n        ${CHECK}\n`), diag],
+    ];
+  },
+);
 
 const ACCEPTED: Array<[string, string]> = [
   ['docstring alone', claim(`        """Verify."""\n        ${CHECK}\n`)],
@@ -87,6 +103,15 @@ describe('F-0185: no statement after a closing triple quote is dropped (.runar.p
       const hit = errs.find((e) => e.message === PY_STATEMENT_LINE_BREAK);
       expect(hit, `${name}: ${JSON.stringify(errs.map((e) => e.message))}`).toBeDefined();
       expect(hit!.loc?.line).toBe(line);
+      const r = compile(src, { fileName: 'Escrow.runar.py' });
+      expect(r.success, `${name} compiled to ${r.scriptHex}`).toBe(false);
+    });
+  }
+  for (const [name, src, diag] of SEPARATOR_REFUSED) {
+    it(`refuses ${name} (X-0008 separator diagnostic)`, () => {
+      const errs = parse(src, 'Escrow.runar.py').errors;
+      expect(errs.map((e) => e.message), name).toEqual([diag]);
+      expect(errs[0]!.loc?.line).toBe(12);
       const r = compile(src, { fileName: 'Escrow.runar.py' });
       expect(r.success, `${name} compiled to ${r.scriptHex}`).toBe(false);
     });

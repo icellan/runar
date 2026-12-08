@@ -1831,6 +1831,12 @@ def parse_python(source: str, file_name: str) -> ParseResult:
     # just parse_source. N-136.
     from runar_compiler.frontend.input_limits import assert_source_bytes_under_limit
     assert_source_bytes_under_limit(source)
+    # X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+    # allowed on this surface).
+    from runar_compiler.frontend.parser_dispatch import separator_guard_result
+    sep = separator_guard_result(source)
+    if sep is not None:
+        return sep
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_python_tokens(source, file_name, lex)), lex

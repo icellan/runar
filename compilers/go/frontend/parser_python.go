@@ -21,6 +21,11 @@ func ParsePython(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
+	// X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+	// allowed on this surface).
+	if res := separatorGuardResult(source); res != nil {
+		return res
+	}
 	return withNestingLimit(func() *ParseResult { return parsePythonSurface(source, fileName) })
 }
 

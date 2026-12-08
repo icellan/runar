@@ -2031,6 +2031,11 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
+      # X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+      # allowed on this surface).
+      sep = RunarCompiler::Frontend::InputLimits.separator_guard_result(source)
+      return sep unless sep.nil?
+
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_python_tokens(source, file_name, lex) }, lex

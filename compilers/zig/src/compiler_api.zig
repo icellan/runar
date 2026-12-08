@@ -219,12 +219,13 @@ pub fn parseSource(work: std.mem.Allocator, source: []const u8, file_name: []con
     }
 
     // X-0007: a lone CR is refused before any tokenizer sees it (see
-    // `input_limits.loneCarriageReturn`). Not on .runar.py (X-0006 reads it as a line
+    // `input_limits.lineBreakGuard`). Not on .runar.py (X-0006 reads it as a line
     // break) or .runar.go (N-439/N-440: discarded inside a raw literal).
-    if (format != .runar_py and format != .runar_go) {
-        if (input_limits.loneCrGuardErrors(work, source)) |errs| {
-            return .{ .contract = null, .errors = errs };
-        }
+    // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+    // every surface, .runar.py and .runar.go included (same scan, same
+    // position rule; the lone-CR part stays off there).
+    if (input_limits.lineBreakGuardErrors(work, source, format == .runar_py or format == .runar_go)) |errs| {
+        return .{ .contract = null, .errors = errs };
     }
 
     // Fail-closed guard: the `@sighash` (#123) / `@embedAlways` (#109) COMMENT

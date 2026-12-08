@@ -178,6 +178,8 @@ export function unsupportedExtensionMessage(fileName: string): string {
  * user decision). The same list and message are in all seven tiers.
  */
 const LONE_CR_SURFACES = ['.runar.ts', '.runar.sol', '.runar.move', '.runar.rs', '.runar.zig', '.runar.rb', '.runar.java'];
+/** X-0008: the two surfaces where a lone CR is allowed but the separators are not. */
+const LONE_CR_EXEMPT_SURFACES = ['.runar.py', '.runar.go'];
 
 function parseDispatch(source: string, fileName?: string): ParseResult {
   const errors: CompilerDiagnostic[] = [];
@@ -203,8 +205,12 @@ function parseDispatch(source: string, fileName?: string): ParseResult {
   // X-0007: a lone CR is refused before any tokenizer sees it (see
   // loneCarriageReturnMessage). Not on `.runar.py` (X-0006 reads it as a line
   // break) or `.runar.go` (N-439/N-440: discarded inside a raw literal).
-  if (LONE_CR_SURFACES.some((ext) => lower.endsWith(ext))) {
-    const lone = loneCarriageReturnMessage(source);
+  // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+  // every surface, `.runar.py` and `.runar.go` included (same scan, same
+  // position rule; the lone-CR part stays off there).
+  const loneCrAllowed = LONE_CR_EXEMPT_SURFACES.some((ext) => lower.endsWith(ext));
+  if (loneCrAllowed || LONE_CR_SURFACES.some((ext) => lower.endsWith(ext))) {
+    const lone = loneCarriageReturnMessage(source, loneCrAllowed);
     if (lone) {
       return {
         contract: null,

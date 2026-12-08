@@ -32,6 +32,11 @@ func ParseGoContract(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
+	// X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+	// allowed on this surface).
+	if res := separatorGuardResult(source); res != nil {
+		return res
+	}
 	// F-026: every number token, extended over the [0-9A-Za-z_] characters
 	// glued to it, must be a Go integer literal. go/parser would refuse most
 	// malformed ones with its own words; this gives them the shared text.

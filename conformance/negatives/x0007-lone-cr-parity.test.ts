@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, it, expect } from 'vitest';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { REPO, Tier, buildSourceTiers, compileHex, judge } from './tier-harness.js';
@@ -51,6 +51,7 @@ const MODES = [
 ] as const;
 
 const TMP = mkdtempSync(join(tmpdir(), 'x0007-'));
+afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 let seq = 0;
 function write(file: string, text: string): string {
   const dir = join(TMP, String(seq++));

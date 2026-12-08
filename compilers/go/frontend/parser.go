@@ -85,8 +85,12 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 	// X-0007: a lone CR is refused before any tokenizer sees it (see
 	// LoneCarriageReturnMessage). Not on .runar.py (X-0006 reads it as a line
 	// break) or .runar.go (N-439/N-440: discarded inside a raw literal).
-	if fileName == "" || hasAnySuffix(lower, loneCRSurfaces) {
-		if msg := LoneCarriageReturnMessage(source); msg != "" {
+	// X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+	// every surface, .runar.py and .runar.go included (same scan, same position
+	// rule; the lone-CR part stays off there).
+	loneCRAllowed := hasAnySuffix(lower, loneCRExemptSurfaces)
+	if fileName == "" || loneCRAllowed || hasAnySuffix(lower, loneCRSurfaces) {
+		if msg := lineBreakGuardMessage(source, loneCRAllowed); msg != "" {
 			return directiveGuardResult(msg)
 		}
 	}
@@ -141,6 +145,10 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 // all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
 var loneCRSurfaces = []string{".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"}
 
+// loneCRExemptSurfaces (X-0008): a lone CR is allowed there, the separators are
+// not.
+var loneCRExemptSurfaces = []string{".runar.py", ".runar.go"}
+
 func hasAnySuffix(s string, suffixes []string) bool {
 	for _, x := range suffixes {
 		if strings.HasSuffix(s, x) {
@@ -150,33 +158,70 @@ func hasAnySuffix(s string, suffixes []string) bool {
 	return false
 }
 
-// LoneCarriageReturnMessage returns the shared X-0007 diagnostic for the first
-// lone CR in source, or "" when there is none. Line is 1 + the number of '\n'
-// before it; column is 1 + the bytes between the last '\n' and it.
+// LoneCarriageReturnMessage returns the shared diagnostic for the first lone
+// CR (X-0007) or line separator (X-0008, see lineBreakGuardMessage) in source,
+// or "" when there is none.
 func LoneCarriageReturnMessage(source []byte) string {
-	i := bytes.IndexByte(source, '\r')
-	for i >= 0 && i+1 < len(source) && source[i+1] == '\n' {
-		j := bytes.IndexByte(source[i+2:], '\r')
-		if j < 0 {
-			return ""
+	return lineBreakGuardMessage(source, false)
+}
+
+// lineBreakGuardMessage scans source once for the first refused character: a
+// lone CR (\r not followed by \n; skipped when loneCRAllowed, i.e. on .runar.py
+// and .runar.go) or one of VT, FF, NEL (C2 85), U+2028 (E2 80 A8), U+2029
+// (E2 80 A9). Editors may render these as line breaks while the surface
+// tokenizers do not, which hid a statement after a comment (X-0007, X-0008).
+// Line is 1 + the number of '\n' before it; column is 1 + the bytes between
+// the last '\n' and it. "" when there is none.
+func lineBreakGuardMessage(source []byte, loneCRAllowed bool) string {
+	i, n := 0, len(source)
+	lone := false
+	var cp rune
+scan:
+	for ; i < n; i++ {
+		switch b := source[i]; {
+		case b == '\r':
+			if !loneCRAllowed && (i+1 >= n || source[i+1] != '\n') {
+				lone = true
+				break scan
+			}
+		case b == 0x0b || b == 0x0c:
+			cp = rune(b)
+			break scan
+		case b == 0xc2 && i+1 < n && source[i+1] == 0x85:
+			cp = 0x85
+			break scan
+		case b == 0xe2 && i+2 < n && source[i+1] == 0x80 && (source[i+2] == 0xa8 || source[i+2] == 0xa9):
+			cp = 0x2000 + rune(source[i+2]-0xa8) + 0x28
+			break scan
 		}
-		i += 2 + j
 	}
-	if i < 0 {
+	if i >= n {
 		return ""
 	}
 	line := 1 + bytes.Count(source[:i], []byte("\n"))
 	col := i - (bytes.LastIndexByte(source[:i], '\n') + 1) + 1
-	return fmt.Sprintf(`lone carriage return (\r not followed by \n) at line %d, column %d is not allowed in a source file; use \n or \r\n line endings`, line, col)
+	if lone {
+		return fmt.Sprintf(`lone carriage return (\r not followed by \n) at line %d, column %d is not allowed in a source file; use \n or \r\n line endings`, line, col)
+	}
+	return fmt.Sprintf("line separator U+%04X at line %d, column %d is not allowed in a source file", cp, line, col)
 }
 
-// loneCRGuardResult is the X-0007 refusal for the exported per-format parsers
-// of the loneCRSurfaces (Parse, ParseSolidity, ParseMove, ParseRustMacro,
-// ParseRuby, ParseZig, ParseJava), which ParseSource also guards: like the
-// size guard (F-177), a direct call must not get around it. Nil when there is
-// no lone CR.
+// loneCRGuardResult is the X-0007 / X-0008 refusal for the exported
+// per-format parsers of the loneCRSurfaces (Parse, ParseSolidity, ParseMove,
+// ParseRustMacro, ParseRuby, ParseZig, ParseJava), which ParseSource also
+// guards: like the size guard (F-177), a direct call must not get around it.
+// Nil when there is nothing to refuse.
 func loneCRGuardResult(source []byte) *ParseResult {
 	if msg := LoneCarriageReturnMessage(source); msg != "" {
+		return directiveGuardResult(msg)
+	}
+	return nil
+}
+
+// separatorGuardResult is the X-0008 refusal for ParseGoContract and
+// ParsePython: the separators only, a lone CR stays allowed there.
+func separatorGuardResult(source []byte) *ParseResult {
+	if msg := lineBreakGuardMessage(source, true); msg != "" {
 		return directiveGuardResult(msg)
 	}
 	return nil
