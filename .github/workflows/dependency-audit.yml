@@ -104,25 +104,60 @@ jobs:
   # on any vulnerability in Cargo.lock. RustSec only ships advisories at
   # warning level or higher; we accept the default exit policy because
   # everything in the DB is already triaged severity >= medium upstream.
+  #
+  # WAIVER (#248): RUSTSEC-2026-0649, -0650 and -0659 (serde_json, fixed in
+  # >= 1.0.157 / 1.0.156) are ignored in the four crates that depend on the Rust
+  # compiler. They cannot take the fix: compilers/rust pins serde =1.0.203
+  # because swc_common 0.37 imports serde::__private, which later serde
+  # removed, and 1.0.157 needs a later serde. Both advisories live in
+  # serde_json's RawValue code (`mod raw`), which only compiles with the
+  # `raw_value` feature, and no crate here enables it: 0649 is RawValue
+  # deserialization, 0650 is the "$serde_json::private::RawValue" key bypassing
+  # the 128 nesting limit. 0659 is UB when JSON text is deserialized straight
+  # into a map with `bool` keys (HashMap<bool, _> etc.); no such map exists in
+  # these crates or in bsv-sdk, the only other serde_json user in their graphs.
+  # The guard step below fails the job if any of the four crates enables
+  # raw_value or declares a bool-keyed map, so the waiver cannot outlive its
+  # reason. Drop both (the --ignore flags and the guard) when #248 upgrades
+  # swc and the lockfiles move to serde_json >= 1.0.157.
   # ---------------------------------------------------------------------------
   rust-audit:
     name: Rust - cargo audit
     runs-on: ubuntu-latest
+    env:
+      SERDE_JSON_WAIVER: --ignore RUSTSEC-2026-0649 --ignore RUSTSEC-2026-0650 --ignore RUSTSEC-2026-0659
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Install cargo-audit
         run: cargo install --locked cargo-audit
+      - name: Guard the serde_json waiver (no raw_value, no bool-keyed maps)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for d in compilers/rust packages/runar-rs examples/rust integration/rust; do
+            feats=$(cd "$d" && cargo tree -e features -i serde_json --locked)
+            if grep -q 'serde_json feature "raw_value"' <<<"$feats"; then
+              echo "::error::$d enables serde_json's raw_value feature; RUSTSEC-2026-0649/0650 become reachable, so their audit waiver no longer holds. Drop the waiver (bump serde_json >= 1.0.157) or drop the feature."
+              exit 1
+            fi
+            echo "ok: $d does not enable serde_json raw_value"
+          done
+          if grep -rnE '(HashMap|BTreeMap|IndexMap|Map)<\s*bool\b' compilers/rust/src packages/runar-rs/src examples/rust integration/rust --include='*.rs'; then
+            echo "::error::a bool-keyed map (above) makes RUSTSEC-2026-0659 reachable, so its audit waiver no longer holds."
+            exit 1
+          fi
+          echo "ok: no bool-keyed maps"
       - name: Audit compilers/rust
-        run: cd compilers/rust && cargo audit
+        run: cd compilers/rust && cargo audit $SERDE_JSON_WAIVER
       - name: Audit packages/runar-rs
-        run: cd packages/runar-rs && cargo audit
+        run: cd packages/runar-rs && cargo audit $SERDE_JSON_WAIVER
       - name: Audit packages/runar-rs-macros
         run: cd packages/runar-rs-macros && cargo audit
       - name: Audit examples/rust
-        run: cd examples/rust && cargo audit
+        run: cd examples/rust && cargo audit $SERDE_JSON_WAIVER
       - name: Audit integration/rust
-        run: cd integration/rust && cargo audit
+        run: cd integration/rust && cargo audit $SERDE_JSON_WAIVER
 
   # ---------------------------------------------------------------------------
   # Python - pip-audit (PyPA). Runs against every requirements / pyproject
