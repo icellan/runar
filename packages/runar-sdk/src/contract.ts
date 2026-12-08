@@ -2288,10 +2288,21 @@ export class RunarContract {
    * @param prepared    — The `PreparedCall` returned by `prepareCall()`.
    * @param signatures  — Map from arg index to DER signature hex (with sighash byte).
    *                      Each key must be one of `prepared.sigIndices`.
+   * @param lateArgs    — Optional map from arg index to hex, for byte-string
+   *                      arguments whose value is only known after signing (for
+   *                      example a WOTS+ signature over sha256 of the ECDSA
+   *                      signature). Each was passed to `prepareCall` as a hex
+   *                      placeholder of the SAME byte length, so the transaction
+   *                      size, and so the fee, is unchanged; the unlocking script
+   *                      is not covered by the sighash, so `signatures` still
+   *                      hold. Sig and SigHashPreimage slots, non-byte-string
+   *                      params and a length change are refused before anything
+   *                      is consumed or broadcast.
    */
   async finalizeCall(
     prepared: PreparedCall,
     signatures: Record<number, string>,
+    lateArgs?: Record<number, string>,
   ): Promise<CallResult> {
     // A second finalize of the same PreparedCall is refused below (C29) and
     // must not touch the state the first one committed.
@@ -2301,12 +2312,59 @@ export class RunarContract {
     // with two outstanding PreparedCalls, the other one may already have
     // committed its state, and putting back this call's entry state would
     // clobber it.
-    return this.finalizeCallOnce(prepared, signatures);
+    return this.finalizeCallOnce(prepared, signatures, lateArgs);
+  }
+
+  /**
+   * Validate `finalizeCall`'s late arguments against the prepared call: each
+   * index names a user-visible byte-string param (not Sig / SigHashPreimage)
+   * whose prepare-time value was a hex placeholder of the same byte length.
+   */
+  private checkLateArgs(prepared: PreparedCall, lateArgs: Record<number, string>): void {
+    const where = `RunarContract.finalizeCall: late argument`;
+    const method = this.artifact.abi.methods.find((m) => m.name === prepared._methodName && m.isPublic);
+    if (!method) throw new Error(`${where}: method '${prepared._methodName}' not found in the ABI`);
+    const userParams = method.params.filter((p) => !isSdkSuppliedParam(p, prepared._isStateful));
+    for (const [key, value] of Object.entries(lateArgs)) {
+      const idx = Number(key);
+      const param = Number.isInteger(idx) ? userParams[idx] : undefined;
+      if (!param) {
+        throw new Error(`${where} ${key}: method '${prepared._methodName}' has no argument at that index`);
+      }
+      if (param.type === 'Sig' || param.type === 'SigHashPreimage' || prepared.sigIndices.includes(idx)) {
+        throw new Error(
+          `${where} ${idx} ('${param.name}'): ${param.type} slots are filled by the signatures map or the ` +
+            `SDK, not by lateArgs`,
+        );
+      }
+      if (!BYTE_STRING_CTOR_TYPES.has(param.type)) {
+        throw new Error(
+          `${where} ${idx} ('${param.name}'): only byte-string params can be supplied late, this one is ${param.type}`,
+        );
+      }
+      if (typeof value !== 'string' || !/^(?:[0-9a-fA-F]{2})*$/.test(value)) {
+        throw new Error(`${where} ${idx} ('${param.name}'): value must be an even-length hex string`);
+      }
+      const placeholder = prepared._resolvedArgs[idx];
+      if (typeof placeholder !== 'string' || !/^(?:[0-9a-fA-F]{2})*$/.test(placeholder)) {
+        throw new Error(
+          `${where} ${idx} ('${param.name}'): prepareCall must have been given a hex placeholder for it`,
+        );
+      }
+      if (placeholder.length !== value.length) {
+        throw new Error(
+          `${where} ${idx} ('${param.name}'): must have the same byte length as its prepareCall placeholder ` +
+            `(${placeholder.length / 2} bytes), got ${value.length / 2}. A different length changes the ` +
+            `transaction size the fee was computed for.`,
+        );
+      }
+    }
   }
 
   private async finalizeCallOnce(
     prepared: PreparedCall,
     signatures: Record<number, string>,
+    lateArgs?: Record<number, string>,
   ): Promise<CallResult> {
     // C29: one-shot guard. Mark consumed BEFORE any mutation/broadcast work
     // so a second call fails fast regardless of whether the first attempt
@@ -2319,6 +2377,9 @@ export class RunarContract {
           'A PreparedCall is one-shot — call prepareCall() again to build a fresh one.',
       );
     }
+    // Refuse bad late arguments before the PreparedCall is consumed, so a
+    // mistake can be corrected and finalize retried.
+    if (lateArgs) this.checkLateArgs(prepared, lateArgs);
     consumedPreparedCalls.add(prepared);
 
     const { provider } = this.resolveProviderSigner();
@@ -2339,13 +2400,15 @@ export class RunarContract {
       );
     }
 
-    // Replace placeholder sigs with real signatures
+    // Replace placeholder sigs with real signatures, then the late arguments
+    // (validated above) with their values.
     const resolvedArgs = [...prepared._resolvedArgs];
     for (const idx of prepared.sigIndices) {
       if (signatures[idx] !== undefined) {
         resolvedArgs[idx] = signatures[idx];
       }
     }
+    for (const [key, value] of Object.entries(lateArgs ?? {})) resolvedArgs[Number(key)] = value;
 
     // Assemble the primary unlocking script
     let primaryUnlock: string;
