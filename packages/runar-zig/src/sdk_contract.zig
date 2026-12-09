@@ -263,6 +263,32 @@ pub const ContractError = error{
     /// N-426: `options.change_address` is not the P2PKH address of the key the
     /// covenant's `_changePKH` enforces (see `sdk_errors.ChangeAddressError`).
     ChangeAddressMismatch,
+    /// finalizeCallWithLateArgs: the index names no user-visible argument.
+    LateArgIndexOutOfRange,
+    /// finalizeCallWithLateArgs: the index names a Sig or SigHashPreimage
+    /// slot; those are filled by the signatures list or the SDK.
+    LateArgSigSlot,
+    /// finalizeCallWithLateArgs: the param is not a byte-string type.
+    LateArgNotByteString,
+    /// finalizeCallWithLateArgs: the value is not an even-length hex string.
+    LateArgNotHex,
+    /// finalizeCallWithLateArgs: prepareCall was not given a hex placeholder
+    /// for that argument.
+    LateArgNoPlaceholder,
+    /// finalizeCallWithLateArgs: the value's byte length differs from the
+    /// placeholder's, which would change the size the fee was computed for.
+    LateArgLengthMismatch,
+    /// finalizeCallWithLateArgs: two entries name the same index.
+    LateArgDuplicateIndex,
+};
+
+/// A `finalizeCallWithLateArgs` late argument: the hex value of user arg
+/// `index`, a byte-string param whose value is only known after signing (for
+/// example a WOTS+ signature over sha256 of the ECDSA signature). prepareCall
+/// must have been given a hex placeholder of the SAME byte length for it.
+pub const LateArg = struct {
+    index: usize,
+    hex: []const u8,
 };
 
 /// N-045 (defence in depth): every fixed-width method arg must have its
@@ -286,6 +312,25 @@ const BYTE_STRING_CTOR_TYPES = [_][]const u8{
     "ByteString", "PubKey", "Sig",       "Addr",      "Ripemd160",
     "Sha256",     "Point",  "P256Point", "P384Point", "SigHashPreimage",
 };
+
+fn isByteStringType(type_name: []const u8) bool {
+    for (BYTE_STRING_CTOR_TYPES) |t| {
+        if (std.mem.eql(u8, t, type_name)) return true;
+    }
+    return false;
+}
+
+/// The `idx`-th user-visible param of a method (SDK-supplied params skipped,
+/// the same filter prepareCall applies to its args).
+fn userParamAt(params: []const types.ABIParam, is_stateful: bool, idx: usize) ?types.ABIParam {
+    var i: usize = 0;
+    for (params) |p| {
+        if (types.isSdkSuppliedParam(p, is_stateful)) continue;
+        if (i == idx) return p;
+        i += 1;
+    }
+    return null;
+}
 
 /// N-330: only `.bytes` (hex) is a ByteString-family value, and an
 /// `.array_value` only for a FixedArray param. `.int` / `.big_int` / `.boolean`
@@ -2984,6 +3029,26 @@ pub const RunarContract = struct {
         signatures: []const []const u8,
         prov_arg: ?provider_mod.Provider,
     ) ![]u8 {
+        return self.finalizeCallWithLateArgs(prepared, signatures, &.{}, prov_arg);
+    }
+
+    /// `finalizeCall` plus late arguments: byte-string args whose value is
+    /// only known after signing (a WOTS+ signature over sha256 of the ECDSA
+    /// signature, say). Each was passed to `prepareCall` as a hex placeholder
+    /// of the SAME byte length, so the transaction size, and so the fee, is
+    /// unchanged; the unlocking script is not covered by the sighash, so
+    /// `signatures` still hold. Every entry is checked before `prepared` is
+    /// touched: an out-of-range index, a Sig / SigHashPreimage slot, a
+    /// non-byte-string param, non-hex input, a missing placeholder, a length
+    /// change or a repeated index returns a `LateArg*` error and leaves
+    /// `prepared` usable for a corrected retry.
+    pub fn finalizeCallWithLateArgs(
+        self: *RunarContract,
+        prepared: *types.PreparedCall,
+        signatures: []const []const u8,
+        late_args: []const LateArg,
+        prov_arg: ?provider_mod.Provider,
+    ) ![]u8 {
         // Only a PreparedCall that still spends the tracked UTXO owns the
         // state: a repeat of one that was already committed must not touch it.
         const owns_state = if (self.current_utxo) |u|
@@ -2998,6 +3063,9 @@ pub const RunarContract = struct {
         if (signatures.len != prepared.sig_indices.len) {
             return ContractError.SignatureCountMismatch;
         }
+        // Refuse bad late arguments before `prepared` is mutated, so a
+        // mistake can be corrected and finalize retried.
+        try self.checkLateArgs(prepared, late_args);
 
         // Splice each external signature into resolved_args at the
         // recorded sig index (replacing the 72-byte zero placeholder).
@@ -3005,6 +3073,12 @@ pub const RunarContract = struct {
             const idx = prepared.sig_indices[i];
             prepared.resolved_args[idx].deinit(self.allocator);
             prepared.resolved_args[idx] = .{ .bytes = try self.allocator.dupe(u8, sig_hex) };
+        }
+        // Then the late arguments (validated above) over their placeholders.
+        for (late_args) |la| {
+            const value = try self.allocator.dupe(u8, la.hex);
+            prepared.resolved_args[la.index].deinit(self.allocator);
+            prepared.resolved_args[la.index] = .{ .bytes = value };
         }
 
         // Rebuild the unlocking script. Stateful flow uses the saved
@@ -3077,6 +3151,36 @@ pub const RunarContract = struct {
         }
 
         return txid;
+    }
+
+    /// Validate `finalizeCallWithLateArgs`' late arguments against the
+    /// prepared call: each index names a user-visible byte-string param (not
+    /// Sig / SigHashPreimage) whose prepare-time value was a hex placeholder
+    /// of the same byte length. Pure: reads `prepared`, never changes it.
+    fn checkLateArgs(self: *const RunarContract, prepared: *const types.PreparedCall, late_args: []const LateArg) ContractError!void {
+        if (late_args.len == 0) return;
+        const m = self.findMethod(prepared.method_name) orelse return ContractError.MethodNotFound;
+        for (late_args, 0..) |la, k| {
+            for (late_args[0..k]) |prev| {
+                if (prev.index == la.index) return ContractError.LateArgDuplicateIndex;
+            }
+            const param = userParamAt(m.params, prepared.is_stateful, la.index) orelse
+                return ContractError.LateArgIndexOutOfRange;
+            if (la.index >= prepared.resolved_args.len) return ContractError.LateArgIndexOutOfRange;
+            const is_sig_slot = std.mem.indexOfScalar(usize, prepared.sig_indices, la.index) != null;
+            if (std.mem.eql(u8, param.type_name, "Sig") or
+                std.mem.eql(u8, param.type_name, "SigHashPreimage") or is_sig_slot)
+            {
+                return ContractError.LateArgSigSlot;
+            }
+            if (!isByteStringType(param.type_name)) return ContractError.LateArgNotByteString;
+            if (!script_utils.isHexBytes(la.hex)) return ContractError.LateArgNotHex;
+            const placeholder = prepared.resolved_args[la.index];
+            if (placeholder != .bytes or !script_utils.isHexBytes(placeholder.bytes)) {
+                return ContractError.LateArgNoPlaceholder;
+            }
+            if (placeholder.bytes.len != la.hex.len) return ContractError.LateArgLengthMismatch;
+        }
     }
 
     /// D12 D2: BIP-143 outpoint of `utxo` -- txid bytes little-endian (the
