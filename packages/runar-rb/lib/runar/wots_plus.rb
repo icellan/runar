@@ -39,6 +39,24 @@ module Runar
         ltree_address: ltree_address_hex, pub_key: (ps + ots + lt + leaf).unpack1('H*') }
     end
 
+    # The OTS (type 0) and L-tree (type 1) addresses (hex) of the WOTS+ key at
+    # leaf +index+ of XMSS tree +tree+ in hypertree layer +layer+: ADRS words
+    # 0..4 (big-endian) = layer, tree hi, tree lo, type, index. Port of the TS
+    # runtime's wotsPlusAddresses. Returns [ots_address_hex, ltree_address_hex].
+    def self.addresses(index, layer: 0, tree: 0)
+      unless index.is_a?(Integer) && index >= 0 && index < 2**32
+        raise ArgumentError, "WOTS+ key index must be an integer in [0, 2^32), got #{index.inspect}"
+      end
+      unless layer.is_a?(Integer) && layer >= 0 && layer < 2**32
+        raise ArgumentError, "XMSS layer must be an integer in [0, 2^32), got #{layer.inspect}"
+      end
+      unless tree.is_a?(Integer) && tree >= 0 && tree < 2**64
+        raise ArgumentError, "XMSS tree address must fit in 64 bits, got #{tree.inspect}"
+      end
+
+      [0, 1].map { |type| [layer, tree >> 32, tree & 0xffffffff, type, index].pack('N5').unpack1('H*') }
+    end
+
     # The full 2144-byte WOTS+ public key (hex) — all 67 chain ends.
     def self.pk_gen_hex(sk_seed_hex, pub_seed_hex, ots_address_hex)
       pk_gen(strict_unhex(sk_seed_hex), strict_unhex(pub_seed_hex), strict_unhex(ots_address_hex)).unpack1('H*')
