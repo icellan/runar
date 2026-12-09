@@ -31,13 +31,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use swc_common::BytePos;
+use swc_atoms::Atom;
+use swc_common::{BytePos, Span};
 use swc_ecma_ast as swc;
 use swc_ecma_ast::EsVersion;
 use swc_ecma_parser::error::Error as SwcError;
-use swc_ecma_parser::lexer::TokenContexts;
-use swc_ecma_parser::token::{BinOpToken, Keyword, Token, TokenAndSpan, Word};
-use swc_ecma_parser::{Context, Syntax, Tokens};
+use swc_ecma_parser::input::Tokens;
+use swc_ecma_parser::unstable::{Token, TokenAndSpan, TokenFlags, TokenValue};
+use swc_ecma_parser::{Context, SyntaxFlags};
 
 use super::input_limits::MAX_SOURCE_NESTING;
 
@@ -109,8 +110,10 @@ enum FrameKind {
 }
 
 /// One frame of the persistent (structurally shared) estimator stack. swc
-/// clones its token source to parse speculatively, so cloning the guard must
-/// be O(1): the stack is an immutable linked list.
+/// saves a checkpoint of its token source before every speculative parse,
+/// and the guard keeps the estimate from before each of its last few tokens
+/// (see [`Fed`]), so copying the estimate must be O(1): the stack is an
+/// immutable linked list.
 #[derive(Debug)]
 struct Frame {
     kind: FrameKind,
@@ -316,15 +319,15 @@ impl Model {
         self.prev = Prev::StatementStart;
     }
 
-    fn open(&mut self, tok: &Token) {
-        let kind = if *tok == Token::LParen && self.prev == Prev::HeaderKeyword {
+    fn open(&mut self, tok: Token) {
+        let kind = if tok == Token::LParen && self.prev == Prev::HeaderKeyword {
             LevelKind::Header
         } else if self.expect_operand {
             LevelKind::Group
         } else {
             LevelKind::Apply
         };
-        let stmt_block = *tok == Token::LBrace
+        let stmt_block = tok == Token::LBrace
             && kind == LevelKind::Group
             && matches!(self.prev, Prev::Start | Prev::StatementStart);
         self.push(FrameKind::Level { kind, stmt_block, inner_max: 0 });
@@ -405,52 +408,54 @@ impl Model {
         self.prev = Prev::Other;
     }
 
-    fn feed(&mut self, t: &TokenAndSpan) {
-        let tok = &t.token;
+    /// Feed one token. `word` is the text of an identifier token (the lexer
+    /// keeps it beside the token, not in it).
+    fn feed(&mut self, t: &TokenAndSpan, word: Option<&str>) {
+        let tok = t.token;
         if self.pending_stmt_end {
             self.pending_stmt_end = false;
-            if !matches!(tok, Token::Word(Word::Keyword(Keyword::Else))) {
+            if tok != Token::Else {
                 self.end_statement();
             }
         }
         if self.after_dot {
             self.after_dot = false;
-            match tok {
-                Token::Word(_) => {
-                    self.prev = Prev::Other;
-                    return;
-                }
-                Token::Hash => {
-                    self.after_dot = true;
-                    return;
-                }
-                _ => {}
+            if tok.is_word() {
+                self.prev = Prev::Other;
+                return;
+            }
+            if tok == Token::Hash {
+                self.after_dot = true;
+                return;
             }
         }
         let was_question = self.prev == Prev::Question;
         match tok {
-            Token::DollarLBrace => {
-                // A substitution inside a template: its value is one more
-                // element of the template (a flat list in swc), not an
-                // operand the previous substitution applies to.
-                if matches!(self.top_kind(), Some(FrameKind::Val { .. })) {
-                    self.end_statement();
-                }
-                self.open(tok);
-            }
+            Token::DollarLBrace => self.dollar_lbrace(),
             Token::LParen | Token::LBracket | Token::LBrace => self.open(tok),
             Token::RParen | Token::RBracket | Token::RBrace => self.close(),
-            Token::BackQuote => {
-                if matches!(self.innermost_level_kind(), Some(LevelKind::Template | LevelKind::TaggedTemplate)) {
-                    self.close();
-                } else {
-                    let kind = if self.expect_operand { LevelKind::Template } else { LevelKind::TaggedTemplate };
-                    self.push(FrameKind::Level { kind, stmt_block: false, inner_max: 0 });
-                    self.expect_operand = true;
-                    self.prev = Prev::Other;
-                }
+            Token::BackQuote => self.backquote(),
+            // The lexer hands a template over as one token per literal
+            // chunk, each carrying the delimiters around it. The estimate
+            // sees the delimiters exactly as it did when they were separate
+            // tokens: a backquote, `${`, and the `}` that ends a substitution.
+            Token::NoSubstitutionTemplateLiteral => {
+                self.backquote();
+                self.backquote();
             }
-            Token::Template { .. } => {}
+            Token::TemplateHead => {
+                self.backquote();
+                self.dollar_lbrace();
+            }
+            Token::TemplateMiddle => {
+                self.close();
+                self.dollar_lbrace();
+            }
+            Token::TemplateTail => {
+                self.close();
+                self.backquote();
+            }
+            Token::Template | Token::Eof => {}
             Token::Semi => {
                 // The statement ends, but an `else` may still follow and
                 // attach to an open `if`: keep the pending `else` chain.
@@ -462,36 +467,64 @@ impl Model {
                 self.binop(prec::COMMA, false, true);
                 self.prev = Prev::Other;
             }
-            Token::Dot => {
-                if self.expect_operand && was_question {
-                    // `?.`: the `?` just pushed was optional chaining.
-                    if matches!(self.top_kind(), Some(FrameKind::Op { prec: prec::COND, .. })) {
-                        self.pop();
-                        self.expect_operand = false;
-                    }
-                }
-                if !self.expect_operand {
-                    self.postfix();
-                }
-                self.after_dot = true;
-                self.prev = Prev::Other;
-            }
-            Token::QuestionMark => {
-                self.binop(prec::COND, true, false);
-                self.prev = Prev::Question;
+            Token::Dot => self.dot(was_question),
+            Token::QuestionMark => self.question(),
+            // Not produced by the lexer (it lexes `?.` as `?` then `.`);
+            // read as that pair should it ever be.
+            Token::OptionalChain => {
+                self.question();
+                self.dot(true);
             }
             Token::Colon => {
                 self.binop(prec::COND, true, false);
                 self.prev = Prev::Other;
             }
-            Token::Arrow | Token::AssignOp(_) => {
+            Token::Arrow
+            | Token::Eq
+            | Token::PlusEq
+            | Token::MinusEq
+            | Token::MulEq
+            | Token::DivEq
+            | Token::ModEq
+            | Token::LShiftEq
+            | Token::RShiftEq
+            | Token::ZeroFillRShiftEq
+            | Token::BitOrEq
+            | Token::BitXorEq
+            | Token::BitAndEq
+            | Token::ExpEq
+            | Token::LogicalOrEq
+            | Token::LogicalAndEq
+            | Token::NullishEq => {
                 self.binop(prec::ASSIGN, true, false);
                 self.prev = Prev::Other;
             }
-            Token::BinOp(op) => {
-                let prefix_capable = matches!(op, BinOpToken::Add | BinOpToken::Sub);
+            Token::EqEq
+            | Token::NotEq
+            | Token::EqEqEq
+            | Token::NotEqEq
+            | Token::Lt
+            | Token::LtEq
+            | Token::Gt
+            | Token::GtEq
+            | Token::LShift
+            | Token::RShift
+            | Token::ZeroFillRShift
+            | Token::Plus
+            | Token::Minus
+            | Token::Asterisk
+            | Token::Slash
+            | Token::Percent
+            | Token::Pipe
+            | Token::Caret
+            | Token::Ampersand
+            | Token::Exp
+            | Token::LogicalOr
+            | Token::LogicalAnd
+            | Token::NullishCoalescing => {
+                let prefix_capable = matches!(tok, Token::Plus | Token::Minus);
                 if !(self.expect_operand && prefix_capable) {
-                    let (p, right) = binop_prec(*op);
+                    let (p, right) = binop_prec(tok);
                     self.binop(p, right, false);
                 }
                 self.prev = Prev::Other;
@@ -512,49 +545,175 @@ impl Model {
                 }
                 self.prev = Prev::Other;
             }
-            Token::Word(Word::Keyword(kw)) => self.keyword(*kw),
-            Token::Word(Word::Ident(ident)) => {
-                let text: &str = match ident {
-                    swc_ecma_parser::token::IdentLike::Known(k) => (*k).into(),
-                    swc_ecma_parser::token::IdentLike::Other(a) => a.as_ref(),
-                };
-                let binary_word = matches!(text, "as" | "satisfies" | "is" | "implements" | "of" | "asserts");
-                if !self.expect_operand && !t.had_line_break && binary_word {
-                    // `x as T` / `x satisfies T`: the Rúnar AST drops the
-                    // assertion, so it must not count toward the estimate
-                    // (a type-asserted chain the TS tier accepts would
-                    // otherwise be refused); swc builds it by recursion, which
-                    // the stack check bounds. It still binds like a relational
-                    // operator, so a chain continues across it.
-                    let wrapper = matches!(text, "as" | "satisfies");
-                    self.binop(prec::RELATIONAL, false, wrapper);
-                    self.prev = Prev::Other;
-                } else {
-                    self.operand();
-                }
+            // ECMAScript keywords (the lexer's old `Keyword` set).
+            Token::Await
+            | Token::Break
+            | Token::Case
+            | Token::Catch
+            | Token::Class
+            | Token::Const
+            | Token::Continue
+            | Token::Debugger
+            | Token::Default
+            | Token::Delete
+            | Token::Do
+            | Token::Else
+            | Token::Export
+            | Token::Extends
+            | Token::Finally
+            | Token::For
+            | Token::Function
+            | Token::If
+            | Token::Import
+            | Token::In
+            | Token::InstanceOf
+            | Token::Let
+            | Token::New
+            | Token::Return
+            | Token::Super
+            | Token::Switch
+            | Token::This
+            | Token::Throw
+            | Token::Try
+            | Token::TypeOf
+            | Token::Var
+            | Token::Void
+            | Token::While
+            | Token::With
+            | Token::Yield => self.keyword(tok),
+            // Contextual words: identifiers to the estimate, except the ones
+            // that join two operands.
+            Token::As | Token::Satisfies | Token::Is | Token::Implements | Token::Of | Token::Asserts => {
+                self.word(tok_text(tok), t.had_line_break)
             }
-            Token::Word(_)
-            | Token::Str { .. }
-            | Token::Num { .. }
-            | Token::BigInt { .. }
-            | Token::Regex(..)
-            | Token::JSXName { .. }
-            | Token::JSXText { .. }
+            Token::Ident => self.word(word.unwrap_or(""), t.had_line_break),
+            Token::Null
+            | Token::True
+            | Token::False
+            | Token::Module
+            | Token::Abstract
+            | Token::Any
+            | Token::Assert
+            | Token::Async
+            | Token::Bigint
+            | Token::Boolean
+            | Token::Constructor
+            | Token::Declare
+            | Token::Enum
+            | Token::From
+            | Token::Get
+            | Token::Global
+            | Token::Interface
+            | Token::Intrinsic
+            | Token::Keyof
+            | Token::Namespace
+            | Token::Never
+            | Token::Number
+            | Token::Object
+            | Token::Out
+            | Token::Override
+            | Token::Package
+            | Token::Private
+            | Token::Protected
+            | Token::Public
+            | Token::Readonly
+            | Token::Require
+            | Token::Set
+            | Token::Static
+            | Token::String
+            | Token::Symbol
+            | Token::Type
+            | Token::Undefined
+            | Token::Unique
+            | Token::Unknown
+            | Token::Using
+            | Token::Accessor
+            | Token::Infer
+            | Token::Meta
+            | Token::Target
+            | Token::Str
+            | Token::Num
+            | Token::BigInt
+            | Token::Regex
+            | Token::JSXName
+            | Token::JSXText
             | Token::JSXTagStart
             | Token::JSXTagEnd
-            | Token::Shebang(_)
-            | Token::Error(_) => self.operand(),
+            | Token::LessSlash
+            | Token::Shebang
+            | Token::Error => self.operand(),
         }
     }
 
-    fn keyword(&mut self, kw: Keyword) {
+    /// `${` (a template substitution).
+    fn dollar_lbrace(&mut self) {
+        // A substitution inside a template: its value is one more element of
+        // the template (a flat list in swc), not an operand the previous
+        // substitution applies to.
+        if matches!(self.top_kind(), Some(FrameKind::Val { .. })) {
+            self.end_statement();
+        }
+        self.open(Token::DollarLBrace);
+    }
+
+    /// A template's opening or closing backquote.
+    fn backquote(&mut self) {
+        if matches!(self.innermost_level_kind(), Some(LevelKind::Template | LevelKind::TaggedTemplate)) {
+            self.close();
+        } else {
+            let kind = if self.expect_operand { LevelKind::Template } else { LevelKind::TaggedTemplate };
+            self.push(FrameKind::Level { kind, stmt_block: false, inner_max: 0 });
+            self.expect_operand = true;
+            self.prev = Prev::Other;
+        }
+    }
+
+    fn question(&mut self) {
+        self.binop(prec::COND, true, false);
+        self.prev = Prev::Question;
+    }
+
+    fn dot(&mut self, was_question: bool) {
+        if self.expect_operand && was_question {
+            // `?.`: the `?` just pushed was optional chaining.
+            if matches!(self.top_kind(), Some(FrameKind::Op { prec: prec::COND, .. })) {
+                self.pop();
+                self.expect_operand = false;
+            }
+        }
+        if !self.expect_operand {
+            self.postfix();
+        }
+        self.after_dot = true;
+        self.prev = Prev::Other;
+    }
+
+    /// An identifier-like word.
+    fn word(&mut self, text: &str, had_line_break: bool) {
+        let binary_word = matches!(text, "as" | "satisfies" | "is" | "implements" | "of" | "asserts");
+        if !self.expect_operand && !had_line_break && binary_word {
+            // `x as T` / `x satisfies T`: the Rúnar AST drops the
+            // assertion, so it must not count toward the estimate
+            // (a type-asserted chain the TS tier accepts would
+            // otherwise be refused); swc builds it by recursion, which
+            // the stack check bounds. It still binds like a relational
+            // operator, so a chain continues across it.
+            let wrapper = matches!(text, "as" | "satisfies");
+            self.binop(prec::RELATIONAL, false, wrapper);
+            self.prev = Prev::Other;
+        } else {
+            self.operand();
+        }
+    }
+
+    fn keyword(&mut self, kw: Token) {
         match kw {
-            Keyword::This | Keyword::Super => self.operand(),
-            Keyword::In | Keyword::InstanceOf | Keyword::Extends => {
+            Token::This | Token::Super => self.operand(),
+            Token::In | Token::InstanceOf | Token::Extends => {
                 self.binop(prec::RELATIONAL, false, false);
                 self.prev = Prev::Other;
             }
-            Keyword::Else => {
+            Token::Else => {
                 self.binop(prec::ELSE, true, false);
                 self.prev = Prev::StatementStart;
             }
@@ -564,10 +723,10 @@ impl Model {
                 }
                 self.expect_operand = true;
                 self.prev = match kw {
-                    Keyword::If | Keyword::While | Keyword::For | Keyword::Switch | Keyword::Catch | Keyword::With => {
+                    Token::If | Token::While | Token::For | Token::Switch | Token::Catch | Token::With => {
                         Prev::HeaderKeyword
                     }
-                    Keyword::Do | Keyword::Try | Keyword::Finally => Prev::StatementStart,
+                    Token::Do | Token::Try | Token::Finally => Prev::StatementStart,
                     _ => Prev::Other,
                 };
             }
@@ -575,21 +734,68 @@ impl Model {
     }
 }
 
-fn binop_prec(op: BinOpToken) -> (u8, bool) {
-    use BinOpToken::*;
+/// The source spelling of the contextual words [`Model::word`] tests for.
+fn tok_text(tok: Token) -> &'static str {
+    match tok {
+        Token::As => "as",
+        Token::Satisfies => "satisfies",
+        Token::Is => "is",
+        Token::Implements => "implements",
+        Token::Of => "of",
+        Token::Asserts => "asserts",
+        _ => "",
+    }
+}
+
+fn binop_prec(op: Token) -> (u8, bool) {
     match op {
-        EqEq | NotEq | EqEqEq | NotEqEq => (prec::EQUALITY, false),
-        Lt | LtEq | Gt | GtEq => (prec::RELATIONAL, false),
-        LShift | RShift | ZeroFillRShift => (prec::SHIFT, false),
-        Add | Sub => (prec::ADDITIVE, false),
-        Mul | Div | Mod => (prec::MULTIPLICATIVE, false),
-        BitOr => (prec::BIT_OR, false),
-        BitXor => (prec::BIT_XOR, false),
-        BitAnd => (prec::BIT_AND, false),
-        Exp => (prec::EXPONENT, true),
-        LogicalOr => (prec::OR, false),
-        LogicalAnd => (prec::AND, false),
-        NullishCoalescing => (prec::NULLISH, false),
+        Token::EqEq | Token::NotEq | Token::EqEqEq | Token::NotEqEq => (prec::EQUALITY, false),
+        Token::Lt | Token::LtEq | Token::Gt | Token::GtEq => (prec::RELATIONAL, false),
+        Token::LShift | Token::RShift | Token::ZeroFillRShift => (prec::SHIFT, false),
+        Token::Plus | Token::Minus => (prec::ADDITIVE, false),
+        Token::Asterisk | Token::Slash | Token::Percent => (prec::MULTIPLICATIVE, false),
+        Token::Pipe => (prec::BIT_OR, false),
+        Token::Caret => (prec::BIT_XOR, false),
+        Token::Ampersand => (prec::BIT_AND, false),
+        Token::Exp => (prec::EXPONENT, true),
+        Token::LogicalOr => (prec::OR, false),
+        Token::LogicalAnd => (prec::AND, false),
+        Token::NullishCoalescing => (prec::NULLISH, false),
+        _ => unreachable!("binop_prec: {op:?} is not a binary operator"),
+    }
+}
+
+/// How many fed tokens [`GuardedTokens`] can take back when the lexer
+/// re-reads from an earlier position (a regex after `/`, a template chunk
+/// after `}`, `>` out of `>>`). The parser re-reads at most the current token
+/// and the one it peeked at.
+const REWIND_DEPTH: usize = 8;
+
+/// The estimate as fed so far, plus the state before each of the last few
+/// tokens, so a re-read token replaces the one it was first read as.
+#[derive(Clone)]
+struct Fed {
+    model: Model,
+    /// (start of a fed token, the model before it), oldest first.
+    before: Vec<(BytePos, Model)>,
+}
+
+impl Fed {
+    fn feed(&mut self, t: &TokenAndSpan, word: Option<&str>) {
+        // A token at or before one already fed replaces it (and anything fed
+        // after it): the lexer has been reset and is reading that text again.
+        while let Some((lo, _)) = self.before.last() {
+            if *lo < t.span.lo {
+                break;
+            }
+            let (_, m) = self.before.pop().expect("checked above");
+            self.model = m;
+        }
+        if self.before.len() == REWIND_DEPTH {
+            self.before.remove(0);
+        }
+        self.before.push((t.span.lo, self.model.clone()));
+        self.model.feed(t, word);
     }
 }
 
@@ -599,55 +805,136 @@ fn binop_prec(op: BinOpToken) -> (u8, bool) {
 #[derive(Clone)]
 pub struct GuardedTokens<I: Tokens> {
     inner: I,
-    model: Model,
+    fed: Fed,
     tripped: Rc<Cell<bool>>,
+}
+
+/// A parser checkpoint: the lexer's, and the estimate at that point. The
+/// `tripped` flag is not part of it: once the input was cut, it stays cut.
+pub struct GuardedCheckpoint<I: Tokens> {
+    inner: I::Checkpoint,
+    fed: Fed,
 }
 
 impl<I: Tokens> GuardedTokens<I> {
     pub fn new(inner: I) -> Self {
-        GuardedTokens { inner, model: Model::new(), tripped: Rc::new(Cell::new(false)) }
+        GuardedTokens {
+            inner,
+            fed: Fed { model: Model::new(), before: Vec::new() },
+            tripped: Rc::new(Cell::new(false)),
+        }
     }
 
     /// Shared flag: true once the guard cut the input (the source is too
-    /// deep). Survives the parser's speculative clones.
+    /// deep). Survives the parser's speculative clones and rewinds.
     pub fn tripped_flag(&self) -> Rc<Cell<bool>> {
         self.tripped.clone()
     }
-}
 
-impl<I: Tokens> Iterator for GuardedTokens<I> {
-    type Item = TokenAndSpan;
+    /// End of input, at `at`.
+    fn eof(&mut self, at: BytePos) -> TokenAndSpan {
+        self.inner.set_token_value(None);
+        TokenAndSpan::new(Token::Eof, Span::new(at, at), true)
+    }
 
-    fn next(&mut self) -> Option<TokenAndSpan> {
+    /// Pass one token from the lexer through the guard.
+    fn guard(&mut self, read: impl FnOnce(&mut I) -> TokenAndSpan) -> TokenAndSpan {
+        let at = self.inner.end_pos();
         if self.tripped.get() {
-            return None;
+            return self.eof(at);
         }
         if stacker::remaining_stack().is_some_and(|r| r < PARSE_STACK_RED_ZONE) {
             self.tripped.set(true);
-            return None;
+            return self.eof(at);
         }
-        let t = self.inner.next()?;
-        self.model.feed(&t);
-        if self.model.estimate() > PRESCAN_LIMIT {
+        let t = read(&mut self.inner);
+        if t.token == Token::Eof {
+            return t;
+        }
+        let word = match (t.token, self.inner.get_token_value()) {
+            (Token::Ident, Some(TokenValue::Word(w))) => Some(w.as_ref()),
+            _ => None,
+        };
+        self.fed.feed(&t, word);
+        if self.fed.model.estimate() > PRESCAN_LIMIT {
             self.tripped.set(true);
-            return None;
+            return self.eof(t.span.lo);
         }
-        Some(t)
+        t
     }
 }
 
 impl<I: Tokens> Tokens for GuardedTokens<I> {
+    type Checkpoint = GuardedCheckpoint<I>;
+
+    fn checkpoint_save(&self) -> Self::Checkpoint {
+        GuardedCheckpoint { inner: self.inner.checkpoint_save(), fed: self.fed.clone() }
+    }
+    fn checkpoint_load(&mut self, checkpoint: Self::Checkpoint) {
+        self.inner.checkpoint_load(checkpoint.inner);
+        self.fed = checkpoint.fed;
+    }
+    fn try_load_lookahead(&mut self, checkpoint: Self::Checkpoint) -> bool {
+        let fed = checkpoint.fed;
+        if self.inner.try_load_lookahead(checkpoint.inner) {
+            self.fed = fed;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn first_token(&mut self) -> TokenAndSpan {
+        self.guard(|i| i.first_token())
+    }
+    fn next_token(&mut self) -> TokenAndSpan {
+        self.guard(|i| i.next_token())
+    }
+    fn rescan_type_gt(&mut self, span: Span) -> TokenAndSpan {
+        self.guard(|i| i.rescan_type_gt(span))
+    }
+    fn rescan_template_token(&mut self, start: BytePos, start_with_back_tick: bool) -> TokenAndSpan {
+        self.guard(|i| i.rescan_template_token(start, start_with_back_tick))
+    }
+    fn scan_jsx_token(&mut self) -> TokenAndSpan {
+        self.guard(|i| i.scan_jsx_token())
+    }
+    fn scan_jsx_open_el_terminal_token(&mut self) -> TokenAndSpan {
+        self.guard(|i| i.scan_jsx_open_el_terminal_token())
+    }
+    fn rescan_jsx_open_el_terminal_token(&mut self, reset: BytePos) -> TokenAndSpan {
+        self.guard(|i| i.rescan_jsx_open_el_terminal_token(reset))
+    }
+    fn rescan_jsx_token(&mut self, reset: BytePos) -> TokenAndSpan {
+        self.guard(|i| i.rescan_jsx_token(reset))
+    }
+    fn scan_jsx_identifier(&mut self, start: BytePos) -> TokenAndSpan {
+        self.guard(|i| i.scan_jsx_identifier(start))
+    }
+    fn scan_jsx_attribute_value(&mut self) -> TokenAndSpan {
+        self.guard(|i| i.scan_jsx_attribute_value())
+    }
+
     fn set_ctx(&mut self, ctx: Context) {
         self.inner.set_ctx(ctx)
     }
     fn ctx(&self) -> Context {
         self.inner.ctx()
     }
-    fn syntax(&self) -> Syntax {
+    fn ctx_mut(&mut self) -> &mut Context {
+        self.inner.ctx_mut()
+    }
+    fn syntax(&self) -> SyntaxFlags {
         self.inner.syntax()
     }
     fn target(&self) -> EsVersion {
         self.inner.target()
+    }
+    fn read_string(&self, span: Span) -> &str {
+        self.inner.read_string(span)
+    }
+    fn read_atom(&self, span: Span) -> Atom {
+        self.inner.read_atom(span)
     }
     fn start_pos(&self) -> BytePos {
         self.inner.start_pos()
@@ -658,19 +945,10 @@ impl<I: Tokens> Tokens for GuardedTokens<I> {
     fn set_next_regexp(&mut self, start: Option<BytePos>) {
         self.inner.set_next_regexp(start)
     }
-    fn token_context(&self) -> &TokenContexts {
-        self.inner.token_context()
-    }
-    fn token_context_mut(&mut self) -> &mut TokenContexts {
-        self.inner.token_context_mut()
-    }
-    fn set_token_context(&mut self, c: TokenContexts) {
-        self.inner.set_token_context(c)
-    }
-    fn add_error(&self, error: SwcError) {
+    fn add_error(&mut self, error: SwcError) {
         self.inner.add_error(error)
     }
-    fn add_module_mode_error(&self, error: SwcError) {
+    fn add_module_mode_error(&mut self, error: SwcError) {
         self.inner.add_module_mode_error(error)
     }
     fn end_pos(&self) -> BytePos {
@@ -678,6 +956,45 @@ impl<I: Tokens> Tokens for GuardedTokens<I> {
     }
     fn take_errors(&mut self) -> Vec<SwcError> {
         self.inner.take_errors()
+    }
+    fn has_errors(&self) -> bool {
+        self.inner.has_errors()
+    }
+    fn diagnostic_checkpoint_save(&self) -> (usize, usize) {
+        self.inner.diagnostic_checkpoint_save()
+    }
+    fn diagnostic_checkpoint_load(&mut self, checkpoint: (usize, usize)) {
+        self.inner.diagnostic_checkpoint_load(checkpoint)
+    }
+    fn take_script_module_errors(&mut self) -> Vec<SwcError> {
+        self.inner.take_script_module_errors()
+    }
+    fn set_defer_comments(&mut self, defer: bool) {
+        self.inner.set_defer_comments(defer)
+    }
+    fn swap_defer_comments(&mut self, defer: bool) -> Option<bool> {
+        self.inner.swap_defer_comments(defer)
+    }
+    fn finalize_comments(&mut self) {
+        self.inner.finalize_comments()
+    }
+    fn update_token_flags(&mut self, f: impl FnOnce(&mut TokenFlags)) {
+        self.inner.update_token_flags(f)
+    }
+    fn token_flags(&self) -> TokenFlags {
+        self.inner.token_flags()
+    }
+    fn clone_token_value(&self) -> Option<TokenValue> {
+        self.inner.clone_token_value()
+    }
+    fn take_token_value(&mut self) -> Option<TokenValue> {
+        self.inner.take_token_value()
+    }
+    fn get_token_value(&self) -> Option<&TokenValue> {
+        self.inner.get_token_value()
+    }
+    fn set_token_value(&mut self, token_value: Option<TokenValue>) {
+        self.inner.set_token_value(token_value)
     }
 }
 
@@ -1040,8 +1357,8 @@ impl Walk {
                 a.params.iter().any(|p| self.param_pat(p, level))
                     || a.return_type.as_ref().is_some_and(|t| self.ty(&t.type_ann, level))
                     || match &*a.body {
-                        swc::BlockStmtOrExpr::BlockStmt(b) => self.stmts(&b.stmts, level),
-                        swc::BlockStmtOrExpr::Expr(x) => self.expr(x, level),
+                        swc::ArrowFunctionBody::FunctionBody(b) => self.stmts(&b.stmts, level),
+                        swc::ArrowFunctionBody::Expr(x) => self.expr(x, level),
                     }
             }
             swc::Expr::Fn(f) => self.function(&f.function, level),
@@ -1052,12 +1369,13 @@ impl Walk {
                     swc::Prop::KeyValue(kv) => self.prop_name(&kv.key, level) || self.expr(&kv.value, level),
                     swc::Prop::Assign(a) => self.expr(&a.value, level),
                     swc::Prop::Getter(g) => {
-                        self.prop_name(&g.key, level) || g.body.as_ref().is_some_and(|b| self.stmts(&b.stmts, level))
+                        self.prop_name(&g.key, level)
+                            || g.function.body.as_ref().is_some_and(|b| self.stmts(&b.stmts, level))
                     }
                     swc::Prop::Setter(s) => {
                         self.prop_name(&s.key, level)
-                            || self.param_pat(&s.param, level)
-                            || s.body.as_ref().is_some_and(|b| self.stmts(&b.stmts, level))
+                            || s.function.params.iter().any(|p| self.param_pat(&p.pat, level))
+                            || s.function.body.as_ref().is_some_and(|b| self.stmts(&b.stmts, level))
                     }
                     swc::Prop::Method(m) => self.prop_name(&m.key, level) || self.function(&m.function, level),
                     swc::Prop::Shorthand(_) => false,
@@ -1199,7 +1517,7 @@ mod tests {
     use swc_common::sync::Lrc;
     use swc_common::{FileName, SourceMap};
     use swc_ecma_parser::lexer::Lexer;
-    use swc_ecma_parser::{StringInput, TsSyntax};
+    use swc_ecma_parser::{StringInput, Syntax, TsSyntax};
 
     /// The largest estimate the guard reaches over `source`, lexed standalone.
     ///
@@ -1212,12 +1530,16 @@ mod tests {
     /// multi-hundred-thousand-frame chain recurses once per frame and
     /// overflows the stack -- the very crash F-213 exists to prevent,
     /// reached inside the guard's own test helper. Stop at the same bound
-    /// [`GuardedTokens::next`] does, so this helper can never be the thing
+    /// [`GuardedTokens`] does, so this helper can never be the thing
     /// that overflows, whatever source it is handed.
+    ///
+    /// The standalone lexer reads the `}` closing a template substitution as
+    /// a brace; the parser has it re-read as the template chunk that follows,
+    /// and so does this helper.
     fn max_estimate(source: &str) -> u32 {
         let cm: Lrc<SourceMap> = Lrc::new(SourceMap::default());
         let fm = cm.new_source_file(Lrc::new(FileName::Custom("t.ts".into())), source.to_string());
-        let lexer = Lexer::new(
+        let mut lexer = Lexer::new(
             Syntax::Typescript(TsSyntax::default()),
             EsVersion::Es2022,
             StringInput::from(&*fm),
@@ -1225,8 +1547,26 @@ mod tests {
         );
         let mut model = Model::new();
         let mut max = 0;
-        for t in lexer {
-            model.feed(&t);
+        let mut braces: Vec<bool> = Vec::new();
+        loop {
+            let mut t = lexer.next_token();
+            match t.token {
+                Token::Eof => break,
+                Token::LBrace | Token::DollarLBrace => braces.push(false),
+                Token::TemplateHead => braces.push(true),
+                Token::RBrace if braces.pop() == Some(true) => {
+                    t = lexer.rescan_template_token(t.span.lo, false);
+                    if t.token == Token::TemplateMiddle {
+                        braces.push(true);
+                    }
+                }
+                _ => {}
+            }
+            let word = match (t.token, lexer.get_token_value()) {
+                (Token::Ident, Some(TokenValue::Word(w))) => Some(w.to_string()),
+                _ => None,
+            };
+            model.feed(&t, word.as_deref());
             let e = model.estimate();
             max = max.max(e);
             if e > PRESCAN_LIMIT {

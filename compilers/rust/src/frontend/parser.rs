@@ -16,6 +16,8 @@ use swc_ecma_ast::{
     TsEntityName, TsKeywordTypeKind, TsLit, TsParamPropParam, TsType, UnaryExpr as SwcUnaryExpr,
     UpdateExpr, UpdateOp, VarDecl, VarDeclKind, VarDeclOrExpr,
 };
+use swc_ecma_parser::input::Tokens;
+use swc_ecma_parser::unstable::{Token as SwcToken, TokenAndSpan};
 use swc_ecma_parser::{lexer::Lexer, Parser, StringInput, Syntax, TsSyntax};
 
 use super::ast::{
@@ -49,6 +51,44 @@ impl ParseResult {
     }
 }
 
+/// The tokens of a `.runar.ts` source, read with swc's lexer. On its own the
+/// lexer reads the `}` that ends a template substitution as a brace and the
+/// template text after it as code; the parser has it re-read that text as
+/// template text, and so does this, so that a digit or a `?.` in template
+/// text is not taken for code (swc_ecma_parser 0.149's lexer tracked template
+/// context itself). A `/` is always read as division, as that lexer read it
+/// here: the pre-scans have never told a regular expression apart.
+fn ts_tokens(fm: &Lrc<swc_common::SourceFile>) -> Vec<TokenAndSpan> {
+    let mut lexer = Lexer::new(
+        Syntax::Typescript(TsSyntax { tsx: false, decorators: false, ..Default::default() }),
+        EsVersion::Es2022,
+        StringInput::from(&**fm),
+        None,
+    );
+    let mut out: Vec<TokenAndSpan> = Vec::new();
+    // One entry per open `{` or template substitution (`true`).
+    let mut braces: Vec<bool> = Vec::new();
+    loop {
+        let mut t = lexer.next_token();
+        match t.token {
+            SwcToken::Eof => break,
+            SwcToken::LBrace | SwcToken::DollarLBrace => braces.push(false),
+            SwcToken::TemplateHead => braces.push(true),
+            SwcToken::RBrace => {
+                if braces.pop() == Some(true) {
+                    t = lexer.rescan_template_token(t.span.lo, false);
+                    if t.token == SwcToken::TemplateMiddle {
+                        braces.push(true);
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.push(t);
+    }
+    out
+}
+
 /// Parse a TypeScript source string and extract the Rúnar contract AST.
 /// F-026 (the TS reference's reportInvalidNumericLiterals): scan the source
 /// with swc's own lexer and validate every numeric literal token.
@@ -58,17 +98,10 @@ fn check_ts_numeric_literals(
     file: &str,
     errors: &mut Vec<Diagnostic>,
 ) {
-    use swc_ecma_parser::token::Token as SwcToken;
-    let lexer = Lexer::new(
-        Syntax::Typescript(TsSyntax { tsx: false, decorators: false, ..Default::default() }),
-        EsVersion::Es2022,
-        StringInput::from(&**fm),
-        None,
-    );
     let base = fm.start_pos.0;
     let bytes = source.as_bytes();
     let mut covered = 0usize;
-    for t in lexer {
+    for t in ts_tokens(fm) {
         let start = (t.span.lo.0 - base) as usize;
         if start < covered || start >= bytes.len() {
             continue;
@@ -76,8 +109,8 @@ fn check_ts_numeric_literals(
         // swc turns some malformed numbers (`0xG`, `10i64`) into an error
         // token rather than a number: treat any token that starts a number
         // (a digit not glued to an identifier) the same way.
-        let starts_number = matches!(t.token, SwcToken::Num { .. } | SwcToken::BigInt { .. })
-            || (matches!(t.token, SwcToken::Error(_))
+        let starts_number = matches!(t.token, SwcToken::Num | SwcToken::BigInt)
+            || (matches!(t.token, SwcToken::Error)
                 && bytes[start].is_ascii_digit()
                 && (start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_' || bytes[start - 1] == b'$')));
         if !starts_number {
@@ -108,16 +141,9 @@ fn check_ts_optional_chaining(
     file: &str,
     errors: &mut Vec<Diagnostic>,
 ) {
-    use swc_ecma_parser::token::Token as SwcToken;
-    let lexer = Lexer::new(
-        Syntax::Typescript(TsSyntax { tsx: false, decorators: false, ..Default::default() }),
-        EsVersion::Es2022,
-        StringInput::from(&**fm),
-        None,
-    );
     let base = fm.start_pos.0;
     let mut question: Option<(u32, u32)> = None;
-    for t in lexer {
+    for t in ts_tokens(fm) {
         if matches!(t.token, SwcToken::Dot) {
             if let Some((lo, hi)) = question {
                 if hi == t.span.lo.0 {
@@ -1678,7 +1704,7 @@ fn parse_expression(expr: &Expr, file: &str, errors: &mut Vec<Diagnostic>, cm: &
         Expr::Lit(Lit::Str(s)) => {
             // String literals are hex-encoded ByteString values
             Expression::ByteStringLiteral {
-                value: s.value.to_string(),
+                value: str_value(s),
                 source_location: Some(real_loc(cm, file, s.span.lo)),
             }
         }
@@ -2008,7 +2034,7 @@ fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> 
         };
         let key = match &kv.key {
             PropName::Ident(id) => id.sym.to_string(),
-            PropName::Str(s) => s.value.to_string(),
+            PropName::Str(s) => str_value(s),
             _ => continue,
         };
 
@@ -2016,7 +2042,7 @@ fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> 
             "body" => match kv.value.as_ref() {
                 Expr::Lit(Lit::Str(s)) => {
                     body_expr = Some(Expression::ByteStringLiteral {
-                        value: s.value.to_string(),
+                        value: str_value(s),
                         source_location: None,
                     });
                 }
@@ -2284,7 +2310,7 @@ fn encode_asm_push_literal(expr: &Expr, errors: &mut Vec<Diagnostic>) -> Option<
             // OP_TRUE = 0x51, OP_FALSE = 0x00 (alias of OP_0)
             Some(if b.value { "51".to_string() } else { "00".to_string() })
         }
-        Expr::Lit(Lit::Str(s)) => encode_asm_push_hex(&s.value, errors),
+        Expr::Lit(Lit::Str(s)) => encode_asm_push_hex(&str_value(s), errors),
         Expr::Tpl(tpl) if tpl.exprs.is_empty() && tpl.quasis.len() == 1 => {
             encode_asm_push_hex(&tpl.quasis[0].raw, errors)
         }
@@ -2299,6 +2325,52 @@ fn encode_asm_push_literal(expr: &Expr, errors: &mut Vec<Diagnostic>) -> Option<
             None
         }
     }
+}
+
+/// The value of a string literal. A literal that spells a UTF-16 surrogate
+/// with a `\u` escape (`"\uD800"`, `"\uD83D\uDE00"`) keeps the text between
+/// its quotes, escapes and all: the swc 0.149 lexer handed such a literal over
+/// that way, and the ByteString diagnostics echo it. Such a value is never
+/// valid hex either way.
+fn str_value(s: &swc::Str) -> String {
+    if let Some(raw) = s.raw.as_deref() {
+        if raw.len() >= 2 && has_surrogate_escape(raw) {
+            return raw[1..raw.len() - 1].to_string();
+        }
+    }
+    s.value.to_atom_lossy().to_string()
+}
+
+/// Whether string-literal source text contains a `\uXXXX` or `\u{X..}`
+/// escape whose code point is a UTF-16 surrogate (U+D800..=U+DFFF).
+fn has_surrogate_escape(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        if b.get(i + 1) != Some(&b'u') {
+            i += 2;
+            continue;
+        }
+        let (digits, next) = if b.get(i + 2) == Some(&b'{') {
+            let end = b[i + 3..].iter().position(|&c| c == b'}').map_or(b.len(), |e| i + 3 + e);
+            (&b[i + 3..end], end + 1)
+        } else {
+            let end = (i + 6).min(b.len());
+            (&b[i + 2..end], end)
+        };
+        let digits = std::str::from_utf8(digits).unwrap_or("");
+        if let Ok(cp) = u32::from_str_radix(digits, 16) {
+            if (0xD800..=0xDFFF).contains(&cp) {
+                return true;
+            }
+        }
+        i = next;
+    }
+    false
 }
 
 /// Encode a hex-string ByteString literal argument to push(...) into its
