@@ -572,7 +572,7 @@ private theorem applyPairRule_append_size (f : List StackOp → List StackOp)
                 · simp only [hM, ↓reduceIte, List.append_assoc]
                   rw [ih ys (by simp at hLen; omega)]
                 · simp only [hM, ↓reduceIte, List.cons_append]
-                  exact congrArg (a :: ·) (by simpa [List.cons_append] using ih (b :: ys) (by simp at hLen; omega))
+                  exact congrArg (a :: ·) (by simpa [List.cons_append] using ih (b :: ys) (by simp at hLen ⊢; omega))
   exact hAux pre.length pre (Nat.le_refl _)
 
 private theorem applyDropAfterPush_append_size (pre rest : List StackOp)
@@ -690,7 +690,7 @@ private theorem applyPushOpcode_append_size (f : List StackOp → List StackOp)
                     | bool _ | bytes _ => rw [hId]
                 | _ => rw [hId]
             | cons b ys =>
-                have hRec := ih (b :: ys) (by simp at hLen; omega)
+                have hRec := ih (b :: ys) (by simp at hLen ⊢; omega)
                 simp only [List.cons_append, hCons]
                 cases a with
                 | push pv =>
@@ -779,7 +779,7 @@ private theorem applyPushPushOp_append_size (f : List StackOp → List StackOp)
             | cons b xs2 =>
                 cases xs2 with
                 | nil =>
-                    have hRec := ih [b] (by simp at hLen; omega)
+                    have hRec := ih [b] (by simp at hLen ⊢; omega)
                     rw [hSing] at hRec
                     simp only [List.cons_append, List.nil_append, hCons, hPair]
                     cases a with
@@ -799,7 +799,7 @@ private theorem applyPushPushOp_append_size (f : List StackOp → List StackOp)
                 | cons c ys =>
                     have hRec1 : f (b :: c :: (ys ++ .opcode "OP_SIZE" :: rest)) =
                         f (b :: c :: ys) ++ .opcode "OP_SIZE" :: rest :=
-                      ih (b :: c :: ys) (by simp at hLen; omega)
+                      ih (b :: c :: ys) (by simp at hLen ⊢; omega)
                     simp only [List.cons_append, hCons]
                     cases a with
                     | push pa =>
@@ -885,7 +885,7 @@ private theorem applyZeroNumEqual_append_size (pre rest : List StackOp)
                 | nil =>
                     have hRec : applyZeroNumEqual (b :: .opcode "OP_SIZE" :: rest) =
                         b :: .opcode "OP_SIZE" :: rest := by
-                      have h1 := ih [b] (by simp at hLen; omega)
+                      have h1 := ih [b] (by simp at hLen ⊢; omega)
                       simpa [applyZeroNumEqual_sing] using h1
                     have hLHS : ([a, b] ++ .opcode "OP_SIZE" :: rest) = a :: b :: .opcode "OP_SIZE" :: rest := rfl
                     rw [hLHS]
@@ -1002,7 +1002,7 @@ private theorem applyChain4_append_size (f : List StackOp → List StackOp)
                     | nil => simpa [hPair] using hTri a b (.opcode "OP_SIZE")
                     | cons r0 rs1 =>
                         have hRec : f (b :: .opcode "OP_SIZE" :: r0 :: rs1) = b :: .opcode "OP_SIZE" :: r0 :: rs1 := by
-                          simpa [hSing] using ih [b] (by simp at hLen; omega)
+                          simpa [hSing] using ih [b] (by simp at hLen ⊢; omega)
                         simp only [List.cons_append, List.nil_append, hCons, hPair]
                         cases a with
                         | push pa => cases pa with
@@ -1015,7 +1015,7 @@ private theorem applyChain4_append_size (f : List StackOp → List StackOp)
                     cases xs3 with
                     | nil =>
                         have hRec : f (b :: c :: .opcode "OP_SIZE" :: rest) = b :: c :: .opcode "OP_SIZE" :: rest := by
-                          simpa [hPair] using ih [b, c] (by simp at hLen; omega)
+                          simpa [hPair] using ih [b, c] (by simp at hLen ⊢; omega)
                         simp only [List.cons_append, List.nil_append, hCons, hTri]
                         cases a with
                         | push pa =>
@@ -1037,7 +1037,7 @@ private theorem applyChain4_append_size (f : List StackOp → List StackOp)
                     | cons d ys =>
                         have hRec1 : f (b :: c :: d :: (ys ++ .opcode "OP_SIZE" :: rest)) =
                             f (b :: c :: d :: ys) ++ .opcode "OP_SIZE" :: rest :=
-                          ih (b :: c :: d :: ys) (by simp at hLen; omega)
+                          ih (b :: c :: d :: ys) (by simp at hLen ⊢; omega)
                         simp only [List.cons_append, hCons]
                         cases a with
                         | push pa =>
@@ -1104,7 +1104,7 @@ private theorem applyRot3Elim_append_size (pre rest : List StackOp)
                 cases xs2 with
                 | nil =>
                     have hRec : applyRot3Elim (b :: .opcode "OP_SIZE" :: rest) = b :: .opcode "OP_SIZE" :: rest := by
-                      simpa [applyRot3Elim_sing] using ih [b] (by simp at hLen; omega)
+                      simpa [applyRot3Elim_sing] using ih [b] (by simp at hLen ⊢; omega)
                     rw [applyRot3Elim_pair, List.cons_append, List.cons_append, List.nil_append,
                         applyRot3Elim_step3]
                     cases a with
@@ -1115,7 +1115,7 @@ private theorem applyRot3Elim_append_size (pre rest : List StackOp)
                 | cons c ys =>
                     have hRec1 : applyRot3Elim (b :: c :: (ys ++ .opcode "OP_SIZE" :: rest)) =
                         applyRot3Elim (b :: c :: ys) ++ .opcode "OP_SIZE" :: rest :=
-                      ih (b :: c :: ys) (by simp at hLen; omega)
+                      ih (b :: c :: ys) (by simp at hLen ⊢; omega)
                     simp only [List.cons_append]
                     rw [applyRot3Elim_step3, applyRot3Elim_step3]
                     cases a with
@@ -2243,8 +2243,8 @@ private theorem lowerValueP_call_verifyWOTSPlus
       rawSlots insideBranch arrayElems =
     (let (ops, sm') := Lower.lowerVerifyWotsPlusOpsLive sm bn mRef sRef pkRef idx lastUses outerProtected
      (ops, sm', localBindings)) := by
-  unfold Lower.lowerValueP
-  simp [Lower.isExtractor]
+  unfold Lower.lowerValueP Lower.isExtractor
+  simp [show "verifyWOTSPlus".startsWith "extract" = false by decide +kernel]
 
 /-- Static checker + O(1) prefix-op extractor for a single-public-method contract
 ending in `bnW = verifyWOTSPlus(mRef, sRef, pkRef); bnA = assert(bnW)` with
