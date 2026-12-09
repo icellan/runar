@@ -1300,11 +1300,13 @@ impl<'a> IfTask<'a> {
 
 /// `inline_method_call` as a resumable task (N-264): the arguments were bound
 /// when the task was built; the body lowers in the caller's context as a
-/// child task; then shadowed names are restored and the result renamed.
+/// child task; then the result is renamed and the caller's hidden names restored.
 struct InlineTask<'a> {
     binding_name: &'a str,
     method: &'a ANFMethod,
-    shadowed: Vec<(String, String)>,
+    /// X-0004 / X-0005: the names hidden from the helper and the suffix that
+    /// hid them (see `hide_caller_slots`).
+    hidden: (HashSet<String>, String),
     body_lowered: bool,
     /// The protected-ref set the helper body lowers under (None: unchanged),
     /// and the caller's own, restored after the body.
@@ -1335,7 +1337,7 @@ impl<'a> InlineTask<'a> {
         ctx.in_inlined_helper = self.prev_in_inlined_helper;
         ctx.declared_arm = self.prev_declared_arm.take();
         ctx.outer_protected_refs = self.prev_protected.take();
-        ctx.inline_method_call_tail(self.binding_name, self.method, &self.shadowed);
+        ctx.inline_method_call_tail(self.binding_name, self.method, &self.hidden);
         LowerStep::Done
     }
 }
@@ -1570,6 +1572,42 @@ struct LoweringContext {
 /// helper read it. N-264: an explicit work list over both the nesting and the
 /// call graph; a call cycle (`--ir` only) contributes nothing. Mirrors
 /// `helperOuterReads` in 05-stack-lower.ts.
+/// X-0004 / X-0005: every name an inlined private method can put a slot
+/// under: its parameters, the bindings of its body (temporaries included,
+/// through if arms and loop bodies) and its loops' iteration variables. Names
+/// of the methods IT calls are not included: each of those calls is inlined,
+/// and hidden from, on its own.
+fn inlined_helper_names(method: &ANFMethod) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |n: &str, names: &mut Vec<String>| {
+        if seen.insert(n.to_string()) {
+            names.push(n.to_string());
+        }
+    };
+    for p in &method.params {
+        add(&p.name, &mut names);
+    }
+    let mut work: Vec<&[ANFBinding]> = vec![&method.body];
+    while let Some(bs) = work.pop() {
+        for b in bs {
+            add(&b.name, &mut names);
+            match &b.value {
+                ANFValue::If { then, else_branch, .. } => {
+                    work.push(then);
+                    work.push(else_branch);
+                }
+                ANFValue::Loop { body, iter_var, .. } => {
+                    add(iter_var, &mut names);
+                    work.push(body);
+                }
+                _ => {}
+            }
+        }
+    }
+    names
+}
+
 fn helper_outer_reads(
     method: &ANFMethod,
     private_methods: &HashMap<String, ANFMethod>,
@@ -3451,12 +3489,6 @@ impl LoweringContext {
             panic!("{}", IR_OUTPUT_DELEGATION_ERROR);
         }
 
-        // Track shadowed names so we can restore them after the body runs.
-        // When a param name already exists on the stack, temporarily rename
-        // the existing entry to avoid duplicate names which break Set-based
-        // branch reconciliation in lower_if.
-        let mut shadowed: Vec<(String, String)> = Vec::new();
-
         // N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
         // checks its own -- checking in the lowerer rather than the typechecker also
         // covers the `--ir` input path, which never runs a typecheck.
@@ -3498,28 +3530,27 @@ impl LoweringContext {
             );
         }
 
-        // Bind call arguments to private method params.
+        // Bind call arguments to private method params. X-0004: each bound
+        // argument waits under a placeholder until every argument is on top,
+        // so a later argument that names a caller slot (`h(a, i)` with the
+        // caller's `i`) can never resolve to an earlier parameter of the same
+        // name.
         for (i, arg) in args.iter().enumerate() {
             if i < method.params.len() {
                 let consume = self.operand_consume(arg, args, binding_index, last_uses);
                 self.bring_to_top(arg, consume);
                 self.sm.pop();
 
-                let param_name = &method.params[i].name;
-
-                // If param_name already exists on the stack, shadow it by renaming
-                // the existing entry to prevent duplicate-name issues.
-                if self.sm.has(param_name) {
-                    let existing_depth = self.sm.find_depth(param_name).unwrap();
-                    let shadowed_name = format!("__shadowed_{}_{}", binding_index, param_name);
-                    self.sm.rename_at_depth(existing_depth, &shadowed_name);
-                    shadowed.push((param_name.clone(), shadowed_name));
-                }
-
-                // Rename to param name
-                self.sm.push(param_name);
+                self.sm.push(&format!("{}#@arg", method.params[i].name));
             }
         }
+        for i in 0..args.len() {
+            self.sm.rename_at_depth(args.len() - 1 - i, &method.params[i].name);
+        }
+
+        // X-0004 / X-0005: the caller's slots that carry one of the helper's
+        // own names are out of the helper's sight while its body is lowered.
+        let hidden = self.hide_caller_slots(method, args.len());
 
         // A caller-scope slot the helper reads and the caller reads again
         // after this call must survive the helper's body: protect it exactly
@@ -3537,7 +3568,7 @@ impl LoweringContext {
         LowerTask::Inline(InlineTask {
             binding_name,
             method,
-            shadowed,
+            hidden,
             body_lowered: false,
             protected,
             prev_protected,
@@ -3547,27 +3578,103 @@ impl LoweringContext {
     }
 
     /// The part of `inline_method_call` after the body is lowered (N-264).
-    fn inline_method_call_tail(&mut self, binding_name: &str, method: &ANFMethod, shadowed: &[(String, String)]) {
-        // Restore shadowed names so the caller's scope sees its original entries.
-        for (param_name, shadowed_name) in shadowed {
-            if self.sm.has(shadowed_name) {
-                let depth = self.sm.find_depth(shadowed_name).unwrap();
-                self.sm.rename_at_depth(depth, param_name);
+    fn inline_method_call_tail(
+        &mut self,
+        binding_name: &str,
+        method: &ANFMethod,
+        hidden: &(HashSet<String>, String),
+    ) {
+        let (hidden_names, suffix) = hidden;
+        // The last binding's result should be on top of the stack. It is
+        // identified here, by position, before any renaming below.
+        let result_on_top = !method.body.is_empty()
+            && self.sm.depth() > 0
+            && self.sm.peek_at_depth(0) == method.body[method.body.len() - 1].name;
+
+        // X-0004 / X-0005: what the helper left below its result under a name
+        // it hid from the caller (an unread parameter, an unread local) must
+        // not answer the caller's later read of that name once the caller's
+        // slots are back under their names. It is renamed to a name no source
+        // identifier can spell; the epilogue still removes it as before.
+        for d in (if result_on_top { 1 } else { 0 })..self.sm.depth() {
+            let n = self.sm.peek_at_depth(d).to_string();
+            if hidden_names.contains(&n) {
+                self.sm.rename_at_depth(d, &format!("{}#{}", n, method.name));
             }
         }
 
-        // The last binding's result should be on top of the stack.
-        // Rename it to the calling binding name.
-        if !method.body.is_empty() {
-            let last_binding_name = &method.body[method.body.len() - 1].name;
-            if self.sm.depth() > 0 {
-                let top_name = self.sm.peek_at_depth(0).to_string();
-                if top_name == *last_binding_name {
-                    self.sm.pop();
-                    self.sm.push(binding_name);
+        // Rename the result to the calling binding name.
+        if result_on_top {
+            self.sm.pop();
+            self.sm.push(binding_name);
+        }
+
+        // The caller's hidden slots get their names back.
+        for d in 0..self.sm.depth() {
+            let n = self.sm.peek_at_depth(d).to_string();
+            if let Some(orig) = n.strip_suffix(suffix.as_str()) {
+                let orig = orig.to_string();
+                self.sm.rename_at_depth(d, &orig);
+            }
+        }
+    }
+
+    /// X-0004 / X-0005: rename, for the duration of an inlined helper's body,
+    /// every CALLER slot whose name is also one of the helper's own names (its
+    /// parameters, its bindings including temporaries and arm-local ones, its
+    /// loops' iteration variables; see `inlined_helper_names`).
+    ///
+    /// Private helpers are inlined into the caller's stack, and slots are
+    /// found by name, shallowest first. While the two methods shared one
+    /// namespace, a name of the helper could resolve to, consume, or "rebind"
+    /// a caller slot: an arm-local `let i` of the helper was merged as a
+    /// rebind of the caller's `i` and consumed it (X-0005), and after the call
+    /// a helper slot left under its name (an unread parameter or local)
+    /// answered the caller's later read (X-0004). Hiding the caller's slot
+    /// removes the collision before the body is lowered instead of repairing
+    /// it afterwards. This replaces the old `__shadowed_` renaming, which only
+    /// covered the topmost caller slot named like a parameter.
+    ///
+    /// Exempt (still visible) unless the name is one of the helper's
+    /// parameters: a name the helper reads from its caller's scope
+    /// (`helper_reads`, e.g. `txPreimage`) and a contract property name, both
+    /// of which the body has to find on the caller's side. The `arg_count`
+    /// parameter slots on top are the helper's own and are never hidden.
+    ///
+    /// The hidden name is the original plus `#@<level>`, where level is one
+    /// more than the deepest level already on the stack, so a helper inlined
+    /// inside another helper (or inside one of its arms, whose stack is a
+    /// copy) can never confuse its hidden slots with the outer call's. Only
+    /// names change: no opcode is emitted. With no shared name nothing is
+    /// renamed.
+    fn hide_caller_slots(&mut self, method: &ANFMethod, arg_count: usize) -> (HashSet<String>, String) {
+        let helper_names: HashSet<String> = inlined_helper_names(method).into_iter().collect();
+        let params: HashSet<&str> = method.params.iter().map(|p| p.name.as_str()).collect();
+        let reads = self.helper_reads(method);
+        let mut level: u64 = 0;
+        for d in 0..self.sm.depth() {
+            let n = self.sm.peek_at_depth(d);
+            if let Some(i) = n.rfind("#@") {
+                if let Ok(k) = n[i + 2..].parse::<u64>() {
+                    level = level.max(k);
                 }
             }
         }
+        let suffix = format!("#@{}", level + 1);
+        let mut names = HashSet::new();
+        for d in arg_count..self.sm.depth() {
+            let n = self.sm.peek_at_depth(d).to_string();
+            if n.is_empty() || !helper_names.contains(&n) {
+                continue;
+            }
+            let exempt = reads.contains(&n) || self.properties.iter().any(|p| p.name == n);
+            if !params.contains(n.as_str()) && exempt {
+                continue;
+            }
+            self.sm.rename_at_depth(d, &format!("{}{}", n, suffix));
+            names.insert(n);
+        }
+        (names, suffix)
     }
 
 

@@ -484,20 +484,19 @@ const BindingsTask = struct {
     }
 };
 
-const ShadowedName = struct {
-    param_name: []const u8,
-    shadowed_name: []const u8,
-};
-
 /// `inlineMethodCall` as a resumable task (N-264). `destroy` runs what the
 /// recursive version's two `defer`s did, in the same order: restore the
 /// caller's last_uses / force_copy_bindings / copy_ref_aliases (once they were
-/// saved), then free the shadowed names.
+/// saved), then free the list of hidden names.
 const InlineTask = struct {
     ctx: *LowerCtx,
     bind_name: []const u8,
     method: types.ANFMethod,
-    shadowed: std.ArrayListUnmanaged(ShadowedName) = .empty,
+    /// X-0004 / X-0005: the names hidden from the helper and the suffix that
+    /// hid them (see `hideCallerSlots`). The suffix and every renamed slot
+    /// name are owned by `owned_push_data`.
+    hidden_names: std.ArrayListUnmanaged([]const u8) = .empty,
+    hidden_suffix: []const u8 = "",
     saved: ?struct {
         last_uses: std.StringHashMapUnmanaged(usize),
         force_copy_bindings: std.StringHashMapUnmanaged(void),
@@ -546,10 +545,7 @@ const InlineTask = struct {
             self.last_uses = saved.last_uses;
             self.copy_ref_aliases = saved.copy_ref_aliases;
         }
-        for (t.shadowed.items) |entry| {
-            self.allocator.free(entry.shadowed_name);
-        }
-        t.shadowed.deinit(self.allocator);
+        t.hidden_names.deinit(self.allocator);
         self.allocator.destroy(t);
     }
 };
@@ -2207,15 +2203,14 @@ const LowerCtx = struct {
     }
 
     /// `inlineMethodCall` up to its body (N-264): binds the arguments and
-    /// returns the task that lowers the body in THIS context, then restores
-    /// shadowed names and renames the result (`inlineMethodCallTail`).
+    /// returns the task that lowers the body in THIS context, then renames the
+    /// result and restores the caller's hidden names (`inlineMethodCallTail`).
     fn startInlineTask(self: *LowerCtx, bind_name: []const u8, method: types.ANFMethod, args: []const []const u8) LowerError!LowerTask {
         if (containsOutputIntrinsic(method.body)) return LowerError.IROutputDelegation;
 
         const t = try self.allocator.create(InlineTask);
         t.* = .{ .ctx = self, .bind_name = bind_name, .method = method };
         errdefer t.destroy();
-        const shadowed = &t.shadowed;
 
         // N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
         // checks its own -- checking in the lowerer rather than the typechecker also
@@ -2243,22 +2238,30 @@ const LowerCtx = struct {
         // tests.
         if (args.len > method.params.len) return LowerError.MethodCallArityMismatch;
 
+        // X-0004: each bound argument waits under a placeholder until every
+        // argument is on top, so a later argument that names a caller slot
+        // (`h(a, i)` with the caller's `i`) can never resolve to an earlier
+        // parameter of the same name. The placeholders are owned by
+        // `owned_push_data`.
         for (args, 0..) |arg, idx| {
             if (idx >= method.params.len) break;
             const param_name = method.params[idx].name;
             const consume = self.operandConsume(arg, args);
             try self.bringToTop(arg, consume);
             _ = self.stack.pop();
-
-            if (self.stack.findDepth(param_name)) |depth| {
-                const shadowed_name = try std.fmt.allocPrint(self.allocator, "__shadowed_{d}_{s}", .{ self.current_idx, param_name });
-                try shadowed.append(self.allocator, .{ .param_name = param_name, .shadowed_name = shadowed_name });
-                try self.stack.renameAtDepth(self.allocator, depth, shadowed_name);
-            }
-
-            try self.stack.push(self.allocator, param_name);
+            const placeholder = try std.fmt.allocPrint(self.allocator, "{s}#@arg", .{param_name});
+            try self.owned_push_data.append(self.allocator, placeholder);
+            try self.stack.push(self.allocator, placeholder);
             self.trackDepth();
         }
+        const bound = @min(args.len, method.params.len);
+        for (0..bound) |idx| {
+            try self.stack.renameAtDepth(self.allocator, bound - 1 - idx, method.params[idx].name);
+        }
+
+        // X-0004 / X-0005: the caller's slots that carry one of the helper's
+        // own names are out of the helper's sight while its body is lowered.
+        try self.hideCallerSlots(t, @min(args.len, method.params.len));
 
         // Match TS reference compiler: `inlineMethodCall` calls
         // `this.lowerBindings(method.body)`, which overwrites
@@ -2304,34 +2307,134 @@ const LowerCtx = struct {
 
     /// The part of `inlineMethodCall` after the body is lowered (N-264).
     fn inlineMethodCallTail(self: *LowerCtx, t: *InlineTask) LowerError!void {
-        const shadowed = &t.shadowed;
         const method = t.method;
         const bind_name = t.bind_name;
         const saved_force_copy_bindings = &t.saved.?.force_copy_bindings;
 
-        for (shadowed.items) |entry| {
-            if (self.stack.findDepth(entry.shadowed_name)) |depth| {
-                try self.stack.renameAtDepth(self.allocator, depth, entry.param_name);
+        // The last binding's result should be on top of the stack. It is
+        // identified here, by position, before any renaming below.
+        var result_on_top = false;
+        if (method.body.len > 0 and self.stack.depth() > 0) {
+            if (self.stack.peekAtDepth(0)) |top_name| {
+                result_on_top = std.mem.eql(u8, top_name, method.body[method.body.len - 1].name);
             }
         }
 
-        if (method.body.len > 0 and self.stack.depth() > 0) {
-            const last_binding = method.body[method.body.len - 1];
-            const last_binding_name = last_binding.name;
-            if (self.stack.peekAtDepth(0)) |top_name| {
-                if (std.mem.eql(u8, top_name, last_binding_name)) {
-                    try self.stack.renameAtDepth(self.allocator, 0, bind_name);
-                    const should_force_copy =
-                        self.isForceCopyBinding(last_binding_name) or
-                        switch (last_binding.value) {
-                            .call, .method_call => true,
-                            else => false,
-                        };
-                    if (should_force_copy) {
-                        try saved_force_copy_bindings.put(self.allocator, bind_name, {});
-                    }
+        // X-0004 / X-0005: what the helper left below its result under a name
+        // it hid from the caller (an unread parameter, an unread local) must
+        // not answer the caller's later read of that name once the caller's
+        // slots are back under their names. It is renamed to a name no source
+        // identifier can spell; the epilogue still removes it as before.
+        var d: usize = if (result_on_top) 1 else 0;
+        while (d < self.stack.depth()) : (d += 1) {
+            const n = self.stack.peekAtDepth(d) orelse continue;
+            for (t.hidden_names.items) |h| {
+                if (std.mem.eql(u8, n, h)) {
+                    const dead = try std.fmt.allocPrint(self.allocator, "{s}#{s}", .{ n, method.name });
+                    try self.owned_push_data.append(self.allocator, dead);
+                    try self.stack.renameAtDepth(self.allocator, d, dead);
+                    break;
                 }
             }
+        }
+
+        if (result_on_top) {
+            const last_binding = method.body[method.body.len - 1];
+            const last_binding_name = last_binding.name;
+            try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+            const should_force_copy =
+                self.isForceCopyBinding(last_binding_name) or
+                switch (last_binding.value) {
+                    .call, .method_call => true,
+                    else => false,
+                };
+            if (should_force_copy) {
+                try saved_force_copy_bindings.put(self.allocator, bind_name, {});
+            }
+        }
+
+        // The caller's hidden slots get their names back.
+        d = 0;
+        while (d < self.stack.depth()) : (d += 1) {
+            const n = self.stack.peekAtDepth(d) orelse continue;
+            if (t.hidden_suffix.len > 0 and std.mem.endsWith(u8, n, t.hidden_suffix)) {
+                try self.stack.renameAtDepth(self.allocator, d, n[0 .. n.len - t.hidden_suffix.len]);
+            }
+        }
+    }
+
+    /// X-0004 / X-0005: rename, for the duration of an inlined helper's body,
+    /// every CALLER slot whose name is also one of the helper's own names (its
+    /// parameters, its bindings including temporaries and arm-local ones, its
+    /// loops' iteration variables; see `inlinedHelperNames`).
+    ///
+    /// Private helpers are inlined into the caller's stack, and slots are
+    /// found by name, shallowest first. While the two methods shared one
+    /// namespace, a name of the helper could resolve to, consume, or "rebind"
+    /// a caller slot: an arm-local `let i` of the helper was merged as a
+    /// rebind of the caller's `i` and consumed it (X-0005), and after the call
+    /// a helper slot left under its name (an unread parameter or local)
+    /// answered the caller's later read (X-0004). Hiding the caller's slot
+    /// removes the collision before the body is lowered instead of repairing
+    /// it afterwards. This replaces the old `__shadowed_` renaming, which only
+    /// covered the topmost caller slot named like a parameter.
+    ///
+    /// Exempt (still visible) unless the name is one of the helper's
+    /// parameters: a name the helper reads from its caller's scope
+    /// (`helperReads`, e.g. `txPreimage`) and a contract property name, both
+    /// of which the body has to find on the caller's side. The `arg_count`
+    /// parameter slots on top are the helper's own and are never hidden.
+    ///
+    /// The hidden name is the original plus `#@<level>`, where level is one
+    /// more than the deepest level already on the stack, so a helper inlined
+    /// inside another helper (or inside one of its arms, whose stack is a
+    /// copy) can never confuse its hidden slots with the outer call's. Only
+    /// names change: no opcode is emitted. With no shared name nothing is
+    /// renamed. The new names are owned by `owned_push_data`.
+    fn hideCallerSlots(self: *LowerCtx, t: *InlineTask, arg_count: usize) LowerError!void {
+        const method = t.method;
+        var helper_names: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer helper_names.deinit(self.allocator);
+        try inlinedHelperNames(self.allocator, method, &helper_names);
+        const reads = try self.helperReads(method);
+
+        var level: u64 = 0;
+        var d: usize = 0;
+        while (d < self.stack.depth()) : (d += 1) {
+            const n = self.stack.peekAtDepth(d) orelse continue;
+            const i = std.mem.lastIndexOf(u8, n, "#@") orelse continue;
+            const k = std.fmt.parseInt(u64, n[i + 2 ..], 10) catch continue;
+            if (k > level) level = k;
+        }
+        const suffix = try std.fmt.allocPrint(self.allocator, "#@{d}", .{level + 1});
+        try self.owned_push_data.append(self.allocator, suffix);
+        t.hidden_suffix = suffix;
+
+        d = arg_count;
+        while (d < self.stack.depth()) : (d += 1) {
+            const n = self.stack.peekAtDepth(d) orelse continue;
+            var is_helper_name = false;
+            for (helper_names.items) |h| {
+                if (std.mem.eql(u8, h, n)) is_helper_name = true;
+            }
+            if (!is_helper_name) continue;
+            var is_param = false;
+            for (method.params) |p| {
+                if (std.mem.eql(u8, p.name, n)) is_param = true;
+            }
+            var exempt = reads.contains(n);
+            for (self.program.properties) |prop| {
+                if (std.mem.eql(u8, prop.name, n)) exempt = true;
+            }
+            if (!is_param and exempt) continue;
+            const hidden = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ n, suffix });
+            try self.owned_push_data.append(self.allocator, hidden);
+            var known = false;
+            for (t.hidden_names.items) |h| {
+                if (std.mem.eql(u8, h, n)) known = true;
+            }
+            if (!known) try t.hidden_names.append(self.allocator, n);
+            try self.stack.renameAtDepth(self.allocator, d, hidden);
         }
     }
 
@@ -8295,6 +8398,51 @@ fn recordConsumableStateProps(
 /// helper read it. N-264: an explicit work list over both the nesting and the
 /// call graph; a call cycle (`--ir` only) contributes nothing. Mirrors
 /// helperOuterReads in 05-stack-lower.ts. The result is owned by `memo`.
+/// X-0004 / X-0005: every name an inlined private method can put a slot
+/// under: its parameters, the bindings of its body (temporaries included,
+/// through if arms and loop bodies) and its loops' iteration variables. Names
+/// of the methods IT calls are not included: each of those calls is inlined,
+/// and hidden from, on its own. The names are borrowed from the ANF.
+fn inlinedHelperNames(
+    allocator: Allocator,
+    method: types.ANFMethod,
+    out: *std.ArrayListUnmanaged([]const u8),
+) Allocator.Error!void {
+    var seen: NameSet = .empty;
+    defer seen.deinit(allocator);
+    for (method.params) |p| {
+        if (!seen.contains(p.name)) {
+            try seen.put(allocator, p.name, {});
+            try out.append(allocator, p.name);
+        }
+    }
+    var work: std.ArrayListUnmanaged([]const types.ANFBinding) = .empty;
+    defer work.deinit(allocator);
+    try work.append(allocator, method.body);
+    while (work.pop()) |bs| {
+        for (bs) |b| {
+            if (!seen.contains(b.name)) {
+                try seen.put(allocator, b.name, {});
+                try out.append(allocator, b.name);
+            }
+            switch (b.value) {
+                .@"if" => |ie| {
+                    try work.append(allocator, ie.then);
+                    try work.append(allocator, ie.@"else");
+                },
+                .loop => |lp| {
+                    if (!seen.contains(lp.iter_var)) {
+                        try seen.put(allocator, lp.iter_var, {});
+                        try out.append(allocator, lp.iter_var);
+                    }
+                    try work.append(allocator, lp.body);
+                },
+                else => {},
+            }
+        }
+    }
+}
+
 fn helperOuterReads(
     allocator: Allocator,
     program: types.ANFProgram,

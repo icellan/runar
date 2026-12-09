@@ -721,6 +721,30 @@ function helperOuterReads(
 }
 
 /**
+ * X-0004 / X-0005: every name an inlined private method can put a slot under:
+ * its parameters, the bindings of its body (temporaries included, through if
+ * arms and loop bodies) and its loops' iteration variables. Names of the
+ * methods IT calls are not included: each of those calls is inlined, and
+ * hidden from, on its own.
+ */
+function inlinedHelperNames(method: ANFMethod): string[] {
+  const names = new Set<string>(method.params.map((p) => p.name));
+  const work: ANFBinding[][] = [method.body];
+  while (work.length > 0) {
+    for (const b of work.pop()!) {
+      names.add(b.name);
+      const v = b.value;
+      if (v.kind === 'if') work.push(v.then, v.else);
+      else if (v.kind === 'loop') {
+        names.add(v.iterVar);
+        work.push(v.body);
+      }
+    }
+  }
+  return [...names];
+}
+
+/**
  * {@link helperOuterReads} memo, shared by every lowering context of one
  * contract: branch-arm contexts share the contract's `privateMethods` map, so
  * it keys the memo (a per-context memo recomputed the chain in every arm).
@@ -2810,12 +2834,6 @@ class LoweringContext {
   ): LowerTask {
     if (containsOutputIntrinsic(method.body)) throw new Error(IR_OUTPUT_DELEGATION_ERROR);
 
-    // Track shadowed names so we can restore them after the body runs.
-    // When a param name already exists on the stack, temporarily rename
-    // the existing entry to avoid duplicate names which break Set-based
-    // branch reconciliation in lowerIf.
-    const shadowed: { paramName: string; shadowedName: string; depth: number }[] = [];
-
     // N-111: arity is checked HERE, for the same reason `lowerCheckMultiSig`
     // checks its own — "checking in the lowerer rather than the typechecker
     // also covers the `--ir` input path, which never runs a typecheck".
@@ -2853,27 +2871,26 @@ class LoweringContext {
       );
     }
 
-    // Bind call arguments to private method params.
+    // Bind call arguments to private method params. X-0004: each bound
+    // argument waits under a placeholder until every argument is on top, so
+    // a later argument that names a caller slot (`h(a, i)` with the caller's
+    // `i`) can never resolve to an earlier parameter of the same name.
     for (let i = 0; i < args.length; i++) {
       if (i < method.params.length) {
         const arg = args[i]!;
-        const paramName = method.params[i]!.name;
         const consume = this.operandConsume(arg, args, bindingIndex, lastUses);
         this.bringToTop(arg, consume);
         this.stackMap.pop();
-
-        // If paramName already exists on the stack, temporarily rename
-        // the existing entry to prevent duplicate-name issues.
-        if (this.stackMap.has(paramName)) {
-          const existingDepth = this.stackMap.findDepth(paramName);
-          const shadowedName = `__shadowed_${bindingIndex}_${paramName}`;
-          this.stackMap.renameAtDepth(existingDepth, shadowedName);
-          shadowed.push({ paramName, shadowedName, depth: existingDepth });
-        }
-
-        this.stackMap.push(paramName);
+        this.stackMap.push(`${method.params[i]!.name}#@arg`);
       }
     }
+    for (let i = 0; i < args.length; i++) {
+      this.stackMap.renameAtDepth(args.length - 1 - i, method.params[i]!.name);
+    }
+
+    // X-0004 / X-0005: the caller's slots that carry one of the helper's own
+    // names are out of the helper's sight while its body is lowered.
+    const hidden = this.hideCallerSlots(method, args.length);
 
     // A caller-scope slot the helper reads and the caller reads again after
     // this call must survive the helper's body: protect it exactly as lowerIf
@@ -2896,22 +2913,83 @@ class LoweringContext {
     this.declaredArm = prevDeclaredArm;
     this.outerProtectedRefs = prevProtected;
 
-    // Restore shadowed names so the caller's scope sees its original entries.
-    for (const { paramName, shadowedName } of shadowed) {
-      if (this.stackMap.has(shadowedName)) {
-        const depth = this.stackMap.findDepth(shadowedName);
-        this.stackMap.renameAtDepth(depth, paramName);
-      }
+    // Method return value is the last binding result, on top. It is
+    // identified here, by position, before any renaming below.
+    const resultOnTop = method.body.length > 0 && this.stackMap.depth > 0 &&
+      this.stackMap.peekAtDepth(0) === method.body[method.body.length - 1]!.name;
+
+    // X-0004 / X-0005: what the helper left below its result under a name it
+    // hid from the caller (an unread parameter, an unread local) must not
+    // answer the caller's later read of that name once the caller's slots
+    // are back under their names. It is renamed to a name no source
+    // identifier can spell; the epilogue still removes it as before.
+    for (let d = resultOnTop ? 1 : 0; d < this.stackMap.depth; d++) {
+      const n = this.stackMap.peekAtDepth(d);
+      if (n !== null && hidden.names.has(n)) this.stackMap.renameAtDepth(d, `${n}#${method.name}`);
     }
 
-    // Method return value is the last binding result.
-    if (method.body.length > 0) {
-      const lastBindingName = method.body[method.body.length - 1]!.name;
-      if (this.stackMap.depth > 0 && this.stackMap.peekAtDepth(0) === lastBindingName) {
-        this.stackMap.pop();
-        this.stackMap.push(bindingName);
+    if (resultOnTop) {
+      this.stackMap.pop();
+      this.stackMap.push(bindingName);
+    }
+
+    // The caller's hidden slots get their names back.
+    for (let d = 0; d < this.stackMap.depth; d++) {
+      const n = this.stackMap.peekAtDepth(d);
+      if (n !== null && n.endsWith(hidden.suffix)) {
+        this.stackMap.renameAtDepth(d, n.slice(0, n.length - hidden.suffix.length));
       }
     }
+  }
+
+  /**
+   * X-0004 / X-0005: rename, for the duration of an inlined helper's body,
+   * every CALLER slot whose name is also one of the helper's own names (its
+   * parameters, its bindings including temporaries and arm-local ones, its
+   * loops' iteration variables; see {@link inlinedHelperNames}).
+   *
+   * Private helpers are inlined into the caller's stack, and slots are found
+   * by name, shallowest first. While the two methods shared one namespace, a
+   * name of the helper could resolve to, consume, or "rebind" a caller slot:
+   * an arm-local `let i` of the helper was merged as a rebind of the caller's
+   * `i` and consumed it (X-0005), and after the call a helper slot left under
+   * its name (an unread parameter or local) answered the caller's later read
+   * (X-0004). Hiding the caller's slot removes the collision before the body
+   * is lowered instead of repairing it afterwards. This replaces the old
+   * `__shadowed_` renaming, which only covered the topmost caller slot named
+   * like a parameter.
+   *
+   * Exempt (still visible) unless the name is one of the helper's parameters:
+   * a name the helper reads from its caller's scope (`helperReads`, e.g.
+   * `txPreimage`) and a contract property name, both of which the body has
+   * to find on the caller's side. The `argCount` parameter slots on top are
+   * the helper's own and are never hidden.
+   *
+   * The hidden name is the original plus `#@<level>`, where level is one
+   * more than the deepest level already on the stack, so a helper inlined
+   * inside another helper (or inside one of its arms, whose stack is a copy)
+   * can never confuse its hidden slots with the outer call's. Only names
+   * change: no opcode is emitted. With no shared name nothing is renamed.
+   */
+  private hideCallerSlots(method: ANFMethod, argCount: number): { names: Set<string>; suffix: string } {
+    const helperNames = new Set(inlinedHelperNames(method));
+    const params = new Set(method.params.map((p) => p.name));
+    const exempt = new Set([...this.helperReads(method), ...this._properties.map((p) => p.name)]);
+    let level = 0;
+    for (let d = 0; d < this.stackMap.depth; d++) {
+      const m = /#@(\d+)$/.exec(this.stackMap.peekAtDepth(d) ?? '');
+      if (m) level = Math.max(level, Number(m[1]));
+    }
+    const suffix = `#@${level + 1}`;
+    const names = new Set<string>();
+    for (let d = argCount; d < this.stackMap.depth; d++) {
+      const n = this.stackMap.peekAtDepth(d);
+      if (n === null || !helperNames.has(n)) continue;
+      if (!params.has(n) && exempt.has(n)) continue;
+      this.stackMap.renameAtDepth(d, n + suffix);
+      names.add(n);
+    }
+    return { names, suffix };
   }
 
   /** Physically remove the stack slot `depth` places below the top. */

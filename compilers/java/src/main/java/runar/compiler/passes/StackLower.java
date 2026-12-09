@@ -624,6 +624,37 @@ public final class StackLower {
      * both the nesting and the call graph; a call cycle ({@code --ir} only)
      * contributes nothing. Mirrors helperOuterReads in 05-stack-lower.ts.
      */
+    /**
+     * X-0004 / X-0005: every name an inlined private method can put a slot
+     * under: its parameters, the bindings of its body (temporaries included,
+     * through if arms and loop bodies) and its loops' iteration variables.
+     * Names of the methods IT calls are not included: each of those calls is
+     * inlined, and hidden from, on its own. Mirrors {@code inlinedHelperNames}
+     * in 05-stack-lower.ts.
+     */
+    static List<String> inlinedHelperNames(AnfMethod method) {
+        Set<String> names = new java.util.LinkedHashSet<>();
+        if (method.params() != null) {
+            for (var p : method.params()) names.add(p.name());
+        }
+        java.util.ArrayDeque<List<AnfBinding>> work = new java.util.ArrayDeque<>();
+        if (method.body() != null) work.push(method.body());
+        while (!work.isEmpty()) {
+            for (AnfBinding b : work.pop()) {
+                if (b.name() != null) names.add(b.name());
+                AnfValue v = b.value();
+                if (v instanceof If iff) {
+                    if (iff.thenBranch() != null) work.push(iff.thenBranch());
+                    if (iff.elseBranch() != null) work.push(iff.elseBranch());
+                } else if (v instanceof Loop lp) {
+                    if (lp.iterVar() != null) names.add(lp.iterVar());
+                    if (lp.body() != null) work.push(lp.body());
+                }
+            }
+        }
+        return new ArrayList<>(names);
+    }
+
     static Set<String> helperOuterReads(AnfMethod method, Map<String, AnfMethod> privateMethods,
                                         Set<String> propertyNames, Map<String, Set<String>> memo) {
         final class Frame {
@@ -3597,7 +3628,8 @@ public final class StackLower {
         /**
          * {@code inlineMethodCall} as a resumable {@link LowerTask} (N-264): binds
          * the arguments, lowers the private method's body in THIS context as a
-         * child task, then restores shadowed names and renames the result.
+         * child task, then renames the result and restores the caller's
+         * hidden names.
          */
         final class InlineTask implements LowerTask {
             private final String bindingName;
@@ -3605,7 +3637,9 @@ public final class StackLower {
             private final List<String> args;
             private final int idx;
             private final Map<String, Integer> lastUses;
-            private final List<Map<String, String>> shadowed = new ArrayList<>();
+            /** X-0004 / X-0005: the names hidden from the helper (see hideCallerSlots). */
+            private final Set<String> hiddenNames = new java.util.HashSet<>();
+            private String hiddenSuffix = "";
             private boolean bodyLowered;
             private Set<String> prevProtected;
             private DeclaredArm prevDeclaredArm;
@@ -3624,7 +3658,11 @@ public final class StackLower {
             public LowerTask step() {
                 if (!bodyLowered) {
                     bodyLowered = true;
-                    inlineMethodCallHead(bindingName, m, args, idx, lastUses, shadowed);
+                    inlineMethodCallHead(bindingName, m, args, idx, lastUses);
+                    // X-0004 / X-0005: the caller's slots that carry one of the
+                    // helper's own names are out of the helper's sight while
+                    // its body is lowered.
+                    hiddenSuffix = hideCallerSlots(m, args.size(), hiddenNames);
                     // A caller-scope slot the helper reads and the caller reads
                     // again after this call must survive the helper's body:
                     // protect it exactly as lowerIf protects a parent-scope ref
@@ -3650,14 +3688,13 @@ public final class StackLower {
                 inInlinedHelper = prevInInlinedHelper;
                 declaredArm = prevDeclaredArm;
                 outerProtectedRefs = prevProtected;
-                inlineMethodCallTail(bindingName, m, shadowed);
+                inlineMethodCallTail(bindingName, m, hiddenNames, hiddenSuffix);
                 return null;
             }
         }
 
         void inlineMethodCallHead(String bindingName, AnfMethod m, List<String> args,
-                                  int idx, Map<String, Integer> lastUses,
-                                  List<Map<String, String>> shadowed) {
+                                  int idx, Map<String, Integer> lastUses) {
 
             // N-055: see IR_OUTPUT_DELEGATION_ERROR.
             if (containsOutputIntrinsic(m.body())) {
@@ -3697,44 +3734,117 @@ public final class StackLower {
                     + " them unconsumed on the stack silently changes the emitted script");
             }
 
+            // X-0004: each bound argument waits under a placeholder until every
+            // argument is on top, so a later argument that names a caller slot
+            // (`h(a, i)` with the caller's `i`) can never resolve to an earlier
+            // parameter of the same name.
             for (int i = 0; i < args.size() && i < m.params().size(); i++) {
                 String paramName = m.params().get(i).name();
                 String arg = args.get(i);
                 bringToTop(arg, operandConsume(arg, args, idx, lastUses));
                 sm.pop();
-
-                if (sm.has(paramName)) {
-                    int existingDepth = sm.findDepth(paramName);
-                    String shadowName = "__shadowed_" + idx + "_" + paramName;
-                    sm.renameAtDepth(existingDepth, shadowName);
-                    Map<String, String> entry = new HashMap<>();
-                    entry.put("paramName", paramName);
-                    entry.put("shadowName", shadowName);
-                    shadowed.add(entry);
-                }
-                sm.push(paramName);
+                sm.push(paramName + "#@arg");
+            }
+            for (int i = 0; i < args.size() && i < m.params().size(); i++) {
+                sm.renameAtDepth(Math.min(args.size(), m.params().size()) - 1 - i, m.params().get(i).name());
             }
 
         }
 
         void inlineMethodCallTail(String bindingName, AnfMethod m,
-                                  List<Map<String, String>> shadowed) {
-            for (Map<String, String> e : shadowed) {
-                String sn = e.get("shadowName");
-                String pn = e.get("paramName");
-                if (sm.has(sn)) {
-                    int d = sm.findDepth(sn);
-                    sm.renameAtDepth(d, pn);
-                }
+                                  Set<String> hiddenNames, String hiddenSuffix) {
+            // The last binding's result should be on top of the stack. It is
+            // identified here, by position, before any renaming below.
+            boolean resultOnTop = !m.body().isEmpty() && sm.depth() > 0
+                && m.body().get(m.body().size() - 1).name().equals(sm.peekAtDepth(0));
+
+            // X-0004 / X-0005: what the helper left below its result under a
+            // name it hid from the caller (an unread parameter, an unread
+            // local) must not answer the caller's later read of that name once
+            // the caller's slots are back under their names. It is renamed to
+            // a name no source identifier can spell; the epilogue still
+            // removes it as before.
+            for (int d = resultOnTop ? 1 : 0; d < sm.depth(); d++) {
+                String n = sm.peekAtDepth(d);
+                if (n != null && hiddenNames.contains(n)) sm.renameAtDepth(d, n + "#" + m.name());
             }
 
-            if (!m.body().isEmpty()) {
-                String lastName = m.body().get(m.body().size() - 1).name();
-                if (sm.depth() > 0 && lastName.equals(sm.peekAtDepth(0))) {
-                    sm.pop();
-                    sm.push(bindingName);
+            // Rename the result to the calling binding name.
+            if (resultOnTop) {
+                sm.pop();
+                sm.push(bindingName);
+            }
+
+            // The caller's hidden slots get their names back.
+            for (int d = 0; d < sm.depth(); d++) {
+                String n = sm.peekAtDepth(d);
+                if (n != null && n.endsWith(hiddenSuffix)) {
+                    sm.renameAtDepth(d, n.substring(0, n.length() - hiddenSuffix.length()));
                 }
             }
+        }
+
+        /**
+         * X-0004 / X-0005: rename, for the duration of an inlined helper's
+         * body, every CALLER slot whose name is also one of the helper's own
+         * names (its parameters, its bindings including temporaries and
+         * arm-local ones, its loops' iteration variables; see
+         * {@link #inlinedHelperNames}). Fills {@code names} with the names
+         * hidden and returns the suffix that hid them.
+         *
+         * <p>Private helpers are inlined into the caller's stack, and slots
+         * are found by name, shallowest first. While the two methods shared
+         * one namespace, a name of the helper could resolve to, consume, or
+         * "rebind" a caller slot: an arm-local {@code let i} of the helper was
+         * merged as a rebind of the caller's {@code i} and consumed it
+         * (X-0005), and after the call a helper slot left under its name (an
+         * unread parameter or local) answered the caller's later read
+         * (X-0004). Hiding the caller's slot removes the collision before the
+         * body is lowered instead of repairing it afterwards. This replaces
+         * the old {@code __shadowed_} renaming, which only covered the topmost
+         * caller slot named like a parameter.
+         *
+         * <p>Exempt (still visible) unless the name is one of the helper's
+         * parameters: a name the helper reads from its caller's scope
+         * ({@code helperReads}, e.g. {@code txPreimage}) and a contract
+         * property name, both of which the body has to find on the caller's
+         * side. The {@code argCount} parameter slots on top are the helper's
+         * own and are never hidden.
+         *
+         * <p>The hidden name is the original plus {@code #@<level>}, where
+         * level is one more than the deepest level already on the stack, so a
+         * helper inlined inside another helper (or inside one of its arms,
+         * whose stack is a copy) can never confuse its hidden slots with the
+         * outer call's. Only names change: no opcode is emitted. With no
+         * shared name nothing is renamed. Mirrors {@code hideCallerSlots} in
+         * 05-stack-lower.ts.
+         */
+        String hideCallerSlots(AnfMethod m, int argCount, Set<String> names) {
+            Set<String> helperNames = new java.util.HashSet<>(inlinedHelperNames(m));
+            Set<String> params = new java.util.HashSet<>();
+            if (m.params() != null) for (var p : m.params()) params.add(p.name());
+            Set<String> exempt = new java.util.HashSet<>(helperReads(m));
+            if (properties != null) for (AnfProperty p : properties) exempt.add(p.name());
+            long level = 0;
+            for (int d = 0; d < sm.depth(); d++) {
+                String n = sm.peekAtDepth(d);
+                if (n == null) continue;
+                int i = n.lastIndexOf("#@");
+                if (i < 0) continue;
+                String digits = n.substring(i + 2);
+                if (!digits.isEmpty() && digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                    level = Math.max(level, Long.parseLong(digits));
+                }
+            }
+            String suffix = "#@" + (level + 1);
+            for (int d = argCount; d < sm.depth(); d++) {
+                String n = sm.peekAtDepth(d);
+                if (n == null || !helperNames.contains(n)) continue;
+                if (!params.contains(n) && exempt.contains(n)) continue;
+                sm.renameAtDepth(d, n + suffix);
+                names.add(n);
+            }
+            return suffix;
         }
 
         // ---------------- if ----------------

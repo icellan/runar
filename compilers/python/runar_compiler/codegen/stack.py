@@ -627,6 +627,31 @@ class StackMap:
 # Use analysis -- determine last-use sites for each variable
 # ---------------------------------------------------------------------------
 
+def inlined_helper_names(method: ANFMethod) -> list[str]:
+    """X-0004 / X-0005: every name an inlined private method can put a slot
+    under: its parameters, the bindings of its body (temporaries included,
+    through if arms and loop bodies) and its loops' iteration variables. Names
+    of the methods IT calls are not included: each of those calls is inlined,
+    and hidden from, on its own. Mirrors ``inlinedHelperNames`` in
+    05-stack-lower.ts.
+    """
+    names: dict[str, None] = {}
+    for p in method.params:
+        names[p.name] = None
+    work: list[list] = [method.body or []]
+    while work:
+        for b in work.pop():
+            names[b.name] = None
+            v = b.value
+            if v.kind == "if":
+                work.append(v.then or [])
+                work.append(v.else_ or [])
+            elif v.kind == "loop":
+                names[v.iter_var] = None
+                work.append(v.body or [])
+    return list(names)
+
+
 def helper_outer_reads(
     method: ANFMethod,
     private_methods: dict[str, ANFMethod],
@@ -2526,12 +2551,6 @@ class _LoweringContext:
         if _contains_output_intrinsic(method.body):
             raise RuntimeError(_IR_OUTPUT_DELEGATION_ERROR)
 
-        # Track shadowed names so we can restore them after the body runs.
-        # When a param name already exists on the stack, temporarily rename
-        # the existing entry to avoid duplicate names which break Set-based
-        # branch reconciliation in lower_if.
-        shadowed: list[dict[str, object]] = []
-
         # N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
         # checks its own -- checking in the lowerer rather than the typechecker also
         # covers the `--ir` input path, which never runs a typecheck.
@@ -2565,23 +2584,24 @@ class _LoweringContext:
                 "unconsumed on the stack silently changes the emitted script"
             )
 
-        # Bring all args to top and rename them to the method param names
+        # Bring all args to top and rename them to the method param names.
+        # X-0004: each bound argument waits under a placeholder until every
+        # argument is on top, so a later argument that names a caller slot
+        # (``h(a, i)`` with the caller's ``i``) can never resolve to an earlier
+        # parameter of the same name.
         for i, arg in enumerate(args):
             if i < len(method.params):
                 param_name = method.params[i].name
                 consume = self._operand_consume(arg, args, binding_index, last_uses)
                 self.bring_to_top(arg, consume)
                 self.sm.pop()
+                self.sm.push(f"{param_name}#@arg")
+        for i in range(len(args)):
+            self.sm.rename_at_depth(len(args) - 1 - i, method.params[i].name)
 
-                # If param_name already exists on the stack, temporarily rename
-                # the existing entry to prevent duplicate-name issues.
-                if self.sm.has(param_name):
-                    existing_depth = self.sm.find_depth(param_name)
-                    shadowed_name = f"__shadowed_{binding_index}_{param_name}"
-                    self.sm.rename_at_depth(existing_depth, shadowed_name)
-                    shadowed.append({"param_name": param_name, "shadowed_name": shadowed_name})
-
-                self.sm.push(param_name)
+        # X-0004 / X-0005: the caller's slots that carry one of the helper's
+        # own names are out of the helper's sight while its body is lowered.
+        hidden_names, hidden_suffix = self._hide_caller_slots(method, len(args))
 
         # Lower the method body
         # A caller-scope slot the helper reads and the caller reads again after
@@ -2607,23 +2627,84 @@ class _LoweringContext:
         self.declared_arm = prev_declared_arm
         self.outer_protected_refs = prev_protected
 
-        # Restore shadowed names so the caller's scope sees its original entries.
-        for entry in shadowed:
-            sn = str(entry["shadowed_name"])
-            pn = str(entry["param_name"])
-            if self.sm.has(sn):
-                depth = self.sm.find_depth(sn)
-                self.sm.rename_at_depth(depth, pn)
+        # The last binding's result should be on top of the stack. It is
+        # identified here, by position, before any renaming below.
+        result_on_top = bool(method.body) and self.sm.depth() > 0 and \
+            self.sm.peek_at_depth(0) == method.body[-1].name
 
-        # The last binding's result should be on top of the stack.
-        # Rename it to the calling binding name.
-        if method.body:
-            last_binding_name = method.body[-1].name
-            if self.sm.depth() > 0:
-                top_name = self.sm.peek_at_depth(0)
-                if top_name == last_binding_name:
-                    self.sm.pop()
-                    self.sm.push(binding_name)
+        # X-0004 / X-0005: what the helper left below its result under a name
+        # it hid from the caller (an unread parameter, an unread local) must
+        # not answer the caller's later read of that name once the caller's
+        # slots are back under their names. It is renamed to a name no source
+        # identifier can spell; the epilogue still removes it as before.
+        for d in range(1 if result_on_top else 0, self.sm.depth()):
+            n = self.sm.peek_at_depth(d)
+            if n in hidden_names:
+                self.sm.rename_at_depth(d, f"{n}#{method.name}")
+
+        # Rename the result to the calling binding name.
+        if result_on_top:
+            self.sm.pop()
+            self.sm.push(binding_name)
+
+        # The caller's hidden slots get their names back.
+        for d in range(self.sm.depth()):
+            n = self.sm.peek_at_depth(d)
+            if n and n.endswith(hidden_suffix):
+                self.sm.rename_at_depth(d, n[: len(n) - len(hidden_suffix)])
+
+    def _hide_caller_slots(self, method: ANFMethod, arg_count: int) -> tuple[set[str], str]:
+        """X-0004 / X-0005: rename, for the duration of an inlined helper's
+        body, every CALLER slot whose name is also one of the helper's own
+        names (its parameters, its bindings including temporaries and
+        arm-local ones, its loops' iteration variables; see
+        ``inlined_helper_names``).
+
+        Private helpers are inlined into the caller's stack, and slots are
+        found by name, shallowest first. While the two methods shared one
+        namespace, a name of the helper could resolve to, consume, or "rebind"
+        a caller slot: an arm-local ``let i`` of the helper was merged as a
+        rebind of the caller's ``i`` and consumed it (X-0005), and after the
+        call a helper slot left under its name (an unread parameter or local)
+        answered the caller's later read (X-0004). Hiding the caller's slot
+        removes the collision before the body is lowered instead of repairing
+        it afterwards. This replaces the old ``__shadowed_`` renaming, which
+        only covered the topmost caller slot named like a parameter.
+
+        Exempt (still visible) unless the name is one of the helper's
+        parameters: a name the helper reads from its caller's scope
+        (``_helper_reads``, e.g. ``txPreimage``) and a contract property name,
+        both of which the body has to find on the caller's side. The
+        ``arg_count`` parameter slots on top are the helper's own and are never
+        hidden.
+
+        The hidden name is the original plus ``#@<level>``, where level is one
+        more than the deepest level already on the stack, so a helper inlined
+        inside another helper (or inside one of its arms, whose stack is a
+        copy) can never confuse its hidden slots with the outer call's. Only
+        names change: no opcode is emitted. With no shared name nothing is
+        renamed. Mirrors ``hideCallerSlots`` in 05-stack-lower.ts.
+        """
+        helper_names = set(inlined_helper_names(method))
+        params = {p.name for p in method.params}
+        exempt = set(self._helper_reads(method)) | {p.name for p in self.properties}
+        level = 0
+        for d in range(self.sm.depth()):
+            n = self.sm.peek_at_depth(d) or ""
+            i = n.rfind("#@")
+            if i >= 0 and n[i + 2:].isdigit():
+                level = max(level, int(n[i + 2:]))
+        suffix = f"#@{level + 1}"
+        names: set[str] = set()
+        for d in range(arg_count, self.sm.depth()):
+            n = self.sm.peek_at_depth(d)
+            if not n or n not in helper_names:
+                continue
+            if n not in params and n in exempt:
+                continue
+            self.sm.rename_at_depth(d, n + suffix)
+            names.add(n)
+        return names, suffix
 
     # -----------------------------------------------------------------
     # if

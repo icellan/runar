@@ -273,6 +273,37 @@ module RunarCompiler::Codegen
 
   # @param bindings [Array<IR::ANFBinding>]
   # @return [Hash{String => Integer}]
+  # X-0004 / X-0005: every name an inlined private method can put a slot
+  # under: its parameters, the bindings of its body (temporaries included,
+  # through if arms and loop bodies) and its loops' iteration variables. Names
+  # of the methods IT calls are not included: each of those calls is inlined,
+  # and hidden from, on its own. Mirrors inlinedHelperNames in
+  # 05-stack-lower.ts.
+  def self.inlined_helper_names(method)
+    names = []
+    seen = Set.new
+    add = lambda { |n| names << n if seen.add?(n) }
+    method.params.each { |p| add.call(p.name) }
+    work = [method.body || []]
+    until work.empty?
+      work.pop.each do |b|
+        add.call(b.name)
+        v = b.value
+        next if v.nil?
+
+        case v.kind
+        when "if"
+          work << (v.then || [])
+          work << (v.else_ || [])
+        when "loop"
+          add.call(v.iter_var)
+          work << (v.body || [])
+        end
+      end
+    end
+    names
+  end
+
   # The caller-scope stack slots a private method reads: every load_param
   # name that is not one of its own parameters and every load_prop name that
   # is not a contract property (this.txPreimage and currentBlockHeight() in a
@@ -2933,14 +2964,11 @@ module RunarCompiler::Codegen
     end
 
     # _inline_method_call as a LowerTask (N-264): the arguments are bound now,
-    # the body is lowered in THIS context as a child task, then the shadowed
-    # names are restored and the result renamed.
+    # the body is lowered in THIS context as a child task, then the result is
+    # renamed and the caller's hidden names are restored.
     def _inline_method_call_task(binding_name, method, args, binding_index, last_uses)
       # N-055: see Codegen::IR_OUTPUT_DELEGATION_ERROR.
       raise RunarCompiler::Codegen::IR_OUTPUT_DELEGATION_ERROR if RunarCompiler::Codegen.contains_output_intrinsic?(method.body)
-
-      # Track shadowed names so we can restore them after the body runs.
-      shadowed = []
 
       # N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
       # checks its own -- checking in the lowerer rather than the typechecker also
@@ -2974,7 +3002,11 @@ module RunarCompiler::Codegen
               "unconsumed on the stack silently changes the emitted script"
       end
 
-      # Bring all args to top and rename them to the method param names
+      # Bring all args to top and rename them to the method param names.
+      # X-0004: each bound argument waits under a placeholder until every
+      # argument is on top, so a later argument that names a caller slot
+      # (`h(a, i)` with the caller's `i`) can never resolve to an earlier
+      # parameter of the same name.
       args.each_with_index do |arg, i|
         next unless i < method.params.length
 
@@ -2982,17 +3014,13 @@ module RunarCompiler::Codegen
         consume = _operand_consume(arg, args, binding_index, last_uses)
         bring_to_top(arg, consume)
         @sm.pop
-
-        # If param_name already exists on the stack, temporarily rename
-        if @sm.has?(param_name)
-          existing_depth = @sm.find_depth(param_name)
-          shadowed_name = "__shadowed_#{binding_index}_#{param_name}"
-          @sm.rename_at_depth(existing_depth, shadowed_name)
-          shadowed << { param_name: param_name, shadowed_name: shadowed_name }
-        end
-
-        @sm.push(param_name)
+        @sm.push(param_name + "#" + "@arg")
       end
+      args.each_index { |i| @sm.rename_at_depth(args.length - 1 - i, method.params[i].name) }
+
+      # X-0004 / X-0005: the caller's slots that carry one of the helper's own
+      # names are out of the helper's sight while its body is lowered.
+      hidden = _hide_caller_slots(method, args.length)
 
       # A caller-scope slot the helper reads and the caller reads again after
       # this call must survive the helper's body: protect it exactly as
@@ -3021,35 +3049,91 @@ module RunarCompiler::Codegen
           @in_inlined_helper = prev_in_inlined_helper
           @declared_arm = prev_declared_arm
           @outer_protected_refs = prev_protected
-          _inline_method_call_tail(binding_name, method, shadowed)
+          _inline_method_call_tail(binding_name, method, hidden)
           nil
         end
       )
     end
 
-    def _inline_method_call_tail(binding_name, method, shadowed)
-      # Restore shadowed names
-      shadowed.each do |entry|
-        sn = entry[:shadowed_name]
-        pn = entry[:param_name]
-        if @sm.has?(sn)
-          depth = @sm.find_depth(sn)
-          @sm.rename_at_depth(depth, pn)
-        end
+    def _inline_method_call_tail(binding_name, method, hidden)
+      hidden_names, suffix = hidden
+      # The last binding's result should be on top of the stack. It is
+      # identified here, by position, before any renaming below.
+      result_on_top = method.body && !method.body.empty? && @sm.depth > 0 &&
+                      @sm.peek_at_depth(0) == method.body.last.name
+
+      # X-0004 / X-0005: what the helper left below its result under a name it
+      # hid from the caller (an unread parameter, an unread local) must not
+      # answer the caller's later read of that name once the caller's slots
+      # are back under their names. It is renamed to a name no source
+      # identifier can spell; the epilogue still removes it as before.
+      ((result_on_top ? 1 : 0)...@sm.depth).each do |d|
+        n = @sm.peek_at_depth(d)
+        @sm.rename_at_depth(d, "#{n}##{method.name}") if hidden_names.include?(n)
       end
 
-      # The last binding's result should be on top of the stack.
-      # Rename it to the calling binding name.
-      if method.body && !method.body.empty?
-        last_binding_name = method.body.last.name
-        if @sm.depth > 0
-          top_name = @sm.peek_at_depth(0)
-          if top_name == last_binding_name
-            @sm.pop
-            @sm.push(binding_name)
-          end
-        end
+      # Rename the result to the calling binding name.
+      if result_on_top
+        @sm.pop
+        @sm.push(binding_name)
       end
+
+      # The caller's hidden slots get their names back.
+      (0...@sm.depth).each do |d|
+        n = @sm.peek_at_depth(d)
+        @sm.rename_at_depth(d, n[0...(n.length - suffix.length)]) if n.is_a?(String) && n.end_with?(suffix)
+      end
+    end
+
+    # X-0004 / X-0005: rename, for the duration of an inlined helper's body,
+    # every CALLER slot whose name is also one of the helper's own names (its
+    # parameters, its bindings including temporaries and arm-local ones, its
+    # loops' iteration variables; see Codegen.inlined_helper_names).
+    #
+    # Private helpers are inlined into the caller's stack, and slots are found
+    # by name, shallowest first. While the two methods shared one namespace, a
+    # name of the helper could resolve to, consume, or "rebind" a caller slot:
+    # an arm-local `let i` of the helper was merged as a rebind of the caller's
+    # `i` and consumed it (X-0005), and after the call a helper slot left under
+    # its name (an unread parameter or local) answered the caller's later read
+    # (X-0004). Hiding the caller's slot removes the collision before the body
+    # is lowered instead of repairing it afterwards. This replaces the old
+    # __shadowed_ renaming, which only covered the topmost caller slot named
+    # like a parameter.
+    #
+    # Exempt (still visible) unless the name is one of the helper's
+    # parameters: a name the helper reads from its caller's scope
+    # (_helper_reads, e.g. txPreimage) and a contract property name, both of
+    # which the body has to find on the caller's side. The +arg_count+
+    # parameter slots on top are the helper's own and are never hidden.
+    #
+    # The hidden name is the original plus "#@<level>", where level is one
+    # more than the deepest level already on the stack, so a helper inlined
+    # inside another helper (or inside one of its arms, whose stack is a copy)
+    # can never confuse its hidden slots with the outer call's. Only names
+    # change: no opcode is emitted. With no shared name nothing is renamed.
+    # Mirrors hideCallerSlots in 05-stack-lower.ts.
+    def _hide_caller_slots(method, arg_count)
+      helper_names = Set.new(RunarCompiler::Codegen.inlined_helper_names(method))
+      params = Set.new(method.params.map(&:name))
+      exempt = Set.new(_helper_reads(method)) | Set.new((@properties || []).map(&:name))
+      level = 0
+      (0...@sm.depth).each do |d|
+        n = @sm.peek_at_depth(d)
+        m = n.is_a?(String) ? /#@(\d+)\z/.match(n) : nil
+        level = [level, m[1].to_i].max if m
+      end
+      suffix = "#@#{level + 1}"
+      names = Set.new
+      (arg_count...@sm.depth).each do |d|
+        n = @sm.peek_at_depth(d)
+        next if n.nil? || n.empty? || !helper_names.include?(n)
+        next if !params.include?(n) && exempt.include?(n)
+
+        @sm.rename_at_depth(d, n + suffix)
+        names.add(n)
+      end
+      [names, suffix]
     end
 
     # -----------------------------------------------------------------

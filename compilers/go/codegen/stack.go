@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/icellan/runar/compilers/go/ir"
@@ -2762,12 +2763,6 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 		panic(irOutputDelegationError)
 	}
 
-	type shadowEntry struct {
-		paramName    string
-		shadowedName string
-	}
-	var shadowed []shadowEntry
-
 	// N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
 	// checks its own -- checking in the lowerer rather than the typechecker also
 	// covers the `--ir` input path, which never runs a typecheck.
@@ -2800,27 +2795,26 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 			method.Name, len(args), method.Name, len(method.Params)))
 	}
 
-	// Bind call arguments to private method params.
+	// Bind call arguments to private method params. X-0004: each bound
+	// argument waits under a placeholder until every argument is on top, so a
+	// later argument that names a caller slot (`h(a, i)` with the caller's `i`)
+	// can never resolve to an earlier parameter of the same name.
 	for i, arg := range args {
 		if i < len(method.Params) {
 			consume := ctx.operandConsume(arg, args, bindingIndex, lastUses)
 			ctx.bringToTop(arg, consume)
 			ctx.sm.pop()
 
-			paramName := method.Params[i].Name
-
-			// If paramName already exists on the stack, temporarily rename
-			// the existing entry to prevent duplicate-name issues.
-			if ctx.sm.has(paramName) {
-				existingDepth := ctx.sm.findDepth(paramName)
-				shadowedName := fmt.Sprintf("__shadowed_%d_%s", bindingIndex, paramName)
-				ctx.sm.renameAtDepth(existingDepth, shadowedName)
-				shadowed = append(shadowed, shadowEntry{paramName: paramName, shadowedName: shadowedName})
-			}
-
-			ctx.sm.push(paramName)
+			ctx.sm.push(method.Params[i].Name + "#@arg")
 		}
 	}
+	for i := range args {
+		ctx.sm.renameAtDepth(len(args)-1-i, method.Params[i].Name)
+	}
+
+	// X-0004 / X-0005: the caller's slots that carry one of the helper's own
+	// names are out of the helper's sight while its body is lowered.
+	hiddenNames, hiddenSuffix := ctx.hideCallerSlots(method, len(args))
 
 	// A caller-scope slot the helper reads and the caller reads again after
 	// this call must survive the helper's body: protect it exactly as lowerIf
@@ -2856,27 +2850,144 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	ctx.gssAfter = prevGssAfter
 	ctx.outerProtectedRefs = prevProtected
 
-	// Restore shadowed names so the caller's scope sees its original entries.
-	for _, s := range shadowed {
-		if ctx.sm.has(s.shadowedName) {
-			depth := ctx.sm.findDepth(s.shadowedName)
-			ctx.sm.renameAtDepth(depth, s.paramName)
+	// The last binding's result should be on top of the stack. It is
+	// identified here, by position, before any renaming below.
+	resultOnTop := len(method.Body) > 0 && ctx.sm.depth() > 0 &&
+		ctx.sm.peekAtDepth(0) == method.Body[len(method.Body)-1].Name
+
+	// X-0004 / X-0005: what the helper left below its result under a name it
+	// hid from the caller (an unread parameter, an unread local) must not
+	// answer the caller's later read of that name once the caller's slots are
+	// back under their names. It is renamed to a name no source identifier
+	// can spell; the epilogue still removes it as before.
+	start := 0
+	if resultOnTop {
+		start = 1
+	}
+	for d := start; d < ctx.sm.depth(); d++ {
+		if n := ctx.sm.peekAtDepth(d); hiddenNames[n] {
+			ctx.sm.renameAtDepth(d, n+"#"+method.Name)
 		}
 	}
 
-	// The last binding's result should be on top of the stack.
-	// Rename it to the calling binding name.
-	if len(method.Body) > 0 {
-		lastBindingName := method.Body[len(method.Body)-1].Name
-		// Find and rename the top entry
-		if ctx.sm.depth() > 0 {
-			topName := ctx.sm.peekAtDepth(0)
-			if topName == lastBindingName {
-				ctx.sm.pop()
-				ctx.sm.push(bindingName)
+	// Rename the result to the calling binding name.
+	if resultOnTop {
+		ctx.sm.pop()
+		ctx.sm.push(bindingName)
+	}
+
+	// The caller's hidden slots get their names back.
+	for d := 0; d < ctx.sm.depth(); d++ {
+		if n := ctx.sm.peekAtDepth(d); strings.HasSuffix(n, hiddenSuffix) {
+			ctx.sm.renameAtDepth(d, strings.TrimSuffix(n, hiddenSuffix))
+		}
+	}
+}
+
+// hideCallerSlots (X-0004 / X-0005) renames, for the duration of an inlined
+// helper's body, every CALLER slot whose name is also one of the helper's own
+// names (its parameters, its bindings including temporaries and arm-local
+// ones, its loops' iteration variables; see inlinedHelperNames).
+//
+// Private helpers are inlined into the caller's stack, and slots are found by
+// name, shallowest first. While the two methods shared one namespace, a name
+// of the helper could resolve to, consume, or "rebind" a caller slot: an
+// arm-local `let i` of the helper was merged as a rebind of the caller's `i`
+// and consumed it (X-0005), and after the call a helper slot left under its
+// name (an unread parameter or local) answered the caller's later read
+// (X-0004). Hiding the caller's slot removes the collision before the body is
+// lowered instead of repairing it afterwards. This replaces the old
+// __shadowed_ renaming, which only covered the topmost caller slot named like
+// a parameter.
+//
+// Exempt (still visible) unless the name is one of the helper's parameters: a
+// name the helper reads from its caller's scope (helperReads, e.g.
+// txPreimage) and a contract property name, both of which the body has to
+// find on the caller's side. The argCount parameter slots on top are the
+// helper's own and are never hidden.
+//
+// The hidden name is the original plus "#@<level>", where level is one more
+// than the deepest level already on the stack, so a helper inlined inside
+// another helper (or inside one of its arms, whose stack is a copy) can never
+// confuse its hidden slots with the outer call's. Only names change: no
+// opcode is emitted. With no shared name nothing is renamed.
+func (ctx *loweringContext) hideCallerSlots(method *ir.ANFMethod, argCount int) (map[string]bool, string) {
+	helperNames := map[string]bool{}
+	for _, n := range inlinedHelperNames(method) {
+		helperNames[n] = true
+	}
+	params := map[string]bool{}
+	for _, p := range method.Params {
+		params[p.Name] = true
+	}
+	exempt := ctx.helperReads(method)
+	isProp := func(n string) bool {
+		for _, p := range ctx.properties {
+			if p.Name == n {
+				return true
+			}
+		}
+		return false
+	}
+	level := 0
+	for d := 0; d < ctx.sm.depth(); d++ {
+		n := ctx.sm.peekAtDepth(d)
+		if i := strings.LastIndex(n, "#@"); i >= 0 {
+			if k, err := strconv.Atoi(n[i+2:]); err == nil && k > level {
+				level = k
 			}
 		}
 	}
+	suffix := "#@" + strconv.Itoa(level+1)
+	names := map[string]bool{}
+	for d := argCount; d < ctx.sm.depth(); d++ {
+		n := ctx.sm.peekAtDepth(d)
+		if n == "" || !helperNames[n] {
+			continue
+		}
+		if !params[n] && (exempt[n] || isProp(n)) {
+			continue
+		}
+		ctx.sm.renameAtDepth(d, n+suffix)
+		names[n] = true
+	}
+	return names, suffix
+}
+
+// inlinedHelperNames (X-0004 / X-0005) lists every name an inlined private
+// method can put a slot under: its parameters, the bindings of its body
+// (temporaries included, through if arms and loop bodies) and its loops'
+// iteration variables. Names of the methods IT calls are not included: each
+// of those calls is inlined, and hidden from, on its own.
+func inlinedHelperNames(method *ir.ANFMethod) []string {
+	seen := map[string]bool{}
+	var names []string
+	add := func(n string) {
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, p := range method.Params {
+		add(p.Name)
+	}
+	work := [][]ir.ANFBinding{method.Body}
+	for len(work) > 0 {
+		bs := work[len(work)-1]
+		work = work[:len(work)-1]
+		for i := range bs {
+			add(bs[i].Name)
+			v := &bs[i].Value
+			switch v.Kind {
+			case "if":
+				work = append(work, v.Then, v.Else)
+			case "loop":
+				add(v.IterVar)
+				work = append(work, v.Body)
+			}
+		}
+	}
+	return names
 }
 
 // results is the `if` node's declared result slots, deepest first (see
