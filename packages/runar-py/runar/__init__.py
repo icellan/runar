@@ -52,7 +52,7 @@ from runar.test_keys import (
     FRANK, GRACE, HEIDI, IVAN, JUDY,
 )
 from runar.wots import wots_keygen, wots_sign, WOTSKeyPair
-from runar.wots_plus import wots_plus_keygen, wots_plus_sign, WOTSPlusKeyPair
+from runar.wots_plus import wots_plus_keygen, wots_plus_sign, wots_plus_addresses, WOTSPlusKeyPair
 from runar.slhdsa_impl import slh_keygen, slh_verify, SLHKeyPair
 from runar.p256 import p256_keygen, p256_sign, P256KeyPair
 from runar.p384 import p384_keygen, p384_sign, P384KeyPair
@@ -152,7 +152,7 @@ __all__ = [
     # WOTS+ keygen/sign
     'wots_keygen', 'wots_sign', 'WOTSKeyPair',
     # RFC 8391 WOTS+ keygen/sign (verifyWOTSPlus)
-    'wots_plus_keygen', 'wots_plus_sign', 'WOTSPlusKeyPair',
+    'wots_plus_keygen', 'wots_plus_sign', 'wots_plus_addresses', 'WOTSPlusKeyPair',
     # P-256 keygen/sign
     'p256_keygen', 'p256_sign', 'P256KeyPair',
     # P-256 ECDSA verification

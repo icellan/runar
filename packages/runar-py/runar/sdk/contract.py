@@ -1682,6 +1682,8 @@ class RunarContract:
         prepared: PreparedCall,
         signatures: dict[int, str],
         provider: Provider | None = None,
+        *,
+        late_args: dict[int, str] | None = None,
     ) -> tuple[str, TransactionData]:
         """Complete a prepared call by injecting external signatures and broadcasting.
 
@@ -1690,7 +1692,22 @@ class RunarContract:
             signatures:  Map from arg index to DER signature hex (with sighash byte).
                          Each key must be one of prepared.sig_indices.
             provider:    Optional provider override.
+            late_args:   Optional map from arg index to hex, for byte-string
+                         arguments whose value is only known after signing
+                         (for example a WOTS+ signature over sha256 of the
+                         ECDSA signature). Each was passed to prepare_call as a
+                         hex placeholder of the SAME byte length, so the
+                         transaction size, and so the fee, is unchanged; the
+                         unlocking script is not covered by the sighash, so
+                         ``signatures`` still hold. Sig and SigHashPreimage
+                         slots, non-byte-string params and a length change are
+                         refused (ValueError) before anything is broadcast, so
+                         the same PreparedCall can be finalized again.
         """
+        # Refuse bad late arguments before anything else, so a mistake can be
+        # corrected and finalize retried with the same PreparedCall.
+        if late_args:
+            self._check_late_args(prepared, late_args)
         # Only a PreparedCall that still spends the tracked UTXO owns the
         # state: a repeat of one that was already committed must not touch it.
         cur, spent = self._current_utxo, prepared.contract_utxo
@@ -1702,16 +1719,62 @@ class RunarContract:
         # failed finalize has nothing to roll back (and must not: restoring
         # state_before would clobber a different PreparedCall's commit). The
         # post-call state is committed only after a successful broadcast.
-        result = self._finalize_call_once(prepared, signatures, provider)
+        result = self._finalize_call_once(prepared, signatures, provider, late_args)
         if owns_state and prepared.state_after is not None:
             self._state = dict(prepared.state_after)
         return result
+
+    def _check_late_args(self, prepared: PreparedCall, late_args: dict[int, str]) -> None:
+        """Validate finalize_call's late arguments against the prepared call:
+        each index names a user-visible byte-string param (not Sig /
+        SigHashPreimage) whose prepare-time value was a hex placeholder of the
+        same byte length."""
+        where = 'RunarContract.finalize_call: late argument'
+        method = self._find_method(prepared.method_name)
+        if method is None:
+            raise ValueError(f"{where}: method '{prepared.method_name}' not found in the ABI")
+        user_params = [
+            p for p in method.params
+            if not is_sdk_supplied_param(p.name, p.type, prepared.is_stateful)
+        ]
+        for idx, value in late_args.items():
+            # bool is an int subclass, and a negative index would wrap around.
+            if type(idx) is not int or not 0 <= idx < len(user_params):
+                raise ValueError(
+                    f"{where} {idx!r}: method '{prepared.method_name}' has no argument at that index"
+                )
+            param = user_params[idx]
+            if param.type in ('Sig', 'SigHashPreimage') or idx in prepared.sig_indices:
+                raise ValueError(
+                    f"{where} {idx} ('{param.name}'): {param.type} slots are filled by the "
+                    'signatures map or the SDK, not by late_args'
+                )
+            if param.type not in _BYTE_STRING_CTOR_TYPES:
+                raise ValueError(
+                    f"{where} {idx} ('{param.name}'): only byte-string params can be supplied "
+                    f'late, this one is {param.type}'
+                )
+            if not isinstance(value, str) or not is_hex_bytes(value):
+                raise ValueError(f"{where} {idx} ('{param.name}'): value must be an even-length hex string")
+            placeholder = prepared.resolved_args[idx] if idx < len(prepared.resolved_args) else None
+            if not isinstance(placeholder, str) or not is_hex_bytes(placeholder):
+                raise ValueError(
+                    f"{where} {idx} ('{param.name}'): prepare_call must have been given a hex "
+                    'placeholder for it'
+                )
+            if len(placeholder) != len(value):
+                raise ValueError(
+                    f"{where} {idx} ('{param.name}'): must have the same byte length as its "
+                    f'prepare_call placeholder ({len(placeholder) // 2} bytes), got {len(value) // 2}. '
+                    'A different length changes the transaction size the fee was computed for.'
+                )
 
     def _finalize_call_once(
         self,
         prepared: PreparedCall,
         signatures: dict[int, str],
         provider: Provider | None = None,
+        late_args: dict[int, str] | None = None,
     ) -> tuple[str, TransactionData]:
         provider = provider or self._provider
         if provider is None:
@@ -1738,6 +1801,9 @@ class RunarContract:
         for idx in prepared.sig_indices:
             if idx in signatures:
                 resolved_args[idx] = signatures[idx]
+        # Then the late arguments (validated in finalize_call).
+        for idx, value in (late_args or {}).items():
+            resolved_args[idx] = value
 
         # Assemble the primary unlocking script
         if prepared.is_stateful:
