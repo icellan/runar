@@ -76,11 +76,11 @@ theorem evalValueP_eq_evalValue_of_noMethodCall
             | vBytes _ => rfl
             | vThis => rfl
             | vOpaque _ => rfl
-    | loop count body iterVar _ _ =>
+    | loop count body iterVar start step =>
         intro hNo
         simp only [noMethodCallValue] at hNo
         rw [evalValueP, evalValue]
-        rw [runLoopP_eq_runLoop_of_noMethodCall methods count body iterVar s hNo]
+        rw [runLoopP_eq_runLoop_of_noMethodCall methods count body iterVar s start step hNo]
     | loadParam name => intro _; rw [evalValueP, evalValue]
     | loadProp name => intro _; rw [evalValueP, evalValue]
     | loadConst c => intro _; cases c <;> rw [evalValueP, evalValue]
@@ -128,19 +128,20 @@ agrees with `runLoop`. Proved by induction on the iteration budget,
 reusing the bindings-level bridge for each iteration. -/
 theorem runLoopP_eq_runLoop_of_noMethodCall
     (methods : List ANFMethod) :
-    ∀ (count : Nat) (body : List ANFBinding) (iterVar : String) (s : State),
+    ∀ (count : Nat) (body : List ANFBinding) (iterVar : String) (s : State)
+      (cur step : Int),
       noMethodCallBindings body = true →
-      runLoopP methods count body iterVar s = runLoop count body iterVar s
-  | 0, body, iterVar, s => by intro _; rw [runLoopP, runLoop]
-  | n + 1, body, iterVar, s => by
+      runLoopP methods count body iterVar s cur step = runLoop count body iterVar s cur step
+  | 0, body, iterVar, s, cur, step => by intro _; rw [runLoopP, runLoop]
+  | n + 1, body, iterVar, s, cur, step => by
       intro hNo
       rw [runLoopP, runLoop]
       rw [evalBindingsP_eq_evalBindings_of_noMethodCall methods _ body hNo]
-      cases evalBindings { s with params := (iterVar, .vBigint n) :: s.params } body with
+      cases evalBindings { s with params := (iterVar, .vBigint cur) :: s.params } body with
       | error e => rfl
       | ok s' =>
           exact runLoopP_eq_runLoop_of_noMethodCall methods n body iterVar
-            { s' with params := s'.params.filter (·.fst != iterVar) } hNo
+            { s' with params := s'.params.filter (·.fst != iterVar) } (cur + step) step hNo
 
 end
 

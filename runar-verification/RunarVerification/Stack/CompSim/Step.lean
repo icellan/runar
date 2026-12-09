@@ -1167,7 +1167,7 @@ theorem step_call_simple_exec (func : String) (argTys : List ValType) (retTy : V
 
 /-! ## Fast Per-Constructor Unfolding Lemmas (`lowerValueP` & `evalValueP`) -/
 
-private theorem lowerValueP_loadParam (progMethods : List ANFMethod) (props : List ANFProperty)
+theorem lowerValueP_loadParam (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn n : String) (rawSlots : List String) (insideBranch : Bool)
@@ -1179,7 +1179,7 @@ private theorem lowerValueP_loadParam (progMethods : List ANFMethod) (props : Li
      (load, sm2, localBindings)) := by
   unfold Lower.lowerValueP; rfl
 
-private theorem lowerValueP_loadProp_none (progMethods : List ANFMethod) (props : List ANFProperty)
+theorem lowerValueP_loadProp_none (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn n : String) (rawSlots : List String) (insideBranch : Bool)
@@ -1198,7 +1198,7 @@ private theorem lowerValueP_loadProp_none (progMethods : List ANFMethod) (props 
   simp only [hd, hFind]
   rfl
 
-private theorem lowerValueP_loadConst_int (progMethods : List ANFMethod) (props : List ANFProperty)
+theorem lowerValueP_loadConst_int (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn : String) (i : Int) (rawSlots : List String) (insideBranch : Bool)
@@ -1208,7 +1208,7 @@ private theorem lowerValueP_loadConst_int (progMethods : List ANFMethod) (props 
     ([.push (.bigint i)], sm.push bn, localBindings) := by
   unfold Lower.lowerValueP; rfl
 
-private theorem lowerValueP_loadConst_bool (progMethods : List ANFMethod) (props : List ANFProperty)
+theorem lowerValueP_loadConst_bool (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn : String) (bv : Bool) (rawSlots : List String) (insideBranch : Bool)
@@ -1218,7 +1218,7 @@ private theorem lowerValueP_loadConst_bool (progMethods : List ANFMethod) (props
     ([.push (.bool bv)], sm.push bn, localBindings) := by
   unfold Lower.lowerValueP; rfl
 
-private theorem lowerValueP_loadConst_bytes (progMethods : List ANFMethod) (props : List ANFProperty)
+theorem lowerValueP_loadConst_bytes (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn : String) (bs : ByteArray) (rawSlots : List String) (insideBranch : Bool)
@@ -1228,7 +1228,7 @@ private theorem lowerValueP_loadConst_bytes (progMethods : List ANFMethod) (prop
     ([.push (.bytes bs)], sm.push bn, localBindings) := by
   unfold Lower.lowerValueP; rfl
 
-private theorem lowerValueP_loadConst_refAlias (progMethods : List ANFMethod) (props : List ANFProperty)
+theorem lowerValueP_loadConst_refAlias (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn n : String) (rawSlots : List String) (insideBranch : Bool)
@@ -1246,7 +1246,7 @@ private theorem lowerValueP_loadConst_refAlias (progMethods : List ANFMethod) (p
   simp only [hd, ↓reduceIte]
   rfl
 
-private theorem lowerValueP_binOp (progMethods : List ANFMethod) (props : List ANFProperty)
+theorem lowerValueP_binOp (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn op l r : String) (rt : Option String)
@@ -1262,7 +1262,7 @@ private theorem lowerValueP_binOp (progMethods : List ANFMethod) (props : List A
   simp only [Lower.normalizeRaw, ite_self, List.append_assoc]
   by_cases hN : op == "!==" <;> simp only [hN, Bool.false_eq_true, ↓reduceIte]
 
-private theorem lowerValueP_unaryOp (progMethods : List ANFMethod) (props : List ANFProperty)
+theorem lowerValueP_unaryOp (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn op operand : String) (rt : Option String)
@@ -1274,7 +1274,7 @@ private theorem lowerValueP_unaryOp (progMethods : List ANFMethod) (props : List
   unfold Lower.lowerValueP
   simp only [Lower.normalizeRaw, ite_self]
 
-private theorem lowerValueP_assert (progMethods : List ANFMethod) (props : List ANFProperty)
+theorem lowerValueP_assert (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
     (sm : StackMap) (bn ref : String)
@@ -1286,34 +1286,34 @@ private theorem lowerValueP_assert (progMethods : List ANFMethod) (props : List 
   unfold Lower.lowerValueP
   simp only [Lower.normalizeRaw]
 
-private theorem evalValueP_loadParam (methods : List ANFMethod) (s : ANF.Eval.State) (n : String) :
+theorem evalValueP_loadParam (methods : List ANFMethod) (s : ANF.Eval.State) (n : String) :
     ANF.Eval.evalValueP methods s (.loadParam n) =
     (match s.lookupParam n with | some v => .ok (v, s) | none => .error (.unboundName n)) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem evalValueP_loadProp (methods : List ANFMethod) (s : ANF.Eval.State) (n : String) :
+theorem evalValueP_loadProp (methods : List ANFMethod) (s : ANF.Eval.State) (n : String) :
     ANF.Eval.evalValueP methods s (.loadProp n) =
     (match s.lookupProp n with | some v => .ok (v, s) | none => .error (.unboundProperty n)) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem evalValueP_loadConst_int (methods : List ANFMethod) (s : ANF.Eval.State) (i : Int) :
+theorem evalValueP_loadConst_int (methods : List ANFMethod) (s : ANF.Eval.State) (i : Int) :
     ANF.Eval.evalValueP methods s (.loadConst (.int i)) = .ok (.vBigint i, s) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem evalValueP_loadConst_bool (methods : List ANFMethod) (s : ANF.Eval.State) (b : Bool) :
+theorem evalValueP_loadConst_bool (methods : List ANFMethod) (s : ANF.Eval.State) (b : Bool) :
     ANF.Eval.evalValueP methods s (.loadConst (.bool b)) = .ok (.vBool b, s) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem evalValueP_loadConst_bytes (methods : List ANFMethod) (s : ANF.Eval.State) (bs : ByteArray) :
+theorem evalValueP_loadConst_bytes (methods : List ANFMethod) (s : ANF.Eval.State) (bs : ByteArray) :
     ANF.Eval.evalValueP methods s (.loadConst (.bytes bs)) = .ok (.vBytes bs, s) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem evalValueP_loadConst_refAlias (methods : List ANFMethod) (s : ANF.Eval.State) (n : String) :
+theorem evalValueP_loadConst_refAlias (methods : List ANFMethod) (s : ANF.Eval.State) (n : String) :
     ANF.Eval.evalValueP methods s (.loadConst (.refAlias n)) =
     (do let v ← ANF.Eval.lookupRef s n; return (v, s)) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem evalValueP_binOp (methods : List ANFMethod) (s : ANF.Eval.State)
+theorem evalValueP_binOp (methods : List ANFMethod) (s : ANF.Eval.State)
     (op l r : String) (rt : Option String) :
     ANF.Eval.evalValueP methods s (.binOp op l r rt) =
     (do let lv ← ANF.Eval.lookupRef s l
@@ -1322,7 +1322,7 @@ private theorem evalValueP_binOp (methods : List ANFMethod) (s : ANF.Eval.State)
         return (res, s)) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem evalValueP_unaryOp (methods : List ANFMethod) (s : ANF.Eval.State)
+theorem evalValueP_unaryOp (methods : List ANFMethod) (s : ANF.Eval.State)
     (op operand : String) (rt : Option String) :
     ANF.Eval.evalValueP methods s (.unaryOp op operand rt) =
     (do let v ← ANF.Eval.lookupRef s operand
@@ -1330,7 +1330,7 @@ private theorem evalValueP_unaryOp (methods : List ANFMethod) (s : ANF.Eval.Stat
         return (res, s)) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem evalValueP_assert (methods : List ANFMethod) (s : ANF.Eval.State) (ref : String) :
+theorem evalValueP_assert (methods : List ANFMethod) (s : ANF.Eval.State) (ref : String) :
     ANF.Eval.evalValueP methods s (.assert ref) =
     (do let v ← ANF.Eval.lookupRef s ref
         match v with
@@ -1339,7 +1339,7 @@ private theorem evalValueP_assert (methods : List ANFMethod) (s : ANF.Eval.State
         | _            => .error (.typeError "assert expects boolean")) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem evalValueP_call (methods : List ANFMethod) (s : ANF.Eval.State)
+theorem evalValueP_call (methods : List ANFMethod) (s : ANF.Eval.State)
     (func : String) (args : List String) :
     ANF.Eval.evalValueP methods s (.call func args) =
     (do let argVals ← args.mapM (ANF.Eval.lookupRef s)
@@ -1348,7 +1348,7 @@ private theorem evalValueP_call (methods : List ANFMethod) (s : ANF.Eval.State)
         | none => .error (.unsupported s!"builtin {func} (axiomatized — see Crypto)")) := by
   unfold ANF.Eval.evalValueP; rfl
 
-private theorem checkArgsLive_length (idx : Nat) (lastUses : List (String × Nat))
+theorem checkArgsLive_length (idx : Nat) (lastUses : List (String × Nat))
     (outerProtected allArgs : List String) (Γ : List (String × ValType)) :
     ∀ xs ts sm sm1, checkArgsLive idx lastUses outerProtected allArgs Γ xs ts sm = some sm1 → xs.length = ts.length
   | [], [], _, _, _ => rfl
@@ -1362,7 +1362,7 @@ private theorem checkArgsLive_length (idx : Nat) (lastUses : List (String × Nat
   | [], _ :: _, _, _, h => by cases h
   | _ :: _, [], _, _, h => by cases h
 
-private theorem simpleBuiltinSig?_arity {func : String} {argTys : List ValType} {retTy : ValType}
+theorem simpleBuiltinSig?_arity {func : String} {argTys : List ValType} {retTy : ValType}
     (hSig : simpleBuiltinSig? func = some (argTys, retTy)) :
     argTys.length = 1 ∨ argTys.length = 2 ∨ argTys.length = 3 := by
   unfold simpleBuiltinSig? at hSig
