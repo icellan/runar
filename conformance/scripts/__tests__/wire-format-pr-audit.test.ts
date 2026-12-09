@@ -718,6 +718,30 @@ describe('wire-format-pr-audit — audit regressions: witness laundering (P0-3b)
     expect(pinDiffIsMaterial(base, null)).toBe(true);
     expect(pinDiffIsMaterial(base, '{ not json')).toBe(true);
   });
+
+  it('the cross-SDK WOTS+ wallet fixture is a content-sensitive byte pin: cases move it, prose does not', () => {
+    const FIX = 'conformance/sdk-wots-plus-wallet/fixture.json';
+    expect(pinKindOf(FIX)).toBe('byte-artifact');
+    expect(pinKindOf('conformance/sdk-wots-plus-wallet/generate.ts')).toBeNull();
+    expect(pinKindOf('conformance/sdk-wots-plus-wallet/README.md')).toBeNull();
+    const base = JSON.stringify({
+      description: 'old',
+      cases: [{ name: 'spend', expected: { wotsSig: 'aa', unlockingScript: 'bb' } }],
+    });
+    const prose = JSON.stringify({
+      description: 'rewritten',
+      cases: [{ name: 'spend', expected: { wotsSig: 'aa', unlockingScript: 'bb' } }],
+    });
+    const evidence = JSON.stringify({
+      description: 'old',
+      cases: [{ name: 'spend', expected: { wotsSig: 'ab', unlockingScript: 'bb' } }],
+    });
+    expect(pinDiffIsMaterial(base, prose)).toBe(false);
+    expect(pinDiffIsMaterial(base, evidence)).toBe(true);
+    // A new fixture is evidence only if it carries cases.
+    expect(pinDiffIsMaterial(null, JSON.stringify({ cases: [] }))).toBe(false);
+    expect(pinDiffIsMaterial(null, base)).toBe(true);
+  });
 });
 
 describe('wire-format-pr-audit — audit regressions: exception hardening (P1-4)', () => {

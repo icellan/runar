@@ -4,6 +4,7 @@
  *
  *   packages/runar-sdk/templates/post-quantum-wots-plus-wallet.json   (for wallets / other SDKs)
  *   packages/runar-sdk/src/templates/wots-plus-wallet-template.ts     (same content, for this SDK)
+ *   one byte-identical JSON copy inside each other SDK package (SDK_COPIES)
  *
  * Usage (repo root):
  *   npx tsx packages/runar-sdk/scripts/generate-wots-plus-wallet-template.ts          # write
@@ -138,7 +139,17 @@ const ts =
   '// run the generator. Same content as packages/runar-sdk/templates/post-quantum-wots-plus-wallet.json.\n' +
   `export const WOTS_PLUS_WALLET_TEMPLATE = ${JSON.stringify(spec, null, 2)} as const;\n`;
 
-const outputs: [string, string][] = [[JSON_OUT, json], [TS_OUT, ts]];
+// Byte-identical copies inside each other SDK package, where that SDK embeds
+// or loads it (a published package cannot read packages/runar-sdk/).
+const SDK_COPIES = [
+  'packages/runar-go/templates/post-quantum-wots-plus-wallet.json',
+  'packages/runar-rs/templates/post-quantum-wots-plus-wallet.json',
+  'packages/runar-py/runar/templates/post-quantum-wots-plus-wallet.json',
+  'packages/runar-zig/src/templates/post-quantum-wots-plus-wallet.json',
+  'packages/runar-rb/lib/runar/templates/post-quantum-wots-plus-wallet.json',
+  'packages/runar-java/src/main/resources/runar/lang/sdk/templates/post-quantum-wots-plus-wallet.json',
+];
+const outputs: [string, string][] = [[JSON_OUT, json], [TS_OUT, ts], ...SDK_COPIES.map((p): [string, string] => [p, json])];
 if (CHECK) {
   const drifted = outputs.filter(([p, c]) => !existsSync(join(ROOT, p)) || readFileSync(join(ROOT, p), 'utf-8') !== c);
   if (drifted.length) {

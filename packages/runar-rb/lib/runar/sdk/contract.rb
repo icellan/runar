@@ -963,15 +963,27 @@ module Runar
       # @param prepared   [PreparedCall]            result of +prepare_call+
       # @param signatures [Hash<Integer, String>]   map from arg index to hex signature
       # @param provider   [Provider, nil]           overrides connected provider
+      # @param late_args  [Hash<Integer, String>, nil] map from arg index to hex,
+      #   for byte-string arguments whose value is only known after signing
+      #   (for example a WOTS+ signature over sha256 of the ECDSA signature).
+      #   Each was passed to +prepare_call+ as a hex placeholder of the SAME
+      #   byte length, so the transaction size, and so the fee, is unchanged;
+      #   the unlocking script is not covered by the sighash, so +signatures+
+      #   still hold. Sig and SigHashPreimage slots, non-byte-string params and
+      #   a length change are refused (ArgumentError) before anything is
+      #   broadcast, so the same PreparedCall can be finalized again.
       # @return [Array(String, TransactionData)] [txid, transaction]
       # rubocop:disable Metrics/MethodLength
-      def finalize_call(prepared, signatures, provider = nil)
+      def finalize_call(prepared, signatures, provider = nil, late_args: nil)
+        # Refuse bad late arguments before anything else, so a mistake can be
+        # corrected and finalize retried with the same PreparedCall.
+        check_late_args(prepared, late_args) if late_args && !late_args.empty?
         # Only a PreparedCall that still spends the tracked UTXO owns the
         # state: a repeat of one that was already committed must not touch it.
         spent      = prepared.contract_utxo
         owns_state = !@current_utxo.nil? && !spent.nil? &&
                      @current_utxo.txid == spent.txid && @current_utxo.output_index == spent.output_index
-        result = finalize_call_once(prepared, signatures, provider)
+        result = finalize_call_once(prepared, signatures, provider, late_args)
         # D12 SDK-F1/F2: prepare_call left @state untouched, so the post-call
         # state is committed here, only after a successful broadcast. A failed
         # finalize has nothing to roll back (and must not: restoring
@@ -981,8 +993,57 @@ module Runar
       end
       # rubocop:enable Metrics/MethodLength
 
+      # Validate +finalize_call+'s late arguments against the prepared call:
+      # each index names a user-visible byte-string param (not Sig /
+      # SigHashPreimage) whose prepare-time value was a hex placeholder of the
+      # same byte length.
+      # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
+      def check_late_args(prepared, late_args)
+        where = 'RunarContract#finalize_call: late argument'
+        method = find_method(prepared.method_name)
+        raise ArgumentError, "#{where}: method '#{prepared.method_name}' not found in the ABI" unless method
+
+        user_params = method.params.reject { |p| SDK.sdk_supplied_param?(p.name, p.type, prepared.is_stateful) }
+        hex_re = /\A(?:[0-9a-fA-F]{2})*\z/
+        late_args.each do |idx, value|
+          # A negative index would wrap around to the last argument.
+          unless idx.is_a?(Integer) && idx >= 0 && idx < user_params.length
+            raise ArgumentError,
+                  "#{where} #{idx.inspect}: method '#{prepared.method_name}' has no argument at that index"
+          end
+
+          param = user_params[idx]
+          if %w[Sig SigHashPreimage].include?(param.type) || prepared.sig_indices.include?(idx)
+            raise ArgumentError,
+                  "#{where} #{idx} ('#{param.name}'): #{param.type} slots are filled by the " \
+                  'signatures map or the SDK, not by late_args'
+          end
+          unless BYTE_STRING_CTOR_TYPES.include?(param.type)
+            raise ArgumentError,
+                  "#{where} #{idx} ('#{param.name}'): only byte-string params can be supplied late, " \
+                  "this one is #{param.type}"
+          end
+          unless value.is_a?(String) && value.match?(hex_re)
+            raise ArgumentError, "#{where} #{idx} ('#{param.name}'): value must be an even-length hex string"
+          end
+
+          placeholder = prepared.resolved_args[idx]
+          unless placeholder.is_a?(String) && placeholder.match?(hex_re)
+            raise ArgumentError,
+                  "#{where} #{idx} ('#{param.name}'): prepare_call must have been given a hex placeholder for it"
+          end
+          next if placeholder.length == value.length
+
+          raise ArgumentError,
+                "#{where} #{idx} ('#{param.name}'): must have the same byte length as its prepare_call " \
+                "placeholder (#{placeholder.length / 2} bytes), got #{value.length / 2}. A different " \
+                'length changes the transaction size the fee was computed for.'
+        end
+      end
+      # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
+
       # rubocop:disable Metrics/MethodLength
-      def finalize_call_once(prepared, signatures, provider)
+      def finalize_call_once(prepared, signatures, provider, late_args = nil)
         provider = resolve_provider(provider, 'finalize_call')
 
         # F-247: every declared sig_indices slot MUST be covered by
@@ -1002,6 +1063,8 @@ module Runar
 
         resolved_args = prepared.resolved_args.dup
         prepared.sig_indices.each { |idx| resolved_args[idx] = signatures[idx] if signatures.key?(idx) }
+        # Then the late arguments (validated in finalize_call).
+        (late_args || {}).each { |idx, value| resolved_args[idx] = value }
 
         primary_unlock = assemble_primary_unlock(prepared, resolved_args)
         final_tx       = SDK.insert_unlocking_script(prepared.tx_hex, 0, primary_unlock)
@@ -1018,7 +1081,7 @@ module Runar
         [txid, tx]
       end
       # rubocop:enable Metrics/MethodLength
-      private :finalize_call_once
+      private :finalize_call_once, :check_late_args
       private :prepare_call_impl
 
       # Reconnect to an existing deployed contract by looking up the transaction

@@ -2109,12 +2109,48 @@ impl RunarContract {
         signatures: &HashMap<usize, String>,
         provider: &mut dyn Provider,
     ) -> Result<(String, TransactionData), String> {
+        self.finalize_call_with_late_args(prepared, signatures, &HashMap::new(), provider)
+    }
+
+    /// `finalize_call` using the connected provider, with late arguments.
+    pub fn finalize_call_with_late_args_connected(
+        &mut self,
+        prepared: &PreparedCall,
+        signatures: &HashMap<usize, String>,
+        late_args: &HashMap<usize, String>,
+    ) -> Result<(String, TransactionData), String> {
+        let provider = self.connected_provider.as_mut().ok_or_else(|| {
+            "No provider connected. Call connect() first.".to_string()
+        })?;
+        let provider_ptr: *mut dyn Provider = &mut **provider;
+        unsafe {
+            self.finalize_call_with_late_args(prepared, signatures, late_args, &mut *provider_ptr)
+        }
+    }
+
+    /// `finalize_call` plus late arguments: a map from user-arg index to hex,
+    /// for byte-string arguments whose value is only known after signing (for
+    /// example a WOTS+ signature over sha256 of the ECDSA signature). Each was
+    /// passed to `prepare_call` as a hex placeholder of the SAME byte length,
+    /// so the transaction size, and so the fee, is unchanged; the unlocking
+    /// script is not covered by the sighash, so `signatures` still hold. Sig
+    /// and SigHashPreimage slots, non-byte-string params, non-hex values and a
+    /// length change are refused before anything is broadcast, so the caller
+    /// can fix the map and finalize the same `PreparedCall` again.
+    pub fn finalize_call_with_late_args(
+        &mut self,
+        prepared: &PreparedCall,
+        signatures: &HashMap<usize, String>,
+        late_args: &HashMap<usize, String>,
+        provider: &mut dyn Provider,
+    ) -> Result<(String, TransactionData), String> {
+        self.check_late_args(prepared, late_args)?;
         // Only a PreparedCall that still spends the tracked UTXO owns the
         // state: a repeat of one that was already committed must not touch it.
         let owns_state = self.current_utxo.as_ref().map_or(false, |u| {
             u.txid == prepared.contract_utxo.txid && u.output_index == prepared.contract_utxo.output_index
         });
-        let result = self.finalize_call_once(prepared, signatures, provider);
+        let result = self.finalize_call_once(prepared, signatures, late_args, provider);
         if !owns_state {
             return result;
         }
@@ -2128,10 +2164,82 @@ impl RunarContract {
         result
     }
 
+    /// Validate `finalize_call_with_late_args`' late arguments against the
+    /// prepared call: each index names a user-visible byte-string param (not
+    /// Sig / SigHashPreimage) whose prepare-time value was a hex placeholder
+    /// of the same byte length.
+    fn check_late_args(&self, prepared: &PreparedCall, late_args: &HashMap<usize, String>) -> Result<(), String> {
+        if late_args.is_empty() {
+            return Ok(());
+        }
+        let where_ = "RunarContract.finalize_call: late argument";
+        let method = self.find_method(&prepared.method_name).ok_or_else(|| {
+            format!("{}: method '{}' not found in the ABI", where_, prepared.method_name)
+        })?;
+        let user_params: Vec<&AbiParam> = method
+            .params
+            .iter()
+            .filter(|p| !is_sdk_supplied_param(p, prepared.is_stateful))
+            .collect();
+        let is_hex = |v: &str| v.len().is_multiple_of(2) && v.bytes().all(|b| b.is_ascii_hexdigit());
+        let mut indices: Vec<&usize> = late_args.keys().collect();
+        indices.sort();
+        for &idx in indices {
+            let value = &late_args[&idx];
+            let param = match user_params.get(idx) {
+                Some(p) if idx < prepared.resolved_args.len() => p,
+                _ => {
+                    return Err(format!(
+                        "{} {}: method '{}' has no argument at that index",
+                        where_, idx, prepared.method_name
+                    ))
+                }
+            };
+            let ty = param.param_type.as_str();
+            if ty == "Sig" || ty == "SigHashPreimage" || prepared.sig_indices.contains(&idx) {
+                return Err(format!(
+                    "{} {} ('{}'): {} slots are filled by the signatures map or the SDK, not by late arguments",
+                    where_, idx, param.name, ty
+                ));
+            }
+            if !BYTE_STRING_CTOR_TYPES.contains(&ty) {
+                return Err(format!(
+                    "{} {} ('{}'): only byte-string params can be supplied late, this one is {}",
+                    where_, idx, param.name, ty
+                ));
+            }
+            if !is_hex(value) {
+                return Err(format!(
+                    "{} {} ('{}'): value must be an even-length hex string",
+                    where_, idx, param.name
+                ));
+            }
+            let placeholder = match &prepared.resolved_args[idx] {
+                SdkValue::Bytes(h) if is_hex(h) => h,
+                _ => {
+                    return Err(format!(
+                        "{} {} ('{}'): prepare_call must have been given a hex placeholder for it",
+                        where_, idx, param.name
+                    ))
+                }
+            };
+            if placeholder.len() != value.len() {
+                return Err(format!(
+                    "{} {} ('{}'): must have the same byte length as its prepare_call placeholder \
+                     ({} bytes), got {}. A different length changes the transaction size the fee \
+                     was computed for",
+                    where_, idx, param.name, placeholder.len() / 2, value.len() / 2
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn finalize_call_once(
         &mut self,
         prepared: &PreparedCall,
         signatures: &HashMap<usize, String>,
+        late_args: &HashMap<usize, String>,
         provider: &mut dyn Provider,
     ) -> Result<(String, TransactionData), String> {
         // F-247: every declared sig_indices slot MUST be covered by
@@ -2162,6 +2270,10 @@ impl RunarContract {
             if let Some(sig) = signatures.get(&idx) {
                 resolved_args[idx] = SdkValue::Bytes(sig.clone());
             }
+        }
+        // Then the late arguments, validated by finalize_call_with_late_args.
+        for (&idx, value) in late_args {
+            resolved_args[idx] = SdkValue::Bytes(value.clone());
         }
 
         // Assemble the primary unlocking script

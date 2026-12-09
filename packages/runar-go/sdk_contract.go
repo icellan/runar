@@ -2190,12 +2190,35 @@ func (c *RunarContract) FinalizeCall(
 	signatures map[int]string,
 	provider Provider,
 ) (string, *TransactionData, error) {
+	return c.FinalizeCallWithLateArgs(prepared, signatures, nil, provider)
+}
+
+// FinalizeCallWithLateArgs is FinalizeCall plus late arguments: a map from
+// user-arg index to hex, for byte-string arguments whose value is only known
+// after signing (for example a WOTS+ signature over sha256 of the ECDSA
+// signature). Each was passed to PrepareCall as a hex placeholder of the SAME
+// byte length, so the transaction size, and so the fee, is unchanged; the
+// unlocking script is not covered by the sighash, so the signatures still
+// hold. Sig and SigHashPreimage slots, non-byte-string params, non-hex values
+// and a length change are refused before anything is broadcast, so the
+// caller can fix the map and finalize the same PreparedCall again.
+func (c *RunarContract) FinalizeCallWithLateArgs(
+	prepared *PreparedCall,
+	signatures map[int]string,
+	lateArgs map[int]string,
+	provider Provider,
+) (string, *TransactionData, error) {
+	if len(lateArgs) > 0 {
+		if err := c.checkLateArgs(prepared, lateArgs); err != nil {
+			return "", nil, err
+		}
+	}
 	// Only a PreparedCall that still spends the tracked UTXO owns the state: a
 	// repeat of one that was already committed must not touch it.
 	ownsState := prepared != nil && prepared.stateAfter != nil && c.currentUtxo != nil &&
 		c.currentUtxo.Txid == prepared.contractUtxo.Txid &&
 		c.currentUtxo.OutputIndex == prepared.contractUtxo.OutputIndex
-	txid, tx, err := c.finalizeCallOnce(prepared, signatures, provider)
+	txid, tx, err := c.finalizeCallOnce(prepared, signatures, lateArgs, provider)
 	// D12 SDK-F1/F2: PrepareCall left the tracked state untouched, so a failed
 	// finalize has nothing to undo (restoring stateBefore here would clobber a
 	// different PreparedCall's commit). Only a successful broadcast commits the
@@ -2214,9 +2237,71 @@ func copyStateMap(m map[string]interface{}) map[string]interface{} {
 	return out
 }
 
+// checkLateArgs validates FinalizeCallWithLateArgs' late arguments against the
+// prepared call: each index names a user-visible byte-string param (not Sig /
+// SigHashPreimage) whose prepare-time value was a hex placeholder of the same
+// byte length.
+func (c *RunarContract) checkLateArgs(prepared *PreparedCall, lateArgs map[int]string) error {
+	where := "RunarContract.FinalizeCall: late argument"
+	method := c.findMethod(prepared.methodName)
+	if method == nil {
+		return fmt.Errorf("%s: method '%s' not found in the ABI", where, prepared.methodName)
+	}
+	var userParams []ABIParam
+	for _, p := range method.Params {
+		if !isSdkSuppliedParam(p.Name, p.Type, prepared.isStateful) {
+			userParams = append(userParams, p)
+		}
+	}
+	for idx, value := range lateArgs {
+		if idx < 0 || idx >= len(userParams) || idx >= len(prepared.resolvedArgs) {
+			return fmt.Errorf("%s %d: method '%s' has no argument at that index", where, idx, prepared.methodName)
+		}
+		param := userParams[idx]
+		isSigSlot := false
+		for _, s := range prepared.SigIndices {
+			if s == idx {
+				isSigSlot = true
+			}
+		}
+		if param.Type == "Sig" || param.Type == "SigHashPreimage" || isSigSlot {
+			return fmt.Errorf("%s %d ('%s'): %s slots are filled by the signatures map or the SDK, not by late arguments",
+				where, idx, param.Name, param.Type)
+		}
+		if !byteStringCtorTypes[param.Type] {
+			return fmt.Errorf("%s %d ('%s'): only byte-string params can be supplied late, this one is %s",
+				where, idx, param.Name, param.Type)
+		}
+		if _, err := hex.DecodeString(value); err != nil {
+			return fmt.Errorf("%s %d ('%s'): value must be an even-length hex string", where, idx, param.Name)
+		}
+		var placeholderLen int
+		switch ph := prepared.resolvedArgs[idx].(type) {
+		case string:
+			if _, err := hex.DecodeString(ph); err != nil {
+				return fmt.Errorf("%s %d ('%s'): PrepareCall must have been given a hex placeholder for it",
+					where, idx, param.Name)
+			}
+			placeholderLen = len(ph) / 2
+		case []byte:
+			placeholderLen = len(ph)
+		default:
+			return fmt.Errorf("%s %d ('%s'): PrepareCall must have been given a hex placeholder for it",
+				where, idx, param.Name)
+		}
+		if placeholderLen != len(value)/2 {
+			return fmt.Errorf("%s %d ('%s'): must have the same byte length as its PrepareCall placeholder "+
+				"(%d bytes), got %d. A different length changes the transaction size the fee was computed for",
+				where, idx, param.Name, placeholderLen, len(value)/2)
+		}
+	}
+	return nil
+}
+
 func (c *RunarContract) finalizeCallOnce(
 	prepared *PreparedCall,
 	signatures map[int]string,
+	lateArgs map[int]string,
 	provider Provider,
 ) (string, *TransactionData, error) {
 	if provider == nil {
@@ -2253,6 +2338,10 @@ func (c *RunarContract) finalizeCallOnce(
 		if sig, ok := signatures[idx]; ok {
 			resolvedArgs[idx] = sig
 		}
+	}
+	// Then the late arguments, validated by FinalizeCallWithLateArgs.
+	for idx, value := range lateArgs {
+		resolvedArgs[idx] = value
 	}
 
 	// Assemble the primary unlocking script

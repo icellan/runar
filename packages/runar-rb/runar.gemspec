@@ -11,7 +11,8 @@ Gem::Specification.new do |spec|
   spec.license       = 'MIT'
   spec.required_ruby_version = '>= 3.0'
 
-  spec.files         = Dir['lib/**/*.rb']
+  # The WOTS+ wallet template (lib/runar/sdk/wots_plus_wallet.rb) is package data.
+  spec.files         = Dir['lib/**/*.rb'] + Dir['lib/runar/templates/*.json']
   spec.require_paths = ['lib']
 
   # No external dependencies — stdlib only (digest, openssl)

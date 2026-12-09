@@ -3124,6 +3124,29 @@ public final class RunarContract {
         List<byte[]> signatures,
         Provider provider
     ) {
+        return finalizeCall(prepared, signatures, provider, null);
+    }
+
+    /**
+     * {@link #finalizeCall(PreparedCall, List, Provider)} plus late arguments:
+     * a map from user-arg index to hex, for byte-string arguments whose value
+     * is only known after signing (for example a WOTS+ signature over sha256
+     * of the ECDSA signature). Each was passed to {@code prepareCall} as a hex
+     * placeholder of the SAME byte length, so the transaction size, and so the
+     * fee, is unchanged; the unlocking script is not covered by the sighash,
+     * so {@code signatures} still hold. Sig and SigHashPreimage slots,
+     * non-byte-string params, non-hex values and a length change are refused
+     * with {@link IllegalArgumentException} before anything is broadcast;
+     * {@code prepared} is immutable, so a corrected retry can reuse it.
+     *
+     * @param lateArgs may be {@code null} or empty
+     */
+    public CallOutcome finalizeCall(
+        PreparedCall prepared,
+        List<byte[]> signatures,
+        Provider provider,
+        Map<Integer, String> lateArgs
+    ) {
         // Only a PreparedCall that still spends the tracked UTXO owns the
         // state: a repeat of one that was already committed must not touch it.
         UTXO spent = prepared == null ? null : prepared.contractUtxo;
@@ -3132,7 +3155,7 @@ public final class RunarContract {
         // D12 SDK-F1/F2: prepareCall left the tracked state untouched, so a
         // failed finalize has nothing to roll back (and must not: restoring
         // stateBefore would clobber another PreparedCall's commit).
-        CallOutcome outcome = finalizeCallOnce(prepared, signatures, provider);
+        CallOutcome outcome = finalizeCallOnce(prepared, signatures, provider, lateArgs);
         // Commit the post-call state the transaction carries.
         if (ownsState && prepared.stateBefore != null && prepared.continuation != null) {
             restoreState(prepared.continuation);
@@ -3143,7 +3166,8 @@ public final class RunarContract {
     private CallOutcome finalizeCallOnce(
         PreparedCall prepared,
         List<byte[]> signatures,
-        Provider provider
+        Provider provider,
+        Map<Integer, String> lateArgs
     ) {
         if (prepared == null) {
             throw new IllegalArgumentException("RunarContract.finalizeCall: prepared is null");
@@ -3172,6 +3196,8 @@ public final class RunarContract {
                     + "' not found in " + artifact.contractName()
             );
         }
+        // Refuse bad late arguments before anything is built or broadcast.
+        if (lateArgs != null) checkLateArgs(prepared, m, lateArgs);
         // Splice real signatures into the resolved-args list. D25: user Sigs
         // are ALL|FORKID (USER_SIG_HASH), the mode every prepared digest is
         // built under, so external signers verify.
@@ -3182,6 +3208,10 @@ public final class RunarContract {
             String sigHex = ScriptUtils.bytesToHex(der)
                 + String.format("%02x", USER_SIG_HASH);
             resolved.set(argIdx, sigHex);
+        }
+        // Then the late arguments (validated above) over their placeholders.
+        if (lateArgs != null) {
+            for (Map.Entry<Integer, String> e : lateArgs.entrySet()) resolved.set(e.getKey(), e.getValue());
         }
         if (prepared.pushTx != null) {
             // OP_PUSH_TX path (N-145): rebuild input 0 exactly as call() does.
@@ -3206,6 +3236,61 @@ public final class RunarContract {
             this.currentUtxo = null;
         }
         return new CallOutcome(txid, finalHex, nextUtxo);
+    }
+
+    /**
+     * Validate {@code finalizeCall}'s late arguments against the prepared
+     * call: each index names a user-visible byte-string param (not Sig /
+     * SigHashPreimage) whose prepare-time value was a hex placeholder of the
+     * same byte length.
+     */
+    private static void checkLateArgs(PreparedCall prepared, RunarArtifact.ABIMethod m, Map<Integer, String> lateArgs) {
+        String where = "RunarContract.finalizeCall: late argument";
+        List<RunarArtifact.ABIParam> params = userParams(m, prepared.isStateful);
+        for (Map.Entry<Integer, String> e : lateArgs.entrySet()) {
+            Integer idx = e.getKey();
+            String value = e.getValue();
+            if (idx == null || idx < 0 || idx >= params.size() || idx >= prepared.resolvedArgs.size()) {
+                throw new IllegalArgumentException(
+                    where + " " + idx + ": method '" + prepared.methodName + "' has no argument at that index");
+            }
+            RunarArtifact.ABIParam p = params.get(idx);
+            String at = where + " " + idx + " ('" + p.name() + "'): ";
+            if ("Sig".equals(p.type()) || "SigHashPreimage".equals(p.type()) || prepared.sigIndices().contains(idx)) {
+                throw new IllegalArgumentException(
+                    at + p.type() + " slots are filled by the signatures list or the SDK, not by lateArgs");
+            }
+            if (!BYTE_STRING_CTOR_TYPES.contains(p.type())) {
+                throw new IllegalArgumentException(
+                    at + "only byte-string params can be supplied late, this one is " + p.type());
+            }
+            if (!isEvenHex(value)) {
+                throw new IllegalArgumentException(at + "value must be an even-length hex string");
+            }
+            Object placeholder = prepared.resolvedArgs.get(idx);
+            int placeholderBytes;
+            if (placeholder instanceof byte[] b) {
+                placeholderBytes = b.length;
+            } else if (placeholder instanceof String ph && isEvenHex(ph)) {
+                placeholderBytes = ph.length() / 2;
+            } else {
+                throw new IllegalArgumentException(at + "prepareCall must have been given a hex placeholder for it");
+            }
+            if (placeholderBytes != value.length() / 2) {
+                throw new IllegalArgumentException(
+                    at + "must have the same byte length as its prepareCall placeholder (" + placeholderBytes
+                        + " bytes), got " + (value.length() / 2) + ". A different length changes the "
+                        + "transaction size the fee was computed for.");
+            }
+        }
+    }
+
+    private static boolean isEvenHex(String s) {
+        if (s == null || s.length() % 2 != 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.digit(s.charAt(i), 16) < 0) return false;
+        }
+        return true;
     }
 
     // ------------------------------------------------------------------

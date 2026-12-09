@@ -94,6 +94,30 @@ def wots_plus_pk_gen(sk_seed: bytes, pub_seed: bytes, ots_address: bytes) -> byt
     )
 
 
+def _is_uint(x, bits: int) -> bool:
+    # bool is an int subclass: True is not a key index.
+    return type(x) is int and 0 <= x < (1 << bits)
+
+
+def wots_plus_addresses(index: int, layer: int = 0, tree: int = 0) -> tuple[bytes, bytes]:
+    """The OTS (type 0) and L-tree (type 1) addresses of the WOTS+ key at leaf
+    ``index`` of XMSS tree ``tree`` in hypertree layer ``layer``: ADRS words
+    0..4 (big-endian) = layer, tree hi, tree lo, type, index. Port of the TS
+    runtime's ``wotsPlusAddresses``."""
+    if not _is_uint(index, 32):
+        raise ValueError(f'WOTS+ key index must be an integer in [0, 2^32), got {index!r}')
+    if not _is_uint(layer, 32):
+        raise ValueError(f'XMSS layer must be an integer in [0, 2^32), got {layer!r}')
+    if not _is_uint(tree, 64):
+        raise ValueError(f'XMSS tree address must fit in 64 bits, got {tree!r}')
+
+    def prefix(type_: int) -> bytes:
+        return (layer.to_bytes(4, 'big') + tree.to_bytes(8, 'big')
+                + type_.to_bytes(4, 'big') + index.to_bytes(4, 'big'))
+
+    return prefix(0), prefix(1)
+
+
 class WOTSPlusKeyPair:
     """RFC 8391 WOTS+ key pair for verifyWOTSPlus."""
 
