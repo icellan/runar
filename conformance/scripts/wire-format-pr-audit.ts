@@ -349,6 +349,12 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   'conformance/anf-interpreter/expected*/*.json',
   // Cross-tier BIP-143 sighash preimage fixture.
   'conformance/sdk-bip143/fixtures.json',
+  // Cross-SDK WOTS+ wallet helper fixture: key, locking-script hash, WOTS+
+  // signature and unlocking script every SDK reproduces byte for byte, against
+  // the TS helper whose spend re-executes on @bsv/sdk Spend. Covers the
+  // finalize late-argument path in all seven SDK contract files. CONTENT
+  // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
+  'conformance/sdk-wots-plus-wallet/fixture.json',
   // Real-crypto execution witnesses (accept/reject + expectedState). CONTENT
   // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
   'conformance/witnesses/real-crypto/*.json',
@@ -362,6 +368,7 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
  */
 export const CONTENT_SENSITIVE_PIN_GLOBS: readonly string[] = [
   'conformance/witnesses/real-crypto/*.json',
+  'conformance/sdk-wots-plus-wallet/fixture.json',
 ];
 
 /** Evidence ABOUT bytes, in a repo-level file rather than a tier's test root. */
@@ -476,10 +483,11 @@ function stripFreeText(value: unknown): unknown {
   return value;
 }
 
-/** A witness is evidence only if it actually replays something. */
+/** A pin is evidence only if it actually replays something: a witness's
+ *  `spends`, or a cross-SDK fixture's `cases`. */
 function carriesEvidence(parsed: unknown): boolean {
-  const spends = (parsed as { spends?: unknown } | null)?.spends;
-  return Array.isArray(spends) && spends.length > 0;
+  const p = parsed as { spends?: unknown; cases?: unknown } | null;
+  return (Array.isArray(p?.spends) && p.spends.length > 0) || (Array.isArray(p?.cases) && p.cases.length > 0);
 }
 
 /**
@@ -912,6 +920,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/tests/**/expected-*                  (compiler golden)');
     lines.push('        conformance/anf-interpreter/expected*/*.json     (cross-tier post-state + outputs)');
     lines.push('        conformance/sdk-bip143/fixtures.json             (cross-tier sighash preimage)');
+    lines.push('        conformance/sdk-wots-plus-wallet/fixture.json    (cross-SDK WOTS+ wallet helper)');
     lines.push('        conformance/witnesses/real-crypto/*.json         (spends + expectedState)');
     lines.push('');
     lines.push('The wire-format path(s) that need it:');
@@ -946,6 +955,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/sdk-vertical/cases/*/expected-*          (compiler↔SDK vertical pin)');
   lines.push('        conformance/anf-interpreter/expected*/*.json         (cross-tier post-state + outputs)');
   lines.push('        conformance/sdk-bip143/fixtures.json                 (cross-tier sighash preimage)');
+  lines.push('        conformance/sdk-wots-plus-wallet/fixture.json        (cross-SDK WOTS+ wallet helper)');
   lines.push('        conformance/witnesses/real-crypto/*.json             (spends + expectedState)');
   lines.push('      An `input.json`, a runner, a generator or a note is NOT a pin, and a');
   lines.push('      tier-local unit test is only a WEAK pin — it never satisfies this gate');
