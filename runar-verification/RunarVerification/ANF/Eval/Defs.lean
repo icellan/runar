@@ -1940,15 +1940,11 @@ def evalValue (s : State) : ANFValue → EvalResult (Value × State)
               | none   => .ok (.vBool false, s')
           | none => .ok (.vBool false, s')
       | _ => .error (.typeError "if expects boolean condition")
-  | .loop count body iterVar _ _ => do
+  | .loop count body iterVar start step => do
       -- Unroll exactly `count` iterations, registering iterVar as a
-      -- synthetic param for the body's scope. Each iteration sees the
-      -- accumulated bindings (loop-carry shadowing falls out for free).
-      -- Termination: `count` is a `Nat` — `runLoop` recurses on
-      -- `count - 1`, so the outer fuel-driven step in the unified
-      -- mutual measure decreases lexicographically before re-entering
-      -- `evalBindings`/`evalValue` on `body`.
-      let s' ← runLoop count body iterVar s
+      -- synthetic param starting at `start` and advancing by `step` each
+      -- iteration (matching `Stack.Lower.lowerLoopItersP` and TS/Go/Rust/Python).
+      let s' ← runLoop count body iterVar s start step
       .ok (.vBool true, s')
   | .assert ref => do
       let v ← lookupRef s ref
@@ -2034,18 +2030,18 @@ outer `evalValue.loop` arm passes the original count from the ANFValue
 so the iteration count exactly matches the source-level `loop` count.
 -/
 def runLoop (count : Nat) (body : List ANFBinding)
-    (iterVar : String) (s : State) : EvalResult State :=
+    (iterVar : String) (s : State) (cur : Int := 0) (step : Int := 1) : EvalResult State :=
   match count with
   | 0 => .ok s
   | n + 1 =>
       let withIter : State :=
-        { s with params := (iterVar, .vBigint n) :: s.params }
+        { s with params := (iterVar, .vBigint cur) :: s.params }
       match evalBindings withIter body with
       | .error e => .error e
       | .ok s' =>
           let stripped : State :=
             { s' with params := s'.params.filter (·.fst != iterVar) }
-          runLoop n body iterVar stripped
+          runLoop n body iterVar stripped (cur + step) step
 
 end
 
@@ -2213,8 +2209,8 @@ def evalValueP (methods : List ANFMethod) (s : State) : ANFValue → EvalResult 
               | none   => .ok (.vBool false, s')
           | none => .ok (.vBool false, s')
       | _ => .error (.typeError "if expects boolean condition")
-  | .loop count body iterVar _ _ => do
-      let s' ← runLoopP methods count body iterVar s
+  | .loop count body iterVar start step => do
+      let s' ← runLoopP methods count body iterVar s start step
       .ok (.vBool true, s')
   | .assert ref => do
       let v ← lookupRef s ref
@@ -2270,18 +2266,18 @@ def evalBindingsP (methods : List ANFMethod) (s : State) : List ANFBinding → E
 recursing through `evalBindingsP` so nested `.methodCall` bindings inside
 a loop body inline. -/
 def runLoopP (methods : List ANFMethod) (count : Nat) (body : List ANFBinding)
-    (iterVar : String) (s : State) : EvalResult State :=
+    (iterVar : String) (s : State) (cur : Int := 0) (step : Int := 1) : EvalResult State :=
   match count with
   | 0 => .ok s
   | n + 1 =>
       let withIter : State :=
-        { s with params := (iterVar, .vBigint n) :: s.params }
+        { s with params := (iterVar, .vBigint cur) :: s.params }
       match evalBindingsP methods withIter body with
       | .error e => .error e
       | .ok s' =>
           let stripped : State :=
             { s' with params := s'.params.filter (·.fst != iterVar) }
-          runLoopP methods n body iterVar stripped
+          runLoopP methods n body iterVar stripped (cur + step) step
 
 end
 
