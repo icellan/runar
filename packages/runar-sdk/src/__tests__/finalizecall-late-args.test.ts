@@ -95,3 +95,65 @@ describe('finalizeCall late arguments', () => {
     await expect(contract.finalizeCall(prepared, { 1: sig }, { 0: 'zz'.repeat(40) })).rejects.toThrow(/hex/);
   });
 });
+
+// Stateful: finalize assembles the unlocking script on a different path (state
+// continuation, OP_PUSH_TX preimage), so the late value must reach it there too.
+const STATEFUL_SRC = `
+  import { StatefulSmartContract, assert, checkSig, sha256 } from 'runar-lang';
+  import type { ByteString, PubKey, Sig, Sha256 } from 'runar-lang';
+
+  class LateState extends StatefulSmartContract {
+    readonly commit: Sha256;
+    readonly owner: PubKey;
+    count: bigint;
+    constructor(commit: Sha256, owner: PubKey, count: bigint) {
+      super(commit, owner, count);
+      this.commit = commit;
+      this.owner = owner;
+      this.count = count;
+    }
+    public bump(data: ByteString, sig: Sig): void {
+      assert(sha256(data) == this.commit);
+      assert(checkSig(sig, this.owner));
+      this.count = this.count + 1n;
+    }
+  }
+`;
+
+async function setupStateful() {
+  const r = compile(STATEFUL_SRC, { fileName: 'LateState.runar.ts' });
+  if (!r.artifact) throw new Error(r.diagnostics.map((d) => d.message).join('; '));
+  const provider = new MockProvider('testnet');
+  const signer = new LocalSigner(KEY);
+  const pubKey = await signer.getPublicKey();
+  provider.addUtxo(await signer.getAddress(), { txid: '33'.repeat(32), outputIndex: 0, satoshis: 500_000, script: buildP2PKHScript(pubKey) });
+  const commit = createHash('sha256').update(Buffer.from(DATA, 'hex')).digest('hex');
+  const contract = new RunarContract(r.artifact, [commit, pubKey, 0n]);
+  contract.connect(provider, signer);
+  await contract.deploy(provider, signer, { satoshis: 10_000 });
+  const prepared = await contract.prepareCall('bump', [PLACEHOLDER, null]);
+  const sig = await signer.sign(
+    prepared.tx.toHex(), 0, contract.getSubscriptForSigning(prepared._contractUtxo.script, 0), prepared._contractUtxo.satoshis,
+  );
+  return { contract, prepared, sig };
+}
+
+describe('finalizeCall late arguments on a stateful call', () => {
+  it('without the late value, the placeholder is broadcast and the script rejects it', async () => {
+    const { contract, prepared, sig } = await setupStateful();
+    await expect(contract.finalizeCall(prepared, { 1: sig })).rejects.toThrow();
+    expect(contract.state.count).toBe(0n);
+  });
+
+  it('the late value reaches the stateful unlocking script: accepted, and the state advances', async () => {
+    const { contract, prepared, sig } = await setupStateful();
+    await contract.finalizeCall(prepared, { 1: sig }, { 0: DATA });
+    expect(prepared.tx.inputs[0]!.unlockingScript!.toHex()).toContain(DATA);
+    expect(contract.state.count).toBe(1n);
+  });
+
+  it('still refuses a length change on the stateful path', async () => {
+    const { contract, prepared, sig } = await setupStateful();
+    await expect(contract.finalizeCall(prepared, { 1: sig }, { 0: DATA + 'ab' })).rejects.toThrow(/same byte length/);
+  });
+});
