@@ -21,6 +21,7 @@ pub mod wallet;
 pub mod woc_provider;
 pub mod ordinals;
 pub mod gorillapool;
+pub mod wots_plus_wallet;
 
 pub use types::*;
 pub use state::{serialize_state, deserialize_state, extract_state_from_script, find_last_op_return};
@@ -50,6 +51,10 @@ pub use ordinals::{
     bsv21_deploy_mint, bsv21_transfer,
 };
 pub use gorillapool::GorillaPoolProvider;
+pub use wots_plus_wallet::{
+    spend_wots_plus_wallet, wots_plus_addresses, wots_plus_wallet_contract, wots_plus_wallet_key,
+    wots_plus_wallet_template_artifact, WotsPlusWalletKey,
+};
 pub use errors::{ScriptSizeExceededError, assert_script_hex_under_limit, MAX_SCRIPT_BYTES};
 pub use envelope::{
     canonical_json,
