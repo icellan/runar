@@ -4339,7 +4339,7 @@ private theorem wave58_canon_prefix_reduce :
         show runOps [StackOp.swap, StackOp.swap, .opcode "OP_ADD"]
             ({ wave58CanonStk with stack := [.vBigint 1, .vBigint 5, .vBigint 5] }) = _
         simp only [runOps, Stack.Eval.stepNonIf, Stack.Eval.applySwap, Stack.Eval.runOpcode,
-          Stack.Eval.liftIntBin, Stack.Eval.asInt?, Stack.Eval.popN, Stack.Eval.StackState.push,
+          Stack.Eval.liftIntBinNum, Stack.Eval.asNum?, Stack.Eval.asInt?, Stack.Eval.popN, Stack.Eval.StackState.push,
           Stack.Eval.StackState.pop?]
         rfl)
       (by
@@ -4813,7 +4813,7 @@ theorem successAgrees_updateProp_consume_unconditional
     rcases hEmit with h | h <;> subst h <;>
       (rw [hStk2Def, hStkMidDef]
        simp only [runOps, Stack.Eval.stepNonIf, Stack.Eval.applySwap, Stack.Eval.runOpcode,
-         Stack.Eval.liftIntBin, Stack.Eval.asInt?, Stack.Eval.popN, Stack.Eval.StackState.push,
+         Stack.Eval.liftIntBinNum, Stack.Eval.asNum?, Stack.Eval.asInt?, Stack.Eval.popN, Stack.Eval.StackState.push,
          Stack.Eval.StackState.pop?, RunarVerification.ANF.Eval.arithBinResultBigint]
        rfl)
   -- ANF operand resolutions for the binOp step.

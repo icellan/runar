@@ -4097,27 +4097,40 @@ theorem liftIntUnary_nonInt_isError
   simp only [hNonInt]
   exact ⟨_, rfl⟩
 
+theorem liftIntBinNum_nonNum_top_isError
+    (s : StackState) (f : Int → Int → RunarVerification.ANF.Eval.Value)
+    (b a : RunarVerification.ANF.Eval.Value)
+    (rest : List RunarVerification.ANF.Eval.Value)
+    (hStk : s.stack = b :: a :: rest)
+    (hNonNum : Stack.Eval.asNum? b = none) :
+    ∃ e, Stack.Eval.liftIntBinNum s f = .error e := by
+  unfold Stack.Eval.liftIntBinNum
+  rw [popN_two_consA3 s b a rest hStk]
+  simp only [hNonNum]
+  cases Stack.Eval.asNum? a <;> exact ⟨_, rfl⟩
+
 /-- For the three emittable binops the lowered opcode is one of
-`OP_ADD` / `OP_SUB` / `OP_MUL`, each `liftIntBin`-shaped, so it fails on a
-non-int top.  Stated as a `runOpcode` error so it composes with `runOps`. -/
+`OP_ADD` / `OP_SUB` / `OP_MUL`, each `liftIntBinNum`-shaped, so it fails on a
+non-numeric top (`.vOpaque` / `.vThis`).  Stated as a `runOpcode` error so it
+composes with `runOps`. -/
 theorem runOpcode_binopOpcode_emittable_nonInt_top_isError
     (op : String) (rt : Option String) (s : StackState)
     (b a : RunarVerification.ANF.Eval.Value)
     (rest : List RunarVerification.ANF.Eval.Value)
     (hEmit : op = "+" ∨ op = "-" ∨ op = "*")
     (hStk : s.stack = b :: a :: rest)
-    (hNonInt : Stack.Eval.asInt? b = none) :
+    (hNonNum : Stack.Eval.asNum? b = none) :
     ∃ e, Stack.Eval.runOpcode (Stack.Lower.binopOpcode op rt) s = .error e := by
   rcases hEmit with h | h | h <;> subst h
   · rw [show Stack.Lower.binopOpcode "+" rt = "OP_ADD" from rfl,
         Stack.Sim.runOpcode_ADD_def]
-    exact liftIntBin_nonInt_top_isError s _ b a rest hStk hNonInt
+    exact liftIntBinNum_nonNum_top_isError s _ b a rest hStk hNonNum
   · rw [show Stack.Lower.binopOpcode "-" rt = "OP_SUB" from rfl,
         Stack.Sim.runOpcode_SUB_def]
-    exact liftIntBin_nonInt_top_isError s _ b a rest hStk hNonInt
+    exact liftIntBinNum_nonNum_top_isError s _ b a rest hStk hNonNum
   · rw [show Stack.Lower.binopOpcode "*" rt = "OP_MUL" from rfl,
         Stack.Sim.runOpcode_MUL_def]
-    exact liftIntBin_nonInt_top_isError s _ b a rest hStk hNonInt
+    exact liftIntBinNum_nonNum_top_isError s _ b a rest hStk hNonNum
 
 /-- The emittable unary opcode is `OP_NEGATE` (`liftIntUnary`-shaped). -/
 theorem runOpcode_unaryOpcode_emittable_nonInt_isError
@@ -4154,10 +4167,10 @@ theorem runOps_binopOpcode_emittable_nonInt_top_isNone
     (stkRest : List RunarVerification.ANF.Eval.Value)
     (hEmit : op = "+" ∨ op = "-" ∨ op = "*")
     (hStk : s.stack = b :: a :: stkRest)
-    (hNonInt : Stack.Eval.asInt? b = none) :
+    (hNonNum : Stack.Eval.asNum? b = none) :
     (runOps (.opcode (Stack.Lower.binopOpcode op rt) :: rest) s).toOption.isNone := by
   obtain ⟨e, hErr⟩ :=
-    runOpcode_binopOpcode_emittable_nonInt_top_isError op rt s b a stkRest hEmit hStk hNonInt
+    runOpcode_binopOpcode_emittable_nonInt_top_isError op rt s b a stkRest hEmit hStk hNonNum
   exact runOps_opcode_error_head_isNone (Stack.Lower.binopOpcode op rt) rest s e hErr
 
 /-- **Wave 30 — stack-side `unaryOp` failure, whole op list.** -/
@@ -4189,6 +4202,19 @@ entry params of an arith method are bigint-typed, so a `.vBool` operand is
 outside `emittableArithChainReady`'s reachable states.  The non-bool
 restriction is exactly the both-fail witness class (`.vBytes` / `.vOpaque`
 / `.vThis`). -/
+
+theorem asNum_none_of_nonBigint_nonBool_nonBytes
+    (v : RunarVerification.ANF.Eval.Value)
+    (hNonBigint : ∀ i : Int, v ≠ .vBigint i)
+    (hNonBool : ∀ b : Bool, v ≠ .vBool b)
+    (hNonBytes : ∀ bs : ByteArray, v ≠ .vBytes bs) :
+    Stack.Eval.asNum? v = none := by
+  cases v with
+  | vBigint i => exact absurd rfl (hNonBigint i)
+  | vBool b => exact absurd rfl (hNonBool b)
+  | vBytes bs => exact absurd rfl (hNonBytes bs)
+  | vOpaque b => rfl
+  | vThis => rfl
 
 /-- A non-bigint, non-bool ANF value gives `Stack.Eval.asInt? = none`
 (the stack-side failure trigger): the only `asInt?`-coercible non-bigint
@@ -4275,6 +4301,8 @@ theorem successAgrees_arith_consume_first_binOp_fail
       lookupAnfByKind anfSt (l, k_l) = some v → v ≠ .vBigint i)
     (hNonBool : ∀ (b : Bool) (v : RunarVerification.ANF.Eval.Value),
       lookupAnfByKind anfSt (l, k_l) = some v → v ≠ .vBool b)
+    (hNonBytes : ∀ (bs : ByteArray) (v : RunarVerification.ANF.Eval.Value),
+      lookupAnfByKind anfSt (l, k_l) = some v → v ≠ .vBytes bs)
     (br : RunarVerification.ANF.Eval.Value)
     (hResolveR : anfSt.resolveRef r = some br) :
     -- Definitionally `successAgrees a b` (= `a.toOption.isSome ↔ b.toOption.isSome`);
@@ -4290,8 +4318,9 @@ theorem successAgrees_arith_consume_first_binOp_fail
   have hResolveL : anfSt.resolveRef l = some v0 := by rw [hHeadCorr]; exact hLookup
   have hNB : ∀ i : Int, v0 ≠ .vBigint i := fun i => hNonBigint i v0 hLookup
   have hNBool : ∀ b : Bool, v0 ≠ .vBool b := fun b => hNonBool b v0 hLookup
-  have hNonInt : Stack.Eval.asInt? v0 = none :=
-    asInt_none_of_nonBigint_nonBool v0 hNB hNBool
+  have hNBytes : ∀ bs : ByteArray, v0 ≠ .vBytes bs := fun bs => hNonBytes bs v0 hLookup
+  have hNonNum : Stack.Eval.asNum? v0 = none :=
+    asNum_none_of_nonBigint_nonBool_nonBytes v0 hNB hNBool hNBytes
   -- ANF side fails.
   have hANF :
       (RunarVerification.ANF.Eval.evalBindings anfSt
@@ -4302,7 +4331,7 @@ theorem successAgrees_arith_consume_first_binOp_fail
   have hStack :
       (runOps (.opcode (Stack.Lower.binopOpcode op rt) :: stkRest) stkSt).toOption.isNone :=
     runOps_binopOpcode_emittable_nonInt_top_isNone op rt stkRest stkSt v0 v1 restStk
-      hEmit hStk hNonInt
+      hEmit hStk hNonNum
   -- Both sides `isNone`, so the iff is `False ↔ False`.
   rw [Option.isNone_iff_eq_none] at hANF hStack
   simp only [hANF, hStack, Option.isSome_none]
@@ -4358,12 +4387,12 @@ module. -/
 NON-bigint (`.vBytes #[1]`), `p1` a bigint.  No bindings (so `resolveRef`
 agrees with the param lookup at the head). -/
 private def wave30NonBigintAnf : State :=
-  { params := [("p0", .vBytes (ByteArray.mk #[1])), ("p1", .vBigint 5)] }
+  { params := [("p0", .vOpaque (ByteArray.mk #[1])), ("p1", .vBigint 5)] }
 
 /-- Concrete runtime stack aligned with `wave30NonBigintAnf`: top is the
-non-bigint `.vBytes #[1]` (= `p0`), second is `.vBigint 5` (= `p1`). -/
+non-numeric `.vOpaque #[1]` (= `p0`), second is `.vBigint 5` (= `p1`). -/
 private def wave30NonBigintStk : StackState :=
-  { stack := [.vBytes (ByteArray.mk #[1]), .vBigint 5] }
+  { stack := [.vOpaque (ByteArray.mk #[1]), .vBigint 5] }
 
 /-- Entry alignment for the non-bigint smoke (params `p0`, `p1`). -/
 private theorem wave30_nonBigint_agreesTagged :
@@ -4374,25 +4403,13 @@ private theorem wave30_nonBigint_agreesTagged :
     wave30NonBigintAnf wave30NonBigintStk.stack
   refine ⟨?_, ?_, ?_⟩
   · show lookupAnfByKind wave30NonBigintAnf ("p0", .param)
-        = some (.vBytes (ByteArray.mk #[1]))
+        = some (.vOpaque (ByteArray.mk #[1]))
     rfl
   · show lookupAnfByKind wave30NonBigintAnf ("p1", .param) = some (.vBigint 5)
     rfl
   · trivial
 
-/-- **Wave 30 — the non-bigint BOTH-FAIL smoke (THE NEW PIECE).**
-
-The concrete body is a single emittable-arith binding `t0 = p0 + p1`
-whose left operand `p0` is the non-bigint `.vBytes #[1]`.  We show:
-
-1. the ANF side `evalBindings` is `isNone` (the `evalBinOp "+"` catch-all
-   fires on the `.vBytes` operand);
-2. the stack side `runOps [OP_ADD]` is `isNone` (`liftIntBin` rejects the
-   non-int top, `Stack.Eval.asInt? (.vBytes _) = none`); and
-3. therefore the `successAgrees` iff holds as `False ↔ False`.
-
-All three are DISCHARGED CONCRETELY — (1) and (2) standalone, then (3)
-via `successAgrees_arith_consume_first_binOp_fail`. -/
+/-- **Wave 30 — the non-bigint BOTH-FAIL smoke (THE NEW PIECE).** -/
 theorem wave30_nonBigint_both_fail_smoke :
     -- (1) ANF side fails.
     (RunarVerification.ANF.Eval.evalBindings wave30NonBigintAnf
@@ -4406,21 +4423,21 @@ theorem wave30_nonBigint_both_fail_smoke :
         ↔ (runOps [.opcode (Stack.Lower.binopOpcode "+" none)]
             wave30NonBigintStk).toOption.isSome) := by
   have hNonBigint : ∀ i : Int,
-      (RunarVerification.ANF.Eval.Value.vBytes (ByteArray.mk #[1])) ≠ .vBigint i := by
+      (RunarVerification.ANF.Eval.Value.vOpaque (ByteArray.mk #[1])) ≠ .vBigint i := by
     intro i h; exact absurd h (by simp)
   -- (1) ANF side: standalone failure lemma.
   have hANF :
       (RunarVerification.ANF.Eval.evalBindings wave30NonBigintAnf
         [.mk "t0" (.binOp "+" "p0" "p1" none) none]).toOption.isNone :=
     evalBindings_binOp_nonBigint_left_isNone wave30NonBigintAnf "t0" "+" "p0" "p1" none none
-      (.vBytes (ByteArray.mk #[1])) (.vBigint 5) []
+      (.vOpaque (ByteArray.mk #[1])) (.vBigint 5) []
       (Or.inl rfl) rfl rfl hNonBigint
   -- (2) Stack side: standalone failure lemma.
   have hStack :
       (runOps [.opcode (Stack.Lower.binopOpcode "+" none)]
         wave30NonBigintStk).toOption.isNone :=
     runOps_binopOpcode_emittable_nonInt_top_isNone "+" none []
-      wave30NonBigintStk (.vBytes (ByteArray.mk #[1])) (.vBigint 5) []
+      wave30NonBigintStk (.vOpaque (ByteArray.mk #[1])) (.vBigint 5) []
       (Or.inl rfl) rfl rfl
   refine ⟨hANF, hStack, ?_⟩
   -- (3) Assemble via the failure lockstep theorem.
@@ -4429,15 +4446,21 @@ theorem wave30_nonBigint_both_fail_smoke :
     .param .param [] [] []
     (Or.inl rfl) wave30_nonBigint_agreesTagged rfl
     (fun i v hv => by
-      have hvEq : v = .vBytes (ByteArray.mk #[1]) := by
+      have hvEq : v = .vOpaque (ByteArray.mk #[1]) := by
         have hp : lookupAnfByKind wave30NonBigintAnf ("p0", .param)
-            = some (.vBytes (ByteArray.mk #[1])) := rfl
+            = some (.vOpaque (ByteArray.mk #[1])) := rfl
         rw [hp] at hv; exact (Option.some.inj hv).symm
       subst hvEq; exact hNonBigint i)
     (fun b v hv => by
-      have hvEq : v = .vBytes (ByteArray.mk #[1]) := by
+      have hvEq : v = .vOpaque (ByteArray.mk #[1]) := by
         have hp : lookupAnfByKind wave30NonBigintAnf ("p0", .param)
-            = some (.vBytes (ByteArray.mk #[1])) := rfl
+            = some (.vOpaque (ByteArray.mk #[1])) := rfl
+        rw [hp] at hv; exact (Option.some.inj hv).symm
+      subst hvEq; intro h; exact absurd h (by simp))
+    (fun bs v hv => by
+      have hvEq : v = .vOpaque (ByteArray.mk #[1]) := by
+        have hp : lookupAnfByKind wave30NonBigintAnf ("p0", .param)
+            = some (.vOpaque (ByteArray.mk #[1])) := rfl
         rw [hp] at hv; exact (Option.some.inj hv).symm
       subst hvEq; intro h; exact absurd h (by simp))
     (.vBigint 5) rfl
@@ -5784,8 +5807,8 @@ theorem wave62_d1d0_step_smoke :
       wave62_d1d0_agreesTagged rfl rfl
       (by
         show Stack.Eval.runOpcode (Stack.Lower.binopOpcode "+" none) wave62D1d0Stk = _
-        simp only [Stack.Lower.binopOpcode, Stack.Eval.runOpcode, Stack.Eval.liftIntBin,
-          Stack.Eval.asInt?, Stack.Eval.popN, Stack.Eval.StackState.push,
+        simp only [Stack.Lower.binopOpcode, Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum,
+          Stack.Eval.asNum?, Stack.Eval.popN, Stack.Eval.StackState.push,
           Stack.Eval.StackState.pop?, wave62D1d0Stk]
         rfl)
   have hStacksucc :

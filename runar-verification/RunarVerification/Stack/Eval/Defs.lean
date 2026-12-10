@@ -584,9 +584,9 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_15" => .ok (s.push (.vBigint 15))
   | "OP_16" => .ok (s.push (.vBigint 16))
   -- ---------------------------------------------------------------- numeric
-  | "OP_ADD"     => liftIntBin s (fun a b => .vBigint (a + b))
-  | "OP_SUB"     => liftIntBin s (fun a b => .vBigint (a - b))
-  | "OP_MUL"     => liftIntBin s (fun a b => .vBigint (a * b))
+  | "OP_ADD"     => liftIntBinNum s (fun a b => .vBigint (a + b))
+  | "OP_SUB"     => liftIntBinNum s (fun a b => .vBigint (a - b))
+  | "OP_MUL"     => liftIntBinNum s (fun a b => .vBigint (a * b))
   | "OP_DIV" =>
       match popN s 2 with
       | .error e => .error e
@@ -604,7 +604,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       | .ok (vs, s') =>
           match vs with
           | [b, a] =>
-              match asInt? a, asInt? b with
+              match asNum? a, asNum? b with
               | some ai, some bi =>
                   if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (ai % bi)))
               | _, _ => .error (.typeError "OP_MOD expects ints")
@@ -640,7 +640,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       | .ok (vs, s') =>
           match vs with
           | [hi, lo, x] =>
-              match asInt? x, asInt? lo, asInt? hi with
+              match asNum? x, asNum? lo, asNum? hi with
               | some xi, some li, some hii => .ok (s'.push (.vBool (decide (li ≤ xi ∧ xi < hii))))
               | _, _, _ => .error (.typeError "OP_WITHIN expects ints")
           | _ => .error (.unsupported "OP_WITHIN popN bug")

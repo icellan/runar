@@ -1026,7 +1026,7 @@ theorem updateProp_M3_full (c : Int) (opc : String)
           Peephole.passStage2_def, Peephole.passStage1_def,
           Peephole.peepholeChainFold_eq_self_of_noIfOp_stepId _ (by decide) (by rfl)]; rfl]
     simp only [runOps, Stack.Eval.stepNonIf, Stack.Eval.applyDup, Stack.Eval.applySwap,
-      Stack.Eval.applyNip, Stack.Eval.runOpcode, Stack.Eval.liftIntBin, Stack.Eval.asInt?,
+      Stack.Eval.applyNip, Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?, Stack.Eval.asInt?,
       Stack.Eval.popN, Stack.Eval.StackState.push, Stack.Eval.StackState.pop?, hs, Int.add_zero]
   -- c = 1, OP_ADD  ⇒  image [dup, OP_1ADD, nip]
   · rw [show peepholeMethodOps [.dup, .push (.bigint 1), .swap, .swap, .opcode "OP_ADD", .nip]
@@ -1038,8 +1038,8 @@ theorem updateProp_M3_full (c : Int) (opc : String)
           Peephole.passStage2_def, Peephole.passStage1_def,
           Peephole.peepholeChainFold_eq_self_of_noIfOp_stepId _ (by decide) (by rfl)]; rfl]
     simp only [runOps, Stack.Eval.stepNonIf, Stack.Eval.applyDup, Stack.Eval.applySwap,
-      Stack.Eval.applyNip, Stack.Eval.runOpcode, Stack.Eval.liftIntBin, Stack.Eval.liftIntUnary,
-      Stack.Eval.asInt?, Stack.Eval.popN, Stack.Eval.StackState.push, Stack.Eval.StackState.pop?, hs]
+      Stack.Eval.applyNip, Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum, Stack.Eval.liftIntUnary,
+      Stack.Eval.asNum?, Stack.Eval.asInt?, Stack.Eval.popN, Stack.Eval.StackState.push, Stack.Eval.StackState.pop?, hs]
   -- c ∉ {0,1}, OP_ADD  ⇒  image [dup, push c, OP_ADD, nip] (swap-fold)
   · have hImg : peepholeMethodOps [.dup, .push (.bigint c), .swap, .swap, .opcode "OP_ADD", .nip]
           = [StackOp.dup, .push (.bigint c), .opcode "OP_ADD", .nip] := by
@@ -1064,7 +1064,7 @@ theorem updateProp_M3_full (c : Int) (opc : String)
           Peephole.passStage2_def, Peephole.passStage1_def,
           Peephole.peepholeChainFold_eq_self_of_noIfOp_stepId _ (by decide) (by rfl)]; rfl]
     simp only [runOps, Stack.Eval.stepNonIf, Stack.Eval.applyDup, Stack.Eval.applySwap,
-      Stack.Eval.applyNip, Stack.Eval.runOpcode, Stack.Eval.liftIntBin, Stack.Eval.asInt?,
+      Stack.Eval.applyNip, Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?, Stack.Eval.asInt?,
       Stack.Eval.popN, Stack.Eval.StackState.push, Stack.Eval.StackState.pop?, hs, Int.sub_zero]
   -- c = 1, OP_SUB  ⇒  image [dup, OP_1SUB, nip]
   · rw [show peepholeMethodOps [.dup, .push (.bigint 1), .swap, .swap, .opcode "OP_SUB", .nip]
@@ -1076,8 +1076,8 @@ theorem updateProp_M3_full (c : Int) (opc : String)
           Peephole.passStage2_def, Peephole.passStage1_def,
           Peephole.peepholeChainFold_eq_self_of_noIfOp_stepId _ (by decide) (by rfl)]; rfl]
     simp only [runOps, Stack.Eval.stepNonIf, Stack.Eval.applyDup, Stack.Eval.applySwap,
-      Stack.Eval.applyNip, Stack.Eval.runOpcode, Stack.Eval.liftIntBin, Stack.Eval.liftIntUnary,
-      Stack.Eval.asInt?, Stack.Eval.popN, Stack.Eval.StackState.push, Stack.Eval.StackState.pop?, hs]
+      Stack.Eval.applyNip, Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum, Stack.Eval.liftIntUnary,
+      Stack.Eval.asNum?, Stack.Eval.asInt?, Stack.Eval.popN, Stack.Eval.StackState.push, Stack.Eval.StackState.pop?, hs]
   -- c ∉ {0,1}, OP_SUB  ⇒  image [dup, push c, OP_SUB, nip] (swap-fold)
   · have hImg : peepholeMethodOps [.dup, .push (.bigint c), .swap, .swap, .opcode "OP_SUB", .nip]
           = [StackOp.dup, .push (.bigint c), .opcode "OP_SUB", .nip] := by

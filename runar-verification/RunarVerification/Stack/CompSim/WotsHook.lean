@@ -345,10 +345,10 @@ private theorem wotsMeta_op_sha256 : WotsMetaIndep [op "OP_SHA256"] :=
   wotsMetaIndep_opcode "OP_SHA256" (fun s base => liftBytesUnary_meta (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) s base)
 
 private theorem wotsMeta_op_add : WotsMetaIndep [op "OP_ADD"] :=
-  wotsMetaIndep_opcode "OP_ADD" (fun s base => liftIntBin_meta (fun a b => .vBigint (a + b)) s base)
+  wotsMetaIndep_opcode "OP_ADD" (fun s base => liftIntBinNum_meta (fun a b => .vBigint (a + b)) s base)
 
 private theorem wotsMeta_op_sub : WotsMetaIndep [op "OP_SUB"] :=
-  wotsMetaIndep_opcode "OP_SUB" (fun s base => liftIntBin_meta (fun a b => .vBigint (a - b)) s base)
+  wotsMetaIndep_opcode "OP_SUB" (fun s base => liftIntBinNum_meta (fun a b => .vBigint (a - b)) s base)
 
 private theorem wotsMeta_op_div : WotsMetaIndep [op "OP_DIV"] :=
   wotsMetaIndep_opcode "OP_DIV" (fun s base => by
@@ -364,10 +364,10 @@ private theorem wotsMeta_op_mod : WotsMetaIndep [op "OP_MOD"] :=
   wotsMetaIndep_opcode "OP_MOD" (fun s base => by
     cases s with | mk stk alt outs prs pre =>
       cases stk with | nil => rfl | cons b r1 => cases r1 with | nil => rfl | cons a r2 =>
-        change (match Stack.Eval.asInt? a, Stack.Eval.asInt? b with | some ai, some bi => _ | _, _ => _) =
-               Except.map _ (match Stack.Eval.asInt? a, Stack.Eval.asInt? b with | some ai, some bi => _ | _, _ => _)
-        cases Stack.Eval.asInt? a with | none => rfl | some ai =>
-          cases Stack.Eval.asInt? b with | none => rfl | some bi =>
+        change (match Stack.Eval.asNum? a, Stack.Eval.asNum? b with | some ai, some bi => _ | _, _ => _) =
+               Except.map _ (match Stack.Eval.asNum? a, Stack.Eval.asNum? b with | some ai, some bi => _ | _, _ => _)
+        cases Stack.Eval.asNum? a with | none => rfl | some ai =>
+          cases Stack.Eval.asNum? b with | none => rfl | some bi =>
             by_cases h : bi == 0 <;> simp [h, StackState.push, setMeta, Except.map])
 
 private theorem wotsMeta_op_lte : WotsMetaIndep [op "OP_LESSTHANOREQUAL"] :=
@@ -2983,7 +2983,7 @@ theorem compileSafe_compSim_wotsTail_acceptAgrees
                         rcases hPeepOK with hNoop | hTyOK
                         · rw [wotsStackOpsEq_sound preFinal preLower hNoop]
                         · have hMatch0 := wotsStackMatchesTypes_of_entry m.params Γ0 initialAnf initialStack hΓ0 hDist hInv hT
-                          exact peepholeMethodOps_runOps_eq_of_ifTypesOK preLower (Γ0.map Prod.snd).reverse initialStack hMatch0 hTyOK
+                          exact peepholeMethodOps_runOps_eq_of_ifTypesOK preLower (Γ0.map Prod.snd).reverse initialStack hMatch0 hAlt0 hTyOK
                       have hPeepFull :
                           runOps (preFinal ++ wotsPlusBodyOpsTail) initialStack =
                           runOps (preLower ++ wotsPlusBodyOpsTail) initialStack := by

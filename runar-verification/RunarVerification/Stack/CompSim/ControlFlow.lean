@@ -1238,6 +1238,68 @@ def checkPureBuiltinCF (idx : Nat) (lastUses : List (String × Nat))
             some ⟨smP.push bn, .ref :: maskRef smP tP bn, (bn, .tInt) :: Γ, ΓP, localBindings⟩
           else none
       | _, _ => none
+  | "split", [data, idxRef] =>
+      match sm.depth? data, lookupType Γ data, lookupType Γ idxRef with
+      | some da, some .tBytes, some .tInt =>
+          if tags[da]? == some .ref then
+            let c1 := Lower.operandConsume lastUses outerProtected data [data, idxRef] idx
+            let sm1 := (Lower.loadRefOperand sm data [data, idxRef] idx lastUses outerProtected).2
+            let t1 := bringToTopTags tags da .ref c1
+            match sm1.depth? idxRef with
+            | some db =>
+                if t1[db]? == some .ref then
+                  let c2 := Lower.operandConsume lastUses outerProtected idxRef [data, idxRef] idx
+                  let sm2 := (Lower.loadRefOperand sm1 idxRef [data, idxRef] idx lastUses outerProtected).2
+                  let t2 := bringToTopTags t1 db .ref c2
+                  let smP := sm2.popN 2
+                  let tP := t2.drop 2
+                  some ⟨smP.push bn, .ref :: maskRef smP tP bn, (bn, .tBytes) :: Γ, ΓP, localBindings⟩
+                else none
+            | none => none
+          else none
+      | _, _, _ => none
+  | "substr", [data, startRef, lenRef] =>
+      match sm.depth? data, lookupType Γ data, lookupType Γ startRef, lookupType Γ lenRef with
+      | some da, some .tBytes, some .tInt, some .tInt =>
+          if tags[da]? == some .ref then
+            let c1 := Lower.operandConsume lastUses outerProtected data [data, startRef, lenRef] idx
+            let sm1 := (Lower.loadRefOperand sm data [data, startRef, lenRef] idx lastUses outerProtected).2
+            let t1 := bringToTopTags tags da .ref c1
+            match sm1.depth? startRef with
+            | some db =>
+                if t1[db]? == some .ref then
+                  let c2 := Lower.operandConsume lastUses outerProtected startRef [data, startRef, lenRef] idx
+                  let sm2 := (Lower.loadRefOperand sm1 startRef [data, startRef, lenRef] idx lastUses outerProtected).2
+                  let t2 := bringToTopTags t1 db .ref c2
+                  let smAfterFirst : StackMap := (sm2.popN 2).push "_substr_right"
+                  let tAfterFirst : List SlotTag := .dead :: t2.drop 2
+                  match smAfterFirst.depth? lenRef with
+                  | some dc =>
+                      if tAfterFirst[dc]? == some .ref then
+                        let c3 := Lower.operandConsume lastUses outerProtected lenRef [data, startRef, lenRef] idx
+                        let sm3 := (Lower.loadRefOperand smAfterFirst lenRef [data, startRef, lenRef] idx lastUses outerProtected).2
+                        let t3 := bringToTopTags tAfterFirst dc .ref c3
+                        let smP := sm3.popN 2
+                        let tP := t3.drop 2
+                        some ⟨smP.push bn, .ref :: maskRef smP tP bn, (bn, .tBytes) :: Γ, ΓP, localBindings⟩
+                      else none
+                  | none => none
+                else none
+            | none => none
+          else none
+      | _, _, _, _ => none
+  | "reverseBytes", [x] =>
+      match sm.depth? x, lookupType Γ x with
+      | some dx, some .tBytes =>
+          if tags[dx]? == some .ref then
+            let c := !Lower.listContains outerProtected x && Lower.isLastUse lastUses x idx
+            let sm1 := (Lower.loadRefLive sm x idx lastUses outerProtected).2
+            let t1 := bringToTopTags tags dx .ref c
+            let smP := sm1.popN 1
+            let tP := t1.drop 1
+            some ⟨smP.push bn, .ref :: maskRef smP tP bn, (bn, .tBytes) :: Γ, ΓP, localBindings⟩
+          else none
+      | _, _ => none
   | _, _ => none
 
 /-- Static argument-loading checker for `.methodCall` inlining: keeps newly pushed
@@ -1955,6 +2017,42 @@ private theorem lowerValueP_pureBuiltin_sm_eq (progMethods : List ANFMethod) (pr
     · split at hChk
       · simp only [Option.some.injEq] at hChk; subst hChk
         rw [lowerValueP_call_sign]; exact ⟨rfl, rfl⟩
+      · cases hChk
+    · cases hChk
+  · -- split
+    rename_i data idxRef
+    split at hChk
+    · split at hChk
+      · dsimp only at hChk; split at hChk
+        · split at hChk
+          · simp only [Option.some.injEq] at hChk; subst hChk
+            rw [lowerValueP_call_split]; simp [Lower.lowerArgsLive]
+          · cases hChk
+        · cases hChk
+      · cases hChk
+    · cases hChk
+  · -- substr
+    rename_i data startRef lenRef
+    split at hChk
+    · split at hChk
+      · dsimp only at hChk; split at hChk
+        · split at hChk
+          · split at hChk
+            · split at hChk
+              · simp only [Option.some.injEq] at hChk; subst hChk
+                rw [lowerValueP_call_substr]; exact ⟨rfl, rfl⟩
+              · cases hChk
+            · cases hChk
+          · cases hChk
+        · cases hChk
+      · cases hChk
+    · cases hChk
+  · -- reverseBytes
+    rename_i x
+    split at hChk
+    · split at hChk
+      · simp only [Option.some.injEq] at hChk; subst hChk
+        rw [lowerValueP_call_reverseBytes]; exact ⟨rfl, rfl⟩
       · cases hChk
     · cases hChk
   · cases hChk
@@ -3915,6 +4013,255 @@ private theorem sim_pureBuiltinCF (progMethods : List ANFMethod) (props : List A
                       · change StackInvLive _ (bringToTopTags tags dx .ref c) anf stk1 at hInv1
                         have hPop := stackInvLive_popN_push hInv1 1 bn (.vBigint sgn)
                         simpa [Lower.loadRefLive, c, hStk1, StackState.push] using hPop
+  · -- split
+    rename_i data idxRef
+    cases hda : sm.depth? data with
+    | none => simp [hda] at hChk
+    | some da =>
+        cases hta : lookupType Γ data with
+        | none => simp [hda, hta] at hChk
+        | some ta => cases ta with
+          | tInt | tBool => simp [hda, hta] at hChk
+          | tBytes =>
+              cases htb : lookupType Γ idxRef with
+              | none => simp [hda, hta, htb] at hChk
+              | some tb => cases tb with
+                | tBool | tBytes => simp [hda, hta, htb] at hChk
+                | tInt =>
+                    simp only [hda, hta, htb] at hChk
+                    cases hTagA : (tags[da]? == some .ref) with
+                    | false => simp [hTagA] at hChk
+                    | true =>
+                        simp only [hTagA, ↓reduceIte] at hChk
+                        let p1 := Lower.loadRefOperand sm data [data, idxRef] idx lastUses outerProtected
+                        let t1 := bringToTopTags tags da .ref (Lower.operandConsume lastUses outerProtected data [data, idxRef] idx)
+                        cases hdb : p1.2.depth? idxRef with
+                        | none => simp [p1, hdb] at hChk
+                        | some db =>
+                            simp only [p1, hdb] at hChk
+                            cases hTagB : (t1[db]? == some .ref) with
+                            | false => simp [t1, hTagB] at hChk
+                            | true =>
+                                simp only [t1, hTagB, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
+                                rw [lowerValueP_call_split, evalValueP_call]; dsimp only
+                                obtain ⟨va, hResA, hMatchA⟩ := hT data .tBytes hta
+                                obtain ⟨vb, hResB, hMatchB⟩ := hT idxRef .tInt htb
+                                rcases va with _ | _ | bs | _ | _ <;> try exact False.elim hMatchA
+                                rcases vb with ib | _ | _ | _ | _ <;> try exact False.elim hMatchB
+                                have hCntEq : data = idxRef → 2 ≤ ([data, idxRef] : List String).count data := by intro h; subst h; simp [List.count]
+                                obtain ⟨stk2, tail, hRun12, hStk2, hAlt2, hPr2, hOut2, hPre2, hInv2⟩ :=
+                                  load_two_operands_live hInv hda (beq_iff_eq.mp hTagA) hResA hResB hCntEq hdb (beq_iff_eq.mp hTagB)
+                                rcases runOps_split_body bs ib stk2 tail hStk2 with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
+                                · left
+                                  refine ⟨anf.addBinding bn vRes, { stk2 with stack := vRes :: tail },
+                                    ?_, ?_, ?_,
+                                    typedEnv_addBinding hT bn vRes .tBytes hMatchRes,
+                                    typedParams_addBinding hP bn vRes,
+                                    propsMatch_addBinding hProps bn vRes,
+                                    paramsBound_addBinding hParams bn vRes hNotParam,
+                                    hAlt2, hPr2, hOut2, hPre2⟩
+                                  · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResA, hResB, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                  · simp only [Lower.lowerArgsLive, List.append_nil]
+                                    rw [Stack.Eval.runOps_append, hRun12]; exact hStkB
+                                  · have hPop := stackInvLive_popN_push hInv2 2 bn vRes
+                                    simpa [Lower.lowerArgsLive, hStk2, StackState.push] using hPop
+                                · right
+                                  refine ⟨e1, e2, ?_, ?_⟩
+                                  · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResA, hResB, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                  · simp only [Lower.lowerArgsLive, List.append_nil]
+                                    rw [Stack.Eval.runOps_append, hRun12]; exact hStkErr
+  · -- substr
+    rename_i data startRef lenRef
+    cases hda : sm.depth? data with
+    | none => simp [hda] at hChk
+    | some da =>
+        cases hta : lookupType Γ data with
+        | none => simp [hda, hta] at hChk
+        | some ta => cases ta with
+          | tInt | tBool => simp [hda, hta] at hChk
+          | tBytes =>
+              cases htb : lookupType Γ startRef with
+              | none => simp [hda, hta, htb] at hChk
+              | some tb => cases tb with
+                | tBool | tBytes => simp [hda, hta, htb] at hChk
+                | tInt =>
+                    cases htc : lookupType Γ lenRef with
+                    | none => simp [hda, hta, htb, htc] at hChk
+                    | some tc => cases tc with
+                      | tBool | tBytes => simp [hda, hta, htb, htc] at hChk
+                      | tInt =>
+                          simp only [hda, hta, htb, htc] at hChk
+                          cases hTagA : (tags[da]? == some .ref) with
+                          | false => simp [hTagA] at hChk
+                          | true =>
+                              simp only [hTagA, ↓reduceIte] at hChk
+                              let p1 := Lower.loadRefOperand sm data [data, startRef, lenRef] idx lastUses outerProtected
+                              let t1 := bringToTopTags tags da .ref (Lower.operandConsume lastUses outerProtected data [data, startRef, lenRef] idx)
+                              cases hdb : p1.2.depth? startRef with
+                              | none => simp [p1, hdb] at hChk
+                              | some db =>
+                                  simp only [p1, hdb] at hChk
+                                  cases hTagB : (t1[db]? == some .ref) with
+                                  | false => simp [t1, hTagB] at hChk
+                                  | true =>
+                                      simp only [t1, hTagB, ↓reduceIte] at hChk
+                                      let p2 := Lower.loadRefOperand p1.2 startRef [data, startRef, lenRef] idx lastUses outerProtected
+                                      let t2 := bringToTopTags t1 db .ref (Lower.operandConsume lastUses outerProtected startRef [data, startRef, lenRef] idx)
+                                      let smAfterFirst : StackMap := (p2.2.popN 2).push "_substr_right"
+                                      let tAfterFirst : List SlotTag := .dead :: t2.drop 2
+                                      cases hdc : smAfterFirst.depth? lenRef with
+                                      | none => simp [p1, p2, smAfterFirst, hdc] at hChk
+                                      | some dc =>
+                                          simp only [p1, p2, smAfterFirst, hdc] at hChk
+                                          cases hTagC : (tAfterFirst[dc]? == some .ref) with
+                                          | false => simp [t1, t2, tAfterFirst, hTagC] at hChk
+                                          | true =>
+                                              simp only [t1, t2, tAfterFirst, hTagC, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
+                                              rw [lowerValueP_call_substr, evalValueP_call]; dsimp only
+                                              obtain ⟨va, hResA, hMatchA⟩ := hT data .tBytes hta
+                                              obtain ⟨vb, hResB, hMatchB⟩ := hT startRef .tInt htb
+                                              obtain ⟨vc, hResC, hMatchC⟩ := hT lenRef .tInt htc
+                                              rcases va with _ | _ | bs | _ | _ <;> try exact False.elim hMatchA
+                                              rcases vb with iStart | _ | _ | _ | _ <;> try exact False.elim hMatchB
+                                              rcases vc with iLen | _ | _ | _ | _ <;> try exact False.elim hMatchC
+                                              have hCntEq : data = startRef → 2 ≤ ([data, startRef, lenRef] : List String).count data := by
+                                                intro h; subst h; simp [List.count]
+                                              obtain ⟨stk2, tail, hRun12, hStk2, hAlt2, hPr2, hOut2, hPre2, hInv2⟩ :=
+                                                load_two_operands_live hInv hda (beq_iff_eq.mp hTagA) hResA hResB hCntEq hdb (beq_iff_eq.mp hTagB)
+                                              have hAnfSubstr := callBuiltin_substr_eq bs iStart iLen
+                                              by_cases hOk1 : 0 ≤ iStart ∧ iStart.toNat ≤ bs.size
+                                              · have hSplit1 := (runOps_split_nip_step bs iStart stk2 tail hStk2).1 hOk1
+                                                let bsRight := bs.extract iStart.toNat bs.size
+                                                have hInvMid : StackInvLive smAfterFirst tAfterFirst anf { stk2 with stack := .vBytes bsRight :: tail } := by
+                                                  have hPop := stackInvLive_popN hInv2 2
+                                                  rw [hStk2] at hPop
+                                                  exact stackInvLive_push hPop "_substr_right" .dead (.vBytes bsRight) trivial
+                                                have hTagCEq : tAfterFirst[dc]? = some .ref := beq_iff_eq.mp hTagC
+                                                have hDcGe1 : 1 ≤ dc := by
+                                                  cases dc with
+                                                  | zero => simp [tAfterFirst] at hTagCEq
+                                                  | succ _ => omega
+                                                obtain ⟨stk3, tail3, hRun3, hStk3, hAlt3, hPr3, hOut3, hPre3, hInv3⟩ :=
+                                                  bringToTop_live_preserves_top0
+                                                    (Lower.operandConsume lastUses outerProtected lenRef [data, startRef, lenRef] idx)
+                                                    hInvMid rfl hdc hTagCEq hDcGe1 hResC
+                                                have hRightSz : bsRight.size = bs.size - iStart.toNat := by
+                                                  simp only [bsRight, ByteArray.size_extract]; omega
+                                                by_cases hOk2 : 0 ≤ iLen ∧ iLen.toNat ≤ bsRight.size
+                                                · have hSplit2 := (runOps_split_drop_step bsRight iLen stk3 tail3 hStk3).1 hOk2
+                                                  have hExtEq : bsRight.extract 0 iLen.toNat = bs.extract iStart.toNat (iStart.toNat + iLen.toNat) :=
+                                                    byteArray_extract_extract_zero bs iStart.toNat iLen.toNat (by omega)
+                                                  have hAnfOk : ANF.Eval.callBuiltin? "substr" [.vBytes bs, .vBigint iStart, .vBigint iLen] =
+                                                      .ok (some (.vBytes (bs.extract iStart.toNat (iStart.toNat + iLen.toNat)))) := by
+                                                    rw [hAnfSubstr]
+                                                    have hns : ¬(iStart < 0) := by omega
+                                                    have hnl : ¬(iLen < 0) := by omega
+                                                    have hnb : ¬(iStart.toNat + iLen.toNat > bs.size) := by omega
+                                                    simp only [hns, hnl, hnb, ↓reduceIte]
+                                                  left
+                                                  refine ⟨anf.addBinding bn (.vBytes (bs.extract iStart.toNat (iStart.toNat + iLen.toNat))),
+                                                    { stk3 with stack := .vBytes (bs.extract iStart.toNat (iStart.toNat + iLen.toNat)) :: tail3 },
+                                                    ?_, ?_, ?_,
+                                                    typedEnv_addBinding hT bn (.vBytes (bs.extract iStart.toNat (iStart.toNat + iLen.toNat))) .tBytes trivial,
+                                                    typedParams_addBinding hP bn (.vBytes (bs.extract iStart.toNat (iStart.toNat + iLen.toNat))),
+                                                    propsMatch_addBinding hProps bn (.vBytes (bs.extract iStart.toNat (iStart.toNat + iLen.toNat))),
+                                                    paramsBound_addBinding hParams bn (.vBytes (bs.extract iStart.toNat (iStart.toNat + iLen.toNat))) hNotParam,
+                                                    by rw [hAlt3, hAlt2], by rw [hPr3, hPr2], by rw [hOut3, hOut2], by rw [hPre3, hPre2]⟩
+                                                  · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResA, hResB, hResC, hAnfOk, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                  · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append, hRun12]
+                                                    dsimp only; rw [hSplit1]; dsimp only
+                                                    have hR3 : runOps (Lower.loadRefOperand smAfterFirst lenRef [data, startRef, lenRef] idx lastUses outerProtected).1
+                                                        { stk2 with stack := .vBytes bsRight :: tail } = .ok stk3 := hRun3
+                                                    change (match runOps (Lower.loadRefOperand smAfterFirst lenRef [data, startRef, lenRef] idx lastUses outerProtected).1
+                                                      { stk2 with stack := .vBytes bsRight :: tail } with
+                                                      | Except.error e => Except.error e
+                                                      | Except.ok s' => runOps [.opcode "OP_SPLIT", .drop] s') = _
+                                                    rw [hR3]; dsimp only; rw [hSplit2, hExtEq]
+                                                  · have hPop := stackInvLive_popN_push hInv3 2 bn (.vBytes (bs.extract iStart.toNat (iStart.toNat + iLen.toNat)))
+                                                    simpa [hStk3, StackState.push] using hPop
+                                                · obtain ⟨e2, hE2⟩ := (runOps_split_drop_step bsRight iLen stk3 tail3 hStk3).2 hOk2
+                                                  have hAnfErr : ∃ e1, ANF.Eval.callBuiltin? "substr" [.vBytes bs, .vBigint iStart, .vBigint iLen] = .error e1 := by
+                                                    have hns : ¬(iStart < 0) := by omega
+                                                    by_cases hl : iLen < 0
+                                                    · exact ⟨.typeError "substr expects non-negative length", by rw [hAnfSubstr]; simp only [hns, hl, ↓reduceIte]⟩
+                                                    · have hb : iStart.toNat + iLen.toNat > bs.size := by omega
+                                                      exact ⟨.typeError "substr out of bounds", by rw [hAnfSubstr]; simp only [hns, hl, hb, ↓reduceIte]⟩
+                                                  obtain ⟨e1, hE1⟩ := hAnfErr
+                                                  right
+                                                  refine ⟨e1, e2, ?_, ?_⟩
+                                                  · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResA, hResB, hResC, hE1, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                  · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append, hRun12]
+                                                    dsimp only; rw [hSplit1]; dsimp only
+                                                    have hR3 : runOps (Lower.loadRefOperand smAfterFirst lenRef [data, startRef, lenRef] idx lastUses outerProtected).1
+                                                        { stk2 with stack := .vBytes bsRight :: tail } = .ok stk3 := hRun3
+                                                    change (match runOps (Lower.loadRefOperand smAfterFirst lenRef [data, startRef, lenRef] idx lastUses outerProtected).1
+                                                      { stk2 with stack := .vBytes bsRight :: tail } with
+                                                      | Except.error e => Except.error e
+                                                      | Except.ok s' => runOps [.opcode "OP_SPLIT", .drop] s') = _
+                                                    rw [hR3]; exact hE2
+                                              · obtain ⟨e2, hE2⟩ := (runOps_split_nip_step bs iStart stk2 tail hStk2).2 hOk1
+                                                have hAnfErr : ∃ e1, ANF.Eval.callBuiltin? "substr" [.vBytes bs, .vBigint iStart, .vBigint iLen] = .error e1 := by
+                                                  by_cases hs : iStart < 0
+                                                  · exact ⟨.typeError "substr expects non-negative start", by rw [hAnfSubstr]; simp only [hs, ↓reduceIte]⟩
+                                                  · by_cases hl : iLen < 0
+                                                    · exact ⟨.typeError "substr expects non-negative length", by rw [hAnfSubstr]; simp only [hs, hl, ↓reduceIte]⟩
+                                                    · have hb : iStart.toNat + iLen.toNat > bs.size := by omega
+                                                      exact ⟨.typeError "substr out of bounds", by rw [hAnfSubstr]; simp only [hs, hl, hb, ↓reduceIte]⟩
+                                                obtain ⟨e1, hE1⟩ := hAnfErr
+                                                right
+                                                refine ⟨e1, e2, ?_, ?_⟩
+                                                · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResA, hResB, hResC, hE1, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append, hRun12]
+                                                  dsimp only; rw [hE2]
+  · -- reverseBytes
+    rename_i x
+    cases hdx : sm.depth? x with
+    | none => simp [hdx] at hChk
+    | some dx =>
+        cases htx : lookupType Γ x with
+        | none => simp [hdx, htx] at hChk
+        | some tx => cases tx with
+          | tInt | tBool => simp [hdx, htx] at hChk
+          | tBytes =>
+              simp only [hdx, htx] at hChk
+              cases hTagX : (tags[dx]? == some .ref) with
+              | false => simp [hTagX] at hChk
+              | true =>
+                  simp only [hTagX, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
+                  rw [lowerValueP_call_reverseBytes, evalValueP_call]; dsimp only
+                  obtain ⟨vx, hResX, hMatchX⟩ := hT x .tBytes htx
+                  rcases vx with _ | _ | bs | _ | _ <;> try exact False.elim hMatchX
+                  let c := !Lower.listContains outerProtected x && Lower.isLastUse lastUses x idx
+                  obtain ⟨stk1, hRun1, hHead1, _, hAlt1, hPr1, hOut1, hPre1, hInv1⟩ :=
+                    runOps_bringToTopLive c hInv hdx (beq_iff_eq.mp hTagX) (by decide) hResX
+                  cases hStk1 : stk1.stack with
+                  | nil => simp [hStk1] at hHead1
+                  | cons vTop tail =>
+                      simp only [hStk1, List.head?_cons, Option.some.injEq] at hHead1; subst hHead1
+                      rcases runOps_reverseBytes_body bs stk1 tail hStk1 with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
+                      · left
+                        refine ⟨anf.addBinding bn vRes, { stk1 with stack := vRes :: tail },
+                          ?_, ?_, ?_,
+                          typedEnv_addBinding hT bn vRes .tBytes hMatchRes,
+                          typedParams_addBinding hP bn vRes,
+                          propsMatch_addBinding hProps bn vRes,
+                          paramsBound_addBinding hParams bn vRes hNotParam,
+                          hAlt1, hPr1, hOut1, hPre1⟩
+                        · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResX, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                        · rw [Stack.Eval.runOps_append]
+                          have hR : runOps (Lower.loadRefLive sm x idx lastUses outerProtected).1 stk = .ok stk1 := by
+                            simpa [Lower.loadRefLive, c] using hRun1
+                          rw [hR]; exact hStkB
+                        · change StackInvLive _ (bringToTopTags tags dx .ref c) anf stk1 at hInv1
+                          have hPop := stackInvLive_popN_push hInv1 1 bn vRes
+                          simpa [Lower.loadRefLive, c, hStk1, StackState.push] using hPop
+                      · right
+                        refine ⟨e1, e2, ?_, ?_⟩
+                        · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResX, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                        · rw [Stack.Eval.runOps_append]
+                          have hR : runOps (Lower.loadRefLive sm x idx lastUses outerProtected).1 stk = .ok stk1 := by
+                            simpa [Lower.loadRefLive, c] using hRun1
+                          rw [hR]; exact hStkErr
   · cases hChk
 
 private theorem runOps_dropAtDepth {sm : StackMap} {tags : List SlotTag}

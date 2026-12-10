@@ -1241,10 +1241,10 @@ private def isPushExactCode (code : String) : Bool :=
 private def isNumBinCode (code : String) : Bool :=
   code == "OP_LESSTHAN" || code == "OP_GREATERTHAN" || code == "OP_LESSTHANOREQUAL" ||
   code == "OP_GREATERTHANOREQUAL" || code == "OP_NUMEQUAL" || code == "OP_NUMNOTEQUAL" ||
-  code == "OP_MIN" || code == "OP_MAX" || code == "OP_DIV" || code == "OP_NUM2BIN"
+  code == "OP_MIN" || code == "OP_MAX" || code == "OP_ADD" || code == "OP_SUB" ||
+  code == "OP_MUL" || code == "OP_DIV" || code == "OP_MOD" || code == "OP_NUM2BIN"
 
 private def isIntBinCode (code : String) : Bool :=
-  code == "OP_ADD" || code == "OP_SUB" || code == "OP_MUL" || code == "OP_MOD" ||
   code == "OP_BOOLAND" || code == "OP_BOOLOR" || code == "OP_LSHIFT" ||
   code == "OP_RSHIFT" || code == "OP_LSHIFTNUM" || code == "OP_RSHIFTNUM"
 
@@ -1303,8 +1303,7 @@ def stepCanonOpcode (code : String) (tags altTags : List CanonTag) :
       | _ => none
   | "OP_WITHIN" =>
       match tags with
-      | th :: tl :: tx :: rest =>
-          if isIntTag tx && isIntTag tl && isIntTag th then some (.exact :: rest, altTags) else none
+      | _ :: _ :: _ :: rest => some (.exact :: rest, altTags)
       | _ => none
   | "OP_EQUAL" =>
       match tags with
@@ -1526,7 +1525,7 @@ private theorem runOpcode_num2bin_two (s : StackState) (val sz : ANF.Eval.Value)
 private theorem runOpcode_mod_two (s : StackState) (a b : ANF.Eval.Value) (r : List ANF.Eval.Value)
     (h : s.stack = b :: a :: r) :
     runOpcode "OP_MOD" s =
-      match asInt? a, asInt? b with
+      match asNum? a, asNum? b with
       | some ai, some bi =>
           if bi == 0 then .error .divByZero else .ok ({ s with stack := r }.push (.vBigint (ai % bi)))
       | _, _ => .error (.typeError "OP_MOD expects ints") := by
@@ -1576,7 +1575,7 @@ private theorem runOpcode_numequalverify_two (s : StackState) (a b : ANF.Eval.Va
 private theorem runOpcode_within_three (s : StackState) (x lo hi : ANF.Eval.Value) (r : List ANF.Eval.Value)
     (h : s.stack = hi :: lo :: x :: r) :
     runOpcode "OP_WITHIN" s =
-      match asInt? x, asInt? lo, asInt? hi with
+      match asNum? x, asNum? lo, asNum? hi with
       | some xi, some li, some hii => .ok ({ s with stack := r }.push (.vBool (decide (li ≤ xi ∧ xi < hii))))
       | _, _, _ => .error (.typeError "OP_WITHIN expects ints") := by
   cases s; simp only at h; subst h; rfl
@@ -1701,7 +1700,10 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
               · cases hStep
                 unfold isNumBinCode at hNB
                 simp only [Bool.or_eq_true, beq_iff_eq] at hNB
-                rcases hNB with (((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
+                rcases hNB with (((((((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
@@ -1713,6 +1715,18 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                 · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
                   obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
                   rw [runOpcode_div_two sP vpA vpB rP2 hP, runOpcode_div_two sO voA voB rO2 hO,
+                      asNum?_eq_of_canonValRel hVA, asNum?_eq_of_canonValRel hVB]
+                  cases asNum? voA with
+                  | none => trivial
+                  | some ai => cases asNum? voB with
+                    | none => trivial
+                    | some bi =>
+                        by_cases h0 : (bi == 0) = true
+                        · simp only [h0, ↓reduceIte]; trivial
+                        · simp only [h0]; exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
+                  obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
+                  rw [runOpcode_mod_two sP vpA vpB rP2 hP, runOpcode_mod_two sO voA voB rO2 hO,
                       asNum?_eq_of_canonValRel hVA, asNum?_eq_of_canonValRel hVB]
                   cases asNum? voA with
                   | none => trivial
@@ -1753,22 +1767,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                         simp only [isIntTag, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hTagB
                         unfold isIntBinCode at hIB
                         simp only [Bool.or_eq_true, beq_iff_eq] at hIB
-                        rcases hIB with (((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
-                          obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
-                          rw [runOpcode_mod_two sP vpA vpB rP2 hP, runOpcode_mod_two sO voA voB rO2 hO,
-                              asInt?_eq_of_canonValRel_int hTagB.1 hVA, asInt?_eq_of_canonValRel_int hTagB.2 hVB]
-                          cases asInt? voA with
-                          | none => trivial
-                          | some ai => cases asInt? voB with
-                            | none => trivial
-                            | some bi =>
-                                by_cases h0 : (bi == 0) = true
-                                · simp only [h0, ↓reduceIte]; trivial
-                                · simp only [h0]; exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                        rcases hIB with (((((rfl | rfl) | rfl) | rfl) | rfl) | rfl)
                         · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
                         · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
                         · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
@@ -2036,27 +2035,22 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                 · cases hStep
                                 · cases hStep
                                 · cases hStep
-                                · cases hTagB : (isIntTag tx && isIntTag tl && isIntTag th) with
-                                  | false => simp [hTagB] at hStep
-                                  | true =>
-                                      simp only [hTagB, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
-                                      obtain ⟨rfl, rfl⟩ := hStep
-                                      simp only [isIntTag, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hTagB
-                                      obtain ⟨vpH, rP1, voH, rO1, hP, hO, hVH, hR1⟩ := canonListRel_cons_elim hStk
-                                      obtain ⟨vpL, rP2, voL, rO2, rfl, rfl, hVL, hR2⟩ := canonListRel_cons_elim hR1
-                                      obtain ⟨vpX, rP3, voX, rO3, rfl, rfl, hVX, hR3⟩ := canonListRel_cons_elim hR2
-                                      rw [runOpcode_within_three sP vpX vpL vpH rP3 hP,
-                                          runOpcode_within_three sO voX voL voH rO3 hO,
-                                          asInt?_eq_of_canonValRel_int hTagB.1.1 hVX,
-                                          asInt?_eq_of_canonValRel_int hTagB.1.2 hVL,
-                                          asInt?_eq_of_canonValRel_int hTagB.2 hVH]
-                                      cases asInt? voX with
+                                · cases hStep
+                                  obtain ⟨vpH, rP1, voH, rO1, hP, hO, hVH, hR1⟩ := canonListRel_cons_elim hStk
+                                  obtain ⟨vpL, rP2, voL, rO2, rfl, rfl, hVL, hR2⟩ := canonListRel_cons_elim hR1
+                                  obtain ⟨vpX, rP3, voX, rO3, rfl, rfl, hVX, hR3⟩ := canonListRel_cons_elim hR2
+                                  rw [runOpcode_within_three sP vpX vpL vpH rP3 hP,
+                                      runOpcode_within_three sO voX voL voH rO3 hO,
+                                      asNum?_eq_of_canonValRel hVX,
+                                      asNum?_eq_of_canonValRel hVL,
+                                      asNum?_eq_of_canonValRel hVH]
+                                  cases asNum? voX with
+                                  | none => trivial
+                                  | some _ => cases asNum? voL with
+                                    | none => trivial
+                                    | some _ => cases asNum? voH with
                                       | none => trivial
-                                      | some _ => cases asInt? voL with
-                                        | none => trivial
-                                        | some _ => cases asInt? voH with
-                                          | none => trivial
-                                          | some _ => exact ⟨⟨rfl, hR3⟩, hAlt, hOut, hProps, hPre⟩
+                                      | some _ => exact ⟨⟨rfl, hR3⟩, hAlt, hOut, hProps, hPre⟩
                               · -- OP_EQUAL
                                 rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
                                 · cases hStep
@@ -2602,6 +2596,109 @@ theorem runParsedBytes_emitOpsFast_accepts_eq_of_compEmittableExt
   cases h1 : runOps (canonOpsExt ops) s <;> cases h2 : runOps ops s <;>
     simp only [h1, h2, CanonResultRel] at hRes ⊢
   · exact stackTopTruthy_eq_of_canonStateRel hRes
+
+/-! ## Syntactic Identity Fast Path (`canonOpsExtFixed`) -/
+
+mutual
+
+def canonOpExtFixed : StackOp → Bool
+  | .pickStruct _ | .placeholder _ _ | .pushCodesepIndex => false
+  | .push (.bool _) => false
+  | .push (.bigint i) => decide (i = -1 ∨ (0 ≤ i ∧ i ≤ 16))
+  | .push (.bytes bs) => decide (bs.size ≠ 0)
+  | .opcode "OP_DUP" | .opcode "OP_SWAP" | .opcode "OP_NIP" | .opcode "OP_OVER"
+  | .opcode "OP_ROT" | .opcode "OP_TUCK" | .opcode "OP_DROP" => false
+  | .ifOp thn none => canonOpsExtFixed thn
+  | .ifOp _ (some []) => false
+  | .ifOp thn (some (e :: es)) => canonOpsExtFixed thn && canonOpsExtFixed (e :: es)
+  | _ => true
+
+def canonOpsExtFixed : List StackOp → Bool
+  | [] => true
+  | op :: rest => canonOpExtFixed op && canonOpsExtFixed rest
+
+end
+
+mutual
+
+theorem canonOpExt_eq_self_of_fixed :
+    ∀ (op : StackOp), canonOpExtFixed op = true → canonOpExt op = op
+  | .pickStruct _, h => by cases h
+  | .placeholder _ _, h => by cases h
+  | .pushCodesepIndex, h => by cases h
+  | .push (.bool _), h => by cases h
+  | .push (.bigint i), h => by
+      simp only [canonOpExtFixed, decide_eq_true_eq] at h
+      simp only [canonOpExt, h, ↓reduceIte]
+  | .push (.bytes bs), h => by
+      simp only [canonOpExtFixed, decide_eq_true_eq] at h
+      simp only [canonOpExt, h, ↓reduceIte]
+  | .dup, _ | .swap, _ | .nip, _ | .over, _ | .rot, _ | .tuck, _ | .drop, _
+  | .pick _, _ | .roll _, _ | .rawBytes _, _ => rfl
+  | .opcode s, h => by
+      by_cases h1 : s = "OP_DUP"; · subst h1; cases h
+      by_cases h2 : s = "OP_SWAP"; · subst h2; cases h
+      by_cases h3 : s = "OP_NIP"; · subst h3; cases h
+      by_cases h4 : s = "OP_OVER"; · subst h4; cases h
+      by_cases h5 : s = "OP_ROT"; · subst h5; cases h
+      by_cases h6 : s = "OP_TUCK"; · subst h6; cases h
+      by_cases h7 : s = "OP_DROP"; · subst h7; cases h
+      unfold canonOpExt; split <;> simp_all
+  | .ifOp thn none, h => by
+      simp only [canonOpExtFixed] at h
+      simp only [canonOpExt, canonOpsExt_eq_self_of_fixed thn h]
+  | .ifOp _ (some []), h => by cases h
+  | .ifOp thn (some (e :: es)), h => by
+      simp only [canonOpExtFixed, Bool.and_eq_true] at h
+      simp only [canonOpExt, canonOpsExt_eq_self_of_fixed thn h.1, canonOpsExt_eq_self_of_fixed (e :: es) h.2]
+
+theorem canonOpsExt_eq_self_of_fixed :
+    ∀ (ops : List StackOp), canonOpsExtFixed ops = true → canonOpsExt ops = ops
+  | [], _ => rfl
+  | op :: rest, h => by
+      simp only [canonOpsExtFixed, Bool.and_eq_true] at h
+      simp only [canonOpsExt, canonOpExt_eq_self_of_fixed op h.1, canonOpsExt_eq_self_of_fixed rest h.2]
+
+end
+
+/-- Combined method-level canonicalization check: either `checkCanonOps` certifies
+abstract `CanonTag` preservation, OR `canonOpsExt ops = ops` syntactically. -/
+def checkCanonMethod (ops : List StackOp) (nParams : Nat) : Bool :=
+  (checkCanonOps ops (List.replicate nParams .exact) []).isSome || canonOpsExtFixed ops
+
+theorem runOps_canonOpsExt_accepts_eq_of_checkCanonMethod
+    (ops : List StackOp) (nParams : Nat)
+    (hCanon : checkCanonMethod ops nParams = true)
+    (s : StackState) (hLen : s.stack.length = nParams) (hAlt : s.altstack = []) :
+    (match runOps (canonOpsExt ops) s with | .ok s' => stackTopTruthy s' | .error _ => false) =
+    (match runOps ops s with | .ok s' => stackTopTruthy s' | .error _ => false) := by
+  unfold checkCanonMethod at hCanon
+  rw [Bool.or_eq_true] at hCanon
+  rcases hCanon with hChk | hFixed
+  · rw [Option.isSome_iff_exists] at hChk
+    obtain ⟨⟨tags', altTags'⟩, hC⟩ := hChk
+    have hRel0 : CanonStateRel (List.replicate nParams .exact) [] s s := by
+      refine ⟨?_, ?_, rfl, rfl, rfl⟩
+      · rw [← hLen]; exact canonListRel_replicate_exact s.stack
+      · simp [hAlt, CanonListRel]
+    have hRes := runOps_canonOpsExt_of_checkCanonOps ops (List.replicate nParams .exact) []
+      tags' altTags' s s hC hRel0
+    cases h1 : runOps (canonOpsExt ops) s <;> cases h2 : runOps ops s <;>
+      simp only [h1, h2, CanonResultRel] at hRes ⊢
+    · exact stackTopTruthy_eq_of_canonStateRel hRes
+  · rw [canonOpsExt_eq_self_of_fixed ops hFixed]
+
+theorem runParsedBytes_emitOpsFast_accepts_eq_of_checkCanonMethod
+    (ops : List StackOp) (nParams : Nat)
+    (hEmit : compEmittableOpsExt ops = true)
+    (hCanon : checkCanonMethod ops nParams = true)
+    (s : StackState) (hLen : s.stack.length = nParams) (hAlt : s.altstack = []) :
+    (match parseScript (Emit.emitOpsFast ops) with
+     | .ok parsed => match runOps parsed s with | .ok s' => stackTopTruthy s' | .error _ => false
+     | .error _ => false) =
+    (match runOps ops s with | .ok s' => stackTopTruthy s' | .error _ => false) := by
+  rw [parseScript_emitOpsFast_of_compEmittableExt ops hEmit]
+  exact runOps_canonOpsExt_accepts_eq_of_checkCanonMethod ops nParams hCanon s hLen hAlt
 
 end CompSim
 end RunarVerification.Stack

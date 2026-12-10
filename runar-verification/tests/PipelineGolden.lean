@@ -837,14 +837,23 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- crypto fixtures returned all 22 stored anchors `[fresh]` and all 4 live anchors
 -- (`babybear`, `ec-chained-rewrite`, `merkle-proof`, `state-covenant`)
 -- `byte-exact=true` (0–1ms), so only their recorded fingerprints move.
-  ⟨"babybear",           .regenLive, "v2:28f:1082376b:90dfc11756dbd760"⟩,
+-- 2026-12-10 (Wave 2a Bitcoin-faithful eval, pure byte builtins, Merkle/multisig,
+-- multi-method dispatch): aligned `ANF.Eval`/`Stack.Eval` numeric coercion
+-- (`asNum?`/`liftIntBinNum`), `OP_LSHIFTNUM`/`OP_RSHIFTNUM` and `reverseBytes`
+-- accumulator push (`.push (.bytes ByteArray.empty)`, wire-identical `0x00`),
+-- moving the executable model fingerprint to v2:28f:1087277b:02b699ad7c5b0d26.
+-- A full live RUNAR_VERIFICATION_REGEN=1 across all 22 crypto fixtures returned
+-- all 22 stored anchors `[fresh]` and all 4 live anchors (`babybear`,
+-- `ec-chained-rewrite`, `merkle-proof`, `state-covenant`) `byte-exact=true`
+-- (0–1ms), so only their recorded fingerprints move.
+  ⟨"babybear",           .regenLive, "v2:28f:1087277b:02b699ad7c5b0d26"⟩,
   ⟨"babybear-ext4",      .inert,     modelFingerprintAdopted⟩,
   ⟨"convergence-proof",  .inert,     modelFingerprintAdopted⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1082376b:90dfc11756dbd760"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1087277b:02b699ad7c5b0d26"⟩,
   ⟨"ec-demo",            .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-primitives",      .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-unit",            .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1082376b:90dfc11756dbd760"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1087277b:02b699ad7c5b0d26"⟩,
   -- p256/p384: `.regenLive` from 2026-07-28 (promoted from `.inherited` once
   -- the Peephole tail-recursion fix let live `compileHex` finish at the stock
   -- 8 MB stack). Demoted to `.inert` on 2026-08-11: the stored constants no
@@ -867,7 +876,7 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
   ⟨"post-quantum-slhdsa-256s", .inert,     modelFingerprintAdopted⟩,
   ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
   ⟨"sphincs-wallet",           .inert,     modelFingerprintAdopted⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1082376b:90dfc11756dbd760"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1087277b:02b699ad7c5b0d26"⟩,
 ]
 
 /--

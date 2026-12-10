@@ -534,13 +534,13 @@ We use them to avoid pulling in the entire ~200-line `unfold runOpcode`
 match in a single tactic step. -/
 
 theorem runOpcode_ADD_def (s : StackState) :
-    runOpcode "OP_ADD" s = liftIntBin s (fun a b => .vBigint (a + b)) := rfl
+    runOpcode "OP_ADD" s = liftIntBinNum s (fun a b => .vBigint (a + b)) := rfl
 
 theorem runOpcode_SUB_def (s : StackState) :
-    runOpcode "OP_SUB" s = liftIntBin s (fun a b => .vBigint (a - b)) := rfl
+    runOpcode "OP_SUB" s = liftIntBinNum s (fun a b => .vBigint (a - b)) := rfl
 
 theorem runOpcode_MUL_def (s : StackState) :
-    runOpcode "OP_MUL" s = liftIntBin s (fun a b => .vBigint (a * b)) := rfl
+    runOpcode "OP_MUL" s = liftIntBinNum s (fun a b => .vBigint (a * b)) := rfl
 
 theorem runOpcode_DIV_def (s : StackState) :
     runOpcode "OP_DIV" s =
@@ -562,7 +562,7 @@ theorem runOpcode_MOD_def (s : StackState) :
        | .ok (vs, s') =>
            match vs with
            | [b, a] =>
-               match asInt? a, asInt? b with
+               match asNum? a, asNum? b with
                | some ai, some bi =>
                    if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (ai % bi)))
                | _, _ => .error (.typeError "OP_MOD expects ints")
@@ -589,7 +589,7 @@ theorem runOpcode_WITHIN_def (s : StackState) :
        | .ok (vs, s') =>
            match vs with
            | [hi, lo, x] =>
-               match asInt? x, asInt? lo, asInt? hi with
+               match asNum? x, asNum? lo, asNum? hi with
                | some xi, some li, some hii =>
                    .ok (s'.push (.vBool (decide (li ≤ xi ∧ xi < hii))))
                | _, _, _ => .error (.typeError "OP_WITHIN expects ints")
@@ -815,27 +815,27 @@ theorem runOpcode_ADD_intInt
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     runOpcode "OP_ADD" s = .ok ({ s with stack := rest }.push (.vBigint (a + b))) := by
   rw [runOpcode_ADD_def]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 theorem runOpcode_SUB_intInt
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     runOpcode "OP_SUB" s = .ok ({ s with stack := rest }.push (.vBigint (a - b))) := by
   rw [runOpcode_SUB_def]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 theorem runOpcode_MUL_intInt
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     runOpcode "OP_MUL" s = .ok ({ s with stack := rest }.push (.vBigint (a * b))) := by
   rw [runOpcode_MUL_def]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 theorem runOpcode_DIV_intInt_nonzero
     (s : StackState) (a b : Int) (rest : List Value)
