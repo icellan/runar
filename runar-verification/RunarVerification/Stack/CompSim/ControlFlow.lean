@@ -1052,7 +1052,59 @@ def checkIfValPost (smBranch : StackMap) (tagsBranch : List SlotTag)
           match results with
           | [] =>
               match els with
-              | [] => none
+              | [] =>
+                  let inhModel := Lower.inheritedModel smBranch smThnAfter
+                  let (smElsPad, tagsElsPad) :=
+                    padArmTags false (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length)
+                      smElsAfter tagsElsAfter
+                  let (smThnPad, tagsThnPad) :=
+                    padArmTags false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length)
+                      smThnAfter tagsThnAfter
+                  let parentConsumed := Lower.lostNamesMulti smBranch smThnPad
+                  let smParentReconciled := Lower.removeNames smBranch parentConsumed
+                  match Lower.ifWithoutElseMultiResults smParentReconciled smThnAfter with
+                  | some k =>
+                      let (smElsCopy, tagsElsCopy) :=
+                        ifWithoutElseCopyPadTags smThnAfter
+                          (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter
+                      let armNames := Lower.armResultNames smThnAfter bn k
+                      let smWith := armNames.foldl StackMap.push smParentReconciled
+                      if smThnPad.length == smWith.length && smElsCopy.length == smWith.length then
+                        let tagsWith := mergeSlotTags smWith smThnPad tagsThnPad smElsCopy tagsElsCopy
+                        match adoptDeclaredTags smParentReconciled tagsWith armNames with
+                        | none => none
+                        | some (smPostIf, tagsPostIf) =>
+                            some ⟨smPostIf, maskRef smPostIf tagsPostIf bn,
+                                  (intersectTypes stThn.Γ stEls.Γ).filter (fun p => p.1 != bn),
+                                  intersectTypes stThn.ΓP stEls.ΓP, localBindings⟩
+                      else none
+                  | none =>
+                      match Lower.ifWithoutElseCopy bn smParentReconciled smThnAfter smElsAfter with
+                      | some (vd, staleD, nm) =>
+                          match smElsAfter.depth? nm with
+                          | some vd' =>
+                              let smWith := smParentReconciled.push nm
+                              if vd' == vd && staleD < smWith.length &&
+                                 smThnPad.length == smWith.length &&
+                                 smElsAfter.length + 1 == smWith.length then
+                                let tagsElsCopy := tagsElsAfter.getD vd .dead :: tagsElsAfter
+                                let tagsWith := mergeSlotTags smWith smThnPad tagsThnPad (smElsAfter.push nm) tagsElsCopy
+                                let smPostIf := smWith.removeAtDepth staleD
+                                let tagsPostIf := tagsWith.eraseIdx staleD
+                                some ⟨smPostIf, maskRef smPostIf tagsPostIf bn,
+                                      (intersectTypes stThn.Γ stEls.Γ).filter (fun p => p.1 != bn),
+                                      intersectTypes stThn.ΓP stEls.ΓP, localBindings⟩
+                              else none
+                          | none => none
+                      | none =>
+                          if !(smThnPad.length > smParentReconciled.length) &&
+                             smThnPad.length == smParentReconciled.length &&
+                             smElsPad.length == smParentReconciled.length then
+                            let tagsMerged := mergeSlotTags smParentReconciled smThnPad tagsThnPad smElsPad tagsElsPad
+                            some ⟨smParentReconciled, maskRef smParentReconciled tagsMerged bn,
+                                  (intersectTypes stThn.Γ stEls.Γ).filter (fun p => p.1 != bn),
+                                  intersectTypes stThn.ΓP stEls.ΓP, localBindings⟩
+                          else none
               | _ :: _ =>
                   let inhModel := Lower.inheritedModel smBranch smThnAfter
                   let padsBelow : Bool := !thn.isEmpty
@@ -1734,7 +1786,99 @@ theorem lowerIfValPost_sm_eq (condOps : List StackOp) (smBranch : StackMap)
               cases results with
               | nil =>
                   cases els with
-                  | nil => simp at hChk
+                  | nil =>
+                      dsimp only at hChk ⊢
+                      have hPadsEq : (([] : List String).isEmpty && !thn.isEmpty && !([] : List ANFBinding).isEmpty) = false := by
+                        simp
+                      let inhModel := Lower.inheritedModel smBranch smThnAfter
+                      let pEP := padArmTags false (smElsAfter == inhModel)
+                        (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter
+                      let pTP := padArmTags false (smThnAfter == inhModel)
+                        (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter
+                      let smThnPad := pTP.1
+                      let smParentReconciled := Lower.removeNames smBranch (Lower.lostNamesMulti smBranch smThnPad)
+                      have hThnPadEq :=
+                        padArm_snd_eq false (smThnAfter == Lower.inheritedModel smBranch smThnAfter)
+                          (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter
+                      rw [hPadsEq, hElsRmEq, hThnRmEq, hThnPadEq]
+                      cases hMulti : Lower.ifWithoutElseMultiResults smParentReconciled smThnAfter with
+                      | some k =>
+                          dsimp only [smParentReconciled, smThnPad, pTP, inhModel] at hMulti
+                          rw [hMulti] at hChk
+                          dsimp only at hChk ⊢
+                          let pEC := ifWithoutElseCopyPadTags smThnAfter
+                            (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter
+                          let armNames := Lower.armResultNames smThnAfter bn k
+                          let smWith := armNames.foldl StackMap.push smParentReconciled
+                          change (if smThnPad.length == smWith.length && pEC.1.length == smWith.length then
+                            match adoptDeclaredTags smParentReconciled
+                              (mergeSlotTags smWith smThnPad pTP.2 pEC.1 pEC.2) armNames with
+                            | none => none
+                            | some (smPostIf, tagsPostIf) =>
+                                some ⟨smPostIf, maskRef smPostIf tagsPostIf bn,
+                                      (intersectTypes stThn.Γ stEls.Γ).filter (fun p => p.1 != bn),
+                                      intersectTypes stThn.ΓP stEls.ΓP, localBindings⟩
+                            else none) = some stOut at hChk
+                          by_cases hLenOk : (smThnPad.length == smWith.length && pEC.1.length == smWith.length) = true
+                          · simp only [hLenOk, ↓reduceIte] at hChk
+                            cases hAd : adoptDeclaredTags smParentReconciled
+                                (mergeSlotTags smWith smThnPad pTP.2 pEC.1 pEC.2) armNames with
+                            | none => simp [hAd] at hChk
+                            | some pAd =>
+                                rcases pAd with ⟨smPostIf, tagsPostIf⟩
+                                simp only [hAd, Option.some.injEq] at hChk
+                                subst hChk
+                                exact ⟨adoptDeclaredResults_snd_eq hAd, rfl⟩
+                          · simp [hLenOk] at hChk
+                      | none =>
+                          dsimp only [smParentReconciled, smThnPad, pTP, inhModel] at hMulti
+                          rw [hMulti] at hChk
+                          dsimp only at hChk ⊢
+                          cases hCopy : Lower.ifWithoutElseCopy bn smParentReconciled smThnAfter smElsAfter with
+                          | some tri =>
+                              rcases tri with ⟨vd, staleD, nm⟩
+                              dsimp only [smParentReconciled, smThnPad, pTP, inhModel] at hCopy
+                              rw [hCopy] at hChk
+                              dsimp only at hChk ⊢
+                              cases hDep : smElsAfter.depth? nm with
+                              | none => rw [hDep] at hChk; cases hChk
+                              | some vd' =>
+                                  rw [hDep] at hChk; dsimp only at hChk
+                                  by_cases hC : (vd' == vd && decide (staleD < (smParentReconciled.push nm).length) &&
+                                      smThnPad.length == (smParentReconciled.push nm).length &&
+                                      smElsAfter.length + 1 == (smParentReconciled.push nm).length) = true
+                                  · change (if (vd' == vd && decide (staleD < (smParentReconciled.push nm).length) &&
+                                        smThnPad.length == (smParentReconciled.push nm).length &&
+                                        smElsAfter.length + 1 == (smParentReconciled.push nm).length) = true
+                                      then some _ else none) = some stOut at hChk
+                                    rw [if_pos hC] at hChk
+                                    simp only [Option.some.injEq] at hChk
+                                    subst hChk
+                                    exact ⟨rfl, rfl⟩
+                                  · change (if (vd' == vd && decide (staleD < (smParentReconciled.push nm).length) &&
+                                        smThnPad.length == (smParentReconciled.push nm).length &&
+                                        smElsAfter.length + 1 == (smParentReconciled.push nm).length) = true
+                                      then some _ else none) = some stOut at hChk
+                                    rw [if_neg hC] at hChk; cases hChk
+                          | none =>
+                              dsimp only [smParentReconciled, smThnPad, pTP, inhModel] at hCopy
+                              rw [hCopy] at hChk
+                              dsimp only at hChk ⊢
+                              change (if (!(decide (smThnPad.length > smParentReconciled.length)) &&
+                                  smThnPad.length == smParentReconciled.length &&
+                                  pEP.1.length == smParentReconciled.length) = true
+                                then some _ else none) = some stOut at hChk
+                              by_cases hC : (!(decide (smThnPad.length > smParentReconciled.length)) &&
+                                  smThnPad.length == smParentReconciled.length &&
+                                  pEP.1.length == smParentReconciled.length) = true
+                              · rw [if_pos hC] at hChk
+                                simp only [Option.some.injEq] at hChk
+                                subst hChk
+                                have hNotGt : ¬(smThnPad.length > smParentReconciled.length) := by
+                                  simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not] at hC
+                                  exact hC.1.1
+                                exact ⟨by rw [if_neg hNotGt], rfl⟩
+                              · rw [if_neg hC] at hChk; cases hChk
                   | cons e0 es =>
                       dsimp only at hChk ⊢
                       have hPadsEq : (([] : List String).isEmpty && !thn.isEmpty && !(e0 :: es).isEmpty) = !thn.isEmpty := by
@@ -2891,7 +3035,388 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
               cases results with
               | nil =>
                   cases els with
-                  | nil => simp at hChk
+                  | nil =>
+                      dsimp only at hChk ⊢
+                      have hPadsEq : (([] : List String).isEmpty && !thn.isEmpty && !([] : List ANFBinding).isEmpty) = false := by simp
+                      let inhModel := Lower.inheritedModel smBranch smThnAfter
+                      let pEP := padArmTags false (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length)
+                        smElsAfter tagsElsAfter
+                      let pTP := padArmTags false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length)
+                        smThnAfter tagsThnAfter
+                      let smThnPad := pTP.1
+                      let tagsThnPad := pTP.2
+                      let smElsPad := pEP.1
+                      let tagsElsPad := pEP.2
+                      let smParentReconciled := Lower.removeNames smBranch (Lower.lostNamesMulti smBranch smThnPad)
+                      let elsCleanupOps := (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1
+                      let thnCleanupOps := (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1
+                      let extraEls := (Lower.padArm false (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1
+                      let extraThn := (Lower.padArm false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1
+                      have hThnPadSnd :=
+                        padArm_snd_eq false (smThnAfter == Lower.inheritedModel smBranch smThnAfter)
+                          (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter
+                      rw [hPadsEq, hElsRmEq, hThnRmEq, hThnPadSnd]
+                      cases hMulti : Lower.ifWithoutElseMultiResults smParentReconciled smThnAfter with
+                      | some k =>
+                          dsimp only [smParentReconciled, smThnPad, pTP, inhModel] at hMulti
+                          rw [hMulti] at hChk
+                          dsimp only at hChk ⊢
+                          let pEC := ifWithoutElseCopyPadTags smThnAfter
+                            (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter
+                          let smElsCopy := pEC.1
+                          let tagsElsCopy := pEC.2
+                          let armNames := Lower.armResultNames smThnAfter bn k
+                          let smWith := armNames.foldl StackMap.push smParentReconciled
+                          let padOps := (Lower.ifWithoutElseCopyPad smThnAfter (smThnAfter.length - smElsAfter.length) smElsAfter).1
+                          let adoptOps := (Lower.adoptDeclaredResults smParentReconciled armNames).1
+                          change (if smThnPad.length == smWith.length && smElsCopy.length == smWith.length then
+                            match adoptDeclaredTags smParentReconciled
+                              (mergeSlotTags smWith smThnPad tagsThnPad smElsCopy tagsElsCopy) armNames with
+                            | none => none
+                            | some (smPostIf, tagsPostIf) =>
+                                some ⟨smPostIf, maskRef smPostIf tagsPostIf bn,
+                                      (intersectTypes stThn.Γ stEls.Γ).filter (fun p => p.1 != bn),
+                                      intersectTypes stThn.ΓP stEls.ΓP, localBindings⟩
+                            else none) = some stOut at hChk
+                          by_cases hLenOk : (smThnPad.length == smWith.length && smElsCopy.length == smWith.length) = true
+                          · simp only [hLenOk, ↓reduceIte] at hChk
+                            cases hAdopt : adoptDeclaredTags smParentReconciled
+                                (mergeSlotTags smWith smThnPad tagsThnPad smElsCopy tagsElsCopy) armNames with
+                            | none => simp [hAdopt] at hChk
+                            | some pAd =>
+                                rcases pAd with ⟨smPostIf, tagsPostIf⟩
+                                simp only [hAdopt, Option.some.injEq] at hChk
+                                subst hChk
+                                rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at hLenOk
+                                obtain ⟨hLenT, hLenE⟩ := hLenOk
+                                have hRunMulti :
+                                    runOps (condOps ++
+                                      [.ifOp ((thnOps ++ thnCleanupOps ++ extraThn) ++ [])
+                                         (some ((elsOps ++ elsCleanupOps ++ padOps) ++ []))] ++ adoptOps) stk =
+                                    (do let sMid ← if b then runOps (thnOps ++ thnCleanupOps ++ extraThn) stkBranch
+                                                   else runOps (elsOps ++ elsCleanupOps ++ padOps) stkBranch
+                                        runOps adoptOps sMid) := by
+                                  rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hCondRun]
+                                  dsimp only
+                                  rw [runOps_singleton_ifOp _ _ b rest stk1 hStk1]
+                                  cases b <;> (simp only [↓reduceIte, Bool.false_eq_true, List.append_nil, stkBranch, Bind.bind, Except.bind]; cases runOps _ _ <;> rfl)
+                                change SimOutcomeCF props paramNames _ stk _
+                                  (runOps (condOps ++
+                                    [.ifOp ((thnOps ++ thnCleanupOps ++ extraThn) ++ [])
+                                       (some ((elsOps ++ elsCleanupOps ++ padOps) ++ []))] ++ adoptOps) stk)
+                                rw [hRunMulti]
+                                cases b with
+                                | true =>
+                                    simp only [↓reduceIte]
+                                    rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT, hTT, hPT, hPrT, hParT, hAltT, hPropsT, hOutT, hPreT⟩ | ⟨e1, e2, hAE, hSE⟩
+                                    · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
+                                        runOps_removeConsumedAtDepths hInvT hThnRm
+                                      have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
+                                        runOps_padArm false (smThnAfter == inhModel)
+                                          (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkA hInvA
+                                      have hInvWith := stackInvLive_merge_left (smOut := smWith)
+                                        (smB := smElsCopy) (tagsB := tagsElsCopy) hLenT hInvP
+                                      have ⟨_, stkF, hRunAd, hAltF, hPrF, hOutF, hPreF, hInvF⟩ :=
+                                        runOps_adoptDeclaredResults hInvWith hAdopt
+                                      let valT : Value :=
+                                        match thn.getLast? with
+                                        | some b0 => match anfT.lookupBinding b0.name with | some v => v | none => .vBool true
+                                        | none => .vBool true
+                                      left
+                                      refine ⟨anfT.addBinding bn valT, stkF, ?_, ?_,
+                                        stackInvLive_addBinding_only hInvF bn valT,
+                                        typedEnv_addBinding_filter (typedEnv_intersect_left hTT) bn valT,
+                                        typedParams_addBinding (typedParams_intersect_left hPT) bn valT,
+                                        propsMatch_addBinding hPrT bn valT,
+                                        paramsBound_addBinding hParT bn valT (by simpa using hNotParam),
+                                        by rw [hAltF, hAltP, hAltA, hAltT, hAlt1],
+                                        by rw [hPrF, hPrP, hPrA, hPropsT, hProps1],
+                                        by rw [hOutF, hOutP, hOutA, hOutT, hOut1],
+                                        by rw [hPreF, hPreP, hPreA, hPreT, hPre1]⟩
+                                      · rw [evalValueP_ifVal]; simp only [hLkCond, hAT, Bind.bind, Except.bind]
+                                        cases hL : thn.getLast? with
+                                        | none => simp [hL, valT]
+                                        | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hL, hB, Pure.pure, Except.pure, valT]
+                                      · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hST]
+                                        dsimp only; rw [hRunA]; dsimp only [extraThn]; rw [hRunP]; exact hRunAd
+                                    · right
+                                      refine ⟨e1, e2, ?_, ?_⟩
+                                      · rw [evalValueP_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
+                                      · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hSE]; rfl
+                                | false =>
+                                    simp only [Bool.false_eq_true, ↓reduceIte]
+                                    rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE, hTE, hPE, hPrE, hParE, hAltE, hPropsE, hOutE, hPreE⟩ | ⟨e1, e2, hAE, hSE⟩
+                                    · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
+                                        runOps_removeConsumedAtDepths hInvE hElsRm
+                                      have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
+                                        runOps_ifWithoutElseCopyPad smThnAfter
+                                          (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkA hInvA
+                                      have hInvWith := stackInvLive_merge_right (smOut := smWith)
+                                        (smA := smThnPad) (tagsA := tagsThnPad) hLenE hInvP
+                                      have ⟨_, stkF, hRunAd, hAltF, hPrF, hOutF, hPreF, hInvF⟩ :=
+                                        runOps_adoptDeclaredResults hInvWith hAdopt
+                                      left
+                                      refine ⟨anfE.addBinding bn (.vBool false), stkF, ?_, ?_,
+                                        stackInvLive_addBinding_only hInvF bn (.vBool false),
+                                        typedEnv_addBinding_filter (typedEnv_intersect_right hTE) bn (.vBool false),
+                                        typedParams_addBinding (typedParams_intersect_right hPE) bn (.vBool false),
+                                        propsMatch_addBinding hPrE bn (.vBool false),
+                                        paramsBound_addBinding hParE bn (.vBool false) (by simpa using hNotParam),
+                                        by rw [hAltF, hAltP, hAltA, hAltE, hAlt1],
+                                        by rw [hPrF, hPrP, hPrA, hPropsE, hProps1],
+                                        by rw [hOutF, hOutP, hOutA, hOutE, hOut1],
+                                        by rw [hPreF, hPreP, hPreA, hPreE, hPre1]⟩
+                                      · rw [evalValueP_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
+                                      · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hSE]
+                                        dsimp only; rw [hRunA]; dsimp only [padOps]; rw [hRunP]; exact hRunAd
+                                    · right
+                                      refine ⟨e1, e2, ?_, ?_⟩
+                                      · rw [evalValueP_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
+                                      · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hSE]; rfl
+                          · simp [hLenOk] at hChk
+                      | none =>
+                          dsimp only [smParentReconciled, smThnPad, pTP, inhModel] at hMulti
+                          rw [hMulti] at hChk
+                          dsimp only at hChk ⊢
+                          cases hCopy : Lower.ifWithoutElseCopy bn smParentReconciled smThnAfter smElsAfter with
+                          | some tri =>
+                              rcases tri with ⟨vd, staleD, nm⟩
+                              dsimp only [smParentReconciled, smThnPad, pTP, inhModel] at hCopy
+                              rw [hCopy] at hChk
+                              dsimp only at hChk ⊢
+                              cases hDep : smElsAfter.depth? nm with
+                              | none => rw [hDep] at hChk; cases hChk
+                              | some vd' =>
+                                  rw [hDep] at hChk; dsimp only at hChk
+                                  let smWith := smParentReconciled.push nm
+                                  change (if (vd' == vd && decide (staleD < smWith.length) &&
+                                      smThnPad.length == smWith.length &&
+                                      smElsAfter.length + 1 == smWith.length) = true
+                                    then some ⟨smWith.removeAtDepth staleD,
+                                      maskRef (smWith.removeAtDepth staleD)
+                                        ((mergeSlotTags smWith smThnPad tagsThnPad (smElsAfter.push nm)
+                                          (tagsElsAfter.getD vd .dead :: tagsElsAfter)).eraseIdx staleD) bn,
+                                      (intersectTypes stThn.Γ stEls.Γ).filter (fun p => p.1 != bn),
+                                      intersectTypes stThn.ΓP stEls.ΓP, localBindings⟩
+                                    else none) = some stOut at hChk
+                                  by_cases hC : (vd' == vd && decide (staleD < smWith.length) &&
+                                      smThnPad.length == smWith.length &&
+                                      smElsAfter.length + 1 == smWith.length) = true
+                                  · rw [if_pos hC] at hChk
+                                    simp only [Option.some.injEq] at hChk
+                                    subst hChk
+                                    have hC' := hC
+                                    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hC'
+                                    obtain ⟨⟨⟨rfl, hStaleLt⟩, hLenT⟩, hLenE⟩ := hC'
+                                    let copyOps : List StackOp :=
+                                      if vd' == 0 then [.dup] else if vd' == 1 then [.over] else [.pickStruct vd']
+                                    let cleanupOps : List StackOp :=
+                                      if staleD == 1 then [.nip] else Lower.reconcileRoll staleD ++ [.drop]
+                                    have hRunCopy :
+                                        runOps (condOps ++
+                                          [.ifOp ((thnOps ++ thnCleanupOps ++ extraThn) ++ [])
+                                             (some ((elsOps ++ elsCleanupOps ++ copyOps) ++ []))] ++ cleanupOps) stk =
+                                        (do let sMid ← if b then runOps (thnOps ++ thnCleanupOps ++ extraThn) stkBranch
+                                                       else runOps (elsOps ++ elsCleanupOps ++ copyOps) stkBranch
+                                            runOps cleanupOps sMid) := by
+                                      rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hCondRun]
+                                      dsimp only
+                                      rw [runOps_singleton_ifOp _ _ b rest stk1 hStk1]
+                                      cases b <;> (simp only [↓reduceIte, Bool.false_eq_true, List.append_nil, stkBranch, Bind.bind, Except.bind]; cases runOps _ _ <;> rfl)
+                                    have hRunClean : ∀ (sMid : StackState), staleD < sMid.stack.length →
+                                        runOps cleanupOps sMid = .ok { sMid with stack := sMid.stack.eraseIdx staleD } := by
+                                      intro sMid hLt
+                                      dsimp only [cleanupOps]
+                                      by_cases h1 : staleD = 1
+                                      · subst h1
+                                        simp only [beq_self_eq_true, ↓reduceIte]
+                                        cases hS : sMid.stack with
+                                        | nil => simp [hS] at hLt
+                                        | cons v0 r1 =>
+                                            cases r1 with
+                                            | nil => simp [hS] at hLt
+                                            | cons v1 r2 => simp [runOps, stepNonIf, Stack.Eval.applyNip, hS]
+                                      · have hF : (staleD == 1) = false := beq_false_of_ne h1
+                                        simp only [hF, Bool.false_eq_true, ↓reduceIte]
+                                        exact runOps_reconcileRoll_drop hLt
+                                    change SimOutcomeCF props paramNames _ stk _
+                                      (runOps (condOps ++
+                                        [.ifOp ((thnOps ++ thnCleanupOps ++ extraThn) ++ [])
+                                           (some ((elsOps ++ elsCleanupOps ++ copyOps) ++ []))] ++ cleanupOps) stk)
+                                    rw [hRunCopy]
+                                    cases b with
+                                    | true =>
+                                        simp only [↓reduceIte]
+                                        rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT, hTT, hPT, hPrT, hParT, hAltT, hPropsT, hOutT, hPreT⟩ | ⟨e1, e2, hAE, hSE⟩
+                                        · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
+                                            runOps_removeConsumedAtDepths hInvT hThnRm
+                                          have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
+                                            runOps_padArm false (smThnAfter == inhModel)
+                                              (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkA hInvA
+                                          have hInvWith := stackInvLive_merge_left (smOut := smWith)
+                                            (smB := smElsAfter.push nm) (tagsB := tagsElsAfter.getD vd' .dead :: tagsElsAfter) hLenT hInvP
+                                          have hStaleStk : staleD < stkP.stack.length := by rw [hInvWith.lenEq]; exact hStaleLt
+                                          have hInvEr := stackInvLive_eraseIdx hInvWith staleD
+                                          let valT : Value :=
+                                            match thn.getLast? with
+                                            | some b0 => match anfT.lookupBinding b0.name with | some v => v | none => .vBool true
+                                            | none => .vBool true
+                                          left
+                                          refine ⟨anfT.addBinding bn valT, { stkP with stack := stkP.stack.eraseIdx staleD }, ?_, ?_,
+                                            stackInvLive_addBinding_only hInvEr bn valT,
+                                            typedEnv_addBinding_filter (typedEnv_intersect_left hTT) bn valT,
+                                            typedParams_addBinding (typedParams_intersect_left hPT) bn valT,
+                                            propsMatch_addBinding hPrT bn valT,
+                                            paramsBound_addBinding hParT bn valT (by simpa using hNotParam),
+                                            by rw [hAltP, hAltA, hAltT, hAlt1],
+                                            by rw [hPrP, hPrA, hPropsT, hProps1],
+                                            by rw [hOutP, hOutA, hOutT, hOut1],
+                                            by rw [hPreP, hPreA, hPreT, hPre1]⟩
+                                          · rw [evalValueP_ifVal]; simp only [hLkCond, hAT, Bind.bind, Except.bind]
+                                            cases hL : thn.getLast? with
+                                            | none => simp [hL, valT]
+                                            | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hL, hB, Pure.pure, Except.pure, valT]
+                                          · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hST]
+                                            dsimp only; rw [hRunA]; dsimp only [extraThn]; rw [hRunP]; exact hRunClean stkP hStaleStk
+                                        · right
+                                          refine ⟨e1, e2, ?_, ?_⟩
+                                          · rw [evalValueP_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
+                                          · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hSE]; rfl
+                                    | false =>
+                                        simp only [Bool.false_eq_true, ↓reduceIte]
+                                        rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE, hTE, hPE, hPrE, hParE, hAltE, hPropsE, hOutE, hPreE⟩ | ⟨e1, e2, hAE, hSE⟩
+                                        · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
+                                            runOps_removeConsumedAtDepths hInvE hElsRm
+                                          obtain ⟨vC, hRunC, hInvC⟩ := runOps_copySlotAtDepth hInvA hDep
+                                          have hLenC : (smElsAfter.push nm).length = smWith.length := by
+                                            simp [StackMap.push]; exact hLenE
+                                          have hInvWith := stackInvLive_merge_right (smOut := smWith)
+                                            (smA := smThnPad) (tagsA := tagsThnPad) hLenC hInvC
+                                          have hStaleStk : staleD < (stkA.push vC).stack.length := by rw [hInvWith.lenEq]; exact hStaleLt
+                                          have hInvEr := stackInvLive_eraseIdx hInvWith staleD
+                                          left
+                                          refine ⟨anfE.addBinding bn (.vBool false), { stkA.push vC with stack := (stkA.push vC).stack.eraseIdx staleD }, ?_, ?_,
+                                            stackInvLive_addBinding_only hInvEr bn (.vBool false),
+                                            typedEnv_addBinding_filter (typedEnv_intersect_right hTE) bn (.vBool false),
+                                            typedParams_addBinding (typedParams_intersect_right hPE) bn (.vBool false),
+                                            propsMatch_addBinding hPrE bn (.vBool false),
+                                            paramsBound_addBinding hParE bn (.vBool false) (by simpa using hNotParam),
+                                            by simp [StackState.push, hAltA, hAltE, hAlt1],
+                                            by simp [StackState.push, hPrA, hPropsE, hProps1],
+                                            by simp [StackState.push, hOutA, hOutE, hOut1],
+                                            by simp [StackState.push, hPreA, hPreE, hPre1]⟩
+                                          · rw [evalValueP_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
+                                          · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hSE]
+                                            dsimp only; rw [hRunA]; dsimp only [copyOps]; rw [hRunC]; exact hRunClean (stkA.push vC) hStaleStk
+                                        · right
+                                          refine ⟨e1, e2, ?_, ?_⟩
+                                          · rw [evalValueP_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
+                                          · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hSE]; rfl
+                                  · rw [if_neg hC] at hChk; cases hChk
+                          | none =>
+                              dsimp only [smParentReconciled, smThnPad, pTP, inhModel] at hCopy
+                              rw [hCopy] at hChk
+                              dsimp only at hChk ⊢
+                              change (if (!(decide (smThnPad.length > smParentReconciled.length)) &&
+                                  smThnPad.length == smParentReconciled.length &&
+                                  smElsPad.length == smParentReconciled.length) = true
+                                then some ⟨smParentReconciled,
+                                  maskRef smParentReconciled (mergeSlotTags smParentReconciled smThnPad tagsThnPad smElsPad tagsElsPad) bn,
+                                  (intersectTypes stThn.Γ stEls.Γ).filter (fun p => p.1 != bn),
+                                  intersectTypes stThn.ΓP stEls.ΓP, localBindings⟩
+                                else none) = some stOut at hChk
+                              by_cases hC : (!(decide (smThnPad.length > smParentReconciled.length)) &&
+                                  smThnPad.length == smParentReconciled.length &&
+                                  smElsPad.length == smParentReconciled.length) = true
+                              · rw [if_pos hC] at hChk
+                                simp only [Option.some.injEq] at hChk
+                                subst hChk
+                                simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, beq_iff_eq] at hC
+                                obtain ⟨⟨_, hLenT⟩, hLenE⟩ := hC
+                                have hRunStmt :
+                                    runOps (condOps ++ [.ifOp ((thnOps ++ thnCleanupOps ++ extraThn) ++ [])
+                                      (if (elsOps ++ elsCleanupOps ++ extraEls).isEmpty then none
+                                       else some ((elsOps ++ elsCleanupOps ++ extraEls) ++ []))]) stk =
+                                    if b then runOps (thnOps ++ thnCleanupOps ++ extraThn) stkBranch
+                                    else runOps (elsOps ++ elsCleanupOps ++ extraEls) stkBranch := by
+                                  rw [Stack.Eval.runOps_append, hCondRun]
+                                  dsimp only
+                                  rw [runOps_singleton_ifOp _ _ b rest stk1 hStk1]
+                                  cases b with
+                                  | true => simp [stkBranch]
+                                  | false =>
+                                      simp only [Bool.false_eq_true, ↓reduceIte]
+                                      exact runOps_optElse_eq _ stkBranch
+                                change SimOutcomeCF props paramNames _ stk _
+                                  (runOps (condOps ++ [.ifOp ((thnOps ++ thnCleanupOps ++ extraThn) ++ [])
+                                    (if (elsOps ++ elsCleanupOps ++ extraEls).isEmpty then none
+                                     else some ((elsOps ++ elsCleanupOps ++ extraEls) ++ []))]) stk)
+                                rw [hRunStmt]
+                                cases b with
+                                | true =>
+                                    simp only [↓reduceIte]
+                                    rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT, hTT, hPT, hPrT, hParT, hAltT, hPropsT, hOutT, hPreT⟩ | ⟨e1, e2, hAE, hSE⟩
+                                    · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
+                                        runOps_removeConsumedAtDepths hInvT hThnRm
+                                      have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
+                                        runOps_padArm false (smThnAfter == inhModel)
+                                          (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkA hInvA
+                                      have hInvMerge := stackInvLive_merge_left (smOut := smParentReconciled)
+                                        (smB := smElsPad) (tagsB := tagsElsPad) hLenT hInvP
+                                      let valT : Value :=
+                                        match thn.getLast? with
+                                        | some b0 => match anfT.lookupBinding b0.name with | some v => v | none => .vBool true
+                                        | none => .vBool true
+                                      left
+                                      refine ⟨anfT.addBinding bn valT, stkP, ?_, ?_,
+                                        stackInvLive_addBinding_only hInvMerge bn valT,
+                                        typedEnv_addBinding_filter (typedEnv_intersect_left hTT) bn valT,
+                                        typedParams_addBinding (typedParams_intersect_left hPT) bn valT,
+                                        propsMatch_addBinding hPrT bn valT,
+                                        paramsBound_addBinding hParT bn valT (by simpa using hNotParam),
+                                        by rw [hAltP, hAltA, hAltT, hAlt1],
+                                        by rw [hPrP, hPrA, hPropsT, hProps1],
+                                        by rw [hOutP, hOutA, hOutT, hOut1],
+                                        by rw [hPreP, hPreA, hPreT, hPre1]⟩
+                                      · rw [evalValueP_ifVal]; simp only [hLkCond, hAT, Bind.bind, Except.bind]
+                                        cases hL : thn.getLast? with
+                                        | none => simp [hL, valT]
+                                        | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hL, hB, Pure.pure, Except.pure, valT]
+                                      · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hST]
+                                        dsimp only; rw [hRunA]; exact hRunP
+                                    · right
+                                      refine ⟨e1, e2, ?_, ?_⟩
+                                      · rw [evalValueP_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
+                                      · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hSE]
+                                | false =>
+                                    simp only [Bool.false_eq_true, ↓reduceIte]
+                                    rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE, hTE, hPE, hPrE, hParE, hAltE, hPropsE, hOutE, hPreE⟩ | ⟨e1, e2, hAE, hSE⟩
+                                    · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
+                                        runOps_removeConsumedAtDepths hInvE hElsRm
+                                      have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
+                                        runOps_padArm false (smElsAfter == inhModel)
+                                          (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkA hInvA
+                                      have hInvMerge := stackInvLive_merge_right (smOut := smParentReconciled)
+                                        (smA := smThnPad) (tagsA := tagsThnPad) hLenE hInvP
+                                      left
+                                      refine ⟨anfE.addBinding bn (.vBool false), stkP, ?_, ?_,
+                                        stackInvLive_addBinding_only hInvMerge bn (.vBool false),
+                                        typedEnv_addBinding_filter (typedEnv_intersect_right hTE) bn (.vBool false),
+                                        typedParams_addBinding (typedParams_intersect_right hPE) bn (.vBool false),
+                                        propsMatch_addBinding hPrE bn (.vBool false),
+                                        paramsBound_addBinding hParE bn (.vBool false) (by simpa using hNotParam),
+                                        by rw [hAltP, hAltA, hAltE, hAlt1],
+                                        by rw [hPrP, hPrA, hPropsE, hProps1],
+                                        by rw [hOutP, hOutA, hOutE, hOut1],
+                                        by rw [hPreP, hPreA, hPreE, hPre1]⟩
+                                      · rw [evalValueP_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
+                                      · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hSE]
+                                        dsimp only; rw [hRunA]; exact hRunP
+                                    · right
+                                      refine ⟨e1, e2, ?_, ?_⟩
+                                      · rw [evalValueP_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
+                                      · rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hSE]
+                              · rw [if_neg hC] at hChk; cases hChk
                   | cons e0 es =>
                       dsimp only at hChk ⊢
                       have hPadsEq : (([] : List String).isEmpty && !thn.isEmpty && !(e0 :: es).isEmpty) = !thn.isEmpty := by simp

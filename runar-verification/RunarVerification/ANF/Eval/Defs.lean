@@ -170,9 +170,17 @@ end State
 
 /-! ## Concrete operator semantics -/
 
+private def asBytesNum? (v : Value) : Option ByteArray :=
+  match v.asBytes? with
+  | some b => some b
+  | none =>
+      match v with
+      | .vBigint i => some (RunarVerification.Stack.encodeMinimalLE i)
+      | _ => none
+
 private def bitwiseBytesBin (name : String) (f : UInt8 → UInt8 → UInt8)
     (l r : Value) : EvalResult Value :=
-  match l.asBytes?, r.asBytes? with
+  match asBytesNum? l, asBytesNum? r with
   | some lb, some rb =>
       match RunarVerification.Stack.zipBytesWith? f lb rb with
       | some out => return .vBytes out
@@ -180,7 +188,7 @@ private def bitwiseBytesBin (name : String) (f : UInt8 → UInt8 → UInt8)
   | _, _ => .error (.typeError s!"{name} expects byte values")
 
 private def invertBytesValue (operand : Value) : EvalResult Value :=
-  match operand.asBytes? with
+  match asBytesNum? operand with
   | some bs =>
       return .vBytes (ByteArray.mk ((bs.toList.map (fun b => ~~~ b)).toArray))
   | none => .error (.typeError "unary_op ~ expects byte value")
@@ -213,6 +221,9 @@ def evalBinOp (op : String) (l r : Value) (resultType : Option String) :
       | _ =>
           match a, b with
           | .vBigint x, .vBigint y => return .vBool (decide (x = y))
+          | .vBigint x, .vBytes y  => return .vBool (decide (x = RunarVerification.Stack.decodeMinimalLE y))
+          | .vBytes x,  .vBigint y => return .vBool (decide (RunarVerification.Stack.decodeMinimalLE x = y))
+          | .vBytes x,  .vBytes y  => return .vBool (decide (RunarVerification.Stack.decodeMinimalLE x = RunarVerification.Stack.decodeMinimalLE y))
           | .vBool x, .vBool y => return .vBool (decide (x = y))
           | _, _ => .error (.typeError "===/numeric expects matching scalar values")
   | "!==", a, b =>
@@ -224,6 +235,9 @@ def evalBinOp (op : String) (l r : Value) (resultType : Option String) :
       | _ =>
           match a, b with
           | .vBigint x, .vBigint y => return .vBool (!(decide (x = y)))
+          | .vBigint x, .vBytes y  => return .vBool (!(decide (x = RunarVerification.Stack.decodeMinimalLE y)))
+          | .vBytes x,  .vBigint y => return .vBool (!(decide (RunarVerification.Stack.decodeMinimalLE x = y)))
+          | .vBytes x,  .vBytes y  => return .vBool (!(decide (RunarVerification.Stack.decodeMinimalLE x = RunarVerification.Stack.decodeMinimalLE y)))
           | .vBool x, .vBool y => return .vBool (!(decide (x = y)))
           | _, _ => .error (.typeError "!==/numeric expects matching scalar values")
   | "&", _, _ => bitwiseBytesBin "bin_op &" (· &&& ·) l r
@@ -607,11 +621,12 @@ imported from `Crypto/Spec.lean`) for the same reason as the
 merkle helpers above. The two functions agree pointwise; codegen
 soundness is proved via the Spec form in `Stack/Rabin.lean`. -/
 def verifyRabinSig (msg sig padding pubKey : ByteArray) : Bool :=
-  let sigI     := RunarVerification.Stack.decodeMinimalLE sig
-  let padI     := RunarVerification.Stack.decodeMinimalLE padding
-  let pubI     := RunarVerification.Stack.decodeMinimalLE pubKey
-  let lhs      := (sigI * sigI + padI) % pubI
-  decide ((RunarVerification.Stack.encodeMinimalLE lhs).toList = (sha256 msg).toList)
+  let sigI := RunarVerification.Stack.decodeMinimalLE (sig ++ ByteArray.mk #[0x00])
+  let padI := RunarVerification.Stack.decodeMinimalLE (padding ++ ByteArray.mk #[0x00])
+  let pubI := RunarVerification.Stack.decodeMinimalLE (pubKey ++ ByteArray.mk #[0x00])
+  let lhs  := (sigI * sigI + padI) % pubI
+  decide (lhs = RunarVerification.Stack.decodeMinimalLE
+                  (sha256 msg ++ ByteArray.mk #[0x00]) % pubI)
 axiom verifyWOTS              : ByteArray → ByteArray → ByteArray → Bool
 
 /-- RFC 8391 WOTS+ (WOTSP-SHA2_256, n = 32, w = 16, len = 67) with XMSS L-tree.
@@ -1855,6 +1870,28 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
                   .error .assertFailed
                 else
                   return some (.vBytes (Crypto.merkleRootHash256 leaf proof idx depth))
+          | _, _, _, _ => return none
+      | _ => return none
+  | "verifyRabinSig" =>
+      -- Concrete Rabin signature verification (F-144 unsigned operands,
+      -- BUG-010 0 ≤ padding < 65536 gate, F-368 sig < pubKey gate,
+      -- BUG-011 numeric digest, F-047 digest mod pubKey) matching
+      -- `Stack.Rabin.rabinBodyOps` on both success and error paths.
+      match args with
+      | [msgV, sigV, padV, pkV] =>
+          match msgV.asBytes?, sigV.asBytes?, padV.asBytes?, pkV.asBytes? with
+          | some msg, some sigB, some padB, some pkB =>
+              let pkI  := RunarVerification.Stack.decodeMinimalLE (pkB ++ ByteArray.mk #[0x00])
+              let padI := RunarVerification.Stack.decodeMinimalLE (padB ++ ByteArray.mk #[0x00])
+              let sigI := RunarVerification.Stack.decodeMinimalLE (sigB ++ ByteArray.mk #[0x00])
+              if !(0 ≤ padI ∧ padI < 65536) then
+                .error .assertFailed
+              else if !(sigI < pkI) then
+                .error .assertFailed
+              else if pkI == 0 then
+                .error .divByZero
+              else
+                return some (.vBool (Crypto.verifyRabinSig msg sigB padB pkB))
           | _, _, _, _ => return none
       | _ => return none
   -- secp256k1 EC primitives (in-scope wave-71/72). Each arm routes through

@@ -432,7 +432,7 @@ theorem runOpcode_NUMEQUALVERIFY_def (s : StackState) :
        | .ok (vs, s') =>
            match vs with
            | [b, a] =>
-               match asInt? a, asInt? b with
+               match asNum? a, asNum? b with
                | some ai, some bi =>
                    if decide (ai = bi) then .ok s' else .error .assertFailed
                | _, _ => .error (.typeError "OP_NUMEQUALVERIFY expects ints")
@@ -445,7 +445,7 @@ theorem runOpcode_numEqualVerify_int
     = if decide (a = b) then .ok ({ s with stack := rest } : StackState)
                         else .error .assertFailed := by
   rw [runOpcode_NUMEQUALVERIFY_def, popN_two_cons s (.vBigint b) (.vBigint a) rest hs]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 /-! `[OP_NUMEQUAL, OP_VERIFY] = [OP_NUMEQUALVERIFY]` -/
 

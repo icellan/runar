@@ -153,6 +153,43 @@ theorem emitOps_dispatchOps_eq_emitDispatch (ms : List StackMethod) (hNe : ms �
   unfold Emit.emitDispatch
   exact emitOps_dispatchOps_eq_chain_endifs ms 0 hNe
 
+/-- Folding `[.push (.bigint d), .opcode "OP_ROLL"/"OP_PICK"]` inside every method of a
+dispatch table produces identical emitted bytes. -/
+theorem emitOps_dispatchOps_foldPushRollPick :
+    ∀ (ms : List StackMethod) (i : Nat),
+      Emit.emitOps (dispatchOps i (ms.map (fun m => { m with ops := foldPushRollPick m.ops }))) =
+      Emit.emitOps (dispatchOps i ms)
+  | [], _ => rfl
+  | [m], i => by
+      simp only [List.map_cons, List.map_nil, dispatchOps, emitOps_append_eq,
+        emitOps_foldPushRollPick]
+  | m :: m' :: rest, i => by
+      have ih := emitOps_dispatchOps_foldPushRollPick (m' :: rest) (i + 1)
+      obtain ⟨op1, ops1, hNe1⟩ := dispatchOps_nonempty (i + 1)
+        { m' with ops := foldPushRollPick m'.ops }
+        (rest.map (fun x => { x with ops := foldPushRollPick x.ops }))
+      obtain ⟨op2, ops2, hNe2⟩ := dispatchOps_nonempty (i + 1) m' rest
+      simp only [List.map_cons, dispatchOps, Emit.emitOps, ByteArray.append_empty]
+      have hIf1 :
+          Emit.emitStackOp (.ifOp (.drop :: foldPushRollPick m.ops)
+            (some (dispatchOps (i + 1) ({ m' with ops := foldPushRollPick m'.ops } ::
+              rest.map (fun x => { x with ops := foldPushRollPick x.ops }))))) =
+          ByteArray.mk #[0x63] ++ (Emit.emitStackOp .drop ++ Emit.emitOps (foldPushRollPick m.ops)) ++
+            (ByteArray.mk #[0x67] ++ Emit.emitOps (dispatchOps (i + 1)
+              ({ m' with ops := foldPushRollPick m'.ops } ::
+                rest.map (fun x => { x with ops := foldPushRollPick x.ops })))) ++
+            ByteArray.mk #[0x68] := by
+        rw [hNe1]; simp only [Emit.emitStackOp, Emit.emitOps]
+      have hIf2 :
+          Emit.emitStackOp (.ifOp (.drop :: m.ops) (some (dispatchOps (i + 1) (m' :: rest)))) =
+          ByteArray.mk #[0x63] ++ (Emit.emitStackOp .drop ++ Emit.emitOps m.ops) ++
+            (ByteArray.mk #[0x67] ++ Emit.emitOps (dispatchOps (i + 1) (m' :: rest))) ++
+            ByteArray.mk #[0x68] := by
+        rw [hNe2]; simp only [Emit.emitStackOp, Emit.emitOps]
+      rw [hIf1, hIf2, emitOps_foldPushRollPick]
+      simp only [List.map_cons] at ih
+      rw [ih]
+
 /-! ## Extended Emittability & Canonicalization of `dispatchOps` -/
 
 private theorem compEmittableOpsExt_append : ∀ (xs ys : List StackOp),
@@ -234,16 +271,16 @@ theorem canonOpsExt_dispatchOps :
       rfl
 
 /-- Exact parse round-trip for any emitted multi-method `StackProgram` with `2 ≤ n ≤ 17`
-public methods. -/
+public methods (via byte-identical `foldPushRollPick` normalization). -/
 theorem parseScript_emitFast_dispatch
     (sp : StackProgram) (ms : List StackMethod)
     (hPub : Emit.publicMethodsOf sp = ms)
     (hLenGe : 2 ≤ ms.length) (hLenLe : ms.length ≤ 17)
-    (hEmitAll : ∀ m ∈ ms, compEmittableOpsExt m.ops = true) :
+    (hEmitAll : ∀ m ∈ ms, compEmittableOpsExt (foldPushRollPick m.ops) = true) :
     parseScript (Emit.emitFast sp) =
-      .ok (dispatchOps 0 (ms.map (fun m => { m with ops := canonOpsExt m.ops }))) := by
-  have hNe : ms ≠ [] := by intro h; subst h; simp at hLenGe
-  have hEmitEq : Emit.emitFast sp = Emit.emitOpsFast (dispatchOps 0 ms) := by
+      .ok (dispatchOps 0 (ms.map (fun m => { m with ops := canonOpsExt (foldPushRollPick m.ops) }))) := by
+  let foldedMs := ms.map (fun m => { m with ops := foldPushRollPick m.ops })
+  have hEmitEq : Emit.emitFast sp = Emit.emitOpsFast (dispatchOps 0 foldedMs) := by
     rw [← Emit.emit_eq_emitFast sp]
     unfold Emit.emit
     rw [hPub]
@@ -252,11 +289,17 @@ theorem parseScript_emitFast_dispatch
     · simp at hLenGe
     · dsimp only
       rw [← emitOps_dispatchOps_eq_emitDispatch (m0 :: m1 :: rest) (by simp)]
+      rw [← emitOps_dispatchOps_foldPushRollPick (m0 :: m1 :: rest) 0]
       exact Emit.EmitFastProof.emitOps_eq_emitOpsFast _
   rw [hEmitEq]
-  have hComp := compEmittableOpsExt_dispatchOps ms 0 (by omega) hEmitAll
-  rw [parseScript_emitOpsFast_of_compEmittableExt (dispatchOps 0 ms) hComp]
-  rw [canonOpsExt_dispatchOps ms 0 (by omega)]
+  have hEmitFolded : ∀ m ∈ foldedMs, compEmittableOpsExt m.ops = true := by
+    intro m hm
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hm
+    exact hEmitAll x hx
+  have hComp := compEmittableOpsExt_dispatchOps foldedMs 0 (by simp [foldedMs]; omega) hEmitFolded
+  rw [parseScript_emitOpsFast_of_compEmittableExt (dispatchOps 0 foldedMs) hComp]
+  rw [canonOpsExt_dispatchOps foldedMs 0 (by simp [foldedMs]; omega)]
+  simp [foldedMs, List.map_map, Function.comp_def]
 
 /-! ## Operational Semantics of `dispatchOps` (Valid & Invalid Selectors) -/
 
@@ -297,9 +340,9 @@ private theorem runOps_dispatch_prefix_last (i : Nat) (sel : Int) (argStk : List
     if sel = Int.ofNat i then .ok { s with stack := argStk } else .error .assertFailed := by
   by_cases h : sel = (i : Int)
   · simp [h, Int.ofNat_eq_natCast, runOps, stepNonIf, runOpcode, popN, StackState.push,
-      StackState.pop?, asInt?]
+      StackState.pop?, asNum?, asInt?]
   · simp [h, Int.ofNat_eq_natCast, runOps, stepNonIf, runOpcode, popN, StackState.push,
-      StackState.pop?, asInt?]
+      StackState.pop?, asNum?, asInt?]
 
 /-- **Valid selector routing:** running `dispatchOps i ms` with selector `Int.ofNat (i + k)`
 (for `k < ms.length`) on top of `argStk` pops the selector and executes `ms[k].ops` on `argStk`. -/
@@ -605,10 +648,11 @@ def checkDispatchPublicMethod (progMethods : List ANFMethod) (props : List ANFPr
     | some Γ0 =>
         let loweredOps := (Lower.lowerMethod progMethods props m).ops
         let finalOps := Pipeline.peepholeMethodOps loweredOps
+        let foldedOps := foldPushRollPick finalOps
         let ts0 := (Γ0.map Prod.snd).reverse
         peepholeIfTypesOK loweredOps ts0 &&
-        compEmittableOpsExt finalOps &&
-        checkCanonMethod finalOps m.params.length
+        compEmittableOpsExt foldedOps &&
+        checkCanonMethod foldedOps m.params.length
 
 /-- **Decidable Wave 2a multi-method dispatch verification gate.**
 
@@ -687,7 +731,7 @@ theorem compileSafe_compSim_dispatch_acceptAgrees
             { sm with ops := Pipeline.peepholeMethodOps sm.ops })
           have hPubStackEq : Emit.publicMethodsOf (Pipeline.peepholeProgram (Lower.lower p)) = pubStack :=
             peepholeProgram_publicMethodsOf_eq p hNoCtor
-          have hEmitAll : ∀ sm ∈ pubStack, compEmittableOpsExt sm.ops = true := by
+          have hEmitAll : ∀ sm ∈ pubStack, compEmittableOpsExt (foldPushRollPick sm.ops) = true := by
             intro sm hsm
             obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hsm
             have hCx := hVer x hx
@@ -711,7 +755,7 @@ theorem compileSafe_compSim_dispatch_acceptAgrees
                             exact hCx.1.2
           -- 1. Parse emitted dispatch bytes into canonicalized `dispatchOps`.
           have hParse : parseScript bytes =
-              .ok (dispatchOps 0 (pubStack.map (fun x => { x with ops := canonOpsExt x.ops }))) := by
+              .ok (dispatchOps 0 (pubStack.map (fun x => { x with ops := canonOpsExt (foldPushRollPick x.ops) }))) := by
             rw [hBytesEq]
             exact parseScript_emitFast_dispatch (Pipeline.peepholeProgram (Lower.lower p)) pubStack
               hPubStackEq (by simp [pubStack]; omega) (by simp [pubStack]; omega) hEmitAll
@@ -734,13 +778,14 @@ theorem compileSafe_compSim_dispatch_acceptAgrees
                   simp only [Bool.and_eq_true] at hCm
                   obtain ⟨⟨hPeepOK, _⟩, hCanonOK⟩ := hCm
                   -- 3. Route selector `sel` through `dispatchOps`.
-                  let canonStack := pubStack.map (fun x => { x with ops := canonOpsExt x.ops })
+                  let canonStack := pubStack.map (fun x => { x with ops := canonOpsExt (foldPushRollPick x.ops) })
                   have hSelCanon : sel < canonStack.length := by simp [canonStack, pubStack]; exact hSel
+                  let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+                  let foldedOps := foldPushRollPick finalOps
                   have hRoute :
                       Pipeline.Soundness.runParsedBytes bytes
                         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } =
-                      runOps (canonOpsExt (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops))
-                        initialStack := by
+                      runOps (canonOpsExt foldedOps) initialStack := by
                     unfold Pipeline.Soundness.runParsedBytes
                     rw [hParse]; dsimp only
                     change runOps (dispatchOps 0 canonStack)
@@ -749,21 +794,22 @@ theorem compileSafe_compSim_dispatch_acceptAgrees
                       initialStack.stack initialStack
                     simp only [Nat.zero_add] at hR
                     rw [hR]
-                    have hOpsAt : canonStack[sel].ops =
-                        canonOpsExt (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops) := by
-                      simp [canonStack, pubStack, m]
+                    have hOpsAt : canonStack[sel].ops = canonOpsExt foldedOps := by
+                      simp [canonStack, pubStack, foldedOps, finalOps, m]
                     rw [hOpsAt]
-                  -- 4. Compose canonical acceptance + peephole + MethodExt lowering!
+                  -- 4. Compose canonical acceptance + push-roll/pick fold + peephole + MethodExt lowering!
                   have hLen0 : initialStack.stack.length = m.params.length := by
                     rw [hInv.lenEq]; simp [m, pubAnf]
                   have hCanonAcc :
-                      scriptAccepts (runOps (canonOpsExt (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops)) initialStack) =
-                      scriptAccepts (runOps (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops) initialStack) :=
-                    scriptAccepts_canonOpsExt_eq_of_checkCanonMethod _ m.params.length hCanonOK initialStack hLen0 hAlt0
+                      scriptAccepts (runOps (canonOpsExt foldedOps) initialStack) =
+                      scriptAccepts (runOps foldedOps initialStack) :=
+                    scriptAccepts_canonOpsExt_eq_of_checkCanonMethod foldedOps m.params.length hCanonOK initialStack hLen0 hAlt0
+                  have hFoldRun : runOps foldedOps initialStack = runOps finalOps initialStack :=
+                    runOps_foldPushRollPick finalOps initialStack
                   have hMatch0 := stackMatchesTypes_of_entry_d m.params Γ0 initialAnf initialStack
                     hΓ0' hDist hInv hT
                   have hPeepEq :
-                      runOps (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops) initialStack =
+                      runOps finalOps initialStack =
                       runOps (Lower.lowerMethod p.methods p.properties m).ops initialStack :=
                     peepholeMethodOps_runOps_eq_of_ifTypesOK
                       (Lower.lowerMethod p.methods p.properties m).ops (Γ0.map Prod.snd).reverse
@@ -771,7 +817,7 @@ theorem compileSafe_compSim_dispatch_acceptAgrees
                   have hSim := sim_lowerMethod_ext p m initialAnf initialStack Γ0
                     hΓ0' hExt hInv hT hProps hParams
                   unfold acceptAgrees at hSim ⊢
-                  rw [hRoute, hCanonAcc, hPeepEq]
+                  rw [hRoute, hCanonAcc, hFoldRun, hPeepEq]
                   exact hSim
 
 /-- **Companion Theorem: Out-of-Range Selector Rejection
@@ -822,7 +868,7 @@ theorem compileSafe_compSim_dispatch_invalid_selector_rejects
             { sm with ops := Pipeline.peepholeMethodOps sm.ops })
           have hPubStackEq : Emit.publicMethodsOf (Pipeline.peepholeProgram (Lower.lower p)) = pubStack :=
             peepholeProgram_publicMethodsOf_eq p hNoCtor
-          have hEmitAll : ∀ sm ∈ pubStack, compEmittableOpsExt sm.ops = true := by
+          have hEmitAll : ∀ sm ∈ pubStack, compEmittableOpsExt (foldPushRollPick sm.ops) = true := by
             intro sm hsm
             obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hsm
             have hCx := hVer x hx
@@ -845,11 +891,11 @@ theorem compileSafe_compSim_dispatch_invalid_selector_rejects
                             simp only [hg, Bool.and_eq_true] at hCx
                             exact hCx.1.2
           have hParse : parseScript bytes =
-              .ok (dispatchOps 0 (pubStack.map (fun x => { x with ops := canonOpsExt x.ops }))) := by
+              .ok (dispatchOps 0 (pubStack.map (fun x => { x with ops := canonOpsExt (foldPushRollPick x.ops) }))) := by
             rw [hBytesEq]
             exact parseScript_emitFast_dispatch (Pipeline.peepholeProgram (Lower.lower p)) pubStack
               hPubStackEq (by simp [pubStack]; omega) (by simp [pubStack]; omega) hEmitAll
-          let canonStack := pubStack.map (fun x => { x with ops := canonOpsExt x.ops })
+          let canonStack := pubStack.map (fun x => { x with ops := canonOpsExt (foldPushRollPick x.ops) })
           have hCanonNe : canonStack ≠ [] := by
             intro h
             have hL := congrArg List.length h

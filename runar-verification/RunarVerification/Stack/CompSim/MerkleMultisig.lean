@@ -1,6 +1,7 @@
 import RunarVerification.Stack.CompSim.Core
 import RunarVerification.Stack.CompSim.PureBuiltins
 import RunarVerification.Stack.Merkle
+import RunarVerification.Stack.Rabin
 import RunarVerification.ANF.Eval
 
 /-!
@@ -595,7 +596,7 @@ private theorem runOps_merkleProofEmptyCheck (idx : Int) (remProof root : ByteAr
         .ok { stack := .vBytes remProof :: .vBytes root :: rest,
               altstack := alt, outputs := out, props := pr, preimage := pre } := by
       simp only [h0, stepNonIf, Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
-                 Stack.Eval.asInt?]; rfl
+                 Stack.Eval.asNum?, Stack.Eval.asInt?]; rfl
     rw [runOps_nonIf_step_mm _ _ _ _ (by intro _ _ h; cases h) hStep]
     rw [runOps_nonIf_step_mm _ _ _ _ (by intro _ _ h; cases h) rfl, Stack.Eval.runOps_nil]
   · rw [if_neg h0]
@@ -606,7 +607,7 @@ private theorem runOps_merkleProofEmptyCheck (idx : Int) (remProof root : ByteAr
           altstack := alt, outputs := out, props := pr, preimage := pre } =
         .error .assertFailed := by
       simp only [stepNonIf, Stack.Eval.runOpcode, Stack.Eval.popN,
-                 StackState.pop?, Stack.Eval.asInt?, hDec, Bool.false_eq_true, ↓reduceIte]
+                 StackState.pop?, Stack.Eval.asNum?, Stack.Eval.asInt?, hDec, Bool.false_eq_true, ↓reduceIte]
     rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h), hStep]
 
 theorem runOps_merkleRootOps_body (func : String)
@@ -726,6 +727,187 @@ theorem runOps_merkleRootOps_body (func : String)
           else .ok (some (.vBytes (ANF.Eval.Crypto.merkleRootHash256 leaf proof idx di))) := rfl
       have hNotB : (!decide (0 ≤ idx ∧ idx < Int.ofNat (2 ^ d))) = true := by rw [decide_eq_false hIdx]; rfl
       rw [hAnf, if_neg hNotNegDi, if_pos hNotB]
+
+/-! ## Zero-Axiom `verifyRabinSig` Lowering & Full Success/Error Simulation -/
+
+theorem lowerValueP_call_verifyRabinSig (progMethods : List ANFMethod) (props : List ANFProperty)
+    (budget idx : Nat) (lastUses : List (String × Nat))
+    (outerProtected localBindings : List String) (constInts : List (String × Int))
+    (sm : StackMap) (bn msg sig padding pubKey : String)
+    (rawSlots : List String) (insideBranch : Bool)
+    (arrayElems : List (String × List String)) :
+    Lower.lowerValueP progMethods props budget idx lastUses outerProtected localBindings
+      constInts sm bn (.call "verifyRabinSig" [msg, sig, padding, pubKey]) rawSlots insideBranch arrayElems =
+    (let allArgs := [msg, sig, padding, pubKey]
+     let (loadMsg, sm1) := Lower.loadRefOperand sm msg allArgs idx lastUses outerProtected
+     let (loadSig, sm2) := Lower.loadRefOperand sm1 sig allArgs idx lastUses outerProtected
+     let (loadPad, sm3) := Lower.loadRefOperand sm2 padding allArgs idx lastUses outerProtected
+     let (loadPk, sm4)  := Lower.loadRefOperand sm3 pubKey allArgs idx lastUses outerProtected
+     (loadMsg ++ loadSig ++ loadPad ++ loadPk ++ Stack.Rabin.rabinBodyOps,
+      (sm4.popN 4).push bn, localBindings)) := by
+  unfold Lower.lowerValueP Lower.isExtractor
+  simp only [
+    show "verifyRabinSig".startsWith "extract" = false by decide +kernel,
+    String.reduceEq, decide_false, decide_true, Bool.false_or, Bool.or_false,
+    Bool.false_eq_true, ↓reduceIte]
+  unfold Lower.lowerVerifyRabinSigOpsLive Stack.Rabin.rabinBodyOps
+  rfl
+
+private theorem runOps_rabin_prefix11 (msg sigB padB pkB : ByteArray)
+    (stk : StackState) (rest : List Value)
+    (hStk : stk.stack = .vBytes pkB :: .vBytes padB :: .vBytes sigB :: .vBytes msg :: rest) :
+    runOps (Stack.Rabin.rabinBodyOps.take 11) stk =
+      .ok { stk with stack :=
+              Value.vBool (decide (0 ≤ Stack.Rabin.unsignedOperand padB ∧ Stack.Rabin.unsignedOperand padB < Lower.rabinPaddingLimit))
+                :: Value.vBigint (Stack.Rabin.unsignedOperand padB)
+                :: Value.vBigint (Stack.Rabin.unsignedOperand pkB)
+                :: Value.vBytes sigB :: Value.vBytes msg :: rest } := by
+  cases stk with | mk st alt o p pre =>
+  simp only at hStk; subst hStk
+  change runOps
+    [ .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+      .swap,
+      .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+      .dup, .push (.bigint 0), .push (.bigint Lower.rabinPaddingLimit), .opcode "OP_WITHIN" ] _ = _
+  simp only [runOps, stepNonIf, StackState.push, Stack.Eval.runOpcode, Stack.Eval.liftBytesBin,
+    Stack.Eval.popN, StackState.pop?, Stack.Eval.asBytesNum?, Stack.Eval.asBytes?,
+    Stack.Eval.applySwap, Stack.Eval.applyDup, Stack.Eval.asNum?, Stack.Eval.asInt?,
+    Stack.Rabin.unsignedOperand]
+  rfl
+
+private theorem runOps_rabin_mid8 (msg sigB : ByteArray) (padI pkI : Int)
+    (stk : StackState) (rest : List Value)
+    (hStk : stk.stack = .vBigint padI :: .vBigint pkI :: .vBytes sigB :: .vBytes msg :: rest) :
+    runOps ((Stack.Rabin.rabinBodyOps.drop 12).take 8) stk =
+      .ok { stk with stack :=
+              Value.vBool (decide (Stack.Rabin.unsignedOperand sigB < pkI))
+                :: Value.vBigint (Stack.Rabin.unsignedOperand sigB)
+                :: Value.vBigint padI :: Value.vBigint pkI :: Value.vBytes msg :: rest } := by
+  cases stk with | mk st alt o p pre =>
+  simp only at hStk; subst hStk
+  change runOps
+    [ .rot,
+      .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+      .dup, .push (.bigint 3), .opcode "OP_PICK", .opcode "OP_LESSTHAN" ] _ = _
+  simp only [runOps, stepNonIf, StackState.push, Stack.Eval.runOpcode, Stack.Eval.liftBytesBin,
+    Stack.Eval.popN, StackState.pop?, Stack.Eval.asBytesNum?, Stack.Eval.asBytes?,
+    Stack.Eval.applyRot, Stack.Eval.applyDup, Stack.Eval.asNonNegativeNat?,
+    Stack.Eval.asInt?, Stack.Eval.applyPick, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?,
+    Stack.Rabin.unsignedOperand]
+  simp
+
+/-- Full zero-axiom simulation of `Stack.Rabin.rabinBodyOps` against `ANF.Eval.callBuiltin? "verifyRabinSig"`
+covering both the valid domain (via `Stack.Rabin.runOps_rabinBodyOps_eq`) and all three
+rejection/error paths (`!(0 ≤ pad < 65536)`, `!(sig < pk)`, `pk = 0`). -/
+theorem runOps_rabinBodyOps_sim (msg sigB padB pkB : ByteArray)
+    (stk : StackState) (rest : List Value)
+    (hStk : stk.stack = .vBytes pkB :: .vBytes padB :: .vBytes sigB :: .vBytes msg :: rest) :
+    (∃ v, ANF.Eval.callBuiltin? "verifyRabinSig" [.vBytes msg, .vBytes sigB, .vBytes padB, .vBytes pkB] = .ok (some v) ∧
+          runOps Stack.Rabin.rabinBodyOps stk = .ok { stk with stack := v :: rest } ∧
+          valMatchesType v .tBool) ∨
+    (∃ e1 e2, ANF.Eval.callBuiltin? "verifyRabinSig" [.vBytes msg, .vBytes sigB, .vBytes padB, .vBytes pkB] = .error e1 ∧
+              runOps Stack.Rabin.rabinBodyOps stk = .error e2) := by
+  let pkI  := Stack.Rabin.unsignedOperand pkB
+  let padI := Stack.Rabin.unsignedOperand padB
+  let sigI := Stack.Rabin.unsignedOperand sigB
+  have hAnfDef : ANF.Eval.callBuiltin? "verifyRabinSig" [.vBytes msg, .vBytes sigB, .vBytes padB, .vBytes pkB] =
+      if !(0 ≤ padI ∧ padI < Lower.rabinPaddingLimit) then .error .assertFailed
+      else if !(sigI < pkI) then .error .assertFailed
+      else if pkI == 0 then .error .divByZero
+      else .ok (some (.vBool (ANF.Eval.Crypto.verifyRabinSig msg sigB padB pkB))) := rfl
+  by_cases hPad : 0 ≤ padI ∧ padI < Lower.rabinPaddingLimit
+  · by_cases hSig : sigI < pkI
+    · by_cases hPk0 : pkI = 0
+      · -- `pkI = 0`: both error with `.divByZero` at `OP_MOD` (step 25)
+        right
+        refine ⟨.divByZero, .divByZero, ?_, ?_⟩
+        · rw [hAnfDef, if_neg (by simpa using hPad), if_neg (by simpa using hSig),
+              if_pos (beq_iff_eq.mpr hPk0)]
+        · have hSplit1 : Stack.Rabin.rabinBodyOps =
+              Stack.Rabin.rabinBodyOps.take 11 ++ [.opcode "OP_VERIFY"] ++
+              (Stack.Rabin.rabinBodyOps.drop 12).take 8 ++ [.opcode "OP_VERIFY"] ++
+              [.dup, .opcode "OP_MUL", .opcode "OP_ADD", .over, .opcode "OP_MOD"] ++
+              Stack.Rabin.rabinBodyOps.drop 26 := rfl
+          rw [hSplit1, Stack.Eval.runOps_append, Stack.Eval.runOps_append,
+              Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
+          rw [runOps_rabin_prefix11 msg sigB padB pkB stk rest hStk]
+          dsimp only
+          have hV1 : runOps [.opcode "OP_VERIFY"]
+              { stk with stack := .vBool (decide (0 ≤ padI ∧ padI < Lower.rabinPaddingLimit))
+                  :: .vBigint padI :: .vBigint pkI :: .vBytes sigB :: .vBytes msg :: rest } =
+              .ok { stk with stack := .vBigint padI :: .vBigint pkI :: .vBytes sigB :: .vBytes msg :: rest } := by
+            simp [hPad, runOps, stepNonIf, Stack.Eval.runOpcode, StackState.pop?, Stack.Eval.asBool?]
+          rw [hV1]; dsimp only
+          rw [runOps_rabin_mid8 msg sigB padI pkI _ rest rfl]
+          dsimp only
+          have hV2 : runOps [.opcode "OP_VERIFY"]
+              { stk with stack := .vBool (decide (sigI < pkI))
+                  :: .vBigint sigI :: .vBigint padI :: .vBigint pkI :: .vBytes msg :: rest } =
+              .ok { stk with stack := .vBigint sigI :: .vBigint padI :: .vBigint pkI :: .vBytes msg :: rest } := by
+            simp [hSig, runOps, stepNonIf, Stack.Eval.runOpcode, StackState.pop?, Stack.Eval.asBool?]
+          rw [hV2]; dsimp only
+          have hMod : runOps [.dup, .opcode "OP_MUL", .opcode "OP_ADD", .over, .opcode "OP_MOD"]
+              { stk with stack := .vBigint sigI :: .vBigint padI :: .vBigint pkI :: .vBytes msg :: rest } =
+              .error .divByZero := by
+            simp [hPk0, runOps, stepNonIf, Stack.Eval.applyDup, Stack.Eval.applyOver,
+              Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum, Stack.Eval.popN, StackState.pop?,
+              Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push]
+          rw [hMod]
+      · -- Valid domain: reuse zero-axiom `Stack.Rabin.runOps_rabinBodyOps_eq` directly!
+        left
+        refine ⟨.vBool (ANF.Eval.Crypto.verifyRabinSig msg sigB padB pkB), ?_, ?_, trivial⟩
+        · rw [hAnfDef, if_neg (by simpa using hPad), if_neg (by simpa using hSig),
+              if_neg (by simp [hPk0])]
+        · have hSpec : ANF.Eval.Crypto.verifyRabinSig msg sigB padB pkB =
+              RunarVerification.Crypto.Spec.verifyRabinSig_spec msg sigI padI pkI := rfl
+          rw [hSpec]
+          have hMain := Stack.Rabin.runOps_rabinBodyOps_eq msg sigB padB pkB
+            { stk with stack := rest } hPk0 hPad.1 hPad.2 hSig
+          have hStEq : { ({ stk with stack := rest } : StackState) with
+                stack := .vBytes pkB :: .vBytes padB :: .vBytes sigB :: .vBytes msg :: rest } = stk := by
+            cases stk; simp only at hStk; subst hStk; rfl
+          simpa [hStEq] using hMain
+    · -- `¬(sigI < pkI)`: both fail with `.assertFailed` at step 20
+      right
+      refine ⟨.assertFailed, .assertFailed, ?_, ?_⟩
+      · rw [hAnfDef, if_neg (by simpa using hPad), if_pos (by simp [hSig])]
+      · have hSplit1 : Stack.Rabin.rabinBodyOps =
+            Stack.Rabin.rabinBodyOps.take 11 ++ [.opcode "OP_VERIFY"] ++
+            (Stack.Rabin.rabinBodyOps.drop 12).take 8 ++ [.opcode "OP_VERIFY"] ++
+            Stack.Rabin.rabinBodyOps.drop 21 := rfl
+        rw [hSplit1, Stack.Eval.runOps_append, Stack.Eval.runOps_append,
+            Stack.Eval.runOps_append, Stack.Eval.runOps_append]
+        rw [runOps_rabin_prefix11 msg sigB padB pkB stk rest hStk]
+        dsimp only
+        have hV1 : runOps [.opcode "OP_VERIFY"]
+            { stk with stack := .vBool (decide (0 ≤ padI ∧ padI < Lower.rabinPaddingLimit))
+                :: .vBigint padI :: .vBigint pkI :: .vBytes sigB :: .vBytes msg :: rest } =
+            .ok { stk with stack := .vBigint padI :: .vBigint pkI :: .vBytes sigB :: .vBytes msg :: rest } := by
+          simp [hPad, runOps, stepNonIf, Stack.Eval.runOpcode, StackState.pop?, Stack.Eval.asBool?]
+        rw [hV1]; dsimp only
+        rw [runOps_rabin_mid8 msg sigB padI pkI _ rest rfl]
+        dsimp only
+        have hV2 : runOps [.opcode "OP_VERIFY"]
+            { stk with stack := .vBool (decide (sigI < pkI))
+                :: .vBigint sigI :: .vBigint padI :: .vBigint pkI :: .vBytes msg :: rest } =
+            .error .assertFailed := by
+          simp [hSig, runOps, stepNonIf, Stack.Eval.runOpcode, StackState.pop?, Stack.Eval.asBool?]
+        rw [hV2]
+  · -- `¬(0 ≤ padI ∧ padI < 65536)`: both fail with `.assertFailed` at step 11
+    right
+    refine ⟨.assertFailed, .assertFailed, ?_, ?_⟩
+    · rw [hAnfDef, if_pos (by simp [hPad])]
+    · have hSplit1 : Stack.Rabin.rabinBodyOps =
+          Stack.Rabin.rabinBodyOps.take 11 ++ [.opcode "OP_VERIFY"] ++ Stack.Rabin.rabinBodyOps.drop 12 := rfl
+      rw [hSplit1, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
+      rw [runOps_rabin_prefix11 msg sigB padB pkB stk rest hStk]
+      dsimp only
+      have hV1 : runOps [.opcode "OP_VERIFY"]
+          { stk with stack := .vBool (decide (0 ≤ padI ∧ padI < Lower.rabinPaddingLimit))
+              :: .vBigint padI :: .vBigint pkI :: .vBytes sigB :: .vBytes msg :: rest } =
+          .error .assertFailed := by
+        simp [hPad, runOps, stepNonIf, Stack.Eval.runOpcode, StackState.pop?, Stack.Eval.asBool?]
+      rw [hV1]
 
 end CompSim
 end RunarVerification.Stack

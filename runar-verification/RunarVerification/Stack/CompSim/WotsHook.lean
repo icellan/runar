@@ -161,16 +161,16 @@ private theorem liftBytesBin_meta (f : ByteArray → ByteArray → Value) (s bas
       simp only [Stack.Eval.popN, setMeta, StackState.pop?]
       cases Stack.Eval.asBytesNum? a <;> cases Stack.Eval.asBytesNum? b <;> rfl
 
-private theorem liftBytesBinChecked_meta (f : ByteArray → ByteArray → EvalResult Value) (s base : StackState) :
-    Stack.Eval.liftBytesBinChecked (setMeta s base) f = Except.map (setMeta · base) (Stack.Eval.liftBytesBinChecked s f) := by
+private theorem liftBytesNumBinChecked_meta (f : ByteArray → ByteArray → EvalResult Value) (s base : StackState) :
+    Stack.Eval.liftBytesNumBinChecked (setMeta s base) f = Except.map (setMeta · base) (Stack.Eval.liftBytesNumBinChecked s f) := by
   cases s with | mk stk alt outs prs pre =>
-    unfold Stack.Eval.liftBytesBinChecked
+    unfold Stack.Eval.liftBytesNumBinChecked
     cases stk with | nil => rfl | cons b r1 => cases r1 with | nil => rfl | cons a r2 =>
       simp only [Stack.Eval.popN, setMeta, StackState.pop?]
-      cases Stack.Eval.asBytes? a with
+      cases Stack.Eval.asBytesNum? a with
       | none => rfl
       | some ab =>
-          cases Stack.Eval.asBytes? b with
+          cases Stack.Eval.asBytesNum? b with
           | none => rfl
           | some bb => cases hF : f ab bb <;> simp [hF, StackState.push, Except.map]
 
@@ -339,7 +339,7 @@ private theorem wotsMeta_op_cat : WotsMetaIndep [op "OP_CAT"] :=
   wotsMetaIndep_opcode "OP_CAT" (fun s base => liftBytesBin_meta (fun a b => .vBytes (a ++ b)) s base)
 
 private theorem wotsMeta_op_xor : WotsMetaIndep [op "OP_XOR"] :=
-  wotsMetaIndep_opcode "OP_XOR" (fun s base => liftBytesBinChecked_meta (Stack.Eval.bitwiseBytes "OP_XOR" (· ^^^ ·)) s base)
+  wotsMetaIndep_opcode "OP_XOR" (fun s base => liftBytesNumBinChecked_meta (Stack.Eval.bitwiseBytes "OP_XOR" (· ^^^ ·)) s base)
 
 private theorem wotsMeta_op_sha256 : WotsMetaIndep [op "OP_SHA256"] :=
   wotsMetaIndep_opcode "OP_SHA256" (fun s base => liftBytesUnary_meta (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) s base)

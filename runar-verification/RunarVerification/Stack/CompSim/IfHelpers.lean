@@ -1062,5 +1062,188 @@ theorem adoptDeclaredResults_snd_eq {smParent smF : StackMap} {tagsWith tagsF : 
         exact hSmF
       exact hG _ (fun x name => by cases x.2.1.findFrom? results.length name <;> simp)
 
+/-! ## Empty-Else Multi-Result Copy-Padding (`ifWithoutElseCopyPad`) -/
+
+/-- Lockstep tag tracker for `Lower.ifWithoutElseCopyPad`. -/
+def ifWithoutElseCopyPadTags (smThn : StackMap) :
+    Nat → StackMap → List SlotTag → (StackMap × List SlotTag)
+  | 0, smEls, tagsEls => (smEls, tagsEls)
+  | r + 1, smEls, tagsEls =>
+      let (smEls', tagsEls') : StackMap × List SlotTag :=
+        match smThn[r]? with
+        | some (some nm) =>
+            match smEls.depth? nm with
+            | some vd => (smEls.push nm, tagsEls.getD vd .dead :: tagsEls)
+            | none    => (smEls.pushAnon, .dead :: tagsEls)
+        | _ => (smEls.pushAnon, .dead :: tagsEls)
+      ifWithoutElseCopyPadTags smThn r smEls' tagsEls'
+
+theorem ifWithoutElseCopyPad_snd_eq (smThn : StackMap) :
+    ∀ (r : Nat) (smEls : StackMap) (tagsEls : List SlotTag),
+      (Lower.ifWithoutElseCopyPad smThn r smEls).2 =
+      (ifWithoutElseCopyPadTags smThn r smEls tagsEls).1
+  | 0, smEls, _ => rfl
+  | r + 1, smEls, tagsEls => by
+      unfold Lower.ifWithoutElseCopyPad ifWithoutElseCopyPadTags
+      dsimp only
+      cases hSlot : smThn[r]? with
+      | none =>
+          simp only [hSlot]
+          exact ifWithoutElseCopyPad_snd_eq smThn r smEls.pushAnon (.dead :: tagsEls)
+      | some optNm =>
+          cases optNm with
+          | none =>
+              simp only [hSlot]
+              exact ifWithoutElseCopyPad_snd_eq smThn r smEls.pushAnon (.dead :: tagsEls)
+          | some nm =>
+              simp only [hSlot]
+              cases hDep : smEls.depth? nm with
+              | none =>
+                  simp only [hDep]
+                  exact ifWithoutElseCopyPad_snd_eq smThn r smEls.pushAnon (.dead :: tagsEls)
+              | some vd =>
+                  simp only [hDep]
+                  cases vd with
+                  | zero => exact ifWithoutElseCopyPad_snd_eq smThn r (smEls.push nm) _
+                  | succ vd1 =>
+                      cases vd1 with
+                      | zero => exact ifWithoutElseCopyPad_snd_eq smThn r (smEls.push nm) _
+                      | succ _ => exact ifWithoutElseCopyPad_snd_eq smThn r (smEls.push nm) _
+
+/-- Single copy-by-depth helper (`dup` / `over` / `pickStruct vd`) preserving `StackInvLive`
+even when the source slot's tag is `.dead` (the copied slot simply inherits the same tag). -/
+theorem runOps_copySlotAtDepth {sm : StackMap} {tags : List SlotTag}
+    {anf : ANF.Eval.State} {stk : StackState} {nm : String} {vd : Nat}
+    (hInv : StackInvLive sm tags anf stk)
+    (hd : sm.depth? nm = some vd) :
+    let copyOps : List StackOp :=
+      if vd == 0 then [.dup] else if vd == 1 then [.over] else [.pickStruct vd]
+    ∃ v,
+      runOps copyOps stk = .ok (stk.push v) ∧
+      StackInvLive (sm.push nm) (tags.getD vd .dead :: tags) anf (stk.push v) := by
+  have ⟨hLt, hGetSm⟩ := depth?_some_getElem? hd
+  have hLtS : vd < stk.stack.length := by rw [hInv.lenEq]; exact hLt
+  have hLtT : vd < tags.length := by rw [hInv.tagsLenEq]; exact hLt
+  let v : Value := stk.stack[vd]
+  have hGetStk : stk.stack[vd]? = some v := List.getElem?_eq_getElem hLtS
+  have hGetTag : tags[vd]? = some (tags.getD vd .dead) := by
+    rw [List.getElem?_eq_getElem hLtT, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hLtT]
+    rfl
+  have hMatches : tagMatches anf nm v (tags.getD vd .dead) := by
+    have hSlot := hInv.slotEq vd nm hGetSm
+    rw [hGetTag] at hSlot
+    unfold tagMatches
+    cases hT : tags.getD vd .dead with
+    | dead => trivial
+    | ref => rw [hT] at hSlot; rw [← hSlot]; exact hGetStk
+    | param => rw [hT] at hSlot; rw [← hSlot]; exact hGetStk
+  refine ⟨v, ?_, stackInvLive_push hInv nm (tags.getD vd .dead) v hMatches⟩
+  dsimp only
+  cases vd with
+  | zero =>
+      cases hStk : stk.stack with
+      | nil => simp [hStk] at hLtS
+      | cons v0 r =>
+          simp only [hStk, List.getElem?_cons_zero, Option.some.injEq] at hGetStk
+          subst hGetStk
+          simp [runOps, stepNonIf, Stack.Eval.applyDup, hStk]
+  | succ d1 =>
+      cases d1 with
+      | zero =>
+          cases hStk : stk.stack with
+          | nil => simp [hStk] at hLtS
+          | cons v0 r1 =>
+              cases r1 with
+              | nil => simp [hStk] at hLtS
+              | cons v1 r2 =>
+                  simp only [hStk, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hGetStk
+                  subst hGetStk
+                  simp [runOps, stepNonIf, Stack.Eval.applyOver, hStk, StackState.push]
+      | succ d2 =>
+          have hNotGe : ¬(d2 + 2 ≥ stk.stack.length) := by omega
+          have hBang : stk.stack[d2 + 2]! = v := by
+            rw [List.getElem!_eq_getElem?_getD, hGetStk]; rfl
+          simp [runOps, stepNonIf, Stack.Eval.applyPickStruct, hNotGe, hBang]
+
+/-- Soundness of `Lower.ifWithoutElseCopyPad`: preserves `StackInvLive` and tracks
+exact tags in lockstep with `ifWithoutElseCopyPadTags`. -/
+theorem runOps_ifWithoutElseCopyPad (smThn : StackMap) :
+    ∀ (r : Nat) (smEls : StackMap) (tagsEls : List SlotTag)
+      (anf : ANF.Eval.State) (stk : StackState),
+      StackInvLive smEls tagsEls anf stk →
+      let res := Lower.ifWithoutElseCopyPad smThn r smEls
+      let tr  := ifWithoutElseCopyPadTags smThn r smEls tagsEls
+      res.2 = tr.1 ∧
+      ∃ stkF,
+        runOps res.1 stk = .ok stkF ∧
+        stkF.altstack = stk.altstack ∧
+        stkF.props = stk.props ∧
+        stkF.outputs = stk.outputs ∧
+        stkF.preimage = stk.preimage ∧
+        StackInvLive tr.1 tr.2 anf stkF
+  | 0, smEls, tagsEls, anf, stk, hInv =>
+      ⟨rfl, stk, Stack.Eval.runOps_nil stk, rfl, rfl, rfl, rfl, hInv⟩
+  | r + 1, smEls, tagsEls, anf, stk, hInv => by
+      unfold Lower.ifWithoutElseCopyPad ifWithoutElseCopyPadTags
+      dsimp only
+      have hPushStep : ∀ (opsStep : List StackOp) (sm1 : StackMap) (tags1 : List SlotTag) (stk1 : StackState),
+          runOps opsStep stk = .ok stk1 →
+          stk1.altstack = stk.altstack →
+          stk1.props = stk.props →
+          stk1.outputs = stk.outputs →
+          stk1.preimage = stk.preimage →
+          StackInvLive sm1 tags1 anf stk1 →
+          (Lower.ifWithoutElseCopyPad smThn r sm1).2 = (ifWithoutElseCopyPadTags smThn r sm1 tags1).1 ∧
+          ∃ stkF,
+            runOps (opsStep ++ (Lower.ifWithoutElseCopyPad smThn r sm1).1) stk = .ok stkF ∧
+            stkF.altstack = stk.altstack ∧
+            stkF.props = stk.props ∧
+            stkF.outputs = stk.outputs ∧
+            stkF.preimage = stk.preimage ∧
+            StackInvLive (ifWithoutElseCopyPadTags smThn r sm1 tags1).1
+              (ifWithoutElseCopyPadTags smThn r sm1 tags1).2 anf stkF := by
+        intro opsStep sm1 tags1 stk1 hRun1 hA1 hP1 hO1 hPre1 hInv1
+        have ⟨hSmR, stkF, hRunR, hAR, hPR, hOR, hPreR, hInvF⟩ :=
+          runOps_ifWithoutElseCopyPad smThn r sm1 tags1 anf stk1 hInv1
+        refine ⟨hSmR, stkF, ?_, by rw [hAR, hA1], by rw [hPR, hP1], by rw [hOR, hO1], by rw [hPreR, hPre1], hInvF⟩
+        rw [Stack.Eval.runOps_append, hRun1]
+        exact hRunR
+      have hAnon : runOps [.push (.bytes ByteArray.empty)] stk = .ok (stk.push (.vBytes ByteArray.empty)) := by
+        simp [runOps, stepNonIf]
+      have hInvAnon := stackInvLive_pushAnon hInv (.vBytes ByteArray.empty)
+      cases hSlot : smThn[r]? with
+      | none =>
+          dsimp only
+          exact hPushStep _ _ _ _ hAnon rfl rfl rfl rfl hInvAnon
+      | some optNm =>
+          cases optNm with
+          | none =>
+              dsimp only
+              exact hPushStep _ _ _ _ hAnon rfl rfl rfl rfl hInvAnon
+          | some nm =>
+              dsimp only
+              cases hDep : smEls.depth? nm with
+              | none =>
+                  dsimp only
+                  exact hPushStep _ _ _ _ hAnon rfl rfl rfl rfl hInvAnon
+              | some vd =>
+                  obtain ⟨v, hCopyRun, hInvCopy⟩ := runOps_copySlotAtDepth hInv hDep
+                  cases vd with
+                  | zero =>
+                      dsimp only
+                      exact hPushStep [.dup] (smEls.push nm) (tagsEls.getD 0 .dead :: tagsEls)
+                        (stk.push v) hCopyRun rfl rfl rfl rfl hInvCopy
+                  | succ vd1 =>
+                      cases vd1 with
+                      | zero =>
+                          dsimp only
+                          exact hPushStep [.over] (smEls.push nm) (tagsEls.getD 1 .dead :: tagsEls)
+                            (stk.push v) hCopyRun rfl rfl rfl rfl hInvCopy
+                      | succ vd2 =>
+                          dsimp only
+                          exact hPushStep [.pickStruct (vd2 + 2)] (smEls.push nm)
+                            (tagsEls.getD (vd2 + 2) .dead :: tagsEls)
+                            (stk.push v) hCopyRun rfl rfl rfl rfl hInvCopy
+
 end CompSim
 end RunarVerification.Stack
