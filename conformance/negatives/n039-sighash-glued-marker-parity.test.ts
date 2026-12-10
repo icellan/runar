@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { REPO, buildSourceTiers, judge } from './tier-harness.js';
@@ -101,12 +101,16 @@ describe('N-039: every tier refuses a @sighash marker glued to the next token', 
   ] as const) {
     it(`${label} still compiles to the same hex in every tier`, () => {
       const dir = mkdtempSync(join(tmpdir(), 'n039-'));
-      const src = join(dir, 'Probe.runar.ts');
-      writeFileSync(src, accepted(directive));
       const got: Record<string, string> = {};
-      for (const tier of TIERS) {
-        const r = judge(tier, src);
-        got[tier.id] = r.verdict === 'accepted' ? hexOf(r.diag) : `rejected: ${r.diag.trim().slice(0, 300)}`;
+      try {
+        const src = join(dir, 'Probe.runar.ts');
+        writeFileSync(src, accepted(directive));
+        for (const tier of TIERS) {
+          const r = judge(tier, src);
+          got[tier.id] = r.verdict === 'accepted' ? hexOf(r.diag) : `rejected: ${r.diag.trim().slice(0, 300)}`;
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
       const reference = got.ts!;
       expect(reference).toMatch(/^[0-9a-f]+$/);

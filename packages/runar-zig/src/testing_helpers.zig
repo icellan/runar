@@ -55,6 +55,11 @@ pub const wots_len2 = wots.wots_len2;
 pub const wots_len = wots.wots_len;
 pub const wotsPublicKeyFromSeed = wots.publicKeyFromSeed;
 pub const wotsSignDeterministic = wots.signDeterministic;
+/// RFC 8391 WOTS+ (verifyWOTSPlus): 104-byte public key from 32-byte seeds
+/// and 20-byte OTS / L-tree addresses, and a one-time signature over a
+/// 32-byte digest.
+pub const wotsPlusKeygen = @import("wots_plus.zig").keygen;
+pub const wotsPlusSign = @import("wots_plus.zig").sign;
 
 pub fn buildP2pkhOutput(recipient_pkh: []const u8, satoshis: i64) []const u8 {
     return builtins.buildChangeOutput(recipient_pkh, satoshis);

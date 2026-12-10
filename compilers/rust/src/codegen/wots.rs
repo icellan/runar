@@ -89,8 +89,8 @@ fn emit_wots_one_chain(emit: &mut dyn FnMut(StackOp), chain_index: usize) {
     emit(StackOp::Opcode("OP_CAT".into()));
 }
 
-/// Emit the full WOTS+ signature verification script with RFC 8391
-/// tweakable hash (post-quantum).
+/// Emit the full legacy WOTS+ signature verification script (simplified
+/// tweak, not RFC 8391; see wots_plus.rs for the RFC scheme).
 ///
 /// Parameters: w=16, n=32 (SHA-256), len=67 chains.
 /// pubkey is 64 bytes: pubSeed(32) || pkRoot(32).

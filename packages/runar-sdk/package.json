@@ -21,7 +21,7 @@
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit"
   },
-  "files": ["dist"],
+  "files": ["dist", "templates"],
   "license": "MIT",
   "repository": {
     "type": "git",

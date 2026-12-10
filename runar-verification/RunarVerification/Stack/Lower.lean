@@ -3,6 +3,7 @@ import RunarVerification.ANF.WF
 import RunarVerification.Stack.Syntax
 import RunarVerification.Stack.Blake3
 import RunarVerification.Stack.Wots
+import RunarVerification.Stack.WotsPlus
 import RunarVerification.Stack.Ec
 import RunarVerification.Stack.P256P384
 import RunarVerification.Stack.SlhDsa
@@ -3651,6 +3652,20 @@ def lowerVerifyWotsOpsLive (sm : StackMap) (bindingName : String)
   let smFinal := (sm3.popN 3).push bindingName
   (loadMsg ++ loadSig ++ loadPk ++ wotsBodyOps, smFinal)
 
+open RunarVerification.Stack.WotsPlus in
+/-- Lowering for `verifyWOTSPlus(msg, sig, pubkey)` (RFC 8391 WOTS+ with the
+XMSS L-tree). Same operand handling as `lowerVerifyWotsOpsLive` (TS
+`lowerVerifyWOTSPlus`): 3 args loaded and popped, 1 boolean pushed. -/
+def lowerVerifyWotsPlusOpsLive (sm : StackMap) (bindingName : String)
+    (msg sig pubkey : String)
+    (currentIndex : Nat) (lastUses : List (String × Nat))
+    (outerProtected : List String) : (List StackOp × StackMap) :=
+  let (loadMsg, sm1) := loadRefOperand sm msg [msg, sig, pubkey] currentIndex lastUses outerProtected
+  let (loadSig, sm2) := loadRefOperand sm1 sig [msg, sig, pubkey] currentIndex lastUses outerProtected
+  let (loadPk,  sm3) := loadRefOperand sm2 pubkey [msg, sig, pubkey] currentIndex lastUses outerProtected
+  let smFinal := (sm3.popN 3).push bindingName
+  (loadMsg ++ loadSig ++ loadPk ++ wotsPlusBodyOps, smFinal)
+
 /-! ## secp256k1 EC codegen — Phase 4-G
 
 Mirrors `lowerEcBuiltin` (TS `05-stack-lower.ts:4290-4325`). Each EC
@@ -4873,6 +4888,15 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
                 currentIndex lastUses outerProtected
         | _ =>
             ([.opcode "OP_RUNAR_VERIFYWOTS_ARITY"], sm.push bindingName, localBindings)
+      else if func = "verifyWOTSPlus" then
+        -- RFC 8391 WOTS+ (mirrors TS `lowerVerifyWOTSPlus` / wots-plus-codegen.ts).
+        match args with
+        | [msg, sig, pubkey] =>
+            withLB <|
+              lowerVerifyWotsPlusOpsLive sm bindingName msg sig pubkey
+                currentIndex lastUses outerProtected
+        | _ =>
+            ([.opcode "OP_RUNAR_VERIFYWOTSPLUS_ARITY"], sm.push bindingName, localBindings)
       else if func = "ecAdd" || func = "ecMul" || func = "ecMulGen" ||
               func = "ecNegate" || func = "ecOnCurve" || func = "ecModReduce" ||
               func = "ecEncodeCompressed" || func = "ecMakePoint" ||
@@ -6253,7 +6277,7 @@ def isSpecialCallFunc (func : String) : Bool :=
   func == "verifyRabinSig" ||
   func == "sha256Compress" || func == "sha256Finalize" ||
   func == "blake3Compress" || func == "blake3Hash" ||
-  func == "verifyWOTS" ||
+  func == "verifyWOTS" || func == "verifyWOTSPlus" ||
   func == "ecAdd" || func == "ecMul" || func == "ecMulGen" ||
   func == "ecNegate" || func == "ecOnCurve" || func == "ecModReduce" ||
   func == "ecEncodeCompressed" || func == "ecMakePoint" ||

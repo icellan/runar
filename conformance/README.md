@@ -22,7 +22,9 @@ cd conformance && npm ci
 
 Every script in this directory resolves `tsx` from `conformance/node_modules`,
 so without that step they fail on startup instead of reporting a test result.
-CI runs the same command in three jobs (`ci.yml`). Running the cross-tier
+CI runs the same command in three jobs (`ci.yml`). The largest of them, `conformance`
+("Conformance Tests", ~170 min), runs nightly only, not on pull requests; dispatch
+it on a branch with `gh workflow run ci.yml --ref <branch>`. Running the cross-tier
 matrix additionally requires each non-TS compiler to be BUILT, not just
 installed — the runner locates `compilers/go/runar-go`,
 `compilers/rust/target/release/runar-compiler-rust`,
@@ -707,7 +709,7 @@ The rule is applied **per wire family**: every family that moved needs a strong 
 
 **Before you push a change to any wire-format path, do one of these:**
 
-1. **Move a pinned byte artifact** (preferred) — `conformance/tests/<fixture>/expected-script.hex`, `conformance/sdk-output/tests/*/expected-*.hex`, `conformance/sdk-vertical/cases/*/expected-*`, `conformance/anf-interpreter/expected*/*.json`, `conformance/sdk-bip143/fixtures.json`, or a `conformance/witnesses/real-crypto/*.json` witness. If no existing fixture exercises the value class you changed, **add one**. "No fixture covers it" is the hole, not the excuse — that is precisely why the 1-byte OP_N-range ByteString state bug shipped.
+1. **Move a pinned byte artifact** (preferred) — `conformance/tests/<fixture>/expected-script.hex`, `conformance/sdk-output/tests/*/expected-*.hex`, `conformance/sdk-vertical/cases/*/expected-*`, `conformance/anf-interpreter/expected*/*.json`, `conformance/sdk-bip143/fixtures.json`, `conformance/sdk-wots-plus-wallet/fixture.json` (the cross-SDK WOTS+ wallet helper fixture, which also covers the finalize late-argument path), or a `conformance/witnesses/real-crypto/*.json` witness. If no existing fixture exercises the value class you changed, **add one**. "No fixture covers it" is the hole, not the excuse — that is precisely why the 1-byte OP_N-range ByteString state bug shipped.
 2. **Add a cross-component pin** for the primitive you touched — a byte comparison against the **other** implementation of the format (compiler ↔ SDK, or SDK ↔ peer SDK). Never `deserialize(serialize(x)) === x` alone; see the plan's design principle P3. A tier-local unit test is recorded as a **weak pin** and named in the report, but it does **not** satisfy the gate on its own — write it *and* move a strong pin.
 3. **Record an explicit, dated `UNCOVERED`** — strongly discouraged for wire format. Add an entry to `conformance/wire-format-exceptions.json`:
 
@@ -861,7 +863,7 @@ pnpm run conformance:construct-ledger
 
 ## Current Test Cases
 
-The suite currently contains **103 fixtures** under `tests/` — that directory is the authoritative list (`find tests -name source.json | wc -l`). The table below describes the most commonly referenced ones. Tier scoping (which compilers run a fixture) is governed solely by the [Per-fixture compiler allowlist](#per-fixture-compiler-allowlist) above — do not infer it from this table.
+The suite currently contains **104 fixtures** under `tests/` — that directory is the authoritative list (`find tests -name source.json | wc -l`). The table below describes the most commonly referenced ones. Tier scoping (which compilers run a fixture) is governed solely by the [Per-fixture compiler allowlist](#per-fixture-compiler-allowlist) above — do not infer it from this table.
 
 | Test | Exercises | Has Script Golden |
 |---|---|---|
@@ -923,9 +925,9 @@ Gated in CI by the `Script Execution Oracle` job. It is a curated family list
 (not a completeness gate over every fixture); the TS `witnesses/differential.test.ts`
 ScriptVM also executes fold-ON bytes against a script engine.
 
-### SDK-output conformance (81 fixtures, 7 SDKs)
+### SDK-output conformance (83 fixtures, 7 SDKs)
 
-`sdk-output/tests/` contains 81 fixtures (one `input.json` + one
+`sdk-output/tests/` contains 83 fixtures (one `input.json` + one
 `expected-locking.hex` per directory). The runner in `sdk-output/runner/sdk-runner.ts`
 compiles each fixture through all seven SDK tools in `sdk-output/tools/` (TypeScript,
 Go, Python, Ruby, Rust, Zig, Java) and asserts byte-identical locking-script hex

@@ -136,6 +136,11 @@ export { IS_CI, runSlowTests } from './test-env.js';
 export { wotsKeygen, wotsSign, wotsVerify, WOTS_PARAMS } from './crypto/wots.js';
 export type { WOTSKeyPair } from './crypto/wots.js';
 export {
+  wotsPlusKeygen, wotsPlusSign, wotsPlusVerify, wotsPlusDigits, wotsPlusChain, wotsPlusLtree, wotsPlusPkGen,
+  WOTS_PLUS_PARAMS,
+} from './crypto/wots-plus.js';
+export type { WOTSPlusKeyPair } from './crypto/wots-plus.js';
+export {
   slhKeygen, slhSign, slhVerify, slhVerifyVerbose,
   SLH_SHA2_128s, SLH_SHA2_128f, SLH_SHA2_192s, SLH_SHA2_192f,
   SLH_SHA2_256s, SLH_SHA2_256f, ALL_SHA2_PARAMS,

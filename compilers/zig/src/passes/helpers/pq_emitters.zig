@@ -1362,6 +1362,291 @@ pub fn appendVerifySLHDSA(
     try list.appendSlice(allocator, builder.instructions.items);
 }
 
+// ---------------------------------------------------------------------------
+// verifyWOTSPlus: RFC 8391 WOTS+ (WOTSP-SHA2_256) with the XMSS L-tree.
+// Op-for-op port of packages/runar-compiler/src/passes/wots-plus-codegen.ts;
+// see that file for the scheme, the stack layout and the size notes.
+// Entry: msg(32) sig(2144) pubkey(104)   Exit: bool
+// pubkey = pubSeed(32) || otsAddress(20) || ltreeAddress(20) || leaf(32)
+// ---------------------------------------------------------------------------
+
+const wots_plus_n: usize = 32;
+const wots_plus_len: usize = 67;
+const wots_plus_len1: usize = 64;
+const wots_plus_sig_bytes: i64 = 67 * 32;
+const wots_plus_address_bytes: i64 = 20;
+/// L-tree levels for 67 leaves: 67, 34, 17, 9, 5, 3, 2.
+const wots_plus_ltree_levels: usize = 7;
+
+/// be4(step) || 00 00 00 for chain steps 0..14.
+const wots_plus_step_tails = blk: {
+    var t: [15][7]u8 = undefined;
+    for (0..15) |s| t[s] = .{ 0, 0, 0, @intCast(s), 0, 0, 0 };
+    break :blk t;
+};
+
+/// be4(height) || be4(index) || 00 00 00 for every L-tree node.
+const wots_plus_ltree_tails = blk: {
+    @setEvalBranchQuota(10000);
+    var t: [wots_plus_ltree_levels][34][11]u8 = undefined;
+    for (0..wots_plus_ltree_levels) |h| {
+        for (0..34) |i| t[h][i] = .{ 0, 0, 0, @intCast(h), 0, 0, 0, @intCast(i), 0, 0, 0 };
+    }
+    break :blk t;
+};
+
+fn appendWOTSPlusChain(builder: *Builder, chain_index: usize) PqEmitterError!void {
+    try builder.emitOp("OP_DUP");
+    try builder.emitPushInt(15);
+    try builder.emitOp("OP_SWAP");
+    try builder.emitOp("OP_SUB");
+    try builder.emitOp("OP_TOALTSTACK");
+    try builder.emitOp("OP_SWAP");
+    try builder.emitOp("OP_TOALTSTACK");
+    try builder.emitOp("OP_SWAP");
+    try builder.emitOp("OP_TOALTSTACK");
+    try builder.emitOp("OP_SWAP");
+    try builder.emitPushInt(@intCast(wots_plus_n));
+    try builder.emitOp("OP_SPLIT");
+    try builder.emitOp("OP_TOALTSTACK");
+    try builder.emitPushInt(2);
+    try builder.emitOp("OP_PICK");
+    try builder.emitPushData(beU32Bytes(chain_index));
+    try builder.emitOp("OP_CAT");
+    try builder.emitOp("OP_SWAP");
+
+    var step: usize = 0;
+    while (step < 15) : (step += 1) {
+        try builder.emitPushInt(2);
+        try builder.emitOp("OP_PICK");
+        if (step == 0) {
+            try builder.emitOp("OP_NOT");
+        } else {
+            try builder.emitPushInt(@intCast(step));
+            try builder.emitOp("OP_LESSTHANOREQUAL");
+        }
+        try builder.emitOp("OP_IF");
+        try builder.emitOp("OP_OVER");
+        try builder.emitPushData((&wots_plus_step_tails[step])[0..]);
+        try builder.emitOp("OP_CAT");
+        try builder.emitOp("OP_DUP");
+        try builder.emitPushData(singleByteValue(0));
+        try builder.emitOp("OP_CAT");
+        try builder.emitOp("OP_SHA256");
+        try builder.emitOp("OP_SWAP");
+        try builder.emitPushData(singleByteValue(1));
+        try builder.emitOp("OP_CAT");
+        try builder.emitOp("OP_SHA256");
+        try builder.emitOp("OP_ROT");
+        try builder.emitOp("OP_XOR");
+        try builder.emitOp("OP_CAT");
+        try builder.emitPushInt(4);
+        try builder.emitOp("OP_PICK");
+        try builder.emitOp("OP_SWAP");
+        try builder.emitOp("OP_CAT");
+        try builder.emitOp("OP_SHA256");
+        try builder.emitOp("OP_ENDIF");
+    }
+    try builder.emitOp("OP_NIP");
+    try builder.emitOp("OP_NIP");
+    var k: usize = 0;
+    while (k < 4) : (k += 1) try builder.emitOp("OP_FROMALTSTACK");
+    try builder.emitOp("OP_ROT");
+    try builder.emitOp("OP_ADD");
+    try builder.emitOp("OP_SWAP");
+    try builder.emitPushInt(3);
+    try builder.emitOp("OP_ROLL");
+    try builder.emitOp("OP_CAT");
+}
+
+fn appendWOTSPlusLtree(builder: *Builder) PqEmitterError!void {
+    var len: usize = wots_plus_len;
+    var height: usize = 0;
+    while (len > 1) : (height += 1) {
+        var index: usize = 0;
+        while (index < len / 2) : (index += 1) {
+            try builder.emitPushInt(64);
+            try builder.emitOp("OP_SPLIT");
+            try builder.emitOp("OP_TOALTSTACK");
+            try builder.emitPushInt(2);
+            try builder.emitOp("OP_PICK");
+            try builder.emitPushData((&wots_plus_ltree_tails[height][index])[0..]);
+            try builder.emitOp("OP_CAT");
+            try builder.emitOp("OP_DUP");
+            try builder.emitPushData(singleByteValue(1));
+            try builder.emitOp("OP_CAT");
+            try builder.emitOp("OP_SHA256");
+            try builder.emitOp("OP_SWAP");
+            try builder.emitOp("OP_DUP");
+            try builder.emitPushData(singleByteValue(2));
+            try builder.emitOp("OP_CAT");
+            try builder.emitOp("OP_SHA256");
+            try builder.emitOp("OP_SWAP");
+            try builder.emitPushData(singleByteValue(0));
+            try builder.emitOp("OP_CAT");
+            try builder.emitOp("OP_SHA256");
+            try builder.emitOp("OP_TOALTSTACK");
+            try builder.emitOp("OP_CAT");
+            try builder.emitOp("OP_XOR");
+            try builder.emitOp("OP_FROMALTSTACK");
+            try builder.emitOp("OP_SWAP");
+            try builder.emitOp("OP_CAT");
+            try builder.emitPushInt(0);
+            try builder.emitPushInt(31);
+            try builder.emitOp("OP_NUM2BIN");
+            try builder.emitPushInt(1);
+            try builder.emitOp("OP_CAT");
+            try builder.emitOp("OP_SWAP");
+            try builder.emitOp("OP_CAT");
+            try builder.emitOp("OP_SHA256");
+            try builder.emitOp("OP_CAT");
+            try builder.emitOp("OP_FROMALTSTACK");
+        }
+        if (len % 2 == 1) {
+            try builder.emitOp("OP_CAT");
+        } else {
+            try builder.emitOp("OP_DROP");
+        }
+        try builder.emitOp("OP_0");
+        try builder.emitOp("OP_SWAP");
+        len = (len + 1) / 2;
+    }
+}
+
+pub fn appendVerifyWOTSPlus(
+    list: *std.ArrayListUnmanaged(CryptoInstruction),
+    allocator: Allocator,
+) PqEmitterError!void {
+    var builder = Builder{ .allocator = allocator };
+    defer builder.deinit();
+
+    // No pubkey gate: the bytes after offset 72 are the leaf, compared at the
+    // end against a 32-byte root, so any other length already fails.
+    try builder.emitOp("OP_ROT");
+    try builder.emitOp("OP_SIZE");
+    try builder.emitPushInt(@intCast(wots_plus_n));
+    try builder.emitOp("OP_EQUALVERIFY");
+    try builder.emitOp("OP_ROT");
+    try builder.emitOp("OP_ROT");
+    try builder.emitPushInt(@intCast(wots_plus_n));
+    try builder.emitOp("OP_SPLIT");
+    try builder.emitPushInt(wots_plus_address_bytes);
+    try builder.emitOp("OP_SPLIT");
+    try builder.emitPushInt(wots_plus_address_bytes);
+    try builder.emitOp("OP_SPLIT");
+    try builder.emitOp("OP_TOALTSTACK");
+    try builder.emitPushInt(0);
+    try builder.emitPushInt(32);
+    try builder.emitOp("OP_NUM2BIN");
+    try builder.emitPushInt(3);
+    try builder.emitOp("OP_ROLL");
+    try builder.emitPushInt(0);
+    try builder.emitPushInt(31);
+    try builder.emitOp("OP_NUM2BIN");
+    try builder.emitPushInt(3);
+    try builder.emitOp("OP_CAT");
+    try builder.emitOp("OP_SWAP");
+    try builder.emitOp("OP_CAT");
+    try builder.emitOp("OP_ROT");
+    try builder.emitOp("OP_OVER");
+    try builder.emitOp("OP_SWAP");
+    try builder.emitOp("OP_CAT");
+    try builder.emitOp("OP_TOALTSTACK");
+    try builder.emitOp("OP_ROT");
+    try builder.emitOp("OP_CAT");
+    try builder.emitOp("OP_2SWAP");
+    try builder.emitOp("OP_SIZE");
+    try builder.emitPushInt(wots_plus_sig_bytes);
+    try builder.emitOp("OP_EQUALVERIFY");
+
+    try builder.emitPushInt(0);
+    try builder.emitOp("OP_0");
+    try builder.emitPushInt(3);
+    try builder.emitOp("OP_ROLL");
+    var b: usize = 0;
+    while (b < wots_plus_n) : (b += 1) {
+        const last = b == wots_plus_n - 1;
+        if (!last) {
+            try builder.emitPushInt(1);
+            try builder.emitOp("OP_SPLIT");
+            try builder.emitOp("OP_SWAP");
+        }
+        try builder.emitPushInt(0);
+        try builder.emitPushInt(1);
+        try builder.emitOp("OP_NUM2BIN");
+        try builder.emitOp("OP_CAT");
+        try builder.emitOp("OP_BIN2NUM");
+        try builder.emitOp("OP_DUP");
+        try builder.emitPushInt(16);
+        try builder.emitOp("OP_DIV");
+        try builder.emitOp("OP_SWAP");
+        try builder.emitPushInt(16);
+        try builder.emitOp("OP_MOD");
+        if (!last) {
+            try builder.emitOp("OP_TOALTSTACK");
+            try builder.emitOp("OP_SWAP");
+            try builder.emitOp("OP_TOALTSTACK");
+        } else {
+            try builder.emitOp("OP_TOALTSTACK");
+        }
+        try appendWOTSPlusChain(&builder, 2 * b);
+        if (!last) {
+            try builder.emitOp("OP_FROMALTSTACK");
+            try builder.emitOp("OP_FROMALTSTACK");
+            try builder.emitOp("OP_SWAP");
+            try builder.emitOp("OP_TOALTSTACK");
+        } else {
+            try builder.emitOp("OP_FROMALTSTACK");
+        }
+        try appendWOTSPlusChain(&builder, 2 * b + 1);
+        if (!last) try builder.emitOp("OP_FROMALTSTACK");
+    }
+
+    try builder.emitOp("OP_SWAP");
+    try builder.emitOp("OP_DUP");
+    try builder.emitPushInt(16);
+    try builder.emitOp("OP_MOD");
+    try builder.emitOp("OP_TOALTSTACK");
+    try builder.emitOp("OP_DUP");
+    try builder.emitPushInt(16);
+    try builder.emitOp("OP_DIV");
+    try builder.emitPushInt(16);
+    try builder.emitOp("OP_MOD");
+    try builder.emitOp("OP_TOALTSTACK");
+    try builder.emitPushInt(256);
+    try builder.emitOp("OP_DIV");
+    try builder.emitPushInt(16);
+    try builder.emitOp("OP_MOD");
+    try builder.emitOp("OP_TOALTSTACK");
+    var c: usize = 0;
+    while (c < 3) : (c += 1) {
+        try builder.emitOp("OP_TOALTSTACK");
+        try builder.emitPushInt(0);
+        try builder.emitOp("OP_FROMALTSTACK");
+        try builder.emitOp("OP_FROMALTSTACK");
+        try appendWOTSPlusChain(&builder, wots_plus_len1 + c);
+        try builder.emitOp("OP_SWAP");
+        try builder.emitOp("OP_DROP");
+    }
+    try builder.emitOp("OP_SWAP");
+    try builder.emitOp("OP_DROP");
+    try builder.emitOp("OP_ROT");
+    try builder.emitOp("OP_ROT");
+    try builder.emitOp("OP_2DROP");
+
+    try builder.emitOp("OP_FROMALTSTACK");
+    try builder.emitOp("OP_SWAP");
+    try builder.emitOp("OP_0");
+    try builder.emitOp("OP_SWAP");
+    try appendWOTSPlusLtree(&builder);
+    try builder.emitOp("OP_FROMALTSTACK");
+    try builder.emitOp("OP_EQUAL");
+    try builder.emitOp("OP_NIP");
+    try builder.emitOp("OP_NIP");
+
+    try list.appendSlice(allocator, builder.instructions.items);
+}
+
 pub fn appendBuiltinInstructions(
     list: *std.ArrayListUnmanaged(CryptoInstruction),
     allocator: Allocator,
@@ -1369,6 +1654,7 @@ pub fn appendBuiltinInstructions(
 ) PqEmitterError!void {
     return switch (builtin) {
         .verify_wots => appendVerifyWOTS(list, allocator),
+        .verify_wots_plus => appendVerifyWOTSPlus(list, allocator),
         .verify_slhdsa_sha2_128s,
         .verify_slhdsa_sha2_128f,
         .verify_slhdsa_sha2_192s,

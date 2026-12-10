@@ -617,6 +617,7 @@ const builtin_functions = std.StaticStringMap(FuncSig).initComptime(.{
     // Rabin / WOTS / SLH-DSA
     .{ "verifyRabinSig", sig(&.{ .byte_string, .rabin_sig, .byte_string, .rabin_pub_key }, .boolean) },
     .{ "verifyWOTS", sig(&.{ .byte_string, .byte_string, .byte_string }, .boolean) },
+    .{ "verifyWOTSPlus", sig(&.{ .byte_string, .byte_string, .byte_string }, .boolean) },
     .{ "verifySLHDSA_SHA2_128s", sig(&.{ .byte_string, .byte_string, .byte_string }, .boolean) },
     .{ "verifySLHDSA_SHA2_128f", sig(&.{ .byte_string, .byte_string, .byte_string }, .boolean) },
     .{ "verifySLHDSA_SHA2_192s", sig(&.{ .byte_string, .byte_string, .byte_string }, .boolean) },

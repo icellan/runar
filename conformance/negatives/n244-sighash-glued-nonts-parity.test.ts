@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { describe, it, expect, afterAll } from 'vitest';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { REPO, buildSourceTiers, judge } from './tier-harness.js';
@@ -67,10 +67,14 @@ const message = (surface: string): string =>
 
 /** The fixture with its glued marker replaced, written under its own file name
  *  (the extension selects the surface) in a fresh temp directory. */
+/** Temp directories `variant` created; removed in `afterAll`. */
+const tmpDirs: string[] = [];
+
 function variant(fixture: string, replacement: string): string {
   const text = readFileSync(join(DIR, fixture), 'utf8');
   if (text.split(GLUED).length !== 2) throw new Error(`${fixture}: expected exactly one '${GLUED}'`);
   const dir = mkdtempSync(join(tmpdir(), 'n244-'));
+  tmpDirs.push(dir);
   const out = join(dir, basename(fixture));
   writeFileSync(out, text.replace(GLUED, replacement));
   return out;
@@ -81,6 +85,10 @@ function hexOf(diag: string): string {
   const lines = diag.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]+$/.test(l));
   return lines[lines.length - 1] ?? `<no hex in: ${diag.slice(0, 200)}>`;
 }
+
+afterAll(() => {
+  for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
+});
 
 describe('N-244: every tier refuses a @sighash marker on every non-TS surface, with one message', () => {
   it('has all seven tiers', () => {

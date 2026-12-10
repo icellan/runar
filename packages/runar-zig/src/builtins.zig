@@ -4,6 +4,7 @@ const base = @import("base.zig");
 const hex = @import("hex.zig");
 const test_keys = @import("test_keys.zig");
 const wots = @import("wots_helpers.zig");
+const wots_plus = @import("wots_plus.zig");
 const der_mod = @import("sdk_der.zig");
 
 const Sha256Hasher = std.crypto.hash.sha2.Sha256;
@@ -1019,6 +1020,12 @@ pub fn verifyWOTS(message: base.ByteString, sig: base.ByteString, pub_key: base.
     var computed_root: [32]u8 = undefined;
     Sha256Hasher.hash(endpoints, &computed_root, .{});
     return std.mem.eql(u8, &computed_root, pk_root);
+}
+
+/// Real RFC 8391 WOTS+ verification against an XMSS leaf (`verifyWOTSPlus`).
+/// `message` is the 32-byte digest; `pub_key` the 104-byte public key.
+pub fn verifyWOTSPlus(message: base.ByteString, sig: base.ByteString, pub_key: base.ByteString) bool {
+    return wots_plus.verify(message, sig, pub_key);
 }
 
 pub fn verifySLHDSA_SHA2_128s(message: base.ByteString, sig: base.ByteString, pub_key: base.ByteString) bool {

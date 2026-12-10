@@ -1,4 +1,5 @@
 import RunarVerification.Stack.Syntax
+import RunarVerification.Stack.Eval
 import RunarVerification.Crypto.Spec
 
 /-!
@@ -373,7 +374,7 @@ private theorem mlevel_stepNonIf_split
         | Except.ok (vs, s') =>
             match vs with
             | [idx', v] =>
-                match asBytesNum? v, asNonNegativeNat? idx' with
+                match asBytesNum? v, asNonNegativeNatNum? idx' with
                 | some bs', some i' =>
                     if i' > bs'.size then
                       Except.error (ANF.Eval.EvalError.unsupported "OP_SPLIT: index past end")

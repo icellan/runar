@@ -41,6 +41,13 @@ from runar.sdk.ordinals import (
     bsv21_deploy_mint, bsv21_transfer,
 )
 from runar.sdk.gorillapool import GorillaPoolProvider
+from runar.sdk.wots_plus_wallet import (
+    WotsPlusWalletKey,
+    wots_plus_wallet_key,
+    wots_plus_wallet_contract,
+    spend_wots_plus_wallet,
+    wots_plus_wallet_template,
+)
 from runar.sdk.envelope import (
     canonical_json,
     sign_envelope, verify_envelope,
@@ -74,6 +81,8 @@ __all__ = [
     'bsv20_deploy', 'bsv20_mint', 'bsv20_transfer',
     'bsv21_deploy_mint', 'bsv21_transfer',
     'GorillaPoolProvider',
+    'WotsPlusWalletKey', 'wots_plus_wallet_key', 'wots_plus_wallet_contract',
+    'spend_wots_plus_wallet', 'wots_plus_wallet_template',
     'canonical_json', 'sign_envelope', 'verify_envelope',
     'SignedEnvelope', 'VerifyEnvelopeResult', 'VerifyEnvelopeReason', 'SignFn',
     'MAX_SCRIPT_BYTES', 'ScriptSizeExceededError', 'assert_script_hex_under_limit',

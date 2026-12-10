@@ -384,6 +384,7 @@ export const GO_BUILTIN_MAP: Record<string, string> = {
   CheckPreimage: 'checkPreimage', VerifyRabinSig: 'verifyRabinSig',
   // Post-quantum signature verification
   VerifyWOTS: 'verifyWOTS',
+  VerifyWOTSPlus: 'verifyWOTSPlus',
   VerifySLHDSA_SHA2_128s: 'verifySLHDSA_SHA2_128s',
   VerifySLHDSA_SHA2_128f: 'verifySLHDSA_SHA2_128f',
   VerifySLHDSA_SHA2_192s: 'verifySLHDSA_SHA2_192s',

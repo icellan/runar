@@ -23,18 +23,10 @@ if ! command -v lake >/dev/null 2>&1; then
 fi
 
 cd runar-verification
-lake build
-echo "lean-verify: checking every tracked Lean module"
-while IFS= read -r file; do
-  if [ "$file" = "./lakefile.lean" ]; then
-    continue
-  fi
-  module="${file#./}"
-  module="${module%.lean}"
-  module="${module//\//.}"
-  lake build "$module" >/dev/null
-done < <(find . -name '*.lean' -not -path './.lake/*' | sort)
-lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance
+# Same as ci.yml's runar-verification "Build" step: runar-verification's own
+# lean-verify.sh builds every tracked module in one `lake build`.
+./scripts/lean-verify.sh
+lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat
 ./scripts/check-tcb-drift.sh
 
 GOLDENLOAD_OUT="$(mktemp -t goldenload.XXXXXX)"

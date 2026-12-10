@@ -115,9 +115,22 @@ describe('R-104 required-checks manifest', () => {
     expect(unexplained.join(', ')).toBe('');
   });
 
-  it('the conformance suite is claimed as blocking — the finding names it', () => {
-    expect(manifest.required.map((e) => e.job)).toContain('conformance');
+  it('the ANF-parity conformance job is claimed as blocking — the finding names it', () => {
     expect(manifest.required.map((e) => e.job)).toContain('conformance-anf-parity');
+  });
+
+  // The full `conformance` job (~170 min) runs nightly only, by the
+  // maintainer's decision of 2026-12-08, so it cannot be a required PR check.
+  // Pin both halves of that claim: the manifest lists it as not required, and
+  // ci.yml really does gate it to the schedule + manual dispatch, with the
+  // schedule trigger present. Otherwise the manifest would excuse a job that
+  // still runs (or never runs at all).
+  it('the full conformance job is nightly-only, and ci.yml says so', () => {
+    expect(manifest.not_required.map((e) => e.job)).toContain('conformance');
+    const ci = readFileSync(CI_PATH, 'utf-8');
+    const job = /^ {2}conformance:\n([\s\S]*?)(?=^ {2}[A-Za-z0-9_-]+:\s*$)/m.exec(ci)?.[1] ?? '';
+    expect(job).toMatch(/^ {4}if: github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'$/m);
+    expect(ci).toMatch(/^ {2}schedule:\n {4}- cron: '[^']+'$/m);
   });
 
   it('the workflow and the checker it runs both exist and are wired together', () => {

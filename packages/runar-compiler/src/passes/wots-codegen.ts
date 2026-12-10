@@ -20,7 +20,8 @@ type Emit = (op: StackOp) => void;
 const WOTS_SIG_LEN = 67 * 32;
 
 /**
- * Emit one WOTS+ chain with RFC 8391 tweakable hashing.
+ * Emit one WOTS+ chain with the legacy simplified tweak (not RFC 8391; see
+ * wots-plus-codegen.ts for the RFC scheme).
  * Input:  pubSeed(bottom) sig(1) csum(2) endpt(3) digit(top)
  * Output: pubSeed(bottom) sigRest(1) newCsum(2) newEndpt(top)
  * Alt stack pushes/pops are balanced (4 push, 4 pop).

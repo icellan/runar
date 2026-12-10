@@ -290,6 +290,16 @@
       }
     },
     {
+      "fixture": "post-quantum-wots-plus",
+      "cause": "crypto-witness-infeasible",
+      "reason": "Hybrid ECDSA + RFC 8391 WOTS+ (verifyWOTSPlus) wallet: the WOTS+ message is sha256 of the ECDSA signature over the real sighash, so a static JSON witness cannot carry it; the in-process differential oracle cannot synthesise one.",
+      "coveredBy": {
+        "kind": "integration",
+        "path": "integration/go/wots_plus_test.go",
+        "note": "real deploy + SPEND on a live regtest node of examples/ts/post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet.runar.ts: TestWOTSPlus_ValidSpend (accept — a real ECDSA signature over the real spending input, then a runar-go RFC 8391 WOTS+ signature over sha256 of it, confirmed with AssertTxAccepted) plus TestWOTSPlus_TamperedSig_Rejected / _WrongDigest_Rejected / _ShortSig_Rejected (node refuses with ScriptVerifyFailed). Also executed in-process on go-sdk's interpreter by TestWOTSPlus_* in conformance/script_execution_test.go; the bare verifier is graded against the RFC reference implementation's vectors and real XMSS signatures in packages/runar-testing/src/__tests__/wots-plus-compiled.test.ts."
+      }
+    },
+    {
       "fixture": "sphincs-wallet",
       "cause": "crypto-witness-infeasible",
       "reason": "SLH-DSA (SPHINCS+) verification + ECDSA checkSig — huge PQ witness; the in-process differential oracle cannot synthesise one. UPGRADED from codegen-golden 2026-08-06 (plan Phase G2), same stale-claim correction as post-quantum-wallet.",

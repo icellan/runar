@@ -3,6 +3,7 @@ const std = @import("std");
 pub const CryptoBuiltin = enum {
     verify_rabin_sig,
     verify_wots,
+    verify_wots_plus,
     verify_slhdsa_sha2_128s,
     verify_slhdsa_sha2_128f,
     verify_slhdsa_sha2_192s,
@@ -65,6 +66,7 @@ pub const CryptoBuiltinStatus = enum {
 const builtin_map = std.StaticStringMap(CryptoBuiltin).initComptime(.{
     .{ "verifyRabinSig", .verify_rabin_sig },
     .{ "verifyWOTS", .verify_wots },
+    .{ "verifyWOTSPlus", .verify_wots_plus },
     .{ "verifySLHDSA_SHA2_128s", .verify_slhdsa_sha2_128s },
     .{ "verifySLHDSA_SHA2_128f", .verify_slhdsa_sha2_128f },
     .{ "verifySLHDSA_SHA2_192s", .verify_slhdsa_sha2_192s },
@@ -116,6 +118,7 @@ pub fn displayName(builtin: CryptoBuiltin) []const u8 {
     return switch (builtin) {
         .verify_rabin_sig => "verifyRabinSig",
         .verify_wots => "verifyWOTS",
+        .verify_wots_plus => "verifyWOTSPlus",
         .verify_slhdsa_sha2_128s => "verifySLHDSA_SHA2_128s",
         .verify_slhdsa_sha2_128f => "verifySLHDSA_SHA2_128f",
         .verify_slhdsa_sha2_192s => "verifySLHDSA_SHA2_192s",
@@ -163,7 +166,7 @@ pub fn displayName(builtin: CryptoBuiltin) []const u8 {
 pub fn groupOf(builtin: CryptoBuiltin) CryptoBuiltinGroup {
     return switch (builtin) {
         .verify_rabin_sig => .rabin,
-        .verify_wots => .wots,
+        .verify_wots, .verify_wots_plus => .wots,
         .verify_slhdsa_sha2_128s,
         .verify_slhdsa_sha2_128f,
         .verify_slhdsa_sha2_192s,
@@ -227,7 +230,7 @@ pub fn slhDsaParamKey(builtin: CryptoBuiltin) ?[]const u8 {
 pub fn requiredArgCount(builtin: CryptoBuiltin) usize {
     return switch (builtin) {
         .verify_rabin_sig => 4,
-        .verify_wots => 3,
+        .verify_wots, .verify_wots_plus => 3,
         .verify_slhdsa_sha2_128s,
         .verify_slhdsa_sha2_128f,
         .verify_slhdsa_sha2_192s,

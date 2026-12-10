@@ -1,7 +1,10 @@
 /**
  * WOTS+ (Winternitz One-Time Signature) reference implementation.
  *
- * RFC 8391 compatible with tweakable hash function F(pubSeed, ADRS, M).
+ * NOT RFC 8391: a simplified tweak, F = SHA-256(pubSeed || chainIdx || stepIdx || X)
+ * with one-byte indices and no PRF keys or bitmasks, and the public key is a
+ * flat SHA-256 of the chain ends, not an XMSS leaf. For RFC 8391 use
+ * verifyWOTSPlus (wots_plus / wots-plus modules).
  *
  * Parameters: w=16, n=32 (SHA-256).
  *   len1 = 64  (message digits: 256 bits / 4 bits per digit)
@@ -36,7 +39,7 @@ function sha256(data: Uint8Array): Uint8Array {
 }
 
 /**
- * Tweakable hash function F (RFC 8391 simplified).
+ * Tweakable hash function F (simplified; not RFC 8391's keyed, bitmasked F).
  * F(pubSeed, chainIdx, stepIdx, msg) = SHA-256(pubSeed || byte(chainIdx) || byte(stepIdx) || msg)
  *
  * Provides domain separation per key (pubSeed), per chain (chainIdx), and per step (stepIdx).

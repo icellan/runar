@@ -158,6 +158,7 @@ var BuiltinArity = map[string][]int{
 	"verifySLHDSA_SHA2_256s":              {3},
 	"verifySP1FRI":                        {3},
 	"verifyWOTS":                          {3},
+	"verifyWOTSPlus":                      {3},
 	"within":                              {3},
 }
 

@@ -465,6 +465,46 @@ export function verifyWOTS(
 }
 
 /**
+ * Verify an RFC 8391 WOTS+ signature (WOTSP-SHA2_256: n=32, w=16) against
+ * an XMSS leaf.
+ *
+ * Unlike {@link verifyWOTS}, this is the RFC scheme byte for byte (checked
+ * against the RFC's reference implementation, xmss-reference): F and PRF are
+ * the RFC's keyed, bitmasked hashes over a full 32-byte ADRS, and the public
+ * key commits to the XMSS L-tree leaf of the 67 chain ends, so a key from an
+ * XMSS tree verifies as-is.
+ *
+ * Signature size: 2,144 bytes (67 chains x 32 bytes).
+ * Script size: ~40 KB (three SHA-256 per chain step, plus the L-tree).
+ *
+ * One-time use: each key can securely sign only one message.
+ *
+ * Use it under `assert(...)`. A malformed input makes the SCRIPT FAIL rather
+ * than return false: a msg that is not 32 bytes, a sig that is not 2,144
+ * bytes, or a pubkey shorter than 72 bytes aborts the spend. (A pubkey of any
+ * other wrong length returns false.) So `!verifyWOTSPlus(...)` is not a
+ * "bad signature" branch for those inputs — the off-chain interpreter and the
+ * native runtimes return false for all of them, the compiled script aborts.
+ * Both fail closed.
+ *
+ * @param msg    - The 32-byte digest that was signed. It is NOT hashed
+ *                 in-script (verifyWOTS hashes its message; this does not).
+ * @param sig    - WOTS+ signature (exactly 2,144 bytes).
+ * @param pubkey - Exactly 104 bytes:
+ *                 `pubSeed(32) || otsAddress(20) || ltreeAddress(20) || leaf(32)`,
+ *                 where each address is ADRS words 0..4 (layer, tree, type,
+ *                 OTS / L-tree index), big-endian, and `leaf` is the XMSS
+ *                 L-tree root of the WOTS+ public key.
+ */
+export function verifyWOTSPlus(
+  _msg: ByteString,
+  _sig: ByteString,
+  _pubkey: ByteString,
+): boolean {
+  return compilerStub('verifyWOTSPlus');
+}
+
+/**
  * Verify an SLH-DSA-SHA2-128s (SPHINCS+) signature.
  * NIST FIPS 205, 128-bit security, small signatures (7,856 bytes).
  */

@@ -33,7 +33,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -120,17 +120,21 @@ const NATIVE_TIERS: Tier[] = [
 
 function nativeAbi(tier: Tier, source: string): string[] {
   const dir = mkdtempSync(join(tmpdir(), `abi-surface-${tier.id}-`));
-  const art = join(dir, 'artifact.json');
-  const { cmd, args } = splitCmd(tier.binary);
-  const argv = tier.java ? ['--source', source, '--emit-artifact', art] : ['--source', source];
-  const res = spawnSync(cmd!, [...args, ...argv], {
-    cwd: tier.cwd,
-    encoding: 'utf-8',
-    timeout: 300_000,
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  expect(res.status, `${tier.id} failed on ${source}: ${(res.stderr ?? '').slice(0, 400)}`).toBe(0);
-  return renderAbi(JSON.parse(tier.java ? readFileSync(art, 'utf-8') : (res.stdout ?? '')) as AbiLike);
+  try {
+    const art = join(dir, 'artifact.json');
+    const { cmd, args } = splitCmd(tier.binary);
+    const argv = tier.java ? ['--source', source, '--emit-artifact', art] : ['--source', source];
+    const res = spawnSync(cmd!, [...args, ...argv], {
+      cwd: tier.cwd,
+      encoding: 'utf-8',
+      timeout: 300_000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    expect(res.status, `${tier.id} failed on ${source}: ${(res.stderr ?? '').slice(0, 400)}`).toBe(0);
+    return renderAbi(JSON.parse(tier.java ? readFileSync(art, 'utf-8') : (res.stdout ?? '')) as AbiLike);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 const FIXTURES = loadFixtures();

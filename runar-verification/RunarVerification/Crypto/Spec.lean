@@ -1,5 +1,5 @@
-import RunarVerification.ANF.Eval
-import RunarVerification.Stack.Peephole
+import RunarVerification.ANF.Eval.Defs
+import RunarVerification.Stack.Eval.Defs
 import RunarVerification.Stack.Ec
 import RunarVerification.Stack.NumEncoding
 

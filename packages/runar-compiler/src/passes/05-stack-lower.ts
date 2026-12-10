@@ -22,6 +22,7 @@ import type {
 import { UnknownANFKindError, MERGED_LOCAL_TEMP_PREFIX } from 'runar-ir-schema';
 import { emitVerifySLHDSA } from './slh-dsa-codegen.js';
 import { emitVerifyWOTS } from './wots-codegen.js';
+import { emitVerifyWOTSPlus } from './wots-plus-codegen.js';
 import { emitVerifyRabinSig } from './rabin-codegen.js';
 import {
   emitEcAdd, emitEcMul, emitEcMulGen, emitEcNegate,
@@ -2407,6 +2408,11 @@ class LoweringContext {
 
     if (func === 'verifyWOTS') {
       this.lowerVerifyWOTS(bindingName, args, bindingIndex, lastUses);
+      return;
+    }
+
+    if (func === 'verifyWOTSPlus') {
+      this.lowerVerifyWOTSPlus(bindingName, args, bindingIndex, lastUses);
       return;
     }
 
@@ -6524,6 +6530,27 @@ class LoweringContext {
     for (let i = 0; i < 3; i++) this.stackMap.pop();
 
     emitVerifyWOTS((op) => this.emitOp(op));
+
+    this.stackMap.push(bindingName);
+    this.trackDepth();
+  }
+
+  /** RFC 8391 WOTS+ with XMSS L-tree — delegates to wots-plus-codegen.ts. */
+  private lowerVerifyWOTSPlus(
+    bindingName: string,
+    args: string[],
+    bindingIndex: number,
+    lastUses: Map<string, number>,
+  ): void {
+    if (args.length < 3) {
+      throw new Error('verifyWOTSPlus requires 3 arguments: msg, sig, pubkey');
+    }
+    for (const arg of args) {
+      this.bringToTop(arg, this.operandConsume(arg, args, bindingIndex, lastUses));
+    }
+    for (let i = 0; i < 3; i++) this.stackMap.pop();
+
+    emitVerifyWOTSPlus((op) => this.emitOp(op));
 
     this.stackMap.push(bindingName);
     this.trackDepth();

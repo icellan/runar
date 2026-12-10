@@ -130,6 +130,7 @@ test {
     _ = @import("./p2blake3pkh/P2Blake3PKH_test.zig");
     _ = @import("./p2pkh/P2PKH_test.zig");
     _ = @import("./post-quantum-wallet/PostQuantumWallet_test.zig");
+    _ = @import("./post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet_test.zig");
     _ = @import("./property-initializers/BoundedCounter_test.zig");
     _ = @import("./schnorr-zkp/SchnorrZKP_test.zig");
     _ = @import("./sha256-compress/Sha256CompressTest_test.zig");

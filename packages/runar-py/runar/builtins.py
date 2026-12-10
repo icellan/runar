@@ -12,6 +12,7 @@ from runar._ripemd160 import ripemd160_digest
 from runar.ecdsa import ecdsa_verify, TEST_MESSAGE_DIGEST
 from runar.rabin_sig import rabin_verify as _rabin_verify_real
 from runar.wots import wots_verify as _wots_verify_real
+from runar.wots_plus import wots_plus_verify as _wots_plus_verify_real
 from runar.slh_dsa import slh_verify as _slh_verify_repo
 
 
@@ -74,6 +75,12 @@ def verify_rabin_sig(msg: bytes, sig: bytes, padding: bytes, pk: bytes) -> bool:
 
 def verify_wots(msg: bytes, sig: bytes, pubkey: bytes) -> bool:
     return _wots_verify_real(msg, sig, pubkey)
+
+
+def verify_wots_plus(msg: bytes, sig: bytes, pubkey: bytes) -> bool:
+    """Real RFC 8391 WOTS+ verification against an XMSS leaf (verifyWOTSPlus).
+    msg is the 32-byte digest; pubkey the 104-byte public key."""
+    return _wots_plus_verify_real(msg, sig, pubkey)
 
 
 # -- Real P-256 ECDSA Verification ------------------------------------------

@@ -4650,20 +4650,29 @@ succeeds", it never assumes the whole-loop success. -/
 body.** By induction on the iteration budget `count`. The body premise
 is `∀ s'`-quantified so it covers both the `withIter` state (iterVar
 prepended) and every `stripped` carry state the recursion threads. -/
+private theorem runLoopP_isSome_of_bodySucceeds_aux
+    (methods : List ANFMethod) (body : List ANFBinding) (iterVar : String)
+    (hBody : ∀ (s' : State),
+      ∃ s'', RunarVerification.ANF.Eval.evalBindingsP methods s' body = .ok s'') :
+    ∀ (count : Nat) (s : State) (cur step : Int),
+      ∃ sOut, RunarVerification.ANF.Eval.runLoopP methods count body iterVar s cur step
+        = .ok sOut
+  | 0, s, _, _ => ⟨s, by unfold RunarVerification.ANF.Eval.runLoopP; rfl⟩
+  | n + 1, s, cur, step => by
+      obtain ⟨s', hs'⟩ := hBody { s with params := (iterVar, .vBigint cur) :: s.params }
+      obtain ⟨sOut, hOut⟩ := runLoopP_isSome_of_bodySucceeds_aux methods body iterVar hBody n
+        { s' with params := s'.params.filter (·.fst != iterVar) } (cur + step) step
+      refine ⟨sOut, ?_⟩
+      simp only [RunarVerification.ANF.Eval.runLoopP, hs', hOut]
+
 theorem runLoopP_isSome_of_bodySucceeds
     (methods : List ANFMethod) (body : List ANFBinding) (iterVar : String)
     (hBody : ∀ (s' : State),
       ∃ s'', RunarVerification.ANF.Eval.evalBindingsP methods s' body = .ok s'') :
     ∀ (count : Nat) (s : State),
       ∃ sOut, RunarVerification.ANF.Eval.runLoopP methods count body iterVar s
-        = .ok sOut
-  | 0, s => ⟨s, by unfold RunarVerification.ANF.Eval.runLoopP; rfl⟩
-  | n + 1, s => by
-      obtain ⟨s', hs'⟩ := hBody { s with params := (iterVar, .vBigint n) :: s.params }
-      obtain ⟨sOut, hOut⟩ := runLoopP_isSome_of_bodySucceeds methods body iterVar hBody n
-        { s' with params := s'.params.filter (·.fst != iterVar) }
-      refine ⟨sOut, ?_⟩
-      simp only [RunarVerification.ANF.Eval.runLoopP, hs', hOut]
+        = .ok sOut := fun count s =>
+  runLoopP_isSome_of_bodySucceeds_aux methods body iterVar hBody count s 0 1
 
 /-! ### Tier 3d — the iterVar-AWARE induction (covers MEANINGFUL bodies)
 
@@ -4684,6 +4693,24 @@ otherwise identical (the recursion threads the iter binding in via
 it is COMPLETE here; the consuming fragment's remaining gap is the M4
 runtime leg (the final-iteration-discriminating recursor + the
 `pickStruct`/peephole image), NOT the ANF walk. -/
+private theorem runLoopP_isSome_of_iterBodySucceeds_aux
+    (methods : List ANFMethod) (body : List ANFBinding) (iterVar : String)
+    (hBody : ∀ (s' : State) (k : Nat),
+      ∃ s'', RunarVerification.ANF.Eval.evalBindingsP methods
+        { s' with params := (iterVar, .vBigint (Int.ofNat k)) :: s'.params } body
+          = .ok s'') :
+    ∀ (count : Nat) (s : State) (k : Nat),
+      ∃ sOut, RunarVerification.ANF.Eval.runLoopP methods count body iterVar s (Int.ofNat k) 1
+        = .ok sOut
+  | 0, s, _ => ⟨s, by unfold RunarVerification.ANF.Eval.runLoopP; rfl⟩
+  | n + 1, s, k => by
+      obtain ⟨s', hs'⟩ := hBody s k
+      obtain ⟨sOut, hOut⟩ := runLoopP_isSome_of_iterBodySucceeds_aux methods body iterVar hBody n
+        { s' with params := s'.params.filter (·.fst != iterVar) } (k + 1)
+      refine ⟨sOut, ?_⟩
+      have hStep : Int.ofNat k + 1 = Int.ofNat (k + 1) := rfl
+      simp only [RunarVerification.ANF.Eval.runLoopP, hs', hStep, hOut]
+
 theorem runLoopP_isSome_of_iterBodySucceeds
     (methods : List ANFMethod) (body : List ANFBinding) (iterVar : String)
     (hBody : ∀ (s' : State) (k : Nat),
@@ -4692,17 +4719,8 @@ theorem runLoopP_isSome_of_iterBodySucceeds
           = .ok s'') :
     ∀ (count : Nat) (s : State),
       ∃ sOut, RunarVerification.ANF.Eval.runLoopP methods count body iterVar s
-        = .ok sOut
-  | 0, s => ⟨s, by unfold RunarVerification.ANF.Eval.runLoopP; rfl⟩
-  | n + 1, s => by
-      obtain ⟨s', hs'⟩ := hBody s n
-      obtain ⟨sOut, hOut⟩ := runLoopP_isSome_of_iterBodySucceeds methods body iterVar hBody n
-        { s' with params := s'.params.filter (·.fst != iterVar) }
-      refine ⟨sOut, ?_⟩
-      have hkey : (Int.ofNat n) = (n : Int) := by simp
-      simp only [RunarVerification.ANF.Eval.runLoopP]
-      rw [hkey] at hs'
-      simp only [hs', hOut]
+        = .ok sOut := fun count s =>
+  runLoopP_isSome_of_iterBodySucceeds_aux methods body iterVar hBody count s 0
 
 /-- **Tier 3d — iterVar-aware body-level ANF success.** The single-loop
 binding method body succeeds whenever the inner body succeeds on every

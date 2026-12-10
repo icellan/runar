@@ -1793,7 +1793,7 @@ class IntentOutputP2PKH extends StatefulSmartContract {
 // Part 6: WOTS+ Full Execution (pure Go WOTS+ implementation)
 // ---------------------------------------------------------------------------
 
-// WOTS+ constants (RFC 8391 w=16, n=32)
+// Legacy verifyWOTS constants (w=16, n=32; simplified tweak, not RFC 8391)
 const (
 	wotsW    = 16
 	wotsN    = 32
@@ -3988,3 +3988,135 @@ func TestBlake3Hash_FullBlock(t *testing.T) {
 
 // Ensure the binary and big packages are used.
 var _ = binary.LittleEndian
+
+// ---------------------------------------------------------------------------
+// verifyWOTSPlus (RFC 8391 WOTS+ + XMSS L-tree): hybrid wallet, real crypto
+// ---------------------------------------------------------------------------
+//
+// post-quantum-wots-plus is PostQuantumWOTSPlusWallet: ECDSA checkSig over the
+// real BIP-143 sighash, then verifyWOTSPlus(sha256(ecdsaSig), wotsSig,
+// wotsPubKey) against an XMSS-leaf public key. The WOTS+ signer is runar-go's
+// RFC 8391 implementation, itself pinned to the RFC reference implementation
+// (packages/runar-go/wots_plus_test.go, tests/vectors/wots-rfc8391/). The
+// script runs on go-sdk's interpreter, an engine independent of the TS VM
+// that grades the reference vectors.
+
+type wotsPlusSpend struct {
+	ecdsaPriv *ec.PrivateKey
+	kp        runar.WOTSPlusKeyPair
+	locking   string
+}
+
+func newWotsPlusSpend(t *testing.T) wotsPlusSpend {
+	t.Helper()
+	priv, err := ec.NewPrivateKey()
+	if err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	ots := make([]byte, 20)
+	ots[19] = 9 // OTS address type 0, index 9
+	lt := make([]byte, 20)
+	lt[15], lt[19] = 1, 9 // L-tree address type 1, index 9
+	kp := runar.WotsPlusKeygen(bytesOf(0x5c, 32), bytesOf(0x3a, 32), ots, lt)
+	args := fmt.Sprintf(`{"ecdsaPubKeyHash":"%s","wotsPubKeyHash":"%s"}`,
+		hex.EncodeToString(crypto.Hash160(priv.PubKey().Compressed())),
+		hex.EncodeToString(crypto.Sha256(kp.PubKey)))
+	locking, err := compileRúnar("post-quantum-wots-plus", args)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	return wotsPlusSpend{ecdsaPriv: priv, kp: kp, locking: locking}
+}
+
+func bytesOf(b byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = b
+	}
+	return out
+}
+
+// run spends the output; tweak may alter (wotsSig, wotsPubKey) after an
+// honest signature over sha256(ecdsaSig) was produced.
+func (s wotsPlusSpend) run(t *testing.T, tweak func(wotsSig, wotsPubKey []byte) ([]byte, []byte)) error {
+	t.Helper()
+	tx, prev, err := buildSpendingTx(s.locking, 10000)
+	if err != nil {
+		t.Fatalf("build tx: %v", err)
+	}
+	h, err := tx.CalcInputSignatureHash(0, sighash.AllForkID)
+	if err != nil {
+		t.Fatalf("sighash: %v", err)
+	}
+	sig, err := s.ecdsaPriv.Sign(h)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	ecdsaSig := append(sig.Serialize(), byte(sighash.AllForkID))
+	digest := sha256.Sum256(ecdsaSig)
+	wotsSig := runar.WotsPlusSign(digest[:], s.kp)
+	wotsPk := append([]byte{}, s.kp.PubKey...)
+	if tweak != nil {
+		wotsSig, wotsPk = tweak(wotsSig, wotsPk)
+	}
+	unlocking := encodePushBytes(wotsSig) + encodePushBytes(wotsPk) +
+		encodePushBytes(ecdsaSig) + encodePushBytes(s.ecdsaPriv.PubKey().Compressed())
+	us, _ := script.NewFromHex(unlocking)
+	tx.Inputs[0].UnlockingScript = us
+	return executeScriptWithTx(s.locking, unlocking, tx, 0, prev)
+}
+
+func TestWOTSPlus_ScriptExecution(t *testing.T) {
+	if testing.Short() {
+		t.Skip("WOTS+ script execution is slow, skipping in short mode")
+	}
+	if err := newWotsPlusSpend(t).run(t, nil); err != nil {
+		t.Fatalf("honest hybrid spend rejected: %v", err)
+	}
+}
+
+func TestWOTSPlus_ScriptExecution_TamperedSig(t *testing.T) {
+	if testing.Short() {
+		t.Skip("WOTS+ script execution is slow, skipping in short mode")
+	}
+	s := newWotsPlusSpend(t)
+	for _, at := range []int{0, 1000, 2143} {
+		err := s.run(t, func(sig, pk []byte) ([]byte, []byte) {
+			sig[at] ^= 1
+			return sig, pk
+		})
+		if !scriptRejected(err) {
+			t.Fatalf("WOTS+ signature with byte %d flipped was not rejected (err=%v)", at, err)
+		}
+	}
+}
+
+func TestWOTSPlus_ScriptExecution_WrongMessage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("WOTS+ script execution is slow, skipping in short mode")
+	}
+	s := newWotsPlusSpend(t)
+	// A WOTS+ signature over some other digest: right key, wrong message.
+	err := s.run(t, func(_, pk []byte) ([]byte, []byte) {
+		return runar.WotsPlusSign(bytesOf(0x77, 32), s.kp), pk
+	})
+	if !scriptRejected(err) {
+		t.Fatalf("WOTS+ signature over a different digest was not rejected (err=%v)", err)
+	}
+}
+
+func TestWOTSPlus_ScriptExecution_WrongLengths(t *testing.T) {
+	if testing.Short() {
+		t.Skip("WOTS+ script execution is slow, skipping in short mode")
+	}
+	s := newWotsPlusSpend(t)
+	cases := map[string]func(sig, pk []byte) ([]byte, []byte){
+		"sig + 0x00": func(sig, pk []byte) ([]byte, []byte) { return append(sig, 0), pk },
+		"sig - 1":    func(sig, pk []byte) ([]byte, []byte) { return sig[:len(sig)-1], pk },
+	}
+	for name, tweak := range cases {
+		if err := s.run(t, tweak); !scriptRejected(err) {
+			t.Fatalf("%s: not rejected (err=%v)", name, err)
+		}
+	}
+}

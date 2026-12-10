@@ -75,6 +75,7 @@ export {
   verifyRabinSig,
   // Post-quantum
   verifyWOTS,
+  verifyWOTSPlus,
   verifySLHDSA_SHA2_128s,
   verifySLHDSA_SHA2_128f,
   verifySLHDSA_SHA2_192s,
@@ -126,3 +127,12 @@ export {
 
 // Override base classes with runtime-safe versions
 export { SmartContract, StatefulSmartContract } from './contract.js';
+
+// RFC 8391 WOTS+ key generation / signing (browser-safe), for wallets and the
+// SDK's post-quantum wallet helper. verifyWOTSPlus itself is a builtin above.
+export {
+  wotsPlusAddresses,
+  wotsPlusKeygenBytes,
+  wotsPlusSignBytes,
+  wotsPlusVerifyBytes,
+} from './wots-plus.js';

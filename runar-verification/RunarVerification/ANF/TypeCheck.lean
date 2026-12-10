@@ -74,6 +74,7 @@ def builtinTable : List (String × (List ANFType × ANFType)) :=
     -- Rabin / WOTS+ / SLH-DSA verifiers
     ("verifyRabinSig",          ([.byteString, .rabinSig, .byteString, .rabinPubKey],                        .bool)),
     ("verifyWOTS",              ([.byteString, .byteString, .byteString],                                     .bool)),
+    ("verifyWOTSPlus",          ([.byteString, .byteString, .byteString],                                     .bool)),
     ("verifySLHDSA_SHA2_128s",  ([.byteString, .byteString, .byteString],                                     .bool)),
     ("verifySLHDSA_SHA2_128f",  ([.byteString, .byteString, .byteString],                                     .bool)),
     ("verifySLHDSA_SHA2_192s",  ([.byteString, .byteString, .byteString],                                     .bool)),

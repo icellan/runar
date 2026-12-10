@@ -549,7 +549,7 @@ theorem runOpcode_DIV_def (s : StackState) :
        | .ok (vs, s') =>
            match vs with
            | [b, a] =>
-               match asInt? a, asInt? b with
+               match asNum? a, asNum? b with
                | some ai, some bi =>
                    if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (ai / bi)))
                | _, _ => .error (.typeError "OP_DIV expects ints")
@@ -702,7 +702,7 @@ theorem runOpcode_SPLIT_def (s : StackState) :
        | .ok (vs, s') =>
            match vs with
            | [idx, v] =>
-               match asBytesNum? v, asNonNegativeNat? idx with
+               match asBytesNum? v, asNonNegativeNatNum? idx with
                | some bs, some i =>
                    if i > bs.size then
                      .error (.unsupported "OP_SPLIT: index past end")
@@ -743,7 +743,7 @@ theorem runOpcode_NUM2BIN_def (s : StackState) :
        | .ok (vs, s') =>
            match vs with
            | [size, val] =>
-               match asInt? val, asInt? size with
+               match asNum? val, asNum? size with
                | some n, some target =>
                    if target < 0 then
                      .error (.typeError "OP_NUM2BIN expects non-negative size")

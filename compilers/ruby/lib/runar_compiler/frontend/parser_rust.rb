@@ -122,6 +122,7 @@ module RunarCompiler
     RUST_SPECIAL_BUILTINS = {
       "bool_cast"                   => "bool",
       "verify_wots"                 => "verifyWOTS",
+      "verify_wots_plus"            => "verifyWOTSPlus",
       "verify_slh_dsa_sha2_128s"   => "verifySLHDSA_SHA2_128s",
       "verify_slh_dsa_sha2_128f"   => "verifySLHDSA_SHA2_128f",
       "verify_slh_dsa_sha2_192s"   => "verifySLHDSA_SHA2_192s",
@@ -152,6 +153,7 @@ module RunarCompiler
       "checkPreimage" => "checkPreimage", "verifyRabinSig" => "verifyRabinSig",
       # Post-quantum
       "verifyWOTS" => "verifyWOTS", "verifyWots" => "verifyWOTS",
+      "verifyWOTSPlus" => "verifyWOTSPlus", "verifyWotsPlus" => "verifyWOTSPlus",
       "verifySlhDsaSha2128s" => "verifySLHDSA_SHA2_128s",
       "verifySlhdsaSha2128s" => "verifySLHDSA_SHA2_128s",
       "verifySlhDsaSha2128f" => "verifySLHDSA_SHA2_128f",

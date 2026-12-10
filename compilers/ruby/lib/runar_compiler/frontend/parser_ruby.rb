@@ -148,6 +148,7 @@ module RunarCompiler
       "check_multi_sig"            => "checkMultiSig",
       "check_preimage"             => "checkPreimage",
       "verify_wots"                => "verifyWOTS",
+      "verify_wots_plus"           => "verifyWOTSPlus",
       "verify_slh_dsa_sha2_128s"   => "verifySLHDSA_SHA2_128s",
       "verify_slh_dsa_sha2_128f"   => "verifySLHDSA_SHA2_128f",
       "verify_slh_dsa_sha2_192s"   => "verifySLHDSA_SHA2_192s",

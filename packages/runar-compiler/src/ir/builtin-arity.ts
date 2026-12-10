@@ -146,6 +146,7 @@ const BUILTIN_ARITY: Readonly<Record<string, readonly number[]>> = {
   verifySLHDSA_SHA2_256s: [3],
   verifySP1FRI: [3],
   verifyWOTS: [3],
+  verifyWOTSPlus: [3],
   within: [3],
 };
 

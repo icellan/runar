@@ -46,7 +46,7 @@ public final class Wots {
     private static final int WOTS_SIG_LEN = 67 * 32;
 
     /** Set of builtin names that route to {@link #emitVerifyWots}. */
-    private static final Set<String> NAMES = Set.of("verifyWOTS");
+    private static final Set<String> NAMES = Set.of("verifyWOTS", "verifyWOTSPlus");
 
     public static boolean isWotsBuiltin(String name) {
         return NAMES.contains(name);
@@ -282,6 +282,10 @@ public final class Wots {
     public static void dispatch(String funcName, Consumer<StackOp> emit) {
         if ("verifyWOTS".equals(funcName)) {
             emitVerifyWots(emit);
+            return;
+        }
+        if ("verifyWOTSPlus".equals(funcName)) {
+            WotsPlus.emitVerifyWotsPlus(emit);
             return;
         }
         throw new RuntimeException("unknown WOTS+ builtin: " + funcName);

@@ -1,7 +1,7 @@
 {
   "generatedAt": "2026-09-16T05:04:30.494097Z",
   "summary": {
-    "byte-match": 91,
+    "byte-match": 92,
     "byte-diff": 0,
     "compile-error": 0,
     "parse-error": 0,
@@ -10,7 +10,7 @@
   "pathBreakdown": {
     "assert-recognizer": 1,
     "raw_script": 4,
-    "template": 86
+    "template": 87
   },
   "rows": [
     {
@@ -355,6 +355,11 @@
     },
     {
       "id": "post-quantum-wots-naive-INSECURE/PostQuantumWOTSNaiveInsecure",
+      "outcome": "byte-match",
+      "recoveryPath": "template"
+    },
+    {
+      "id": "post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet",
       "outcome": "byte-match",
       "recoveryPath": "template"
     },

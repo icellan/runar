@@ -73,6 +73,12 @@ module Runar
       Runar::WOTS.verify(msg, sig, pubkey)
     end
 
+    # Real RFC 8391 WOTS+ verification against an XMSS leaf (verifyWOTSPlus).
+    # msg is the 32-byte digest, pubkey the 104-byte public key; hex strings.
+    def verify_wots_plus(msg, sig, pubkey)
+      Runar::WOTSPlus.verify(msg, sig, pubkey)
+    end
+
     # Real SLH-DSA (FIPS 205) signature verification. All 6 SHA-2 parameter
     # sets are implemented in Runar::SLHDSA. Inputs are hex-encoded strings.
     def verify_slh_dsa_sha2_128s(msg, sig, pubkey)

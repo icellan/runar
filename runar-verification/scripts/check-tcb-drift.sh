@@ -1073,6 +1073,192 @@ EOF
 
 check "inventory sum" "$manifest_sum" "$TARGET_AXIOMS"
 
+# ------------------------------------------------------------------
+# Wave 0 Ratchets:
+#   1. native_decide count ceiling + zero-new-file guard
+#   2. maxHeartbeats > 400000 ceiling + file-wide guard
+#   3. mfExecutableModelFiles transitive import closure guard
+# ------------------------------------------------------------------
+if ! python3 - <<'PY'
+import glob, os, re, sys
+
+def strip_comments_and_strings(src):
+    out = []
+    i, n, depth = 0, len(src), 0
+    in_str = False
+    while i < n:
+        if depth > 0:
+            if src[i:i+2] == '/-':
+                depth += 1; i += 2
+            elif src[i:i+2] == '-/':
+                depth -= 1; i += 2
+            else:
+                if src[i] == '\n': out.append('\n')
+                i += 1
+        elif in_str:
+            if src[i] == '\\' and i + 1 < n:
+                i += 2
+            elif src[i] == '"':
+                in_str = False; i += 1
+            else:
+                if src[i] == '\n': out.append('\n')
+                i += 1
+        else:
+            if src[i:i+2] == '/-':
+                depth += 1; i += 2
+            elif src[i:i+2] == '--':
+                while i < n and src[i] != '\n': i += 1
+            elif src[i] == '"':
+                in_str = True; i += 1
+            else:
+                out.append(src[i]); i += 1
+    return ''.join(out)
+
+drift = 0
+
+# --- Ratchet 1: native_decide ---
+MAX_ND_LIB = 336
+MAX_ND_TESTS = 139
+ND_ALLOWLIST = {
+    "RunarVerification/ANF/EntryDischarge.lean",
+    "RunarVerification/ANF/Eval.lean",
+    "RunarVerification/ANF/TypeCheck.lean",
+    "RunarVerification/ANF/WellTyped.lean",
+    "RunarVerification/AxiomAuditCmd.lean",
+    "RunarVerification/Pipeline/ConsumeArithUpdate.lean",
+    "RunarVerification/Pipeline/ConsumeCryptoStateful.lean",
+    "RunarVerification/Pipeline/Counterexamples.lean",
+    "RunarVerification/Pipeline/Omnibus.lean",
+    "RunarVerification/Script/Emit.lean",
+    "RunarVerification/Script/Parse.lean",
+    "RunarVerification/Stack/Agrees/RefFragments.lean",
+    "RunarVerification/Stack/AgreesA4.lean",
+    "RunarVerification/Stack/AgreesA5.lean",
+    "RunarVerification/Stack/AgreesA7.lean",
+    "RunarVerification/Stack/AgreesA8.lean",
+    "RunarVerification/Stack/AgreesCat.lean",
+    "RunarVerification/Stack/AgreesD2.lean",
+    "RunarVerification/Stack/AgreesEC.lean",
+    "RunarVerification/Stack/AgreesLoopBridge.lean",
+    "RunarVerification/Stack/AgreesLoopParsed.lean",
+    "RunarVerification/Stack/AgreesStateful.lean",
+    "RunarVerification/Stack/Eval.lean",
+    "RunarVerification/Stack/Eval/Defs.lean",
+    "RunarVerification/Stack/NumEncoding.lean",
+    "RunarVerification/Stack/TxContext.lean",
+    "tests/OmnibusInstantiation.lean",
+}
+
+nd_lib, nd_tests = 0, 0
+nd_unexpected = []
+for sub in ("RunarVerification", "tests"):
+    for path in sorted(glob.glob(f"{sub}/**/*.lean", recursive=True)):
+        code = strip_comments_and_strings(open(path, encoding="utf-8").read())
+        cnt = len(re.findall(r"\bnative_decide\b", code))
+        if cnt:
+            if sub == "RunarVerification":
+                nd_lib += cnt
+            else:
+                nd_tests += cnt
+            if path not in ND_ALLOWLIST:
+                nd_unexpected.append((path, cnt))
+
+if nd_lib > MAX_ND_LIB:
+    print(f"DRIFT: native_decide in RunarVerification/ = {nd_lib} (ceiling {MAX_ND_LIB})", file=sys.stderr)
+    drift = 1
+else:
+    print(f"OK   : native_decide (RunarVerification/) = {nd_lib} (<= {MAX_ND_LIB})")
+
+if nd_tests > MAX_ND_TESTS:
+    print(f"DRIFT: native_decide in tests/ = {nd_tests} (ceiling {MAX_ND_TESTS})", file=sys.stderr)
+    drift = 1
+else:
+    print(f"OK   : native_decide (tests/) = {nd_tests} (<= {MAX_ND_TESTS})")
+
+if nd_unexpected:
+    for p, c in nd_unexpected:
+        print(f"DRIFT: new file uses native_decide: {p} ({c} occurrences — use decide +kernel or structural proof)", file=sys.stderr)
+    drift = 1
+else:
+    print("OK   : native_decide allowlist (0 new files)")
+
+# --- Ratchet 2: maxHeartbeats > 400000 + file-wide guard ---
+MAX_HB_OVERRIDES = 53
+FILEWIDE_HB_ALLOWLIST = {
+    "RunarVerification/Stack/Agrees/RefFragments.lean",
+}
+
+hb_gt_400k = 0
+hb_filewide_unexpected = []
+for sub in ("RunarVerification", "tests"):
+    for path in sorted(glob.glob(f"{sub}/**/*.lean", recursive=True)):
+        code = strip_comments_and_strings(open(path, encoding="utf-8").read())
+        for m in re.finditer(r"(?m)^[ \t]*set_option[ \t]+maxHeartbeats[ \t]+([0-9]+)([ \t]+in\b)?", code):
+            val = int(m.group(1))
+            has_in = m.group(2) is not None
+            if val > 400000:
+                hb_gt_400k += 1
+            if not has_in and path not in FILEWIDE_HB_ALLOWLIST:
+                hb_filewide_unexpected.append((path, val))
+
+if hb_gt_400k > MAX_HB_OVERRIDES:
+    print(f"DRIFT: set_option maxHeartbeats > 400000 count = {hb_gt_400k} (ceiling {MAX_HB_OVERRIDES})", file=sys.stderr)
+    drift = 1
+else:
+    print(f"OK   : maxHeartbeats > 400000 = {hb_gt_400k} (<= {MAX_HB_OVERRIDES})")
+
+if hb_filewide_unexpected:
+    for p, v in hb_filewide_unexpected:
+        print(f"DRIFT: file-wide set_option maxHeartbeats {v} in {p} (use scoped `set_option ... in` or refactor)", file=sys.stderr)
+    drift = 1
+else:
+    print("OK   : file-wide maxHeartbeats allowlist (1 legacy file)")
+
+# --- Ratchet 3: mfExecutableModelFiles transitive import closure guard ---
+roots = ["RunarVerification/Pipeline/Defs.lean", "RunarVerification/ANF/Json.lean"]
+closure = set()
+queue = list(roots)
+while queue:
+    cur = queue.pop()
+    if cur in closure:
+        continue
+    if not os.path.isfile(cur):
+        print(f"DRIFT: executable closure root/import missing on disk: {cur}", file=sys.stderr)
+        drift = 1
+        continue
+    closure.add(cur)
+    code = strip_comments_and_strings(open(cur, encoding="utf-8").read())
+    for m in re.finditer(r"(?m)^[ \t]*import[ \t]+(RunarVerification(?:\.[A-Za-z0-9_]+)+)", code):
+        mod_path = m.group(1).replace(".", "/") + ".lean"
+        if mod_path not in closure:
+            queue.append(mod_path)
+
+pg_src = open("tests/PipelineGolden.lean", encoding="utf-8").read()
+m_list = re.search(r"def mfExecutableModelFiles\s*:\s*List String\s*:=\s*\[(.*?)\]", pg_src, re.S)
+if not m_list:
+    print("DRIFT: could not parse mfExecutableModelFiles in tests/PipelineGolden.lean", file=sys.stderr)
+    drift = 1
+else:
+    listed = set(re.findall(r'"(RunarVerification/[^"]+\.lean)"', m_list.group(1)))
+    missing = sorted(closure - listed)
+    nonexistent = sorted(p for p in listed if not os.path.isfile(p))
+    if missing:
+        print(f"DRIFT: mfExecutableModelFiles in tests/PipelineGolden.lean is missing {len(missing)} module(s) from the Pipeline.Defs + ANF.Json import closure:", file=sys.stderr)
+        for p in missing:
+            print(f"       - {p}", file=sys.stderr)
+        drift = 1
+    if nonexistent:
+        print(f"DRIFT: mfExecutableModelFiles lists nonexistent file(s): {nonexistent}", file=sys.stderr)
+        drift = 1
+    if not missing and not nonexistent:
+        print(f"OK   : mfExecutableModelFiles covers full executable closure ({len(closure)} modules)")
+
+sys.exit(drift)
+PY
+then
+  drift=1
+fi
+
 if [ "$drift" -eq 1 ]; then
   echo "" >&2
   echo "TCB drift detected. Either:" >&2

@@ -1158,6 +1158,7 @@ class MoveParser {
         checkPreimage: 'checkPreimage', verifyRabinSig: 'verifyRabinSig',
         // Post-quantum signature verification
         verifyWOTS: 'verifyWOTS', verifyWots: 'verifyWOTS',
+        verifyWOTSPlus: 'verifyWOTSPlus', verifyWotsPlus: 'verifyWOTSPlus',
         // verify_slhdsa_sha2_128s → verifySlhdsaSha2128s, verify_slh_dsa_sha2_128s → verifySlhDsaSha2128s
         verifySlhdsaSha2128s: 'verifySLHDSA_SHA2_128s', verifySlhDsaSha2128s: 'verifySLHDSA_SHA2_128s',
         verifySlhdsaSha2128f: 'verifySLHDSA_SHA2_128f', verifySlhDsaSha2128f: 'verifySLHDSA_SHA2_128f',

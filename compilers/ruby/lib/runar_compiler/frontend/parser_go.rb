@@ -137,6 +137,7 @@ module RunarCompiler
       "CheckPreimage" => "checkPreimage", "VerifyRabinSig" => "verifyRabinSig",
       # Post-quantum
       "VerifyWOTS" => "verifyWOTS",
+      "VerifyWOTSPlus" => "verifyWOTSPlus",
       "VerifySLHDSA_SHA2_128s" => "verifySLHDSA_SHA2_128s",
       "VerifySLHDSA_SHA2_128f" => "verifySLHDSA_SHA2_128f",
       "VerifySLHDSA_SHA2_192s" => "verifySLHDSA_SHA2_192s",

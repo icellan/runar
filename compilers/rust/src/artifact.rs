@@ -114,6 +114,7 @@ pub struct PqPubKeyParam {
 fn pq_pub_key_bytes(func: &str) -> Option<usize> {
     match func {
         "verifyWOTS" => Some(64),
+        "verifyWOTSPlus" => Some(104),
         "verifySLHDSA_SHA2_128s" | "verifySLHDSA_SHA2_128f" => Some(32),
         "verifySLHDSA_SHA2_192s" | "verifySLHDSA_SHA2_192f" => Some(48),
         "verifySLHDSA_SHA2_256s" | "verifySLHDSA_SHA2_256f" => Some(64),

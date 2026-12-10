@@ -72,6 +72,7 @@ public final class BuiltinRegistry {
 
         // ---------------- post-quantum (hash-based) -----------
         add(m, "verifyWOTS",                new String[][]{{"msg", "ByteString"}, {"sig", "ByteString"}, {"pubkey", "ByteString"}}, "boolean");
+        add(m, "verifyWOTSPlus",            new String[][]{{"msg", "ByteString"}, {"sig", "ByteString"}, {"pubkey", "ByteString"}}, "boolean");
         add(m, "verifySLHDSA_SHA2_128s",    new String[][]{{"msg", "ByteString"}, {"sig", "ByteString"}, {"pubkey", "ByteString"}}, "boolean");
         add(m, "verifySLHDSA_SHA2_128f",    new String[][]{{"msg", "ByteString"}, {"sig", "ByteString"}, {"pubkey", "ByteString"}}, "boolean");
         add(m, "verifySLHDSA_SHA2_192s",    new String[][]{{"msg", "ByteString"}, {"sig", "ByteString"}, {"pubkey", "ByteString"}}, "boolean");

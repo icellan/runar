@@ -190,33 +190,33 @@ structure AccInv (start sumVal : Int) (s : State) : Prop where
 invariant at accumulated value `sumVal`, running `n` iterations of `loopOkBody`
 succeeds and leaves a state whose `sum` is `sumVal + n·start` (and which still
 satisfies the invariant). Per iteration `sum := sum + start`. -/
-theorem runLoopP_loopOkBody_acc (methods : List ANFMethod) (start : Int) :
-    ∀ (n : Nat) (s : State) (sumVal : Int), AccInv start sumVal s →
-      ∃ s', runLoopP methods n loopOkBody "i" s = .ok s'
+private theorem runLoopP_loopOkBody_acc_from (methods : List ANFMethod) (start : Int) :
+    ∀ (n idx : Nat) (s : State) (sumVal : Int), AccInv start sumVal s →
+      ∃ s', runLoopP methods n loopOkBody "i" s idx = .ok s'
         ∧ AccInv start (sumVal + (n : Int) * start) s'
-  | 0, s, sumVal, hInv => by
+  | 0, idx, s, sumVal, hInv => by
       refine ⟨s, ?_, ?_⟩
-      · show runLoopP methods 0 loopOkBody "i" s = Except.ok s
+      · show runLoopP methods 0 loopOkBody "i" s idx = Except.ok s
         unfold runLoopP
         rfl
       · simpa using hInv
-  | n + 1, s, sumVal, hInv => by
+  | n + 1, idx, s, sumVal, hInv => by
       -- Name the per-iteration intermediate states.
-      let withIter : State := { s with params := ("i", .vBigint (n : Int)) :: s.params }
+      let withIter : State := { s with params := ("i", .vBigint (idx : Int)) :: s.params }
       let s' : State := ((withIter.addBinding "t1" (.vBigint start)).addBinding "t2"
               (.vBigint (sumVal + start))).addBinding "sum"
               (.vBigint (sumVal + start))
       let stripped : State := { s' with params := s'.params.filter (·.fst != "i") }
       -- Body finds start + sum through withIter.
       have hStartW : withIter.lookupParam "start" = some (.vBigint start) := by
-        show ({ s with params := ("i", .vBigint (n : Int)) :: s.params }).lookupParam "start" = _
+        show ({ s with params := ("i", .vBigint (idx : Int)) :: s.params }).lookupParam "start" = _
         rw [lookupParam_start_withIter, hInv.hStart]
       have hSumW : withIter.resolveRef "sum" = some (.vBigint sumVal) := by
-        show ({ s with params := ("i", .vBigint (n : Int)) :: s.params }).resolveRef "sum" = _
+        show ({ s with params := ("i", .vBigint (idx : Int)) :: s.params }).resolveRef "sum" = _
         rw [resolveRef_sum_withIter s _, hInv.hSum]
       -- stripped's params = s.params.
       have hStripParams : stripped.params = s.params := by
-        show (("i", Value.vBigint (n : Int)) :: s.params).filter (·.fst != "i") = s.params
+        show (("i", Value.vBigint (idx : Int)) :: s.params).filter (·.fst != "i") = s.params
         rw [List.filter_cons]
         simp only [bne_self_eq_false, Bool.false_eq_true, if_false]
         exact hInv.hNoIter
@@ -246,7 +246,7 @@ theorem runLoopP_loopOkBody_acc (methods : List ANFMethod) (start : Int) :
           exact hInv.hProp
       -- Recurse.
       obtain ⟨s'', hrun, hInv''⟩ :=
-        runLoopP_loopOkBody_acc methods start n stripped (sumVal + start) hInvStripped
+        runLoopP_loopOkBody_acc_from methods start n (idx + 1) stripped (sumVal + start) hInvStripped
       refine ⟨s'', ?_, ?_⟩
       · -- Unfold runLoopP at n+1 and feed the body + recursion.
         unfold runLoopP
@@ -260,6 +260,12 @@ theorem runLoopP_loopOkBody_acc (methods : List ANFMethod) (start : Int) :
           rw [hcast]; omega
         rw [heq] at hInv''
         exact hInv''
+
+theorem runLoopP_loopOkBody_acc (methods : List ANFMethod) (start : Int) :
+    ∀ (n : Nat) (s : State) (sumVal : Int), AccInv start sumVal s →
+      ∃ s', runLoopP methods n loopOkBody "i" s = .ok s'
+        ∧ AccInv start (sumVal + (n : Int) * start) s' :=
+  fun n s sumVal hInv => runLoopP_loopOkBody_acc_from methods start n 0 s sumVal hInv
 
 /-! ### (a) The count-generic ANF half (symbolic over `n`) -/
 

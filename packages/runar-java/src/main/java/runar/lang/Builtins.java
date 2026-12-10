@@ -132,6 +132,12 @@ public final class Builtins {
         return MockCrypto.verifyWOTS(msg, sig, pubKey);
     }
 
+    /** RFC 8391 WOTS+ against an XMSS leaf; msg is the 32-byte digest, pubKey 104 bytes. */
+    public static boolean verifyWOTSPlus(ByteString msg, ByteString sig, ByteString pubKey) {
+        if (!SimulatorContext.isActive()) throw notInSimulator("verifyWOTSPlus");
+        return MockCrypto.verifyWOTSPlus(msg, sig, pubKey);
+    }
+
     public static boolean verifySLHDSA_SHA2_128s(ByteString msg, ByteString sig, ByteString pk) {
         if (!SimulatorContext.isActive()) throw notInSimulator("verifySLHDSA_SHA2_128s");
         return MockCrypto.verifySLHDSA_SHA2_128s(msg, sig, pk);

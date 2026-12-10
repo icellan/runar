@@ -43,3 +43,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["runar*"]
+
+# The WOTS+ wallet template (runar.sdk.wots_plus_wallet) is package data.
+[tool.setuptools.package-data]
+runar = ["templates/*.json"]

@@ -778,6 +778,10 @@ test "conformance: post-quantum-wots" {
     try runConformanceTest("post-quantum-wots");
 }
 
+test "conformance: post-quantum-wots-plus" {
+    try runConformanceTest("post-quantum-wots-plus");
+}
+
 test "conformance: property-initializers" {
     try runConformanceTest("property-initializers");
 }
