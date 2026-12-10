@@ -1727,8 +1727,6 @@ def opPrecondition : StackOp → OpExpectation
   -- Logical
   | .opcode "OP_NOT"      => .bool
   | .opcode "OP_VERIFY"   => .bool
-  | .opcode "OP_BOOLAND"  => .twoInts
-  | .opcode "OP_BOOLOR"   => .twoInts
   -- Numeric unary
   | .opcode "OP_NEGATE"   => .bigint
   | .opcode "OP_ABS"      => .bigint

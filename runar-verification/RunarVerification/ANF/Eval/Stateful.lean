@@ -1,0 +1,585 @@
+import RunarVerification.ANF.Eval.Defs
+
+/-!
+# Stateful ANF Evaluator (`ANF.Eval.Stateful`)
+
+Additive, consensus-faithful ANF semantics for `StatefulSmartContract`
+constructs:
+
+- All 13 BIP-143 preimage field extractors (`extractVersion`,
+  `extractHashPrevouts`, `extractHashSequence`, `extractOutpoint`,
+  `extractOutputHash`, `extractHashOutputs`, `extractOutputs`,
+  `extractLocktime`, `extractNLocktime`, `extractSigHashType`,
+  `extractSequence`, `extractAmount`, `extractScriptCode`), matching
+  `Stack.Lower.extractorBody` on bounds and unsigned/signed decoding.
+- `check_preimage` with R-010 `_codePart` authentication against `scriptCode`.
+- `deserialize_state` (fixed-width state decoding from the preimage tail).
+- `update_prop` and `get_state_script` (with N-045 fixed-width byte length
+  enforcement and `OP_NUM2BIN` width serialization).
+- `computeStateOutput`, `buildChangeOutput`, `add_output`, `add_raw_output`,
+  and `add_data_output` returning exact serialized Bitcoin output bytes.
+
+Kept in its own additive module so the ~60 legacy proof modules depending on
+`ANF.Eval.Defs` (`evalBindings`, `evalBindingsP`) and the executable compiler
+fingerprint (`mfExecutableModelFiles`) remain completely untouched.
+
+Zero axioms, zero `sorry`, zero `partial def`.
+-/
+
+namespace RunarVerification.ANF.Eval
+
+open RunarVerification.ANF
+open RunarVerification.Stack (encodeMinimalLE decodeMinimalLE num2binEncode?)
+
+/-! ## Property Width & Representation Helpers (Mirroring `Stack.Lower`) -/
+
+/-- Fixed serialized byte width for a stateful property type (`0` for
+variable-length `ByteString` or non-state types). Mirrors `Stack.Lower.propTypeFixedSize`. -/
+def statePropFixedSize : ANFType → Nat
+  | .bigint          => 8
+  | .rabinSig        => 8
+  | .rabinPubKey     => 8
+  | .bool            => 1
+  | .pubKey          => 33
+  | .addr            => 20
+  | .ripemd160       => 20
+  | .sha256          => 32
+  | .point           => 64
+  | .p256Point       => 64
+  | .p384Point       => 96
+  | _                => 0
+
+/-- True iff the property's stored representation is a script number
+(`OP_NUM2BIN` on serialize, `OP_BIN2NUM` on deserialize). Mirrors `Stack.Lower.propTypeIsNumeric`. -/
+def statePropIsNumeric : ANFType → Bool
+  | .bigint      => true
+  | .bool        => true
+  | .rabinSig    => true
+  | .rabinPubKey => true
+  | _            => false
+
+/-- True iff the property requires an N-045 fixed-width byte length check on
+serialization (`OP_SIZE <w> OP_NUMEQUALVERIFY`). -/
+def statePropNeedsWidthCheck : ANFType → Bool
+  | .pubKey | .addr | .ripemd160 | .sha256 | .point | .p256Point | .p384Point => true
+  | _ => false
+
+/-- Optional fixed byte size of one mutable state field (`none` for varlen).
+Mirrors `Stack.Lower.fixedStateFieldSize?`. -/
+def stateFieldSize? : ANFType → Option Nat
+  | .bigint | .rabinSig | .rabinPubKey => some 8
+  | .bool => some 1
+  | .pubKey => some 33
+  | .addr | .ripemd160 => some 20
+  | .sha256 => some 32
+  | .point | .p256Point => some 64
+  | .p384Point => some 96
+  | _ => none
+
+/-- Total fixed byte length of all mutable properties, or `none` if any mutable
+property is variable-length. Mirrors `Stack.Lower.fixedStateSectionLength?`. -/
+def fixedStateSectionLenGo : List ANFProperty → Option Nat
+  | [] => some 0
+  | p :: rest =>
+      match stateFieldSize? p.type, fixedStateSectionLenGo rest with
+      | some n, some acc => some (n + acc)
+      | _, _ => none
+
+def fixedStateSectionLen? (props : List ANFProperty) : Option Nat :=
+  fixedStateSectionLenGo (props.filter (fun p => !p.readonly))
+
+/-- Coerce a `Value` to its script-number integer (mirroring `Stack.Eval.asNum?`). -/
+def valueAsNum? : Value → Option Int
+  | .vBigint i => some i
+  | .vBool true => some 1
+  | .vBool false => some 0
+  | .vBytes b => some (decodeMinimalLE b)
+  | _ => none
+
+/-- Coerce a `Value` to its byte representation (mirroring `Stack.Eval.asBytesNum?`). -/
+def valueAsBytesNum? : Value → Option ByteArray
+  | .vBytes b => some b
+  | .vOpaque b => some b
+  | .vBigint i => some (encodeMinimalLE i)
+  | _ => none
+
+/-! ## CompactSize VarInt & PushData Encoding/Decoding (Exact Stack Semantics) -/
+
+/-- Exact Bitcoin CompactSize encoding matching `Stack.Lower.varintEncodingOps`. -/
+def encodeVarIntChecked (n : Nat) : EvalResult ByteArray :=
+  if n < 253 then
+    match num2binEncode? (Int.ofNat n) 2 with
+    | some bs => .ok (bs.extract 0 1)
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+  else if n < 0x10000 then
+    match num2binEncode? (Int.ofNat n) 3 with
+    | some bs => .ok (ByteArray.mk #[0xfd] ++ bs.extract 0 2)
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+  else if n < 0x100000000 then
+    match num2binEncode? (Int.ofNat n) 5 with
+    | some bs => .ok (ByteArray.mk #[0xfe] ++ bs.extract 0 4)
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+  else
+    match num2binEncode? (Int.ofNat n) 9 with
+    | some bs => .ok (ByteArray.mk #[0xff] ++ bs.extract 0 8)
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+
+/-- Exact Bitcoin CompactSize prefix strip matching `Stack.Lower.varintStripOps`. -/
+def stripVarIntChecked (bs : ByteArray) : EvalResult ByteArray :=
+  if bs.size < 1 then
+    .error (.unsupported "OP_SPLIT out of bounds")
+  else
+    let fb := decodeMinimalLE (bs.extract 0 1 ++ ByteArray.mk #[0x00])
+    let rest := bs.extract 1 bs.size
+    if fb < 253 then
+      .ok rest
+    else if fb == 254 then
+      if rest.size < 4 then .error (.unsupported "OP_SPLIT out of bounds")
+      else .ok (rest.extract 4 rest.size)
+    else if fb == 255 then
+      if rest.size < 8 then .error (.unsupported "OP_SPLIT out of bounds")
+      else .ok (rest.extract 8 rest.size)
+    else
+      if rest.size < 2 then .error (.unsupported "OP_SPLIT out of bounds")
+      else .ok (rest.extract 2 rest.size)
+
+/-- Exact Bitcoin push-data prefix encoding matching `Stack.Lower.pushDataEncodeOps`. -/
+def encodePushDataChecked (bs : ByteArray) : EvalResult ByteArray :=
+  let n := bs.size
+  if n < 76 then
+    match num2binEncode? (Int.ofNat n) 2 with
+    | some hdr => .ok (hdr.extract 0 1 ++ bs)
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+  else if n < 256 then
+    match num2binEncode? (Int.ofNat n) 2 with
+    | some hdr => .ok (ByteArray.mk #[0x4c] ++ hdr.extract 0 1 ++ bs)
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+  else if n < 65536 then
+    match num2binEncode? (Int.ofNat n) 4 with
+    | some hdr => .ok (ByteArray.mk #[0x4d] ++ hdr.extract 0 2 ++ bs)
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+  else
+    match num2binEncode? (Int.ofNat n) 5 with
+    | some hdr => .ok (ByteArray.mk #[0x4e] ++ hdr.extract 0 4 ++ bs)
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+
+/-! ## BIP-143 Preimage Field Extractors (Exact `Stack.Lower.extractorBody` Semantics) -/
+
+/-- Unsigned script-number decoding of a byte slice (appends `0x00` sign byte
+before `decodeMinimalLE`, matching `emitUnsignedBin2Num`). -/
+def unsignedSliceInt (bs : ByteArray) : Int :=
+  decodeMinimalLE (bs ++ ByteArray.mk #[0x00])
+
+/-- Evaluate any of the 13 BIP-143 preimage field extractors with exact bounds
+matching `Stack.Lower.extractorBody`. Returns `.ok none` if `func` is not a
+recognized extractor. -/
+def evalExtractor? (func : String) (args : List Value) : EvalResult (Option Value) :=
+  match args with
+  | [v] =>
+      match valueAsBytesNum? v with
+      | none => .ok none
+      | some pre =>
+          match func with
+          | "extractVersion" =>
+              if pre.size < 4 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBigint (unsignedSliceInt (pre.extract 0 4))))
+          | "extractHashPrevouts" =>
+              if pre.size < 36 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBytes (pre.extract 4 36)))
+          | "extractHashSequence" =>
+              if pre.size < 68 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBytes (pre.extract 36 68)))
+          | "extractOutpoint" =>
+              if pre.size < 104 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBytes (pre.extract 68 104)))
+          | "extractOutputHash" | "extractHashOutputs" | "extractOutputs" =>
+              if pre.size < 40 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBytes (pre.extract (pre.size - 40) (pre.size - 8))))
+          | "extractLocktime" | "extractNLocktime" =>
+              if pre.size < 8 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 8) (pre.size - 4)))))
+          | "extractSigHashType" =>
+              if pre.size < 4 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 4) pre.size))))
+          | "extractSequence" =>
+              if pre.size < 44 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 44) (pre.size - 40)))))
+          | "extractAmount" =>
+              if pre.size < 52 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44)))))
+          | "extractScriptCode" =>
+              if pre.size < 156 then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (some (.vBytes (pre.extract 104 (pre.size - 52))))
+          | _ => .ok none
+  | _ => .ok none
+
+/-! ## R-010 `_codePart` Authentication, State Serialization & Output Builders -/
+
+/-- Exact R-010 `_codePart` authentication check matching
+`Stack.Lower.emitCodePartAuthentication`. -/
+def authCodePartChecked (props : List ANFProperty) (pre codePart : ByteArray) :
+    EvalResult Unit := do
+  if pre.size < 156 then
+    .error (.unsupported "OP_SPLIT out of bounds")
+  let scWithVarint := pre.extract 104 (pre.size - 52)
+  let sc ← stripVarIntChecked scWithVarint
+  let hasState := !(props.filter (fun p => !p.readonly)).isEmpty
+  let fixedLen? := fixedStateSectionLen? props
+  -- `codePart.size - 2` must be non-negative (OP_SPLIT takes non-negative nat)
+  if codePart.size < 2 then
+    .error (.typeError "OP_SPLIT expects bytes and non-negative int")
+  let cut := codePart.size - 2
+  if sc.size < cut then
+    .error (.unsupported "OP_SPLIT out of bounds")
+  let scPrefix := sc.extract 0 cut
+  let scRest := sc.extract cut sc.size
+  match hasState, fixedLen? with
+  | true, some n =>
+      if scRest.size ≠ 1 + n then .error .assertFailed
+      else if scRest.size < 1 then .error (.unsupported "OP_SPLIT out of bounds")
+      else if (scRest.extract 0 1).toList ≠ [0x6a] then .error .assertFailed
+      else if (ByteArray.mk #[0x61, 0xab] ++ scPrefix).toList ≠ codePart.toList then
+        .error .assertFailed
+      else .ok ()
+  | true, none =>
+      if scRest.size < 1 then .error (.unsupported "OP_SPLIT out of bounds")
+      else if (scRest.extract 0 1).toList ≠ [0x6a] then .error .assertFailed
+      else if (ByteArray.mk #[0x61, 0xab] ++ scPrefix).toList ≠ codePart.toList then
+        .error .assertFailed
+      else .ok ()
+  | false, _ =>
+      if scRest.size ≠ 0 then .error .assertFailed
+      else if (ByteArray.mk #[0x61, 0xab] ++ scPrefix).toList ≠ codePart.toList then
+        .error .assertFailed
+      else .ok ()
+
+/-- Split fixed-width serialized state bytes left-to-right into `(propName, Value)`
+pairs, matching `Stack.Lower.splitFixedStateFieldsOps`. -/
+def splitFixedStateFields : List ANFProperty → ByteArray → EvalResult (List (String × Value))
+  | [], _ => .ok []
+  | [p], bs =>
+      let val : Value :=
+        if statePropIsNumeric p.type then .vBigint (decodeMinimalLE bs)
+        else .vBytes bs
+      .ok [(p.name, val)]
+  | p :: ps, bs =>
+      let sz := statePropFixedSize p.type
+      if bs.size < sz then
+        .error (.unsupported "OP_SPLIT out of bounds")
+      else
+        let fld := bs.extract 0 sz
+        let rest := bs.extract sz bs.size
+        let val : Value :=
+          if statePropIsNumeric p.type then .vBigint (decodeMinimalLE fld)
+          else .vBytes fld
+        match splitFixedStateFields ps rest with
+        | .error e => .error e
+        | .ok more => .ok ((p.name, val) :: more)
+
+/-- Decode all fixed-width mutable properties from `preimage`, matching
+`Stack.Lower.lowerDeserializeStateOpsLive` (fixed-width branch). -/
+def deserializeFixedStateChecked (props : List ANFProperty) (pre : ByteArray) :
+    EvalResult (List (String × Value)) :=
+  let stateProps := props.filter (fun p => !p.readonly)
+  match stateProps with
+  | [] => .ok []
+  | _ =>
+      if pre.size < 156 then
+        .error (.unsupported "OP_SPLIT out of bounds")
+      else
+        let sc := pre.extract 104 (pre.size - 52)
+        let stateLen := stateProps.foldl (fun acc p => acc + statePropFixedSize p.type) 0
+        if sc.size < stateLen then
+          .error (.unsupported "OP_SPLIT out of bounds")
+        else
+          let stateBytes := sc.extract (sc.size - stateLen) sc.size
+          splitFixedStateFields stateProps stateBytes
+
+/-- Serialize a single mutable state field value, matching `getStateScriptPropLive`
+and `addOutputStateValuesLive` (including N-045 fixed-width byte length check). -/
+def serializeStateFieldChecked (p : ANFProperty) (v : Value) : EvalResult ByteArray := do
+  if statePropNeedsWidthCheck p.type then
+    match valueAsBytesNum? v with
+    | none => .error (.typeError "OP_SIZE expects bytes")
+    | some bs =>
+        if bs.size ≠ statePropFixedSize p.type then
+          .error .assertFailed
+        else
+          .ok bs
+  else if statePropIsNumeric p.type then
+    match valueAsNum? v with
+    | none => .error (.typeError "OP_NUM2BIN expects numeric")
+    | some i =>
+        match num2binEncode? i (statePropFixedSize p.type) with
+        | some bs => .ok bs
+        | none => .error (.typeError "OP_NUM2BIN: overflow")
+  else if p.type = .byteString then
+    match valueAsBytesNum? v with
+    | none => .error (.typeError "pushDataEncode expects bytes")
+    | some bs => encodePushDataChecked bs
+  else
+    match valueAsBytesNum? v with
+    | none => .error (.typeError "state field expects bytes")
+    | some bs => .ok bs
+
+/-- Serialize all mutable properties from `s.props` (with fallback to `initialValue`
+or `0` when absent), matching `Stack.Lower.lowerGetStateScriptOpsLive`. -/
+def serializeStatePropsChecked (props : List ANFProperty) (s : State) : EvalResult ByteArray :=
+  let stateProps := props.filter (fun p => !p.readonly)
+  let rec go (acc : ByteArray) : List ANFProperty → EvalResult ByteArray
+    | [] => .ok acc
+    | p :: ps => do
+        let v : Value :=
+          match s.lookupProp p.name with
+          | some pv => pv
+          | none =>
+              match p.initialValue with
+              | some (.int i)   => .vBigint i
+              | some (.bool b)  => .vBool b
+              | some (.bytes b) => .vBytes b
+              | _               => .vBigint 0
+        let enc ← serializeStateFieldChecked p v
+        go (acc ++ enc) ps
+  go ByteArray.empty stateProps
+
+/-- Serialize explicit `(values, stateProps)` pairs for `add_output`. -/
+def serializeAddOutputValsChecked :
+    List Value → List ANFProperty → ByteArray → EvalResult ByteArray
+  | [], _, acc => .ok acc
+  | _, [], acc => .ok acc
+  | v :: vs, p :: ps, acc => do
+      let enc ← serializeStateFieldChecked p v
+      serializeAddOutputValsChecked vs ps (acc ++ enc)
+
+/-- Exact `buildChangeOutput(pkh, amount)` matching `Stack.Lower.lowerBuildChangeOutputOps`. -/
+def buildChangeOutputChecked (pkh : ByteArray) (amount : Int) : EvalResult ByteArray :=
+  match num2binEncode? amount 8 with
+  | none => .error (.typeError "OP_NUM2BIN: overflow")
+  | some amt8 =>
+      .ok (amt8 ++ ByteArray.mk #[0x19, 0x76, 0xa9, 0x14] ++ pkh ++ ByteArray.mk #[0x88, 0xac])
+
+/-- Exact `computeStateOutput(codePart, stateBytes, newAmount)` matching
+`Stack.Lower.lowerComputeStateOutputOps`. -/
+def computeStateOutputChecked (codePart stateBytes : ByteArray) (newAmount : Int) :
+    EvalResult ByteArray := do
+  let amt8 ← match num2binEncode? newAmount 8 with
+    | some b => .ok b
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+  let script := codePart ++ ByteArray.mk #[0x6a] ++ stateBytes
+  let vi ← encodeVarIntChecked script.size
+  .ok (amt8 ++ vi ++ script)
+
+/-- Exact `add_raw_output` / `add_data_output` output serialization matching
+`Stack.Lower.lowerAddRawOutputOpsLive`. -/
+def buildRawOutputChecked (satoshis : Int) (scriptBytes : ByteArray) :
+    EvalResult ByteArray := do
+  let vi ← encodeVarIntChecked scriptBytes.size
+  let amt8 ← match num2binEncode? satoshis 8 with
+    | some b => .ok b
+    | none => .error (.typeError "OP_NUM2BIN: overflow")
+  .ok (amt8 ++ vi ++ scriptBytes)
+
+/-! ## Stateful Program-Aware Evaluator (`evalValuePS` / `evalBindingsPS`) -/
+
+/-- Stateful builtin call dispatch: handles BIP-143 preimage extractors,
+`computeStateOutput` (with live `codePart`), and `buildChangeOutput` (with
+checked `num2binEncode?`), falling through to `ANF.Eval.callBuiltin?`. -/
+def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Value) :
+    EvalResult (Option Value) :=
+  if func.startsWith "extract" then
+    evalExtractor? func args
+  else
+    match func with
+    | "computeStateOutput" =>
+        match args with
+        | [_preV, stateV, amtV] =>
+            match valueAsBytesNum? stateV, valueAsNum? amtV with
+            | some stateBytes, some amt => do
+                let out ← computeStateOutputChecked codePart stateBytes amt
+                .ok (some (.vBytes out))
+            | _, _ => .ok none
+        | _ => .ok none
+    | "buildChangeOutput" =>
+        match args with
+        | [pkhV, amtV] =>
+            match valueAsBytesNum? pkhV, valueAsNum? amtV with
+            | some pkh, some amt => do
+                let out ← buildChangeOutputChecked pkh amt
+                .ok (some (.vBytes out))
+            | _, _ => .ok none
+        | _ => .ok none
+    | _ => callBuiltin? func args
+
+mutual
+
+/-- Stateful program-aware ANF value evaluator. Matches `evalValueP` on all
+stateless constructs and provides consensus-faithful semantics for
+`check_preimage` (+ R-010 `_codePart` authentication), `deserialize_state`,
+`update_prop`, `get_state_script`, `add_output`, `add_raw_output`,
+`add_data_output`, `computeStateOutput`, `buildChangeOutput`, and all 13
+BIP-143 preimage extractors. -/
+def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteArray)
+    (methods : List ANFMethod) (s : State) : ANFValue → EvalResult (Value × State)
+  | .loadParam name =>
+      match s.lookupParam name with
+      | some v => .ok (v, s)
+      | none   => .error (.unboundName name)
+  | .loadProp name =>
+      match s.lookupProp name with
+      | some v => .ok (v, s)
+      | none   => .error (.unboundProperty name)
+  | .loadConst (.int i)      => .ok (.vBigint i, s)
+  | .loadConst (.bool b)     => .ok (.vBool b, s)
+  | .loadConst (.bytes b)    => .ok (.vBytes b, s)
+  | .loadConst (.refAlias n) => do
+      let v ← lookupRef s n
+      return (v, s)
+  | .loadConst .thisRef       => .ok (.vThis, s)
+  | .binOp op l r rt => do
+      let lv ← lookupRef s l
+      let rv ← lookupRef s r
+      let v ← evalBinOp op lv rv rt
+      return (v, s)
+  | .unaryOp op operand rt => do
+      let ov ← lookupRef s operand
+      let v ← evalUnaryOp op ov rt
+      return (v, s)
+  | .call func args => do
+      let argVals ← args.mapM (lookupRef s)
+      match ← callBuiltinStateful? codePart func argVals with
+      | some v => return (v, s)
+      | none   => .error (.unsupported s!"call {func}")
+  | .methodCall obj method args =>
+      evalMethodCall methods s obj method args
+  | .ifVal cond thn els _ => do
+      let cv ← lookupRef s cond
+      match cv with
+      | .vBool true =>
+          let s' ← evalBindingsPS props usesCodePart codePart methods s thn
+          match thn.getLast? with
+          | some b =>
+              match s'.lookupBinding b.name with
+              | some v => return (v, s')
+              | none   => .ok (.vBool true, s')
+          | none => .ok (.vBool true, s')
+      | .vBool false =>
+          let s' ← evalBindingsPS props usesCodePart codePart methods s els
+          match els.getLast? with
+          | some b =>
+              match s'.lookupBinding b.name with
+              | some v => return (v, s')
+              | none   => .ok (.vBool false, s')
+          | none => .ok (.vBool false, s')
+      | _ => .error (.typeError "if condition must be bool")
+  | .loop count body iterVar _ _ => do
+      let s' ← runLoopPS props usesCodePart codePart methods iterVar body 0 count s
+      return (.vBool true, s')
+  | .assert ref => do
+      let v ← lookupRef s ref
+      match v with
+      | .vBool true  => return (.vBool true, s)
+      | .vBool false => .error .assertFailed
+      | _            => .error (.typeError "assert expects boolean")
+  | .updateProp name ref => do
+      let v ← lookupRef s ref
+      return (v, s.setProp name v)
+  | .getStateScript => do
+      let stateBytes ← serializeStatePropsChecked props s
+      .ok (.vBytes stateBytes, s)
+  | .checkPreimage preimage _ _ => do
+      let pv ← lookupRef s preimage
+      match pv.asBytes? with
+      | some bytes =>
+          if !(Crypto.checkPreimage bytes) then
+            .ok (.vBool false, s)
+          else if usesCodePart then do
+            authCodePartChecked props bytes codePart
+            .ok (.vBool (decide (bytes.size > 0)), s)
+          else
+            .ok (.vBool (decide (bytes.size > 0)), s)
+      | none => .error (.typeError "checkPreimage expects bytes")
+  | .deserializeState preimage => do
+      let pv ← lookupRef s preimage
+      match pv.asBytes? with
+      | some bytes =>
+          let decoded ← deserializeFixedStateChecked props bytes
+          let s' := decoded.foldl (fun st (nm, val) => st.setProp nm val) s
+          .ok (.vOpaque ByteArray.empty, s')
+      | none => .error (.typeError "deserializeState expects bytes")
+  | .addOutput sats sv _pre => do
+      let satV ← lookupRef s sats
+      let svs ← sv.mapM (lookupRef s)
+      match valueAsNum? satV with
+      | none => .error (.typeError "addOutput satoshis expects int")
+      | some satI =>
+          let stateProps := props.filter (fun p => !p.readonly)
+          let stateBytes ← serializeAddOutputValsChecked svs stateProps ByteArray.empty
+          let outBytes ← computeStateOutputChecked codePart stateBytes satI
+          let s' := { s with outputs := s.outputs ++ [.state satI svs] }
+          .ok (.vBytes outBytes, s')
+  | .addRawOutput sats sb => do
+      let satV ← lookupRef s sats
+      let scrV ← lookupRef s sb
+      match valueAsNum? satV, valueAsBytesNum? scrV with
+      | some satI, some scrBytes =>
+          let outBytes ← buildRawOutputChecked satI scrBytes
+          let s' := { s with outputs := s.outputs ++ [.rawScript satI scrBytes] }
+          .ok (.vBytes outBytes, s')
+      | _, _ => .error (.typeError "addRawOutput expects int and bytes")
+  | .addDataOutput sats sb => do
+      let satV ← lookupRef s sats
+      let scrV ← lookupRef s sb
+      match valueAsNum? satV, valueAsBytesNum? scrV with
+      | some satI, some scrBytes =>
+          let outBytes ← buildRawOutputChecked satI scrBytes
+          let s' := { s with outputs := s.outputs ++ [.dataOnly satI scrBytes] }
+          .ok (.vBytes outBytes, s')
+      | _, _ => .error (.typeError "addDataOutput expects int and bytes")
+  | .arrayLiteral elems =>
+      evalValueP methods s (.arrayLiteral elems)
+  | .rawScript bytes _inArity _outArity =>
+      .ok (.vBytes bytes, s)
+
+/-- Stateful program-aware counterpart of `evalBindingsP`. -/
+def evalBindingsPS (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteArray)
+    (methods : List ANFMethod) (s : State) : List ANFBinding → EvalResult State
+  | [] => .ok s
+  | .mk name v _ :: rest => do
+      let (val, s') ← evalValuePS props usesCodePart codePart methods s v
+      evalBindingsPS props usesCodePart codePart methods (s'.addBinding name val) rest
+
+/-- Bounded loop runner for `evalBindingsPS`. -/
+def runLoopPS (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteArray)
+    (methods : List ANFMethod) (iterVar : String) (body : List ANFBinding)
+    (idx : Nat) : Nat → State → EvalResult State
+  | 0, s => .ok s
+  | remaining + 1, s => do
+      let sIter := s.addBinding iterVar (.vBigint (Int.ofNat idx))
+      let sNext ← evalBindingsPS props usesCodePart codePart methods sIter body
+      runLoopPS props usesCodePart codePart methods iterVar body (idx + 1) remaining sNext
+
+end
+
+/-! ## Unfolding Lemmas -/
+
+theorem evalBindingsPS_append (props : List ANFProperty) (usesCodePart : Bool)
+    (codePart : ByteArray) (methods : List ANFMethod) :
+    ∀ (xs ys : List ANFBinding) (s : State),
+      evalBindingsPS props usesCodePart codePart methods s (xs ++ ys) =
+      (do let s1 ← evalBindingsPS props usesCodePart codePart methods s xs
+          evalBindingsPS props usesCodePart codePart methods s1 ys)
+  | [], ys, s => by
+      simp only [List.nil_append]
+      rw [evalBindingsPS.eq_1]
+      rfl
+  | ⟨bn, bv, bl⟩ :: rest, ys, s => by
+      simp only [List.cons_append]
+      rw [evalBindingsPS.eq_2, evalBindingsPS.eq_2]
+      cases hV : evalValuePS props usesCodePart codePart methods s bv with
+      | error e => simp [Bind.bind, Except.bind]
+      | ok p =>
+          rcases p with ⟨val, s1⟩
+          simp only [Bind.bind, Except.bind]
+          exact evalBindingsPS_append props usesCodePart codePart methods rest ys (s1.addBinding bn val)
+
+end RunarVerification.ANF.Eval

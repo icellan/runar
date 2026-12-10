@@ -4,6 +4,7 @@ import RunarVerification.ANF.WF
 import RunarVerification.ANF.Typed
 import RunarVerification.ANF.TypeCheck
 import RunarVerification.ANF.Eval
+import RunarVerification.ANF.Eval.Stateful
 import RunarVerification.Crypto.Secp256k1
 import RunarVerification.Crypto.NistEC
 import RunarVerification.Crypto.WotsPlusSpec
@@ -64,6 +65,12 @@ import RunarVerification.Stack.AgreesLoopAccept
 import RunarVerification.Stack.AgreesLoopCountGeneric
 import RunarVerification.Stack.AgreesLoopWholeMethod
 import RunarVerification.OmnibusLoop
+import RunarVerification.Stack.CompSim.StatefulEmit
+import RunarVerification.Stack.CompSim.StatefulCore
+import RunarVerification.Stack.CompSim.StatefulOutputs
+import RunarVerification.Stack.CompSim.StatefulSim
+import RunarVerification.Stack.CompSim.StatefulBody
+import RunarVerification.Stack.CompSim.StatefulEndToEnd
 import RunarVerification.Stack.CompSim.EndToEnd
 import RunarVerification.AxiomAuditCmd
 
