@@ -439,8 +439,8 @@ private theorem opcodeSigTable_all_sound :
     rcases v0 with _ | _ | b | _ | _ <;> try exact False.elim hMatch.1
     rcases v1 with _ | _ | a | _ | _ <;> try exact False.elim hMatch.2.1
     refine ⟨trivial, trivial, fun s' h => ?_⟩
-    unfold stepNonIf runOpcode liftBytesBinChecked bitwiseBytes at h
-    simp only [popN, StackState.pop?, asBytes?, StackState.push] at h
+    unfold stepNonIf runOpcode liftBytesNumBinChecked bitwiseBytes at h
+    simp only [popN, StackState.pop?, asBytesNum?, asBytes?, StackState.push] at h
     cases hz : Stack.zipBytesWith? (· &&& ·) a b with
     | none => rw [hz] at h; cases h
     | some out => rw [hz] at h; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
@@ -452,8 +452,8 @@ private theorem opcodeSigTable_all_sound :
     rcases v0 with _ | _ | b | _ | _ <;> try exact False.elim hMatch.1
     rcases v1 with _ | _ | a | _ | _ <;> try exact False.elim hMatch.2.1
     refine ⟨trivial, trivial, fun s' h => ?_⟩
-    unfold stepNonIf runOpcode liftBytesBinChecked bitwiseBytes at h
-    simp only [popN, StackState.pop?, asBytes?, StackState.push] at h
+    unfold stepNonIf runOpcode liftBytesNumBinChecked bitwiseBytes at h
+    simp only [popN, StackState.pop?, asBytesNum?, asBytes?, StackState.push] at h
     cases hz : Stack.zipBytesWith? (· ||| ·) a b with
     | none => rw [hz] at h; cases h
     | some out => rw [hz] at h; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
@@ -465,8 +465,8 @@ private theorem opcodeSigTable_all_sound :
     rcases v0 with _ | _ | b | _ | _ <;> try exact False.elim hMatch.1
     rcases v1 with _ | _ | a | _ | _ <;> try exact False.elim hMatch.2.1
     refine ⟨trivial, trivial, fun s' h => ?_⟩
-    unfold stepNonIf runOpcode liftBytesBinChecked bitwiseBytes at h
-    simp only [popN, StackState.pop?, asBytes?, StackState.push] at h
+    unfold stepNonIf runOpcode liftBytesNumBinChecked bitwiseBytes at h
+    simp only [popN, StackState.pop?, asBytesNum?, asBytes?, StackState.push] at h
     cases hz : Stack.zipBytesWith? (· ^^^ ·) a b with
     | none => rw [hz] at h; cases h
     | some out => rw [hz] at h; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
@@ -771,6 +771,18 @@ def checkStackOpTypeAlt (op : StackOp) (st : List ValType × List ValType) :
 
 def checkStackTypesAlt : List StackOp → List ValType × List ValType → Option (List ValType × List ValType)
   | [], st => some st
+  | .push (.bigint d) :: .opcode "OP_ROLL" :: rest, st =>
+      if 0 ≤ d then
+        match st.1[d.toNat]? with
+        | some t => checkStackTypesAlt rest (t :: st.1.eraseIdx d.toNat, st.2)
+        | none => none
+      else none
+  | .push (.bigint d) :: .opcode "OP_PICK" :: rest, st =>
+      if 0 ≤ d then
+        match st.1[d.toNat]? with
+        | some t => checkStackTypesAlt rest (t :: st.1, st.2)
+        | none => none
+      else none
   | op :: rest, st =>
       match checkStackOpTypeAlt op st with
       | some st' => checkStackTypesAlt rest st'
@@ -831,26 +843,126 @@ theorem checkStackOpTypeAlt_sound (op : StackOp) (st st' : List ValType × List 
             let ⟨hStk, hAltEq⟩ := h5 s' h
             ⟨hStk, hAltEq ▸ hMatch.2⟩⟩
 
+theorem stepNonIf_push_roll_matches (d : Int) (h0 : 0 ≤ d)
+    (st : List ValType × List ValType) (t : ValType) (s : StackState)
+    (hMatch : StackMatchesTypes s.stack st.1 ∧ StackMatchesTypes s.altstack st.2)
+    (hGet : st.1[d.toNat]? = some t) :
+    ∀ s1, stepNonIf (.push (.bigint d)) s = .ok s1 →
+      ∀ s2, stepNonIf (.opcode "OP_ROLL") s1 = .ok s2 →
+        StackMatchesTypes s2.stack (t :: st.1.eraseIdx d.toNat) ∧ StackMatchesTypes s2.altstack st.2 := by
+  intro s1 hS1 s2 hS2
+  simp only [stepNonIf, Except.ok.injEq] at hS1; subst hS1
+  have hNotLt : ¬(d < 0) := by omega
+  have hRollEq : stepNonIf (.opcode "OP_ROLL") (s.push (.vBigint d)) = applyRoll s d.toNat := by
+    cases s; simp [stepNonIf, runOpcode, StackState.push, StackState.pop?, asNonNegativeNat?, asInt?, hNotLt]
+  rw [hRollEq] at hS2
+  have hChkRoll : checkStackOpType (.roll d.toNat) st.1 = some (t :: st.1.eraseIdx d.toNat) := by
+    simp [checkStackOpType, hGet]
+  have hStepRoll : stepNonIf (.roll d.toNat) s = .ok s2 := hS2
+  have ⟨hStk, hAltEq⟩ := (checkStackOpType_sound_full (.roll d.toNat) st.1 _ s hMatch.1 hChkRoll).2.2.2.2 s2 hStepRoll
+  exact ⟨hStk, hAltEq ▸ hMatch.2⟩
+
+theorem stepNonIf_push_pick_matches (d : Int) (h0 : 0 ≤ d)
+    (st : List ValType × List ValType) (t : ValType) (s : StackState)
+    (hMatch : StackMatchesTypes s.stack st.1 ∧ StackMatchesTypes s.altstack st.2)
+    (hGet : st.1[d.toNat]? = some t) :
+    ∀ s1, stepNonIf (.push (.bigint d)) s = .ok s1 →
+      ∀ s2, stepNonIf (.opcode "OP_PICK") s1 = .ok s2 →
+        StackMatchesTypes s2.stack (t :: st.1) ∧ StackMatchesTypes s2.altstack st.2 := by
+  intro s1 hS1 s2 hS2
+  simp only [stepNonIf, Except.ok.injEq] at hS1; subst hS1
+  have hNotLt : ¬(d < 0) := by omega
+  have hPickEq : stepNonIf (.opcode "OP_PICK") (s.push (.vBigint d)) = applyPick s d.toNat := by
+    cases s; simp [stepNonIf, runOpcode, StackState.push, StackState.pop?, asNonNegativeNat?, asInt?, hNotLt]
+  rw [hPickEq] at hS2
+  have hChkPick : checkStackOpType (.pick d.toNat) st.1 = some (t :: st.1) := by
+    simp [checkStackOpType, hGet]
+  have hStepPick : stepNonIf (.pick d.toNat) s = .ok s2 := hS2
+  have ⟨hStk, hAltEq⟩ := (checkStackOpType_sound_full (.pick d.toNat) st.1 _ s hMatch.1 hChkPick).2.2.2.2 s2 hStepPick
+  exact ⟨hStk, hAltEq ▸ hMatch.2⟩
+
 theorem checkStackTypesAlt_sound :
     ∀ (ops : List StackOp) (st st' : List ValType × List ValType) (s : StackState),
       (StackMatchesTypes s.stack st.1 ∧ StackMatchesTypes s.altstack st.2) →
       checkStackTypesAlt ops st = some st' →
-      wellTypedRun ops s ∧ equalVerifyFuse_eitherStrict ops s ∧ rollPickDepthOK ops s
-  | [], _, _, s, _, _ =>
-      ⟨wellTypedRun_nil s, equalVerifyFuse_eitherStrict_nil s, rollPickDepthOK_nil s⟩
-  | op :: rest, st, st', s, hMatch, hChk => by
-      unfold checkStackTypesAlt at hChk
-      cases h1 : checkStackOpTypeAlt op st with
-      | none => simp [h1] at hChk
-      | some st1 =>
-          simp only [h1] at hChk
-          obtain ⟨hPre, hEq, hRP, hRot, hStep⟩ := checkStackOpTypeAlt_sound op st st1 s hMatch h1
-          have hTail : ∀ s', stepNonIf op s = .ok s' →
-              wellTypedRun rest s' ∧ equalVerifyFuse_eitherStrict rest s' ∧ rollPickDepthOK rest s' :=
-            fun s' hOk => checkStackTypesAlt_sound rest st1 st' s' (hStep s' hOk) hChk
-          exact ⟨⟨hPre, fun s' h => (hTail s' h).1⟩,
-                 ⟨hEq, fun s' h => (hTail s' h).2.1⟩,
-                 ⟨hRP, hRot, fun s' h => (hTail s' h).2.2⟩⟩
+      wellTypedRun ops s ∧ equalVerifyFuse_eitherStrict ops s ∧ rollPickDepthOK ops s := by
+  intro ops
+  have hInd : ∀ n, ∀ ops, ops.length ≤ n → ∀ st st' s,
+      (StackMatchesTypes s.stack st.1 ∧ StackMatchesTypes s.altstack st.2) →
+      checkStackTypesAlt ops st = some st' →
+      wellTypedRun ops s ∧ equalVerifyFuse_eitherStrict ops s ∧ rollPickDepthOK ops s := by
+    intro n
+    induction n with
+    | zero =>
+        intro ops hLen st st' s _ _
+        cases ops with
+        | nil => exact ⟨wellTypedRun_nil s, equalVerifyFuse_eitherStrict_nil s, rollPickDepthOK_nil s⟩
+        | cons _ _ => simp at hLen
+    | succ k ih =>
+        intro ops hLen st st' s hMatch hChk
+        cases ops with
+        | nil => exact ⟨wellTypedRun_nil s, equalVerifyFuse_eitherStrict_nil s, rollPickDepthOK_nil s⟩
+        | cons op rest =>
+            by_cases hRoll : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_ROLL" :: rest2
+            · rcases hRoll with ⟨d, rest2, rfl, rfl⟩
+              rw [checkStackTypesAlt.eq_2] at hChk
+              by_cases h0 : 0 ≤ d
+              · rw [if_pos h0] at hChk
+                cases hGet : st.1[d.toNat]? with
+                | none => rw [hGet] at hChk; cases hChk
+                | some t =>
+                    rw [hGet] at hChk
+                    have hLen2 : rest2.length ≤ k := by simp at hLen; omega
+                    have hTail : ∀ s1, stepNonIf (.push (.bigint d)) s = .ok s1 →
+                        ∀ s2, stepNonIf (.opcode "OP_ROLL") s1 = .ok s2 →
+                          wellTypedRun rest2 s2 ∧ equalVerifyFuse_eitherStrict rest2 s2 ∧ rollPickDepthOK rest2 s2 :=
+                      fun s1 hS1 s2 hS2 =>
+                        ih rest2 hLen2 (t :: st.1.eraseIdx d.toNat, st.2) st' s2
+                          (stepNonIf_push_roll_matches d h0 st t s hMatch hGet s1 hS1 s2 hS2) hChk
+                    exact ⟨⟨trivial, fun s1 hS1 => ⟨trivial, fun s2 hS2 => (hTail s1 hS1 s2 hS2).1⟩⟩,
+                           ⟨trivial, fun s1 hS1 => ⟨trivial, fun s2 hS2 => (hTail s1 hS1 s2 hS2).2.1⟩⟩,
+                           ⟨fun _ h => (by rcases h with h | h <;> cases h), fun h => (by cases h),
+                            fun s1 hS1 => ⟨fun _ h => (by rcases h with h | h <;> cases h), fun h => (by cases h),
+                            fun s2 hS2 => (hTail s1 hS1 s2 hS2).2.2⟩⟩⟩
+              · rw [if_neg h0] at hChk; cases hChk
+            · by_cases hPick : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_PICK" :: rest2
+              · rcases hPick with ⟨d, rest2, rfl, rfl⟩
+                rw [checkStackTypesAlt.eq_3] at hChk
+                by_cases h0 : 0 ≤ d
+                · rw [if_pos h0] at hChk
+                  cases hGet : st.1[d.toNat]? with
+                  | none => rw [hGet] at hChk; cases hChk
+                  | some t =>
+                      rw [hGet] at hChk
+                      have hLen2 : rest2.length ≤ k := by simp at hLen; omega
+                      have hTail : ∀ s1, stepNonIf (.push (.bigint d)) s = .ok s1 →
+                          ∀ s2, stepNonIf (.opcode "OP_PICK") s1 = .ok s2 →
+                            wellTypedRun rest2 s2 ∧ equalVerifyFuse_eitherStrict rest2 s2 ∧ rollPickDepthOK rest2 s2 :=
+                        fun s1 hS1 s2 hS2 =>
+                          ih rest2 hLen2 (t :: st.1, st.2) st' s2
+                            (stepNonIf_push_pick_matches d h0 st t s hMatch hGet s1 hS1 s2 hS2) hChk
+                      exact ⟨⟨trivial, fun s1 hS1 => ⟨trivial, fun s2 hS2 => (hTail s1 hS1 s2 hS2).1⟩⟩,
+                             ⟨trivial, fun s1 hS1 => ⟨trivial, fun s2 hS2 => (hTail s1 hS1 s2 hS2).2.1⟩⟩,
+                             ⟨fun _ h => (by rcases h with h | h <;> cases h), fun h => (by cases h),
+                              fun s1 hS1 => ⟨fun _ h => (by rcases h with h | h <;> cases h), fun h => (by cases h),
+                              fun s2 hS2 => (hTail s1 hS1 s2 hS2).2.2⟩⟩⟩
+                · rw [if_neg h0] at hChk; cases hChk
+              · rw [checkStackTypesAlt.eq_4 st op rest
+                      (fun d r h1 h2 => hRoll ⟨d, r, h1, h2⟩)
+                      (fun d r h1 h2 => hPick ⟨d, r, h1, h2⟩)] at hChk
+                cases h1 : checkStackOpTypeAlt op st with
+                | none => rw [h1] at hChk; cases hChk
+                | some st1 =>
+                    rw [h1] at hChk
+                    have hLen1 : rest.length ≤ k := by simp at hLen; omega
+                    obtain ⟨hPre, hEq, hRP, hRot, hStep⟩ := checkStackOpTypeAlt_sound op st st1 s hMatch h1
+                    have hTail : ∀ s', stepNonIf op s = .ok s' →
+                        wellTypedRun rest s' ∧ equalVerifyFuse_eitherStrict rest s' ∧ rollPickDepthOK rest s' :=
+                      fun s' hOk => ih rest hLen1 st1 st' s' (hStep s' hOk) hChk
+                    exact ⟨⟨hPre, fun s' h => (hTail s' h).1⟩,
+                           ⟨hEq, fun s' h => (hTail s' h).2.1⟩,
+                           ⟨hRP, hRot, fun s' h => (hTail s' h).2.2⟩⟩
+  exact hInd ops.length ops (Nat.le_refl _)
 
 /-! ## Sequence-Level Soundness (`checkStackTypes_sound`) -/
 

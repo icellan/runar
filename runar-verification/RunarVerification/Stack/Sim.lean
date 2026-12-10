@@ -722,7 +722,7 @@ theorem runOpcode_SIZE_def (s : StackState) :
            | none => .error (.typeError "OP_SIZE: not bytes")) := rfl
 
 theorem runOpcode_INVERT_def (s : StackState) :
-    runOpcode "OP_INVERT" s = liftBytesUnary s (fun b => .vBytes (invertBytes b)) := rfl
+    runOpcode "OP_INVERT" s = liftBytesNumUnary s (fun b => .vBytes (invertBytes b)) := rfl
 
 theorem runOpcode_BIN2NUM_def (s : StackState) :
     runOpcode "OP_BIN2NUM" s =
@@ -755,13 +755,13 @@ theorem runOpcode_NUM2BIN_def (s : StackState) :
            | _ => .error (.unsupported "OP_NUM2BIN popN bug")) := rfl
 
 theorem runOpcode_AND_def (s : StackState) :
-    runOpcode "OP_AND" s = liftBytesBinChecked s (bitwiseBytes "OP_AND" (· &&& ·)) := rfl
+    runOpcode "OP_AND" s = liftBytesNumBinChecked s (bitwiseBytes "OP_AND" (· &&& ·)) := rfl
 
 theorem runOpcode_OR_def (s : StackState) :
-    runOpcode "OP_OR" s = liftBytesBinChecked s (bitwiseBytes "OP_OR" (· ||| ·)) := rfl
+    runOpcode "OP_OR" s = liftBytesNumBinChecked s (bitwiseBytes "OP_OR" (· ||| ·)) := rfl
 
 theorem runOpcode_XOR_def (s : StackState) :
-    runOpcode "OP_XOR" s = liftBytesBinChecked s (bitwiseBytes "OP_XOR" (· ^^^ ·)) := rfl
+    runOpcode "OP_XOR" s = liftBytesNumBinChecked s (bitwiseBytes "OP_XOR" (· ^^^ ·)) := rfl
 
 /-! #### Helper: `popN s 2` on a 2+ stack -/
 
@@ -1078,9 +1078,9 @@ theorem runOpcode_INVERT_bytes
     runOpcode "OP_INVERT" s =
       .ok ({ s with stack := rest }.push (.vBytes (invertBytes b))) := by
   rw [runOpcode_INVERT_def]
-  unfold liftBytesUnary StackState.pop?
+  unfold liftBytesNumUnary StackState.pop?
   rw [hStk]
-  simp [asBytes?]
+  simp [asBytesNum?, asBytes?]
 
 theorem runOpcode_BIN2NUM_bytes
     (s : StackState) (b : ByteArray) (rest : List Value)
@@ -1117,9 +1117,9 @@ theorem runOpcode_AND_bytesBytes
     (hZip : zipBytesWith? (fun x y => x &&& y) a b = some out) :
     runOpcode "OP_AND" s = .ok ({ s with stack := rest }.push (.vBytes out)) := by
   rw [runOpcode_AND_def]
-  unfold liftBytesBinChecked bitwiseBytes
+  unfold liftBytesNumBinChecked bitwiseBytes
   rw [popN_two_local s _ _ rest hStk]
-  simp [asBytes?, hZip]
+  simp [asBytesNum?, asBytes?, hZip]
 
 theorem runOpcode_OR_bytesBytes
     (s : StackState) (a b out : ByteArray) (rest : List Value)
@@ -1127,9 +1127,9 @@ theorem runOpcode_OR_bytesBytes
     (hZip : zipBytesWith? (fun x y => x ||| y) a b = some out) :
     runOpcode "OP_OR" s = .ok ({ s with stack := rest }.push (.vBytes out)) := by
   rw [runOpcode_OR_def]
-  unfold liftBytesBinChecked bitwiseBytes
+  unfold liftBytesNumBinChecked bitwiseBytes
   rw [popN_two_local s _ _ rest hStk]
-  simp [asBytes?, hZip]
+  simp [asBytesNum?, asBytes?, hZip]
 
 theorem runOpcode_XOR_bytesBytes
     (s : StackState) (a b out : ByteArray) (rest : List Value)
@@ -1137,9 +1137,9 @@ theorem runOpcode_XOR_bytesBytes
     (hZip : zipBytesWith? (fun x y => x ^^^ y) a b = some out) :
     runOpcode "OP_XOR" s = .ok ({ s with stack := rest }.push (.vBytes out)) := by
   rw [runOpcode_XOR_def]
-  unfold liftBytesBinChecked bitwiseBytes
+  unfold liftBytesNumBinChecked bitwiseBytes
   rw [popN_two_local s _ _ rest hStk]
-  simp [asBytes?, hZip]
+  simp [asBytesNum?, asBytes?, hZip]
 
 /-! ### Phase 6 Step 4 tail — End-to-end runOps for unary/binary opcodes
 

@@ -54,9 +54,11 @@ def anfTypeToValType : ANFType → Option ValType
   | .ripemd160  => some .tBytes
   | .addr       => some .tBytes
   | .point      => some .tBytes
-  | .p256Point  => some .tBytes
-  | .p384Point  => some .tBytes
-  | _           => none
+  | .p256Point   => some .tBytes
+  | .p384Point   => some .tBytes
+  | .rabinPubKey => some .tBytes
+  | .rabinSig    => some .tBytes
+  | _            => none
 
 /-- Runtime value produced by a `ConstValue` literal. -/
 def constVal? : ConstValue → Option Value

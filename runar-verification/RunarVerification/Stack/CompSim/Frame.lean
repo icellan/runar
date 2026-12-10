@@ -231,6 +231,41 @@ private theorem liftBytesBinChecked_frame (f : ByteArray → ByteArray → EvalR
               subst hRun
               exact ⟨res :: ts, by simp, rfl⟩
 
+private theorem liftBytesNumUnary_frame (f : ByteArray → Value)
+    (v0 : Value) (ts bot alt : List Value) (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray)
+    (s' : StackState)
+    (hRun : Stack.Eval.liftBytesNumUnary { stack := v0 :: (ts ++ bot), altstack := alt, outputs := o, props := p, preimage := pre } f = .ok s') :
+    ∃ top', top'.length = ts.length + 1 ∧ s'.stack = top' ++ bot := by
+  unfold Stack.Eval.liftBytesNumUnary at hRun
+  simp only [StackState.pop?] at hRun
+  cases h0 : Stack.Eval.asBytesNum? v0 with
+  | none => simp [h0] at hRun
+  | some a =>
+      simp only [h0, Except.ok.injEq] at hRun
+      subst hRun
+      exact ⟨f a :: ts, by simp, rfl⟩
+
+private theorem liftBytesNumBinChecked_frame (f : ByteArray → ByteArray → EvalResult Value)
+    (v1 v0 : Value) (ts bot alt : List Value) (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray)
+    (s' : StackState)
+    (hRun : Stack.Eval.liftBytesNumBinChecked { stack := v1 :: v0 :: (ts ++ bot), altstack := alt, outputs := o, props := p, preimage := pre } f = .ok s') :
+    ∃ top', top'.length = ts.length + 1 ∧ s'.stack = top' ++ bot := by
+  unfold Stack.Eval.liftBytesNumBinChecked at hRun
+  simp only [Stack.Eval.popN, StackState.pop?] at hRun
+  cases h0 : Stack.Eval.asBytesNum? v0 with
+  | none => simp [h0] at hRun
+  | some a =>
+      cases h1 : Stack.Eval.asBytesNum? v1 with
+      | none => simp [h0, h1] at hRun
+      | some b =>
+          simp only [h0, h1] at hRun
+          cases hF : f a b with
+          | error e => simp [hF] at hRun
+          | ok res =>
+              simp only [hF, Except.ok.injEq] at hRun
+              subst hRun
+              exact ⟨res :: ts, by simp, rfl⟩
+
 private theorem runOpcode_frame_01 (code : String) (h01 : isArity01 code = true)
     (top bot alt : List Value) (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray)
     (s' : StackState)
@@ -269,7 +304,7 @@ private theorem runOpcode_frame_11 (code : String) (h11 : isArity11 code = true)
   · exact liftIntUnary_frame _ v0 ts bot alt o p pre s' hRun
   · exact liftIntUnary_frame _ v0 ts bot alt o p pre s' hRun
   · exact liftIntUnary_frame _ v0 ts bot alt o p pre s' hRun
-  · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
   · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
   · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
   · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
@@ -357,9 +392,9 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
   · change Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push _) = .ok s' at hRun
     simp only [Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
   · exact liftBytesBin_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftBytesBinChecked_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftBytesBinChecked_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftBytesBinChecked_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumBinChecked_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumBinChecked_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumBinChecked_frame _ v1 v0 ts bot alt o p pre s' hRun
   · change (match Stack.Eval.asBytes? v0, Stack.Eval.asBytes? v1 with
       | some sb, some pb =>
           Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBool (ANF.Eval.Crypto.checkSig sb pb)))
@@ -410,13 +445,13 @@ private theorem runOpcode_frame_20 (code : String) (h20 : isArity20 code = true)
       | false => cases hb
       | true => simp only [↓reduceIte, Except.ok.injEq] at hb; subst hb; exact ⟨ts, rfl, rfl⟩
     exact hEq _ hRun
-  · change (match Stack.Eval.asInt? v0, Stack.Eval.asInt? v1 with
+  · change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1 with
       | some ai, some bi =>
           if decide (ai = bi) = true then Except.ok ({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState) else Except.error EvalError.assertFailed
       | _, _ => Except.error _) = .ok s' at hRun
-    cases ha : Stack.Eval.asInt? v0 with
+    cases ha : Stack.Eval.asNum? v0 with
     | none => simp [ha] at hRun
-    | some ai => cases hb : Stack.Eval.asInt? v1 with
+    | some ai => cases hb : Stack.Eval.asNum? v1 with
       | none => simp [ha, hb] at hRun
       | some bi =>
           simp only [ha, hb] at hRun
