@@ -451,10 +451,9 @@ fn lateStateSetup(a: std.mem.Allocator, fx: *LateStateFx) !void {
     const utxo = fx.contract.getCurrentUtxo().?;
     const code_sep = (try fx.contract.getCodeSepIndex(0)) orelse return error.NoCodeSeparator;
     const args = [_]types.StateValue{ .{ .bytes = PLACEHOLDER }, .{ .int = 0 } };
-    // Zig's stateful prepareCall does not derive the post-call state from the
-    // ANF (see prepareCallStateful's doc comment): the caller names it.
-    const ns = [_]types.StateValue{.{ .int = 1 }};
-    fx.prepared = try fx.contract.prepareCall("bump", &args, fx.prov.provider(), fx.signer.signer(), .{ .new_state = &ns });
+    // No options.new_state: like every other SDK, prepareCall derives the
+    // post-call state (count 1) from the artifact's ANF.
+    fx.prepared = try fx.contract.prepareCall("bump", &args, fx.prov.provider(), fx.signer.signer(), .{});
     try std.testing.expectEqual(@as(usize, 1), fx.prepared.sig_indices.len);
     try std.testing.expectEqual(@as(usize, 1), fx.prepared.sig_indices[0]);
     const subscript = utxo.script[@as(usize, @intCast(code_sep + 1)) * 2 ..];
@@ -525,4 +524,72 @@ test "late args, stateful: a length change is still refused" {
     );
     try std.testing.expectEqual(before, fx.prov.broadcast_count);
     try std.testing.expectEqual(@as(i64, 0), fx.contract.state[0].int);
+}
+
+test "stateful prepareCall: an explicit new_state still takes priority over the ANF-derived state" {
+    const a = std.testing.allocator;
+    var fx: LateStateFx = undefined;
+    try lateStateSetup(a, &fx);
+    defer fx.deinit(a);
+    // The setup prepared without new_state (ANF-derived count 1). Prepare again
+    // from the same deployed state with an explicit new_state of 7.
+    fx.prepared.deinit(a);
+    const args = [_]types.StateValue{ .{ .bytes = PLACEHOLDER }, .{ .int = 0 } };
+    const ns = [_]types.StateValue{.{ .int = 7 }};
+    fx.prepared = try fx.contract.prepareCall("bump", &args, fx.prov.provider(), fx.signer.signer(), .{ .new_state = &ns });
+    // prepareCall leaves the tracked state alone until finalize; the prepared
+    // continuation must be the count-7 locking script, not the ANF's count 1.
+    const commit = try sha256Hex(a, DATA);
+    const ctor7 = [_]types.StateValue{ .{ .bytes = &commit }, .{ .bytes = fx.pub_key }, .{ .int = 7 } };
+    var c7 = try contract_mod.RunarContract.init(a, &fx.artifact, &ctor7);
+    defer c7.deinit();
+    const want = try c7.getLockingScript();
+    defer a.free(want);
+    try std.testing.expectEqualStrings(want, fx.prepared.new_locking_script);
+}
+
+const LATE_DATA_SRC =
+    \\import { StatefulSmartContract, ByteString } from 'runar-lang';
+    \\class LateData extends StatefulSmartContract {
+    \\  count: bigint;
+    \\  constructor(count: bigint) {
+    \\    super(count);
+    \\    this.count = count;
+    \\  }
+    \\  public bump(payload: ByteString): void {
+    \\    this.addDataOutput(0n, payload);
+    \\    this.count = this.count + 1n;
+    \\  }
+    \\}
+;
+
+test "stateful prepareCall: a method whose ANF emits a data output is refused, not built without it" {
+    const a = std.testing.allocator;
+    var compiled = try late_frontend.compileSource(a, LATE_DATA_SRC, "LateData.runar.ts");
+    defer compiled.deinit(a);
+    var artifact = try types.RunarArtifact.fromJson(a, compiled.artifact_json.?);
+    defer artifact.deinit();
+    try std.testing.expect(artifact.anf_json != null);
+    var prov = provider_mod.MockProvider.init(a, "testnet");
+    defer prov.deinit();
+    var signer = try signer_mod.LocalSigner.fromHex(LATE_STATE_KEY);
+    {
+        const addr = try signer.signer().getAddress(a);
+        defer a.free(addr);
+        const p2pkh = try deploy_mod.buildP2PKHScript(a, addr);
+        defer a.free(p2pkh);
+        try prov.addUtxo(addr, .{ .txid = "44" ** 32, .output_index = 0, .satoshis = 500_000, .script = p2pkh });
+    }
+    const ctor = [_]types.StateValue{.{ .int = 0 }};
+    var contract = try contract_mod.RunarContract.init(a, &artifact, &ctor);
+    defer contract.deinit();
+    const deploy_txid = try contract.deploy(prov.provider(), signer.signer(), .{ .satoshis = 10_000 });
+    a.free(deploy_txid);
+    const args = [_]types.StateValue{.{ .bytes = "6a04deadbeef" }};
+    try std.testing.expectError(
+        contract_mod.ContractError.PrepareCallExtraOutputsUnsupported,
+        contract.prepareCall("bump", &args, prov.provider(), signer.signer(), .{}),
+    );
+    // The refused prepare leaves the tracked state where it was.
+    try std.testing.expectEqual(@as(i64, 0), contract.state[0].int);
 }

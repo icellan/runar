@@ -1335,12 +1335,22 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // @bsv/sdk Spend by finalizecall-late-args.test.ts and
     // wots-plus-wallet.test.ts. Spent, and must be deleted, on the next edit
     // to contract.ts.
+    // 2026-12-10 — one entry, `packages/runar-zig/src/sdk_contract.zig` (PR
+    // #262): stateful prepareCall now derives the post-call state from the ANF
+    // through the same autoComputeState call() uses (its results are pinned
+    // cross-SDK by conformance/anf-interpreter); explicit new_state still wins;
+    // data/raw-output methods are refused. No splicing or framing code changed.
+    // Spent, and must be deleted, on the next edit to sdk_contract.zig.
     const entries = loadExceptions(REPO_ROOT);
-    expect(entries.map((e) => e.path).sort()).toEqual(['packages/runar-sdk/src/contract.ts']);
+    const expiry: Record<string, string> = {
+      'packages/runar-sdk/src/contract.ts': '2027-06-06',
+      'packages/runar-zig/src/sdk_contract.zig': '2027-06-08',
+    };
+    expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expiry).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
     // exception, it is a permanent hole.
     for (const e of entries) {
-      expect(e.expires).toBe('2027-06-06');
+      expect(e.expires).toBe(expiry[e.path]);
       expect(e.reviewer).toBe('gh:icellan');
       expect(e.sha256).toMatch(/^[0-9a-f]{64}$/);
     }

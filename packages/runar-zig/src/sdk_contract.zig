@@ -280,6 +280,11 @@ pub const ContractError = error{
     LateArgLengthMismatch,
     /// finalizeCallWithLateArgs: two entries name the same index.
     LateArgDuplicateIndex,
+    /// A stateful `prepareCall` whose method, per the artifact's ANF, emits
+    /// data outputs or raw outputs. prepareCall cannot yet carry them into the
+    /// prepared tx, and a tx without them fails the covenant's hashOutputs
+    /// check, so it is refused rather than built. Use `call` for such methods.
+    PrepareCallExtraOutputsUnsupported,
 };
 
 /// A `finalizeCallWithLateArgs` late argument: the hex value of user arg
@@ -2411,11 +2416,11 @@ pub const RunarContract = struct {
     /// `finalizeCall` can rebuild the stateful unlock with the same
     /// preimage-equality witness after splicing external Sigs.
     ///
-    /// State auto-compute via the ANF interpreter is intentionally NOT
-    /// run here — for prepare/finalize flows the caller should pass
-    /// `options.new_state` explicitly so the prepared tx commits to a
-    /// known continuation. (The ANF interpreter requires the artifact's
-    /// `anfJson`, which most prepare/finalize callers do not have.)
+    /// The post-call state: an explicit `options.new_state` wins; otherwise,
+    /// as in `call()` and every other SDK's prepareCall, it is derived from the
+    /// artifact's ANF (`anfJson`). Without either the state is left as it is,
+    /// as the other SDKs do. A method whose ANF emits data or raw outputs is
+    /// refused (PrepareCallExtraOutputsUnsupported): prepare cannot carry them.
     fn prepareCallStateful(
         self: *RunarContract,
         method_name: []const u8,
@@ -2588,7 +2593,7 @@ pub const RunarContract = struct {
             }
         }
 
-        // ---- Apply explicit new_state (no ANF auto-compute in prepare) ---
+        // ---- Post-call state: explicit new_state, else derived from the ANF ---
         // The state this call starts from: restored here if prepare fails
         // after applying new_state, otherwise handed to the PreparedCall so
         // finalizeCall can restore it when the broadcast fails.
@@ -2608,6 +2613,34 @@ pub const RunarContract = struct {
                 if (self.state.len > 0) self.allocator.free(self.state);
                 self.state = vals;
             }
+        }
+        // No explicit state: derive it from the ANF, as call() and every other
+        // SDK's prepareCall do. Errors from the interpreter propagate (fail
+        // closed); the errdefer above restores the starting state.
+        const has_explicit_state = if (options) |o| o.new_state != null else false;
+        if (!has_explicit_state and !is_terminal_call and abi_method.hasContinuation() and self.artifact.anf_json != null) {
+            var ordered: std.ArrayListUnmanaged(anf_interp.OrderedOutputEntry) = .empty;
+            defer {
+                for (ordered.items) |out| {
+                    if (out.kind == .raw and out.script.len > 0) self.allocator.free(@constCast(out.script));
+                }
+                ordered.deinit(self.allocator);
+            }
+            const data_outs = try self.autoComputeState(method_name, user_params, resolved_args, &ordered, .{
+                .input_amount = contract_utxo.satoshis,
+                .new_amount = new_satoshis,
+                .locktime = if (options) |o| (o.locktime orelse 0) else 0,
+                .sequence = if (options) |o| o.sequence else null,
+            });
+            defer {
+                for (data_outs) |d| self.allocator.free(d.script);
+                if (data_outs.len > 0) self.allocator.free(data_outs);
+            }
+            var has_raw = false;
+            for (ordered.items) |out| {
+                if (out.kind == .raw) has_raw = true;
+            }
+            if (data_outs.len > 0 or has_raw) return ContractError.PrepareCallExtraOutputsUnsupported;
         }
 
         // Continuation locking script — empty for terminal calls.
@@ -5319,8 +5352,8 @@ test "prepareCall handles stateful contract with Sig param (full OP_PUSH_TX conv
         .script = "005100",
     });
 
-    // Pass new_state explicitly — the prepareCall path does not run the
-    // ANF interpreter (this fixture has no anfJson anyway).
+    // Pass new_state explicitly: this fixture has no anfJson, so prepareCall
+    // cannot derive the post-call state from the ANF.
     const new_state = [_]types.StateValue{.{ .int = 1 }};
     const opts = types.CallOptions{ .new_state = &new_state };
 
