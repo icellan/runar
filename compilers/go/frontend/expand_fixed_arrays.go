@@ -950,6 +950,10 @@ func (ctx *expandContext) tryRewriteReadAsStatements(
 		}
 	}
 
+	// F-0168: only a dispatch compares the index, so the copy is made only
+	// past the length-1 return above.
+	indexRef = ctx.hoistIfNamesTarget(indexRef, target, &prelude, loc)
+
 	fallbackInit := PropertyAccessExpr{Property: meta.slotNames[N-1]}
 
 	// Build `if (idx === 0) target = board__0; else if (idx === 1) ...`
@@ -1252,6 +1256,37 @@ func (ctx *expandContext) hoistIfImpure(
 		SourceLocation: loc,
 	}
 	*prelude = append(*prelude, decl)
+	return Identifier{Name: name}
+}
+
+// hoistIfNamesTarget copies a bare identifier or property index into a fresh
+// `__idx_K` when it names the target of a statement-form read (F-0168). The
+// fallback assignment writes the target before the dispatch compares the
+// index, so `x = this.arr[x]` and `this.st = this.next[this.st]` would compare
+// the overwritten value, and a shadowing `const x = this.arr[x]` the new
+// binding. Mirrors the TS reference.
+func (ctx *expandContext) hoistIfNamesTarget(indexRef Expression, target Expression, prelude *[]Statement, loc SourceLocation) Expression {
+	same := false
+	switch ir := indexRef.(type) {
+	case Identifier:
+		if t, ok := target.(Identifier); ok && t.Name == ir.Name {
+			same = true
+		}
+	case PropertyAccessExpr:
+		if t, ok := target.(PropertyAccessExpr); ok && t.Property == ir.Property {
+			same = true
+		}
+	}
+	if !same {
+		return indexRef
+	}
+	name := ctx.freshIdxName()
+	*prelude = append(*prelude, VariableDeclStmt{
+		Name:           name,
+		Mutable:        false,
+		Init:           indexRef,
+		SourceLocation: loc,
+	})
 	return Identifier{Name: name}
 }
 

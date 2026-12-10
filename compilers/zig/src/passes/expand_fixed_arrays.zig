@@ -1088,7 +1088,10 @@ const Ctx = struct {
         if (meta.slot_is_array) return false;
 
         var prelude: std.ArrayListUnmanaged(Statement) = .empty;
-        const idx_ref = try self.rewriteAndHoistIndex(&prelude, ia.index);
+        const raw_idx = try self.rewriteAndHoistIndex(&prelude, ia.index);
+        // F-0168: only a dispatch (length >= 2) compares the index, so the
+        // copy is made only then; a length-1 read keeps its bare index.
+        const idx_ref = if (meta.length >= 2) try self.hoistIfNamesTarget(&prelude, raw_idx, target) else raw_idx;
 
         try out.appendSlice(self.allocator, prelude.items);
 
@@ -1307,6 +1310,33 @@ const Ctx = struct {
             if (self.synthetic_arrays.contains(pa.property)) return pa.property;
         }
         return null;
+    }
+
+    /// F-0168: copy a bare identifier or property index into a fresh
+    /// `__idx_K` when it names the target of a statement-form read. The
+    /// fallback assignment writes the target before the dispatch compares the
+    /// index, so `x = this.arr[x]` and `this.st = this.next[this.st]` would
+    /// compare the overwritten value, and a shadowing `const x = this.arr[x]`
+    /// the new binding. Mirrors the TS reference.
+    fn hoistIfNamesTarget(
+        self: *Ctx,
+        prelude: *std.ArrayListUnmanaged(Statement),
+        idx_ref: Expression,
+        target: Expression,
+    ) !Expression {
+        const same = switch (idx_ref) {
+            .identifier => |a| target == .identifier and std.mem.eql(u8, a, target.identifier),
+            .property_access => |a| target == .property_access and std.mem.eql(u8, a.property, target.property_access.property),
+            else => false,
+        };
+        if (!same) return idx_ref;
+        const name = try self.freshName("idx");
+        try prelude.append(self.allocator, .{ .const_decl = .{
+            .name = name,
+            .type_info = null,
+            .value = idx_ref,
+        } });
+        return .{ .identifier = name };
     }
 
     fn hoistIfImpure(

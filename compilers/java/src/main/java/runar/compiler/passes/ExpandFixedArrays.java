@@ -980,6 +980,10 @@ public final class ExpandFixedArrays {
                 );
             }
 
+            // F-0168: only a dispatch compares the index, so the copy is made
+            // only past the length-1 return above.
+            indexRef = hoistIfNamesTarget(indexRef, target, prelude, loc);
+
             Expression fallbackInit = new PropertyAccessExpr(meta.slotNames.get(n - 1));
 
             List<Statement> tailElse = null;
@@ -1209,6 +1213,32 @@ public final class ExpandFixedArrays {
                 return lit2.value().negate();
             }
             return null;
+        }
+
+        /**
+         * F-0168: copy a bare identifier or property index into a fresh
+         * {@code __idx_K} when it names the target of a statement-form read.
+         * The fallback assignment writes the target before the dispatch
+         * compares the index, so {@code x = this.arr[x]} and
+         * {@code this.st = this.next[this.st]} would compare the overwritten
+         * value, and a shadowing {@code const x = this.arr[x]} the new
+         * binding. Mirrors the TS reference.
+         */
+        Expression hoistIfNamesTarget(
+            Expression indexRef,
+            Expression target,
+            List<Statement> prelude,
+            SourceLocation loc
+        ) {
+            boolean same =
+                (indexRef instanceof Identifier a && target instanceof Identifier b
+                    && a.name().equals(b.name()))
+                || (indexRef instanceof PropertyAccessExpr p && target instanceof PropertyAccessExpr q
+                    && p.property().equals(q.property()));
+            if (!same) return indexRef;
+            String name = freshIdxName();
+            prelude.add(new VariableDeclStatement(name, null, indexRef, loc));
+            return new Identifier(name);
         }
 
         Expression hoistIfImpure(

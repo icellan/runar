@@ -1216,6 +1216,10 @@ impl<'a> ExpandContext<'a> {
             });
         }
 
+        // F-0168: only a dispatch compares the index, so the copy is made
+        // only past the length-1 return above.
+        let index_ref = self.hoist_if_names_target(index_ref, target, &mut prelude);
+
         let fallback_init = Expression::PropertyAccess {
             property: meta.slot_names[n - 1].clone(),
             source_location: None,
@@ -1489,6 +1493,41 @@ impl<'a> ExpandContext<'a> {
             }
             _ => None,
         }
+    }
+
+    /// F-0168: copy a bare identifier or property index into a fresh
+    /// `__idx_K` when it names the target of a statement-form read. The
+    /// fallback assignment writes the target before the dispatch compares the
+    /// index, so `x = this.arr[x]` and `this.st = this.next[this.st]` would
+    /// compare the overwritten value, and a shadowing `const x = this.arr[x]`
+    /// the new binding. Mirrors the TS reference.
+    fn hoist_if_names_target(
+        &mut self,
+        index_ref: Expression,
+        target: &Expression,
+        prelude: &mut Vec<Statement>,
+    ) -> Expression {
+        let same = match (&index_ref, target) {
+            (Expression::Identifier { name: a, .. }, Expression::Identifier { name: b, .. }) => a == b,
+            (
+                Expression::PropertyAccess { property: a, .. },
+                Expression::PropertyAccess { property: b, .. },
+            ) => a == b,
+            _ => false,
+        };
+        if !same {
+            return index_ref;
+        }
+        let name = self.fresh_idx_name();
+        let loc = self.current_stmt_loc.clone().unwrap_or_else(default_loc);
+        prelude.push(Statement::VariableDecl {
+            name: name.clone(),
+            var_type: None,
+            mutable: false,
+            init: index_ref,
+            source_location: loc,
+        });
+        Expression::Identifier { name, source_location: None }
     }
 
     fn hoist_if_impure(

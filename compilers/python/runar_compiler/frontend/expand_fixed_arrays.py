@@ -875,6 +875,10 @@ class _ExpandContext:
             fallback_init = PropertyAccessExpr(property=meta.slot_names[0])
             return prelude, fallback_init, []
 
+        # F-0168: only a dispatch compares the index, so the copy is made
+        # only past the length-1 return above.
+        index_ref = self._hoist_if_names_target(index_ref, target, prelude, loc)
+
         fallback_init = PropertyAccessExpr(property=meta.slot_names[n - 1])
 
         dispatch: list[Statement] = []
@@ -1099,6 +1103,44 @@ class _ExpandContext:
         ):
             return -index.operand.value
         return None
+
+    def _hoist_if_names_target(
+        self,
+        index_ref: Expression,
+        target: Expression,
+        prelude: list[Statement],
+        loc: SourceLocation,
+    ) -> Expression:
+        """F-0168: copy a bare identifier or property index into a fresh
+        ``__idx_K`` when it names the target of a statement-form read.
+
+        The fallback assignment writes the target before the dispatch compares
+        the index, so ``x = this.arr[x]`` and ``this.st = this.next[this.st]``
+        would compare the overwritten value, and a shadowing
+        ``const x = this.arr[x]`` the new binding. Mirrors the TS reference.
+        """
+        same = (
+            isinstance(index_ref, Identifier)
+            and isinstance(target, Identifier)
+            and index_ref.name == target.name
+        ) or (
+            isinstance(index_ref, PropertyAccessExpr)
+            and isinstance(target, PropertyAccessExpr)
+            and index_ref.property == target.property
+        )
+        if not same:
+            return index_ref
+        name = self.fresh_idx_name()
+        prelude.append(
+            VariableDeclStmt(
+                name=name,
+                type=None,
+                mutable=False,
+                init=index_ref,
+                source_location=loc,
+            )
+        )
+        return Identifier(name=name)
 
     def _hoist_if_impure(
         self,

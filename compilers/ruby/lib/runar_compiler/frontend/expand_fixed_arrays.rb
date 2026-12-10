@@ -882,6 +882,10 @@ module RunarCompiler
           return { prelude: prelude, fallback_init: fallback_init, dispatch: [] }
         end
 
+        # F-0168: only a dispatch compares the index, so the copy is made
+        # only past the length-1 return above.
+        index_ref = hoist_if_names_target(index_ref, target, prelude, loc)
+
         fallback_init = PropertyAccessExpr.new(property: meta.slot_names[n - 1])
 
         dispatch = []
@@ -1095,6 +1099,30 @@ module RunarCompiler
         end
 
         nil
+      end
+
+      # F-0168: copy a bare identifier or property index into a fresh
+      # +__idx_K+ when it names the target of a statement-form read. The
+      # fallback assignment writes the target before the dispatch compares the
+      # index, so +x = this.arr[x]+ and +this.st = this.next[this.st]+ would
+      # compare the overwritten value, and a shadowing +const x = this.arr[x]+
+      # the new binding. Mirrors the TS reference.
+      def hoist_if_names_target(index_ref, target, prelude, loc)
+        same =
+          (index_ref.is_a?(Identifier) && target.is_a?(Identifier) && index_ref.name == target.name) ||
+          (index_ref.is_a?(PropertyAccessExpr) && target.is_a?(PropertyAccessExpr) &&
+            index_ref.property == target.property)
+        return index_ref unless same
+
+        name = fresh_idx_name
+        prelude << VariableDeclStmt.new(
+          name: name,
+          type: nil,
+          mutable: false,
+          init: index_ref,
+          source_location: loc || SourceLocation.new
+        )
+        Identifier.new(name: name)
       end
 
       def hoist_if_impure(expr, prelude, loc, tag)

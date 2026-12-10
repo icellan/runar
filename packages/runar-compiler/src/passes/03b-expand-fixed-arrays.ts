@@ -1106,7 +1106,7 @@ class ExpandContext {
     // Hoist the index if impure — any sub-expressions inside `initExpr.index`
     // are also rewritten (for chained array accesses inside the index).
     const prelude: Statement[] = [];
-    const indexRef = this.rewriteAndHoistIndex(initExpr.index, prelude, loc);
+    const rawIndexRef = this.rewriteAndHoistIndex(initExpr.index, prelude, loc);
 
     const N = meta.slotNames.length;
     if (N < 2) {
@@ -1118,6 +1118,10 @@ class ExpandContext {
       };
       return { prelude, fallbackInit, dispatch: [] };
     }
+
+    // F-0168: only a dispatch compares the index, so the copy is needed
+    // (and made) only past the length-1 return above.
+    const indexRef = this.hoistIfNamesTarget(rawIndexRef, target, prelude, loc);
 
     // Fallback = last slot (matches the ternary's out-of-range branch).
     const fallbackInit: PropertyAccessExpr = {
@@ -1468,6 +1472,31 @@ class ExpandContext {
       return -index.operand.value;
     }
     return null;
+  }
+
+  /**
+   * F-0168: copy a bare identifier or property index into a fresh `__idx_K`
+   * when it names the target of a statement-form read. The fallback
+   * assignment writes the target before the dispatch compares the index, so
+   * `x = this.arr[x]` and `this.st = this.next[this.st]` would compare the
+   * overwritten value, and a shadowing `const x = this.arr[x]` in an inner
+   * block would compare the new binding. Any other index is returned as is.
+   */
+  private hoistIfNamesTarget(
+    indexRef: Expression,
+    target: Expression,
+    prelude: Statement[],
+    loc: SourceLocation | undefined,
+  ): Expression {
+    const same =
+      (indexRef.kind === 'identifier' && target.kind === 'identifier' && indexRef.name === target.name) ||
+      (indexRef.kind === 'property_access' && target.kind === 'property_access' &&
+        indexRef.property === target.property);
+    if (!same) return indexRef;
+    const name = this.freshIdxName();
+    const safeLoc: SourceLocation = loc ?? { file: '<synthetic>', line: 0, column: 0 };
+    prelude.push({ kind: 'variable_decl', name, mutable: false, init: indexRef, sourceLocation: safeLoc });
+    return { kind: 'identifier', name, sourceLocation: safeLoc };
   }
 
   /**
