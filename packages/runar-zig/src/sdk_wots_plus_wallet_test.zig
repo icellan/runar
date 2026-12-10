@@ -358,3 +358,171 @@ test "WOTS+ wallet: a signer returning another sighash type is refused before br
     try std.testing.expectEqual(before, prov.broadcast_count);
     try std.testing.expect(w.contract.getCurrentUtxo() != null);
 }
+
+// ---------------------------------------------------------------------------
+// finalizeCallWithLateArgs on a STATEFUL call
+// ---------------------------------------------------------------------------
+//
+// finalizeCallWithLateArgs builds the stateful unlocking script on its own
+// path (buildStatefulUnlockScript: code part, args, new amount, OP_PUSH_TX
+// preimage, method selector), so the late value must reach it there too.
+// Mirrors the TS describe block "finalizeCall late arguments on a stateful
+// call", with a REAL artifact compiled from the same TS source by the in-repo
+// Zig frontend (as sdk_d25_twin_input_test.zig does).
+//
+// LIMITATION: the Zig tier has no Script VM and MockProvider validation is
+// structural, so nothing here can REJECT the zero placeholder the way the
+// Go / Python / TS MockProviders do by executing sha256(data) == commit (the
+// Rust one cannot run a stateful covenant either: bsv-sdk refuses OP_2MUL). The "without the late value" test therefore proves
+// only that the placeholder is what gets broadcast; the "with" test proves the
+// late value sits in the data slot of the stateful unlocking script and that
+// the state advances to count 1.
+
+const late_frontend = @import("runar_frontend");
+
+const LATE_STATE_SRC =
+    \\import { StatefulSmartContract, assert, checkSig, sha256 } from 'runar-lang';
+    \\import type { ByteString, PubKey, Sig, Sha256 } from 'runar-lang';
+    \\
+    \\class LateState extends StatefulSmartContract {
+    \\  readonly commit: Sha256;
+    \\  readonly owner: PubKey;
+    \\  count: bigint;
+    \\  constructor(commit: Sha256, owner: PubKey, count: bigint) {
+    \\    super(commit, owner, count);
+    \\    this.commit = commit;
+    \\    this.owner = owner;
+    \\    this.count = count;
+    \\  }
+    \\  public bump(data: ByteString, sig: Sig): void {
+    \\    assert(sha256(data) == this.commit);
+    \\    assert(checkSig(sig, this.owner));
+    \\    this.count = this.count + 1n;
+    \\  }
+    \\}
+;
+const LATE_STATE_KEY = "00" ** 31 ++ "07";
+
+const LateStateFx = struct {
+    compiled: late_frontend.CompileResult,
+    artifact: types.RunarArtifact,
+    prov: provider_mod.MockProvider,
+    signer: signer_mod.LocalSigner,
+    pub_key: []u8,
+    contract: contract_mod.RunarContract,
+    prepared: types.PreparedCall,
+    sig: []u8,
+
+    fn deinit(self: *LateStateFx, a: std.mem.Allocator) void {
+        a.free(self.sig);
+        self.prepared.deinit(a);
+        self.contract.deinit();
+        a.free(self.pub_key);
+        self.prov.deinit();
+        self.artifact.deinit();
+        self.compiled.deinit(a);
+    }
+};
+
+/// Deploy LateState(count 0), prepare bump with a zero placeholder for data,
+/// and sign input 0 over the OP_CODESEPARATOR-trimmed subscript with
+/// ALL|FORKID (the signer's default), exactly as the TS reference does.
+fn lateStateSetup(a: std.mem.Allocator, fx: *LateStateFx) !void {
+    fx.compiled = try late_frontend.compileSource(a, LATE_STATE_SRC, "LateState.runar.ts");
+    fx.artifact = try types.RunarArtifact.fromJson(a, fx.compiled.artifact_json.?);
+    // The SDK derives the post-call state from the artifact's ANF.
+    try std.testing.expect(fx.artifact.anf_json != null);
+    fx.prov = provider_mod.MockProvider.init(a, "testnet");
+    fx.signer = try signer_mod.LocalSigner.fromHex(LATE_STATE_KEY);
+    fx.pub_key = try fx.signer.signer().getPublicKey(a);
+    {
+        const addr = try fx.signer.signer().getAddress(a);
+        defer a.free(addr);
+        const p2pkh = try deploy_mod.buildP2PKHScript(a, addr);
+        defer a.free(p2pkh);
+        try fx.prov.addUtxo(addr, .{ .txid = "33" ** 32, .output_index = 0, .satoshis = 500_000, .script = p2pkh });
+    }
+    const commit = try sha256Hex(a, DATA);
+    const ctor = [_]types.StateValue{ .{ .bytes = &commit }, .{ .bytes = fx.pub_key }, .{ .int = 0 } };
+    fx.contract = try contract_mod.RunarContract.init(a, &fx.artifact, &ctor);
+    const deploy_txid = try fx.contract.deploy(fx.prov.provider(), fx.signer.signer(), .{ .satoshis = 10_000 });
+    a.free(deploy_txid);
+
+    const utxo = fx.contract.getCurrentUtxo().?;
+    const code_sep = (try fx.contract.getCodeSepIndex(0)) orelse return error.NoCodeSeparator;
+    const args = [_]types.StateValue{ .{ .bytes = PLACEHOLDER }, .{ .int = 0 } };
+    // Zig's stateful prepareCall does not derive the post-call state from the
+    // ANF (see prepareCallStateful's doc comment): the caller names it.
+    const ns = [_]types.StateValue{.{ .int = 1 }};
+    fx.prepared = try fx.contract.prepareCall("bump", &args, fx.prov.provider(), fx.signer.signer(), .{ .new_state = &ns });
+    try std.testing.expectEqual(@as(usize, 1), fx.prepared.sig_indices.len);
+    try std.testing.expectEqual(@as(usize, 1), fx.prepared.sig_indices[0]);
+    const subscript = utxo.script[@as(usize, @intCast(code_sep + 1)) * 2 ..];
+    fx.sig = try fx.signer.signer().sign(a, fx.prepared.tx_hex, 0, subscript, utxo.satoshis, null);
+}
+
+/// push(data_hex) push(sig) occurs exactly once in the broadcast tx, before
+/// the OP_PUSH_TX preimage push: the value is in the stateful data slot.
+fn expectStatefulArgSlot(a: std.mem.Allocator, fx: *LateStateFx, data_hex: []const u8) !void {
+    const txs = fx.prov.getBroadcastedTxs();
+    const tx = txs[txs.len - 1];
+    const push_data = try state_mod.encodePushData(a, data_hex);
+    defer a.free(push_data);
+    const push_sig = try state_mod.encodePushData(a, fx.sig);
+    defer a.free(push_sig);
+    const args = try std.mem.concat(a, u8, &.{ push_data, push_sig });
+    defer a.free(args);
+    const push_pre = try state_mod.encodePushData(a, fx.prepared.preimage);
+    defer a.free(push_pre);
+    const at = std.mem.indexOf(u8, tx, args) orelse return error.ArgSlotNotFound;
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, tx, args));
+    const pre_at = std.mem.indexOf(u8, tx, push_pre) orelse return error.PreimageNotFound;
+    try std.testing.expect(at < pre_at);
+}
+
+test "late args, stateful: without the late value the placeholder is what is broadcast (nothing here can reject it)" {
+    const a = std.testing.allocator;
+    var fx: LateStateFx = undefined;
+    try lateStateSetup(a, &fx);
+    defer fx.deinit(a);
+    const sigs = [_][]const u8{fx.sig};
+    const txid = try fx.contract.finalizeCall(&fx.prepared, &sigs, fx.prov.provider());
+    defer a.free(txid);
+    try expectStatefulArgSlot(a, &fx, PLACEHOLDER);
+    const txs = fx.prov.getBroadcastedTxs();
+    try std.testing.expect(std.mem.indexOf(u8, txs[txs.len - 1], DATA) == null);
+}
+
+test "late args, stateful: the late value reaches the data slot of the stateful unlocking script, and the state advances" {
+    const a = std.testing.allocator;
+    var fx: LateStateFx = undefined;
+    try lateStateSetup(a, &fx);
+    defer fx.deinit(a);
+    const sigs = [_][]const u8{fx.sig};
+    const late = [_]LateArg{.{ .index = 0, .hex = DATA }};
+    const txid = try fx.contract.finalizeCallWithLateArgs(&fx.prepared, &sigs, &late, fx.prov.provider());
+    defer a.free(txid);
+    try std.testing.expectEqual(@as(usize, 64), txid.len);
+    try expectStatefulArgSlot(a, &fx, DATA);
+    try std.testing.expectEqual(@as(i64, 1), fx.contract.state[0].int);
+    // The continuation output carries the count-1 locking script.
+    const txs = fx.prov.getBroadcastedTxs();
+    try std.testing.expect(std.mem.indexOf(u8, txs[txs.len - 1], fx.prepared.new_locking_script) != null);
+    try std.testing.expectEqualStrings(fx.prepared.new_locking_script, fx.contract.getCurrentUtxo().?.script);
+}
+
+test "late args, stateful: a length change is still refused" {
+    const a = std.testing.allocator;
+    var fx: LateStateFx = undefined;
+    try lateStateSetup(a, &fx);
+    defer fx.deinit(a);
+    const sigs = [_][]const u8{fx.sig};
+    const before = fx.prov.broadcast_count;
+    const bad = [_]LateArg{.{ .index = 0, .hex = DATA ++ "ab" }};
+    try std.testing.expectError(
+        ContractError.LateArgLengthMismatch,
+        fx.contract.finalizeCallWithLateArgs(&fx.prepared, &sigs, &bad, fx.prov.provider()),
+    );
+    try std.testing.expectEqual(before, fx.prov.broadcast_count);
+    try std.testing.expectEqual(@as(i64, 0), fx.contract.state[0].int);
+}

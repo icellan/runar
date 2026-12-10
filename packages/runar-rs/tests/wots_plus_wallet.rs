@@ -286,3 +286,151 @@ fn late_args_refusals_happen_before_anything_is_consumed() {
             .unwrap_or_else(|e| panic!("{}: retry after refusal failed: {}", name, e));
     }
 }
+
+// --- finalize_call_with_late_args on a STATEFUL call ---------------------------
+//
+// Finalize assembles the stateful unlocking script on its own path (stateful
+// prefix, OP_PUSH_TX preimage, method selector), so the late value has to reach
+// that path too. Mirrors the TS describe block "finalizeCall late arguments on
+// a stateful call".
+//
+// LIMITATION: unlike the stateless tests above, these cannot be graded by
+// script execution. The Rust MockProvider's bsv-sdk Spend refuses OP_2MUL
+// (pre-Chronicle policy), which every OP_PUSH_TX covenant emits, so the
+// contract input is counted `unvalidatable` and nothing here can REJECT the
+// zero placeholder (see `validate_broadcast_tx` in src/sdk/provider.rs and
+// docs/audit/upstream-bsv-sdk-op2mul-chronicle.md). The tests pin that bucket,
+// then prove structurally: without the late value the placeholder is what is
+// broadcast; with it, the value sits in the data slot of the stateful
+// unlocking script and the state advances. Execution of the same contract and
+// flow is proven by the TS, Go and Python tiers.
+
+const LATE_STATE_SRC: &str = r#"
+  class LateState extends StatefulSmartContract {
+    readonly commit: Sha256;
+    readonly owner: PubKey;
+    count: bigint;
+    constructor(commit: Sha256, owner: PubKey, count: bigint) {
+      super(commit, owner, count);
+      this.commit = commit;
+      this.owner = owner;
+      this.count = count;
+    }
+    public bump(data: ByteString, sig: Sig): void {
+      assert(sha256(data) == this.commit);
+      assert(checkSig(sig, this.owner));
+      this.count = this.count + 1n;
+    }
+  }
+"#;
+
+const LATE_STATE_KEY: &str = "0000000000000000000000000000000000000000000000000000000000000007";
+
+fn late_state_artifact() -> RunarArtifact {
+    let art = runar_compiler_rust::compile_from_source_str(LATE_STATE_SRC, Some("LateState.runar.ts"))
+        .expect("compile LateState");
+    serde_json::from_str(&serde_json::to_string(&art).unwrap()).unwrap()
+}
+
+/// Deploys LateState(count 0), prepares `bump` with a zero placeholder for
+/// `data`, and signs input 0 by ECDSA-signing `PreparedCall.sighash`
+/// (hash256 of the ALL|FORKID preimage over the OP_CODESEPARATOR-trimmed
+/// subscript) — the documented external-signer path.
+fn late_state_setup(art: &RunarArtifact) -> LateSetup {
+    use k256::ecdsa::signature::hazmat::PrehashSigner;
+    use k256::ecdsa::{Signature, SigningKey};
+
+    let signer = LocalSigner::new(LATE_STATE_KEY).unwrap();
+    let address = signer.get_address().unwrap();
+    let pub_key = signer.get_public_key().unwrap();
+    let mut provider = MockProvider::testnet();
+    provider.add_utxo(
+        &address,
+        Utxo { txid: "33".repeat(32), output_index: 0, satoshis: 500_000, script: build_p2pkh_script(&address) },
+    );
+    let mut contract = RunarContract::new(
+        art.clone(),
+        vec![SdkValue::Bytes(sha256_hex(&late_data())), SdkValue::Bytes(pub_key), SdkValue::Int(0)],
+    );
+    contract.deploy(&mut provider, &signer, &deploy_opts(10_000)).expect("deploy");
+    let prepared = contract
+        .prepare_call("bump", &[SdkValue::Bytes("00".repeat(40)), SdkValue::Auto], &mut provider, &signer, None)
+        .expect("prepare_call");
+    assert_eq!(prepared.sig_indices, vec![1], "sig_indices");
+    let digest = hex_bytes(&prepared.sighash);
+    assert_eq!(digest.len(), 32, "prepared.sighash must be a 32-byte digest");
+    let key = SigningKey::from_slice(&hex_bytes(LATE_STATE_KEY)).unwrap();
+    let (raw, _): (Signature, _) = key.sign_prehash(&digest).expect("sign_prehash");
+    let mut der = raw.normalize_s().to_der().as_bytes().to_vec();
+    der.push(0x41); // ALL | FORKID
+    LateSetup { contract, prepared, sig: to_hex(&der), provider }
+}
+
+fn late_state_count(c: &RunarContract) -> SdkValue {
+    c.state().get("count").cloned().expect("count in state")
+}
+
+/// The broadcast call's report: the P2PKH funding input really executed, the
+/// covenant input is the one bsv-sdk cannot run (OP_2MUL).
+fn assert_covenant_unvalidatable(p: &MockProvider) {
+    let r = p.last_validation_report();
+    assert_eq!(r.total, 2, "{r:?}");
+    assert_eq!(r.validated, 1, "the P2PKH funding input must really execute: {r:?}");
+    assert_eq!(r.unvalidatable, 1, "the covenant input is the one bsv-sdk cannot run (OP_2MUL): {r:?}");
+}
+
+/// push(data_hex) push(sig) occurs exactly once in the broadcast tx, before the
+/// OP_PUSH_TX preimage push: the value is in the stateful data slot.
+fn assert_stateful_arg_slot(s: &LateSetup, data_hex: &str) {
+    use runar_lang::sdk::state::encode_push_data;
+    let tx = s.provider.get_broadcasted_txs().last().cloned().expect("a broadcast");
+    let args = format!("{}{}", encode_push_data(data_hex), encode_push_data(&s.sig));
+    assert_eq!(tx.matches(&args).count(), 1, "push(data) push(sig) not found exactly once");
+    let pre_at = tx.find(&encode_push_data(&s.prepared.preimage)).expect("preimage push");
+    assert!(tx.find(&args).unwrap() < pre_at, "args must precede the preimage push");
+}
+
+#[test]
+fn late_args_stateful_without_the_late_value_the_placeholder_is_broadcast() {
+    let art = late_state_artifact();
+    let mut s = late_state_setup(&art);
+    let sg = sigs(&s);
+    s.contract.finalize_call(&s.prepared, &sg, &mut s.provider).expect("finalize");
+    assert_covenant_unvalidatable(&s.provider);
+    assert_stateful_arg_slot(&s, &"00".repeat(40));
+    assert!(!s.provider.get_broadcasted_txs().last().unwrap().contains(&late_data()));
+}
+
+#[test]
+fn late_args_stateful_the_late_value_reaches_the_data_slot_and_the_state_advances() {
+    let art = late_state_artifact();
+    let mut s = late_state_setup(&art);
+    let sg = sigs(&s);
+    let late = HashMap::from([(0usize, late_data())]);
+    let (txid, _) = s.contract.finalize_call_with_late_args(&s.prepared, &sg, &late, &mut s.provider).expect("finalize");
+    assert_eq!(txid.len(), 64);
+    assert_covenant_unvalidatable(&s.provider);
+    assert_stateful_arg_slot(&s, &late_data());
+    assert_eq!(late_state_count(&s.contract), SdkValue::Int(1));
+    // The tracked continuation is output 0 of the call, and the tx carries it.
+    let utxo = s.contract.get_utxo().cloned().expect("continuation utxo");
+    assert_eq!((utxo.txid.as_str(), utxo.output_index), (txid.as_str(), 0));
+    assert!(s.provider.get_broadcasted_txs().last().unwrap().contains(&utxo.script));
+}
+
+#[test]
+fn late_args_stateful_still_refuses_a_length_change() {
+    let art = late_state_artifact();
+    let mut s = late_state_setup(&art);
+    let sg = sigs(&s);
+    let before = s.provider.last_validation_report().total;
+    let late = HashMap::from([(0usize, late_data() + "ab")]);
+    let e = s
+        .contract
+        .finalize_call_with_late_args(&s.prepared, &sg, &late, &mut s.provider)
+        .err()
+        .expect("a length change was accepted");
+    assert!(e.contains("same byte length"), "got {}", e);
+    assert_eq!(s.provider.last_validation_report().total, before, "reached broadcast");
+    assert_eq!(late_state_count(&s.contract), SdkValue::Int(0));
+}
