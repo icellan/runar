@@ -4537,9 +4537,9 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
                   , StackOp.swap ]
                   none ]
             let body : List StackOp :=
-              [StackOp.push (.bigint 0), StackOp.swap]
+              [StackOp.push (.bytes ByteArray.empty), StackOp.swap]
                 ++ (List.range 520).flatMap (fun _ => iter)
-                ++ [StackOp.push (.bigint 0), StackOp.opcode "OP_EQUALVERIFY"]
+                ++ [StackOp.push (.bytes ByteArray.empty), StackOp.opcode "OP_EQUALVERIFY"]
             (load ++ body, smFinal, localBindings)
         | _ =>
             ([.opcode "OP_RUNAR_REVERSEBYTES_ARITY"], sm.push bindingName, localBindings)

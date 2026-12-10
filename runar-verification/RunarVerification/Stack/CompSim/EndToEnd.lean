@@ -3,8 +3,10 @@ import RunarVerification.Stack.CompSim.Step
 import RunarVerification.Stack.CompSim.PeepholeType
 import RunarVerification.Stack.CompSim.EmitParse
 import RunarVerification.Stack.CompSim.ControlFlow
+import RunarVerification.Stack.CompSim.MethodExt
 import RunarVerification.Stack.CompSim.PeepholeIf
 import RunarVerification.Stack.CompSim.EmitParseExt
+import RunarVerification.Stack.CompSim.Dispatch
 import RunarVerification.Stack.CompSim.WotsHook
 import RunarVerification.Pipeline.Defs
 import RunarVerification.Pipeline.Foundation
@@ -182,9 +184,11 @@ def canonicalConstForType : ANFType → Option ConstValue
   | .pubKey     => some (.bytes (ByteArray.mk (Array.replicate 33 0x02)))
   | .sig        => some (.bytes (ByteArray.mk (Array.replicate 71 0x30)))
   | .point      => some (.bytes (ByteArray.mk (Array.replicate 64 0x44)))
-  | .p256Point  => some (.bytes (ByteArray.mk (Array.replicate 64 0x44)))
-  | .p384Point  => some (.bytes (ByteArray.mk (Array.replicate 96 0x55)))
-  | _           => none
+  | .p256Point   => some (.bytes (ByteArray.mk (Array.replicate 64 0x44)))
+  | .p384Point   => some (.bytes (ByteArray.mk (Array.replicate 96 0x55)))
+  | .rabinPubKey => some (.bytes (ByteArray.mk (Array.replicate 128 0x55)))
+  | .rabinSig    => some (.bytes (ByteArray.mk (Array.replicate 128 0x33)))
+  | _            => none
 
 /-- Populate every unbound constructor property (`initialValue = none`) with a
 well-typed canonical value of its declared `ANFType`. -/
@@ -430,13 +434,13 @@ private theorem topTruthy_eq_of_canonStateRel {tags altTags : List CanonTag} {sP
                     · simp [Stack.Eval.asBool?, ByteArray.size_empty]
               simp only [Stack.Eval.topTruthy_cons, hBool]
 
-/-- **Decidable Wave 1b static verification gate (control flow + private method
-inlining + pure builtins).**
+/-- **Decidable Wave 1b + 2a static verification gate (control flow + private method
+inlining + pure builtins + `arrayLiteral`/`checkMultiSig`/`merkleRoot*`).**
 
 Returns `true` when `p` is a well-formed single-public-method program whose
-lowering (`checkCFMethod`), 4-phase nested-`OP_IF` peephole pass
+lowering (`checkExtMethod`), 4-phase nested-`OP_IF` altstack-aware peephole pass
 (`peepholeIfTypesOK` or no-op), and extended byte emission/canonical-parse
-round-trip (`compEmittableOpsExt` + `checkCanonOps`) all satisfy the
+round-trip (`compEmittableOpsExt` + `checkCanonMethod`) all satisfy the
 compositional soundness preconditions. -/
 def compSimCFVerifiedB (p : ANFProgram) : Bool :=
   if !(WF.programIsWF p) then false else
@@ -444,7 +448,7 @@ def compSimCFVerifiedB (p : ANFProgram) : Bool :=
   | [m] =>
       if m.name == "constructor" then false
       else if !(distinctNames (m.params.map (·.name))) then false
-      else if !(checkCFMethod p.methods p.properties m) then false
+      else if !(checkExtMethod p.methods p.properties m) then false
       else
         match initialParamTypes? m.params with
         | none => false
@@ -452,13 +456,14 @@ def compSimCFVerifiedB (p : ANFProgram) : Bool :=
             let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
             let ts0 := (Γ0.map Prod.snd).reverse
             let finalOps := Pipeline.peepholeMethodOps loweredOps
+            let foldedOps := foldPushRollPick finalOps
             let peepOK := stackOpsEq finalOps loweredOps || peepholeIfTypesOK loweredOps ts0
-            let canonOK := (checkCanonOps finalOps (List.replicate m.params.length .exact) []).isSome
-            peepOK && compEmittableOpsExt finalOps && canonOK
+            let canonOK := checkCanonMethod foldedOps m.params.length
+            peepOK && compEmittableOpsExt foldedOps && canonOK
   | _ => false
 
-/-- **Headline Wave 1b End-to-End Compiler Soundness Theorem (Control Flow +
-Private Method Inlining + Pure Builtins).**
+/-- **Headline Wave 1b + 2a End-to-End Compiler Soundness Theorem (Control Flow +
+Private Method Inlining + Pure Builtins + `checkMultiSig` + `merkleRoot*`).**
 
 For ANY `ANFProgram` `p` accepted by `compSimCFVerifiedB p = true`, whenever
 `Pipeline.compileSafe p = .ok bytes`, executing the parsed wire bytes via
@@ -497,12 +502,12 @@ theorem compileSafe_compSim_cf_acceptAgrees
           | false => simp [hDist] at hVer
           | true =>
               simp only [hDist, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hVer
-              cases hCF : checkCFMethod p.methods p.properties m with
-              | false => simp [hCF] at hVer
+              cases hExt : checkExtMethod p.methods p.properties m with
+              | false => simp [hExt] at hVer
               | true =>
-                  simp only [hCF, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hΓ0,
+                  simp only [hExt, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hΓ0,
                     Bool.and_eq_true, Bool.or_eq_true] at hVer
-                  obtain ⟨⟨hPeepOK, hEmitOK⟩, hCanonSome⟩ := hVer
+                  obtain ⟨⟨hPeepOK, hEmitOK⟩, hCanonOK⟩ := hVer
                   -- 1. Extract emitted bytes and single-public-method shape.
                   have hBytesEq : bytes = Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) := by
                     unfold Pipeline.compileSafe at hComp
@@ -515,24 +520,33 @@ theorem compileSafe_compSim_cf_acceptAgrees
                   let finalOps := Pipeline.peepholeMethodOps loweredOps
                   have hEmitSingle : bytes = Emit.emitOpsFast finalOps := by
                     rw [hBytesEq]; unfold Emit.emitFast; rw [hPubShape]; rfl
-                  -- 2. Extended Emit / Parse / Eval acceptance agreement on `finalOps`.
+                  -- 2. Extended Emit / Parse / Eval acceptance agreement on `finalOps` (via `foldPushRollPick`).
+                  let foldedOps := foldPushRollPick finalOps
                   have hLen0 : initialStack.stack.length = m.params.length := by
                     rw [hInv.lenEq]; simp
-                  rw [Option.isSome_iff_exists] at hCanonSome
-                  obtain ⟨⟨tags', altTags'⟩, hCanon⟩ := hCanonSome
-                  have hCanonRel :=
-                    runParsedBytes_emitOpsFast_canonResultRel_of_compEmittableExt
-                      finalOps m.params.length tags' altTags' hEmitOK hCanon initialStack hLen0 hAlt0
                   have hScriptAccEq :
                       scriptAccepts (Pipeline.Soundness.runParsedBytes bytes initialStack) =
                       scriptAccepts (runOps finalOps initialStack) := by
-                    rw [hEmitSingle]
+                    rw [hEmitSingle, ← emitOpsFast_foldPushRollPick finalOps]
                     unfold Pipeline.Soundness.runParsedBytes
-                    rw [parseScript_emitOpsFast_of_compEmittableExt finalOps hEmitOK] at hCanonRel ⊢
-                    cases hP : runOps (canonOpsExt finalOps) initialStack <;>
-                    cases hO : runOps finalOps initialStack <;>
-                    simp only [hP, hO, CanonResultRel, scriptAccepts] at hCanonRel ⊢
-                    exact topTruthy_eq_of_canonStateRel hCanonRel
+                    rw [parseScript_emitOpsFast_of_compEmittableExt foldedOps hEmitOK]
+                    have hFoldRun : runOps foldedOps initialStack = runOps finalOps initialStack :=
+                      runOps_foldPushRollPick finalOps initialStack
+                    rw [← hFoldRun]
+                    unfold checkCanonMethod at hCanonOK
+                    rw [Bool.or_eq_true] at hCanonOK
+                    rcases hCanonOK with hCanonSome | hFixed
+                    · rw [Option.isSome_iff_exists] at hCanonSome
+                      obtain ⟨⟨tags', altTags'⟩, hCanon⟩ := hCanonSome
+                      have hCanonRel :=
+                        runParsedBytes_emitOpsFast_canonResultRel_of_compEmittableExt
+                          foldedOps m.params.length tags' altTags' hEmitOK hCanon initialStack hLen0 hAlt0
+                      rw [parseScript_emitOpsFast_of_compEmittableExt foldedOps hEmitOK] at hCanonRel
+                      cases hP : runOps (canonOpsExt foldedOps) initialStack <;>
+                      cases hO : runOps foldedOps initialStack <;>
+                      simp only [hP, hO, CanonResultRel, scriptAccepts] at hCanonRel ⊢
+                      exact topTruthy_eq_of_canonStateRel hCanonRel
+                    · rw [canonOpsExt_eq_self_of_fixed foldedOps hFixed]
                   -- 3. Nested-`OP_IF` 4-phase peephole soundness (`runOps finalOps = runOps loweredOps`).
                   have hPeepEq : runOps finalOps initialStack = runOps loweredOps initialStack := by
                     rcases hPeepOK with hNoop | hTyOK
@@ -540,10 +554,10 @@ theorem compileSafe_compSim_cf_acceptAgrees
                     · have hMatch0 := stackMatchesTypes_of_entry m.params Γ0 initialAnf initialStack
                         hΓ0 hDist hInv hT
                       exact peepholeMethodOps_runOps_eq_of_ifTypesOK loweredOps (Γ0.map Prod.snd).reverse
-                        initialStack hMatch0 hTyOK
-                  -- 4. Control-flow ANF → Stack lowering simulation.
-                  have hSim := sim_lowerMethod_cf p m initialAnf initialStack Γ0
-                    hΓ0 hCF hInv hT hProps hParams
+                        initialStack hMatch0 hAlt0 hTyOK
+                  -- 4. Extended ANF → Stack lowering simulation.
+                  have hSim := sim_lowerMethod_ext p m initialAnf initialStack Γ0
+                    hΓ0 hExt hInv hT hProps hParams
                   -- 5. Compose all layers!
                   unfold acceptAgrees at hSim ⊢
                   rw [hScriptAccEq, hPeepEq]
@@ -553,6 +567,8 @@ theorem compileSafe_compSim_cf_acceptAgrees
 
 #audit_axioms compileSafe_compSim_straightLine_acceptAgrees
 #audit_axioms compileSafe_compSim_cf_acceptAgrees
+#audit_axioms compileSafe_compSim_dispatch_acceptAgrees
+#audit_axioms compileSafe_compSim_dispatch_invalid_selector_rejects
 #audit_axioms compileSafe_compSim_wotsTail_acceptAgrees
 
 /-! ## Concrete Zero-`sorry`, Zero-`native_decide` Parametric Anti-Vacuity Instantiations -/
@@ -677,6 +693,189 @@ private def wotsWallet20 : ANFProgram :=
 
 #guard compSimWotsTailVerifiedB wotsWallet20 == true
 #guard (Pipeline.compileSafe wotsWallet20).isOk == true
+
+/-- Wave 2a anti-vacuity guard for 2-of-3 multisig (`arrayLiteral` + `checkMultiSig`
++ `OP_CHECKMULTISIGVERIFY` peephole fusion). -/
+private def multisig2of3Prog : ANFProgram :=
+  { contractName := "MultiSig2of3Guard"
+    properties :=
+      [ { name := "pk1", type := .pubKey, readonly := true, initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x02))) }
+      , { name := "pk2", type := .pubKey, readonly := true, initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x03))) }
+      , { name := "pk3", type := .pubKey, readonly := true, initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x04))) } ]
+    methods :=
+      [ { name := "unlock"
+          params := [{ name := "sig1", type := .sig }, { name := "sig2", type := .sig }, { name := "amount", type := .bigint }]
+          body :=
+            [ ⟨"t0", .loadParam "sig1", none⟩
+            , ⟨"t1", .loadParam "sig2", none⟩
+            , ⟨"t2", .arrayLiteral ["t0", "t1"], none⟩
+            , ⟨"t3", .loadProp "pk1", none⟩
+            , ⟨"t4", .loadProp "pk2", none⟩
+            , ⟨"t5", .loadProp "pk3", none⟩
+            , ⟨"t6", .arrayLiteral ["t3", "t4", "t5"], none⟩
+            , ⟨"t7", .call "checkMultiSig" ["t2", "t6"], none⟩
+            , ⟨"t8", .assert "t7", none⟩
+            , ⟨"t9", .loadParam "amount", none⟩
+            , ⟨"t10", .loadConst (.int 0), none⟩
+            , ⟨"t11", .binOp ">" "t9" "t10" (some "bigint"), none⟩
+            , ⟨"t12", .assert "t11", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB multisig2of3Prog == true
+#guard (Pipeline.compileSafe multisig2of3Prog).isOk == true
+
+/-- Wave 2a anti-vacuity guard for multi-method dispatch combining
+`merkleRootSha256` (depth 2) and `reverseBytes`/`split`. -/
+private def dispatch2Prog : ANFProgram :=
+  { contractName := "Dispatch2Guard"
+    properties :=
+      [ { name := "expectedRoot", type := .sha256, readonly := true, initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0xaa))) } ]
+    methods :=
+      [ { name := "verifyMerkle"
+          params := [{ name := "leaf", type := .sha256 }, { name := "proof", type := .byteString }, { name := "idx", type := .bigint }]
+          body :=
+            [ ⟨"t0", .loadParam "leaf", none⟩
+            , ⟨"t1", .loadParam "proof", none⟩
+            , ⟨"t2", .loadParam "idx", none⟩
+            , ⟨"t3", .loadConst (.int 2), none⟩
+            , ⟨"t4", .call "merkleRootSha256" ["t0", "t1", "t2", "t3"], none⟩
+            , ⟨"t5", .loadProp "expectedRoot", none⟩
+            , ⟨"t6", .binOp "===" "t4" "t5" (some "bytes"), none⟩
+            , ⟨"t7", .assert "t6", none⟩ ]
+          isPublic := true }
+      , { name := "verifyReverse"
+          params := [{ name := "data", type := .byteString }, { name := "expected", type := .byteString }]
+          body :=
+            [ ⟨"r0", .loadParam "data", none⟩
+            , ⟨"r1", .call "reverseBytes" ["r0"], none⟩
+            , ⟨"r2", .loadParam "expected", none⟩
+            , ⟨"r3", .binOp "===" "r1" "r2" (some "bytes"), none⟩
+            , ⟨"r4", .assert "r3", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimDispatchVerifiedB dispatch2Prog == true
+#guard (Pipeline.compileSafe dispatch2Prog).isOk == true
+
+/-- Wave 2b anti-vacuity guard for empty-else multi-result `ifVal` (reconciling
+multiple branch-local results when `els = []`). -/
+private def emptyElseMultiTempProg : ANFProgram :=
+  { contractName := "EmptyElseMultiTempGuard"
+    properties := []
+    methods :=
+      [ { name := "check"
+          params := [{ name := "flag", type := .bool }, { name := "x", type := .bigint }]
+          body :=
+            [ ⟨"t0", .loadConst (.int 1), none⟩
+            , ⟨"a", .loadConst (.refAlias "t0"), none⟩
+            , ⟨"t1", .loadConst (.int 2), none⟩
+            , ⟨"b", .loadConst (.refAlias "t1"), none⟩
+            , ⟨"t2", .loadParam "flag", none⟩
+            , ⟨"t8", .ifVal "t2"
+                [ ⟨"t3", .loadParam "x", none⟩
+                , ⟨"t4", .binOp "+" "t3" "a" none, none⟩
+                , ⟨"a", .loadConst (.refAlias "t4"), none⟩
+                , ⟨"t5", .binOp "+" "a" "b" none, none⟩
+                , ⟨"b", .loadConst (.refAlias "t5"), none⟩ ]
+                [] [], none⟩
+            , ⟨"t9", .binOp "+" "a" "b" none, none⟩
+            , ⟨"t10", .loadConst (.int 0), none⟩
+            , ⟨"t11", .binOp ">" "t9" "t10" none, none⟩
+            , ⟨"t12", .assert "t11", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB emptyElseMultiTempProg == true
+#guard (Pipeline.compileSafe emptyElseMultiTempProg).isOk == true
+
+/-- Wave 2b anti-vacuity guard for bigint bitwise (`&`, `|`, `^`, `~`) and shift
+(`<<`, `>>`) operations with mixed `tInt`/`tBytes` peephole fusion. -/
+private def bitwiseShiftProg : ANFProgram :=
+  { contractName := "BitwiseShiftGuard"
+    properties :=
+      [ { name := "a", type := .bigint, readonly := true, initialValue := some (.int 15) }
+      , { name := "b", type := .bigint, readonly := true, initialValue := some (.int 6) } ]
+    methods :=
+      [ { name := "test"
+          params := [{ name := "expected", type := .bigint }]
+          body :=
+            [ ⟨"t0", .loadProp "a", none⟩
+            , ⟨"t1", .loadProp "b", none⟩
+            , ⟨"t2", .binOp "&" "t0" "t1" none, none⟩
+            , ⟨"t3", .loadProp "a", none⟩
+            , ⟨"t4", .loadProp "b", none⟩
+            , ⟨"t5", .binOp "|" "t3" "t4" none, none⟩
+            , ⟨"t6", .binOp "^" "t2" "t5" none, none⟩
+            , ⟨"t7", .unaryOp "~" "t6" none, none⟩
+            , ⟨"t8", .loadProp "a", none⟩
+            , ⟨"t9", .loadConst (.int 1), none⟩
+            , ⟨"t10", .binOp "<<" "t8" "t9" none, none⟩
+            , ⟨"t11", .loadConst (.int 1), none⟩
+            , ⟨"t12", .binOp ">>" "t10" "t11" none, none⟩
+            , ⟨"t13", .binOp "===" "t7" "t12" none, none⟩
+            , ⟨"t14", .assert "t13", none⟩
+            , ⟨"t15", .loadParam "expected", none⟩
+            , ⟨"t16", .loadProp "a", none⟩
+            , ⟨"t17", .binOp "===" "t15" "t16" none, none⟩
+            , ⟨"t18", .assert "t17", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB bitwiseShiftProg == true
+#guard (Pipeline.compileSafe bitwiseShiftProg).isOk == true
+
+/-- Wave 2b anti-vacuity guard for zero-axiom `verifyRabinSig` + F-148 terminal
+`if/else` dispatch (`oracle-price` + `price-bet` shape). -/
+private def rabinTerminalIfDispatchProg : ANFProgram :=
+  { contractName := "RabinTerminalIfDispatchGuard"
+    properties :=
+      [ { name := "oraclePk", type := .rabinPubKey, readonly := true,
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 128 0x55))) }
+      , { name := "alicePk", type := .pubKey, readonly := true,
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x02))) }
+      , { name := "bobPk", type := .pubKey, readonly := true,
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x03))) }
+      , { name := "strike", type := .bigint, readonly := true,
+          initialValue := some (.int 100) } ]
+    methods :=
+      [ { name := "settle"
+          params :=
+            [ { name := "price", type := .bigint }
+            , { name := "rabinSig", type := .rabinSig }
+            , { name := "padding", type := .byteString }
+            , { name := "aliceSig", type := .sig }
+            , { name := "bobSig", type := .sig } ]
+          body :=
+            [ ⟨"t0", .loadParam "price", none⟩
+            , ⟨"t1", .loadConst (.int 8), none⟩
+            , ⟨"t2", .call "num2bin" ["t0", "t1"], none⟩
+            , ⟨"t3", .loadParam "rabinSig", none⟩
+            , ⟨"t4", .loadParam "padding", none⟩
+            , ⟨"t5", .loadProp "oraclePk", none⟩
+            , ⟨"t6", .call "verifyRabinSig" ["t2", "t3", "t4", "t5"], none⟩
+            , ⟨"t7", .assert "t6", none⟩
+            , ⟨"t8", .loadParam "price", none⟩
+            , ⟨"t9", .loadProp "strike", none⟩
+            , ⟨"t10", .binOp ">" "t8" "t9" (some "bigint"), none⟩
+            , ⟨"t19", .ifVal "t10"
+                [ ⟨"t11", .loadParam "aliceSig", none⟩
+                , ⟨"t12", .loadProp "alicePk", none⟩
+                , ⟨"t13", .call "checkSig" ["t11", "t12"], none⟩
+                , ⟨"t14", .assert "t13", none⟩ ]
+                [ ⟨"t15", .loadParam "bobSig", none⟩
+                , ⟨"t16", .loadProp "bobPk", none⟩
+                , ⟨"t17", .call "checkSig" ["t15", "t16"], none⟩
+                , ⟨"t18", .assert "t17", none⟩ ]
+                [], none⟩ ]
+          isPublic := true }
+      , { name := "cancel"
+          params := [{ name := "aliceSig", type := .sig }]
+          body :=
+            [ ⟨"c0", .loadParam "aliceSig", none⟩
+            , ⟨"c1", .loadProp "alicePk", none⟩
+            , ⟨"c2", .call "checkSig" ["c0", "c1"], none⟩
+            , ⟨"c3", .assert "c2", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimDispatchVerifiedB rabinTerminalIfDispatchProg == true
+#guard (Pipeline.compileSafe rabinTerminalIfDispatchProg).isOk == true
 
 end CompSim
 end RunarVerification.Stack

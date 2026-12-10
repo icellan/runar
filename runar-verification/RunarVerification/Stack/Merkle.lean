@@ -408,7 +408,7 @@ private theorem mlevel_stepNonIf_mod
         | Except.ok (vs, s') =>
             match vs with
             | [b', a'] =>
-                match asInt? a', asInt? b' with
+                match asNum? a', asNum? b' with
                 | some ai, some bi =>
                     if bi == 0 then Except.error .divByZero else Except.ok (s'.push (.vBigint (ai % bi)))
                 | _, _ => Except.error (ANF.Eval.EvalError.typeError "OP_MOD expects ints")

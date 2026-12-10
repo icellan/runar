@@ -60,9 +60,10 @@ def binOpResultType? (op : String) (tl tr : ValType) (rt : Option String) : Opti
       | some "bytes" =>
           if tl = .tBytes ∧ tr = .tBytes then some .tBool else none
       | _ =>
-          if (tl = .tInt ∧ tr = .tInt) ∨ (tl = .tBool ∧ tr = .tBool) then some .tBool else none
+          if ((tl = .tInt ∨ tl = .tBytes) ∧ (tr = .tInt ∨ tr = .tBytes)) ∨
+             (tl = .tBool ∧ tr = .tBool) then some .tBool else none
   | "&" | "|" | "^" =>
-      if tl = .tBytes ∧ tr = .tBytes then some .tBytes else none
+      if (tl = .tBytes ∨ tl = .tInt) ∧ (tr = .tBytes ∨ tr = .tInt) then some .tBytes else none
   | _ => none
 
 /-- Result type of a supported unary operator on a typed operand. -/
@@ -71,6 +72,7 @@ def unaryOpResultType? (op : String) (to : ValType) : Option ValType :=
   | "!", .tBool  => some .tBool
   | "-", .tInt   => some .tInt
   | "~", .tBytes => some .tBytes
+  | "~", .tInt   => some .tBytes
   | _,   _       => none
 
 /-- Supported 1-op / 0-op builtin signatures (`argsTypes, returnType`). -/
@@ -662,29 +664,43 @@ private theorem runOps_pair_opcode (c1 c2 : String) (s : StackState) :
   | error e => rfl
   | ok s1 => exact runOps_singleton_opcode c2 s1
 
-private theorem runOpcode_OP_AND (ba bb : ByteArray) (rest alt : List Value)
-    (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray) :
+private theorem runOpcode_OP_AND (va vb : Value) (ba bb : ByteArray) (rest alt : List Value)
+    (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray)
+    (hA : Stack.Eval.asBytesNum? va = some ba) (hB : Stack.Eval.asBytesNum? vb = some bb) :
     Stack.Eval.runOpcode "OP_AND"
-      { stack := .vBytes bb :: .vBytes ba :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
+      { stack := vb :: va :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
     (match Stack.Eval.bitwiseBytes "OP_AND" (· &&& ·) ba bb with
      | .ok v => .ok { stack := v :: rest, altstack := alt, outputs := o, props := p, preimage := pre }
-     | .error e => .error e) := rfl
+     | .error e => .error e) := by
+  simp [Stack.Eval.runOpcode, Stack.Eval.liftBytesNumBinChecked, Stack.Eval.popN, StackState.pop?, hA, hB, StackState.push]; rfl
 
-private theorem runOpcode_OP_OR (ba bb : ByteArray) (rest alt : List Value)
-    (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray) :
+private theorem runOpcode_OP_OR (va vb : Value) (ba bb : ByteArray) (rest alt : List Value)
+    (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray)
+    (hA : Stack.Eval.asBytesNum? va = some ba) (hB : Stack.Eval.asBytesNum? vb = some bb) :
     Stack.Eval.runOpcode "OP_OR"
-      { stack := .vBytes bb :: .vBytes ba :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
+      { stack := vb :: va :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
     (match Stack.Eval.bitwiseBytes "OP_OR" (· ||| ·) ba bb with
      | .ok v => .ok { stack := v :: rest, altstack := alt, outputs := o, props := p, preimage := pre }
-     | .error e => .error e) := rfl
+     | .error e => .error e) := by
+  simp [Stack.Eval.runOpcode, Stack.Eval.liftBytesNumBinChecked, Stack.Eval.popN, StackState.pop?, hA, hB, StackState.push]; rfl
 
-private theorem runOpcode_OP_XOR (ba bb : ByteArray) (rest alt : List Value)
-    (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray) :
+private theorem runOpcode_OP_XOR (va vb : Value) (ba bb : ByteArray) (rest alt : List Value)
+    (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray)
+    (hA : Stack.Eval.asBytesNum? va = some ba) (hB : Stack.Eval.asBytesNum? vb = some bb) :
     Stack.Eval.runOpcode "OP_XOR"
-      { stack := .vBytes bb :: .vBytes ba :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
+      { stack := vb :: va :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
     (match Stack.Eval.bitwiseBytes "OP_XOR" (· ^^^ ·) ba bb with
      | .ok v => .ok { stack := v :: rest, altstack := alt, outputs := o, props := p, preimage := pre }
-     | .error e => .error e) := rfl
+     | .error e => .error e) := by
+  simp [Stack.Eval.runOpcode, Stack.Eval.liftBytesNumBinChecked, Stack.Eval.popN, StackState.pop?, hA, hB, StackState.push]; rfl
+
+private theorem runOpcode_OP_INVERT (v : Value) (b : ByteArray) (rest alt : List Value)
+    (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray)
+    (hV : Stack.Eval.asBytesNum? v = some b) :
+    Stack.Eval.runOpcode "OP_INVERT"
+      { stack := v :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
+    .ok { stack := .vBytes (Stack.Eval.invertBytes b) :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
+  simp [Stack.Eval.runOpcode, Stack.Eval.liftBytesNumUnary, StackState.pop?, hV, StackState.push]
 
 private theorem binopOpcode_eq_ne_bytes (op : String) (hOp : op = "===" ∨ op = "!==")
     (rt : Option String) (hrt : rt ≠ some "bytes") :
@@ -698,21 +714,59 @@ private theorem binopOpcode_eq_ne_bytes (op : String) (hOp : op = "===" ∨ op =
 private theorem binOpResultType?_eq_ne_bytes (op : String) (hOp : op = "===" ∨ op = "!==")
     (tl tr : ValType) (rt : Option String) (hrt : rt ≠ some "bytes") :
     binOpResultType? op tl tr rt =
-    if (tl = .tInt ∧ tr = .tInt) ∨ (tl = .tBool ∧ tr = .tBool) then some .tBool else none := by
+    if ((tl = .tInt ∨ tl = .tBytes) ∧ (tr = .tInt ∨ tr = .tBytes)) ∨
+       (tl = .tBool ∧ tr = .tBool) then some .tBool else none := by
   rcases hOp with rfl | rfl <;> (
     cases rt with
     | none => rfl
     | some s => simp [binOpResultType?]
   )
 
-private theorem evalBinOp_eq_ne_bytes_int (a b : Int) (rt : Option String) (hrt : rt ≠ some "bytes") :
-    ANF.Eval.evalBinOp "===" (.vBigint a) (.vBigint b) rt = .ok (.vBool (decide (a = b))) ∧
-    ANF.Eval.evalBinOp "!==" (.vBigint a) (.vBigint b) rt = .ok (.vBool (!(decide (a = b)))) := by
-  cases rt with
-  | none => exact ⟨rfl, rfl⟩
-  | some s =>
-      have hne : s ≠ "bytes" := fun h => hrt (congrArg some h)
-      exact ⟨by simp [ANF.Eval.evalBinOp]; rfl, by simp [ANF.Eval.evalBinOp]; rfl⟩
+private theorem evalBinOp_eq_ne_num (lv rv : Value) (tl tr : ValType)
+    (hL : valMatchesType lv tl) (hR : valMatchesType rv tr)
+    (hTL : tl = .tInt ∨ tl = .tBytes) (hTR : tr = .tInt ∨ tr = .tBytes)
+    (rt : Option String) (hrt : rt ≠ some "bytes") :
+    ∃ ai bi : Int,
+      Stack.Eval.asNum? lv = some ai ∧ Stack.Eval.asNum? rv = some bi ∧
+      ANF.Eval.evalBinOp "===" lv rv rt = .ok (.vBool (decide (ai = bi))) ∧
+      ANF.Eval.evalBinOp "!==" lv rv rt = .ok (.vBool (!(decide (ai = bi)))) := by
+  rcases hTL with rfl | rfl <;> rcases hTR with rfl | rfl
+  · rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
+    rcases rv with b | _ | _ | _ | _ <;> try exact False.elim hR
+    refine ⟨a, b, rfl, rfl, ?_, ?_⟩
+    · cases rt with
+      | none => rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+    · cases rt with
+      | none => rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+  · rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
+    rcases rv with _ | _ | b | _ | _ <;> try exact False.elim hR
+    refine ⟨a, Stack.decodeMinimalLE b, rfl, rfl, ?_, ?_⟩
+    · cases rt with
+      | none => rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+    · cases rt with
+      | none => rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+  · rcases lv with _ | _ | a | _ | _ <;> try exact False.elim hL
+    rcases rv with b | _ | _ | _ | _ <;> try exact False.elim hR
+    refine ⟨Stack.decodeMinimalLE a, b, rfl, rfl, ?_, ?_⟩
+    · cases rt with
+      | none => rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+    · cases rt with
+      | none => rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+  · rcases lv with _ | _ | a | _ | _ <;> try exact False.elim hL
+    rcases rv with _ | _ | b | _ | _ <;> try exact False.elim hR
+    refine ⟨Stack.decodeMinimalLE a, Stack.decodeMinimalLE b, rfl, rfl, ?_, ?_⟩
+    · cases rt with
+      | none => rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+    · cases rt with
+      | none => rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
 
 private theorem evalBinOp_eq_ne_bytes_bool (a b : Bool) (rt : Option String) (hrt : rt ≠ some "bytes") :
     ANF.Eval.evalBinOp "===" (.vBool a) (.vBool b) rt = .ok (.vBool (decide (a = b))) ∧
@@ -721,7 +775,36 @@ private theorem evalBinOp_eq_ne_bytes_bool (a b : Bool) (rt : Option String) (hr
   | none => exact ⟨rfl, rfl⟩
   | some s =>
       have hne : s ≠ "bytes" := fun h => hrt (congrArg some h)
-      exact ⟨by simp [ANF.Eval.evalBinOp]; rfl, by simp [ANF.Eval.evalBinOp]; rfl⟩
+      exact ⟨by simp [ANF.Eval.evalBinOp, hne]; rfl, by simp [ANF.Eval.evalBinOp, hne]; rfl⟩
+
+private theorem val_bytes_or_int (v : Value) (t : ValType) (hM : valMatchesType v t)
+    (hT : t = .tBytes ∨ t = .tInt) :
+    ∃ b : ByteArray,
+      Stack.Eval.asBytesNum? v = some b ∧
+      (v = .vBytes b ∨ ∃ i, v = .vBigint i ∧ b = Stack.encodeMinimalLE i) := by
+  rcases hT with rfl | rfl
+  · rcases v with _ | _ | bs | _ | _ <;> try exact False.elim hM
+    exact ⟨bs, rfl, Or.inl rfl⟩
+  · rcases v with i | _ | _ | _ | _ <;> try exact False.elim hM
+    exact ⟨Stack.encodeMinimalLE i, Stack.Eval.asBytesNum?_vBigint i, Or.inr ⟨i, rfl, rfl⟩⟩
+
+private theorem evalBinOp_bitwise_eq (op : String) (f : UInt8 → UInt8 → UInt8)
+    (hOp : (op = "&" ∧ f = (· &&& ·)) ∨ (op = "|" ∧ f = (· ||| ·)) ∨ (op = "^" ∧ f = (· ^^^ ·)))
+    (lv rv : Value) (ba bb : ByteArray) (rt : Option String)
+    (hL : lv = .vBytes ba ∨ ∃ i, lv = .vBigint i ∧ ba = Stack.encodeMinimalLE i)
+    (hR : rv = .vBytes bb ∨ ∃ j, rv = .vBigint j ∧ bb = Stack.encodeMinimalLE j) :
+    ANF.Eval.evalBinOp op lv rv rt =
+      match Stack.zipBytesWith? f ba bb with
+      | some out => .ok (.vBytes out)
+      | none => .error (.typeError s!"bin_op {op} expects equal-length byte values") := by
+  rcases hOp with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+  · rcases hL with rfl | ⟨i, rfl, rfl⟩ <;> rcases hR with rfl | ⟨j, rfl, rfl⟩ <;>
+      rfl
+
+private theorem evalUnaryOp_invert_eq (ov : Value) (b : ByteArray) (rt : Option String)
+    (hO : ov = .vBytes b ∨ ∃ i, ov = .vBigint i ∧ b = Stack.encodeMinimalLE i) :
+    ANF.Eval.evalUnaryOp "~" ov rt = .ok (.vBytes (Stack.Eval.invertBytes b)) := by
+  rcases hO with rfl | ⟨i, rfl, rfl⟩ <;> rfl
 
 /-- Helper: `binOp` step on the top two stack elements matches `ANF.Eval.evalBinOp`. -/
 theorem step_binOp_exec (op : String) (rt : Option String)
@@ -866,15 +949,16 @@ theorem step_binOp_exec (op : String) (rt : Option String)
       change runOps [.opcode "OP_EQUAL"] _ = _; rw [runOps_singleton_opcode]; rfl
     · have hBinOp := binopOpcode_eq_ne_bytes "===" (Or.inl rfl) rt hrt
       rw [binOpResultType?_eq_ne_bytes "===" (Or.inl rfl) tl tr rt hrt] at hTy
-      by_cases hPair : (tl = .tInt ∧ tr = .tInt) ∨ (tl = .tBool ∧ tr = .tBool)
+      by_cases hPair : ((tl = .tInt ∨ tl = .tBytes) ∧ (tr = .tInt ∨ tr = .tBytes)) ∨ (tl = .tBool ∧ tr = .tBool)
       · simp only [hPair, ↓reduceIte, Option.some.injEq] at hTy
         subst hTy
         have hOpsEq : ops = [.opcode "OP_NUMEQUAL"] := by simp [ops, base, hBinOp]
-        rcases hPair with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-        · rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
-          rcases rv with b | _ | _ | _ | _ <;> try exact False.elim hR
-          left; refine ⟨.vBool (decide (a = b)), (evalBinOp_eq_ne_bytes_int a b rt hrt).1, ?_, trivial⟩
-          rw [hOpsEq, runOps_singleton_opcode]; rfl
+        rcases hPair with ⟨hTL, hTR⟩ | ⟨rfl, rfl⟩
+        · obtain ⟨ai, bi, hNumL, hNumR, hEvalEq, _⟩ := evalBinOp_eq_ne_num lv rv tl tr hL hR hTL hTR rt hrt
+          left; refine ⟨.vBool (decide (ai = bi)), hEvalEq, ?_, trivial⟩
+          rw [hOpsEq, runOps_singleton_opcode]
+          simp [Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum, Stack.Eval.popN, StackState.pop?,
+            hNumL, hNumR, StackState.push]
         · rcases lv with _ | a | _ | _ | _ <;> try exact False.elim hL
           rcases rv with _ | b | _ | _ | _ <;> try exact False.elim hR
           left; refine ⟨.vBool (decide (a = b)), (evalBinOp_eq_ne_bytes_bool a b rt hrt).1, ?_, trivial⟩
@@ -890,82 +974,74 @@ theorem step_binOp_exec (op : String) (rt : Option String)
       change runOps [.opcode "OP_EQUAL", .opcode "OP_NOT"] _ = _; rw [runOps_pair_opcode]; rfl
     · have hBinOp := binopOpcode_eq_ne_bytes "!==" (Or.inr rfl) rt hrt
       rw [binOpResultType?_eq_ne_bytes "!==" (Or.inr rfl) tl tr rt hrt] at hTy
-      by_cases hPair : (tl = .tInt ∧ tr = .tInt) ∨ (tl = .tBool ∧ tr = .tBool)
+      by_cases hPair : ((tl = .tInt ∨ tl = .tBytes) ∧ (tr = .tInt ∨ tr = .tBytes)) ∨ (tl = .tBool ∧ tr = .tBool)
       · simp only [hPair, ↓reduceIte, Option.some.injEq] at hTy
         subst hTy
         have hOpsEq : ops = [.opcode "OP_NUMEQUAL", .opcode "OP_NOT"] := by simp [ops, base, hBinOp]
-        rcases hPair with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-        · rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
-          rcases rv with b | _ | _ | _ | _ <;> try exact False.elim hR
-          left; refine ⟨.vBool (!(decide (a = b))), (evalBinOp_eq_ne_bytes_int a b rt hrt).2, ?_, trivial⟩
-          rw [hOpsEq, runOps_pair_opcode]; rfl
+        rcases hPair with ⟨hTL, hTR⟩ | ⟨rfl, rfl⟩
+        · obtain ⟨ai, bi, hNumL, hNumR, _, hEvalNe⟩ := evalBinOp_eq_ne_num lv rv tl tr hL hR hTL hTR rt hrt
+          left; refine ⟨.vBool (!(decide (ai = bi))), hEvalNe, ?_, trivial⟩
+          rw [hOpsEq, runOps_pair_opcode]
+          simp [Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum, Stack.Eval.popN, StackState.pop?,
+            hNumL, hNumR, StackState.push, Stack.Eval.asBool?, Bind.bind, Except.bind]
         · rcases lv with _ | a | _ | _ | _ <;> try exact False.elim hL
           rcases rv with _ | b | _ | _ | _ <;> try exact False.elim hR
           left; refine ⟨.vBool (!(decide (a = b))), (evalBinOp_eq_ne_bytes_bool a b rt hrt).2, ?_, trivial⟩
           rw [hOpsEq, runOps_pair_opcode]; cases a <;> cases b <;> rfl
       · simp only [hPair, ↓reduceIte] at hTy; cases hTy
   · -- "&"
-    simp [binOpResultType?] at hTy; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hTy
-    rcases lv with _ | _ | ba | _ | _ <;> try exact False.elim hL
-    rcases rv with _ | _ | bb | _ | _ <;> try exact False.elim hR
+    simp [binOpResultType?] at hTy; obtain ⟨⟨hTL, hTR⟩, rfl⟩ := hTy
+    obtain ⟨ba, hA, hAL⟩ := val_bytes_or_int lv tl hL hTL
+    obtain ⟨bb, hB, hBR⟩ := val_bytes_or_int rv tr hR hTR
+    have hAnf := evalBinOp_bitwise_eq "&" (· &&& ·) (Or.inl ⟨rfl, rfl⟩) lv rv ba bb rt hAL hBR
     cases hz : Stack.zipBytesWith? (· &&& ·) ba bb with
     | none =>
       right
       refine ⟨.typeError "bin_op & expects equal-length byte values",
               .typeError "OP_AND expects equal-length byte values", ?_, ?_⟩
-      · show (match Stack.zipBytesWith? (· &&& ·) ba bb with
-              | some out => Except.ok (Value.vBytes out)
-              | none => Except.error (EvalError.typeError "bin_op & expects equal-length byte values")) = _; rw [hz]
-      · change runOps [.opcode "OP_AND"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_AND]
+      · rw [hAnf, hz]; rfl
+      · change runOps [.opcode "OP_AND"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_AND _ _ _ _ _ _ _ _ _ hA hB]
         unfold Stack.Eval.bitwiseBytes; rw [hz]; rfl
     | some out =>
       left; refine ⟨.vBytes out, ?_, ?_, trivial⟩
-      · show (match Stack.zipBytesWith? (· &&& ·) ba bb with
-              | some out => Except.ok (Value.vBytes out)
-              | none => Except.error (EvalError.typeError "bin_op & expects equal-length byte values")) = _; rw [hz]
-      · change runOps [.opcode "OP_AND"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_AND]
+      · rw [hAnf, hz]
+      · change runOps [.opcode "OP_AND"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_AND _ _ _ _ _ _ _ _ _ hA hB]
         unfold Stack.Eval.bitwiseBytes; rw [hz]
   · -- "|"
-    simp [binOpResultType?] at hTy; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hTy
-    rcases lv with _ | _ | ba | _ | _ <;> try exact False.elim hL
-    rcases rv with _ | _ | bb | _ | _ <;> try exact False.elim hR
+    simp [binOpResultType?] at hTy; obtain ⟨⟨hTL, hTR⟩, rfl⟩ := hTy
+    obtain ⟨ba, hA, hAL⟩ := val_bytes_or_int lv tl hL hTL
+    obtain ⟨bb, hB, hBR⟩ := val_bytes_or_int rv tr hR hTR
+    have hAnf := evalBinOp_bitwise_eq "|" (· ||| ·) (Or.inr (Or.inl ⟨rfl, rfl⟩)) lv rv ba bb rt hAL hBR
     cases hz : Stack.zipBytesWith? (· ||| ·) ba bb with
     | none =>
       right
       refine ⟨.typeError "bin_op | expects equal-length byte values",
               .typeError "OP_OR expects equal-length byte values", ?_, ?_⟩
-      · show (match Stack.zipBytesWith? (· ||| ·) ba bb with
-              | some out => Except.ok (Value.vBytes out)
-              | none => Except.error (EvalError.typeError "bin_op | expects equal-length byte values")) = _; rw [hz]
-      · change runOps [.opcode "OP_OR"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_OR]
+      · rw [hAnf, hz]; rfl
+      · change runOps [.opcode "OP_OR"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_OR _ _ _ _ _ _ _ _ _ hA hB]
         unfold Stack.Eval.bitwiseBytes; rw [hz]; rfl
     | some out =>
       left; refine ⟨.vBytes out, ?_, ?_, trivial⟩
-      · show (match Stack.zipBytesWith? (· ||| ·) ba bb with
-              | some out => Except.ok (Value.vBytes out)
-              | none => Except.error (EvalError.typeError "bin_op | expects equal-length byte values")) = _; rw [hz]
-      · change runOps [.opcode "OP_OR"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_OR]
+      · rw [hAnf, hz]
+      · change runOps [.opcode "OP_OR"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_OR _ _ _ _ _ _ _ _ _ hA hB]
         unfold Stack.Eval.bitwiseBytes; rw [hz]
   · -- "^"
-    simp [binOpResultType?] at hTy; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hTy
-    rcases lv with _ | _ | ba | _ | _ <;> try exact False.elim hL
-    rcases rv with _ | _ | bb | _ | _ <;> try exact False.elim hR
+    simp [binOpResultType?] at hTy; obtain ⟨⟨hTL, hTR⟩, rfl⟩ := hTy
+    obtain ⟨ba, hA, hAL⟩ := val_bytes_or_int lv tl hL hTL
+    obtain ⟨bb, hB, hBR⟩ := val_bytes_or_int rv tr hR hTR
+    have hAnf := evalBinOp_bitwise_eq "^" (· ^^^ ·) (Or.inr (Or.inr ⟨rfl, rfl⟩)) lv rv ba bb rt hAL hBR
     cases hz : Stack.zipBytesWith? (· ^^^ ·) ba bb with
     | none =>
       right
       refine ⟨.typeError "bin_op ^ expects equal-length byte values",
               .typeError "OP_XOR expects equal-length byte values", ?_, ?_⟩
-      · show (match Stack.zipBytesWith? (· ^^^ ·) ba bb with
-              | some out => Except.ok (Value.vBytes out)
-              | none => Except.error (EvalError.typeError "bin_op ^ expects equal-length byte values")) = _; rw [hz]
-      · change runOps [.opcode "OP_XOR"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_XOR]
+      · rw [hAnf, hz]; rfl
+      · change runOps [.opcode "OP_XOR"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_XOR _ _ _ _ _ _ _ _ _ hA hB]
         unfold Stack.Eval.bitwiseBytes; rw [hz]; rfl
     | some out =>
       left; refine ⟨.vBytes out, ?_, ?_, trivial⟩
-      · show (match Stack.zipBytesWith? (· ^^^ ·) ba bb with
-              | some out => Except.ok (Value.vBytes out)
-              | none => Except.error (EvalError.typeError "bin_op ^ expects equal-length byte values")) = _; rw [hz]
-      · change runOps [.opcode "OP_XOR"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_XOR]
+      · rw [hAnf, hz]
+      · change runOps [.opcode "OP_XOR"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_XOR _ _ _ _ _ _ _ _ _ hA hB]
         unfold Stack.Eval.bitwiseBytes; rw [hz]
 
 /-- Helper: `unaryOp` step on top of stack matches `ANF.Eval.evalUnaryOp`. -/
@@ -977,7 +1053,7 @@ theorem step_unaryOp_exec (op : String) (rt : Option String)
     ∃ v, ANF.Eval.evalUnaryOp op ov rt = .ok v ∧
          runOps [.opcode (Lower.unaryOpcode op)] stk = .ok { stk with stack := v :: rest } ∧
          valMatchesType v resT := by
-  cases stk with | mk st alt =>
+  cases stk with | mk st alt o p pre =>
   simp only at hStk; subst hStk
   unfold unaryOpResultType? at hTy
   split at hTy
@@ -990,9 +1066,13 @@ theorem step_unaryOp_exec (op : String) (rt : Option String)
     refine ⟨.vBigint (-i), rfl, ?_, trivial⟩
     change runOps [.opcode "OP_NEGATE"] _ = _; rw [runOps_singleton_opcode]; rfl
   · simp at hTy; subst hTy
-    rcases ov with _ | _ | bs | _ | _ <;> try exact False.elim hO
-    refine ⟨.vBytes (Stack.Eval.invertBytes bs), rfl, ?_, trivial⟩
-    change runOps [.opcode "OP_INVERT"] _ = _; rw [runOps_singleton_opcode]; rfl
+    obtain ⟨bs, hB, hBO⟩ := val_bytes_or_int ov .tBytes hO (Or.inl rfl)
+    refine ⟨.vBytes (Stack.Eval.invertBytes bs), evalUnaryOp_invert_eq ov bs rt hBO, ?_, trivial⟩
+    change runOps [.opcode "OP_INVERT"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_INVERT _ _ _ _ _ _ _ hB]
+  · simp at hTy; subst hTy
+    obtain ⟨bs, hB, hBO⟩ := val_bytes_or_int ov .tInt hO (Or.inr rfl)
+    refine ⟨.vBytes (Stack.Eval.invertBytes bs), evalUnaryOp_invert_eq ov bs rt hBO, ?_, trivial⟩
+    change runOps [.opcode "OP_INVERT"] _ = _; rw [runOps_singleton_opcode, runOpcode_OP_INVERT _ _ _ _ _ _ _ hB]
   · cases hTy
 
 /-- Helper: 1-op / 0-op builtin execution on loaded stack arguments matches

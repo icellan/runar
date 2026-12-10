@@ -432,7 +432,7 @@ theorem runOpcode_NUMEQUALVERIFY_def (s : StackState) :
        | .ok (vs, s') =>
            match vs with
            | [b, a] =>
-               match asInt? a, asInt? b with
+               match asNum? a, asNum? b with
                | some ai, some bi =>
                    if decide (ai = bi) then .ok s' else .error .assertFailed
                | _, _ => .error (.typeError "OP_NUMEQUALVERIFY expects ints")
@@ -445,7 +445,7 @@ theorem runOpcode_numEqualVerify_int
     = if decide (a = b) then .ok ({ s with stack := rest } : StackState)
                         else .error .assertFailed := by
   rw [runOpcode_NUMEQUALVERIFY_def, popN_two_cons s (.vBigint b) (.vBigint a) rest hs]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 /-! `[OP_NUMEQUAL, OP_VERIFY] = [OP_NUMEQUALVERIFY]` -/
 
@@ -758,7 +758,7 @@ theorem applyAddZero_match (rest : List StackOp) :
     = applyAddZero rest := rfl
 
 theorem runOpcode_ADD_def (s : StackState) :
-    runOpcode "OP_ADD" s = liftIntBin s (fun a b => .vBigint (a + b)) := rfl
+    runOpcode "OP_ADD" s = liftIntBinNum s (fun a b => .vBigint (a + b)) := rfl
 
 /-- `OP_ADD` on a stack `[b, a, …rest]` produces `[a + b, …rest]` for ints. -/
 theorem runOpcode_add_int_concrete
@@ -767,9 +767,9 @@ theorem runOpcode_add_int_concrete
     runOpcode "OP_ADD" s
     = .ok (({ s with stack := rest } : StackState).push (.vBigint (a + b))) := by
   rw [runOpcode_ADD_def]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_cons s (.vBigint b) (.vBigint a) rest hs]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 private theorem run_pushZero_then_add_int
     (s : StackState) (a : Int) (rest : List ANF.Eval.Value)
@@ -895,7 +895,7 @@ theorem applySubZero_match (rest : List StackOp) :
     = applySubZero rest := rfl
 
 theorem runOpcode_SUB_def (s : StackState) :
-    runOpcode "OP_SUB" s = liftIntBin s (fun a b => .vBigint (a - b)) := rfl
+    runOpcode "OP_SUB" s = liftIntBinNum s (fun a b => .vBigint (a - b)) := rfl
 
 theorem runOpcode_sub_int_concrete
     (s : StackState) (a b : Int) (rest : List ANF.Eval.Value)
@@ -903,9 +903,9 @@ theorem runOpcode_sub_int_concrete
     runOpcode "OP_SUB" s
     = .ok (({ s with stack := rest } : StackState).push (.vBigint (a - b))) := by
   rw [runOpcode_SUB_def]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_cons s (.vBigint b) (.vBigint a) rest hs]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 private theorem run_pushZero_then_sub_int
     (s : StackState) (a : Int) (rest : List ANF.Eval.Value)

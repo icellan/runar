@@ -1571,7 +1571,7 @@ theorem applyPushPushMul_match (a b : Int) (rest : List StackOp) :
     = .push (.bigint (a * b)) :: applyPushPushMul rest := rfl
 
 theorem runOpcode_MUL_def (s : StackState) :
-    runOpcode "OP_MUL" s = liftIntBin s (fun a b => .vBigint (a * b)) := rfl
+    runOpcode "OP_MUL" s = liftIntBinNum s (fun a b => .vBigint (a * b)) := rfl
 
 theorem runOpcode_mul_int_concrete
     (s : StackState) (a b : Int) (rest : List ANF.Eval.Value)
@@ -1579,9 +1579,9 @@ theorem runOpcode_mul_int_concrete
     runOpcode "OP_MUL" s
     = .ok (({ s with stack := rest } : StackState).push (.vBigint (a * b))) := by
   rw [runOpcode_MUL_def]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_cons s (.vBigint b) (.vBigint a) rest hs]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 theorem pushPushMul_extends (s : StackState) (a b : Int) (rest : List StackOp) :
     runOps (.push (.bigint a) :: .push (.bigint b) :: .opcode "OP_MUL" :: rest) s

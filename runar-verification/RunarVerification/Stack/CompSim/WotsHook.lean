@@ -161,16 +161,16 @@ private theorem liftBytesBin_meta (f : ByteArray → ByteArray → Value) (s bas
       simp only [Stack.Eval.popN, setMeta, StackState.pop?]
       cases Stack.Eval.asBytesNum? a <;> cases Stack.Eval.asBytesNum? b <;> rfl
 
-private theorem liftBytesBinChecked_meta (f : ByteArray → ByteArray → EvalResult Value) (s base : StackState) :
-    Stack.Eval.liftBytesBinChecked (setMeta s base) f = Except.map (setMeta · base) (Stack.Eval.liftBytesBinChecked s f) := by
+private theorem liftBytesNumBinChecked_meta (f : ByteArray → ByteArray → EvalResult Value) (s base : StackState) :
+    Stack.Eval.liftBytesNumBinChecked (setMeta s base) f = Except.map (setMeta · base) (Stack.Eval.liftBytesNumBinChecked s f) := by
   cases s with | mk stk alt outs prs pre =>
-    unfold Stack.Eval.liftBytesBinChecked
+    unfold Stack.Eval.liftBytesNumBinChecked
     cases stk with | nil => rfl | cons b r1 => cases r1 with | nil => rfl | cons a r2 =>
       simp only [Stack.Eval.popN, setMeta, StackState.pop?]
-      cases Stack.Eval.asBytes? a with
+      cases Stack.Eval.asBytesNum? a with
       | none => rfl
       | some ab =>
-          cases Stack.Eval.asBytes? b with
+          cases Stack.Eval.asBytesNum? b with
           | none => rfl
           | some bb => cases hF : f ab bb <;> simp [hF, StackState.push, Except.map]
 
@@ -339,16 +339,16 @@ private theorem wotsMeta_op_cat : WotsMetaIndep [op "OP_CAT"] :=
   wotsMetaIndep_opcode "OP_CAT" (fun s base => liftBytesBin_meta (fun a b => .vBytes (a ++ b)) s base)
 
 private theorem wotsMeta_op_xor : WotsMetaIndep [op "OP_XOR"] :=
-  wotsMetaIndep_opcode "OP_XOR" (fun s base => liftBytesBinChecked_meta (Stack.Eval.bitwiseBytes "OP_XOR" (· ^^^ ·)) s base)
+  wotsMetaIndep_opcode "OP_XOR" (fun s base => liftBytesNumBinChecked_meta (Stack.Eval.bitwiseBytes "OP_XOR" (· ^^^ ·)) s base)
 
 private theorem wotsMeta_op_sha256 : WotsMetaIndep [op "OP_SHA256"] :=
   wotsMetaIndep_opcode "OP_SHA256" (fun s base => liftBytesUnary_meta (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) s base)
 
 private theorem wotsMeta_op_add : WotsMetaIndep [op "OP_ADD"] :=
-  wotsMetaIndep_opcode "OP_ADD" (fun s base => liftIntBin_meta (fun a b => .vBigint (a + b)) s base)
+  wotsMetaIndep_opcode "OP_ADD" (fun s base => liftIntBinNum_meta (fun a b => .vBigint (a + b)) s base)
 
 private theorem wotsMeta_op_sub : WotsMetaIndep [op "OP_SUB"] :=
-  wotsMetaIndep_opcode "OP_SUB" (fun s base => liftIntBin_meta (fun a b => .vBigint (a - b)) s base)
+  wotsMetaIndep_opcode "OP_SUB" (fun s base => liftIntBinNum_meta (fun a b => .vBigint (a - b)) s base)
 
 private theorem wotsMeta_op_div : WotsMetaIndep [op "OP_DIV"] :=
   wotsMetaIndep_opcode "OP_DIV" (fun s base => by
@@ -364,10 +364,10 @@ private theorem wotsMeta_op_mod : WotsMetaIndep [op "OP_MOD"] :=
   wotsMetaIndep_opcode "OP_MOD" (fun s base => by
     cases s with | mk stk alt outs prs pre =>
       cases stk with | nil => rfl | cons b r1 => cases r1 with | nil => rfl | cons a r2 =>
-        change (match Stack.Eval.asInt? a, Stack.Eval.asInt? b with | some ai, some bi => _ | _, _ => _) =
-               Except.map _ (match Stack.Eval.asInt? a, Stack.Eval.asInt? b with | some ai, some bi => _ | _, _ => _)
-        cases Stack.Eval.asInt? a with | none => rfl | some ai =>
-          cases Stack.Eval.asInt? b with | none => rfl | some bi =>
+        change (match Stack.Eval.asNum? a, Stack.Eval.asNum? b with | some ai, some bi => _ | _, _ => _) =
+               Except.map _ (match Stack.Eval.asNum? a, Stack.Eval.asNum? b with | some ai, some bi => _ | _, _ => _)
+        cases Stack.Eval.asNum? a with | none => rfl | some ai =>
+          cases Stack.Eval.asNum? b with | none => rfl | some bi =>
             by_cases h : bi == 0 <;> simp [h, StackState.push, setMeta, Except.map])
 
 private theorem wotsMeta_op_lte : WotsMetaIndep [op "OP_LESSTHANOREQUAL"] :=
@@ -2983,7 +2983,7 @@ theorem compileSafe_compSim_wotsTail_acceptAgrees
                         rcases hPeepOK with hNoop | hTyOK
                         · rw [wotsStackOpsEq_sound preFinal preLower hNoop]
                         · have hMatch0 := wotsStackMatchesTypes_of_entry m.params Γ0 initialAnf initialStack hΓ0 hDist hInv hT
-                          exact peepholeMethodOps_runOps_eq_of_ifTypesOK preLower (Γ0.map Prod.snd).reverse initialStack hMatch0 hTyOK
+                          exact peepholeMethodOps_runOps_eq_of_ifTypesOK preLower (Γ0.map Prod.snd).reverse initialStack hMatch0 hAlt0 hTyOK
                       have hPeepFull :
                           runOps (preFinal ++ wotsPlusBodyOpsTail) initialStack =
                           runOps (preLower ++ wotsPlusBodyOpsTail) initialStack := by

@@ -290,11 +290,15 @@ def checkFixture (irJson : String) : Outcome :=
                     -- because every binding is a structural-ref load.
                     Outcome.verified
           | anfM :: _ :: _ =>
-              -- Multi-public-method programs cannot reach the direct
-              -- VERIFIED tier today (the A15 capstone requires a single
-              -- public method). They land in the dispatch family by
-              -- construction; classify on the first public method's body.
-              classifyByFamily p anfM
+              -- Wave 2a direct multi-method dispatch VERIFIED tier
+              -- (`CompSim.compileSafe_compSim_dispatch_acceptAgrees` +
+              -- `CompSim.compileSafe_compSim_dispatch_invalid_selector_rejects`).
+              let pDeployed := CompSim.bindCanonicalCtorProps p
+              if CompSim.compSimDispatchVerifiedB p
+                 || (CompSim.compSimDispatchVerifiedB pDeployed && (compileSafe pDeployed).isOk) then
+                Outcome.verified
+              else
+                classifyByFamily p anfM
 
 /--
 Group-by outcome label for the summary table. Each distinct label
@@ -391,7 +395,8 @@ def main : IO Unit := do
   IO.println "VERIFIED fixtures are sound without any codegen-soundness"
   IO.println "axioms: they pass one of the compositional simulation"
   IO.println "theorems (`CompSim.compileSafe_compSim_straightLine_acceptAgrees`,"
-  IO.println "`CompSim.compileSafe_compSim_cf_acceptAgrees`, or"
+  IO.println "`CompSim.compileSafe_compSim_cf_acceptAgrees`,"
+  IO.println "`CompSim.compileSafe_compSim_dispatch_acceptAgrees`, or"
   IO.println "`CompSim.compileSafe_compSim_wotsTail_acceptAgrees` — zero"
   IO.println "codegen axioms, zero `native_decide`, zero `sorry`,"
   IO.println "`#audit_axioms`-gated) or the legacy structural-ref theorem"

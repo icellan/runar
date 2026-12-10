@@ -1241,10 +1241,10 @@ private def isPushExactCode (code : String) : Bool :=
 private def isNumBinCode (code : String) : Bool :=
   code == "OP_LESSTHAN" || code == "OP_GREATERTHAN" || code == "OP_LESSTHANOREQUAL" ||
   code == "OP_GREATERTHANOREQUAL" || code == "OP_NUMEQUAL" || code == "OP_NUMNOTEQUAL" ||
-  code == "OP_MIN" || code == "OP_MAX" || code == "OP_DIV" || code == "OP_NUM2BIN"
+  code == "OP_MIN" || code == "OP_MAX" || code == "OP_ADD" || code == "OP_SUB" ||
+  code == "OP_MUL" || code == "OP_DIV" || code == "OP_MOD" || code == "OP_NUM2BIN"
 
 private def isIntBinCode (code : String) : Bool :=
-  code == "OP_ADD" || code == "OP_SUB" || code == "OP_MUL" || code == "OP_MOD" ||
   code == "OP_BOOLAND" || code == "OP_BOOLOR" || code == "OP_LSHIFT" ||
   code == "OP_RSHIFT" || code == "OP_LSHIFTNUM" || code == "OP_RSHIFTNUM"
 
@@ -1299,12 +1299,11 @@ def stepCanonOpcode (code : String) (tags altTags : List CanonTag) :
   | "OP_NOT" => match tags with | _ :: rest => some (.exact :: rest, altTags) | _ => none
   | "OP_NUMEQUALVERIFY" =>
       match tags with
-      | tb :: ta :: rest => if isIntTag ta && isIntTag tb then some (rest, altTags) else none
+      | _ :: _ :: rest => some (rest, altTags)
       | _ => none
   | "OP_WITHIN" =>
       match tags with
-      | th :: tl :: tx :: rest =>
-          if isIntTag tx && isIntTag tl && isIntTag th then some (.exact :: rest, altTags) else none
+      | _ :: _ :: _ :: rest => some (.exact :: rest, altTags)
       | _ => none
   | "OP_EQUAL" =>
       match tags with
@@ -1502,6 +1501,40 @@ private theorem liftBytesBinChecked_sound {ta tb : CanonTag} {rest altTags : Lis
         | error _ => trivial
         | ok _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
 
+private theorem liftBytesNumUnary_sound {t : CanonTag} {rest altTags : List CanonTag}
+    {sP sO : StackState} (f : ByteArray → ANF.Eval.Value)
+    (hT : t = .exact ∨ t = .bytes0AsInt)
+    (hRel : CanonStateRel (t :: rest) altTags sP sO) :
+    CanonResultRel (.exact :: rest) altTags (liftBytesNumUnary sP f) (liftBytesNumUnary sO f) := by
+  obtain ⟨hStk, hAlt, hOut, hProps, hPre⟩ := hRel
+  obtain ⟨vp1, rP1, vo1, rO1, hP, hO, hV1, hR1⟩ := canonListRel_cons_elim hStk
+  have hB := asBytesNum?_eq_of_canonValRel_bytes hT hV1
+  simp only [liftBytesNumUnary, StackState.pop?, hP, hO, hB]
+  cases asBytesNum? vo1 with
+  | none => trivial
+  | some _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
+
+private theorem liftBytesNumBinChecked_sound {ta tb : CanonTag} {rest altTags : List CanonTag}
+    {sP sO : StackState} (f : ByteArray → ByteArray → ANF.Eval.EvalResult ANF.Eval.Value)
+    (hTa : ta = .exact ∨ ta = .bytes0AsInt) (hTb : tb = .exact ∨ tb = .bytes0AsInt)
+    (hRel : CanonStateRel (tb :: ta :: rest) altTags sP sO) :
+    CanonResultRel (.exact :: rest) altTags (liftBytesNumBinChecked sP f) (liftBytesNumBinChecked sO f) := by
+  obtain ⟨hStk, hAlt, hOut, hProps, hPre⟩ := hRel
+  obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
+  obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
+  have hBA := asBytesNum?_eq_of_canonValRel_bytes hTa hVA
+  have hBB := asBytesNum?_eq_of_canonValRel_bytes hTb hVB
+  simp only [liftBytesNumBinChecked, popN, StackState.pop?, hP, hO, hBA, hBB]
+  cases asBytesNum? voA with
+  | none => trivial
+  | some ab => cases asBytesNum? voB with
+    | none => trivial
+    | some bb =>
+        dsimp only
+        cases f ab bb with
+        | error _ => trivial
+        | ok _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+
 private theorem runOpcode_div_two (s : StackState) (a b : ANF.Eval.Value) (r : List ANF.Eval.Value)
     (h : s.stack = b :: a :: r) :
     runOpcode "OP_DIV" s =
@@ -1526,7 +1559,7 @@ private theorem runOpcode_num2bin_two (s : StackState) (val sz : ANF.Eval.Value)
 private theorem runOpcode_mod_two (s : StackState) (a b : ANF.Eval.Value) (r : List ANF.Eval.Value)
     (h : s.stack = b :: a :: r) :
     runOpcode "OP_MOD" s =
-      match asInt? a, asInt? b with
+      match asNum? a, asNum? b with
       | some ai, some bi =>
           if bi == 0 then .error .divByZero else .ok ({ s with stack := r }.push (.vBigint (ai % bi)))
       | _, _ => .error (.typeError "OP_MOD expects ints") := by
@@ -1568,7 +1601,7 @@ private theorem runOpcode_not_one (s : StackState) (v : ANF.Eval.Value) (r : Lis
 private theorem runOpcode_numequalverify_two (s : StackState) (a b : ANF.Eval.Value) (r : List ANF.Eval.Value)
     (h : s.stack = b :: a :: r) :
     runOpcode "OP_NUMEQUALVERIFY" s =
-      match asInt? a, asInt? b with
+      match asNum? a, asNum? b with
       | some ai, some bi => if decide (ai = bi) then .ok { s with stack := r } else .error .assertFailed
       | _, _ => .error (.typeError "OP_NUMEQUALVERIFY expects ints") := by
   cases s; simp only at h; subst h; rfl
@@ -1576,7 +1609,7 @@ private theorem runOpcode_numequalverify_two (s : StackState) (a b : ANF.Eval.Va
 private theorem runOpcode_within_three (s : StackState) (x lo hi : ANF.Eval.Value) (r : List ANF.Eval.Value)
     (h : s.stack = hi :: lo :: x :: r) :
     runOpcode "OP_WITHIN" s =
-      match asInt? x, asInt? lo, asInt? hi with
+      match asNum? x, asNum? lo, asNum? hi with
       | some xi, some li, some hii => .ok ({ s with stack := r }.push (.vBool (decide (li ≤ xi ∧ xi < hii))))
       | _, _, _ => .error (.typeError "OP_WITHIN expects ints") := by
   cases s; simp only at h; subst h; rfl
@@ -1701,7 +1734,10 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
               · cases hStep
                 unfold isNumBinCode at hNB
                 simp only [Bool.or_eq_true, beq_iff_eq] at hNB
-                rcases hNB with (((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
+                rcases hNB with (((((((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
@@ -1713,6 +1749,18 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                 · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
                   obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
                   rw [runOpcode_div_two sP vpA vpB rP2 hP, runOpcode_div_two sO voA voB rO2 hO,
+                      asNum?_eq_of_canonValRel hVA, asNum?_eq_of_canonValRel hVB]
+                  cases asNum? voA with
+                  | none => trivial
+                  | some ai => cases asNum? voB with
+                    | none => trivial
+                    | some bi =>
+                        by_cases h0 : (bi == 0) = true
+                        · simp only [h0, ↓reduceIte]; trivial
+                        · simp only [h0]; exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
+                  obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
+                  rw [runOpcode_mod_two sP vpA vpB rP2 hP, runOpcode_mod_two sO voA voB rO2 hO,
                       asNum?_eq_of_canonValRel hVA, asNum?_eq_of_canonValRel hVB]
                   cases asNum? voA with
                   | none => trivial
@@ -1753,22 +1801,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                         simp only [isIntTag, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hTagB
                         unfold isIntBinCode at hIB
                         simp only [Bool.or_eq_true, beq_iff_eq] at hIB
-                        rcases hIB with (((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
-                          obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
-                          rw [runOpcode_mod_two sP vpA vpB rP2 hP, runOpcode_mod_two sO voA voB rO2 hO,
-                              asInt?_eq_of_canonValRel_int hTagB.1 hVA, asInt?_eq_of_canonValRel_int hTagB.2 hVB]
-                          cases asInt? voA with
-                          | none => trivial
-                          | some ai => cases asInt? voB with
-                            | none => trivial
-                            | some bi =>
-                                by_cases h0 : (bi == 0) = true
-                                · simp only [h0, ↓reduceIte]; trivial
-                                · simp only [h0]; exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                        rcases hIB with (((((rfl | rfl) | rfl) | rfl) | rfl) | rfl)
                         · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
                         · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
                         · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
@@ -1831,9 +1864,9 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                   | some _ => cases asBytesNum? voB with
                                     | none => trivial
                                     | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
-                                · exact liftBytesBinChecked_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                                · exact liftBytesBinChecked_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                                · exact liftBytesBinChecked_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                · exact liftBytesNumBinChecked_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                · exact liftBytesNumBinChecked_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                · exact liftBytesNumBinChecked_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
                                 · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
                                   obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
                                   rw [runOpcode_checksig_two sP vpA vpB rP2 hP, runOpcode_checksig_two sO voA voB rO2 hO,
@@ -1859,8 +1892,12 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                     simp only [isBytesTag, Bool.or_eq_true, beq_iff_eq] at hTag
                                     unfold isBytesUnaryCode at hBU
                                     simp only [Bool.or_eq_true, beq_iff_eq] at hBU
-                                    rcases hBU with ((((rfl | rfl) | rfl) | rfl) | rfl) <;>
-                                      exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    rcases hBU with ((((rfl | rfl) | rfl) | rfl) | rfl)
+                                    · exact liftBytesNumUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
                           | false =>
                               simp only [hBU, Bool.false_eq_true, ↓reduceIte] at hStep
                               split at hStep
@@ -2011,52 +2048,42 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                 rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
                                 · cases hStep
                                 · cases hStep
-                                · cases hTagB : (isIntTag ta && isIntTag tb) with
-                                  | false => simp [hTagB] at hStep
-                                  | true =>
-                                      simp only [hTagB, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
-                                      obtain ⟨rfl, rfl⟩ := hStep
-                                      simp only [isIntTag, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hTagB
-                                      obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
-                                      obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
-                                      rw [runOpcode_numequalverify_two sP vpA vpB rP2 hP,
-                                          runOpcode_numequalverify_two sO voA voB rO2 hO,
-                                          asInt?_eq_of_canonValRel_int hTagB.1 hVA,
-                                          asInt?_eq_of_canonValRel_int hTagB.2 hVB]
-                                      cases asInt? voA with
-                                      | none => trivial
-                                      | some ai => cases asInt? voB with
-                                        | none => trivial
-                                        | some bi =>
-                                            by_cases hEq : ai = bi
-                                            · simp only [hEq, decide_true, ↓reduceIte]; exact ⟨hR2, hAlt, hOut, hProps, hPre⟩
-                                            · simp only [hEq, decide_false, Bool.false_eq_true, ↓reduceIte]; trivial
+                                · cases hStep
+                                  obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
+                                  obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
+                                  rw [runOpcode_numequalverify_two sP vpA vpB rP2 hP,
+                                      runOpcode_numequalverify_two sO voA voB rO2 hO,
+                                      asNum?_eq_of_canonValRel hVA,
+                                      asNum?_eq_of_canonValRel hVB]
+                                  cases asNum? voA with
+                                  | none => trivial
+                                  | some ai => cases asNum? voB with
+                                    | none => trivial
+                                    | some bi =>
+                                        by_cases hEq : ai = bi
+                                        · simp only [hEq, decide_true, ↓reduceIte]; exact ⟨hR2, hAlt, hOut, hProps, hPre⟩
+                                        · simp only [hEq, decide_false, Bool.false_eq_true, ↓reduceIte]; trivial
                               · -- OP_WITHIN
                                 rcases tags with _ | ⟨th, _ | ⟨tl, _ | ⟨tx, rest⟩⟩⟩
                                 · cases hStep
                                 · cases hStep
                                 · cases hStep
-                                · cases hTagB : (isIntTag tx && isIntTag tl && isIntTag th) with
-                                  | false => simp [hTagB] at hStep
-                                  | true =>
-                                      simp only [hTagB, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
-                                      obtain ⟨rfl, rfl⟩ := hStep
-                                      simp only [isIntTag, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hTagB
-                                      obtain ⟨vpH, rP1, voH, rO1, hP, hO, hVH, hR1⟩ := canonListRel_cons_elim hStk
-                                      obtain ⟨vpL, rP2, voL, rO2, rfl, rfl, hVL, hR2⟩ := canonListRel_cons_elim hR1
-                                      obtain ⟨vpX, rP3, voX, rO3, rfl, rfl, hVX, hR3⟩ := canonListRel_cons_elim hR2
-                                      rw [runOpcode_within_three sP vpX vpL vpH rP3 hP,
-                                          runOpcode_within_three sO voX voL voH rO3 hO,
-                                          asInt?_eq_of_canonValRel_int hTagB.1.1 hVX,
-                                          asInt?_eq_of_canonValRel_int hTagB.1.2 hVL,
-                                          asInt?_eq_of_canonValRel_int hTagB.2 hVH]
-                                      cases asInt? voX with
+                                · cases hStep
+                                  obtain ⟨vpH, rP1, voH, rO1, hP, hO, hVH, hR1⟩ := canonListRel_cons_elim hStk
+                                  obtain ⟨vpL, rP2, voL, rO2, rfl, rfl, hVL, hR2⟩ := canonListRel_cons_elim hR1
+                                  obtain ⟨vpX, rP3, voX, rO3, rfl, rfl, hVX, hR3⟩ := canonListRel_cons_elim hR2
+                                  rw [runOpcode_within_three sP vpX vpL vpH rP3 hP,
+                                      runOpcode_within_three sO voX voL voH rO3 hO,
+                                      asNum?_eq_of_canonValRel hVX,
+                                      asNum?_eq_of_canonValRel hVL,
+                                      asNum?_eq_of_canonValRel hVH]
+                                  cases asNum? voX with
+                                  | none => trivial
+                                  | some _ => cases asNum? voL with
+                                    | none => trivial
+                                    | some _ => cases asNum? voH with
                                       | none => trivial
-                                      | some _ => cases asInt? voL with
-                                        | none => trivial
-                                        | some _ => cases asInt? voH with
-                                          | none => trivial
-                                          | some _ => exact ⟨⟨rfl, hR3⟩, hAlt, hOut, hProps, hPre⟩
+                                      | some _ => exact ⟨⟨rfl, hR3⟩, hAlt, hOut, hProps, hPre⟩
                               · -- OP_EQUAL
                                 rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
                                 · cases hStep
@@ -2602,6 +2629,432 @@ theorem runParsedBytes_emitOpsFast_accepts_eq_of_compEmittableExt
   cases h1 : runOps (canonOpsExt ops) s <;> cases h2 : runOps ops s <;>
     simp only [h1, h2, CanonResultRel] at hRes ⊢
   · exact stackTopTruthy_eq_of_canonStateRel hRes
+
+/-! ## Syntactic Identity Fast Path (`canonOpsExtFixed`) -/
+
+mutual
+
+def canonOpExtFixed : StackOp → Bool
+  | .pickStruct _ | .placeholder _ _ | .pushCodesepIndex => false
+  | .push (.bool _) => false
+  | .push (.bigint i) => decide (i = -1 ∨ (0 ≤ i ∧ i ≤ 16))
+  | .push (.bytes bs) => decide (bs.size ≠ 0)
+  | .opcode "OP_DUP" | .opcode "OP_SWAP" | .opcode "OP_NIP" | .opcode "OP_OVER"
+  | .opcode "OP_ROT" | .opcode "OP_TUCK" | .opcode "OP_DROP" => false
+  | .ifOp thn none => canonOpsExtFixed thn
+  | .ifOp _ (some []) => false
+  | .ifOp thn (some (e :: es)) => canonOpsExtFixed thn && canonOpsExtFixed (e :: es)
+  | _ => true
+
+def canonOpsExtFixed : List StackOp → Bool
+  | [] => true
+  | op :: rest => canonOpExtFixed op && canonOpsExtFixed rest
+
+end
+
+mutual
+
+theorem canonOpExt_eq_self_of_fixed :
+    ∀ (op : StackOp), canonOpExtFixed op = true → canonOpExt op = op
+  | .pickStruct _, h => by cases h
+  | .placeholder _ _, h => by cases h
+  | .pushCodesepIndex, h => by cases h
+  | .push (.bool _), h => by cases h
+  | .push (.bigint i), h => by
+      simp only [canonOpExtFixed, decide_eq_true_eq] at h
+      simp only [canonOpExt, h, ↓reduceIte]
+  | .push (.bytes bs), h => by
+      simp only [canonOpExtFixed, decide_eq_true_eq] at h
+      simp only [canonOpExt, h, ↓reduceIte]
+  | .dup, _ | .swap, _ | .nip, _ | .over, _ | .rot, _ | .tuck, _ | .drop, _
+  | .pick _, _ | .roll _, _ | .rawBytes _, _ => rfl
+  | .opcode s, h => by
+      by_cases h1 : s = "OP_DUP"; · subst h1; cases h
+      by_cases h2 : s = "OP_SWAP"; · subst h2; cases h
+      by_cases h3 : s = "OP_NIP"; · subst h3; cases h
+      by_cases h4 : s = "OP_OVER"; · subst h4; cases h
+      by_cases h5 : s = "OP_ROT"; · subst h5; cases h
+      by_cases h6 : s = "OP_TUCK"; · subst h6; cases h
+      by_cases h7 : s = "OP_DROP"; · subst h7; cases h
+      unfold canonOpExt; split <;> simp_all
+  | .ifOp thn none, h => by
+      simp only [canonOpExtFixed] at h
+      simp only [canonOpExt, canonOpsExt_eq_self_of_fixed thn h]
+  | .ifOp _ (some []), h => by cases h
+  | .ifOp thn (some (e :: es)), h => by
+      simp only [canonOpExtFixed, Bool.and_eq_true] at h
+      simp only [canonOpExt, canonOpsExt_eq_self_of_fixed thn h.1, canonOpsExt_eq_self_of_fixed (e :: es) h.2]
+
+theorem canonOpsExt_eq_self_of_fixed :
+    ∀ (ops : List StackOp), canonOpsExtFixed ops = true → canonOpsExt ops = ops
+  | [], _ => rfl
+  | op :: rest, h => by
+      simp only [canonOpsExtFixed, Bool.and_eq_true] at h
+      simp only [canonOpsExt, canonOpExt_eq_self_of_fixed op h.1, canonOpsExt_eq_self_of_fixed rest h.2]
+
+end
+
+/-- Combined method-level canonicalization check: either `checkCanonOps` certifies
+abstract `CanonTag` preservation, OR `canonOpsExt ops = ops` syntactically. -/
+def checkCanonMethod (ops : List StackOp) (nParams : Nat) : Bool :=
+  (checkCanonOps ops (List.replicate nParams .exact) []).isSome || canonOpsExtFixed ops
+
+theorem runOps_canonOpsExt_accepts_eq_of_checkCanonMethod
+    (ops : List StackOp) (nParams : Nat)
+    (hCanon : checkCanonMethod ops nParams = true)
+    (s : StackState) (hLen : s.stack.length = nParams) (hAlt : s.altstack = []) :
+    (match runOps (canonOpsExt ops) s with | .ok s' => stackTopTruthy s' | .error _ => false) =
+    (match runOps ops s with | .ok s' => stackTopTruthy s' | .error _ => false) := by
+  unfold checkCanonMethod at hCanon
+  rw [Bool.or_eq_true] at hCanon
+  rcases hCanon with hChk | hFixed
+  · rw [Option.isSome_iff_exists] at hChk
+    obtain ⟨⟨tags', altTags'⟩, hC⟩ := hChk
+    have hRel0 : CanonStateRel (List.replicate nParams .exact) [] s s := by
+      refine ⟨?_, ?_, rfl, rfl, rfl⟩
+      · rw [← hLen]; exact canonListRel_replicate_exact s.stack
+      · simp [hAlt, CanonListRel]
+    have hRes := runOps_canonOpsExt_of_checkCanonOps ops (List.replicate nParams .exact) []
+      tags' altTags' s s hC hRel0
+    cases h1 : runOps (canonOpsExt ops) s <;> cases h2 : runOps ops s <;>
+      simp only [h1, h2, CanonResultRel] at hRes ⊢
+    · exact stackTopTruthy_eq_of_canonStateRel hRes
+  · rw [canonOpsExt_eq_self_of_fixed ops hFixed]
+
+theorem runParsedBytes_emitOpsFast_accepts_eq_of_checkCanonMethod
+    (ops : List StackOp) (nParams : Nat)
+    (hEmit : compEmittableOpsExt ops = true)
+    (hCanon : checkCanonMethod ops nParams = true)
+    (s : StackState) (hLen : s.stack.length = nParams) (hAlt : s.altstack = []) :
+    (match parseScript (Emit.emitOpsFast ops) with
+     | .ok parsed => match runOps parsed s with | .ok s' => stackTopTruthy s' | .error _ => false
+     | .error _ => false) =
+    (match runOps ops s with | .ok s' => stackTopTruthy s' | .error _ => false) := by
+  rw [parseScript_emitOpsFast_of_compEmittableExt ops hEmit]
+  exact runOps_canonOpsExt_accepts_eq_of_checkCanonMethod ops nParams hCanon s hLen hAlt
+
+/-! ## Unconditional `[push d, OP_ROLL/OP_PICK]` Folding (`foldPushRollPick`)
+
+`Lower.reconcileRoll` and `Stack.Rabin.rabinBodyOps` emit two-op sequences
+`[.push (.bigint d), .opcode "OP_ROLL"]` and `[.push (.bigint d), .opcode "OP_PICK"]`
+whose emitted bytes AND runtime execution are **unconditionally identical** to
+`.roll d.toNat` and `.pick d.toNat` for every `0 ≤ d`. Folding them before
+`compEmittableOpsExt` / `checkCanonMethod` preserves both `Emit.emitOpsFast` and
+`runOps` with zero extra parser or canonicalization cases. -/
+
+mutual
+
+def foldPushRollPickOp : StackOp → StackOp
+  | .ifOp thn none => .ifOp (foldPushRollPick thn) none
+  | .ifOp thn (some els) => .ifOp (foldPushRollPick thn) (some (foldPushRollPick els))
+  | op => op
+termination_by op => sizeOf op
+
+def foldPushRollPick : List StackOp → List StackOp
+  | [] => []
+  | .push (.bigint d) :: .opcode "OP_ROLL" :: rest =>
+      if 0 ≤ d ∧ d ≤ 16 then .roll d.toNat :: foldPushRollPick rest
+      else .push (.bigint d) :: foldPushRollPick (.opcode "OP_ROLL" :: rest)
+  | .push (.bigint d) :: .opcode "OP_PICK" :: rest =>
+      if 0 ≤ d ∧ d ≤ 16 then .pick d.toNat :: foldPushRollPick rest
+      else .push (.bigint d) :: foldPushRollPick (.opcode "OP_PICK" :: rest)
+  | op :: rest => foldPushRollPickOp op :: foldPushRollPick rest
+termination_by ops => sizeOf ops
+
+end
+
+private theorem emitStackOp_push_roll_eq (d : Int) (h0 : 0 ≤ d) :
+    Emit.emitStackOp (.push (.bigint d)) ++ Emit.emitStackOp (.opcode "OP_ROLL") =
+    Emit.emitStackOp (.roll d.toNat) := by
+  have hd : Int.ofNat d.toNat = d := by rw [Int.ofNat_eq_natCast]; exact Int.toNat_of_nonneg h0
+  change Emit.encodePushBigInt d ++ ByteArray.mk #[0x7a] =
+         Emit.encodePushBigInt (Int.ofNat d.toNat) ++ ByteArray.mk #[0x7a]
+  rw [hd]
+
+private theorem emitStackOp_push_pick_eq (d : Int) (h0 : 0 ≤ d) :
+    Emit.emitStackOp (.push (.bigint d)) ++ Emit.emitStackOp (.opcode "OP_PICK") =
+    Emit.emitStackOp (.pick d.toNat) := by
+  have hd : Int.ofNat d.toNat = d := by rw [Int.ofNat_eq_natCast]; exact Int.toNat_of_nonneg h0
+  change Emit.encodePushBigInt d ++ ByteArray.mk #[0x79] =
+         Emit.encodePushBigInt (Int.ofNat d.toNat) ++ ByteArray.mk #[0x79]
+  rw [hd]
+
+private theorem foldPushRollPick_cons_default (op : StackOp) (rest : List StackOp)
+    (h1 : ∀ d r, op = .push (.bigint d) → rest = .opcode "OP_ROLL" :: r → False)
+    (h2 : ∀ d r, op = .push (.bigint d) → rest = .opcode "OP_PICK" :: r → False) :
+    foldPushRollPick (op :: rest) = foldPushRollPickOp op :: foldPushRollPick rest :=
+  foldPushRollPick.eq_4 op rest h1 h2
+
+private theorem emitOps_foldPushRollPick_both :
+    ∀ sz,
+      (∀ op, sizeOf op ≤ sz → Emit.emitStackOp (foldPushRollPickOp op) = Emit.emitStackOp op) ∧
+      (∀ ops, sizeOf ops ≤ sz → Emit.emitOps (foldPushRollPick ops) = Emit.emitOps ops) :=
+  nat_strong_ind_ext fun sz ih => by
+    refine ⟨?_, ?_⟩
+    · intro op hLe
+      cases op with
+      | ifOp thn els =>
+          cases els with
+          | none =>
+              have hLt : sizeOf thn < sz := by
+                have : sizeOf thn < sizeOf (StackOp.ifOp thn none) := by simp_wf; omega
+                omega
+              simp only [foldPushRollPickOp, Emit.emitStackOp, (ih (sizeOf thn) hLt).2 thn (Nat.le_refl _)]
+          | some eOps =>
+              have hLtT : sizeOf thn < sz := by
+                have : sizeOf thn < sizeOf (StackOp.ifOp thn (some eOps)) := by simp_wf; omega
+                omega
+              have hLtE : sizeOf eOps < sz := by
+                have : sizeOf eOps < sizeOf (StackOp.ifOp thn (some eOps)) := by simp_wf; omega
+                omega
+              cases eOps with
+              | nil =>
+                  simp only [foldPushRollPickOp, foldPushRollPick, Emit.emitStackOp,
+                    (ih (sizeOf thn) hLtT).2 thn (Nat.le_refl _)]
+              | cons e0 es =>
+                  have hEqE := (ih (sizeOf (e0 :: es)) hLtE).2 (e0 :: es) (Nat.le_refl _)
+                  have hNeNil : foldPushRollPick (e0 :: es) ≠ [] := by
+                    intro hEmpty
+                    unfold foldPushRollPick at hEmpty
+                    split at hEmpty
+                    · cases ‹_ :: _ = []›
+                    · split at hEmpty <;> cases hEmpty
+                    · split at hEmpty <;> cases hEmpty
+                    · cases hEmpty
+                  cases hFold : foldPushRollPick (e0 :: es) with
+                  | nil => exact absurd hFold hNeNil
+                  | cons f0 fs =>
+                      rw [hFold] at hEqE
+                      simp only [foldPushRollPickOp, hFold, Emit.emitStackOp,
+                        (ih (sizeOf thn) hLtT).2 thn (Nat.le_refl _), hEqE]
+      | _ => simp [foldPushRollPickOp]
+    · intro ops hLe
+      cases ops with
+      | nil => simp [foldPushRollPick]
+      | cons op rest =>
+          have hOpLt : sizeOf op < sz := by
+            have : sizeOf op < sizeOf (op :: rest) := by simp_wf; omega
+            omega
+          have hRestLt : sizeOf rest < sz := by
+            have : sizeOf rest < sizeOf (op :: rest) := by simp_wf; omega
+            omega
+          by_cases hRoll : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_ROLL" :: rest2
+          · rcases hRoll with ⟨d, rest2, rfl, rfl⟩
+            have hRest2Lt : sizeOf rest2 < sz := by
+              have : sizeOf rest2 < sizeOf (StackOp.push (.bigint d) :: .opcode "OP_ROLL" :: rest2) := by
+                simp_wf; omega
+              omega
+            rw [foldPushRollPick.eq_2]
+            by_cases hRng : 0 ≤ d ∧ d ≤ 16
+            · rw [if_pos hRng]
+              simp only [Emit.emitOps]
+              rw [← ByteArray.append_assoc, emitStackOp_push_roll_eq d hRng.1,
+                  (ih (sizeOf rest2) hRest2Lt).2 rest2 (Nat.le_refl _)]
+            · rw [if_neg hRng]
+              simp only [Emit.emitOps]
+              rw [(ih (sizeOf (.opcode "OP_ROLL" :: rest2)) hRestLt).2 (.opcode "OP_ROLL" :: rest2) (Nat.le_refl _)]
+              rfl
+          · by_cases hPick : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_PICK" :: rest2
+            · rcases hPick with ⟨d, rest2, rfl, rfl⟩
+              have hRest2Lt : sizeOf rest2 < sz := by
+                have : sizeOf rest2 < sizeOf (StackOp.push (.bigint d) :: .opcode "OP_PICK" :: rest2) := by
+                  simp_wf; omega
+                omega
+              rw [foldPushRollPick.eq_3]
+              by_cases hRng : 0 ≤ d ∧ d ≤ 16
+              · rw [if_pos hRng]
+                simp only [Emit.emitOps]
+                rw [← ByteArray.append_assoc, emitStackOp_push_pick_eq d hRng.1,
+                    (ih (sizeOf rest2) hRest2Lt).2 rest2 (Nat.le_refl _)]
+              · rw [if_neg hRng]
+                simp only [Emit.emitOps]
+                rw [(ih (sizeOf (.opcode "OP_PICK" :: rest2)) hRestLt).2 (.opcode "OP_PICK" :: rest2) (Nat.le_refl _)]
+                rfl
+            · rw [foldPushRollPick_cons_default op rest
+                    (fun d r h1 h2 => hRoll ⟨d, r, h1, h2⟩)
+                    (fun d r h1 h2 => hPick ⟨d, r, h1, h2⟩)]
+              simp only [Emit.emitOps, (ih (sizeOf op) hOpLt).1 op (Nat.le_refl _),
+                (ih (sizeOf rest) hRestLt).2 rest (Nat.le_refl _)]
+
+theorem emitOps_foldPushRollPick (ops : List StackOp) :
+    Emit.emitOps (foldPushRollPick ops) = Emit.emitOps ops :=
+  (emitOps_foldPushRollPick_both (sizeOf ops)).2 ops (Nat.le_refl _)
+
+theorem emitOpsFast_foldPushRollPick (ops : List StackOp) :
+    Emit.emitOpsFast (foldPushRollPick ops) = Emit.emitOpsFast ops := by
+  rw [← Emit.EmitFastProof.emitOps_eq_emitOpsFast, ← Emit.EmitFastProof.emitOps_eq_emitOpsFast]
+  exact emitOps_foldPushRollPick ops
+
+private theorem runOps_push_roll_eq (d : Int) (h0 : 0 ≤ d) (rest : List StackOp) (s : StackState) :
+    runOps (.roll d.toNat :: rest) s = runOps (.push (.bigint d) :: .opcode "OP_ROLL" :: rest) s := by
+  have hNotLt : ¬(d < 0) := by omega
+  rw [Stack.Eval.runOps_cons_nonIf_eq (.roll d.toNat) rest s (by intro _ _ h; cases h),
+      Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) (.opcode "OP_ROLL" :: rest) s (by intro _ _ h; cases h)]
+  simp only [stepNonIf]
+  rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ROLL") rest (s.push (.vBigint d)) (by intro _ _ h; cases h)]
+  simp only [stepNonIf]
+  have hStep : runOpcode "OP_ROLL" (s.push (.vBigint d)) = applyRoll s d.toNat := by
+    cases s; simp [runOpcode, StackState.push, StackState.pop?, asNonNegativeNat?, asInt?, hNotLt]
+  rw [hStep]
+
+private theorem runOps_push_pick_eq (d : Int) (h0 : 0 ≤ d) (rest : List StackOp) (s : StackState) :
+    runOps (.pick d.toNat :: rest) s = runOps (.push (.bigint d) :: .opcode "OP_PICK" :: rest) s := by
+  have hNotLt : ¬(d < 0) := by omega
+  rw [Stack.Eval.runOps_cons_nonIf_eq (.pick d.toNat) rest s (by intro _ _ h; cases h),
+      Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) (.opcode "OP_PICK" :: rest) s (by intro _ _ h; cases h)]
+  simp only [stepNonIf]
+  rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_PICK") rest (s.push (.vBigint d)) (by intro _ _ h; cases h)]
+  simp only [stepNonIf]
+  have hStep : runOpcode "OP_PICK" (s.push (.vBigint d)) = applyPick s d.toNat := by
+    cases s; simp [runOpcode, StackState.push, StackState.pop?, asNonNegativeNat?, asInt?, hNotLt]
+  rw [hStep]
+
+private theorem runOps_foldPushRollPick_ind :
+    ∀ sz, ∀ ops, sizeOf ops ≤ sz → ∀ s,
+      runOps (foldPushRollPick ops) s = runOps ops s :=
+  nat_strong_ind_ext fun sz ih ops hLe s => by
+    cases ops with
+    | nil => simp [foldPushRollPick]
+    | cons op rest =>
+        have hRestLt : sizeOf rest < sz := by
+          have : sizeOf rest < sizeOf (op :: rest) := by simp_wf; omega
+          omega
+        by_cases hRoll : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_ROLL" :: rest2
+        · rcases hRoll with ⟨d, rest2, rfl, rfl⟩
+          have hRest2Lt : sizeOf rest2 < sz := by
+            have : sizeOf rest2 < sizeOf (StackOp.push (.bigint d) :: .opcode "OP_ROLL" :: rest2) := by
+              simp_wf; omega
+            omega
+          rw [foldPushRollPick.eq_2]
+          by_cases hRng : 0 ≤ d ∧ d ≤ 16
+          · rw [if_pos hRng]
+            rw [runOps_push_roll_eq d hRng.1,
+                Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h),
+                Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h)]
+            cases stepNonIf (.push (.bigint d)) s with
+            | error _ => rfl
+            | ok s1 =>
+                dsimp only
+                rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ROLL") _ s1 (by intro _ _ h; cases h),
+                    Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ROLL") _ s1 (by intro _ _ h; cases h)]
+                cases stepNonIf (.opcode "OP_ROLL") s1 with
+                | error _ => rfl
+                | ok s2 => exact ih (sizeOf rest2) hRest2Lt rest2 (Nat.le_refl _) s2
+          · rw [if_neg hRng]
+            rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h),
+                Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h)]
+            cases stepNonIf (.push (.bigint d)) s with
+            | error _ => rfl
+            | ok s1 => exact ih (sizeOf (.opcode "OP_ROLL" :: rest2)) hRestLt (.opcode "OP_ROLL" :: rest2) (Nat.le_refl _) s1
+        · by_cases hPick : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_PICK" :: rest2
+          · rcases hPick with ⟨d, rest2, rfl, rfl⟩
+            have hRest2Lt : sizeOf rest2 < sz := by
+              have : sizeOf rest2 < sizeOf (StackOp.push (.bigint d) :: .opcode "OP_PICK" :: rest2) := by
+                simp_wf; omega
+              omega
+            rw [foldPushRollPick.eq_3]
+            by_cases hRng : 0 ≤ d ∧ d ≤ 16
+            · rw [if_pos hRng]
+              rw [runOps_push_pick_eq d hRng.1,
+                  Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h),
+                  Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h)]
+              cases stepNonIf (.push (.bigint d)) s with
+              | error _ => rfl
+              | ok s1 =>
+                  dsimp only
+                  rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_PICK") _ s1 (by intro _ _ h; cases h),
+                      Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_PICK") _ s1 (by intro _ _ h; cases h)]
+                  cases stepNonIf (.opcode "OP_PICK") s1 with
+                  | error _ => rfl
+                  | ok s2 => exact ih (sizeOf rest2) hRest2Lt rest2 (Nat.le_refl _) s2
+            · rw [if_neg hRng]
+              rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h),
+                  Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h)]
+              cases stepNonIf (.push (.bigint d)) s with
+              | error _ => rfl
+              | ok s1 => exact ih (sizeOf (.opcode "OP_PICK" :: rest2)) hRestLt (.opcode "OP_PICK" :: rest2) (Nat.le_refl _) s1
+          · rw [foldPushRollPick_cons_default op rest
+                  (fun d r h1 h2 => hRoll ⟨d, r, h1, h2⟩)
+                  (fun d r h1 h2 => hPick ⟨d, r, h1, h2⟩)]
+            by_cases hIf : ∃ thn els, op = .ifOp thn els
+            · rcases hIf with ⟨thn, els, rfl⟩
+              have hThnLt : sizeOf thn < sz := by
+                have : sizeOf thn < sizeOf (StackOp.ifOp thn els :: rest) := by simp_wf; omega
+                omega
+              cases els with
+              | none =>
+                  simp only [foldPushRollPickOp]
+                  rw [runOps, runOps]
+                  cases s.pop? with
+                  | none => rfl
+                  | some ps =>
+                      rcases ps with ⟨v, s1⟩
+                      dsimp only
+                      cases asBool? v with
+                      | none => rfl
+                      | some b =>
+                          cases b with
+                          | false => exact ih (sizeOf rest) hRestLt rest (Nat.le_refl _) s1
+                          | true =>
+                              dsimp only
+                              rw [ih (sizeOf thn) hThnLt thn (Nat.le_refl _) s1]
+                              cases runOps thn s1 with
+                              | error _ => rfl
+                              | ok s2 => exact ih (sizeOf rest) hRestLt rest (Nat.le_refl _) s2
+              | some eOps =>
+                  have hElsLt : sizeOf eOps < sz := by
+                    have : sizeOf eOps < sizeOf (StackOp.ifOp thn (some eOps) :: rest) := by simp_wf; omega
+                    omega
+                  simp only [foldPushRollPickOp]
+                  rw [runOps, runOps]
+                  cases s.pop? with
+                  | none => rfl
+                  | some ps =>
+                      rcases ps with ⟨v, s1⟩
+                      dsimp only
+                      cases asBool? v with
+                      | none => rfl
+                      | some b =>
+                          cases b with
+                          | false =>
+                              dsimp only
+                              rw [ih (sizeOf eOps) hElsLt eOps (Nat.le_refl _) s1]
+                              cases runOps eOps s1 with
+                              | error _ => rfl
+                              | ok s2 => exact ih (sizeOf rest) hRestLt rest (Nat.le_refl _) s2
+                          | true =>
+                              dsimp only
+                              rw [ih (sizeOf thn) hThnLt thn (Nat.le_refl _) s1]
+                              cases runOps thn s1 with
+                              | error _ => rfl
+                              | ok s2 => exact ih (sizeOf rest) hRestLt rest (Nat.le_refl _) s2
+            · have hNotIf : ∀ t e, op ≠ .ifOp t e := fun t e h => hIf ⟨t, e, h⟩
+              have hOpEq : foldPushRollPickOp op = op := by
+                cases op with
+                | ifOp t e => exact absurd rfl (hNotIf t e)
+                | _ => simp [foldPushRollPickOp]
+              rw [hOpEq, Stack.Eval.runOps_cons_nonIf_eq op _ s hNotIf,
+                  Stack.Eval.runOps_cons_nonIf_eq op _ s hNotIf]
+              cases stepNonIf op s with
+              | error _ => rfl
+              | ok s1 => exact ih (sizeOf rest) hRestLt rest (Nat.le_refl _) s1
+
+theorem runOps_foldPushRollPick (ops : List StackOp) (s : StackState) :
+    runOps (foldPushRollPick ops) s = runOps ops s :=
+  runOps_foldPushRollPick_ind (sizeOf ops) ops (Nat.le_refl _) s
+
+theorem runParsedBytes_emitOpsFast_accepts_eq_of_foldPushRollPick
+    (ops : List StackOp) (nParams : Nat)
+    (hEmit : compEmittableOpsExt (foldPushRollPick ops) = true)
+    (hCanon : checkCanonMethod (foldPushRollPick ops) nParams = true)
+    (s : StackState) (hLen : s.stack.length = nParams) (hAlt : s.altstack = []) :
+    (match parseScript (Emit.emitOpsFast ops) with
+     | .ok parsed => match runOps parsed s with | .ok s' => stackTopTruthy s' | .error _ => false
+     | .error _ => false) =
+    (match runOps ops s with | .ok s' => stackTopTruthy s' | .error _ => false) := by
+  rw [← emitOpsFast_foldPushRollPick ops, ← runOps_foldPushRollPick ops s]
+  exact runParsedBytes_emitOpsFast_accepts_eq_of_checkCanonMethod
+    (foldPushRollPick ops) nParams hEmit hCanon s hLen hAlt
 
 end CompSim
 end RunarVerification.Stack

@@ -508,22 +508,22 @@ theorem runOpcode_ADD_bigint_local
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     runOpcode "OP_ADD" s = .ok ({ s with stack := rest }.push (.vBigint (a + b))) := by
-  show liftIntBin s (fun a b => .vBigint (a + b)) = _
-  exact liftIntBin_bigint_local s _ a b rest hStk
+  show liftIntBinNum s (fun a b => .vBigint (a + b)) = _
+  exact liftIntBinNum_bigint_local s _ a b rest hStk
 
 theorem runOpcode_SUB_bigint_local
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     runOpcode "OP_SUB" s = .ok ({ s with stack := rest }.push (.vBigint (a - b))) := by
-  show liftIntBin s (fun a b => .vBigint (a - b)) = _
-  exact liftIntBin_bigint_local s _ a b rest hStk
+  show liftIntBinNum s (fun a b => .vBigint (a - b)) = _
+  exact liftIntBinNum_bigint_local s _ a b rest hStk
 
 theorem runOpcode_MUL_bigint_local
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     runOpcode "OP_MUL" s = .ok ({ s with stack := rest }.push (.vBigint (a * b))) := by
-  show liftIntBin s (fun a b => .vBigint (a * b)) = _
-  exact liftIntBin_bigint_local s _ a b rest hStk
+  show liftIntBinNum s (fun a b => .vBigint (a * b)) = _
+  exact liftIntBinNum_bigint_local s _ a b rest hStk
 
 theorem runOpcode_NEGATE_bigint_local
     (s : StackState) (a : Int) (rest : List Value)

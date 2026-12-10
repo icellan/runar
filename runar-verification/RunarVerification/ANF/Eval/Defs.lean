@@ -170,9 +170,17 @@ end State
 
 /-! ## Concrete operator semantics -/
 
+private def asBytesNum? (v : Value) : Option ByteArray :=
+  match v.asBytes? with
+  | some b => some b
+  | none =>
+      match v with
+      | .vBigint i => some (RunarVerification.Stack.encodeMinimalLE i)
+      | _ => none
+
 private def bitwiseBytesBin (name : String) (f : UInt8 → UInt8 → UInt8)
     (l r : Value) : EvalResult Value :=
-  match l.asBytes?, r.asBytes? with
+  match asBytesNum? l, asBytesNum? r with
   | some lb, some rb =>
       match RunarVerification.Stack.zipBytesWith? f lb rb with
       | some out => return .vBytes out
@@ -180,7 +188,7 @@ private def bitwiseBytesBin (name : String) (f : UInt8 → UInt8 → UInt8)
   | _, _ => .error (.typeError s!"{name} expects byte values")
 
 private def invertBytesValue (operand : Value) : EvalResult Value :=
-  match operand.asBytes? with
+  match asBytesNum? operand with
   | some bs =>
       return .vBytes (ByteArray.mk ((bs.toList.map (fun b => ~~~ b)).toArray))
   | none => .error (.typeError "unary_op ~ expects byte value")
@@ -213,6 +221,9 @@ def evalBinOp (op : String) (l r : Value) (resultType : Option String) :
       | _ =>
           match a, b with
           | .vBigint x, .vBigint y => return .vBool (decide (x = y))
+          | .vBigint x, .vBytes y  => return .vBool (decide (x = RunarVerification.Stack.decodeMinimalLE y))
+          | .vBytes x,  .vBigint y => return .vBool (decide (RunarVerification.Stack.decodeMinimalLE x = y))
+          | .vBytes x,  .vBytes y  => return .vBool (decide (RunarVerification.Stack.decodeMinimalLE x = RunarVerification.Stack.decodeMinimalLE y))
           | .vBool x, .vBool y => return .vBool (decide (x = y))
           | _, _ => .error (.typeError "===/numeric expects matching scalar values")
   | "!==", a, b =>
@@ -224,6 +235,9 @@ def evalBinOp (op : String) (l r : Value) (resultType : Option String) :
       | _ =>
           match a, b with
           | .vBigint x, .vBigint y => return .vBool (!(decide (x = y)))
+          | .vBigint x, .vBytes y  => return .vBool (!(decide (x = RunarVerification.Stack.decodeMinimalLE y)))
+          | .vBytes x,  .vBigint y => return .vBool (!(decide (RunarVerification.Stack.decodeMinimalLE x = y)))
+          | .vBytes x,  .vBytes y  => return .vBool (!(decide (RunarVerification.Stack.decodeMinimalLE x = RunarVerification.Stack.decodeMinimalLE y)))
           | .vBool x, .vBool y => return .vBool (!(decide (x = y)))
           | _, _ => .error (.typeError "!==/numeric expects matching scalar values")
   | "&", _, _ => bitwiseBytesBin "bin_op &" (· &&& ·) l r
@@ -607,11 +621,12 @@ imported from `Crypto/Spec.lean`) for the same reason as the
 merkle helpers above. The two functions agree pointwise; codegen
 soundness is proved via the Spec form in `Stack/Rabin.lean`. -/
 def verifyRabinSig (msg sig padding pubKey : ByteArray) : Bool :=
-  let sigI     := RunarVerification.Stack.decodeMinimalLE sig
-  let padI     := RunarVerification.Stack.decodeMinimalLE padding
-  let pubI     := RunarVerification.Stack.decodeMinimalLE pubKey
-  let lhs      := (sigI * sigI + padI) % pubI
-  decide ((RunarVerification.Stack.encodeMinimalLE lhs).toList = (sha256 msg).toList)
+  let sigI := RunarVerification.Stack.decodeMinimalLE (sig ++ ByteArray.mk #[0x00])
+  let padI := RunarVerification.Stack.decodeMinimalLE (padding ++ ByteArray.mk #[0x00])
+  let pubI := RunarVerification.Stack.decodeMinimalLE (pubKey ++ ByteArray.mk #[0x00])
+  let lhs  := (sigI * sigI + padI) % pubI
+  decide (lhs = RunarVerification.Stack.decodeMinimalLE
+                  (sha256 msg ++ ByteArray.mk #[0x00]) % pubI)
 axiom verifyWOTS              : ByteArray → ByteArray → ByteArray → Bool
 
 /-- RFC 8391 WOTS+ (WOTSP-SHA2_256, n = 32, w = 16, len = 67) with XMSS L-tree.
@@ -1423,7 +1438,10 @@ private def evalSubstr? : List Value → EvalResult (Option Value)
       | some bs =>
           let start' ← nonNegativeNatArg "substr" "start" start
           let len' ← nonNegativeNatArg "substr" "length" len
-          return some (.vBytes (sliceBytes bs start' len'))
+          if start' + len' > bs.size then
+            .error (.typeError "substr out of bounds")
+          else
+            return some (.vBytes (sliceBytes bs start' len'))
       | none => return none
   | _ => return none
 
@@ -1451,9 +1469,12 @@ private def evalSplit? : List Value → EvalResult (Option Value)
       match v.asBytes? with
       | some bs =>
           let index' ← nonNegativeNatArg "split" "index" index
-          -- The compiler names the right/top OP_SPLIT result as the
-          -- builtin call value; the left part remains unnamed on the stack.
-          return some (.vBytes (bs.extract index' bs.size))
+          if index' > bs.size then
+            .error (.typeError "split index past end")
+          else
+            -- The compiler names the right/top OP_SPLIT result as the
+            -- builtin call value; the left part remains unnamed on the stack.
+            return some (.vBytes (bs.extract index' bs.size))
       | none => return none
   | _ => return none
 
@@ -1527,6 +1548,63 @@ becomes `≤ 1`. The dispatch arm rejects non-positive inputs with
 `.typeError`. -/
 private def log2Int (i : Int) : Int :=
   Int.ofNat (Nat.log2 i.toNat)
+
+/-- Unconditional byte-stuffed serialization of a `List ByteArray` inside
+`Value.vOpaque` (used to pass `array_literal` byte lists to `checkMultiSig`
+without altering `Value` or `State`). `0x00` is the element terminator;
+`0x01 0x00` / `0x01 0x01` escape literal `0x00` / `0x01`. -/
+def escapeArrayElemBytes : List UInt8 → List UInt8
+  | [] => []
+  | b :: rest =>
+      if b == 0x00 then 0x01 :: 0x00 :: escapeArrayElemBytes rest
+      else if b == 0x01 then 0x01 :: 0x01 :: escapeArrayElemBytes rest
+      else b :: escapeArrayElemBytes rest
+
+def encodeByteListL : List ByteArray → List UInt8
+  | [] => []
+  | bs :: rest => escapeArrayElemBytes bs.toList ++ 0x00 :: encodeByteListL rest
+
+def encodeByteList (xs : List ByteArray) : ByteArray :=
+  ByteArray.mk (encodeByteListL xs).toArray
+
+def unescapeArrayElemBytes : List UInt8 → Option (List UInt8 × List UInt8)
+  | [] => none
+  | b :: rest =>
+      if b == 0x00 then some ([], rest)
+      else if b == 0x01 then
+        match rest with
+        | c :: rest' =>
+            if c == 0x00 || c == 0x01 then
+              match unescapeArrayElemBytes rest' with
+              | some (chunk, tail) => some (c :: chunk, tail)
+              | none => none
+            else none
+        | [] => none
+      else
+        match unescapeArrayElemBytes rest with
+        | some (chunk, tail) => some (b :: chunk, tail)
+        | none => none
+
+def decodeByteListAux : Nat → List UInt8 → Option (List ByteArray)
+  | _, [] => some []
+  | 0, _ => none
+  | fuel + 1, bytes =>
+      match unescapeArrayElemBytes bytes with
+      | none => none
+      | some (chunk, rest) =>
+          match decodeByteListAux fuel rest with
+          | none => none
+          | some chunks => some (ByteArray.mk chunk.toArray :: chunks)
+
+def decodeByteList? (b : ByteArray) : Option (List ByteArray) :=
+  decodeByteListAux b.toList.length b.toList
+
+private def allBytesOfValues : List Value → Option (List ByteArray)
+  | [] => some []
+  | v :: rest =>
+      match v.asBytes?, allBytesOfValues rest with
+      | some b, some bs => some (b :: bs)
+      | _, _ => none
 
 /--
 Best-effort dispatch for the documented "concrete" built-ins. Returns
@@ -1741,6 +1819,80 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
           match sigV.asBytes?, pkV.asBytes? with
           | some sigB, some pkB => return some (.vBool (Crypto.checkSig sigB pkB))
           | _, _ => return none
+      | _ => return none
+  | "checkMultiSig" =>
+      -- Multi-signature check routed through the shared `Crypto.authBackend`
+      -- (matching `Stack.Eval.runCheckMultiSigFull`). Receives encoded byte
+      -- lists produced by `.arrayLiteral`. Introduces zero new axioms.
+      match args with
+      | [.vOpaque sigsEnc, .vOpaque pksEnc] =>
+          match decodeByteList? sigsEnc, decodeByteList? pksEnc with
+          | some sigs, some pks =>
+              if sigs.length > pks.length then
+                .error (.typeError "checkMultiSig signature count exceeds pubkey count")
+              else
+                return some (.vBool (Crypto.checkMultiSig sigs pks))
+          | _, _ => return none
+      | _ => return none
+  | "merkleRootSha256" =>
+      -- Concrete Merkle-path root via `Crypto.merkleRootSha256` with R-120
+      -- index and proof-length bounds matching `Stack.Merkle.merkleRootSha256Ops`.
+      match args with
+      | [leafV, proofV, idxV, depthV] =>
+          match leafV.asBytes?, proofV.asBytes?, idxV.asInt?, depthV.asInt? with
+          | some leaf, some proof, some idx, some depth =>
+              if depth < 0 then
+                .error (.typeError "merkleRootSha256 expects non-negative depth")
+              else
+                let d := depth.toNat
+                if !(0 ≤ idx ∧ idx < Int.ofNat (2 ^ d)) then
+                  .error .assertFailed
+                else if proof.size ≠ 32 * d then
+                  .error .assertFailed
+                else
+                  return some (.vBytes (Crypto.merkleRootSha256 leaf proof idx depth))
+          | _, _, _, _ => return none
+      | _ => return none
+  | "merkleRootHash256" =>
+      -- Concrete Merkle-path root via `Crypto.merkleRootHash256` with R-120
+      -- index and proof-length bounds matching `Stack.Merkle.merkleRootHash256Ops`.
+      match args with
+      | [leafV, proofV, idxV, depthV] =>
+          match leafV.asBytes?, proofV.asBytes?, idxV.asInt?, depthV.asInt? with
+          | some leaf, some proof, some idx, some depth =>
+              if depth < 0 then
+                .error (.typeError "merkleRootHash256 expects non-negative depth")
+              else
+                let d := depth.toNat
+                if !(0 ≤ idx ∧ idx < Int.ofNat (2 ^ d)) then
+                  .error .assertFailed
+                else if proof.size ≠ 32 * d then
+                  .error .assertFailed
+                else
+                  return some (.vBytes (Crypto.merkleRootHash256 leaf proof idx depth))
+          | _, _, _, _ => return none
+      | _ => return none
+  | "verifyRabinSig" =>
+      -- Concrete Rabin signature verification (F-144 unsigned operands,
+      -- BUG-010 0 ≤ padding < 65536 gate, F-368 sig < pubKey gate,
+      -- BUG-011 numeric digest, F-047 digest mod pubKey) matching
+      -- `Stack.Rabin.rabinBodyOps` on both success and error paths.
+      match args with
+      | [msgV, sigV, padV, pkV] =>
+          match msgV.asBytes?, sigV.asBytes?, padV.asBytes?, pkV.asBytes? with
+          | some msg, some sigB, some padB, some pkB =>
+              let pkI  := RunarVerification.Stack.decodeMinimalLE (pkB ++ ByteArray.mk #[0x00])
+              let padI := RunarVerification.Stack.decodeMinimalLE (padB ++ ByteArray.mk #[0x00])
+              let sigI := RunarVerification.Stack.decodeMinimalLE (sigB ++ ByteArray.mk #[0x00])
+              if !(0 ≤ padI ∧ padI < 65536) then
+                .error .assertFailed
+              else if !(sigI < pkI) then
+                .error .assertFailed
+              else if pkI == 0 then
+                .error .divByZero
+              else
+                return some (.vBool (Crypto.verifyRabinSig msg sigB padB pkB))
+          | _, _, _, _ => return none
       | _ => return none
   -- secp256k1 EC primitives (in-scope wave-71/72). Each arm routes through
   -- the concrete `Crypto.Secp256k1.*` backend defs already exposed at the top
@@ -1990,11 +2142,9 @@ def evalValue (s : State) : ANFValue → EvalResult (Value × State)
       .ok (.vOpaque ByteArray.empty, s')
   | .arrayLiteral elems => do
       let vs ← elems.mapM (lookupRef s)
-      -- Arrays are flattened into a concatenated byte-string at the
-      -- byte level for storage in the script. For the interpreter,
-      -- we emit an opaque payload — actual stack layout is Phase 3.
-      let _ := vs
-      .ok (.vOpaque ByteArray.empty, s)
+      match allBytesOfValues vs with
+      | some bs => .ok (.vOpaque (encodeByteList bs), s)
+      | none    => .ok (.vOpaque ByteArray.empty, s)
   | .rawScript bytes _inArity _outArity =>
       -- A `raw_script` node embeds a verbatim opcode-byte span. The
       -- stack-lowering pass emits the bytes through a single
@@ -2248,8 +2398,9 @@ def evalValueP (methods : List ANFMethod) (s : State) : ANFValue → EvalResult 
       .ok (.vOpaque ByteArray.empty, s')
   | .arrayLiteral elems => do
       let vs ← elems.mapM (lookupRef s)
-      let _ := vs
-      .ok (.vOpaque ByteArray.empty, s)
+      match allBytesOfValues vs with
+      | some bs => .ok (.vOpaque (encodeByteList bs), s)
+      | none    => .ok (.vOpaque ByteArray.empty, s)
   | .rawScript bytes _inArity _outArity =>
       .ok (.vBytes bytes, s)
 

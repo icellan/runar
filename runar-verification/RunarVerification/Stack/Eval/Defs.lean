@@ -386,6 +386,29 @@ def liftBytesBinChecked (s : StackState)
           | _, _ => .error (.typeError "binary bytes op expects two byte values")
       | _ => .error (.unsupported "binary bytes op popN bug")
 
+def liftBytesNumUnary (s : StackState) (f : ByteArray → Value) : EvalResult StackState :=
+  match s.pop? with
+  | none => .error (.unsupported "unary bytes op: empty stack")
+  | some (v, s') =>
+      match asBytesNum? v with
+      | some b => .ok (s'.push (f b))
+      | none   => .error (.typeError "unary bytes op expects bytes")
+
+def liftBytesNumBinChecked (s : StackState)
+    (f : ByteArray → ByteArray → EvalResult Value) : EvalResult StackState :=
+  match popN s 2 with
+  | .error e => .error e
+  | .ok (vs, s') =>
+      match vs with
+      | [b, a] =>
+          match asBytesNum? a, asBytesNum? b with
+          | some ab, some bb =>
+              match f ab bb with
+              | .ok v => .ok (s'.push v)
+              | .error e => .error e
+          | _, _ => .error (.typeError "binary bytes op expects two byte values")
+      | _ => .error (.unsupported "binary bytes op popN bug")
+
 def invertBytes (bs : ByteArray) : ByteArray :=
   ByteArray.mk (bs.toList.map (fun b => ~~~b)).toArray
 
@@ -584,9 +607,9 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_15" => .ok (s.push (.vBigint 15))
   | "OP_16" => .ok (s.push (.vBigint 16))
   -- ---------------------------------------------------------------- numeric
-  | "OP_ADD"     => liftIntBin s (fun a b => .vBigint (a + b))
-  | "OP_SUB"     => liftIntBin s (fun a b => .vBigint (a - b))
-  | "OP_MUL"     => liftIntBin s (fun a b => .vBigint (a * b))
+  | "OP_ADD"     => liftIntBinNum s (fun a b => .vBigint (a + b))
+  | "OP_SUB"     => liftIntBinNum s (fun a b => .vBigint (a - b))
+  | "OP_MUL"     => liftIntBinNum s (fun a b => .vBigint (a * b))
   | "OP_DIV" =>
       match popN s 2 with
       | .error e => .error e
@@ -604,7 +627,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       | .ok (vs, s') =>
           match vs with
           | [b, a] =>
-              match asInt? a, asInt? b with
+              match asNum? a, asNum? b with
               | some ai, some bi =>
                   if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (ai % bi)))
               | _, _ => .error (.typeError "OP_MOD expects ints")
@@ -640,7 +663,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       | .ok (vs, s') =>
           match vs with
           | [hi, lo, x] =>
-              match asInt? x, asInt? lo, asInt? hi with
+              match asNum? x, asNum? lo, asNum? hi with
               | some xi, some li, some hii => .ok (s'.push (.vBool (decide (li ≤ xi ∧ xi < hii))))
               | _, _, _ => .error (.typeError "OP_WITHIN expects ints")
           | _ => .error (.unsupported "OP_WITHIN popN bug")
@@ -743,10 +766,10 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
                     | none => .error (.unsupported "OP_NUM2BIN: value does not fit target size")
               | _, _ => .error (.typeError "OP_NUM2BIN expects int value and size")
           | _ => .error (.unsupported "OP_NUM2BIN popN bug")
-  | "OP_INVERT" => liftBytesUnary s (fun b => .vBytes (invertBytes b))
-  | "OP_AND"    => liftBytesBinChecked s (bitwiseBytes "OP_AND" (· &&& ·))
-  | "OP_OR"     => liftBytesBinChecked s (bitwiseBytes "OP_OR" (· ||| ·))
-  | "OP_XOR"    => liftBytesBinChecked s (bitwiseBytes "OP_XOR" (· ^^^ ·))
+  | "OP_INVERT" => liftBytesNumUnary s (fun b => .vBytes (invertBytes b))
+  | "OP_AND"    => liftBytesNumBinChecked s (bitwiseBytes "OP_AND" (· &&& ·))
+  | "OP_OR"     => liftBytesNumBinChecked s (bitwiseBytes "OP_OR" (· ||| ·))
+  | "OP_XOR"    => liftBytesNumBinChecked s (bitwiseBytes "OP_XOR" (· ^^^ ·))
   -- ---------------------------------------------------------------- crypto (delegated to Eval.Crypto)
   | "OP_SHA256"    => liftBytesUnary s (fun b => .vBytes (sha256 b))
   | "OP_HASH160"   => liftBytesUnary s (fun b => .vBytes (hash160 b))
@@ -811,7 +834,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       | .ok (vs, s') =>
           match vs with
           | [b, a] =>
-              match asInt? a, asInt? b with
+              match asNum? a, asNum? b with
               | some ai, some bi =>
                   if decide (ai = bi) then .ok s' else .error .assertFailed
               | _, _ => .error (.typeError "OP_NUMEQUALVERIFY expects ints")

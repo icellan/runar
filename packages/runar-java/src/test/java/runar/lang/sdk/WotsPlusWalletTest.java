@@ -280,4 +280,119 @@ class WotsPlusWalletTest {
         assertTrue(RawTxParser.parse(out.rawTxHex()).inputs.get(0).scriptSigHex
             .startsWith(ScriptUtils.encodePushData(PLACEHOLDER)));
     }
+
+    // ------------------------------------------------------------------
+    // finalizeCall late arguments on a STATEFUL call
+    // ------------------------------------------------------------------
+    //
+    // A stateful finalize goes through finishPushTx / buildPushTxUnlock
+    // (code part, args, new amount, OP_PUSH_TX preimage), not the stateless
+    // buildUnlockingScript path above, so the late value must reach it there
+    // too. Mirrors the TS describe block "finalizeCall late arguments on a
+    // stateful call", with a REAL artifact compiled from the same TS source by
+    // this tier's compiler (SimulatedSpend.compile).
+    //
+    // LIMITATION: the Java tier has no Script VM and MockProvider validates
+    // structure only, so nothing here can REJECT the zero placeholder the way
+    // the Go / Python / TS MockProviders do by executing
+    // sha256(data) == commit. The "without" test proves only that the
+    // placeholder is what gets broadcast; the "with" test proves the late value
+    // sits in the data slot of the stateful unlocking script and that the
+    // continuation carries count 1.
+
+    private static final String LATE_STATE_SRC = """
+        import { StatefulSmartContract, assert, checkSig, sha256 } from 'runar-lang';
+        import type { ByteString, PubKey, Sig, Sha256 } from 'runar-lang';
+
+        class LateState extends StatefulSmartContract {
+          readonly commit: Sha256;
+          readonly owner: PubKey;
+          count: bigint;
+          constructor(commit: Sha256, owner: PubKey, count: bigint) {
+            super(commit, owner, count);
+            this.commit = commit;
+            this.owner = owner;
+            this.count = count;
+          }
+          public bump(data: ByteString, sig: Sig): void {
+            assert(sha256(data) == this.commit);
+            assert(checkSig(sig, this.owner));
+            this.count = this.count + 1n;
+          }
+        }
+        """;
+    private static final String LATE_STATE_KEY = "00".repeat(31) + "07";
+
+    private record LateState(RunarArtifact art, RunarContract contract, MockProvider provider,
+                             UTXO spent, PreparedCall prepared, byte[] der) {
+        String sigHex() { return HEX.formatHex(der) + "41"; }
+    }
+
+    /**
+     * Deploy LateState(count 0), prepare bump with a zero placeholder for data,
+     * and sign input 0's prepared digest (hash256 of the ALL|FORKID preimage
+     * over the OP_CODESEPARATOR-trimmed subscript).
+     */
+    private static LateState lateStateSetup() throws Exception {
+        RunarArtifact art = SimulatedSpend.compile(LATE_STATE_SRC, "LateState.runar.ts");
+        LocalSigner signer = new LocalSigner(LATE_STATE_KEY);
+        MockProvider provider = new MockProvider();
+        provider.addUtxo(signer.address(), new UTXO("33".repeat(32), 0, 500_000L,
+            ScriptUtils.buildP2PKHScript(signer.address())));
+        String commit = sha256Hex(HEX.parseHex(DATA));
+        RunarContract contract = new RunarContract(art,
+            List.of(commit, HEX.formatHex(signer.pubKey()), BigInteger.ZERO));
+        contract.deploy(provider, signer, 10_000L);
+        UTXO spent = contract.currentUtxo();
+        List<Object> args = new ArrayList<>();
+        args.add(PLACEHOLDER);
+        args.add(null);
+        PreparedCall prepared = contract.prepareCall("bump", args, provider, signer);
+        assertEquals(List.of(1), prepared.sigIndices());
+        byte[] der = signer.sign(prepared.sighashes().get(0), null);
+        return new LateState(art, contract, provider, spent, prepared, der);
+    }
+
+    /** Input 0's unlocking script is push(codePart) push(data) push(sig) ... */
+    private static void assertStatefulArgSlot(LateState s, RunarContract.CallOutcome out, String dataHex) {
+        String unlock = RawTxParser.parse(out.rawTxHex()).inputs.get(0).scriptSigHex;
+        String want = ScriptUtils.encodePushData(ContractScript.extractCodePart(s.spent().scriptHex()))
+            + ScriptUtils.encodePushData(dataHex)
+            + ScriptUtils.encodePushData(s.sigHex());
+        assertTrue(unlock.startsWith(want), unlock);
+    }
+
+    @Test
+    void statefulFinalizeWithoutLateArgsBroadcastsThePlaceholder() throws Exception {
+        LateState s = lateStateSetup();
+        RunarContract.CallOutcome out = s.contract().finalizeCall(s.prepared(), List.of(s.der()), s.provider());
+        assertStatefulArgSlot(s, out, PLACEHOLDER);
+        assertFalse(out.rawTxHex().contains(DATA));
+    }
+
+    @Test
+    void statefulLateArgReachesTheDataSlotAndTheStateAdvances() throws Exception {
+        LateState s = lateStateSetup();
+        RunarContract.CallOutcome out = s.contract().finalizeCall(
+            s.prepared(), List.of(s.der()), s.provider(), Map.of(0, DATA));
+        assertStatefulArgSlot(s, out, DATA);
+        assertEquals(BigInteger.ONE, s.contract().state().get("count"));
+        // The continuation is the spent code part + OP_RETURN + count 1, built
+        // independently of the SDK's own state tracking.
+        String want = SimulatedSpend.continuationScript(s.art(), s.spent().scriptHex(),
+            Map.of("count", BigInteger.ONE));
+        assertEquals(want, out.nextContractUtxo().scriptHex());
+        assertEquals(want, RawTxParser.parse(out.rawTxHex()).outputs.get(out.nextContractUtxo().outputIndex()).scriptPubKeyHex);
+    }
+
+    @Test
+    void statefulLateArgOfADifferentLengthIsRefused() throws Exception {
+        LateState s = lateStateSetup();
+        int before = s.provider().getBroadcastedTxs().size();
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+            () -> s.contract().finalizeCall(s.prepared(), List.of(s.der()), s.provider(), Map.of(0, DATA + "ab")));
+        assertTrue(e.getMessage().contains("same byte length"), e.getMessage());
+        assertEquals(before, s.provider().getBroadcastedTxs().size());
+        assertEquals(BigInteger.ZERO, s.contract().state().get("count"));
+    }
 }

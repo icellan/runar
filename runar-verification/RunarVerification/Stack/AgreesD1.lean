@@ -376,7 +376,7 @@ theorem dispatch_head_last_match
             :: Value.vBigint (Int.ofNat i) :: rest) }
       = .ok { initial with stack := rest } := by
     rw [stepNonIf_opcode]
-    simp only [runOpcode, popN, StackState.pop?, asInt?]
+    simp only [runOpcode, popN, StackState.pop?, asNum?, asInt?]
     rfl
   rw [hVerify]
 
