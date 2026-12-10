@@ -5364,9 +5364,12 @@ class _LoweringContext:
         self.sm.pop()
         self.sm.push("")
 
-        # OP_BIN2NUM
+        # <00> OP_CAT OP_BIN2NUM: read the byte UNSIGNED, 0..255 (F-0166).
+        # A bare OP_BIN2NUM reads it sign-magnitude (0x80 = -0, 0x81..0xff =
+        # -1..-127) while the interpreter and the source read 0..255, so
+        # `assert(data[0n] < 100n)` accepted 0xff on chain.
+        self._emit_unsigned_bin2num()
         self.sm.pop()
-        self.emit_op(StackOp(op="opcode", code="OP_BIN2NUM"))
 
         self.sm.push(binding_name)
         self._track_depth()

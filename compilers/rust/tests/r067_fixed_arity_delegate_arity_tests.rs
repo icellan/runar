@@ -362,7 +362,8 @@ const CORRECT_ARITY_FINGERPRINTS: &[(&str, usize, usize, u64)] = &[
     ("sha256Finalize", 3, 63953, 0x3c5b5e955d67c2fe),
     ("blake3Compress", 2, 10383, 0x66c78065fba52101),
     ("blake3Hash", 1, 10387, 0x1b9842224c29f196),
-    ("__array_access", 2, 10, 0x9fd1122314782f6a),
+    // F-0166: 10 -> 12 top-level ops (<push 0x00> OP_CAT before OP_BIN2NUM reads the byte unsigned).
+    ("__array_access", 2, 12, 0x6a264f1ca14eb908),
     ("substr", 3, 10, 0xa6268ef41498ed4a),
     ("right", 2, 10, 0x32227463aad02b43),
     ("safediv", 2, 8, 0xa371c23e3fab5f24),

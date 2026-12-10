@@ -7103,7 +7103,7 @@ class LoweringContext {
    * Lower `__array_access(data, index)` — ByteString byte-level indexing.
    *
    * Compiled to:
-   *   <data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP OP_BIN2NUM
+   *   <data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM
    *
    * Stack trace:
    *   [..., data, index]
@@ -7112,7 +7112,12 @@ class LoweringContext {
    *   push 1    → [..., right, 1]
    *   OP_SPLIT  → [..., firstByte, rest]   (split off first byte)
    *   OP_DROP   → [..., firstByte]         (discard rest)
-   *   OP_BIN2NUM → [..., numericValue]     (convert byte to bigint)
+   *   <00> OP_CAT OP_BIN2NUM → [..., numericValue]  (byte read UNSIGNED, 0..255)
+   *
+   * F-0166: a bare OP_BIN2NUM reads the byte sign-magnitude (0x80 = -0,
+   * 0x81..0xff = -1..-127) while the interpreter and the source read 0..255,
+   * so `assert(data[0n] < 100n)` accepted 0xff on chain. Appending a zero byte
+   * (emitUnsignedBin2Num) makes every byte read as itself.
    */
   private lowerArrayAccess(
     bindingName: string,
@@ -7164,9 +7169,9 @@ class LoweringContext {
     this.stackMap.pop();
     this.stackMap.push(null);
 
-    // OP_BIN2NUM: convert single byte to numeric value
+    // <00> OP_CAT OP_BIN2NUM: convert the byte to an UNSIGNED number (F-0166)
+    this.emitUnsignedBin2Num();
     this.stackMap.pop();
-    this.emitOp({ op: 'opcode', code: 'OP_BIN2NUM' });
 
     this.stackMap.push(bindingName);
     this.trackDepth();

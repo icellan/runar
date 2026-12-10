@@ -6451,7 +6451,7 @@ impl LoweringContext {
     /// Lower `__array_access(data, index)` — ByteString byte-level indexing.
     ///
     /// Compiled to:
-    ///   `<data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP OP_BIN2NUM`
+    ///   `<data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM`
     ///
     /// Stack trace:
     ///   `[..., data, index]`
@@ -6460,7 +6460,12 @@ impl LoweringContext {
     ///   `push 1    → [..., right, 1]`
     ///   `OP_SPLIT  → [..., firstByte, rest]`   (split off first byte)
     ///   `OP_DROP   → [..., firstByte]`         (discard rest)
-    ///   `OP_BIN2NUM → [..., numericValue]`     (convert byte to bigint)
+    ///   `<00> OP_CAT OP_BIN2NUM → [..., numericValue]`  (byte read UNSIGNED, 0..255)
+    ///
+    /// F-0166: a bare OP_BIN2NUM reads the byte sign-magnitude (0x80 = -0,
+    /// 0x81..0xff = -1..-127) while the interpreter and the source read 0..255,
+    /// so `assert(data[0n] < 100n)` accepted 0xff on chain. Appending a zero
+    /// byte (`emit_unsigned_bin2num`) makes every byte read as itself.
     fn lower_array_access(
         &mut self,
         binding_name: &str,
@@ -6515,9 +6520,9 @@ impl LoweringContext {
         self.sm.pop();
         self.sm.push("");
 
-        // OP_BIN2NUM: convert single byte to numeric value
+        // <00> OP_CAT OP_BIN2NUM: convert the byte to an UNSIGNED number (F-0166)
+        self.emit_unsigned_bin2num();
         self.sm.pop();
-        self.emit_op(StackOp::Opcode("OP_BIN2NUM".to_string()));
 
         self.sm.push(binding_name);
         self.track_depth();

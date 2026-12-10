@@ -5868,7 +5868,7 @@ func (ctx *loweringContext) lowerReverseBytes(bindingName string, args []string,
 //
 // Compiled to:
 //
-//	<data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP OP_BIN2NUM
+//	<data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM
 //
 // Stack trace:
 //
@@ -5878,7 +5878,12 @@ func (ctx *loweringContext) lowerReverseBytes(bindingName string, args []string,
 //	push 1    → [..., right, 1]
 //	OP_SPLIT  → [..., firstByte, rest]   (split off first byte)
 //	OP_DROP   → [..., firstByte]         (discard rest)
-//	OP_BIN2NUM → [..., numericValue]     (convert byte to bigint)
+//	<00> OP_CAT OP_BIN2NUM → [..., numericValue]  (byte read UNSIGNED, 0..255)
+//
+// F-0166: a bare OP_BIN2NUM reads the byte sign-magnitude (0x80 = -0,
+// 0x81..0xff = -1..-127) while the interpreter and the source read 0..255,
+// so `assert(data[0n] < 100n)` accepted 0xff on chain. Appending a zero byte
+// (emitUnsignedBin2Num) makes every byte read as itself.
 func (ctx *loweringContext) lowerArrayAccess(bindingName string, args []string, bindingIndex int, lastUses map[string]int) {
 	if len(args) < 2 {
 		panic("__array_access requires 2 arguments (object, index)")
@@ -5924,9 +5929,9 @@ func (ctx *loweringContext) lowerArrayAccess(bindingName string, args []string, 
 	ctx.sm.pop()
 	ctx.sm.push("")
 
-	// OP_BIN2NUM: convert single byte to numeric value
+	// <00> OP_CAT OP_BIN2NUM: convert the byte to an UNSIGNED number (F-0166)
+	ctx.emitUnsignedBin2Num()
 	ctx.sm.pop()
-	ctx.emitOp(StackOp{Op: "opcode", Code: "OP_BIN2NUM"})
 
 	ctx.sm.push(bindingName)
 	ctx.trackDepth()

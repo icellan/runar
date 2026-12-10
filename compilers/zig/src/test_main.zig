@@ -125,6 +125,7 @@ test {
     _ = @import("tests/n288_affine_property_helper_consumption.zig");
     _ = @import("tests/f265_substr_literal_start_bound.zig");
     _ = @import("tests/n002_index_assign_non_fixed_array.zig");
+    _ = @import("tests/f0166_bytestring_index_read_refused.zig");
     _ = @import("tests/n086_expansion_field_preservation.zig");
     _ = @import("tests/n086_cross_tier_sighash_fixed_array.zig");
     _ = @import("tests/r238_merkle_depth_diagnostic.zig");
