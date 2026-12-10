@@ -40,7 +40,7 @@ import { isCiEnv } from '../../env.js';
 // rebinding (`dropRebindPredecessors` in 05-stack-lower.ts and its six ports).
 // It is done there, not at the end of the arm, because an inlined private
 // helper can leave a slot named like a caller's local in the arm, and that
-// leftover is not a rebinding: the HelperLeftover shapes below pin it. An `if`
+// leftover is not a rebinding: the HelperLeftover shapes below check it. An `if`
 // inside an inlined helper is left exactly as it was, because the helper's
 // bindings share the caller's `t<n>` names: the HelperOwnIf shapes pin that.
 //
@@ -380,40 +380,12 @@ const UNCHANGED: Record<string, Shape> = {
     acc = acc * 10n + b;`,
     cases: [[true, 11n], [false, 4n]],
   },
-  // An inlined helper leaves a slot named like the caller's `x` in the arm.
-  // It is not a rebinding of `x`, and `x` must still be 7 after the `if`.
+  // The arm declares its own `x`, named like the caller's. It is not a
+  // rebinding of the caller's `x`, which must still be 7 after the `if`.
   ShadowDirectlyInArm: {
     body: `    let b = 0n;
     let x = 7n;
     if (c) { const x = 1n; b = x + x; } else { b = 4n; }
-    acc = b * 10n + x;`,
-    cases: [[true, 27n], [false, 47n]],
-  },
-  HelperParamLeftoverInLoop: {
-    body: `    let b = 0n;
-    let x = 7n;
-    if (c) { for (let i = 0n; i < 2n; i++) { b = this.h(i); } } else { b = 4n; }
-    acc = b * 10n + x;`,
-    cases: [[true, 27n], [false, 47n]],
-  },
-  HelperLocalLeftoverInLoop: {
-    body: `    let b = 0n;
-    let x = 7n;
-    if (c) { for (let i = 0n; i < 2n; i++) { b = this.g(i); } } else { b = 4n; }
-    acc = b * 10n + x;`,
-    cases: [[true, 37n], [false, 47n]],
-  },
-  HelperLocalLeftoverInArm: {
-    body: `    let b = 0n;
-    let x = 7n;
-    if (c) { b = this.g(3n); } else { b = 4n; }
-    acc = b * 10n + x;`,
-    cases: [[true, 77n], [false, 47n]],
-  },
-  HelperParamLeftoverTwiceInArm: {
-    body: `    let b = 0n;
-    let x = 7n;
-    if (c) { b = this.h(acc) + this.h(acc + 1n); } else { b = 4n; }
     acc = b * 10n + x;`,
     cases: [[true, 27n], [false, 47n]],
   },
@@ -439,13 +411,6 @@ const UNCHANGED: Record<string, Shape> = {
     body: `    const r = (e + 1n) + (e + 2n) + (e + 3n) + this.f(c);
     acc = r - e - e - e - 6n;`,
     cases: [[true, 40n], [false, 4n]],
-  },
-  HelperLoopRebindsItsOwnLocal: {
-    body: `    let b = 0n;
-    let x = 7n;
-    if (c) { b = this.s(3n); } else { b = 4n; }
-    acc = b * 10n + x;`,
-    cases: [[true, 67n], [false, 47n]],
   },
 };
 
@@ -490,6 +455,50 @@ const MOVED_STILL_CORRECT: Record<string, Shape> = {
     if (c) { for (let i = 0n; i < 3n; i++) { z = i; } } else { d = 1n; }
     acc = d;`,
     cases: [[true, 0n], [false, 1n]],
+  },
+  // X-0004/X-0005 (c23deb24d) gave inlined private helpers their own stack
+  // namespace, which changed how an arm drops a helper's leftover slots: these
+  // five came out 2 to 4 bytes longer, identical in all seven tiers under both
+  // foldings, and every new script accepts exactly the source's value on both
+  // paths with a clean stack (measured in X-0018 under both foldings; this
+  // table asserts the value check and seven-tier agreement under default
+  // folding). They were pinned in UNCHANGED before X-0018.
+  // In each, the inlined helper has a parameter or local named `x`, like the
+  // caller's. The caller's `x` must still be 7 after the `if`.
+  HelperParamLeftoverInLoop: {
+    body: `    let b = 0n;
+    let x = 7n;
+    if (c) { for (let i = 0n; i < 2n; i++) { b = this.h(i); } } else { b = 4n; }
+    acc = b * 10n + x;`,
+    cases: [[true, 27n], [false, 47n]],
+  },
+  HelperLocalLeftoverInLoop: {
+    body: `    let b = 0n;
+    let x = 7n;
+    if (c) { for (let i = 0n; i < 2n; i++) { b = this.g(i); } } else { b = 4n; }
+    acc = b * 10n + x;`,
+    cases: [[true, 37n], [false, 47n]],
+  },
+  HelperLocalLeftoverInArm: {
+    body: `    let b = 0n;
+    let x = 7n;
+    if (c) { b = this.g(3n); } else { b = 4n; }
+    acc = b * 10n + x;`,
+    cases: [[true, 77n], [false, 47n]],
+  },
+  HelperParamLeftoverTwiceInArm: {
+    body: `    let b = 0n;
+    let x = 7n;
+    if (c) { b = this.h(acc) + this.h(acc + 1n); } else { b = 4n; }
+    acc = b * 10n + x;`,
+    cases: [[true, 27n], [false, 47n]],
+  },
+  HelperLoopRebindsItsOwnLocal: {
+    body: `    let b = 0n;
+    let x = 7n;
+    if (c) { b = this.s(3n); } else { b = 4n; }
+    acc = b * 10n + x;`,
+    cases: [[true, 67n], [false, 47n]],
   },
 };
 
@@ -675,14 +684,6 @@ const PRE_FIX_HEX: Record<string, string> = {
     '787600877c51879b690000537a630000a0635152797c93766e7b757b75676e687b757b755100a0635152797c93766e7b757b75676e687b757b757667547677687c755a52797c957c937b9c77',
   ShadowDirectlyInArm:
     '787600877c51879b69000057547a6352767767547677687b757c5a7b7c957c937b9c77',
-  HelperParamLeftoverInLoop:
-    '787600877c51879b69000057547a630076789376517678937676557a757b757777777767547677687b757c5a7b7c957c937b9c77',
-  HelperLocalLeftoverInLoop:
-    '787600877c51879b69000057547a630051787c93765251787c937676557a757b757777777767547677687b757c5a7b7c957c937b9c77',
-  HelperLocalLeftoverInArm:
-    '787600877c51879b69000057547a635651787c93767676537a7577777767547677687b757c5a7b7c957c937b9c77',
-  HelperParamLeftoverTwiceInArm:
-    '787600877c51879b69000057547a635279767893517678937b7c93767676537a757777777767547677687b757c5a7b7c957c937b9c77',
   HelperOwnIfNoCallerTemp:
     '787600877c51879b69007b00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c937676547a9c777777',
   HelperOwnIfOneCallerTemp:
@@ -691,8 +692,6 @@ const PRE_FIX_HEX: Record<string, string> = {
     '787600877c51879b6900788b5279529393537a00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c9393527994527994539476537a9c7777',
   HelperOwnIfThreeCallerTemps:
     '787600877c51879b6900788b52795293935279539393537a00007b63007b7c938b52938b787b7c67547677687c755a7b7c957c939376537994537994537994569476547a9c777777',
-  HelperLoopRebindsItsOwnLocal:
-    '787600877c51879b69000057547a6353000052797b7c9377517b7b7c937776767676537a7577777767547677687b757c5a7b7c957c937b9c77',
   LoopLocalFeedsOutputAndLivesOn:
     '61ab54797600877c51879b6952798201149d757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686857798252947b7c7f82599d517f75016a880261ab7c7e8869768254947f7701007e8101419d7601687f7782012c947f758258947f758258947f778100567a6300517b7c937751517b7c937752517b7c937702e8035779016a7e527958807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e6702e803005879016a7e7c58807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e68567a7b7c9d547a547a00787c9c9163041976a9147b7e0288ac7e7c58807c7e67007b7577687eaa7b820128947f7701207f75877777',
   LoopLocalFeedsOutputNoElse:
