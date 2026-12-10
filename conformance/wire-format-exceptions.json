@@ -8,6 +8,14 @@
       "expires": "2027-06-06",
       "sha256": "38ceddfca9f16955999f23e9f02fdff3d092e94db44a26fb7cb4d3b0e43603c8",
       "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_contract.zig",
+      "reason": "Zig's stateful prepareCall now derives the post-call state from the artifact's ANF via autoComputeState, the same call Zig's call() already makes, whose results are pinned cross-SDK by the conformance/anf-interpreter expectations; an explicit new_state still wins, and a method whose ANF emits data/raw outputs is refused (PrepareCallExtraOutputsUnsupported). No splicing or framing code changed. Tested in sdk_wots_plus_wallet_test.zig: state advances to 1 without new_state, an explicit new_state of 7 yields exactly a count-7 contract's locking script, and a data-output method is refused. PR #262.",
+      "date": "2026-12-10",
+      "expires": "2027-06-08",
+      "sha256": "26791013543c80dc4b364bd988b06c410161a8764c8981aed02b1fb2f732cf98",
+      "reviewer": "gh:icellan"
     }
   ]
 }
