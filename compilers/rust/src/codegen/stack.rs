@@ -4099,6 +4099,26 @@ impl LoweringContext {
             // physically rolled out from under the results, exactly as the
             // pre-existing N>=2 reconcile did — which is why the four
             // `__merge$` goldens keep their bytes.
+            // #260: slot IDENTITIES mirrored alongside the stack map, bottom to
+            // top. Parent slot j keeps id j; result i gets id `pre_if_depth + i`.
+            // Names are not enough: the parent can hold the same name in several
+            // slots (a rebound local leaves its dead older binding behind), and
+            // every reorder below has to keep the live one shallowest.
+            let pre_if_depth = self.sm.depth();
+            let mut slot_ids: Vec<usize> = (0..pre_if_depth + n_declared).collect();
+            let take_id_at_depth = |ids: &mut Vec<usize>, d: usize| -> usize {
+                let idx = ids.len() - 1 - d;
+                ids.remove(idx)
+            };
+            let mut result_of_stale: HashMap<usize, usize> = HashMap::new();
+            // The parent holds a result's name in MORE than one slot: the stale
+            // binding the reconcile drops plus at least one dead older one. Only
+            // then can a reorder put a same-named slot above the result; every
+            // other layout keeps the #149 sink, byte for byte.
+            let parent_counts = self.sm.name_counts();
+            let shadow_risk = results
+                .iter()
+                .any(|name| parent_counts.get(name).copied().unwrap_or(0) >= 2);
             for name in results {
                 self.sm.push(name);
             }
@@ -4126,6 +4146,8 @@ impl LoweringContext {
                         self.emit_op(StackOp::Drop);
                         self.sm.pop();
                         post_endif_drops += 1;
+                        let stale_id = take_id_at_depth(&mut slot_ids, d);
+                        result_of_stale.insert(stale_id, pre_if_depth + i);
                         if d - n_declared > sink_below {
                             sink_below = d - n_declared;
                         }
@@ -4151,7 +4173,7 @@ impl LoweringContext {
             // exactly where it is needed. Restoring the pre-`if` order
             // unconditionally keeps the parent's own model — names at the depths
             // it recorded before the branch — true on every path.
-            if sink_below > 0 {
+            if sink_below > 0 && !shadow_risk {
                 let window_size = n_declared + sink_below;
                 for _ in 0..sink_below {
                     self.emit_op(StackOp::Push(PushValue::Int(BigInt::from(
@@ -4162,6 +4184,70 @@ impl LoweringContext {
                     self.sm.pop();
                     let lifted = self.sm.remove_at_depth(window_size - 1);
                     self.sm.push(&lifted);
+                    let lifted_id = take_id_at_depth(&mut slot_ids, window_size - 1);
+                    slot_ids.push(lifted_id);
+                }
+            }
+
+            // #260: when the parent holds a dead older binding of a result's
+            // name, the sink above is unsafe. Its `sink_below` is the largest
+            // crossing seen at each removal, which counts stale slots removed a
+            // moment later, and it lifts every crossed slot over the result
+            // block — including that dead same-named binding, which then
+            // SHADOWS the result: every later read of the local resolved to the
+            // stale value. For that case, restore the parent's pre-`if` layout
+            // instead, with each stale slot replaced IN PLACE by its result (a
+            // result whose name the parent did not hold stays on top, in
+            // declared order), so the dead binding keeps its place beneath the
+            // live one.
+            let mut target_ids: Vec<usize> = Vec::new();
+            if shadow_risk {
+                for j in 0..pre_if_depth {
+                    if let Some(&r) = result_of_stale.get(&j) {
+                        target_ids.push(r);
+                    } else if slot_ids.contains(&j) {
+                        target_ids.push(j);
+                    }
+                }
+                for i in 0..n_declared {
+                    if !target_ids.contains(&(pre_if_depth + i)) {
+                        target_ids.push(pre_if_depth + i);
+                    }
+                }
+            }
+            let mut first_off = 0usize;
+            while first_off < target_ids.len() && slot_ids[first_off] == target_ids[first_off] {
+                first_off += 1;
+            }
+            for j in first_off..target_ids.len() {
+                let pos = slot_ids
+                    .iter()
+                    .position(|&id| id == target_ids[j])
+                    .expect("#260 reconcile: target slot id missing from the mirror");
+                let d = slot_ids.len() - 1 - pos;
+                if d == 0 {
+                    continue;
+                }
+                self.emit_op(StackOp::Push(PushValue::Int(BigInt::from(d as i128))));
+                self.sm.push("");
+                self.emit_op(StackOp::Roll { depth: d });
+                self.sm.pop();
+                let moved = self.sm.remove_at_depth(d);
+                self.sm.push(&moved);
+                let moved_id = take_id_at_depth(&mut slot_ids, d);
+                slot_ids.push(moved_id);
+            }
+
+            // Fail closed: each result must be the shallowest slot carrying its
+            // name, or a later read of that local resolves to an older value.
+            for i in 0..n_declared {
+                let pos = slot_ids.iter().position(|&id| id == pre_if_depth + i);
+                let d = pos.map(|p| slot_ids.len() - 1 - p);
+                if d.is_none() || self.sm.find_depth(&results[i]) != d {
+                    panic!(
+                        "internal codegen error: after the branch reconcile, result {:?} is not the shallowest slot of that name — a later read would resolve to an older binding; binding={:?}",
+                        results[i], binding_name
+                    );
                 }
             }
         } else if then_ctx.sm.depth() > self.sm.depth()

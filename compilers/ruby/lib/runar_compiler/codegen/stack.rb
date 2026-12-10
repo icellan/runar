@@ -3462,6 +3462,21 @@ module RunarCompiler::Codegen
           # rolled out from under the results, exactly as the pre-existing N>=2
           # reconcile did -- which is why the four +__merge$+ goldens keep their
           # bytes.
+          # #260: slot IDENTITIES mirrored alongside the stack map, bottom to
+          # top. Parent slot j keeps id j; result i gets id +pre_if_depth + i+.
+          # Names are not enough: the parent can hold the same name in several
+          # slots (a rebound local leaves its dead older binding behind), and
+          # every reorder below has to keep the live one shallowest.
+          pre_if_depth = @sm.depth
+          slot_ids = (0...(pre_if_depth + n_declared)).to_a
+          take_id_at_depth = ->(dd) { slot_ids.delete_at(slot_ids.length - 1 - dd) }
+          result_of_stale = {}
+          # The parent holds a result's name in MORE than one slot: the stale
+          # binding the reconcile drops plus at least one dead older one. Only
+          # then can a reorder put a same-named slot above the result; every
+          # other layout keeps the #149 sink, byte for byte.
+          parent_counts = @sm.name_counts
+          shadow_risk = results.any? { |name| parent_counts[name] >= 2 }
           results.each { |name| @sm.push(name) }
           # How far below the result block the deepest stale slot sat. Adopting a
           # result puts it ON TOP, but its pre-+if+ binding lived at depth +d+,
@@ -3486,6 +3501,7 @@ module RunarCompiler::Codegen
                 emit_op({ op: "drop" })
                 @sm.pop
                 post_endif_drops += 1
+                result_of_stale[take_id_at_depth.call(d)] = pre_if_depth + i
                 sink_below = d - n_declared if d - n_declared > sink_below
                 break
               end
@@ -3508,7 +3524,7 @@ module RunarCompiler::Codegen
           # gate disables the repair exactly where it is needed. Restoring the
           # pre-+if+ order unconditionally keeps the parent's own model -- names
           # at the depths it recorded before the branch -- true on every path.
-          if sink_below.positive?
+          if sink_below.positive? && !shadow_risk
             window_size = n_declared + sink_below
             sink_below.times do
               emit_push_int(window_size - 1)
@@ -3517,7 +3533,58 @@ module RunarCompiler::Codegen
               @sm.pop
               lifted = @sm.remove_at_depth(window_size - 1)
               @sm.push(lifted)
+              slot_ids.push(take_id_at_depth.call(window_size - 1))
             end
+          end
+
+          # #260: when the parent holds a dead older binding of a result's name,
+          # the sink above is unsafe. Its +sink_below+ is the largest crossing
+          # seen at each removal, which counts stale slots removed a moment
+          # later, and it lifts every crossed slot over the result block --
+          # including that dead same-named binding, which then SHADOWS the
+          # result: every later read of the local resolved to the stale value.
+          # For that case, restore the parent's pre-+if+ layout instead, with
+          # each stale slot replaced IN PLACE by its result (a result whose name
+          # the parent did not hold stays on top, in declared order), so the
+          # dead binding keeps its place beneath the live one.
+          target_ids = []
+          if shadow_risk
+            pre_if_depth.times do |j|
+              if result_of_stale.key?(j)
+                target_ids << result_of_stale[j]
+              elsif slot_ids.include?(j)
+                target_ids << j
+              end
+            end
+            n_declared.times do |i|
+              target_ids << (pre_if_depth + i) unless target_ids.include?(pre_if_depth + i)
+            end
+          end
+          first_off = 0
+          first_off += 1 while first_off < target_ids.length && slot_ids[first_off] == target_ids[first_off]
+          (first_off...target_ids.length).each do |j|
+            dd = slot_ids.length - 1 - slot_ids.index(target_ids[j])
+            next if dd.zero?
+
+            emit_push_int(dd)
+            @sm.push("")
+            emit_op({ op: "roll", depth: dd })
+            @sm.pop
+            moved = @sm.remove_at_depth(dd)
+            @sm.push(moved)
+            slot_ids.push(take_id_at_depth.call(dd))
+          end
+
+          # Fail closed: each result must be the shallowest slot carrying its
+          # name, or a later read of that local resolves to an older value.
+          n_declared.times do |i|
+            dd = slot_ids.length - 1 - slot_ids.index(pre_if_depth + i)
+            next if @sm.find_depth(results[i]) == dd
+
+            raise "internal codegen error: after the branch reconcile, result " \
+                  "#{results[i].inspect} is not the shallowest slot of that name " \
+                  "-- a later read would resolve to an older binding; " \
+                  "binding=#{binding_name.inspect}"
           end
         elsif then_ctx.sm.depth > @sm.depth &&
               n_results >= 2 &&

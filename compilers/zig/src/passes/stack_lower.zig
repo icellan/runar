@@ -266,7 +266,9 @@ const LowerError = error{
     /// hold different parent names at the same slot, so every later read of
     /// either slot takes the wrong value on one path. Also raised when the arms
     /// inherit different parent slots, or the parent's post-ENDIF model is not
-    /// the inherited order the arms were rolled into.
+    /// the inherited order the arms were rolled into. #260: also raised when,
+    /// after the declared-results reconcile, a result is not the shallowest
+    /// slot of its name, so a later read would resolve to an older binding.
     BranchLayoutMismatch,
     /// N-111: a `method_call` passing MORE arguments than the callee declares.
     /// Surplus args were skipped by the binding loop, which is not the same as
@@ -6514,6 +6516,38 @@ const LowerCtx = struct {
             // physically rolled out from under the results, exactly as the
             // pre-existing N>=2 reconcile did -- which is why the four
             // `__merge$` goldens keep their bytes.
+            //
+            // #260: slot IDENTITIES mirrored alongside the stack map, bottom to
+            // top. Parent slot j keeps id j; result i gets id
+            // `pre_if_depth + i`. Names are not enough: the parent can hold the
+            // same name in several slots (a rebound local leaves its dead older
+            // binding behind), and every reorder below has to keep the live one
+            // shallowest.
+            const pre_if_depth = self.stack.depth();
+            var slot_ids: std.ArrayListUnmanaged(usize) = .empty;
+            defer slot_ids.deinit(self.allocator);
+            try slot_ids.ensureTotalCapacity(self.allocator, pre_if_depth + n_declared);
+            {
+                var j: usize = 0;
+                while (j < pre_if_depth + n_declared) : (j += 1) slot_ids.appendAssumeCapacity(j);
+            }
+            // Stale slots are always parent slots, so a per-parent-slot array
+            // indexed by id stands in for the reference tier's map.
+            const result_of_stale = try self.allocator.alloc(?usize, pre_if_depth);
+            defer self.allocator.free(result_of_stale);
+            @memset(result_of_stale, null);
+            // The parent holds a result's name in MORE than one slot: the stale
+            // binding the reconcile drops plus at least one dead older one. Only
+            // then can a reorder put a same-named slot above the result; every
+            // other layout keeps the #149 sink, byte for byte.
+            var shadow_risk = false;
+            {
+                var parent_counts = try self.stack.nameCounts(self.allocator);
+                defer parent_counts.deinit(self.allocator);
+                for (ie.results) |name| {
+                    if ((parent_counts.get(name) orelse 0) >= 2) shadow_risk = true;
+                }
+            }
             for (ie.results) |name| {
                 try self.stack.push(self.allocator, name);
             }
@@ -6561,6 +6595,7 @@ const LowerCtx = struct {
                             try self.emitOp(.op_drop);
                             _ = self.stack.pop();
                             post_endif_drops += 1;
+                            result_of_stale[slot_ids.orderedRemove(slot_ids.items.len - 1 - d)] = pre_if_depth + ri2;
                             if (d - n_declared > sink_below) sink_below = d - n_declared;
                             break;
                         }
@@ -6584,7 +6619,7 @@ const LowerCtx = struct {
             // exactly where it is needed. Restoring the pre-`if` order
             // unconditionally keeps the parent's own model -- names at the
             // depths it recorded before the branch -- true on every path.
-            if (sink_below > 0) {
+            if (sink_below > 0 and !shadow_risk) {
                 const window_size = n_declared + sink_below;
                 var sj: usize = 0;
                 while (sj < sink_below) : (sj += 1) {
@@ -6605,7 +6640,72 @@ const LowerCtx = struct {
                     const lifted = self.stack.peekAtDepth(window_size - 1);
                     try self.stack.removeAtDepth(self.allocator, window_size - 1);
                     try self.stack.push(self.allocator, lifted);
+                    const lifted_id = slot_ids.orderedRemove(slot_ids.items.len - 1 - (window_size - 1));
+                    slot_ids.appendAssumeCapacity(lifted_id);
                 }
+            }
+
+            // #260: when the parent holds a dead older binding of a result's
+            // name, the sink above is unsafe. Its `sink_below` is the largest
+            // crossing seen at each removal, which counts stale slots removed a
+            // moment later, and it lifts every crossed slot over the result
+            // block -- including that dead same-named binding, which then
+            // SHADOWS the result: every later read of the local resolved to the
+            // stale value. For that case, restore the parent's pre-`if` layout
+            // instead, with each stale slot replaced IN PLACE by its result (a
+            // result whose name the parent did not hold stays on top, in
+            // declared order), so the dead binding keeps its place beneath the
+            // live one.
+            if (shadow_risk) {
+                var target_ids: std.ArrayListUnmanaged(usize) = .empty;
+                defer target_ids.deinit(self.allocator);
+                var j: usize = 0;
+                while (j < pre_if_depth) : (j += 1) {
+                    if (result_of_stale[j]) |r| {
+                        try target_ids.append(self.allocator, r);
+                    } else if (std.mem.indexOfScalar(usize, slot_ids.items, j) != null) {
+                        try target_ids.append(self.allocator, j);
+                    }
+                }
+                var ti: usize = 0;
+                while (ti < n_declared) : (ti += 1) {
+                    if (std.mem.indexOfScalar(usize, target_ids.items, pre_if_depth + ti) == null) {
+                        try target_ids.append(self.allocator, pre_if_depth + ti);
+                    }
+                }
+                var first_off: usize = 0;
+                while (first_off < target_ids.items.len and slot_ids.items[first_off] == target_ids.items[first_off]) first_off += 1;
+                var tj: usize = first_off;
+                while (tj < target_ids.items.len) : (tj += 1) {
+                    const pos = std.mem.indexOfScalar(usize, slot_ids.items, target_ids.items[tj]).?;
+                    const d = slot_ids.items.len - 1 - pos;
+                    if (d == 0) continue;
+                    // TS emits `push d + roll(depth=d)`, which its peephole
+                    // folds to OP_SWAP / OP_ROT at 1 / 2 (see N-231 above).
+                    switch (d) {
+                        1 => try self.emitOp(.op_swap),
+                        2 => try self.emitOp(.op_rot),
+                        else => {
+                            try self.emitPushInt(@intCast(d));
+                            try self.stack.push(self.allocator, null);
+                            try self.emitOp(.op_roll);
+                            _ = self.stack.pop();
+                        },
+                    }
+                    const moved = self.stack.peekAtDepth(d);
+                    try self.stack.removeAtDepth(self.allocator, d);
+                    try self.stack.push(self.allocator, moved);
+                    const moved_id = slot_ids.orderedRemove(pos);
+                    slot_ids.appendAssumeCapacity(moved_id);
+                }
+            }
+
+            // Fail closed: each result must be the shallowest slot carrying its
+            // name, or a later read of that local resolves to an older value.
+            for (ie.results, 0..) |name, i| {
+                const pos = std.mem.indexOfScalar(usize, slot_ids.items, pre_if_depth + i).?;
+                const want_depth = slot_ids.items.len - 1 - pos;
+                if (self.stack.findDepth(name) != want_depth) return LowerError.BranchLayoutMismatch;
             }
         } else if (then_depth > self_depth and n_results >= 2 and (else_bindings.len == 0 or else_matches_then_n_result_layout)) {
             // #99 Bug 1: a conditional write of N>=2 state fields leaves N result

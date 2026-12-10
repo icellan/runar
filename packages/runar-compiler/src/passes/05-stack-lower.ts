@@ -3506,6 +3506,22 @@ class LoweringContext {
       // rolled out from under the results, exactly as the pre-existing N>=2
       // reconcile did — which is why the four `__merge$` goldens keep their
       // bytes.
+      // #260: slot IDENTITIES mirrored alongside the stack map, bottom to top.
+      // Parent slot j keeps id j; result i gets id `preIfDepth + i`. Names are
+      // not enough: the parent can hold the same name in several slots (a
+      // rebound local leaves its dead older binding behind), and every reorder
+      // below has to keep the live one shallowest.
+      const preIfDepth = this.stackMap.depth;
+      const slotIds: number[] = [];
+      for (let j = 0; j < preIfDepth + nDeclared; j++) slotIds.push(j);
+      const takeIdAtDepth = (d: number): number => slotIds.splice(slotIds.length - 1 - d, 1)[0]!;
+      const resultOfStale = new Map<number, number>();
+      // The parent holds a result's name in MORE than one slot: the stale
+      // binding the reconcile drops plus at least one dead older one. Only
+      // then can a reorder put a same-named slot above the result; every
+      // other layout keeps the #149 sink, byte for byte.
+      const parentCounts = countNames(this.stackMap);
+      const shadowRisk = results.some((name) => (parentCounts.get(name) ?? 0) >= 2);
       for (const name of results) {
         this.stackMap.push(name);
       }
@@ -3531,6 +3547,7 @@ class LoweringContext {
             this.emitOp({ op: 'drop' });
             this.stackMap.pop();
             postEndifDrops++;
+            resultOfStale.set(takeIdAtDepth(d), preIfDepth + i);
             if (d - nDeclared > sinkBelow) sinkBelow = d - nDeclared;
             break;
           }
@@ -3552,7 +3569,7 @@ class LoweringContext {
       // disables the repair exactly where it is needed. Restoring the pre-`if`
       // order unconditionally keeps the parent's own model — names at the
       // depths it recorded before the branch — true on every path.
-      if (sinkBelow > 0) {
+      if (sinkBelow > 0 && !shadowRisk) {
         const windowSize = nDeclared + sinkBelow;
         for (let j = 0; j < sinkBelow; j++) {
           this.emitOp({ op: 'push', value: BigInt(windowSize - 1) });
@@ -3561,6 +3578,53 @@ class LoweringContext {
           this.stackMap.pop();
           const lifted = this.stackMap.removeAtDepth(windowSize - 1);
           this.stackMap.push(lifted);
+          slotIds.push(takeIdAtDepth(windowSize - 1));
+        }
+      }
+
+      // #260: when the parent holds a dead older binding of a result's name,
+      // the sink above is unsafe. Its `sinkBelow` is the largest crossing seen
+      // at each removal, which counts stale slots removed a moment later, and
+      // it lifts every crossed slot over the result block — including that dead
+      // same-named binding, which then SHADOWS the result: every later read of
+      // the local resolved to the stale value. For that case, restore the
+      // parent's pre-`if` layout instead, with each stale slot replaced IN
+      // PLACE by its result (a result whose name the parent did not hold stays
+      // on top, in declared order), so the dead binding keeps its place
+      // beneath the live one.
+      const targetIds: number[] = [];
+      for (let j = 0; shadowRisk && j < preIfDepth; j++) {
+        const r = resultOfStale.get(j);
+        if (r !== undefined) targetIds.push(r);
+        else if (slotIds.includes(j)) targetIds.push(j);
+      }
+      for (let i = 0; shadowRisk && i < nDeclared; i++) {
+        if (!targetIds.includes(preIfDepth + i)) targetIds.push(preIfDepth + i);
+      }
+      let firstOff = 0;
+      while (firstOff < targetIds.length && slotIds[firstOff] === targetIds[firstOff]) firstOff++;
+      for (let j = firstOff; j < targetIds.length; j++) {
+        const d = slotIds.length - 1 - slotIds.indexOf(targetIds[j]!);
+        if (d === 0) continue;
+        this.emitOp({ op: 'push', value: BigInt(d) });
+        this.stackMap.push(null);
+        this.emitOp({ op: 'roll', depth: d });
+        this.stackMap.pop();
+        const moved = this.stackMap.removeAtDepth(d);
+        this.stackMap.push(moved);
+        slotIds.push(takeIdAtDepth(d));
+      }
+
+      // Fail closed: each result must be the shallowest slot carrying its name,
+      // or a later read of that local resolves to an older value.
+      for (let i = 0; i < nDeclared; i++) {
+        const d = slotIds.length - 1 - slotIds.indexOf(preIfDepth + i);
+        if (this.stackMap.findDepth(results[i]!) !== d) {
+          throw new Error(
+            `Internal codegen error: after the branch reconcile, result '${results[i]}' ` +
+              `is not the shallowest slot of that name — a later read would resolve to ` +
+              `an older binding. binding='${bindingName}'.`,
+          );
         }
       }
     } else if (thenCtx.stackMap.depth > this.stackMap.depth &&

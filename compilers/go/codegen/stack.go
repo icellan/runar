@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 
@@ -3380,6 +3381,34 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		// rolled out from under the results, exactly as the pre-existing N>=2
 		// reconcile did — which is why the four __merge$ goldens keep their
 		// bytes.
+		// #260: slot IDENTITIES mirrored alongside the stack map, bottom to top.
+		// Parent slot j keeps id j; result i gets id preIfDepth+i. Names are not
+		// enough: the parent can hold the same name in several slots (a rebound
+		// local leaves its dead older binding behind), and every reorder below
+		// has to keep the live one shallowest.
+		preIfDepth := ctx.sm.depth()
+		slotIds := make([]int, 0, preIfDepth+nDeclared)
+		for j := 0; j < preIfDepth+nDeclared; j++ {
+			slotIds = append(slotIds, j)
+		}
+		takeIdAtDepth := func(d int) int {
+			idx := len(slotIds) - 1 - d
+			id := slotIds[idx]
+			slotIds = append(slotIds[:idx], slotIds[idx+1:]...)
+			return id
+		}
+		resultOfStale := make(map[int]int)
+		// The parent holds a result's name in MORE than one slot: the stale
+		// binding the reconcile drops plus at least one dead older one. Only
+		// then can a reorder put a same-named slot above the result; every
+		// other layout keeps the #149 sink, byte for byte.
+		parentCounts := countNamedSlots(ctx.sm)
+		shadowRisk := false
+		for _, name := range results {
+			if parentCounts[name] >= 2 {
+				shadowRisk = true
+			}
+		}
 		for _, name := range results {
 			ctx.sm.push(name)
 		}
@@ -3405,6 +3434,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 					ctx.emitOp(StackOp{Op: "drop"})
 					ctx.sm.pop()
 					postEndifDrops++
+					resultOfStale[takeIdAtDepth(d)] = preIfDepth + i
 					if d-nDeclared > sinkBelow {
 						sinkBelow = d - nDeclared
 					}
@@ -3428,7 +3458,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		// disables the repair exactly where it is needed. Restoring the pre-`if`
 		// order unconditionally keeps the parent's own model — names at the
 		// depths it recorded before the branch — true on every path.
-		if sinkBelow > 0 {
+		if sinkBelow > 0 && !shadowRisk {
 			windowSize := nDeclared + sinkBelow
 			for j := 0; j < sinkBelow; j++ {
 				ctx.emitOp(StackOp{Op: "push", Value: bigIntPush(int64(windowSize - 1))})
@@ -3437,6 +3467,59 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 				ctx.sm.pop()
 				lifted := ctx.sm.removeAtDepth(windowSize - 1)
 				ctx.sm.push(lifted)
+				liftedId := takeIdAtDepth(windowSize - 1)
+				slotIds = append(slotIds, liftedId)
+			}
+		}
+
+		// #260: when the parent holds a dead older binding of a result's name,
+		// the sink above is unsafe. Its sinkBelow is the largest crossing seen
+		// at each removal, which counts stale slots removed a moment later, and
+		// it lifts every crossed slot over the result block — including that
+		// dead same-named binding, which then SHADOWS the result: every later
+		// read of the local resolved to the stale value. For that case, restore
+		// the parent's pre-`if` layout instead, with each stale slot replaced IN
+		// PLACE by its result (a result whose name the parent did not hold stays
+		// on top, in declared order), so the dead binding keeps its place
+		// beneath the live one.
+		targetIds := []int{}
+		for j := 0; shadowRisk && j < preIfDepth; j++ {
+			if r, ok := resultOfStale[j]; ok {
+				targetIds = append(targetIds, r)
+			} else if slices.Contains(slotIds, j) {
+				targetIds = append(targetIds, j)
+			}
+		}
+		for i := 0; shadowRisk && i < nDeclared; i++ {
+			if !slices.Contains(targetIds, preIfDepth+i) {
+				targetIds = append(targetIds, preIfDepth+i)
+			}
+		}
+		firstOff := 0
+		for firstOff < len(targetIds) && slotIds[firstOff] == targetIds[firstOff] {
+			firstOff++
+		}
+		for j := firstOff; j < len(targetIds); j++ {
+			d := len(slotIds) - 1 - slices.Index(slotIds, targetIds[j])
+			if d == 0 {
+				continue
+			}
+			ctx.emitOp(StackOp{Op: "push", Value: bigIntPush(int64(d))})
+			ctx.sm.push("")
+			ctx.emitOp(StackOp{Op: "roll", Depth: d})
+			ctx.sm.pop()
+			moved := ctx.sm.removeAtDepth(d)
+			ctx.sm.push(moved)
+			liftedId := takeIdAtDepth(d)
+			slotIds = append(slotIds, liftedId)
+		}
+
+		// Fail closed: each result must be the shallowest slot carrying its
+		// name, or a later read of that local resolves to an older value.
+		for i := 0; i < nDeclared; i++ {
+			d := len(slotIds) - 1 - slices.Index(slotIds, preIfDepth+i)
+			if ctx.sm.findDepth(results[i]) != d {
+				panic(fmt.Sprintf("internal codegen error: after the branch reconcile, result %q is not the shallowest slot of that name — a later read would resolve to an older binding; binding=%q", results[i], bindingName))
 			}
 		}
 	} else if thenCtx.sm.depth() > ctx.sm.depth() && nResults >= 2 && (len(elseBindings) == 0 || elseMatchesThenNResultLayout) {

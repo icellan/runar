@@ -3107,6 +3107,25 @@ class _LoweringContext:
             # physically rolled out from under the results, exactly as the
             # pre-existing N>=2 reconcile did -- which is why the four
             # ``__merge$`` goldens keep their bytes.
+            # #260: slot IDENTITIES mirrored alongside the stack map, bottom to
+            # top.  Parent slot j keeps id j; result i gets id
+            # ``pre_if_depth + i``.  Names are not enough: the parent can hold
+            # the same name in several slots (a rebound local leaves its dead
+            # older binding behind), and every reorder below has to keep the
+            # live one shallowest.
+            pre_if_depth = self.sm.depth()
+            slot_ids: list[int] = list(range(pre_if_depth + n_declared))
+
+            def take_id_at_depth(d: int) -> int:
+                return slot_ids.pop(len(slot_ids) - 1 - d)
+
+            result_of_stale: dict[int, int] = {}
+            # The parent holds a result's name in MORE than one slot: the stale
+            # binding the reconcile drops plus at least one dead older one.
+            # Only then can a reorder put a same-named slot above the result;
+            # every other layout keeps the #149 sink, byte for byte.
+            parent_counts = self.sm.name_counts()
+            shadow_risk = any(parent_counts.get(name, 0) >= 2 for name in results)
             for name in results:
                 self.sm.push(name)
             # How far below the result block the deepest stale slot sat.
@@ -3133,6 +3152,7 @@ class _LoweringContext:
                         self.emit_op(StackOp(op="drop"))
                         self.sm.pop()
                         post_endif_drops += 1
+                        result_of_stale[take_id_at_depth(d)] = pre_if_depth + i
                         if d - n_declared > sink_below:
                             sink_below = d - n_declared
                         break
@@ -3154,7 +3174,7 @@ class _LoweringContext:
             # where it is needed.  Restoring the pre-``if`` order unconditionally
             # keeps the parent's own model -- names at the depths it recorded
             # before the branch -- true on every path.
-            if sink_below > 0:
+            if sink_below > 0 and not shadow_risk:
                 window_size = n_declared + sink_below
                 for _j in range(sink_below):
                     self.emit_op(
@@ -3165,6 +3185,56 @@ class _LoweringContext:
                     self.sm.pop()
                     lifted = self.sm.remove_at_depth(window_size - 1)
                     self.sm.push(lifted)
+                    slot_ids.append(take_id_at_depth(window_size - 1))
+
+            # #260: when the parent holds a dead older binding of a result's
+            # name, the sink above is unsafe.  Its ``sink_below`` is the largest
+            # crossing seen at each removal, which counts stale slots removed a
+            # moment later, and it lifts every crossed slot over the result
+            # block -- including that dead same-named binding, which then
+            # SHADOWS the result: every later read of the local resolved to the
+            # stale value.  For that case, restore the parent's pre-``if``
+            # layout instead, with each stale slot replaced IN PLACE by its
+            # result (a result whose name the parent did not hold stays on top,
+            # in declared order), so the dead binding keeps its place beneath
+            # the live one.
+            target_ids: list[int] = []
+            if shadow_risk:
+                for j in range(pre_if_depth):
+                    if j in result_of_stale:
+                        target_ids.append(result_of_stale[j])
+                    elif j in slot_ids:
+                        target_ids.append(j)
+                for i in range(n_declared):
+                    if pre_if_depth + i not in target_ids:
+                        target_ids.append(pre_if_depth + i)
+            first_off = 0
+            while (first_off < len(target_ids)
+                    and slot_ids[first_off] == target_ids[first_off]):
+                first_off += 1
+            for j in range(first_off, len(target_ids)):
+                d = len(slot_ids) - 1 - slot_ids.index(target_ids[j])
+                if d == 0:
+                    continue
+                self.emit_op(StackOp(op="push", value=big_int_push(d)))
+                self.sm.push("")
+                self.emit_op(StackOp(op="roll", depth=d))
+                self.sm.pop()
+                moved = self.sm.remove_at_depth(d)
+                self.sm.push(moved)
+                slot_ids.append(take_id_at_depth(d))
+
+            # Fail closed: each result must be the shallowest slot carrying its
+            # name, or a later read of that local resolves to an older value.
+            for i in range(n_declared):
+                d = len(slot_ids) - 1 - slot_ids.index(pre_if_depth + i)
+                if self.sm.find_depth(results[i]) != d:
+                    raise RuntimeError(
+                        "internal codegen error: after the branch reconcile, "
+                        f"result {results[i]!r} is not the shallowest slot of "
+                        "that name -- a later read would resolve to an older "
+                        f"binding; binding={binding_name!r}"
+                    )
         elif (then_ctx.sm.depth() > self.sm.depth()
                 and n_results >= 2
                 and (not else_bindings or else_matches_then_n_result_layout)):

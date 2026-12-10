@@ -4192,6 +4192,26 @@ public final class StackLower {
                 // physically rolled out from under the results, exactly as the
                 // pre-existing N>=2 reconcile did — which is why the four
                 // `__merge$` goldens keep their bytes.
+                //
+                // #260: slot IDENTITIES mirrored alongside the stack map, bottom
+                // to top. Parent slot j keeps id j; result i gets id
+                // `preIfDepth + i`. Names are not enough: the parent can hold the
+                // same name in several slots (a rebound local leaves its dead
+                // older binding behind), and every reorder below has to keep the
+                // live one shallowest.
+                final int preIfDepth = sm.depth();
+                final List<Integer> slotIds = new ArrayList<>();
+                for (int j = 0; j < preIfDepth + nDeclared; j++) slotIds.add(j);
+                final Map<Integer, Integer> resultOfStale = new HashMap<>();
+                // The parent holds a result's name in MORE than one slot: the
+                // stale binding the reconcile drops plus at least one dead older
+                // one. Only then can a reorder put a same-named slot above the
+                // result; every other layout keeps the #149 sink, byte for byte.
+                Map<String, Integer> parentCounts = sm.nameCounts();
+                boolean shadowRisk = false;
+                for (String name : results) {
+                    if (parentCounts.getOrDefault(name, 0) >= 2) shadowRisk = true;
+                }
                 for (String name : results) {
                     sm.push(name);
                 }
@@ -4217,6 +4237,7 @@ public final class StackLower {
                             emitOp(new DropOp());
                             sm.pop();
                             postEndifDrops++;
+                            resultOfStale.put(slotIds.remove(slotIds.size() - 1 - d), preIfDepth + i);
                             if (d - nDeclared > sinkBelow) {
                                 sinkBelow = d - nDeclared;
                             }
@@ -4240,7 +4261,7 @@ public final class StackLower {
                 // the TS tier and is WRONG — the #149 inner `if` HAS a real
                 // else, so the gate disables the repair exactly where it is
                 // needed.
-                if (sinkBelow > 0) {
+                if (sinkBelow > 0 && !shadowRisk) {
                     int windowSize = nDeclared + sinkBelow;
                     for (int j = 0; j < sinkBelow; j++) {
                         emitOp(new PushOp(PushValue.of(windowSize - 1)));
@@ -4249,6 +4270,58 @@ public final class StackLower {
                         sm.pop();
                         String lifted = sm.removeAtDepth(windowSize - 1);
                         sm.push(lifted);
+                        slotIds.add(slotIds.remove(slotIds.size() - 1 - (windowSize - 1)));
+                    }
+                }
+
+                // #260: when the parent holds a dead older binding of a result's
+                // name, the sink above is unsafe. Its `sinkBelow` is the largest
+                // crossing seen at each removal, which counts stale slots removed
+                // a moment later, and it lifts every crossed slot over the result
+                // block — including that dead same-named binding, which then
+                // SHADOWS the result: every later read of the local resolved to
+                // the stale value. For that case, restore the parent's pre-`if`
+                // layout instead, with each stale slot replaced IN PLACE by its
+                // result (a result whose name the parent did not hold stays on
+                // top, in declared order), so the dead binding keeps its place
+                // beneath the live one.
+                List<Integer> targetIds = new ArrayList<>();
+                for (int j = 0; shadowRisk && j < preIfDepth; j++) {
+                    Integer r = resultOfStale.get(j);
+                    if (r != null) targetIds.add(r);
+                    else if (slotIds.contains(j)) targetIds.add(j);
+                }
+                for (int i = 0; shadowRisk && i < nDeclared; i++) {
+                    if (!targetIds.contains(preIfDepth + i)) targetIds.add(preIfDepth + i);
+                }
+                int firstOff = 0;
+                while (firstOff < targetIds.size()
+                    && slotIds.get(firstOff).equals(targetIds.get(firstOff))) {
+                    firstOff++;
+                }
+                for (int j = firstOff; j < targetIds.size(); j++) {
+                    int d = slotIds.size() - 1 - slotIds.indexOf(targetIds.get(j));
+                    if (d == 0) continue;
+                    emitOp(new PushOp(PushValue.of(d)));
+                    sm.push("");
+                    emitOp(new RollOp(d));
+                    sm.pop();
+                    String moved = sm.removeAtDepth(d);
+                    sm.push(moved);
+                    slotIds.add(slotIds.remove(slotIds.size() - 1 - d));
+                }
+
+                // Fail closed: each result must be the shallowest slot carrying
+                // its name, or a later read of that local resolves to an older
+                // value.
+                for (int i = 0; i < nDeclared; i++) {
+                    int d = slotIds.size() - 1 - slotIds.indexOf(preIfDepth + i);
+                    if (sm.findDepth(results.get(i)) != d) {
+                        throw new IllegalStateException(
+                            "Internal codegen error: after the branch reconcile, result '"
+                            + results.get(i) + "' is not the shallowest slot of that name — "
+                            + "a later read would resolve to an older binding. binding='"
+                            + bindingName + "'.");
                     }
                 }
             } else if (thenCtx.sm.depth() > sm.depth()
