@@ -1072,6 +1072,19 @@ const MethodScope = struct {
     /// N-046 / N-047: the last `<name>@<n>` suffix handed out in this method,
     /// shared by every sub-context and inlined helper body.
     shadow_seq: u32 = 0,
+    /// F-0167: the binding names declared by each inlined helper body being
+    /// lowered (innermost last), and every binding name an inlined body that
+    /// has already been left declared in this method. A helper that ends on a
+    /// named local hands the caller that local's NAME as the call's value, and
+    /// the helper's scope is gone by the time a second inline in the same
+    /// expression declares the same name, so `this.h(a) + this.h(b)` read the
+    /// second binding twice. A declaration in an inlined body is therefore
+    /// renamed when a FINISHED inlined body already bound its name. A body's
+    /// names join the set only when the body is left, so sibling scopes inside
+    /// one body keep their names, and a helper inlined once keeps its IR. The
+    /// keys are borrowed binding names.
+    inlined_bodies: std.ArrayListUnmanaged(std.StringHashMapUnmanaged(void)) = .empty,
+    inlined_binding_names: std.StringHashMapUnmanaged(void) = .empty,
 
     /// N-046: a method-unique `<name>@<n>` binding name.
     fn nextShadowName(self: *MethodScope, allocator: Allocator, name: []const u8) Allocator.Error![]const u8 {
@@ -1101,6 +1114,9 @@ const MethodScope = struct {
     fn deinit(self: *MethodScope, allocator: Allocator) void {
         self.auto_injected_params.deinit(allocator);
         self.auto_injected_set.deinit(allocator);
+        for (self.inlined_bodies.items) |*body| body.deinit(allocator);
+        self.inlined_bodies.deinit(allocator);
+        self.inlined_binding_names.deinit(allocator);
     }
 };
 
@@ -1422,11 +1438,36 @@ const LowerCtx = struct {
             self.isLocal(self.localTarget(name)) or
             self.isParam(name) or
             self.getParamAlias(name) != null or
-            self.loop_vars.contains(name);
-        if (!in_scope) return self.localName(name);
-        const fresh = try self.methodScope().nextShadowName(self.allocator, name);
-        try self.scope_renames.put(self.allocator, name, fresh);
-        return fresh;
+            self.loop_vars.contains(name) or
+            // F-0167: taken by an earlier inlined helper body in this method.
+            (self.methodScope().inlined_bodies.items.len > 0 and self.inlinedBindingTaken(name));
+        const binding = if (!in_scope) try self.localName(name) else blk: {
+            const fresh = try self.methodScope().nextShadowName(self.allocator, name);
+            try self.scope_renames.put(self.allocator, name, fresh);
+            break :blk fresh;
+        };
+        const ms = self.methodScope();
+        if (ms.inlined_bodies.items.len > 0) {
+            try ms.inlined_bodies.items[ms.inlined_bodies.items.len - 1].put(self.allocator, binding, {});
+        }
+        return binding;
+    }
+
+    /// F-0167: whether `localName(name)` was already bound by a declaration in
+    /// an inlined helper body of this method that has been left. Non-allocating, like
+    /// `shadowLocalBinding`.
+    fn inlinedBindingTaken(self: *LowerCtx, name: []const u8) bool {
+        const taken = &self.methodScope().inlined_binding_names;
+        if (self.scope_renames.get(name)) |renamed| return taken.contains(renamed);
+        if (!self.isProperty(name)) return taken.contains(name);
+        var it = taken.keyIterator();
+        while (it.next()) |key| {
+            const k = key.*;
+            if (k.len == name.len + SHADOW_LOCAL_SUFFIX.len and
+                std.mem.startsWith(u8, k, name) and
+                std.mem.endsWith(u8, k, SHADOW_LOCAL_SUFFIX)) return true;
+        }
+        return false;
     }
 
     /// N-047: enter an inlined private helper's body. The helper is its own
@@ -1440,10 +1481,16 @@ const LowerCtx = struct {
             .loop_vars = try self.loop_vars.clone(self.allocator),
         };
         self.scope_renames = .empty;
+        try self.methodScope().inlined_bodies.append(self.allocator, .empty);
         return saved;
     }
 
-    fn leaveInlinedScope(self: *LowerCtx, saved: InlinedScopeState) void {
+    fn leaveInlinedScope(self: *LowerCtx, saved: InlinedScopeState) Allocator.Error!void {
+        const ms = self.methodScope();
+        var body = ms.inlined_bodies.pop().?;
+        defer body.deinit(self.allocator);
+        var it = body.keyIterator();
+        while (it.next()) |key| try ms.inlined_binding_names.put(self.allocator, key.*, {});
         self.scope_renames.deinit(self.allocator);
         self.local_names.deinit(self.allocator);
         self.local_aliases.deinit(self.allocator);
@@ -3140,7 +3187,7 @@ fn inlinePrivateMethodCall(ctx: *LowerCtx, method_name: []const u8, arg_refs: []
     }
     const start_index = ctx.bindings.items.len;
     try lowerStatements(ctx, method.body);
-    ctx.leaveInlinedScope(caller_scope);
+    try ctx.leaveInlinedScope(caller_scope);
     const end_index = ctx.bindings.items.len;
 
     // Pop aliases in reverse order so nested inlines compose correctly.

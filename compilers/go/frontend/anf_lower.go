@@ -745,6 +745,18 @@ type methodScopeT struct {
 	// N-046 / N-047: the last `<name>@<n>` suffix handed out in this method,
 	// shared by every sub-context and inlined helper body.
 	shadowSeq int
+	// F-0167: the binding names declared by each inlined helper body being
+	// lowered (innermost last), and every binding name an inlined body that
+	// has already been left declared in this method. A helper that ends on a
+	// named local hands the caller that local's NAME as the call's value, and
+	// the helper's scope is gone by the time a second inline in the same
+	// expression declares the same name, so `this.h(a) + this.h(b)` read the
+	// second binding twice. A declaration in an inlined body is therefore
+	// renamed when a FINISHED inlined body already bound its name. A body's
+	// names join the set only when the body is left, so sibling scopes inside
+	// one body keep their names, and a helper inlined once keeps its IR.
+	inlinedBodies       []map[string]bool
+	inlinedBindingNames map[string]bool
 }
 
 // nextShadowName (N-046) returns a method-unique `<name>@<n>` binding name.
@@ -1197,16 +1209,23 @@ func sourceLocalName(bindingName string) string {
 func (ctx *lowerCtx) declareLocal(name string) string {
 	_, renamed := ctx.scopeRenames[name]
 	_, aliased := ctx.getParamAlias(name)
-	inScope := renamed || ctx.isLocal(ctx.localName(name)) || ctx.isParam(name) || aliased || ctx.loopVars[name]
+	inScope := renamed || ctx.isLocal(ctx.localName(name)) || ctx.isParam(name) || aliased || ctx.loopVars[name] ||
+		// F-0167: taken by an earlier inlined helper body in this method.
+		(len(ctx.methodScope.inlinedBodies) > 0 && ctx.methodScope.inlinedBindingNames[ctx.localName(name)])
+	var binding string
 	if !inScope {
-		return ctx.localName(name)
+		binding = ctx.localName(name)
+	} else {
+		binding = ctx.methodScope.nextShadowName(name)
+		if ctx.scopeRenames == nil {
+			ctx.scopeRenames = make(map[string]string)
+		}
+		ctx.scopeRenames[name] = binding
 	}
-	fresh := ctx.methodScope.nextShadowName(name)
-	if ctx.scopeRenames == nil {
-		ctx.scopeRenames = make(map[string]string)
+	if n := len(ctx.methodScope.inlinedBodies); n > 0 {
+		ctx.methodScope.inlinedBodies[n-1][binding] = true
 	}
-	ctx.scopeRenames[name] = fresh
-	return fresh
+	return binding
 }
 
 // addLoopVar (N-046) registers a loop variable (source name) as in scope.
@@ -1249,10 +1268,20 @@ func (ctx *lowerCtx) enterInlinedScope() inlinedScopeState {
 		loopVars:      copyBoolMap(ctx.loopVars),
 	}
 	ctx.scopeRenames = nil
+	ctx.methodScope.inlinedBodies = append(ctx.methodScope.inlinedBodies, make(map[string]bool))
 	return saved
 }
 
 func (ctx *lowerCtx) leaveInlinedScope(saved inlinedScopeState) {
+	ms := ctx.methodScope
+	body := ms.inlinedBodies[len(ms.inlinedBodies)-1]
+	ms.inlinedBodies = ms.inlinedBodies[:len(ms.inlinedBodies)-1]
+	if ms.inlinedBindingNames == nil {
+		ms.inlinedBindingNames = make(map[string]bool)
+	}
+	for n := range body {
+		ms.inlinedBindingNames[n] = true
+	}
 	ctx.scopeRenames = saved.scopeRenames
 	ctx.localNames = saved.localNames
 	ctx.localAliases = saved.localAliases

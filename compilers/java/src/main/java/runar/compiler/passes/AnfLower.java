@@ -1,6 +1,7 @@
 package runar.compiler.passes;
 
 import java.math.BigInteger;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -794,6 +795,21 @@ public final class AnfLower {
             shadowSeq += 1;
             return name + "@" + shadowSeq;
         }
+
+        /**
+         * F-0167: the binding names declared by each inlined helper body being
+         * lowered (innermost last), and every binding name an inlined body that
+         * has already been left declared in this method. A helper that ends on a
+         * named local hands the caller that local's NAME as the call's value, and
+         * the helper's scope is gone by the time a second inline in the same
+         * expression declares the same name, so {@code this.h(a) + this.h(b)} read the
+         * second binding twice. A declaration in an inlined body is therefore
+         * renamed when a FINISHED inlined body already bound its name. A body's
+         * names join the set only when the body is left, so sibling scopes inside
+         * one body keep their names, and a helper inlined once keeps its IR.
+         */
+        final ArrayDeque<Set<String>> inlinedBodies = new ArrayDeque<>();
+        final Set<String> inlinedBindingNames = new HashSet<>();
     }
 
     private static final class LowerCtx {
@@ -1131,11 +1147,19 @@ public final class AnfLower {
                 || isLocal(localName(name))
                 || isParam(name)
                 || getParamAlias(name) != null
-                || loopVars.contains(name);
-            if (!inScope) return localName(name);
-            String fresh = methodScope.nextShadowName(name);
-            scopeRenames.put(name, fresh);
-            return fresh;
+                || loopVars.contains(name)
+                // F-0167: taken by an earlier inlined helper body in this method.
+                || (!methodScope.inlinedBodies.isEmpty()
+                    && methodScope.inlinedBindingNames.contains(localName(name)));
+            String binding;
+            if (!inScope) {
+                binding = localName(name);
+            } else {
+                binding = methodScope.nextShadowName(name);
+                scopeRenames.put(name, binding);
+            }
+            if (!methodScope.inlinedBodies.isEmpty()) methodScope.inlinedBodies.peek().add(binding);
+            return binding;
         }
 
         /** N-047: the caller scope saved around an inlined helper body. */
@@ -1158,10 +1182,12 @@ public final class AnfLower {
                 new HashMap<>(localAliases),
                 new HashSet<>(loopVars));
             scopeRenames = new HashMap<>();
+            methodScope.inlinedBodies.push(new HashSet<>());
             return saved;
         }
 
         void leaveInlinedScope(InlinedScopeState saved) {
+            methodScope.inlinedBindingNames.addAll(methodScope.inlinedBodies.pop());
             scopeRenames = saved.scopeRenames();
             localNames.clear();
             localNames.addAll(saved.localNames());

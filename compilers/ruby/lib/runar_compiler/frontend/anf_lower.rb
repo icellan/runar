@@ -691,7 +691,21 @@ module RunarCompiler
         # N-046 / N-047: the last `<name>@<n>` suffix handed out in this
         # method, shared by every sub-context and inlined helper body.
         @shadow_seq = 0
+        # F-0167: the binding names declared by each inlined helper body being
+        # lowered (innermost last), and every binding name an inlined body that
+        # has already been left declared in this method. A helper that ends on a
+        # named local hands the caller that local's NAME as the call's value, and
+        # the helper's scope is gone by the time a second inline in the same
+        # expression declares the same name, so `this.h(a) + this.h(b)` read the
+        # second binding twice. A declaration in an inlined body is therefore
+        # renamed when a FINISHED inlined body already bound its name. A body's
+        # names join the set only when the body is left, so sibling scopes inside
+        # one body keep their names, and a helper inlined once keeps its IR.
+        @inlined_bodies = []
+        @inlined_binding_names = {}
       end
+
+      attr_reader :inlined_bodies, :inlined_binding_names
 
       # N-046: a method-unique `<name>@<n>` binding name.
       def next_shadow_name(name)
@@ -1103,11 +1117,18 @@ module RunarCompiler
                    local?(local_name(name)) ||
                    param?(name) ||
                    !get_param_alias(name).nil? ||
-                   @loop_vars.include?(name)
-        return local_name(name) unless in_scope
-        fresh = @method_scope.next_shadow_name(name)
-        @scope_renames[name] = fresh
-        fresh
+                   @loop_vars.include?(name) ||
+                   # F-0167: taken by an earlier inlined helper body in this method.
+                   (!@method_scope.inlined_bodies.empty? &&
+                    @method_scope.inlined_binding_names.key?(local_name(name)))
+        if in_scope
+          binding = @method_scope.next_shadow_name(name)
+          @scope_renames[name] = binding
+        else
+          binding = local_name(name)
+        end
+        @method_scope.inlined_bodies.last[binding] = true unless @method_scope.inlined_bodies.empty?
+        binding
       end
 
       # N-046: register a loop variable (source name) as in scope.
@@ -1121,10 +1142,12 @@ module RunarCompiler
       def enter_inlined_scope
         saved = [@scope_renames, @local_names.dup, @local_aliases.dup, @loop_vars.dup]
         @scope_renames = {}
+        @method_scope.inlined_bodies << {}
         saved
       end
 
       def leave_inlined_scope(saved)
+        @method_scope.inlined_binding_names.merge!(@method_scope.inlined_bodies.pop)
         @scope_renames, @local_names, @local_aliases, @loop_vars = saved
       end
 

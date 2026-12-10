@@ -923,6 +923,18 @@ struct MethodScope {
     /// N-046 / N-047: the last `<name>@<n>` suffix handed out in this method,
     /// shared by every sub-context and inlined helper body.
     shadow_seq: usize,
+    /// F-0167: the binding names declared by each inlined helper body being
+    /// lowered (innermost last), and every binding name an inlined body that
+    /// has already been left declared in this method. A helper that ends on a
+    /// named local hands the caller that local's NAME as the call's value, and
+    /// the helper's scope is gone by the time a second inline in the same
+    /// expression declares the same name, so `this.h(a) + this.h(b)` read the
+    /// second binding twice. A declaration in an inlined body is therefore
+    /// renamed when a FINISHED inlined body already bound its name. A body's
+    /// names join the set only when the body is left, so sibling scopes inside
+    /// one body keep their names, and a helper inlined once keeps its IR.
+    inlined_bodies: Vec<HashSet<String>>,
+    inlined_binding_names: HashSet<String>,
 }
 
 impl MethodScope {
@@ -1296,19 +1308,31 @@ impl<'a> LoweringContext<'a> {
             || self.is_local(&self.local_name(name))
             || self.is_param(name)
             || self.get_param_alias(name).is_some()
-            || self.loop_vars.contains(name);
-        if !in_scope {
-            return self.local_name(name);
+            || self.loop_vars.contains(name)
+            // F-0167: taken by an earlier inlined helper body in this method.
+            || {
+                let ms = self.method_scope.borrow();
+                !ms.inlined_bodies.is_empty()
+                    && ms.inlined_binding_names.contains(&self.local_name(name))
+            };
+        let binding = if !in_scope {
+            self.local_name(name)
+        } else {
+            let fresh = self.method_scope.borrow_mut().next_shadow_name(name);
+            self.scope_renames.insert(name.to_string(), fresh.clone());
+            fresh
+        };
+        if let Some(body) = self.method_scope.borrow_mut().inlined_bodies.last_mut() {
+            body.insert(binding.clone());
         }
-        let fresh = self.method_scope.borrow_mut().next_shadow_name(name);
-        self.scope_renames.insert(name.to_string(), fresh.clone());
-        fresh
+        binding
     }
 
     /// N-047: enter an inlined private helper's body. The helper is its own
     /// lexical scope: none of the caller's renames apply inside it, and none of
     /// its locals outlive it. Returns the state `leave_inlined_scope` restores.
     fn enter_inlined_scope(&mut self) -> InlinedScopeState {
+        self.method_scope.borrow_mut().inlined_bodies.push(HashSet::new());
         InlinedScopeState {
             scope_renames: std::mem::take(&mut self.scope_renames),
             local_names: self.local_names.clone(),
@@ -1318,6 +1342,11 @@ impl<'a> LoweringContext<'a> {
     }
 
     fn leave_inlined_scope(&mut self, saved: InlinedScopeState) {
+        {
+            let mut ms = self.method_scope.borrow_mut();
+            let body = ms.inlined_bodies.pop().unwrap_or_default();
+            ms.inlined_binding_names.extend(body);
+        }
         self.scope_renames = saved.scope_renames;
         self.local_names = saved.local_names;
         self.local_aliases = saved.local_aliases;

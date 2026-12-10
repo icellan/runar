@@ -572,6 +572,21 @@ class MethodScope {
     this.shadowSeq += 1;
     return `${name}@${this.shadowSeq}`;
   }
+
+  /**
+   * F-0167: the binding names declared by each inlined helper body being
+   * lowered (innermost last), and every binding name an inlined body that has
+   * already been left declared in this method. A helper that ends on a named
+   * local hands the caller that local's NAME as the call's value, and the
+   * helper's scope is gone by the time a second inline in the same expression
+   * declares the same name, so `this.h(a) + this.h(b)` read the second binding
+   * twice. A declaration in an inlined body is therefore renamed when a
+   * FINISHED inlined body already bound its name. A body's names join the set
+   * only when the body is left, so sibling scopes inside one body keep their
+   * names, and a helper inlined once keeps its IR.
+   */
+  readonly inlinedBodies: Set<string>[] = [];
+  readonly inlinedBindingNames: Set<string> = new Set();
 }
 
 /** N-047: the caller scope saved around an inlined helper body. */
@@ -815,11 +830,20 @@ class LoweringContext {
       this.isLocal(this.localName(name)) ||
       this.isParam(name) ||
       this.getParamAlias(name) !== undefined ||
-      this.loopVars.has(name);
-    if (!inScope) return this.localName(name);
-    const fresh = this.methodScope.nextShadowName(name);
-    this.scopeRenames.set(name, fresh);
-    return fresh;
+      this.loopVars.has(name) ||
+      // F-0167: taken by an earlier inlined helper body in this method.
+      (this.methodScope.inlinedBodies.length > 0 &&
+        this.methodScope.inlinedBindingNames.has(this.localName(name)));
+    let binding: string;
+    if (!inScope) {
+      binding = this.localName(name);
+    } else {
+      binding = this.methodScope.nextShadowName(name);
+      this.scopeRenames.set(name, binding);
+    }
+    const body = this.methodScope.inlinedBodies[this.methodScope.inlinedBodies.length - 1];
+    if (body !== undefined) body.add(binding);
+    return binding;
   }
 
   /** N-046: the renamed binding of `name` in this scope, if any. */
@@ -845,10 +869,12 @@ class LoweringContext {
       loopVars: new Set(this.loopVars),
     };
     this.scopeRenames = new Map();
+    this.methodScope.inlinedBodies.push(new Set());
     return saved;
   }
 
   leaveInlinedScope(saved: InlinedScopeState): void {
+    for (const n of this.methodScope.inlinedBodies.pop()!) this.methodScope.inlinedBindingNames.add(n);
     this.scopeRenames = saved.scopeRenames;
     replaceSet(this.localNames, saved.localNames);
     replaceSet(this.loopVars, saved.loopVars);

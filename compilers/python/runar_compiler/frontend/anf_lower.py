@@ -705,6 +705,18 @@ class _MethodScope:
         self.auto_injected_set: set[str] = set()
         # N-046 / N-047: the last ``<name>@<n>`` suffix handed out.
         self.shadow_seq: int = 0
+        # F-0167: the binding names declared by each inlined helper body being
+        # lowered (innermost last), and every binding name an inlined body that
+        # has already been left declared in this method. A helper that ends on a
+        # named local hands the caller that local's NAME as the call's value, and
+        # the helper's scope is gone by the time a second inline in the same
+        # expression declares the same name, so ``this.h(a) + this.h(b)`` read the
+        # second binding twice. A declaration in an inlined body is therefore
+        # renamed when a FINISHED inlined body already bound its name. A body's
+        # names join the set only when the body is left, so sibling scopes inside
+        # one body keep their names, and a helper inlined once keeps its IR.
+        self.inlined_bodies: list[set[str]] = []
+        self.inlined_binding_names: set[str] = set()
 
     def next_shadow_name(self, name: str) -> str:
         """N-046 / N-047: a method-unique ``<name>@<n>`` binding name, shared
@@ -1026,12 +1038,20 @@ class _LowerCtx:
             or self.is_param(name)
             or self.get_param_alias(name) is not None
             or name in self._loop_vars
+            # F-0167: taken by an earlier inlined helper body in this method.
+            or (
+                len(self.method_scope.inlined_bodies) > 0
+                and self.local_name(name) in self.method_scope.inlined_binding_names
+            )
         )
         if not in_scope:
-            return self.local_name(name)
-        fresh = self.method_scope.next_shadow_name(name)
-        self._scope_renames[name] = fresh
-        return fresh
+            binding = self.local_name(name)
+        else:
+            binding = self.method_scope.next_shadow_name(name)
+            self._scope_renames[name] = binding
+        if self.method_scope.inlined_bodies:
+            self.method_scope.inlined_bodies[-1].add(binding)
+        return binding
 
     def enter_inlined_scope(self) -> tuple:
         """N-047: an inlined private helper's body is its own lexical scope:
@@ -1044,9 +1064,11 @@ class _LowerCtx:
             set(self._loop_vars),
         )
         self._scope_renames = {}
+        self.method_scope.inlined_bodies.append(set())
         return saved
 
     def leave_inlined_scope(self, saved: tuple) -> None:
+        self.method_scope.inlined_binding_names.update(self.method_scope.inlined_bodies.pop())
         (
             self._scope_renames,
             self._local_names,
