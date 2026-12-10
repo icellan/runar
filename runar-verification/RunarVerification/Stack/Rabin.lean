@@ -310,11 +310,11 @@ private theorem runOpcode_MUL_intInt
     runOpcode "OP_MUL" s
     = Except.ok ({ s with stack := rest }.push (.vBigint (a * b))) := by
   have h : runOpcode "OP_MUL" s
-      = liftIntBin s (fun a b => .vBigint (a * b)) := rfl
+      = liftIntBinNum s (fun a b => .vBigint (a * b)) := rfl
   rw [h]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 /-- `OP_ADD` on a 2-int prefix: pushes `a + b`. -/
 private theorem runOpcode_ADD_intInt
@@ -323,11 +323,11 @@ private theorem runOpcode_ADD_intInt
     runOpcode "OP_ADD" s
     = Except.ok ({ s with stack := rest }.push (.vBigint (a + b))) := by
   have h : runOpcode "OP_ADD" s
-      = liftIntBin s (fun a b => .vBigint (a + b)) := rfl
+      = liftIntBinNum s (fun a b => .vBigint (a + b)) := rfl
   rw [h]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 /-- `OP_MOD` def-equation (local copy). -/
 private theorem runOpcode_MOD_def_local (s : StackState) :
@@ -337,7 +337,7 @@ private theorem runOpcode_MOD_def_local (s : StackState) :
        | .ok (vs, s') =>
            match vs with
            | [b, a] =>
-               match asInt? a, asInt? b with
+               match asNum? a, asNum? b with
                | some ai, some bi =>
                    if bi == 0 then .error .divByZero
                    else .ok (s'.push (.vBigint (ai % bi)))
@@ -353,7 +353,7 @@ private theorem runOpcode_MOD_intInt_nonzero
     = Except.ok ({ s with stack := rest }.push (.vBigint (a % b))) := by
   rw [runOpcode_MOD_def_local]
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?, hNonzero]
+  simp [asNum?, asInt?, hNonzero]
 
 /-- `popN s 3` on a 3-element prefix. -/
 private theorem popN_three_local
@@ -372,7 +372,7 @@ private theorem runOpcode_WITHIN_def_local (s : StackState) :
        | .ok (vs, s') =>
            match vs with
            | [hi, lo, x] =>
-               match asInt? x, asInt? lo, asInt? hi with
+               match asNum? x, asNum? lo, asNum? hi with
                | some xi, some li, some hii =>
                    .ok (s'.push (.vBool (decide (li ≤ xi ∧ xi < hii))))
                | _, _, _ => .error (.typeError "OP_WITHIN expects ints")
@@ -388,7 +388,7 @@ private theorem runOpcode_WITHIN_ints
         (.vBool (decide (lo ≤ x ∧ x < hi)))) := by
   rw [runOpcode_WITHIN_def_local]
   rw [popN_three_local s _ _ _ rest hStk]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 /-- `OP_VERIFY` on a TRUE boolean: pops it and continues. The `.vBool false`
 case is `.error .assertFailed`, which is exactly why the padding bounds have

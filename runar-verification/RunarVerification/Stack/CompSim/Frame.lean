@@ -309,9 +309,9 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
     ∃ top', top'.length = ts.length + 1 ∧ s'.stack = top' ++ bot := by
   unfold isArity21 at h21; simp only [Bool.or_eq_true, beq_iff_eq] at h21
   rcases h21 with ((((((((((((((((((((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1 with
       | some ai, some bi =>
           if bi == 0 then Except.error EvalError.divByZero
@@ -326,14 +326,14 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
           by_cases h0 : (bi == 0) = true
           · simp [h0] at hRun
           · simp only [h0, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
-  · change (match Stack.Eval.asInt? v0, Stack.Eval.asInt? v1 with
+  · change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1 with
       | some ai, some bi =>
           if bi == 0 then Except.error EvalError.divByZero
           else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (ai % bi)))
       | _, _ => Except.error _) = .ok s' at hRun
-    cases ha : Stack.Eval.asInt? v0 with
+    cases ha : Stack.Eval.asNum? v0 with
     | none => simp [ha] at hRun
-    | some ai => cases hb : Stack.Eval.asInt? v1 with
+    | some ai => cases hb : Stack.Eval.asNum? v1 with
       | none => simp [ha, hb] at hRun
       | some bi =>
           simp only [ha, hb] at hRun
@@ -651,15 +651,15 @@ private theorem runOpcode_frame (code : String) (kPop kPush : Nat)
                                                           simp only [List.cons_append, List.length_cons] at hRun ⊢
                                                           have hLen : ts.length + 1 + 1 + 1 - 3 + 1 = ts.length + 1 := by omega
                                                           rw [hLen]
-                                                          change (match Stack.Eval.asInt? v0, Stack.Eval.asInt? v1, Stack.Eval.asInt? v2 with
+                                                          change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1, Stack.Eval.asNum? v2 with
                                                             | some x, some lo, some hi =>
                                                                 Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBool (decide (lo ≤ x ∧ x < hi))))
                                                             | _, _, _ => Except.error _) = .ok s' at hRun
-                                                          cases hx : Stack.Eval.asInt? v0 with
+                                                          cases hx : Stack.Eval.asNum? v0 with
                                                           | none => simp [hx] at hRun
-                                                          | some x => cases hlo : Stack.Eval.asInt? v1 with
+                                                          | some x => cases hlo : Stack.Eval.asNum? v1 with
                                                             | none => simp [hx, hlo] at hRun
-                                                            | some lo => cases hhi : Stack.Eval.asInt? v2 with
+                                                            | some lo => cases hhi : Stack.Eval.asNum? v2 with
                                                               | none => simp [hx, hlo, hhi] at hRun
                                                               | some hi => simp only [hx, hlo, hhi, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
 

@@ -654,53 +654,30 @@ private theorem noIfOp_cons_iff (op : StackOp) (rest : List StackOp) :
 private theorem nat_strong_ind {P : Nat → Prop} (h : ∀ n, (∀ m < n, P m) → P n) : ∀ n, P n :=
   fun n => Nat.strongRecOn n h
 
-mutual
+abbrev StackAltMatch (s : StackState) (st : List ValType × List ValType) : Prop :=
+  StackMatchesTypes s.stack st.1 ∧ StackMatchesTypes s.altstack st.2
 
-/-- Recursive abstract stack typechecker supporting arbitrary nested `.ifOp` trees. -/
-def checkStackOpTypeIf (op : StackOp) (ts : List ValType) : Option (List ValType) :=
+private def checkNonIfOpTypeAlt (op : StackOp) (st : List ValType × List ValType) :
+    Option (List ValType × List ValType) :=
   match op with
-  | .ifOp thn els =>
-      match ts with
-      | _ :: rest =>
-          match checkStackTypesIf thn rest with
-          | none => none
-          | some tsThn =>
-              match els with
-              | none => if tsThn == rest then some tsThn else none
-              | some eOps =>
-                  match checkStackTypesIf eOps rest with
-                  | some tsEls => if tsThn == tsEls then some tsThn else none
-                  | none => none
-      | [] => none
   | .opcode "OP_NOT" =>
       -- `OP_NOT` calls `asBool?` which accepts both `.vBool` and `.vBigint`
       -- (e.g. after `applyZeroNumEqual` rewrites `[push 0, OP_NUMEQUAL]` → `OP_NOT`).
-      match ts with
-      | .tBool :: rest | .tInt :: rest => some (.tBool :: rest)
+      match st.1 with
+      | .tBool :: rest | .tInt :: rest => some (.tBool :: rest, st.2)
       | _ => none
-  | other => checkStackOpType other ts
-termination_by sizeOf op
+  | other => checkStackOpTypeAlt other st
 
-def checkStackTypesIf : List StackOp → List ValType → Option (List ValType)
-  | [], ts => some ts
-  | op :: rest, ts =>
-      match checkStackOpTypeIf op ts with
-      | some ts' => checkStackTypesIf rest ts'
-      | none => none
-termination_by ops _ => sizeOf ops
-
-end
-
-private theorem checkStackOpTypeIf_nonIf_preserves
-    (op : StackOp) (ts ts1 : List ValType) (s sMid : StackState)
-    (hNotIf : ∀ t e, op ≠ .ifOp t e)
-    (hMatch : StackMatchesTypes s.stack ts)
-    (h1 : checkStackOpTypeIf op ts = some ts1)
+private theorem checkNonIfOpTypeAlt_preserves
+    (op : StackOp) (st st1 : List ValType × List ValType) (s sMid : StackState)
+    (hMatch : StackAltMatch s st)
+    (h1 : checkNonIfOpTypeAlt op st = some st1)
     (hStep : stepNonIf op s = .ok sMid) :
-    StackMatchesTypes sMid.stack ts1 := by
+    StackAltMatch sMid st1 := by
   by_cases hNot : op = .opcode "OP_NOT"
   · subst hNot
-    unfold checkStackOpTypeIf at h1
+    unfold checkNonIfOpTypeAlt at h1
+    rcases st with ⟨ts, alt⟩
     cases ts with
     | nil => simp at h1
     | cons t0 tr =>
@@ -708,83 +685,130 @@ private theorem checkStackOpTypeIf_nonIf_preserves
         | tBytes => simp at h1
         | tBool =>
             simp only [Option.some.injEq] at h1; subst h1
-            cases s with | mk st alt o p pre =>
-            cases st with
-            | nil => simp [StackMatchesTypes] at hMatch
+            cases s with | mk stk sAlt o p pre =>
+            cases stk with
+            | nil => simp [StackAltMatch, StackMatchesTypes] at hMatch
             | cons v0 sr =>
                 cases v0 with
                 | vBool b =>
                     simp [stepNonIf, runOpcode, StackState.pop?, asBool?, StackState.push] at hStep
-                    subst hStep; exact ⟨trivial, hMatch.2⟩
-                | _ => exact False.elim hMatch.1
+                    subst hStep; exact ⟨⟨trivial, hMatch.1.2⟩, hMatch.2⟩
+                | _ => exact False.elim hMatch.1.1
         | tInt =>
             simp only [Option.some.injEq] at h1; subst h1
-            cases s with | mk st alt o p pre =>
-            cases st with
-            | nil => simp [StackMatchesTypes] at hMatch
+            cases s with | mk stk sAlt o p pre =>
+            cases stk with
+            | nil => simp [StackAltMatch, StackMatchesTypes] at hMatch
             | cons v0 sr =>
                 cases v0 with
                 | vBigint i =>
                     simp [stepNonIf, runOpcode, StackState.pop?, asBool?, StackState.push] at hStep
-                    subst hStep; exact ⟨trivial, hMatch.2⟩
-                | _ => exact False.elim hMatch.1
-  · have hEq : checkStackOpTypeIf op ts = checkStackOpType op ts := by
+                    subst hStep; exact ⟨⟨trivial, hMatch.1.2⟩, hMatch.2⟩
+                | _ => exact False.elim hMatch.1.1
+  · have hEq : checkNonIfOpTypeAlt op st = checkStackOpTypeAlt op st := by
       cases op with
-      | ifOp t e => exact absurd rfl (hNotIf t e)
       | opcode code =>
           by_cases hc : code = "OP_NOT"
           · subst hc; exact absurd rfl hNot
-          · unfold checkStackOpTypeIf; simp
-      | _ => unfold checkStackOpTypeIf; rfl
+          · unfold checkNonIfOpTypeAlt; simp
+      | _ => unfold checkNonIfOpTypeAlt; rfl
     rw [hEq] at h1
-    exact (checkStackOpType_sound op ts ts1 s hMatch h1).2.2.2.2 sMid hStep
+    exact (checkStackOpTypeAlt_sound op st st1 s hMatch h1).2.2.2.2 sMid hStep
+
+mutual
+
+/-- Recursive altstack-aware abstract stack typechecker supporting arbitrary nested `.ifOp` trees. -/
+def checkStackOpTypeIf (op : StackOp) (st : List ValType × List ValType) :
+    Option (List ValType × List ValType) :=
+  match op with
+  | .ifOp thn els =>
+      match st.1 with
+      | _ :: rest =>
+          let stBody := (rest, st.2)
+          match checkStackTypesIf thn stBody with
+          | none => none
+          | some stThn =>
+              match els with
+              | none => if stThn == stBody then some stThn else none
+              | some eOps =>
+                  match checkStackTypesIf eOps stBody with
+                  | some stEls => if stThn == stEls then some stThn else none
+                  | none => none
+      | [] => none
+  | other => checkNonIfOpTypeAlt other st
+termination_by sizeOf op
+
+def checkStackTypesIf : List StackOp → List ValType × List ValType → Option (List ValType × List ValType)
+  | [], st => some st
+  | op :: rest, st =>
+      match checkStackOpTypeIf op st with
+      | some st' => checkStackTypesIf rest st'
+      | none => none
+termination_by ops _ => sizeOf ops
+
+end
+
+private theorem checkStackOpTypeIf_nonIf_preserves
+    (op : StackOp) (st st1 : List ValType × List ValType) (s sMid : StackState)
+    (hNotIf : ∀ t e, op ≠ .ifOp t e)
+    (hMatch : StackAltMatch s st)
+    (h1 : checkStackOpTypeIf op st = some st1)
+    (hStep : stepNonIf op s = .ok sMid) :
+    StackAltMatch sMid st1 := by
+  have hEq : checkStackOpTypeIf op st = checkNonIfOpTypeAlt op st := by
+    cases op with
+    | ifOp t e => exact absurd rfl (hNotIf t e)
+    | _ => unfold checkStackOpTypeIf; rfl
+  rw [hEq] at h1
+  exact checkNonIfOpTypeAlt_preserves op st st1 s sMid hMatch h1 hStep
 
 theorem checkStackTypesIf_append :
-    ∀ (ops1 ops2 : List StackOp) (ts ts2 : List ValType),
-      checkStackTypesIf (ops1 ++ ops2) ts = some ts2 ↔
-      ∃ ts1, checkStackTypesIf ops1 ts = some ts1 ∧ checkStackTypesIf ops2 ts1 = some ts2
-  | [], ops2, ts, ts2 => by
+    ∀ (ops1 ops2 : List StackOp) (st st2 : List ValType × List ValType),
+      checkStackTypesIf (ops1 ++ ops2) st = some st2 ↔
+      ∃ st1, checkStackTypesIf ops1 st = some st1 ∧ checkStackTypesIf ops2 st1 = some st2
+  | [], ops2, st, st2 => by
       simp [checkStackTypesIf]
-  | op :: r1, ops2, ts, ts2 => by
+  | op :: r1, ops2, st, st2 => by
       simp only [List.cons_append]
       conv => lhs; unfold checkStackTypesIf
-      conv => rhs; arg 1; ext ts1; arg 1; unfold checkStackTypesIf
-      cases h1 : checkStackOpTypeIf op ts with
+      conv => rhs; arg 1; ext st1; arg 1; unfold checkStackTypesIf
+      cases h1 : checkStackOpTypeIf op st with
       | none => simp
-      | some ts' => exact checkStackTypesIf_append r1 ops2 ts' ts2
+      | some st' => exact checkStackTypesIf_append r1 ops2 st' st2
 
-/-- Soundness of `checkStackTypesIf`: preserves `StackMatchesTypes` across arbitrary nested `.ifOp`. -/
+/-- Soundness of `checkStackTypesIf`: preserves `StackAltMatch` across arbitrary nested `.ifOp`. -/
 theorem checkStackTypesIf_preserves :
-    ∀ (ops : List StackOp) (ts ts' : List ValType) (s s' : StackState),
-      StackMatchesTypes s.stack ts →
-      checkStackTypesIf ops ts = some ts' →
+    ∀ (ops : List StackOp) (st st' : List ValType × List ValType) (s s' : StackState),
+      StackAltMatch s st →
+      checkStackTypesIf ops st = some st' →
       runOps ops s = .ok s' →
-      StackMatchesTypes s'.stack ts'
-  | [], ts, ts', s, s', hMatch, hChk, hRun => by
+      StackAltMatch s' st'
+  | [], st, st', s, s', hMatch, hChk, hRun => by
       simp only [checkStackTypesIf, Option.some.injEq] at hChk
       rw [Stack.Eval.runOps_nil, Except.ok.injEq] at hRun
       subst hChk; subst hRun; exact hMatch
-  | op :: rest, ts, ts', s, s', hMatch, hChk, hRun => by
+  | op :: rest, st, st', s, s', hMatch, hChk, hRun => by
       unfold checkStackTypesIf at hChk
-      cases h1 : checkStackOpTypeIf op ts with
+      cases h1 : checkStackOpTypeIf op st with
       | none => simp [h1] at hChk
-      | some ts1 =>
+      | some st1 =>
           simp only [h1] at hChk
           by_cases hIf : ∃ thn els, op = .ifOp thn els
           · rcases hIf with ⟨thn, els, rfl⟩
             unfold checkStackOpTypeIf at h1
+            rcases st with ⟨ts, alt⟩
             cases ts with
             | nil => simp at h1
             | cons t0 tRest =>
-                    cases hThn : checkStackTypesIf thn tRest with
+                    cases hThn : checkStackTypesIf thn (tRest, alt) with
                     | none => simp [hThn] at h1
-                    | some tsThn =>
+                    | some stThn =>
                         simp only [hThn] at h1
                         cases hStk : s.stack with
-                        | nil => simp [StackMatchesTypes, hStk] at hMatch
+                        | nil => simp [StackAltMatch, StackMatchesTypes, hStk] at hMatch
                         | cons v0 sRest =>
-                            rw [hStk] at hMatch
-                            have hRestMatch : StackMatchesTypes sRest tRest := hMatch.2
+                            have hRestMatch : StackAltMatch { s with stack := sRest } (tRest, alt) :=
+                              ⟨by have h1 := hMatch.1; rw [hStk] at h1; exact h1.2, hMatch.2⟩
                             rw [runOps_cons_ifOp_eq] at hRun
                             simp only [StackState.pop?, hStk] at hRun
                             cases hb : asBool? v0 with
@@ -793,54 +817,54 @@ theorem checkStackTypesIf_preserves :
                                 simp only [hb] at hRun
                                 cases b with
                                 | true =>
-                                    have hTs1Eq : ts1 = tsThn := by
+                                    have hSt1Eq : st1 = stThn := by
                                       cases els with
                                       | none =>
-                                          by_cases hE : (tsThn == tRest) = true
+                                          by_cases hE : (stThn == (tRest, alt)) = true
                                           · simp only [hE, ↓reduceIte, Option.some.injEq] at h1; exact h1.symm
                                           · simp [hE] at h1
                                       | some eOps =>
-                                          cases hEls : checkStackTypesIf eOps tRest with
+                                          cases hEls : checkStackTypesIf eOps (tRest, alt) with
                                           | none => simp [hEls] at h1
-                                          | some tsEls =>
+                                          | some stEls =>
                                               simp only [hEls] at h1
-                                              by_cases hE : (tsThn == tsEls) = true
+                                              by_cases hE : (stThn == stEls) = true
                                               · simp only [hE, ↓reduceIte, Option.some.injEq] at h1; exact h1.symm
                                               · simp [hE] at h1
                                     cases hT : runOps thn { s with stack := sRest } with
                                     | error e => simp [hT] at hRun
                                     | ok sMid =>
                                         simp only [hT] at hRun
-                                        have hMid := checkStackTypesIf_preserves thn tRest tsThn
+                                        have hMid := checkStackTypesIf_preserves thn (tRest, alt) stThn
                                           { s with stack := sRest } sMid hRestMatch hThn hT
-                                        rw [hTs1Eq] at hChk
-                                        exact checkStackTypesIf_preserves rest tsThn ts' sMid s' hMid hChk hRun
+                                        rw [hSt1Eq] at hChk
+                                        exact checkStackTypesIf_preserves rest stThn st' sMid s' hMid hChk hRun
                                 | false =>
                                     cases els with
                                     | none =>
-                                        by_cases hE : (tsThn == tRest) = true
+                                        by_cases hE : (stThn == (tRest, alt)) = true
                                         · simp only [hE, ↓reduceIte, Option.some.injEq] at h1
-                                          have hEqR : tsThn = tRest := beq_iff_eq.mp hE
+                                          have hEqR : stThn = (tRest, alt) := beq_iff_eq.mp hE
                                           rw [← h1, hEqR] at hChk
-                                          exact checkStackTypesIf_preserves rest tRest ts'
+                                          exact checkStackTypesIf_preserves rest (tRest, alt) st'
                                             { s with stack := sRest } s' hRestMatch hChk hRun
                                         · simp [hE] at h1
                                     | some eOps =>
-                                        cases hEls : checkStackTypesIf eOps tRest with
+                                        cases hEls : checkStackTypesIf eOps (tRest, alt) with
                                         | none => simp [hEls] at h1
-                                        | some tsEls =>
+                                        | some stEls =>
                                             simp only [hEls] at h1
-                                            by_cases hE : (tsThn == tsEls) = true
+                                            by_cases hE : (stThn == stEls) = true
                                             · simp only [hE, ↓reduceIte, Option.some.injEq] at h1
-                                              have hEqE : tsThn = tsEls := beq_iff_eq.mp hE
+                                              have hEqE : stThn = stEls := beq_iff_eq.mp hE
                                               cases hErun : runOps eOps { s with stack := sRest } with
                                               | error e => simp [hErun] at hRun
                                               | ok sMid =>
                                                   simp only [hErun] at hRun
-                                                  have hMid := checkStackTypesIf_preserves eOps tRest tsEls
+                                                  have hMid := checkStackTypesIf_preserves eOps (tRest, alt) stEls
                                                     { s with stack := sRest } sMid hRestMatch hEls hErun
                                                   rw [← h1, hEqE] at hChk
-                                                  exact checkStackTypesIf_preserves rest tsEls ts' sMid s' hMid hChk hRun
+                                                  exact checkStackTypesIf_preserves rest stEls st' sMid s' hMid hChk hRun
                                             · simp [hE] at h1
           · have hNotIf : ∀ t e, op ≠ .ifOp t e := fun t e h => hIf ⟨t, e, h⟩
             rw [Stack.Eval.runOps_cons_nonIf_eq op rest s hNotIf] at hRun
@@ -848,8 +872,8 @@ theorem checkStackTypesIf_preserves :
             | error e => simp [hStep] at hRun
             | ok sMid =>
                 simp only [hStep] at hRun
-                have hMid := checkStackOpTypeIf_nonIf_preserves op ts ts1 s sMid hNotIf hMatch h1 hStep
-                exact checkStackTypesIf_preserves rest ts1 ts' sMid s' hMid hChk hRun
+                have hMid := checkStackOpTypeIf_nonIf_preserves op st st1 s sMid hNotIf hMatch h1 hStep
+                exact checkStackTypesIf_preserves rest st1 st' sMid s' hMid hChk hRun
 termination_by ops _ _ _ _ _ _ _ => sizeOf ops
 
 /-! ## Split Any `List StackOp` at Its First `.ifOp` Barrier -/
@@ -916,18 +940,18 @@ set_option linter.unusedVariables false in
 /-- Decidable recursive checker that validates `segOK seg ts` on every flat `noIfOp`
 segment between `.ifOp` barriers while tracking abstract stack types `ts` through each
 `.ifOp` barrier. -/
-def checkFlatSegsOK (segOK : List StackOp → List ValType → Bool)
-    (ops : List StackOp) (ts : List ValType) : Bool :=
+def checkFlatSegsOK (segOK : List StackOp → List ValType × List ValType → Bool)
+    (ops : List StackOp) (st : List ValType × List ValType) : Bool :=
   match h : splitFirstIf ops with
-  | none => segOK ops ts
+  | none => segOK ops st
   | some (pre, thn, els, suf) =>
-      match checkStackTypesIf pre ts with
+      match checkStackTypesIf pre st with
       | none => false
-      | some tsBeforeIf =>
-          match checkStackOpTypeIf (.ifOp thn els) tsBeforeIf with
+      | some stBeforeIf =>
+          match checkStackOpTypeIf (.ifOp thn els) stBeforeIf with
           | none => false
-          | some tsAfterIf =>
-              segOK pre ts && checkFlatSegsOK segOK suf tsAfterIf
+          | some stAfterIf =>
+              segOK pre st && checkFlatSegsOK segOK suf stAfterIf
 termination_by ops.length
 decreasing_by
   have ⟨hEq, _⟩ := splitFirstIf_some ops pre thn els suf h
@@ -937,54 +961,54 @@ decreasing_by
 /-- **Universal barrier-lifting theorem:** any flat peephole transformation `f` that
 splits across `.ifOp` barriers and preserves `runOps` on every flat `noIfOp` segment
 satisfying `segOK` preserves `runOps` on EVERY arbitrary nested `.ifOp` list satisfying
-`checkFlatSegsOK segOK ops ts = true`. -/
+`checkFlatSegsOK segOK ops st = true`. -/
 theorem lift_flat_sound_across_ifOp
     (f : List StackOp → List StackOp)
-    (segOK : List StackOp → List ValType → Bool)
+    (segOK : List StackOp → List ValType × List ValType → Bool)
     (hSplit : ∀ pre thn els rest, f (pre ++ .ifOp thn els :: rest) = f pre ++ .ifOp thn els :: f rest)
-    (hFlatSound : ∀ seg ts s, noIfOp seg → segOK seg ts = true → StackMatchesTypes s.stack ts →
+    (hFlatSound : ∀ seg st s, noIfOp seg → segOK seg st = true → StackAltMatch s st →
       runOps (f seg) s = runOps seg s) :
-    ∀ (ops : List StackOp) (ts : List ValType) (s : StackState),
-      checkFlatSegsOK segOK ops ts = true →
-      StackMatchesTypes s.stack ts →
+    ∀ (ops : List StackOp) (st : List ValType × List ValType) (s : StackState),
+      checkFlatSegsOK segOK ops st = true →
+      StackAltMatch s st →
       runOps (f ops) s = runOps ops s := by
   intro ops
-  have hInd : ∀ n, ∀ ops, ops.length = n → ∀ ts s,
-      checkFlatSegsOK segOK ops ts = true → StackMatchesTypes s.stack ts →
+  have hInd : ∀ n, ∀ ops, ops.length = n → ∀ st s,
+      checkFlatSegsOK segOK ops st = true → StackAltMatch s st →
       runOps (f ops) s = runOps ops s :=
-    nat_strong_ind fun n ih ops hLen ts s hOK hMatch => by
+    nat_strong_ind fun n ih ops hLen st s hOK hMatch => by
       rw [checkFlatSegsOK] at hOK
       split at hOK
       · rename_i hSp
-        exact hFlatSound ops ts s (splitFirstIf_none_noIfOp ops hSp) hOK hMatch
+        exact hFlatSound ops st s (splitFirstIf_none_noIfOp ops hSp) hOK hMatch
       · rename_i pre thn els suf hSp
         have ⟨hEq, hPreNoIf⟩ := splitFirstIf_some ops pre thn els suf hSp
-        cases hPreT : checkStackTypesIf pre ts with
+        cases hPreT : checkStackTypesIf pre st with
         | none => simp [hPreT] at hOK
-        | some tsBeforeIf =>
+        | some stBeforeIf =>
             simp only [hPreT] at hOK
-            cases hIfT : checkStackOpTypeIf (.ifOp thn els) tsBeforeIf with
+            cases hIfT : checkStackOpTypeIf (.ifOp thn els) stBeforeIf with
             | none => simp [hIfT] at hOK
-            | some tsAfterIf =>
+            | some stAfterIf =>
                 simp only [hIfT, Bool.and_eq_true] at hOK
                 obtain ⟨hSegOK, hSufOK⟩ := hOK
                 have hSufLt : suf.length < n := by
                   rw [← hLen, hEq, List.length_append, List.length_cons]; omega
                 rw [hEq, hSplit pre thn els suf]
                 rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append]
-                rw [hFlatSound pre ts s hPreNoIf hSegOK hMatch]
+                rw [hFlatSound pre st s hPreNoIf hSegOK hMatch]
                 cases hRunPre : runOps pre s with
                 | error e => rfl
                 | ok sBeforeIf =>
                     have hMatchBeforeIf :=
-                      checkStackTypesIf_preserves pre ts tsBeforeIf s sBeforeIf hMatch hPreT hRunPre
+                      checkStackTypesIf_preserves pre st stBeforeIf s sBeforeIf hMatch hPreT hRunPre
                     have hIfRun :
                         ∀ sMid, runOps [.ifOp thn els] sBeforeIf = .ok sMid →
-                          StackMatchesTypes sMid.stack tsAfterIf := by
+                          StackAltMatch sMid stAfterIf := by
                       intro sMid hRunIf
-                      have hSingle : checkStackTypesIf [.ifOp thn els] tsBeforeIf = some tsAfterIf := by
+                      have hSingle : checkStackTypesIf [.ifOp thn els] stBeforeIf = some stAfterIf := by
                         simp [checkStackTypesIf, hIfT]
-                      exact checkStackTypesIf_preserves [.ifOp thn els] tsBeforeIf tsAfterIf
+                      exact checkStackTypesIf_preserves [.ifOp thn els] stBeforeIf stAfterIf
                         sBeforeIf sMid hMatchBeforeIf hSingle hRunIf
                     change runOps ([.ifOp thn els] ++ f suf) sBeforeIf =
                            runOps ([.ifOp thn els] ++ suf) sBeforeIf
@@ -992,7 +1016,7 @@ theorem lift_flat_sound_across_ifOp
                     cases hRunIf : runOps [.ifOp thn els] sBeforeIf with
                     | error e => rfl
                     | ok sAfterIf =>
-                        exact ih suf.length hSufLt suf rfl tsAfterIf sAfterIf hSufOK (hIfRun sAfterIf hRunIf)
+                        exact ih suf.length hSufLt suf rfl stAfterIf sAfterIf hSufOK (hIfRun sAfterIf hRunIf)
   exact hInd ops.length ops rfl
 
 /-! ## Decidable Structural Equality for `List StackOp` (No-Op Stage Bypass) -/
@@ -1074,14 +1098,14 @@ end
 
 /-! ## Per-Pass Recursive Gates & Soundness Theorems -/
 
-/-- Segment gate for `peepholePassAllFlat` on a flat `noIfOp` segment. -/
-def passAllSegOK (seg : List StackOp) (ts : List ValType) : Bool :=
+/-- Segment gate for `peepholePassAllFlat` on a flat `noIfOp` segment (altstack-aware). -/
+def passAllSegOK (seg : List StackOp) (st : List ValType × List ValType) : Bool :=
   let stage16 := applyZeroNumEqual (passAllInner15 seg)
   let stage18 := applyCheckSigVerifyFuse (applyNumEqualVerifyFuse stage16)
   let stage19 := applyEqualVerifyFuse stage18
-  (checkStackTypes seg ts).isSome &&
+  (checkStackTypesAlt seg st).isSome &&
   (stackOpsEqIf stage19 stage16 ||
-   ((checkStackTypes stage16 ts).isSome && (checkStackTypes stage18 ts).isSome))
+   ((checkStackTypesAlt stage16 st).isSome && (checkStackTypesAlt stage18 st).isSome))
 
 /-- Local copy of the 16-rule inner chain soundness (avoiding edits to upstream `FlatAndShapes.lean`). -/
 private theorem inner16_sound_and_preserves (ops : List StackOp) (hNoIf : noIfOp ops)
@@ -1159,21 +1183,21 @@ private theorem inner16_sound_and_preserves (ops : List StackOp) (hNoIf : noIfOp
   have h16 := zeroNumEqual_pass_sound _ stage4.1 s stage4.2.1
   exact h16.trans (stage4.2.2.trans (stage3.2.2.trans (stage2.2.2.trans stage1.2.2)))
 
-private theorem passAllSegOK_flat_sound (seg : List StackOp) (ts : List ValType) (s : StackState)
-    (hNoIf : noIfOp seg) (hOK : passAllSegOK seg ts = true) (hMatch : StackMatchesTypes s.stack ts) :
+private theorem passAllSegOK_flat_sound (seg : List StackOp) (st : List ValType × List ValType) (s : StackState)
+    (hNoIf : noIfOp seg) (hOK : passAllSegOK seg st = true) (hMatch : StackAltMatch s st) :
     runOps (peepholePassAllFlat seg) s = runOps seg s := by
   unfold passAllSegOK at hOK
   simp only [Bool.and_eq_true, Bool.or_eq_true, Option.isSome_iff_exists] at hOK
   obtain ⟨⟨t1, h1⟩, hTail⟩ := hOK
-  have hs1 := checkStackTypes_sound seg ts t1 s hMatch h1
+  have hs1 := checkStackTypesAlt_sound seg st t1 s hMatch h1
   rcases hTail with hEq19 | ⟨⟨t2, h2⟩, ⟨t3, h3⟩⟩
   · have hEq : peepholePassAllFlat seg = applyZeroNumEqual (passAllInner15 seg) := by
       rw [peepholePassAllFlat_eq_outer_inner]
       exact stackOpsEqIf_sound _ _ hEq19
     rw [hEq]
     exact inner16_sound_and_preserves seg hNoIf s hs1.1
-  · have hs2 := checkStackTypes_sound _ ts t2 s hMatch h2
-    have hs3 := checkStackTypes_sound _ ts t3 s hMatch h3
+  · have hs2 := checkStackTypesAlt_sound _ st t2 s hMatch h2
+    have hs3 := checkStackTypesAlt_sound _ st t3 s hMatch h3
     exact peepholePassAllFlat_sound seg hNoIf s hs1.1 hs2.1 hs3.1 hs3.2.1
 
 /-- Equivalence between `preprocessIfOps` and `List.map preprocessOp`. -/
@@ -1213,46 +1237,48 @@ private theorem rollPickListTRgo_eq (ops acc : List StackOp) :
 
 mutual
 
-/-- Recursive soundness gate for `peepholePassAll` across arbitrary nested `.ifOp`. -/
-def checkPassAllOp (op : StackOp) (ts : List ValType) : Option (List ValType) :=
+/-- Recursive soundness gate for `peepholePassAll` across arbitrary nested `.ifOp` (altstack-aware). -/
+def checkPassAllOp (op : StackOp) (st : List ValType × List ValType) :
+    Option (List ValType × List ValType) :=
   match op with
   | .ifOp thn els =>
-      match ts with
+      match st.1 with
       | _ :: rest =>
-          if !checkPassAllIf thn rest then none
+          let stBody := (rest, st.2)
+          if !checkPassAllIf thn stBody then none
           else
-            match checkStackTypesIf thn rest with
+            match checkStackTypesIf thn stBody with
             | none => none
-            | some tsThn =>
+            | some stThn =>
                 match els with
-                | none => if tsThn == rest then some tsThn else none
+                | none => if stThn == stBody then some stThn else none
                 | some eOps =>
-                    if !checkPassAllIf eOps rest then none
+                    if !checkPassAllIf eOps stBody then none
                     else
-                      match checkStackTypesIf eOps rest with
-                      | some tsEls => if tsThn == tsEls then some tsThn else none
+                      match checkStackTypesIf eOps stBody with
+                      | some stEls => if stThn == stEls then some stThn else none
                       | none => none
       | [] => none
-  | other => checkStackOpType other ts
+  | other => checkNonIfOpTypeAlt other st
 termination_by (sizeOf op, 0)
 
-def checkPassAllBranches : List StackOp → List ValType → Option (List ValType)
-  | [], ts => some ts
-  | op :: rest, ts =>
-      match checkPassAllOp op ts with
-      | some ts' => checkPassAllBranches rest ts'
+def checkPassAllBranches : List StackOp → List ValType × List ValType → Option (List ValType × List ValType)
+  | [], st => some st
+  | op :: rest, st =>
+      match checkPassAllOp op st with
+      | some st' => checkPassAllBranches rest st'
       | none => none
 termination_by ops _ => (sizeOf ops, 0)
 
-def checkPassAllIf (ops : List StackOp) (ts : List ValType) : Bool :=
-  (checkPassAllBranches ops ts).isSome &&
-  checkFlatSegsOK passAllSegOK (preprocessIfOps ops) ts
+def checkPassAllIf (ops : List StackOp) (st : List ValType × List ValType) : Bool :=
+  (checkPassAllBranches ops st).isSome &&
+  checkFlatSegsOK passAllSegOK (preprocessIfOps ops) st
 termination_by (sizeOf ops, 1)
 
 end
 
-private theorem checkPassAllOp_nonIf (op : StackOp) (ts : List ValType) (h : ∀ t e, op ≠ .ifOp t e) :
-    checkPassAllOp op ts = checkStackOpType op ts := by
+private theorem checkPassAllOp_nonIf (op : StackOp) (st : List ValType × List ValType) (h : ∀ t e, op ≠ .ifOp t e) :
+    checkPassAllOp op st = checkNonIfOpTypeAlt op st := by
   cases op with | ifOp t e => exact absurd rfl (h t e) | _ => unfold checkPassAllOp; rfl
 
 private theorem preprocessOp_nonIf (op : StackOp) (h : ∀ t e, op ≠ .ifOp t e) :
@@ -1287,39 +1313,38 @@ private theorem rollPickOp_ifOp (thn : List StackOp) (els : Option (List StackOp
     rollPickOp (.ifOp thn els) = .ifOp (peepholeRollPickFold thn) (els.map peepholeRollPickFold) := by
   cases els <;> unfold rollPickOp peepholeRollPickFold <;> rfl
 
-/-- Recursive soundness of `peepholePassAll` on arbitrary nested `.ifOp` trees. -/
+/-- Recursive soundness of `peepholePassAll` on arbitrary nested `.ifOp` trees (altstack-aware). -/
 theorem peepholePassAll_runOps_eq_of_checkPassAllIf :
-    ∀ (ops : List StackOp) (ts : List ValType) (s : StackState),
-      checkPassAllIf ops ts = true →
-      StackMatchesTypes s.stack ts →
+    ∀ (ops : List StackOp) (st : List ValType × List ValType) (s : StackState),
+      checkPassAllIf ops st = true →
+      StackAltMatch s st →
       runOps (peepholePassAll ops) s = runOps ops s := by
   intro ops
-  have hInd : ∀ sz, ∀ ops, sizeOf ops = sz → ∀ ts s,
-      checkPassAllIf ops ts = true → StackMatchesTypes s.stack ts →
+  have hInd : ∀ sz, ∀ ops, sizeOf ops = sz → ∀ st s,
+      checkPassAllIf ops st = true → StackAltMatch s st →
       runOps (peepholePassAll ops) s = runOps ops s :=
-    nat_strong_ind fun sz ih ops hSz ts s hOK hMatch => by
+    nat_strong_ind fun sz ih ops hSz st s hOK hMatch => by
       unfold checkPassAllIf at hOK
       simp only [Bool.and_eq_true, Option.isSome_iff_exists] at hOK
-      obtain ⟨⟨tsOut, hBr⟩, hFlat⟩ := hOK
+      obtain ⟨⟨stOut, hBr⟩, hFlat⟩ := hOK
       unfold peepholePassAll
       have hFlatEq := lift_flat_sound_across_ifOp peepholePassAllFlat passAllSegOK
         peepholePassAllFlat_append_ifOp passAllSegOK_flat_sound
-        (preprocessIfOps ops) ts s hFlat hMatch
+        (preprocessIfOps ops) st s hFlat hMatch
       rw [hFlatEq, preprocessIfOps_eq_map]
-      -- Now walk `ops` proving `runOps (ops.map preprocessOp) s = runOps ops s`.
-      have hWalk : ∀ (l : List StackOp) (hLe : sizeOf l ≤ sizeOf ops) (tl tl' : List ValType) (sl : StackState),
-          checkPassAllBranches l tl = some tl' →
-          StackMatchesTypes sl.stack tl →
+      have hWalk : ∀ (l : List StackOp) (hLe : sizeOf l ≤ sizeOf ops) (stl stl' : List ValType × List ValType) (sl : StackState),
+          checkPassAllBranches l stl = some stl' →
+          StackAltMatch sl stl →
           runOps (l.map preprocessOp) sl = runOps l sl := by
         intro l
         induction l with
         | nil => intros; rfl
         | cons op rest ihr =>
-            intro hLe tl tl' sl hB hM
+            intro hLe stl stl' sl hB hM
             unfold checkPassAllBranches at hB
-            cases hOp : checkPassAllOp op tl with
+            cases hOp : checkPassAllOp op stl with
             | none => simp [hOp] at hB
-            | some tl1 =>
+            | some stl1 =>
                 simp only [hOp] at hB
                 have hRestLe : sizeOf rest ≤ sizeOf ops := by
                   have : sizeOf rest < sizeOf (op :: rest) := by simp_wf; omega
@@ -1327,25 +1352,26 @@ theorem peepholePassAll_runOps_eq_of_checkPassAllIf :
                 by_cases hIf : ∃ thn els, op = .ifOp thn els
                 · rcases hIf with ⟨thn, els, rfl⟩
                   unfold checkPassAllOp at hOp
+                  rcases stl with ⟨tl, alt⟩
                   cases tl with
                   | nil => simp at hOp
                   | cons t0 tRest =>
-                          cases hThnOK : checkPassAllIf thn tRest with
+                          cases hThnOK : checkPassAllIf thn (tRest, alt) with
                           | false => simp [hThnOK] at hOp
                           | true =>
                               simp only [hThnOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                              cases hThnT : checkStackTypesIf thn tRest with
+                              cases hThnT : checkStackTypesIf thn (tRest, alt) with
                               | none => simp [hThnT] at hOp
-                              | some tsThn =>
+                              | some stThn =>
                                   simp only [hThnT] at hOp
                                   have hThnLt : sizeOf thn < sz := by
                                     have : sizeOf thn < sizeOf (StackOp.ifOp thn els :: rest) := by simp_wf; omega
                                     omega
                                   cases hStk : sl.stack with
-                                  | nil => simp [StackMatchesTypes, hStk] at hM
+                                  | nil => simp [StackAltMatch, StackMatchesTypes, hStk] at hM
                                   | cons v0 sRest =>
-                                      rw [hStk] at hM
-                                      have hMrest : StackMatchesTypes sRest tRest := hM.2
+                                      have hMrest : StackAltMatch { sl with stack := sRest } (tRest, alt) :=
+                                        ⟨by have h1 := hM.1; rw [hStk] at h1; exact h1.2, hM.2⟩
                                       simp only [List.map_cons, preprocessOp_ifOp]
                                       rw [runOps_cons_ifOp_eq, runOps_cons_ifOp_eq]
                                       simp only [StackState.pop?, hStk]
@@ -1356,82 +1382,82 @@ theorem peepholePassAll_runOps_eq_of_checkPassAllIf :
                                           | true =>
                                               have hThnEq : runOps (peepholePassAll thn) { sl with stack := sRest } =
                                                   runOps thn { sl with stack := sRest } :=
-                                                ih (sizeOf thn) hThnLt thn rfl tRest { sl with stack := sRest } hThnOK hMrest
+                                                ih (sizeOf thn) hThnLt thn rfl (tRest, alt) { sl with stack := sRest } hThnOK hMrest
                                               change (match runOps (peepholePassAll thn) { sl with stack := sRest } with
                                                 | Except.error e => Except.error e | Except.ok s' => runOps (rest.map preprocessOp) s') = _
                                               rw [hThnEq]
                                               cases hRT : runOps thn { sl with stack := sRest } with
                                               | error e => rfl
                                               | ok s1 =>
-                                                  have hTl1Eq : tl1 = tsThn := by
+                                                  have hStl1Eq : stl1 = stThn := by
                                                     cases els with
                                                     | none =>
-                                                        by_cases hE : (tsThn == tRest) = true
+                                                        by_cases hE : (stThn == (tRest, alt)) = true
                                                         · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp; exact hOp.symm
                                                         · simp [hE] at hOp
                                                     | some eOps =>
-                                                        cases hEOK : checkPassAllIf eOps tRest with
+                                                        cases hEOK : checkPassAllIf eOps (tRest, alt) with
                                                         | false => simp [hEOK] at hOp
                                                         | true =>
                                                             simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                                                            cases hET : checkStackTypesIf eOps tRest with
+                                                            cases hET : checkStackTypesIf eOps (tRest, alt) with
                                                             | none => simp [hET] at hOp
-                                                            | some tsEls =>
+                                                            | some stEls =>
                                                                 simp only [hET] at hOp
-                                                                by_cases hE : (tsThn == tsEls) = true
+                                                                by_cases hE : (stThn == stEls) = true
                                                                 · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp; exact hOp.symm
                                                                 · simp [hE] at hOp
-                                                  rw [hTl1Eq] at hB
-                                                  have hM1 := checkStackTypesIf_preserves thn tRest tsThn
+                                                  rw [hStl1Eq] at hB
+                                                  have hM1 := checkStackTypesIf_preserves thn (tRest, alt) stThn
                                                     { sl with stack := sRest } s1 hMrest hThnT hRT
-                                                  exact ihr hRestLe tsThn tl' s1 hB hM1
+                                                  exact ihr hRestLe stThn stl' s1 hB hM1
                                           | false =>
                                               cases els with
                                               | none =>
-                                                  by_cases hE : (tsThn == tRest) = true
+                                                  by_cases hE : (stThn == (tRest, alt)) = true
                                                   · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp
-                                                    have hEqR : tsThn = tRest := beq_iff_eq.mp hE
+                                                    have hEqR : stThn = (tRest, alt) := beq_iff_eq.mp hE
                                                     rw [← hOp, hEqR] at hB
-                                                    exact ihr hRestLe tRest tl' { sl with stack := sRest } hB hMrest
+                                                    exact ihr hRestLe (tRest, alt) stl' { sl with stack := sRest } hB hMrest
                                                   · simp [hE] at hOp
                                               | some eOps =>
-                                                  cases hEOK : checkPassAllIf eOps tRest with
+                                                  cases hEOK : checkPassAllIf eOps (tRest, alt) with
                                                   | false => simp [hEOK] at hOp
                                                   | true =>
                                                       simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                                                      cases hET : checkStackTypesIf eOps tRest with
+                                                      cases hET : checkStackTypesIf eOps (tRest, alt) with
                                                       | none => simp [hET] at hOp
-                                                      | some tsEls =>
+                                                      | some stEls =>
                                                           simp only [hET] at hOp
-                                                          by_cases hE : (tsThn == tsEls) = true
+                                                          by_cases hE : (stThn == stEls) = true
                                                           · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp
-                                                            have hEqE : tsThn = tsEls := beq_iff_eq.mp hE
+                                                            have hEqE : stThn = stEls := beq_iff_eq.mp hE
                                                             have hElsLt : sizeOf eOps < sz := by
                                                               have : sizeOf eOps < sizeOf (StackOp.ifOp thn (some eOps) :: rest) := by simp_wf; omega
                                                               omega
                                                             have hElsEq : runOps (peepholePassAll eOps) { sl with stack := sRest } =
                                                                 runOps eOps { sl with stack := sRest } :=
-                                                              ih (sizeOf eOps) hElsLt eOps rfl tRest { sl with stack := sRest } hEOK hMrest
+                                                              ih (sizeOf eOps) hElsLt eOps rfl (tRest, alt) { sl with stack := sRest } hEOK hMrest
                                                             dsimp only [Option.map]
                                                             rw [hElsEq]
                                                             cases hRE : runOps eOps { sl with stack := sRest } with
                                                             | error e => rfl
                                                             | ok s1 =>
-                                                                have hM1 := checkStackTypesIf_preserves eOps tRest tsEls
+                                                                have hM1 := checkStackTypesIf_preserves eOps (tRest, alt) stEls
                                                                   { sl with stack := sRest } s1 hMrest hET hRE
                                                                 rw [← hOp, hEqE] at hB
-                                                                exact ihr hRestLe tsEls tl' s1 hB hM1
+                                                                exact ihr hRestLe stEls stl' s1 hB hM1
                                                           · simp [hE] at hOp
                 · have hNotIf : ∀ t e, op ≠ .ifOp t e := fun t e h => hIf ⟨t, e, h⟩
-                  rw [checkPassAllOp_nonIf op tl hNotIf] at hOp
+                  rw [checkPassAllOp_nonIf op stl hNotIf] at hOp
                   simp only [List.map_cons, preprocessOp_nonIf op hNotIf]
                   rw [Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf, Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf]
                   cases hStep : stepNonIf op sl with
                   | error e => rfl
                   | ok s1 =>
-                      have hM1 := (checkStackOpType_sound op tl tl1 sl hM hOp).2.2.2.2 s1 hStep
-                      exact ihr hRestLe tl1 tl' s1 hB hM1
-      exact hWalk ops (Nat.le_refl _) ts tsOut s hBr hMatch
+                      have hM1 := checkNonIfOpTypeAlt_preserves op stl stl1 sl s1 hM hOp hStep
+                      exact ihr hRestLe stl1 stl' s1 hB hM1
+      exact hWalk ops (Nat.le_refl _) st stOut s hBr hMatch
   exact hInd (sizeOf ops) ops rfl
 
 private theorem postFoldList_eq_of_noIfOp (l : List StackOp) (h : noIfOp l) :
@@ -1541,17 +1567,17 @@ theorem peepholePostFold_runOps_eq_any :
       exact hMap ops (Nat.le_refl _) s
   exact hInd (sizeOf ops) ops rfl
 
-/-- One chain-fold step gate on a flat `noIfOp` segment. -/
-private def chainStepSegOK (seg : List StackOp) (ts : List ValType) : Bool :=
-  (checkStackTypes seg ts).isSome
+/-- One chain-fold step gate on a flat `noIfOp` segment (altstack-aware). -/
+private def chainStepSegOK (seg : List StackOp) (st : List ValType × List ValType) : Bool :=
+  (checkStackTypesAlt seg st).isSome
 
-private theorem chainStepSegOK_flat_sound (seg : List StackOp) (ts : List ValType) (s : StackState)
-    (hNoIf : noIfOp seg) (hOK : chainStepSegOK seg ts = true) (hMatch : StackMatchesTypes s.stack ts) :
+private theorem chainStepSegOK_flat_sound (seg : List StackOp) (st : List ValType × List ValType) (s : StackState)
+    (hNoIf : noIfOp seg) (hOK : chainStepSegOK seg st = true) (hMatch : StackAltMatch s st) :
     runOps (applyPushAddPushSub (applyPushAddPushAdd seg)) s = runOps seg s := by
   unfold chainStepSegOK at hOK
   rw [Option.isSome_iff_exists] at hOK
   obtain ⟨t1, h1⟩ := hOK
-  have hWT := (checkStackTypes_sound seg ts t1 s hMatch h1).1
+  have hWT := (checkStackTypesAlt_sound seg st t1 s hMatch h1).1
   have h1Eq := applyPushAddPushAdd_runOps_eq seg hNoIf s hWT
   have hNoIf1 := applyPushAddPushAdd_preserves_noIfOp seg hNoIf
   have hWT1 := applyPushAddPushAdd_preserves_wellTypedRun seg hNoIf s hWT
@@ -1559,20 +1585,20 @@ private theorem chainStepSegOK_flat_sound (seg : List StackOp) (ts : List ValTyp
   exact h2Eq.trans h1Eq
 
 /-- Recursive gate for `chainFoldFixpointFlat fuel ops` mirroring its exact iteration loop. -/
-def checkChainFixpointIf : Nat → List StackOp → List ValType → Bool
+def checkChainFixpointIf : Nat → List StackOp → List ValType × List ValType → Bool
   | 0, _, _ => true
-  | k + 1, ops, ts =>
+  | k + 1, ops, st =>
       let next := applyPushAddPushSub (applyPushAddPushAdd ops)
       if next.length = ops.length then true
-      else checkFlatSegsOK chainStepSegOK ops ts && checkChainFixpointIf k next ts
+      else checkFlatSegsOK chainStepSegOK ops st && checkChainFixpointIf k next st
 
 private theorem chainFoldFixpointFlat_runOps_eq_of_check :
-    ∀ (fuel : Nat) (ops : List StackOp) (ts : List ValType) (s : StackState),
-      checkChainFixpointIf fuel ops ts = true →
-      StackMatchesTypes s.stack ts →
+    ∀ (fuel : Nat) (ops : List StackOp) (st : List ValType × List ValType) (s : StackState),
+      checkChainFixpointIf fuel ops st = true →
+      StackAltMatch s st →
       runOps (chainFoldFixpointFlat fuel ops) s = runOps ops s
   | 0, _, _, _, _, _ => by unfold chainFoldFixpointFlat; rfl
-  | k + 1, ops, ts, s, hOK, hMatch => by
+  | k + 1, ops, st, s, hOK, hMatch => by
       unfold checkChainFixpointIf at hOK
       unfold chainFoldFixpointFlat
       dsimp only at hOK ⊢
@@ -1581,84 +1607,86 @@ private theorem chainFoldFixpointFlat_runOps_eq_of_check :
       · simp only [hLen, ↓reduceIte, Bool.and_eq_true] at hOK ⊢
         have hStep := lift_flat_sound_across_ifOp
           (fun l => applyPushAddPushSub (applyPushAddPushAdd l)) chainStepSegOK
-          chainFoldStep_append_ifOp chainStepSegOK_flat_sound ops ts s hOK.1 hMatch
+          chainFoldStep_append_ifOp chainStepSegOK_flat_sound ops st s hOK.1 hMatch
         have hRec := chainFoldFixpointFlat_runOps_eq_of_check k
-          (applyPushAddPushSub (applyPushAddPushAdd ops)) ts s hOK.2 hMatch
+          (applyPushAddPushSub (applyPushAddPushAdd ops)) st s hOK.2 hMatch
         exact hRec.trans hStep
 
 mutual
 
-def checkChainFoldOp (op : StackOp) (ts : List ValType) : Option (List ValType) :=
+def checkChainFoldOp (op : StackOp) (st : List ValType × List ValType) :
+    Option (List ValType × List ValType) :=
   match op with
   | .ifOp thn els =>
-      match ts with
+      match st.1 with
       | _ :: rest =>
-          if !checkChainFoldIf thn rest then none
+          let stBody := (rest, st.2)
+          if !checkChainFoldIf thn stBody then none
           else
-            match checkStackTypesIf thn rest with
+            match checkStackTypesIf thn stBody with
             | none => none
-            | some tsThn =>
+            | some stThn =>
                 match els with
-                | none => if tsThn == rest then some tsThn else none
+                | none => if stThn == stBody then some stThn else none
                 | some eOps =>
-                    if !checkChainFoldIf eOps rest then none
+                    if !checkChainFoldIf eOps stBody then none
                     else
-                      match checkStackTypesIf eOps rest with
-                      | some tsEls => if tsThn == tsEls then some tsThn else none
+                      match checkStackTypesIf eOps stBody with
+                      | some stEls => if stThn == stEls then some stThn else none
                       | none => none
       | [] => none
-  | other => checkStackOpType other ts
+  | other => checkNonIfOpTypeAlt other st
 termination_by (sizeOf op, 0)
 
-def checkChainFoldBranches : List StackOp → List ValType → Option (List ValType)
-  | [], ts => some ts
-  | op :: rest, ts =>
-      match checkChainFoldOp op ts with
-      | some ts' => checkChainFoldBranches rest ts'
+def checkChainFoldBranches : List StackOp → List ValType × List ValType → Option (List ValType × List ValType)
+  | [], st => some st
+  | op :: rest, st =>
+      match checkChainFoldOp op st with
+      | some st' => checkChainFoldBranches rest st'
       | none => none
 termination_by ops _ => (sizeOf ops, 0)
 
-def checkChainFoldIf (ops : List StackOp) (ts : List ValType) : Bool :=
-  (checkChainFoldBranches ops ts).isSome &&
-  checkChainFixpointIf 64 (chainFoldListTRgo ops []) ts
+def checkChainFoldIf (ops : List StackOp) (st : List ValType × List ValType) : Bool :=
+  (checkChainFoldBranches ops st).isSome &&
+  checkChainFixpointIf 64 (chainFoldListTRgo ops []) st
 termination_by (sizeOf ops, 1)
 
 end
 
-private theorem checkChainFoldOp_nonIf (op : StackOp) (ts : List ValType) (h : ∀ t e, op ≠ .ifOp t e) :
-    checkChainFoldOp op ts = checkStackOpType op ts := by
+private theorem checkChainFoldOp_nonIf (op : StackOp) (st : List ValType × List ValType) (h : ∀ t e, op ≠ .ifOp t e) :
+    checkChainFoldOp op st = checkNonIfOpTypeAlt op st := by
   cases op with | ifOp t e => exact absurd rfl (h t e) | _ => unfold checkChainFoldOp; rfl
 
-/-- Recursive soundness of `peepholeChainFold` on arbitrary nested `.ifOp` trees. -/
+/-- Recursive soundness of `peepholeChainFold` on arbitrary nested `.ifOp` trees (altstack-aware). -/
 theorem peepholeChainFold_runOps_eq_of_checkChainFoldIf :
-    ∀ (ops : List StackOp) (ts : List ValType) (s : StackState),
-      checkChainFoldIf ops ts = true →
-      StackMatchesTypes s.stack ts →
+    ∀ (ops : List StackOp) (st : List ValType × List ValType) (s : StackState),
+      checkChainFoldIf ops st = true →
+      StackAltMatch s st →
       runOps (peepholeChainFold ops) s = runOps ops s := by
   intro ops
-  have hInd : ∀ sz, ∀ ops, sizeOf ops = sz → ∀ ts s,
-      checkChainFoldIf ops ts = true → StackMatchesTypes s.stack ts →
+  have hInd : ∀ sz, ∀ ops, sizeOf ops = sz → ∀ st s,
+      checkChainFoldIf ops st = true → StackAltMatch s st →
       runOps (peepholeChainFold ops) s = runOps ops s :=
-    nat_strong_ind fun sz ih ops hSz ts s hOK hMatch => by
+    nat_strong_ind fun sz ih ops hSz st s hOK hMatch => by
       unfold checkChainFoldIf at hOK
       simp only [Bool.and_eq_true, Option.isSome_iff_exists] at hOK
-      obtain ⟨⟨tsOut, hBr⟩, hFix⟩ := hOK
+      obtain ⟨⟨stOut, hBr⟩, hFix⟩ := hOK
       unfold peepholeChainFold
-      rw [chainFoldFixpointFlat_runOps_eq_of_check 64 (chainFoldListTRgo ops []) ts s hFix hMatch]
+      rw [chainFoldFixpointFlat_runOps_eq_of_check 64 (chainFoldListTRgo ops []) st s hFix hMatch]
       rw [chainFoldListTRgo_eq, List.reverse_nil, List.nil_append]
-      have hWalk : ∀ (l : List StackOp) (hLe : sizeOf l ≤ sizeOf ops) (tl tl' : List ValType) (sl : StackState),
-          checkChainFoldBranches l tl = some tl' →
-          StackMatchesTypes sl.stack tl →
+      have hWalk : ∀ (l : List StackOp) (hLe : sizeOf l ≤ sizeOf ops) (stl stl' : List ValType × List ValType) (sl : StackState),
+          checkChainFoldBranches l stl = some stl' →
+          StackAltMatch sl stl →
           runOps (l.map chainFoldOp) sl = runOps l sl := by
         intro l
         induction l with
         | nil => intros; rfl
         | cons op rest ihr =>
-            intro hLe tl tl' sl hB hM
+            intro hLe stl stl' sl hB hM
             unfold checkChainFoldBranches at hB
-            cases hOp : checkChainFoldOp op tl with
+            cases hOp : checkChainFoldOp op stl with
             | none => simp [hOp] at hB
-            | some tl1 =>
+            | some stl1 =>
                 simp only [hOp] at hB
                 have hRestLe : sizeOf rest ≤ sizeOf ops := by
                   have : sizeOf rest < sizeOf (op :: rest) := by simp_wf; omega
@@ -1666,25 +1694,26 @@ theorem peepholeChainFold_runOps_eq_of_checkChainFoldIf :
                 by_cases hIf : ∃ thn els, op = .ifOp thn els
                 · rcases hIf with ⟨thn, els, rfl⟩
                   unfold checkChainFoldOp at hOp
+                  rcases stl with ⟨tl, alt⟩
                   cases tl with
                   | nil => simp at hOp
                   | cons t0 tRest =>
-                          cases hThnOK : checkChainFoldIf thn tRest with
+                          cases hThnOK : checkChainFoldIf thn (tRest, alt) with
                           | false => simp [hThnOK] at hOp
                           | true =>
                               simp only [hThnOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                              cases hThnT : checkStackTypesIf thn tRest with
+                              cases hThnT : checkStackTypesIf thn (tRest, alt) with
                               | none => simp [hThnT] at hOp
-                              | some tsThn =>
+                              | some stThn =>
                                   simp only [hThnT] at hOp
                                   have hThnLt : sizeOf thn < sz := by
                                     have : sizeOf thn < sizeOf (StackOp.ifOp thn els :: rest) := by simp_wf; omega
                                     omega
                                   cases hStk : sl.stack with
-                                  | nil => simp [StackMatchesTypes, hStk] at hM
+                                  | nil => simp [StackAltMatch, StackMatchesTypes, hStk] at hM
                                   | cons v0 sRest =>
-                                      rw [hStk] at hM
-                                      have hMrest : StackMatchesTypes sRest tRest := hM.2
+                                      have hMrest : StackAltMatch { sl with stack := sRest } (tRest, alt) :=
+                                        ⟨by have h1 := hM.1; rw [hStk] at h1; exact h1.2, hM.2⟩
                                       simp only [List.map_cons, chainFoldOp_ifOp]
                                       rw [runOps_cons_ifOp_eq, runOps_cons_ifOp_eq]
                                       simp only [StackState.pop?, hStk]
@@ -1693,93 +1722,93 @@ theorem peepholeChainFold_runOps_eq_of_checkChainFoldIf :
                                       | some b =>
                                           cases b with
                                           | true =>
-                                              have hThnEq := ih (sizeOf thn) hThnLt thn rfl tRest { sl with stack := sRest } hThnOK hMrest
+                                              have hThnEq := ih (sizeOf thn) hThnLt thn rfl (tRest, alt) { sl with stack := sRest } hThnOK hMrest
                                               change (match runOps (peepholeChainFold thn) { sl with stack := sRest } with
                                                 | Except.error e => Except.error e | Except.ok s' => runOps (rest.map chainFoldOp) s') = _
                                               rw [hThnEq]
                                               cases hRT : runOps thn { sl with stack := sRest } with
                                               | error e => rfl
                                               | ok s1 =>
-                                                  have hTl1Eq : tl1 = tsThn := by
+                                                  have hStl1Eq : stl1 = stThn := by
                                                     cases els with
                                                     | none =>
-                                                        by_cases hE : (tsThn == tRest) = true
+                                                        by_cases hE : (stThn == (tRest, alt)) = true
                                                         · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp; exact hOp.symm
                                                         · simp [hE] at hOp
                                                     | some eOps =>
-                                                        cases hEOK : checkChainFoldIf eOps tRest with
+                                                        cases hEOK : checkChainFoldIf eOps (tRest, alt) with
                                                         | false => simp [hEOK] at hOp
                                                         | true =>
                                                             simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                                                            cases hET : checkStackTypesIf eOps tRest with
+                                                            cases hET : checkStackTypesIf eOps (tRest, alt) with
                                                             | none => simp [hET] at hOp
-                                                            | some tsEls =>
+                                                            | some stEls =>
                                                                 simp only [hET] at hOp
-                                                                by_cases hE : (tsThn == tsEls) = true
+                                                                by_cases hE : (stThn == stEls) = true
                                                                 · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp; exact hOp.symm
                                                                 · simp [hE] at hOp
-                                                  rw [hTl1Eq] at hB
-                                                  have hM1 := checkStackTypesIf_preserves thn tRest tsThn
+                                                  rw [hStl1Eq] at hB
+                                                  have hM1 := checkStackTypesIf_preserves thn (tRest, alt) stThn
                                                     { sl with stack := sRest } s1 hMrest hThnT hRT
-                                                  exact ihr hRestLe tsThn tl' s1 hB hM1
+                                                  exact ihr hRestLe stThn stl' s1 hB hM1
                                           | false =>
                                               cases els with
                                               | none =>
-                                                  by_cases hE : (tsThn == tRest) = true
+                                                  by_cases hE : (stThn == (tRest, alt)) = true
                                                   · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp
-                                                    have hEqR : tsThn = tRest := beq_iff_eq.mp hE
+                                                    have hEqR : stThn = (tRest, alt) := beq_iff_eq.mp hE
                                                     rw [← hOp, hEqR] at hB
-                                                    exact ihr hRestLe tRest tl' { sl with stack := sRest } hB hMrest
+                                                    exact ihr hRestLe (tRest, alt) stl' { sl with stack := sRest } hB hMrest
                                                   · simp [hE] at hOp
                                               | some eOps =>
-                                                  cases hEOK : checkChainFoldIf eOps tRest with
+                                                  cases hEOK : checkChainFoldIf eOps (tRest, alt) with
                                                   | false => simp [hEOK] at hOp
                                                   | true =>
                                                       simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                                                      cases hET : checkStackTypesIf eOps tRest with
+                                                      cases hET : checkStackTypesIf eOps (tRest, alt) with
                                                       | none => simp [hET] at hOp
-                                                      | some tsEls =>
+                                                      | some stEls =>
                                                           simp only [hET] at hOp
-                                                          by_cases hE : (tsThn == tsEls) = true
+                                                          by_cases hE : (stThn == stEls) = true
                                                           · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp
-                                                            have hEqE : tsThn = tsEls := beq_iff_eq.mp hE
+                                                            have hEqE : stThn = stEls := beq_iff_eq.mp hE
                                                             have hElsLt : sizeOf eOps < sz := by
                                                               have : sizeOf eOps < sizeOf (StackOp.ifOp thn (some eOps) :: rest) := by simp_wf; omega
                                                               omega
-                                                            have hElsEq := ih (sizeOf eOps) hElsLt eOps rfl tRest { sl with stack := sRest } hEOK hMrest
+                                                            have hElsEq := ih (sizeOf eOps) hElsLt eOps rfl (tRest, alt) { sl with stack := sRest } hEOK hMrest
                                                             dsimp only [Option.map]
                                                             rw [hElsEq]
                                                             cases hRE : runOps eOps { sl with stack := sRest } with
                                                             | error e => rfl
                                                             | ok s1 =>
-                                                                have hM1 := checkStackTypesIf_preserves eOps tRest tsEls
+                                                                have hM1 := checkStackTypesIf_preserves eOps (tRest, alt) stEls
                                                                   { sl with stack := sRest } s1 hMrest hET hRE
                                                                 rw [← hOp, hEqE] at hB
-                                                                exact ihr hRestLe tsEls tl' s1 hB hM1
+                                                                exact ihr hRestLe stEls stl' s1 hB hM1
                                                           · simp [hE] at hOp
                 · have hNotIf : ∀ t e, op ≠ .ifOp t e := fun t e h => hIf ⟨t, e, h⟩
-                  rw [checkChainFoldOp_nonIf op tl hNotIf] at hOp
+                  rw [checkChainFoldOp_nonIf op stl hNotIf] at hOp
                   simp only [List.map_cons, chainFoldOp_nonIf op hNotIf]
                   rw [Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf, Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf]
                   cases hStep : stepNonIf op sl with
                   | error e => rfl
                   | ok s1 =>
-                      have hM1 := (checkStackOpType_sound op tl tl1 sl hM hOp).2.2.2.2 s1 hStep
-                      exact ihr hRestLe tl1 tl' s1 hB hM1
-      exact hWalk ops (Nat.le_refl _) ts tsOut s hBr hMatch
+                      have hM1 := checkNonIfOpTypeAlt_preserves op stl stl1 sl s1 hM hOp hStep
+                      exact ihr hRestLe stl1 stl' s1 hB hM1
+      exact hWalk ops (Nat.le_refl _) st stOut s hBr hMatch
   exact hInd (sizeOf ops) ops rfl
 
-/-- Segment gate for `rollPickFixpointFlat 64` on a flat `noIfOp` segment. -/
-private def rollPickSegOK (seg : List StackOp) (ts : List ValType) : Bool :=
-  (checkStackTypes seg ts).isSome
+/-- Segment gate for `rollPickFixpointFlat 64` on a flat `noIfOp` segment (altstack-aware). -/
+private def rollPickSegOK (seg : List StackOp) (st : List ValType × List ValType) : Bool :=
+  (checkStackTypesAlt seg st).isSome
 
-private theorem rollPickSegOK_flat_sound (seg : List StackOp) (ts : List ValType) (s : StackState)
-    (hNoIf : noIfOp seg) (hOK : rollPickSegOK seg ts = true) (hMatch : StackMatchesTypes s.stack ts) :
+private theorem rollPickSegOK_flat_sound (seg : List StackOp) (st : List ValType × List ValType) (s : StackState)
+    (hNoIf : noIfOp seg) (hOK : rollPickSegOK seg st = true) (hMatch : StackAltMatch s st) :
     runOps (rollPickFixpointFlat 64 seg) s = runOps seg s := by
   unfold rollPickSegOK at hOK
   rw [Option.isSome_iff_exists] at hOK
   obtain ⟨t1, h1⟩ := hOK
-  have hRP := (checkStackTypes_sound seg ts t1 s hMatch h1).2.2
+  have hRP := (checkStackTypesAlt_sound seg st t1 s hMatch h1).2.2
   have hEq := peepholeRollPickFold_runOps_eq seg s hNoIf hRP
   unfold peepholeRollPickFold at hEq
   have hList : rollPickListTRgo seg [] = seg := by
@@ -1797,79 +1826,81 @@ private theorem rollPickSegOK_flat_sound (seg : List StackOp) (ts : List ValType
 
 mutual
 
-def checkRollPickOp (op : StackOp) (ts : List ValType) : Option (List ValType) :=
+def checkRollPickOp (op : StackOp) (st : List ValType × List ValType) :
+    Option (List ValType × List ValType) :=
   match op with
   | .ifOp thn els =>
-      match ts with
+      match st.1 with
       | _ :: rest =>
-          if !checkRollPickIf thn rest then none
+          let stBody := (rest, st.2)
+          if !checkRollPickIf thn stBody then none
           else
-            match checkStackTypesIf thn rest with
+            match checkStackTypesIf thn stBody with
             | none => none
-            | some tsThn =>
+            | some stThn =>
                 match els with
-                | none => if tsThn == rest then some tsThn else none
+                | none => if stThn == stBody then some stThn else none
                 | some eOps =>
-                    if !checkRollPickIf eOps rest then none
+                    if !checkRollPickIf eOps stBody then none
                     else
-                      match checkStackTypesIf eOps rest with
-                      | some tsEls => if tsThn == tsEls then some tsThn else none
+                      match checkStackTypesIf eOps stBody with
+                      | some stEls => if stThn == stEls then some stThn else none
                       | none => none
       | [] => none
-  | other => checkStackOpType other ts
+  | other => checkNonIfOpTypeAlt other st
 termination_by (sizeOf op, 0)
 
-def checkRollPickBranches : List StackOp → List ValType → Option (List ValType)
-  | [], ts => some ts
-  | op :: rest, ts =>
-      match checkRollPickOp op ts with
-      | some ts' => checkRollPickBranches rest ts'
+def checkRollPickBranches : List StackOp → List ValType × List ValType → Option (List ValType × List ValType)
+  | [], st => some st
+  | op :: rest, st =>
+      match checkRollPickOp op st with
+      | some st' => checkRollPickBranches rest st'
       | none => none
 termination_by ops _ => (sizeOf ops, 0)
 
-def checkRollPickIf (ops : List StackOp) (ts : List ValType) : Bool :=
-  (checkRollPickBranches ops ts).isSome &&
-  checkFlatSegsOK rollPickSegOK (rollPickListTRgo ops []) ts
+def checkRollPickIf (ops : List StackOp) (st : List ValType × List ValType) : Bool :=
+  (checkRollPickBranches ops st).isSome &&
+  checkFlatSegsOK rollPickSegOK (rollPickListTRgo ops []) st
 termination_by (sizeOf ops, 1)
 
 end
 
-private theorem checkRollPickOp_nonIf (op : StackOp) (ts : List ValType) (h : ∀ t e, op ≠ .ifOp t e) :
-    checkRollPickOp op ts = checkStackOpType op ts := by
+private theorem checkRollPickOp_nonIf (op : StackOp) (st : List ValType × List ValType) (h : ∀ t e, op ≠ .ifOp t e) :
+    checkRollPickOp op st = checkNonIfOpTypeAlt op st := by
   cases op with | ifOp t e => exact absurd rfl (h t e) | _ => unfold checkRollPickOp; rfl
 
-/-- Recursive soundness of `peepholeRollPickFold` on arbitrary nested `.ifOp` trees. -/
+/-- Recursive soundness of `peepholeRollPickFold` on arbitrary nested `.ifOp` trees (altstack-aware). -/
 theorem peepholeRollPickFold_runOps_eq_of_checkRollPickIf :
-    ∀ (ops : List StackOp) (ts : List ValType) (s : StackState),
-      checkRollPickIf ops ts = true →
-      StackMatchesTypes s.stack ts →
+    ∀ (ops : List StackOp) (st : List ValType × List ValType) (s : StackState),
+      checkRollPickIf ops st = true →
+      StackAltMatch s st →
       runOps (peepholeRollPickFold ops) s = runOps ops s := by
   intro ops
-  have hInd : ∀ sz, ∀ ops, sizeOf ops = sz → ∀ ts s,
-      checkRollPickIf ops ts = true → StackMatchesTypes s.stack ts →
+  have hInd : ∀ sz, ∀ ops, sizeOf ops = sz → ∀ st s,
+      checkRollPickIf ops st = true → StackAltMatch s st →
       runOps (peepholeRollPickFold ops) s = runOps ops s :=
-    nat_strong_ind fun sz ih ops hSz ts s hOK hMatch => by
+    nat_strong_ind fun sz ih ops hSz st s hOK hMatch => by
       unfold checkRollPickIf at hOK
       simp only [Bool.and_eq_true, Option.isSome_iff_exists] at hOK
-      obtain ⟨⟨tsOut, hBr⟩, hFlat⟩ := hOK
+      obtain ⟨⟨stOut, hBr⟩, hFlat⟩ := hOK
       unfold peepholeRollPickFold
       rw [lift_flat_sound_across_ifOp (rollPickFixpointFlat 64) rollPickSegOK
         (rollPickFixpointFlat_append_ifOp 64) rollPickSegOK_flat_sound
-        (rollPickListTRgo ops []) ts s hFlat hMatch]
+        (rollPickListTRgo ops []) st s hFlat hMatch]
       rw [rollPickListTRgo_eq, List.reverse_nil, List.nil_append]
-      have hWalk : ∀ (l : List StackOp) (hLe : sizeOf l ≤ sizeOf ops) (tl tl' : List ValType) (sl : StackState),
-          checkRollPickBranches l tl = some tl' →
-          StackMatchesTypes sl.stack tl →
+      have hWalk : ∀ (l : List StackOp) (hLe : sizeOf l ≤ sizeOf ops) (stl stl' : List ValType × List ValType) (sl : StackState),
+          checkRollPickBranches l stl = some stl' →
+          StackAltMatch sl stl →
           runOps (l.map rollPickOp) sl = runOps l sl := by
         intro l
         induction l with
         | nil => intros; rfl
         | cons op rest ihr =>
-            intro hLe tl tl' sl hB hM
+            intro hLe stl stl' sl hB hM
             unfold checkRollPickBranches at hB
-            cases hOp : checkRollPickOp op tl with
+            cases hOp : checkRollPickOp op stl with
             | none => simp [hOp] at hB
-            | some tl1 =>
+            | some stl1 =>
                 simp only [hOp] at hB
                 have hRestLe : sizeOf rest ≤ sizeOf ops := by
                   have : sizeOf rest < sizeOf (op :: rest) := by simp_wf; omega
@@ -1877,25 +1908,26 @@ theorem peepholeRollPickFold_runOps_eq_of_checkRollPickIf :
                 by_cases hIf : ∃ thn els, op = .ifOp thn els
                 · rcases hIf with ⟨thn, els, rfl⟩
                   unfold checkRollPickOp at hOp
+                  rcases stl with ⟨tl, alt⟩
                   cases tl with
                   | nil => simp at hOp
                   | cons t0 tRest =>
-                          cases hThnOK : checkRollPickIf thn tRest with
+                          cases hThnOK : checkRollPickIf thn (tRest, alt) with
                           | false => simp [hThnOK] at hOp
                           | true =>
                               simp only [hThnOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                              cases hThnT : checkStackTypesIf thn tRest with
+                              cases hThnT : checkStackTypesIf thn (tRest, alt) with
                               | none => simp [hThnT] at hOp
-                              | some tsThn =>
+                              | some stThn =>
                                   simp only [hThnT] at hOp
                                   have hThnLt : sizeOf thn < sz := by
                                     have : sizeOf thn < sizeOf (StackOp.ifOp thn els :: rest) := by simp_wf; omega
                                     omega
                                   cases hStk : sl.stack with
-                                  | nil => simp [StackMatchesTypes, hStk] at hM
+                                  | nil => simp [StackAltMatch, StackMatchesTypes, hStk] at hM
                                   | cons v0 sRest =>
-                                      rw [hStk] at hM
-                                      have hMrest : StackMatchesTypes sRest tRest := hM.2
+                                      have hMrest : StackAltMatch { sl with stack := sRest } (tRest, alt) :=
+                                        ⟨by have h1 := hM.1; rw [hStk] at h1; exact h1.2, hM.2⟩
                                       simp only [List.map_cons, rollPickOp_ifOp]
                                       rw [runOps_cons_ifOp_eq, runOps_cons_ifOp_eq]
                                       simp only [StackState.pop?, hStk]
@@ -1904,129 +1936,708 @@ theorem peepholeRollPickFold_runOps_eq_of_checkRollPickIf :
                                       | some b =>
                                           cases b with
                                           | true =>
-                                              have hThnEq := ih (sizeOf thn) hThnLt thn rfl tRest { sl with stack := sRest } hThnOK hMrest
+                                              have hThnEq := ih (sizeOf thn) hThnLt thn rfl (tRest, alt) { sl with stack := sRest } hThnOK hMrest
                                               change (match runOps (peepholeRollPickFold thn) { sl with stack := sRest } with
                                                 | Except.error e => Except.error e | Except.ok s' => runOps (rest.map rollPickOp) s') = _
                                               rw [hThnEq]
                                               cases hRT : runOps thn { sl with stack := sRest } with
                                               | error e => rfl
                                               | ok s1 =>
-                                                  have hTl1Eq : tl1 = tsThn := by
+                                                  have hStl1Eq : stl1 = stThn := by
                                                     cases els with
                                                     | none =>
-                                                        by_cases hE : (tsThn == tRest) = true
+                                                        by_cases hE : (stThn == (tRest, alt)) = true
                                                         · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp; exact hOp.symm
                                                         · simp [hE] at hOp
                                                     | some eOps =>
-                                                        cases hEOK : checkRollPickIf eOps tRest with
+                                                        cases hEOK : checkRollPickIf eOps (tRest, alt) with
                                                         | false => simp [hEOK] at hOp
                                                         | true =>
                                                             simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                                                            cases hET : checkStackTypesIf eOps tRest with
+                                                            cases hET : checkStackTypesIf eOps (tRest, alt) with
                                                             | none => simp [hET] at hOp
-                                                            | some tsEls =>
+                                                            | some stEls =>
                                                                 simp only [hET] at hOp
-                                                                by_cases hE : (tsThn == tsEls) = true
+                                                                by_cases hE : (stThn == stEls) = true
                                                                 · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp; exact hOp.symm
                                                                 · simp [hE] at hOp
-                                                  rw [hTl1Eq] at hB
-                                                  have hM1 := checkStackTypesIf_preserves thn tRest tsThn
+                                                  rw [hStl1Eq] at hB
+                                                  have hM1 := checkStackTypesIf_preserves thn (tRest, alt) stThn
                                                     { sl with stack := sRest } s1 hMrest hThnT hRT
-                                                  exact ihr hRestLe tsThn tl' s1 hB hM1
+                                                  exact ihr hRestLe stThn stl' s1 hB hM1
                                           | false =>
                                               cases els with
                                               | none =>
-                                                  by_cases hE : (tsThn == tRest) = true
+                                                  by_cases hE : (stThn == (tRest, alt)) = true
                                                   · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp
-                                                    have hEqR : tsThn = tRest := beq_iff_eq.mp hE
+                                                    have hEqR : stThn = (tRest, alt) := beq_iff_eq.mp hE
                                                     rw [← hOp, hEqR] at hB
-                                                    exact ihr hRestLe tRest tl' { sl with stack := sRest } hB hMrest
+                                                    exact ihr hRestLe (tRest, alt) stl' { sl with stack := sRest } hB hMrest
                                                   · simp [hE] at hOp
                                               | some eOps =>
-                                                  cases hEOK : checkRollPickIf eOps tRest with
+                                                  cases hEOK : checkRollPickIf eOps (tRest, alt) with
                                                   | false => simp [hEOK] at hOp
                                                   | true =>
                                                       simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                                                      cases hET : checkStackTypesIf eOps tRest with
+                                                      cases hET : checkStackTypesIf eOps (tRest, alt) with
                                                       | none => simp [hET] at hOp
-                                                      | some tsEls =>
+                                                      | some stEls =>
                                                           simp only [hET] at hOp
-                                                          by_cases hE : (tsThn == tsEls) = true
+                                                          by_cases hE : (stThn == stEls) = true
                                                           · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp
-                                                            have hEqE : tsThn = tsEls := beq_iff_eq.mp hE
+                                                            have hEqE : stThn = stEls := beq_iff_eq.mp hE
                                                             have hElsLt : sizeOf eOps < sz := by
                                                               have : sizeOf eOps < sizeOf (StackOp.ifOp thn (some eOps) :: rest) := by simp_wf; omega
                                                               omega
-                                                            have hElsEq := ih (sizeOf eOps) hElsLt eOps rfl tRest { sl with stack := sRest } hEOK hMrest
+                                                            have hElsEq := ih (sizeOf eOps) hElsLt eOps rfl (tRest, alt) { sl with stack := sRest } hEOK hMrest
                                                             dsimp only [Option.map]
                                                             rw [hElsEq]
                                                             cases hRE : runOps eOps { sl with stack := sRest } with
                                                             | error e => rfl
                                                             | ok s1 =>
-                                                                have hM1 := checkStackTypesIf_preserves eOps tRest tsEls
+                                                                have hM1 := checkStackTypesIf_preserves eOps (tRest, alt) stEls
                                                                   { sl with stack := sRest } s1 hMrest hET hRE
                                                                 rw [← hOp, hEqE] at hB
-                                                                exact ihr hRestLe tsEls tl' s1 hB hM1
+                                                                exact ihr hRestLe stEls stl' s1 hB hM1
                                                           · simp [hE] at hOp
                 · have hNotIf : ∀ t e, op ≠ .ifOp t e := fun t e h => hIf ⟨t, e, h⟩
-                  rw [checkRollPickOp_nonIf op tl hNotIf] at hOp
+                  rw [checkRollPickOp_nonIf op stl hNotIf] at hOp
                   simp only [List.map_cons, rollPickOp_nonIf op hNotIf]
                   rw [Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf, Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf]
                   cases hStep : stepNonIf op sl with
                   | error e => rfl
                   | ok s1 =>
-                      have hM1 := (checkStackOpType_sound op tl tl1 sl hM hOp).2.2.2.2 s1 hStep
-                      exact ihr hRestLe tl1 tl' s1 hB hM1
-      exact hWalk ops (Nat.le_refl _) ts tsOut s hBr hMatch
+                      have hM1 := checkNonIfOpTypeAlt_preserves op stl stl1 sl s1 hM hOp hStep
+                      exact ihr hRestLe stl1 stl' s1 hB hM1
+      exact hWalk ops (Nat.le_refl _) st stOut s hBr hMatch
   exact hInd (sizeOf ops) ops rfl
+
+/-! ## Unconditional `OP_CHECKMULTISIG; OP_VERIFY` Fusion Soundness (Pre-Push Gate) -/
+
+/-- Checks that every adjacent `OP_CHECKMULTISIG :: OP_VERIFY` pair in a flat op list
+is immediately preceded by `.push (.bigint n)` with `0 ≤ n` (as emitted by `lowerCheckMultiSigOpsLive`). -/
+def checkMultiSigFusePreOK : List StackOp → Bool
+  | [] => true
+  | .push (.bigint n) :: .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: rest =>
+      decide (0 ≤ n) && checkMultiSigFusePreOK rest
+  | .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: _ => false
+  | _ :: rest => checkMultiSigFusePreOK rest
+
+private theorem runOps_pushNonNeg_checkMultiSigVerify_eq (n : Int) (hn : 0 ≤ n) (s : StackState) :
+    runOps [.push (.bigint n), .opcode "OP_CHECKMULTISIGVERIFY"] s =
+    runOps [.push (.bigint n), .opcode "OP_CHECKMULTISIG", .opcode "OP_VERIFY"] s := by
+  have hNN : asNonNegativeNat? (.vBigint n) = some n.toNat := by
+    simp [asNonNegativeNat?, asInt?, hn]
+  simp only [runOps, stepNonIf, runOpcode, runCheckMultiSig, runCheckMultiSigFull, StackState.push, hNN]
+  cases parseCheckMultiSigFrame { s with stack := .vBigint n :: s.stack } with
+  | error e => rfl
+  | ok res =>
+      rcases res with ⟨sigs, pubkeys, s'⟩
+      cases hC : Crypto.checkMultiSig sigs pubkeys <;>
+        simp [hC, StackState.pop?, asBool?, Bool.false_eq_true]
+
+theorem applyCheckMultiSigVerifyFuse_sound_of_preOK (ops : List StackOp)
+    (hNoIf : noIfOp ops) (hPre : checkMultiSigFusePreOK ops = true) (s : StackState) :
+    runOps (applyCheckMultiSigVerifyFuse ops) s = runOps ops s := by
+  induction ops using checkMultiSigFusePreOK.induct generalizing s with
+  | case1 => rfl
+  | case2 n rest ih =>
+      simp only [checkMultiSigFusePreOK, Bool.and_eq_true, decide_eq_true_eq] at hPre
+      have hRestNoIf : noIfOp rest :=
+        ((noIfOp_cons_iff _ _).mp ((noIfOp_cons_iff _ _).mp ((noIfOp_cons_iff _ _).mp hNoIf).2).2).2
+      have hApp : applyCheckMultiSigVerifyFuse (.push (.bigint n) :: .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: rest) =
+          .push (.bigint n) :: .opcode "OP_CHECKMULTISIGVERIFY" :: applyCheckMultiSigVerifyFuse rest := rfl
+      rw [hApp]
+      change runOps ([.push (.bigint n), .opcode "OP_CHECKMULTISIGVERIFY"] ++ applyCheckMultiSigVerifyFuse rest) s =
+             runOps ([.push (.bigint n), .opcode "OP_CHECKMULTISIG", .opcode "OP_VERIFY"] ++ rest) s
+      rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, runOps_pushNonNeg_checkMultiSigVerify_eq n hPre.1 s]
+      cases runOps [.push (.bigint n), .opcode "OP_CHECKMULTISIG", .opcode "OP_VERIFY"] s with
+      | error e => rfl
+      | ok s1 => exact ih hRestNoIf hPre.2 s1
+  | case3 rest =>
+      simp [checkMultiSigFusePreOK] at hPre
+  | case4 op rest hNot2 hNot3 ih =>
+      have ⟨hOpNoIf, hRestNoIf⟩ := (noIfOp_cons_iff op rest).mp hNoIf
+      have hPreRest : checkMultiSigFusePreOK rest = true := by
+        rw [checkMultiSigFusePreOK.eq_4 op rest hNot2 hNot3] at hPre
+        exact hPre
+      have hApp : applyCheckMultiSigVerifyFuse (op :: rest) = op :: applyCheckMultiSigVerifyFuse rest := by
+        exact applyCheckMultiSigVerifyFuse.eq_3 op rest (fun s' h1 h2 => hNot3 s' h1 h2)
+      rw [hApp, Stack.Eval.runOps_cons_nonIf_eq op _ s hOpNoIf, Stack.Eval.runOps_cons_nonIf_eq op _ s hOpNoIf]
+      cases stepNonIf op s with
+      | error e => rfl
+      | ok s1 => exact ih hRestNoIf hPreRest s1
+
+/-! ## Flat `OP_CHECKMULTISIG` / `OP_CHECKMULTISIGVERIFY` Peephole Split Gate (`checkCMSFlatPassOK`) -/
+
+private abbrev ValHint := ValType × Option Int
+
+private def valMatchesHint (v : Value) (h : ValHint) : Prop :=
+  valMatchesType v h.1 ∧ (∀ k, h.2 = some k → v = .vBigint k)
+
+private def StackMatchesHints : List Value → List ValHint → Prop
+  | [], [] => True
+  | v :: vs, h :: hs => valMatchesHint v h ∧ StackMatchesHints vs hs
+  | _, _ => False
+
+private theorem stackMatchesHints_map_fst :
+    ∀ {vs : List Value} {hs : List ValHint},
+      StackMatchesHints vs hs → StackMatchesTypes vs (hs.map Prod.fst)
+  | [], [], _ => trivial
+  | _ :: _, _ :: _, ⟨hH, hT⟩ => ⟨hH.1, stackMatchesHints_map_fst hT⟩
+  | [], _ :: _, h => False.elim h
+  | _ :: _, [], h => False.elim h
+
+private theorem stackMatchesHints_of_types :
+    ∀ {vs : List Value} {ts : List ValType},
+      StackMatchesTypes vs ts → StackMatchesHints vs (ts.map (·, none))
+  | [], [], _ => trivial
+  | _ :: _, _ :: _, ⟨hH, hT⟩ => ⟨⟨hH, fun _ hk => by cases hk⟩, stackMatchesHints_of_types hT⟩
+  | [], _ :: _, h => False.elim h
+  | _ :: _, [], h => False.elim h
+
+private theorem stackMatchesHints_getElem? :
+    ∀ {vs : List Value} {hs : List ValHint}, StackMatchesHints vs hs → ∀ (d : Nat) (h : ValHint),
+      hs[d]? = some h → ∃ v, vs[d]? = some v ∧ valMatchesHint v h
+  | [], [], _, _, _, hAt => by simp at hAt
+  | v :: _, h0 :: _, ⟨hH, _⟩, 0, h, hAt => by
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at hAt; subst hAt
+      exact ⟨v, rfl, hH⟩
+  | _ :: vs, _ :: hs, ⟨_, hT⟩, d + 1, h, hAt =>
+      stackMatchesHints_getElem? hT d h hAt
+  | [], _ :: _, hM, _, _, _ => False.elim hM
+  | _ :: _, [], hM, _, _, _ => False.elim hM
+
+private theorem stackMatchesHints_eraseIdx :
+    ∀ (d : Nat) {vs : List Value} {hs : List ValHint},
+      StackMatchesHints vs hs → StackMatchesHints (vs.eraseIdx d) (hs.eraseIdx d)
+  | _, [], [], _ => trivial
+  | 0, _ :: _, _ :: _, ⟨_, hT⟩ => hT
+  | d + 1, _ :: _, _ :: _, ⟨hH, hT⟩ => ⟨hH, stackMatchesHints_eraseIdx d hT⟩
+  | _, [], _ :: _, hM => False.elim hM
+  | _, _ :: _, [], hM => False.elim hM
+
+private def checkHintOp (op : StackOp) (hs : List ValHint) : Option (List ValHint) :=
+  match op with
+  | .push (.bigint k) => some ((.tInt, some k) :: hs)
+  | .push (.bool _)   => some ((.tBool, none) :: hs)
+  | .push (.bytes _)  => some ((.tBytes, none) :: hs)
+  | .dup => match hs with | h :: r => some (h :: h :: r) | _ => none
+  | .drop => match hs with | _ :: r => some r | _ => none
+  | .swap => match hs with | a :: b :: r => some (b :: a :: r) | _ => none
+  | .nip => match hs with | a :: _ :: r => some (a :: r) | _ => none
+  | .over => match hs with | a :: b :: r => some (b :: a :: b :: r) | _ => none
+  | .tuck => match hs with | a :: b :: r => some (a :: b :: a :: r) | _ => none
+  | .rot => match hs with | a :: b :: c :: r => some (c :: a :: b :: r) | _ => none
+  | .pick d | .pickStruct d => match hs[d]? with | some h => some (h :: hs) | none => none
+  | .roll d => match hs[d]? with | some h => some (h :: hs.eraseIdx d) | none => none
+  | .ifOp _ _ => none
+  | _ => (checkStackOpType op (hs.map Prod.fst)).map (fun ts' => ts'.map (·, none))
+
+private def checkHintOps : List StackOp → List ValHint → Option (List ValHint)
+  | [], hs => some hs
+  | op :: rest, hs =>
+      match checkHintOp op hs with
+      | some hs' => checkHintOps rest hs'
+      | none => none
+
+private theorem checkHintOp_preserves (op : StackOp) (hs hs' : List ValHint) (s s' : StackState)
+    (hM : StackMatchesHints s.stack hs) (hChk : checkHintOp op hs = some hs')
+    (hStep : stepNonIf op s = .ok s') :
+    StackMatchesHints s'.stack hs' ∧ s'.altstack = s.altstack := by
+  cases op with
+  | push pv =>
+      cases pv with
+      | bigint k =>
+          simp only [checkHintOp, Option.some.injEq] at hChk; subst hChk
+          cases s; simp [stepNonIf, StackState.push] at hStep; subst hStep
+          exact ⟨⟨⟨trivial, fun _ hk => by injection hk with hk; subst hk; rfl⟩, hM⟩, rfl⟩
+      | bool b =>
+          simp only [checkHintOp, Option.some.injEq] at hChk; subst hChk
+          cases s; simp [stepNonIf, StackState.push] at hStep; subst hStep
+          exact ⟨⟨⟨trivial, fun _ hk => by cases hk⟩, hM⟩, rfl⟩
+      | bytes bs =>
+          simp only [checkHintOp, Option.some.injEq] at hChk; subst hChk
+          cases s; simp [stepNonIf, StackState.push] at hStep; subst hStep
+          exact ⟨⟨⟨trivial, fun _ hk => by cases hk⟩, hM⟩, rfl⟩
+  | dup =>
+      rcases hs with _ | ⟨h0, hr⟩ <;> simp only [checkHintOp, Option.some.injEq, reduceCtorEq] at hChk
+      subst hChk; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, sr⟩ <;> try (simp [StackMatchesHints] at hM)
+      simp [stepNonIf, applyDup] at hStep; subst hStep; exact ⟨⟨hM.1, hM.1, hM.2⟩, rfl⟩
+  | drop =>
+      rcases hs with _ | ⟨h0, hr⟩ <;> simp only [checkHintOp, Option.some.injEq, reduceCtorEq] at hChk
+      subst hChk; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, sr⟩ <;> try (simp [StackMatchesHints] at hM)
+      simp [stepNonIf, applyDrop] at hStep; subst hStep; exact ⟨hM.2, rfl⟩
+  | swap =>
+      rcases hs with _ | ⟨h0, _ | ⟨h1, hr⟩⟩ <;> simp only [checkHintOp, Option.some.injEq, reduceCtorEq] at hChk
+      subst hChk; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesHints] at hM)
+      simp [stepNonIf, applySwap] at hStep; subst hStep; exact ⟨⟨hM.2.1, hM.1, hM.2.2⟩, rfl⟩
+  | nip =>
+      rcases hs with _ | ⟨h0, _ | ⟨h1, hr⟩⟩ <;> simp only [checkHintOp, Option.some.injEq, reduceCtorEq] at hChk
+      subst hChk; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesHints] at hM)
+      simp [stepNonIf, applyNip] at hStep; subst hStep; exact ⟨⟨hM.1, hM.2.2⟩, rfl⟩
+  | over =>
+      rcases hs with _ | ⟨h0, _ | ⟨h1, hr⟩⟩ <;> simp only [checkHintOp, Option.some.injEq, reduceCtorEq] at hChk
+      subst hChk; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesHints] at hM)
+      simp [stepNonIf, applyOver] at hStep; subst hStep; exact ⟨⟨hM.2.1, hM.1, hM.2.1, hM.2.2⟩, rfl⟩
+  | tuck =>
+      rcases hs with _ | ⟨h0, _ | ⟨h1, hr⟩⟩ <;> simp only [checkHintOp, Option.some.injEq, reduceCtorEq] at hChk
+      subst hChk; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesHints] at hM)
+      simp [stepNonIf, applyTuck] at hStep; subst hStep; exact ⟨⟨hM.1, hM.2.1, hM.1, hM.2.2⟩, rfl⟩
+  | rot =>
+      rcases hs with _ | ⟨h0, _ | ⟨h1, _ | ⟨h2, hr⟩⟩⟩ <;> simp only [checkHintOp, Option.some.injEq, reduceCtorEq] at hChk
+      subst hChk; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, _ | ⟨v2, sr⟩⟩⟩ <;> try (simp [StackMatchesHints] at hM)
+      simp [stepNonIf, applyRot] at hStep; subst hStep; exact ⟨⟨hM.2.2.1, hM.1, hM.2.1, hM.2.2.2⟩, rfl⟩
+  | pick d =>
+      unfold checkHintOp at hChk
+      cases hAt : hs[d]? with
+      | none => simp [hAt] at hChk
+      | some hd =>
+          simp only [hAt, Option.some.injEq] at hChk; subst hChk
+          obtain ⟨v, hvAt, hvM⟩ := stackMatchesHints_getElem? hM d hd hAt
+          have hLt : d < s.stack.length := (List.getElem?_eq_some_iff.mp hvAt).1
+          have hBang : s.stack[d]! = v := by rw [List.getElem!_eq_getElem?_getD, hvAt]; rfl
+          unfold stepNonIf applyPick at hStep
+          have hNotGe : ¬(d ≥ s.stack.length) := by omega
+          simp only [hNotGe, ↓reduceIte, Except.ok.injEq] at hStep; subst hStep
+          exact ⟨⟨by simpa [StackState.push, hBang] using hvM, hM⟩, rfl⟩
+  | pickStruct d =>
+      unfold checkHintOp at hChk
+      cases hAt : hs[d]? with
+      | none => simp [hAt] at hChk
+      | some hd =>
+          simp only [hAt, Option.some.injEq] at hChk; subst hChk
+          obtain ⟨v, hvAt, hvM⟩ := stackMatchesHints_getElem? hM d hd hAt
+          have hLt : d < s.stack.length := (List.getElem?_eq_some_iff.mp hvAt).1
+          have hBang : s.stack[d]! = v := by rw [List.getElem!_eq_getElem?_getD, hvAt]; rfl
+          unfold stepNonIf applyPickStruct at hStep
+          have hNotGe : ¬(d ≥ s.stack.length) := by omega
+          simp only [hNotGe, ↓reduceIte, Except.ok.injEq] at hStep; subst hStep
+          exact ⟨⟨by simpa [StackState.push, hBang] using hvM, hM⟩, rfl⟩
+  | roll d =>
+      unfold checkHintOp at hChk
+      cases hAt : hs[d]? with
+      | none => simp [hAt] at hChk
+      | some hd =>
+          simp only [hAt, Option.some.injEq] at hChk; subst hChk
+          obtain ⟨v, hvAt, hvM⟩ := stackMatchesHints_getElem? hM d hd hAt
+          have hLt : d < s.stack.length := (List.getElem?_eq_some_iff.mp hvAt).1
+          have hBang : s.stack[d]! = v := by rw [List.getElem!_eq_getElem?_getD, hvAt]; rfl
+          unfold stepNonIf applyRoll at hStep
+          have hNotGe : ¬(d ≥ s.stack.length) := by omega
+          simp only [hNotGe, ↓reduceIte, Except.ok.injEq] at hStep; subst hStep
+          exact ⟨⟨by simpa [hBang] using hvM, stackMatchesHints_eraseIdx d hM⟩, rfl⟩
+  | ifOp _ _ => cases hChk
+  | opcode code =>
+      unfold checkHintOp at hChk
+      cases hC : checkStackOpType (.opcode code) (hs.map Prod.fst) with
+      | none => rw [hC] at hChk; cases hChk
+      | some ts' =>
+          rw [hC] at hChk; simp only [Option.map_some, Option.some.injEq] at hChk; subst hChk
+          have ⟨hStk, hAlt⟩ := (checkStackOpType_sound_full (.opcode code) (hs.map Prod.fst) ts' s
+            (stackMatchesHints_map_fst hM) hC).2.2.2.2 s' hStep
+          exact ⟨stackMatchesHints_of_types hStk, hAlt⟩
+  | placeholder i nm =>
+      unfold checkHintOp at hChk
+      cases hC : checkStackOpType (.placeholder i nm) (hs.map Prod.fst) with
+      | none => rw [hC] at hChk; cases hChk
+      | some ts' =>
+          rw [hC] at hChk; simp only [Option.map_some, Option.some.injEq] at hChk; subst hChk
+          have ⟨hStk, hAlt⟩ := (checkStackOpType_sound_full (.placeholder i nm) (hs.map Prod.fst) ts' s
+            (stackMatchesHints_map_fst hM) hC).2.2.2.2 s' hStep
+          exact ⟨stackMatchesHints_of_types hStk, hAlt⟩
+  | pushCodesepIndex =>
+      unfold checkHintOp at hChk
+      cases hC : checkStackOpType .pushCodesepIndex (hs.map Prod.fst) with
+      | none => rw [hC] at hChk; cases hChk
+      | some ts' =>
+          rw [hC] at hChk; simp only [Option.map_some, Option.some.injEq] at hChk; subst hChk
+          have ⟨hStk, hAlt⟩ := (checkStackOpType_sound_full .pushCodesepIndex (hs.map Prod.fst) ts' s
+            (stackMatchesHints_map_fst hM) hC).2.2.2.2 s' hStep
+          exact ⟨stackMatchesHints_of_types hStk, hAlt⟩
+  | rawBytes b =>
+      unfold checkHintOp at hChk
+      cases hC : checkStackOpType (.rawBytes b) (hs.map Prod.fst) with
+      | none => rw [hC] at hChk; cases hChk
+      | some ts' =>
+          rw [hC] at hChk; simp only [Option.map_some, Option.some.injEq] at hChk; subst hChk
+          have ⟨hStk, hAlt⟩ := (checkStackOpType_sound_full (.rawBytes b) (hs.map Prod.fst) ts' s
+            (stackMatchesHints_map_fst hM) hC).2.2.2.2 s' hStep
+          exact ⟨stackMatchesHints_of_types hStk, hAlt⟩
+
+private theorem checkHintOps_preserves :
+    ∀ (ops : List StackOp) (hs hs' : List ValHint) (s s' : StackState),
+      noIfOp ops → StackMatchesHints s.stack hs → checkHintOps ops hs = some hs' →
+      runOps ops s = .ok s' →
+      StackMatchesHints s'.stack hs' ∧ s'.altstack = s.altstack
+  | [], hs, hs', s, s', _, hM, hChk, hRun => by
+      simp only [checkHintOps, Option.some.injEq] at hChk
+      rw [Stack.Eval.runOps_nil, Except.ok.injEq] at hRun
+      subst hChk; subst hRun; exact ⟨hM, rfl⟩
+  | op :: rest, hs, hs', s, s', hNoIf, hM, hChk, hRun => by
+      have ⟨hOpNoIf, hRestNoIf⟩ := (noIfOp_cons_iff op rest).mp hNoIf
+      unfold checkHintOps at hChk
+      cases h1 : checkHintOp op hs with
+      | none => simp [h1] at hChk
+      | some hs1 =>
+          simp only [h1] at hChk
+          rw [Stack.Eval.runOps_cons_nonIf_eq op rest s hOpNoIf] at hRun
+          cases hStep : stepNonIf op s with
+          | error e => simp [hStep] at hRun
+          | ok sMid =>
+              simp only [hStep] at hRun
+              have ⟨hM1, hA1⟩ := checkHintOp_preserves op hs hs1 s sMid hM h1 hStep
+              have ⟨hM2, hA2⟩ := checkHintOps_preserves rest hs1 hs' sMid s' hRestNoIf hM1 hChk hRun
+              exact ⟨hM2, hA2.trans hA1⟩
+
+private def popBytesHints : Nat → List ValHint → Option (List ValHint)
+  | 0, hs => some hs
+  | n + 1, (.tBytes, _) :: hs => popBytesHints n hs
+  | _ + 1, _ => none
+
+private theorem popBytesN_matchesHints :
+    ∀ (role : String) (n : Nat) (hs hsRest : List ValHint) (s s' : StackState) (bs : List ByteArray),
+      StackMatchesHints s.stack hs →
+      popBytesHints n hs = some hsRest →
+      popBytesN role n s = .ok (bs, s') →
+      StackMatchesHints s'.stack hsRest ∧ s'.altstack = s.altstack
+  | _, 0, hs, hsRest, s, s', _, hM, hPopH, hPop => by
+      simp only [popBytesHints, Option.some.injEq] at hPopH; subst hPopH
+      simp only [popBytesN, Except.ok.injEq, Prod.mk.injEq] at hPop
+      obtain ⟨_, rfl⟩ := hPop; exact ⟨hM, rfl⟩
+  | role, n + 1, hs, hsRest, s, s', bs, hM, hPopH, hPop => by
+      rcases hs with _ | ⟨⟨t0, o0⟩, hr⟩
+      · simp [popBytesHints] at hPopH
+      · cases t0 with
+        | tInt | tBool => simp [popBytesHints] at hPopH
+        | tBytes =>
+            simp only [popBytesHints] at hPopH
+            cases s with | mk stk alt o p pre =>
+            rcases stk with _ | ⟨v0, sr⟩
+            · simp [StackMatchesHints] at hM
+            · rcases v0 with _ | _ | b0 | _ | _ <;> try exact False.elim hM.1.1
+              simp only [popBytesN, StackState.pop?, asBytes?] at hPop
+              cases hRec : popBytesN role n { stack := sr, altstack := alt, outputs := o, props := p, preimage := pre } with
+              | error e => simp [hRec] at hPop
+              | ok pr =>
+                  rcases pr with ⟨bsR, s''⟩
+                  simp only [hRec, Except.ok.injEq, Prod.mk.injEq] at hPop
+                  obtain ⟨_, rfl⟩ := hPop
+                  exact popBytesN_matchesHints role n hr hsRest
+                    { stack := sr, altstack := alt, outputs := o, props := p, preimage := pre } s'' bsR hM.2 hPopH hRec
+
+private def cmsPostTypes? (n : Nat) (fused : Bool) (hsMid : List ValHint) : Option (List ValType) :=
+  match popBytesHints n hsMid with
+  | none => none
+  | some ((.tInt, some m) :: hsAfterM) =>
+      if decide (0 ≤ m ∧ m ≤ Int.ofNat n) then
+        match popBytesHints m.toNat hsAfterM with
+        | some (_ :: hsRem) =>
+            let base := hsRem.map Prod.fst
+            some (if fused then base else .tBool :: base)
+        | _ => none
+      else none
+  | _ => none
+
+private theorem runOps_cms_matchesPostTypes (n : Int) (hn : 0 ≤ n) (fused : Bool)
+    (hsMid : List ValHint) (tsPost : List ValType) (sMid sPost : StackState)
+    (hM : StackMatchesHints sMid.stack hsMid)
+    (hPostH : cmsPostTypes? n.toNat fused hsMid = some tsPost)
+    (hRun : runOps (if fused then [.push (.bigint n), .opcode "OP_CHECKMULTISIG", .opcode "OP_VERIFY"]
+                    else [.push (.bigint n), .opcode "OP_CHECKMULTISIG"]) sMid = .ok sPost) :
+    StackMatchesTypes sPost.stack tsPost ∧ sPost.altstack = sMid.altstack := by
+  unfold cmsPostTypes? at hPostH
+  cases hPK : popBytesHints n.toNat hsMid with
+  | none => simp [hPK] at hPostH
+  | some hs1 =>
+      rw [hPK] at hPostH; dsimp only at hPostH
+      rcases hs1 with _ | ⟨⟨tM, optM⟩, hsAfterM⟩
+      · simp at hPostH
+      · cases tM with
+        | tBool | tBytes => simp at hPostH
+        | tInt =>
+            cases optM with
+            | none => simp at hPostH
+            | some m =>
+                simp only at hPostH
+                cases hMBnd : decide (0 ≤ m ∧ m ≤ Int.ofNat n.toNat) with
+                | false => rw [hMBnd] at hPostH; simp at hPostH
+                | true =>
+                    rw [hMBnd] at hPostH; simp only [↓reduceIte] at hPostH
+                    have hMRange : 0 ≤ m ∧ m ≤ Int.ofNat n.toNat := decide_eq_true_eq.mp hMBnd
+                    cases hSig : popBytesHints m.toNat hsAfterM with
+                    | none => rw [hSig] at hPostH; simp at hPostH
+                    | some hs2 =>
+                        rw [hSig] at hPostH
+                        rcases hs2 with _ | ⟨_, hsRem⟩
+                        · simp at hPostH
+                        · simp only [Option.some.injEq] at hPostH; subst hPostH
+                          have hNN : asNonNegativeNat? (.vBigint n) = some n.toNat := by
+                            simp [asNonNegativeNat?, asInt?, hn]
+                          have hRunFrame :
+                              (match parseCheckMultiSigFrame { sMid with stack := .vBigint n :: sMid.stack } with
+                              | Except.error e => Except.error e
+                              | Except.ok (sigs, pks, s5) =>
+                                  if fused then
+                                    if Crypto.checkMultiSig sigs pks then Except.ok s5 else Except.error EvalError.assertFailed
+                                  else Except.ok (s5.push (.vBool (Crypto.checkMultiSig sigs pks))))
+                              = Except.ok sPost := by
+                            cases fused with
+                            | false =>
+                                simp only [Bool.false_eq_true, ↓reduceIte] at hRun ⊢
+                                simp only [runOps, stepNonIf, runOpcode, runCheckMultiSig,
+                                  runCheckMultiSigFull, StackState.push, hNN] at hRun
+                                cases hF : parseCheckMultiSigFrame { sMid with stack := .vBigint n :: sMid.stack } with
+                                | error e => simp [hF] at hRun
+                                | ok res => rcases res with ⟨sigs, pks, s5⟩; simpa [hF] using hRun
+                            | true =>
+                                simp only [↓reduceIte] at hRun ⊢
+                                rw [← runOps_pushNonNeg_checkMultiSigVerify_eq n hn sMid] at hRun
+                                simp only [runOps, stepNonIf, runOpcode, runCheckMultiSig,
+                                  runCheckMultiSigFull, StackState.push, hNN] at hRun
+                                cases hF : parseCheckMultiSigFrame { sMid with stack := .vBigint n :: sMid.stack } with
+                                | error e => simp [hF] at hRun
+                                | ok res =>
+                                    rcases res with ⟨sigs, pks, s5⟩
+                                    dsimp only at hRun ⊢
+                                    cases hC : Crypto.checkMultiSig sigs pks with
+                                    | false => simp [hF, hC] at hRun
+                                    | true => simp [hF, hC] at hRun ⊢; exact hRun
+                          cases hF : parseCheckMultiSigFrame { sMid with stack := .vBigint n :: sMid.stack } with
+                          | error e => simp [hF] at hRunFrame
+                          | ok res =>
+                              rcases res with ⟨sigs, pks, s5⟩
+                              simp only [hF] at hRunFrame
+                              -- Unpack `parseCheckMultiSigFrame`
+                              unfold parseCheckMultiSigFrame at hF
+                              simp only [StackState.pop?, hNN] at hF
+                              cases hP1 : popBytesN "OP_CHECKMULTISIG pubkeys" n.toNat sMid with
+                              | error e => simp [hP1] at hF
+                              | ok r1 =>
+                                  rcases r1 with ⟨pkPop, s2⟩
+                                  simp only [hP1] at hF
+                                  have ⟨hM2, hA2⟩ := popBytesN_matchesHints _ n.toNat hsMid _ sMid s2 pkPop hM hPK hP1
+                                  cases hS2 : s2.stack with
+                                  | nil => simp [StackMatchesHints, hS2] at hM2
+                                  | cons vM sr2 =>
+                                      rw [hS2] at hM2
+                                      have hVMEq : vM = .vBigint m := hM2.1.2 m rfl
+                                      subst hVMEq
+                                      have hMNN : asNonNegativeNat? (.vBigint m) = some m.toNat := by
+                                        simp [asNonNegativeNat?, asInt?, hMRange.1]
+                                      have hNotGt : ¬(m.toNat > n.toNat) := by
+                                        simp only [Int.ofNat_eq_natCast] at hMRange; omega
+                                      simp only [hS2, hMNN, hNotGt, ↓reduceIte] at hF
+                                      cases hP2 : popBytesN "OP_CHECKMULTISIG signatures" m.toNat { s2 with stack := sr2 } with
+                                      | error e => simp [hP2] at hF
+                                      | ok r2 =>
+                                          rcases r2 with ⟨sigPop, s4⟩
+                                          simp only [hP2] at hF
+                                          have ⟨hM4, hA4⟩ := popBytesN_matchesHints _ m.toNat hsAfterM _
+                                            { s2 with stack := sr2 } s4 sigPop hM2.2 hSig hP2
+                                          cases hS4 : s4.stack with
+                                          | nil => simp [StackMatchesHints, hS4] at hM4
+                                          | cons vDum sr4 =>
+                                              rw [hS4] at hM4
+                                              simp only [hS4, Except.ok.injEq, Prod.mk.injEq] at hF
+                                              obtain ⟨_, _, rfl⟩ := hF
+                                              have hBase : StackMatchesTypes sr4 (hsRem.map Prod.fst) :=
+                                                stackMatchesHints_map_fst hM4.2
+                                              have hAlt5 : s4.altstack = sMid.altstack := hA4.trans hA2
+                                              cases fused with
+                                              | false =>
+                                                  simp only [Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hRunFrame
+                                                  subst hRunFrame
+                                                  exact ⟨⟨trivial, hBase⟩, hAlt5⟩
+                                              | true =>
+                                                  simp only [↓reduceIte] at hRunFrame
+                                                  cases hC : Crypto.checkMultiSig sigs pks with
+                                                  | false => simp [hC] at hRunFrame
+                                                  | true =>
+                                                      simp only [hC, ↓reduceIte, Except.ok.injEq] at hRunFrame
+                                                      subst hRunFrame
+                                                      exact ⟨hBase, hAlt5⟩
+
+private def splitFirstCMS : List StackOp → Option (List StackOp × Int × Bool × List StackOp)
+  | [] => none
+  | .push (.bigint n) :: .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: rest =>
+      some ([], n, true, rest)
+  | .push (.bigint n) :: .opcode "OP_CHECKMULTISIG" :: rest =>
+      some ([], n, false, rest)
+  | op :: rest =>
+      match splitFirstCMS rest with
+      | none => none
+      | some (pre, n, fused, suf) => some (op :: pre, n, fused, suf)
+
+private theorem splitFirstCMS_eq :
+    ∀ (ops pre : List StackOp) (n : Int) (fused : Bool) (suf : List StackOp),
+      splitFirstCMS ops = some (pre, n, fused, suf) →
+      ops = pre ++ (if fused then [.push (.bigint n), .opcode "OP_CHECKMULTISIG", .opcode "OP_VERIFY"]
+                    else [.push (.bigint n), .opcode "OP_CHECKMULTISIG"]) ++ suf := by
+  intro ops
+  induction ops using splitFirstCMS.induct with
+  | case1 => intro _ _ _ _ h; cases h
+  | case2 n rest =>
+      intro pre n' fused suf h
+      simp only [splitFirstCMS, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := h; rfl
+  | case3 n rest hNot2 =>
+      intro pre n' fused suf h
+      rw [splitFirstCMS.eq_3 n rest hNot2] at h
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := h; rfl
+  | case4 op rest hNot2 hNot3 hNone =>
+      intro pre n' fused suf h
+      rw [splitFirstCMS.eq_4 op rest hNot2 hNot3, hNone] at h; cases h
+  | case5 op rest hNot2 hNot3 p' n0 f0 s0 hSome ih =>
+      intro pre n' fused suf h
+      rw [splitFirstCMS.eq_4 op rest hNot2 hNot3, hSome] at h
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+      have hSub := ih p' n0 f0 s0 hSome
+      rw [hSub]; rfl
+
+def checkCMSFlatPassOK (ops : List StackOp) (ts : List ValType) : Bool :=
+  match splitFirstCMS ops with
+  | none => false
+  | some (pre, n, fused, suf) =>
+      noIfOpBool pre && noIfOpBool suf && decide (0 ≤ n) &&
+      match checkHintOps pre (ts.map (·, none)) with
+      | none => false
+      | some hsMid =>
+          match cmsPostTypes? n.toNat fused hsMid with
+          | none => false
+          | some tsPost =>
+              let midOp := if fused then .opcode "OP_CHECKMULTISIGVERIFY" else .opcode "OP_CHECKMULTISIG"
+              let target := peepholePassAllFlat pre ++ [.push (.bigint n), midOp] ++ peepholePassAllFlat suf
+              stackOpsEqIf (peepholePassAll ops) target &&
+              passAllSegOK pre (ts, []) &&
+              passAllSegOK suf (tsPost, [])
+
+theorem peepholePassAll_runOps_eq_of_checkCMSFlatPassOK
+    (ops : List StackOp) (ts : List ValType) (s : StackState)
+    (hMatch : StackMatchesTypes s.stack ts) (hAlt : s.altstack = [])
+    (hOK : checkCMSFlatPassOK ops ts = true) :
+    runOps (peepholePassAll ops) s = runOps ops s := by
+  unfold checkCMSFlatPassOK at hOK
+  cases hSp : splitFirstCMS ops with
+  | none => rw [hSp] at hOK; cases hOK
+  | some q =>
+      rcases q with ⟨pre, n, fused, suf⟩
+      rw [hSp] at hOK; dsimp only at hOK
+      cases hB : (noIfOpBool pre && noIfOpBool suf && decide (0 ≤ n)) with
+      | false => rw [hB] at hOK; cases hOK
+      | true =>
+          rw [hB] at hOK; simp only [Bool.true_and] at hOK
+          have hPreNoIf : noIfOp pre := (noIfOpBool_iff pre).mp (Bool.and_eq_true _ _ |>.mp (Bool.and_eq_true _ _ |>.mp hB).1).1
+          have hSufNoIf : noIfOp suf := (noIfOpBool_iff suf).mp (Bool.and_eq_true _ _ |>.mp (Bool.and_eq_true _ _ |>.mp hB).1).2
+          have hn : 0 ≤ n := decide_eq_true_eq.mp (Bool.and_eq_true _ _ |>.mp hB).2
+          cases hH : checkHintOps pre (ts.map (·, none)) with
+          | none => rw [hH] at hOK; cases hOK
+          | some hsMid =>
+              rw [hH] at hOK; dsimp only at hOK
+              cases hP : cmsPostTypes? n.toNat fused hsMid with
+              | none => rw [hP] at hOK; cases hOK
+              | some tsPost =>
+                  rw [hP] at hOK; simp only [Bool.and_eq_true] at hOK
+                  obtain ⟨⟨hEqTgt, hSegPre⟩, hSegSuf⟩ := hOK
+                  have hOpsEq := splitFirstCMS_eq ops pre n fused suf hSp
+                  have hPassEq := stackOpsEqIf_sound _ _ hEqTgt
+                  rw [hPassEq, hOpsEq]
+                  rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append,
+                      Stack.Eval.runOps_append, Stack.Eval.runOps_append]
+                  have hAltM0 : StackAltMatch s (ts, []) := ⟨hMatch, by simp [hAlt, StackMatchesTypes]⟩
+                  rw [passAllSegOK_flat_sound pre (ts, []) s hPreNoIf hSegPre hAltM0]
+                  cases hRPre : runOps pre s with
+                  | error e => rfl
+                  | ok sMid =>
+                      dsimp only
+                      have ⟨hHintsMid, hAltMid⟩ :=
+                        checkHintOps_preserves pre (ts.map (·, none)) hsMid s sMid hPreNoIf
+                          (stackMatchesHints_of_types hMatch) hH hRPre
+                      have hMidEq :
+                          runOps [.push (.bigint n), if fused then .opcode "OP_CHECKMULTISIGVERIFY" else .opcode "OP_CHECKMULTISIG"] sMid =
+                          runOps (if fused then [.push (.bigint n), .opcode "OP_CHECKMULTISIG", .opcode "OP_VERIFY"]
+                                  else [.push (.bigint n), .opcode "OP_CHECKMULTISIG"]) sMid := by
+                        cases fused with
+                        | false => rfl
+                        | true => exact runOps_pushNonNeg_checkMultiSigVerify_eq n hn sMid
+                      rw [hMidEq]
+                      cases hRMid : runOps (if fused then [.push (.bigint n), .opcode "OP_CHECKMULTISIG", .opcode "OP_VERIFY"]
+                                            else [.push (.bigint n), .opcode "OP_CHECKMULTISIG"]) sMid with
+                      | error e => rfl
+                      | ok sPost =>
+                          dsimp only
+                          have ⟨hPostM, hAltPost⟩ :=
+                            runOps_cms_matchesPostTypes n hn fused hsMid tsPost sMid sPost hHintsMid hP hRMid
+                          have hAltMPost : StackAltMatch sPost (tsPost, []) :=
+                            ⟨hPostM, by rw [hAltPost, hAltMid, hAlt]; trivial⟩
+                          exact passAllSegOK_flat_sound suf (tsPost, []) sPost hSufNoIf hSegSuf hAltMPost
 
 /-! ## Headline Recursive Peephole Gate & Theorem (`peepholeIfTypesOK`) -/
 
 /-- Decidable static gate certifying the full 4-phase peephole pipeline across
-arbitrary nested `.ifOp` trees starting from abstract stack types `ts`. -/
+arbitrary nested `.ifOp` trees (including altstack ops and `OP_CHECKMULTISIG; OP_VERIFY`
+fusion) starting from abstract stack types `(ts, [])`. -/
 def peepholeIfTypesOK (ops : List StackOp) (ts : List ValType) : Bool :=
   let stagePass := peepholePassAll ops
   let stagePost := peepholePostFold stagePass
   let stageChain := peepholeChainFold stagePost
   let stageRoll := peepholeRollPickFold stageChain
-  (stackOpsEqIf stagePass ops || checkPassAllIf ops ts) &&
-  (stackOpsEqIf stageChain stagePost || checkChainFoldIf stagePost ts) &&
-  (stackOpsEqIf stageRoll stageChain || checkRollPickIf stageChain ts)
+  let st0 := (ts, [])
+  (stackOpsEqIf stagePass ops ||
+   (noIfOpBool ops && checkMultiSigFusePreOK ops && stackOpsEqIf stagePass (applyCheckMultiSigVerifyFuse ops)) ||
+   checkCMSFlatPassOK ops ts ||
+   checkPassAllIf ops st0) &&
+  (stackOpsEqIf stageChain stagePost || checkChainFoldIf stagePost st0) &&
+  (stackOpsEqIf stageRoll stageChain || checkRollPickIf stageChain st0)
 
 /-- **Universal recursive peephole soundness theorem (`peepholeMethodOps_runOps_eq_of_ifTypesOK`).**
 
 Whenever `peepholeIfTypesOK ops ts = true`, the full 4-phase peephole pipeline
 (`peepholeRollPickFold ∘ peepholeChainFold ∘ peepholePostFold ∘ peepholePassAll`)
-preserves `runOps` identically on EVERY symbolic `StackState` `s` matching `ts`,
-for arbitrary nested `.ifOp` trees. -/
+preserves `runOps` identically on EVERY symbolic `StackState` `s` matching `ts`
+with empty altstack, for arbitrary nested `.ifOp` trees. -/
 theorem peepholeMethodOps_runOps_eq_of_ifTypesOK
     (ops : List StackOp) (ts : List ValType) (s : StackState)
     (hMatch : StackMatchesTypes s.stack ts)
+    (hAlt : s.altstack = [])
     (hOK : peepholeIfTypesOK ops ts = true) :
     runOps
       (peepholeRollPickFold
         (peepholeChainFold
           (peepholePostFold (peepholePassAll ops))))
       s = runOps ops s := by
+  have hAltMatch : StackAltMatch s (ts, []) := ⟨hMatch, by simp [hAlt, StackMatchesTypes]⟩
   unfold peepholeIfTypesOK at hOK
   simp only [Bool.and_eq_true, Bool.or_eq_true] at hOK
   obtain ⟨⟨hPass, hChain⟩, hRoll⟩ := hOK
   have h1 : runOps (peepholePassAll ops) s = runOps ops s := by
-    rcases hPass with hEq | hChk
+    rcases hPass with ((hEq | ⟨⟨hNoIfB, hCMSPre⟩, hEqCMS⟩) | hCMSFlat) | hChk
     · rw [stackOpsEqIf_sound _ _ hEq]
-    · exact peepholePassAll_runOps_eq_of_checkPassAllIf ops ts s hChk hMatch
+    · rw [stackOpsEqIf_sound _ _ hEqCMS]
+      exact applyCheckMultiSigVerifyFuse_sound_of_preOK ops ((noIfOpBool_iff ops).mp hNoIfB) hCMSPre s
+    · exact peepholePassAll_runOps_eq_of_checkCMSFlatPassOK ops ts s hMatch hAlt hCMSFlat
+    · exact peepholePassAll_runOps_eq_of_checkPassAllIf ops (ts, []) s hChk hAltMatch
   have h2 : runOps (peepholePostFold (peepholePassAll ops)) s = runOps (peepholePassAll ops) s :=
     peepholePostFold_runOps_eq_any _ s
   have h3 : runOps (peepholeChainFold (peepholePostFold (peepholePassAll ops))) s =
       runOps (peepholePostFold (peepholePassAll ops)) s := by
     rcases hChain with hEq | hChk
     · rw [stackOpsEqIf_sound _ _ hEq]
-    · exact peepholeChainFold_runOps_eq_of_checkChainFoldIf _ ts s hChk hMatch
+    · exact peepholeChainFold_runOps_eq_of_checkChainFoldIf _ (ts, []) s hChk hAltMatch
   have h4 : runOps (peepholeRollPickFold (peepholeChainFold (peepholePostFold (peepholePassAll ops)))) s =
       runOps (peepholeChainFold (peepholePostFold (peepholePassAll ops))) s := by
     rcases hRoll with hEq | hChk
     · rw [stackOpsEqIf_sound _ _ hEq]
-    · exact peepholeRollPickFold_runOps_eq_of_checkRollPickIf _ ts s hChk hMatch
+    · exact peepholeRollPickFold_runOps_eq_of_checkRollPickIf _ (ts, []) s hChk hAltMatch
   exact h4.trans (h3.trans (h2.trans h1))
 
 end CompSim
