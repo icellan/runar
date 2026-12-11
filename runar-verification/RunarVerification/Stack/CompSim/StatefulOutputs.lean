@@ -1204,5 +1204,479 @@ theorem noFlatIfTokens_lowerBuildChangeOutputOps (sm : StackMap) (bindingName : 
   unfold Lower.lowerBuildChangeOutputOps
   simp [noFlatIfTokens_append, noFlatIfTokens_loadRefOperand, noFlatIfTokens]
 
+/-! ## 6. Variable-Length `deserialize_state` (`deserializeVarFieldsStruct`) -/
+
+/-- Structured `.ifOp` form of `Lower.deserializeVarFieldNonFinal`. -/
+def deserializeVarFieldNonFinalStruct (prop : ANFProperty) : List StackOp :=
+  let opc (s : String) : StackOp := .opcode s
+  let push (n : Int) : StackOp := .push (.bigint n)
+  match prop.type with
+  | .byteString => pushDataDecodeOpsStruct
+  | _ =>
+      let size := Lower.propTypeFixedSize prop.type
+      let conv : List StackOp :=
+        if Lower.propTypeIsNumeric prop.type then [opc "OP_BIN2NUM"] else []
+      [push (Int.ofNat size), opc "OP_SPLIT", .swap] ++ conv ++ [.swap]
+
+/-- Structured `.ifOp` form of `Lower.deserializeVarFieldFinal`. -/
+def deserializeVarFieldFinalStruct (prop : ANFProperty) : List StackOp :=
+  let opc (s : String) : StackOp := .opcode s
+  match prop.type with
+  | .byteString => pushDataDecodeOpsStruct ++ Lower.assertStateConsumedOps
+  | _ =>
+      let size := Lower.propTypeFixedSize prop.type
+      [.push (.bigint (Int.ofNat size)), opc "OP_SPLIT"] ++ Lower.assertStateConsumedOps ++
+        (if Lower.propTypeIsNumeric prop.type then [opc "OP_BIN2NUM"] else [])
+
+/-- Structured `.ifOp` form of `Lower.deserializeVarFields`. -/
+def deserializeVarFieldsStruct : List ANFProperty → List StackOp
+  | [] => []
+  | [p] => deserializeVarFieldFinalStruct p
+  | p :: ps => deserializeVarFieldNonFinalStruct p ++ deserializeVarFieldsStruct ps
+
+theorem structureFlatIfs_deserializeVarFieldNonFinal (prop : ANFProperty) :
+    structureFlatIfs (Lower.deserializeVarFieldNonFinal prop) =
+      some (deserializeVarFieldNonFinalStruct prop) := by
+  unfold Lower.deserializeVarFieldNonFinal deserializeVarFieldNonFinalStruct
+  cases prop.type with
+  | byteString => exact structureFlatIfs_pushDataDecodeOps
+  | _ =>
+      apply structureFlatIfs_of_noFlatIfTokens
+      cases Lower.propTypeIsNumeric _ <;> simp [noFlatIfTokens]
+
+theorem structureFlatIfs_deserializeVarFieldFinal (prop : ANFProperty) :
+    structureFlatIfs (Lower.deserializeVarFieldFinal prop) =
+      some (deserializeVarFieldFinalStruct prop) := by
+  unfold Lower.deserializeVarFieldFinal deserializeVarFieldFinalStruct
+  cases prop.type with
+  | byteString =>
+      exact structureFlatIfs_append structureFlatIfs_pushDataDecodeOps
+        (structureFlatIfs_of_noFlatIfTokens (by simp [Lower.assertStateConsumedOps, noFlatIfTokens]))
+  | _ =>
+      apply structureFlatIfs_of_noFlatIfTokens
+      cases Lower.propTypeIsNumeric _ <;> simp [Lower.assertStateConsumedOps, noFlatIfTokens]
+
+theorem structureFlatIfs_deserializeVarFields : ∀ (ps : List ANFProperty),
+    structureFlatIfs (Lower.deserializeVarFields ps) = some (deserializeVarFieldsStruct ps)
+  | [] => structureFlatIfs_of_noFlatIfTokens (by simp [Lower.deserializeVarFields, noFlatIfTokens])
+  | [p] => structureFlatIfs_deserializeVarFieldFinal p
+  | p :: p2 :: ps =>
+      structureFlatIfs_append
+        (structureFlatIfs_deserializeVarFieldNonFinal p)
+        (structureFlatIfs_deserializeVarFields (p2 :: ps))
+
+private theorem runOps_assertStateConsumedOps (rem : ByteArray) (rest : List Value) (s : StackState)
+    (hStk : s.stack = .vBytes rem :: rest) :
+    if rem.toList = [] then
+      runOps Lower.assertStateConsumedOps s = .ok { s with stack := rest }
+    else
+      runOps Lower.assertStateConsumedOps s = .error .assertFailed := by
+  cases s with | mk st alt out pr pre =>
+  simp only at hStk; subst hStk
+  have hEnc0 : (encodeMinimalLE 0).toList = [] := by
+    rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]; rfl
+  by_cases hEmpty : rem.toList = []
+  · simp [hEmpty, Lower.assertStateConsumedOps, runOps, stepNonIf, runOpcode, popN,
+      StackState.push, StackState.pop?, asBytes?, asInt?, hEnc0]
+  · simp [hEmpty, Lower.assertStateConsumedOps, runOps, stepNonIf, runOpcode, popN,
+      StackState.push, StackState.pop?, asBytes?, asInt?, hEnc0]
+
+/-- Exact stack execution of `deserializeVarFieldsStruct` matching
+`ANF.Eval.splitVarStateFields` on any non-empty property list. -/
+theorem runOps_deserializeVarFieldsStruct :
+    ∀ (ps : List ANFProperty) (bs : ByteArray) (rest : List Value) (s : StackState),
+      ps ≠ [] →
+      s.stack = .vBytes bs :: rest →
+      match splitVarStateFields ps bs with
+      | .ok pairs =>
+          pairs.map Prod.fst = ps.map ANFProperty.name ∧
+          runOps (deserializeVarFieldsStruct ps) s =
+            .ok { s with stack := (pairs.map Prod.snd).reverse ++ rest }
+      | .error _ =>
+          ∃ e, runOps (deserializeVarFieldsStruct ps) s = .error e
+  | [], _, _, _, hNe, _ => absurd rfl hNe
+  | [p], bs, rest, s, _, hStk => by
+      cases s with | mk st alt out pr pre =>
+      simp only at hStk; subst hStk
+      let s0 : StackState := { stack := .vBytes bs :: rest, altstack := alt, outputs := out, props := pr, preimage := pre }
+      change match splitVarStateFields [p] bs with
+        | .ok pairs =>
+            pairs.map Prod.fst = [p].map ANFProperty.name ∧
+            runOps (deserializeVarFieldsStruct [p]) s0 =
+              .ok { s0 with stack := (pairs.map Prod.snd).reverse ++ rest }
+        | .error _ =>
+            ∃ e, runOps (deserializeVarFieldsStruct [p]) s0 = .error e
+      unfold splitVarStateFields deserializeVarFieldsStruct deserializeVarFieldFinalStruct
+      by_cases hBs : p.type = .byteString
+      · simp only [hBs, ↓reduceIte]
+        have hPD := runOps_pushDataDecodeOpsStruct bs rest s0 rfl
+        cases hDec : decodePushDataChecked bs with
+        | error e =>
+            simp only [hDec] at hPD
+            obtain ⟨e', he'⟩ := hPD
+            exact ⟨e', by rw [runOps_append, he']⟩
+        | ok dr =>
+            rcases dr with ⟨data, rem⟩
+            simp only [hDec] at hPD
+            have hAsc := runOps_assertStateConsumedOps rem (.vBytes data :: rest)
+              { s0 with stack := .vBytes rem :: .vBytes data :: rest } rfl
+            by_cases hEmpty : rem.toList = []
+            · simp only [ne_eq, hEmpty, not_true_eq_false, ↓reduceIte] at hAsc ⊢
+              refine ⟨rfl, ?_⟩
+              rw [runOps_append, hPD]; dsimp only
+              simpa [s0] using hAsc
+            · simp only [ne_eq, hEmpty, not_false_eq_true, ↓reduceIte] at hAsc ⊢
+              refine ⟨.assertFailed, ?_⟩
+              rw [runOps_append, hPD]; dsimp only
+              exact hAsc
+      · simp only [hBs, ↓reduceIte]
+        rw [← statePropFixedSize_eq, ← statePropIsNumeric_eq]
+        have hNN : ¬((statePropFixedSize p.type : Int) < 0) := by omega
+        have hTN : (statePropFixedSize p.type : Int).toNat = statePropFixedSize p.type := rfl
+        by_cases hLt : bs.size < statePropFixedSize p.type
+        · simp only [hLt, ↓reduceIte]
+          have hErr : runOps [.push (.bigint (statePropFixedSize p.type : Int)), .opcode "OP_SPLIT"] s0 =
+              .error (.unsupported "OP_SPLIT: index past end") := by
+            simp [s0, runOps, stepNonIf, runOpcode, popN, StackState.push, StackState.pop?,
+              asNonNegativeNatNum?, asNum?, asInt?, hNN, hTN, hLt]
+          exact ⟨_, by
+            rw [runOps_append, runOps_append,
+              show Int.ofNat (statePropFixedSize p.type) = (statePropFixedSize p.type : Int) from rfl, hErr]⟩
+        · simp only [hLt, ↓reduceIte]
+          let fld := bs.extract 0 (statePropFixedSize p.type)
+          let rem := bs.extract (statePropFixedSize p.type) bs.size
+          have hSp : runOps [.push (.bigint (statePropFixedSize p.type : Int)), .opcode "OP_SPLIT"] s0 =
+              .ok { s0 with stack := .vBytes rem :: .vBytes fld :: rest } := by
+            simp [s0, fld, rem, runOps, stepNonIf, runOpcode, popN, StackState.push, StackState.pop?,
+              asNonNegativeNatNum?, asNum?, asInt?, hNN, hTN, hLt]
+          have hAsc := runOps_assertStateConsumedOps rem (.vBytes fld :: rest)
+            { s0 with stack := .vBytes rem :: .vBytes fld :: rest } rfl
+          by_cases hEmpty : (bs.extract (statePropFixedSize p.type) bs.size).toList = []
+          · simp only [rem, ne_eq, hEmpty, not_true_eq_false, ↓reduceIte] at hAsc ⊢
+            refine ⟨rfl, ?_⟩
+            rw [runOps_append, runOps_append,
+              show Int.ofNat (statePropFixedSize p.type) = (statePropFixedSize p.type : Int) from rfl, hSp]
+            dsimp only; rw [hAsc]; dsimp only
+            cases hNum : statePropIsNumeric p.type <;>
+              simp [s0, fld, hNum, runOps, stepNonIf, runOpcode, StackState.push, StackState.pop?, asBytes?]
+          · simp only [rem, ne_eq, hEmpty, not_false_eq_true, ↓reduceIte] at hAsc ⊢
+            refine ⟨.assertFailed, ?_⟩
+            rw [runOps_append, runOps_append,
+              show Int.ofNat (statePropFixedSize p.type) = (statePropFixedSize p.type : Int) from rfl, hSp]
+            dsimp only; rw [hAsc]
+  | p :: p2 :: ps, bs, rest, s, _, hStk => by
+      cases s with | mk st alt out pr pre =>
+      simp only at hStk; subst hStk
+      let s0 : StackState := { stack := .vBytes bs :: rest, altstack := alt, outputs := out, props := pr, preimage := pre }
+      change match splitVarStateFields (p :: p2 :: ps) bs with
+        | .ok pairs =>
+            pairs.map Prod.fst = (p :: p2 :: ps).map ANFProperty.name ∧
+            runOps (deserializeVarFieldsStruct (p :: p2 :: ps)) s0 =
+              .ok { s0 with stack := (pairs.map Prod.snd).reverse ++ rest }
+        | .error _ =>
+            ∃ e, runOps (deserializeVarFieldsStruct (p :: p2 :: ps)) s0 = .error e
+      unfold splitVarStateFields deserializeVarFieldsStruct deserializeVarFieldNonFinalStruct
+      rw [runOps_append]
+      by_cases hBs : p.type = .byteString
+      · simp only [hBs, ↓reduceIte]
+        have hPD := runOps_pushDataDecodeOpsStruct bs rest s0 rfl
+        cases hDec : decodePushDataChecked bs with
+        | error e =>
+            simp only [hDec] at hPD
+            obtain ⟨e', he'⟩ := hPD
+            exact ⟨e', by rw [he']⟩
+        | ok dr =>
+            rcases dr with ⟨data, rem⟩
+            simp only [hDec] at hPD
+            rw [hPD]; dsimp only
+            have ih := runOps_deserializeVarFieldsStruct (p2 :: ps) rem (.vBytes data :: rest)
+              { s0 with stack := .vBytes rem :: .vBytes data :: rest } (List.cons_ne_nil _ _) rfl
+            cases hRec : splitVarStateFields (p2 :: ps) rem with
+            | error e => simp only [hRec] at ih; exact ih
+            | ok more =>
+                simp only [hRec] at ih
+                obtain ⟨hNames, hRun⟩ := ih
+                refine ⟨by simp [hNames], ?_⟩
+                rw [hRun]; simp [s0, List.append_assoc]
+      · simp only [hBs, ↓reduceIte]
+        rw [← statePropFixedSize_eq, ← statePropIsNumeric_eq]
+        have hNN : ¬((statePropFixedSize p.type : Int) < 0) := by omega
+        have hTN : (statePropFixedSize p.type : Int).toNat = statePropFixedSize p.type := rfl
+        by_cases hLt : bs.size < statePropFixedSize p.type
+        · simp only [hLt, ↓reduceIte]
+          have hErr :
+              runOps ([.push (.bigint (statePropFixedSize p.type : Int)), .opcode "OP_SPLIT", .swap] ++
+                (if statePropIsNumeric p.type then [.opcode "OP_BIN2NUM"] else []) ++ [.swap]) s0 =
+              .error (.unsupported "OP_SPLIT: index past end") := by
+            rw [runOps_append, runOps_append]
+            have hSp : runOps [.push (.bigint (statePropFixedSize p.type : Int)), .opcode "OP_SPLIT", .swap] s0 =
+                .error (.unsupported "OP_SPLIT: index past end") := by
+              simp [s0, runOps, stepNonIf, runOpcode, popN, StackState.push, StackState.pop?,
+                asNonNegativeNatNum?, asNum?, asInt?, hNN, hTN, hLt]
+            rw [hSp]
+          exact ⟨_, by
+            rw [show Int.ofNat (statePropFixedSize p.type) = (statePropFixedSize p.type : Int) from rfl, hErr]⟩
+        · simp only [hLt, ↓reduceIte]
+          let fld := bs.extract 0 (statePropFixedSize p.type)
+          let rem := bs.extract (statePropFixedSize p.type) bs.size
+          let val : Value := if statePropIsNumeric p.type then .vBigint (decodeMinimalLE fld) else .vBytes fld
+          have hHead :
+              runOps ([.push (.bigint (statePropFixedSize p.type : Int)), .opcode "OP_SPLIT", .swap] ++
+                (if statePropIsNumeric p.type then [.opcode "OP_BIN2NUM"] else []) ++ [.swap]) s0 =
+              .ok { s0 with stack := .vBytes rem :: val :: rest } := by
+            rw [runOps_append, runOps_append]
+            have hSp : runOps [.push (.bigint (statePropFixedSize p.type : Int)), .opcode "OP_SPLIT", .swap] s0 =
+                .ok { s0 with stack := .vBytes fld :: .vBytes rem :: rest } := by
+              simp [s0, fld, rem, runOps, stepNonIf, runOpcode, popN, applySwap,
+                StackState.push, StackState.pop?, asNonNegativeNatNum?, asNum?, asInt?,
+                hNN, hTN, hLt]
+            rw [hSp]; dsimp only
+            cases hNum : statePropIsNumeric p.type
+            · simp [val, hNum, s0, runOps, stepNonIf, applySwap]
+            · simp [val, hNum, s0, runOps, stepNonIf, runOpcode, applySwap,
+                StackState.push, StackState.pop?, asBytes?]
+          rw [show Int.ofNat (statePropFixedSize p.type) = (statePropFixedSize p.type : Int) from rfl, hHead]
+          dsimp only
+          have ih := runOps_deserializeVarFieldsStruct (p2 :: ps) rem (val :: rest)
+            { s0 with stack := .vBytes rem :: val :: rest } (List.cons_ne_nil _ _) rfl
+          cases hRec : splitVarStateFields (p2 :: ps) rem with
+          | error e => simp only [hRec] at ih; exact ih
+          | ok more =>
+              simp only [hRec] at ih
+              obtain ⟨hNames, hRun⟩ := ih
+              refine ⟨by simp [hNames], ?_⟩
+              rw [hRun]; simp [s0, val, fld, List.append_assoc]
+
+/-- Exact stack execution of steps 1–3 of `deserialize_state` (preimage → `scWithVarint`). -/
+theorem runOps_extractScriptCodeWithVarint (vPre : Value) (pre : ByteArray)
+    (rest : List Value) (s : StackState)
+    (hPre : asBytesNum? vPre = some pre)
+    (hStk : s.stack = vPre :: rest) :
+    let body : List StackOp :=
+      [.push (.bigint 104), .opcode "OP_SPLIT", .nip] ++
+      [.opcode "OP_SIZE", .push (.bigint 44), .opcode "OP_SUB", .opcode "OP_SPLIT", .drop] ++
+      [.opcode "OP_SIZE", .push (.bigint 8), .opcode "OP_SUB", .opcode "OP_SPLIT", .drop]
+    if pre.size < 156 then
+      ∃ e, runOps body s = .error e
+    else
+      runOps body s = .ok { s with stack := .vBytes (pre.extract 104 (pre.size - 52)) :: rest } := by
+  cases s with | mk st alt out pr preImg =>
+  simp only at hStk; subst hStk
+  let s0 : StackState := { stack := vPre :: rest, altstack := alt, outputs := out, props := pr, preimage := preImg }
+  dsimp only
+  rw [runOps_append, runOps_append]
+  by_cases h156 : pre.size < 156
+  · simp only [h156, ↓reduceIte]
+    by_cases h104 : pre.size < 104
+    · have hE1 : runOps [.push (.bigint 104), .opcode "OP_SPLIT", .nip] s0 =
+          .error (.unsupported "OP_SPLIT: index past end") := by
+        simp [s0, runOps, stepNonIf, runOpcode, popN, StackState.push, StackState.pop?,
+          asNonNegativeNatNum?, asNum?, asInt?, hPre, h104]
+      exact ⟨_, by rw [hE1]⟩
+    · have hS1 : runOps [.push (.bigint 104), .opcode "OP_SPLIT", .nip] s0 =
+          .ok { s0 with stack := .vBytes (pre.extract 104 pre.size) :: rest } := by
+        simp [s0, runOps, stepNonIf, runOpcode, popN, applyNip, StackState.push, StackState.pop?,
+          asNonNegativeNatNum?, asNum?, asInt?, hPre, h104]
+      rw [hS1]; dsimp only
+      by_cases h148 : pre.size < 148
+      · have hNeg : (((pre.size - 104 : Nat) : Int) - 44) < 0 := by omega
+        have hE2 : runOps [.opcode "OP_SIZE", .push (.bigint 44), .opcode "OP_SUB",
+            .opcode "OP_SPLIT", .drop] { s0 with stack := .vBytes (pre.extract 104 pre.size) :: rest } =
+            .error (.typeError "OP_SPLIT expects bytes and non-negative index") := by
+          simp [s0, runOps, stepNonIf, runOpcode, popN, liftIntBinNum, StackState.push,
+            StackState.pop?, asNonNegativeNatNum?, asNum?, asInt?, hNeg]
+        exact ⟨_, by rw [hE2]⟩
+      · have hNN1 : ¬((((pre.size - 104 : Nat) : Int) - 44) < 0) := by omega
+        have hTN1 : (((pre.size - 104 : Nat) : Int) - 44).toNat = pre.size - 148 := by omega
+        have hNG1 : ¬(pre.size - 104 < pre.size - 148) := by omega
+        have hEx1 : (pre.extract 104 pre.size).extract 0 (pre.size - 148) =
+            pre.extract 104 (pre.size - 44) := by
+          have h := byteArray_extract_prefix_shrink pre 104 pre.size (pre.size - 148) (by omega) (Nat.le_refl _)
+          have ha : 104 + (pre.size - 148) = pre.size - 44 := by omega
+          rw [ha] at h; exact h
+        have hS2 : runOps [.opcode "OP_SIZE", .push (.bigint 44), .opcode "OP_SUB",
+            .opcode "OP_SPLIT", .drop] { s0 with stack := .vBytes (pre.extract 104 pre.size) :: rest } =
+            .ok { s0 with stack := .vBytes (pre.extract 104 (pre.size - 44)) :: rest } := by
+          simp [s0, runOps, stepNonIf, runOpcode, popN, liftIntBinNum, applyDrop,
+            StackState.push, StackState.pop?, asNonNegativeNatNum?, asNum?, asInt?,
+            hNN1, hTN1, hNG1, hEx1]
+        rw [hS2]; dsimp only
+        have hSz2 := byteArray_size_extract_hi pre 104 (pre.size - 44) (by omega) (by omega)
+        have hE3 : runOps [.opcode "OP_SIZE", .push (.bigint 8), .opcode "OP_SUB",
+            .opcode "OP_SPLIT", .drop] { s0 with stack := .vBytes (pre.extract 104 (pre.size - 44)) :: rest } =
+            .error (.typeError "OP_SPLIT expects bytes and non-negative index") := by
+          simp [s0, runOps, stepNonIf, runOpcode, popN, liftIntBinNum, StackState.push,
+            StackState.pop?, asNonNegativeNatNum?, asNum?, asInt?, hSz2,
+            show (((pre.size - 44 - 104 : Nat) : Int) - 8) < 0 by omega]
+        exact ⟨_, by rw [hE3]⟩
+  · simp only [h156, ↓reduceIte]
+    have hNG0 : ¬(pre.size < 104) := by omega
+    have hS1 : runOps [.push (.bigint 104), .opcode "OP_SPLIT", .nip] s0 =
+        .ok { s0 with stack := .vBytes (pre.extract 104 pre.size) :: rest } := by
+      simp [s0, runOps, stepNonIf, runOpcode, popN, applyNip, StackState.push, StackState.pop?,
+        asNonNegativeNatNum?, asNum?, asInt?, hPre, hNG0]
+    rw [hS1]; dsimp only
+    have hNN1 : ¬((((pre.size - 104 : Nat) : Int) - 44) < 0) := by omega
+    have hTN1 : (((pre.size - 104 : Nat) : Int) - 44).toNat = pre.size - 148 := by omega
+    have hNG1 : ¬(pre.size - 104 < pre.size - 148) := by omega
+    have hEx1 : (pre.extract 104 pre.size).extract 0 (pre.size - 148) =
+        pre.extract 104 (pre.size - 44) := by
+      have h := byteArray_extract_prefix_shrink pre 104 pre.size (pre.size - 148) (by omega) (Nat.le_refl _)
+      have ha : 104 + (pre.size - 148) = pre.size - 44 := by omega
+      rw [ha] at h; exact h
+    have hS2 : runOps [.opcode "OP_SIZE", .push (.bigint 44), .opcode "OP_SUB",
+        .opcode "OP_SPLIT", .drop] { s0 with stack := .vBytes (pre.extract 104 pre.size) :: rest } =
+        .ok { s0 with stack := .vBytes (pre.extract 104 (pre.size - 44)) :: rest } := by
+      simp [s0, runOps, stepNonIf, runOpcode, popN, liftIntBinNum, applyDrop,
+        StackState.push, StackState.pop?, asNonNegativeNatNum?, asNum?, asInt?,
+        hNN1, hTN1, hNG1, hEx1]
+    rw [hS2]; dsimp only
+    have hSz2 := byteArray_size_extract_hi pre 104 (pre.size - 44) (by omega) (by omega)
+    have hNN2 : ¬((((pre.size - 44 - 104 : Nat) : Int) - 8) < 0) := by omega
+    have hTN2 : (((pre.size - 44 - 104 : Nat) : Int) - 8).toNat = pre.size - 156 := by omega
+    have hNG2 : ¬(pre.size - 44 - 104 < pre.size - 156) := by omega
+    have hEx2 : (pre.extract 104 (pre.size - 44)).extract 0 (pre.size - 156) =
+        pre.extract 104 (pre.size - 52) := by
+      have h := byteArray_extract_prefix_shrink pre 104 (pre.size - 44) (pre.size - 156) (by omega) (by omega)
+      have ha : 104 + (pre.size - 156) = pre.size - 52 := by omega
+      rw [ha] at h; exact h
+    simp [s0, runOps, stepNonIf, runOpcode, popN, liftIntBinNum, applyDrop,
+      StackState.push, StackState.pop?, asNonNegativeNatNum?, asNum?, asInt?,
+      hSz2, hNN2, hTN2, hNG2, hEx2]
+
+/-- Exact stack execution of the variable-length `deserialize_state` body (when
+`_codePart` is live on stack), matching `ANF.Eval.deserializeVarStateChecked props true`. -/
+theorem runOps_deserializeVarStateBody (sm1 : StackMap) (props : List ANFProperty)
+    (vPre : Value) (pre codePart : ByteArray) (rest : List Value) (s : StackState)
+    (hNonEmpty : ¬(props.filter (fun p => !p.readonly)).isEmpty)
+    (hPre : asBytesNum? vPre = some pre)
+    (hStk : s.stack = vPre :: rest)
+    (hPickCode : ∀ (sc : ByteArray),
+      runOps (Lower.loadRef sm1 "_codePart") { s with stack := .vBytes sc :: rest } =
+        .ok { s with stack := .vBytes codePart :: .vBytes sc :: rest }) :
+    let stateProps := props.filter (fun p => !p.readonly)
+    let body : List StackOp :=
+      [.push (.bigint 104), .opcode "OP_SPLIT", .nip] ++
+      [.opcode "OP_SIZE", .push (.bigint 44), .opcode "OP_SUB", .opcode "OP_SPLIT", .drop] ++
+      [.opcode "OP_SIZE", .push (.bigint 8), .opcode "OP_SUB", .opcode "OP_SPLIT", .drop] ++
+      varintStripOpsStruct ++
+      (Lower.loadRef sm1 "_codePart" ++
+        [.opcode "OP_SIZE", .nip, .pushCodesepIndex, .opcode "OP_SUB", .opcode "OP_SPLIT", .nip]) ++
+      deserializeVarFieldsStruct stateProps
+    match deserializeVarStateChecked props true codePart pre with
+    | .ok pairs =>
+        pairs.map Prod.fst = stateProps.map ANFProperty.name ∧
+        runOps body s = .ok { s with stack := (pairs.map Prod.snd).reverse ++ rest }
+    | .error _ =>
+        ∃ e, runOps body s = .error e := by
+  cases s with | mk st alt out pr preImg =>
+  simp only at hStk; subst hStk
+  let s0 : StackState := { stack := vPre :: rest, altstack := alt, outputs := out, props := pr, preimage := preImg }
+  have hSPCons : ∃ p0 ps0, props.filter (fun p => !p.readonly) = p0 :: ps0 := by
+    cases h : props.filter (fun p => !p.readonly) with
+    | nil => simp [h] at hNonEmpty
+    | cons p0 ps0 => exact ⟨p0, ps0, rfl⟩
+  obtain ⟨p0, ps0, hSP⟩ := hSPCons
+  dsimp only
+  unfold deserializeVarStateChecked
+  simp only [hSP, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  have hExt := runOps_extractScriptCodeWithVarint vPre pre rest s0 hPre rfl
+  by_cases h156 : pre.size < 156
+  · simp only [h156, ↓reduceIte] at hExt ⊢
+    obtain ⟨e, he⟩ := hExt
+    exact ⟨e, by rw [runOps_append, runOps_append, runOps_append, he]⟩
+  · simp only [h156, ↓reduceIte] at hExt ⊢
+    generalize pre.extract 104 (pre.size - 52) = scW at hExt ⊢
+    have hStrip := runOps_varintStripOpsStruct scW rest { s0 with stack := .vBytes scW :: rest } rfl
+    cases hSt : stripVarIntChecked scW with
+    | error e =>
+        simp only [hSt] at hStrip
+        obtain ⟨e', he'⟩ := hStrip
+        exact ⟨e', by rw [runOps_append, runOps_append, runOps_append, hExt]; dsimp only; rw [he']⟩
+    | ok sc =>
+        simp only [hSt] at hStrip
+        have hCodeLoad := hPickCode sc
+        have hNN : ¬((codePart.size : Int) < 0) := by omega
+        by_cases hScLt : sc.size < codePart.size
+        · simp only [hScLt, ↓reduceIte]
+          have hErrSp :
+              runOps [.opcode "OP_SIZE", .nip, .pushCodesepIndex, .opcode "OP_SUB", .opcode "OP_SPLIT", .nip]
+                { s0 with stack := .vBytes codePart :: .vBytes sc :: rest } =
+              .error (.unsupported "OP_SPLIT: index past end") := by
+            simp [s0, runOps, stepNonIf, runOpcode, applyNip, liftIntBinNum, popN,
+              StackState.push, StackState.pop?, asBytesNum?, asBytes?,
+              asNonNegativeNatNum?, asNum?, asInt?, hNN, hScLt]
+          refine ⟨.unsupported "OP_SPLIT: index past end", ?_⟩
+          rw [runOps_append, runOps_append, runOps_append, hExt]; dsimp only
+          rw [hStrip]; dsimp only
+          rw [runOps_append, hCodeLoad]; dsimp only
+          rw [hErrSp]
+        · simp only [hScLt, ↓reduceIte]
+          have hOkSp :
+              runOps [.opcode "OP_SIZE", .nip, .pushCodesepIndex, .opcode "OP_SUB", .opcode "OP_SPLIT", .nip]
+                { s0 with stack := .vBytes codePart :: .vBytes sc :: rest } =
+              .ok { s0 with stack := .vBytes (sc.extract codePart.size sc.size) :: rest } := by
+            simp [s0, runOps, stepNonIf, runOpcode, applyNip, liftIntBinNum, popN,
+              StackState.push, StackState.pop?, asBytesNum?, asBytes?,
+              asNonNegativeNatNum?, asNum?, asInt?, hNN, hScLt]
+          have hFields := runOps_deserializeVarFieldsStruct (p0 :: ps0)
+            (sc.extract codePart.size sc.size) rest
+            { s0 with stack := .vBytes (sc.extract codePart.size sc.size) :: rest }
+            (List.cons_ne_nil _ _) rfl
+          cases hSV : splitVarStateFields (p0 :: ps0) (sc.extract codePart.size sc.size) with
+          | error e =>
+              simp only [hSV] at hFields
+              obtain ⟨e', he'⟩ := hFields
+              refine ⟨e', ?_⟩
+              rw [runOps_append, runOps_append, runOps_append, hExt]; dsimp only
+              rw [hStrip]; dsimp only
+              rw [runOps_append, hCodeLoad]; dsimp only
+              rw [hOkSp]; dsimp only
+              exact he'
+          | ok pairs =>
+              simp only [hSV] at hFields
+              obtain ⟨hNames, hRun⟩ := hFields
+              refine ⟨hNames, ?_⟩
+              rw [runOps_append, runOps_append, runOps_append, hExt]; dsimp only
+              rw [hStrip]; dsimp only
+              rw [runOps_append, hCodeLoad]; dsimp only
+              rw [hOkSp]; dsimp only
+              exact hRun
+
+/-- Exact stack execution of the variable-length `deserialize_state` skip path
+(when `_codePart` is NOT live on stack: steps 1–3 + `.drop`). -/
+theorem runOps_deserializeVarStateDropBody (props : List ANFProperty)
+    (vPre : Value) (pre codePart : ByteArray) (rest : List Value) (s : StackState)
+    (hNonEmpty : ¬(props.filter (fun p => !p.readonly)).isEmpty)
+    (hPre : asBytesNum? vPre = some pre)
+    (hStk : s.stack = vPre :: rest) :
+    let body : List StackOp :=
+      [.push (.bigint 104), .opcode "OP_SPLIT", .nip] ++
+      [.opcode "OP_SIZE", .push (.bigint 44), .opcode "OP_SUB", .opcode "OP_SPLIT", .drop] ++
+      [.opcode "OP_SIZE", .push (.bigint 8), .opcode "OP_SUB", .opcode "OP_SPLIT", .drop] ++
+      [.drop]
+    match deserializeVarStateChecked props false codePart pre with
+    | .ok pairs =>
+        pairs = [] ∧ runOps body s = .ok { s with stack := rest }
+    | .error _ =>
+        ∃ e, runOps body s = .error e := by
+  have hSPCons : ∃ p0 ps0, props.filter (fun p => !p.readonly) = p0 :: ps0 := by
+    cases h : props.filter (fun p => !p.readonly) with
+    | nil => simp [h] at hNonEmpty
+    | cons p0 ps0 => exact ⟨p0, ps0, rfl⟩
+  obtain ⟨p0, ps0, hSP⟩ := hSPCons
+  dsimp only
+  unfold deserializeVarStateChecked
+  simp only [hSP, Bool.not_false, ↓reduceIte]
+  have hExt := runOps_extractScriptCodeWithVarint vPre pre rest s hPre hStk
+  by_cases h156 : pre.size < 156
+  · simp only [h156, ↓reduceIte] at hExt ⊢
+    obtain ⟨e, he⟩ := hExt
+    exact ⟨e, by rw [runOps_append, he]⟩
+  · simp only [h156, ↓reduceIte] at hExt ⊢
+    refine ⟨trivial, ?_⟩
+    rw [runOps_append, hExt]; dsimp only
+    simp [runOps, stepNonIf, applyDrop]
+
 end CompSim
 end RunarVerification.Stack

@@ -76,15 +76,15 @@ returns the resulting top-frame height. -/
 def opDepthSafe (op : StackOp) (h : Nat) : Option Nat :=
   match op with
   | .push _ | .placeholder _ _ => some (h + 1)
-  | .dup => if 1 ≤ h then some (h + 1) else none
+  | .dup => some (h + 1)
   | .drop => if 1 ≤ h then some (h - 1) else none
   | .swap => if 2 ≤ h then some h else none
   | .nip => if 2 ≤ h then some (h - 1) else none
-  | .over => if 2 ≤ h then some (h + 1) else none
+  | .over => some (h + 1)
   | .rot => if 3 ≤ h then some h else none
   | .tuck => if 2 ≤ h then some (h + 1) else none
   | .roll d => if d < h then some h else none
-  | .pick d | .pickStruct d => if d < h then some (h + 1) else none
+  | .pick _ | .pickStruct _ => some (h + 1)
   | .opcode code =>
       match opcodeArity? code with
       | some (kPop, kPush) => if kPop ≤ h then some (h - kPop + kPush) else none
@@ -721,16 +721,13 @@ private theorem stepNonIf_frame (op : StackOp) (h h' : Nat)
       simp only [stepNonIf, Except.ok.injEq] at hStep; subst hStep
       exact ⟨.vBigint 0 :: top, by simp, by simp [StackState.push, hStk]⟩
   | dup =>
-      unfold opDepthSafe at hSafe
-      split at hSafe
-      · simp only [Option.some.injEq] at hSafe; subst hSafe
-        cases top with
-        | nil => simp_all
-        | cons v ts =>
-            cases s; simp only at hStk; subst hStk
-            simp only [List.cons_append, stepNonIf, Stack.Eval.applyDup, Except.ok.injEq] at hStep; subst hStep
-            exact ⟨v :: v :: ts, by simp, rfl⟩
-      · cases hSafe
+      simp only [opDepthSafe, Option.some.injEq] at hSafe; subst hSafe
+      cases s; simp only at hStk; subst hStk
+      cases hTB : top ++ bot with
+      | nil => simp [stepNonIf, Stack.Eval.applyDup, hTB] at hStep
+      | cons v rest =>
+          simp only [stepNonIf, Stack.Eval.applyDup, hTB, Except.ok.injEq] at hStep; subst hStep
+          exact ⟨v :: top, by simp, by simp [StackState.push, hTB]⟩
   | drop =>
       unfold opDepthSafe at hSafe
       split at hSafe
@@ -769,18 +766,16 @@ private theorem stepNonIf_frame (op : StackOp) (h h' : Nat)
               exact ⟨v1 :: ts, by simp, rfl⟩
       · cases hSafe
   | over =>
-      unfold opDepthSafe at hSafe
-      split at hSafe
-      · simp only [Option.some.injEq] at hSafe; subst hSafe
-        cases top with
-        | nil => simp_all
-        | cons v1 r1 => cases r1 with
-          | nil => simp_all
-          | cons v0 ts =>
-              cases s; simp only at hStk; subst hStk
-              simp only [List.cons_append, stepNonIf, Stack.Eval.applyOver, Except.ok.injEq] at hStep; subst hStep
-              exact ⟨v0 :: v1 :: v0 :: ts, by simp, rfl⟩
-      · cases hSafe
+      simp only [opDepthSafe, Option.some.injEq] at hSafe; subst hSafe
+      cases s; simp only at hStk; subst hStk
+      cases hTB : top ++ bot with
+      | nil => simp [stepNonIf, Stack.Eval.applyOver, hTB] at hStep
+      | cons v1 r1 =>
+          cases r1 with
+          | nil => simp [stepNonIf, Stack.Eval.applyOver, hTB] at hStep
+          | cons v0 rest =>
+              simp only [stepNonIf, Stack.Eval.applyOver, hTB, Except.ok.injEq] at hStep; subst hStep
+              exact ⟨v0 :: top, by simp, by simp [hTB]⟩
   | rot =>
       unfold opDepthSafe at hSafe
       split at hSafe
@@ -822,27 +817,19 @@ private theorem stepNonIf_frame (op : StackOp) (h h' : Nat)
         simp only [getElem!_append_of_lt hLt, eraseIdx_append_of_lt hLt, List.cons_append]
       · cases hSafe
   | pick d =>
-      unfold opDepthSafe at hSafe
-      split at hSafe
-      · rename_i hLt
-        simp only [Option.some.injEq] at hSafe; subst hSafe
-        cases s; simp only at hStk; subst hStk
-        have hNotGe : ¬(d ≥ (top ++ bot).length) := by simp; omega
-        simp only [stepNonIf, Stack.Eval.applyPick, hNotGe, ↓reduceIte, Except.ok.injEq] at hStep
-        subst hStep
-        exact ⟨top[d]! :: top, by simp, by simp [StackState.push, getElem!_append_of_lt hLt]⟩
-      · cases hSafe
+      simp only [opDepthSafe, Option.some.injEq] at hSafe; subst hSafe
+      cases s; simp only at hStk; subst hStk
+      by_cases hGe : d ≥ (top ++ bot).length
+      · simp only [stepNonIf, Stack.Eval.applyPick, hGe, ↓reduceIte] at hStep; cases hStep
+      · simp only [stepNonIf, Stack.Eval.applyPick, hGe, ↓reduceIte, Except.ok.injEq] at hStep; subst hStep
+        exact ⟨(top ++ bot)[d]! :: top, by simp, by simp [StackState.push]⟩
   | pickStruct d =>
-      unfold opDepthSafe at hSafe
-      split at hSafe
-      · rename_i hLt
-        simp only [Option.some.injEq] at hSafe; subst hSafe
-        cases s; simp only at hStk; subst hStk
-        have hNotGe : ¬(d ≥ (top ++ bot).length) := by simp; omega
-        simp only [stepNonIf, Stack.Eval.applyPickStruct, hNotGe, ↓reduceIte, Except.ok.injEq] at hStep
-        subst hStep
-        exact ⟨top[d]! :: top, by simp, by simp [StackState.push, getElem!_append_of_lt hLt]⟩
-      · cases hSafe
+      simp only [opDepthSafe, Option.some.injEq] at hSafe; subst hSafe
+      cases s; simp only at hStk; subst hStk
+      by_cases hGe : d ≥ (top ++ bot).length
+      · simp only [stepNonIf, Stack.Eval.applyPickStruct, hGe, ↓reduceIte] at hStep; cases hStep
+      · simp only [stepNonIf, Stack.Eval.applyPickStruct, hGe, ↓reduceIte, Except.ok.injEq] at hStep; subst hStep
+        exact ⟨(top ++ bot)[d]! :: top, by simp, by simp [StackState.push]⟩
   | opcode code =>
       unfold opDepthSafe at hSafe
       cases hAr : opcodeArity? code with
