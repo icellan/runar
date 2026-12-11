@@ -786,12 +786,10 @@ end
 
 /-! ## 6. Decidable Stateful Method Checker & End-to-End Gate (`compSimStatefulVerifiedB`) -/
 
-/-- Decidable check of the body structure & typing for a single-`check_preimage`
-stateful public method `m`. Returns the checked split, pre-blob ops, structured
-post-blob ops, and pre-blob abstract stack types on success. -/
-def checkStatefulMethod (p : ANFProgram) (m : ANFMethod) :
-    Option (StatefulBodySplit × List StackOp × List StackOp × List StackOp × List ValType) := do
-  let sp ← splitStatefulBody m.body
+/-- Body-checking core of `checkStatefulMethod`, parameterized on the already-parsed
+`StatefulBodySplit`. -/
+def checkStatefulMethodBody (p : ANFProgram) (m : ANFMethod) (sp : StatefulBodySplit) :
+    Option (List StackOp × List StackOp × List StackOp × List ValType) := do
   if m.name == "constructor" then none
   if !(distinctNamesS (m.params.map (·.name))) then none
   if !(distinctNamesS (p.properties.map (·.name))) then none
@@ -801,14 +799,18 @@ def checkStatefulMethod (p : ANFProgram) (m : ANFMethod) :
   let usesCode := methodUsesCodePart p.methods p.properties m
   let lu := Lower.computeLastUses m.body
   let topLocal := m.body.map (·.name)
+  let bodyConstInts := Lower.collectConstInts m.body
+  let bodyArrayElems := Lower.arrayElemsOf m.body
   let st0 : SCheckState :=
     { sm := statefulInitialMap m usesCode
       tags := statefulInitialTags m usesCode
       untouched := p.properties.map (·.name)
       γB := []
-      γProp := [] }
+      γProp := []
+      localBindings := topLocal }
   -- 1. Check `preBs` (bindings before `check_preimage`).
-  let st1 ← checkStatefulBindings p.properties Γ0 0 lu [] topLocal false st0 sp.preBs
+  let st1 ← checkStatefulBindings p.methods p.properties usesCode Γ0 Lower.defaultInlineBudget
+    0 lu [] bodyConstInts false bodyArrayElems st0 sp.preBs
   -- 2. Check the `[check_preimage, assert]` pair.
   let idxCP := sp.preBs.length
   let dPre ← st1.sm.depth? sp.preRef
@@ -837,7 +839,8 @@ def checkStatefulMethod (p : ANFProgram) (m : ANFMethod) :
           γB := (sp.bnAsCP, .tBool) :: (sp.bnCP, .tBool) :: st1.γB }
       -- 3. Check `postBs` (body between `assert(check_preimage)` and terminal `assert`).
       let idxPost := idxCP + 2
-      let st3 ← checkStatefulBindings p.properties Γ0 idxPost lu [] topLocal false st2 sp.postBs
+      let st3 ← checkStatefulBindings p.methods p.properties usesCode Γ0 Lower.defaultInlineBudget
+        idxPost lu [] bodyConstInts false bodyArrayElems st2 sp.postBs
       -- 4. Check terminal `assert sp.termRef`.
       let idxTerm := idxPost + sp.postBs.length
       let dTerm ← st3.sm.depth? sp.termRef
@@ -845,15 +848,13 @@ def checkStatefulMethod (p : ANFProgram) (m : ANFMethod) :
       | some .tBool =>
           if st3.tags[dTerm]? != some .bind then none
           -- 5. Compute structured pre-blob and post-blob ops.
-          let bodyConstInts := Lower.collectConstInts m.body
-          let bodyArrayElems := Lower.arrayElemsOf m.body
           let (preBsOps, _) := Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
-            0 lu [] topLocal bodyConstInts st0.sm sp.preBs [] false bodyArrayElems
+            0 lu [] st0.localBindings bodyConstInts st0.sm sp.preBs [] false bodyArrayElems
           let preBsS ← structureFlatIfs preBsOps
           let s0 : List StackOp := if usesCode then [] else [.opcode "OP_CODESEPARATOR"]
           let rawPreS := preBsS ++ s0 ++ s1
           let (postBsOps, _) := Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
-            idxPost lu [] topLocal bodyConstInts st2.sm sp.postBs [] false bodyArrayElems
+            idxPost lu [] st2.localBindings bodyConstInts st2.sm sp.postBs [] false bodyArrayElems
           let postBsS ← structureFlatIfs postBsOps
           let sAuthS : List StackOp :=
             if usesCode then emitCodePartAuthenticationStruct sm1 p.properties else []
@@ -861,66 +862,78 @@ def checkStatefulMethod (p : ANFProgram) (m : ANFMethod) :
           let nipOps := List.replicate (smTerm1.popN 1).length StackOp.nip
           let rawTailS := postBsS ++ loadTermOps ++ nipOps
           let initTypes := statefulInitialTypes Γ0 usesCode
-          some (sp, rawPreS, sAuthS, rawTailS, initTypes)
+          some (rawPreS, sAuthS, rawTailS, initTypes)
       | _ => none
   | _ => none
+
+/-- Decidable check of the body structure & typing for a single-`check_preimage`
+stateful public method `m`. Returns the checked split, pre-blob ops, structured
+post-blob ops, and pre-blob abstract stack types on success. -/
+def checkStatefulMethod (p : ANFProgram) (m : ANFMethod) :
+    Option (StatefulBodySplit × List StackOp × List StackOp × List StackOp × List ValType) :=
+  match splitStatefulBody m.body with
+  | none => none
+  | some sp =>
+      match checkStatefulMethodBody p m sp with
+      | none => none
+      | some (rawPreS, sAuthS, rawTailS, initTypes) =>
+          some (sp, rawPreS, sAuthS, rawTailS, initTypes)
+
+/-- Decidable full verification check for a single public stateful method `m`
+within `p`: body simulation (`checkStatefulMethod`), top-level `.rawBytes`
+`OP_PUSH_TX` split, abstract type preservation around `sAuthS`, 4-phase
+recursive peephole soundness (`peepholeIfTypesOK` or exact match), and
+byte-exact emit/parse/canonicalization preconditions. -/
+def checkStatefulMethodFull (p : ANFProgram) (m : ANFMethod) : Bool :=
+  match checkStatefulMethod p m with
+  | none => false
+  | some (sp, rawPreS, sAuthS, rawTailS, initTypes) =>
+      let blob := Lower.checkPreimageBindingBytesFor sp.flag sp.bv
+      let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
+      let finalOps := Pipeline.peepholeMethodOps loweredOps
+      match splitAtRawBytes finalOps with
+      | none => false
+      | some (peepPre, blob', peepPost) =>
+          if !(blob'.data == blob.data) then false
+          else
+            match structureFlatIfs peepPre, structureFlatIfs peepPost,
+                  checkStackTypesIf rawPreS (initTypes, []) with
+            | some peepPreS, some peepPostS, some (.tBytes :: midTail, []) =>
+                let midTypes := .tBytes :: midTail
+                let authPreservesMid : Bool :=
+                  match checkStackTypesIf sAuthS (midTypes, []) with
+                  | some (midTypes', []) => midTypes' == midTypes
+                  | _ => false
+                let prePeepOK :=
+                  stackOpsEqS peepPreS rawPreS ||
+                  (stackOpsEqS peepPreS (Pipeline.peepholeMethodOps rawPreS) &&
+                   peepholeIfTypesOK rawPreS initTypes)
+                let optAuth := Pipeline.peepholeMethodOps sAuthS
+                let optTail := Pipeline.peepholeMethodOps rawTailS
+                let authOK := peepholeIfTypesOK sAuthS midTypes
+                let tailOK := peepholeIfTypesOK rawTailS midTail
+                let postPeepOK :=
+                  stackOpsEqS peepPostS (sAuthS ++ [.opcode "OP_VERIFY"] ++ rawTailS) ||
+                  (stackOpsEqS peepPostS (sAuthS ++ [.opcode "OP_VERIFY"] ++ optTail) && tailOK) ||
+                  (stackOpsEqS peepPostS (optAuth ++ [.opcode "OP_VERIFY"] ++ rawTailS) && authOK) ||
+                  (stackOpsEqS peepPostS (optAuth ++ [.opcode "OP_VERIFY"] ++ optTail) && authOK && tailOK)
+                let preFold := foldPushRollPick peepPreS
+                let postFold := foldPushRollPick peepPostS
+                authPreservesMid && prePeepOK && postPeepOK &&
+                compEmittableOpsExt preFold &&
+                compEmittableOpsExt postFold &&
+                canonOpsExtRunEq preFold &&
+                checkCanonMethod postFold midTypes.length
+            | _, _, _ => false
 
 /-- **Decidable Wave 3a static verification gate for single-method stateful contracts.**
 
 Returns `true` when `p` is a well-formed single-public-method stateful contract
-passing `checkStatefulMethod`, whose split around the top-level `.rawBytes blob`
-OP_PUSH_TX marker satisfies:
-- abstract type preservation on `rawPreS` producing `.tBytes :: midTail` (empty altstack),
-- abstract type preservation on `sAuthS` returning `.tBytes :: midTail` (empty altstack),
-- 4-phase recursive peephole soundness (`peepholeIfTypesOK` or exact match) on
-  `rawPreS`, `sAuthS`, and `rawTailS` (separated by the single `OP_VERIFY` consuming
-  the checked preimage),
-- byte-exact emit/parse/canonicalization preconditions (`compEmittableOpsExt`,
-  `canonOpsExtRunEq`, `checkCanonMethod`). -/
+passing `checkStatefulMethodFull`. -/
 def compSimStatefulVerifiedB (p : ANFProgram) : Bool :=
   if !(WF.programIsWF p) then false else
   match p.methods.filter (·.isPublic) with
-  | [m] =>
-      match checkStatefulMethod p m with
-      | none => false
-      | some (sp, rawPreS, sAuthS, rawTailS, initTypes) =>
-          let blob := Lower.checkPreimageBindingBytesFor sp.flag sp.bv
-          let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
-          let finalOps := Pipeline.peepholeMethodOps loweredOps
-          match splitAtRawBytes finalOps with
-          | none => false
-          | some (peepPre, blob', peepPost) =>
-              if !(blob'.data == blob.data) then false
-              else
-                match structureFlatIfs peepPre, structureFlatIfs peepPost,
-                      checkStackTypesIf rawPreS (initTypes, []) with
-                | some peepPreS, some peepPostS, some (.tBytes :: midTail, []) =>
-                    let midTypes := .tBytes :: midTail
-                    let authPreservesMid : Bool :=
-                      match checkStackTypesIf sAuthS (midTypes, []) with
-                      | some (midTypes', []) => midTypes' == midTypes
-                      | _ => false
-                    let prePeepOK :=
-                      stackOpsEqS peepPreS rawPreS ||
-                      (stackOpsEqS peepPreS (Pipeline.peepholeMethodOps rawPreS) &&
-                       peepholeIfTypesOK rawPreS initTypes)
-                    let optAuth := Pipeline.peepholeMethodOps sAuthS
-                    let optTail := Pipeline.peepholeMethodOps rawTailS
-                    let authOK := peepholeIfTypesOK sAuthS midTypes
-                    let tailOK := peepholeIfTypesOK rawTailS midTail
-                    let postPeepOK :=
-                      stackOpsEqS peepPostS (sAuthS ++ [.opcode "OP_VERIFY"] ++ rawTailS) ||
-                      (stackOpsEqS peepPostS (sAuthS ++ [.opcode "OP_VERIFY"] ++ optTail) && tailOK) ||
-                      (stackOpsEqS peepPostS (optAuth ++ [.opcode "OP_VERIFY"] ++ rawTailS) && authOK) ||
-                      (stackOpsEqS peepPostS (optAuth ++ [.opcode "OP_VERIFY"] ++ optTail) && authOK && tailOK)
-                    let preFold := foldPushRollPick peepPreS
-                    let postFold := foldPushRollPick peepPostS
-                    authPreservesMid && prePeepOK && postPeepOK &&
-                    compEmittableOpsExt preFold &&
-                    compEmittableOpsExt postFold &&
-                    canonOpsExtRunEq preFold &&
-                    checkCanonMethod postFold midTypes.length
-                | _, _, _ => false
+  | [m] => checkStatefulMethodFull p m
   | _ => false
 
 /-! ## 7. Headline Wave 3a Theorem (`compileSafe_compSim_stateful_acceptAgrees`) -/
@@ -980,53 +993,82 @@ private theorem dropLast_append_singleton {α : Type} : ∀ (xs : List α) (x : 
       simp only [List.cons_append, List.dropLast]
       exact congrArg (a :: ·) (dropLast_append_singleton (b :: xs) x)
 
-/-- **Headline Wave 3a End-to-End Stateful Compiler Soundness Theorem.**
+/-- Every method passing `checkStatefulMethodFull` is non-constructor. -/
+theorem checkStatefulMethodFull_name_ne_constructor {p : ANFProgram} {m : ANFMethod}
+    (h : checkStatefulMethodFull p m = true) : m.name ≠ "constructor" := by
+  intro heq
+  unfold checkStatefulMethodFull at h
+  cases hM : checkStatefulMethod p m with
+  | none => simp [hM] at h
+  | some _ =>
+      unfold checkStatefulMethod at hM
+      cases hSp : splitStatefulBody m.body with
+      | none => simp [hSp] at hM
+      | some sp =>
+          simp only [hSp] at hM
+          unfold checkStatefulMethodBody at hM
+          simp [heq] at hM
 
-For ANY single-public-method stateful contract `p` accepted by the decidable
-static gate `compSimStatefulVerifiedB p = true`, given any `PushTxBindingSound`
-witness for its `OP_PUSH_TX` binding blob (`decoded`), whenever
-`Pipeline.compileSafe p = .ok bytes`, executing the parsed wire bytes via
-`Pipeline.Soundness.runParsedBytes` agrees with `ANF.Eval.evalBindingsPS` under
-consensus-faithful `acceptAgrees` on **every** symbolic well-typed entry state
-`(initialAnf, initialStack)` satisfying `StatefulEntryInv`.
+/-- The `StatefulBodySplit` returned by `checkStatefulMethod` always equals the
+split from `splitStatefulBody`. -/
+theorem checkStatefulMethod_split_eq {p : ANFProgram} {m : ANFMethod}
+    {sp sp' : StatefulBodySplit} {rawPreS sAuthS rawTailS : List StackOp} {initTypes : List ValType}
+    (hChk : checkStatefulMethod p m = some (sp', rawPreS, sAuthS, rawTailS, initTypes))
+    (hSplit : splitStatefulBody m.body = some sp) :
+    sp' = sp := by
+  unfold checkStatefulMethod at hChk
+  rw [hSplit] at hChk
+  cases hB : checkStatefulMethodBody p m sp with
+  | none => simp [hB] at hChk
+  | some q =>
+      rcases q with ⟨a, b, c, d⟩
+      simp only [hB, Option.some.injEq, Prod.mk.injEq] at hChk
+      exact hChk.1.symm
 
-Zero `sorry`, zero `native_decide`, zero new axioms. -/
-theorem compileSafe_compSim_stateful_acceptAgrees
+/-- Per-method stateful simulation theorem (factored for reuse by both single-method
+`compileSafe_compSim_stateful_acceptAgrees` and multi-method `StatefulDispatch`). -/
+theorem statefulMethod_core_acceptAgrees
     (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
-    (codePart bytes : ByteArray)
+    (codePart : ByteArray)
     (sp : StatefulBodySplit) (decoded : List StackOp)
     (initialAnf : ANF.Eval.State) (initialStack : StackState)
-    (hVer : compSimStatefulVerifiedB p = true)
-    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hVer : checkStatefulMethodFull p m = true)
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hComp : Pipeline.compileSafe p = .ok bytes)
     (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
+    let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
     acceptAgrees
       (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m)
         codePart p.methods initialAnf m.body)
-      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
-  -- 1. Unpack the decidable static gate `hVer`.
-  unfold compSimStatefulVerifiedB at hVer
-  cases hWF : WF.programIsWF p with
-  | false => simp [hWF] at hVer
-  | true =>
-      simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub] at hVer
-      cases hChkM : checkStatefulMethod p m with
-      | none => simp [hChkM] at hVer
-      | some quint =>
-          rcases quint with ⟨sp', rawPreS, sAuthS0, rawTailS0, initTypes⟩
-          simp only [hChkM] at hVer
-          -- Unpack `checkStatefulMethod p m = some (sp', rawPreS, sAuthS0, rawTailS0, initTypes)`.
-          unfold checkStatefulMethod at hChkM
-          simp only [Bind.bind, Option.bind, hSplit] at hChkM
-          cases hCtor : (m.name == "constructor") with
-          | true => simp [hCtor] at hChkM
-          | false =>
-              have hNameNe : m.name ≠ "constructor" := by
-                intro heq; rw [heq] at hCtor; cases hCtor
+      (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack) := by
+  -- 1. Unpack the decidable per-method gate `hVer`.
+  dsimp only
+  unfold checkStatefulMethodFull at hVer
+  cases hChkM0 : checkStatefulMethod p m with
+  | none => simp [hChkM0] at hVer
+  | some quint =>
+      rcases quint with ⟨sp', rawPreS, sAuthS0, rawTailS0, initTypes⟩
+      have hSpEq : sp' = sp := checkStatefulMethod_split_eq hChkM0 hSplit
+      subst sp'
+      simp only [hChkM0] at hVer
+      have hChkM : checkStatefulMethodBody p m sp = some (rawPreS, sAuthS0, rawTailS0, initTypes) := by
+        unfold checkStatefulMethod at hChkM0
+        rw [hSplit] at hChkM0
+        cases hB : checkStatefulMethodBody p m sp with
+        | none => simp [hB] at hChkM0
+        | some q =>
+            rcases q with ⟨a, b, c, d⟩
+            simp only [hB, Option.some.injEq, Prod.mk.injEq] at hChkM0
+            obtain ⟨_, rfl, rfl, rfl, rfl⟩ := hChkM0
+            rfl
+      -- Unpack `checkStatefulMethodBody p m sp = some (rawPreS, sAuthS0, rawTailS0, initTypes)`.
+      unfold checkStatefulMethodBody at hChkM
+      simp only [Bind.bind, Option.bind] at hChkM
+      cases hCtor : (m.name == "constructor") with
+      | true => simp [hCtor] at hChkM
+      | false =>
               simp only [hCtor, Bool.false_eq_true, ↓reduceIte] at hChkM
               cases hDistP : distinctNamesS (m.params.map (·.name)) with
               | false => simp [hDistP] at hChkM
@@ -1049,16 +1091,19 @@ theorem compileSafe_compSim_stateful_acceptAgrees
                               let usesCode := methodUsesCodePart p.methods p.properties m
                               let lu := Lower.computeLastUses m.body
                               let topLocal := m.body.map (·.name)
+                              let bodyConstInts := Lower.collectConstInts m.body
+                              let bodyArrayElems := Lower.arrayElemsOf m.body
                               let st0 : SCheckState :=
                                 { sm := statefulInitialMap m usesCode
                                   tags := statefulInitialTags m usesCode
                                   untouched := p.properties.map (·.name)
                                   γB := []
-                                  γProp := [] }
-                              cases hPreChk : checkStatefulBindings p.properties Γ0 0 lu [] topLocal false st0 sp.preBs with
-                              | none => simp [usesCode, lu, topLocal, st0, hPreChk] at hChkM
+                                  γProp := []
+                                  localBindings := topLocal }
+                              cases hPreChk : checkStatefulBindings p.methods p.properties usesCode Γ0 Lower.defaultInlineBudget 0 lu [] bodyConstInts false bodyArrayElems st0 sp.preBs with
+                              | none => simp [usesCode, lu, topLocal, bodyConstInts, bodyArrayElems, st0, hPreChk] at hChkM
                               | some st1 =>
-                                  simp only [usesCode, lu, topLocal, st0, hPreChk] at hChkM
+                                  simp only [usesCode, lu, topLocal, bodyConstInts, bodyArrayElems, st0, hPreChk] at hChkM
                                   let idxCP := sp.preBs.length
                                   cases hDPre : st1.sm.depth? sp.preRef with
                                   | none => simp [hDPre] at hChkM
@@ -1118,15 +1163,15 @@ theorem compileSafe_compSim_stateful_acceptAgrees
                                                                   tags := t2
                                                                   γB := (sp.bnAsCP, .tBool) :: (sp.bnCP, .tBool) :: st1.γB }
                                                               let idxPost := idxCP + 2
-                                                              cases hPostChk : checkStatefulBindings p.properties Γ0 idxPost lu [] topLocal false st2 sp.postBs with
+                                                              cases hPostChk : checkStatefulBindings p.methods p.properties usesCode Γ0 Lower.defaultInlineBudget idxPost lu [] bodyConstInts false bodyArrayElems st2 sp.postBs with
                                                               | none =>
                                                                   have hPostChk' := hPostChk
-                                                                  dsimp only [usesCode, lu, topLocal, idxCP, cPre, sm1, t1, sm2, t2, st2, idxPost] at hPostChk'
+                                                                  dsimp only [usesCode, lu, topLocal, bodyConstInts, bodyArrayElems, idxCP, cPre, sm1, t1, sm2, t2, st2, idxPost] at hPostChk'
                                                                   simp only [List.drop_one] at hPostChk'
                                                                   simp [hPostChk'] at hChkM
                                                               | some st3 =>
                                                                   have hPostChk' := hPostChk
-                                                                  dsimp only [usesCode, lu, topLocal, idxCP, cPre, sm1, t1, sm2, t2, st2, idxPost] at hPostChk'
+                                                                  dsimp only [usesCode, lu, topLocal, bodyConstInts, bodyArrayElems, idxCP, cPre, sm1, t1, sm2, t2, st2, idxPost] at hPostChk'
                                                                   simp only [List.drop_one] at hPostChk' hChkM
                                                                   simp only [hPostChk'] at hChkM
                                                                   let idxTerm := idxPost + sp.postBs.length
@@ -1147,12 +1192,10 @@ theorem compileSafe_compSim_stateful_acceptAgrees
                                                                                   have hTagTerm : st3.tags[dTerm]? = some .bind := by
                                                                                     simp [bne] at hTagTermB; exact hTagTermB
                                                                                   simp only [hTagTermB, Bool.false_eq_true, ↓reduceIte] at hChkM
-                                                                                  let bodyConstInts := Lower.collectConstInts m.body
-                                                                                  let bodyArrayElems := Lower.arrayElemsOf m.body
                                                                                   let preBsOps := (Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
-                                                                                    0 lu [] topLocal bodyConstInts st0.sm sp.preBs [] false bodyArrayElems).1
+                                                                                    0 lu [] st0.localBindings bodyConstInts st0.sm sp.preBs [] false bodyArrayElems).1
                                                                                   let postBsOps := (Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
-                                                                                    idxPost lu [] topLocal bodyConstInts st2.sm sp.postBs [] false bodyArrayElems).1
+                                                                                    idxPost lu [] st2.localBindings bodyConstInts st2.sm sp.postBs [] false bodyArrayElems).1
                                                                                   cases hPreS : structureFlatIfs preBsOps with
                                                                                   | none =>
                                                                                       have hPreS' := hPreS; dsimp only [usesCode, lu, topLocal, st0, bodyConstInts, bodyArrayElems, preBsOps] at hPreS'
@@ -1167,8 +1210,8 @@ theorem compileSafe_compSim_stateful_acceptAgrees
                                                                                       | some postBsS =>
                                                                                           have hPostS' := hPostS; dsimp only [usesCode, lu, topLocal, idxCP, cPre, sm1, sm2, st2, idxPost, bodyConstInts, bodyArrayElems, postBsOps] at hPostS'
                                                                                           simp only [hPostS', Option.some.injEq, Prod.mk.injEq] at hChkM
-                                                                                          obtain ⟨hSpEq, hRawPreEq, hSAuthEq, hRawTailEq, hInitTyEq⟩ := hChkM
-                                                                                          subst hSpEq; subst hRawPreEq; subst hSAuthEq; subst hRawTailEq; subst hInitTyEq
+                                                                                          obtain ⟨hRawPreEq, hSAuthEq, hRawTailEq, hInitTyEq⟩ := hChkM
+                                                                                          subst hRawPreEq; subst hSAuthEq; subst hRawTailEq; subst hInitTyEq
                                                                                           -- Unpack emit/peephole checks from `hVer`.
                                                                                           let blob := Lower.checkPreimageBindingBytesFor sp.flag sp.bv
                                                                                           let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
@@ -1218,17 +1261,7 @@ theorem compileSafe_compSim_stateful_acceptAgrees
                                                                                                                           simp only [List.append_assoc, List.singleton_append, hSPeepPre, hSPeepPost, hMidChk'',
                                                                                                                             Bool.and_eq_true, Bool.or_eq_true] at hVer
                                                                                                                           obtain ⟨⟨⟨⟨⟨⟨hAuthMidB, hPrePeep⟩, hPostPeep⟩, hEmitPre⟩, hEmitPost⟩, hFixPre⟩, hCanonPost⟩ := hVer
-                                                                                                                          -- 2. Extract emitted bytes and single-public-method shape.
-                                                                                                                          have hBytesEq : bytes = Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) := by
-                                                                                                                            unfold Pipeline.compileSafe at hComp
-                                                                                                                            cases hVal : Pipeline.validateStackProgram (Pipeline.peepholeProgram (Lower.lower p)) with
-                                                                                                                            | error e => simp [hVal, Bind.bind, Except.bind] at hComp
-                                                                                                                            | ok _ => simp [hVal, Bind.bind, Except.bind] at hComp; exact hComp.symm
-                                                                                                                          have ⟨hPubShape, _⟩ :=
-                                                                                                                            Pipeline.Soundness.peepholeProgram_single_public_shape p m hPub hNameNe
-                                                                                                                          have hEmitSingle : bytes = Emit.emitOpsFast finalOps := by
-                                                                                                                            rw [hBytesEq]; unfold Emit.emitFast; rw [hPubShape]; rfl
-                                                                                                                          -- 3. Establish `StackMatchesTypes` at entry and `SStateInv` at entry.
+                                                                                                                          -- 2. Establish `StackMatchesTypes` at entry and `SStateInv` at entry.
                                                                                                                           have hMatch0 := stackMatchesTypes_of_statefulEntry hΓ0 hDistP hEntry
                                                                                                                           have hAltMatch0 : StackAltMatch initialStack (statefulInitialTypes Γ0 usesCode, []) :=
                                                                                                                             ⟨hMatch0, by simp [hEntry.altEmpty, StackMatchesTypes]⟩
@@ -1328,9 +1361,8 @@ theorem compileSafe_compSim_stateful_acceptAgrees
                                                                                                                                     simp [StackAltMatch, StackMatchesTypes, hStk1, valMatchesType] at hMid
                                                                                                                           -- 6. Emit / Parse / Eval bridge across `.rawBytes blob`.
                                                                                                                           have hParseAcc :
-                                                                                                                              scriptAccepts (Pipeline.Soundness.runParsedBytes bytes initialStack) =
+                                                                                                                              scriptAccepts (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack) =
                                                                                                                               scriptAccepts (runOps (peepPreS ++ decoded ++ peepPostS) initialStack) := by
-                                                                                                                            rw [hEmitSingle]
                                                                                                                             have hE := scriptAccepts_parseScript_emitOpsFast_splitRawPushTx
                                                                                                                               finalOps peepPre peepPost peepPreS peepPostS decoded blob
                                                                                                                               (.tBytes :: midTail).length hSplitRaw hSPeepPre hSPeepPost
@@ -1373,7 +1405,7 @@ theorem compileSafe_compSim_stateful_acceptAgrees
                                                                                                                           -- Phase A: `preBs`.
                                                                                                                           have ⟨_, preBsS', hPreS', hSimPre⟩ :=
                                                                                                                             sim_statefulBindings p.methods p.properties usesCode codePart Γ0
-                                                                                                                              hNodupProps Lower.defaultInlineBudget 0 lu [] topLocal bodyConstInts
+                                                                                                                              hNodupProps Lower.defaultInlineBudget 0 lu [] bodyConstInts
                                                                                                                               false bodyArrayElems st0 st1 initialAnf initialStack sp.preBs hInv0 hPreChk
                                                                                                                           have hPreSEq : preBsS' = preBsS := by
                                                                                                                             have hEq : some preBsS' = some preBsS := hPreS'.symm.trans hPreS
@@ -1422,7 +1454,7 @@ theorem compileSafe_compSim_stateful_acceptAgrees
                                                                                                                               -- Phase C: `postBs`.
                                                                                                                               have ⟨_, postBsS', hPostS', hSimPost⟩ :=
                                                                                                                                 sim_statefulBindings p.methods p.properties usesCode codePart Γ0
-                                                                                                                                  hNodupProps Lower.defaultInlineBudget idxPost lu [] topLocal bodyConstInts
+                                                                                                                                  hNodupProps Lower.defaultInlineBudget idxPost lu [] bodyConstInts
                                                                                                                                   false bodyArrayElems st2 st3 anf2 stk2 sp.postBs hInv2 hPostChk
                                                                                                                               have hPostSEq : postBsS' = postBsS := by
                                                                                                                                 have hEq : some postBsS' = some postBsS := hPostS'.symm.trans hPostS
@@ -1463,6 +1495,54 @@ theorem compileSafe_compSim_stateful_acceptAgrees
                                                                                                                             · dsimp only [s0, s1, sAuthS, sm1]
                                                                                                                               rw [hErrA2, hErrS2]; simp [scriptAccepts, Bind.bind, Except.bind, Except.toOption]
                                                                                                                           · rw [hErrA1, hErrS1]; simp [scriptAccepts, Bind.bind, Except.bind, Except.toOption]
+
+/-- **Headline Wave 3a End-to-End Stateful Compiler Soundness Theorem.**
+
+For ANY single-public-method stateful contract `p` accepted by the decidable
+static gate `compSimStatefulVerifiedB p = true`, given any `PushTxBindingSound`
+witness for its `OP_PUSH_TX` binding blob (`decoded`), whenever
+`Pipeline.compileSafe p = .ok bytes`, executing the parsed wire bytes via
+`Pipeline.Soundness.runParsedBytes` agrees with `ANF.Eval.evalBindingsPS` under
+consensus-faithful `acceptAgrees` on **every** symbolic well-typed entry state
+`(initialAnf, initialStack)` satisfying `StatefulEntryInv`.
+
+Zero `sorry`, zero `native_decide`, zero new axioms. -/
+theorem compileSafe_compSim_stateful_acceptAgrees
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart bytes : ByteArray)
+    (sp : StatefulBodySplit) (decoded : List StackOp)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hVer : compSimStatefulVerifiedB p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe p = .ok bytes)
+    (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m)
+        codePart p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  unfold compSimStatefulVerifiedB at hVer
+  cases hWF : WF.programIsWF p with
+  | false => simp [hWF] at hVer
+  | true =>
+      simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub] at hVer
+      have hNameNe := checkStatefulMethodFull_name_ne_constructor hVer
+      have hBytesEq : bytes = Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) := by
+        unfold Pipeline.compileSafe at hComp
+        cases hVal : Pipeline.validateStackProgram (Pipeline.peepholeProgram (Lower.lower p)) with
+        | error e => simp [hVal, Bind.bind, Except.bind] at hComp
+        | ok _ => simp [hVal, Bind.bind, Except.bind] at hComp; exact hComp.symm
+      have ⟨hPubShape, _⟩ :=
+        Pipeline.Soundness.peepholeProgram_single_public_shape p m hPub hNameNe
+      have hEmitSingle :
+          bytes = Emit.emitOpsFast (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops) := by
+        rw [hBytesEq]; unfold Emit.emitFast; rw [hPubShape]; rfl
+      rw [hEmitSingle]
+      exact statefulMethod_core_acceptAgrees p m Γ0 codePart sp decoded initialAnf initialStack
+        hVer hSplit hΓ0 hPushTx hEntry
 
 end CompSim
 end RunarVerification.Stack

@@ -253,6 +253,7 @@ def checkFixture (irJson : String) : Outcome :=
                 CompSim.compSimStraightLineVerifiedB q
                 || CompSim.compSimCFVerifiedB q
                 || CompSim.compSimWotsTailVerifiedB q
+                || CompSim.compSimStatefulLowSVerifiedB q
                 || CompSim.compSimStatefulVerifiedB q
               let pDeployed := CompSim.bindCanonicalCtorProps p
               if isDirect p
@@ -291,12 +292,16 @@ def checkFixture (irJson : String) : Outcome :=
                     -- because every binding is a structural-ref load.
                     Outcome.verified
           | anfM :: _ :: _ =>
-              -- Wave 2a direct multi-method dispatch VERIFIED tier
-              -- (`CompSim.compileSafe_compSim_dispatch_acceptAgrees` +
-              -- `CompSim.compileSafe_compSim_dispatch_invalid_selector_rejects`).
+              -- Wave 2a + Wave 3b direct multi-method dispatch VERIFIED tier
+              -- (`CompSim.compileSafe_compSim_dispatch_acceptAgrees`,
+              -- `CompSim.compileSafe_compSim_statefulDispatch_acceptAgrees_lowS`,
+              -- and their unconditional invalid-selector rejection theorems).
+              let isDirectDispatch (q : ANFProgram) : Bool :=
+                CompSim.compSimDispatchVerifiedB q
+                || CompSim.compSimStatefulDispatchVerifiedB q
               let pDeployed := CompSim.bindCanonicalCtorProps p
-              if CompSim.compSimDispatchVerifiedB p
-                 || (CompSim.compSimDispatchVerifiedB pDeployed && (compileSafe pDeployed).isOk) then
+              if isDirectDispatch p
+                 || (isDirectDispatch pDeployed && (compileSafe pDeployed).isOk) then
                 Outcome.verified
               else
                 classifyByFamily p anfM
@@ -398,14 +403,14 @@ def main : IO Unit := do
   IO.println "theorems (`CompSim.compileSafe_compSim_straightLine_acceptAgrees`,"
   IO.println "`CompSim.compileSafe_compSim_cf_acceptAgrees`,"
   IO.println "`CompSim.compileSafe_compSim_dispatch_acceptAgrees`,"
-  IO.println "`CompSim.compileSafe_compSim_wotsTail_acceptAgrees`, or"
-  IO.println "`CompSim.compileSafe_compSim_stateful_acceptAgrees` — zero"
-  IO.println "codegen axioms, zero `native_decide`, zero `sorry`,"
-  IO.println "`#audit_axioms`-gated; note that the Wave 3a stateful theorem is"
-  IO.println "explicitly parameterized over `PushTxBindingSound` for the"
-  IO.println "422-byte OP_PUSH_TX blob, to be discharged in Wave 3b) or the"
-  IO.println "legacy structural-ref theorem"
-  IO.println "(`compileSafe_single_public_observational_correct_unconditional_ref`)."
+  IO.println "`CompSim.compileSafe_compSim_wotsTail_acceptAgrees`,"
+  IO.println "`CompSim.compileSafe_compSim_stateful_acceptAgrees_lowS`, or"
+  IO.println "`CompSim.compileSafe_compSim_statefulDispatch_acceptAgrees_lowS`"
+  IO.println "— zero codegen axioms, zero `native_decide`, zero `sorry`,"
+  IO.println "`#audit_axioms`-gated, with the 422-byte low-S `OP_PUSH_TX`"
+  IO.println "binding blob verified directly by `PushTxProof.pushTxBindingSound_lowS`"
+  IO.println "under `PushTxOracleConsistent` alone) or the legacy structural-ref"
+  IO.println "theorem (`compileSafe_single_public_observational_correct_unconditional_ref`)."
   IO.println ""
   IO.println "VERIFIED-modulo-<family>-codegen-axioms fixtures are sound"
   IO.println "conditional on the corresponding per-family sub-omnibus axiom"

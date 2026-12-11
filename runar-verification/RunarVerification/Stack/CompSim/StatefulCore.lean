@@ -1585,5 +1585,316 @@ theorem runOps_computeStateOutputTail
       simp [script, runOps, stepNonIf, runOpcode, applySwap, liftBytesBin, popN,
         StackState.push, StackState.pop?, ByteArray.append_assoc]
 
+/-! ## 8. `pushDataDecodeOpsStruct` ↔ `decodePushDataChecked` -/
+
+/-- Structured `.ifOp` form of `Lower.pushDataDecodeOps`. -/
+def pushDataDecodeOpsStruct : List StackOp :=
+  let opc (s : String) : StackOp := .opcode s
+  let push (n : Int) : StackOp := .push (.bigint n)
+  let unsignedBin2Num : List StackOp :=
+    [.push (.bytes (ByteArray.mk #[0x00])), opc "OP_CAT", opc "OP_BIN2NUM"]
+  [push 1, opc "OP_SPLIT", .swap] ++ unsignedBin2Num ++
+  [.dup, push 76, opc "OP_LESSTHAN",
+   .ifOp [opc "OP_SPLIT"]
+     (some ([.dup, push 76, opc "OP_NUMEQUAL",
+             .ifOp [.drop, push 1]
+               (some [.dup, push 77, opc "OP_NUMEQUAL",
+                      .ifOp [.drop, push 2]
+                        (some [push 78, opc "OP_NUMEQUALVERIFY", push 4])])] ++
+            [opc "OP_SPLIT", .swap] ++ unsignedBin2Num ++ [opc "OP_SPLIT"]))]
+
+theorem structureFlatIfs_pushDataDecodeOps :
+    structureFlatIfs Lower.pushDataDecodeOps = some pushDataDecodeOpsStruct := by
+  simp [structureFlatIfs, Lower.pushDataDecodeOps, pushDataDecodeOpsStruct,
+    stackOpsNodeCount, structureFlatIfsAux]
+
+/-- Appending a trailing `0x00` byte guarantees a non-negative `decodeMinimalLE`. -/
+theorem decodeMinimalLE_append_zero_nonneg (bs : ByteArray) :
+    0 ≤ decodeMinimalLE (bs ++ ByteArray.mk #[0x00]) := by
+  unfold decodeMinimalLE
+  rw [RunarVerification.Crypto.WotsPlusSpec.toList_append]
+  have hZ : (ByteArray.mk #[0x00]).toList = [0x00] := by
+    rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]
+  rw [hZ]
+  dsimp only
+  rw [List.reverse_append, List.reverse_singleton, List.singleton_append]
+  have hSign : ((0x00 : UInt8) &&& 0x80) = 0 := by decide
+  simp [hSign]
+
+/-- Exact stack execution of `pushDataDecodeOpsStruct` on top byte-string `bs`,
+matching `ANF.Eval.decodePushDataChecked`. -/
+theorem runOps_pushDataDecodeOpsStruct (bs : ByteArray) (rest : List Value) (s : StackState)
+    (hStk : s.stack = .vBytes bs :: rest) :
+    match decodePushDataChecked bs with
+    | .ok (data, rem) =>
+        runOps pushDataDecodeOpsStruct s = .ok { s with stack := .vBytes rem :: .vBytes data :: rest }
+    | .error _ =>
+        ∃ e, runOps pushDataDecodeOpsStruct s = .error e := by
+  cases s with | mk st alt out pr pre =>
+  simp only at hStk; subst hStk
+  let s0 : StackState := { stack := .vBytes bs :: rest, altstack := alt, outputs := out, props := pr, preimage := pre }
+  change match decodePushDataChecked bs with
+    | .ok (data, rem) =>
+        runOps pushDataDecodeOpsStruct s0 = .ok { s0 with stack := .vBytes rem :: .vBytes data :: rest }
+    | .error _ =>
+        ∃ e, runOps pushDataDecodeOpsStruct s0 = .error e
+  unfold pushDataDecodeOpsStruct decodePushDataChecked
+  by_cases hSz : bs.size < 1
+  · simp only [hSz, ↓reduceIte]
+    have hE : runOps ([.push (.bigint 1), .opcode "OP_SPLIT", .swap,
+        .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+        .dup, .push (.bigint 76), .opcode "OP_LESSTHAN"]) s0 =
+        .error (.unsupported "OP_SPLIT: index past end") := by
+      simp [s0, runOps, stepNonIf, runOpcode, popN, StackState.push, StackState.pop?,
+        asNonNegativeNatNum?, asNum?, asInt?, hSz]
+    exact ⟨_, by
+      change runOps (([.push (.bigint 1), .opcode "OP_SPLIT", .swap,
+          .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+          .dup, .push (.bigint 76), .opcode "OP_LESSTHAN"]) ++ [_]) s0 = _
+      rw [runOps_append, hE]⟩
+  · simp only [hSz, ↓reduceIte]
+    have hHbNN : ¬ (decodeMinimalLE (bs.extract 0 1 ++ ByteArray.mk #[0x00]) < 0) := by
+      have := decodeMinimalLE_append_zero_nonneg (bs.extract 0 1); omega
+    generalize hHbEq : decodeMinimalLE (bs.extract 0 1 ++ ByteArray.mk #[0x00]) = hb at hHbNN ⊢
+    generalize hTlEq : bs.extract 1 bs.size = tl
+    have hHead : runOps [.push (.bigint 1), .opcode "OP_SPLIT", .swap,
+        .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+        .dup, .push (.bigint 76), .opcode "OP_LESSTHAN"] s0 =
+        .ok { s0 with stack := .vBool (decide (hb < 76)) :: .vBigint hb :: .vBytes tl :: rest } := by
+      simp [s0, ← hHbEq, ← hTlEq, runOps, stepNonIf, runOpcode, applySwap, applyDup, liftBytesBin,
+        liftIntBinNum, popN, StackState.push, StackState.pop?, asBytesNum?, asBytes?,
+        asNonNegativeNatNum?, asNum?, asInt?, hSz]
+    have hSplitTop :
+        ([.push (.bigint 1), .opcode "OP_SPLIT", .swap] ++
+         [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"] ++
+         [.dup, .push (.bigint 76), .opcode "OP_LESSTHAN",
+          .ifOp [.opcode "OP_SPLIT"]
+            (some ([.dup, .push (.bigint 76), .opcode "OP_NUMEQUAL",
+                    .ifOp [.drop, .push (.bigint 1)]
+                      (some [.dup, .push (.bigint 77), .opcode "OP_NUMEQUAL",
+                             .ifOp [.drop, .push (.bigint 2)]
+                               (some [.push (.bigint 78), .opcode "OP_NUMEQUALVERIFY", .push (.bigint 4)])])] ++
+                   [.opcode "OP_SPLIT", .swap] ++
+                   [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"] ++
+                   [.opcode "OP_SPLIT"]))] : List StackOp) =
+        [.push (.bigint 1), .opcode "OP_SPLIT", .swap,
+         .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+         .dup, .push (.bigint 76), .opcode "OP_LESSTHAN"] ++
+        [.ifOp [.opcode "OP_SPLIT"]
+          (some ([.dup, .push (.bigint 76), .opcode "OP_NUMEQUAL",
+                  .ifOp [.drop, .push (.bigint 1)]
+                    (some [.dup, .push (.bigint 77), .opcode "OP_NUMEQUAL",
+                           .ifOp [.drop, .push (.bigint 2)]
+                             (some [.push (.bigint 78), .opcode "OP_NUMEQUALVERIFY", .push (.bigint 4)])])] ++
+                 [.opcode "OP_SPLIT", .swap,
+                  .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+                  .opcode "OP_SPLIT"]))] := rfl
+    by_cases hLt76 : hb < 76
+    · rw [if_pos hLt76]
+      by_cases hLenLt : tl.size < hb.toNat
+      · rw [if_pos hLenLt]
+        refine ⟨.unsupported "OP_SPLIT: index past end", ?_⟩
+        rw [hSplitTop, runOps_append, hHead]; dsimp only
+        rw [show decide (hb < 76) = true from decide_eq_true hLt76]
+        rw [runOps_ifOp_true _ _ _ _ rfl]
+        simp [s0, runOps, stepNonIf, runOpcode, popN, StackState.pop?,
+          asBytesNum?, asBytes?, asNonNegativeNatNum?, asNum?, asInt?, hHbNN, hLenLt]
+      · rw [if_neg hLenLt]
+        rw [hSplitTop, runOps_append, hHead]; dsimp only
+        rw [show decide (hb < 76) = true from decide_eq_true hLt76]
+        rw [runOps_ifOp_true _ _ _ _ rfl]
+        simp [s0, runOps, stepNonIf, runOpcode, popN, StackState.push, StackState.pop?,
+          asBytesNum?, asBytes?, asNonNegativeNatNum?, asNum?, asInt?, hHbNN, hLenLt]
+    · rw [if_neg hLt76]
+      have hWidthTail : ∀ (w : Nat),
+          match (if tl.size < w then .error (.unsupported "OP_SPLIT out of bounds")
+                 else
+                   let lenBytes := tl.extract 0 w
+                   let afterLen := tl.extract w tl.size
+                   let len := (decodeMinimalLE (lenBytes ++ ByteArray.mk #[0x00])).toNat
+                   if afterLen.size < len then .error (.unsupported "OP_SPLIT out of bounds")
+                   else .ok (afterLen.extract 0 len, afterLen.extract len afterLen.size) : EvalResult (ByteArray × ByteArray)) with
+          | .ok (data, rem) =>
+              runOps [.opcode "OP_SPLIT", .swap,
+                .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+                .opcode "OP_SPLIT"]
+                { s0 with stack := .vBigint (w : Int) :: .vBytes tl :: rest } =
+                .ok { s0 with stack := .vBytes rem :: .vBytes data :: rest }
+          | .error _ =>
+              ∃ e, runOps [.opcode "OP_SPLIT", .swap,
+                .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+                .opcode "OP_SPLIT"]
+                { s0 with stack := .vBigint (w : Int) :: .vBytes tl :: rest } = .error e := by
+        intro w
+        have hWNN : ¬((w : Int) < 0) := by omega
+        have hWTN : (w : Int).toNat = w := rfl
+        by_cases hWl : tl.size < w
+        · simp only [hWl, ↓reduceIte]
+          exact ⟨.unsupported "OP_SPLIT: index past end", by
+            simp [s0, runOps, stepNonIf, runOpcode, popN, StackState.pop?,
+              asNonNegativeNatNum?, asNum?, asInt?, hWNN, hWTN, hWl]⟩
+        · simp only [hWl, ↓reduceIte]
+          have hLenNN : ¬ (decodeMinimalLE (tl.extract 0 w ++ ByteArray.mk #[0x00]) < 0) := by
+            have := decodeMinimalLE_append_zero_nonneg (tl.extract 0 w); omega
+          generalize hLenEq : decodeMinimalLE (tl.extract 0 w ++ ByteArray.mk #[0x00]) = lenI at hLenNN ⊢
+          generalize hALEq : tl.extract w tl.size = afterLen
+          have hStep1 :
+              runOps [.opcode "OP_SPLIT", .swap,
+                .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"]
+                { s0 with stack := .vBigint (w : Int) :: .vBytes tl :: rest } =
+              .ok { s0 with stack := .vBigint lenI :: .vBytes afterLen :: rest } := by
+            simp [s0, ← hLenEq, ← hALEq, runOps, stepNonIf, runOpcode, applySwap,
+              liftBytesBin, popN, StackState.push, StackState.pop?, asBytesNum?, asBytes?,
+              asNonNegativeNatNum?, asNum?, asInt?, hWNN, hWTN, hWl]
+          by_cases hAL : afterLen.size < lenI.toNat
+          · rw [if_pos hAL]
+            refine ⟨.unsupported "OP_SPLIT: index past end", ?_⟩
+            rw [show ([.opcode "OP_SPLIT", .swap,
+                .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+                .opcode "OP_SPLIT"] : List StackOp) =
+                [.opcode "OP_SPLIT", .swap,
+                 .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"] ++
+                [.opcode "OP_SPLIT"] from rfl,
+              runOps_append, hStep1]; dsimp only
+            simp [s0, runOps, stepNonIf, runOpcode, popN, StackState.pop?,
+              asNonNegativeNatNum?, asNum?, asInt?, hLenNN, hAL]
+          · rw [if_neg hAL]
+            rw [show ([.opcode "OP_SPLIT", .swap,
+                .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM",
+                .opcode "OP_SPLIT"] : List StackOp) =
+                [.opcode "OP_SPLIT", .swap,
+                 .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"] ++
+                [.opcode "OP_SPLIT"] from rfl,
+              runOps_append, hStep1]; dsimp only
+            simp [s0, runOps, stepNonIf, runOpcode, popN, StackState.push, StackState.pop?,
+              asNonNegativeNatNum?, asNum?, asInt?, hLenNN, hAL]
+      have hElsePrefix :
+          runOps [.dup, .push (.bigint 76), .opcode "OP_NUMEQUAL",
+                  .ifOp [.drop, .push (.bigint 1)]
+                    (some [.dup, .push (.bigint 77), .opcode "OP_NUMEQUAL",
+                           .ifOp [.drop, .push (.bigint 2)]
+                             (some [.push (.bigint 78), .opcode "OP_NUMEQUALVERIFY", .push (.bigint 4)])])]
+            { s0 with stack := .vBigint hb :: .vBytes tl :: rest } =
+          if hb = 76 then .ok { s0 with stack := .vBigint (1 : Int) :: .vBytes tl :: rest }
+          else if hb = 77 then .ok { s0 with stack := .vBigint (2 : Int) :: .vBytes tl :: rest }
+          else if hb = 78 then .ok { s0 with stack := .vBigint (4 : Int) :: .vBytes tl :: rest }
+          else .error .assertFailed := by
+        have h1 : runOps [.dup, .push (.bigint 76), .opcode "OP_NUMEQUAL"]
+            { s0 with stack := .vBigint hb :: .vBytes tl :: rest } =
+            .ok { s0 with stack := .vBool (decide (hb = 76)) :: .vBigint hb :: .vBytes tl :: rest } := by
+          simp [s0, runOps, stepNonIf, runOpcode, applyDup, liftIntBinNum, popN,
+            StackState.push, StackState.pop?, asNum?, asInt?]
+        rw [show ([.dup, .push (.bigint 76), .opcode "OP_NUMEQUAL", _] : List StackOp) =
+            [.dup, .push (.bigint 76), .opcode "OP_NUMEQUAL"] ++ [_] from rfl,
+          runOps_append, h1]; dsimp only
+        by_cases h76 : hb = 76
+        · simp only [h76, decide_true, ↓reduceIte]
+          rw [runOps_ifOp_true _ _ _ _ rfl]
+          simp [s0, runOps, stepNonIf, applyDrop, StackState.push]
+        · simp only [h76, decide_false, ↓reduceIte]
+          rw [runOps_ifOp_false _ _ _ _ rfl]
+          have h2 : runOps [.dup, .push (.bigint 77), .opcode "OP_NUMEQUAL"]
+              { s0 with stack := .vBigint hb :: .vBytes tl :: rest } =
+              .ok { s0 with stack := .vBool (decide (hb = 77)) :: .vBigint hb :: .vBytes tl :: rest } := by
+            simp [s0, runOps, stepNonIf, runOpcode, applyDup, liftIntBinNum, popN,
+              StackState.push, StackState.pop?, asNum?, asInt?]
+          rw [show ([.dup, .push (.bigint 77), .opcode "OP_NUMEQUAL", _] : List StackOp) =
+              [.dup, .push (.bigint 77), .opcode "OP_NUMEQUAL"] ++ [_] from rfl,
+            runOps_append, h2]; dsimp only
+          by_cases h77 : hb = 77
+          · simp only [h77, decide_true, ↓reduceIte]
+            rw [runOps_ifOp_true _ _ _ _ rfl]
+            simp [s0, runOps, stepNonIf, applyDrop, StackState.push]
+          · simp only [h77, decide_false, ↓reduceIte]
+            rw [runOps_ifOp_false _ _ _ _ rfl]
+            by_cases h78 : hb = 78
+            · simp [s0, h78, runOps, stepNonIf, runOpcode, popN, StackState.push, StackState.pop?,
+                asNum?, asInt?]
+            · simp [s0, h78, runOps, stepNonIf, runOpcode, popN, StackState.push, StackState.pop?,
+                asNum?, asInt?]
+      by_cases h76 : hb = 76
+      · simp only [h76, beq_self_eq_true, ↓reduceIte]
+        have hW := hWidthTail 1
+        cases hRes : (if tl.size < 1 then .error (.unsupported "OP_SPLIT out of bounds")
+            else
+              let lenBytes := tl.extract 0 1
+              let afterLen := tl.extract 1 tl.size
+              let len := (decodeMinimalLE (lenBytes ++ ByteArray.mk #[0x00])).toNat
+              if afterLen.size < len then .error (.unsupported "OP_SPLIT out of bounds")
+              else .ok (afterLen.extract 0 len, afterLen.extract len afterLen.size) : EvalResult (ByteArray × ByteArray)) with
+        | error e =>
+            simp only [hRes] at hW
+            obtain ⟨e', he'⟩ := hW
+            refine ⟨e', ?_⟩
+            rw [hSplitTop, runOps_append, hHead]; dsimp only
+            rw [show decide (hb < 76) = false from decide_eq_false hLt76,
+              runOps_ifOp_false _ _ _ _ rfl, runOps_append, hElsePrefix]
+            simp only [h76, ↓reduceIte]; exact he'
+        | ok p =>
+            rcases p with ⟨data, rem⟩
+            simp only [hRes] at hW
+            rw [hSplitTop, runOps_append, hHead]; dsimp only
+            rw [show decide (hb < 76) = false from decide_eq_false hLt76,
+              runOps_ifOp_false _ _ _ _ rfl, runOps_append, hElsePrefix]
+            simp only [h76, ↓reduceIte]; exact hW
+      · have h76B : (hb == 76) = false := beq_false_of_ne h76
+        by_cases h77 : hb = 77
+        · rw [h76B]; simp only [h77, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+          have hW := hWidthTail 2
+          cases hRes : (if tl.size < 2 then .error (.unsupported "OP_SPLIT out of bounds")
+              else
+                let lenBytes := tl.extract 0 2
+                let afterLen := tl.extract 2 tl.size
+                let len := (decodeMinimalLE (lenBytes ++ ByteArray.mk #[0x00])).toNat
+                if afterLen.size < len then .error (.unsupported "OP_SPLIT out of bounds")
+                else .ok (afterLen.extract 0 len, afterLen.extract len afterLen.size) : EvalResult (ByteArray × ByteArray)) with
+          | error e =>
+              simp only [hRes] at hW
+              obtain ⟨e', he'⟩ := hW
+              refine ⟨e', ?_⟩
+              rw [hSplitTop, runOps_append, hHead]; dsimp only
+              rw [show decide (hb < 76) = false from decide_eq_false hLt76,
+                runOps_ifOp_false _ _ _ _ rfl, runOps_append, hElsePrefix, if_neg h76, if_pos h77]
+              exact he'
+          | ok p =>
+              rcases p with ⟨data, rem⟩
+              simp only [hRes] at hW
+              rw [hSplitTop, runOps_append, hHead]; dsimp only
+              rw [show decide (hb < 76) = false from decide_eq_false hLt76,
+                runOps_ifOp_false _ _ _ _ rfl, runOps_append, hElsePrefix, if_neg h76, if_pos h77]
+              exact hW
+        · have h77B : (hb == 77) = false := beq_false_of_ne h77
+          by_cases h78 : hb = 78
+          · rw [h76B, h77B]; simp only [h78, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+            have hW := hWidthTail 4
+            cases hRes : (if tl.size < 4 then .error (.unsupported "OP_SPLIT out of bounds")
+                else
+                  let lenBytes := tl.extract 0 4
+                  let afterLen := tl.extract 4 tl.size
+                  let len := (decodeMinimalLE (lenBytes ++ ByteArray.mk #[0x00])).toNat
+                  if afterLen.size < len then .error (.unsupported "OP_SPLIT out of bounds")
+                  else .ok (afterLen.extract 0 len, afterLen.extract len afterLen.size) : EvalResult (ByteArray × ByteArray)) with
+            | error e =>
+                simp only [hRes] at hW
+                obtain ⟨e', he'⟩ := hW
+                refine ⟨e', ?_⟩
+                rw [hSplitTop, runOps_append, hHead]; dsimp only
+                rw [show decide (hb < 76) = false from decide_eq_false hLt76,
+                  runOps_ifOp_false _ _ _ _ rfl, runOps_append, hElsePrefix, if_neg h76, if_neg h77, if_pos h78]
+                exact he'
+            | ok p =>
+                rcases p with ⟨data, rem⟩
+                simp only [hRes] at hW
+                rw [hSplitTop, runOps_append, hHead]; dsimp only
+                rw [show decide (hb < 76) = false from decide_eq_false hLt76,
+                  runOps_ifOp_false _ _ _ _ rfl, runOps_append, hElsePrefix, if_neg h76, if_neg h77, if_pos h78]
+                exact hW
+          · have h78B : (hb == 78) = false := beq_false_of_ne h78
+            simp only [h76B, h77B, h78B, Bool.false_eq_true, ↓reduceIte]
+            refine ⟨.assertFailed, ?_⟩
+            rw [hSplitTop, runOps_append, hHead]; dsimp only
+            rw [show decide (hb < 76) = false from decide_eq_false hLt76,
+              runOps_ifOp_false _ _ _ _ rfl, runOps_append, hElsePrefix, if_neg h76, if_neg h77, if_neg h78]
+
 end CompSim
 end RunarVerification.Stack

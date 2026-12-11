@@ -9,6 +9,8 @@ import RunarVerification.Stack.CompSim.EmitParseExt
 import RunarVerification.Stack.CompSim.Dispatch
 import RunarVerification.Stack.CompSim.WotsHook
 import RunarVerification.Stack.CompSim.StatefulEndToEnd
+import RunarVerification.Stack.CompSim.PushTxProof
+import RunarVerification.Stack.CompSim.StatefulDispatch
 import RunarVerification.Pipeline.Defs
 import RunarVerification.Pipeline.Foundation
 import RunarVerification.Pipeline.ConsumeArithUpdate
@@ -946,6 +948,113 @@ private def statefulCounterProg : ANFProgram :=
 
 #guard compSimStatefulVerifiedB statefulCounterProg == true
 #guard (Pipeline.compileSafe statefulCounterProg).isOk == true
+
+/-! ## Wave 3b Low-S OP_PUSH_TX, Multi-Method Stateful Dispatch & VarLen State Audits & Guards -/
+
+#audit_axioms pushTxBindingSound_lowS
+#audit_axioms compileSafe_compSim_stateful_acceptAgrees_lowS
+#audit_axioms compileSafe_compSim_statefulDispatch_acceptAgrees_lowS
+#audit_axioms compileSafe_compSim_statefulDispatch_statelessArm_acceptAgrees
+#audit_axioms compileSafe_compSim_statefulDispatch_invalid_selector_rejects
+
+-- Wave 3b anti-vacuity guard 1: default sighash flag byte and single-method low-S gates
+#guard pushTxFlagByte none == 0x41
+#guard validPushTxFlagByteB (pushTxFlagByte none) == true
+#guard compSimStatefulLowSVerifiedB statefulReadonlyPreimageProg == true
+#guard compSimStatefulLowSVerifiedB statefulCounterProg == true
+
+/-- Wave 3b anti-vacuity guard 2: multi-method stateful dispatch contract
+combining a state-mutating `increment` arm and a stateless `verify` arm
+(exercises both `compileSafe_compSim_statefulDispatch_acceptAgrees_lowS` and
+`compileSafe_compSim_statefulDispatch_statelessArm_acceptAgrees`). -/
+private def statefulDispatch2Prog : ANFProgram :=
+  { contractName := "StatefulDispatch2Guard"
+    properties :=
+      [ { name := "count", type := .bigint, readonly := false, initialValue := none }
+      , { name := "minVal", type := .bigint, readonly := true, initialValue := some (.int 10) } ]
+    methods :=
+      [ { name := "increment"
+          params :=
+            [ { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadProp "count", none⟩
+            , ⟨"t6", .loadConst (.int 1), none⟩
+            , ⟨"t7", .binOp "+" "t5" "t6" (some "bigint"), none⟩
+            , ⟨"t8", .updateProp "count" "t7", none⟩
+            , ⟨"t9", .getStateScript, none⟩
+            , ⟨"t10", .loadParam "txPreimage", none⟩
+            , ⟨"t11", .call "extractAmount" ["t10"], none⟩
+            , ⟨"t12", .loadParam "txPreimage", none⟩
+            , ⟨"t13", .call "computeStateOutput" ["t12", "t9", "t11"], none⟩
+            , ⟨"t14", .loadParam "_changePKH", none⟩
+            , ⟨"t15", .loadParam "_changeAmount", none⟩
+            , ⟨"t16", .call "buildChangeOutput" ["t14", "t15"], none⟩
+            , ⟨"t17", .call "cat" ["t13", "t16"], none⟩
+            , ⟨"t18", .call "hash256" ["t17"], none⟩
+            , ⟨"t19", .loadParam "txPreimage", none⟩
+            , ⟨"t20", .call "extractOutputHash" ["t19"], none⟩
+            , ⟨"t21", .binOp "===" "t18" "t20" (some "bytes"), none⟩
+            , ⟨"t22", .assert "t21", none⟩ ]
+          isPublic := true }
+      , { name := "verify"
+          params := [{ name := "x", type := .bigint }]
+          body :=
+            [ ⟨"v0", .loadParam "x", none⟩
+            , ⟨"v1", .loadProp "minVal", none⟩
+            , ⟨"v2", .binOp ">=" "v0" "v1" (some "bigint"), none⟩
+            , ⟨"v3", .assert "v2", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulDispatchVerifiedB statefulDispatch2Prog == true
+#guard (Pipeline.compileSafe statefulDispatch2Prog).isOk == true
+
+/-- Wave 3b anti-vacuity guard 3: variable-length `ByteString` mutable state
+contract (exercises `deserialize_state` varint + push-data decoding and
+`_codePart` reconstruction). -/
+private def statefulVarLenByteStringProg : ANFProgram :=
+  { contractName := "StatefulVarLenByteStringGuard"
+    properties :=
+      [ { name := "message", type := .byteString, readonly := false, initialValue := none } ]
+    methods :=
+      [ { name := "setMessage"
+          params :=
+            [ { name := "newMsg", type := .byteString }
+            , { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadParam "newMsg", none⟩
+            , ⟨"t6", .updateProp "message" "t5", none⟩
+            , ⟨"t7", .getStateScript, none⟩
+            , ⟨"t8", .loadParam "txPreimage", none⟩
+            , ⟨"t9", .call "extractAmount" ["t8"], none⟩
+            , ⟨"t10", .loadParam "txPreimage", none⟩
+            , ⟨"t11", .call "computeStateOutput" ["t10", "t7", "t9"], none⟩
+            , ⟨"t12", .loadParam "_changePKH", none⟩
+            , ⟨"t13", .loadParam "_changeAmount", none⟩
+            , ⟨"t14", .call "buildChangeOutput" ["t12", "t13"], none⟩
+            , ⟨"t15", .call "cat" ["t11", "t14"], none⟩
+            , ⟨"t16", .call "hash256" ["t15"], none⟩
+            , ⟨"t17", .loadParam "txPreimage", none⟩
+            , ⟨"t18", .call "extractOutputHash" ["t17"], none⟩
+            , ⟨"t19", .binOp "===" "t16" "t18" (some "bytes"), none⟩
+            , ⟨"t20", .assert "t19", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulLowSVerifiedB statefulVarLenByteStringProg == true
+#guard (Pipeline.compileSafe statefulVarLenByteStringProg).isOk == true
 
 end CompSim
 end RunarVerification.Stack

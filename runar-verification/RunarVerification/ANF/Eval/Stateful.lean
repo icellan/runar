@@ -1,4 +1,4 @@
-import RunarVerification.ANF.Eval.Defs
+import RunarVerification.ANF.Eval
 
 /-!
 # Stateful ANF Evaluator (`ANF.Eval.Stateful`)
@@ -295,6 +295,113 @@ def deserializeFixedStateChecked (props : List ANFProperty) (pre : ByteArray) :
           let stateBytes := sc.extract (sc.size - stateLen) sc.size
           splitFixedStateFields stateProps stateBytes
 
+/-- Exact Bitcoin push-data prefix decoding matching `Stack.Lower.pushDataDecodeOps`.
+Returns `(data, rest)` on success. -/
+def decodePushDataChecked (bs : ByteArray) : EvalResult (ByteArray × ByteArray) :=
+  if bs.size < 1 then
+    .error (.unsupported "OP_SPLIT out of bounds")
+  else
+    let hb := decodeMinimalLE (bs.extract 0 1 ++ ByteArray.mk #[0x00])
+    let rest := bs.extract 1 bs.size
+    if hb < 76 then
+      let len := hb.toNat
+      if rest.size < len then .error (.unsupported "OP_SPLIT out of bounds")
+      else .ok (rest.extract 0 len, rest.extract len rest.size)
+    else
+      let width? : Option Nat :=
+        if hb == 76 then some 1
+        else if hb == 77 then some 2
+        else if hb == 78 then some 4
+        else none
+      match width? with
+      | none => .error .assertFailed
+      | some w =>
+          if rest.size < w then .error (.unsupported "OP_SPLIT out of bounds")
+          else
+            let lenBytes := rest.extract 0 w
+            let afterLen := rest.extract w rest.size
+            let len := (decodeMinimalLE (lenBytes ++ ByteArray.mk #[0x00])).toNat
+            if afterLen.size < len then .error (.unsupported "OP_SPLIT out of bounds")
+            else .ok (afterLen.extract 0 len, afterLen.extract len afterLen.size)
+
+/-- Split variable-length serialized state bytes left-to-right into `(propName, Value)`
+pairs, matching `Stack.Lower.deserializeVarFields` (including N-044 exact-consumption
+check on the final property). -/
+def splitVarStateFields : List ANFProperty → ByteArray → EvalResult (List (String × Value))
+  | [], _ => .ok []
+  | [p], bs =>
+      if p.type = .byteString then
+        match decodePushDataChecked bs with
+        | .error e => .error e
+        | .ok (data, rem) =>
+            if rem.toList ≠ [] then .error .assertFailed
+            else .ok [(p.name, .vBytes data)]
+      else
+        let sz := statePropFixedSize p.type
+        if bs.size < sz then .error (.unsupported "OP_SPLIT out of bounds")
+        else
+          let fld := bs.extract 0 sz
+          let rem := bs.extract sz bs.size
+          if rem.toList ≠ [] then .error .assertFailed
+          else
+            let val : Value :=
+              if statePropIsNumeric p.type then .vBigint (decodeMinimalLE fld)
+              else .vBytes fld
+            .ok [(p.name, val)]
+  | p :: p2 :: ps, bs =>
+      if p.type = .byteString then
+        match decodePushDataChecked bs with
+        | .error e => .error e
+        | .ok (data, rem) =>
+            match splitVarStateFields (p2 :: ps) rem with
+            | .error e => .error e
+            | .ok more => .ok ((p.name, .vBytes data) :: more)
+      else
+        let sz := statePropFixedSize p.type
+        if bs.size < sz then .error (.unsupported "OP_SPLIT out of bounds")
+        else
+          let fld := bs.extract 0 sz
+          let rem := bs.extract sz bs.size
+          let val : Value :=
+            if statePropIsNumeric p.type then .vBigint (decodeMinimalLE fld)
+            else .vBytes fld
+          match splitVarStateFields (p2 :: ps) rem with
+          | .error e => .error e
+          | .ok more => .ok ((p.name, val) :: more)
+
+/-- Decode all mutable properties from `preimage` when at least one mutable property is
+variable-length `ByteString`, matching `Stack.Lower.lowerDeserializeStateOpsLive`
+(variable-length branch, under `Stack.Eval`'s `.pushCodesepIndex = 0` semantics). -/
+def deserializeVarStateChecked (props : List ANFProperty) (usesCodePart : Bool)
+    (codePart pre : ByteArray) : EvalResult (List (String × Value)) :=
+  let stateProps := props.filter (fun p => !p.readonly)
+  match stateProps with
+  | [] => .ok []
+  | _ =>
+      if pre.size < 156 then
+        .error (.unsupported "OP_SPLIT out of bounds")
+      else if !usesCodePart then
+        .ok []
+      else
+        let scWithVarint := pre.extract 104 (pre.size - 52)
+        match stripVarIntChecked scWithVarint with
+        | .error e => .error e
+        | .ok sc =>
+            if sc.size < codePart.size then
+              .error (.unsupported "OP_SPLIT out of bounds")
+            else
+              splitVarStateFields stateProps (sc.extract codePart.size sc.size)
+
+/-- Unified `deserialize_state` semantics selecting fixed-width or variable-length
+decoding based on whether all mutable properties have fixed width. -/
+def deserializeStateChecked (props : List ANFProperty) (usesCodePart : Bool)
+    (codePart pre : ByteArray) : EvalResult (List (String × Value)) :=
+  let stateProps := props.filter (fun p => !p.readonly)
+  if stateProps.all (fun p => p.type ≠ .byteString) then
+    deserializeFixedStateChecked props pre
+  else
+    deserializeVarStateChecked props usesCodePart codePart pre
+
 /-- Serialize a single mutable state field value, matching `getStateScriptPropLive`
 and `addOutputStateValuesLive` (including N-045 fixed-width byte length check). -/
 def serializeStateFieldChecked (p : ANFProperty) (v : Value) : EvalResult ByteArray := do
@@ -412,12 +519,193 @@ def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Val
 
 mutual
 
+/-- Single-level stateful evaluator (disallowing nested `.methodCall`), used by
+`evalMethodCallPS` to evaluate inlined private helper bodies with full stateful
+semantics (`extract*`, `update_prop`, `add_output`, etc.) without altering
+`evalBindingsPS`'s termination metric. -/
+def evalValuePSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteArray)
+    (s : State) : ANFValue → EvalResult (Value × State)
+  | .loadParam name =>
+      match s.lookupParam name with
+      | some v => .ok (v, s)
+      | none   => .error (.unboundName name)
+  | .loadProp name =>
+      match s.lookupProp name with
+      | some v => .ok (v, s)
+      | none   => .error (.unboundProperty name)
+  | .loadConst (.int i)      => .ok (.vBigint i, s)
+  | .loadConst (.bool b)     => .ok (.vBool b, s)
+  | .loadConst (.bytes b)    => .ok (.vBytes b, s)
+  | .loadConst (.refAlias n) => do
+      let v ← lookupRef s n
+      return (v, s)
+  | .loadConst .thisRef       => .ok (.vThis, s)
+  | .binOp op l r rt => do
+      let lv ← lookupRef s l
+      let rv ← lookupRef s r
+      let v ← evalBinOp op lv rv rt
+      return (v, s)
+  | .unaryOp op operand rt => do
+      let ov ← lookupRef s operand
+      let v ← evalUnaryOp op ov rt
+      return (v, s)
+  | .call func args => do
+      let argVals ← args.mapM (lookupRef s)
+      match ← callBuiltinStateful? codePart func argVals with
+      | some v => return (v, s)
+      | none   => .error (.unsupported s!"call {func}")
+  | .methodCall _ method _ =>
+      .error (.unsupported s!"nested method_call {method}")
+  | .ifVal cond thn els _ => do
+      let cv ← lookupRef s cond
+      match cv with
+      | .vBool true =>
+          let s' ← evalBindingsPSNoCall props usesCodePart codePart s thn
+          match thn.getLast? with
+          | some b =>
+              match s'.lookupBinding b.name with
+              | some v => return (v, s')
+              | none   => .ok (.vBool true, s')
+          | none => .ok (.vBool true, s')
+      | .vBool false =>
+          let s' ← evalBindingsPSNoCall props usesCodePart codePart s els
+          match els.getLast? with
+          | some b =>
+              match s'.lookupBinding b.name with
+              | some v => return (v, s')
+              | none   => .ok (.vBool false, s')
+          | none => .ok (.vBool false, s')
+      | _ => .error (.typeError "if condition must be bool")
+  | .loop count body iterVar start step => do
+      let s' ← runLoopPSNoCall props usesCodePart codePart iterVar body count s start step
+      return (.vBool true, s')
+  | .assert ref => do
+      let v ← lookupRef s ref
+      match v with
+      | .vBool true  => return (.vBool true, s)
+      | .vBool false => .error .assertFailed
+      | _            => .error (.typeError "assert expects boolean")
+  | .updateProp name ref => do
+      let v ← lookupRef s ref
+      return (v, s.setProp name v)
+  | .getStateScript => do
+      let stateBytes ← serializeStatePropsChecked props s
+      .ok (.vBytes stateBytes, s)
+  | .checkPreimage preimage _ _ => do
+      let pv ← lookupRef s preimage
+      match pv.asBytes? with
+      | some bytes =>
+          if !(Crypto.checkPreimage bytes) then
+            .ok (.vBool false, s)
+          else if usesCodePart then do
+            authCodePartChecked props bytes codePart
+            .ok (.vBool (decide (bytes.size > 0)), s)
+          else
+            .ok (.vBool (decide (bytes.size > 0)), s)
+      | none => .error (.typeError "checkPreimage expects bytes")
+  | .deserializeState preimage => do
+      let pv ← lookupRef s preimage
+      match pv.asBytes? with
+      | some bytes =>
+          let decoded ← deserializeStateChecked props usesCodePart codePart bytes
+          let s' := decoded.foldl (fun st (nm, val) => st.setProp nm val) s
+          .ok (.vOpaque ByteArray.empty, s')
+      | none => .error (.typeError "deserializeState expects bytes")
+  | .addOutput sats sv _pre => do
+      let satV ← lookupRef s sats
+      let svs ← sv.mapM (lookupRef s)
+      match valueAsNum? satV with
+      | none => .error (.typeError "addOutput satoshis expects int")
+      | some satI =>
+          let stateProps := props.filter (fun p => !p.readonly)
+          let stateBytes ← serializeAddOutputValsChecked svs stateProps ByteArray.empty
+          let outBytes ← computeStateOutputChecked codePart stateBytes satI
+          let s' := { s with outputs := s.outputs ++ [.state satI svs] }
+          .ok (.vBytes outBytes, s')
+  | .addRawOutput sats sb => do
+      let satV ← lookupRef s sats
+      let scrV ← lookupRef s sb
+      match valueAsNum? satV, valueAsBytesNum? scrV with
+      | some satI, some scrBytes =>
+          let outBytes ← buildRawOutputChecked satI scrBytes
+          let s' := { s with outputs := s.outputs ++ [.rawScript satI scrBytes] }
+          .ok (.vBytes outBytes, s')
+      | _, _ => .error (.typeError "addRawOutput expects int and bytes")
+  | .addDataOutput sats sb => do
+      let satV ← lookupRef s sats
+      let scrV ← lookupRef s sb
+      match valueAsNum? satV, valueAsBytesNum? scrV with
+      | some satI, some scrBytes =>
+          let outBytes ← buildRawOutputChecked satI scrBytes
+          let s' := { s with outputs := s.outputs ++ [.dataOnly satI scrBytes] }
+          .ok (.vBytes outBytes, s')
+      | _, _ => .error (.typeError "addDataOutput expects int and bytes")
+  | .arrayLiteral elems =>
+      evalValueP [] s (.arrayLiteral elems)
+  | .rawScript bytes _inArity _outArity =>
+      .ok (.vBytes bytes, s)
+
+def evalBindingsPSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteArray)
+    (s : State) : List ANFBinding → EvalResult State
+  | [] => .ok s
+  | .mk name v _ :: rest => do
+      let (val, s') ← evalValuePSNoCall props usesCodePart codePart s v
+      evalBindingsPSNoCall props usesCodePart codePart (s'.addBinding name val) rest
+
+def runLoopPSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteArray)
+    (iterVar : String) (body : List ANFBinding) :
+    Nat → State → Int → Int → EvalResult State
+  | 0, s, _, _ => .ok s
+  | remaining + 1, s, cur, step => do
+      let withIter : State := { s with params := (iterVar, .vBigint cur) :: s.params }
+      let sNext ← evalBindingsPSNoCall props usesCodePart codePart withIter body
+      let stripped : State := { sNext with params := sNext.params.filter (·.fst != iterVar) }
+      runLoopPSNoCall props usesCodePart codePart iterVar body remaining stripped (cur + step) step
+
+end
+
+/-- Stateful private helper call evaluator: binds callee params from caller `args`,
+exposes caller's `txPreimage` param as a virtual `"txPreimage"` property if not
+already in `s.props` (matching `this.txPreimage` lowered as `load_prop "txPreimage"`),
+runs `evalBindingsPSNoCall` on the callee body, and propagates updated `props` and
+`outputs` back to the caller state. -/
+def evalMethodCallPS (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteArray)
+    (methods : List ANFMethod) (s : State)
+    (_object : String) (method : String) (args : List String) :
+    EvalResult (Value × State) := do
+  match lookupMethod methods method with
+  | none => .error (.unsupported s!"method_call: unresolved method {method}")
+  | some m =>
+      let paramNames := m.params.map (·.name)
+      let boundParams ← bindCallArgs s args paramNames
+      let addedPreProp : Bool := !(props.any (·.name == "txPreimage")) && (s.lookupParam "txPreimage").isSome
+      let calleeProps : List (String × Value) :=
+        if !(props.any (·.name == "txPreimage")) then
+          match s.lookupParam "txPreimage" with
+          | some preV => ("txPreimage", preV) :: s.props
+          | none => s.props
+        else s.props
+      let calleeState : State :=
+        { params := boundParams, props := calleeProps, outputs := s.outputs }
+      let calleeOut ← evalBindingsPSNoCall props usesCodePart codePart calleeState m.body
+      let outProps : List (String × Value) :=
+        if addedPreProp then calleeOut.props.filter (·.fst != "txPreimage") else calleeOut.props
+      let sRet : State := { s with props := outProps, outputs := calleeOut.outputs }
+      match m.body.getLast? with
+      | some b =>
+          match calleeOut.lookupBinding b.name with
+          | some v => return (v, sRet)
+          | none   => .error (.unsupported s!"method_call: last binding {b.name} not found in callee {method}")
+      | none => .error (.unsupported s!"method_call: empty callee body {method}")
+
+mutual
+
 /-- Stateful program-aware ANF value evaluator. Matches `evalValueP` on all
 stateless constructs and provides consensus-faithful semantics for
 `check_preimage` (+ R-010 `_codePart` authentication), `deserialize_state`,
 `update_prop`, `get_state_script`, `add_output`, `add_raw_output`,
-`add_data_output`, `computeStateOutput`, `buildChangeOutput`, and all 13
-BIP-143 preimage extractors. -/
+`add_data_output`, `computeStateOutput`, `buildChangeOutput`, stateful private
+`method_call`s, bounded `loop`s, and all 13 BIP-143 preimage extractors. -/
 def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteArray)
     (methods : List ANFMethod) (s : State) : ANFValue → EvalResult (Value × State)
   | .loadParam name =>
@@ -450,7 +738,7 @@ def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : Byt
       | some v => return (v, s)
       | none   => .error (.unsupported s!"call {func}")
   | .methodCall obj method args =>
-      evalMethodCall methods s obj method args
+      evalMethodCallPS props usesCodePart codePart methods s obj method args
   | .ifVal cond thn els _ => do
       let cv ← lookupRef s cond
       match cv with
@@ -471,8 +759,8 @@ def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : Byt
               | none   => .ok (.vBool false, s')
           | none => .ok (.vBool false, s')
       | _ => .error (.typeError "if condition must be bool")
-  | .loop count body iterVar _ _ => do
-      let s' ← runLoopPS props usesCodePart codePart methods iterVar body 0 count s
+  | .loop count body iterVar start step => do
+      let s' ← runLoopPS props usesCodePart codePart methods iterVar body count s start step
       return (.vBool true, s')
   | .assert ref => do
       let v ← lookupRef s ref
@@ -502,7 +790,7 @@ def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : Byt
       let pv ← lookupRef s preimage
       match pv.asBytes? with
       | some bytes =>
-          let decoded ← deserializeFixedStateChecked props bytes
+          let decoded ← deserializeStateChecked props usesCodePart codePart bytes
           let s' := decoded.foldl (fun st (nm, val) => st.setProp nm val) s
           .ok (.vOpaque ByteArray.empty, s')
       | none => .error (.typeError "deserializeState expects bytes")
@@ -548,19 +836,92 @@ def evalBindingsPS (props : List ANFProperty) (usesCodePart : Bool) (codePart : 
       let (val, s') ← evalValuePS props usesCodePart codePart methods s v
       evalBindingsPS props usesCodePart codePart methods (s'.addBinding name val) rest
 
-/-- Bounded loop runner for `evalBindingsPS`. -/
+/-- Bounded loop runner for `evalBindingsPS`, matching `runLoopP` (binds `iterVar`
+in `s.params` and strips it after each iteration). -/
 def runLoopPS (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteArray)
-    (methods : List ANFMethod) (iterVar : String) (body : List ANFBinding)
-    (idx : Nat) : Nat → State → EvalResult State
-  | 0, s => .ok s
-  | remaining + 1, s => do
-      let sIter := s.addBinding iterVar (.vBigint (Int.ofNat idx))
-      let sNext ← evalBindingsPS props usesCodePart codePart methods sIter body
-      runLoopPS props usesCodePart codePart methods iterVar body (idx + 1) remaining sNext
+    (methods : List ANFMethod) (iterVar : String) (body : List ANFBinding) :
+    Nat → State → Int → Int → EvalResult State
+  | 0, s, _, _ => .ok s
+  | remaining + 1, s, cur, step => do
+      let withIter : State := { s with params := (iterVar, .vBigint cur) :: s.params }
+      let sNext ← evalBindingsPS props usesCodePart codePart methods withIter body
+      let stripped : State := { sNext with params := sNext.params.filter (·.fst != iterVar) }
+      runLoopPS props usesCodePart codePart methods iterVar body remaining stripped (cur + step) step
 
 end
 
-/-! ## Unfolding Lemmas -/
+/-! ## Unfolding & Equivalence Lemmas -/
+
+mutual
+
+theorem evalValuePSNoCall_eq_evalValuePS (props : List ANFProperty) (uc : Bool)
+    (cp : ByteArray) (methods : List ANFMethod) (s : State) :
+    ∀ (v : ANFValue),
+      noMethodCallValue v = true →
+      evalValuePSNoCall props uc cp s v = evalValuePS props uc cp methods s v
+  | .loadParam _, _ | .loadProp _, _ | .loadConst (.int _), _ | .loadConst (.bool _), _
+  | .loadConst (.bytes _), _ | .loadConst (.refAlias _), _ | .loadConst .thisRef, _
+  | .binOp _ _ _ _, _ | .unaryOp _ _ _, _ | .call _ _, _ | .assert _, _
+  | .updateProp _ _, _ | .getStateScript, _ | .checkPreimage _ _ _, _
+  | .deserializeState _, _ | .addOutput _ _ _, _ | .addRawOutput _ _, _
+  | .addDataOutput _ _, _ | .rawScript _ _ _, _ => by
+      unfold evalValuePSNoCall evalValuePS; rfl
+  | .arrayLiteral _, _ => by
+      unfold evalValuePSNoCall evalValuePS evalValueP; rfl
+  | .methodCall _ _ _, h => by simp [noMethodCallValue] at h
+  | .ifVal cond thn els res, h => by
+      simp only [noMethodCallValue, Bool.and_eq_true] at h
+      unfold evalValuePSNoCall evalValuePS
+      cases lookupRef s cond with
+      | error e => rfl
+      | ok cv =>
+          cases cv with
+          | vBool b =>
+              cases b
+              · dsimp only [Bind.bind, Except.bind]
+                rw [evalBindingsPSNoCall_eq_evalBindingsPS props uc cp methods s els h.2]
+              · dsimp only [Bind.bind, Except.bind]
+                rw [evalBindingsPSNoCall_eq_evalBindingsPS props uc cp methods s thn h.1]
+          | _ => rfl
+  | .loop count body iterVar start step, h => by
+      simp only [noMethodCallValue] at h
+      unfold evalValuePSNoCall evalValuePS
+      dsimp only [Bind.bind, Except.bind]
+      rw [runLoopPSNoCall_eq_runLoopPS props uc cp methods iterVar body h count s start step]
+
+theorem evalBindingsPSNoCall_eq_evalBindingsPS (props : List ANFProperty) (uc : Bool)
+    (cp : ByteArray) (methods : List ANFMethod) (s : State) :
+    ∀ (bs : List ANFBinding),
+      noMethodCallBindings bs = true →
+      evalBindingsPSNoCall props uc cp s bs = evalBindingsPS props uc cp methods s bs
+  | [], _ => by unfold evalBindingsPSNoCall evalBindingsPS; rfl
+  | ⟨bn, bv, bl⟩ :: rest, h => by
+      simp only [noMethodCallBindings, Bool.and_eq_true] at h
+      rw [evalBindingsPSNoCall.eq_2, evalBindingsPS.eq_2]
+      dsimp only [Bind.bind, Except.bind]
+      rw [evalValuePSNoCall_eq_evalValuePS props uc cp methods s bv h.1]
+      cases evalValuePS props uc cp methods s bv with
+      | error e => rfl
+      | ok p => exact evalBindingsPSNoCall_eq_evalBindingsPS props uc cp methods (p.2.addBinding bn p.1) rest h.2
+
+theorem runLoopPSNoCall_eq_runLoopPS (props : List ANFProperty) (uc : Bool)
+    (cp : ByteArray) (methods : List ANFMethod) (iterVar : String) (body : List ANFBinding)
+    (hNo : noMethodCallBindings body = true) :
+    ∀ (rem : Nat) (s : State) (cur step : Int),
+      runLoopPSNoCall props uc cp iterVar body rem s cur step =
+      runLoopPS props uc cp methods iterVar body rem s cur step
+  | 0, _, _, _ => by unfold runLoopPSNoCall runLoopPS; rfl
+  | n + 1, s, cur, step => by
+      unfold runLoopPSNoCall runLoopPS
+      dsimp only [Bind.bind, Except.bind]
+      rw [evalBindingsPSNoCall_eq_evalBindingsPS props uc cp methods { s with params := (iterVar, .vBigint cur) :: s.params } body hNo]
+      cases evalBindingsPS props uc cp methods { s with params := (iterVar, .vBigint cur) :: s.params } body with
+      | error e => rfl
+      | ok sNext =>
+          exact runLoopPSNoCall_eq_runLoopPS props uc cp methods iterVar body hNo n
+            { sNext with params := sNext.params.filter (·.fst != iterVar) } (cur + step) step
+
+end
 
 theorem evalBindingsPS_append (props : List ANFProperty) (usesCodePart : Bool)
     (codePart : ByteArray) (methods : List ANFMethod) :

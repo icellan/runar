@@ -69,8 +69,11 @@ import RunarVerification.Stack.CompSim.StatefulEmit
 import RunarVerification.Stack.CompSim.StatefulCore
 import RunarVerification.Stack.CompSim.StatefulOutputs
 import RunarVerification.Stack.CompSim.StatefulSim
+import RunarVerification.Stack.CompSim.StatefulHelpers
 import RunarVerification.Stack.CompSim.StatefulBody
 import RunarVerification.Stack.CompSim.StatefulEndToEnd
+import RunarVerification.Stack.CompSim.PushTxProof
+import RunarVerification.Stack.CompSim.StatefulDispatch
 import RunarVerification.Stack.CompSim.EndToEnd
 import RunarVerification.AxiomAuditCmd
 

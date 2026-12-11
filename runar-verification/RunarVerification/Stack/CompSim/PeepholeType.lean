@@ -105,6 +105,8 @@ def applyOpcodeSig (sig : OpcodeSig) (ts : List ValType) : Option (List ValType)
   | .equalVerify =>
       match ts with
       | .tInt :: .tInt :: rest => some rest
+      | .tInt :: .tBytes :: rest => some rest
+      | .tBytes :: .tInt :: rest => some rest
       | .tBytes :: .tBytes :: rest => some rest
       | _ => none
   | .checkSig => match ts with | .tBytes :: .tBytes :: rest => some (.tBool :: rest) | _ => none
@@ -596,6 +598,30 @@ private theorem opcodeSigTable_all_sound :
     · subst hSig; cases s with | mk st alt o p pre =>
       rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
       rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
+      rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
+      refine ⟨trivial, trivial, fun s' h => ?_⟩
+      have hIf : ∀ (c : Bool),
+          (if c = true then Except.ok { stack := sr, altstack := alt, outputs := o, props := p, preimage := pre }
+           else Except.error EvalError.assertFailed) = Except.ok s' →
+          s' = { stack := sr, altstack := alt, outputs := o, props := p, preimage := pre } := by
+        intro c hc; cases c <;> simp at hc; exact hc.symm
+      have hEq := hIf _ h
+      subst hEq; exact ⟨hMatch.2.2, rfl⟩
+    · subst hSig; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+      rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
+      rcases v1 with _ | _ | a | _ | _ <;> try exact False.elim hMatch.2.1
+      refine ⟨trivial, trivial, fun s' h => ?_⟩
+      have hIf : ∀ (c : Bool),
+          (if c = true then Except.ok { stack := sr, altstack := alt, outputs := o, props := p, preimage := pre }
+           else Except.error EvalError.assertFailed) = Except.ok s' →
+          s' = { stack := sr, altstack := alt, outputs := o, props := p, preimage := pre } := by
+        intro c hc; cases c <;> simp at hc; exact hc.symm
+      have hEq := hIf _ h
+      subst hEq; exact ⟨hMatch.2.2, rfl⟩
+    · subst hSig; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+      rcases v0 with _ | _ | b | _ | _ <;> try exact False.elim hMatch.1
       rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
       refine ⟨trivial, trivial, fun s' h => ?_⟩
       have hIf : ∀ (c : Bool),
