@@ -8,6 +8,7 @@ import RunarVerification.Stack.CompSim.PeepholeIf
 import RunarVerification.Stack.CompSim.EmitParseExt
 import RunarVerification.Stack.CompSim.Dispatch
 import RunarVerification.Stack.CompSim.WotsHook
+import RunarVerification.Stack.CompSim.StatefulEndToEnd
 import RunarVerification.Pipeline.Defs
 import RunarVerification.Pipeline.Foundation
 import RunarVerification.Pipeline.ConsumeArithUpdate
@@ -876,6 +877,75 @@ private def rabinTerminalIfDispatchProg : ANFProgram :=
 
 #guard compSimDispatchVerifiedB rabinTerminalIfDispatchProg == true
 #guard (Pipeline.compileSafe rabinTerminalIfDispatchProg).isOk == true
+
+/-! ## Wave 3a Stateful Compositional Soundness Audit & Anti-Vacuity Guards -/
+
+#audit_axioms compileSafe_compSim_stateful_acceptAgrees
+
+/-- Wave 3a anti-vacuity guard 1: readonly-preimage stateful contract
+(`check_preimage` + `extractLocktime` + comparison + terminal `assert`). -/
+private def statefulReadonlyPreimageProg : ANFProgram :=
+  { contractName := "StatefulReadonlyPreimageGuard"
+    properties :=
+      [ { name := "minLocktime", type := .bigint, readonly := true, initialValue := some (.int 100) } ]
+    methods :=
+      [ { name := "unlock"
+          params := [{ name := "txPreimage", type := .sigHashPreimage }]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .call "extractLocktime" ["t3"], none⟩
+            , ⟨"t5", .loadProp "minLocktime", none⟩
+            , ⟨"t6", .binOp ">=" "t4" "t5" (some "bigint"), none⟩
+            , ⟨"t7", .assert "t6", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulVerifiedB statefulReadonlyPreimageProg == true
+#guard (Pipeline.compileSafe statefulReadonlyPreimageProg).isOk == true
+
+/-- Wave 3a anti-vacuity guard 2: fixed-width stateful counter (`check_preimage`,
+`deserialize_state`, `load_prop`, `update_prop`, `get_state_script`,
+`computeStateOutput`, `hash256`, `extractOutputHash`, terminal `assert`). -/
+private def statefulCounterProg : ANFProgram :=
+  { contractName := "StatefulCounterGuard"
+    properties :=
+      [ { name := "count", type := .bigint, readonly := false, initialValue := none } ]
+    methods :=
+      [ { name := "increment"
+          params :=
+            [ { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadProp "count", none⟩
+            , ⟨"t6", .loadConst (.int 1), none⟩
+            , ⟨"t7", .binOp "+" "t5" "t6" (some "bigint"), none⟩
+            , ⟨"t8", .updateProp "count" "t7", none⟩
+            , ⟨"t9", .getStateScript, none⟩
+            , ⟨"t10", .loadParam "txPreimage", none⟩
+            , ⟨"t11", .call "extractAmount" ["t10"], none⟩
+            , ⟨"t12", .loadParam "txPreimage", none⟩
+            , ⟨"t13", .call "computeStateOutput" ["t12", "t9", "t11"], none⟩
+            , ⟨"t14", .loadParam "_changePKH", none⟩
+            , ⟨"t15", .loadParam "_changeAmount", none⟩
+            , ⟨"t16", .call "buildChangeOutput" ["t14", "t15"], none⟩
+            , ⟨"t17", .call "cat" ["t13", "t16"], none⟩
+            , ⟨"t18", .call "hash256" ["t17"], none⟩
+            , ⟨"t19", .loadParam "txPreimage", none⟩
+            , ⟨"t20", .call "extractOutputHash" ["t19"], none⟩
+            , ⟨"t21", .binOp "===" "t18" "t20" (some "bytes"), none⟩
+            , ⟨"t22", .assert "t21", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulVerifiedB statefulCounterProg == true
+#guard (Pipeline.compileSafe statefulCounterProg).isOk == true
 
 end CompSim
 end RunarVerification.Stack

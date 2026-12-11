@@ -253,6 +253,7 @@ def checkFixture (irJson : String) : Outcome :=
                 CompSim.compSimStraightLineVerifiedB q
                 || CompSim.compSimCFVerifiedB q
                 || CompSim.compSimWotsTailVerifiedB q
+                || CompSim.compSimStatefulVerifiedB q
               let pDeployed := CompSim.bindCanonicalCtorProps p
               if isDirect p
                  || (isDirect pDeployed && (compileSafe pDeployed).isOk) then
@@ -396,10 +397,14 @@ def main : IO Unit := do
   IO.println "axioms: they pass one of the compositional simulation"
   IO.println "theorems (`CompSim.compileSafe_compSim_straightLine_acceptAgrees`,"
   IO.println "`CompSim.compileSafe_compSim_cf_acceptAgrees`,"
-  IO.println "`CompSim.compileSafe_compSim_dispatch_acceptAgrees`, or"
-  IO.println "`CompSim.compileSafe_compSim_wotsTail_acceptAgrees` — zero"
+  IO.println "`CompSim.compileSafe_compSim_dispatch_acceptAgrees`,"
+  IO.println "`CompSim.compileSafe_compSim_wotsTail_acceptAgrees`, or"
+  IO.println "`CompSim.compileSafe_compSim_stateful_acceptAgrees` — zero"
   IO.println "codegen axioms, zero `native_decide`, zero `sorry`,"
-  IO.println "`#audit_axioms`-gated) or the legacy structural-ref theorem"
+  IO.println "`#audit_axioms`-gated; note that the Wave 3a stateful theorem is"
+  IO.println "explicitly parameterized over `PushTxBindingSound` for the"
+  IO.println "422-byte OP_PUSH_TX blob, to be discharged in Wave 3b) or the"
+  IO.println "legacy structural-ref theorem"
   IO.println "(`compileSafe_single_public_observational_correct_unconditional_ref`)."
   IO.println ""
   IO.println "VERIFIED-modulo-<family>-codegen-axioms fixtures are sound"
