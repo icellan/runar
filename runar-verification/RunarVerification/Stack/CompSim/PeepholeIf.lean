@@ -2562,23 +2562,297 @@ theorem peepholePostFold_runOps_eq_any :
       exact hMap ops (Nat.le_refl _) s
   exact hInd (sizeOf ops) ops rfl
 
+private theorem checkStackOpTypeIf_add (ts alt : List ValType) :
+    checkStackOpTypeIf (.opcode "OP_ADD") (.tInt :: ts, alt) =
+      match ts with
+      | .tInt :: tr => some (.tInt :: tr, alt)
+      | _ => none := by
+  have hFind : opcodeSigTable.find? (fun e => e.1 == "OP_ADD") = some ("OP_ADD", .addInt) := by decide
+  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, hFind, applyOpcodeSig]
+  cases ts with
+  | nil => rfl
+  | cons t tr => cases t <;> rfl
+
+private theorem checkStackOpTypeIf_sub (ts alt : List ValType) :
+    checkStackOpTypeIf (.opcode "OP_SUB") (.tInt :: ts, alt) =
+      match ts with
+      | .tInt :: tr => some (.tInt :: tr, alt)
+      | _ => none := by
+  have hFind : opcodeSigTable.find? (fun e => e.1 == "OP_SUB") = some ("OP_SUB", .addInt) := by decide
+  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, hFind, applyOpcodeSig]
+  cases ts with
+  | nil => rfl
+  | cons t tr => cases t <;> rfl
+
+private theorem applyPushAddPushAdd_sound_of_checkIf
+    (ops : List StackOp) (st st' : List ValType × List ValType) (s : StackState)
+    (hNoIf : noIfOp ops) (hMatch : StackAltMatch s st)
+    (hChk : checkStackTypesIf ops st = some st') :
+    runOps (applyPushAddPushAdd ops) s = runOps ops s := by
+  have hInd : ∀ n, ∀ ops, sizeOf ops ≤ n → ∀ st st' s,
+      noIfOp ops → StackAltMatch s st → checkStackTypesIf ops st = some st' →
+      runOps (applyPushAddPushAdd ops) s = runOps ops s :=
+    nat_strong_ind fun n ih ops hSz st st' s hNoIf hMatch hChk => by
+      cases ops with
+      | nil => rfl
+      | cons op rest =>
+          have ⟨hOpNotIf, hRestNoIf⟩ := (noIfOp_cons_iff op rest).mp hNoIf
+          by_cases hP : ∃ a b rest4, op = .push (.bigint a) ∧
+              rest = .opcode "OP_ADD" :: .push (.bigint b) :: .opcode "OP_ADD" :: rest4
+          · rcases hP with ⟨a, b, rest4, rfl, rfl⟩
+            have hRest4NoIf : noIfOp rest4 :=
+              ((noIfOp_cons_iff _ _).mp ((noIfOp_cons_iff _ _).mp ((noIfOp_cons_iff _ _).mp hRestNoIf).2).2).2
+            have hSz4 : sizeOf rest4 < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+            rw [checkStackTypesIf.eq_4 st (.push (.bigint a)) _ (by intro _ _ _ h; simp at h) (by intro _ _ _ h; simp at h)] at hChk
+            simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, Option.map_some] at hChk
+            rw [checkStackTypesIf.eq_4 _ (.opcode "OP_ADD") _ (fun _ _ h _ => by cases h) (fun _ _ h _ => by cases h)] at hChk
+            rcases st with ⟨ts, alt⟩
+            rw [checkStackOpTypeIf_add ts alt] at hChk
+            cases ts with
+            | nil => simp at hChk
+            | cons t0 tr =>
+                cases t0 with
+                | tBool | tBytes => simp at hChk
+                | tInt =>
+                    simp only at hChk
+                    rw [checkStackTypesIf.eq_4 _ (.push (.bigint b)) _ (by intro _ _ _ h; simp at h) (by intro _ _ _ h; simp at h)] at hChk
+                    simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, Option.map_some] at hChk
+                    rw [checkStackTypesIf.eq_4 _ (.opcode "OP_ADD") _ (fun _ _ h _ => by cases h) (fun _ _ h _ => by cases h)] at hChk
+                    rw [checkStackOpTypeIf_add (.tInt :: tr) alt] at hChk
+                    simp only at hChk
+                    cases s with | mk stk sAlt o p pre =>
+                    cases stk with
+                    | nil => simp [StackAltMatch, StackMatchesTypes] at hMatch
+                    | cons v0 sr =>
+                        cases v0 with
+                        | vBigint x =>
+                            have hApp : applyPushAddPushAdd (.push (.bigint a) :: .opcode "OP_ADD" :: .push (.bigint b) :: .opcode "OP_ADD" :: rest4) =
+                                .push (.bigint (a + b)) :: .opcode "OP_ADD" :: applyPushAddPushAdd rest4 := rfl
+                            rw [hApp]
+                            have hL : runOps (.push (.bigint (a + b)) :: .opcode "OP_ADD" :: applyPushAddPushAdd rest4)
+                                { stack := .vBigint x :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } =
+                                runOps (applyPushAddPushAdd rest4)
+                                { stack := .vBigint (x + (a + b)) :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } := by
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint (a + b))) _ _ (fun _ _ h => by cases h)]
+                              simp only [stepNonIf, StackState.push]
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ADD") _ _ (fun _ _ h => by cases h)]
+                              simp [stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, asNum?, asInt?, StackState.push]
+                            have hR : runOps (.push (.bigint a) :: .opcode "OP_ADD" :: .push (.bigint b) :: .opcode "OP_ADD" :: rest4)
+                                { stack := .vBigint x :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } =
+                                runOps rest4
+                                { stack := .vBigint (x + a + b) :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } := by
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint a)) _ _ (fun _ _ h => by cases h)]
+                              simp only [stepNonIf, StackState.push]
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ADD") _ _ (fun _ _ h => by cases h)]
+                              simp only [stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, asNum?, asInt?, StackState.push]
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint b)) _ _ (fun _ _ h => by cases h)]
+                              simp only [stepNonIf, StackState.push]
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ADD") _ _ (fun _ _ h => by cases h)]
+                              simp [stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, asNum?, asInt?, StackState.push]
+                            rw [hL, hR, show x + (a + b) = x + a + b by omega]
+                            exact ih (sizeOf rest4) hSz4 rest4 (Nat.le_refl _) (.tInt :: tr, alt) st' _ hRest4NoIf
+                              ⟨⟨trivial, hMatch.1.2⟩, hMatch.2⟩ hChk
+                        | _ => exact False.elim hMatch.1.1
+          · have hApp : applyPushAddPushAdd (op :: rest) = op :: applyPushAddPushAdd rest := by
+              rw [applyPushAddPushAdd.eq_3 op rest (fun a b r4 h1 h2 => hP ⟨a, b, r4, h1, h2⟩)]
+            by_cases hRoll : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_ROLL" :: rest2
+            · rcases hRoll with ⟨d, rest2, rfl, rfl⟩
+              have hRest2NoIf : noIfOp rest2 := ((noIfOp_cons_iff _ _).mp hRestNoIf).2
+              have hSz2 : sizeOf rest2 < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+              have hApp2 : applyPushAddPushAdd (.push (.bigint d) :: .opcode "OP_ROLL" :: rest2) =
+                  [.push (.bigint d), .opcode "OP_ROLL"] ++ applyPushAddPushAdd rest2 := by
+                rw [hApp]; simp only [List.cons_append, List.nil_append]
+                rw [applyPushAddPushAdd.eq_3 (.opcode "OP_ROLL") rest2 (fun _ _ _ h1 _ => by cases h1)]
+              obtain ⟨t, _, _, hChk2, hPres2⟩ := checkStackTypesIf_push_roll_step d rest2 st st' s hMatch hChk
+              rw [hApp2, Stack.Eval.runOps_append]
+              change _ = runOps ([.push (.bigint d), .opcode "OP_ROLL"] ++ rest2) s
+              rw [Stack.Eval.runOps_append]
+              cases hR : runOps [.push (.bigint d), .opcode "OP_ROLL"] s with
+              | error _ => rfl
+              | ok s1 => exact ih (sizeOf rest2) hSz2 rest2 (Nat.le_refl _) _ st' s1 hRest2NoIf (hPres2 s1 hR) hChk2
+            · by_cases hPick : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_PICK" :: rest2
+              · rcases hPick with ⟨d, rest2, rfl, rfl⟩
+                have hRest2NoIf : noIfOp rest2 := ((noIfOp_cons_iff _ _).mp hRestNoIf).2
+                have hSz2 : sizeOf rest2 < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+                have hApp2 : applyPushAddPushAdd (.push (.bigint d) :: .opcode "OP_PICK" :: rest2) =
+                    [.push (.bigint d), .opcode "OP_PICK"] ++ applyPushAddPushAdd rest2 := by
+                  rw [hApp]; simp only [List.cons_append, List.nil_append]
+                  rw [applyPushAddPushAdd.eq_3 (.opcode "OP_PICK") rest2 (fun _ _ _ h1 _ => by cases h1)]
+                obtain ⟨t, _, _, hChk2, hPres2⟩ := checkStackTypesIf_push_pick_step d rest2 st st' s hMatch hChk
+                rw [hApp2, Stack.Eval.runOps_append]
+                change _ = runOps ([.push (.bigint d), .opcode "OP_PICK"] ++ rest2) s
+                rw [Stack.Eval.runOps_append]
+                cases hR : runOps [.push (.bigint d), .opcode "OP_PICK"] s with
+                | error _ => rfl
+                | ok s1 => exact ih (sizeOf rest2) hSz2 rest2 (Nat.le_refl _) _ st' s1 hRest2NoIf (hPres2 s1 hR) hChk2
+              · have hStepChk : ∃ st1, checkNonIfOpTypeAlt op st = some st1 ∧ checkStackTypesIf rest st1 = some st' := by
+                  rw [checkStackTypesIf.eq_4 st op rest
+                    (fun d r2 h1 h2 => hRoll ⟨d, r2, h1, h2⟩)
+                    (fun d r2 h1 h2 => hPick ⟨d, r2, h1, h2⟩)] at hChk
+                  have hEqOp : checkStackOpTypeIf op st = checkNonIfOpTypeAlt op st := by
+                    cases op with
+                    | ifOp t e => exact absurd rfl (hOpNotIf t e)
+                    | _ => unfold checkStackOpTypeIf; rfl
+                  rw [hEqOp] at hChk
+                  cases h1 : checkNonIfOpTypeAlt op st with
+                  | none => simp [h1] at hChk
+                  | some st1 => simp only [h1] at hChk; exact ⟨st1, rfl, hChk⟩
+                obtain ⟨st1, h1, h2⟩ := hStepChk
+                have hSz1 : sizeOf rest < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+                rw [hApp, Stack.Eval.runOps_cons_nonIf_eq op _ s hOpNotIf, Stack.Eval.runOps_cons_nonIf_eq op _ s hOpNotIf]
+                cases hS : stepNonIf op s with
+                | error _ => rfl
+                | ok sMid =>
+                    exact ih (sizeOf rest) hSz1 rest (Nat.le_refl _) st1 st' sMid hRestNoIf
+                      (checkNonIfOpTypeAlt_preserves op st st1 s sMid hMatch h1 hS) h2
+  exact hInd (sizeOf ops) ops (Nat.le_refl _) st st' s hNoIf hMatch hChk
+
+private theorem applyPushAddPushSub_sound_of_checkIf
+    (ops : List StackOp) (st st' : List ValType × List ValType) (s : StackState)
+    (hNoIf : noIfOp ops) (hMatch : StackAltMatch s st)
+    (hChk : checkStackTypesIf ops st = some st') :
+    runOps (applyPushAddPushSub ops) s = runOps ops s := by
+  have hInd : ∀ n, ∀ ops, sizeOf ops ≤ n → ∀ st st' s,
+      noIfOp ops → StackAltMatch s st → checkStackTypesIf ops st = some st' →
+      runOps (applyPushAddPushSub ops) s = runOps ops s :=
+    nat_strong_ind fun n ih ops hSz st st' s hNoIf hMatch hChk => by
+      cases ops with
+      | nil => rfl
+      | cons op rest =>
+          have ⟨hOpNotIf, hRestNoIf⟩ := (noIfOp_cons_iff op rest).mp hNoIf
+          by_cases hP : ∃ a b rest4, op = .push (.bigint a) ∧
+              rest = .opcode "OP_SUB" :: .push (.bigint b) :: .opcode "OP_SUB" :: rest4
+          · rcases hP with ⟨a, b, rest4, rfl, rfl⟩
+            have hRest4NoIf : noIfOp rest4 :=
+              ((noIfOp_cons_iff _ _).mp ((noIfOp_cons_iff _ _).mp ((noIfOp_cons_iff _ _).mp hRestNoIf).2).2).2
+            have hSz4 : sizeOf rest4 < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+            rw [checkStackTypesIf.eq_4 st (.push (.bigint a)) _ (by intro _ _ _ h; simp at h) (by intro _ _ _ h; simp at h)] at hChk
+            simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, Option.map_some] at hChk
+            rw [checkStackTypesIf.eq_4 _ (.opcode "OP_SUB") _ (fun _ _ h _ => by cases h) (fun _ _ h _ => by cases h)] at hChk
+            rcases st with ⟨ts, alt⟩
+            rw [checkStackOpTypeIf_sub ts alt] at hChk
+            cases ts with
+            | nil => simp at hChk
+            | cons t0 tr =>
+                cases t0 with
+                | tBool | tBytes => simp at hChk
+                | tInt =>
+                    simp only at hChk
+                    rw [checkStackTypesIf.eq_4 _ (.push (.bigint b)) _ (by intro _ _ _ h; simp at h) (by intro _ _ _ h; simp at h)] at hChk
+                    simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, Option.map_some] at hChk
+                    rw [checkStackTypesIf.eq_4 _ (.opcode "OP_SUB") _ (fun _ _ h _ => by cases h) (fun _ _ h _ => by cases h)] at hChk
+                    rw [checkStackOpTypeIf_sub (.tInt :: tr) alt] at hChk
+                    simp only at hChk
+                    cases s with | mk stk sAlt o p pre =>
+                    cases stk with
+                    | nil => simp [StackAltMatch, StackMatchesTypes] at hMatch
+                    | cons v0 sr =>
+                        cases v0 with
+                        | vBigint x =>
+                            have hApp : applyPushAddPushSub (.push (.bigint a) :: .opcode "OP_SUB" :: .push (.bigint b) :: .opcode "OP_SUB" :: rest4) =
+                                .push (.bigint (a + b)) :: .opcode "OP_SUB" :: applyPushAddPushSub rest4 := rfl
+                            rw [hApp]
+                            have hL : runOps (.push (.bigint (a + b)) :: .opcode "OP_SUB" :: applyPushAddPushSub rest4)
+                                { stack := .vBigint x :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } =
+                                runOps (applyPushAddPushSub rest4)
+                                { stack := .vBigint (x - (a + b)) :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } := by
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint (a + b))) _ _ (fun _ _ h => by cases h)]
+                              simp only [stepNonIf, StackState.push]
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_SUB") _ _ (fun _ _ h => by cases h)]
+                              simp [stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, asNum?, asInt?, StackState.push]
+                            have hR : runOps (.push (.bigint a) :: .opcode "OP_SUB" :: .push (.bigint b) :: .opcode "OP_SUB" :: rest4)
+                                { stack := .vBigint x :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } =
+                                runOps rest4
+                                { stack := .vBigint (x - a - b) :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } := by
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint a)) _ _ (fun _ _ h => by cases h)]
+                              simp only [stepNonIf, StackState.push]
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_SUB") _ _ (fun _ _ h => by cases h)]
+                              simp only [stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, asNum?, asInt?, StackState.push]
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint b)) _ _ (fun _ _ h => by cases h)]
+                              simp only [stepNonIf, StackState.push]
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_SUB") _ _ (fun _ _ h => by cases h)]
+                              simp [stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, asNum?, asInt?, StackState.push]
+                            rw [hL, hR, show x - (a + b) = x - a - b by omega]
+                            exact ih (sizeOf rest4) hSz4 rest4 (Nat.le_refl _) (.tInt :: tr, alt) st' _ hRest4NoIf
+                              ⟨⟨trivial, hMatch.1.2⟩, hMatch.2⟩ hChk
+                        | _ => exact False.elim hMatch.1.1
+          · have hApp : applyPushAddPushSub (op :: rest) = op :: applyPushAddPushSub rest := by
+              rw [applyPushAddPushSub.eq_3 op rest (fun a b r4 h1 h2 => hP ⟨a, b, r4, h1, h2⟩)]
+            by_cases hRoll : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_ROLL" :: rest2
+            · rcases hRoll with ⟨d, rest2, rfl, rfl⟩
+              have hRest2NoIf : noIfOp rest2 := ((noIfOp_cons_iff _ _).mp hRestNoIf).2
+              have hSz2 : sizeOf rest2 < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+              have hApp2 : applyPushAddPushSub (.push (.bigint d) :: .opcode "OP_ROLL" :: rest2) =
+                  [.push (.bigint d), .opcode "OP_ROLL"] ++ applyPushAddPushSub rest2 := by
+                rw [hApp]; simp only [List.cons_append, List.nil_append]
+                rw [applyPushAddPushSub.eq_3 (.opcode "OP_ROLL") rest2 (fun _ _ _ h1 _ => by cases h1)]
+              obtain ⟨t, _, _, hChk2, hPres2⟩ := checkStackTypesIf_push_roll_step d rest2 st st' s hMatch hChk
+              rw [hApp2, Stack.Eval.runOps_append]
+              change _ = runOps ([.push (.bigint d), .opcode "OP_ROLL"] ++ rest2) s
+              rw [Stack.Eval.runOps_append]
+              cases hR : runOps [.push (.bigint d), .opcode "OP_ROLL"] s with
+              | error _ => rfl
+              | ok s1 => exact ih (sizeOf rest2) hSz2 rest2 (Nat.le_refl _) _ st' s1 hRest2NoIf (hPres2 s1 hR) hChk2
+            · by_cases hPick : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_PICK" :: rest2
+              · rcases hPick with ⟨d, rest2, rfl, rfl⟩
+                have hRest2NoIf : noIfOp rest2 := ((noIfOp_cons_iff _ _).mp hRestNoIf).2
+                have hSz2 : sizeOf rest2 < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+                have hApp2 : applyPushAddPushSub (.push (.bigint d) :: .opcode "OP_PICK" :: rest2) =
+                    [.push (.bigint d), .opcode "OP_PICK"] ++ applyPushAddPushSub rest2 := by
+                  rw [hApp]; simp only [List.cons_append, List.nil_append]
+                  rw [applyPushAddPushSub.eq_3 (.opcode "OP_PICK") rest2 (fun _ _ _ h1 _ => by cases h1)]
+                obtain ⟨t, _, _, hChk2, hPres2⟩ := checkStackTypesIf_push_pick_step d rest2 st st' s hMatch hChk
+                rw [hApp2, Stack.Eval.runOps_append]
+                change _ = runOps ([.push (.bigint d), .opcode "OP_PICK"] ++ rest2) s
+                rw [Stack.Eval.runOps_append]
+                cases hR : runOps [.push (.bigint d), .opcode "OP_PICK"] s with
+                | error _ => rfl
+                | ok s1 => exact ih (sizeOf rest2) hSz2 rest2 (Nat.le_refl _) _ st' s1 hRest2NoIf (hPres2 s1 hR) hChk2
+              · have hStepChk : ∃ st1, checkNonIfOpTypeAlt op st = some st1 ∧ checkStackTypesIf rest st1 = some st' := by
+                  rw [checkStackTypesIf.eq_4 st op rest
+                    (fun d r2 h1 h2 => hRoll ⟨d, r2, h1, h2⟩)
+                    (fun d r2 h1 h2 => hPick ⟨d, r2, h1, h2⟩)] at hChk
+                  have hEqOp : checkStackOpTypeIf op st = checkNonIfOpTypeAlt op st := by
+                    cases op with
+                    | ifOp t e => exact absurd rfl (hOpNotIf t e)
+                    | _ => unfold checkStackOpTypeIf; rfl
+                  rw [hEqOp] at hChk
+                  cases h1 : checkNonIfOpTypeAlt op st with
+                  | none => simp [h1] at hChk
+                  | some st1 => simp only [h1] at hChk; exact ⟨st1, rfl, hChk⟩
+                obtain ⟨st1, h1, h2⟩ := hStepChk
+                have hSz1 : sizeOf rest < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+                rw [hApp, Stack.Eval.runOps_cons_nonIf_eq op _ s hOpNotIf, Stack.Eval.runOps_cons_nonIf_eq op _ s hOpNotIf]
+                cases hS : stepNonIf op s with
+                | error _ => rfl
+                | ok sMid =>
+                    exact ih (sizeOf rest) hSz1 rest (Nat.le_refl _) st1 st' sMid hRestNoIf
+                      (checkNonIfOpTypeAlt_preserves op st st1 s sMid hMatch h1 hS) h2
+  exact hInd (sizeOf ops) ops (Nat.le_refl _) st st' s hNoIf hMatch hChk
+
 /-- One chain-fold step gate on a flat `noIfOp` segment (altstack-aware). -/
 private def chainStepSegOK (seg : List StackOp) (st : List ValType × List ValType) : Bool :=
   stackOpsEqIf (applyPushAddPushSub (applyPushAddPushAdd seg)) seg ||
-  (checkStackTypesAlt seg st).isSome
+  (checkStackTypesAlt seg st).isSome ||
+  ((checkStackTypesIf seg st).isSome &&
+   (checkStackTypesIf (applyPushAddPushAdd seg) st).isSome)
 
 private theorem chainStepSegOK_flat_sound (seg : List StackOp) (st : List ValType × List ValType) (s : StackState)
     (hNoIf : noIfOp seg) (hOK : chainStepSegOK seg st = true) (hMatch : StackAltMatch s st) :
     runOps (applyPushAddPushSub (applyPushAddPushAdd seg)) s = runOps seg s := by
   unfold chainStepSegOK at hOK
-  simp only [Bool.or_eq_true, Option.isSome_iff_exists] at hOK
-  rcases hOK with hNoop | ⟨t1, h1⟩
+  simp only [Bool.or_eq_true, Bool.and_eq_true, Option.isSome_iff_exists] at hOK
+  rcases hOK with (hNoop | ⟨t1, h1⟩) | ⟨⟨t1, h1⟩, ⟨t2, h2⟩⟩
   · rw [stackOpsEqIf_sound _ _ hNoop]
   · have hWT := (checkStackTypesAlt_sound seg st t1 s hMatch h1).1
     have h1Eq := applyPushAddPushAdd_runOps_eq seg hNoIf s hWT
     have hNoIf1 := applyPushAddPushAdd_preserves_noIfOp seg hNoIf
     have hWT1 := applyPushAddPushAdd_preserves_wellTypedRun seg hNoIf s hWT
     have h2Eq := applyPushAddPushSub_runOps_eq (applyPushAddPushAdd seg) hNoIf1 s hWT1
+    exact h2Eq.trans h1Eq
+  · have h1Eq := applyPushAddPushAdd_sound_of_checkIf seg st t1 s hNoIf hMatch h1
+    have hNoIf1 := applyPushAddPushAdd_preserves_noIfOp seg hNoIf
+    have h2Eq := applyPushAddPushSub_sound_of_checkIf (applyPushAddPushAdd seg) st t2 s hNoIf1 hMatch h2
     exact h2Eq.trans h1Eq
 
 /-- Recursive gate for `chainFoldFixpointFlat fuel ops` mirroring its exact iteration loop. -/

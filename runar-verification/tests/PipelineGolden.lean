@@ -908,28 +908,41 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- (`p256-primitives`, `p256-wallet`, `p384-primitives`, `p384-wallet`,
 -- `r1-k1-wallet`) compile byte-exact (190–459ms) and all 12 prior live anchors
 -- `[fresh]`, promoting all 5 from `.inert` to `.regenLive` (92 → 97/103).
-  ⟨"babybear",           .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"convergence-proof",  .inert,     modelFingerprintAdopted⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"ec-demo",            .inert,     modelFingerprintAdopted⟩,
-  ⟨"ec-primitives",      .inert,     modelFingerprintAdopted⟩,
-  ⟨"ec-unit",            .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+-- Wave 5a-3 (2026-12-12): ported all secp256k1 hardening deltas (`emitScalarReduce`,
+-- `emitPointLenVerify`, `emitPointLengthGate`, `emitCoordCanonVerify`,
+-- `emitAffineInfinitySelect`, `affineAdd` chord/tangent + N-110 guard,
+-- `buildJacobianAddOrDoubleBody` on `bit = 0`, `emitEcOnCurve` total + GAP-301,
+-- `emitPointGate` R-157 on `emitEcMul`/`emitEcMulGen`, R-156 `emitFieldElementVerify`,
+-- CL-BUG-095 width gates on `ecPointX`/`ecPointY`/`ecEncodeCompressed`) into
+-- `Stack/Ec.lean`, matching specs in `Crypto/Secp256k1.lean` and
+-- `ANF/Eval/Defs.lean`, and proofs in `Stack/CompSim/EcProof.lean`, moving the
+-- executable model fingerprint to v2:28f:1147765b:a7d685b185948902. Full live
+-- `RUNAR_VERIFICATION_REGEN=1` confirmed all 5 secp256k1 fixtures
+-- (`convergence-proof`, `ec-demo`, `ec-primitives`, `ec-unit`, `schnorr-zkp`)
+-- compile byte-exact (90–344ms) and all 17 prior live anchors `[fresh]`,
+-- promoting all 5 from `.inert` to `.regenLive` (97 → 102/103, 0 `.inert` anchors!).
+  ⟨"babybear",           .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1147765b:a7d685b185948902"⟩,
 ]
 
 /--
@@ -1106,7 +1119,10 @@ number. It is pinned from both sides:
 -- 2026-12-12 (Wave 5a-2): 5 NIST EC fixtures (`p256-primitives`, `p256-wallet`,
 -- `p384-primitives`, `p384-wallet`, `r1-k1-wallet`) live-matched byte-exact:
 -- 97 = baselineMatches (80) + (22 - 5).
-def expectedByteExact : Nat := 97
+-- 2026-12-12 (Wave 5a-3): 5 secp256k1 fixtures (`convergence-proof`, `ec-demo`,
+-- `ec-primitives`, `ec-unit`, `schnorr-zkp`) live-matched byte-exact:
+-- 102 = baselineMatches (80) + (22 - 0). Every non-Go-only fixture is byte-exact!
+def expectedByteExact : Nat := 102
 
 /--
 Number of fixtures the run must DISCOVER under `conformance/tests`.
@@ -1366,19 +1382,14 @@ Count: 19 (cryptoAxiomPending minus the three 2026-09 live anchors
 matches the goldens after the R-119 / R-120 / R-095 ports).
 -/
 def cryptoAnchorGaps : List String := [
-  -- 2026-12-12 (Wave 5a-2): all 5 NIST EC fixtures (`p256-primitives`,
-  -- `p256-wallet`, `p384-primitives`, `p384-wallet`, `r1-k1-wallet`)
-  -- live-matched byte-exact and left this list (10 → 5).
-  -- Only the 5 secp256k1 fixtures remain (Wave 5a-3). Do NOT paste goldens.
-  "convergence-proof",
-  "ec-demo",
-  "ec-primitives",
-  "ec-unit",
-  "schnorr-zkp"
-  -- (ec-chained-rewrite promoted to .regenLive in Wave 0: live-matched byte-exact in 0ms)
+  -- 2026-12-12 (Wave 5a-3): ALL 22 crypto anchors are now live-verified byte-exact
+  -- (0 inert anchors remaining across the entire 103-fixture corpus; the only
+  -- non-byte-exact fixture is Go-only `bn254-pairing`).
+  -- (ec-chained-rewrite promoted to .regenLive in Wave 0)
   -- (all 7 SLH-DSA fixtures promoted to .regenLive in Wave 4e-3)
   -- (babybear-ext4 promoted to .regenLive in Wave 5a-1)
   -- (all 5 NIST P-256/P-384 fixtures promoted to .regenLive in Wave 5a-2)
+  -- (all 5 secp256k1 fixtures promoted to .regenLive in Wave 5a-3)
 ]
 
 /--
