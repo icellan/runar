@@ -2,6 +2,7 @@ import RunarVerification.Stack.CompSim.BabyBearProof
 import RunarVerification.Stack.CompSim.WotsProof
 import RunarVerification.Stack.CompSim.Blake3Proof
 import RunarVerification.Stack.CompSim.Sha256Proof
+import RunarVerification.Stack.CompSim.EcProof
 
 /-!
 # Compositional Simulation — Unified Crypto Builtin Dispatch (`CryptoDispatch`)
@@ -23,7 +24,8 @@ Currently covers:
 * Wave 4b: all 12 BabyBear field & ext4 builtins (`BabyBearProof`),
 * Wave 4c: legacy WOTS+ verifier `verifyWOTS` (`WotsProof`),
 * Wave 4d: `sha256Compress`, `sha256Finalize` (`Sha256Proof`) and
-  `blake3Compress`, `blake3Hash` (`Blake3Proof`).
+  `blake3Compress`, `blake3Hash` (`Blake3Proof`),
+* Wave 4e-1: all 10 secp256k1 EC builtins (`EcProof`).
 
 Zero `sorry`, zero `native_decide`, zero new axioms.
 -/
@@ -264,6 +266,141 @@ private theorem lowerValueP_call_blake3Hash (progMethods : List ANFMethod) (prop
     rw [Lower.operandConsume_eq_of_unique lu outerProt msg [msg] idx (by simp)]
   simp only [Lower.lowerBlake3HashOpsLive, Lower.lowerArgsLive, hLoad, List.append_nil]
 
+/-! ## Wave 4e-1: secp256k1 EC builtin dispatch helpers -/
+
+private def ecBuiltinSig : String → Option (List ValType × ValType)
+  | "ecAdd"              => some ([.tBytes, .tBytes], .tBytes)
+  | "ecMul"              => some ([.tBytes, .tInt], .tBytes)
+  | "ecMulGen"           => some ([.tInt], .tBytes)
+  | "ecNegate"           => some ([.tBytes], .tBytes)
+  | "ecOnCurve"          => some ([.tBytes], .tBool)
+  | "ecModReduce"        => some ([.tInt, .tInt], .tInt)
+  | "ecEncodeCompressed" => some ([.tBytes], .tBytes)
+  | "ecMakePoint"        => some ([.tInt, .tInt], .tBytes)
+  | "ecPointX"           => some ([.tBytes], .tInt)
+  | "ecPointY"           => some ([.tBytes], .tInt)
+  | _                    => none
+
+private def ecBuiltinBody : String → List StackOp
+  | "ecAdd"              => Ec.emitEcAdd
+  | "ecMul"              => Ec.emitEcMul
+  | "ecMulGen"           => Ec.emitEcMulGen
+  | "ecNegate"           => Ec.emitEcNegate
+  | "ecOnCurve"          => Ec.emitEcOnCurve
+  | "ecModReduce"        => Ec.emitEcModReduce
+  | "ecEncodeCompressed" => Ec.emitEcEncodeCompressed
+  | "ecMakePoint"        => Ec.emitEcMakePoint
+  | "ecPointX"           => Ec.emitEcPointX
+  | "ecPointY"           => Ec.emitEcPointY
+  | _                    => []
+
+private theorem noFlatIfTokens_ecBuiltinBody {func : String} {argTys : List ValType} {retTy : ValType}
+    (h : ecBuiltinSig func = some (argTys, retTy)) :
+    noFlatIfTokens (ecBuiltinBody func) = true := by
+  unfold ecBuiltinSig at h
+  split at h <;> try cases h
+  · exact EcProof.noFlatIfTokens_emitEcAdd
+  · exact EcProof.noFlatIfTokens_emitEcMul
+  · exact EcProof.noFlatIfTokens_emitEcMulGen
+  · exact EcProof.noFlatIfTokens_emitEcNegate
+  · exact EcProof.noFlatIfTokens_emitEcOnCurve
+  · exact EcProof.noFlatIfTokens_emitEcModReduce
+  · exact EcProof.noFlatIfTokens_emitEcEncodeCompressed
+  · exact EcProof.noFlatIfTokens_emitEcMakePoint
+  · exact EcProof.noFlatIfTokens_emitEcPointX
+  · exact EcProof.noFlatIfTokens_emitEcPointY
+
+private theorem isStatefulBuiltinOverride_false_ec {func : String} {argTys : List ValType} {retTy : ValType}
+    (h : ecBuiltinSig func = some (argTys, retTy)) :
+    ANF.Eval.isStatefulBuiltinOverride func = false := by
+  unfold ecBuiltinSig at h
+  split at h <;> try cases h
+  all_goals decide +kernel
+
+private theorem isExtractor_false_ec {func : String} {argTys : List ValType} {retTy : ValType}
+    (h : ecBuiltinSig func = some (argTys, retTy)) :
+    Lower.isExtractor func = false := by
+  unfold ecBuiltinSig at h
+  split at h <;> try cases h
+  all_goals decide +kernel
+
+private theorem lowerValueP_call_ec (progMethods : List ANFMethod) (props : List ANFProperty)
+    (budget idx : Nat) (lu : List (String × Nat)) (outerProt lb : List String)
+    (constInts : List (String × Int)) (sm : StackMap) (bn func : String)
+    (args : List String) (rawSlots : List String) (insideBranch : Bool)
+    (arrayElems : List (String × List String))
+    {argTys : List ValType} {retTy : ValType}
+    (h : ecBuiltinSig func = some (argTys, retTy)) :
+    Lower.lowerValueP progMethods props budget idx lu outerProt lb constInts sm bn
+      (.call func args) rawSlots insideBranch arrayElems =
+      let (argOps, sm1) := Lower.lowerArgsLive idx lu outerProt args sm args
+      (argOps ++ ecBuiltinBody func, (sm1.popN args.length).push bn, lb) := by
+  have hExt := isExtractor_false_ec h
+  unfold ecBuiltinSig at h
+  split at h <;> try cases h
+  all_goals
+    unfold Lower.lowerValueP Lower.lowerEcBuiltinOpsLive ecBuiltinBody
+    simp only [hExt, String.reduceEq, decide_false, decide_true,
+      Bool.or_false, Bool.or_true, Bool.false_eq_true, ↓reduceIte]
+
+private theorem runOps_ecBuiltinBody_sim {func : String} {argTys : List ValType} {retTy : ValType}
+    {argVals rest : List Value} {s0 : StackState}
+    (hSig : ecBuiltinSig func = some (argTys, retTy))
+    (hLen : argVals.length = argTys.length)
+    (hTys : ∀ i (hi : i < argVals.length), valMatchesType argVals[i] argTys[i]!)
+    (hStk : s0.stack = argVals.reverse ++ rest) :
+    (∃ vRes, ANF.Eval.callBuiltin? func argVals = .ok (some vRes) ∧
+             runOps (ecBuiltinBody func) s0 = .ok { s0 with stack := vRes :: rest } ∧
+             valMatchesType vRes retTy) ∨
+    (∃ e1 e2, ANF.Eval.callBuiltin? func argVals = .error e1 ∧
+              runOps (ecBuiltinBody func) s0 = .error e2) := by
+  unfold ecBuiltinSig at hSig
+  split at hSig <;> try cases hSig
+  · rcases argVals with _ | ⟨paV, _ | ⟨pbV, _ | _⟩⟩ <;> try (simp at hLen)
+    have hA := hTys 0 (by simp); have hB := hTys 1 (by simp)
+    cases paV <;> try (simp [valMatchesType] at hA)
+    cases pbV <;> try (simp [valMatchesType] at hB)
+    exact EcProof.runOps_emitEcAdd_sim s0 _ _ rest (by simpa using hStk)
+  · rcases argVals with _ | ⟨ptV, _ | ⟨kV, _ | _⟩⟩ <;> try (simp at hLen)
+    have hP := hTys 0 (by simp); have hK := hTys 1 (by simp)
+    cases ptV <;> try (simp [valMatchesType] at hP)
+    cases kV <;> try (simp [valMatchesType] at hK)
+    exact EcProof.runOps_emitEcMul_sim s0 _ _ rest (by simpa using hStk)
+  · rcases argVals with _ | ⟨kV, _ | _⟩ <;> try (simp at hLen)
+    have hK := hTys 0 (by simp)
+    cases kV <;> try (simp [valMatchesType] at hK)
+    exact EcProof.runOps_emitEcMulGen_sim s0 _ rest (by simpa using hStk)
+  · rcases argVals with _ | ⟨ptV, _ | _⟩ <;> try (simp at hLen)
+    have hP := hTys 0 (by simp)
+    cases ptV <;> try (simp [valMatchesType] at hP)
+    exact EcProof.runOps_emitEcNegate_sim s0 _ rest (by simpa using hStk)
+  · rcases argVals with _ | ⟨ptV, _ | _⟩ <;> try (simp at hLen)
+    have hP := hTys 0 (by simp)
+    cases ptV <;> try (simp [valMatchesType] at hP)
+    exact EcProof.runOps_emitEcOnCurve_sim s0 _ rest (by simpa using hStk)
+  · rcases argVals with _ | ⟨aV, _ | ⟨mV, _ | _⟩⟩ <;> try (simp at hLen)
+    have hA := hTys 0 (by simp); have hM := hTys 1 (by simp)
+    cases aV <;> try (simp [valMatchesType] at hA)
+    cases mV <;> try (simp [valMatchesType] at hM)
+    exact EcProof.runOps_emitEcModReduce_sim s0 _ _ rest (by simpa using hStk)
+  · rcases argVals with _ | ⟨ptV, _ | _⟩ <;> try (simp at hLen)
+    have hP := hTys 0 (by simp)
+    cases ptV <;> try (simp [valMatchesType] at hP)
+    exact EcProof.runOps_emitEcEncodeCompressed_sim s0 _ rest (by simpa using hStk)
+  · rcases argVals with _ | ⟨xV, _ | ⟨yV, _ | _⟩⟩ <;> try (simp at hLen)
+    have hX := hTys 0 (by simp); have hY := hTys 1 (by simp)
+    cases xV <;> try (simp [valMatchesType] at hX)
+    cases yV <;> try (simp [valMatchesType] at hY)
+    exact EcProof.runOps_emitEcMakePoint_sim s0 _ _ rest (by simpa using hStk)
+  · rcases argVals with _ | ⟨ptV, _ | _⟩ <;> try (simp at hLen)
+    have hP := hTys 0 (by simp)
+    cases ptV <;> try (simp [valMatchesType] at hP)
+    exact EcProof.runOps_emitEcPointX_sim s0 _ rest (by simpa using hStk)
+  · rcases argVals with _ | ⟨ptV, _ | _⟩ <;> try (simp at hLen)
+    have hP := hTys 0 (by simp)
+    cases ptV <;> try (simp [valMatchesType] at hP)
+    exact EcProof.runOps_emitEcPointY_sim s0 _ rest (by simpa using hStk)
+
 /-! ## Unified Registry -/
 
 /-- Argument types and return type for each registered crypto builtin. -/
@@ -279,9 +416,12 @@ def cryptoBuiltinSig (func : String) : Option (List ValType × ValType) :=
   else if func == "blake3Hash" then
     some ([.tBytes], .tBytes)
   else
-    match BabyBearProof.babyBearArity func with
-    | some k => some (List.replicate k .tInt, .tInt)
-    | none   => none
+    match ecBuiltinSig func with
+    | some sig => some sig
+    | none =>
+      match BabyBearProof.babyBearArity func with
+      | some k => some (List.replicate k .tInt, .tInt)
+      | none   => none
 
 /-- Stack-IR body emitted after loading arguments via `Lower.lowerArgsLive`. -/
 def cryptoBuiltinBody (func : String) : List StackOp :=
@@ -296,7 +436,9 @@ def cryptoBuiltinBody (func : String) : List StackOp :=
   else if func == "blake3Hash" then
     Blake3.b3HashOps
   else
-    BabyBearProof.babyBearBody func
+    match ecBuiltinSig func with
+    | some _ => ecBuiltinBody func
+    | none   => BabyBearProof.babyBearBody func
 
 theorem noFlatIfTokens_cryptoBuiltinBody {func : String} {argTys : List ValType} {retTy : ValType}
     (h : cryptoBuiltinSig func = some (argTys, retTy)) :
@@ -318,9 +460,16 @@ theorem noFlatIfTokens_cryptoBuiltinBody {func : String} {argTys : List ValType}
           split at h
           · rename_i hc5; rw [if_pos hc5]; exact noFlatIfTokens_b3HashOps
           · rename_i hc5; rw [if_neg hc5]
-            cases hBB : BabyBearProof.babyBearArity func with
-            | none => rw [hBB] at h; cases h
-            | some k => exact BabyBearProof.noFlatIfTokens_babyBearBody hBB
+            cases hEc : ecBuiltinSig func with
+            | some sig =>
+                rw [hEc] at h
+                simp only [Option.some.injEq] at h; subst h
+                exact noFlatIfTokens_ecBuiltinBody hEc
+            | none =>
+                rw [hEc] at h
+                cases hBB : BabyBearProof.babyBearArity func with
+                | none => rw [hBB] at h; cases h
+                | some k => exact BabyBearProof.noFlatIfTokens_babyBearBody hBB
 
 theorem isStatefulBuiltinOverride_false_crypto {func : String} {argTys : List ValType} {retTy : ValType}
     (h : cryptoBuiltinSig func = some (argTys, retTy)) :
@@ -337,9 +486,16 @@ theorem isStatefulBuiltinOverride_false_crypto {func : String} {argTys : List Va
         · rename_i hc; have hEq : func = "blake3Compress" := beq_iff_eq.mp hc; subst hEq; decide +kernel
         · split at h
           · rename_i hc; have hEq : func = "blake3Hash" := beq_iff_eq.mp hc; subst hEq; decide +kernel
-          · cases hBB : BabyBearProof.babyBearArity func with
-            | none => rw [hBB] at h; cases h
-            | some k => exact BabyBearProof.isStatefulBuiltinOverride_false_of_babyBear hBB
+          · cases hEc : ecBuiltinSig func with
+            | some sig =>
+                rw [hEc] at h
+                simp only [Option.some.injEq] at h; subst h
+                exact isStatefulBuiltinOverride_false_ec hEc
+            | none =>
+                rw [hEc] at h
+                cases hBB : BabyBearProof.babyBearArity func with
+                | none => rw [hBB] at h; cases h
+                | some k => exact BabyBearProof.isStatefulBuiltinOverride_false_of_babyBear hBB
 
 theorem lowerValueP_call_crypto (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lu : List (String × Nat)) (outerProt lb : List String)
@@ -395,11 +551,19 @@ theorem lowerValueP_call_crypto (progMethods : List ANFMethod) (props : List ANF
             exact lowerValueP_call_blake3Hash progMethods props budget idx lu outerProt lb
               constInts sm bn msg rawSlots insideBranch arrayElems
           · rename_i hc5; rw [if_neg hc5]
-            cases hBB : BabyBearProof.babyBearArity func with
-            | none => rw [hBB] at h; cases h
-            | some k =>
-                rw [BabyBearProof.lowerValueP_call_babyBear _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hBB,
-                    BabyBearProof.lowerBabyBearBuiltinOpsLive_eq]
+            cases hEc : ecBuiltinSig func with
+            | some sig =>
+                rw [hEc] at h
+                simp only [Option.some.injEq] at h; subst h
+                exact lowerValueP_call_ec progMethods props budget idx lu outerProt lb
+                  constInts sm bn func args rawSlots insideBranch arrayElems hEc
+            | none =>
+                rw [hEc] at h
+                cases hBB : BabyBearProof.babyBearArity func with
+                | none => rw [hBB] at h; cases h
+                | some k =>
+                    rw [BabyBearProof.lowerValueP_call_babyBear _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hBB,
+                        BabyBearProof.lowerBabyBearBuiltinOpsLive_eq]
 
 private theorem allInts_of_replicate {argVals : List Value} {k : Nat}
     (hLen : argVals.length = k)
@@ -495,15 +659,22 @@ theorem runOps_cryptoBuiltinBody_sim {func : String} {argTys : List ValType} {re
             have hStk' : s0.stack = .vBytes msg :: rest := by simpa using hStk
             exact liftSimBytes (Blake3Proof.runOps_b3HashOps_sim s0 msg rest hStk')
           · rename_i hc5; rw [if_neg hc5]
-            cases hBB : BabyBearProof.babyBearArity func with
-            | none => rw [hBB] at hSig; cases hSig
-            | some k =>
-                rw [hBB] at hSig
-                simp only [Option.some.injEq, Prod.mk.injEq] at hSig
-                obtain ⟨rfl, rfl⟩ := hSig
-                have hLenK : argVals.length = k := by simpa using hLen
-                have hAllInts := allInts_of_replicate hLenK hTys
-                exact BabyBearProof.runOps_babyBearBody_sim hBB hLenK hAllInts hStk
+            cases hEc : ecBuiltinSig func with
+            | some sig =>
+                rw [hEc] at hSig
+                simp only [Option.some.injEq] at hSig; subst hSig
+                exact runOps_ecBuiltinBody_sim hEc hLen hTys hStk
+            | none =>
+                rw [hEc] at hSig
+                cases hBB : BabyBearProof.babyBearArity func with
+                | none => rw [hBB] at hSig; cases hSig
+                | some k =>
+                    rw [hBB] at hSig
+                    simp only [Option.some.injEq, Prod.mk.injEq] at hSig
+                    obtain ⟨rfl, rfl⟩ := hSig
+                    have hLenK : argVals.length = k := by simpa using hLen
+                    have hAllInts := allInts_of_replicate hLenK hTys
+                    exact BabyBearProof.runOps_babyBearBody_sim hBB hLenK hAllInts hStk
 
 end CryptoDispatch
 end CompSim

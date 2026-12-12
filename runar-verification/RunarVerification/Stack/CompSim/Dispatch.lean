@@ -482,26 +482,7 @@ private theorem topTruthy_eq_of_canonStateRel_d {tags altTags : List CanonTag} {
           | nil => simp [CanonListRel, h1, h2] at hStk
           | cons vO rO =>
               simp only [CanonListRel, h1, h2] at hStk
-              have hV := hStk.1
-              have hBool : Stack.Eval.asBool? vP = Stack.Eval.asBool? vO := by
-                cases t with
-                | exact => rw [hV]
-                | boolAsInt =>
-                    rcases hV with rfl | ⟨b, rfl, rfl⟩
-                    · rfl
-                    · cases b <;> rfl
-                | intAsBytes =>
-                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
-                    · rfl
-                    · simp only [Stack.Eval.asBool?]
-                      by_cases hi : i = 0
-                      · simp [hi, hZero hi]
-                      · simp [hi, hPos hi]
-                | bytes0AsInt =>
-                    rcases hV with rfl | ⟨rfl, rfl⟩
-                    · rfl
-                    · simp [Stack.Eval.asBool?, ByteArray.size_empty]
-              simp only [Stack.Eval.topTruthy_cons, hBool]
+              simp only [Stack.Eval.topTruthy_cons, asBool?_eq_of_canonValRel hStk.1]
 
 private theorem scriptAccepts_canonOpsExt_eq_of_checkCanonMethod
     (ops : List StackOp) (nParams : Nat)

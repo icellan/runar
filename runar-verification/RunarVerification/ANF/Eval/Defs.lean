@@ -2048,54 +2048,92 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
   -- are concrete `def`s. `ecMul` / `ecMulGen` are deliberately NOT wired: they
   -- are SCOPED OUT this wave (kept as named codegen-discharge axioms), so their
   -- ANF calls intentionally keep falling through to the `crypto_call` residual.
+  -- Wave 4e-1: all 10 secp256k1 EC builtins wired with exact runtime guards
+  -- matching `Stack.Ec.emitEc*` (zero axioms; proved operationally in
+  -- `Stack/CompSim/EcProof.lean`).
   | "ecAdd" =>
       match args with
       | [pv, qv] =>
           match pv.asBytes?, qv.asBytes? with
-          | some p, some q => return some (.vBytes (Crypto.ecAdd p q))
+          | some p, some q =>
+              if p.size ≥ 64 ∧ q.size ≥ 64 then
+                return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecAddDirect p q))
+              else .error .assertFailed
           | _, _ => return none
+      | _ => return none
+  | "ecMul" =>
+      match args with
+      | [pv, .vBigint k] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size ≥ 64 then
+                return some (.vBytes (Crypto.ecMul p k))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "ecMulGen" =>
+      match args with
+      | [.vBigint k] => return some (.vBytes (Crypto.ecMulGen k))
       | _ => return none
   | "ecNegate" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBytes (Crypto.ecNegate p))
+          | some p =>
+              if p.size ≥ 64 then
+                return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecNegateRaw p))
+              else .error .assertFailed
           | none => return none
       | _ => return none
   | "ecOnCurve" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBool (Crypto.ecOnCurve p))
+          | some p =>
+              if p.size ≥ 64 then
+                return some (.vBool (Crypto.ecOnCurve p))
+              else .error .assertFailed
           | none => return none
       | _ => return none
   | "ecModReduce" =>
       match args with
-      | [.vBigint a, .vBigint m] => return some (.vBigint (Crypto.ecModReduce a m))
+      | [.vBigint a, .vBigint m] =>
+          if m ≠ 0 then return some (.vBigint (Crypto.ecModReduce a m))
+          else .error .divByZero
       | _ => return none
   | "ecEncodeCompressed" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBytes (Crypto.ecEncodeCompressed p))
+          | some p =>
+              if p.size ≥ 33 then
+                return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecEncodeCompressedRaw p))
+              else .error .assertFailed
           | none => return none
       | _ => return none
   | "ecMakePoint" =>
       match args with
-      | [.vBigint x, .vBigint y] => return some (.vBytes (Crypto.ecMakePoint x y))
+      | [.vBigint x, .vBigint y] =>
+          if x.natAbs < 2 ^ 263 ∧ y.natAbs < 2 ^ 263 then
+            return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecMakePointRaw x y))
+          else .error .assertFailed
       | _ => return none
   | "ecPointX" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBigint (Crypto.ecPointX p))
+          | some p =>
+              if p.size ≥ 32 then return some (.vBigint (Crypto.ecPointX p))
+              else .error .assertFailed
           | none => return none
       | _ => return none
   | "ecPointY" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBigint (Crypto.ecPointY p))
+          | some p =>
+              if p.size ≥ 64 then return some (.vBigint (Crypto.ecPointY p))
+              else .error .assertFailed
           | none => return none
       | _ => return none
   | "verifyWOTS" =>

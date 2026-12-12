@@ -724,23 +724,11 @@ routes through `Crypto.Secp256k1.affineDouble`, a separate codegen path NOT exer
 / `Quot.sound` + the inherited backend opaques only — no `sorryAx`, no `Lean.ofReduceBool`, no new
 axiom.  Mirrors `emitEcAdd` in `ec-codegen.ts:583-591`. -/
 
-/-- `Stack.Ec.emitEcMul`: stack in `[pt, k]` (k on TOS) → `[ecMul pt k]`.
-Mirrors `emitEcMul` in `ec-codegen.ts:601-665` (257-iter MSB-first
-double-and-add with `k + 3n` adjustment). -/
-axiom emitEcMul_runOps_eq (stkSt : StackState) (pt : ByteArray) (k : Int)
-    (rest : List Value)
-    (hStk : stkSt.stack = .vBigint k :: .vBytes pt :: rest) :
-    runOps Stack.Ec.emitEcMul stkSt
-      = .ok { stkSt with stack := .vBytes (Crypto.ecMul pt k) :: rest }
-
-/-- `Stack.Ec.emitEcMulGen`: stack in `[k]` → `[ecMulGen k]`. Pushes the
-generator `G` as a 64-byte blob, swaps, and delegates to `emitEcMul`.
-Mirrors `emitEcMulGen` in `ec-codegen.ts:671-676`. -/
-axiom emitEcMulGen_runOps_eq (stkSt : StackState) (k : Int)
-    (rest : List Value)
-    (hStk : stkSt.stack = .vBigint k :: rest) :
-    runOps Stack.Ec.emitEcMulGen stkSt
-      = .ok { stkSt with stack := .vBytes (Crypto.ecMulGen k) :: rest }
+/- `Stack.Ec.emitEcMul` and `Stack.Ec.emitEcMulGen`: **DISCHARGED (Wave 4e-1)** —
+both codegen-to-spec axioms (`emitEcMul_runOps_eq`, `emitEcMulGen_runOps_eq`) are
+retired and replaced by zero-axiom, kernel-checked theorems in
+`RunarVerification/Stack/CompSim/EcProof.lean` (`CompSim.EcProof.emitEcMul_runOps_eq`
+and `CompSim.EcProof.emitEcMulGen_runOps_eq`). -/
 
 /- `Stack.Ec.emitEcNegate`: `(x, y) → (x, p - y)`.  **DISCHARGED** (no longer an
 axiom): proved as a theorem in `Stack/AgreesEC.lean` as

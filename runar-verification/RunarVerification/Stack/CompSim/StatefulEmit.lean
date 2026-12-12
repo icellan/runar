@@ -994,7 +994,9 @@ def canonOpExtRunEq : StackOp → Bool
   | .placeholder _ _ | .pushCodesepIndex => false
   | .push (.bool _) => false
   | .push (.bigint i) => decide (i = -1 ∨ (0 ≤ i ∧ i ≤ 16))
-  | .push (.bytes bs) => decide (bs.size ≠ 0)
+  | .push (.bytes bs) =>
+      decide (bs.size ≠ 0 ∧ (bs.size ≠ 1 ∨
+        (¬(1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16) ∧ bs.get! 0 ≠ 0x81)))
   | .ifOp thn none => canonOpsExtRunEq thn
   | .ifOp _ (some []) => false
   | .ifOp thn (some (e :: es)) => canonOpsExtRunEq thn && canonOpsExtRunEq (e :: es)
@@ -1033,7 +1035,11 @@ private theorem stepNonIf_canonOpExt_rel_of_runEq :
       simp [canonOpExt, h, okEqOrBothErr_refl]
   | .push (.bytes bs), s, h, _ => by
       simp only [canonOpExtRunEq, decide_eq_true_eq] at h
-      simp [canonOpExt, h, okEqOrBothErr_refl]
+      rcases h with ⟨h0, h1 | ⟨h116, h81⟩⟩
+      · simp [canonOpExt, h0, h1, okEqOrBothErr_refl]
+      · by_cases hSz1 : bs.size = 1
+        · simp [canonOpExt, hSz1, h116, h81, okEqOrBothErr_refl]
+        · simp [canonOpExt, h0, hSz1, okEqOrBothErr_refl]
   | .dup, s, _, _ | .swap, s, _, _ | .nip, s, _, _ | .over, s, _, _
   | .rot, s, _, _ | .tuck, s, _, _ | .drop, s, _, _
   | .pick _, s, _, _ | .roll _, s, _, _ | .rawBytes _, s, _, _ => okEqOrBothErr_refl _
@@ -1057,7 +1063,16 @@ private theorem canonOpExt_ne_ifOp :
   | .ifOp t e, hNo, _, _ => False.elim (hNo t e rfl)
   | .push (.bigint i), _, _, _ => by simp only [canonOpExt]; split <;> simp
   | .push (.bool b), _, _, _ => by cases b <;> simp [canonOpExt]
-  | .push (.bytes bs), _, _, _ => by simp only [canonOpExt]; split <;> simp
+  | .push (.bytes bs), _, _, _ => by
+      unfold canonOpExt
+      split
+      · simp
+      · split
+        · dsimp only
+          split
+          · simp
+          · split <;> simp
+        · simp
   | .opcode code, _, _, _ => by
       by_cases h1 : code = "OP_DUP"; · subst h1; simp [canonOpExt]
       by_cases h2 : code = "OP_SWAP"; · subst h2; simp [canonOpExt]
@@ -1195,26 +1210,7 @@ private theorem topTruthy_eq_of_canonStateRel_se {tags altTags : List CanonTag} 
           | nil => simp [CanonListRel, h1, h2] at hStk
           | cons vO rO =>
               simp only [CanonListRel, h1, h2] at hStk
-              have hV := hStk.1
-              have hBool : Stack.Eval.asBool? vP = Stack.Eval.asBool? vO := by
-                cases t with
-                | exact => rw [hV]
-                | boolAsInt =>
-                    rcases hV with rfl | ⟨b, rfl, rfl⟩
-                    · rfl
-                    · cases b <;> rfl
-                | intAsBytes =>
-                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
-                    · rfl
-                    · simp only [Stack.Eval.asBool?]
-                      by_cases hi : i = 0
-                      · simp [hi, hZero hi]
-                      · simp [hi, hPos hi]
-                | bytes0AsInt =>
-                    rcases hV with rfl | ⟨rfl, rfl⟩
-                    · rfl
-                    · simp [Stack.Eval.asBool?, ByteArray.size_empty]
-              simp only [Stack.Eval.topTruthy_cons, hBool]
+              simp only [Stack.Eval.topTruthy_cons, asBool?_eq_of_canonValRel hStk.1]
 
 /-- End-to-end byte-emission, parsing, and execution agreement for a stateful
 method split around a single top-level `.rawBytes blob` OP_PUSH_TX marker.
