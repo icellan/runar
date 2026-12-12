@@ -802,11 +802,11 @@ private theorem runOps_swap_shl_pushTrue_of_agreesTagged_d0d1
   have hStkSwap : stkSwap.stack = .vBigint b :: .vBigint a :: rest := rfl
   have hShl :
       Stack.Eval.runOpcode "OP_LSHIFT" stkSwap
-        = .ok ({stkSwap with stack := rest}.push (.vBigint (a * (2 ^ b.toNat)))) :=
+        = .ok ({stkSwap with stack := rest}.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     Stack.Sim.runOpcode_LSHIFT_intInt stkSwap a b rest hStkSwap
   have hChain :
       Stack.Eval.runOps [.swap, .opcode "OP_LSHIFT"] initialStack
-        = .ok ({stkSwap with stack := rest}.push (.vBigint (a * (2 ^ b.toNat)))) :=
+        = .ok ({stkSwap with stack := rest}.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     runOps_loadThenOpcode_unconditional [.swap] "OP_LSHIFT" initialStack
       stkSwap _ hSwap hShl
   show (Stack.Eval.runOps
@@ -835,11 +835,11 @@ private theorem runOps_swap_shr_pushTrue_of_agreesTagged_d0d1
   have hStkSwap : stkSwap.stack = .vBigint b :: .vBigint a :: rest := rfl
   have hShr :
       Stack.Eval.runOpcode "OP_RSHIFT" stkSwap
-        = .ok ({stkSwap with stack := rest}.push (.vBigint (a / (2 ^ b.toNat)))) :=
+        = .ok ({stkSwap with stack := rest}.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     Stack.Sim.runOpcode_RSHIFT_intInt stkSwap a b rest hStkSwap
   have hChain :
       Stack.Eval.runOps [.swap, .opcode "OP_RSHIFT"] initialStack
-        = .ok ({stkSwap with stack := rest}.push (.vBigint (a / (2 ^ b.toNat)))) :=
+        = .ok ({stkSwap with stack := rest}.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     runOps_loadThenOpcode_unconditional [.swap] "OP_RSHIFT" initialStack
       stkSwap _ hSwap hShr
   show (Stack.Eval.runOps

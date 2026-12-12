@@ -375,8 +375,24 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
           by_cases h0 : (bi == 0) = true
           · simp [h0] at hRun
           · simp only [h0, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
-  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · change (match Stack.Eval.asBytesNum? v0, Stack.Eval.asNum? v1 with
+      | some ab, some bi =>
+          Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBytes (lshiftBytes ab bi.toNat)))
+      | _, _ => Except.error _) = .ok s' at hRun
+    cases ha : Stack.Eval.asBytesNum? v0 with
+    | none => simp [ha] at hRun
+    | some ab => cases hb : Stack.Eval.asNum? v1 with
+      | none => simp [ha, hb] at hRun
+      | some bi => simp only [ha, hb, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
+  · change (match Stack.Eval.asBytesNum? v0, Stack.Eval.asNum? v1 with
+      | some ab, some bi =>
+          Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBytes (rshiftBytes ab bi.toNat)))
+      | _, _ => Except.error _) = .ok s' at hRun
+    cases ha : Stack.Eval.asBytesNum? v0 with
+    | none => simp [ha] at hRun
+    | some ab => cases hb : Stack.Eval.asNum? v1 with
+      | none => simp [ha, hb] at hRun
+      | some bi => simp only [ha, hb, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun

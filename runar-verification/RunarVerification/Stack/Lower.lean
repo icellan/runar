@@ -3201,12 +3201,12 @@ sub-helpers (`sha_*`) follow the TS naming and structure 1:1; readers
 should consult `sha256-codegen.ts` for high-level semantics. -/
 
 /-- TS `oc(code)` — single opcode StackOp. -/
-@[inline] private def shaOpc (s : String) : StackOp := .opcode s
+@[inline] def shaOpc (s : String) : StackOp := .opcode s
 /-- TS `pushI(BigInt n)` — single bigint push. -/
-@[inline] private def shaPushI (n : Int) : StackOp := .push (.bigint n)
+@[inline] def shaPushI (n : Int) : StackOp := .push (.bigint n)
 /-- TS `pushB(u32ToLE n)` — encode 32-bit `n` as 4 LE bytes and push.
 The cast `n.toUInt32` truncates to 32 bits (matching JS bitwise ops). -/
-@[inline] private def shaPushU32LE (n : UInt32) : StackOp :=
+@[inline] def shaPushU32LE (n : UInt32) : StackOp :=
   let b0 : UInt8 := (n &&& 0xff).toUInt8
   let b1 : UInt8 := ((n >>> 8) &&& 0xff).toUInt8
   let b2 : UInt8 := ((n >>> 16) &&& 0xff).toUInt8
@@ -3217,14 +3217,14 @@ The cast `n.toUInt32` truncates to 32 bits (matching JS bitwise ops). -/
 The TS reference does NOT push a separate depth before its `pick` opcode
 at the StackOp layer (the depth becomes a byte-level push inside `Emit`),
 so we use `pickStruct` (no-pop) for byte parity. -/
-@[inline] private def shaPick (d : Nat) : List StackOp :=
+@[inline] def shaPick (d : Nat) : List StackOp :=
   match d with
   | 0     => [.dup]
   | 1     => [.over]
   | n + 2 => [.pickStruct (n + 2)]
 
 /-- Emit `roll(d)` per TS Emitter: 0 → [], 1 → swap, 2 → rot, else `roll d`. -/
-@[inline] private def shaRoll (d : Nat) : List StackOp :=
+@[inline] def shaRoll (d : Nat) : List StackOp :=
   match d with
   | 0     => []
   | 1     => [.swap]
@@ -3233,7 +3233,7 @@ so we use `pickStruct` (no-pop) for byte parity. -/
 
 /-- Reverse 4 bytes on TOS (LE↔BE conversion). 12 ops. Mirrors
 TS `Emitter.reverseBytes4`. -/
-private def shaReverseBytes4 : List StackOp :=
+def shaReverseBytes4 : List StackOp :=
   [ shaPushI 1, shaOpc "OP_SPLIT"
   , shaPushI 1, shaOpc "OP_SPLIT"
   , shaPushI 1, shaOpc "OP_SPLIT"
@@ -3242,18 +3242,18 @@ private def shaReverseBytes4 : List StackOp :=
   , .swap, shaOpc "OP_CAT" ]
 
 /-- LE → numeric. 3 ops. -/
-private def shaLe2Num : List StackOp :=
+def shaLe2Num : List StackOp :=
   [ .push (.bytes (ByteArray.mk #[0x00]))
   , shaOpc "OP_CAT"
   , shaOpc "OP_BIN2NUM" ]
 
 /-- numeric → 4-byte LE. 5 ops. -/
-private def shaNum2Le : List StackOp :=
+def shaNum2Le : List StackOp :=
   [ shaPushI 5, shaOpc "OP_NUM2BIN"
   , shaPushI 4, shaOpc "OP_SPLIT", .drop ]
 
 /-- ROTR(x, n) on a 4-byte BE value. 7 ops. -/
-private def shaRotrBE (n : Nat) : List StackOp :=
+def shaRotrBE (n : Nat) : List StackOp :=
   [ .dup
   , shaPushI (Int.ofNat n), shaOpc "OP_RSHIFT"
   , .swap
@@ -3261,24 +3261,24 @@ private def shaRotrBE (n : Nat) : List StackOp :=
   , shaOpc "OP_OR" ]
 
 /-- SHR(x, n) on a 4-byte BE value. 2 ops. -/
-private def shaShrBE (n : Nat) : List StackOp :=
+def shaShrBE (n : Nat) : List StackOp :=
   [ shaPushI (Int.ofNat n), shaOpc "OP_RSHIFT" ]
 
 /-- 32-bit add on LE values. Net: -1. 13 ops. -/
-private def shaAdd32 : List StackOp :=
+def shaAdd32 : List StackOp :=
   shaLe2Num ++ [.swap] ++ shaLe2Num ++ [shaOpc "OP_ADD"] ++ shaNum2Le
 
 /-- Add N LE values: top N are converted, summed, packed back. -/
-private def shaAddNAux : Nat → List StackOp
+def shaAddNAux : Nat → List StackOp
   | 0     => []
   | n + 1 => [.swap] ++ shaLe2Num ++ [shaOpc "OP_ADD"] ++ shaAddNAux n
 
-private def shaAddN (n : Nat) : List StackOp :=
+def shaAddN (n : Nat) : List StackOp :=
   if n < 2 then []
   else shaLe2Num ++ shaAddNAux (n - 1) ++ shaNum2Le
 
 /-- TS `bigSigma0` Σ0(a) = ROTR(2)^ROTR(13)^ROTR(22). [a(LE)] → [Σ0(LE)]. -/
-private def shaBigSigma0 : List StackOp :=
+def shaBigSigma0 : List StackOp :=
   shaReverseBytes4
   ++ [.dup, .dup]
   ++ shaRotrBE 2 ++ [.swap] ++ shaRotrBE 13
@@ -3288,7 +3288,7 @@ private def shaBigSigma0 : List StackOp :=
   ++ shaReverseBytes4
 
 /-- TS `bigSigma1` Σ1(e) = ROTR(6)^ROTR(11)^ROTR(25). -/
-private def shaBigSigma1 : List StackOp :=
+def shaBigSigma1 : List StackOp :=
   shaReverseBytes4
   ++ [.dup, .dup]
   ++ shaRotrBE 6 ++ [.swap] ++ shaRotrBE 11
@@ -3298,7 +3298,7 @@ private def shaBigSigma1 : List StackOp :=
   ++ shaReverseBytes4
 
 /-- TS `smallSigma0` σ0(x) = ROTR(7)^ROTR(18)^SHR(3). -/
-private def shaSmallSigma0 : List StackOp :=
+def shaSmallSigma0 : List StackOp :=
   shaReverseBytes4
   ++ [.dup, .dup]
   ++ shaRotrBE 7 ++ [.swap] ++ shaRotrBE 18
@@ -3308,7 +3308,7 @@ private def shaSmallSigma0 : List StackOp :=
   ++ shaReverseBytes4
 
 /-- TS `smallSigma1` σ1(x) = ROTR(17)^ROTR(19)^SHR(10). -/
-private def shaSmallSigma1 : List StackOp :=
+def shaSmallSigma1 : List StackOp :=
   shaReverseBytes4
   ++ [.dup, .dup]
   ++ shaRotrBE 17 ++ [.swap] ++ shaRotrBE 19
@@ -3318,14 +3318,14 @@ private def shaSmallSigma1 : List StackOp :=
   ++ shaReverseBytes4
 
 /-- TS `ch` Ch(e,f,g) = (e&f)^(~e&g). [e, f, g] (g=TOS) → [Ch(LE)]. Net: -2. -/
-private def shaCh : List StackOp :=
+def shaCh : List StackOp :=
   [ .rot, .dup, shaOpc "OP_INVERT", .rot
   , shaOpc "OP_AND", shaOpc "OP_TOALTSTACK"
   , shaOpc "OP_AND", shaOpc "OP_FROMALTSTACK"
   , shaOpc "OP_XOR" ]
 
 /-- TS `maj` Maj(a,b,c) = (a&b)|(c&(a^b)). [a, b, c] (c=TOS) → [Maj(LE)]. Net: -2. -/
-private def shaMaj : List StackOp :=
+def shaMaj : List StackOp :=
   [ shaOpc "OP_TOALTSTACK", shaOpc "OP_2DUP"
   , shaOpc "OP_AND", shaOpc "OP_TOALTSTACK"
   , shaOpc "OP_XOR", shaOpc "OP_FROMALTSTACK"
@@ -3334,20 +3334,20 @@ private def shaMaj : List StackOp :=
 
 /-- N-fold concat helper for `beWordsToLE` — emit N×(reverseBytes4 ++ TOALT)
 followed by N×FROMALT. Order-preserving alt round-trip. -/
-private def shaBeWordsToLEAux1 : Nat → List StackOp
+def shaBeWordsToLEAux1 : Nat → List StackOp
   | 0     => []
   | n + 1 => shaReverseBytes4 ++ [shaOpc "OP_TOALTSTACK"] ++ shaBeWordsToLEAux1 n
 
-private def shaBeWordsToLEAux2 : Nat → List StackOp
+def shaBeWordsToLEAux2 : Nat → List StackOp
   | 0     => []
   | n + 1 => [shaOpc "OP_FROMALTSTACK"] ++ shaBeWordsToLEAux2 n
 
-private def shaBeWordsToLE (n : Nat) : List StackOp :=
+def shaBeWordsToLE (n : Nat) : List StackOp :=
   shaBeWordsToLEAux1 n ++ shaBeWordsToLEAux2 n
 
 /-- Convert 8 BE words to LE AND reverse order. TS `beWordsToLEReversed8`.
 For i = 7 .. 0: roll i, reverseBytes4, TOALT. Then 8× FROMALT. -/
-private def shaBeWordsToLEReversed8Phase1 : Nat → List StackOp
+def shaBeWordsToLEReversed8Phase1 : Nat → List StackOp
   | 0     => shaRoll 0 ++ shaReverseBytes4 ++ [shaOpc "OP_TOALTSTACK"]
   | n + 1 =>
       shaBeWordsToLEReversed8Phase1 n ++
@@ -3358,17 +3358,17 @@ private def shaBeWordsToLEReversed8Phase1 : Nat → List StackOp
 -- Define the correct recursion: take the count `n+1` and emit roll(n), then count down.
 
 /-- Phase 1 (correct order): roll(7), roll(6), ..., roll(0). -/
-private def shaBeWordsToLEReversed8P1 : Nat → List StackOp
+def shaBeWordsToLEReversed8P1 : Nat → List StackOp
   | 0     => shaRoll 0 ++ shaReverseBytes4 ++ [shaOpc "OP_TOALTSTACK"]
   | n + 1 =>
       shaRoll (n + 1) ++ shaReverseBytes4 ++ [shaOpc "OP_TOALTSTACK"] ++
       shaBeWordsToLEReversed8P1 n
 
-private def shaBeWordsToLEReversed8 : List StackOp :=
+def shaBeWordsToLEReversed8 : List StackOp :=
   shaBeWordsToLEReversed8P1 7 ++ shaBeWordsToLEAux2 8
 
 /-- SHA-256 round constant K[t] for t < 64. Values match FIPS 180-4. -/
-private def shaK : Nat → UInt32
+def shaK : Nat → UInt32
   | 0  => 0x428a2f98 | 1  => 0x71374491 | 2  => 0xb5c0fbcf | 3  => 0xe9b5dba5
   | 4  => 0x3956c25b | 5  => 0x59f111f1 | 6  => 0x923f82a4 | 7  => 0xab1c5ed5
   | 8  => 0xd807aa98 | 9  => 0x12835b01 | 10 => 0x243185be | 11 => 0x550c7dc3
@@ -3389,7 +3389,7 @@ private def shaK : Nat → UInt32
 
 /-- One SHA-256 compression round at index `t`. Stack: [W0..W63, a..h] (a=TOS).
 Net: 0. Mirrors TS `emitRound` (`sha256-codegen.ts:314-365`). -/
-private def shaEmitRound (t : Nat) : List StackOp :=
+def shaEmitRound (t : Nat) : List StackOp :=
   -- T1 = Σ1(e) + Ch(e,f,g) + h + K[t] + W[t]
   shaPick 4 ++ shaBigSigma1
   ++ shaPick 5 ++ shaPick 7 ++ shaPick 9 ++ shaCh
@@ -3414,11 +3414,11 @@ private def shaEmitRound (t : Nat) : List StackOp :=
 
 /-- Unroll W expansion: for t = 16..63 emit
     over;σ1; pick(7); pick(16);σ0; pick(18); addN(4) -/
-private def shaWExpand : Nat → List StackOp
+def shaWExpand : Nat → List StackOp
   | 0     => []   -- t = 16: handled in helper below
   | _     => []
 
-private def shaWExpandFromTo (t : Nat) (count : Nat) : List StackOp :=
+def shaWExpandFromTo (t : Nat) (count : Nat) : List StackOp :=
   match count with
   | 0     => []
   | n + 1 =>
@@ -3430,39 +3430,39 @@ private def shaWExpandFromTo (t : Nat) (count : Nat) : List StackOp :=
       ++ shaWExpandFromTo (t + 1) n
 
 /-- Unrolled SHA-256 round loop t = 0..63. -/
-private def shaRoundsFromTo (t : Nat) (count : Nat) : List StackOp :=
+def shaRoundsFromTo (t : Nat) (count : Nat) : List StackOp :=
   match count with
   | 0     => []
   | n + 1 => shaEmitRound t ++ shaRoundsFromTo (t + 1) n
 
 /-- Final-add helper: 8 iterations of (roll(8-i); add32; TOALT) for i = 0..7. -/
-private def shaFinalAdd (i : Nat) : List StackOp :=
+def shaFinalAdd (i : Nat) : List StackOp :=
   match i with
   | 0     => shaRoll 8 ++ shaAdd32 ++ [shaOpc "OP_TOALTSTACK"]
   | n + 1 =>
       shaRoll (8 - (n + 1)) ++ shaAdd32 ++ [shaOpc "OP_TOALTSTACK"]
       ++ shaFinalAdd n
 
-private def shaFinalAddSeq : List StackOp :=
+def shaFinalAddSeq : List StackOp :=
   -- TS: for (let i = 0; i < 8; i++) { roll(8-i); add32; TOALT; }
   -- Indices: i=0..7 ⇒ rolls 8,7,6,5,4,3,2,1.
   let mk (i : Nat) := shaRoll (8 - i) ++ shaAdd32 ++ [shaOpc "OP_TOALTSTACK"]
   mk 0 ++ mk 1 ++ mk 2 ++ mk 3 ++ mk 4 ++ mk 5 ++ mk 6 ++ mk 7
 
 /-- Final pack helper: for i = 1..7 emit FROMALT, reverseBytes4, swap, OP_CAT. -/
-private def shaFinalPack : Nat → List StackOp
+def shaFinalPack : Nat → List StackOp
   | 0     => []
   | n + 1 =>
       [shaOpc "OP_FROMALTSTACK"] ++ shaReverseBytes4 ++ [.swap, shaOpc "OP_CAT"]
       ++ shaFinalPack n
 
 /-- Drop 64 leftover items from the W array: 64×(swap; drop). -/
-private def shaDropN : Nat → List StackOp
+def shaDropN : Nat → List StackOp
   | 0     => []
   | n + 1 => [.swap, .drop] ++ shaDropN n
 
 /-- Repeat `split4` (push 4; OP_SPLIT) `n` times. -/
-private def shaSplit4N : Nat → List StackOp
+def shaSplit4N : Nat → List StackOp
   | 0     => []
   | n + 1 => [shaPushI 4, shaOpc "OP_SPLIT"] ++ shaSplit4N n
 
@@ -3473,7 +3473,7 @@ Stack on exit: [..., newState(32 BE)]. Mirrors TS `generateCompressOps(guardOper
 state exactly 32 bytes (`OP_SIZE <n> OP_EQUALVERIFY`). Set for the
 `sha256Compress` builtin; `sha256Finalize` builds its own blocks and checks
 its state once at entry. -/
-private def shaCompressOpsGen (guardOperands : Bool) : List StackOp :=
+def shaCompressOpsGen (guardOperands : Bool) : List StackOp :=
   -- F-114: [state, block] → abort unless len(block) == 64
   (if guardOperands then [shaOpc "OP_SIZE", shaPushI 64, shaOpc "OP_EQUALVERIFY"] else [])
   -- Phase 1: save initial state to alt, unpack block to 16 LE words
@@ -3504,15 +3504,15 @@ private def shaCompressOpsGen (guardOperands : Bool) : List StackOp :=
   ++ shaDropN 64
 
 /-- Unguarded compression, spliced by `sha256Finalize`. -/
-private def shaCompressOps : List StackOp := shaCompressOpsGen false
+def shaCompressOps : List StackOp := shaCompressOpsGen false
 
 /-- TS `emitSha256Compress` entry point (guarded, F-114). -/
-private def shaEmitCompress : List StackOp := shaCompressOpsGen true
+def shaEmitCompress : List StackOp := shaCompressOpsGen true
 
 /-- TS `emitSha256Finalize` op list. Stack on entry:
 [..., state(32 BE), remaining(var len), msgBitLen(bigint)].
 Stack on exit: [..., hash(32 BE)]. Mirrors TS `emitSha256Finalize`. -/
-private def shaEmitFinalize : List StackOp :=
+def shaEmitFinalize : List StackOp :=
   -- Step 1: convert msgBitLen → 8-byte BE; save to alt. GK-BUG-013: the 9th
   -- byte of the 9-byte OP_NUM2BIN form (the sign / 2^64 byte) must be 0x00,
   -- i.e. msgBitLen ∈ [0, 2^64); it used to be dropped unchecked.
@@ -3530,26 +3530,25 @@ private def shaEmitFinalize : List StackOp :=
   ++ [ .push (.bytes (ByteArray.mk #[0x80])), shaOpc "OP_CAT" ]
   -- Get padded length
   ++ [ shaOpc "OP_SIZE" ]
-  -- Branch on paddedLen < 57
-  ++ [ .dup, shaPushI 57, shaOpc "OP_LESSTHAN" ]
-  ++ [ shaOpc "OP_IF" ]
-  -- 1-block path: pad to 56 bytes
-  ++ [ shaPushI 56, .swap, shaOpc "OP_SUB"
-     , shaPushI 0, .swap, shaOpc "OP_NUM2BIN"
-     , shaOpc "OP_CAT"
-     , shaOpc "OP_FROMALTSTACK", shaOpc "OP_CAT" ]
-  ++ shaCompressOps
-  ++ [ shaOpc "OP_ELSE" ]
-  -- 2-block path: pad to 120 bytes
-  ++ [ shaPushI 120, .swap, shaOpc "OP_SUB"
-     , shaPushI 0, .swap, shaOpc "OP_NUM2BIN"
-     , shaOpc "OP_CAT"
-     , shaOpc "OP_FROMALTSTACK", shaOpc "OP_CAT"
-     , shaPushI 64, shaOpc "OP_SPLIT", shaOpc "OP_TOALTSTACK" ]
-  ++ shaCompressOps
-  ++ [ shaOpc "OP_FROMALTSTACK" ]
-  ++ shaCompressOps
-  ++ [ shaOpc "OP_ENDIF" ]
+  -- Branch on paddedLen < 57 (structured `.ifOp`, byte-identical to flat OP_IF/OP_ELSE/OP_ENDIF)
+  ++ [ .dup, shaPushI 57, shaOpc "OP_LESSTHAN"
+     , .ifOp
+         -- 1-block path: pad to 56 bytes
+         ([ shaPushI 56, .swap, shaOpc "OP_SUB"
+          , shaPushI 0, .swap, shaOpc "OP_NUM2BIN"
+          , shaOpc "OP_CAT"
+          , shaOpc "OP_FROMALTSTACK", shaOpc "OP_CAT" ]
+          ++ shaCompressOps)
+         -- 2-block path: pad to 120 bytes
+         (some
+           ([ shaPushI 120, .swap, shaOpc "OP_SUB"
+            , shaPushI 0, .swap, shaOpc "OP_NUM2BIN"
+            , shaOpc "OP_CAT"
+            , shaOpc "OP_FROMALTSTACK", shaOpc "OP_CAT"
+            , shaPushI 64, shaOpc "OP_SPLIT", shaOpc "OP_TOALTSTACK" ]
+            ++ shaCompressOps
+            ++ [ shaOpc "OP_FROMALTSTACK" ]
+            ++ shaCompressOps)) ]
 
 /-- Lowering for `sha256Compress(state, block)`. The TS reference loads
 both args (PICK-style for non-last-uses, ROLL for last-uses) then splices

@@ -638,8 +638,26 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_1SUB"    => liftIntUnary s (fun i => .vBigint (i - 1))
   | "OP_2MUL"    => liftIntUnary s (fun i => .vBigint (2 * i))
   | "OP_2DIV"    => liftIntUnary s (fun i => .vBigint (i / 2))
-  | "OP_LSHIFT"  => liftIntBinNum s (fun a b => .vBigint (a * (2 ^ b.toNat)))
-  | "OP_RSHIFT"  => liftIntBinNum s (fun a b => .vBigint (a / (2 ^ b.toNat)))
+  | "OP_LSHIFT" =>
+      match popN s 2 with
+      | .error e => .error e
+      | .ok (vs, s') =>
+          match vs with
+          | [b, a] =>
+              match asBytesNum? a, asNum? b with
+              | some ab, some bi => .ok (s'.push (.vBytes (lshiftBytes ab bi.toNat)))
+              | _, _ => .error (.typeError "OP_LSHIFT expects bytes/int and int")
+          | _ => .error (.unsupported "OP_LSHIFT popN bug")
+  | "OP_RSHIFT" =>
+      match popN s 2 with
+      | .error e => .error e
+      | .ok (vs, s') =>
+          match vs with
+          | [b, a] =>
+              match asBytesNum? a, asNum? b with
+              | some ab, some bi => .ok (s'.push (.vBytes (rshiftBytes ab bi.toNat)))
+              | _, _ => .error (.typeError "OP_RSHIFT expects bytes/int and int")
+          | _ => .error (.unsupported "OP_RSHIFT popN bug")
   | "OP_LSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a * (2 ^ b.toNat)))
   | "OP_RSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a / (2 ^ b.toNat)))
   -- ---------------------------------------------------------------- comparison

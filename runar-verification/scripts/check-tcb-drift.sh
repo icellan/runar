@@ -20,7 +20,15 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=69        # -2 net (2026-12-12 — Wave 4c legacy WOTS+: RETIRED
+TARGET_AXIOMS=65        # -4 net (2026-12-12 — Wave 4d SHA-256 compress/finalize
+                        # + BLAKE3: RETIRED `ANF.Eval.Crypto.sha256Compress` and
+                        # `ANF.Eval.Crypto.sha256Finalize` (−2, replaced by concrete
+                        # FIPS 180-4 defs in `Crypto/HashBackend.lean`) and RETIRED
+                        # `Stack.Blake3.runOps_b3HashOps_eq` and
+                        # `Stack.Blake3.runOps_b3CompressOps_eq` (−2, replaced by
+                        # zero-axiom, kernel-checked proofs in `CompSim/Blake3Proof.lean`
+                        # and `CompSim/Sha256Proof.lean`). 69 → 65.)
+                        # Previous: 69 (-2 net, 2026-12-12 — Wave 4c legacy WOTS+: RETIRED
                         # `ANF.Eval.Crypto.verifyWOTS` (−1, replaced by concrete
                         # def over `Crypto.sha256` + `Stack.decodeMinimalLE` with
                         # R-135 exact-length guards in `callBuiltin?`) and RETIRED
