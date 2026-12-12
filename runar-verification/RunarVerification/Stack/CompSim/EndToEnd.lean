@@ -416,26 +416,7 @@ private theorem topTruthy_eq_of_canonStateRel {tags altTags : List CanonTag} {sP
           | nil => simp [CanonListRel, h1, h2] at hStk
           | cons vO rO =>
               simp only [CanonListRel, h1, h2] at hStk
-              have hV := hStk.1
-              have hBool : Stack.Eval.asBool? vP = Stack.Eval.asBool? vO := by
-                cases t with
-                | exact => rw [hV]
-                | boolAsInt =>
-                    rcases hV with rfl | ⟨b, rfl, rfl⟩
-                    · rfl
-                    · cases b <;> rfl
-                | intAsBytes =>
-                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
-                    · rfl
-                    · simp only [Stack.Eval.asBool?]
-                      by_cases hi : i = 0
-                      · simp [hi, hZero hi]
-                      · simp [hi, hPos hi]
-                | bytes0AsInt =>
-                    rcases hV with rfl | ⟨rfl, rfl⟩
-                    · rfl
-                    · simp [Stack.Eval.asBool?, ByteArray.size_empty]
-              simp only [Stack.Eval.topTruthy_cons, hBool]
+              simp only [Stack.Eval.topTruthy_cons, asBool?_eq_of_canonValRel hStk.1]
 
 /-- **Decidable Wave 1b + 2a static verification gate (control flow + private method
 inlining + pure builtins + `arrayLiteral`/`checkMultiSig`/`merkleRoot*`).**
@@ -1483,6 +1464,66 @@ private def blake3DispatchGuardProg : ANFProgram :=
 
 #guard compSimDispatchVerifiedB blake3DispatchGuardProg == true
 #guard (Pipeline.compileSafe blake3DispatchGuardProg).isOk == true
+
+/-- Wave 4e-1 anti-vacuity guard 1: secp256k1 EC builtins (`ecMakePoint`,
+`ecPointX`, `ecPointY`, `ecModReduce`, `ecNegate`, `ecEncodeCompressed`,
+`ecOnCurve`, `ecAdd`) verified end-to-end by `compSimCFVerifiedB`. -/
+private def secp256k1EcGuardProg : ANFProgram :=
+  { contractName := "Secp256k1EcGuard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x02))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "pt", type := .byteString }
+            , { name := "x", type := .bigint }
+            , { name := "y", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "x", none⟩
+            , ⟨"t1", .loadParam "y", none⟩
+            , ⟨"t2", .call "ecMakePoint" ["t0", "t1"], none⟩
+            , ⟨"t3", .call "ecPointX" ["t2"], none⟩
+            , ⟨"t4", .call "ecPointY" ["t2"], none⟩
+            , ⟨"t5", .loadConst (.int 7), none⟩
+            , ⟨"t6", .call "ecModReduce" ["t3", "t5"], none⟩
+            , ⟨"t7", .binOp "===" "t6" "t4" (some "bigint"), none⟩
+            , ⟨"t8", .assert "t7", none⟩
+            , ⟨"t9", .loadParam "pt", none⟩
+            , ⟨"t10", .call "ecOnCurve" ["t9"], none⟩
+            , ⟨"t11", .assert "t10", none⟩
+            , ⟨"t12", .call "ecNegate" ["t9"], none⟩
+            , ⟨"t13", .call "ecAdd" ["t2", "t12"], none⟩
+            , ⟨"t14", .call "ecEncodeCompressed" ["t13"], none⟩
+            , ⟨"t15", .loadProp "expected", none⟩
+            , ⟨"t16", .binOp "===" "t14" "t15" (some "bytes"), none⟩
+            , ⟨"t17", .assert "t16", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB secp256k1EcGuardProg == true
+#guard (Pipeline.compileSafe secp256k1EcGuardProg).isOk == true
+
+/-- Wave 4e-1 anti-vacuity guard 2: `ecMul` and `ecMulGen` accepted by
+`compSimCFVerifiedB` (compiled script emission is verified in `pipelineConformance`
+on `ec-unit`, `ec-demo`, `ec-primitives`, `schnorr-zkp`, `convergence-proof`). -/
+private def secp256k1EcMulGuardProg : ANFProgram :=
+  { contractName := "Secp256k1EcMulGuard"
+    properties :=
+      [ { name := "pubPt", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 64 0x01))) } ]
+    methods :=
+      [ { name := "verify"
+          params := [ { name := "k", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "k", none⟩
+            , ⟨"t1", .call "ecMulGen" ["t0"], none⟩
+            , ⟨"t2", .loadProp "pubPt", none⟩
+            , ⟨"t3", .call "ecMul" ["t2", "t0"], none⟩
+            , ⟨"t4", .binOp "===" "t1" "t3" (some "bytes"), none⟩
+            , ⟨"t5", .assert "t4", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB secp256k1EcMulGuardProg == true
 
 end CompSim
 end RunarVerification.Stack

@@ -20,7 +20,13 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=65        # -4 net (2026-12-12 — Wave 4d SHA-256 compress/finalize
+TARGET_AXIOMS=63        # -2 net (2026-12-12 — Wave 4e-1 secp256k1 EC: RETIRED the
+                        # final two §7 codegen-to-spec axioms `emitEcMul_runOps_eq`
+                        # and `emitEcMulGen_runOps_eq` in `Crypto/Spec.lean` (−2,
+                        # replaced by zero-axiom, kernel-checked theorems in
+                        # `CompSim/EcProof.lean` covering all 10 secp256k1 EC
+                        # builtins, wired into `CryptoDispatch`). 65 → 63.)
+                        # Previous: 65 (-4 net, 2026-12-12 — Wave 4d SHA-256 compress/finalize
                         # + BLAKE3: RETIRED `ANF.Eval.Crypto.sha256Compress` and
                         # `ANF.Eval.Crypto.sha256Finalize` (−2, replaced by concrete
                         # FIPS 180-4 defs in `Crypto/HashBackend.lean`) and RETIRED

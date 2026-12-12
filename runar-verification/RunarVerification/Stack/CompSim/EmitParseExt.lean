@@ -52,6 +52,11 @@ def canonOpExt : StackOp → StackOp
       else .push (.bytes (Emit.encodeScriptNumber i))
   | .push (.bytes bs) =>
       if bs.size = 0 then .push (.bigint 0)
+      else if bs.size = 1 then
+        let b := bs.get! 0
+        if 1 ≤ b.toNat ∧ b.toNat ≤ 16 then .push (.bigint (Int.ofNat b.toNat))
+        else if b = 0x81 then .push (.bigint (-1))
+        else .push (.bytes bs)
       else .push (.bytes bs)
   | .opcode "OP_DUP"  => .dup
   | .opcode "OP_SWAP" => .swap
@@ -81,11 +86,7 @@ def compEmittablePushValExt : PushVal → Bool
   | .bigint i =>
       decide (i = -1 ∨ (0 ≤ i ∧ i ≤ 16) ∨
         (1 ≤ (Emit.encodeScriptNumber i).size ∧ (Emit.encodeScriptNumber i).size ≤ 255))
-  | .bytes bs =>
-      decide (bs.size = 0 ∨ (2 ≤ bs.size ∧ bs.size ≤ 255) ∨
-        (bs.size = 1 ∧
-          let b := bs.get! 0
-          ¬(1 ≤ b.toNat ∧ b.toNat ≤ 16) ∧ b ≠ 0x81))
+  | .bytes bs => decide (bs.size ≤ 255)
 
 mutual
 
@@ -543,24 +544,39 @@ private theorem head_byte_not_special_op_ext :
             exact emitPushData_head_not_special (Emit.encodeScriptNumber i) hSz.1 hSz.2
       | bytes bs =>
           simp only [compEmittableOpExt, compEmittablePushValExt, decide_eq_true_eq] at hOp
-          rcases hOp with h0 | ⟨hGe, hLe⟩ | ⟨h1, hNot116, hNe81⟩
+          by_cases h0 : bs.size = 0
           · refine ⟨0x00, [], ?_, by decide, by decide, by decide, by decide⟩
             change (Emit.encodePushBytes bs).toList = _
             simp [Emit.encodePushBytes, h0, ByteArray.toList_mk_singleton]
-          · change ∃ b tail, (Emit.encodePushBytes bs).toList = b :: tail ∧ _
-            have hE : Emit.encodePushBytes bs = Emit.encodePushData bs := by
-              unfold Emit.encodePushBytes
-              have hNe0 : bs.size ≠ 0 := by omega
-              have hNe1 : bs.size ≠ 1 := by omega
-              simp [hNe0, hNe1]
-            rw [hE]
-            exact emitPushData_head_not_special bs (by omega) hLe
-          · change ∃ b tail, (Emit.encodePushBytes bs).toList = b :: tail ∧ _
-            have hE : Emit.encodePushBytes bs = Emit.encodePushData bs := by
-              unfold Emit.encodePushBytes
-              simp [h1, hNot116, hNe81]
-            rw [hE]
-            exact emitPushData_head_not_special bs (by omega) (by omega)
+          · by_cases h1 : bs.size = 1
+            · by_cases h116 : 1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16
+              · have hSmall : Int.ofNat (bs.get! 0).toNat = -1 ∨ (0 ≤ Int.ofNat (bs.get! 0).toNat ∧ Int.ofNat (bs.get! 0).toNat ≤ 16) :=
+                  Or.inr ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr h116.2⟩
+                obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ := encodePushBigIntL_small_head_ext (Int.ofNat (bs.get! 0).toNat) hSmall
+                refine ⟨b, tail, ?_, h67, h68, h79, h7a⟩
+                change (Emit.encodePushBytes bs).toList = _
+                have hE : Emit.encodePushBytes bs = Emit.encodePushBigInt (Int.ofNat (bs.get! 0).toNat) := by
+                  unfold Emit.encodePushBytes Emit.encodePushBigInt
+                  have hNe0 : (bs.get! 0).toNat ≠ 0 := by omega
+                  have h1L : 1 ≤ ((bs.get! 0).toNat : Int) ∧ ((bs.get! 0).toNat : Int) ≤ 16 := by omega
+                  simp [h1, h116, hNe0, h1L]
+                rw [hE, emitPushBigInt_small_toList_ext _ hSmall, hEnc]
+              · by_cases h81 : bs.get! 0 = 0x81
+                · refine ⟨0x4f, [], ?_, by decide, by decide, by decide, by decide⟩
+                  change (Emit.encodePushBytes bs).toList = _
+                  simp [Emit.encodePushBytes, h0, h1, h116, h81, ByteArray.toList_mk_singleton]
+                · change ∃ b tail, (Emit.encodePushBytes bs).toList = b :: tail ∧ _
+                  have hE : Emit.encodePushBytes bs = Emit.encodePushData bs := by
+                    unfold Emit.encodePushBytes
+                    simp [h0, h1, h116, h81]
+                  rw [hE]
+                  exact emitPushData_head_not_special bs (by omega) hOp
+            · change ∃ b tail, (Emit.encodePushBytes bs).toList = b :: tail ∧ _
+              have hE : Emit.encodePushBytes bs = Emit.encodePushData bs := by
+                unfold Emit.encodePushBytes
+                simp [h0, h1]
+              rw [hE]
+              exact emitPushData_head_not_special bs (by omega) hOp
   | opcode name =>
       obtain ⟨b, _, hToL, h67, h68, h79, h7a, _⟩ := head_byte_properties_opcode_ext name hOp
       exact ⟨b, [], hToL, h67, h68, h79, h7a⟩
@@ -838,7 +854,7 @@ private theorem parse_round_trip_ext_aux :
                       | cons s0 ss => simp [canonOpExt, hSmall, hSuf.1, hSuf.2]
                 | bytes bs =>
                     simp only [compEmittableOpExt, compEmittablePushValExt, decide_eq_true_eq] at hOp
-                    rcases hOp with h0 | ⟨hGe, hLe⟩ | ⟨h1, hNot116, hNe81⟩
+                    by_cases h0 : bs.size = 0
                     · have hE : (Emit.emitStackOp (.push (.bytes bs))).toList = [0x00] := by
                         change (Emit.encodePushBytes bs).toList = _
                         simp [Emit.encodePushBytes, h0, ByteArray.toList_mk_singleton]
@@ -846,39 +862,67 @@ private theorem parse_round_trip_ext_aux :
                       cases suf with
                       | nil => simp [canonOpExt, h0, parseStackOpFuel, parsePushVal?]
                       | cons s0 ss => simp [canonOpExt, h0, parseStackOpFuel, parsePushVal?, hSuf.1, hSuf.2]
-                    · have hNe0 : bs.size ≠ 0 := by omega
-                      have hE : (Emit.emitStackOp (.push (.bytes bs))).toList = (Emit.encodePushData bs).toList := by
-                        change (Emit.encodePushBytes bs).toList = _
-                        unfold Emit.encodePushBytes
-                        have hNe1 : bs.size ≠ 1 := by omega
-                        simp [hNe0, hNe1]
-                      rw [hE]
-                      have hP := parsePushData_1_to_255 bs (by omega) hLe suf
-                      have hCons : ∃ c cs, (Emit.encodePushData bs).toList ++ suf = c :: cs := by
-                        rw [← hE, hOpBytes]; exact ⟨b, opTail ++ suf, rfl⟩
-                      obtain ⟨c, cs, hEqC⟩ := hCons
-                      rw [hEqC] at hP ⊢
-                      unfold parseStackOpFuel
-                      rw [hP]
-                      cases suf with
-                      | nil => simp [canonOpExt, hNe0]
-                      | cons s0 ss => simp [canonOpExt, hNe0, hSuf.1, hSuf.2]
-                    · have hNe0 : bs.size ≠ 0 := by omega
-                      have hE : (Emit.emitStackOp (.push (.bytes bs))).toList = (Emit.encodePushData bs).toList := by
-                        change (Emit.encodePushBytes bs).toList = _
-                        unfold Emit.encodePushBytes
-                        simp [h1, hNot116, hNe81]
-                      rw [hE]
-                      have hP := parsePushData_1_to_255 bs (by omega) (by omega) suf
-                      have hCons : ∃ c cs, (Emit.encodePushData bs).toList ++ suf = c :: cs := by
-                        rw [← hE, hOpBytes]; exact ⟨b, opTail ++ suf, rfl⟩
-                      obtain ⟨c, cs, hEqC⟩ := hCons
-                      rw [hEqC] at hP ⊢
-                      unfold parseStackOpFuel
-                      rw [hP]
-                      cases suf with
-                      | nil => simp [canonOpExt, hNe0]
-                      | cons s0 ss => simp [canonOpExt, hNe0, hSuf.1, hSuf.2]
+                    · by_cases h1 : bs.size = 1
+                      · by_cases h116 : 1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16
+                        · have hSmall : Int.ofNat (bs.get! 0).toNat = -1 ∨ (0 ≤ Int.ofNat (bs.get! 0).toNat ∧ Int.ofNat (bs.get! 0).toNat ≤ 16) :=
+                            Or.inr ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr h116.2⟩
+                          have hE : (Emit.emitStackOp (.push (.bytes bs))).toList = encodePushBigIntL (Int.ofNat (bs.get! 0).toNat) := by
+                            change (Emit.encodePushBytes bs).toList = _
+                            have hEB : Emit.encodePushBytes bs = Emit.encodePushBigInt (Int.ofNat (bs.get! 0).toNat) := by
+                              unfold Emit.encodePushBytes Emit.encodePushBigInt
+                              have hNe0 : (bs.get! 0).toNat ≠ 0 := by omega
+                              have h1L : 1 ≤ ((bs.get! 0).toNat : Int) ∧ ((bs.get! 0).toNat : Int) ≤ 16 := by omega
+                              simp [h1, h116, hNe0, h1L]
+                            rw [hEB, emitPushBigInt_small_toList_ext _ hSmall]
+                          rw [hE]
+                          have hP := parsePushBigInt_small_ext (Int.ofNat (bs.get! 0).toNat) hSmall suf
+                          have hCons : ∃ c cs, encodePushBigIntL (Int.ofNat (bs.get! 0).toNat) ++ suf = c :: cs := by
+                            rw [← hE, hOpBytes]; exact ⟨b, opTail ++ suf, rfl⟩
+                          obtain ⟨c, cs, hEqC⟩ := hCons
+                          rw [hEqC] at hP ⊢
+                          unfold parseStackOpFuel
+                          rw [hP]
+                          cases suf with
+                          | nil => simp [canonOpExt, h0, h1, h116]
+                          | cons s0 ss => simp [canonOpExt, h0, h1, h116, hSuf.1, hSuf.2]
+                        · by_cases h81 : bs.get! 0 = 0x81
+                          · have hE : (Emit.emitStackOp (.push (.bytes bs))).toList = [0x4f] := by
+                              change (Emit.encodePushBytes bs).toList = _
+                              simp [Emit.encodePushBytes, h0, h1, h116, h81, ByteArray.toList_mk_singleton]
+                            rw [hE]
+                            cases suf with
+                            | nil => simp [canonOpExt, h0, h1, h116, h81, parseStackOpFuel, parsePushVal?]
+                            | cons s0 ss => simp [canonOpExt, h0, h1, h116, h81, parseStackOpFuel, parsePushVal?, hSuf.1, hSuf.2]
+                          · have hE : (Emit.emitStackOp (.push (.bytes bs))).toList = (Emit.encodePushData bs).toList := by
+                              change (Emit.encodePushBytes bs).toList = _
+                              unfold Emit.encodePushBytes
+                              simp [h0, h1, h116, h81]
+                            rw [hE]
+                            have hP := parsePushData_1_to_255 bs (by omega) hOp suf
+                            have hCons : ∃ c cs, (Emit.encodePushData bs).toList ++ suf = c :: cs := by
+                              rw [← hE, hOpBytes]; exact ⟨b, opTail ++ suf, rfl⟩
+                            obtain ⟨c, cs, hEqC⟩ := hCons
+                            rw [hEqC] at hP ⊢
+                            unfold parseStackOpFuel
+                            rw [hP]
+                            cases suf with
+                            | nil => simp [canonOpExt, h0, h1, h116, h81]
+                            | cons s0 ss => simp [canonOpExt, h0, h1, h116, h81, hSuf.1, hSuf.2]
+                      · have hE : (Emit.emitStackOp (.push (.bytes bs))).toList = (Emit.encodePushData bs).toList := by
+                          change (Emit.encodePushBytes bs).toList = _
+                          unfold Emit.encodePushBytes
+                          simp [h0, h1]
+                        rw [hE]
+                        have hP := parsePushData_1_to_255 bs (by omega) hOp suf
+                        have hCons : ∃ c cs, (Emit.encodePushData bs).toList ++ suf = c :: cs := by
+                          rw [← hE, hOpBytes]; exact ⟨b, opTail ++ suf, rfl⟩
+                        obtain ⟨c, cs, hEqC⟩ := hCons
+                        rw [hEqC] at hP ⊢
+                        unfold parseStackOpFuel
+                        rw [hP]
+                        cases suf with
+                        | nil => simp [canonOpExt, h0, h1]
+                        | cons s0 ss => simp [canonOpExt, h0, h1, hSuf.1, hSuf.2]
             | ifOp thn els =>
                 cases els with
                 | none =>
@@ -1127,6 +1171,7 @@ inductive CanonTag where
   | boolAsInt    -- `vP = vO ∨ ∃ b, vO = .vBool b ∧ vP = .vBigint (if b then 1 else 0)`
   | intAsBytes   -- `vP = vO ∨ ∃ i bs, vO = .vBigint i ∧ vP = .vBytes bs ∧ decodeMinimalLE bs = i ∧ (i ≠ 0 → bs.size > 0)`
   | bytes0AsInt  -- `vP = vO ∨ (vO = .vBytes ByteArray.empty ∧ vP = .vBigint 0)`
+  | bytes1AsInt  -- `vP = vO ∨ ∃ i bs, vO = .vBytes bs ∧ vP = .vBigint i ∧ decodeMinimalLE bs = i ∧ (i ≠ 0 → bs.size > 0) ∧ (i = 0 → bs.size = 0) ∧ bs.toList = (encodeMinimalLE i).toList`
   deriving DecidableEq, Repr, Inhabited
 
 /-- Value-level relation indexed by `CanonTag`. -/
@@ -1142,6 +1187,11 @@ def CanonValRel (t : CanonTag) (vP vO : ANF.Eval.Value) : Prop :=
         bs.toList = (encodeMinimalLE i).toList
   | .bytes0AsInt =>
       vP = vO ∨ (vO = .vBytes ByteArray.empty ∧ vP = .vBigint 0)
+  | .bytes1AsInt =>
+      vP = vO ∨ ∃ (i : Int) (bs : ByteArray),
+        vO = .vBytes bs ∧ vP = .vBigint i ∧
+        decodeMinimalLE bs = i ∧ (i ≠ 0 → bs.size > 0) ∧ (i = 0 → bs.size = 0) ∧
+        bs.toList = (encodeMinimalLE i).toList
 
 def CanonTag.join (t1 t2 : CanonTag) : Option CanonTag :=
   if t1 == t2 then some t1
@@ -1275,7 +1325,7 @@ private theorem canonListRel_cons_elim {t : CanonTag} {ts : List CanonTag}
 
 /-! ## Coercion Agreement Lemmas for `CanonValRel` -/
 
-private theorem asBool?_eq_of_canonValRel {t : CanonTag} {vP vO : ANF.Eval.Value}
+theorem asBool?_eq_of_canonValRel {t : CanonTag} {vP vO : ANF.Eval.Value}
     (h : CanonValRel t vP vO) : asBool? vP = asBool? vO := by
   cases t with
   | exact => rw [h]
@@ -1294,6 +1344,13 @@ private theorem asBool?_eq_of_canonValRel {t : CanonTag} {vP vO : ANF.Eval.Value
       rcases h with rfl | ⟨rfl, rfl⟩
       · rfl
       · simp [asBool?, ByteArray.size_empty]
+  | bytes1AsInt =>
+      rcases h with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
+      · rfl
+      · simp only [asBool?]
+        by_cases hi : i = 0
+        · simp [hi, hZero hi]
+        · simp [hi, hPos hi]
 
 private theorem asNum?_eq_of_canonValRel {t : CanonTag} {vP vO : ANF.Eval.Value}
     (h : CanonValRel t vP vO) : asNum? vP = asNum? vO := by
@@ -1311,6 +1368,10 @@ private theorem asNum?_eq_of_canonValRel {t : CanonTag} {vP vO : ANF.Eval.Value}
       rcases h with rfl | ⟨rfl, rfl⟩
       · rfl
       · simp [asNum?, asInt?, decodeMinimalLE_empty]
+  | bytes1AsInt =>
+      rcases h with rfl | ⟨i, bs, rfl, rfl, hDec, _, _, _⟩
+      · rfl
+      · simp [asNum?, asInt?, hDec]
 
 private theorem asInt?_eq_of_canonValRel_int {t : CanonTag} {vP vO : ANF.Eval.Value}
     (hTag : t = .exact ∨ t = .boolAsInt)
@@ -1340,11 +1401,20 @@ private theorem asBytesNum?_eq_of_canonValRel_bytes {t : CanonTag} {vP vO : ANF.
     · simp [asBytesNum?, asBytes?]
 
 private theorem asBytesNum?_eq_of_canonValRel_bytesOrInt {t : CanonTag} {vP vO : ANF.Eval.Value}
-    (hTag : t = .exact ∨ t = .bytes0AsInt ∨ t = .intAsBytes)
+    (hTag : t = .exact ∨ t = .bytes0AsInt ∨ t = .intAsBytes ∨ t = .bytes1AsInt)
     (h : CanonValRel t vP vO) : asBytesNum? vP = asBytesNum? vO := by
-  rcases hTag with rfl | rfl | rfl
+  rcases hTag with rfl | rfl | rfl | rfl
   · rw [h]
   · exact asBytesNum?_eq_of_canonValRel_bytes (Or.inr rfl) h
+  · rcases h with rfl | ⟨i, bs, rfl, rfl, _, _, _, hList⟩
+    · rfl
+    · have hBA : bs = encodeMinimalLE i := by
+        cases bs with | mk d1 => cases hEnc : encodeMinimalLE i with | mk d2 =>
+        rw [hEnc] at hList
+        have hArr : d1 = d2 := Array.ext' (by simpa [ByteArray.toList_eq_data_toList] using hList)
+        rw [hArr]
+      rw [asBytesNum?_vBigint]
+      simp [asBytesNum?, asBytes?, hBA]
   · rcases h with rfl | ⟨i, bs, rfl, rfl, _, _, _, hList⟩
     · rfl
     · have hBA : bs = encodeMinimalLE i := by
@@ -1576,6 +1646,64 @@ private theorem encodeMinimalLE_toList_inj (a b : Int)
   rw [decodeMinimalLE_encodeMinimalLE_ext, decodeMinimalLE_encodeMinimalLE_ext] at hDec
   exact hDec
 
+private theorem evalEqualHelper_bytes_eq_bigint (i : Int) (bs : ByteArray) (b : ANF.Eval.Value)
+    (hEnc : bs.toList = (encodeMinimalLE i).toList) :
+    evalEqualHelper (.vBytes bs) b = evalEqualHelper (.vBigint i) b := by
+  unfold evalEqualHelper
+  cases b with
+  | vBytes bb =>
+      by_cases hi : i = 0
+      · subst hi; simp [asBytes?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty]
+      · rw [asBytes?_vBigint_ne_zero hi]; simp [asBytes?, asInt?, hEnc]
+  | vOpaque bb =>
+      by_cases hi : i = 0
+      · subst hi; simp [asBytes?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty]
+      · rw [asBytes?_vBigint_ne_zero hi]; simp [asBytes?, asInt?, hEnc]
+  | vThis =>
+      by_cases hi : i = 0
+      · subst hi; simp [asBytes?, asInt?]
+      · rw [asBytes?_vBigint_ne_zero hi]; simp [asBytes?, asInt?]
+  | vBool b2 =>
+      cases b2 with
+      | false =>
+          by_cases hi : i = 0
+          · subst hi; simp [asBytes?, asInt?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty]
+          · rw [asBytes?_vBigint_ne_zero hi]
+            have hNe := encodeMinimalLE_toList_ne_nil_of_ne_zero i hi
+            simp [asBytes?, asInt?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty, hNe, hi]
+      | true =>
+          by_cases hi : i = 0
+          · subst hi
+            have hNe := encodeMinimalLE_toList_ne_nil_of_ne_zero 1 (by decide)
+            simp [asBytes?, asInt?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty, Ne.symm hNe]
+          · rw [asBytes?_vBigint_ne_zero hi]
+            simp only [asBytes?, asInt?, hEnc]
+            by_cases h1 : i = 1
+            · subst h1; simp
+            · have hNe : (encodeMinimalLE i).toList ≠ (encodeMinimalLE 1).toList :=
+                fun heq => h1 (encodeMinimalLE_toList_inj i 1 heq)
+              simp [h1, hNe]
+  | vBigint j =>
+      by_cases hj : j = 0
+      · subst hj
+        by_cases hi : i = 0
+        · subst hi; simp [asBytes?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty]
+        · rw [asBytes?_vBigint_ne_zero hi]
+          have hNe := encodeMinimalLE_toList_ne_nil_of_ne_zero i hi
+          simp [asBytes?, asInt?, hEnc, ByteArray.toList_empty, hNe, hi]
+      · rw [asBytes?_vBigint_ne_zero hj]
+        by_cases hi : i = 0
+        · subst hi
+          have hNe := encodeMinimalLE_toList_ne_nil_of_ne_zero j hj
+          simp [asBytes?, asInt?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty, Ne.symm hNe, Ne.symm hj]
+        · rw [asBytes?_vBigint_ne_zero hi]
+          simp only [asBytes?, asInt?, hEnc]
+          by_cases hij : i = j
+          · subst hij; simp
+          · have hNe : (encodeMinimalLE i).toList ≠ (encodeMinimalLE j).toList :=
+              fun heq => hij (encodeMinimalLE_toList_inj i j heq)
+            simp [hij, hNe]
+
 private theorem evalEqualHelper_left_eq {t : CanonTag} {aP aO b : ANF.Eval.Value}
     (h : CanonValRel t aP aO) :
     evalEqualHelper aP b = evalEqualHelper aO b := by
@@ -1622,60 +1750,11 @@ private theorem evalEqualHelper_left_eq {t : CanonTag} {aP aO b : ANF.Eval.Value
   | intAsBytes =>
       rcases h with rfl | ⟨i, bs, rfl, rfl, _, _, _, hEnc⟩
       · rfl
-      · unfold evalEqualHelper
-        cases b with
-        | vBytes bb =>
-            by_cases hi : i = 0
-            · subst hi; simp [asBytes?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty]
-            · rw [asBytes?_vBigint_ne_zero hi]; simp [asBytes?, asInt?, hEnc]
-        | vOpaque bb =>
-            by_cases hi : i = 0
-            · subst hi; simp [asBytes?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty]
-            · rw [asBytes?_vBigint_ne_zero hi]; simp [asBytes?, asInt?, hEnc]
-        | vThis =>
-            by_cases hi : i = 0
-            · subst hi; simp [asBytes?, asInt?]
-            · rw [asBytes?_vBigint_ne_zero hi]; simp [asBytes?, asInt?]
-        | vBool b2 =>
-            cases b2 with
-            | false =>
-                by_cases hi : i = 0
-                · subst hi; simp [asBytes?, asInt?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty]
-                · rw [asBytes?_vBigint_ne_zero hi]
-                  have hNe := encodeMinimalLE_toList_ne_nil_of_ne_zero i hi
-                  simp [asBytes?, asInt?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty, hNe, hi]
-            | true =>
-                by_cases hi : i = 0
-                · subst hi
-                  have hNe := encodeMinimalLE_toList_ne_nil_of_ne_zero 1 (by decide)
-                  simp [asBytes?, asInt?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty, Ne.symm hNe]
-                · rw [asBytes?_vBigint_ne_zero hi]
-                  simp only [asBytes?, asInt?, hEnc]
-                  by_cases h1 : i = 1
-                  · subst h1; simp
-                  · have hNe : (encodeMinimalLE i).toList ≠ (encodeMinimalLE 1).toList :=
-                      fun heq => h1 (encodeMinimalLE_toList_inj i 1 heq)
-                    simp [h1, hNe]
-        | vBigint j =>
-            by_cases hj : j = 0
-            · subst hj
-              by_cases hi : i = 0
-              · subst hi; simp [asBytes?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty]
-              · rw [asBytes?_vBigint_ne_zero hi]
-                have hNe := encodeMinimalLE_toList_ne_nil_of_ne_zero i hi
-                simp [asBytes?, asInt?, hEnc, ByteArray.toList_empty, hNe, hi]
-            · rw [asBytes?_vBigint_ne_zero hj]
-              by_cases hi : i = 0
-              · subst hi
-                have hNe := encodeMinimalLE_toList_ne_nil_of_ne_zero j hj
-                simp [asBytes?, asInt?, hEnc, encodeMinimalLE_zero, ByteArray.toList_empty, Ne.symm hNe, Ne.symm hj]
-              · rw [asBytes?_vBigint_ne_zero hi]
-                simp only [asBytes?, asInt?, hEnc]
-                by_cases hij : i = j
-                · subst hij; simp
-                · have hNe : (encodeMinimalLE i).toList ≠ (encodeMinimalLE j).toList :=
-                    fun heq => hij (encodeMinimalLE_toList_inj i j heq)
-                  simp [hij, hNe]
+      · exact evalEqualHelper_bytes_eq_bigint i bs b hEnc
+  | bytes1AsInt =>
+      rcases h with rfl | ⟨i, bs, rfl, rfl, _, _, _, hEnc⟩
+      · rfl
+      · exact (evalEqualHelper_bytes_eq_bigint i bs b hEnc).symm
 
 private theorem evalEqualHelper_comm (a b : ANF.Eval.Value) :
     evalEqualHelper a b = evalEqualHelper b a := by
@@ -1698,7 +1777,12 @@ private def isBytesTag (t : CanonTag) : Bool :=
   t == .exact || t == .bytes0AsInt
 
 private def isBytesOrIntTag (t : CanonTag) : Bool :=
-  t == .exact || t == .bytes0AsInt || t == .intAsBytes
+  t == .exact || t == .bytes0AsInt || t == .intAsBytes || t == .bytes1AsInt
+
+private theorem isBytesOrIntTag_iff {t : CanonTag} :
+    isBytesOrIntTag t = true ↔
+      t = .exact ∨ t = .bytes0AsInt ∨ t = .intAsBytes ∨ t = .bytes1AsInt := by
+  cases t <;> decide
 
 private def isEqTag (_ : CanonTag) : Bool := true
 
@@ -1729,11 +1813,11 @@ private def isIntUnaryCode (code : String) : Bool :=
   code == "OP_NEGATE" || code == "OP_ABS" || code == "OP_1ADD" ||
   code == "OP_1SUB" || code == "OP_2MUL" || code == "OP_2DIV" || code == "OP_0NOTEQUAL"
 
-private def isBytesBinCode (code : String) : Bool :=
-  code == "OP_CAT" || code == "OP_AND" || code == "OP_OR" || code == "OP_XOR" || code == "OP_CHECKSIG"
+private def isBytesNumBinCode (code : String) : Bool :=
+  code == "OP_CAT" || code == "OP_AND" || code == "OP_OR" || code == "OP_XOR"
 
 private def isBytesUnaryCode (code : String) : Bool :=
-  code == "OP_INVERT" || code == "OP_SHA256" || code == "OP_HASH160" ||
+  code == "OP_SHA256" || code == "OP_HASH160" ||
   code == "OP_HASH256" || code == "OP_RIPEMD160"
 
 /-- Abstract step for a named opcode under `CanonTag` tracking. -/
@@ -1751,9 +1835,9 @@ def stepCanonOpcode (code : String) (tags altTags : List CanonTag) :
     match tags with
     | t :: rest => if isIntTag t then some (.exact :: rest, altTags) else none
     | _ => none
-  else if isBytesBinCode code then
+  else if isBytesNumBinCode code then
     match tags with
-    | tb :: ta :: rest => if isBytesTag ta && isBytesTag tb then some (.exact :: rest, altTags) else none
+    | tb :: ta :: rest => if isBytesOrIntTag ta && isBytesOrIntTag tb then some (.exact :: rest, altTags) else none
     | _ => none
   else if isBytesUnaryCode code then
     match tags with
@@ -1790,21 +1874,29 @@ def stepCanonOpcode (code : String) (tags altTags : List CanonTag) :
       match tags with
       | tb :: ta :: rest => if isEqTag ta && isEqTag tb then some (rest, altTags) else none
       | _ => none
+  | "OP_CHECKSIG" =>
+      match tags with
+      | tb :: ta :: rest => if isBytesTag ta && isBytesTag tb then some (.exact :: rest, altTags) else none
+      | _ => none
   | "OP_CHECKSIGVERIFY" =>
       match tags with
       | tb :: ta :: rest => if isBytesTag ta && isBytesTag tb then some (rest, altTags) else none
       | _ => none
+  | "OP_INVERT" =>
+      match tags with
+      | t :: rest => if isBytesOrIntTag t then some (.exact :: rest, altTags) else none
+      | _ => none
   | "OP_SIZE" =>
       match tags with
-      | t :: rest => if isBytesTag t then some (.exact :: t :: rest, altTags) else none
+      | t :: rest => if isBytesOrIntTag t then some (.exact :: t :: rest, altTags) else none
       | _ => none
   | "OP_BIN2NUM" =>
       match tags with
-      | t :: rest => if isBytesTag t then some (.exact :: rest, altTags) else none
+      | t :: rest => if isBytesOrIntTag t then some (.exact :: rest, altTags) else none
       | _ => none
   | "OP_SPLIT" =>
       match tags with
-      | _ :: tv :: rest => if isBytesTag tv then some (.exact :: .exact :: rest, altTags) else none
+      | _ :: tv :: rest => if isBytesOrIntTag tv then some (.exact :: .exact :: rest, altTags) else none
       | _ => none
   | "OP_LSHIFT" =>
       match tags with
@@ -1828,6 +1920,10 @@ def checkCanonOp (op : StackOp) (tags altTags : List CanonTag) :
       else none
   | .push (.bytes bs) =>
       if bs.size = 0 then some (.bytes0AsInt :: tags, altTags)
+      else if bs.size = 1 then
+        let b := bs.get! 0
+        if (1 ≤ b.toNat ∧ b.toNat ≤ 16) ∨ b = 0x81 then some (.bytes1AsInt :: tags, altTags)
+        else some (.exact :: tags, altTags)
       else some (.exact :: tags, altTags)
   | .placeholder _ _ | .pushCodesepIndex => some (.exact :: tags, altTags)
   | .dup => match tags with | t :: rest => some (t :: t :: rest, altTags) | _ => none
@@ -1988,12 +2084,12 @@ private theorem liftBytesBinChecked_sound {ta tb : CanonTag} {rest altTags : Lis
 
 private theorem liftBytesNumUnary_sound {t : CanonTag} {rest altTags : List CanonTag}
     {sP sO : StackState} (f : ByteArray → ANF.Eval.Value)
-    (hT : t = .exact ∨ t = .bytes0AsInt)
+    (hT : t = .exact ∨ t = .bytes0AsInt ∨ t = .intAsBytes ∨ t = .bytes1AsInt)
     (hRel : CanonStateRel (t :: rest) altTags sP sO) :
     CanonResultRel (.exact :: rest) altTags (liftBytesNumUnary sP f) (liftBytesNumUnary sO f) := by
   obtain ⟨hStk, hAlt, hOut, hProps, hPre⟩ := hRel
   obtain ⟨vp1, rP1, vo1, rO1, hP, hO, hV1, hR1⟩ := canonListRel_cons_elim hStk
-  have hB := asBytesNum?_eq_of_canonValRel_bytes hT hV1
+  have hB := asBytesNum?_eq_of_canonValRel_bytesOrInt hT hV1
   simp only [liftBytesNumUnary, StackState.pop?, hP, hO, hB]
   cases asBytesNum? vo1 with
   | none => trivial
@@ -2001,14 +2097,15 @@ private theorem liftBytesNumUnary_sound {t : CanonTag} {rest altTags : List Cano
 
 private theorem liftBytesNumBinChecked_sound {ta tb : CanonTag} {rest altTags : List CanonTag}
     {sP sO : StackState} (f : ByteArray → ByteArray → ANF.Eval.EvalResult ANF.Eval.Value)
-    (hTa : ta = .exact ∨ ta = .bytes0AsInt) (hTb : tb = .exact ∨ tb = .bytes0AsInt)
+    (hTa : ta = .exact ∨ ta = .bytes0AsInt ∨ ta = .intAsBytes ∨ ta = .bytes1AsInt)
+    (hTb : tb = .exact ∨ tb = .bytes0AsInt ∨ tb = .intAsBytes ∨ tb = .bytes1AsInt)
     (hRel : CanonStateRel (tb :: ta :: rest) altTags sP sO) :
     CanonResultRel (.exact :: rest) altTags (liftBytesNumBinChecked sP f) (liftBytesNumBinChecked sO f) := by
   obtain ⟨hStk, hAlt, hOut, hProps, hPre⟩ := hRel
   obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
   obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
-  have hBA := asBytesNum?_eq_of_canonValRel_bytes hTa hVA
-  have hBB := asBytesNum?_eq_of_canonValRel_bytes hTb hVB
+  have hBA := asBytesNum?_eq_of_canonValRel_bytesOrInt hTa hVA
+  have hBB := asBytesNum?_eq_of_canonValRel_bytesOrInt hTb hVB
   simp only [liftBytesNumBinChecked, popN, StackState.pop?, hP, hO, hBA, hBB]
   cases asBytesNum? voA with
   | none => trivial
@@ -2337,25 +2434,27 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                               | some _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                   | false =>
                       simp only [hIU, Bool.false_eq_true, ↓reduceIte] at hStep
-                      cases hBB : isBytesBinCode code with
+                      cases hBB : isBytesNumBinCode code with
                       | true =>
                           simp only [hBB, ↓reduceIte] at hStep
                           rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
                           · cases hStep
                           · cases hStep
-                          · cases hTagB : (isBytesTag ta && isBytesTag tb) with
+                          · cases hTagB : (isBytesOrIntTag ta && isBytesOrIntTag tb) with
                             | false => simp [hTagB] at hStep
                             | true =>
                                 simp only [hTagB, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
                                 obtain ⟨rfl, rfl⟩ := hStep
-                                simp only [isBytesTag, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hTagB
-                                unfold isBytesBinCode at hBB
+                                simp only [Bool.and_eq_true] at hTagB
+                                have hTa := isBytesOrIntTag_iff.mp hTagB.1
+                                have hTb := isBytesOrIntTag_iff.mp hTagB.2
+                                unfold isBytesNumBinCode at hBB
                                 simp only [Bool.or_eq_true, beq_iff_eq] at hBB
-                                rcases hBB with ((((rfl | rfl) | rfl) | rfl) | rfl)
+                                rcases hBB with (((rfl | rfl) | rfl) | rfl)
                                 · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
                                   obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
-                                  have hBNA := asBytesNum?_eq_of_canonValRel_bytes hTagB.1 hVA
-                                  have hBNB := asBytesNum?_eq_of_canonValRel_bytes hTagB.2 hVB
+                                  have hBNA := asBytesNum?_eq_of_canonValRel_bytesOrInt hTa hVA
+                                  have hBNB := asBytesNum?_eq_of_canonValRel_bytesOrInt hTb hVB
                                   change CanonResultRel (.exact :: rest) altTags (liftBytesBin sP _) (liftBytesBin sO _)
                                   simp only [liftBytesBin, popN, StackState.pop?, hP, hO, hBNA, hBNB]
                                   cases asBytesNum? voA with
@@ -2363,19 +2462,9 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                   | some _ => cases asBytesNum? voB with
                                     | none => trivial
                                     | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
-                                · exact liftBytesNumBinChecked_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                                · exact liftBytesNumBinChecked_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                                · exact liftBytesNumBinChecked_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                                · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
-                                  obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
-                                  rw [runOpcode_checksig_two sP vpA vpB rP2 hP, runOpcode_checksig_two sO voA voB rO2 hO,
-                                      asBytes?_eq_of_canonValRel_bytes hTagB.1 hVA,
-                                      asBytes?_eq_of_canonValRel_bytes hTagB.2 hVB]
-                                  cases asBytes? voA with
-                                  | none => trivial
-                                  | some _ => cases asBytes? voB with
-                                    | none => trivial
-                                    | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                                · exact liftBytesNumBinChecked_sound _ hTa hTb ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                · exact liftBytesNumBinChecked_sound _ hTa hTb ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                · exact liftBytesNumBinChecked_sound _ hTa hTb ⟨hStk, hAlt, hOut, hProps, hPre⟩
                       | false =>
                           simp only [hBB, Bool.false_eq_true, ↓reduceIte] at hStep
                           cases hBU : isBytesUnaryCode code with
@@ -2391,8 +2480,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                     simp only [isBytesTag, Bool.or_eq_true, beq_iff_eq] at hTag
                                     unfold isBytesUnaryCode at hBU
                                     simp only [Bool.or_eq_true, beq_iff_eq] at hBU
-                                    rcases hBU with ((((rfl | rfl) | rfl) | rfl) | rfl)
-                                    · exact liftBytesNumUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    rcases hBU with (((rfl | rfl) | rfl) | rfl)
                                     · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
                                     · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
                                     · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
@@ -2609,6 +2697,26 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                   cases evalEqualHelper voA voB
                                   · trivial
                                   · exact ⟨hR2, hAlt, hOut, hProps, hPre⟩
+                              · -- OP_CHECKSIG
+                                rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
+                                · cases hStep
+                                · cases hStep
+                                · cases hTagB : (isBytesTag ta && isBytesTag tb) with
+                                  | false => simp [hTagB] at hStep
+                                  | true =>
+                                      simp only [hTagB, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
+                                      obtain ⟨rfl, rfl⟩ := hStep
+                                      simp only [isBytesTag, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hTagB
+                                      obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
+                                      obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
+                                      rw [runOpcode_checksig_two sP vpA vpB rP2 hP, runOpcode_checksig_two sO voA voB rO2 hO,
+                                          asBytes?_eq_of_canonValRel_bytes hTagB.1 hVA,
+                                          asBytes?_eq_of_canonValRel_bytes hTagB.2 hVB]
+                                      cases asBytes? voA with
+                                      | none => trivial
+                                      | some _ => cases asBytes? voB with
+                                        | none => trivial
+                                        | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
                               · -- OP_CHECKSIGVERIFY
                                 rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
                                 · cases hStep
@@ -2634,33 +2742,40 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                             cases ANF.Eval.Crypto.checkSig ab bb with
                                             | false => trivial
                                             | true => exact ⟨hR2, hAlt, hOut, hProps, hPre⟩
-                              · -- OP_SIZE
+                              · -- OP_INVERT
                                 rcases tags with _ | ⟨t, rest⟩
                                 · cases hStep
-                                · cases hTag : isBytesTag t with
+                                · cases hTag : isBytesOrIntTag t with
                                   | false => simp [hTag] at hStep
                                   | true =>
                                       simp only [hTag, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
                                       obtain ⟨rfl, rfl⟩ := hStep
-                                      simp only [isBytesTag, Bool.or_eq_true, beq_iff_eq] at hTag
+                                      exact liftBytesNumUnary_sound _ (isBytesOrIntTag_iff.mp hTag) ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                              · -- OP_SIZE
+                                rcases tags with _ | ⟨t, rest⟩
+                                · cases hStep
+                                · cases hTag : isBytesOrIntTag t with
+                                  | false => simp [hTag] at hStep
+                                  | true =>
+                                      simp only [hTag, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
+                                      obtain ⟨rfl, rfl⟩ := hStep
                                       obtain ⟨vp1, rP1, vo1, rO1, hP, hO, hV1, hR1⟩ := canonListRel_cons_elim hStk
                                       rw [runOpcode_size_one sP vp1 rP1 hP, runOpcode_size_one sO vo1 rO1 hO,
-                                          asBytesNum?_eq_of_canonValRel_bytes hTag hV1]
+                                          asBytesNum?_eq_of_canonValRel_bytesOrInt (isBytesOrIntTag_iff.mp hTag) hV1]
                                       cases asBytesNum? vo1 with
                                       | none => trivial
                                       | some _ => exact ⟨⟨rfl, hStk⟩, hAlt, hOut, hProps, hPre⟩
                               · -- OP_BIN2NUM
                                 rcases tags with _ | ⟨t, rest⟩
                                 · cases hStep
-                                · cases hTag : isBytesTag t with
+                                · cases hTag : isBytesOrIntTag t with
                                   | false => simp [hTag] at hStep
                                   | true =>
                                       simp only [hTag, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
                                       obtain ⟨rfl, rfl⟩ := hStep
-                                      simp only [isBytesTag, Bool.or_eq_true, beq_iff_eq] at hTag
                                       obtain ⟨vp1, rP1, vo1, rO1, hP, hO, hV1, hR1⟩ := canonListRel_cons_elim hStk
                                       rw [runOpcode_bin2num_one sP vp1 rP1 hP, runOpcode_bin2num_one sO vo1 rO1 hO]
-                                      rcases hTag with rfl | rfl
+                                      rcases isBytesOrIntTag_iff.mp hTag with rfl | rfl | rfl | rfl
                                       · rw [hV1]
                                         cases vo1 with
                                         | vBytes _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
@@ -2676,21 +2791,36 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                           | vBool _ => trivial
                                           | vThis => trivial
                                         · exact ⟨⟨by simp [CanonValRel, decodeMinimalLE_empty_eq], hR1⟩, hAlt, hOut, hProps, hPre⟩
+                                      · rcases hV1 with rfl | ⟨i, bs, rfl, rfl, hDec, _, _, _⟩
+                                        · cases vp1 with
+                                          | vBytes _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
+                                          | vOpaque _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
+                                          | vBigint _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
+                                          | vBool _ => trivial
+                                          | vThis => trivial
+                                        · exact ⟨⟨by simp [CanonValRel, hDec], hR1⟩, hAlt, hOut, hProps, hPre⟩
+                                      · rcases hV1 with rfl | ⟨i, bs, rfl, rfl, hDec, _, _, _⟩
+                                        · cases vp1 with
+                                          | vBytes _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
+                                          | vOpaque _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
+                                          | vBigint _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
+                                          | vBool _ => trivial
+                                          | vThis => trivial
+                                        · exact ⟨⟨by simp [CanonValRel, hDec], hR1⟩, hAlt, hOut, hProps, hPre⟩
                               · -- OP_SPLIT
                                 rcases tags with _ | ⟨tidx, _ | ⟨tv, rest⟩⟩
                                 · cases hStep
                                 · cases hStep
-                                · cases hTag : isBytesTag tv with
+                                · cases hTag : isBytesOrIntTag tv with
                                   | false => simp [hTag] at hStep
                                   | true =>
                                       simp only [hTag, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
                                       obtain ⟨rfl, rfl⟩ := hStep
-                                      simp only [isBytesTag, Bool.or_eq_true, beq_iff_eq] at hTag
                                       obtain ⟨vpI, rP1, voI, rO1, hP, hO, hVI, hR1⟩ := canonListRel_cons_elim hStk
                                       obtain ⟨vpV, rP2, voV, rO2, rfl, rfl, hVV, hR2⟩ := canonListRel_cons_elim hR1
                                       rw [runOpcode_split_two sP vpV vpI rP2 hP,
                                           runOpcode_split_two sO voV voI rO2 hO,
-                                          asBytesNum?_eq_of_canonValRel_bytes hTag hVV,
+                                          asBytesNum?_eq_of_canonValRel_bytesOrInt (isBytesOrIntTag_iff.mp hTag) hVV,
                                           asNonNegativeNatNum?_eq_of_canonValRel hVI]
                                       cases asBytesNum? voV with
                                       | none => trivial
@@ -2709,13 +2839,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                   | true =>
                                       simp only [hTag, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
                                       obtain ⟨rfl, rfl⟩ := hStep
-                                      have hTag' : ta = .exact ∨ ta = .bytes0AsInt ∨ ta = .intAsBytes := by
-                                        unfold isBytesOrIntTag at hTag
-                                        simp only [Bool.or_eq_true, beq_iff_eq] at hTag
-                                        rcases hTag with (h1 | h2) | h3
-                                        · exact Or.inl h1
-                                        · exact Or.inr (Or.inl h2)
-                                        · exact Or.inr (Or.inr h3)
+                                      have hTag' := isBytesOrIntTag_iff.mp hTag
                                       obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
                                       obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
                                       rw [runOpcode_lshift_two sP vpA vpB rP2 hP,
@@ -2736,13 +2860,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                   | true =>
                                       simp only [hTag, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
                                       obtain ⟨rfl, rfl⟩ := hStep
-                                      have hTag' : ta = .exact ∨ ta = .bytes0AsInt ∨ ta = .intAsBytes := by
-                                        unfold isBytesOrIntTag at hTag
-                                        simp only [Bool.or_eq_true, beq_iff_eq] at hTag
-                                        rcases hTag with (h1 | h2) | h3
-                                        · exact Or.inl h1
-                                        · exact Or.inr (Or.inl h2)
-                                        · exact Or.inr (Or.inr h3)
+                                      have hTag' := isBytesOrIntTag_iff.mp hTag
                                       obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
                                       obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
                                       rw [runOpcode_rshift_two sP vpA vpB rP2 hP,
@@ -2755,6 +2873,51 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                         | none => trivial
                                         | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
                               · cases hStep
+
+private theorem encodeMinimalLE_small_pos (n : Nat) (h : 1 ≤ n ∧ n ≤ 16) :
+    encodeMinimalLE (Int.ofNat n) = ByteArray.mk #[UInt8.ofNat n] := by
+  have hNe0 : Int.ofNat n ≠ 0 := by rw [Int.ofNat_eq_natCast]; omega
+  have hNotNeg : ¬ (Int.ofNat n < 0) := by rw [Int.ofNat_eq_natCast]; omega
+  have hAbs : RunarVerification.Stack.absToBytesLE n = [UInt8.ofNat n] := by
+    unfold RunarVerification.Stack.absToBytesLE
+    have hn0 : n ≠ 0 := by omega
+    have hShr : n >>> 8 = 0 := by rw [Nat.shiftRight_eq_div_pow]; omega
+    have hAnd : n &&& 0xff = n := by
+      have : (0xff : Nat) = 2 ^ 8 - 1 := rfl
+      rw [this, Nat.and_two_pow_sub_one_eq_mod]; exact Nat.mod_eq_of_lt (by omega)
+    simp only [hn0, ↓reduceDIte, hShr, hAnd]
+    unfold RunarVerification.Stack.absToBytesLE; simp
+  have hBit7 : (UInt8.ofNat n &&& 0x80) = 0 := uint8_and_0x80_eq_zero_of_lt128 n (by omega)
+  have hNatAbs : (Int.ofNat n).natAbs = n := rfl
+  unfold encodeMinimalLE
+  simp only [hNe0, ↓reduceIte, hNatAbs, hAbs, List.reverse_cons, List.reverse_nil,
+    List.nil_append, hBit7, ne_eq, not_true_eq_false, hNotNeg]
+
+private theorem encodeMinimalLE_neg_one :
+    encodeMinimalLE (-1) = ByteArray.mk #[0x81] := by
+  have hAbs : RunarVerification.Stack.absToBytesLE 1 = [0x01] := by
+    unfold RunarVerification.Stack.absToBytesLE
+    simp only [Nat.one_ne_zero, ↓reduceDIte]
+    have h1 : (1 : Nat) >>> 8 = 0 := by decide
+    have h2 : (1 : Nat) &&& 0xff = 1 := by decide
+    rw [h1, h2]
+    unfold RunarVerification.Stack.absToBytesLE; simp
+  unfold encodeMinimalLE
+  have hNe0 : (-1 : Int) ≠ 0 := by decide
+  have hNeg : (-1 : Int) < 0 := by decide
+  have hNatAbs : (-1 : Int).natAbs = 1 := rfl
+  simp only [hNe0, ↓reduceIte, hNatAbs, hAbs, List.reverse_cons, List.reverse_nil,
+    List.nil_append, hNeg]
+  have hBit7 : ¬((0x01 : UInt8) &&& 0x80 ≠ 0) := by decide
+  simp only [hBit7, ↓reduceIte]
+  rfl
+
+private theorem bytes1_small_props (b : UInt8) (h : 1 ≤ b.toNat ∧ b.toNat ≤ 16) :
+    decodeMinimalLE (ByteArray.mk #[b]) = Int.ofNat b.toNat ∧
+    (ByteArray.mk #[b]).toList = (encodeMinimalLE (Int.ofNat b.toNat)).toList := by
+  have hEnc : encodeMinimalLE (Int.ofNat b.toNat) = ByteArray.mk #[b] := by
+    rw [encodeMinimalLE_small_pos b.toNat h, UInt8.ofNat_toNat]
+  exact ⟨by rw [← hEnc, decodeMinimalLE_encodeMinimalLE_ext], congrArg ByteArray.toList hEnc.symm⟩
 
 private theorem stepCanonNonIf_sound (op : StackOp) (hNotIf : ∀ t e, op ≠ .ifOp t e)
     (tags altTags tags1 altTags1 : List CanonTag) (sP sO : StackState)
@@ -2769,7 +2932,14 @@ private theorem stepCanonNonIf_sound (op : StackOp) (hNotIf : ∀ t e, op ≠ .i
         cases pv with
         | bool _ => intro _ _ h; cases h
         | bigint i => by_cases hS : i = -1 ∨ (0 ≤ i ∧ i ≤ 16) <;> simp [canonOpExt, hS]
-        | bytes bs => by_cases h0 : bs.size = 0 <;> simp [canonOpExt, h0]
+        | bytes bs =>
+            by_cases h0 : bs.size = 0
+            · simp [canonOpExt, h0]
+            · by_cases h1 : bs.size = 1
+              · by_cases h116 : 1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16
+                · simp [canonOpExt, h0, h1, h116]
+                · by_cases h81 : bs.get! 0 = 0x81 <;> simp [canonOpExt, h0, h1, h116, h81]
+              · simp [canonOpExt, h0, h1]
       refine ⟨hCNotIf, ?_⟩
       obtain ⟨hStk, hAlt, hOut, hProps, hPre⟩ := hRel
       unfold checkCanonOp at hOp
@@ -2801,6 +2971,7 @@ private theorem stepCanonNonIf_sound (op : StackOp) (hNotIf : ∀ t e, op ≠ .i
                 exact ⟨⟨Or.inr ⟨i, Emit.encodeScriptNumber i, rfl, rfl, hDec, hPos', hZero', hEnc⟩, hStk⟩,
                   hAlt, hOut, hProps, hPre⟩
       | bytes bs =>
+          dsimp only at hOp
           by_cases h0 : bs.size = 0
           · simp only [h0, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hOp
             obtain ⟨rfl, rfl⟩ := hOp
@@ -2811,10 +2982,53 @@ private theorem stepCanonNonIf_sound (op : StackOp) (hNotIf : ∀ t e, op ≠ .i
               exact h0
             simp only [canonOpExt, h0, ↓reduceIte, stepNonIf]
             exact ⟨⟨Or.inr ⟨by rw [hEmpty], rfl⟩, hStk⟩, hAlt, hOut, hProps, hPre⟩
-          · simp only [h0, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hOp
-            obtain ⟨rfl, rfl⟩ := hOp
-            simp only [canonOpExt, h0, ↓reduceIte, stepNonIf]
-            exact ⟨⟨rfl, hStk⟩, hAlt, hOut, hProps, hPre⟩
+          · by_cases h1 : bs.size = 1
+            · have hBsEq : bs = ByteArray.mk #[bs.get! 0] := by
+                cases bs with | mk arr =>
+                have hSz1 : arr.size = 1 := h1
+                have hArr : arr = #[arr[0]'(by omega)] := by
+                  cases arr with | mk l =>
+                  cases l with
+                  | nil => simp at hSz1
+                  | cons x xs =>
+                      cases xs with
+                      | nil => rfl
+                      | cons _ _ => simp at hSz1
+                have hGet : ByteArray.get! ⟨arr⟩ 0 = arr[0]'(by omega) := by
+                  change arr[0]! = arr[0]'(by omega)
+                  exact getElem!_pos arr 0 (by omega)
+                rw [hGet]; exact congrArg ByteArray.mk hArr
+              by_cases h116 : 1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16
+              · have hCond : (1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16) ∨ bs.get! 0 = 0x81 := Or.inl h116
+                simp only [h0, h1, hCond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hOp
+                obtain ⟨rfl, rfl⟩ := hOp
+                simp only [canonOpExt, h0, h1, h116, ↓reduceIte, stepNonIf]
+                have ⟨hDec, hEnc⟩ := bytes1_small_props (bs.get! 0) h116
+                refine ⟨⟨Or.inr ⟨Int.ofNat (bs.get! 0).toNat, bs, rfl, rfl,
+                  by rw [hBsEq]; exact hDec,
+                  by intro _; omega,
+                  by intro hZ; exfalso; rw [Int.ofNat_eq_natCast] at hZ; omega,
+                  by rw [hBsEq]; exact hEnc⟩, hStk⟩, hAlt, hOut, hProps, hPre⟩
+              · by_cases h81 : bs.get! 0 = 0x81
+                · have hCond : (1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16) ∨ bs.get! 0 = 0x81 := Or.inr h81
+                  simp only [h0, h1, hCond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hOp
+                  obtain ⟨rfl, rfl⟩ := hOp
+                  simp only [canonOpExt, h0, h1, h116, h81, ↓reduceIte, stepNonIf]
+                  refine ⟨⟨Or.inr ⟨-1, bs, rfl, rfl, ?_, ?_, ?_, ?_⟩, hStk⟩, hAlt, hOut, hProps, hPre⟩
+                  · rw [hBsEq, h81, ← encodeMinimalLE_neg_one, decodeMinimalLE_encodeMinimalLE_ext]
+                  · intro _; omega
+                  · intro hZ; exact absurd hZ (by decide)
+                  · rw [hBsEq, h81, encodeMinimalLE_neg_one]
+                · have hNotCond : ¬((1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16) ∨ bs.get! 0 = 0x81) := by
+                    intro hc; rcases hc with hc | hc; exact h116 hc; exact h81 hc
+                  simp only [h0, h1, hNotCond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hOp
+                  obtain ⟨rfl, rfl⟩ := hOp
+                  simp only [canonOpExt, h0, h1, h116, h81, ↓reduceIte, stepNonIf]
+                  exact ⟨⟨rfl, hStk⟩, hAlt, hOut, hProps, hPre⟩
+            · simp only [h0, h1, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hOp
+              obtain ⟨rfl, rfl⟩ := hOp
+              simp only [canonOpExt, h0, h1, ↓reduceIte, stepNonIf]
+              exact ⟨⟨rfl, hStk⟩, hAlt, hOut, hProps, hPre⟩
   | placeholder _ _ =>
       unfold checkCanonOp at hOp
       simp only [Option.some.injEq, Prod.mk.injEq] at hOp
@@ -3163,7 +3377,9 @@ def canonOpExtFixed : StackOp → Bool
   | .pickStruct _ | .placeholder _ _ | .pushCodesepIndex => false
   | .push (.bool _) => false
   | .push (.bigint i) => decide (i = -1 ∨ (0 ≤ i ∧ i ≤ 16))
-  | .push (.bytes bs) => decide (bs.size ≠ 0)
+  | .push (.bytes bs) =>
+      decide (bs.size ≠ 0 ∧ (bs.size ≠ 1 ∨
+        (¬(1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16) ∧ bs.get! 0 ≠ 0x81)))
   | .opcode "OP_DUP" | .opcode "OP_SWAP" | .opcode "OP_NIP" | .opcode "OP_OVER"
   | .opcode "OP_ROT" | .opcode "OP_TUCK" | .opcode "OP_DROP" | .opcode "OP_0" => false
   | .ifOp thn none => canonOpsExtFixed thn
@@ -3190,7 +3406,11 @@ theorem canonOpExt_eq_self_of_fixed :
       simp only [canonOpExt, h, ↓reduceIte]
   | .push (.bytes bs), h => by
       simp only [canonOpExtFixed, decide_eq_true_eq] at h
-      simp only [canonOpExt, h, ↓reduceIte]
+      rcases h with ⟨h0, h1 | ⟨h116, h81⟩⟩
+      · simp only [canonOpExt, h0, h1, ↓reduceIte]
+      · by_cases hSz1 : bs.size = 1
+        · simp [canonOpExt, h0, hSz1, h116, h81]
+        · simp only [canonOpExt, h0, hSz1, ↓reduceIte]
   | .dup, _ | .swap, _ | .nip, _ | .over, _ | .rot, _ | .tuck, _ | .drop, _
   | .pick _, _ | .roll _, _ | .rawBytes _, _ => rfl
   | .opcode s, h => by
