@@ -934,6 +934,67 @@ theorem structureFlatIfs_of_noFlatIfTokens {ops : List StackOp}
   unfold structureFlatIfs
   rw [structureFlatIfsAux_of_noFlatIfTokens ops (stackOpsNodeCount ops + 1) (Nat.le_refl _) h]
 
+/-- Tail-recursive (along list spines) node counter for `@[csimp]` replacement of
+`stackOpsNodeCount`, preventing call-stack overflow on large EC/P-384 scripts. -/
+def stackOpsNodeCountFastAux (acc : Nat) : List StackOp → Nat
+  | [] => acc
+  | .ifOp t none :: rest =>
+      stackOpsNodeCountFastAux (acc + 1 + stackOpsNodeCountFastAux 0 t) rest
+  | .ifOp t (some e) :: rest =>
+      stackOpsNodeCountFastAux
+        (acc + 1 + stackOpsNodeCountFastAux 0 t + stackOpsNodeCountFastAux 0 e) rest
+  | _ :: rest => stackOpsNodeCountFastAux (acc + 1) rest
+
+def stackOpsNodeCountFast (ops : List StackOp) : Nat :=
+  stackOpsNodeCountFastAux 0 ops
+
+private theorem stackOpsNodeCountFastAux_eq :
+    ∀ (ops : List StackOp) (acc : Nat),
+      stackOpsNodeCountFastAux acc ops = acc + stackOpsNodeCount ops
+  | [], acc => by simp [stackOpsNodeCountFastAux, stackOpsNodeCount]
+  | op :: rest, acc => by
+      cases op with
+      | ifOp t e =>
+          cases e with
+          | none =>
+              simp only [stackOpsNodeCountFastAux, stackOpsNodeCount]
+              rw [stackOpsNodeCountFastAux_eq rest, stackOpsNodeCountFastAux_eq t]
+              omega
+          | some e =>
+              simp only [stackOpsNodeCountFastAux, stackOpsNodeCount]
+              rw [stackOpsNodeCountFastAux_eq rest, stackOpsNodeCountFastAux_eq t,
+                stackOpsNodeCountFastAux_eq e]
+              omega
+      | push _ | dup | swap | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
+      | opcode _ | placeholder _ _ | pushCodesepIndex | rawBytes _ =>
+          simp only [stackOpsNodeCountFastAux, stackOpsNodeCount]
+          rw [stackOpsNodeCountFastAux_eq rest]
+          omega
+
+@[csimp] theorem stackOpsNodeCount_eq_fast :
+    @stackOpsNodeCount = @stackOpsNodeCountFast := by
+  funext ops
+  unfold stackOpsNodeCountFast
+  rw [stackOpsNodeCountFastAux_eq]
+  omega
+
+/-- Fast path for `structureFlatIfs`: when `ops` has no flat `OP_IF`/`OP_ELSE`/`OP_ENDIF`
+tokens (the common case for all lowered crypto/EC/stateful scripts), return `some ops`
+directly in O(N) tail-recursive stack space without calling `structureFlatIfsAux`. -/
+def structureFlatIfsFast (ops : List StackOp) : Option (List StackOp) :=
+  if noFlatIfTokens ops then some ops
+  else
+    match structureFlatIfsAux (stackOpsNodeCount ops + 1) ops false with
+    | some (out, []) => some out
+    | _ => none
+
+@[csimp] theorem structureFlatIfs_eq_fast :
+    @structureFlatIfs = @structureFlatIfsFast := by
+  funext ops
+  unfold structureFlatIfsFast
+  cases h : noFlatIfTokens ops with
+  | true => simp [structureFlatIfs_of_noFlatIfTokens h]
+  | false => simp [structureFlatIfs]
 
 /-! ## Splitting Around the Top-Level `.rawBytes` OP_PUSH_TX Marker -/
 
@@ -945,6 +1006,43 @@ def splitAtRawBytes : List StackOp → Option (List StackOp × ByteArray × List
       match splitAtRawBytes rest with
       | some (pre, blob, post) => some (op :: pre, blob, post)
       | none => none
+
+/-- Tail-recursive implementation of `splitAtRawBytes` for `@[csimp]`. -/
+def splitAtRawBytesFastAux (acc : List StackOp) :
+    List StackOp → Option (List StackOp × ByteArray × List StackOp)
+  | [] => none
+  | .rawBytes blob :: rest => some (acc.reverse, blob, rest)
+  | op :: rest => splitAtRawBytesFastAux (op :: acc) rest
+
+def splitAtRawBytesFast (ops : List StackOp) :
+    Option (List StackOp × ByteArray × List StackOp) :=
+  splitAtRawBytesFastAux [] ops
+
+private theorem splitAtRawBytesFastAux_eq :
+    ∀ (ops acc : List StackOp),
+      splitAtRawBytesFastAux acc ops =
+        (splitAtRawBytes ops).map (fun (pre, blob, post) => (acc.reverse ++ pre, blob, post))
+  | [], acc => by simp [splitAtRawBytesFastAux, splitAtRawBytes]
+  | op :: rest, acc => by
+      cases op with
+      | rawBytes blob =>
+          simp [splitAtRawBytesFastAux, splitAtRawBytes]
+      | push _ | dup | swap | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
+      | opcode _ | ifOp _ _ | placeholder _ _ | pushCodesepIndex =>
+          unfold splitAtRawBytesFastAux splitAtRawBytes
+          rw [splitAtRawBytesFastAux_eq rest]
+          cases h : splitAtRawBytes rest with
+          | none => rfl
+          | some tri =>
+              rcases tri with ⟨pre, blob, post⟩
+              simp [List.reverse_cons, List.append_assoc]
+
+@[csimp] theorem splitAtRawBytes_eq_fast :
+    @splitAtRawBytes = @splitAtRawBytesFast := by
+  funext ops
+  unfold splitAtRawBytesFast
+  rw [splitAtRawBytesFastAux_eq]
+  cases splitAtRawBytes ops <;> simp
 
 theorem splitAtRawBytes_eq :
     ∀ {ops pre post : List StackOp} {blob : ByteArray},
@@ -994,7 +1092,9 @@ def canonOpExtRunEq : StackOp → Bool
   | .placeholder _ _ | .pushCodesepIndex => false
   | .push (.bool _) => false
   | .push (.bigint i) => decide (i = -1 ∨ (0 ≤ i ∧ i ≤ 16))
-  | .push (.bytes bs) => decide (bs.size ≠ 0)
+  | .push (.bytes bs) =>
+      decide (bs.size ≠ 0 ∧ (bs.size ≠ 1 ∨
+        (¬(1 ≤ (bs.get! 0).toNat ∧ (bs.get! 0).toNat ≤ 16) ∧ bs.get! 0 ≠ 0x81)))
   | .ifOp thn none => canonOpsExtRunEq thn
   | .ifOp _ (some []) => false
   | .ifOp thn (some (e :: es)) => canonOpsExtRunEq thn && canonOpsExtRunEq (e :: es)
@@ -1033,7 +1133,11 @@ private theorem stepNonIf_canonOpExt_rel_of_runEq :
       simp [canonOpExt, h, okEqOrBothErr_refl]
   | .push (.bytes bs), s, h, _ => by
       simp only [canonOpExtRunEq, decide_eq_true_eq] at h
-      simp [canonOpExt, h, okEqOrBothErr_refl]
+      rcases h with ⟨h0, h1 | ⟨h116, h81⟩⟩
+      · simp [canonOpExt, h0, h1, okEqOrBothErr_refl]
+      · by_cases hSz1 : bs.size = 1
+        · simp [canonOpExt, hSz1, h116, h81, okEqOrBothErr_refl]
+        · simp [canonOpExt, h0, hSz1, okEqOrBothErr_refl]
   | .dup, s, _, _ | .swap, s, _, _ | .nip, s, _, _ | .over, s, _, _
   | .rot, s, _, _ | .tuck, s, _, _ | .drop, s, _, _
   | .pick _, s, _, _ | .roll _, s, _, _ | .rawBytes _, s, _, _ => okEqOrBothErr_refl _
@@ -1057,7 +1161,16 @@ private theorem canonOpExt_ne_ifOp :
   | .ifOp t e, hNo, _, _ => False.elim (hNo t e rfl)
   | .push (.bigint i), _, _, _ => by simp only [canonOpExt]; split <;> simp
   | .push (.bool b), _, _, _ => by cases b <;> simp [canonOpExt]
-  | .push (.bytes bs), _, _, _ => by simp only [canonOpExt]; split <;> simp
+  | .push (.bytes bs), _, _, _ => by
+      unfold canonOpExt
+      split
+      · simp
+      · split
+        · dsimp only
+          split
+          · simp
+          · split <;> simp
+        · simp
   | .opcode code, _, _, _ => by
       by_cases h1 : code = "OP_DUP"; · subst h1; simp [canonOpExt]
       by_cases h2 : code = "OP_SWAP"; · subst h2; simp [canonOpExt]
@@ -1195,44 +1308,86 @@ private theorem topTruthy_eq_of_canonStateRel_se {tags altTags : List CanonTag} 
           | nil => simp [CanonListRel, h1, h2] at hStk
           | cons vO rO =>
               simp only [CanonListRel, h1, h2] at hStk
-              have hV := hStk.1
-              have hBool : Stack.Eval.asBool? vP = Stack.Eval.asBool? vO := by
-                cases t with
-                | exact => rw [hV]
-                | boolAsInt =>
-                    rcases hV with rfl | ⟨b, rfl, rfl⟩
-                    · rfl
-                    · cases b <;> rfl
-                | intAsBytes =>
-                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
-                    · rfl
-                    · simp only [Stack.Eval.asBool?]
-                      by_cases hi : i = 0
-                      · simp [hi, hZero hi]
-                      · simp [hi, hPos hi]
-                | bytes0AsInt =>
-                    rcases hV with rfl | ⟨rfl, rfl⟩
-                    · rfl
-                    · simp [Stack.Eval.asBool?, ByteArray.size_empty]
-              simp only [Stack.Eval.topTruthy_cons, hBool]
+              simp only [Stack.Eval.topTruthy_cons, asBool?_eq_of_canonValRel hStk.1]
+
+/-- Decidable check that `ops` preserves exact `.ok` states and error-ness under
+`canonOpsExt`: either every op is individually run-equal (`canonOpsExtRunEq ops`)
+or abstract canonicalization typing (`checkCanonOps`) finishes with empty altstack
+and every remaining main-stack slot tagged `.exact`. -/
+def checkCanonPre (ops : List StackOp) (dPre : Nat) : Bool :=
+  canonOpsExtRunEq ops ||
+  match checkCanonOps ops (List.replicate dPre .exact) [] with
+  | some (outTags, []) => outTags.all (· == .exact)
+  | _ => false
+
+private theorem canonListRel_exact_eq :
+    ∀ (tags : List CanonTag) (xs ys : List Value),
+      tags.all (· == .exact) = true →
+      CanonListRel tags xs ys →
+      xs = ys
+  | [], [], [], _, _ => rfl
+  | [], [], _ :: _, _, h => h.elim
+  | [], _ :: _, _, _, h => h.elim
+  | _ :: _, [], _, _, h => h.elim
+  | _ :: _, _ :: _, [], _, h => h.elim
+  | t :: ts, x :: xs, y :: ys, hAll, hRel => by
+      simp only [List.all_cons, Bool.and_eq_true, beq_iff_eq] at hAll
+      rcases hAll with ⟨rfl, hAllRest⟩
+      simp only [CanonListRel, CanonValRel] at hRel
+      rw [hRel.1, canonListRel_exact_eq ts xs ys hAllRest hRel.2]
+
+theorem runOps_canonOpsExt_rel_of_checkCanonPre
+    (ops : List StackOp) (dPre : Nat)
+    (hPre : checkCanonPre ops dPre = true)
+    (s : StackState) (hLen : s.stack.length = dPre) (hAlt : s.altstack = []) :
+    OkEqOrBothErr (runOps (canonOpsExt ops) s) (runOps ops s) := by
+  unfold checkCanonPre at hPre
+  rw [Bool.or_eq_true] at hPre
+  rcases hPre with hRun | hChkAll
+  · exact runOps_canonOpsExt_rel_of_runEq ops hRun s
+  · cases hChk : checkCanonOps ops (List.replicate dPre .exact) [] with
+    | none => rw [hChk] at hChkAll; cases hChkAll
+    | some p =>
+        rcases p with ⟨outTags, outAlt⟩
+        cases outAlt with
+        | cons _ _ => rw [hChk] at hChkAll; cases hChkAll
+        | nil =>
+            rw [hChk] at hChkAll
+            have hRel0 : CanonStateRel (List.replicate dPre .exact) [] s s := by
+              refine ⟨?_, ?_, rfl, rfl, rfl⟩
+              · have hRep : ∀ (xs : List Value), CanonListRel (List.replicate xs.length .exact) xs xs := by
+                  intro xs; induction xs with | nil => trivial | cons x xr ih => exact ⟨rfl, ih⟩
+                rw [← hLen]; exact hRep s.stack
+              · simp [hAlt, CanonListRel]
+            have hRes := runOps_canonOpsExt_of_checkCanonOps ops (List.replicate dPre .exact) []
+              outTags [] s s hChk hRel0
+            cases h1 : runOps (canonOpsExt ops) s <;> cases h2 : runOps ops s <;>
+              simp only [h1, h2, CanonResultRel, OkEqOrBothErr] at hRes ⊢
+            rename_i sP sO
+            obtain ⟨hStk, hAltR, hOut, hPrp, hPreImg⟩ := hRes
+            have hStkEq : sP.stack = sO.stack := canonListRel_exact_eq outTags sP.stack sO.stack hChkAll hStk
+            have hAltEq : sP.altstack = sO.altstack := by
+              cases hA1 : sP.altstack <;> cases hA2 : sO.altstack <;>
+                simp [CanonListRel, hA1, hA2] at hAltR ⊢
+            cases sP; cases sO; simp_all
 
 /-- End-to-end byte-emission, parsing, and execution agreement for a stateful
 method split around a single top-level `.rawBytes blob` OP_PUSH_TX marker.
-Requires `preFold` to be canonicalization-fixed (always true for the short
-`OP_CODESEPARATOR` + preimage load prefix), `PushTxBindingSound blob decoded`,
-and standard `checkCanonMethod` on `postFold` at depth `dPost`. -/
+Requires `preFold` to satisfy `checkCanonPre` at entry depth `dPre`,
+`PushTxBindingSound blob decoded`, and standard `checkCanonMethod` on `postFold`
+at depth `dPost`. -/
 theorem scriptAccepts_parseScript_emitOpsFast_splitRawPushTx
     (finalOps preFin postFin preS postS decoded : List StackOp)
-    (blob : ByteArray) (dPost : Nat)
+    (blob : ByteArray) (dPre dPost : Nat)
     (hSplit : splitAtRawBytes finalOps = some (preFin, blob, postFin))
     (hStructPre : structureFlatIfs preFin = some preS)
     (hStructPost : structureFlatIfs postFin = some postS)
     (hPushTx : PushTxBindingSound blob decoded)
     (hEmitPre : compEmittableOpsExt (foldPushRollPick preS) = true)
     (hEmitPost : compEmittableOpsExt (foldPushRollPick postS) = true)
-    (hFixPre : canonOpsExtRunEq (foldPushRollPick preS) = true)
+    (hFixPre : checkCanonPre (foldPushRollPick preS) dPre = true)
     (hCanonPost : checkCanonMethod (foldPushRollPick postS) dPost = true)
-    (s : StackState)
+    (s : StackState) (hLen0 : s.stack.length = dPre) (hAlt0 : s.altstack = [])
     (hAfterDec : ∀ s1 s2, runOps preS s = .ok s1 → runOps decoded s1 = .ok s2 →
       s2.stack.length = dPost ∧ s2.altstack = []) :
     scriptAccepts
@@ -1258,7 +1413,7 @@ theorem scriptAccepts_parseScript_emitOpsFast_splitRawPushTx
   dsimp only
   rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append,
     Stack.Eval.runOps_append, Stack.Eval.runOps_append]
-  have hPreRel := runOps_canonOpsExt_rel_of_runEq preFold hFixPre s
+  have hPreRel := runOps_canonOpsExt_rel_of_checkCanonPre preFold dPre hFixPre s hLen0 hAlt0
   rw [runOps_foldPushRollPick preS s] at hPreRel
   cases hPreC : runOps (canonOpsExt preFold) s with
   | error eC =>

@@ -193,6 +193,19 @@ private def invertBytesValue (operand : Value) : EvalResult Value :=
       return .vBytes (ByteArray.mk ((bs.toList.map (fun b => ~~~ b)).toArray))
   | none => .error (.typeError "unary_op ~ expects byte value")
 
+private def asNum? (v : Value) : Option Int :=
+  match v with
+  | .vBigint i => some i
+  | .vBool b => some (if b then 1 else 0)
+  | .vBytes b => some (RunarVerification.Stack.decodeMinimalLE b)
+  | _ => none
+
+private def shiftBytesBin (name : String) (f : ByteArray → Nat → ByteArray)
+    (l r : Value) : EvalResult Value :=
+  match asBytesNum? l, asNum? r with
+  | some lb, some ri => return .vBytes (f lb ri.toNat)
+  | _, _ => .error (.typeError s!"{name} expects bytes/int and int")
+
 /-- Numeric / boolean / byte primitive bin-ops on `Value`. -/
 def evalBinOp (op : String) (l r : Value) (resultType : Option String) :
     EvalResult Value := do
@@ -243,8 +256,8 @@ def evalBinOp (op : String) (l r : Value) (resultType : Option String) :
   | "&", _, _ => bitwiseBytesBin "bin_op &" (· &&& ·) l r
   | "|", _, _ => bitwiseBytesBin "bin_op |" (· ||| ·) l r
   | "^", _, _ => bitwiseBytesBin "bin_op ^" (· ^^^ ·) l r
-  | "<<", .vBigint a, .vBigint b => return .vBigint (a * (2 ^ b.toNat))
-  | ">>", .vBigint a, .vBigint b => return .vBigint (a / (2 ^ b.toNat))
+  | "<<", _, _ => shiftBytesBin "bin_op <<" RunarVerification.Stack.lshiftBytes l r
+  | ">>", _, _ => shiftBytesBin "bin_op >>" RunarVerification.Stack.rshiftBytes l r
   | _, _, _ => .error (.unsupported s!"bin_op {op} on these operand types")
 
 def evalUnaryOp (op : String) (operand : Value) (_resultType : Option String) :
@@ -298,8 +311,14 @@ Concrete `def` (Tier 5.3, 2026-05-10): composes the backend SHA-256
 with itself. The linking lemma `hash256_eq_double_sha256` in
 `Crypto/Spec.lean` is now provable by `rfl`. -/
 def hash256 (b : ByteArray) : ByteArray := sha256 (sha256 b)
-axiom sha256Compress  : ByteArray → ByteArray → ByteArray
-axiom sha256Finalize  : ByteArray → ByteArray → Int → ByteArray
+/-- SHA-256 single-block compression (concrete `def`, Wave 4d).
+Delegates to `RunarVerification.Crypto.HashBackend.Sha256.sha256Compress`. -/
+def sha256Compress (state block : ByteArray) : ByteArray :=
+  RunarVerification.Crypto.HashBackend.Sha256.sha256Compress state block
+/-- SHA-256 finalization (concrete `def`, Wave 4d).
+Delegates to `RunarVerification.Crypto.HashBackend.Sha256.sha256Finalize`. -/
+def sha256Finalize (state remaining : ByteArray) (msgBitLen : Int) : ByteArray :=
+  RunarVerification.Crypto.HashBackend.Sha256.sha256Finalize state remaining msgBitLen
 
 /-! ### SHA-256 partial-block scaffolding (B1 follow-up, 2026-05-17)
 
@@ -482,6 +501,9 @@ def p256Mul (a : ByteArray) (k : Int) : ByteArray :=
 def p256MulGen (k : Int) : ByteArray :=
   RunarVerification.Crypto.NistEC.cMulGen
     RunarVerification.Crypto.NistEC.p256Params k
+def p256Negate (a : ByteArray) : ByteArray :=
+  RunarVerification.Crypto.NistEC.cNegate
+    RunarVerification.Crypto.NistEC.p256Params a
 def p256OnCurve (a : ByteArray) : Bool :=
   RunarVerification.Crypto.NistEC.cOnCurve
     RunarVerification.Crypto.NistEC.p256Params a
@@ -502,6 +524,9 @@ def p384Mul (a : ByteArray) (k : Int) : ByteArray :=
 def p384MulGen (k : Int) : ByteArray :=
   RunarVerification.Crypto.NistEC.cMulGen
     RunarVerification.Crypto.NistEC.p384Params k
+def p384Negate (a : ByteArray) : ByteArray :=
+  RunarVerification.Crypto.NistEC.cNegate
+    RunarVerification.Crypto.NistEC.p384Params a
 def p384OnCurve (a : ByteArray) : Bool :=
   RunarVerification.Crypto.NistEC.cOnCurve
     RunarVerification.Crypto.NistEC.p384Params a
@@ -2029,55 +2054,221 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
   -- are concrete `def`s. `ecMul` / `ecMulGen` are deliberately NOT wired: they
   -- are SCOPED OUT this wave (kept as named codegen-discharge axioms), so their
   -- ANF calls intentionally keep falling through to the `crypto_call` residual.
+  -- Wave 4e-1: all 10 secp256k1 EC builtins wired with exact runtime guards
+  -- matching `Stack.Ec.emitEc*` (zero axioms; proved operationally in
+  -- `Stack/CompSim/EcProof.lean`).
   | "ecAdd" =>
       match args with
       | [pv, qv] =>
           match pv.asBytes?, qv.asBytes? with
-          | some p, some q => return some (.vBytes (Crypto.ecAdd p q))
+          | some p, some q =>
+              if p.size ≥ 64 ∧ q.size ≥ 64 then
+                return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecAddDirect p q))
+              else .error .assertFailed
           | _, _ => return none
+      | _ => return none
+  | "ecMul" =>
+      match args with
+      | [pv, .vBigint k] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size ≥ 64 then
+                return some (.vBytes (Crypto.ecMul p k))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "ecMulGen" =>
+      match args with
+      | [.vBigint k] => return some (.vBytes (Crypto.ecMulGen k))
       | _ => return none
   | "ecNegate" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBytes (Crypto.ecNegate p))
+          | some p =>
+              if p.size ≥ 64 then
+                return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecNegateRaw p))
+              else .error .assertFailed
           | none => return none
       | _ => return none
   | "ecOnCurve" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBool (Crypto.ecOnCurve p))
+          | some p =>
+              if p.size ≥ 64 then
+                return some (.vBool (Crypto.ecOnCurve p))
+              else .error .assertFailed
           | none => return none
       | _ => return none
   | "ecModReduce" =>
       match args with
-      | [.vBigint a, .vBigint m] => return some (.vBigint (Crypto.ecModReduce a m))
+      | [.vBigint a, .vBigint m] =>
+          if m ≠ 0 then return some (.vBigint (Crypto.ecModReduce a m))
+          else .error .divByZero
       | _ => return none
   | "ecEncodeCompressed" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBytes (Crypto.ecEncodeCompressed p))
+          | some p =>
+              if p.size ≥ 33 then
+                return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecEncodeCompressedRaw p))
+              else .error .assertFailed
           | none => return none
       | _ => return none
   | "ecMakePoint" =>
       match args with
-      | [.vBigint x, .vBigint y] => return some (.vBytes (Crypto.ecMakePoint x y))
+      | [.vBigint x, .vBigint y] =>
+          if x.natAbs < 2 ^ 263 ∧ y.natAbs < 2 ^ 263 then
+            return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecMakePointRaw x y))
+          else .error .assertFailed
       | _ => return none
   | "ecPointX" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBigint (Crypto.ecPointX p))
+          | some p =>
+              if p.size ≥ 32 then return some (.vBigint (Crypto.ecPointX p))
+              else .error .assertFailed
           | none => return none
       | _ => return none
   | "ecPointY" =>
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p => return some (.vBigint (Crypto.ecPointY p))
+          | some p =>
+              if p.size ≥ 64 then return some (.vBigint (Crypto.ecPointY p))
+              else .error .assertFailed
           | none => return none
+      | _ => return none
+  | "p256Add" =>
+      match args with
+      | [av, bv] =>
+          match av.asBytes?, bv.asBytes? with
+          | some a, some b =>
+              if a.size = 64 ∧ b.size = 64 then return some (.vBytes (Crypto.p256Add a b))
+              else .error .assertFailed
+          | _, _ => return none
+      | _ => return none
+  | "p256Mul" =>
+      match args with
+      | [pv, .vBigint k] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 64 then return some (.vBytes (Crypto.p256Mul p k))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p256MulGen" =>
+      match args with
+      | [.vBigint k] => return some (.vBytes (Crypto.p256MulGen k))
+      | _ => return none
+  | "p256Negate" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 64 ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 0 32 <
+                   RunarVerification.Crypto.NistEC.p256Params.p ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 32 32 <
+                   RunarVerification.Crypto.NistEC.p256Params.p then
+                return some (.vBytes (Crypto.p256Negate p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p256OnCurve" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 64 then return some (.vBool (Crypto.p256OnCurve p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p256EncodeCompressed" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 64 then return some (.vBytes (Crypto.p256EncodeCompressed p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "verifyECDSA_P256" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some msg, some sig, some pk =>
+              if (Crypto.sha256 msg).size ≥ 32 then
+                return some (.vBool (Crypto.verifyECDSA_P256 sig pk msg))
+              else .error .assertFailed
+          | _, _, _ => return none
+      | _ => return none
+  | "p384Add" =>
+      match args with
+      | [av, bv] =>
+          match av.asBytes?, bv.asBytes? with
+          | some a, some b =>
+              if a.size = 96 ∧ b.size = 96 then return some (.vBytes (Crypto.p384Add a b))
+              else .error .assertFailed
+          | _, _ => return none
+      | _ => return none
+  | "p384Mul" =>
+      match args with
+      | [pv, .vBigint k] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 96 then return some (.vBytes (Crypto.p384Mul p k))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p384MulGen" =>
+      match args with
+      | [.vBigint k] => return some (.vBytes (Crypto.p384MulGen k))
+      | _ => return none
+  | "p384Negate" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 96 ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 0 48 <
+                   RunarVerification.Crypto.NistEC.p384Params.p ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 48 48 <
+                   RunarVerification.Crypto.NistEC.p384Params.p then
+                return some (.vBytes (Crypto.p384Negate p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p384OnCurve" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 96 then return some (.vBool (Crypto.p384OnCurve p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p384EncodeCompressed" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 96 then return some (.vBytes (Crypto.p384EncodeCompressed p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "verifyECDSA_P384" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some msg, some sig, some pk =>
+              if (Crypto.sha256 msg).size ≥ 32 then
+                return some (.vBool (Crypto.verifyECDSA_P384 sig pk msg))
+              else .error .assertFailed
+          | _, _, _ => return none
       | _ => return none
   | "verifyWOTS" =>
       -- Legacy WOTS+ (w = 16, n = 32, len = 67), routed through the concrete
@@ -2092,6 +2283,56 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
                 return some (.vBool (Crypto.verifyWOTS m s p))
               else .error .assertFailed
           | _, _, _ => return none
+      | _ => return none
+  | "sha256Compress" =>
+      -- FIPS 180-4 single-block compression with F-114 operand length guards
+      -- (`state.size = 32`, `block.size = 64`), matching `Stack.Lower.shaEmitCompress`.
+      match args with
+      | [sv, bv] =>
+          match sv.asBytes?, bv.asBytes? with
+          | some st, some blk =>
+              if st.size = 32 ∧ blk.size = 64 then
+                return some (.vBytes (Crypto.sha256Compress st blk))
+              else .error .assertFailed
+          | _, _ => return none
+      | _ => return none
+  | "sha256Finalize" =>
+      -- FIPS 180-4 finalization with GK-BUG-013 (`0 ≤ msgBitLen < 2^64`),
+      -- F-114 (`state.size = 32`), and 2-block padding (`remaining.size ≤ 119`)
+      -- guards matching `Stack.Lower.shaEmitFinalize`.
+      match args with
+      | [sv, rv, .vBigint bits] =>
+          match sv.asBytes?, rv.asBytes? with
+          | some st, some rem =>
+              if st.size = 32 ∧ rem.size ≤ 119 ∧ 0 ≤ bits ∧ bits < 2 ^ 64 then
+                return some (.vBytes (Crypto.sha256Finalize st rem bits))
+              else .error .assertFailed
+          | _, _ => return none
+      | _ => return none
+  | "blake3Compress" =>
+      -- BLAKE3 single-block compression (BUG-101 LE, `blockLen = 64`) with
+      -- F-114 operand length guards (`cv.size = 32`, `block.size = 64`),
+      -- matching `Stack.Blake3.b3CompressOps`.
+      match args with
+      | [cvv, bv] =>
+          match cvv.asBytes?, bv.asBytes? with
+          | some cv, some blk =>
+              if cv.size = 32 ∧ blk.size = 64 then
+                return some (.vBytes (Crypto.blake3Compress cv blk))
+              else .error .assertFailed
+          | _, _ => return none
+      | _ => return none
+  | "blake3Hash" =>
+      -- BLAKE3 single-block hash (BUG-101 LE, `blockLen = msg.size`) with
+      -- single-block guard (`msg.size ≤ 64`), matching `Stack.Blake3.b3HashOps`.
+      match args with
+      | [mv] =>
+          match mv.asBytes? with
+          | some m =>
+              if m.size ≤ 64 then
+                return some (.vBytes (Crypto.blake3Hash m))
+              else .error .assertFailed
+          | none => return none
       | _ => return none
   | "verifyWOTSPlus" =>
       -- RFC 8391 WOTS+ (WOTSP-SHA2_256 + XMSS L-tree), routed through the

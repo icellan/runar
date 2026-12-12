@@ -399,18 +399,19 @@ private theorem canonOpsExtFixed_pushTxPrefix :
 private theorem canonOpsExtFixed_pushTxPostFlag :
     canonOpsExtFixed pushTxDerPostFlagOps = true := by decide
 
-private theorem compEmittableOpExt_pushByte1 (b : UInt8) (hb : validPushTxFlagByte b) :
+private theorem compEmittableOpExt_pushByte1 (b : UInt8) (_hb : validPushTxFlagByte b) :
     compEmittableOpExt (.push (.bytes (ByteArray.mk #[b]))) = true := by
-  have hGet : (ByteArray.mk #[b]).get! 0 = b := rfl
   simp only [compEmittableOpExt, compEmittablePushValExt]
   have hSz : (ByteArray.mk #[b]).size = 1 := rfl
-  rw [hSz, hGet]
-  simpa [validPushTxFlagByte] using hb
+  rw [hSz]; decide
 
-private theorem canonOpExtFixed_pushByte1 (b : UInt8) :
+private theorem canonOpExtFixed_pushByte1 (b : UInt8) (hb : validPushTxFlagByte b) :
     canonOpExtFixed (.push (.bytes (ByteArray.mk #[b]))) = true := by
+  have hGet : (ByteArray.mk #[b]).get! 0 = b := rfl
   have hSz : (ByteArray.mk #[b]).size = 1 := rfl
-  simp [canonOpExtFixed, hSz]
+  simp only [canonOpExtFixed, hSz, hGet, decide_eq_true_eq]
+  unfold validPushTxFlagByte at hb
+  exact ⟨by omega, Or.inr ⟨by omega, hb.2⟩⟩
 
 theorem compEmittableOpsExt_pushTxLowSOps (flag : UInt8) (hf : validPushTxFlagByte flag) :
     compEmittableOpsExt (pushTxLowSOps flag) = true := by
@@ -419,13 +420,13 @@ theorem compEmittableOpsExt_pushTxLowSOps (flag : UInt8) (hf : validPushTxFlagBy
     compEmittableOpsExt_pushTxPrefix, compEmittableOpsExt_pushTxPostFlag]
   simp [compEmittableOpsExt, compEmittableOpExt_pushByte1 flag hf]
 
-theorem canonOpsExt_pushTxLowSOps (flag : UInt8) :
+theorem canonOpsExt_pushTxLowSOps (flag : UInt8) (hf : validPushTxFlagByte flag) :
     canonOpsExt (pushTxLowSOps flag) = pushTxLowSOps flag := by
   apply canonOpsExt_eq_self_of_fixed
   unfold pushTxLowSOps
   rw [canonOpsExtFixed_append_pt, canonOpsExtFixed_append_pt,
     canonOpsExtFixed_pushTxPrefix, canonOpsExtFixed_pushTxPostFlag]
-  simp [canonOpsExtFixed, canonOpExtFixed_pushByte1]
+  simp [canonOpsExtFixed, canonOpExtFixed_pushByte1 flag hf]
 
 -- Fast O(N) list-based emit proofs for the 3 repeated stages (avoids O(N²) ByteArray append in kernel).
 private theorem emitOps_pushTxSplit1Ops_dataList :
@@ -1188,7 +1189,7 @@ theorem pushTxBindingSound_lowS (flag : Option Nat)
       (pushTxLowSOps (pushTxFlagByte flag)) where
   emittable := compEmittableOpsExt_pushTxLowSOps (pushTxFlagByte flag) hf
   emitEq    := emitOps_pushTxLowSOps_for flag hf
-  canonFix  := canonOpsExt_pushTxLowSOps (pushTxFlagByte flag)
+  canonFix  := canonOpsExt_pushTxLowSOps (pushTxFlagByte flag) hf
   runSpec   := fun pre rest s hStk => by
     rw [runOps_pushTxLowSOps_eq (pushTxFlagByte flag) pre rest s (hOracle.hash256_size pre) hStk,
       hOracle.checkSig_anyS_eq_checkPreimage pre]

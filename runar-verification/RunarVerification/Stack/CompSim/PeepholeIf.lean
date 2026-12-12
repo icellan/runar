@@ -955,6 +955,38 @@ private def splitFirstIf : List StackOp → Option (List StackOp × List StackOp
       | none => none
       | some (pre, thn, els, suf) => some (op :: pre, thn, els, suf)
 
+private def splitFirstIfTR.go : List StackOp → List StackOp → Option (List StackOp × List StackOp × Option (List StackOp) × List StackOp)
+  | [], _ => none
+  | .ifOp thn els :: rest, acc => some (acc.reverse, thn, els, rest)
+  | op :: rest, acc => splitFirstIfTR.go rest (op :: acc)
+
+private def splitFirstIfTR (ops : List StackOp) : Option (List StackOp × List StackOp × Option (List StackOp) × List StackOp) :=
+  splitFirstIfTR.go ops []
+
+private theorem splitFirstIfTR_go_eq :
+    ∀ (ops acc : List StackOp),
+      splitFirstIfTR.go ops acc =
+        (splitFirstIf ops).map (fun (pre, thn, els, suf) => (acc.reverse ++ pre, thn, els, suf))
+  | [], _ => rfl
+  | .ifOp thn els :: rest, acc => by simp [splitFirstIfTR.go, splitFirstIf]
+  | op :: rest, acc => by
+      cases op with
+      | ifOp thn els => simp [splitFirstIfTR.go, splitFirstIf]
+      | _ =>
+          simp only [splitFirstIfTR.go, splitFirstIf, splitFirstIfTR_go_eq rest]
+          cases splitFirstIf rest with
+          | none => rfl
+          | some p => rcases p with ⟨pre, thn, els, suf⟩; simp [List.reverse_cons, List.append_assoc]
+
+@[csimp] private theorem splitFirstIf_eq_splitFirstIfTR :
+    splitFirstIf = splitFirstIfTR := by
+  funext ops
+  unfold splitFirstIfTR
+  rw [splitFirstIfTR_go_eq]
+  cases splitFirstIf ops with
+  | none => rfl
+  | some p => rcases p with ⟨pre, thn, els, suf⟩; simp
+
 private theorem splitFirstIf_none_noIfOp :
     ∀ (ops : List StackOp), splitFirstIf ops = none → noIfOp ops
   | [], _ => noIfOp_nil
@@ -1631,18 +1663,134 @@ private theorem applyEqualVerifyFuse_sound_of_checkIf :
                       (checkNonIfOpTypeAlt_preserves op st st1 s s1 hMatch h1 hS) h2
   exact hInd (sizeOf ops) ops (Nat.le_refl _)
 
+private theorem applyDoubleSwap_sound_of_checkIf :
+    ∀ (ops : List StackOp) (st st' : List ValType × List ValType) (s : StackState),
+      noIfOp ops →
+      StackAltMatch s st →
+      checkStackTypesIf ops st = some st' →
+      runOps (applyDoubleSwap ops) s = runOps ops s := by
+  intro ops
+  suffices h : ∀ (sz : Nat) (ops : List StackOp), sizeOf ops ≤ sz →
+      ∀ (st st' : List ValType × List ValType) (s : StackState),
+        noIfOp ops → StackAltMatch s st → checkStackTypesIf ops st = some st' →
+        runOps (applyDoubleSwap ops) s = runOps ops s from
+    fun st st' s hNoIf hMatch hChk => h (sizeOf ops) ops (Nat.le_refl _) st st' s hNoIf hMatch hChk
+  intro sz
+  induction sz using Nat.strongRecOn with
+  | ind n ih =>
+      intro ops hSz st st' s hNoIf hMatch hChk
+      cases ops with
+      | nil => rfl
+      | cons op rest =>
+          have ⟨hOpNotIf, hRestNoIf⟩ := (noIfOp_cons_iff op rest).mp hNoIf
+          by_cases hDsw : op = .swap ∧ ∃ rest2, rest = .swap :: rest2
+          · obtain ⟨rfl, rest2, rfl⟩ := hDsw
+            have hRest2NoIf : noIfOp rest2 := ((noIfOp_cons_iff _ _).mp hRestNoIf).2
+            have hSz2 : sizeOf rest2 < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+            have hApp : applyDoubleSwap (.swap :: .swap :: rest2) = applyDoubleSwap rest2 := rfl
+            rw [checkStackTypesIf.eq_4 st .swap (.swap :: rest2)
+              (fun _ _ h _ => by cases h) (fun _ _ h _ => by cases h)] at hChk
+            rcases st with ⟨ts, alt⟩
+            cases ts with
+            | nil => simp [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType] at hChk
+            | cons t0 tr1 =>
+                cases tr1 with
+                | nil => simp [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType] at hChk
+                | cons t1 tr =>
+                    simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, Option.map_some] at hChk
+                    rw [checkStackTypesIf.eq_4 (t1 :: t0 :: tr, alt) .swap rest2
+                      (fun _ _ h _ => by cases h) (fun _ _ h _ => by cases h)] at hChk
+                    simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, Option.map_some] at hChk
+                    cases s with | mk stk sAlt o p pre =>
+                    cases stk with
+                    | nil => simp [StackAltMatch, StackMatchesTypes] at hMatch
+                    | cons v0 sr1 =>
+                        cases sr1 with
+                        | nil => simp [StackAltMatch, StackMatchesTypes] at hMatch
+                        | cons v1 sr =>
+                            rw [hApp]
+                            have hR : runOps (.swap :: .swap :: rest2)
+                                { stack := v0 :: v1 :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } =
+                                runOps rest2
+                                { stack := v0 :: v1 :: sr, altstack := sAlt, outputs := o, props := p, preimage := pre } := by
+                              rw [Stack.Eval.runOps_cons_nonIf_eq .swap _ _ (fun _ _ h => by cases h)]
+                              simp only [stepNonIf, applySwap]
+                              rw [Stack.Eval.runOps_cons_nonIf_eq .swap _ _ (fun _ _ h => by cases h)]
+                              rfl
+                            rw [hR]
+                            exact ih (sizeOf rest2) hSz2 rest2 (Nat.le_refl _) (t0 :: t1 :: tr, alt) st' _ hRest2NoIf hMatch hChk
+          · have hApp : applyDoubleSwap (op :: rest) = op :: applyDoubleSwap rest := by
+              rw [applyDoubleSwap.eq_3 op rest (by intro r2 h1 h2; exact hDsw ⟨h1, r2, h2⟩)]
+            by_cases hRoll : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_ROLL" :: rest2
+            · rcases hRoll with ⟨d, rest2, rfl, rfl⟩
+              have hRest2NoIf : noIfOp rest2 := ((noIfOp_cons_iff _ _).mp hRestNoIf).2
+              have hSz2 : sizeOf rest2 < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+              have hApp2 : applyDoubleSwap (.push (.bigint d) :: .opcode "OP_ROLL" :: rest2) =
+                  [.push (.bigint d), .opcode "OP_ROLL"] ++ applyDoubleSwap rest2 := by
+                rw [hApp]; simp only [List.cons_append, List.nil_append]
+                rw [applyDoubleSwap.eq_3 (.opcode "OP_ROLL") rest2 (by intro _ h1 _; cases h1)]
+              obtain ⟨t, _, _, hChk2, hPres2⟩ := checkStackTypesIf_push_roll_step d rest2 st st' s hMatch hChk
+              rw [hApp2, Stack.Eval.runOps_append]
+              change _ = runOps ([.push (.bigint d), .opcode "OP_ROLL"] ++ rest2) s
+              rw [Stack.Eval.runOps_append]
+              cases hR : runOps [.push (.bigint d), .opcode "OP_ROLL"] s with
+              | error _ => rfl
+              | ok s1 => exact ih (sizeOf rest2) hSz2 rest2 (Nat.le_refl _) _ st' s1 hRest2NoIf (hPres2 s1 hR) hChk2
+            · by_cases hPick : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_PICK" :: rest2
+              · rcases hPick with ⟨d, rest2, rfl, rfl⟩
+                have hRest2NoIf : noIfOp rest2 := ((noIfOp_cons_iff _ _).mp hRestNoIf).2
+                have hSz2 : sizeOf rest2 < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+                have hApp2 : applyDoubleSwap (.push (.bigint d) :: .opcode "OP_PICK" :: rest2) =
+                    [.push (.bigint d), .opcode "OP_PICK"] ++ applyDoubleSwap rest2 := by
+                  rw [hApp]; simp only [List.cons_append, List.nil_append]
+                  rw [applyDoubleSwap.eq_3 (.opcode "OP_PICK") rest2 (by intro _ h1 _; cases h1)]
+                obtain ⟨t, _, _, hChk2, hPres2⟩ := checkStackTypesIf_push_pick_step d rest2 st st' s hMatch hChk
+                rw [hApp2, Stack.Eval.runOps_append]
+                change _ = runOps ([.push (.bigint d), .opcode "OP_PICK"] ++ rest2) s
+                rw [Stack.Eval.runOps_append]
+                cases hR : runOps [.push (.bigint d), .opcode "OP_PICK"] s with
+                | error _ => rfl
+                | ok s1 => exact ih (sizeOf rest2) hSz2 rest2 (Nat.le_refl _) _ st' s1 hRest2NoIf (hPres2 s1 hR) hChk2
+              · have hStepChk : ∃ st1, checkNonIfOpTypeAlt op st = some st1 ∧ checkStackTypesIf rest st1 = some st' := by
+                  rw [checkStackTypesIf.eq_4 st op rest
+                    (fun d r2 h1 h2 => hRoll ⟨d, r2, h1, h2⟩)
+                    (fun d r2 h1 h2 => hPick ⟨d, r2, h1, h2⟩)] at hChk
+                  have hEqOp : checkStackOpTypeIf op st = checkNonIfOpTypeAlt op st := by
+                    cases op with
+                    | ifOp t e => exact absurd rfl (hOpNotIf t e)
+                    | _ => unfold checkStackOpTypeIf; rfl
+                  rw [hEqOp] at hChk
+                  cases h1 : checkNonIfOpTypeAlt op st with
+                  | none => simp [h1] at hChk
+                  | some st1 => simp only [h1] at hChk; exact ⟨st1, rfl, hChk⟩
+                obtain ⟨st1, h1, h2⟩ := hStepChk
+                have hSz1 : sizeOf rest < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+                rw [hApp, Stack.Eval.runOps_cons_nonIf_eq op _ s hOpNotIf, Stack.Eval.runOps_cons_nonIf_eq op _ s hOpNotIf]
+                cases hS : stepNonIf op s with
+                | error _ => rfl
+                | ok sMid =>
+                    exact ih (sizeOf rest) hSz1 rest (Nat.le_refl _) st1 st' sMid hRestNoIf
+                      (checkNonIfOpTypeAlt_preserves op st st1 s sMid hMatch h1 hS) h2
+
 /-- Segment gate for `peepholePassAllFlat` on a flat `noIfOp` segment (altstack-aware). -/
 def passAllSegOK (seg : List StackOp) (st : List ValType × List ValType) : Bool :=
   let stage16 := applyZeroNumEqual (passAllInner15 seg)
   let stage17 := applyNumEqualVerifyFuse stage16
   let stage18 := applyCheckSigVerifyFuse stage17
   let stage19 := applyEqualVerifyFuse stage18
-  (checkStackTypesAlt seg st).isSome &&
-  (stackOpsEqIf stage19 stage16 ||
-   ((checkStackTypesAlt stage16 st).isSome && (checkStackTypesAlt stage18 st).isSome) ||
-   ((checkStackTypesIf stage16 st).isSome &&
-    (checkStackTypesIf stage17 st).isSome &&
-    (checkStackTypesIf stage18 st).isSome))
+  stackOpsEqIf (peepholePassAllFlat seg) seg ||
+  (stackOpsEqIf stage16 (applyDoubleSwap seg) &&
+   (checkStackTypesIf seg st).isSome &&
+   (stackOpsEqIf stage19 stage16 ||
+    ((checkStackTypesIf stage16 st).isSome &&
+     (checkStackTypesIf stage17 st).isSome &&
+     (checkStackTypesIf stage18 st).isSome))) ||
+  ((checkStackTypesAlt seg st).isSome &&
+   (stackOpsEqIf stage19 stage16 ||
+    ((checkStackTypesAlt stage16 st).isSome && (checkStackTypesAlt stage18 st).isSome) ||
+    ((checkStackTypesIf stage16 st).isSome &&
+     (checkStackTypesIf stage17 st).isSome &&
+     (checkStackTypesIf stage18 st).isSome)))
 
 /-- Local copy of the 16-rule inner chain soundness (avoiding edits to upstream `FlatAndShapes.lean`). -/
 private theorem inner16_sound_and_preserves (ops : List StackOp) (hNoIf : noIfOp ops)
@@ -1727,25 +1875,44 @@ private theorem passAllSegOK_flat_sound (seg : List StackOp) (st : List ValType 
     runOps (peepholePassAllFlat seg) s = runOps seg s := by
   unfold passAllSegOK at hOK
   simp only [Bool.and_eq_true, Bool.or_eq_true, Option.isSome_iff_exists] at hOK
-  obtain ⟨⟨t1, h1⟩, hTail⟩ := hOK
-  have hs1 := checkStackTypesAlt_sound seg st t1 s hMatch h1
-  rcases hTail with (hEq19 | ⟨⟨t2, h2⟩, ⟨t3, h3⟩⟩) | ⟨⟨⟨t16, h16⟩, ⟨t17, h17⟩⟩, ⟨t18, h18⟩⟩
-  · have hEq : peepholePassAllFlat seg = applyZeroNumEqual (passAllInner15 seg) := by
-      rw [peepholePassAllFlat_eq_outer_inner]
-      exact stackOpsEqIf_sound _ _ hEq19
-    rw [hEq]
-    exact (inner16_sound_and_preserves seg hNoIf s hs1.1).2
-  · have hs2 := checkStackTypesAlt_sound _ st t2 s hMatch h2
-    have hs3 := checkStackTypesAlt_sound _ st t3 s hMatch h3
-    exact peepholePassAllFlat_sound seg hNoIf s hs1.1 hs2.1 hs3.1 hs3.2.1
-  · rw [peepholePassAllFlat_eq_outer_inner]
-    have ⟨h16NoIf, hE16⟩ := inner16_sound_and_preserves seg hNoIf s hs1.1
-    have h17NoIf := applyNumEqualVerifyFuse_preserves_noIfOp _ h16NoIf
-    have h18NoIf := applyCheckSigVerifyFuse_preserves_noIfOp _ h17NoIf
-    have hE17 := applyNumEqualVerifyFuse_sound_of_checkIf _ st t16 s h16NoIf hMatch h16
-    have hE18 := applyCheckSigVerifyFuse_sound_of_checkIf _ st t17 s h17NoIf hMatch h17
-    have hE19 := applyEqualVerifyFuse_sound_of_checkIf _ st t18 s h18NoIf hMatch h18
-    exact hE19.trans (hE18.trans (hE17.trans hE16))
+  rcases hOK with (hNoop | ⟨⟨hDswEq, ⟨t0, hChk0⟩⟩, hTailIf⟩) | ⟨⟨t1, h1⟩, hTail⟩
+  · rw [stackOpsEqIf_sound _ _ hNoop]
+  · have h16Eq : applyZeroNumEqual (passAllInner15 seg) = applyDoubleSwap seg :=
+      stackOpsEqIf_sound _ _ hDswEq
+    have hE16 : runOps (applyZeroNumEqual (passAllInner15 seg)) s = runOps seg s := by
+      rw [h16Eq]; exact applyDoubleSwap_sound_of_checkIf seg st t0 s hNoIf hMatch hChk0
+    have h16NoIf : noIfOp (applyZeroNumEqual (passAllInner15 seg)) := by
+      rw [h16Eq]; exact applyDoubleSwap_preserves_noIfOp seg hNoIf
+    rcases hTailIf with hEq19 | ⟨⟨⟨t16, h16⟩, ⟨t17, h17⟩⟩, ⟨t18, h18⟩⟩
+    · have hEq : peepholePassAllFlat seg = applyZeroNumEqual (passAllInner15 seg) := by
+        rw [peepholePassAllFlat_eq_outer_inner]
+        exact stackOpsEqIf_sound _ _ hEq19
+      rw [hEq]; exact hE16
+    · rw [peepholePassAllFlat_eq_outer_inner]
+      have h17NoIf := applyNumEqualVerifyFuse_preserves_noIfOp _ h16NoIf
+      have h18NoIf := applyCheckSigVerifyFuse_preserves_noIfOp _ h17NoIf
+      have hE17 := applyNumEqualVerifyFuse_sound_of_checkIf _ st t16 s h16NoIf hMatch h16
+      have hE18 := applyCheckSigVerifyFuse_sound_of_checkIf _ st t17 s h17NoIf hMatch h17
+      have hE19 := applyEqualVerifyFuse_sound_of_checkIf _ st t18 s h18NoIf hMatch h18
+      exact hE19.trans (hE18.trans (hE17.trans hE16))
+  · have hs1 := checkStackTypesAlt_sound seg st t1 s hMatch h1
+    rcases hTail with (hEq19 | ⟨⟨t2, h2⟩, ⟨t3, h3⟩⟩) | ⟨⟨⟨t16, h16⟩, ⟨t17, h17⟩⟩, ⟨t18, h18⟩⟩
+    · have hEq : peepholePassAllFlat seg = applyZeroNumEqual (passAllInner15 seg) := by
+        rw [peepholePassAllFlat_eq_outer_inner]
+        exact stackOpsEqIf_sound _ _ hEq19
+      rw [hEq]
+      exact (inner16_sound_and_preserves seg hNoIf s hs1.1).2
+    · have hs2 := checkStackTypesAlt_sound _ st t2 s hMatch h2
+      have hs3 := checkStackTypesAlt_sound _ st t3 s hMatch h3
+      exact peepholePassAllFlat_sound seg hNoIf s hs1.1 hs2.1 hs3.1 hs3.2.1
+    · rw [peepholePassAllFlat_eq_outer_inner]
+      have ⟨h16NoIf, hE16⟩ := inner16_sound_and_preserves seg hNoIf s hs1.1
+      have h17NoIf := applyNumEqualVerifyFuse_preserves_noIfOp _ h16NoIf
+      have h18NoIf := applyCheckSigVerifyFuse_preserves_noIfOp _ h17NoIf
+      have hE17 := applyNumEqualVerifyFuse_sound_of_checkIf _ st t16 s h16NoIf hMatch h16
+      have hE18 := applyCheckSigVerifyFuse_sound_of_checkIf _ st t17 s h17NoIf hMatch h17
+      have hE19 := applyEqualVerifyFuse_sound_of_checkIf _ st t18 s h18NoIf hMatch h18
+      exact hE19.trans (hE18.trans (hE17.trans hE16))
 
 /-- Equivalence between `preprocessIfOps` and `List.map preprocessOp`. -/
 private theorem preprocessOpListReversedAux_eq (ops acc : List StackOp) :
@@ -2197,20 +2364,22 @@ theorem peepholePostFold_runOps_eq_any :
 
 /-- One chain-fold step gate on a flat `noIfOp` segment (altstack-aware). -/
 private def chainStepSegOK (seg : List StackOp) (st : List ValType × List ValType) : Bool :=
+  stackOpsEqIf (applyPushAddPushSub (applyPushAddPushAdd seg)) seg ||
   (checkStackTypesAlt seg st).isSome
 
 private theorem chainStepSegOK_flat_sound (seg : List StackOp) (st : List ValType × List ValType) (s : StackState)
     (hNoIf : noIfOp seg) (hOK : chainStepSegOK seg st = true) (hMatch : StackAltMatch s st) :
     runOps (applyPushAddPushSub (applyPushAddPushAdd seg)) s = runOps seg s := by
   unfold chainStepSegOK at hOK
-  rw [Option.isSome_iff_exists] at hOK
-  obtain ⟨t1, h1⟩ := hOK
-  have hWT := (checkStackTypesAlt_sound seg st t1 s hMatch h1).1
-  have h1Eq := applyPushAddPushAdd_runOps_eq seg hNoIf s hWT
-  have hNoIf1 := applyPushAddPushAdd_preserves_noIfOp seg hNoIf
-  have hWT1 := applyPushAddPushAdd_preserves_wellTypedRun seg hNoIf s hWT
-  have h2Eq := applyPushAddPushSub_runOps_eq (applyPushAddPushAdd seg) hNoIf1 s hWT1
-  exact h2Eq.trans h1Eq
+  simp only [Bool.or_eq_true, Option.isSome_iff_exists] at hOK
+  rcases hOK with hNoop | ⟨t1, h1⟩
+  · rw [stackOpsEqIf_sound _ _ hNoop]
+  · have hWT := (checkStackTypesAlt_sound seg st t1 s hMatch h1).1
+    have h1Eq := applyPushAddPushAdd_runOps_eq seg hNoIf s hWT
+    have hNoIf1 := applyPushAddPushAdd_preserves_noIfOp seg hNoIf
+    have hWT1 := applyPushAddPushAdd_preserves_wellTypedRun seg hNoIf s hWT
+    have h2Eq := applyPushAddPushSub_runOps_eq (applyPushAddPushAdd seg) hNoIf1 s hWT1
+    exact h2Eq.trans h1Eq
 
 /-- Recursive gate for `chainFoldFixpointFlat fuel ops` mirroring its exact iteration loop. -/
 def checkChainFixpointIf : Nat → List StackOp → List ValType × List ValType → Bool
@@ -2426,31 +2595,117 @@ theorem peepholeChainFold_runOps_eq_of_checkChainFoldIf :
       exact hWalk ops (Nat.le_refl _) st stOut s hBr hMatch
   exact hInd (sizeOf ops) ops rfl
 
+private theorem checkStackTypesIf_rollPickDepthOK :
+    ∀ (ops : List StackOp) (st st' : List ValType × List ValType) (s : StackState),
+      noIfOp ops →
+      StackAltMatch s st →
+      checkStackTypesIf ops st = some st' →
+      rollPickDepthOK ops s := by
+  intro ops
+  have hInd : ∀ n, ∀ ops, ops.length ≤ n → ∀ st st' s,
+      noIfOp ops → StackAltMatch s st → checkStackTypesIf ops st = some st' →
+      rollPickDepthOK ops s := by
+    intro n
+    induction n with
+    | zero =>
+        intro ops hLen st st' s _ _ _
+        cases ops with
+        | nil => exact rollPickDepthOK_nil s
+        | cons _ _ => simp at hLen
+    | succ k ih =>
+        intro ops hLen st st' s hNoIf hMatch hChk
+        cases ops with
+        | nil => exact rollPickDepthOK_nil s
+        | cons op rest =>
+            have ⟨hOpNotIf, hRestNoIf⟩ := (noIfOp_cons_iff op rest).mp hNoIf
+            by_cases hRoll : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_ROLL" :: rest2
+            · rcases hRoll with ⟨d, rest2, rfl, rfl⟩
+              have hRest2NoIf : noIfOp rest2 := ((noIfOp_cons_iff _ _).mp hRestNoIf).2
+              obtain ⟨t, h0, hGet, hChk2, hPres2⟩ := checkStackTypesIf_push_roll_step d rest2 st st' s hMatch hChk
+              have hLen2 : rest2.length ≤ k := by simp at hLen; omega
+              refine ⟨fun _ h => (by rcases h with h | h <;> cases h), fun h => (by cases h),
+                fun s1 hS1 => ⟨fun _ h => (by rcases h with h | h <;> cases h), fun h => (by cases h),
+                fun s2 hS2 => ?_⟩⟩
+              have hRun2 : runOps [.push (.bigint d), .opcode "OP_ROLL"] s = .ok s2 := by
+                rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (fun _ _ h => by cases h), hS1]
+                dsimp only
+                rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ROLL") _ s1 (fun _ _ h => by cases h), hS2]
+                simp [Stack.Eval.runOps_nil]
+              exact ih rest2 hLen2 _ st' s2 hRest2NoIf (hPres2 s2 hRun2) hChk2
+            · by_cases hPick : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_PICK" :: rest2
+              · rcases hPick with ⟨d, rest2, rfl, rfl⟩
+                have hRest2NoIf : noIfOp rest2 := ((noIfOp_cons_iff _ _).mp hRestNoIf).2
+                obtain ⟨t, h0, hGet, hChk2, hPres2⟩ := checkStackTypesIf_push_pick_step d rest2 st st' s hMatch hChk
+                have hLen2 : rest2.length ≤ k := by simp at hLen; omega
+                refine ⟨fun _ h => (by rcases h with h | h <;> cases h), fun h => (by cases h),
+                  fun s1 hS1 => ⟨fun _ h => (by rcases h with h | h <;> cases h), fun h => (by cases h),
+                  fun s2 hS2 => ?_⟩⟩
+                have hRun2 : runOps [.push (.bigint d), .opcode "OP_PICK"] s = .ok s2 := by
+                  rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (fun _ _ h => by cases h), hS1]
+                  dsimp only
+                  rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_PICK") _ s1 (fun _ _ h => by cases h), hS2]
+                  simp [Stack.Eval.runOps_nil]
+                exact ih rest2 hLen2 _ st' s2 hRest2NoIf (hPres2 s2 hRun2) hChk2
+              · rw [checkStackTypesIf.eq_4 st op rest
+                  (fun d r h1 h2 => hRoll ⟨d, r, h1, h2⟩)
+                  (fun d r h1 h2 => hPick ⟨d, r, h1, h2⟩)] at hChk
+                have hEqOp : checkStackOpTypeIf op st = checkNonIfOpTypeAlt op st := by
+                  cases op with
+                  | ifOp t e => exact absurd rfl (hOpNotIf t e)
+                  | _ => unfold checkStackOpTypeIf; rfl
+                rw [hEqOp] at hChk
+                cases h1 : checkNonIfOpTypeAlt op st with
+                | none => rw [h1] at hChk; cases hChk
+                | some st1 =>
+                    rw [h1] at hChk
+                    have hLen1 : rest.length ≤ k := by simp at hLen; omega
+                    have hRPRot : (∀ d, (op = .roll d ∨ op = .pick d) → d < s.stack.length) ∧
+                        (op = .rot → 3 ≤ s.stack.length) := by
+                      by_cases hNot : op = .opcode "OP_NOT"
+                      · subst hNot
+                        exact ⟨fun _ h => (by rcases h with h | h <;> cases h), fun h => (by cases h)⟩
+                      · have hEqAlt : checkNonIfOpTypeAlt op st = checkStackOpTypeAlt op st := by
+                          cases op with
+                          | opcode code =>
+                              by_cases hc : code = "OP_NOT"
+                              · subst hc; exact absurd rfl hNot
+                              · unfold checkNonIfOpTypeAlt; simp
+                          | _ => unfold checkNonIfOpTypeAlt; rfl
+                        rw [hEqAlt] at h1
+                        have hSnd := checkStackOpTypeAlt_sound op st st1 s hMatch h1
+                        exact ⟨hSnd.2.2.1, hSnd.2.2.2.1⟩
+                    exact ⟨hRPRot.1, hRPRot.2, fun s' hStep =>
+                      ih rest hLen1 st1 st' s' hRestNoIf
+                        (checkNonIfOpTypeAlt_preserves op st st1 s s' hMatch h1 hStep) hChk⟩
+  exact hInd ops.length ops (Nat.le_refl _)
+
 /-- Segment gate for `rollPickFixpointFlat 64` on a flat `noIfOp` segment (altstack-aware). -/
 private def rollPickSegOK (seg : List StackOp) (st : List ValType × List ValType) : Bool :=
-  (checkStackTypesAlt seg st).isSome
+  stackOpsEqIf (rollPickFixpointFlat 64 seg) seg ||
+  (checkStackTypesIf seg st).isSome
 
 private theorem rollPickSegOK_flat_sound (seg : List StackOp) (st : List ValType × List ValType) (s : StackState)
     (hNoIf : noIfOp seg) (hOK : rollPickSegOK seg st = true) (hMatch : StackAltMatch s st) :
     runOps (rollPickFixpointFlat 64 seg) s = runOps seg s := by
   unfold rollPickSegOK at hOK
-  rw [Option.isSome_iff_exists] at hOK
-  obtain ⟨t1, h1⟩ := hOK
-  have hRP := (checkStackTypesAlt_sound seg st t1 s hMatch h1).2.2
-  have hEq := peepholeRollPickFold_runOps_eq seg s hNoIf hRP
-  unfold peepholeRollPickFold at hEq
-  have hList : rollPickListTRgo seg [] = seg := by
-    rw [rollPickListTRgo_eq, List.reverse_nil, List.nil_append]
-    have hMapId : ∀ (l : List StackOp), noIfOp l → l.map rollPickOp = l := by
-      intro l
-      induction l with
-      | nil => intro _; rfl
-      | cons op r ih =>
-          intro hN
-          have ⟨hOp, hRest⟩ := (noIfOp_cons_iff op r).mp hN
-          simp [rollPickOp_nonIf op hOp, ih hRest]
-    exact hMapId seg hNoIf
-  rwa [hList] at hEq
+  simp only [Bool.or_eq_true, Option.isSome_iff_exists] at hOK
+  rcases hOK with hNoop | ⟨t1, h1⟩
+  · rw [stackOpsEqIf_sound _ _ hNoop]
+  · have hRP := checkStackTypesIf_rollPickDepthOK seg st t1 s hNoIf hMatch h1
+    have hEq := peepholeRollPickFold_runOps_eq seg s hNoIf hRP
+    unfold peepholeRollPickFold at hEq
+    have hList : rollPickListTRgo seg [] = seg := by
+      rw [rollPickListTRgo_eq, List.reverse_nil, List.nil_append]
+      have hMapId : ∀ (l : List StackOp), noIfOp l → l.map rollPickOp = l := by
+        intro l
+        induction l with
+        | nil => intro _; rfl
+        | cons op r ih =>
+            intro hN
+            have ⟨hOp, hRest⟩ := (noIfOp_cons_iff op r).mp hN
+            simp [rollPickOp_nonIf op hOp, ih hRest]
+      exact hMapId seg hNoIf
+    rwa [hList] at hEq
 
 mutual
 
@@ -3185,6 +3440,51 @@ private def splitFirstCMS : List StackOp → Option (List StackOp × Int × Bool
       | none => none
       | some (pre, n, fused, suf) => some (op :: pre, n, fused, suf)
 
+private def splitFirstCMSTR.go : List StackOp → List StackOp → Option (List StackOp × Int × Bool × List StackOp)
+  | [], _ => none
+  | .push (.bigint n) :: .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: rest, acc =>
+      some (acc.reverse, n, true, rest)
+  | .push (.bigint n) :: .opcode "OP_CHECKMULTISIG" :: rest, acc =>
+      some (acc.reverse, n, false, rest)
+  | op :: rest, acc => splitFirstCMSTR.go rest (op :: acc)
+
+private def splitFirstCMSTR (ops : List StackOp) : Option (List StackOp × Int × Bool × List StackOp) :=
+  splitFirstCMSTR.go ops []
+
+private theorem splitFirstCMSTR_go_eq :
+    ∀ (ops acc : List StackOp),
+      splitFirstCMSTR.go ops acc =
+        (splitFirstCMS ops).map (fun (pre, n, fused, suf) => (acc.reverse ++ pre, n, fused, suf))
+  | [], _ => rfl
+  | op :: rest, acc => by
+      by_cases h2 : ∃ n r, op = .push (.bigint n) ∧ rest = .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: r
+      · rcases h2 with ⟨n, r, rfl, rfl⟩
+        simp [splitFirstCMSTR.go, splitFirstCMS]
+      · have hNot2 : ∀ n r, op = .push (.bigint n) → rest = .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: r → False :=
+          fun n r h1 h2' => h2 ⟨n, r, h1, h2'⟩
+        by_cases h3 : ∃ n r, op = .push (.bigint n) ∧ rest = .opcode "OP_CHECKMULTISIG" :: r
+        · rcases h3 with ⟨n, r, rfl, rfl⟩
+          have hNot2' : ∀ r', r = .opcode "OP_VERIFY" :: r' → False :=
+            fun r' h => hNot2 n r' rfl (by rw [h])
+          rw [splitFirstCMS.eq_3 n r hNot2', splitFirstCMSTR.go.eq_3 acc n r hNot2']
+          simp
+        · have hNot3 : ∀ n r, op = .push (.bigint n) → rest = .opcode "OP_CHECKMULTISIG" :: r → False :=
+            fun n r h1 h3' => h3 ⟨n, r, h1, h3'⟩
+          rw [splitFirstCMS.eq_4 op rest hNot2 hNot3, splitFirstCMSTR.go.eq_4 acc op rest hNot2 hNot3,
+              splitFirstCMSTR_go_eq rest (op :: acc)]
+          cases splitFirstCMS rest with
+          | none => rfl
+          | some p => rcases p with ⟨pre, n, fused, suf⟩; simp [List.reverse_cons, List.append_assoc]
+
+@[csimp] private theorem splitFirstCMS_eq_splitFirstCMSTR :
+    splitFirstCMS = splitFirstCMSTR := by
+  funext ops
+  unfold splitFirstCMSTR
+  rw [splitFirstCMSTR_go_eq]
+  cases splitFirstCMS ops with
+  | none => rfl
+  | some p => rcases p with ⟨pre, n, fused, suf⟩; simp
+
 private theorem splitFirstCMS_eq :
     ∀ (ops pre : List StackOp) (n : Int) (fused : Bool) (suf : List StackOp),
       splitFirstCMS ops = some (pre, n, fused, suf) →
@@ -3775,10 +4075,38 @@ private theorem stepScalarDepth_preserves (op : StackOp) (d d' : Nat) (s s' : St
                                allScalar_cons (t := .tInt) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftIntBinNum (t := .tInt) hGe hLen hSc hRun (fun _ _ => trivial)
+        cases hs : s.stack with
+        | nil => simp [hs] at hLen; omega
+        | cons v0 r1 => cases r1 with
+          | nil => simp [hs] at hLen; omega
+          | cons v1 r2 =>
+              simp only [stepNonIf, runOpcode, popN, StackState.pop?, hs] at hRun
+              cases h1 : asBytesNum? v1 with
+              | none => simp [h1] at hRun
+              | some ab =>
+                  cases h2 : asNum? v0 with
+                  | none => simp [h1, h2] at hRun
+                  | some bi =>
+                      simp only [h1, h2] at hRun; injection hRun with hEq; subst hEq
+                      exact ⟨by simp [StackState.push, hs] at hLen ⊢; omega,
+                             allScalar_cons (t := .tBytes) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftIntBinNum (t := .tInt) hGe hLen hSc hRun (fun _ _ => trivial)
+        cases hs : s.stack with
+        | nil => simp [hs] at hLen; omega
+        | cons v0 r1 => cases r1 with
+          | nil => simp [hs] at hLen; omega
+          | cons v1 r2 =>
+              simp only [stepNonIf, runOpcode, popN, StackState.pop?, hs] at hRun
+              cases h1 : asBytesNum? v1 with
+              | none => simp [h1] at hRun
+              | some ab =>
+                  cases h2 : asNum? v0 with
+                  | none => simp [h1, h2] at hRun
+                  | some bi =>
+                      simp only [h1, h2] at hRun; injection hRun with hEq; subst hEq
+                      exact ⟨by simp [StackState.push, hs] at hLen ⊢; omega,
+                             allScalar_cons (t := .tBytes) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
         exact scalar_liftIntBinNum (t := .tBool) hGe hLen hSc hRun (fun _ _ => trivial)
@@ -3983,7 +4311,7 @@ private theorem runOps_numEqual_verify_eq_scalar (s : StackState)
         obtain ⟨bi, hB⟩ := asNum?_some_of_scalar (hSc b (by simp [hs]))
         simp only [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, hs,
           hA, hB, StackState.push, asBool?]
-        by_cases hEq : ai = bi <;> simp [hEq, runOps]
+        by_cases hEq : ai = bi <;> simp [hEq]
 
 private theorem applyNumEqualVerifyFuse_sound_of_scalarDepth :
     ∀ (ops : List StackOp) (d : Nat) (s : StackState),

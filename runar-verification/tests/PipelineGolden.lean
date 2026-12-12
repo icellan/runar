@@ -872,18 +872,21 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- stored anchors `[fresh]` and all 4 live anchors (`babybear`,
 -- `ec-chained-rewrite`, `merkle-proof`, `state-covenant`) `byte-exact=true`
 -- (0-1ms), so only their recorded fingerprints move.
--- Wave 4c (2026-12-12): replaced `axiom verifyWOTS` with concrete `def` + R-135
--- length guards in `ANF/Eval/Defs.lean`, moving the executable model fingerprint
--- to v2:28f:1098217b:4c8d23c2d09374c3. Full live `RUNAR_VERIFICATION_REGEN=1`
--- confirmed all 22 stored anchors `[fresh]` and all 4 live anchors `byte-exact=true`.
-  ⟨"babybear",           .regenLive, "v2:28f:1098217b:4c8d23c2d09374c3"⟩,
+-- Wave 4e-2 (2026-12-12): aligned `Crypto/NistEC.lean` and `ANF/Eval/Defs.lean`
+-- to exact runtime semantics for all 14 NIST P-256 & P-384 EC/ECDSA builtins,
+-- converted 4 kernel-opaque loops in `Stack/P256P384.lean` to structural recursion
+-- (retiring all 14 axioms), and widened `Peephole/Core.lean` `boolOrIntAndInt`
+-- for branchless `OP_SUB`/`OP_MUL`, moving the executable model fingerprint to
+-- v2:28f:1113540b:99fdd66dcae5dbf4. Full live `RUNAR_VERIFICATION_REGEN=1`
+-- confirmed all 22 stored anchors `[fresh]` and 84/103 fixtures byte-exact.
+  ⟨"babybear",           .regenLive, "v2:28f:1113540b:99fdd66dcae5dbf4"⟩,
   ⟨"babybear-ext4",      .inert,     modelFingerprintAdopted⟩,
   ⟨"convergence-proof",  .inert,     modelFingerprintAdopted⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1098217b:4c8d23c2d09374c3"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1113540b:99fdd66dcae5dbf4"⟩,
   ⟨"ec-demo",            .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-primitives",      .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-unit",            .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1098217b:4c8d23c2d09374c3"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1113540b:99fdd66dcae5dbf4"⟩,
   -- p256/p384: `.regenLive` from 2026-07-28 (promoted from `.inherited` once
   -- the Peephole tail-recursion fix let live `compileHex` finish at the stock
   -- 8 MB stack). Demoted to `.inert` on 2026-08-11: the stored constants no
@@ -906,7 +909,7 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
   ⟨"post-quantum-slhdsa-256s", .inert,     modelFingerprintAdopted⟩,
   ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
   ⟨"sphincs-wallet",           .inert,     modelFingerprintAdopted⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1098217b:4c8d23c2d09374c3"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1113540b:99fdd66dcae5dbf4"⟩,
 ]
 
 /--

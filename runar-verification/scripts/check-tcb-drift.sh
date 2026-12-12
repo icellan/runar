@@ -20,7 +20,28 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=69        # -2 net (2026-12-12 — Wave 4c legacy WOTS+: RETIRED
+TARGET_AXIOMS=49        # -14 net (2026-12-12 — Wave 4e-2 NIST P-256 & P-384 EC/ECDSA:
+                        # RETIRED all 14 Phase B5 codegen-to-spec axioms in
+                        # `Stack/P256P384.lean` (`emitP256Add_runOps_eq` ..
+                        # `emitVerifyECDSA_P384_runOps_eq`, −14, replaced by
+                        # zero-axiom, kernel-checked parametric theorems in
+                        # `CompSim/NistEcProof.lean` covering all 14 P-256 & P-384
+                        # builtins, wired into `CryptoDispatch`). 63 → 49.)
+                        # Previous: 63 (-2 net, 2026-12-12 — Wave 4e-1 secp256k1 EC: RETIRED the
+                        # final two §7 codegen-to-spec axioms `emitEcMul_runOps_eq`
+                        # and `emitEcMulGen_runOps_eq` in `Crypto/Spec.lean` (−2,
+                        # replaced by zero-axiom, kernel-checked theorems in
+                        # `CompSim/EcProof.lean` covering all 10 secp256k1 EC
+                        # builtins, wired into `CryptoDispatch`). 65 → 63.)
+                        # Previous: 65 (-4 net, 2026-12-12 — Wave 4d SHA-256 compress/finalize
+                        # + BLAKE3: RETIRED `ANF.Eval.Crypto.sha256Compress` and
+                        # `ANF.Eval.Crypto.sha256Finalize` (−2, replaced by concrete
+                        # FIPS 180-4 defs in `Crypto/HashBackend.lean`) and RETIRED
+                        # `Stack.Blake3.runOps_b3HashOps_eq` and
+                        # `Stack.Blake3.runOps_b3CompressOps_eq` (−2, replaced by
+                        # zero-axiom, kernel-checked proofs in `CompSim/Blake3Proof.lean`
+                        # and `CompSim/Sha256Proof.lean`). 69 → 65.)
+                        # Previous: 69 (-2 net, 2026-12-12 — Wave 4c legacy WOTS+: RETIRED
                         # `ANF.Eval.Crypto.verifyWOTS` (−1, replaced by concrete
                         # def over `Crypto.sha256` + `Stack.decodeMinimalLE` with
                         # R-135 exact-length guards in `callBuiltin?`) and RETIRED
