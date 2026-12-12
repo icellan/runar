@@ -83,6 +83,7 @@ def applyOpcodeSig (sig : OpcodeSig) (ts : List ValType) : Option (List ValType)
       match ts with
       | .tInt :: .tInt :: rest => some (.tInt :: rest)
       | .tBool :: .tInt :: rest => some (.tInt :: rest)
+      | .tBool :: .tBool :: rest => some (.tInt :: rest)
       | _ => none
   | .binIntToInt => match ts with | .tInt :: .tInt :: rest => some (.tInt :: rest) | _ => none
   | .binIntToBool => match ts with | .tInt :: .tInt :: rest => some (.tBool :: rest) | _ => none
@@ -152,7 +153,7 @@ def opcodeSigTable : List (String × OpcodeSig) :=
     ("OP_BOOLAND", .binBoolOrIntToBool), ("OP_BOOLOR", .binBoolOrIntToBool),
     ("OP_NEGATE", .unInt), ("OP_ABS", .unInt), ("OP_1ADD", .unInt), ("OP_1SUB", .unInt),
     ("OP_2MUL", .unInt), ("OP_2DIV", .unInt),
-    ("OP_ADD", .addInt), ("OP_SUB", .binIntToInt), ("OP_MUL", .binIntToInt),
+    ("OP_ADD", .addInt), ("OP_SUB", .addInt), ("OP_MUL", .addInt),
     ("OP_DIV", .binIntToInt), ("OP_MOD", .binIntToInt), ("OP_LSHIFT", .shift),
     ("OP_RSHIFT", .shift), ("OP_LSHIFTNUM", .binIntToInt), ("OP_RSHIFTNUM", .binIntToInt),
     ("OP_MIN", .binIntToInt), ("OP_MAX", .binIntToInt),
@@ -556,8 +557,47 @@ private theorem opcodeSigTable_all_sound :
       rcases v0 with _ | b | _ | _ | _ <;> try exact False.elim hMatch.1
       rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
       refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
-  · exact sound_binIntToInt_total "OP_SUB" (· - ·) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
-  · exact sound_binIntToInt_total "OP_MUL" (· * ·) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
+    · subst hSig; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+      rcases v0 with _ | b | _ | _ | _ <;> try exact False.elim hMatch.1
+      rcases v1 with _ | a | _ | _ | _ <;> try exact False.elim hMatch.2.1
+      refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+  · -- OP_SUB
+    intro ts ts' s hMatch hSig
+    rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
+    · subst hSig; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+      rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
+      rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
+      refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+    · subst hSig; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+      rcases v0 with _ | b | _ | _ | _ <;> try exact False.elim hMatch.1
+      rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
+      refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+    · subst hSig; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+      rcases v0 with _ | b | _ | _ | _ <;> try exact False.elim hMatch.1
+      rcases v1 with _ | a | _ | _ | _ <;> try exact False.elim hMatch.2.1
+      refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+  · -- OP_MUL
+    intro ts ts' s hMatch hSig
+    rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
+    · subst hSig; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+      rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
+      rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
+      refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+    · subst hSig; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+      rcases v0 with _ | b | _ | _ | _ <;> try exact False.elim hMatch.1
+      rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
+      refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+    · subst hSig; cases s with | mk st alt o p pre =>
+      rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+      rcases v0 with _ | b | _ | _ | _ <;> try exact False.elim hMatch.1
+      rcases v1 with _ | a | _ | _ | _ <;> try exact False.elim hMatch.2.1
+      refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
   · -- OP_DIV
     intro ts ts' s hMatch hSig
     rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig

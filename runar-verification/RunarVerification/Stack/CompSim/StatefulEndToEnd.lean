@@ -1667,7 +1667,7 @@ def checkStatefulMethodFullOps (finalOps : List StackOp) (sp : StatefulBodySplit
             authPreservesMid && prePeepOK && postPeepOK &&
             compEmittableOpsExt preFold &&
             compEmittableOpsExt postFold &&
-            canonOpsExtRunEq preFold &&
+            checkCanonPre preFold initTypes.length &&
             checkCanonMethod postFold midTypes.length
         | _, _, _ => false
 
@@ -2126,10 +2126,18 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                           have hParseAcc :
                                                                                                                               scriptAccepts (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack) =
                                                                                                                               scriptAccepts (runOps (peepPreS ++ decoded ++ peepPostS) initialStack) := by
+                                                                                                                            have hLen0 : initialStack.stack.length = (statefulInitialTypes Γ0 usesCode).length :=
+                                                                                                                              length_of_stackMatchesTypes hAltMatch0.1
+                                                                                                                            have hAlt0 : initialStack.altstack = [] := by
+                                                                                                                              cases hA : initialStack.altstack with
+                                                                                                                              | nil => rfl
+                                                                                                                              | cons _ _ => simp [StackAltMatch, StackMatchesTypes, hA] at hAltMatch0
                                                                                                                             have hE := scriptAccepts_parseScript_emitOpsFast_splitRawPushTx
                                                                                                                               finalOps peepPre peepPost peepPreS peepPostS decoded blob
-                                                                                                                              (.tBytes :: midTail).length hSplitRaw hSPeepPre hSPeepPost
-                                                                                                                              hPushTx hEmitPre hEmitPost hFixPre hCanonPost initialStack hAfterDec
+                                                                                                                              (statefulInitialTypes Γ0 usesCode).length (.tBytes :: midTail).length
+                                                                                                                              hSplitRaw hSPeepPre hSPeepPost
+                                                                                                                              hPushTx hEmitPre hEmitPost hFixPre hCanonPost
+                                                                                                                              initialStack hLen0 hAlt0 hAfterDec
                                                                                                                             rw [← hE]
                                                                                                                             unfold Pipeline.Soundness.runParsedBytes
                                                                                                                             cases Parse.parseScript (Emit.emitOpsFast finalOps) <;> rfl

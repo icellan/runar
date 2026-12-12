@@ -1525,5 +1525,81 @@ private def secp256k1EcMulGuardProg : ANFProgram :=
 
 #guard compSimCFVerifiedB secp256k1EcMulGuardProg == true
 
+/-- Wave 4e-2 anti-vacuity guard 1: all 7 NIST P-256 builtins (`p256OnCurve`,
+`p256Negate`, `p256Add`, `p256EncodeCompressed`, `p256MulGen`, `p256Mul`,
+`verifyECDSA_P256`) verified end-to-end by `compSimCFVerifiedB`. -/
+private def nistP256GuardProg : ANFProgram :=
+  { contractName := "NistP256Guard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x02))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "pt", type := .p256Point }
+            , { name := "k", type := .bigint }
+            , { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString }
+            , { name := "pk", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "pt", none⟩
+            , ⟨"t1", .call "p256OnCurve" ["t0"], none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .call "p256Negate" ["t0"], none⟩
+            , ⟨"t4", .loadParam "k", none⟩
+            , ⟨"t5", .call "p256MulGen" ["t4"], none⟩
+            , ⟨"t6", .call "p256Mul" ["t3", "t4"], none⟩
+            , ⟨"t7", .call "p256Add" ["t5", "t6"], none⟩
+            , ⟨"t8", .call "p256EncodeCompressed" ["t7"], none⟩
+            , ⟨"t9", .loadProp "expected", none⟩
+            , ⟨"t10", .binOp "===" "t8" "t9" (some "bytes"), none⟩
+            , ⟨"t11", .assert "t10", none⟩
+            , ⟨"t12", .loadParam "msg", none⟩
+            , ⟨"t13", .loadParam "sig", none⟩
+            , ⟨"t14", .loadParam "pk", none⟩
+            , ⟨"t15", .call "verifyECDSA_P256" ["t12", "t13", "t14"], none⟩
+            , ⟨"t16", .assert "t15", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB nistP256GuardProg == true
+
+/-- Wave 4e-2 anti-vacuity guard 2: all 7 NIST P-384 builtins (`p384OnCurve`,
+`p384Negate`, `p384Add`, `p384EncodeCompressed`, `p384MulGen`, `p384Mul`,
+`verifyECDSA_P384`) verified end-to-end by `compSimCFVerifiedB`. -/
+private def nistP384GuardProg : ANFProgram :=
+  { contractName := "NistP384Guard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 49 0x02))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "pt", type := .p384Point }
+            , { name := "k", type := .bigint }
+            , { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString }
+            , { name := "pk", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "pt", none⟩
+            , ⟨"t1", .call "p384OnCurve" ["t0"], none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .call "p384Negate" ["t0"], none⟩
+            , ⟨"t4", .loadParam "k", none⟩
+            , ⟨"t5", .call "p384MulGen" ["t4"], none⟩
+            , ⟨"t6", .call "p384Mul" ["t3", "t4"], none⟩
+            , ⟨"t7", .call "p384Add" ["t5", "t6"], none⟩
+            , ⟨"t8", .call "p384EncodeCompressed" ["t7"], none⟩
+            , ⟨"t9", .loadProp "expected", none⟩
+            , ⟨"t10", .binOp "===" "t8" "t9" (some "bytes"), none⟩
+            , ⟨"t11", .assert "t10", none⟩
+            , ⟨"t12", .loadParam "msg", none⟩
+            , ⟨"t13", .loadParam "sig", none⟩
+            , ⟨"t14", .loadParam "pk", none⟩
+            , ⟨"t15", .call "verifyECDSA_P384" ["t12", "t13", "t14"], none⟩
+            , ⟨"t16", .assert "t15", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB nistP384GuardProg == true
+
 end CompSim
 end RunarVerification.Stack

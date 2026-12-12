@@ -78,6 +78,7 @@ import RunarVerification.Stack.CompSim.Word32Sim
 import RunarVerification.Stack.CompSim.Blake3Proof
 import RunarVerification.Stack.CompSim.Sha256Proof
 import RunarVerification.Stack.CompSim.EcProof
+import RunarVerification.Stack.CompSim.NistEcProof
 import RunarVerification.Stack.CompSim.CryptoDispatch
 import RunarVerification.Stack.CompSim.StatefulCrypto
 import RunarVerification.Stack.CompSim.StatefulIf
