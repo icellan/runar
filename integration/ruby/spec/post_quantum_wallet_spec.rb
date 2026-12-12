@@ -23,7 +23,7 @@
 #   - sig:        ~72-byte DER-encoded ECDSA signature + sighash flag
 #   - pubKey:     33-byte compressed ECDSA public key
 #
-# Script Size: ~10 KB
+# Script Size: ~20 KB
 
 require 'spec_helper'
 
@@ -35,7 +35,7 @@ RSpec.describe 'PostQuantumWallet' do # rubocop:disable RSpec/DescribeClass
     expect(artifact.script.length).to be > 0
   end
 
-  it 'has a hybrid ECDSA+WOTS+ script approximately 10 KB' do
+  it 'has a hybrid ECDSA+WOTS+ script approximately 20 KB' do
     artifact     = compile_contract('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts')
     script_bytes = artifact.script.length / 2
     expect(script_bytes).to be > 5000

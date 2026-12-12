@@ -26,7 +26,7 @@
  *   - pubKey: 33-byte compressed ECDSA public key
  *
  * ## Script Size
- *   ~10 KB — dominated by the inline WOTS+ verification logic.
+ *   ~20 KB — dominated by the inline WOTS+ verification logic.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -50,10 +50,10 @@ describe('PostQuantumWallet', () => {
     expect(artifact.script.length).toBeGreaterThan(0);
   });
 
-  it('should produce a script of approximately 10 KB', () => {
+  it('should produce a script of approximately 20 KB', () => {
     const artifact = compileContract('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts');
     const scriptBytes = artifact.script.length / 2;
-    // WOTS+ scripts are typically ~10 KB
+    // WOTS+ scripts are typically ~20 KB
     expect(scriptBytes).toBeGreaterThan(5000);
     expect(scriptBytes).toBeLessThan(50000);
   });
