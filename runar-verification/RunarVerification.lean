@@ -74,6 +74,9 @@ import RunarVerification.Stack.CompSim.StatefulMath
 import RunarVerification.Stack.CompSim.TrackerSim
 import RunarVerification.Stack.CompSim.BabyBearProof
 import RunarVerification.Stack.CompSim.WotsProof
+import RunarVerification.Stack.CompSim.Word32Sim
+import RunarVerification.Stack.CompSim.Blake3Proof
+import RunarVerification.Stack.CompSim.Sha256Proof
 import RunarVerification.Stack.CompSim.CryptoDispatch
 import RunarVerification.Stack.CompSim.StatefulCrypto
 import RunarVerification.Stack.CompSim.StatefulIf
