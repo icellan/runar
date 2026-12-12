@@ -227,6 +227,7 @@ def emitBBExt4Mul0 : List StackOp :=
   let t : Tracker := Tracker.init
     [some "a0", some "a1", some "a2", some "a3",
      some "b0", some "b1", some "b2", some "b3"]
+  let t := emitCanonVerify t fieldP ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"]
   let t := t.copyToTop "a0" "_a0" |>.copyToTop "b0" "_b0"
   let t := fieldMul t "_a0" "_b0" "_t0"
   let t := t.copyToTop "a1" "_a1" |>.copyToTop "b3" "_b3"
@@ -247,6 +248,7 @@ def emitBBExt4Mul1 : List StackOp :=
   let t : Tracker := Tracker.init
     [some "a0", some "a1", some "a2", some "a3",
      some "b0", some "b1", some "b2", some "b3"]
+  let t := emitCanonVerify t fieldP ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"]
   let t := t.copyToTop "a0" "_a0" |>.copyToTop "b1" "_b1"
   let t := fieldMul t "_a0" "_b1" "_t0"
   let t := t.copyToTop "a1" "_a1" |>.copyToTop "b0" "_b0"
@@ -267,6 +269,7 @@ def emitBBExt4Mul2 : List StackOp :=
   let t : Tracker := Tracker.init
     [some "a0", some "a1", some "a2", some "a3",
      some "b0", some "b1", some "b2", some "b3"]
+  let t := emitCanonVerify t fieldP ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"]
   let t := t.copyToTop "a0" "_a0" |>.copyToTop "b2" "_b2"
   let t := fieldMul t "_a0" "_b2" "_t0"
   let t := t.copyToTop "a1" "_a1" |>.copyToTop "b1" "_b1"
@@ -287,6 +290,7 @@ def emitBBExt4Mul3 : List StackOp :=
   let t : Tracker := Tracker.init
     [some "a0", some "a1", some "a2", some "a3",
      some "b0", some "b1", some "b2", some "b3"]
+  let t := emitCanonVerify t fieldP ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"]
   let t := t.copyToTop "a0" "_a0" |>.copyToTop "b3" "_b3"
   let t := fieldMul t "_a0" "_b3" "_t0"
   let t := t.copyToTop "a1" "_a1" |>.copyToTop "b2" "_b2"
@@ -395,6 +399,7 @@ def ext4InvEpilogue (t : Tracker) : Tracker :=
 def emitBBExt4Inv0 : List StackOp :=
   let t : Tracker := Tracker.init
     [some "a0", some "a1", some "a2", some "a3"]
+  let t := emitCanonVerify t fieldP ["a0", "a1", "a2", "a3"]
   let t := ext4InvPrologue t
   -- r0 = a0*inv_n0 + W*a2*inv_n1
   let t := t.copyToTop "a0" "_ea0"
@@ -412,6 +417,7 @@ def emitBBExt4Inv0 : List StackOp :=
 def emitBBExt4Inv1 : List StackOp :=
   let t : Tracker := Tracker.init
     [some "a0", some "a1", some "a2", some "a3"]
+  let t := emitCanonVerify t fieldP ["a0", "a1", "a2", "a3"]
   let t := ext4InvPrologue t
   -- odd0 = a1*inv_n0 + W*a3*inv_n1; r1 = (0 - odd0) mod p
   let t := t.copyToTop "a1" "_oa1"
@@ -431,6 +437,7 @@ def emitBBExt4Inv1 : List StackOp :=
 def emitBBExt4Inv2 : List StackOp :=
   let t : Tracker := Tracker.init
     [some "a0", some "a1", some "a2", some "a3"]
+  let t := emitCanonVerify t fieldP ["a0", "a1", "a2", "a3"]
   let t := ext4InvPrologue t
   -- r2 = a0*inv_n1 + a2*inv_n0
   let t := t.copyToTop "a0" "_ea0"
@@ -447,6 +454,7 @@ def emitBBExt4Inv2 : List StackOp :=
 def emitBBExt4Inv3 : List StackOp :=
   let t : Tracker := Tracker.init
     [some "a0", some "a1", some "a2", some "a3"]
+  let t := emitCanonVerify t fieldP ["a0", "a1", "a2", "a3"]
   let t := ext4InvPrologue t
   -- odd1 = a1*inv_n1 + a3*inv_n0; r3 = (0 - odd1) mod p
   let t := t.copyToTop "a1" "_oa1"
