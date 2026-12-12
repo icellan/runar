@@ -425,7 +425,7 @@ private theorem topTruthy_eq_of_canonStateRel {tags altTags : List CanonTag} {sP
                     · rfl
                     · cases b <;> rfl
                 | intAsBytes =>
-                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero⟩
+                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
                     · rfl
                     · simp only [Stack.Eval.asBool?]
                       by_cases hi : i = 0
@@ -1325,6 +1325,81 @@ private def statefulBabyBearMerkleGuardProg : ANFProgram :=
 
 #guard compSimStatefulLowSVerifiedB statefulBabyBearMerkleGuardProg == true
 #guard (Pipeline.compileSafe statefulBabyBearMerkleGuardProg).isOk == true
+
+/-! ## Wave 4c Legacy WOTS+ Anti-Vacuity Guards -/
+
+/-- Wave 4c anti-vacuity guard 1: stateless single-method `verifyWOTS` contract
+verified end-to-end by `compSimCFVerifiedB`. -/
+private def wotsStatelessGuardProg : ANFProgram :=
+  { contractName := "WotsStatelessGuard"
+    properties :=
+      [ { name := "pubkey", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 64 0x42))) } ]
+    methods :=
+      [ { name := "spend"
+          params :=
+            [ { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "msg", none⟩
+            , ⟨"t1", .loadParam "sig", none⟩
+            , ⟨"t2", .loadProp "pubkey", none⟩
+            , ⟨"t3", .call "verifyWOTS" ["t0", "t1", "t2"], none⟩
+            , ⟨"t4", .assert "t3", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB wotsStatelessGuardProg == true
+#guard (Pipeline.compileSafe wotsStatelessGuardProg).isOk == true
+
+/-- Wave 4c anti-vacuity guard 2: stateful `verifyWOTS` gate verified end-to-end
+by `compSimStatefulLowSVerifiedB`. -/
+private def wotsStatefulGuardProg : ANFProgram :=
+  { contractName := "WotsStatefulGuard"
+    properties :=
+      [ { name := "count", type := .bigint, readonly := false, initialValue := none }
+      , { name := "wotsPk", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 64 0x42))) } ]
+    methods :=
+      [ { name := "advance"
+          params :=
+            [ { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString }
+            , { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadParam "msg", none⟩
+            , ⟨"t6", .loadParam "sig", none⟩
+            , ⟨"t7", .loadProp "wotsPk", none⟩
+            , ⟨"t8", .call "verifyWOTS" ["t5", "t6", "t7"], none⟩
+            , ⟨"t9", .assert "t8", none⟩
+            , ⟨"t10", .loadProp "count", none⟩
+            , ⟨"t11", .loadConst (.int 1), none⟩
+            , ⟨"t12", .binOp "+" "t10" "t11" (some "bigint"), none⟩
+            , ⟨"t13", .updateProp "count" "t12", none⟩
+            , ⟨"t14", .getStateScript, none⟩
+            , ⟨"t15", .loadParam "txPreimage", none⟩
+            , ⟨"t16", .call "extractAmount" ["t15"], none⟩
+            , ⟨"t17", .loadParam "txPreimage", none⟩
+            , ⟨"t18", .call "computeStateOutput" ["t17", "t14", "t16"], none⟩
+            , ⟨"t19", .loadParam "_changePKH", none⟩
+            , ⟨"t20", .loadParam "_changeAmount", none⟩
+            , ⟨"t21", .call "buildChangeOutput" ["t19", "t20"], none⟩
+            , ⟨"t22", .call "cat" ["t18", "t21"], none⟩
+            , ⟨"t23", .call "hash256" ["t22"], none⟩
+            , ⟨"t24", .loadParam "txPreimage", none⟩
+            , ⟨"t25", .call "extractOutputHash" ["t24"], none⟩
+            , ⟨"t26", .binOp "===" "t23" "t25" (some "bytes"), none⟩
+            , ⟨"t27", .assert "t26", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulLowSVerifiedB wotsStatefulGuardProg == true
+#guard (Pipeline.compileSafe wotsStatefulGuardProg).isOk == true
 
 end CompSim
 end RunarVerification.Stack

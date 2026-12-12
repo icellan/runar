@@ -1,6 +1,6 @@
 import RunarVerification.Stack.CompSim.ControlFlow
 import RunarVerification.Stack.CompSim.MerkleMultisig
-import RunarVerification.Stack.CompSim.BabyBearProof
+import RunarVerification.Stack.CompSim.CryptoDispatch
 
 /-!
 # Compositional Simulation — Extended Method Checker (`MethodExt`)
@@ -739,18 +739,18 @@ def checkStepExt (progMethods : List ANFMethod) (props : List ANFProperty)
                          (bn, .tBool) :: Γ, ΓP, localBindings⟩, cEnv', aEnv')
         | _ => none
       else
-        match BabyBearProof.babyBearArity func with
-        | some k =>
-            if paramNames.contains bn || args.length != k then none
+        match CryptoDispatch.cryptoBuiltinSig func with
+        | some (argTys, retTy) =>
+            if paramNames.contains bn || args.length != argTys.length then none
             else
               match checkTypedArgsExt idx lastUses outerProtected args Γ
-                      (args.map (·, .tInt)) [] sm tags with
+                      (args.zip argTys) [] sm tags with
               | none => none
               | some (_, smOuter, tagsOuter) =>
                   let cEnv' := constEnv.filter (fun p => p.1 != bn)
                   let aEnv' := arrayEnv.filter (fun p => p.1 != bn && !p.2.contains bn)
                   some (⟨smOuter.push bn, .ref :: maskRef smOuter tagsOuter bn,
-                         (bn, .tInt) :: Γ, ΓP, localBindings⟩, cEnv', aEnv')
+                         (bn, retTy) :: Γ, ΓP, localBindings⟩, cEnv', aEnv')
         | none =>
             match checkValueCF progMethods props paramNames budget idx lastUses outerProtected
                     localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bn (.call func args) with
@@ -1520,19 +1520,20 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
             have hRF : (func == "verifyRabinSig") = false := beq_false_of_ne hRabin
             unfold checkStepExt at hChk
             simp only [hCMSF, hMF, hRF, Bool.false_eq_true, ↓reduceIte] at hChk
-            cases hBB : BabyBearProof.babyBearArity func with
-            | some k =>
-                rw [hBB] at hChk; dsimp only at hChk
-                cases hBad : (paramNames.contains bn || args.length != k) with
+            cases hCD : CryptoDispatch.cryptoBuiltinSig func with
+            | some sig =>
+                rcases sig with ⟨argTys, retTy⟩
+                rw [hCD] at hChk; dsimp only at hChk
+                cases hBad : (paramNames.contains bn || args.length != argTys.length) with
                 | true => rw [hBad] at hChk; simp at hChk
                 | false =>
                     rw [hBad] at hChk
                     simp only [Bool.false_eq_true, ↓reduceIte] at hChk
-                    have hBadParts : paramNames.contains bn = false ∧ args.length = k := by
+                    have hBadParts : paramNames.contains bn = false ∧ args.length = argTys.length := by
                       simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hBad
                       exact hBad
                     cases hArgs : checkTypedArgsExt idx lastUses outerProtected args Γ
-                        (args.map (·, .tInt)) [] sm tags with
+                        (args.zip argTys) [] sm tags with
                     | none => rw [hArgs] at hChk; cases hChk
                     | some pA =>
                         rcases pA with ⟨smPA, smOA, tOA⟩
@@ -1541,34 +1542,33 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                         obtain ⟨rfl, rfl, rfl⟩ := hChk
                         obtain ⟨argVals, outerValsA, hLenA, hMapA, hTypesA, hPushAEq, hSmAEq, hRunA, hInvA⟩ :=
                           sim_loadTypedArgsExt idx lastUses outerProtected args Γ anf hT
-                            (args.map (·, .tInt)) [] sm tags [] stk.stack stk smPA smOA tOA
+                            (args.zip argTys) [] sm tags [] stk.stack stk smPA smOA tOA
                             rfl rfl hInv hArgs
-                        have hMapFst : (args.map (fun a => (a, ValType.tInt))).map Prod.fst = args := by
-                          simp [Function.comp_def]
-                        rw [hMapFst] at hMapA hSmAEq hRunA
+                        have hZipFst : (args.zip argTys).map Prod.fst = args :=
+                          List.map_fst_zip (Nat.le_of_eq hBadParts.2)
+                        have hZipSnd : (args.zip argTys).map Prod.snd = argTys :=
+                          List.map_snd_zip (Nat.le_of_eq hBadParts.2.symm)
+                        rw [hZipFst] at hMapA hSmAEq hRunA
+                        rw [hZipSnd] at hTypesA
                         simp only [List.append_nil] at hPushAEq
-                        have hLenVals : argVals.length = k := by
-                          rw [hLenA, List.length_map, hBadParts.2]
-                        have hAllInts : ∀ v ∈ argVals, valMatchesType v .tInt := by
-                          have hAux : ∀ (xs : List String) (vs : List Value),
-                              StackMatchesTypes vs ((xs.map (·, ValType.tInt)).map Prod.snd) →
-                              ∀ v ∈ vs, valMatchesType v .tInt := by
-                            intro xs
-                            induction xs with
-                            | nil =>
-                                intro vs hM v hv
-                                cases vs with
-                                | nil => cases hv
-                                | cons _ _ => exact False.elim hM
-                            | cons _ xr ih =>
-                                intro vs hM v hv
-                                cases vs with
+                        have hLenVals : argVals.length = argTys.length := by
+                          rw [hLenA, List.length_zip, hBadParts.2, Nat.min_self]
+                        have hTysIdx : ∀ i (hi : i < argVals.length), valMatchesType argVals[i] argTys[i]! := by
+                          have hAux : ∀ (vs : List Value) (ts : List ValType),
+                              StackMatchesTypes vs ts →
+                              ∀ i (hi : i < vs.length), valMatchesType vs[i] ts[i]! := by
+                            intro vs
+                            induction vs with
+                            | nil => intro ts _ i hi; simp at hi
+                            | cons v vr ih =>
+                                intro ts hM i hi
+                                cases ts with
                                 | nil => exact False.elim hM
-                                | cons hd tl =>
-                                    rcases List.mem_cons.mp hv with rfl | hv'
-                                    · exact hM.1
-                                    · exact ih tl hM.2 v hv'
-                          exact hAux args argVals hTypesA
+                                | cons t tr =>
+                                    cases i with
+                                    | zero => exact hM.1
+                                    | succ i' => exact ih tr hM.2 i' (Nat.lt_of_succ_lt_succ hi)
+                          exact hAux argVals argTys hTypesA
                         have hLookupMap : args.mapM (ANF.Eval.lookupRef anf) = .ok argVals := by
                           have hAux : ∀ (xs : List String) (vs : List Value),
                               xs.mapM anf.resolveRef = some vs →
@@ -1595,25 +1595,24 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                         simp only [List.mapM_cons, ANF.Eval.lookupRef, hRx, ih vr hMr,
                                           Bind.bind, Except.bind, Pure.pure, Except.pure]
                           exact hAux args argVals hMapA
-                        rw [BabyBearProof.lowerValueP_call_babyBear _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hBB,
-                            BabyBearProof.lowerBabyBearBuiltinOpsLive_eq]
+                        rw [CryptoDispatch.lowerValueP_call_crypto _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hCD hBadParts.2]
                         refine ⟨?_, rfl, ?_⟩
                         · dsimp only
                           rw [show sm = [] ++ sm from rfl, hSmAEq, hPushAEq]
-                          have hPLen : ((args.map (fun a => (a, ValType.tInt))).map (fun q => some q.1)).reverse.length = args.length := by
-                            simp
+                          have hPLen : ((args.zip argTys).map (fun q => some q.1)).reverse.length = args.length := by
+                            simp [List.length_zip, hBadParts.2]
                           have hPop := popN_append_left_ext
-                            ((args.map (fun a => (a, ValType.tInt))).map (fun q => some q.1)).reverse smOA
+                            ((args.zip argTys).map (fun q => some q.1)).reverse smOA
                           rw [hPLen] at hPop
                           exact congrArg (·.push bn) hPop
                         · rw [evalValueP_call]
-                          have hBody := BabyBearProof.runOps_babyBearBody_sim hBB hLenVals hAllInts
+                          have hBody := CryptoDispatch.runOps_cryptoBuiltinBody_sim hCD hLenVals hTysIdx
                             (s0 := { stk with stack := argVals.reverse ++ outerValsA }) (rest := outerValsA) rfl
                           rcases hBody with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                           · left
                             refine ⟨anf.addBinding bn vRes, { stk with stack := vRes :: outerValsA },
                               ?_, ?_, ?_,
-                              typedEnv_addBinding hT bn vRes .tInt hMatchRes,
+                              typedEnv_addBinding hT bn vRes retTy hMatchRes,
                               typedParams_addBinding hP bn vRes,
                               propsMatch_addBinding hProps bn vRes,
                               paramsBound_addBinding hParams bn vRes (by rw [hBadParts.1]; rfl),
@@ -1625,7 +1624,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                               rw [Stack.Eval.runOps_append]
                               change (match runOps (Lower.lowerArgsLive idx lastUses outerProtected args ([] ++ sm) args).1 stk with
                                 | Except.error e => Except.error e
-                                | Except.ok s' => runOps (BabyBearProof.babyBearBody func) s') = _
+                                | Except.ok s' => runOps (CryptoDispatch.cryptoBuiltinBody func) s') = _
                               rw [hRunA]; simpa using hStkB
                             · have hMask := stackInvLive_addBinding_mask hInvA bn vRes
                               exact stackInvLive_push hMask bn .ref vRes (resolveRef_addBinding_eq_ext anf bn vRes)
@@ -1636,10 +1635,10 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                               rw [Stack.Eval.runOps_append]
                               change (match runOps (Lower.lowerArgsLive idx lastUses outerProtected args ([] ++ sm) args).1 stk with
                                 | Except.error e => Except.error e
-                                | Except.ok s' => runOps (BabyBearProof.babyBearBody func) s') = _
+                                | Except.ok s' => runOps (CryptoDispatch.cryptoBuiltinBody func) s') = _
                               rw [hRunA]; simpa using hStkErr
             | none =>
-                rw [hBB] at hChk
+                rw [hCD] at hChk
                 cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
                     localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bn (.call func args) with
                 | none => simp [hCF] at hChk
@@ -2160,14 +2159,18 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
             have hRF : (func == "verifyRabinSig") = false := beq_false_of_ne hRabin
             unfold checkStepExt at hChk
             simp only [hCMSF, hMF, hRF, Bool.false_eq_true, ↓reduceIte] at hChk
-            cases hBB : BabyBearProof.babyBearArity func with
-            | some k =>
-                rw [hBB] at hChk; dsimp only at hChk
-                cases hBad : (paramNames.contains bn || args.length != k) with
+            cases hCD : CryptoDispatch.cryptoBuiltinSig func with
+            | some sig =>
+                rcases sig with ⟨argTys, retTy⟩
+                rw [hCD] at hChk; dsimp only at hChk
+                cases hBad : (paramNames.contains bn || args.length != argTys.length) with
                 | true => rw [hBad] at hChk; simp at hChk
                 | false =>
                     rw [hBad] at hChk
                     simp only [Bool.false_eq_true, ↓reduceIte] at hChk
+                    have hBadParts : paramNames.contains bn = false ∧ args.length = argTys.length := by
+                      simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hBad
+                      exact hBad
                     have hSmArgs : ∀ (xs : List (String × ValType)) (pSm smO : StackMap) (tO : List SlotTag)
                         (pOut smOOut : StackMap) (tOOut : List SlotTag),
                         checkTypedArgsExt idx lastUses outerProtected args Γ xs pSm smO tO = some (pOut, smOOut, tOOut) →
@@ -2215,7 +2218,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
                                         (Lower.bringToTop (pSm ++ smO) a c).2 (tl.map Prod.fst)).2 = _
                                       rw [hStepSm]; exact hSO
                     cases hArgs : checkTypedArgsExt idx lastUses outerProtected args Γ
-                        (args.map (·, .tInt)) [] sm tags with
+                        (args.zip argTys) [] sm tags with
                     | none => rw [hArgs] at hChk; cases hChk
                     | some pA =>
                         rcases pA with ⟨smPA, smOA, tOA⟩
@@ -2223,23 +2226,22 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
                         simp only [Option.some.injEq, Prod.mk.injEq] at hChk
                         obtain ⟨rfl, rfl, rfl⟩ := hChk
                         obtain ⟨hPAEq, hSAEq⟩ := hSmArgs _ [] sm tags smPA smOA tOA hArgs
-                        have hMapFst : (args.map (fun a => (a, ValType.tInt))).map Prod.fst = args := by
-                          simp [Function.comp_def]
-                        rw [hMapFst] at hSAEq
+                        have hZipFst : (args.zip argTys).map Prod.fst = args :=
+                          List.map_fst_zip (Nat.le_of_eq hBadParts.2)
+                        rw [hZipFst] at hSAEq
                         simp only [List.append_nil] at hPAEq
-                        rw [BabyBearProof.lowerValueP_call_babyBear _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hBB,
-                            BabyBearProof.lowerBabyBearBuiltinOpsLive_eq]
+                        rw [CryptoDispatch.lowerValueP_call_crypto _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hCD hBadParts.2]
                         refine ⟨?_, rfl⟩
                         dsimp only
                         rw [show sm = [] ++ sm from rfl, hSAEq, hPAEq]
-                        have hPLen : ((args.map (fun a => (a, ValType.tInt))).map (fun q => some q.1)).reverse.length = args.length := by
-                          simp
+                        have hPLen : ((args.zip argTys).map (fun q => some q.1)).reverse.length = args.length := by
+                          simp [List.length_zip, hBadParts.2]
                         have hPop := popN_append_left_ext
-                          ((args.map (fun a => (a, ValType.tInt))).map (fun q => some q.1)).reverse smOA
+                          ((args.zip argTys).map (fun q => some q.1)).reverse smOA
                         rw [hPLen] at hPop
                         exact congrArg (·.push bn) hPop
             | none =>
-                rw [hBB] at hChk
+                rw [hCD] at hChk
                 cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
                     localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bn (.call func args) with
                 | none => simp [hCF] at hChk

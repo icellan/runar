@@ -1046,6 +1046,7 @@ private theorem stepNonIf_canonOpExt_rel_of_runEq :
       by_cases h5 : code = "OP_ROT"; · subst h5; simp [canonOpExt, stepNonIf, runOpcode, okEqOrBothErr_refl]
       by_cases h6 : code = "OP_TUCK"; · subst h6; simp [canonOpExt, stepNonIf, runOpcode, okEqOrBothErr_refl]
       by_cases h7 : code = "OP_DROP"; · subst h7; simp [canonOpExt, stepNonIf, runOpcode, okEqOrBothErr_refl]
+      by_cases h8 : code = "OP_0"; · subst h8; simp [canonOpExt, stepNonIf, runOpcode, okEqOrBothErr_refl]
       have hEq : canonOpExt (.opcode code) = .opcode code := by
         unfold canonOpExt
         split <;> first | rfl | (exfalso; simp_all)
@@ -1065,6 +1066,7 @@ private theorem canonOpExt_ne_ifOp :
       by_cases h5 : code = "OP_ROT"; · subst h5; simp [canonOpExt]
       by_cases h6 : code = "OP_TUCK"; · subst h6; simp [canonOpExt]
       by_cases h7 : code = "OP_DROP"; · subst h7; simp [canonOpExt]
+      by_cases h8 : code = "OP_0"; · subst h8; simp [canonOpExt]
       have hEq : canonOpExt (.opcode code) = .opcode code := by
         unfold canonOpExt; split <;> first | rfl | (exfalso; simp_all)
       rw [hEq]; intro hC; cases hC
@@ -1202,7 +1204,7 @@ private theorem topTruthy_eq_of_canonStateRel_se {tags altTags : List CanonTag} 
                     · rfl
                     · cases b <;> rfl
                 | intAsBytes =>
-                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero⟩
+                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
                     · rfl
                     · simp only [Stack.Eval.asBool?]
                       by_cases hi : i = 0

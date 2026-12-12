@@ -1779,8 +1779,7 @@ def opPrecondition : StackOp → OpExpectation
   -- Multi-sig (single-pop abstract semantics; top must be bytes)
   | .opcode "OP_CHECKMULTISIG"     => .bytes
   | .opcode "OP_CHECKMULTISIGVERIFY" => .bytes
-  -- Bytes binary
-  | .opcode "OP_CAT"      => .twoBytes
+  -- Bytes binary (`OP_CAT` uses `asBytesNum?` and is not rewritten by any peephole rule)
   | .opcode "OP_EQUAL"    => .twoElems  -- accepts either int or bytes top
   | .opcode "OP_EQUALVERIFY" => .twoElems
   -- Stack manipulation (only depth requirements)

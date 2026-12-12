@@ -49,7 +49,7 @@ inductive OpcodeSig where
   | dup | drop | swap | nip | over | rot | tuck | dup2 | drop2 | swap2 | depth
   | unBool | boolVerify | intToBool | binBoolOrIntToBool
   | unInt | addInt | binIntToInt | binIntToBool | binIntVerify | within
-  | unBytes | unBytesOrInt | binBytesToBytes | bytesToInt | intIntToBytes | size | split
+  | unBytes | unBytesOrInt | binBytesToBytes | binBytesOrIntToBytes | bytesToInt | intIntToBytes | size | split
   | equal | equalVerify | checkSig | checkSigVerify
   deriving DecidableEq, Repr
 
@@ -95,6 +95,13 @@ def applyOpcodeSig (sig : OpcodeSig) (ts : List ValType) : Option (List ValType)
       | .tInt :: rest => some (.tBytes :: rest)
       | _ => none
   | .binBytesToBytes => match ts with | .tBytes :: .tBytes :: rest => some (.tBytes :: rest) | _ => none
+  | .binBytesOrIntToBytes =>
+      match ts with
+      | .tBytes :: .tBytes :: rest => some (.tBytes :: rest)
+      | .tBytes :: .tInt :: rest => some (.tBytes :: rest)
+      | .tInt :: .tBytes :: rest => some (.tBytes :: rest)
+      | .tInt :: .tInt :: rest => some (.tBytes :: rest)
+      | _ => none
   | .bytesToInt =>
       match ts with
       | .tBytes :: rest => some (.tInt :: rest)
@@ -135,7 +142,7 @@ def applyOpcodeSig (sig : OpcodeSig) (ts : List ValType) : Option (List ValType)
 def opcodeSigTable : List (String × OpcodeSig) :=
   [ ("OP_NOP", .nop), ("OP_CODESEPARATOR", .nop), ("OP_DUP", .dup), ("OP_DROP", .drop), ("OP_SWAP", .swap),
     ("OP_NIP", .nip), ("OP_OVER", .over), ("OP_ROT", .rot), ("OP_TUCK", .tuck),
-    ("OP_2DUP", .dup2), ("OP_2DROP", .drop2), ("OP_2SWAP", .swap2), ("OP_DEPTH", .depth),
+    ("OP_2DUP", .dup2), ("OP_2DROP", .drop2), ("OP_2SWAP", .swap2), ("OP_DEPTH", .depth), ("OP_0", .depth),
     ("OP_NOT", .unBool), ("OP_VERIFY", .boolVerify), ("OP_0NOTEQUAL", .intToBool),
     ("OP_BOOLAND", .binBoolOrIntToBool), ("OP_BOOLOR", .binBoolOrIntToBool),
     ("OP_NEGATE", .unInt), ("OP_ABS", .unInt), ("OP_1ADD", .unInt), ("OP_1SUB", .unInt),
@@ -148,7 +155,7 @@ def opcodeSigTable : List (String × OpcodeSig) :=
     ("OP_LESSTHAN", .binIntToBool), ("OP_GREATERTHAN", .binIntToBool),
     ("OP_LESSTHANOREQUAL", .binIntToBool), ("OP_GREATERTHANOREQUAL", .binIntToBool),
     ("OP_NUMEQUALVERIFY", .binIntVerify), ("OP_WITHIN", .within),
-    ("OP_INVERT", .unBytesOrInt), ("OP_CAT", .binBytesToBytes), ("OP_AND", .binBytesToBytes),
+    ("OP_INVERT", .unBytesOrInt), ("OP_CAT", .binBytesOrIntToBytes), ("OP_AND", .binBytesToBytes),
     ("OP_OR", .binBytesToBytes), ("OP_XOR", .binBytesToBytes),
     ("OP_BIN2NUM", .bytesToInt), ("OP_NUM2BIN", .intIntToBytes),
     ("OP_SIZE", .size), ("OP_SPLIT", .split),
@@ -305,6 +312,18 @@ private theorem sound_unBytes_total (code : String) (f : ByteArray → ByteArray
   change runOpcode code _ = _ at h; rw [hRun] at h
   injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2⟩, rfl⟩
 
+private theorem sound_OP_CAT : OpcodeEntrySound "OP_CAT" .binBytesOrIntToBytes := by
+  intro ts ts' s hMatch hSig
+  rcases ts with _ | ⟨t0, _ | ⟨t1, tr⟩⟩ <;> try (simp [applyOpcodeSig] at hSig)
+  cases t0 <;> cases t1 <;> simp only [Option.some.injEq, reduceCtorEq] at hSig <;>
+  (subst hSig; cases s with | mk st alt o p pre =>
+   rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+   refine ⟨trivial, trivial, fun s' h => ?_⟩
+   unfold stepNonIf runOpcode liftBytesBin at h
+   simp only [popN, StackState.pop?, StackState.push] at h
+   cases h1 : asBytesNum? v1 <;> cases h0 : asBytesNum? v0 <;> simp only [h1, h0] at h <;> try cases h
+   exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩)
+
 private theorem sound_OP_VERIFY : OpcodeEntrySound "OP_VERIFY" .boolVerify := by
   intro ts ts' s hMatch hSig
   rcases ts with _ | ⟨_ | _ | _, tr⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
@@ -377,7 +396,7 @@ private theorem opcodeSigTable_all_sound :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · -- OP_NOP
     intro ts ts' s hMatch hSig; simp only [applyOpcodeSig, Option.some.injEq] at hSig; subst hSig
     cases s with | mk st alt o p pre =>
@@ -449,6 +468,10 @@ private theorem opcodeSigTable_all_sound :
     refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq
     exact ⟨⟨hMatch.2.2.1, hMatch.2.2.2.1, hMatch.1, hMatch.2.1, hMatch.2.2.2.2⟩, rfl⟩
   · -- OP_DEPTH
+    intro ts ts' s hMatch hSig; simp only [applyOpcodeSig, Option.some.injEq] at hSig; subst hSig
+    cases s with | mk st alt o p pre =>
+    refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch⟩, rfl⟩
+  · -- OP_0
     intro ts ts' s hMatch hSig; simp only [applyOpcodeSig, Option.some.injEq] at hSig; subst hSig
     cases s with | mk st alt o p pre =>
     refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch⟩, rfl⟩
@@ -561,14 +584,7 @@ private theorem opcodeSigTable_all_sound :
       rcases v0 with _ | _ | bs | _ | _ <;> try exact False.elim hMatch.1
       refine ⟨trivial, trivial, fun s' h => ?_⟩
       injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2⟩, rfl⟩
-  · -- OP_CAT
-    intro ts ts' s hMatch hSig
-    rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
-    subst hSig; cases s with | mk st alt o p pre =>
-    rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
-    rcases v0 with _ | _ | b | _ | _ <;> try exact False.elim hMatch.1
-    rcases v1 with _ | _ | a | _ | _ <;> try exact False.elim hMatch.2.1
-    refine ⟨trivial, trivial, fun s' h => ?_⟩; injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+  · exact sound_OP_CAT
   · -- OP_AND
     intro ts ts' s hMatch hSig
     rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
