@@ -958,11 +958,11 @@ def mgf1Sha256 (seed : ByteArray) (outLen : Nat) : ByteArray :=
   let blocks := (outLen + 31) / 32
   (go 0 ByteArray.empty blocks).extract 0 outLen
 
-/-- `Hmsg(R, pkSeed, pkRoot, msg)` for FIPS 205 SHA-2. The "seed" of
-the MGF1 expansion is `SHA-256(R ‖ pkSeed ‖ pkRoot ‖ msg)`. Returns
+/-- `Hmsg(R, pkSeed, pkRoot, msg)` for FIPS 205 SHA-2 (§11.2.1). The "seed" of
+the MGF1 expansion is `R ‖ pkSeed ‖ SHA-256(R ‖ pkSeed ‖ pkRoot ‖ msg)`. Returns
 exactly `outLen` bytes. -/
 def hMsg (R pkSeed pkRoot msg : ByteArray) (outLen : Nat) : ByteArray :=
-  let seed := sha256 (R ++ pkSeed ++ pkRoot ++ msg)
+  let seed := R ++ pkSeed ++ sha256 (R ++ pkSeed ++ pkRoot ++ msg)
   mgf1Sha256 seed outLen
 
 /-- WOTS+ chain step: `s` consecutive applications of the chain
@@ -1216,6 +1216,378 @@ def slhDsaVerifyImpl (p : SlhDsaParams) (msg sig pk : ByteArray) : Bool :=
     htClimb pkSeed n p.hp p.len p.len1 0 p.d treeIdx0 leafIdx0 forsPk htSig
   -- Step 6: compare to pkRoot.
   decide (finalRoot.toList = pkRoot.toList)
+
+/-! ### Exact Operational SLH-DSA Evaluator (`slhDsaVerifyEval?`)
+
+Mirrors `Stack.SlhDsa.emitVerifySLHDSABody` 1-to-1, returning `some b` on
+normal completion and `none` on any script abort (wrong signature length,
+short public key, or an abstract `Crypto.sha256` output shorter than a
+truncation / split width). Under the standard FIPS 180-4 assumption
+`∀ b, (sha256 b).size = 32` with canonical inputs (`sig.size = expectedSigLen p`,
+`pk.size = 2 * p.n`), `SlhDsaProof.slhDsaVerifyEval?_eq_impl` proves
+`slhDsaVerifyEval? p msg sig pk = some (slhDsaVerifyImpl p msg sig pk)`. -/
+
+@[inline] def reverseBytes (b : ByteArray) : ByteArray :=
+  ByteArray.mk b.toList.reverse.toArray
+
+@[inline] def num2binBE? (v : Int) (k : Nat) : Option ByteArray :=
+  (RunarVerification.Stack.num2binEncode? v k).map reverseBytes
+
+@[inline] def num2bin8WideBE? (v : Int) : Option ByteArray :=
+  (RunarVerification.Stack.num2binEncode? v 9).map (fun bs => reverseBytes (bs.extract 0 8))
+
+@[inline] def buildAdrs18Bytes (layer : Nat) (ta8 : ByteArray) (typ : Nat)
+    (kp4 : ByteArray) (chain : Nat) : ByteArray :=
+  ByteArray.mk #[UInt8.ofNat (layer % 256)] ++ ta8 ++
+  ByteArray.mk #[UInt8.ofNat (typ % 256)] ++ kp4 ++ natToBE chain 4
+
+@[inline] def buildAdrsBytes (layer : Nat) (ta8 : ByteArray) (typ : Nat)
+    (kp4 : ByteArray) (chain : Nat) (hash4 : ByteArray) : ByteArray :=
+  buildAdrs18Bytes layer ta8 typ kp4 chain ++ hash4
+
+@[inline] def tHash? (psp adrs m : ByteArray) (n : Nat) : Option ByteArray :=
+  let h := sha256 (psp ++ adrs ++ m)
+  if n < 32 then
+    if n ≤ h.size then some (h.extract 0 n) else none
+  else
+    some h
+
+def evalChainLoop? (psp prefix18 : ByteArray) (n : Nat) :
+    Nat → ByteArray → Int → Int → Option (ByteArray × Int × Int)
+  | 0, sigElem, steps, hashAddr => some (sigElem, steps, hashAddr)
+  | k + 1, sigElem, steps, hashAddr =>
+      if steps != 0 then
+        match num2binBE? hashAddr 4 with
+        | none => none
+        | some h4 =>
+            match tHash? psp (prefix18 ++ h4) sigElem n with
+            | none => none
+            | some sigElem' =>
+                evalChainLoop? psp prefix18 n k sigElem' (steps - 1) (hashAddr + 1)
+      else
+        evalChainLoop? psp prefix18 n k sigElem steps hashAddr
+
+def evalOneChain? (psp ta8 kp4 : ByteArray) (n layer chainIdx : Nat)
+    (sig : ByteArray) (csum : Int) (endptAcc : ByteArray) (digit : Int) :
+    Option (ByteArray × Int × ByteArray) :=
+  let steps := 15 - digit
+  if n ≤ sig.size then
+    let sigElem := sig.extract 0 n
+    let sigRest := sig.extract n sig.size
+    let hashAddr := 15 - steps
+    let prefix18 := buildAdrs18Bytes layer ta8 adrsWotsHash kp4 chainIdx
+    match evalChainLoop? psp prefix18 n 15 sigElem steps hashAddr with
+    | none => none
+    | some (endpoint, _, _) => some (sigRest, csum + steps, endptAcc ++ endpoint)
+  else
+    none
+
+def evalWotsByteBlock? (psp ta8 kp4 : ByteArray) (n layer byteIdx : Nat)
+    (sig : ByteArray) (csum : Int) (endptAcc msgRem : ByteArray) :
+    Option (ByteArray × Int × ByteArray × ByteArray) :=
+  let isNotLast : Bool := byteIdx + 1 < n
+  match (if isNotLast then
+           if 1 ≤ msgRem.size then some (msgRem.extract 0 1, msgRem.extract 1 msgRem.size)
+           else none
+         else some (msgRem, ByteArray.empty)) with
+  | none => none
+  | some (b, msgNext) =>
+      let val := RunarVerification.Stack.decodeMinimalLE (b ++ ByteArray.mk #[0])
+      let hi  := val / 16
+      let lo  := val % 16
+      match evalOneChain? psp ta8 kp4 n layer (byteIdx * 2) sig csum endptAcc hi with
+      | none => none
+      | some (sig1, csum1, acc1) =>
+          match evalOneChain? psp ta8 kp4 n layer (byteIdx * 2 + 1) sig1 csum1 acc1 lo with
+          | none => none
+          | some (sig2, csum2, acc2) => some (sig2, csum2, acc2, msgNext)
+
+def evalWotsAllBytes? (psp ta8 kp4 : ByteArray) (n layer : Nat) :
+    (i : Nat) → ByteArray → Int → ByteArray → ByteArray →
+    Option (ByteArray × Int × ByteArray)
+  | i, sig, csum, acc, msgRem =>
+      if i ≥ n then some (sig, csum, acc)
+      else
+        match evalWotsByteBlock? psp ta8 kp4 n layer i sig csum acc msgRem with
+        | none => none
+        | some (sig', csum', acc', msgRem') =>
+            evalWotsAllBytes? psp ta8 kp4 n layer (i + 1) sig' csum' acc' msgRem'
+termination_by i => n - i
+
+def evalWotsChecksumChains? (psp ta8 kp4 : ByteArray) (n layer len1 len2 : Nat) :
+    (ci : Nat) → ByteArray → ByteArray → List Int → Option (ByteArray × ByteArray)
+  | ci, sig, acc, digits =>
+      if ci ≥ len2 then some (sig, acc)
+      else
+        match digits with
+        | [] => none
+        | d :: ds =>
+            match evalOneChain? psp ta8 kp4 n layer (len1 + ci) sig 0 acc d with
+            | none => none
+            | some (sig', _, acc') =>
+                evalWotsChecksumChains? psp ta8 kp4 n layer len1 len2 (ci + 1) sig' acc' ds
+termination_by ci => len2 - ci
+
+def evalWotsAll? (p : SlhDsaParams) (layer : Nat) (psp ta8 kp4 wotsSig msg : ByteArray) :
+    Option ByteArray :=
+  match evalWotsAllBytes? psp ta8 kp4 p.n layer 0 wotsSig 0 ByteArray.empty msg with
+  | none => none
+  | some (sigRest, totalCsum, endptAcc) =>
+      let d0 : Int := (totalCsum / 256) % 16
+      let d1 : Int := (totalCsum / 16) % 16
+      let d2 : Int := totalCsum % 16
+      match evalWotsChecksumChains? psp ta8 kp4 p.n layer p.len1 p.len2 0 sigRest endptAcc [d0, d1, d2] with
+      | none => none
+      | some (_, endptFinal) =>
+          let adrs := buildAdrsBytes layer ta8 adrsWotsPk kp4 0 (natToBE 0 4)
+          tHash? psp adrs endptFinal p.n
+
+def evalMerkleStep? (psp ta8 : ByteArray) (n layer j : Nat) (leafIdx : Int)
+    (authPath node : ByteArray) : Option (ByteArray × ByteArray) :=
+  if n ≤ authPath.size then
+    let authJ := authPath.extract 0 n
+    let authRest := authPath.extract n authPath.size
+    let bit := (if j > 0 then leafIdx / (1 <<< j) else leafIdx) % 2
+    let children := if bit ≠ 0 then authJ ++ node else node ++ authJ
+    let hashVal := leafIdx / (1 <<< (j + 1))
+    match num2binBE? hashVal 4 with
+    | none => none
+    | some h4 =>
+        let adrs := buildAdrsBytes layer ta8 adrsTree (natToBE 0 4) (j + 1) h4
+        match tHash? psp adrs children n with
+        | none => none
+        | some node' => some (authRest, node')
+  else none
+
+def evalMerkleClimb? (psp ta8 : ByteArray) (n layer hp : Nat) (leafIdx : Int) :
+    (j : Nat) → ByteArray → ByteArray → Option (ByteArray × ByteArray)
+  | j, authPath, node =>
+      if j ≥ hp then some (authPath, node)
+      else
+        match evalMerkleStep? psp ta8 n layer j leafIdx authPath node with
+        | none => none
+        | some (authRest, node') =>
+            evalMerkleClimb? psp ta8 n layer hp leafIdx (j + 1) authRest node'
+termination_by j => hp - j
+
+def evalMerkle? (p : SlhDsaParams) (layer : Nat) (psp ta8 : ByteArray) (leafIdx : Int)
+    (authPath node : ByteArray) : Option ByteArray :=
+  (evalMerkleClimb? psp ta8 p.n layer p.hp leafIdx 0 authPath node).map Prod.snd
+
+def evalForsExtractIdx? (a i : Nat) (md : ByteArray) : Option Int :=
+  let bitStart := i * a
+  let byteStart := bitStart / 8
+  let bitOffset := bitStart % 8
+  let take := (bitOffset + a + 7) / 8
+  match (if byteStart > 0 then
+           if byteStart ≤ md.size then some (md.extract byteStart md.size) else none
+         else some md) with
+  | none => none
+  | some md1 =>
+      if take ≤ md1.size then
+        let chunk := md1.extract 0 take
+        let chunkRev := if take > 1 then reverseBytes chunk else chunk
+        let raw := RunarVerification.Stack.decodeMinimalLE (chunkRev ++ ByteArray.mk #[0])
+        let totalBits := take * 8
+        let rightShift : Int := Int.ofNat totalBits - Int.ofNat bitOffset - Int.ofNat a
+        let shifted := if rightShift > 0 then raw / (1 <<< rightShift.toNat) else raw
+        some (shifted % (1 <<< a))
+      else none
+
+def evalForsAuthStep? (psp ta8 kp4 : ByteArray) (n a i j : Nat) (idx : Int)
+    (sigRem node : ByteArray) : Option (ByteArray × ByteArray) :=
+  if n ≤ sigRem.size then
+    let authJ := sigRem.extract 0 n
+    let sigRest := sigRem.extract n sigRem.size
+    let bit := (if j > 0 then idx / (1 <<< j) else idx) % 2
+    let children := if bit ≠ 0 then authJ ++ node else node ++ authJ
+    let hashVal := idx / (1 <<< (j + 1))
+    let base := i * (1 <<< (a - j - 1))
+    let hashVal2 := if base > 0 then hashVal + Int.ofNat base else hashVal
+    match num2binBE? hashVal2 4 with
+    | none => none
+    | some h4 =>
+        let adrs := buildAdrsBytes 0 ta8 adrsForsTree kp4 (j + 1) h4
+        match tHash? psp adrs children n with
+        | none => none
+        | some node' => some (sigRest, node')
+  else none
+
+def evalForsAuthClimb? (psp ta8 kp4 : ByteArray) (n a i : Nat) (idx : Int) :
+    (j : Nat) → ByteArray → ByteArray → Option (ByteArray × ByteArray)
+  | j, sigRem, node =>
+      if j ≥ a then some (sigRem, node)
+      else
+        match evalForsAuthStep? psp ta8 kp4 n a i j idx sigRem node with
+        | none => none
+        | some (sigRest, node') =>
+            evalForsAuthClimb? psp ta8 kp4 n a i idx (j + 1) sigRest node'
+termination_by j => a - j
+
+def evalForsTree? (psp ta8 kp4 : ByteArray) (n a i : Nat) (md forsSig rootAcc : ByteArray) :
+    Option (ByteArray × ByteArray) :=
+  match evalForsExtractIdx? a i md with
+  | none => none
+  | some idx =>
+      if n ≤ forsSig.size then
+        let sk := forsSig.extract 0 n
+        let sig1 := forsSig.extract n forsSig.size
+        let leafVal := if i > 0 then idx + Int.ofNat (i * (1 <<< a)) else idx
+        match num2binBE? leafVal 4 with
+        | none => none
+        | some h4 =>
+            let adrs := buildAdrsBytes 0 ta8 adrsForsTree kp4 0 h4
+            match tHash? psp adrs sk n with
+            | none => none
+            | some leaf =>
+                match evalForsAuthClimb? psp ta8 kp4 n a i idx 0 sig1 leaf with
+                | none => none
+                | some (sigRest, treeRoot) => some (sigRest, rootAcc ++ treeRoot)
+      else none
+
+def evalForsTrees? (psp ta8 kp4 : ByteArray) (n a k : Nat) (md : ByteArray) :
+    (i : Nat) → ByteArray → ByteArray → Option (ByteArray × ByteArray)
+  | i, forsSig, rootAcc =>
+      if i ≥ k then some (forsSig, rootAcc)
+      else
+        match evalForsTree? psp ta8 kp4 n a i md forsSig rootAcc with
+        | none => none
+        | some (sigRest, rootAcc') =>
+            evalForsTrees? psp ta8 kp4 n a k md (i + 1) sigRest rootAcc'
+termination_by i => k - i
+
+def evalFors? (p : SlhDsaParams) (psp ta8 kp4 forsSig md : ByteArray) : Option ByteArray :=
+  match evalForsTrees? psp ta8 kp4 p.n p.a p.k md 0 forsSig ByteArray.empty with
+  | none => none
+  | some (_, rootAcc) =>
+      let adrs := buildAdrsBytes 0 ta8 adrsForsRoots kp4 0 (natToBE 0 4)
+      tHash? psp adrs rootAcc p.n
+
+def evalHmsgMulti? (seed : ByteArray) (outLen blocks : Nat) :
+    (ctr : Nat) → ByteArray → Option ByteArray
+  | ctr, acc =>
+      if ctr ≥ blocks then some acc
+      else
+        let blk := sha256 (seed ++ natToBE ctr 4)
+        if ctr + 1 = blocks then
+          let rem := outLen - ctr * 32
+          if rem < 32 then
+            if rem ≤ blk.size then some (acc ++ blk.extract 0 rem) else none
+          else some (acc ++ blk)
+        else
+          evalHmsgMulti? seed outLen blocks (ctr + 1) (acc ++ blk)
+termination_by ctr => blocks - ctr
+
+def evalHmsg? (R pkSeed pkRoot msg : ByteArray) (outLen : Nat) : Option ByteArray :=
+  let seed := R ++ pkSeed ++ sha256 (R ++ pkSeed ++ pkRoot ++ msg)
+  let blocks := (outLen + 31) / 32
+  if blocks = 1 then
+    let blk := sha256 (seed ++ natToBE 0 4)
+    if outLen < 32 then
+      if outLen ≤ blk.size then some (blk.extract 0 outLen) else none
+    else some blk
+  else
+    evalHmsgMulti? seed outLen blocks 0 ByteArray.empty
+
+def evalHyper? (p : SlhDsaParams) (psp : ByteArray) :
+    (layer : Nat) → Int → Int → ByteArray → ByteArray → ByteArray → ByteArray → Option ByteArray
+  | layer, treeIdx, leafIdx, ta8, kp4, curNode, htSigRest =>
+      if layer ≥ p.d then some curNode
+      else
+        let xmssSigLen := (p.len + p.hp) * p.n
+        let wotsBytes := p.len * p.n
+        if xmssSigLen ≤ htSigRest.size then
+          let xsig := htSigRest.extract 0 xmssSigLen
+          let htNext := htSigRest.extract xmssSigLen htSigRest.size
+          if wotsBytes ≤ xsig.size then
+            let wsig := xsig.extract 0 wotsBytes
+            let auth := xsig.extract wotsBytes xsig.size
+            match evalWotsAll? p layer psp ta8 kp4 wsig curNode with
+            | none => none
+            | some wpk =>
+                match evalMerkle? p layer psp ta8 leafIdx auth wpk with
+                | none => none
+                | some root =>
+                    if layer < p.d - 1 then
+                      let leafIdx' := treeIdx % (1 <<< p.hp)
+                      let treeIdx' := treeIdx / (1 <<< p.hp)
+                      match num2binBE? treeIdx' 8 with
+                      | none => none
+                      | some ta8' =>
+                          match num2binBE? leafIdx' 4 with
+                          | none => none
+                          | some kp4' =>
+                              evalHyper? p psp (layer + 1) treeIdx' leafIdx' ta8' kp4' root htNext
+                    else
+                      evalHyper? p psp (layer + 1) treeIdx leafIdx ta8 kp4 root htNext
+          else none
+        else none
+termination_by layer => p.d - layer
+
+def expectedSigLen (p : SlhDsaParams) : Nat :=
+  p.n + p.k * (1 + p.a) * p.n + p.d * ((p.len + p.hp) * p.n)
+
+def reverseNBytes? (n : Nat) (b : ByteArray) : Option ByteArray :=
+  if n ≤ 1 then some b
+  else if n - 1 ≤ b.size then
+    some (b.extract (n - 1) b.size ++ reverseBytes (b.extract 0 (n - 1)))
+  else none
+
+def slhDsaVerifyEval? (p : SlhDsaParams) (msg sig pk : ByteArray) : Option Bool :=
+  let n := p.n
+  let forsSigLen := p.k * (1 + p.a) * n
+  let mdLen := (p.k * p.a + 7) / 8
+  let treeIdxLen := (p.h - p.hp + 7) / 8
+  let leafIdxLen := (p.hp + 7) / 8
+  let digestLen := mdLen + treeIdxLen + leafIdxLen
+  if sig.size ≠ expectedSigLen p then none
+  else if pk.size < n then none
+  else
+    let pkSeed := pk.extract 0 n
+    let pkRoot := pk.extract n pk.size
+    let psp := if 64 - n > 0 then pkSeed ++ ByteArray.mk (Array.replicate (64 - n) 0) else pkSeed
+    if sig.size < n then none
+    else
+      let R := sig.extract 0 n
+      let sigRest := sig.extract n sig.size
+      match evalHmsg? R pkSeed pkRoot msg digestLen with
+      | none => none
+      | some digest =>
+          if digest.size < mdLen then none
+          else
+            let md := digest.extract 0 mdLen
+            let drest := digest.extract mdLen digest.size
+            if drest.size < treeIdxLen then none
+            else
+              let treeBytes := drest.extract 0 treeIdxLen
+              let leafBytes := drest.extract treeIdxLen drest.size
+              let treeRev := if treeIdxLen > 1 then reverseBytes treeBytes else treeBytes
+              let treeIdx0 :=
+                (RunarVerification.Stack.decodeMinimalLE (treeRev ++ ByteArray.mk #[0])) %
+                (1 <<< (p.h - p.hp))
+              match reverseNBytes? leafIdxLen leafBytes with
+              | none => none
+              | some leafRev =>
+                  let leafIdx0 :=
+                    (RunarVerification.Stack.decodeMinimalLE (leafRev ++ ByteArray.mk #[0])) %
+                    (1 <<< p.hp)
+                  match (if p.h - p.hp ≥ 64 then num2bin8WideBE? treeIdx0 else num2binBE? treeIdx0 8) with
+                  | none => none
+                  | some ta8 =>
+                      match num2binBE? leafIdx0 4 with
+                      | none => none
+                      | some kp4 =>
+                          if sigRest.size < forsSigLen then none
+                          else
+                            let forsSig := sigRest.extract 0 forsSigLen
+                            let htSigRest := sigRest.extract forsSigLen sigRest.size
+                            match evalFors? p psp ta8 kp4 forsSig md with
+                            | none => none
+                            | some forsPk =>
+                                match evalHyper? p psp 0 treeIdx0 leafIdx0 ta8 kp4 forsPk htSigRest with
+                                | none => none
+                                | some finalRoot =>
+                                    some (decide (finalRoot.toList = pkRoot.toList))
 
 end SlhDsa
 
@@ -2282,6 +2654,66 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
               if p.size ≥ 32 ∧ s.size = 2144 ∧ (Crypto.sha256 m).size ≥ 31 then
                 return some (.vBool (Crypto.verifyWOTS m s p))
               else .error .assertFailed
+          | _, _, _ => return none
+      | _ => return none
+  | "verifySLHDSA_SHA2_128s" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some m, some s, some pk =>
+              match Crypto.SlhDsa.slhDsaVerifyEval? Crypto.SlhDsa.params128s m s pk with
+              | some b => return some (.vBool b)
+              | none   => .error .assertFailed
+          | _, _, _ => return none
+      | _ => return none
+  | "verifySLHDSA_SHA2_128f" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some m, some s, some pk =>
+              match Crypto.SlhDsa.slhDsaVerifyEval? Crypto.SlhDsa.params128f m s pk with
+              | some b => return some (.vBool b)
+              | none   => .error .assertFailed
+          | _, _, _ => return none
+      | _ => return none
+  | "verifySLHDSA_SHA2_192s" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some m, some s, some pk =>
+              match Crypto.SlhDsa.slhDsaVerifyEval? Crypto.SlhDsa.params192s m s pk with
+              | some b => return some (.vBool b)
+              | none   => .error .assertFailed
+          | _, _, _ => return none
+      | _ => return none
+  | "verifySLHDSA_SHA2_192f" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some m, some s, some pk =>
+              match Crypto.SlhDsa.slhDsaVerifyEval? Crypto.SlhDsa.params192f m s pk with
+              | some b => return some (.vBool b)
+              | none   => .error .assertFailed
+          | _, _, _ => return none
+      | _ => return none
+  | "verifySLHDSA_SHA2_256s" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some m, some s, some pk =>
+              match Crypto.SlhDsa.slhDsaVerifyEval? Crypto.SlhDsa.params256s m s pk with
+              | some b => return some (.vBool b)
+              | none   => .error .assertFailed
+          | _, _, _ => return none
+      | _ => return none
+  | "verifySLHDSA_SHA2_256f" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some m, some s, some pk =>
+              match Crypto.SlhDsa.slhDsaVerifyEval? Crypto.SlhDsa.params256f m s pk with
+              | some b => return some (.vBool b)
+              | none   => .error .assertFailed
           | _, _, _ => return none
       | _ => return none
   | "sha256Compress" =>

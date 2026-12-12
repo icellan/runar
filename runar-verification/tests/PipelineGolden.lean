@@ -879,14 +879,25 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- for branchless `OP_SUB`/`OP_MUL`, moving the executable model fingerprint to
 -- v2:28f:1113540b:99fdd66dcae5dbf4. Full live `RUNAR_VERIFICATION_REGEN=1`
 -- confirmed all 22 stored anchors `[fresh]` and 84/103 fixtures byte-exact.
-  ⟨"babybear",           .regenLive, "v2:28f:1113540b:99fdd66dcae5dbf4"⟩,
+-- Wave 4e-3 (2026-12-12): ported BUG-011 (`OP_SIZE <expectedSigLen> OP_EQUALVERIFY`),
+-- Audit #2 (3-byte `forsExtractIdx` + `hmsgMultiBlock` final `OP_CAT`), and
+-- Issue #137 (`SLH_WOTS_PK` `keypair4` + `R || pkSeed` MGF1 prefix) to
+-- `Stack/SlhDsa.lean`, converted all 5 `Id.run` helpers to structural recursion
+-- (retiring all 6 SLH-DSA axioms), and wired exact `slhDsaVerifyEval?` semantics
+-- in `ANF/Eval/Defs.lean`, moving the executable model fingerprint to
+-- v2:28f:1125246b:162929c8e4047961. Full live `RUNAR_VERIFICATION_REGEN=1`
+-- confirmed all 7 SLH-DSA fixtures (`post-quantum-slhdsa`, `-128f`, `-192s`,
+-- `-192f`, `-256s`, `-256f`, `sphincs-wallet`) compile byte-exact (50–218ms)
+-- and all 15 remaining stored anchors `[fresh]`, promoting all 7 SLH-DSA
+-- fixtures from `.inert` to `.regenLive` (84 → 91/103 byte-exact).
+  ⟨"babybear",           .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
   ⟨"babybear-ext4",      .inert,     modelFingerprintAdopted⟩,
   ⟨"convergence-proof",  .inert,     modelFingerprintAdopted⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1113540b:99fdd66dcae5dbf4"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
   ⟨"ec-demo",            .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-primitives",      .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-unit",            .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1113540b:99fdd66dcae5dbf4"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
   -- p256/p384: `.regenLive` from 2026-07-28 (promoted from `.inherited` once
   -- the Peephole tail-recursion fix let live `compileHex` finish at the stock
   -- 8 MB stack). Demoted to `.inert` on 2026-08-11: the stored constants no
@@ -901,15 +912,15 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
   ⟨"p384-primitives",                 .inert,     modelFingerprintAdopted⟩,
   ⟨"p384-wallet",                 .inert,     modelFingerprintAdopted⟩,
   ⟨"r1-k1-wallet",             .inert,     modelFingerprintAdopted⟩,
-  ⟨"post-quantum-slhdsa",      .inert,     modelFingerprintAdopted⟩,
-  ⟨"post-quantum-slhdsa-128f", .inert,     modelFingerprintAdopted⟩,
-  ⟨"post-quantum-slhdsa-192f", .inert,     modelFingerprintAdopted⟩,
-  ⟨"post-quantum-slhdsa-192s", .inert,     modelFingerprintAdopted⟩,
-  ⟨"post-quantum-slhdsa-256f", .inert,     modelFingerprintAdopted⟩,
-  ⟨"post-quantum-slhdsa-256s", .inert,     modelFingerprintAdopted⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
   ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
-  ⟨"sphincs-wallet",           .inert,     modelFingerprintAdopted⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1113540b:99fdd66dcae5dbf4"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
 ]
 
 /--
@@ -1081,7 +1092,7 @@ number. It is pinned from both sides:
 -- by the terminal assert): 82 = baselineMatches (79) + (22 - 19).
 -- 2026-12-07: `post-quantum-wots-plus` (byte-exact, baselineMatches; RFC 8391
 -- verifyWOTSPlus via Stack/WotsPlus.lean): 83 = baselineMatches (80) + (22 - 19).
-def expectedByteExact : Nat := 84
+def expectedByteExact : Nat := 91
 
 /--
 Number of fixtures the run must DISCOVER under `conformance/tests`.
@@ -1355,9 +1366,7 @@ def cryptoAnchorGaps : List String := [
   "ec-demo",
   "ec-primitives",
   "ec-unit",
-  "post-quantum-slhdsa",
   "schnorr-zkp",
-  "sphincs-wallet",
   -- (p256-primitives / p256-wallet / p384-primitives / p384-wallet were
   -- listed here until 2026-08-16. Issue #151: the model's P-256/P-384 pass
   -- predated the reference's ECDSA hardening — the length gates, the r/s
@@ -1369,14 +1378,10 @@ def cryptoAnchorGaps : List String := [
   -- unpopulated: new mixed P-256/K1 wallet; a live Lean compile is deferred
   -- with the other synthesized crypto fixtures and must never be replaced by
   -- pasting the TypeScript golden into the stored-constant table.
-  "r1-k1-wallet",
+  "r1-k1-wallet"
   -- (ec-chained-rewrite promoted to .regenLive in Wave 0: live-matched byte-exact in 0ms)
-  -- unpopulated: no stored constant yet (SLH-DSA *f/*s parameter sets)
-  "post-quantum-slhdsa-128f",
-  "post-quantum-slhdsa-192f",
-  "post-quantum-slhdsa-192s",
-  "post-quantum-slhdsa-256f",
-  "post-quantum-slhdsa-256s"
+  -- (all 7 SLH-DSA fixtures — post-quantum-slhdsa, -128f, -192f, -192s, -256f, -256s,
+  -- sphincs-wallet — promoted to .regenLive in Wave 4e-3: live-matched byte-exact in 50-218ms)
 ]
 
 /--

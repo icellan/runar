@@ -1601,5 +1601,29 @@ private def nistP384GuardProg : ANFProgram :=
 
 #guard compSimCFVerifiedB nistP384GuardProg == true
 
+/-- Wave 4e-3 anti-vacuity guard: FIPS 205 SHA-2 SLH-DSA (`verifySLHDSA_SHA2_128s`)
+verified end-to-end by `compSimCFVerifiedB` (full script emission for all 6
+parameter sets is checked in `pipelineConformance` on `post-quantum-slhdsa`,
+`post-quantum-slhdsa-{128f,192s,192f,256s,256f}`, and `sphincs-wallet`). -/
+private def slhDsa128sGuardProg : ANFProgram :=
+  { contractName := "SlhDsa128sGuard"
+    properties :=
+      [ { name := "pubkey", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0x42))) } ]
+    methods :=
+      [ { name := "spend"
+          params :=
+            [ { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "msg", none⟩
+            , ⟨"t1", .loadParam "sig", none⟩
+            , ⟨"t2", .loadProp "pubkey", none⟩
+            , ⟨"t3", .call "verifySLHDSA_SHA2_128s" ["t0", "t1", "t2"], none⟩
+            , ⟨"t4", .assert "t3", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB slhDsa128sGuardProg == true
+
 end CompSim
 end RunarVerification.Stack

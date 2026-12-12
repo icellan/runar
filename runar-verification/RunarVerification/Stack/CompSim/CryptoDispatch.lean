@@ -4,6 +4,7 @@ import RunarVerification.Stack.CompSim.Blake3Proof
 import RunarVerification.Stack.CompSim.Sha256Proof
 import RunarVerification.Stack.CompSim.EcProof
 import RunarVerification.Stack.CompSim.NistEcProof
+import RunarVerification.Stack.CompSim.SlhDsaTopProof
 
 /-!
 # Compositional Simulation — Unified Crypto Builtin Dispatch (`CryptoDispatch`)
@@ -27,7 +28,8 @@ Currently covers:
 * Wave 4d: `sha256Compress`, `sha256Finalize` (`Sha256Proof`) and
   `blake3Compress`, `blake3Hash` (`Blake3Proof`),
 * Wave 4e-1: all 10 secp256k1 EC builtins (`EcProof`),
-* Wave 4e-2: all 14 NIST P-256 & P-384 EC & ECDSA builtins (`NistEcProof`).
+* Wave 4e-2: all 14 NIST P-256 & P-384 EC & ECDSA builtins (`NistEcProof`),
+* Wave 4e-3: all 6 FIPS 205 SHA-2 SLH-DSA builtins (`SlhDsaProof` + `SlhDsaTopProof`).
 
 Zero `sorry`, zero `native_decide`, zero new axioms.
 -/
@@ -591,9 +593,12 @@ def cryptoBuiltinSig (func : String) : Option (List ValType × ValType) :=
       match nistEcBuiltinSig func with
       | some sig => some sig
       | none =>
-        match BabyBearProof.babyBearArity func with
-        | some k => some (List.replicate k .tInt, .tInt)
-        | none   => none
+        match SlhDsaTopProof.slhDsaBuiltinSig func with
+        | some sig => some sig
+        | none =>
+          match BabyBearProof.babyBearArity func with
+          | some k => some (List.replicate k .tInt, .tInt)
+          | none   => none
 
 /-- Stack-IR body emitted after loading arguments via `Lower.lowerArgsLive`. -/
 def cryptoBuiltinBody (func : String) : List StackOp :=
@@ -613,7 +618,10 @@ def cryptoBuiltinBody (func : String) : List StackOp :=
     | none =>
       match nistEcBuiltinSig func with
       | some _ => nistEcBuiltinBody func
-      | none   => BabyBearProof.babyBearBody func
+      | none =>
+        match SlhDsaTopProof.slhDsaBuiltinSig func with
+        | some _ => SlhDsaTopProof.slhDsaBuiltinBody func
+        | none   => BabyBearProof.babyBearBody func
 
 theorem noFlatIfTokens_cryptoBuiltinBody {func : String} {argTys : List ValType} {retTy : ValType}
     (h : cryptoBuiltinSig func = some (argTys, retTy)) :
@@ -649,9 +657,16 @@ theorem noFlatIfTokens_cryptoBuiltinBody {func : String} {argTys : List ValType}
                     exact noFlatIfTokens_nistEcBuiltinBody hNist
                 | none =>
                     rw [hNist] at h
-                    cases hBB : BabyBearProof.babyBearArity func with
-                    | none => rw [hBB] at h; cases h
-                    | some k => exact BabyBearProof.noFlatIfTokens_babyBearBody hBB
+                    cases hSlh : SlhDsaTopProof.slhDsaBuiltinSig func with
+                    | some sig =>
+                        rw [hSlh] at h
+                        simp only [Option.some.injEq] at h; subst h
+                        exact SlhDsaTopProof.noFlatIfTokens_slhDsaBuiltinBody hSlh
+                    | none =>
+                        rw [hSlh] at h
+                        cases hBB : BabyBearProof.babyBearArity func with
+                        | none => rw [hBB] at h; cases h
+                        | some k => exact BabyBearProof.noFlatIfTokens_babyBearBody hBB
 
 theorem isStatefulBuiltinOverride_false_crypto {func : String} {argTys : List ValType} {retTy : ValType}
     (h : cryptoBuiltinSig func = some (argTys, retTy)) :
@@ -682,9 +697,16 @@ theorem isStatefulBuiltinOverride_false_crypto {func : String} {argTys : List Va
                     exact isStatefulBuiltinOverride_false_nistEc hNist
                 | none =>
                     rw [hNist] at h
-                    cases hBB : BabyBearProof.babyBearArity func with
-                    | none => rw [hBB] at h; cases h
-                    | some k => exact BabyBearProof.isStatefulBuiltinOverride_false_of_babyBear hBB
+                    cases hSlh : SlhDsaTopProof.slhDsaBuiltinSig func with
+                    | some sig =>
+                        rw [hSlh] at h
+                        simp only [Option.some.injEq] at h; subst h
+                        exact SlhDsaTopProof.isStatefulBuiltinOverride_false_slhDsa hSlh
+                    | none =>
+                        rw [hSlh] at h
+                        cases hBB : BabyBearProof.babyBearArity func with
+                        | none => rw [hBB] at h; cases h
+                        | some k => exact BabyBearProof.isStatefulBuiltinOverride_false_of_babyBear hBB
 
 theorem lowerValueP_call_crypto (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lu : List (String × Nat)) (outerProt lb : List String)
@@ -756,11 +778,19 @@ theorem lowerValueP_call_crypto (progMethods : List ANFMethod) (props : List ANF
                       constInts sm bn func args rawSlots insideBranch arrayElems hNist
                 | none =>
                     rw [hNist] at h
-                    cases hBB : BabyBearProof.babyBearArity func with
-                    | none => rw [hBB] at h; cases h
-                    | some k =>
-                        rw [BabyBearProof.lowerValueP_call_babyBear _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hBB,
-                            BabyBearProof.lowerBabyBearBuiltinOpsLive_eq]
+                    cases hSlh : SlhDsaTopProof.slhDsaBuiltinSig func with
+                    | some sig =>
+                        rw [hSlh] at h
+                        simp only [Option.some.injEq] at h; subst h
+                        exact SlhDsaTopProof.lowerValueP_call_slhDsa progMethods props budget idx lu outerProt lb
+                          constInts sm bn func args rawSlots insideBranch arrayElems hSlh hLen
+                    | none =>
+                        rw [hSlh] at h
+                        cases hBB : BabyBearProof.babyBearArity func with
+                        | none => rw [hBB] at h; cases h
+                        | some k =>
+                            rw [BabyBearProof.lowerValueP_call_babyBear _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hBB,
+                                BabyBearProof.lowerBabyBearBuiltinOpsLive_eq]
 
 private theorem allInts_of_replicate {argVals : List Value} {k : Nat}
     (hLen : argVals.length = k)
@@ -870,15 +900,22 @@ theorem runOps_cryptoBuiltinBody_sim {func : String} {argTys : List ValType} {re
                     exact runOps_nistEcBuiltinBody_sim hNist hLen hTys hStk
                 | none =>
                     rw [hNist] at hSig
-                    cases hBB : BabyBearProof.babyBearArity func with
-                    | none => rw [hBB] at hSig; cases hSig
-                    | some k =>
-                        rw [hBB] at hSig
-                        simp only [Option.some.injEq, Prod.mk.injEq] at hSig
-                        obtain ⟨rfl, rfl⟩ := hSig
-                        have hLenK : argVals.length = k := by simpa using hLen
-                        have hAllInts := allInts_of_replicate hLenK hTys
-                        exact BabyBearProof.runOps_babyBearBody_sim hBB hLenK hAllInts hStk
+                    cases hSlh : SlhDsaTopProof.slhDsaBuiltinSig func with
+                    | some sig =>
+                        rw [hSlh] at hSig
+                        simp only [Option.some.injEq] at hSig; subst hSig
+                        exact SlhDsaTopProof.runOps_slhDsaBuiltinBody_sim hSlh hLen hTys hStk
+                    | none =>
+                        rw [hSlh] at hSig
+                        cases hBB : BabyBearProof.babyBearArity func with
+                        | none => rw [hBB] at hSig; cases hSig
+                        | some k =>
+                            rw [hBB] at hSig
+                            simp only [Option.some.injEq, Prod.mk.injEq] at hSig
+                            obtain ⟨rfl, rfl⟩ := hSig
+                            have hLenK : argVals.length = k := by simpa using hLen
+                            have hAllInts := allInts_of_replicate hLenK hTys
+                            exact BabyBearProof.runOps_babyBearBody_sim hBB hLenK hAllInts hStk
 
 end CryptoDispatch
 end CompSim
