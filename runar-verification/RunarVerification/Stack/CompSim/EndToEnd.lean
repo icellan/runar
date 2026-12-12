@@ -1205,5 +1205,126 @@ private def statefulParamShadowProg : ANFProgram :=
 #guard compSimStatefulLowSVerifiedB statefulParamShadowProg == true
 #guard (Pipeline.compileSafe statefulParamShadowProg).isOk == true
 
+/-- Wave 4b anti-vacuity guard 1: BabyBear base field (`bbFieldAdd`, `bbFieldSub`,
+`bbFieldMul`, `bbFieldInv`) single-method stateless contract verified by
+`compSimCFVerifiedB`. -/
+private def babyBearBaseGuardProg : ANFProgram :=
+  { contractName := "BabyBearBaseGuard"
+    properties := []
+    methods :=
+      [ { name := "check"
+          params :=
+            [ { name := "a", type := .bigint }
+            , { name := "b", type := .bigint }
+            , { name := "expected", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "a", none⟩
+            , ⟨"t1", .loadParam "b", none⟩
+            , ⟨"t2", .call "bbFieldAdd" ["t0", "t1"], none⟩
+            , ⟨"t3", .call "bbFieldSub" ["t2", "t1"], none⟩
+            , ⟨"t4", .call "bbFieldInv" ["t1"], none⟩
+            , ⟨"t5", .call "bbFieldMul" ["t3", "t4"], none⟩
+            , ⟨"t6", .loadParam "expected", none⟩
+            , ⟨"t7", .binOp "===" "t5" "t6" none, none⟩
+            , ⟨"t8", .assert "t7", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB babyBearBaseGuardProg == true
+#guard (Pipeline.compileSafe babyBearBaseGuardProg).isOk == true
+
+/-- Wave 4b anti-vacuity guard 2: BabyBear quartic extension (`bbExt4Mul0`, `bbExt4Inv0`)
+multi-method dispatch contract verified by `compSimDispatchVerifiedB`. -/
+private def babyBearExt4GuardProg : ANFProgram :=
+  { contractName := "BabyBearExt4Guard"
+    properties := []
+    methods :=
+      [ { name := "checkMul"
+          params :=
+            [ { name := "a0", type := .bigint }, { name := "a1", type := .bigint }
+            , { name := "a2", type := .bigint }, { name := "a3", type := .bigint }
+            , { name := "b0", type := .bigint }, { name := "b1", type := .bigint }
+            , { name := "b2", type := .bigint }, { name := "b3", type := .bigint }
+            , { name := "e0", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "a0", none⟩, ⟨"t1", .loadParam "a1", none⟩
+            , ⟨"t2", .loadParam "a2", none⟩, ⟨"t3", .loadParam "a3", none⟩
+            , ⟨"t4", .loadParam "b0", none⟩, ⟨"t5", .loadParam "b1", none⟩
+            , ⟨"t6", .loadParam "b2", none⟩, ⟨"t7", .loadParam "b3", none⟩
+            , ⟨"t8", .call "bbExt4Mul0" ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"], none⟩
+            , ⟨"t9", .loadParam "e0", none⟩
+            , ⟨"t10", .binOp "===" "t8" "t9" none, none⟩
+            , ⟨"t11", .assert "t10", none⟩ ]
+          isPublic := true }
+      , { name := "checkInv"
+          params :=
+            [ { name := "a0", type := .bigint }, { name := "a1", type := .bigint }
+            , { name := "a2", type := .bigint }, { name := "a3", type := .bigint }
+            , { name := "e0", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "a0", none⟩, ⟨"t1", .loadParam "a1", none⟩
+            , ⟨"t2", .loadParam "a2", none⟩, ⟨"t3", .loadParam "a3", none⟩
+            , ⟨"t4", .call "bbExt4Inv0" ["t0", "t1", "t2", "t3"], none⟩
+            , ⟨"t5", .loadParam "e0", none⟩
+            , ⟨"t6", .binOp "===" "t4" "t5" none, none⟩
+            , ⟨"t7", .assert "t6", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimDispatchVerifiedB babyBearExt4GuardProg == true
+#guard (Pipeline.compileSafe babyBearExt4GuardProg).isOk == true
+
+/-- Wave 4b anti-vacuity guard 3: stateful contract combining `bbFieldMul` and
+`merkleRootSha256` verified by `compSimStatefulLowSVerifiedB`. -/
+private def statefulBabyBearMerkleGuardProg : ANFProgram :=
+  { contractName := "StatefulBabyBearMerkleGuard"
+    properties :=
+      [ { name := "root", type := .sha256, readonly := false, initialValue := none } ]
+    methods :=
+      [ { name := "advance"
+          params :=
+            [ { name := "x", type := .bigint }
+            , { name := "y", type := .bigint }
+            , { name := "leaf", type := .sha256 }
+            , { name := "proof", type := .byteString }
+            , { name := "idx", type := .bigint }
+            , { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadParam "x", none⟩
+            , ⟨"t6", .loadParam "y", none⟩
+            , ⟨"t7", .call "bbFieldMul" ["t5", "t6"], none⟩
+            , ⟨"t8", .loadConst (.int 0), none⟩
+            , ⟨"t9", .binOp ">=" "t7" "t8" none, none⟩
+            , ⟨"t10", .assert "t9", none⟩
+            , ⟨"t11", .loadParam "leaf", none⟩
+            , ⟨"t12", .loadParam "proof", none⟩
+            , ⟨"t13", .loadParam "idx", none⟩
+            , ⟨"t14", .loadConst (.int 2), none⟩
+            , ⟨"t15", .call "merkleRootSha256" ["t11", "t12", "t13", "t14"], none⟩
+            , ⟨"t16", .updateProp "root" "t15", none⟩
+            , ⟨"t17", .getStateScript, none⟩
+            , ⟨"t18", .loadParam "txPreimage", none⟩
+            , ⟨"t19", .call "extractAmount" ["t18"], none⟩
+            , ⟨"t20", .loadParam "txPreimage", none⟩
+            , ⟨"t21", .call "computeStateOutput" ["t20", "t17", "t19"], none⟩
+            , ⟨"t22", .loadParam "_changePKH", none⟩
+            , ⟨"t23", .loadParam "_changeAmount", none⟩
+            , ⟨"t24", .call "buildChangeOutput" ["t22", "t23"], none⟩
+            , ⟨"t25", .call "cat" ["t21", "t24"], none⟩
+            , ⟨"t26", .call "hash256" ["t25"], none⟩
+            , ⟨"t27", .loadParam "txPreimage", none⟩
+            , ⟨"t28", .call "extractOutputHash" ["t27"], none⟩
+            , ⟨"t29", .binOp "===" "t26" "t28" (some "bytes"), none⟩
+            , ⟨"t30", .assert "t29", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulLowSVerifiedB statefulBabyBearMerkleGuardProg == true
+#guard (Pipeline.compileSafe statefulBabyBearMerkleGuardProg).isOk == true
+
 end CompSim
 end RunarVerification.Stack
