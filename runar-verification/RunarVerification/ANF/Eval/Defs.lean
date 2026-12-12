@@ -501,6 +501,9 @@ def p256Mul (a : ByteArray) (k : Int) : ByteArray :=
 def p256MulGen (k : Int) : ByteArray :=
   RunarVerification.Crypto.NistEC.cMulGen
     RunarVerification.Crypto.NistEC.p256Params k
+def p256Negate (a : ByteArray) : ByteArray :=
+  RunarVerification.Crypto.NistEC.cNegate
+    RunarVerification.Crypto.NistEC.p256Params a
 def p256OnCurve (a : ByteArray) : Bool :=
   RunarVerification.Crypto.NistEC.cOnCurve
     RunarVerification.Crypto.NistEC.p256Params a
@@ -521,6 +524,9 @@ def p384Mul (a : ByteArray) (k : Int) : ByteArray :=
 def p384MulGen (k : Int) : ByteArray :=
   RunarVerification.Crypto.NistEC.cMulGen
     RunarVerification.Crypto.NistEC.p384Params k
+def p384Negate (a : ByteArray) : ByteArray :=
+  RunarVerification.Crypto.NistEC.cNegate
+    RunarVerification.Crypto.NistEC.p384Params a
 def p384OnCurve (a : ByteArray) : Bool :=
   RunarVerification.Crypto.NistEC.cOnCurve
     RunarVerification.Crypto.NistEC.p384Params a
@@ -2135,6 +2141,134 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
               if p.size ≥ 64 then return some (.vBigint (Crypto.ecPointY p))
               else .error .assertFailed
           | none => return none
+      | _ => return none
+  | "p256Add" =>
+      match args with
+      | [av, bv] =>
+          match av.asBytes?, bv.asBytes? with
+          | some a, some b =>
+              if a.size = 64 ∧ b.size = 64 then return some (.vBytes (Crypto.p256Add a b))
+              else .error .assertFailed
+          | _, _ => return none
+      | _ => return none
+  | "p256Mul" =>
+      match args with
+      | [pv, .vBigint k] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 64 then return some (.vBytes (Crypto.p256Mul p k))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p256MulGen" =>
+      match args with
+      | [.vBigint k] => return some (.vBytes (Crypto.p256MulGen k))
+      | _ => return none
+  | "p256Negate" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 64 ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 0 32 <
+                   RunarVerification.Crypto.NistEC.p256Params.p ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 32 32 <
+                   RunarVerification.Crypto.NistEC.p256Params.p then
+                return some (.vBytes (Crypto.p256Negate p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p256OnCurve" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 64 then return some (.vBool (Crypto.p256OnCurve p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p256EncodeCompressed" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 64 then return some (.vBytes (Crypto.p256EncodeCompressed p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "verifyECDSA_P256" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some msg, some sig, some pk =>
+              if (Crypto.sha256 msg).size ≥ 32 then
+                return some (.vBool (Crypto.verifyECDSA_P256 sig pk msg))
+              else .error .assertFailed
+          | _, _, _ => return none
+      | _ => return none
+  | "p384Add" =>
+      match args with
+      | [av, bv] =>
+          match av.asBytes?, bv.asBytes? with
+          | some a, some b =>
+              if a.size = 96 ∧ b.size = 96 then return some (.vBytes (Crypto.p384Add a b))
+              else .error .assertFailed
+          | _, _ => return none
+      | _ => return none
+  | "p384Mul" =>
+      match args with
+      | [pv, .vBigint k] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 96 then return some (.vBytes (Crypto.p384Mul p k))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p384MulGen" =>
+      match args with
+      | [.vBigint k] => return some (.vBytes (Crypto.p384MulGen k))
+      | _ => return none
+  | "p384Negate" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 96 ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 0 48 <
+                   RunarVerification.Crypto.NistEC.p384Params.p ∧
+                 RunarVerification.Crypto.NistEC.beToInt p 48 48 <
+                   RunarVerification.Crypto.NistEC.p384Params.p then
+                return some (.vBytes (Crypto.p384Negate p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p384OnCurve" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 96 then return some (.vBool (Crypto.p384OnCurve p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "p384EncodeCompressed" =>
+      match args with
+      | [pv] =>
+          match pv.asBytes? with
+          | some p =>
+              if p.size = 96 then return some (.vBytes (Crypto.p384EncodeCompressed p))
+              else .error .assertFailed
+          | none => return none
+      | _ => return none
+  | "verifyECDSA_P384" =>
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some msg, some sig, some pk =>
+              if (Crypto.sha256 msg).size ≥ 32 then
+                return some (.vBool (Crypto.verifyECDSA_P384 sig pk msg))
+              else .error .assertFailed
+          | _, _, _ => return none
       | _ => return none
   | "verifyWOTS" =>
       -- Legacy WOTS+ (w = 16, n = 32, len = 67), routed through the concrete

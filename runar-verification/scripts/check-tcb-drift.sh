@@ -20,7 +20,14 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=63        # -2 net (2026-12-12 — Wave 4e-1 secp256k1 EC: RETIRED the
+TARGET_AXIOMS=49        # -14 net (2026-12-12 — Wave 4e-2 NIST P-256 & P-384 EC/ECDSA:
+                        # RETIRED all 14 Phase B5 codegen-to-spec axioms in
+                        # `Stack/P256P384.lean` (`emitP256Add_runOps_eq` ..
+                        # `emitVerifyECDSA_P384_runOps_eq`, −14, replaced by
+                        # zero-axiom, kernel-checked parametric theorems in
+                        # `CompSim/NistEcProof.lean` covering all 14 P-256 & P-384
+                        # builtins, wired into `CryptoDispatch`). 63 → 49.)
+                        # Previous: 63 (-2 net, 2026-12-12 — Wave 4e-1 secp256k1 EC: RETIRED the
                         # final two §7 codegen-to-spec axioms `emitEcMul_runOps_eq`
                         # and `emitEcMulGen_runOps_eq` in `Crypto/Spec.lean` (−2,
                         # replaced by zero-axiom, kernel-checked theorems in

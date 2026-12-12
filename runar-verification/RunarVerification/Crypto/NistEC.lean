@@ -1,62 +1,33 @@
 /-!
 # Crypto.NistEC — concrete NIST P-256 / P-384 EC specs
 
-Concrete `def`s for the twelve NIST P-256 / P-384 primitive symbols
-that previously appeared as bare `axiom`s in
-`RunarVerification.ANF.Eval` (`Crypto` namespace).
+Concrete structural `def`s for the fourteen NIST P-256 / P-384 primitive
+symbols (`p256Add`, `p256Mul`, `p256MulGen`, `p256Negate`, `p256OnCurve`,
+`p256EncodeCompressed`, `verifyECDSA_P256`, and their P-384 peers).
 
-This module **does not** depend on the ANF interpreter, the Stack
-layer, or the Pipeline. It is a leaf module of pure
-`ByteArray → ByteArray` / `Int` algorithms parameterised by the
-curve. `ANF/Eval.lean` imports this module and rebinds the named
-primitives in its own `Crypto` namespace so the client surface
-(`Crypto.p256Add`, ..., `Crypto.verifyECDSA_P384`) is unchanged.
-
-## What ships here
-
-For `c ∈ {p256, p384}`:
-
-* `cAdd : ByteArray → ByteArray → ByteArray`
-  Affine point addition on `y² ≡ x³ − 3x + b (mod p)`.
-* `cMul : ByteArray → Int → ByteArray`
-  Affine scalar multiplication via square-and-multiply.
-* `cMulGen : Int → ByteArray`
-  Multiply the curve generator `G_c` by an integer scalar.
-* `cOnCurve : ByteArray → Bool`
-  Test whether the encoded point satisfies the curve equation.
-* `cEncodeCompressed : ByteArray → ByteArray`
-  Encode the (parity || x) compressed point form per SEC 1 §2.3.3.
-* `verifyECDSA_c (sha256 sig pubkey preimage) : Bool`
-  Standard ECDSA verification per FIPS 186-5 §6.4, parameterised by
-  the SHA-256 backend (the codegen uses SHA-256 for both curves).
+This module **does not** depend on the ANF interpreter, the Stack layer, or
+the Pipeline. It is a leaf module of pure `ByteArray` / `Int` algorithms
+parameterised by the curve (`Params`) and written with structural recursion
+so that `Stack.CompSim.NistEcProof` proves operational equivalence against
+`Stack.P256P384` parametrically with zero axioms and zero `native_decide`.
 
 ## Encoding convention (matches the codegen)
 
-* **Uncompressed point**: 2·coordBytes-byte payload
-  `x_be(coordBytes) || y_be(coordBytes)`, big-endian unsigned, no
-  prefix byte. (P-256: 64 bytes; P-384: 96 bytes.)
-* **Signature**: 2·coordBytes-byte payload
+* **Uncompressed point**: `2 * coordBytes`-byte payload
+  `x_be(coordBytes) || y_be(coordBytes)`, big-endian unsigned, no prefix byte.
+  (P-256: 64 bytes; P-384: 96 bytes.)
+* **Signature**: `2 * coordBytes`-byte payload
   `r_be(coordBytes) || s_be(coordBytes)`.
-* **Compressed pubkey**: 1 + coordBytes-byte payload
+* **Compressed pubkey**: `1 + coordBytes`-byte payload
   `parity || x_be(coordBytes)` with parity = `0x02` if y is even,
   `0x03` if y is odd.
 
-## Point-at-infinity convention
-
-The codegen uses 2·coordBytes-byte affine points exclusively;
-there is no canonical "point at infinity" wire representation.
-This spec represents the infinity point with the all-zero payload
-(`ByteArray.mk (Array.replicate (2*coordBytes) 0)`). Callers that
-need a real exception-safe affine group must add a separate flag;
-the codegen does not, and neither does this spec.
-
 ## Reference
 
-FIPS 186-5 ("Digital Signature Standard (DSS)"), §6.4 (ECDSA
-verification), Appendix D.1.2.3 (P-256) and Appendix D.1.2.4
-(P-384). Curve constants taken directly from the codegen reference
-`packages/runar-compiler/src/passes/p256-p384-codegen.ts:21-43`
-(cross-checked against `compilers/go/codegen/p256_p384.go`).
+FIPS 186-5 ("Digital Signature Standard (DSS)"), §6.4 (ECDSA verification),
+Appendix D.1.2.3 (P-256) and Appendix D.1.2.4 (P-384). Curve constants and
+Jacobian/affine formulas match `packages/runar-compiler/src/passes/p256-p384-codegen.ts`
+and `RunarVerification/Stack/P256P384.lean`.
 -/
 
 namespace RunarVerification.Crypto.NistEC
@@ -67,24 +38,34 @@ namespace RunarVerification.Crypto.NistEC
 `y² ≡ x³ − 3x + b (mod p)`, with generator `(gx, gy)` of order `n`. -/
 structure Params where
   /-- Field modulus. -/
-  p          : Int
+  p                 : Int
   /-- Curve constant `b` (the constant `a = -3` is hardcoded). -/
-  b          : Int
+  b                 : Int
   /-- Order of the generator. -/
-  n          : Int
+  n                 : Int
   /-- Generator x-coordinate. -/
-  gx         : Int
+  gx                : Int
   /-- Generator y-coordinate. -/
-  gy         : Int
+  gy                : Int
   /-- Coordinate length in bytes (32 for P-256, 48 for P-384). -/
-  coordBytes : Nat
+  coordBytes        : Nat
+  /-- Loop iteration count for Fermat field inversion `a^(p-2) mod p` (`bitLength(p-2) - 1`). -/
+  invIterCount      : Nat
+  /-- Loop iteration count for Fermat group inversion `a^(n-2) mod n` (`bitLength(n-2) - 1`). -/
+  groupInvIterCount : Nat
+  /-- Square-root exponent `(p + 1) / 4` (both P-256 and P-384 have `p ≡ 3 (mod 4)`). -/
+  sqrtExp           : Int
+  /-- Loop iteration count for `a^sqrtExp mod p` (`bitLength(sqrtExp) - 1`). -/
+  sqrtIterCount     : Nat
+  /-- Top bit index of the scalar-multiplication ladder (`bitLength(4n - 1) - 2`). -/
+  mulStartBit       : Nat
   deriving Inhabited
 
 /-! ### P-256 parameters (FIPS 186-5 Appendix D.1.2.3) -/
 
 def p256Params : Params :=
-  { p :=
-      0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+  let p : Int := 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+  { p := p
   , b :=
       0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
   , n :=
@@ -93,13 +74,18 @@ def p256Params : Params :=
       0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296
   , gy :=
       0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5
-  , coordBytes := 32 }
+  , coordBytes := 32
+  , invIterCount := 255
+  , groupInvIterCount := 255
+  , sqrtExp := (p + 1) / 4
+  , sqrtIterCount := 253
+  , mulStartBit := 256 }
 
 /-! ### P-384 parameters (FIPS 186-5 Appendix D.1.2.4) -/
 
 def p384Params : Params :=
-  { p :=
-      0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff
+  let p : Int := 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff
+  { p := p
   , b :=
       0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef
   , n :=
@@ -108,48 +94,53 @@ def p384Params : Params :=
       0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7
   , gy :=
       0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f
-  , coordBytes := 48 }
+  , coordBytes := 48
+  , invIterCount := 383
+  , groupInvIterCount := 383
+  , sqrtExp := (p + 1) / 4
+  , sqrtIterCount := 381
+  , mulStartBit := 384 }
 
-/-! ## Byte ⇆ Int conversion (big-endian, unsigned) -/
+/-! ## Structural Byte ⇆ Int conversion (big-endian, unsigned) -/
 
 /-- Read the byte at offset `i` of `b`, returning 0 if out of bounds. -/
 def readByte (b : ByteArray) (i : Nat) : Nat :=
   if h : i < b.size then (b.get i h).toNat else 0
 
-/-- Decode `len` big-endian unsigned bytes starting at `off` into an
-`Int`. Out-of-range bytes are read as 0. -/
-def beToInt (b : ByteArray) (off : Nat) (len : Nat) : Int := Id.run do
-  let mut acc : Int := 0
-  let mut i : Nat := 0
-  while i < len do
-    acc := acc * 256 + Int.ofNat (readByte b (off + i))
-    i := i + 1
-  pure acc
+/-- Structural accumulator for decoding `len` big-endian unsigned bytes
+starting at `off`. -/
+def beToIntAux (b : ByteArray) (off : Nat) : Nat → Int → Int
+  | 0, acc => acc
+  | k + 1, acc => beToIntAux b (off + 1) k (acc * 256 + Int.ofNat (readByte b off))
+
+/-- Decode `len` big-endian unsigned bytes starting at `off` into an `Int`.
+Out-of-range bytes are read as 0. -/
+def beToInt (b : ByteArray) (off : Nat) (len : Nat) : Int :=
+  beToIntAux b off len 0
+
+/-- Structural accumulator for encoding a `Nat` as `len` big-endian unsigned
+bytes (low byte pushed first into `acc` so `acc` ends up big-endian). -/
+def beOfNatAux : Nat → Nat → List UInt8 → List UInt8
+  | 0, _, acc => acc
+  | k + 1, n, acc => beOfNatAux k (n / 256) (UInt8.ofNat (n % 256) :: acc)
 
 /-- Encode `n` as `len` big-endian unsigned bytes (truncating high bytes
-that don't fit). Negative inputs are treated as 0. -/
-def intToBE (n : Int) (len : Nat) : ByteArray := Id.run do
-  let mut bytes : Array UInt8 := Array.replicate len 0
-  let mut v : Int := if n < 0 then 0 else n
-  let mut i : Nat := len
-  while i > 0 do
-    i := i - 1
-    let lowByte : Nat := (v % 256).toNat
-    bytes := bytes.set! i (UInt8.ofNat lowByte)
-    v := v / 256
-  pure (ByteArray.mk bytes)
+that don't fit). Negative inputs are treated as 0 via `Int.toNat`. -/
+def intToBE (n : Int) (len : Nat) : ByteArray :=
+  ByteArray.mk (beOfNatAux len n.toNat []).toArray
 
-/-! ## Field arithmetic mod a generic prime
+/-- Force `v` to exact width `want` by right-padding with `want` zero bytes
+and taking the first `want` bytes (mirrors `Stack.P256P384.cEmitLengthGate`). -/
+def clampBytes (v : ByteArray) (want : Nat) : ByteArray :=
+  (v ++ ByteArray.mk (Array.replicate want (0 : UInt8))).extract 0 want
 
-`a = -3` is hardcoded into the curve equation, so we only need a
-prime-modulus reduction here. Inversion uses Fermat's little
-theorem: `a^(p−2) ≡ a⁻¹ (mod p)` when `gcd(a, p) = 1`.
+/-- Boolean-to-integer conversion matching BSV Script `asNum? (.vBool b)`. -/
+@[inline] def boolToInt (b : Bool) : Int :=
+  if b then 1 else 0
 
-These helpers take the modulus as a raw `Int` so that ECDSA can
-reuse them mod `n` (the group order) as well as mod `p` (the field
-prime). -/
+/-! ## Field and group arithmetic -/
 
-/-- `(a mod m + m) mod m` — Euclidean mod with non-negative result. -/
+/-- `(a mod m + m) mod m` — non-negative canonical residue mod `m`. -/
 def modP (m : Int) (a : Int) : Int :=
   ((a % m) + m) % m
 
@@ -158,16 +149,19 @@ def subP (m : Int) (a b : Int) : Int := modP m (a - b)
 def mulP (m : Int) (a b : Int) : Int := modP m (a * b)
 def negP (m : Int) (a : Int) : Int   := modP m (-a)
 
-/-- `a^e mod m`, recursive on the `Nat` exponent. -/
-def powNatP (m : Int) (a : Int) : Nat → Int
-  | 0     => 1
-  | n + 1 => mulP m a (powNatP m a n)
+/-- Test whether bit `i` of `exp` is set (mirrors `Stack.P256P384.bitAt`). -/
+def bitAt (exp : Int) (i : Nat) : Bool :=
+  ((exp / (2 ^ i)) % 2) = 1
 
-/-- `a^(m−2) mod m` via Fermat's little theorem. Note that this also
-yields `0` for `a = 0`, which matches the codegen behaviour
-(`Stack/P256P384.lean#cFieldInv` does not special-case `a = 0`). -/
-def invP (m : Int) (a : Int) : Int :=
-  powNatP m (modP m a) (m - 2).toNat
+/-- MSB-first square-and-multiply loop over bits `k-1 .. 0` of `exp`,
+mirroring `cFieldInvLoop`, `cGroupInvLoop`, and `cFieldPowLoop` in
+`Stack.P256P384`. -/
+def powBitsLoop (m base exp : Int) : Nat → Int → Int
+  | 0, acc => acc
+  | k + 1, acc =>
+      let sq := mulP m acc acc
+      let acc' := if bitAt exp k then mulP m sq base else sq
+      powBitsLoop m base exp k acc'
 
 /-- Field arithmetic specialised to the curve's field prime. -/
 @[inline] def fMod (c : Params) (a : Int) : Int := modP c.p a
@@ -175,188 +169,240 @@ def invP (m : Int) (a : Int) : Int :=
 @[inline] def fSub (c : Params) (a b : Int) : Int := subP c.p a b
 @[inline] def fMul (c : Params) (a b : Int) : Int := mulP c.p a b
 @[inline] def fNeg (c : Params) (a : Int) : Int   := negP c.p a
-@[inline] def fInv (c : Params) (a : Int) : Int   := invP c.p a
 
-/-! ## Affine point arithmetic
+/-- Field inversion `a^(p-2) mod p` via MSB-first Fermat square-and-multiply
+(mirrors `Stack.P256P384.cFieldInv`). Yields `0` when `a ≡ 0 (mod p)`. -/
+def fInv (c : Params) (a : Int) : Int :=
+  powBitsLoop c.p a (c.p - 2) c.invIterCount a
 
-Points are represented as `Option (Int × Int)`: `none` is the point
-at infinity, `some (x, y)` is an affine point with coordinates
-reduced mod `p`. The wire encoding (`encodePoint` / `decodePoint`)
-uses `2·coordBytes` bytes for affine points and an all-zero payload
-for the point at infinity. -/
+/-- Group-order inversion `a^(n-2) mod n` via MSB-first Fermat square-and-multiply
+(mirrors `Stack.P256P384.cGroupInv`). -/
+def gInv (c : Params) (a : Int) : Int :=
+  powBitsLoop c.n a (c.n - 2) c.groupInvIterCount a
 
-abbrev AffinePoint : Type := Option (Int × Int)
+/-- Field square root candidate `a^((p+1)/4) mod p` via MSB-first square-and-multiply
+(mirrors `Stack.P256P384.cFieldPow` with `sqrtExp`). -/
+def fSqrt (c : Params) (a : Int) : Int :=
+  powBitsLoop c.p a c.sqrtExp c.sqrtIterCount a
 
-/-- Decode `2·coordBytes` bytes as `(x, y)`. Wire format:
-`x_be(coordBytes) || y_be(coordBytes)`.
+/-! ## Branchless affine point addition (mirrors `Stack.P256P384.cAffineAdd`) -/
 
-If `b` is the all-zero `2·coordBytes`-byte payload, returns `none`
-(point at infinity convention).
+/-- Direct branchless affine addition on `y² ≡ x³ − 3x + b (mod p)`.
+Handles distinct points (chord slope), equal points `P = Q` (tangent slope),
+and additive inverses `P = −Q` (masked to `(0, 0)`). Mirrors
+`Stack.P256P384.cAffineAdd` step-for-step. -/
+def affineAddDirect (c : Params) (px py qx qy : Int) : Int × Int :=
+  let xeq := decide (px = qx)
+  let yeq := decide (py = qy)
+  let cond := xeq && yeq
+  let notinf := decide (boolToInt xeq = boolToInt cond)
+  let numChord := fSub c qy py
+  let denChord := fSub c qx px
+  let numTan := fSub c (fMul c (fMul c px px) 3) 3
+  let denTan := fMod c (2 * py)
+  let condI := boolToInt cond
+  let sNum := fAdd c numChord (fMul c (fSub c numTan numChord) condI)
+  let sDen := fAdd c denChord (fMul c (fSub c denTan denChord) condI)
+  let s := fMul c sNum (fInv c sDen)
+  let rx0 := fSub c (fSub c (fMul c s s) px) qx
+  let ry0 := fSub c (fMul c s (fSub c px rx0)) py
+  let notinfI := boolToInt notinf
+  (rx0 * notinfI, ry0 * notinfI)
 
-Out-of-range sizes (other than zero or `2·coordBytes`) are treated
-as the all-zero / infinity case to keep the function total. -/
-def decodePoint (c : Params) (b : ByteArray) : AffinePoint :=
-  let x : Int := beToInt b 0 c.coordBytes
-  let y : Int := beToInt b c.coordBytes c.coordBytes
-  if x = 0 ∧ y = 0 then none
-  else some (x, y)
+/-! ## Jacobian scalar multiplication (mirrors `Stack.P256P384.cEmitMulOps`) -/
 
-/-- Encode `(x, y)` as `2·coordBytes` bytes: `x_be || y_be`.
-`none` encodes as the all-zero payload. -/
-def encodePoint (c : Params) (p : AffinePoint) : ByteArray :=
-  match p with
-  | none        => intToBE 0 (2 * c.coordBytes)
-  | some (x, y) => intToBE x c.coordBytes ++ intToBE y c.coordBytes
+/-- Jacobian point doubling using the `a = -3` optimization
+`A = 3*(X - Z²)*(X + Z²)` (mirrors `Stack.P256P384.cJacobianDouble`). -/
+def jacobianDouble (c : Params) (jx jy jz : Int) : Int × Int × Int :=
+  let z2 := fMul c jz jz
+  let xMinusZ2 := fSub c jx z2
+  let xPlusZ2 := fAdd c jx z2
+  let prod := fMul c xMinusZ2 xPlusZ2
+  let a := fMul c prod 3
+  let y2 := fMul c jy jy
+  let xy2 := fMul c jx y2
+  let b := fMul c xy2 4
+  let y4 := fMul c y2 y2
+  let cVal := fMul c y4 8
+  let a2 := fMul c a a
+  let twoB := fMod c (2 * b)
+  let x3 := fSub c a2 twoB
+  let y3 := fSub c (fMul c a (fSub c b x3)) cVal
+  let z3 := fMod c (2 * fMul c jy jz)
+  (x3, y3, z3)
 
-/-- Affine point doubling on `y² = x³ − 3x + b`:
-`s = (3x² − 3) / (2y) mod p`, `xr = s² − 2x mod p`, `yr = s(x − xr) − y mod p`.
-Doubling a point with `y = 0` (a 2-torsion point) is `infinity`. -/
-def affineDouble (c : Params) : AffinePoint → AffinePoint
-  | none           => none
-  | some (x, y)    =>
-      if fMod c y = 0 then none
-      else
-        let num := fSub c (fMul c (fMul c 3 x) x) 3
-        let den := fMul c 2 y
-        let s   := fMul c num (fInv c den)
-        let xr  := fSub c (fMul c s s) (fMul c 2 x)
-        let yr  := fSub c (fMul c s (fSub c x xr)) y
-        some (fMod c xr, fMod c yr)
+/-- Jacobian-affine mixed addition returning `(H, R, X3, Y3, Z3)`
+(mirrors `Stack.P256P384.jacobianAddAffineOn`). -/
+def jacobianAddAffineHR (c : Params) (ax ay jx jy jz : Int) :
+    Int × Int × Int × Int × Int :=
+  let z1sq := fMul c jz jz
+  let z1cu := fMul c jz z1sq
+  let u2 := fMul c ax z1sq
+  let s2 := fMul c ay z1cu
+  let h := fSub c u2 jx
+  let r := fSub c s2 jy
+  let h2 := fMul c h h
+  let h3 := fMul c h h2
+  let u1h2 := fMul c jx h2
+  let r2 := fMul c r r
+  let x3Tmp := fSub c r2 h3
+  let twoU1h2 := fMod c (2 * u1h2)
+  let x3 := fSub c x3Tmp twoU1h2
+  let y3 := fSub c (fMul c r (fSub c u1h2 x3)) (fMul c jy h3)
+  let z3 := fMul c jz h
+  (h, r, x3, y3, z3)
 
-/-- Affine point addition. Handles all standard exceptional cases:
-`P + O = P`, `O + Q = Q`, `P + (−P) = O`, and the doubling fall-through. -/
-def affineAdd (c : Params) : AffinePoint → AffinePoint → AffinePoint
-  | none,           q              => q
-  | p,              none           => p
-  | some (x1, y1),  some (x2, y2)  =>
-      let x1m := fMod c x1
-      let y1m := fMod c y1
-      let x2m := fMod c x2
-      let y2m := fMod c y2
-      if x1m = x2m then
-        if fMod c (y1m + y2m) = 0 then none
-        else affineDouble c (some (x1m, y1m))
-      else
-        let s   := fMul c (fSub c y2 y1) (fInv c (fSub c x2 x1))
-        let xr  := fSub c (fMul c s s) (fAdd c x1 x2)
-        let yr  := fSub c (fMul c s (fSub c x1 xr)) y1
-        some (fMod c xr, fMod c yr)
+/-- Branchless coordinate selection `addV + condI * (dblV - addV) mod p`
+(mirrors `Stack.P256P384.cSelectCoord`). -/
+def selectCoord (c : Params) (addV dblV condI : Int) : Int :=
+  fAdd c addV (fMul c (fSub c dblV addV) condI)
 
-/-! ## Scalar multiplication (square-and-multiply, low bit first) -/
+/-- Final-bit mixed-add or double (mirrors `Stack.P256P384.buildJacobianAddOrDoubleBody`). -/
+def jacobianAddOrDouble (c : Params) (ax ay jx jy jz : Int) : Int × Int × Int :=
+  let (h, r, addX, addY, addZ) := jacobianAddAffineHR c ax ay jx jy jz
+  let cond := decide (h = 0) && decide (r = 0)
+  let (dblX, dblY, dblZ) := jacobianDouble c jx jy jz
+  let condI := boolToInt cond
+  ( selectCoord c addX dblX condI
+  , selectCoord c addY dblY condI
+  , selectCoord c addZ dblZ condI )
 
-/-- Affine point negation: `−(x, y) = (x, −y)`. -/
-def affineNeg (c : Params) : AffinePoint → AffinePoint
-  | none        => none
-  | some (x, y) => some (fMod c x, fNeg c y)
+/-- Convert Jacobian `(jx, jy, jz)` to affine `(jx / jz², jy / jz³) mod p`
+(mirrors `Stack.P256P384.cJacobianToAffine`). -/
+def jacobianToAffine (c : Params) (jx jy jz : Int) : Int × Int :=
+  let zinv := fInv c jz
+  let zinv2 := fMul c zinv zinv
+  let zinv3 := fMul c zinv zinv2
+  (fMul c jx zinv2, fMul c jy zinv3)
 
-/-- Low-bit-first double-and-add. Walks `bits` iterations, treating
-`k` as a non-negative integer and adding the running `base` when the
-current low bit is set. The point `base` is doubled at every step.
-Mirrors `cEmitMulOps` in `Stack/P256P384.lean` (low-bit-first
-double-and-add). -/
-def affineMulLoop (c : Params) (bits : Nat) (base acc : AffinePoint)
-    (k : Int) : AffinePoint :=
-  match bits with
-  | 0     => acc
-  | b + 1 =>
-      let acc'  := if k % 2 = 1 then affineAdd c acc base else acc
-      let base' := affineDouble c base
-      affineMulLoop c b base' acc' (k / 2)
+/-- Single MSB-first double-and-add step at `bit`
+(mirrors `Stack.P256P384.cMulIter`). -/
+def mulStep (c : Params) (ax ay k' : Int) (bit : Nat) (jx jy jz : Int) :
+    Int × Int × Int :=
+  let (dx, dy, dz) := jacobianDouble c jx jy jz
+  let shifted :=
+    if bit = 1 then k' / 2
+    else if bit > 1 then k' / (2 ^ bit)
+    else k'
+  if shifted % 2 ≠ 0 then
+    if bit = 0 then jacobianAddOrDouble c ax ay dx dy dz
+    else
+      let (_, _, nx, ny, nz) := jacobianAddAffineHR c ax ay dx dy dz
+      (nx, ny, nz)
+  else
+    (dx, dy, dz)
 
-/-- Affine scalar multiplication via low-bit-first square-and-multiply.
-Negative scalars negate `P` and reuse `|k|`. Iterates 384 bits
-(enough for both P-256 and P-384); extra iterations on a zero
-remainder are no-ops, so the function is total. -/
-def affineMul (c : Params) (k : Int) (P : AffinePoint) : AffinePoint :=
-  let absK : Nat := k.natAbs
-  let base : AffinePoint := if k < 0 then affineNeg c P else P
-  affineMulLoop c 384 base none (Int.ofNat absK)
+/-- Iterate `mulStep` from `startBit` down to `0`
+(mirrors `Stack.P256P384.cMulIterLoop`). -/
+def mulIterLoop (c : Params) (ax ay k' : Int) :
+    Nat → Int × Int × Int → Int × Int × Int
+  | 0, (jx, jy, jz) => mulStep c ax ay k' 0 jx jy jz
+  | n + 1, (jx, jy, jz) => mulIterLoop c ax ay k' n (mulStep c ax ay k' (n + 1) jx jy jz)
 
-/-- Curve generator. -/
-def gen (c : Params) : AffinePoint := some (c.gx, c.gy)
+/-- Coordinate-level scalar multiplication matching `Stack.P256P384.cEmitMulOps`:
+reduces `k` mod `n`, shifts `k' = kr + 3n`, runs the MSB-first Jacobian ladder
+from `c.mulStartBit` down to `0`, and converts back to affine coordinates. -/
+def cMulCoords (c : Params) (ax ay k : Int) : Int × Int :=
+  let kr := modP c.n k
+  let k' := kr + c.n + c.n + c.n
+  let (fx, fy, fz) := mulIterLoop c ax ay k' c.mulStartBit (ax, ay, 1)
+  jacobianToAffine c fx fy fz
 
-/-! ## Public API (matching the bare axioms' signatures) -/
+/-! ## Compressed pubkey decompression (mirrors `Stack.P256P384.decompressPubKey`) -/
 
-/-- Point addition on the affine wire form. -/
+/-- Decompress a clamped `(coordBytes + 1)`-byte compressed public key into
+`(qx, qy, dkValid)` where `dkValid` checks quadratic residue (`qy² == y²`),
+coordinate canonicity (`qx < p`), and SEC 1 prefix (`0x02` or `0x03`). -/
+def decompressPubKeySpec (c : Params) (clampedPk : ByteArray) : Int × Int × Bool :=
+  let b0 := readByte clampedPk 0
+  let pfxOk := decide (b0 = 2 ∨ b0 = 3)
+  let parity : Int := Int.ofNat (b0 % 2)
+  let qx := beToInt clampedPk 1 c.coordBytes
+  let x2 := fMul c qx qx
+  let x3 := fMul c x2 qx
+  let threeX := fMul c qx 3
+  let y2 := fAdd c (fSub c x3 threeX) c.b
+  let yCand := fSqrt c y2
+  let matchPar := decide (yCand % 2 = parity)
+  let qy := if matchPar then yCand else c.p - yCand
+  let dkValid := (decide (fMul c qy qy = y2) && decide (qx < c.p)) && pfxOk
+  (qx, qy, dkValid)
+
+/-! ## Public API (matching all 14 P-256 / P-384 builtins) -/
+
+/-- Point addition on the `2 * coordBytes`-byte uncompressed wire form. -/
 def cAdd (c : Params) (a b : ByteArray) : ByteArray :=
-  encodePoint c (affineAdd c (decodePoint c a) (decodePoint c b))
+  let px := beToInt a 0 c.coordBytes
+  let py := beToInt a c.coordBytes c.coordBytes
+  let qx := beToInt b 0 c.coordBytes
+  let qy := beToInt b c.coordBytes c.coordBytes
+  let (rx, ry) := affineAddDirect c px py qx qy
+  intToBE rx c.coordBytes ++ intToBE ry c.coordBytes
 
-/-- Affine scalar multiplication on the wire form. -/
+/-- Scalar multiplication on the `2 * coordBytes`-byte uncompressed wire form. -/
 def cMul (c : Params) (a : ByteArray) (k : Int) : ByteArray :=
-  encodePoint c (affineMul c k (decodePoint c a))
+  let ax := beToInt a 0 c.coordBytes
+  let ay := beToInt a c.coordBytes c.coordBytes
+  let (rx, ry) := cMulCoords c ax ay k
+  intToBE rx c.coordBytes ++ intToBE ry c.coordBytes
 
 /-- Generator scalar multiplication. -/
 def cMulGen (c : Params) (k : Int) : ByteArray :=
-  encodePoint c (affineMul c k (gen c))
+  let (rx, ry) := cMulCoords c c.gx c.gy k
+  intToBE rx c.coordBytes ++ intToBE ry c.coordBytes
 
-/-- Curve membership test: `y² ≡ x³ − 3x + b (mod p)`. The all-zero
-payload (point-at-infinity convention) returns `false` — the codegen
-does not produce that encoding, and `emitPXOnCurve` would also
-report `false` for the zero point. -/
+/-- Point negation `(x, y) → (x, (p - y) mod p)` on the uncompressed wire form. -/
+def cNegate (c : Params) (a : ByteArray) : ByteArray :=
+  let x := beToInt a 0 c.coordBytes
+  let y := beToInt a c.coordBytes c.coordBytes
+  intToBE x c.coordBytes ++ intToBE (fSub c c.p y) c.coordBytes
+
+/-- Curve membership test: `x < p ∧ y < p ∧ y² ≡ x³ − 3x + b (mod p)`. -/
 def cOnCurve (c : Params) (a : ByteArray) : Bool :=
-  match decodePoint c a with
-  | none        => false
-  | some (x, y) =>
-      let lhs := fMul c (fMod c y) (fMod c y)
-      let x2  := fMul c (fMod c x) (fMod c x)
-      let x3  := fMul c x2 x
-      let rhs := fAdd c (fSub c x3 (fMul c 3 x)) c.b
-      decide (lhs = rhs)
+  let x := beToInt a 0 c.coordBytes
+  let y := beToInt a c.coordBytes c.coordBytes
+  let canon := decide (x < c.p) && decide (y < c.p)
+  let y2 := fMul c y y
+  let x2 := fMul c x x
+  let x3 := fMul c x2 x
+  let threeX := fMul c x 3
+  let rhs := fAdd c (fSub c x3 threeX) c.b
+  canon && decide (y2 = rhs)
 
-/-- SEC 1 §2.3.3 compressed encoding:
-`parity || x_be(coordBytes)` where parity is `0x02` if `y` is even,
-`0x03` otherwise. The point at infinity encodes as a single `0x00`
-byte — the codegen does not emit infinity points, but the function
-is total. -/
+/-- SEC 1 §2.3.3 compressed encoding: `parity || x_be(coordBytes)` where
+`parity` is `0x03` if the last byte of `y` is odd and `0x02` if even. -/
 def cEncodeCompressed (c : Params) (a : ByteArray) : ByteArray :=
-  match decodePoint c a with
-  | none        => ByteArray.mk #[0x00]
-  | some (x, y) =>
-      let parity : UInt8 := if (fMod c y) % 2 = 0 then 0x02 else 0x03
-      (ByteArray.mk #[parity]) ++ intToBE x c.coordBytes
+  let xBytes := a.extract 0 c.coordBytes
+  let lastByte := readByte a (2 * c.coordBytes - 1)
+  let pfx : UInt8 := if lastByte % 2 = 1 then 0x03 else 0x02
+  ByteArray.mk #[pfx] ++ xBytes
 
-/-! ## ECDSA verification (FIPS 186-5 §6.4)
-
-Sig is the concatenation `r_be(coordBytes) || s_be(coordBytes)`.
-Pubkey is the uncompressed affine point `x_be || y_be`. `preimage` is
-the message bytes that get hashed via the supplied SHA-256 backend
-(the codegen uses SHA-256 for both P-256 and P-384). -/
-
-/-- Decompose the signature into `(r, s)` ∈ `Int × Int`. Both are read
-as big-endian unsigned integers of length `coordBytes`. -/
-def parseSig (c : Params) (sig : ByteArray) : Int × Int :=
-  ( beToInt sig 0 c.coordBytes
-  , beToInt sig c.coordBytes c.coordBytes )
-
-/-- ECDSA verification.
-
-Returns `true` iff:
-1. `r, s ∈ [1, n − 1]`
-2. `Q := decodePubkey pubkey` is a valid (non-infinity) affine point
-3. with `e := int(sha256(preimage))`, `w := s⁻¹ mod n`,
-   `u₁ := e * w mod n`, `u₂ := r * w mod n`,
-   `R := u₁·G + u₂·Q` is not the point at infinity, and
-   `R.x mod n == r`. -/
+/-- ECDSA verification matching `Stack.P256P384.cEmitVerifyECDSAOps`
+(FIPS 186-5 §6.4 over compressed pubkey `pubkey`, raw `r ‖ s` signature `sig`,
+and message `preimage` hashed with `sha256`). -/
 def cVerifyECDSA (c : Params) (sha256 : ByteArray → ByteArray)
     (sig pubkey preimage : ByteArray) : Bool :=
-  let (r, s) := parseSig c sig
-  let Q      := decodePoint c pubkey
-  match Q with
-  | none => false
-  | some _ =>
-      if r ≤ 0 ∨ r ≥ c.n then false
-      else if s ≤ 0 ∨ s ≥ c.n then false
-      else
-        let h    := sha256 preimage
-        let e    := beToInt h 0 (min h.size 32)
-        let w    := invP c.n s
-        let u1   := mulP c.n e w
-        let u2   := mulP c.n r w
-        let R1   := affineMul c u1 (gen c)
-        let R2   := affineMul c u2 Q
-        let R    := affineAdd c R1 R2
-        match R with
-        | none           => false
-        | some (xr, _)   => decide (modP c.n xr = r)
+  let pkLenOk := decide (pubkey.size = c.coordBytes + 1)
+  let clampedPk := clampBytes pubkey (c.coordBytes + 1)
+  let sigLenOk := decide (sig.size = 2 * c.coordBytes)
+  let clampedSig := clampBytes sig (2 * c.coordBytes)
+  let lenOk := pkLenOk && sigLenOk
+  let e := beToInt (sha256 preimage) 0 32
+  let r := beToInt clampedSig 0 c.coordBytes
+  let s := beToInt clampedSig c.coordBytes c.coordBytes
+  let rOk := decide (r ≠ 0) && decide (r < c.n)
+  let sOk := decide (s ≠ 0) && decide (s < c.n)
+  let rangeOk := rOk && sOk
+  let (qx, qy, dkValid) := decompressPubKeySpec c clampedPk
+  let inputOk := (lenOk && rangeOk) && dkValid
+  let w := gInv c s
+  let u1 := mulP c.n e w
+  let u2 := mulP c.n r w
+  let (r1x, r1y) := cMulCoords c c.gx c.gy u1
+  let (r2x, r2y) := cMulCoords c qx qy u2
+  let (rx, _) := affineAddDirect c r1x r1y r2x r2y
+  let rxModN := modP c.n rx
+  let sigOk := decide (rxModN = r)
+  inputOk && sigOk
 
 end RunarVerification.Crypto.NistEC

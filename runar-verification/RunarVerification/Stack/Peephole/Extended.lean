@@ -628,18 +628,10 @@ theorem oneSub_pass_sound :
     have hWellSub : wellTypedRun (.opcode "OP_SUB" :: rest') (s.push (.vBigint 1)) :=
       hCont _ hStepPush
     have ⟨hPrecondSub, _⟩ := wellTypedRun_cons _ _ _ |>.mp hWellSub
-    obtain ⟨a, b, rest_stack, hStackPush⟩ :=
-      precondMet_twoInts_extract _ hPrecondSub
+    obtain ⟨a, rest_stack, hSStack⟩ :=
+      precondMet_boolOrIntAndInt_pushBigint s 1 hPrecondSub
     have hPushStack : (s.push (.vBigint 1)).stack = .vBigint 1 :: s.stack := by
       unfold StackState.push; simp
-    have hStackEq : .vBigint 1 :: s.stack = .vBigint b :: .vBigint a :: rest_stack := by
-      rw [← hPushStack]; exact hStackPush
-    have hb : b = 1 := by
-      have hHead := List.head_eq_of_cons_eq hStackEq
-      injection hHead with h
-      exact h.symm
-    have hSStack : s.stack = .vBigint a :: rest_stack :=
-      List.tail_eq_of_cons_eq hStackEq
     have hStackForSub : (s.push (.vBigint 1)).stack
                       = .vBigint 1 :: .vBigint a :: rest_stack := by
       rw [hPushStack, hSStack]
@@ -2187,14 +2179,10 @@ theorem applyOneSub_preserves_wellTypedRun :
     have hWellSub : wellTypedRun (.opcode "OP_SUB" :: rest') (s.push (.vBigint 1)) :=
       hCont _ hStepPush
     have ⟨hPrecondSub, hContSub⟩ := wellTypedRun_cons _ _ _ |>.mp hWellSub
-    obtain ⟨a, b, rest_stack, hStackPush⟩ :=
-      precondMet_twoInts_extract _ hPrecondSub
+    obtain ⟨a, rest_stack, hSStack⟩ :=
+      precondMet_boolOrIntAndInt_pushBigint s 1 hPrecondSub
     have hPushStack : (s.push (.vBigint 1)).stack = .vBigint 1 :: s.stack := by
       unfold StackState.push; simp
-    have hStackEq : .vBigint 1 :: s.stack = .vBigint b :: .vBigint a :: rest_stack := by
-      rw [← hPushStack]; exact hStackPush
-    have hSStack : s.stack = .vBigint a :: rest_stack :=
-      List.tail_eq_of_cons_eq hStackEq
     have hStackForSub : (s.push (.vBigint 1)).stack
                       = .vBigint 1 :: .vBigint a :: rest_stack := by
       rw [hPushStack, hSStack]

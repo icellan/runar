@@ -1696,6 +1696,7 @@ def precondMet : OpExpectation → StackState → Prop
                     match s.stack with
                     | .vBigint _ :: .vBigint _ :: _ => True
                     | .vBool _ :: .vBigint _ :: _ => True
+                    | .vBool _ :: .vBool _ :: _ => True
                     | _ => False
   | .twoBytes, s => match s.stack with
                     | .vBytes _ :: .vBytes _ :: _ => True
@@ -1751,8 +1752,8 @@ def opPrecondition : StackOp → OpExpectation
   | .opcode "OP_1SUB"     => .bigint
   -- Numeric binary
   | .opcode "OP_ADD"      => .boolOrIntAndInt
-  | .opcode "OP_SUB"      => .twoInts
-  | .opcode "OP_MUL"      => .twoInts
+  | .opcode "OP_SUB"      => .boolOrIntAndInt
+  | .opcode "OP_MUL"      => .boolOrIntAndInt
   | .opcode "OP_DIV"      => .twoInts
   | .opcode "OP_MOD"      => .twoInts
   -- Comparison
@@ -2692,18 +2693,10 @@ theorem subZero_pass_sound :
     have hWellSub : wellTypedRun (.opcode "OP_SUB" :: rest') (s.push (.vBigint 0)) :=
       hCont _ hStepPush
     have ⟨hPrecondSub, hContSub⟩ := wellTypedRun_cons _ _ _ |>.mp hWellSub
-    obtain ⟨a, b, rest_stack, hStackPush⟩ :=
-      precondMet_twoInts_extract _ hPrecondSub
+    obtain ⟨a, rest_stack, hSStack⟩ :=
+      precondMet_boolOrIntAndInt_pushBigint s 0 hPrecondSub
     have hPushStack : (s.push (.vBigint 0)).stack = .vBigint 0 :: s.stack := by
       unfold StackState.push; simp
-    have hStackEq : .vBigint 0 :: s.stack = .vBigint b :: .vBigint a :: rest_stack := by
-      rw [← hPushStack]; exact hStackPush
-    have hb : b = 0 := by
-      have hHead := List.head_eq_of_cons_eq hStackEq
-      injection hHead with h
-      exact h.symm
-    have hSStack : s.stack = .vBigint a :: rest_stack :=
-      List.tail_eq_of_cons_eq hStackEq
     have hStackForSub : (s.push (.vBigint 0)).stack
                       = .vBigint 0 :: .vBigint a :: rest_stack := by
       rw [hPushStack, hSStack]
@@ -4467,14 +4460,10 @@ theorem applySubZero_preserves_wellTypedRun :
     have hWellSub : wellTypedRun (.opcode "OP_SUB" :: rest') (s.push (.vBigint 0)) :=
       hCont _ hStepPush
     have ⟨hPrecondSub, hContSub⟩ := wellTypedRun_cons _ _ _ |>.mp hWellSub
-    obtain ⟨a, b, rest_stack, hStackPush⟩ :=
-      precondMet_twoInts_extract _ hPrecondSub
+    obtain ⟨a, rest_stack, hSStack⟩ :=
+      precondMet_boolOrIntAndInt_pushBigint s 0 hPrecondSub
     have hPushStack : (s.push (.vBigint 0)).stack = .vBigint 0 :: s.stack := by
       unfold StackState.push; simp
-    have hStackEq : .vBigint 0 :: s.stack = .vBigint b :: .vBigint a :: rest_stack := by
-      rw [← hPushStack]; exact hStackPush
-    have hSStack : s.stack = .vBigint a :: rest_stack :=
-      List.tail_eq_of_cons_eq hStackEq
     have hStackForSub : (s.push (.vBigint 0)).stack
                       = .vBigint 0 :: .vBigint a :: rest_stack := by
       rw [hPushStack, hSStack]
