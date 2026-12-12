@@ -486,11 +486,59 @@ def buildRawOutputChecked (satoshis : Int) (scriptBytes : ByteArray) :
     | none => .error (.typeError "OP_NUM2BIN: overflow")
   .ok (amt8 ++ vi ++ scriptBytes)
 
+/-! ## Bounded Math Builtins (`pow`, `sqrt`, `gcd`, `log2`)
+
+Consensus-faithful specifications matching both `Stack.Lower` (`05-stack-lower.ts`)
+and the official Runar TypeScript ANF interpreter (`interpreter.ts:1267-1345`). -/
+
+/-- Exact `pow(base, exp)` on `[0, 32]`; errors outside `[0, 32]` (R-169). -/
+def powStateful (base exp : Int) : EvalResult (Option Value) :=
+  if exp < 0 || exp > 32 then .error (.typeError "pow: exponent out of domain [0, 32]")
+  else .ok (some (.vBigint (base ^ exp.toNat)))
+
+/-- Min-clamped Newton-Raphson loop for `sqrt`, matching `lowerSqrt` (`05-stack-lower.ts`). -/
+def sqrtNewtonLoop (n : Int) : Nat → Int → Int
+  | 0, g => g
+  | k + 1, g => sqrtNewtonLoop n k (min g ((n / g + g) / 2))
+
+/-- Exact `sqrt(n)` on `0 ≤ n` with minimal encoding `< 63` bytes (`n < 2^495`, R-169). -/
+def sqrtStateful (n : Int) : EvalResult (Option Value) :=
+  if n < 0 || (encodeMinimalLE n).size ≥ 63 then
+    .error (.typeError "sqrt: input out of domain")
+  else if n == 0 then
+    .ok (some (.vBigint 0))
+  else
+    .ok (some (.vBigint (sqrtNewtonLoop n 256 n)))
+
+/-- 256-step unrolled Euclidean loop for `gcd`, matching `lowerGcd` (N-029). -/
+def gcdEuclidLoop : Nat → Int → Int → Int
+  | 0, x, _ => x
+  | k + 1, x, y =>
+      if y ≠ 0 then gcdEuclidLoop k y (x % y)
+      else gcdEuclidLoop k x y
+
+/-- Bounded 256-step `gcd(|a|, |b|)` matching `lowerGcd` and `interpreter.ts` (N-029). -/
+def gcdStateful (a b : Int) : EvalResult (Option Value) :=
+  .ok (some (.vBigint (gcdEuclidLoop 256 (Int.ofNat a.natAbs) (Int.ofNat b.natAbs))))
+
+/-- Exact `⌊log2(n)⌋` for `n > 0`; errors for `n ≤ 0` (N-103). -/
+def log2Stateful (n : Int) : EvalResult (Option Value) :=
+  if n ≤ 0 then .error (.typeError "log2: non-positive input")
+  else .ok (some (.vBigint (Int.ofNat (Nat.log2 n.toNat))))
+
 /-! ## Stateful Program-Aware Evaluator (`evalValuePS` / `evalBindingsPS`) -/
 
+/-- Builtins handled directly by `callBuiltinStateful?` before falling through to
+`ANF.Eval.callBuiltin?`. -/
+def isStatefulBuiltinOverride (func : String) : Bool :=
+  func.startsWith "extract" ||
+  func == "computeStateOutput" || func == "buildChangeOutput" ||
+  func == "len" || func == "pow" || func == "sqrt" || func == "gcd" || func == "log2"
+
 /-- Stateful builtin call dispatch: handles BIP-143 preimage extractors,
-`computeStateOutput` (with live `codePart`), and `buildChangeOutput` (with
-checked `num2binEncode?`), falling through to `ANF.Eval.callBuiltin?`. -/
+`computeStateOutput` (with live `codePart`), `buildChangeOutput` (with
+checked `num2binEncode?`), numeric-aware `len` (N-384), and domain-checked
+math builtins (`pow`, `sqrt`, `gcd`, `log2`), falling through to `ANF.Eval.callBuiltin?`. -/
 def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Value) :
     EvalResult (Option Value) :=
   if func.startsWith "extract" then
@@ -515,7 +563,39 @@ def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Val
                 .ok (some (.vBytes out))
             | _, _ => .ok none
         | _ => .ok none
+    | "len" =>
+        match args with
+        | [v] =>
+            match valueAsBytesNum? v with
+            | some bs => .ok (some (.vBigint (Int.ofNat bs.size)))
+            | none => .ok none
+        | _ => .ok none
+    | "pow" =>
+        match args with
+        | [.vBigint base, .vBigint exp] => powStateful base exp
+        | _ => .ok none
+    | "sqrt" =>
+        match args with
+        | [.vBigint n] => sqrtStateful n
+        | _ => .ok none
+    | "gcd" =>
+        match args with
+        | [.vBigint a, .vBigint b] => gcdStateful a b
+        | _ => .ok none
+    | "log2" =>
+        match args with
+        | [.vBigint n] => log2Stateful n
+        | _ => .ok none
     | _ => callBuiltin? func args
+
+theorem callBuiltinStateful?_of_not_override {cp : ByteArray} {func : String} {args : List Value}
+    (h : isStatefulBuiltinOverride func = false) :
+    callBuiltinStateful? cp func args = callBuiltin? func args := by
+  unfold isStatefulBuiltinOverride at h
+  simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨hExt, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
+  unfold callBuiltinStateful?
+  rw [hExt]; simp only [Bool.false_eq_true, ↓reduceIte]
 
 mutual
 

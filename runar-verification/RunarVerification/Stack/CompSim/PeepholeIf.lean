@@ -2480,6 +2480,18 @@ termination_by (sizeOf op, 0)
 
 def checkRollPickBranches : List StackOp → List ValType × List ValType → Option (List ValType × List ValType)
   | [], st => some st
+  | .push (.bigint d) :: .opcode "OP_ROLL" :: rest, st =>
+      if 0 ≤ d then
+        match st.1[d.toNat]? with
+        | some t => checkRollPickBranches rest (t :: st.1.eraseIdx d.toNat, st.2)
+        | none => none
+      else none
+  | .push (.bigint d) :: .opcode "OP_PICK" :: rest, st =>
+      if 0 ≤ d then
+        match st.1[d.toNat]? with
+        | some t => checkRollPickBranches rest (t :: st.1, st.2)
+        | none => none
+      else none
   | op :: rest, st =>
       match checkRollPickOp op st with
       | some st' => checkRollPickBranches rest st'
@@ -2516,128 +2528,197 @@ theorem peepholeRollPickFold_runOps_eq_of_checkRollPickIf :
         (rollPickFixpointFlat_append_ifOp 64) rollPickSegOK_flat_sound
         (rollPickListTRgo ops []) st s hFlat hMatch]
       rw [rollPickListTRgo_eq, List.reverse_nil, List.nil_append]
-      have hWalk : ∀ (l : List StackOp) (hLe : sizeOf l ≤ sizeOf ops) (stl stl' : List ValType × List ValType) (sl : StackState),
+      have hWalk : ∀ (n : Nat) (l : List StackOp), l.length ≤ n → sizeOf l ≤ sizeOf ops →
+          ∀ (stl stl' : List ValType × List ValType) (sl : StackState),
           checkRollPickBranches l stl = some stl' →
           StackAltMatch sl stl →
           runOps (l.map rollPickOp) sl = runOps l sl := by
-        intro l
-        induction l with
-        | nil => intros; rfl
-        | cons op rest ihr =>
-            intro hLe stl stl' sl hB hM
-            unfold checkRollPickBranches at hB
-            cases hOp : checkRollPickOp op stl with
-            | none => simp [hOp] at hB
-            | some stl1 =>
-                simp only [hOp] at hB
+        intro n
+        induction n with
+        | zero =>
+            intro l hLen _ _ _ _ _ _
+            cases l with
+            | nil => rfl
+            | cons _ _ => simp at hLen
+        | succ k ihr =>
+            intro l hLen hLe stl stl' sl hB hM
+            cases l with
+            | nil => rfl
+            | cons op rest =>
                 have hRestLe : sizeOf rest ≤ sizeOf ops := by
                   have : sizeOf rest < sizeOf (op :: rest) := by simp_wf; omega
                   omega
-                by_cases hIf : ∃ thn els, op = .ifOp thn els
-                · rcases hIf with ⟨thn, els, rfl⟩
-                  unfold checkRollPickOp at hOp
-                  rcases stl with ⟨tl, alt⟩
-                  cases tl with
-                  | nil => simp at hOp
-                  | cons t0 tRest =>
-                          cases hThnOK : checkRollPickIf thn (tRest, alt) with
-                          | false => simp [hThnOK] at hOp
-                          | true =>
-                              simp only [hThnOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                              cases hThnT : checkStackTypesIf thn (tRest, alt) with
-                              | none => simp [hThnT] at hOp
-                              | some stThn =>
-                                  simp only [hThnT] at hOp
-                                  have hThnLt : sizeOf thn < sz := by
-                                    have : sizeOf thn < sizeOf (StackOp.ifOp thn els :: rest) := by simp_wf; omega
-                                    omega
-                                  cases hStk : sl.stack with
-                                  | nil => simp [StackAltMatch, StackMatchesTypes, hStk] at hM
-                                  | cons v0 sRest =>
-                                      have hMrest : StackAltMatch { sl with stack := sRest } (tRest, alt) :=
-                                        ⟨by have h1 := hM.1; rw [hStk] at h1; exact h1.2, hM.2⟩
-                                      simp only [List.map_cons, rollPickOp_ifOp]
-                                      rw [runOps_cons_ifOp_eq, runOps_cons_ifOp_eq]
-                                      simp only [StackState.pop?, hStk]
-                                      cases asBool? v0 with
-                                      | none => rfl
-                                      | some b =>
-                                          cases b with
-                                          | true =>
-                                              have hThnEq := ih (sizeOf thn) hThnLt thn rfl (tRest, alt) { sl with stack := sRest } hThnOK hMrest
-                                              change (match runOps (peepholeRollPickFold thn) { sl with stack := sRest } with
-                                                | Except.error e => Except.error e | Except.ok s' => runOps (rest.map rollPickOp) s') = _
-                                              rw [hThnEq]
-                                              cases hRT : runOps thn { sl with stack := sRest } with
-                                              | error e => rfl
-                                              | ok s1 =>
-                                                  have hStl1Eq : stl1 = stThn := by
-                                                    cases els with
-                                                    | none =>
-                                                        by_cases hE : (stThn == (tRest, alt)) = true
-                                                        · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp; exact hOp.symm
-                                                        · simp [hE] at hOp
-                                                    | some eOps =>
-                                                        cases hEOK : checkRollPickIf eOps (tRest, alt) with
-                                                        | false => simp [hEOK] at hOp
-                                                        | true =>
-                                                            simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                                                            cases hET : checkStackTypesIf eOps (tRest, alt) with
-                                                            | none => simp [hET] at hOp
-                                                            | some stEls =>
-                                                                simp only [hET] at hOp
-                                                                by_cases hE : (stThn == stEls) = true
+                by_cases hRoll : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_ROLL" :: rest2
+                · rcases hRoll with ⟨d, rest2, rfl, rfl⟩
+                  rw [checkRollPickBranches.eq_2] at hB
+                  by_cases h0 : 0 ≤ d
+                  · rw [if_pos h0] at hB
+                    cases hGet : stl.1[d.toNat]? with
+                    | none => rw [hGet] at hB; cases hB
+                    | some t =>
+                        rw [hGet] at hB
+                        have hLen2 : rest2.length ≤ k := by simp at hLen; omega
+                        have hLe2 : sizeOf rest2 ≤ sizeOf ops := by
+                          have : sizeOf rest2 < sizeOf (StackOp.push (.bigint d) :: .opcode "OP_ROLL" :: rest2) := by simp_wf; omega
+                          omega
+                        simp only [List.map_cons, rollPickOp_nonIf (.push (.bigint d)) (by intro _ _ h; cases h),
+                                   rollPickOp_nonIf (.opcode "OP_ROLL") (by intro _ _ h; cases h)]
+                        rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ sl (by intro _ _ h; cases h),
+                            Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ sl (by intro _ _ h; cases h)]
+                        cases hS1 : stepNonIf (.push (.bigint d)) sl with
+                        | error _ => rfl
+                        | ok s1 =>
+                            dsimp only
+                            rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ROLL") _ s1 (by intro _ _ h; cases h),
+                                Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_ROLL") _ s1 (by intro _ _ h; cases h)]
+                            cases hS2 : stepNonIf (.opcode "OP_ROLL") s1 with
+                            | error _ => rfl
+                            | ok s2 =>
+                                have hM2 := stepNonIf_push_roll_matches d h0 stl t sl hM hGet s1 hS1 s2 hS2
+                                exact ihr rest2 hLen2 hLe2 _ stl' s2 hB hM2
+                  · rw [if_neg h0] at hB; cases hB
+                · by_cases hPick : ∃ d rest2, op = .push (.bigint d) ∧ rest = .opcode "OP_PICK" :: rest2
+                  · rcases hPick with ⟨d, rest2, rfl, rfl⟩
+                    rw [checkRollPickBranches.eq_3] at hB
+                    by_cases h0 : 0 ≤ d
+                    · rw [if_pos h0] at hB
+                      cases hGet : stl.1[d.toNat]? with
+                      | none => rw [hGet] at hB; cases hB
+                      | some t =>
+                          rw [hGet] at hB
+                          have hLen2 : rest2.length ≤ k := by simp at hLen; omega
+                          have hLe2 : sizeOf rest2 ≤ sizeOf ops := by
+                            have : sizeOf rest2 < sizeOf (StackOp.push (.bigint d) :: .opcode "OP_PICK" :: rest2) := by simp_wf; omega
+                            omega
+                          simp only [List.map_cons, rollPickOp_nonIf (.push (.bigint d)) (by intro _ _ h; cases h),
+                                     rollPickOp_nonIf (.opcode "OP_PICK") (by intro _ _ h; cases h)]
+                          rw [Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ sl (by intro _ _ h; cases h),
+                              Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ sl (by intro _ _ h; cases h)]
+                          cases hS1 : stepNonIf (.push (.bigint d)) sl with
+                          | error _ => rfl
+                          | ok s1 =>
+                              dsimp only
+                              rw [Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_PICK") _ s1 (by intro _ _ h; cases h),
+                                  Stack.Eval.runOps_cons_nonIf_eq (.opcode "OP_PICK") _ s1 (by intro _ _ h; cases h)]
+                              cases hS2 : stepNonIf (.opcode "OP_PICK") s1 with
+                              | error _ => rfl
+                              | ok s2 =>
+                                  have hM2 := stepNonIf_push_pick_matches d h0 stl t sl hM hGet s1 hS1 s2 hS2
+                                  exact ihr rest2 hLen2 hLe2 _ stl' s2 hB hM2
+                    · rw [if_neg h0] at hB; cases hB
+                  · rw [checkRollPickBranches.eq_4 stl op rest
+                          (fun d r h1 h2 => hRoll ⟨d, r, h1, h2⟩)
+                          (fun d r h1 h2 => hPick ⟨d, r, h1, h2⟩)] at hB
+                    have hRestLen : rest.length ≤ k := by simp at hLen; omega
+                    cases hOp : checkRollPickOp op stl with
+                    | none => simp [hOp] at hB
+                    | some stl1 =>
+                        simp only [hOp] at hB
+                        by_cases hIf : ∃ thn els, op = .ifOp thn els
+                        · rcases hIf with ⟨thn, els, rfl⟩
+                          unfold checkRollPickOp at hOp
+                          rcases stl with ⟨tl, alt⟩
+                          cases tl with
+                          | nil => simp at hOp
+                          | cons t0 tRest =>
+                                  cases hThnOK : checkRollPickIf thn (tRest, alt) with
+                                  | false => simp [hThnOK] at hOp
+                                  | true =>
+                                      simp only [hThnOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
+                                      cases hThnT : checkStackTypesIf thn (tRest, alt) with
+                                      | none => simp [hThnT] at hOp
+                                      | some stThn =>
+                                          simp only [hThnT] at hOp
+                                          have hThnLt : sizeOf thn < sz := by
+                                            have : sizeOf thn < sizeOf (StackOp.ifOp thn els :: rest) := by simp_wf; omega
+                                            omega
+                                          cases hStk : sl.stack with
+                                          | nil => simp [StackAltMatch, StackMatchesTypes, hStk] at hM
+                                          | cons v0 sRest =>
+                                              have hMrest : StackAltMatch { sl with stack := sRest } (tRest, alt) :=
+                                                ⟨by have h1 := hM.1; rw [hStk] at h1; exact h1.2, hM.2⟩
+                                              simp only [List.map_cons, rollPickOp_ifOp]
+                                              rw [runOps_cons_ifOp_eq, runOps_cons_ifOp_eq]
+                                              simp only [StackState.pop?, hStk]
+                                              cases asBool? v0 with
+                                              | none => rfl
+                                              | some b =>
+                                                  cases b with
+                                                  | true =>
+                                                      have hThnEq := ih (sizeOf thn) hThnLt thn rfl (tRest, alt) { sl with stack := sRest } hThnOK hMrest
+                                                      change (match runOps (peepholeRollPickFold thn) { sl with stack := sRest } with
+                                                        | Except.error e => Except.error e | Except.ok s' => runOps (rest.map rollPickOp) s') = _
+                                                      rw [hThnEq]
+                                                      cases hRT : runOps thn { sl with stack := sRest } with
+                                                      | error e => rfl
+                                                      | ok s1 =>
+                                                          have hStl1Eq : stl1 = stThn := by
+                                                            cases els with
+                                                            | none =>
+                                                                by_cases hE : (stThn == (tRest, alt)) = true
                                                                 · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp; exact hOp.symm
                                                                 · simp [hE] at hOp
-                                                  rw [hStl1Eq] at hB
-                                                  have hM1 := checkStackTypesIf_preserves thn (tRest, alt) stThn
-                                                    { sl with stack := sRest } s1 hMrest hThnT hRT
-                                                  exact ihr hRestLe stThn stl' s1 hB hM1
-                                          | false =>
-                                              cases els with
-                                              | none =>
-                                                  by_cases hE : (stThn == (tRest, alt)) = true
-                                                  · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp
-                                                    have hEqR : stThn = (tRest, alt) := beq_iff_eq.mp hE
-                                                    rw [← hOp, hEqR] at hB
-                                                    exact ihr hRestLe (tRest, alt) stl' { sl with stack := sRest } hB hMrest
-                                                  · simp [hE] at hOp
-                                              | some eOps =>
-                                                  cases hEOK : checkRollPickIf eOps (tRest, alt) with
-                                                  | false => simp [hEOK] at hOp
-                                                  | true =>
-                                                      simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
-                                                      cases hET : checkStackTypesIf eOps (tRest, alt) with
-                                                      | none => simp [hET] at hOp
-                                                      | some stEls =>
-                                                          simp only [hET] at hOp
-                                                          by_cases hE : (stThn == stEls) = true
+                                                            | some eOps =>
+                                                                cases hEOK : checkRollPickIf eOps (tRest, alt) with
+                                                                | false => simp [hEOK] at hOp
+                                                                | true =>
+                                                                    simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
+                                                                    cases hET : checkStackTypesIf eOps (tRest, alt) with
+                                                                    | none => simp [hET] at hOp
+                                                                    | some stEls =>
+                                                                        simp only [hET] at hOp
+                                                                        by_cases hE : (stThn == stEls) = true
+                                                                        · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp; exact hOp.symm
+                                                                        · simp [hE] at hOp
+                                                          rw [hStl1Eq] at hB
+                                                          have hM1 := checkStackTypesIf_preserves thn (tRest, alt) stThn
+                                                            { sl with stack := sRest } s1 hMrest hThnT hRT
+                                                          exact ihr rest hRestLen hRestLe stThn stl' s1 hB hM1
+                                                  | false =>
+                                                      cases els with
+                                                      | none =>
+                                                          by_cases hE : (stThn == (tRest, alt)) = true
                                                           · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp
-                                                            have hEqE : stThn = stEls := beq_iff_eq.mp hE
-                                                            have hElsLt : sizeOf eOps < sz := by
-                                                              have : sizeOf eOps < sizeOf (StackOp.ifOp thn (some eOps) :: rest) := by simp_wf; omega
-                                                              omega
-                                                            have hElsEq := ih (sizeOf eOps) hElsLt eOps rfl (tRest, alt) { sl with stack := sRest } hEOK hMrest
-                                                            dsimp only [Option.map]
-                                                            rw [hElsEq]
-                                                            cases hRE : runOps eOps { sl with stack := sRest } with
-                                                            | error e => rfl
-                                                            | ok s1 =>
-                                                                have hM1 := checkStackTypesIf_preserves eOps (tRest, alt) stEls
-                                                                  { sl with stack := sRest } s1 hMrest hET hRE
-                                                                rw [← hOp, hEqE] at hB
-                                                                exact ihr hRestLe stEls stl' s1 hB hM1
+                                                            have hEqR : stThn = (tRest, alt) := beq_iff_eq.mp hE
+                                                            rw [← hOp, hEqR] at hB
+                                                            exact ihr rest hRestLen hRestLe (tRest, alt) stl' { sl with stack := sRest } hB hMrest
                                                           · simp [hE] at hOp
-                · have hNotIf : ∀ t e, op ≠ .ifOp t e := fun t e h => hIf ⟨t, e, h⟩
-                  rw [checkRollPickOp_nonIf op stl hNotIf] at hOp
-                  simp only [List.map_cons, rollPickOp_nonIf op hNotIf]
-                  rw [Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf, Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf]
-                  cases hStep : stepNonIf op sl with
-                  | error e => rfl
-                  | ok s1 =>
-                      have hM1 := checkNonIfOpTypeAlt_preserves op stl stl1 sl s1 hM hOp hStep
-                      exact ihr hRestLe stl1 stl' s1 hB hM1
-      exact hWalk ops (Nat.le_refl _) st stOut s hBr hMatch
+                                                      | some eOps =>
+                                                          cases hEOK : checkRollPickIf eOps (tRest, alt) with
+                                                          | false => simp [hEOK] at hOp
+                                                          | true =>
+                                                              simp only [hEOK, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOp
+                                                              cases hET : checkStackTypesIf eOps (tRest, alt) with
+                                                              | none => simp [hET] at hOp
+                                                              | some stEls =>
+                                                                  simp only [hET] at hOp
+                                                                  by_cases hE : (stThn == stEls) = true
+                                                                  · simp only [hE, ↓reduceIte, Option.some.injEq] at hOp
+                                                                    have hEqE : stThn = stEls := beq_iff_eq.mp hE
+                                                                    have hElsLt : sizeOf eOps < sz := by
+                                                                      have : sizeOf eOps < sizeOf (StackOp.ifOp thn (some eOps) :: rest) := by simp_wf; omega
+                                                                      omega
+                                                                    have hElsEq := ih (sizeOf eOps) hElsLt eOps rfl (tRest, alt) { sl with stack := sRest } hEOK hMrest
+                                                                    dsimp only [Option.map]
+                                                                    rw [hElsEq]
+                                                                    cases hRE : runOps eOps { sl with stack := sRest } with
+                                                                    | error e => rfl
+                                                                    | ok s1 =>
+                                                                        have hM1 := checkStackTypesIf_preserves eOps (tRest, alt) stEls
+                                                                          { sl with stack := sRest } s1 hMrest hET hRE
+                                                                        rw [← hOp, hEqE] at hB
+                                                                        exact ihr rest hRestLen hRestLe stEls stl' s1 hB hM1
+                                                                  · simp [hE] at hOp
+                        · have hNotIf : ∀ t e, op ≠ .ifOp t e := fun t e h => hIf ⟨t, e, h⟩
+                          rw [checkRollPickOp_nonIf op stl hNotIf] at hOp
+                          simp only [List.map_cons, rollPickOp_nonIf op hNotIf]
+                          rw [Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf, Stack.Eval.runOps_cons_nonIf_eq op _ sl hNotIf]
+                          cases hStep : stepNonIf op sl with
+                          | error e => rfl
+                          | ok s1 =>
+                              have hM1 := checkNonIfOpTypeAlt_preserves op stl stl1 sl s1 hM hOp hStep
+                              exact ihr rest hRestLen hRestLe stl1 stl' s1 hB hM1
+      exact hWalk ops.length ops (Nat.le_refl _) (Nat.le_refl _) st stOut s hBr hMatch
   exact hInd (sizeOf ops) ops rfl
 
 /-! ## Unconditional `OP_CHECKMULTISIG; OP_VERIFY` Fusion Soundness (Pre-Push Gate) -/
