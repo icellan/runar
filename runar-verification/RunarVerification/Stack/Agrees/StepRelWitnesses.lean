@@ -4086,15 +4086,15 @@ theorem stageC_simpleStep_binOp_LSHIFT_d0d1
     runOps
         (lowerValue (untagSm ((topName, k_top) :: (botName, k_bot) :: tsm_rest))
           bn (.binOp "<<" topName botName rt)).1 stkSt
-      = .ok (stkSt.push (.vBigint (a * (2 ^ b.toNat))))
+      = .ok (stkSt.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
     ∧ simpleStepRel (.mk bn (.binOp "<<" topName botName rt) none)
         ((topName, k_top) :: (botName, k_bot) :: tsm_rest) anfSt stkSt
         ((bn, .binding) :: (topName, k_top) :: (botName, k_bot) :: tsm_rest)
-        (anfSt.addBinding bn (.vBigint (a * (2 ^ b.toNat))))
-        (stkSt.push (.vBigint (a * (2 ^ b.toNat)))) := by
+        (anfSt.addBinding bn (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
+        (stkSt.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
   apply stageC_simpleStep_binOp_d0d1_core
     (op := "<<") (opcode := "OP_LSHIFT") (rt := rt)
-    (out := .vBigint (a * (2 ^ b.toNat)))
+    (out := .vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))
     (bn := bn) (topName := topName) (botName := botName)
     (k_top := k_top) (k_bot := k_bot) (tsm_rest := tsm_rest)
     (anfSt := anfSt) (stkSt := stkSt) (a := a) (b := b)
@@ -4129,15 +4129,15 @@ theorem stageC_simpleStep_binOp_RSHIFT_d0d1
     runOps
         (lowerValue (untagSm ((topName, k_top) :: (botName, k_bot) :: tsm_rest))
           bn (.binOp ">>" topName botName rt)).1 stkSt
-      = .ok (stkSt.push (.vBigint (a / (2 ^ b.toNat))))
+      = .ok (stkSt.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
     ∧ simpleStepRel (.mk bn (.binOp ">>" topName botName rt) none)
         ((topName, k_top) :: (botName, k_bot) :: tsm_rest) anfSt stkSt
         ((bn, .binding) :: (topName, k_top) :: (botName, k_bot) :: tsm_rest)
-        (anfSt.addBinding bn (.vBigint (a / (2 ^ b.toNat))))
-        (stkSt.push (.vBigint (a / (2 ^ b.toNat)))) := by
+        (anfSt.addBinding bn (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
+        (stkSt.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
   apply stageC_simpleStep_binOp_d0d1_core
     (op := ">>") (opcode := "OP_RSHIFT") (rt := rt)
-    (out := .vBigint (a / (2 ^ b.toNat)))
+    (out := .vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))
     (bn := bn) (topName := topName) (botName := botName)
     (k_top := k_top) (k_bot := k_bot) (tsm_rest := tsm_rest)
     (anfSt := anfSt) (stkSt := stkSt) (a := a) (b := b)
@@ -4734,15 +4734,15 @@ theorem stageC_simpleStep_binOp_LSHIFT_d0_dge2
     runOps
         (lowerValue (untagSm ((topName, k_top) :: tsm_rest))
           bn (.binOp "<<" topName rightName rt)).1 stkSt
-      = .ok (stkSt.push (.vBigint (a * (2 ^ b.toNat))))
+      = .ok (stkSt.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
     ∧ simpleStepRel (.mk bn (.binOp "<<" topName rightName rt) none)
         ((topName, k_top) :: tsm_rest) anfSt stkSt
         ((bn, .binding) :: (topName, k_top) :: tsm_rest)
-        (anfSt.addBinding bn (.vBigint (a * (2 ^ b.toNat))))
-        (stkSt.push (.vBigint (a * (2 ^ b.toNat)))) := by
+        (anfSt.addBinding bn (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
+        (stkSt.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
   apply stageC_simpleStep_binOp_d0_dge2_core
     (op := "<<") (opcode := "OP_LSHIFT") (rt := rt)
-    (out := .vBigint (a * (2 ^ b.toNat)))
+    (out := .vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))
     (bn := bn) (topName := topName) (rightName := rightName)
     (k_top := k_top) (k_right := k_right) (tsm_rest := tsm_rest)
     (anfSt := anfSt) (stkSt := stkSt) (a := a) (b := b) (d := d)
@@ -4775,15 +4775,15 @@ theorem stageC_simpleStep_binOp_RSHIFT_d0_dge2
     runOps
         (lowerValue (untagSm ((topName, k_top) :: tsm_rest))
           bn (.binOp ">>" topName rightName rt)).1 stkSt
-      = .ok (stkSt.push (.vBigint (a / (2 ^ b.toNat))))
+      = .ok (stkSt.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
     ∧ simpleStepRel (.mk bn (.binOp ">>" topName rightName rt) none)
         ((topName, k_top) :: tsm_rest) anfSt stkSt
         ((bn, .binding) :: (topName, k_top) :: tsm_rest)
-        (anfSt.addBinding bn (.vBigint (a / (2 ^ b.toNat))))
-        (stkSt.push (.vBigint (a / (2 ^ b.toNat)))) := by
+        (anfSt.addBinding bn (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
+        (stkSt.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
   apply stageC_simpleStep_binOp_d0_dge2_core
     (op := ">>") (opcode := "OP_RSHIFT") (rt := rt)
-    (out := .vBigint (a / (2 ^ b.toNat)))
+    (out := .vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))
     (bn := bn) (topName := topName) (rightName := rightName)
     (k_top := k_top) (k_right := k_right) (tsm_rest := tsm_rest)
     (anfSt := anfSt) (stkSt := stkSt) (a := a) (b := b) (d := d)
@@ -5366,15 +5366,15 @@ theorem stageC_simpleStep_binOp_LSHIFT_dge2_d0
     runOps
         (lowerValue (untagSm ((topName, k_top) :: tsm_rest))
           bn (.binOp "<<" leftName topName rt)).1 stkSt
-      = .ok (stkSt.push (.vBigint (a * (2 ^ b.toNat))))
+      = .ok (stkSt.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
     ∧ simpleStepRel (.mk bn (.binOp "<<" leftName topName rt) none)
         ((topName, k_top) :: tsm_rest) anfSt stkSt
         ((bn, .binding) :: (topName, k_top) :: tsm_rest)
-        (anfSt.addBinding bn (.vBigint (a * (2 ^ b.toNat))))
-        (stkSt.push (.vBigint (a * (2 ^ b.toNat)))) := by
+        (anfSt.addBinding bn (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
+        (stkSt.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
   apply stageC_simpleStep_binOp_dge2_d0_core
     (op := "<<") (opcode := "OP_LSHIFT") (rt := rt)
-    (out := .vBigint (a * (2 ^ b.toNat)))
+    (out := .vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))
     (bn := bn) (topName := topName) (leftName := leftName)
     (k_top := k_top) (k_left := k_left) (tsm_rest := tsm_rest)
     (anfSt := anfSt) (stkSt := stkSt) (a := a) (b := b) (d := d)
@@ -5406,15 +5406,15 @@ theorem stageC_simpleStep_binOp_RSHIFT_dge2_d0
     runOps
         (lowerValue (untagSm ((topName, k_top) :: tsm_rest))
           bn (.binOp ">>" leftName topName rt)).1 stkSt
-      = .ok (stkSt.push (.vBigint (a / (2 ^ b.toNat))))
+      = .ok (stkSt.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
     ∧ simpleStepRel (.mk bn (.binOp ">>" leftName topName rt) none)
         ((topName, k_top) :: tsm_rest) anfSt stkSt
         ((bn, .binding) :: (topName, k_top) :: tsm_rest)
-        (anfSt.addBinding bn (.vBigint (a / (2 ^ b.toNat))))
-        (stkSt.push (.vBigint (a / (2 ^ b.toNat)))) := by
+        (anfSt.addBinding bn (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
+        (stkSt.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
   apply stageC_simpleStep_binOp_dge2_d0_core
     (op := ">>") (opcode := "OP_RSHIFT") (rt := rt)
-    (out := .vBigint (a / (2 ^ b.toNat)))
+    (out := .vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))
     (bn := bn) (topName := topName) (leftName := leftName)
     (k_top := k_top) (k_left := k_left) (tsm_rest := tsm_rest)
     (anfSt := anfSt) (stkSt := stkSt) (a := a) (b := b) (d := d)
@@ -6454,15 +6454,15 @@ theorem stageC_simpleStep_binOp_LSHIFT_d1d0
     runOps
         (lowerValue (untagSm ((topName, k_top) :: (botName, k_bot) :: tsm_rest))
           bn (.binOp "<<" botName topName rt)).1 stkSt
-      = .ok (stkSt.push (.vBigint (a * (2 ^ b.toNat))))
+      = .ok (stkSt.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
     ∧ simpleStepRel (.mk bn (.binOp "<<" botName topName rt) none)
         ((topName, k_top) :: (botName, k_bot) :: tsm_rest) anfSt stkSt
         ((bn, .binding) :: (topName, k_top) :: (botName, k_bot) :: tsm_rest)
-        (anfSt.addBinding bn (.vBigint (a * (2 ^ b.toNat))))
-        (stkSt.push (.vBigint (a * (2 ^ b.toNat)))) := by
+        (anfSt.addBinding bn (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
+        (stkSt.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
   apply stageC_simpleStep_binOp_d1d0_core
     (op := "<<") (opcode := "OP_LSHIFT") (rt := rt)
-    (out := .vBigint (a * (2 ^ b.toNat)))
+    (out := .vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))
     (bn := bn) (topName := topName) (botName := botName)
     (k_top := k_top) (k_bot := k_bot) (tsm_rest := tsm_rest)
     (anfSt := anfSt) (stkSt := stkSt) (a := a) (b := b)
@@ -6495,15 +6495,15 @@ theorem stageC_simpleStep_binOp_RSHIFT_d1d0
     runOps
         (lowerValue (untagSm ((topName, k_top) :: (botName, k_bot) :: tsm_rest))
           bn (.binOp ">>" botName topName rt)).1 stkSt
-      = .ok (stkSt.push (.vBigint (a / (2 ^ b.toNat))))
+      = .ok (stkSt.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
     ∧ simpleStepRel (.mk bn (.binOp ">>" botName topName rt) none)
         ((topName, k_top) :: (botName, k_bot) :: tsm_rest) anfSt stkSt
         ((bn, .binding) :: (topName, k_top) :: (botName, k_bot) :: tsm_rest)
-        (anfSt.addBinding bn (.vBigint (a / (2 ^ b.toNat))))
-        (stkSt.push (.vBigint (a / (2 ^ b.toNat)))) := by
+        (anfSt.addBinding bn (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat)))
+        (stkSt.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
   apply stageC_simpleStep_binOp_d1d0_core
     (op := ">>") (opcode := "OP_RSHIFT") (rt := rt)
-    (out := .vBigint (a / (2 ^ b.toNat)))
+    (out := .vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))
     (bn := bn) (topName := topName) (botName := botName)
     (k_top := k_top) (k_bot := k_bot) (tsm_rest := tsm_rest)
     (anfSt := anfSt) (stkSt := stkSt) (a := a) (b := b)

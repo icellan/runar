@@ -49,8 +49,10 @@ theorem paramsBound_addBinding {paramNames : List String} {anf : ANF.Eval.State}
 /-- Result type of a supported binary operator on typed operands. -/
 def binOpResultType? (op : String) (tl tr : ValType) (rt : Option String) : Option ValType :=
   match op with
-  | "+" | "-" | "*" | "/" | "%" | "<<" | ">>" =>
+  | "+" | "-" | "*" | "/" | "%" =>
       if tl = .tInt ∧ tr = .tInt then some .tInt else none
+  | "<<" | ">>" =>
+      if (tl = .tBytes ∨ tl = .tInt) ∧ tr = .tInt then some .tBytes else none
   | "<" | "<=" | ">" | ">=" =>
       if tl = .tInt ∧ tr = .tInt then some .tBool else none
   | "&&" | "||" =>
@@ -890,17 +892,33 @@ theorem step_binOp_exec (op : String) (rt : Option String)
       change runOps [.opcode "OP_MOD"] _ = _; rw [runOps_singleton_opcode]
       change (if (b == 0) then _ else _) = _; simp [hbeq]; rfl
   · -- "<<"
-    simp [binOpResultType?] at hTy; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hTy
-    rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
+    simp [binOpResultType?] at hTy; obtain ⟨⟨hTL, rfl⟩, rfl⟩ := hTy
     rcases rv with b | _ | _ | _ | _ <;> try exact False.elim hR
-    left; refine ⟨.vBigint (a * 2 ^ b.toNat), rfl, ?_, trivial⟩
-    change runOps [.opcode "OP_LSHIFT"] _ = _; rw [runOps_singleton_opcode]; rfl
+    rcases hTL with rfl | rfl
+    · rcases lv with _ | _ | ba | _ | _ <;> try exact False.elim hL
+      left; refine ⟨.vBytes (Stack.lshiftBytes ba b.toNat), rfl, ?_, trivial⟩
+      change runOps [.opcode "OP_LSHIFT"] _ = _; rw [runOps_singleton_opcode]
+      simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+        Stack.Eval.asBytesNum?, Stack.Eval.asBytes?, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push]
+    · rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
+      left; refine ⟨.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat), rfl, ?_, trivial⟩
+      change runOps [.opcode "OP_LSHIFT"] _ = _; rw [runOps_singleton_opcode]
+      simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+        Stack.Eval.asBytesNum?_vBigint, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push]
   · -- ">>"
-    simp [binOpResultType?] at hTy; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hTy
-    rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
+    simp [binOpResultType?] at hTy; obtain ⟨⟨hTL, rfl⟩, rfl⟩ := hTy
     rcases rv with b | _ | _ | _ | _ <;> try exact False.elim hR
-    left; refine ⟨.vBigint (a / 2 ^ b.toNat), rfl, ?_, trivial⟩
-    change runOps [.opcode "OP_RSHIFT"] _ = _; rw [runOps_singleton_opcode]; rfl
+    rcases hTL with rfl | rfl
+    · rcases lv with _ | _ | ba | _ | _ <;> try exact False.elim hL
+      left; refine ⟨.vBytes (Stack.rshiftBytes ba b.toNat), rfl, ?_, trivial⟩
+      change runOps [.opcode "OP_RSHIFT"] _ = _; rw [runOps_singleton_opcode]
+      simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+        Stack.Eval.asBytesNum?, Stack.Eval.asBytes?, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push]
+    · rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
+      left; refine ⟨.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat), rfl, ?_, trivial⟩
+      change runOps [.opcode "OP_RSHIFT"] _ = _; rw [runOps_singleton_opcode]
+      simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+        Stack.Eval.asBytesNum?_vBigint, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push]
   · -- "<"
     simp [binOpResultType?] at hTy; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hTy
     rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
