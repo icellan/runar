@@ -1755,8 +1755,6 @@ def opPrecondition : StackOp → OpExpectation
   | .opcode "OP_MUL"      => .twoInts
   | .opcode "OP_DIV"      => .twoInts
   | .opcode "OP_MOD"      => .twoInts
-  | .opcode "OP_LSHIFT"   => .twoInts
-  | .opcode "OP_RSHIFT"   => .twoInts
   -- Comparison
   | .opcode "OP_NUMEQUAL"           => .twoInts
   | .opcode "OP_NUMNOTEQUAL"        => .twoInts

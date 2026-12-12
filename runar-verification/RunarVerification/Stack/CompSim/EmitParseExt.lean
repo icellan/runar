@@ -1339,6 +1339,22 @@ private theorem asBytesNum?_eq_of_canonValRel_bytes {t : CanonTag} {vP vO : ANF.
     · rfl
     · simp [asBytesNum?, asBytes?]
 
+private theorem asBytesNum?_eq_of_canonValRel_bytesOrInt {t : CanonTag} {vP vO : ANF.Eval.Value}
+    (hTag : t = .exact ∨ t = .bytes0AsInt ∨ t = .intAsBytes)
+    (h : CanonValRel t vP vO) : asBytesNum? vP = asBytesNum? vO := by
+  rcases hTag with rfl | rfl | rfl
+  · rw [h]
+  · exact asBytesNum?_eq_of_canonValRel_bytes (Or.inr rfl) h
+  · rcases h with rfl | ⟨i, bs, rfl, rfl, _, _, _, hList⟩
+    · rfl
+    · have hBA : bs = encodeMinimalLE i := by
+        cases bs with | mk d1 => cases hEnc : encodeMinimalLE i with | mk d2 =>
+        rw [hEnc] at hList
+        have hArr : d1 = d2 := Array.ext' (by simpa [ByteArray.toList_eq_data_toList] using hList)
+        rw [hArr]
+      rw [asBytesNum?_vBigint]
+      simp [asBytesNum?, asBytes?, hBA]
+
 private theorem asNonNegativeNatNum?_eq_of_canonValRel {t : CanonTag} {vP vO : ANF.Eval.Value}
     (h : CanonValRel t vP vO) : asNonNegativeNatNum? vP = asNonNegativeNatNum? vO := by
   unfold asNonNegativeNatNum?
@@ -1681,6 +1697,9 @@ private def isIntTag (t : CanonTag) : Bool :=
 private def isBytesTag (t : CanonTag) : Bool :=
   t == .exact || t == .bytes0AsInt
 
+private def isBytesOrIntTag (t : CanonTag) : Bool :=
+  t == .exact || t == .bytes0AsInt || t == .intAsBytes
+
 private def isEqTag (_ : CanonTag) : Bool := true
 
 private def isSafeLargeInt (i : Int) : Bool :=
@@ -1699,7 +1718,7 @@ private def isNumBinCode (code : String) : Bool :=
   code == "OP_LESSTHAN" || code == "OP_GREATERTHAN" || code == "OP_LESSTHANOREQUAL" ||
   code == "OP_GREATERTHANOREQUAL" || code == "OP_NUMEQUAL" || code == "OP_NUMNOTEQUAL" ||
   code == "OP_MIN" || code == "OP_MAX" || code == "OP_ADD" || code == "OP_SUB" ||
-  code == "OP_MUL" || code == "OP_LSHIFT" || code == "OP_RSHIFT" ||
+  code == "OP_MUL" ||
   code == "OP_LSHIFTNUM" || code == "OP_RSHIFTNUM" ||
   code == "OP_DIV" || code == "OP_MOD" || code == "OP_NUM2BIN"
 
@@ -1786,6 +1805,14 @@ def stepCanonOpcode (code : String) (tags altTags : List CanonTag) :
   | "OP_SPLIT" =>
       match tags with
       | _ :: tv :: rest => if isBytesTag tv then some (.exact :: .exact :: rest, altTags) else none
+      | _ => none
+  | "OP_LSHIFT" =>
+      match tags with
+      | _ :: ta :: rest => if isBytesOrIntTag ta then some (.exact :: rest, altTags) else none
+      | _ => none
+  | "OP_RSHIFT" =>
+      match tags with
+      | _ :: ta :: rest => if isBytesOrIntTag ta then some (.exact :: rest, altTags) else none
       | _ => none
   | _ => none
 
@@ -2077,6 +2104,22 @@ private theorem runOpcode_equal_two (s : StackState) (a b : ANF.Eval.Value) (r :
     runOpcode "OP_EQUAL" s = .ok ({ s with stack := r }.push (.vBool (evalEqualHelper a b))) := by
   cases s; simp only at h; subst h; rfl
 
+private theorem runOpcode_lshift_two (s : StackState) (a b : ANF.Eval.Value) (r : List ANF.Eval.Value)
+    (h : s.stack = b :: a :: r) :
+    runOpcode "OP_LSHIFT" s =
+      match asBytesNum? a, asNum? b with
+      | some ab, some bi => .ok ({ s with stack := r }.push (.vBytes (lshiftBytes ab bi.toNat)))
+      | _, _ => .error (.typeError "OP_LSHIFT expects bytes/int and int") := by
+  cases s; simp only at h; subst h; rfl
+
+private theorem runOpcode_rshift_two (s : StackState) (a b : ANF.Eval.Value) (r : List ANF.Eval.Value)
+    (h : s.stack = b :: a :: r) :
+    runOpcode "OP_RSHIFT" s =
+      match asBytesNum? a, asNum? b with
+      | some ab, some bi => .ok ({ s with stack := r }.push (.vBytes (rshiftBytes ab bi.toNat)))
+      | _, _ => .error (.typeError "OP_RSHIFT expects bytes/int and int") := by
+  cases s; simp only at h; subst h; rfl
+
 private theorem runOpcode_equalverify_two (s : StackState) (a b : ANF.Eval.Value) (r : List ANF.Eval.Value)
     (h : s.stack = b :: a :: r) :
     runOpcode "OP_EQUALVERIFY" s =
@@ -2192,9 +2235,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
               · cases hStep
                 unfold isNumBinCode at hNB
                 simp only [Bool.or_eq_true, beq_iff_eq] at hNB
-                rcases hNB with (((((((((((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
-                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                rcases hNB with (((((((((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
@@ -2659,6 +2700,60 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                             by_cases hGt : idx > bs.size
                                             · simp only [hGt, ↓reduceIte]; trivial
                                             · simp only [hGt, ↓reduceIte]; exact ⟨⟨rfl, rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                              · -- OP_LSHIFT
+                                rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
+                                · cases hStep
+                                · cases hStep
+                                · cases hTag : isBytesOrIntTag ta with
+                                  | false => simp [hTag] at hStep
+                                  | true =>
+                                      simp only [hTag, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
+                                      obtain ⟨rfl, rfl⟩ := hStep
+                                      have hTag' : ta = .exact ∨ ta = .bytes0AsInt ∨ ta = .intAsBytes := by
+                                        unfold isBytesOrIntTag at hTag
+                                        simp only [Bool.or_eq_true, beq_iff_eq] at hTag
+                                        rcases hTag with (h1 | h2) | h3
+                                        · exact Or.inl h1
+                                        · exact Or.inr (Or.inl h2)
+                                        · exact Or.inr (Or.inr h3)
+                                      obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
+                                      obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
+                                      rw [runOpcode_lshift_two sP vpA vpB rP2 hP,
+                                          runOpcode_lshift_two sO voA voB rO2 hO,
+                                          asBytesNum?_eq_of_canonValRel_bytesOrInt hTag' hVA,
+                                          asNum?_eq_of_canonValRel hVB]
+                                      cases asBytesNum? voA with
+                                      | none => trivial
+                                      | some _ => cases asNum? voB with
+                                        | none => trivial
+                                        | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                              · -- OP_RSHIFT
+                                rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
+                                · cases hStep
+                                · cases hStep
+                                · cases hTag : isBytesOrIntTag ta with
+                                  | false => simp [hTag] at hStep
+                                  | true =>
+                                      simp only [hTag, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hStep
+                                      obtain ⟨rfl, rfl⟩ := hStep
+                                      have hTag' : ta = .exact ∨ ta = .bytes0AsInt ∨ ta = .intAsBytes := by
+                                        unfold isBytesOrIntTag at hTag
+                                        simp only [Bool.or_eq_true, beq_iff_eq] at hTag
+                                        rcases hTag with (h1 | h2) | h3
+                                        · exact Or.inl h1
+                                        · exact Or.inr (Or.inl h2)
+                                        · exact Or.inr (Or.inr h3)
+                                      obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
+                                      obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
+                                      rw [runOpcode_rshift_two sP vpA vpB rP2 hP,
+                                          runOpcode_rshift_two sO voA voB rO2 hO,
+                                          asBytesNum?_eq_of_canonValRel_bytesOrInt hTag' hVA,
+                                          asNum?_eq_of_canonValRel hVB]
+                                      cases asBytesNum? voA with
+                                      | none => trivial
+                                      | some _ => cases asNum? voB with
+                                        | none => trivial
+                                        | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
                               · cases hStep
 
 private theorem stepCanonNonIf_sound (op : StackOp) (hNotIf : ∀ t e, op ≠ .ifOp t e)
@@ -3193,6 +3288,124 @@ def foldPushRollPick : List StackOp → List StackOp
 termination_by ops => sizeOf ops
 
 end
+
+mutual
+
+/-- Tail-recursive runtime equivalent of `foldPushRollPickOp` for stack safety
+on large crypto scripts (60k–3.9M ops). -/
+def foldPushRollPickOpTR : StackOp → StackOp
+  | .ifOp thn none => .ifOp (foldPushRollPickTR thn []) none
+  | .ifOp thn (some els) => .ifOp (foldPushRollPickTR thn []) (some (foldPushRollPickTR els []))
+  | op => op
+termination_by op => sizeOf op
+
+/-- Tail-recursive runtime equivalent of `foldPushRollPick`. -/
+def foldPushRollPickTR : List StackOp → List StackOp → List StackOp
+  | [], acc => acc.reverse
+  | .push (.bigint d) :: .opcode "OP_ROLL" :: rest, acc =>
+      if 0 ≤ d ∧ d ≤ 32767 then foldPushRollPickTR rest (.roll d.toNat :: acc)
+      else foldPushRollPickTR (.opcode "OP_ROLL" :: rest) (.push (.bigint d) :: acc)
+  | .push (.bigint d) :: .opcode "OP_PICK" :: rest, acc =>
+      if 0 ≤ d ∧ d ≤ 32767 then foldPushRollPickTR rest (.pick d.toNat :: acc)
+      else foldPushRollPickTR (.opcode "OP_PICK" :: rest) (.push (.bigint d) :: acc)
+  | op :: rest, acc => foldPushRollPickTR rest (foldPushRollPickOpTR op :: acc)
+termination_by ops _ => sizeOf ops
+
+end
+
+def foldPushRollPickFast (ops : List StackOp) : List StackOp :=
+  foldPushRollPickTR ops []
+
+private theorem foldPushRollPickTR_cons_default (op : StackOp) (rest acc : List StackOp)
+    (h1 : ∀ d r, op = .push (.bigint d) → rest = .opcode "OP_ROLL" :: r → False)
+    (h2 : ∀ d r, op = .push (.bigint d) → rest = .opcode "OP_PICK" :: r → False) :
+    foldPushRollPickTR (op :: rest) acc = foldPushRollPickTR rest (foldPushRollPickOpTR op :: acc) :=
+  foldPushRollPickTR.eq_4 acc op rest h1 h2
+
+private theorem foldPushRollPickTR_ind :
+    ∀ (sz : Nat),
+      (∀ (op : StackOp), sizeOf op ≤ sz → foldPushRollPickOpTR op = foldPushRollPickOp op) ∧
+      (∀ (ops acc : List StackOp), sizeOf ops ≤ sz →
+        foldPushRollPickTR ops acc = acc.reverse ++ foldPushRollPick ops) := by
+  intro sz
+  induction sz using Nat.strongRecOn with
+  | ind n ih =>
+      constructor
+      · intro op hSz
+        cases op with
+        | ifOp t e =>
+            cases e with
+            | none =>
+                have ht : sizeOf t < n := by
+                  have : sizeOf t < sizeOf (StackOp.ifOp t none) := by simp_wf; omega
+                  omega
+                simp only [foldPushRollPickOpTR, foldPushRollPickOp, (ih (sizeOf t) ht).2 t [] (Nat.le_refl _),
+                  List.reverse_nil, List.nil_append]
+            | some e =>
+                have ht : sizeOf t < n := by
+                  have : sizeOf t < sizeOf (StackOp.ifOp t (some e)) := by simp_wf; omega
+                  omega
+                have he : sizeOf e < n := by
+                  have : sizeOf e < sizeOf (StackOp.ifOp t (some e)) := by simp_wf; omega
+                  omega
+                simp only [foldPushRollPickOpTR, foldPushRollPickOp,
+                  (ih (sizeOf t) ht).2 t [] (Nat.le_refl _),
+                  (ih (sizeOf e) he).2 e [] (Nat.le_refl _),
+                  List.reverse_nil, List.nil_append]
+        | _ => simp [foldPushRollPickOpTR, foldPushRollPickOp]
+      · intro ops acc hSz
+        cases ops with
+        | nil => simp [foldPushRollPickTR, foldPushRollPick]
+        | cons op rest =>
+            have hRestLt : sizeOf rest < n := by
+              have : sizeOf rest < sizeOf (op :: rest) := by simp_wf; omega
+              omega
+            have hOpLt : sizeOf op < n := by
+              have : sizeOf op < sizeOf (op :: rest) := by simp_wf; omega
+              omega
+            by_cases hRoll : ∃ d r, op = .push (.bigint d) ∧ rest = .opcode "OP_ROLL" :: r
+            · rcases hRoll with ⟨d, r, rfl, rfl⟩
+              have hRLt : sizeOf r < n := by
+                have : sizeOf r < sizeOf (StackOp.push (.bigint d) :: .opcode "OP_ROLL" :: r) := by simp_wf; omega
+                omega
+              simp only [foldPushRollPickTR, foldPushRollPick]
+              split
+              · rw [(ih (sizeOf r) hRLt).2 r _ (Nat.le_refl _)]
+                simp [List.reverse_cons, List.append_assoc]
+              · rw [(ih (sizeOf r) hRLt).2 r _ (Nat.le_refl _)]
+                simp [foldPushRollPickOpTR, foldPushRollPickOp, List.reverse_cons, List.append_assoc]
+            · by_cases hPick : ∃ d r, op = .push (.bigint d) ∧ rest = .opcode "OP_PICK" :: r
+              · rcases hPick with ⟨d, r, rfl, rfl⟩
+                have hRLt : sizeOf r < n := by
+                  have : sizeOf r < sizeOf (StackOp.push (.bigint d) :: .opcode "OP_PICK" :: r) := by simp_wf; omega
+                  omega
+                simp only [foldPushRollPickTR, foldPushRollPick]
+                split
+                · rw [(ih (sizeOf r) hRLt).2 r _ (Nat.le_refl _)]
+                  simp [List.reverse_cons, List.append_assoc]
+                · rw [(ih (sizeOf r) hRLt).2 r _ (Nat.le_refl _)]
+                  simp [foldPushRollPickOpTR, foldPushRollPickOp, List.reverse_cons, List.append_assoc]
+              · have h1 : ∀ d r, op = .push (.bigint d) → rest = .opcode "OP_ROLL" :: r → False :=
+                  fun d r h1 h2 => hRoll ⟨d, r, h1, h2⟩
+                have h2 : ∀ d r, op = .push (.bigint d) → rest = .opcode "OP_PICK" :: r → False :=
+                  fun d r h1 h2 => hPick ⟨d, r, h1, h2⟩
+                rw [foldPushRollPickTR_cons_default op rest acc h1 h2,
+                    foldPushRollPick.eq_4 op rest h1 h2,
+                    (ih (sizeOf op) hOpLt).1 op (Nat.le_refl _),
+                    (ih (sizeOf rest) hRestLt).2 rest _ (Nat.le_refl _)]
+                simp [List.reverse_cons, List.append_assoc]
+
+theorem foldPushRollPickTR_eq (ops acc : List StackOp) :
+    foldPushRollPickTR ops acc = acc.reverse ++ foldPushRollPick ops :=
+  (foldPushRollPickTR_ind (sizeOf ops)).2 ops acc (Nat.le_refl _)
+
+theorem foldPushRollPick_eq_foldPushRollPickFast :
+    foldPushRollPick = foldPushRollPickFast := by
+  funext ops
+  unfold foldPushRollPickFast
+  exact (foldPushRollPickTR_eq ops []).symm
+
+attribute [csimp] foldPushRollPick_eq_foldPushRollPickFast
 
 private theorem emitStackOp_push_roll_eq (d : Int) (h0 : 0 ≤ d) :
     Emit.emitStackOp (.push (.bigint d)) ++ Emit.emitStackOp (.opcode "OP_ROLL") =

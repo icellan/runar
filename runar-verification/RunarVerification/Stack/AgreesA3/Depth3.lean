@@ -944,11 +944,11 @@ private theorem runOps_rollSwap_shl_pushTrue_of_agreesTagged_dge3_d0
   have hStkLoad : stkLoad.stack = .vBigint b :: .vBigint a :: midTail := rfl
   have hOp :
       Stack.Eval.runOpcode "OP_LSHIFT" stkLoad
-        = .ok ({stkLoad with stack := midTail}.push (.vBigint (a * (2 ^ b.toNat)))) :=
+        = .ok ({stkLoad with stack := midTail}.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     Stack.Sim.runOpcode_LSHIFT_intInt stkLoad a b midTail hStkLoad
   have hChain :
       Stack.Eval.runOps [.roll (midTags.length + 1), .swap, .opcode "OP_LSHIFT"] initialStack
-        = .ok ({stkLoad with stack := midTail}.push (.vBigint (a * (2 ^ b.toNat)))) :=
+        = .ok ({stkLoad with stack := midTail}.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     runOps_loadThenOpcode_unconditional [.roll (midTags.length + 1), .swap]
       "OP_LSHIFT" initialStack stkLoad _ hLoad hOp
   show (Stack.Eval.runOps
@@ -978,11 +978,11 @@ private theorem runOps_rollSwap_shr_pushTrue_of_agreesTagged_dge3_d0
   have hStkLoad : stkLoad.stack = .vBigint b :: .vBigint a :: midTail := rfl
   have hOp :
       Stack.Eval.runOpcode "OP_RSHIFT" stkLoad
-        = .ok ({stkLoad with stack := midTail}.push (.vBigint (a / (2 ^ b.toNat)))) :=
+        = .ok ({stkLoad with stack := midTail}.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     Stack.Sim.runOpcode_RSHIFT_intInt stkLoad a b midTail hStkLoad
   have hChain :
       Stack.Eval.runOps [.roll (midTags.length + 1), .swap, .opcode "OP_RSHIFT"] initialStack
-        = .ok ({stkLoad with stack := midTail}.push (.vBigint (a / (2 ^ b.toNat)))) :=
+        = .ok ({stkLoad with stack := midTail}.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     runOps_loadThenOpcode_unconditional [.roll (midTags.length + 1), .swap]
       "OP_RSHIFT" initialStack stkLoad _ hLoad hOp
   show (Stack.Eval.runOps
@@ -2558,11 +2558,11 @@ private theorem runOps_roll_shl_pushTrue_of_agreesTagged_d0_dge3
   have hStkLoad : stkLoad.stack = .vBigint b :: .vBigint a :: midTail := rfl
   have hOp :
       Stack.Eval.runOpcode "OP_LSHIFT" stkLoad
-        = .ok ({stkLoad with stack := midTail}.push (.vBigint (a * (2 ^ b.toNat)))) :=
+        = .ok ({stkLoad with stack := midTail}.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     Stack.Sim.runOpcode_LSHIFT_intInt stkLoad a b midTail hStkLoad
   have hChain :
       Stack.Eval.runOps [.roll (midTags.length + 1), .opcode "OP_LSHIFT"] initialStack
-        = .ok ({stkLoad with stack := midTail}.push (.vBigint (a * (2 ^ b.toNat)))) :=
+        = .ok ({stkLoad with stack := midTail}.push (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     runOps_loadThenOpcode_unconditional [.roll (midTags.length + 1)]
       "OP_LSHIFT" initialStack stkLoad _ hLoad hOp
   show (Stack.Eval.runOps
@@ -2592,11 +2592,11 @@ private theorem runOps_roll_shr_pushTrue_of_agreesTagged_d0_dge3
   have hStkLoad : stkLoad.stack = .vBigint b :: .vBigint a :: midTail := rfl
   have hOp :
       Stack.Eval.runOpcode "OP_RSHIFT" stkLoad
-        = .ok ({stkLoad with stack := midTail}.push (.vBigint (a / (2 ^ b.toNat)))) :=
+        = .ok ({stkLoad with stack := midTail}.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     Stack.Sim.runOpcode_RSHIFT_intInt stkLoad a b midTail hStkLoad
   have hChain :
       Stack.Eval.runOps [.roll (midTags.length + 1), .opcode "OP_RSHIFT"] initialStack
-        = .ok ({stkLoad with stack := midTail}.push (.vBigint (a / (2 ^ b.toNat)))) :=
+        = .ok ({stkLoad with stack := midTail}.push (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     runOps_loadThenOpcode_unconditional [.roll (midTags.length + 1)]
       "OP_RSHIFT" initialStack stkLoad _ hLoad hOp
   show (Stack.Eval.runOps

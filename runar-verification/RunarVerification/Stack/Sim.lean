@@ -570,11 +570,27 @@ theorem runOpcode_MOD_def (s : StackState) :
 
 theorem runOpcode_LSHIFT_def (s : StackState) :
     runOpcode "OP_LSHIFT" s
-    = liftIntBinNum s (fun a b => .vBigint (a * (2 ^ b.toNat))) := rfl
+    = (match popN s 2 with
+       | .error e => .error e
+       | .ok (vs, s') =>
+           match vs with
+           | [b, a] =>
+               match asBytesNum? a, asNum? b with
+               | some ab, some bi => .ok (s'.push (.vBytes (lshiftBytes ab bi.toNat)))
+               | _, _ => .error (.typeError "OP_LSHIFT expects bytes/int and int")
+           | _ => .error (.unsupported "OP_LSHIFT popN bug")) := rfl
 
 theorem runOpcode_RSHIFT_def (s : StackState) :
     runOpcode "OP_RSHIFT" s
-    = liftIntBinNum s (fun a b => .vBigint (a / (2 ^ b.toNat))) := rfl
+    = (match popN s 2 with
+       | .error e => .error e
+       | .ok (vs, s') =>
+           match vs with
+           | [b, a] =>
+               match asBytesNum? a, asNum? b with
+               | some ab, some bi => .ok (s'.push (.vBytes (rshiftBytes ab bi.toNat)))
+               | _, _ => .error (.typeError "OP_RSHIFT expects bytes/int and int")
+           | _ => .error (.unsupported "OP_RSHIFT popN bug")) := rfl
 
 theorem runOpcode_MIN_def (s : StackState) :
     runOpcode "OP_MIN" s = liftIntBinNum s (fun a b => .vBigint (min a b)) := rfl
@@ -858,20 +874,20 @@ theorem runOpcode_MOD_intInt_nonzero
 theorem runOpcode_LSHIFT_intInt
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
-    runOpcode "OP_LSHIFT" s = .ok ({ s with stack := rest }.push (.vBigint (a * (2 ^ b.toNat)))) := by
+    runOpcode "OP_LSHIFT" s =
+      .ok ({ s with stack := rest }.push (.vBytes (lshiftBytes (encodeMinimalLE a) b.toNat))) := by
   rw [runOpcode_LSHIFT_def]
-  unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asNum?, asInt?]
+  simp [asBytesNum?_vBigint, asNum?, asInt?]
 
 theorem runOpcode_RSHIFT_intInt
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
-    runOpcode "OP_RSHIFT" s = .ok ({ s with stack := rest }.push (.vBigint (a / (2 ^ b.toNat)))) := by
+    runOpcode "OP_RSHIFT" s =
+      .ok ({ s with stack := rest }.push (.vBytes (rshiftBytes (encodeMinimalLE a) b.toNat))) := by
   rw [runOpcode_RSHIFT_def]
-  unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asNum?, asInt?]
+  simp [asBytesNum?_vBigint, asNum?, asInt?]
 
 theorem runOpcode_MIN_intInt
     (s : StackState) (a b : Int) (rest : List Value)

@@ -955,6 +955,38 @@ private def splitFirstIf : List StackOp → Option (List StackOp × List StackOp
       | none => none
       | some (pre, thn, els, suf) => some (op :: pre, thn, els, suf)
 
+private def splitFirstIfTR.go : List StackOp → List StackOp → Option (List StackOp × List StackOp × Option (List StackOp) × List StackOp)
+  | [], _ => none
+  | .ifOp thn els :: rest, acc => some (acc.reverse, thn, els, rest)
+  | op :: rest, acc => splitFirstIfTR.go rest (op :: acc)
+
+private def splitFirstIfTR (ops : List StackOp) : Option (List StackOp × List StackOp × Option (List StackOp) × List StackOp) :=
+  splitFirstIfTR.go ops []
+
+private theorem splitFirstIfTR_go_eq :
+    ∀ (ops acc : List StackOp),
+      splitFirstIfTR.go ops acc =
+        (splitFirstIf ops).map (fun (pre, thn, els, suf) => (acc.reverse ++ pre, thn, els, suf))
+  | [], _ => rfl
+  | .ifOp thn els :: rest, acc => by simp [splitFirstIfTR.go, splitFirstIf]
+  | op :: rest, acc => by
+      cases op with
+      | ifOp thn els => simp [splitFirstIfTR.go, splitFirstIf]
+      | _ =>
+          simp only [splitFirstIfTR.go, splitFirstIf, splitFirstIfTR_go_eq rest]
+          cases splitFirstIf rest with
+          | none => rfl
+          | some p => rcases p with ⟨pre, thn, els, suf⟩; simp [List.reverse_cons, List.append_assoc]
+
+@[csimp] private theorem splitFirstIf_eq_splitFirstIfTR :
+    splitFirstIf = splitFirstIfTR := by
+  funext ops
+  unfold splitFirstIfTR
+  rw [splitFirstIfTR_go_eq]
+  cases splitFirstIf ops with
+  | none => rfl
+  | some p => rcases p with ⟨pre, thn, els, suf⟩; simp
+
 private theorem splitFirstIf_none_noIfOp :
     ∀ (ops : List StackOp), splitFirstIf ops = none → noIfOp ops
   | [], _ => noIfOp_nil
@@ -3185,6 +3217,51 @@ private def splitFirstCMS : List StackOp → Option (List StackOp × Int × Bool
       | none => none
       | some (pre, n, fused, suf) => some (op :: pre, n, fused, suf)
 
+private def splitFirstCMSTR.go : List StackOp → List StackOp → Option (List StackOp × Int × Bool × List StackOp)
+  | [], _ => none
+  | .push (.bigint n) :: .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: rest, acc =>
+      some (acc.reverse, n, true, rest)
+  | .push (.bigint n) :: .opcode "OP_CHECKMULTISIG" :: rest, acc =>
+      some (acc.reverse, n, false, rest)
+  | op :: rest, acc => splitFirstCMSTR.go rest (op :: acc)
+
+private def splitFirstCMSTR (ops : List StackOp) : Option (List StackOp × Int × Bool × List StackOp) :=
+  splitFirstCMSTR.go ops []
+
+private theorem splitFirstCMSTR_go_eq :
+    ∀ (ops acc : List StackOp),
+      splitFirstCMSTR.go ops acc =
+        (splitFirstCMS ops).map (fun (pre, n, fused, suf) => (acc.reverse ++ pre, n, fused, suf))
+  | [], _ => rfl
+  | op :: rest, acc => by
+      by_cases h2 : ∃ n r, op = .push (.bigint n) ∧ rest = .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: r
+      · rcases h2 with ⟨n, r, rfl, rfl⟩
+        simp [splitFirstCMSTR.go, splitFirstCMS]
+      · have hNot2 : ∀ n r, op = .push (.bigint n) → rest = .opcode "OP_CHECKMULTISIG" :: .opcode "OP_VERIFY" :: r → False :=
+          fun n r h1 h2' => h2 ⟨n, r, h1, h2'⟩
+        by_cases h3 : ∃ n r, op = .push (.bigint n) ∧ rest = .opcode "OP_CHECKMULTISIG" :: r
+        · rcases h3 with ⟨n, r, rfl, rfl⟩
+          have hNot2' : ∀ r', r = .opcode "OP_VERIFY" :: r' → False :=
+            fun r' h => hNot2 n r' rfl (by rw [h])
+          rw [splitFirstCMS.eq_3 n r hNot2', splitFirstCMSTR.go.eq_3 acc n r hNot2']
+          simp
+        · have hNot3 : ∀ n r, op = .push (.bigint n) → rest = .opcode "OP_CHECKMULTISIG" :: r → False :=
+            fun n r h1 h3' => h3 ⟨n, r, h1, h3'⟩
+          rw [splitFirstCMS.eq_4 op rest hNot2 hNot3, splitFirstCMSTR.go.eq_4 acc op rest hNot2 hNot3,
+              splitFirstCMSTR_go_eq rest (op :: acc)]
+          cases splitFirstCMS rest with
+          | none => rfl
+          | some p => rcases p with ⟨pre, n, fused, suf⟩; simp [List.reverse_cons, List.append_assoc]
+
+@[csimp] private theorem splitFirstCMS_eq_splitFirstCMSTR :
+    splitFirstCMS = splitFirstCMSTR := by
+  funext ops
+  unfold splitFirstCMSTR
+  rw [splitFirstCMSTR_go_eq]
+  cases splitFirstCMS ops with
+  | none => rfl
+  | some p => rcases p with ⟨pre, n, fused, suf⟩; simp
+
 private theorem splitFirstCMS_eq :
     ∀ (ops pre : List StackOp) (n : Int) (fused : Bool) (suf : List StackOp),
       splitFirstCMS ops = some (pre, n, fused, suf) →
@@ -3775,10 +3852,38 @@ private theorem stepScalarDepth_preserves (op : StackOp) (d d' : Nat) (s s' : St
                                allScalar_cons (t := .tInt) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftIntBinNum (t := .tInt) hGe hLen hSc hRun (fun _ _ => trivial)
+        cases hs : s.stack with
+        | nil => simp [hs] at hLen; omega
+        | cons v0 r1 => cases r1 with
+          | nil => simp [hs] at hLen; omega
+          | cons v1 r2 =>
+              simp only [stepNonIf, runOpcode, popN, StackState.pop?, hs] at hRun
+              cases h1 : asBytesNum? v1 with
+              | none => simp [h1] at hRun
+              | some ab =>
+                  cases h2 : asNum? v0 with
+                  | none => simp [h1, h2] at hRun
+                  | some bi =>
+                      simp only [h1, h2] at hRun; injection hRun with hEq; subst hEq
+                      exact ⟨by simp [StackState.push, hs] at hLen ⊢; omega,
+                             allScalar_cons (t := .tBytes) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftIntBinNum (t := .tInt) hGe hLen hSc hRun (fun _ _ => trivial)
+        cases hs : s.stack with
+        | nil => simp [hs] at hLen; omega
+        | cons v0 r1 => cases r1 with
+          | nil => simp [hs] at hLen; omega
+          | cons v1 r2 =>
+              simp only [stepNonIf, runOpcode, popN, StackState.pop?, hs] at hRun
+              cases h1 : asBytesNum? v1 with
+              | none => simp [h1] at hRun
+              | some ab =>
+                  cases h2 : asNum? v0 with
+                  | none => simp [h1, h2] at hRun
+                  | some bi =>
+                      simp only [h1, h2] at hRun; injection hRun with hEq; subst hEq
+                      exact ⟨by simp [StackState.push, hs] at hLen ⊢; omega,
+                             allScalar_cons (t := .tBytes) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
         exact scalar_liftIntBinNum (t := .tBool) hGe hLen hSc hRun (fun _ _ => trivial)
