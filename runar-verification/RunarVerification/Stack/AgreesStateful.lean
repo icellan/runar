@@ -3,6 +3,8 @@ import RunarVerification.Stack.Accept
 import RunarVerification.Script.Parse
 import RunarVerification.Script.Emit
 import RunarVerification.Script.EmitCorrect
+import RunarVerification.Stack.CompSim.PushTxProof
+import RunarVerification.Stack.CompSim.StatefulCore
 
 /-! # `Stack/AgreesStateful.lean` — canonical stateful-method consume substrate
 
@@ -99,11 +101,60 @@ theorem except_ok_of_toOption_isSome {ε α : Type} [Inhabited α]
   | ok a => rfl
   | error _ => simp [Except.toOption] at h
 
+private theorem emitOps_append_as : ∀ (xs ys : List StackOp),
+    Script.Emit.emitOps (xs ++ ys) = Script.Emit.emitOps xs ++ Script.Emit.emitOps ys
+  | [], ys => by simp [Script.Emit.emitOps, ByteArray.empty_append]
+  | x :: xs, ys => by
+      simp [Script.Emit.emitOps, emitOps_append_as xs ys, ByteArray.append_assoc]
+
 open RunarVerification.Script RunarVerification.Script.Parse in
-/-- The deployed prologue bytes parse successfully (decidable Bool). -/
+/-- The deployed prologue bytes equal emitting `OP_CODESEPARATOR :: pushTxLowSOps 0x41`. -/
+theorem emitOpsFast_statefulPrologue_eq_decoded :
+    Emit.emitOpsFast statefulPrologueOps =
+      Emit.emitOpsFast (.opcode "OP_CODESEPARATOR" :: CompSim.pushTxLowSOps 0x41) := by
+  rw [← Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+    ← Emit.EmitFastProof.emitOps_eq_emitOpsFast]
+  unfold statefulPrologueOps
+  have hPush : Emit.emitOps (CompSim.pushTxLowSOps 0x41) = Lower.checkPreimageBindingBytes := by
+    simpa [CompSim.pushTxFlagByte] using CompSim.emitOps_pushTxLowSOps_for none CompSim.validPushTxFlagByte_default
+  change Emit.emitOps ([.opcode "OP_CODESEPARATOR"] ++ [.rawBytes Lower.checkPreimageBindingBytes]) =
+    Emit.emitOps ([.opcode "OP_CODESEPARATOR"] ++ CompSim.pushTxLowSOps 0x41)
+  rw [emitOps_append_as, emitOps_append_as, hPush]
+  simp [Emit.emitOps, Emit.emitStackOp]
+
+open RunarVerification.Script RunarVerification.Script.Parse in
+/-- Exact parse image of the deployed prologue bytes (zero axioms, zero `native_decide`). -/
+theorem parseScript_emitOpsFast_statefulPrologue_exact :
+    parseScript (Emit.emitOpsFast statefulPrologueOps) =
+      .ok (.opcode "OP_CODESEPARATOR" :: CompSim.pushTxLowSOps 0x41) := by
+  rw [emitOpsFast_statefulPrologue_eq_decoded]
+  have hEmit : CompSim.compEmittableOpsExt
+      (.opcode "OP_CODESEPARATOR" :: CompSim.pushTxLowSOps 0x41) = true := by
+    have hSub := CompSim.compEmittableOpsExt_pushTxLowSOps 0x41 CompSim.validPushTxFlagByte_default
+    have hSep : CompSim.isEmittableOpcodeName "OP_CODESEPARATOR" = true := by decide
+    simp [CompSim.compEmittableOpsExt, CompSim.compEmittableOpExt, hSep, hSub]
+  rw [CompSim.parseScript_emitOpsFast_of_compEmittableExt _ hEmit]
+  have hCan : CompSim.canonOpsExt
+      (.opcode "OP_CODESEPARATOR" :: CompSim.pushTxLowSOps 0x41) =
+      .opcode "OP_CODESEPARATOR" :: CompSim.pushTxLowSOps 0x41 := by
+    have hSub := CompSim.canonOpsExt_pushTxLowSOps 0x41 CompSim.validPushTxFlagByte_default
+    simpa [CompSim.canonOpsExt, CompSim.canonOpExt] using hSub
+  rw [hCan]
+
+open RunarVerification.Script RunarVerification.Script.Parse in
+/-- The deployed prologue bytes parse successfully (zero `native_decide`). -/
 theorem statefulPrologue_parse_isSome :
     (parseScript (Emit.emitOpsFast statefulPrologueOps)).toOption.isSome = true := by
-  native_decide
+  rw [parseScript_emitOpsFast_statefulPrologue_exact]
+  rfl
+
+open RunarVerification.Script RunarVerification.Script.Parse in
+/-- `statefulPrologueParsedOps` is definitionally equal to `OP_CODESEPARATOR :: pushTxLowSOps 0x41`. -/
+theorem statefulPrologueParsedOps_eq :
+    statefulPrologueParsedOps = .opcode "OP_CODESEPARATOR" :: CompSim.pushTxLowSOps 0x41 := by
+  unfold statefulPrologueParsedOps
+  rw [parseScript_emitOpsFast_statefulPrologue_exact]
+  rfl
 
 open RunarVerification.Script RunarVerification.Script.Parse in
 /-- **M4 round-trip (BUG-100 form).** The deployed prologue bytes parse to
@@ -113,30 +164,33 @@ theorem parseScript_emitOpsFast_statefulPrologue :
   unfold statefulPrologueParsedOps
   exact except_ok_of_toOption_isSome _ statefulPrologue_parse_isSome
 
-/-- **The OP_PUSH_TX binding crypto-boundary axiom (BUG-100).**
+/-- **Wave 5b discharge of the OP_PUSH_TX binding theorem (zero axioms, zero `native_decide`).**
 
 Running the parsed deployed prologue (`OP_CODESEPARATOR` + the decoded 422-byte
-binding blob) on a stack topped by the preimage bytes is a NET-ZERO
-preimage-binding check: it leaves the stack unchanged when
-`Crypto.checkPreimage pre` holds (the pushed preimage IS the spending tx's
-BIP-143 preimage — `hash256(pre)` equals the real sighash) and ABORTS with
-`.assertFailed` otherwise (the on-chain `OP_CHECKSIGVERIFY` against `G`
-fails). This replaces the pre-BUG-100 spender-witness assumption
-(`StatefulBridge.exists_checkSig_witness_under_validTxContext`): the binding
-is now ENFORCED BY CODEGEN, so the agreement is a codegen→runtime bridge
-(peer of `Blake3.runOps_b3HashOps_eq`) rather than a per-deployment witness
-existence.
-
-Runtime confidence is carried outside Lean by the TS reference construction
-(`oppushtx-codegen.ts` `emitCheckPreimageBinding`), which derives the ECDSA
-signature deterministically from `hash256(preimage)` and is validated
-end-to-end through the BSV Script interpreter. No `sorry`. -/
-axiom runOps_checkPreimageBindingRaw_eq (pre : ByteArray) (rest : List RunarVerification.ANF.Eval.Value)
+low-S binding blob `CompSim.pushTxLowSOps 0x41`) on a stack topped by the preimage
+bytes is a NET-ZERO preimage-binding check under `CompSim.PushTxOracleConsistent 0x41`:
+it leaves the stack unchanged when `Crypto.checkPreimage pre` holds and ABORTS with
+`.assertFailed` otherwise. Proved directly from `CompSim.runOps_pushTxLowSOps_eq`. -/
+theorem runOps_checkPreimageBindingRaw_eq
+    (hOracle : CompSim.PushTxOracleConsistent 0x41)
+    (pre : ByteArray) (rest : List RunarVerification.ANF.Eval.Value)
     (s : StackState) (hStack : s.stack = .vBytes pre :: rest) :
     Eval.runOps statefulPrologueParsedOps s
       = if RunarVerification.ANF.Eval.Crypto.checkPreimage pre
         then .ok { s with stack := .vBytes pre :: rest }
-        else .error .assertFailed
+        else .error .assertFailed := by
+  rw [statefulPrologueParsedOps_eq]
+  have hSep : Eval.runOps [.opcode "OP_CODESEPARATOR"] s = .ok s := by
+    simp [Eval.runOps, Eval.stepNonIf, Eval.runOpcode]
+  rw [show (.opcode "OP_CODESEPARATOR" :: CompSim.pushTxLowSOps 0x41) =
+      [.opcode "OP_CODESEPARATOR"] ++ CompSim.pushTxLowSOps 0x41 from rfl,
+    Eval.runOps_append, hSep]
+  dsimp only
+  rw [CompSim.runOps_pushTxLowSOps_eq 0x41 pre rest s (hOracle.hash256_size pre) hStack,
+    hOracle.checkSig_anyS_eq_checkPreimage pre]
+  have hEqS : ({ s with stack := .vBytes pre :: rest } : StackState) = s := by
+    cases s; simp only at hStack; subst hStack; rfl
+  rw [hEqS]
 
 /-! ## Part 1 — the lowering reduction (method ops = the constant list) -/
 
@@ -296,12 +350,13 @@ the blob leaves the (nonempty) preimage bytes on top (truthy under `asBool?`);
 on failure the on-chain `OP_CHECKSIGVERIFY` inside the blob aborts. Rides on
 `runOps_checkPreimageBindingRaw_eq` (the opaque crypto-boundary shim). -/
 theorem runOps_statefulPrologueOps_scriptAccepts
+    (hOracle : CompSim.PushTxOracleConsistent 0x41)
     (stkSt : StackState) (preV : ByteArray) (rest : List Value)
     (hStk : stkSt.stack = .vBytes preV :: rest)
     (hPre : 0 < preV.size) :
     scriptAccepts (runOps statefulPrologueParsedOps stkSt)
       = RunarVerification.ANF.Eval.Crypto.checkPreimage preV := by
-  rw [runOps_checkPreimageBindingRaw_eq preV rest stkSt hStk]
+  rw [runOps_checkPreimageBindingRaw_eq hOracle preV rest stkSt hStk]
   rcases Bool.eq_false_or_eq_true
       (RunarVerification.ANF.Eval.Crypto.checkPreimage preV) with h | h <;>
     simp only [h] <;>
@@ -738,26 +793,247 @@ theorem evalBindingsP_statefulFull_isSome_eq
 def epiAcc (cpV sv8 : ByteArray) : ByteArray :=
   cpV ++ ByteArray.mk #[0x6a] ++ sv8
 
-/-- **The full-fragment acceptance shim (BUG-100).**
+/-- The canonical 1-mutable-bigint property list of `statefulFullOps`. -/
+def statefulFullProps1 : List ANFProperty :=
+  [{ name := "count", type := .bigint, readonly := false }]
+
+/-- The canonical 4-slot entry stack map of `statefulFullOps`. -/
+def statefulFullSm0 : Lower.StackMap :=
+  ["pre", "stateVal", "sats", "_codePart"]
+
+/-- Structured `.ifOp` form of `statefulFullEpilogueOps` (replaces flat
+`Lower.varintEncodingOps` with `CompSim.varintEncodingOpsStruct`). -/
+def statefulFullEpilogueOpsStruct : List StackOp :=
+  [.pickStruct 2, .push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT",
+   .swap, .push (.bigint 8), .opcode "OP_NUM2BIN", .opcode "OP_CAT",
+   .opcode "OP_SIZE"]
+  ++ CompSim.varintEncodingOpsStruct
+  ++ [.swap, .opcode "OP_CAT", .swap, .push (.bigint 8), .opcode "OP_NUM2BIN",
+      .swap, .opcode "OP_CAT"]
+
+/-- Structured `.ifOp` form of the post-`OP_PUSH_TX` tail of `statefulFullOps`. -/
+def statefulFullPostStruct : List StackOp :=
+  CompSim.emitCodePartAuthenticationStruct statefulFullSm0 statefulFullProps1
+  ++ [.opcode "OP_VERIFY"]
+  ++ statefulFullEpilogueOpsStruct
+
+/-- Flat post-`OP_PUSH_TX` tail of `statefulFullOps`. -/
+private def statefulFullPostFlat : List StackOp :=
+  (Lower.emitCodePartAuthentication statefulFullSm0 statefulFullProps1).1
+  ++ [.opcode "OP_VERIFY"]
+  ++ statefulFullEpilogueOps
+
+private theorem splitAtRawBytes_statefulFullOps :
+    CompSim.splitAtRawBytes statefulFullOps =
+      some ([], Lower.checkPreimageBindingBytes, statefulFullPostFlat) := by
+  have hCheck : statefulFullCheckPreimageOps =
+      [.rawBytes Lower.checkPreimageBindingBytes] ++
+      (Lower.emitCodePartAuthentication statefulFullSm0 statefulFullProps1).1 := by
+    rfl
+  unfold statefulFullOps statefulFullPostFlat
+  rw [hCheck]
+  simp only [List.append_assoc, List.cons_append, List.nil_append]
+  rfl
+
+private theorem structureFlatIfs_statefulFullPost :
+    CompSim.structureFlatIfs statefulFullPostFlat = some statefulFullPostStruct := by
+  unfold statefulFullPostFlat statefulFullPostStruct
+  have hAuth := CompSim.structureFlatIfs_emitCodePartAuthentication statefulFullSm0 statefulFullProps1
+  have hVer : CompSim.structureFlatIfs [.opcode "OP_VERIFY"] = some [.opcode "OP_VERIFY"] :=
+    CompSim.structureFlatIfs_of_noFlatIfTokens (by simp [CompSim.noFlatIfTokens])
+  have hEpiPre : CompSim.structureFlatIfs
+      [.pickStruct 2, .push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT",
+       .swap, .push (.bigint 8), .opcode "OP_NUM2BIN", .opcode "OP_CAT",
+       .opcode "OP_SIZE"] =
+      some [.pickStruct 2, .push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT",
+            .swap, .push (.bigint 8), .opcode "OP_NUM2BIN", .opcode "OP_CAT",
+            .opcode "OP_SIZE"] :=
+    CompSim.structureFlatIfs_of_noFlatIfTokens (by simp [CompSim.noFlatIfTokens])
+  have hEpiPost : CompSim.structureFlatIfs
+      [.swap, .opcode "OP_CAT", .swap, .push (.bigint 8), .opcode "OP_NUM2BIN",
+       .swap, .opcode "OP_CAT"] =
+      some [.swap, .opcode "OP_CAT", .swap, .push (.bigint 8), .opcode "OP_NUM2BIN",
+            .swap, .opcode "OP_CAT"] :=
+    CompSim.structureFlatIfs_of_noFlatIfTokens (by simp [CompSim.noFlatIfTokens])
+  have hEpi : CompSim.structureFlatIfs statefulFullEpilogueOps =
+      some statefulFullEpilogueOpsStruct := by
+    unfold statefulFullEpilogueOps statefulFullEpilogueOpsStruct
+    exact CompSim.structureFlatIfs_append
+      (CompSim.structureFlatIfs_append hEpiPre CompSim.structureFlatIfs_varintEncodingOps)
+      hEpiPost
+  exact CompSim.structureFlatIfs_append (CompSim.structureFlatIfs_append hAuth hVer) hEpi
+
+private theorem compEmittableOpsExt_append_as : ∀ (xs ys : List StackOp),
+    CompSim.compEmittableOpsExt (xs ++ ys) =
+      (CompSim.compEmittableOpsExt xs && CompSim.compEmittableOpsExt ys)
+  | [], ys => by simp [CompSim.compEmittableOpsExt]
+  | x :: xs, ys => by
+      simp [CompSim.compEmittableOpsExt, compEmittableOpsExt_append_as xs ys, Bool.and_assoc]
+
+private theorem statefulFullPost_compEmittable :
+    CompSim.compEmittableOpsExt (CompSim.foldPushRollPick statefulFullPostStruct) = true := by
+  decide +kernel
+
+private theorem statefulFullPost_checkCanon :
+    CompSim.checkCanonMethod (CompSim.foldPushRollPick statefulFullPostStruct) 4 = true := by
+  decide +kernel
+
+/-- **Wave 5b discharge of the widened stateful acceptance theorem (zero axioms, zero `native_decide`).**
 
 Running the parsed deployed full-method script (`statefulFullParsedOps` = the
-gated prologue blob + `OP_VERIFY` + the state-output epilogue) on the
-method-entry stack `[pre, stateVal, sats, _codePart, …]` is *accepted* iff the
-preimage binds to the spending transaction — i.e. iff
-`Crypto.checkPreimage preV`. On success the blob leaves the (nonempty) preimage
-on top, `OP_VERIFY` consumes it, and the epilogue completes leaving a truthy
-output-bytes top; on failure the on-chain `OP_CHECKSIGVERIFY` inside the blob
-aborts. The widened peer of `runOps_checkPreimageBindingRaw_eq`; the runtime
-confidence for the opaque blob is carried by the same TS reference construction
-(`oppushtx-codegen.ts`). No `sorry`. -/
-axiom runOps_statefulFullParsedOps_scriptAccepts (stkSt : StackState)
+422-byte low-S `OP_PUSH_TX` blob + R-010 `_codePart` authentication + `OP_VERIFY`
++ the state-output epilogue) on the 4-slot method-entry stack
+`[preV, svV, satsV, cpV]` with empty altstack is *accepted* iff
+`Crypto.checkPreimage preV` holds, under:
+* `hOracle` — OP_PUSH_TX oracle consistency (`hash256` 32-byte digest & Any-S `checkSig = checkPreimage`);
+* `hAuth` — R-010 `_codePart` authentication (`authCodePartChecked` succeeds against `preV`'s `scriptCode`);
+* `hSv`, `hSats`, `hVi` — 8-byte LE `num2bin` & varint encoding readiness for `svV`, `satsV`, and `cpV.size + 9`.
+
+Proved directly from `CompSim.scriptAccepts_parseScript_emitOpsFast_splitRawPushTx`,
+`CompSim.pushTxBindingSound_lowS`, `CompSim.runOps_emitCodePartAuthenticationStruct`,
+`CompSim.runOps_varintPrefixScript`, and `CompSim.runOps_prependAmount8LE`. -/
+theorem runOps_statefulFullParsedOps_scriptAccepts
+    (hOracle : CompSim.PushTxOracleConsistent 0x41)
+    (stkSt : StackState)
     (preV cpV : ByteArray) (svV satsV : Int)
-    (rest : List Value)
-    (hStk : stkSt.stack = .vBytes preV :: .vBigint svV :: .vBigint satsV
-        :: .vBytes cpV :: rest)
-    (hPre : 0 < preV.size) :
+    (sv8 sats8 vi : ByteArray)
+    (hStk : stkSt.stack = [.vBytes preV, .vBigint svV, .vBigint satsV, .vBytes cpV])
+    (hAlt : stkSt.altstack = [])
+    (hPre : 0 < preV.size)
+    (hAuth : ANF.Eval.authCodePartChecked statefulFullProps1 preV cpV = .ok ())
+    (hSv : Stack.num2binEncode? svV 8 = some sv8)
+    (hSats : Stack.num2binEncode? satsV 8 = some sats8)
+    (hVi : ANF.Eval.encodeVarIntChecked (epiAcc cpV sv8).size = .ok vi) :
     scriptAccepts (runOps statefulFullParsedOps stkSt)
-      = RunarVerification.ANF.Eval.Crypto.checkPreimage preV
+      = RunarVerification.ANF.Eval.Crypto.checkPreimage preV := by
+  have hPushTx : CompSim.PushTxBindingSound Lower.checkPreimageBindingBytes (CompSim.pushTxLowSOps 0x41) := by
+    simpa [CompSim.pushTxFlagByte] using CompSim.pushTxBindingSound_lowS none CompSim.validPushTxFlagByte_default hOracle
+  have hLen0 : stkSt.stack.length = 4 := by simp [hStk]
+  have hSplitEq := CompSim.scriptAccepts_parseScript_emitOpsFast_splitRawPushTx
+    statefulFullOps [] statefulFullPostFlat [] statefulFullPostStruct
+    (CompSim.pushTxLowSOps 0x41) Lower.checkPreimageBindingBytes 4 4
+    splitAtRawBytes_statefulFullOps rfl structureFlatIfs_statefulFullPost
+    hPushTx (by decide +kernel) statefulFullPost_compEmittable (by decide +kernel) statefulFullPost_checkCanon
+    stkSt hLen0 hAlt
+    (fun s1 s2 hPreRun hDecRun => by
+      have hs1 : s1 = stkSt := by
+        simp [runOps] at hPreRun
+        exact hPreRun.symm
+      rw [hs1] at hDecRun
+      have hDec := hPushTx.runSpec preV [.vBigint svV, .vBigint satsV, .vBytes cpV] stkSt hStk
+      rw [hDec] at hDecRun
+      cases hCp : Crypto.checkPreimage preV with
+      | false => simp [hCp] at hDecRun
+      | true =>
+          simp only [hCp, ↓reduceIte, Except.ok.injEq] at hDecRun
+          rw [← hDecRun]
+          exact ⟨hLen0, hAlt⟩)
+  -- Connect `statefulFullParsedOps` to the `parseScript` match in `hSplitEq`.
+  have hParseOk : Script.Parse.parseScript (Script.Emit.emitOpsFast statefulFullOps) =
+      .ok statefulFullParsedOps := by
+    unfold statefulFullParsedOps
+    exact except_ok_of_toOption_isSome _ (by
+      have hEmitEq : Script.Emit.emitOpsFast statefulFullOps =
+          Script.Emit.emitOpsFast (CompSim.pushTxLowSOps 0x41 ++ CompSim.foldPushRollPick statefulFullPostStruct) := by
+        rw [← Script.Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+          ← Script.Emit.EmitFastProof.emitOps_eq_emitOpsFast,
+          CompSim.splitAtRawBytes_eq splitAtRawBytes_statefulFullOps]
+        simp only [List.nil_append]
+        rw [emitOps_append_as, emitOps_append_as]
+        have hRaw : Script.Emit.emitOps [.rawBytes Lower.checkPreimageBindingBytes] =
+            Lower.checkPreimageBindingBytes := by
+          simp [Script.Emit.emitOps, Script.Emit.emitStackOp]
+        rw [hRaw, ← CompSim.emitOps_structureFlatIfs structureFlatIfs_statefulFullPost,
+          ← CompSim.emitOps_foldPushRollPick statefulFullPostStruct, hPushTx.emitEq]
+      have hAllEmit : CompSim.compEmittableOpsExt
+          (CompSim.pushTxLowSOps 0x41 ++ CompSim.foldPushRollPick statefulFullPostStruct) = true := by
+        rw [compEmittableOpsExt_append_as, hPushTx.emittable, statefulFullPost_compEmittable]
+        rfl
+      rw [hEmitEq, CompSim.parseScript_emitOpsFast_of_compEmittableExt _ hAllEmit]
+      rfl)
+  rw [hParseOk] at hSplitEq
+  dsimp only at hSplitEq
+  rw [hSplitEq]
+  simp only [List.nil_append]
+  -- Now run `pushTxLowSOps 0x41 ++ statefulFullPostStruct` on `stkSt`.
+  rw [runOps_append, hPushTx.runSpec preV [.vBigint svV, .vBigint satsV, .vBytes cpV] stkSt hStk]
+  cases hCp : Crypto.checkPreimage preV with
+  | false =>
+      simp [scriptAccepts]
+  | true =>
+      simp only [↓reduceIte]
+      unfold statefulFullPostStruct
+      rw [runOps_append, runOps_append]
+      -- Step 1: R-010 `_codePart` authentication leaves `stkSt` unchanged.
+      have hPickCode : ∀ (sc : ByteArray),
+          runOps (Lower.bringToTop (statefulFullSm0.pushAnon) "_codePart" false).1
+            { stkSt with stack := .vBytes sc :: .vBytes preV :: [.vBigint svV, .vBigint satsV, .vBytes cpV] } =
+            .ok { stkSt with stack := .vBytes cpV :: .vBytes sc :: .vBytes preV :: [.vBigint svV, .vBigint satsV, .vBytes cpV] } := by
+        intro sc
+        have hBring : (Lower.bringToTop (statefulFullSm0.pushAnon) "_codePart" false).1 =
+            [.pickStruct 4] := rfl
+        rw [hBring]
+        simp [runOps, stepNonIf, applyPickStruct, StackState.push]
+      have hAuthRun := CompSim.runOps_emitCodePartAuthenticationStruct
+        statefulFullSm0 statefulFullProps1 preV cpV
+        [.vBigint svV, .vBigint satsV, .vBytes cpV] stkSt hStk hPickCode
+      rw [hAuth] at hAuthRun
+      rw [hAuthRun]; dsimp only
+      -- Step 2: `OP_VERIFY` pops the nonempty preimage.
+      have hVerRun : runOps [.opcode "OP_VERIFY"] stkSt =
+          .ok { stkSt with stack := [.vBigint svV, .vBigint satsV, .vBytes cpV] } := by
+        cases stkSt with | mk st alt out pr pre =>
+        simp only at hStk; subst hStk
+        simp [runOps, stepNonIf, runOpcode, StackState.pop?, asBool?, hPre]
+      rw [hVerRun]; dsimp only
+      -- Step 3: state-output epilogue builds `sats8 ++ vi ++ (cpV ++ 0x6a ++ sv8)`.
+      unfold statefulFullEpilogueOpsStruct
+      let s1 : StackState := { stkSt with stack := [.vBigint svV, .vBigint satsV, .vBytes cpV] }
+      have hSplitEpi :
+          ([.pickStruct 2, .push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT",
+            .swap, .push (.bigint 8), .opcode "OP_NUM2BIN", .opcode "OP_CAT",
+            .opcode "OP_SIZE"]
+           ++ CompSim.varintEncodingOpsStruct
+           ++ [.swap, .opcode "OP_CAT", .swap, .push (.bigint 8), .opcode "OP_NUM2BIN",
+               .swap, .opcode "OP_CAT"]) =
+          [.pickStruct 2, .push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT",
+           .swap, .push (.bigint 8), .opcode "OP_NUM2BIN", .opcode "OP_CAT"]
+          ++ ([.opcode "OP_SIZE"] ++ CompSim.varintEncodingOpsStruct ++ [.swap, .opcode "OP_CAT"])
+          ++ ([.swap] ++ [.push (.bigint 8), .opcode "OP_NUM2BIN", .swap, .opcode "OP_CAT"]) := by
+        simp [List.append_assoc]
+      rw [hSplitEpi, runOps_append, runOps_append]
+      have hHeadEpi :
+          runOps [.pickStruct 2, .push (.bytes (ByteArray.mk #[0x6a])), .opcode "OP_CAT",
+                  .swap, .push (.bigint 8), .opcode "OP_NUM2BIN", .opcode "OP_CAT"] s1 =
+            .ok { s1 with stack := [.vBytes (epiAcc cpV sv8), .vBigint satsV, .vBytes cpV] } := by
+        simp [s1, epiAcc, runOps, stepNonIf, applyPickStruct, applySwap, runOpcode,
+          liftBytesBin, popN, StackState.push, StackState.pop?, asBytes?, asBytesNum?,
+          asNum?, asInt?, hSv]
+      rw [hHeadEpi]; dsimp only
+      have hVarRun := CompSim.runOps_varintPrefixScript (.vBytes (epiAcc cpV sv8)) (epiAcc cpV sv8)
+        [.vBigint satsV, .vBytes cpV]
+        { s1 with stack := [.vBytes (epiAcc cpV sv8), .vBigint satsV, .vBytes cpV] }
+        rfl rfl
+      rw [hVi] at hVarRun
+      rw [hVarRun]; dsimp only
+      rw [runOps_append]
+      have hSwapRun :
+          runOps [.swap] { s1 with stack := [.vBytes (vi ++ epiAcc cpV sv8), .vBigint satsV, .vBytes cpV] } =
+            .ok { s1 with stack := [.vBigint satsV, .vBytes (vi ++ epiAcc cpV sv8), .vBytes cpV] } := by
+        simp [runOps, stepNonIf, applySwap]
+      rw [hSwapRun]; dsimp only
+      have hAmtRun := CompSim.runOps_prependAmount8LE (.vBigint satsV) satsV (vi ++ epiAcc cpV sv8)
+        [.vBytes cpV]
+        { s1 with stack := [.vBigint satsV, .vBytes (vi ++ epiAcc cpV sv8), .vBytes cpV] }
+        rfl rfl
+      rw [hSats] at hAmtRun
+      rw [hAmtRun]
+      have hPosSize : 0 < (sats8 ++ (vi ++ epiAcc cpV sv8)).size := by
+        simp only [epiAcc, ByteArray.size_append]
+        have h1 : (ByteArray.mk #[0x6a]).size = 1 := rfl
+        omega
+      simp only [scriptAccepts, topTruthy, asBool?, decide_eq_true_eq]
+      exact hPosSize
 
 /-! ## Part 6.4 — the parse round-trip (M4) -/
 

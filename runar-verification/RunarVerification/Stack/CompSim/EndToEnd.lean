@@ -1625,5 +1625,162 @@ private def slhDsa128sGuardProg : ANFProgram :=
 
 #guard compSimCFVerifiedB slhDsa128sGuardProg == true
 
+/-! ## Wave 5b: Verbatim `raw_script` Method Verification Gate
+
+Handles single-public-method contracts whose body is a verbatim inline
+`.rawScript rawB _ _` node (such as `asm-raw-script`, which embeds `OP_1` /
+`0x51`). Both sides are verified directly:
+* ANF `evalBindingsP` evaluates `.rawScript rawB _ _` to `.ok (initialAnf.addBinding nm (.vBytes rawB))`
+  (accepted).
+* Stack lowering emits `[.rawBytes rawB]`, peephole preserves it, `emitOpsFast`
+  emits `rawB` verbatim, and `parseScript rawB` parses to `[.push (.bigint k)]`
+  with `k ≠ 0` (accepted under `scriptAccepts`).
+
+Zero `sorry`, zero `native_decide`, zero codegen axioms. -/
+
+/-- Decidable gate for single-public-method `.rawScript` contracts whose raw
+bytes parse to a single truthy integer push (`k ≠ 0`). -/
+def compSimRawScriptVerifiedB (p : ANFProgram) : Bool :=
+  if !(WF.programIsWF p) then false else
+  match p.methods.filter (·.isPublic) with
+  | [m] =>
+      if m.name == "constructor" then false
+      else
+        match m.body with
+        | [⟨_, .rawScript rawB _ _, _⟩] =>
+            let finalOps := Pipeline.peepholeMethodOps [.rawBytes rawB]
+            if !(stackOpsEq finalOps [.rawBytes rawB]) then false
+            else
+              match Script.Parse.parseScript rawB with
+              | .ok [.push (.bigint k)] => decide (k ≠ 0)
+              | _ => false
+        | _ => false
+  | _ => false
+
+/-- **Wave 5b End-to-End Compiler Soundness Theorem for Verbatim `raw_script`.**
+
+For any `ANFProgram` `p` passing `compSimRawScriptVerifiedB p = true`, whenever
+`Pipeline.compileSafe p = .ok bytes`, executing the parsed compiled script via
+`Pipeline.Soundness.runParsedBytes` agrees with `ANF.Eval.evalBindingsP` under
+consensus-faithful `acceptAgrees` on every entry state `(initialAnf, initialStack)`.
+
+Zero `sorry`, zero `native_decide`, zero codegen axioms. -/
+theorem compileSafe_compSim_rawScript_acceptAgrees
+    (p : ANFProgram) (m : ANFMethod) (bytes : ByteArray)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hVer : compSimRawScriptVerifiedB p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hComp : Pipeline.compileSafe p = .ok bytes) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  unfold compSimRawScriptVerifiedB at hVer
+  cases hWF : WF.programIsWF p with
+  | false => simp [hWF] at hVer
+  | true =>
+      simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub] at hVer
+      cases hCtor : (m.name == "constructor") with
+      | true => simp [hCtor] at hVer
+      | false =>
+          have hNameNe : m.name ≠ "constructor" := by
+            intro heq; rw [heq] at hCtor; cases hCtor
+          simp only [hCtor, Bool.false_eq_true, ↓reduceIte] at hVer
+          cases hBody : m.body with
+          | nil => simp [hBody] at hVer
+          | cons b bs =>
+              cases bs with
+              | cons _ _ => simp [hBody] at hVer
+              | nil =>
+                  cases b with | mk nm val src =>
+                  cases val with
+                  | rawScript rawB inA outA =>
+                      simp only [hBody] at hVer
+                      cases hPeepB : stackOpsEq (Pipeline.peepholeMethodOps [.rawBytes rawB]) [.rawBytes rawB] with
+                      | false => simp [hPeepB] at hVer
+                      | true =>
+                          have hPeepEq : Pipeline.peepholeMethodOps [.rawBytes rawB] = [.rawBytes rawB] :=
+                            stackOpsEq_sound_aux _ _ hPeepB
+                          simp only [hPeepB, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hVer
+                          cases hParse : Script.Parse.parseScript rawB with
+                          | error _ => simp [hParse] at hVer
+                          | ok ops =>
+                              simp only [hParse] at hVer
+                              cases ops with
+                              | nil => simp at hVer
+                              | cons op1 restOps =>
+                                  cases restOps with
+                                  | cons _ _ => simp at hVer
+                                  | nil =>
+                                      cases op1 with
+                                      | push pv =>
+                                          cases pv with
+                                          | bigint k =>
+                                              have hkNe : k ≠ 0 := by
+                                                simpa [decide_eq_true_eq] using hVer
+                                              -- 1. Extract emitted bytes from `compileSafe`.
+                                              have hBytesEq : bytes = Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) := by
+                                                unfold Pipeline.compileSafe at hComp
+                                                cases hVal : Pipeline.validateStackProgram (Pipeline.peepholeProgram (Lower.lower p)) with
+                                                | error e => simp [hVal, Bind.bind, Except.bind] at hComp
+                                                | ok u =>
+                                                    simp [hVal, Bind.bind, Except.bind] at hComp
+                                                    exact hComp.symm
+                                              have ⟨hPubShape, _⟩ :=
+                                                Pipeline.Soundness.peepholeProgram_single_public_shape p m hPub hNameNe
+                                              -- 2. Lowering `m` emits `[.rawBytes rawB]`.
+                                              have hLowerOps : (Lower.lowerMethod p.methods p.properties m).ops = [.rawBytes rawB] := by
+                                                rw [Lower.lowerMethod, Lower.shadowRenameMethod_of_noDeserialize p.properties m (by rw [hBody]; simp [Lower.bindingsUseDeserializeState])]
+                                                unfold Lower.lowerMethodCore
+                                                rw [hBody]
+                                                have hNoPre : Lower.bindingsUseCheckPreimage [ANFBinding.mk nm (.rawScript rawB inA outA) src] = false := by
+                                                  simp [Lower.bindingsUseCheckPreimage]
+                                                have hNoAs : Lower.bodyEndsInAssert [ANFBinding.mk nm (.rawScript rawB inA outA) src] = false := rfl
+                                                have hNoIf : Lower.bodyEndsInIf [ANFBinding.mk nm (.rawScript rawB inA outA) src] = false := rfl
+                                                simp only [hNoPre, hNoAs, hNoIf, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
+                                                  Bool.false_and]
+                                                rw [Lower.lowerBindingsP.eq_def]
+                                                dsimp only
+                                                rw [Lower.lowerValueP.eq_def]
+                                                dsimp only
+                                                rw [Lower.lowerBindingsP.eq_def]
+                                                simp
+                                              have hEmitRaw : Emit.emitOpsFast [.rawBytes rawB] = rawB := by
+                                                rw [← Emit.EmitFastProof.emitOps_eq_emitOpsFast]
+                                                simp [Emit.emitOps, Emit.emitStackOp, ByteArray.append_empty]
+                                              have hBytesRaw : bytes = rawB := by
+                                                rw [hBytesEq]
+                                                unfold Emit.emitFast
+                                                rw [hPubShape]
+                                                simp only [Pipeline.Soundness.peepholedLoweredMethod, hLowerOps, hPeepEq, hEmitRaw]
+                                              -- 3. Both sides accept.
+                                              have hAnfAcc : (ANF.Eval.evalBindingsP p.methods initialAnf [ANFBinding.mk nm (.rawScript rawB inA outA) src]).toOption.isSome = true := by
+                                                rw [ANF.Eval.evalBindingsP.eq_def]
+                                                simp [ANF.Eval.evalValueP, Bind.bind, Except.bind,
+                                                  ANF.Eval.evalBindingsP.eq_def, Except.toOption]
+                                              have hStkAcc : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes initialStack) = true := by
+                                                unfold Pipeline.Soundness.runParsedBytes
+                                                rw [hBytesRaw, hParse]
+                                                simp [runOps, Eval.stepNonIf, StackState.push,
+                                                  scriptAccepts, Eval.topTruthy, Eval.asBool?, hkNe]
+                                              unfold acceptAgrees
+                                              rw [hAnfAcc, hStkAcc]
+                                          | _ => simp at hVer
+                                      | _ => simp at hVer
+                  | _ => simp [hBody] at hVer
+
+#audit_axioms compileSafe_compSim_rawScript_acceptAgrees
+
+/-- Wave 5b anti-vacuity guard: `asm-raw-script` (`OP_1` = `0x51`) passes
+`compSimRawScriptVerifiedB`. -/
+private def asmRawScriptGuardProg : ANFProgram :=
+  { contractName := "Anyone"
+    properties := []
+    methods :=
+      [ { name := "constructor", params := [], body := [⟨"t0", .call "super" [], none⟩], isPublic := false }
+      , { name := "unlock", params := [], body := [⟨"t0", .rawScript (ByteArray.mk #[0x51]) 0 1, none⟩], isPublic := true } ] }
+
+#guard compSimRawScriptVerifiedB asmRawScriptGuardProg == true
+#guard (Pipeline.compileSafe asmRawScriptGuardProg).isOk == true
+
 end CompSim
 end RunarVerification.Stack

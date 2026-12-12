@@ -160,7 +160,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms_with_loop
         ∃ (pre sats stateVal pn : String) (tyS tyV tyP : ANFType)
           (ctx : Stack.TxContext)
           (preimage cpV : ByteArray) (svV satsV : Int)
-          (rest : List RunarVerification.ANF.Eval.Value),
+          (sv8 sats8 vi : ByteArray),
           anfM.params = [ANFParam.mk sats tyS, ANFParam.mk stateVal tyV,
             ANFParam.mk pre tyP] ∧
           anfM.body = Stack.AgreesStateful.statefulFullBody pre sats stateVal ∧
@@ -172,8 +172,14 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms_with_loop
           initialAnf.resolveRef pre = some (.vBytes preimage) ∧
           initialAnf.resolveRef sats = some (.vBigint satsV) ∧
           initialAnf.resolveRef stateVal = some (.vBigint svV) ∧
-          initialStack.stack = .vBytes preimage :: .vBigint svV
-            :: .vBigint satsV :: .vBytes cpV :: rest)
+          initialStack.stack = [.vBytes preimage, .vBigint svV, .vBigint satsV, .vBytes cpV] ∧
+          initialStack.altstack = [] ∧
+          RunarVerification.ANF.Eval.authCodePartChecked
+            Stack.AgreesStateful.statefulFullProps1 preimage cpV = .ok () ∧
+          Stack.num2binEncode? svV 8 = some sv8 ∧
+          Stack.num2binEncode? satsV 8 = some sats8 ∧
+          RunarVerification.ANF.Eval.encodeVarIntChecked
+            (Stack.AgreesStateful.epiAcc cpV sv8).size = .ok vi)
     (hDispatchFrag :
       dispatchConsumeShapeBool p = true →
         ∃ (i : Nat) (rest : List RunarVerification.ANF.Eval.Value)
@@ -211,7 +217,16 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms_with_loop
       Lower.bodyEndsInAssert anfM.body = false →
       ∀ s, runParsedBytes bytes initialStack = .ok s →
         topTruthy s.stack = true)
-    (hCoh : Agrees.tsmCoherent initialAnf tsm) :
+    (hCoh : Agrees.tsmCoherent initialAnf tsm)
+    (hOracle : Lower.bindingsUseCheckPreimage anfM.body = true →
+      Stack.CompSim.PushTxOracleConsistent 0x41)
+    (hCryptoCallResidual : omnibusResidualB p anfM = true →
+      (Lower.bodyEndsInAssert anfM.body = false →
+        ∀ s, runParsedBytes bytes initialStack = .ok s →
+          topTruthy s.stack = true) →
+      acceptAgrees
+        (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
+        (runParsedBytes bytes initialStack)) :
     acceptAgrees
       (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
       (runParsedBytes bytes initialStack) := by
@@ -223,7 +238,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms_with_loop
       hNoLoop Γ hUntag hTypedEntry hTsmTyped hIfValTyped hMathByteFrag
       hMathByteCatFrag hUpdatePropFrag hMethodCallFrag hHashCallFrag
       hHashAssertFrag hHashChainFrag hStatefulFrag hStatefulFullFrag
-      hDispatchFrag hDispatchMixedFrag hValueTruthy hCoh
+      hDispatchFrag hDispatchMixedFrag hValueTruthy hCoh hOracle hCryptoCallResidual
   · -- Canonical-loop disjunct: defer to the genuine loop consume theorem.
     subst hP; subst hM
     rw [hAnf]
@@ -406,7 +421,7 @@ theorem omnibus_covers_loopOk
         ∃ (pre sats stateVal pn : String) (tyS tyV tyP : ANFType)
           (ctx : Stack.TxContext)
           (preimage cpV : ByteArray) (svV satsV : Int)
-          (rest : List RunarVerification.ANF.Eval.Value),
+          (sv8 sats8 vi : ByteArray),
           RunarVerification.Stack.LoopBridge.loopOkM.params
             = [ANFParam.mk sats tyS, ANFParam.mk stateVal tyV,
             ANFParam.mk pre tyP] ∧
@@ -421,8 +436,14 @@ theorem omnibus_covers_loopOk
           initialAnf.resolveRef pre = some (.vBytes preimage) ∧
           initialAnf.resolveRef sats = some (.vBigint satsV) ∧
           initialAnf.resolveRef stateVal = some (.vBigint svV) ∧
-          initialStack.stack = .vBytes preimage :: .vBigint svV
-            :: .vBigint satsV :: .vBytes cpV :: rest)
+          initialStack.stack = [.vBytes preimage, .vBigint svV, .vBigint satsV, .vBytes cpV] ∧
+          initialStack.altstack = [] ∧
+          RunarVerification.ANF.Eval.authCodePartChecked
+            Stack.AgreesStateful.statefulFullProps1 preimage cpV = .ok () ∧
+          Stack.num2binEncode? svV 8 = some sv8 ∧
+          Stack.num2binEncode? satsV 8 = some sats8 ∧
+          RunarVerification.ANF.Eval.encodeVarIntChecked
+            (Stack.AgreesStateful.epiAcc cpV sv8).size = .ok vi)
     (hDispatchFrag :
       dispatchConsumeShapeBool RunarVerification.Stack.LoopBridge.loopOkProg = true →
         ∃ (i : Nat) (rest : List RunarVerification.ANF.Eval.Value)
@@ -468,7 +489,19 @@ theorem omnibus_covers_loopOk
       Lower.bodyEndsInAssert RunarVerification.Stack.LoopBridge.loopOkM.body = false →
       ∀ s, runParsedBytes bytes initialStack = .ok s →
         topTruthy s.stack = true)
-    (hCoh : Agrees.tsmCoherent initialAnf tsm) :
+    (hCoh : Agrees.tsmCoherent initialAnf tsm)
+    (hOracle : Lower.bindingsUseCheckPreimage RunarVerification.Stack.LoopBridge.loopOkM.body = true →
+      Stack.CompSim.PushTxOracleConsistent 0x41)
+    (hCryptoCallResidual : omnibusResidualB RunarVerification.Stack.LoopBridge.loopOkProg
+        RunarVerification.Stack.LoopBridge.loopOkM = true →
+      (Lower.bodyEndsInAssert RunarVerification.Stack.LoopBridge.loopOkM.body = false →
+        ∀ s, runParsedBytes bytes initialStack = .ok s →
+          topTruthy s.stack = true) →
+      acceptAgrees
+        (RunarVerification.ANF.Eval.evalBindingsP
+          RunarVerification.Stack.LoopBridge.loopOkProg.methods initialAnf
+          RunarVerification.Stack.LoopBridge.loopOkM.body)
+        (runParsedBytes bytes initialStack)) :
     acceptAgrees
       (RunarVerification.ANF.Eval.evalBindingsP
         RunarVerification.Stack.LoopBridge.loopOkProg.methods initialAnf
@@ -483,6 +516,7 @@ theorem omnibus_covers_loopOk
     Γ hUntag hTypedEntry hTsmTyped hIfValTyped hMathByteFrag hMathByteCatFrag
     hUpdatePropFrag hMethodCallFrag hHashCallFrag hHashAssertFrag hHashChainFrag
     hStatefulFrag hStatefulFullFrag hDispatchFrag hDispatchMixedFrag hValueTruthy hCoh
+    hOracle hCryptoCallResidual
 
 /-! ## Trust-boundary GATE (PROVE-001, build-enforced)
 

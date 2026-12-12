@@ -184,16 +184,18 @@ theorem omnibus_instantiation_arith :
     (fun _ => vacuous (by native_decide))                                -- hMathByteCatFrag
     (vacuous (by native_decide))                                         -- hUpdatePropFrag
     (vacuous (by native_decide))                                         -- hMethodCallFrag
-    (fun _ => vacuous (by native_decide))                                -- hHashCallFrag
-    (fun _ => vacuous (by native_decide))                                -- hHashAssertFrag
-    (fun _ => vacuous (by native_decide))                                -- hHashChainFrag
-    (fun _ => vacuous (by native_decide))                                -- hStatefulFrag
-    (fun _ => vacuous (by native_decide))                                -- hStatefulFullFrag
-    (vacuous (by native_decide))                                         -- hDispatchFrag
-    (vacuous (by native_decide))                                         -- hDispatchMixedFrag
+    (fun _ => vacuous (by decide))                                       -- hHashCallFrag
+    (fun _ => vacuous (by decide))                                       -- hHashAssertFrag
+    (fun _ => vacuous (by decide))                                       -- hHashChainFrag
+    (fun _ => vacuous (by decide))                                       -- hStatefulFrag
+    (fun _ => vacuous (by decide))                                       -- hStatefulFullFrag
+    (vacuous (by decide))                                                -- hDispatchFrag
+    (vacuous (by decide))                                                -- hDispatchMixedFrag
     (fun _ _ => Stack.Eval.truthy_of_scriptAccepts (by native_decide))   -- hValueTruthy (LIVE)
     (EntryModel.tsmCoherent_mkEntry [] omniArithParams [] omniArithWitness
       (by decide))                                                       -- hCoh
+    (vacuous (by simp [omniArithMethod, Lower.bindingsUseCheckPreimage])) -- hOracle
+    (vacuous (by native_decide))                                         -- hCryptoCallResidual
 
 /-! ## Fixture B — update_prop family (`Counter.inc`, the wave-63 smoke shape)
 
@@ -290,15 +292,17 @@ theorem omnibus_instantiation_updateProp :
     (fun _ => vacuous (by native_decide))                                -- hMathByteCatFrag
     omniCounter_updatePropFrag                                           -- hUpdatePropFrag (LIVE)
     (vacuous (by native_decide))                                         -- hMethodCallFrag
-    (fun _ => vacuous (by native_decide))                                -- hHashCallFrag
-    (fun _ => vacuous (by native_decide))                                -- hHashAssertFrag
-    (fun _ => vacuous (by native_decide))                                -- hHashChainFrag
-    (fun _ => vacuous (by native_decide))                                -- hStatefulFrag
-    (fun _ => vacuous (by native_decide))                                -- hStatefulFullFrag
-    (vacuous (by native_decide))                                         -- hDispatchFrag
-    (vacuous (by native_decide))                                         -- hDispatchMixedFrag
+    (fun _ => vacuous (by decide))                                       -- hHashCallFrag
+    (fun _ => vacuous (by decide))                                       -- hHashAssertFrag
+    (fun _ => vacuous (by decide))                                       -- hHashChainFrag
+    (fun _ => vacuous (by decide))                                       -- hStatefulFrag
+    (fun _ => vacuous (by decide))                                       -- hStatefulFullFrag
+    (vacuous (by decide))                                                -- hDispatchFrag
+    (vacuous (by decide))                                                -- hDispatchMixedFrag
     (fun _ _ => Stack.Eval.truthy_of_scriptAccepts (by native_decide))   -- hValueTruthy (LIVE)
     omniCounter_coh                                                      -- hCoh
+    (vacuous (by simp [omniCounterMethod, Agrees.updatePropConsumeBody, Lower.bindingsUseCheckPreimage])) -- hOracle
+    (vacuous (by native_decide))                                         -- hCryptoCallResidual
 
 /-! ## Fixture C — crypto_call hash-then-assert family (production hash-lock)
 
@@ -365,13 +369,15 @@ theorem omnibus_instantiation_hashLock :
       .byteString, .byteString, none, none, none,
       omniHashLockArgB, omniHashLockExpB, [],
       rfl, rfl, Or.inl rfl, by decide, rfl, rfl, rfl, by decide⟩)        -- hHashAssertFrag (LIVE)
-    (fun _ => vacuous (by native_decide))                                -- hHashChainFrag
-    (fun _ => vacuous (by native_decide))                                -- hStatefulFrag
-    (fun _ => vacuous (by native_decide))                                -- hStatefulFullFrag
-    (vacuous (by native_decide))                                         -- hDispatchFrag
-    (vacuous (by native_decide))                                         -- hDispatchMixedFrag
-    (fun _ => vacuousAssert (by native_decide))                          -- hValueTruthy
+    (fun _ => vacuous (by decide))                                       -- hHashChainFrag
+    (fun _ => vacuous (by decide))                                       -- hStatefulFrag
+    (fun _ => vacuous (by decide))                                       -- hStatefulFullFrag
+    (vacuous (by decide))                                                -- hDispatchFrag
+    (vacuous (by decide))                                                -- hDispatchMixedFrag
+    (fun _ => vacuousAssert (by decide))                                 -- hValueTruthy
     omniHashLock_coh                                                     -- hCoh
+    (vacuous (by simp [AgreesHashCall.hashAssertSmokeMethod, AgreesHashCall.hashAssertBody, Lower.bindingsUseCheckPreimage])) -- hOracle
+    (vacuous (by native_decide))                                         -- hCryptoCallResidual
 
 /-! ## Fixture D — stateful family (gated prologue, `AgreesStateful.smokeMethod`)
 
@@ -408,7 +414,8 @@ theorem omniStateful_coh :
   subst hs; rfl
 
 /-- **Omnibus instantiation — stateful family (gated prologue).** -/
-theorem omnibus_instantiation_stateful :
+theorem omnibus_instantiation_stateful
+    (hOracle : Stack.CompSim.PushTxOracleConsistent 0x41) :
     Stack.Eval.acceptAgrees
       (RunarVerification.ANF.Eval.evalBindingsP omniStatefulProg.methods omniStatefulAnf
         AgreesStateful.smokeMethod.body)
@@ -448,6 +455,8 @@ theorem omnibus_instantiation_stateful :
     (vacuous (by native_decide))                                         -- hDispatchMixedFrag
     (fun _ => vacuousAssert (by native_decide))                          -- hValueTruthy
     omniStateful_coh                                                     -- hCoh
+    (fun _ => hOracle)                                                   -- hOracle (LIVE)
+    (vacuous (by native_decide))                                         -- hCryptoCallResidual
 
 /-! ## Fixture D' — WIDENED stateful family (prologue + state-output epilogue)
 
@@ -467,17 +476,22 @@ def omniSfProg : ANFProgram :=
     properties := AgreesStateful.smokeFullProps,
     methods := [AgreesStateful.smokeFullMethod] }
 
+def omniSfCp : ByteArray :=
+  ByteArray.mk #[0x61, 0xab, 0xaa, 0xbb, 0xcc]
+
+def omniSfCtx : Stack.TxContext :=
+  { Stack.TxContext.sampleCtx with
+    scriptCode := ByteArray.mk #[0xaa, 0xbb, 0xcc, 0x6a, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] }
+
 def omniSfPreimage : ByteArray :=
-  Stack.TxContext.buildPreimage Stack.TxContext.sampleCtx
+  Stack.TxContext.buildPreimage omniSfCtx
 
 def omniSfAnf : State :=
   { params := [("sats", .vBigint 1000), ("stateVal", .vBigint 7),
                ("pre", .vBytes omniSfPreimage)] }
 
-def omniSfCp : ByteArray := ByteArray.mk #[0xAA, 0xBB, 0xCC]
-
--- BUG-100: no spender-witness signature; the deployed stack carries the
--- preimage, state value, satoshis, and code part (no witness).
+-- BUG-100 / Wave 5b: no spender-witness signature; the deployed stack carries the
+-- preimage, state value, satoshis, and `_codePart` authenticated against `omniSfCtx`.
 def omniSfStk : StackState :=
   { stack := [.vBytes omniSfPreimage, .vBigint 7, .vBigint 1000,
               .vBytes omniSfCp] }
@@ -494,8 +508,9 @@ theorem omniSf_coh : Agrees.tsmCoherent omniSfAnf omniSfTsm := by
   simp only [omniSfTsm, List.mem_cons, List.not_mem_nil, or_false] at hs
   rcases hs with h | h | h <;> subst h <;> rfl
 
-/-- **Omnibus instantiation — WIDENED stateful family (statefulFull).** -/
-theorem omnibus_instantiation_statefulFull :
+/-- **Omnibus instantiation — WIDENED stateful family (statefulFull, zero axioms).** -/
+theorem omnibus_instantiation_statefulFull
+    (hOracle : Stack.CompSim.PushTxOracleConsistent 0x41) :
     Stack.Eval.acceptAgrees
       (RunarVerification.ANF.Eval.evalBindingsP omniSfProg.methods omniSfAnf
         AgreesStateful.smokeFullMethod.body)
@@ -529,14 +544,40 @@ theorem omnibus_instantiation_statefulFull :
     (fun _ => vacuous (by native_decide))                                -- hHashChainFrag
     (fun _ => vacuous (by native_decide))                                -- hStatefulFrag
     (fun _ _ => ⟨"pre", "sats", "stateVal", "count", .bigint, .bigint,
-      .byteString, Stack.TxContext.sampleCtx, omniSfPreimage, omniSfCp,
-      7, 1000, [],
+      .byteString, omniSfCtx, omniSfPreimage, omniSfCp,
+      7, 1000,
+      ByteArray.mk #[0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+      ByteArray.mk #[0xe8, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+      ByteArray.mk #[0x0e],
       rfl, rfl, rfl, by native_decide,
-      Stack.ValidTxContext.sampleCtx_valid, rfl, rfl, rfl, rfl, rfl⟩)     -- hStatefulFullFrag (LIVE)
+      by unfold Stack.ValidTxContext; decide,
+      rfl, rfl, rfl, rfl, rfl, rfl,
+      by
+        have h : (RunarVerification.ANF.Eval.authCodePartChecked
+            Stack.AgreesStateful.statefulFullProps1 omniSfPreimage omniSfCp).toOption = some () := by
+          native_decide
+        cases hc : RunarVerification.ANF.Eval.authCodePartChecked
+            Stack.AgreesStateful.statefulFullProps1 omniSfPreimage omniSfCp with
+        | ok u => cases u; rfl
+        | error e => rw [hc] at h; simp [Except.toOption] at h,
+      by native_decide, by native_decide,
+      by
+        have h : (RunarVerification.ANF.Eval.encodeVarIntChecked
+            (Stack.AgreesStateful.epiAcc omniSfCp
+              (ByteArray.mk #[0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])).size).toOption
+            = some (ByteArray.mk #[0x0e]) := by
+          native_decide
+        cases hc : RunarVerification.ANF.Eval.encodeVarIntChecked
+            (Stack.AgreesStateful.epiAcc omniSfCp
+              (ByteArray.mk #[0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])).size with
+        | ok x => rw [hc] at h; simp [Except.toOption] at h; rw [h]
+        | error e => rw [hc] at h; simp [Except.toOption] at h⟩)          -- hStatefulFullFrag (LIVE)
     (vacuous (by native_decide))                                         -- hDispatchFrag
     (vacuous (by native_decide))                                         -- hDispatchMixedFrag
     (vacuousAssert (by native_decide))                                   -- hValueTruthy (EXEMPT path)
     omniSf_coh                                                           -- hCoh
+    (fun _ => hOracle)                                                   -- hOracle (LIVE)
+    (vacuous (by native_decide))                                         -- hCryptoCallResidual
 
 /-! ## Fixture E — mixed dispatch family (`MX`, selector 0 / passthrough arm)
 
@@ -634,6 +675,8 @@ theorem omnibus_instantiation_dispatchMixed :
       (vacuous (by native_decide))⟩)                                     -- hash-lock arm (vacuous)
     (fun _ _ => Stack.Eval.truthy_of_scriptAccepts (by native_decide))   -- hValueTruthy (LIVE)
     omniMx_coh                                                           -- hCoh
+    (vacuous (by simp [omniMxMa, Lower.bindingsUseCheckPreimage]))        -- hOracle
+    (vacuous (by native_decide))                                         -- hCryptoCallResidual
 
 /-! ## Fixture E' — mixed dispatch family (`MX`, selector 1 / HASH-LOCK arm)
 
@@ -696,8 +739,10 @@ theorem omnibus_instantiation_dispatchMixed_hashLock :
         .byteString, none, none, none, omniMxArgB, omniMxExpB, [],
         rfl, rfl, Or.inl rfl, by decide, rfl, rfl, rfl,
         by decide⟩)⟩)                                                    -- hash-lock arm (LIVE)
-    (fun _ => vacuousAssert (by native_decide))                          -- hValueTruthy
+    (fun _ => vacuousAssert (by decide))                                 -- hValueTruthy
     (by intro s hs; simp at hs)                                          -- hCoh (empty tsm)
+    (vacuous (by simp [omniMxUnlock, AgreesHashCall.hashAssertBody, Lower.bindingsUseCheckPreimage])) -- hOracle
+    (vacuous (by native_decide))                                         -- hCryptoCallResidual
 
 /-! ## Fixture F — REAL conformance fixture `basic-p2pkh` (crypto_call fallback)
 
@@ -765,17 +810,74 @@ theorem omniP2pkh_coh : Agrees.tsmCoherent omniP2pkhAnf omniP2pkhTsm := by
   simp only [omniP2pkhTsm, List.mem_cons, List.not_mem_nil, or_false] at hs
   rcases hs with h | h <;> subst h <;> rfl
 
-/-- **Omnibus instantiation — the REAL `basic-p2pkh` conformance golden.** -/
+/-- Deployed P2PKH contract: `pubKeyHash` bound to `omniP2pkhPhB` (the constructor
+argument spliced at deployment time, matching `omniP2pkhAnf.props`). -/
+def omniP2pkhDeployedProg : ANFProgram :=
+  { omniP2pkhProg with
+    properties := [ANFProperty.mk "pubKeyHash" .addr true (some (.bytes omniP2pkhPhB))] }
+
+def omniP2pkhDeployedBytes : ByteArray :=
+  Emit.emitFast (peepholeProgram (Lower.lower omniP2pkhDeployedProg))
+
+/-- Zero-axiom CompSim proof of the deployed `basic-p2pkh` contract. -/
+private theorem omniP2pkhDeployed_compSim_acceptAgrees :
+    Stack.Eval.acceptAgrees
+      (RunarVerification.ANF.Eval.evalBindingsP omniP2pkhDeployedProg.methods omniP2pkhAnf
+        omniP2pkhUnlock.body)
+      (runParsedBytes omniP2pkhDeployedBytes omniP2pkhStk) := by
+  refine Stack.CompSim.compileSafe_compSim_cf_acceptAgrees
+    omniP2pkhDeployedProg omniP2pkhUnlock
+    [("sig", .tBytes), ("pubKey", .tBytes)] omniP2pkhDeployedBytes
+    omniP2pkhAnf omniP2pkhStk
+    (by native_decide) rfl rfl
+    (EntryDischarge.compileSafe_of_producesBool _ _ (by native_decide))
+    ?hInv rfl ?hT ?hProps ?hParams
+  · refine ⟨rfl, ?_⟩
+    intro i nm hGet
+    rcases i with _ | _ | i
+    · simp only [omniP2pkhUnlock, List.map, List.reverse_cons, List.reverse_nil,
+        List.nil_append, List.cons_append, List.getElem?_cons_zero, Option.some.injEq] at hGet
+      subst hGet; rfl
+    · simp only [omniP2pkhUnlock, List.map, List.reverse_cons, List.reverse_nil,
+        List.nil_append, List.cons_append, List.getElem?_cons_succ, List.getElem?_cons_zero,
+        Option.some.injEq] at hGet
+      subst hGet; rfl
+    · simp [omniP2pkhUnlock] at hGet
+  · intro nm t hLk
+    by_cases h1 : nm = "sig"
+    · subst h1
+      have ht : .tBytes = t := by simpa [Stack.CompSim.lookupType] using hLk
+      subst ht; exact ⟨.vBytes omniP2pkhSigB, rfl, trivial⟩
+    · by_cases h2 : nm = "pubKey"
+      · subst h2
+        have ht : .tBytes = t := by simpa [Stack.CompSim.lookupType] using hLk
+        subst ht; exact ⟨.vBytes omniP2pkhPkB, rfl, trivial⟩
+      · have hb1 : ("sig" == nm) = false := beq_eq_false_iff_ne.mpr (Ne.symm h1)
+        have hb2 : ("pubKey" == nm) = false := beq_eq_false_iff_ne.mpr (Ne.symm h2)
+        simp [Stack.CompSim.lookupType, hb1, hb2] at hLk
+  · intro nm prop hFind
+    by_cases h1 : nm = "pubKeyHash"
+    · subst h1
+      have hp : ANFProperty.mk "pubKeyHash" .addr true (some (.bytes omniP2pkhPhB)) = prop := by
+        simpa [omniP2pkhDeployedProg] using hFind
+      subst hp
+      exact ⟨.vBytes omniP2pkhPhB, rfl, rfl⟩
+    · simp [omniP2pkhDeployedProg, Ne.symm h1] at hFind
+  · intro nm hMem
+    simp only [omniP2pkhUnlock, List.map, List.mem_cons, List.not_mem_nil, or_false] at hMem
+    rcases hMem with rfl | rfl <;> exact ⟨rfl, rfl⟩
+
+/-- **Omnibus instantiation — the REAL deployed `basic-p2pkh` conformance golden (zero compiler axioms).** -/
 theorem omnibus_instantiation_p2pkh :
     Stack.Eval.acceptAgrees
-      (RunarVerification.ANF.Eval.evalBindingsP omniP2pkhProg.methods omniP2pkhAnf
+      (RunarVerification.ANF.Eval.evalBindingsP omniP2pkhDeployedProg.methods omniP2pkhAnf
         omniP2pkhUnlock.body)
-      (runParsedBytes omniP2pkhBytes omniP2pkhStk) :=
+      (runParsedBytes omniP2pkhDeployedBytes omniP2pkhStk) :=
   compileSafe_observational_correct_modulo_codegen_axioms
-    omniP2pkhProg
+    omniP2pkhDeployedProg
     (by native_decide)                                                   -- hWF
-    omniP2pkhUnlock omniP2pkhBytes
-    (by unfold omniP2pkhProg; simp)                                      -- hMem
+    omniP2pkhUnlock omniP2pkhDeployedBytes
+    (by unfold omniP2pkhDeployedProg omniP2pkhProg; simp)                -- hMem
     rfl                                                                  -- hPublic
     (EntryDischarge.compileSafe_of_producesBool _ _ (by native_decide))  -- hSafe
     omniP2pkhAnf omniP2pkhStk
@@ -788,18 +890,20 @@ theorem omnibus_instantiation_p2pkh :
     (vacuousArith (by native_decide))                                    -- hTsmTyped
     (by intro bn cond thn els src h; simp [omniP2pkhUnlock] at h)        -- hIfValTyped
     (vacuous (by native_decide))                                         -- hMathByteFrag
-    (fun _ => vacuous (by native_decide))                                -- hMathByteCatFrag
-    (vacuous (by native_decide))                                         -- hUpdatePropFrag
-    (vacuous (by native_decide))                                         -- hMethodCallFrag
-    (fun _ => vacuous (by native_decide))                                -- hHashCallFrag
-    (fun _ => vacuous (by native_decide))                                -- hHashAssertFrag
-    (fun _ => vacuous (by native_decide))                                -- hHashChainFrag
-    (fun _ => vacuous (by native_decide))                                -- hStatefulFrag
-    (fun _ => vacuous (by native_decide))                                -- hStatefulFullFrag
-    (vacuous (by native_decide))                                         -- hDispatchFrag
-    (vacuous (by native_decide))                                         -- hDispatchMixedFrag
-    (fun _ => vacuousAssert (by native_decide))                          -- hValueTruthy
+    (fun _ => vacuous (by decide))                                       -- hMathByteCatFrag
+    (vacuous (by decide))                                                -- hUpdatePropFrag
+    (vacuous (by decide))                                                -- hMethodCallFrag
+    (fun _ => vacuous (by decide))                                       -- hHashCallFrag
+    (fun _ => vacuous (by decide))                                       -- hHashAssertFrag
+    (fun _ => vacuous (by decide))                                       -- hHashChainFrag
+    (fun _ => vacuous (by decide))                                       -- hStatefulFrag
+    (fun _ => vacuous (by decide))                                       -- hStatefulFullFrag
+    (vacuous (by decide))                                                -- hDispatchFrag
+    (vacuous (by decide))                                                -- hDispatchMixedFrag
+    (fun _ => vacuousAssert (by decide))                                 -- hValueTruthy
     omniP2pkh_coh                                                        -- hCoh
+    (vacuous (by simp [omniP2pkhUnlock, Lower.bindingsUseCheckPreimage])) -- hOracle
+    (fun _ _ => omniP2pkhDeployed_compSim_acceptAgrees)                  -- hCryptoCallResidual (CompSim!)
 
 /-! ## Fixture H — math_byte-WIDENED 2-arg `cat` family (`AgreesCat.smokeMethod`)
 
@@ -872,6 +976,8 @@ theorem omnibus_instantiation_cat :
     (vacuous (by native_decide))                                         -- hDispatchMixedFrag
     (fun _ _ => Stack.Eval.truthy_of_scriptAccepts (by native_decide))   -- hValueTruthy (LIVE)
     omniCat_coh                                                          -- hCoh
+    (vacuous (by simp [AgreesCat.smokeMethod, Lower.bindingsUseCheckPreimage])) -- hOracle
+    (vacuous (by native_decide))                                         -- hCryptoCallResidual
 
 /-! ## Trust-footprint evidence (build-time, human-readable) -/
 

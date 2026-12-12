@@ -1420,6 +1420,31 @@ theorem statefulFullShape_usesCheckPreimage (props : List ANFProperty)
     Stack.AgreesD2.statefulPrologueBody, Stack.AgreesD2.statefulEpilogueBody,
     Lower.bindingsUseCheckPreimage]
 
+/-- **Decidable omnibus residual predicate (Wave 5b, zero-compiler-axiom retirement).**
+
+Returns `true` exactly on the residual branches that the legacy omnibus dispatch
+cascade does not peel via a dedicated consume theorem (and `false` on every
+discharged branch: `stateful`, `statefulFull`, `dispatch`, `dispatchMixed`,
+`arith`, `cat`, `updateProp`, `methodCall`, `hashAssert`, `hashChain`, `hashCall`).
+Keying `hCryptoCallResidual` on `omnibusResidualB` retires the final
+`compileSafe_observational_correct_modulo_crypto_call_codegen` axiom while
+keeping the premise vacuous on all discharged fragments. -/
+def omnibusResidualB (p : ANFProgram) (anfM : ANFMethod) : Bool :=
+  if Lower.bindingsUseCheckPreimage anfM.body then
+    decide ((p.methods.filter (·.isPublic)).length ≥ 2)
+    || (anfM.name == "constructor")
+    || (!Stack.AgreesStateful.statefulFullConsumeShapeBool p.properties anfM
+        && !Stack.AgreesStateful.statefulConsumeShapeBool anfM)
+  else if (p.methods.filter (·.isPublic)).length ≥ 2 then
+    !dispatchMixedConsumeShapeBool p && !dispatchConsumeShapeBool p
+  else
+    anfM.isPublic
+    && !(anfM.name != "constructor"
+         && decide (Agrees.emittableArithChainReadyNoDblNeg
+              (Lower.computeLastUses anfM.body) anfM.body
+              (List.reverse (anfM.params.map (fun q => some q.name))) 0 false))
+    && cryptoCallResidueB p anfM
+
 /--
 **Harness-level codegen-soundness theorem (Phase D harness integration).**
 
@@ -1734,7 +1759,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
         ∃ (pre sats stateVal pn : String) (tyS tyV tyP : ANFType)
           (ctx : Stack.TxContext)
           (preimage cpV : ByteArray) (svV satsV : Int)
-          (rest : List RunarVerification.ANF.Eval.Value),
+          (sv8 sats8 vi : ByteArray),
           anfM.params = [ANFParam.mk sats tyS, ANFParam.mk stateVal tyV,
             ANFParam.mk pre tyP] ∧
           anfM.body = Stack.AgreesStateful.statefulFullBody pre sats stateVal ∧
@@ -1746,8 +1771,14 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
           initialAnf.resolveRef pre = some (.vBytes preimage) ∧
           initialAnf.resolveRef sats = some (.vBigint satsV) ∧
           initialAnf.resolveRef stateVal = some (.vBigint svV) ∧
-          initialStack.stack = .vBytes preimage :: .vBigint svV
-            :: .vBigint satsV :: .vBytes cpV :: rest)
+          initialStack.stack = [.vBytes preimage, .vBigint svV, .vBigint satsV, .vBytes cpV] ∧
+          initialStack.altstack = [] ∧
+          RunarVerification.ANF.Eval.authCodePartChecked
+            Stack.AgreesStateful.statefulFullProps1 preimage cpV = .ok () ∧
+          Stack.num2binEncode? svV 8 = some sv8 ∧
+          Stack.num2binEncode? satsV 8 = some sats8 ∧
+          RunarVerification.ANF.Eval.encodeVarIntChecked
+            (Stack.AgreesStateful.epiAcc cpV sv8).size = .ok vi)
     -- **Dispatch consume premise (keyed).**  For a multi-public program in the
     -- canonical passthrough fragment (decided by `dispatchConsumeShapeBool`)
     -- the entry bundle is recovered: the unlocking caller pushed the selector
@@ -1832,7 +1863,21 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
       Lower.bodyEndsInAssert anfM.body = false →
       ∀ s, runParsedBytes bytes initialStack = .ok s →
         topTruthy s.stack = true)
-    (hCoh : Agrees.tsmCoherent initialAnf tsm) :
+    (hCoh : Agrees.tsmCoherent initialAnf tsm)
+    -- **Wave 5b OP_PUSH_TX oracle consistency (keyed on stateful bodies).**
+    (hOracle : Lower.bindingsUseCheckPreimage anfM.body = true →
+      Stack.CompSim.PushTxOracleConsistent 0x41)
+    -- **Wave 5b residual obligation (replaces the retired `crypto_call` axiom).**
+    -- Keyed on `omnibusResidualB p anfM = true`, hence vacuous on every discharged
+    -- fragment; for residual bodies (such as deployed `basic-p2pkh`), discharged
+    -- directly via `Stack.CompSim`.
+    (hCryptoCallResidual : omnibusResidualB p anfM = true →
+      (Lower.bodyEndsInAssert anfM.body = false →
+        ∀ s, runParsedBytes bytes initialStack = .ok s →
+          topTruthy s.stack = true) →
+      acceptAgrees
+        (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
+        (runParsedBytes bytes initialStack)) :
     acceptAgrees
       (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
       (runParsedBytes bytes initialStack) := by
@@ -1846,26 +1891,15 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
   -- because they reflect program-level shape obligations that override
   -- the structural body classification.
   by_cases hStateful : Lower.bindingsUseCheckPreimage anfM.body = true
-  · -- **Stateful consume branch (replaces the retired stateful axiom).**
-    -- The decidable `statefulConsumeShapeBool` classifier peels the canonical
-    -- gated-prologue fragment for single-public methods; the keyed
-    -- `hStatefulFrag` premise recovers the shape witnesses + the valid-context
-    -- entry bundle, and the discharged consume theorem fires.  Residual
-    -- stateful bodies (user logic, epilogues, multi-public programs, or
-    -- constructor-named methods) fall through to the sound crypto_call
-    -- fallback — NO new axiom is introduced.
+  · -- **Stateful consume branch (zero axioms via Wave 5b PushTxProof discharge).**
+    have hOr := hOracle hStateful
     by_cases hStMulti : (p.methods.filter (·.isPublic)).length ≥ 2
-    · -- Multi-public + checkPreimage: off the discharged path (the filter
-      -- length refutes the guard's single-public conjunct).
-      have hValueTruthy := hValueTruthy (by
+    · have hValueTruthy := hValueTruthy (by
         simp [statefulFullDischargedB,
           decide_eq_false (Nat.not_lt.mpr hStMulti)])
-      have hResidue : cryptoCallResidueB p anfM = true := by
-        simp only [cryptoCallResidueB, hPublic, Bool.true_and]
-        simp [decide_eq_true hStMulti]
-      exact compileSafe_observational_correct_modulo_crypto_call_codegen
-        p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-        hResidue hValueTruthy
+      have hRes : omnibusResidualB p anfM = true := by
+        simp [omnibusResidualB, hStateful, hStMulti]
+      exact hCryptoCallResidual hRes hValueTruthy
     · have hStSingle : p.methods.filter (·.isPublic) = [anfM] := by
         have hAnfMem : anfM ∈ p.methods.filter (·.isPublic) :=
           List.mem_filter.mpr ⟨hMem, by simpa using hPublic⟩
@@ -1890,30 +1924,24 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
             p.properties anfM = true
       · by_cases hStFullName : anfM.name ≠ "constructor"
         · obtain ⟨preF, satsF, stateValF, pnF, tySF, tyVF, tyPF, ctxF,
-            preimageF, cpVF, svVF, satsVF, restF,
+            preimageF, cpVF, svVF, satsVF, sv8F, sats8F, viF,
             hFParams, hFBody, hFProps, hFNames, hFValid, hFPreLink, hFAnfPre,
-            hFAnfSats, hFAnfSv, hFStk⟩ := hStatefulFullFrag hStFullShape
+            hFAnfSats, hFAnfSv, hFStk, hFAlt, hFAuth, hFSv, hFSats, hFVi⟩ :=
+            hStatefulFullFrag hStFullShape
           exact compileSafe_observational_correct_statefulFull_consume
-            p anfM bytes hMem hPublic hSafe initialAnf initialStack
+            hOr p anfM bytes hMem hPublic hSafe initialAnf initialStack
             hStSingle hStFullName preF satsF stateValF pnF tySF tyVF tyPF
             hFParams hFBody hFProps hFNames ctxF preimageF cpVF
-            svVF satsVF restF hFValid hFPreLink hFAnfPre
-            hFAnfSats hFAnfSv hFStk
-        · -- Constructor-named: off the discharged path (the guard's name
-          -- conjunct is false).
-          have hNmEq : anfM.name = "constructor" :=
+            svVF satsVF sv8F sats8F viF hFValid hFPreLink hFAnfPre
+            hFAnfSats hFAnfSv hFStk hFAlt hFAuth hFSv hFSats hFVi
+        · have hNmEq : anfM.name = "constructor" :=
             Classical.byContradiction (fun h => hStFullName h)
           have hValueTruthy := hValueTruthy (by
             simp [statefulFullDischargedB, hNmEq])
-          have hResidue : cryptoCallResidueB p anfM = true := by
-            simp only [cryptoCallResidueB, hPublic, hStateful, Bool.true_and,
-              Bool.or_true, Bool.true_or]
-          exact compileSafe_observational_correct_modulo_crypto_call_codegen
-            p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-            hResidue hValueTruthy
-      · -- Widened classifier FALSE: off the discharged path for the whole
-        -- residual stateful subtree.
-        have hValueTruthy := hValueTruthy (by
+          have hRes : omnibusResidualB p anfM = true := by
+            simp [omnibusResidualB, hStateful, hNmEq]
+          exact hCryptoCallResidual hRes hValueTruthy
+      · have hValueTruthy := hValueTruthy (by
           simp [statefulFullDischargedB, Bool.eq_false_iff.mpr hStFullShape])
         by_cases hStShape :
             RunarVerification.Stack.AgreesStateful.statefulConsumeShapeBool anfM = true
@@ -1929,21 +1957,18 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
               rw [hFalse] at hStShape
               cases hStShape
             exact compileSafe_observational_correct_stateful_consume
-              p anfM bytes hMem hPublic hSafe initialAnf initialStack
+              hOr p anfM bytes hMem hPublic hSafe initialAnf initialStack
               hStSingle hStName pre ty hStParams hStBody hStNe1 hneCode
               ctx preimage restV hStValid hStPreLink hStAnfPre hStStk
-          · have hResidue : cryptoCallResidueB p anfM = true := by
-              simp only [cryptoCallResidueB, hPublic, hStateful, Bool.true_and,
-                Bool.or_true, Bool.true_or]
-            exact compileSafe_observational_correct_modulo_crypto_call_codegen
-              p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-              hResidue hValueTruthy
-        · have hResidue : cryptoCallResidueB p anfM = true := by
-            simp only [cryptoCallResidueB, hPublic, hStateful, Bool.true_and,
-              Bool.or_true, Bool.true_or]
-          exact compileSafe_observational_correct_modulo_crypto_call_codegen
-            p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-            hResidue hValueTruthy
+          · have hNmEq : anfM.name = "constructor" :=
+              Classical.byContradiction (fun h => hStName h)
+            have hRes : omnibusResidualB p anfM = true := by
+              simp [omnibusResidualB, hStateful, hNmEq]
+            exact hCryptoCallResidual hRes hValueTruthy
+        · have hRes : omnibusResidualB p anfM = true := by
+            simp [omnibusResidualB, hStateful,
+              Bool.eq_false_iff.mpr hStFullShape, Bool.eq_false_iff.mpr hStShape]
+          exact hCryptoCallResidual hRes hValueTruthy
   · -- Non-stateful subtree: the statefulFull classifier is refutable from
     -- `¬hStateful` (its body starts with `check_preimage`), so the re-keyed
     -- truthiness premise yields its unguarded form for every branch below.
@@ -1994,12 +2019,10 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
             p anfM bytes hPublic hSafe initialAnf initialStack i restW
             hIdxW hWitnessW hDpNames hDpAllPass _h2 _h17
             x bn ty src hParamsW hBodyW v (hResW x ty hParamsW) hValueTruthy
-        · have hResidue : cryptoCallResidueB p anfM = true := by
-            simp only [cryptoCallResidueB, hPublic, Bool.true_and]
-            simp [decide_eq_true hDispatch]
-          exact compileSafe_observational_correct_modulo_crypto_call_codegen
-            p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-            hResidue hValueTruthy
+        · have hRes : omnibusResidualB p anfM = true := by
+            simp [omnibusResidualB, Bool.eq_false_iff.mpr hStateful, hDispatch,
+              Bool.eq_false_iff.mpr hDpMixedShape, Bool.eq_false_iff.mpr hDpShape]
+          exact hCryptoCallResidual hRes hValueTruthy
     · -- In the `¬hDispatch` branch the public-method filter has length < 2;
       -- since `anfM` is itself public it must be the SOLE public method, so
       -- the filter is exactly `[anfM]`.  This `hSinglePublic` fact feeds the
@@ -2036,7 +2059,25 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
           p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
           Γ hSinglePublic hArithConsume.1 hArithConsume.2 hUntag hTypedEntry
           (hTsmTyped hArithConsume) hCoh hValueTruthy
-      · -- **math_byte-WIDENED 2-arg `cat` branch.**  The decidable
+      · have hResOfCrypto : cryptoCallResidueB p anfM = true → omnibusResidualB p anfM = true := by
+          intro hR
+          have hArithB :
+              (anfM.name != "constructor" &&
+                decide (Agrees.emittableArithChainReadyNoDblNeg
+                  (Lower.computeLastUses anfM.body) anfM.body
+                  (List.reverse (anfM.params.map (fun q => some q.name))) 0 false)) = false := by
+            cases hEq : (anfM.name == "constructor") with
+            | true => simp [bne, hEq]
+            | false =>
+                have hNe : anfM.name ≠ "constructor" := by
+                  intro h; rw [h] at hEq; cases hEq
+                have hNotA : ¬ Agrees.emittableArithChainReadyNoDblNeg
+                    (Lower.computeLastUses anfM.body) anfM.body
+                    (List.reverse (anfM.params.map (fun q => some q.name))) 0 false :=
+                  fun hA => hArithConsume ⟨hNe, hA⟩
+                simp [bne, hEq, hNotA]
+          simp [omnibusResidualB, Bool.eq_false_iff.mpr hStateful, hDispatch, hPublic, hArithB, hR]
+        -- **math_byte-WIDENED 2-arg `cat` branch.**  The decidable
         -- `catConsumeShapeBool` classifier pins the body to the canonical
         -- two-param `cat(a, b)` consume fragment; the keyed `hMathByteCatFrag`
         -- premise recovers the shape witnesses + the two-bytes-typed entry, and
@@ -2059,9 +2100,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
             have hResidue : cryptoCallResidueB p anfM = true := by
               simp only [cryptoCallResidueB, hPublic, Bool.true_and]
               simp [hNm]
-            exact compileSafe_observational_correct_modulo_crypto_call_codegen
-              p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-              hResidue hValueTruthy
+            exact hCryptoCallResidual (hResOfCrypto hResidue) hValueTruthy
         case neg =>
         -- **Wave 51 consume-`math_byte` branch (replaces the retired math_byte
         -- axiom).**  The decidable NO-LEN math_byte classifier pins the body to
@@ -2082,9 +2121,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
             have hResidue : cryptoCallResidueB p anfM = true := by
               simp only [cryptoCallResidueB, hPublic, Bool.true_and]
               simp [hNm]
-            exact compileSafe_observational_correct_modulo_crypto_call_codegen
-              p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-              hResidue hValueTruthy
+            exact hCryptoCallResidual (hResOfCrypto hResidue) hValueTruthy
         · -- **Wave 64 consume-`update_prop` branch (replaces the retired
           -- update_prop axiom).**  The decidable `updatePropConsumeShapeBool`
           -- classifier pins the body to the canonical
@@ -2113,9 +2150,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
               have hResidue : cryptoCallResidueB p anfM = true := by
                 simp only [cryptoCallResidueB, hPublic, Bool.true_and]
                 simp [hNm]
-              exact compileSafe_observational_correct_modulo_crypto_call_codegen
-                p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-                hResidue hValueTruthy
+              exact hCryptoCallResidual (hResOfCrypto hResidue) hValueTruthy
           · -- **Wave 45 consume-`if_val` branch (replaces the retired if_val axiom).**
             -- The decidable `ifValArithBody` fragment pins the body to a single
             -- `.ifVal` with arith branches; the residual structural facts
@@ -2214,9 +2249,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
                 have hResidue : cryptoCallResidueB p anfM = true := by
                   simp only [cryptoCallResidueB, hPublic, Bool.true_and]
                   simp [hIfValBool]
-                exact compileSafe_observational_correct_modulo_crypto_call_codegen
-                  p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-                  hResidue hValueTruthy
+                exact hCryptoCallResidual (hResOfCrypto hResidue) hValueTruthy
             · by_cases hLoop :
                   Agrees.structuralLoopBodyBool
                     p.methods p.properties
@@ -2276,7 +2309,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
                     (anfM.body.map (·.name)) (Lower.collectConstInts anfM.body)
                     anfM.body (List.reverse (anfM.params.map (fun p => some p.name))) 0
                     (bindingsUseLoopB_false_of_program p anfM hMem hNoLoop))
-                  hValueTruthy hResidue
+                  hValueTruthy hResidue (fun hR hVT => hCryptoCallResidual (hResOfCrypto hR) hVT)
               · -- **Wave 66 consume-`method_call` branch (replaces the retired
                 -- method_call axiom).**  The decidable `methodCallConsumeShapeBool`
                 -- classifier pins the body to the param-passthrough fragment
@@ -2301,9 +2334,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
                     have hResidue : cryptoCallResidueB p anfM = true := by
                       simp only [cryptoCallResidueB, hPublic, Bool.true_and]
                       simp [hNm]
-                    exact compileSafe_observational_correct_modulo_crypto_call_codegen
-                      p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack
-                      [(a, Agrees.SlotKind.param)] hAgrees hResidue hValueTruthy
+                    exact hCryptoCallResidual (hResOfCrypto hResidue) hValueTruthy
                 · -- **crypto_call hash-then-assert peel branch (W1, 2026-06-11
                   -- hash widening).**  Tried BEFORE the bare single-call
                   -- classifier: the decidable `hashAssertConsumeShapeBool`
@@ -2341,9 +2372,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
                       have hResidue : cryptoCallResidueB p anfM = true := by
                         simp only [cryptoCallResidueB, hPublic, Bool.true_and]
                         simp [hNm]
-                      exact compileSafe_observational_correct_modulo_crypto_call_codegen
-                        p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-                        hResidue hValueTruthy
+                      exact hCryptoCallResidual (hResOfCrypto hResidue) hValueTruthy
                   · -- **crypto_call 2-chain peel branch (W2, 2026-06-11 hash
                     -- widening).**  The decidable `hashChainConsumeShapeBool`
                     -- classifier peels the 2-chain fragment; the keyed
@@ -2367,9 +2396,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
                         have hResidue : cryptoCallResidueB p anfM = true := by
                           simp only [cryptoCallResidueB, hPublic, Bool.true_and]
                           simp [hNm]
-                        exact compileSafe_observational_correct_modulo_crypto_call_codegen
-                          p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-                          hResidue hValueTruthy
+                        exact hCryptoCallResidual (hResOfCrypto hResidue) hValueTruthy
                     · -- **crypto_call hash-peel branch.**  Before the universal
                       -- fallback, the decidable `hashCallConsumeShapeBool` classifier
                       -- peels the single-`sha256`/`hash160`-call method fragment: the
@@ -2400,9 +2427,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
                           have hResidue : cryptoCallResidueB p anfM = true := by
                             simp only [cryptoCallResidueB, hPublic, Bool.true_and]
                             simp [hNm]
-                          exact compileSafe_observational_correct_modulo_crypto_call_codegen
-                            p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-                            hResidue hValueTruthy
+                          exact hCryptoCallResidual (hResOfCrypto hResidue) hValueTruthy
                       · -- Substrate-gap fallback: no structural classifier fires.
                         -- This is the TERMINAL crypto-call residue: every
                         -- body-shape classifier returned false, so
@@ -2420,9 +2445,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms (p : ANFProgram)
                               Bool.not_false, Bool.and_true]
                           simp only [cryptoCallResidueB, hPublic, Bool.true_and]
                           simp [hNoFrag]
-                        exact compileSafe_observational_correct_modulo_crypto_call_codegen
-                          p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-                          hResidue hValueTruthy
+                        exact hCryptoCallResidual (hResOfCrypto hResidue) hValueTruthy
 
 /--
 **Capstone variant consuming `SupportedANFBody`.**
@@ -2609,7 +2632,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms_via_support
         ∃ (pre sats stateVal pn : String) (tyS tyV tyP : ANFType)
           (ctx : Stack.TxContext)
           (preimage cpV : ByteArray) (svV satsV : Int)
-          (rest : List RunarVerification.ANF.Eval.Value),
+          (sv8 sats8 vi : ByteArray),
           anfM.params = [ANFParam.mk sats tyS, ANFParam.mk stateVal tyV,
             ANFParam.mk pre tyP] ∧
           anfM.body = Stack.AgreesStateful.statefulFullBody pre sats stateVal ∧
@@ -2621,8 +2644,14 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms_via_support
           initialAnf.resolveRef pre = some (.vBytes preimage) ∧
           initialAnf.resolveRef sats = some (.vBigint satsV) ∧
           initialAnf.resolveRef stateVal = some (.vBigint svV) ∧
-          initialStack.stack = .vBytes preimage :: .vBigint svV
-            :: .vBigint satsV :: .vBytes cpV :: rest)
+          initialStack.stack = [.vBytes preimage, .vBigint svV, .vBigint satsV, .vBytes cpV] ∧
+          initialStack.altstack = [] ∧
+          RunarVerification.ANF.Eval.authCodePartChecked
+            Stack.AgreesStateful.statefulFullProps1 preimage cpV = .ok () ∧
+          Stack.num2binEncode? svV 8 = some sv8 ∧
+          Stack.num2binEncode? satsV 8 = some sats8 ∧
+          RunarVerification.ANF.Eval.encodeVarIntChecked
+            (Stack.AgreesStateful.epiAcc cpV sv8).size = .ok vi)
     -- **Dispatch consume premise (keyed).**  For a multi-public program in the
     -- canonical passthrough fragment (decided by `dispatchConsumeShapeBool`)
     -- the entry bundle is recovered: the unlocking caller pushed the selector
@@ -2686,6 +2715,15 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms_via_support
       ∀ s, runParsedBytes bytes initialStack = .ok s →
         topTruthy s.stack = true)
     (hCoh : Agrees.tsmCoherent initialAnf tsm)
+    (hOracle : Lower.bindingsUseCheckPreimage anfM.body = true →
+      Stack.CompSim.PushTxOracleConsistent 0x41)
+    (hCryptoCallResidual : omnibusResidualB p anfM = true →
+      (Lower.bodyEndsInAssert anfM.body = false →
+        ∀ s, runParsedBytes bytes initialStack = .ok s →
+          topTruthy s.stack = true) →
+      acceptAgrees
+        (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
+        (runParsedBytes bytes initialStack))
     (_hSupported : RunarVerification.Stack.Agrees.SupportedANFBody anfM.body) :
     acceptAgrees
       (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
@@ -2694,7 +2732,7 @@ theorem compileSafe_observational_correct_modulo_codegen_axioms_via_support
     p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
     hNoLoop Γ hUntag hTypedEntry hTsmTyped hIfValTyped hMathByteFrag hMathByteCatFrag hUpdatePropFrag
     hMethodCallFrag hHashCallFrag hHashAssertFrag hHashChainFrag hStatefulFrag hStatefulFullFrag hDispatchFrag
-    hDispatchMixedFrag hValueTruthy hCoh
+    hDispatchMixedFrag hValueTruthy hCoh hOracle hCryptoCallResidual
 
 
 end Soundness

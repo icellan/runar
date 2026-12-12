@@ -1285,6 +1285,7 @@ harness, and for the smoke by the witness
 `StatefulBridge.exists_checkSig_witness_under_validTxContext` provides)
 equates the two. -/
 theorem compileSafe_observational_correct_stateful_consume
+    (hOracle : Stack.CompSim.PushTxOracleConsistent 0x41)
     (p : ANFProgram) (anfM : ANFMethod) (bytes : ByteArray)
     (_hMem : anfM ∈ p.methods) (hPublic : anfM.isPublic = true)
     (hSafe : compileSafe p = .ok bytes)
@@ -1304,10 +1305,8 @@ theorem compileSafe_observational_correct_stateful_consume
     acceptAgrees
       (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
       (runParsedBytes bytes initialStack) := by
-  -- BUG-100: no spender-witness signature. The ANF success bit is the
-  -- preimage verdict, and the deployed script's acceptance is that SAME
-  -- verdict via `runOps_statefulPrologueOps_scriptAccepts` (the opaque
-  -- OP_PUSH_TX binding shim) — the two agree by construction.
+  -- BUG-100 / Wave 5b: no spender-witness signature; the 422-byte low-S
+  -- OP_PUSH_TX binding blob is verified directly under `hOracle`.
   have hANF : (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf
       anfM.body).toOption.isSome
       = RunarVerification.ANF.Eval.Crypto.checkPreimage preimage := by
@@ -1338,7 +1337,7 @@ theorem compileSafe_observational_correct_stateful_consume
   have hStack : scriptAccepts (runOps AgreesStateful.statefulPrologueParsedOps initialStack)
       = RunarVerification.ANF.Eval.Crypto.checkPreimage preimage :=
     AgreesStateful.runOps_statefulPrologueOps_scriptAccepts
-      initialStack preimage rest hStk hPreSize
+      hOracle initialStack preimage rest hStk hPreSize
   show (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf
       anfM.body).toOption.isSome
       ↔ scriptAccepts (runParsedBytes bytes initialStack) = true
@@ -1370,7 +1369,8 @@ private def stSmokeStk : StackState :=
 /-- SMOKE — `compileSafe` accepts the canonical stateful contract and the
 consume theorem fires on the sample-context entry. The binding is enforced by
 the deployed blob (no witness on the stack). -/
-theorem smoke_stateful_consume_fires :
+theorem smoke_stateful_consume_fires
+    (hOracle : Stack.CompSim.PushTxOracleConsistent 0x41) :
     ∃ bytes, compileSafe stSmokeProg = .ok bytes ∧
       acceptAgrees
         (RunarVerification.ANF.Eval.evalBindingsP stSmokeProg.methods stSmokeAnf
@@ -1383,7 +1383,7 @@ theorem smoke_stateful_consume_fires :
     | error e => rw [hc] at h; simp [Except.toOption] at h
   refine ⟨bytes, hSafe, ?_⟩
   exact compileSafe_observational_correct_stateful_consume
-    stSmokeProg AgreesStateful.smokeMethod bytes
+    hOracle stSmokeProg AgreesStateful.smokeMethod bytes
     (by simp [stSmokeProg]) rfl hSafe stSmokeAnf stSmokeStk rfl (by decide)
     "pre" .byteString rfl rfl (by decide) (by decide)
     Stack.TxContext.sampleCtx stSmokePreimage []
@@ -1480,6 +1480,7 @@ serialized next-state output bytes on top (truthy); the ANF run appends
 the SAME `Output.state` record (`AgreesD2.statefulEpilogue_outputs_agree`
 pins the byte-identity of the appended record). -/
 theorem compileSafe_observational_correct_statefulFull_consume
+    (hOracle : Stack.CompSim.PushTxOracleConsistent 0x41)
     (p : ANFProgram) (anfM : ANFMethod) (bytes : ByteArray)
     (_hMem : anfM ∈ p.methods) (hPublic : anfM.isPublic = true)
     (hSafe : compileSafe p = .ok bytes)
@@ -1495,20 +1496,21 @@ theorem compileSafe_observational_correct_statefulFull_consume
     (hNames : AgreesStateful.statefulFullNamesOk pre sats stateVal = true)
     (ctx : TxContext) (preimage cpV : ByteArray)
     (svV satsV : Int)
-    (rest : List RunarVerification.ANF.Eval.Value)
+    (sv8 sats8 vi : ByteArray)
     (_hValid : ValidTxContext ctx)
     (hPreLink : preimage = TxContext.buildPreimage ctx)
     (hAnfPre : initialAnf.resolveRef pre = some (.vBytes preimage))
     (hAnfSats : initialAnf.resolveRef sats = some (.vBigint satsV))
     (hAnfSv : initialAnf.resolveRef stateVal = some (.vBigint svV))
-    (hStk : initialStack.stack = .vBytes preimage :: .vBigint svV
-        :: .vBigint satsV :: .vBytes cpV :: rest) :
+    (hStk : initialStack.stack = [.vBytes preimage, .vBigint svV, .vBigint satsV, .vBytes cpV])
+    (hAlt : initialStack.altstack = [])
+    (hAuth : RunarVerification.ANF.Eval.authCodePartChecked AgreesStateful.statefulFullProps1 preimage cpV = .ok ())
+    (hSv : Stack.num2binEncode? svV 8 = some sv8)
+    (hSats : Stack.num2binEncode? satsV 8 = some sats8)
+    (hVi : RunarVerification.ANF.Eval.encodeVarIntChecked (AgreesStateful.epiAcc cpV sv8).size = .ok vi) :
     acceptAgrees
       (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
       (runParsedBytes bytes initialStack) := by
-  -- BUG-100: no spender-witness signature and no serialization readiness
-  -- hypotheses — the deployed script's acceptance is the preimage verdict via
-  -- the opaque `runOps_statefulFullParsedOps_scriptAccepts` shim.
   obtain ⟨hPE, hPC, _hPv1, _hPso, _hPO, hPcp,
     hSE, hSC, hS2, _hSso, _hSO, hSCp, hSA,
     hVE, hVC, hV2, _hVso, _hVO, hVCp, hVA,
@@ -1546,7 +1548,8 @@ theorem compileSafe_observational_correct_statefulFull_consume
       (runOps AgreesStateful.statefulFullParsedOps initialStack)
       = RunarVerification.ANF.Eval.Crypto.checkPreimage preimage :=
     AgreesStateful.runOps_statefulFullParsedOps_scriptAccepts
-      initialStack preimage cpV svV satsV rest hStk hPreSize
+      hOracle initialStack preimage cpV svV satsV sv8 sats8 vi
+      hStk hAlt hPreSize hAuth hSv hSats hVi
   show (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf
       anfM.body).toOption.isSome
       ↔ scriptAccepts (runParsedBytes bytes initialStack) = true
@@ -1556,31 +1559,43 @@ theorem compileSafe_observational_correct_statefulFull_consume
 
 The canonical widened stateful contract `SF` (one mutable bigint prop,
 public `verify(sats, stateVal, pre)` with the composed body), fired
-end-to-end: `compileSafe` accepts it, and on the sample BIP-143 context
-the ANF eval and the deployed-bytes run AGREE on the acceptance bit. -/
+end-to-end: `compileSafe` accepts it, and on a valid BIP-143 context whose
+`scriptCode` authentically pins `_codePart` (`OP_NOP OP_CODESEPARATOR ++ codeBody ++ OP_RETURN ++ state8`),
+the ANF eval and the deployed-bytes run AGREE on the acceptance bit with zero axioms. -/
 
 private def stfSmokeProg : ANFProgram :=
   { contractName := "SF",
     properties := AgreesStateful.smokeFullProps,
     methods := [AgreesStateful.smokeFullMethod] }
 
+private def stfSmokeCp : ByteArray :=
+  ByteArray.mk #[0x61, 0xab, 0xaa, 0xbb, 0xcc]
+
+private def stfSmokeCtx : Stack.TxContext :=
+  { Stack.TxContext.sampleCtx with
+    scriptCode := ByteArray.mk #[0xaa, 0xbb, 0xcc, 0x6a, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] }
+
 private def stfSmokePreimage : ByteArray :=
-  Stack.TxContext.buildPreimage Stack.TxContext.sampleCtx
+  Stack.TxContext.buildPreimage stfSmokeCtx
 
 private def stfSmokeAnf : State :=
   { params := [("sats", .vBigint 1000), ("stateVal", .vBigint 7),
                ("pre", .vBytes stfSmokePreimage)] }
 
-private def stfSmokeCp : ByteArray := ByteArray.mk #[0xAA, 0xBB, 0xCC]
-
 private def stfSmokeStk : StackState :=
   { stack := [.vBytes stfSmokePreimage, .vBigint 7, .vBigint 1000,
               .vBytes stfSmokeCp] }
 
+private theorem except_ok_of_toOption_eq {ε α : Type} (e : Except ε α) (a : α)
+    (h : e.toOption = some a) : e = .ok a := by
+  cases e with
+  | ok x => simp [Except.toOption] at h; rw [h]
+  | error _ => simp [Except.toOption] at h
+
 /-- SMOKE — `compileSafe` accepts the widened stateful contract and the
-consume theorem fires on the sample-context entry (BUG-100: no witness on the
-deployed stack). -/
-theorem smoke_statefulFull_consume_fires :
+zero-axiom consume theorem fires on a valid `_codePart`-authenticated entry. -/
+theorem smoke_statefulFull_consume_fires
+    (hOracle : Stack.CompSim.PushTxOracleConsistent 0x41) :
     ∃ bytes, compileSafe stfSmokeProg = .ok bytes ∧
       acceptAgrees
         (RunarVerification.ANF.Eval.evalBindingsP stfSmokeProg.methods stfSmokeAnf
@@ -1593,13 +1608,19 @@ theorem smoke_statefulFull_consume_fires :
     | error e => rw [hc] at h; simp [Except.toOption] at h
   refine ⟨bytes, hSafe, ?_⟩
   exact compileSafe_observational_correct_statefulFull_consume
-    stfSmokeProg AgreesStateful.smokeFullMethod bytes
+    hOracle stfSmokeProg AgreesStateful.smokeFullMethod bytes
     (by simp [stfSmokeProg]) rfl hSafe stfSmokeAnf stfSmokeStk rfl (by decide)
     "pre" "sats" "stateVal" "count" .bigint .bigint .byteString rfl rfl
     rfl (by native_decide)
-    Stack.TxContext.sampleCtx stfSmokePreimage stfSmokeCp
-    7 1000 []
-    RunarVerification.Stack.ValidTxContext.sampleCtx_valid rfl rfl rfl rfl rfl
+    stfSmokeCtx stfSmokePreimage stfSmokeCp
+    7 1000
+    (ByteArray.mk #[0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+    (ByteArray.mk #[0xe8, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+    (ByteArray.mk #[0x0e])
+    (by unfold ValidTxContext; decide) rfl rfl rfl rfl rfl rfl
+    (except_ok_of_toOption_eq _ () (by native_decide))
+    (by native_decide) (by native_decide)
+    (except_ok_of_toOption_eq _ _ (by native_decide))
 
 /-! ## Dispatch sub-omnibus retirement — the multi-public passthrough consume
 

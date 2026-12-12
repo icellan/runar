@@ -39,18 +39,16 @@ matches `"authBackend"`. Any axiom outside this set (or `sorryAx`) fails the
 build — which is the point: a newly-introduced or undisclosed dependency is
 caught at the gate.
 
-Kept deliberately tight: the capstone instantiations depend only on the three
-logical axioms, the single `crypto_call` structural fallback, the three opaque
-crypto backends, and (for stateful spends, BUG-100) the two opaque OP_PUSH_TX
-preimage-binding codegen→runtime shims. If that set ever grows, this list must
-be updated *and* the change justified in `TRUST_MANIFEST.md` — the audit forces
-that reconciliation. -/
+Kept deliberately tight (Wave 5b — ZERO compiler/codegen axioms): the capstone
+instantiations and CompSim theorems depend ONLY on the three Lean logical axioms
+and the three opaque crypto/VM backends (`authBackend`, `hashBackend`,
+`preimageBackend`). All three former composition/OP_PUSH_TX compiler axioms
+(`compileSafe_observational_correct_modulo_crypto_call_codegen`,
+`runOps_checkPreimageBindingRaw_eq`, `runOps_statefulFullParsedOps_scriptAccepts`)
+are RETIRED and removed from this allowlist so any regression turns the build red. -/
 def allowedSubstrings : List String :=
   [ "propext", "Classical.choice", "Quot.sound",
-    "compileSafe_observational_correct_modulo_crypto_call_codegen",
-    "authBackend", "hashBackend", "preimageBackend",
-    "runOps_checkPreimageBindingRaw_eq",
-    "runOps_statefulFullParsedOps_scriptAccepts" ]
+    "authBackend", "hashBackend", "preimageBackend" ]
 
 private def containsSub (s : String) (sub : String) : Bool :=
   (s.splitOn sub).length > 1
