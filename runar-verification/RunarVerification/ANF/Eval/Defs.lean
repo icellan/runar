@@ -690,7 +690,70 @@ def verifyRabinSig (msg sig padding pubKey : ByteArray) : Bool :=
   let lhs  := (sigI * sigI + padI) % pubI
   decide (lhs = RunarVerification.Stack.decodeMinimalLE
                   (sha256 msg ++ ByteArray.mk #[0x00]) % pubI)
-axiom verifyWOTS              : ByteArray → ByteArray → ByteArray → Bool
+/-! ### Legacy WOTS+ verifier (`verifyWOTS`, `w = 16`, `n = 32`, `len = 67`)
+
+Concrete `def` over the shared `Crypto.sha256` backend and `Stack.decodeMinimalLE`,
+retiring the former bare `axiom verifyWOTS` (Wave 4c). For well-formed inputs
+(`pk.size = 64`, `sig.size = 2144`, `(sha256 msg).size = 32`), `WotsProof.verifyWOTS_eq_spec`
+proves exact equality with `RunarVerification.Crypto.Spec.verifyWOTS`. -/
+
+/-- One WOTS+ tweakable hash step `SHA256(pubSeed ‖ [chainIdx, j] ‖ x)`. -/
+def wotsChainStep (pubSeed : ByteArray) (chainIdx j : Nat) (x : ByteArray) : ByteArray :=
+  sha256 (pubSeed ++ ByteArray.mk #[chainIdx.toUInt8, j.toUInt8] ++ x)
+
+/-- 15-step WOTS+ chain loop matching `Stack.Wots.wOneChainSteps`.
+When `0 ≤ d < 16`, executes `15 - d` hash steps starting at step `d`. -/
+def wotsRunChainSteps (pubSeed : ByteArray) (chainIdx : Nat) :
+    Nat → Int → ByteArray → ByteArray
+  | j, d, x =>
+      if j ≥ 15 then x
+      else if d ≠ 0 then wotsRunChainSteps pubSeed chainIdx (j + 1) (d - 1) x
+      else wotsRunChainSteps pubSeed chainIdx (j + 1) 0 (wotsChainStep pubSeed chainIdx j x)
+termination_by j _ _ => 15 - j
+
+/-- Unsigned-byte to high/low nibble decomposition matching `Stack.Wots.wByteToNibbles`. -/
+def wotsByteNibbles (b : ByteArray) : Int × Int :=
+  let n := RunarVerification.Stack.decodeMinimalLE (b ++ ByteArray.mk #[0x00])
+  (n / 16, n % 16)
+
+/-- Process one WOTS+ chain on `(sigRest, csum, endptAcc)` with digit `d`. -/
+def wotsOneChainState (pubSeed : ByteArray) (chainIdx : Nat)
+    (sigRest : ByteArray) (csum : Int) (endptAcc : ByteArray) (d : Int) :
+    ByteArray × Int × ByteArray :=
+  let sigElem := sigRest.extract 0 32
+  let sigNext := sigRest.extract 32 sigRest.size
+  let ep := wotsRunChainSteps pubSeed chainIdx 0 d sigElem
+  (sigNext, csum + (15 - d), endptAcc ++ ep)
+
+/-- Process message bytes `byteIdx .. 31` (2 chains per byte), matching
+`Stack.Wots.wAllMessageBytes`. -/
+def wotsMsgBytesGo (pubSeed : ByteArray) :
+    Nat → ByteArray → Int → ByteArray → ByteArray → ByteArray × Int × ByteArray
+  | byteIdx, sigRest, csum, endptAcc, hashRem =>
+      if byteIdx ≥ 32 then (sigRest, csum, endptAcc)
+      else
+        let (b, hashNext) :=
+          if byteIdx < 31 then (hashRem.extract 0 1, hashRem.extract 1 hashRem.size)
+          else (hashRem, ByteArray.empty)
+        let (hi, lo) := wotsByteNibbles b
+        let (sig1, csum1, endpt1) := wotsOneChainState pubSeed (byteIdx * 2) sigRest csum endptAcc hi
+        let (sig2, csum2, endpt2) := wotsOneChainState pubSeed (byteIdx * 2 + 1) sig1 csum1 endpt1 lo
+        wotsMsgBytesGo pubSeed (byteIdx + 1) sig2 csum2 endpt2 hashNext
+termination_by byteIdx _ _ _ _ => 32 - byteIdx
+
+/-- Concrete legacy WOTS+ verifier (`w = 16`, `n = 32`, `len = 67`) over `Crypto.sha256`. -/
+def verifyWOTS (msg sig pk : ByteArray) : Bool :=
+  let pubSeed := pk.extract 0 32
+  let pkRoot  := pk.extract 32 pk.size
+  let msgHash := sha256 msg
+  let (sig1, totalCsum, endpt1) := wotsMsgBytesGo pubSeed 0 sig 0 ByteArray.empty msgHash
+  let d66 := totalCsum % 16
+  let d65 := (totalCsum / 16) % 16
+  let d64 := (totalCsum / 256) % 16
+  let (sig2, _, endpt2) := wotsOneChainState pubSeed 64 sig1 0 endpt1 d64
+  let (sig3, _, endpt3) := wotsOneChainState pubSeed 65 sig2 0 endpt2 d65
+  let (_, _, endpt4)    := wotsOneChainState pubSeed 66 sig3 0 endpt3 d66
+  decide ((sha256 endpt4).toList = pkRoot.toList)
 
 /-- RFC 8391 WOTS+ (WOTSP-SHA2_256, n = 32, w = 16, len = 67) with XMSS L-tree.
 Concrete `def` delegating to `RunarVerification.Crypto.WotsPlusSpec.verifyWOTSPlus`
@@ -2015,6 +2078,20 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
           match v.asBytes? with
           | some p => return some (.vBigint (Crypto.ecPointY p))
           | none => return none
+      | _ => return none
+  | "verifyWOTS" =>
+      -- Legacy WOTS+ (w = 16, n = 32, len = 67), routed through the concrete
+      -- `Crypto.verifyWOTS` over `Crypto.sha256`, with R-135 exact-length checks
+      -- matching `Stack.Wots.wotsBodyOps` (`pk.size ≥ 32`, `sig.size = 2144`,
+      -- `(sha256 msg).size ≥ 31`). Introduces zero axioms.
+      match args with
+      | [mv, sv, pv] =>
+          match mv.asBytes?, sv.asBytes?, pv.asBytes? with
+          | some m, some s, some p =>
+              if p.size ≥ 32 ∧ s.size = 2144 ∧ (Crypto.sha256 m).size ≥ 31 then
+                return some (.vBool (Crypto.verifyWOTS m s p))
+              else .error .assertFailed
+          | _, _, _ => return none
       | _ => return none
   | "verifyWOTSPlus" =>
       -- RFC 8391 WOTS+ (WOTSP-SHA2_256 + XMSS L-tree), routed through the

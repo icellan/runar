@@ -1,5 +1,5 @@
 import RunarVerification.Stack.CompSim.StatefulHelpers
-import RunarVerification.Stack.CompSim.BabyBearProof
+import RunarVerification.Stack.CompSim.CryptoDispatch
 import RunarVerification.Stack.CompSim.MerkleMultisig
 
 /-!
@@ -212,64 +212,66 @@ theorem sim_sArgsGeneral {props : List ANFProperty} {cp : ByteArray}
                         rest.length + (va :: pushedVals).length := by simp; omega
                     rw [hAdd]; exact hInvOut
 
-/-! ## 2. Stateful BabyBear Checker & Soundness -/
+/-! ## 2. Stateful Crypto Builtin Checker & Soundness (`CryptoDispatch`) -/
 
-/-- Decidable checker for all 12 BabyBear builtins in stateful methods. -/
-def checkStatefulBabyBear (idx : Nat) (lu : List (String × Nat))
+/-- Decidable checker for all registered crypto builtins (`CryptoDispatch`,
+covering BabyBear, legacy WOTS+, and subsequent crypto waves) in stateful methods. -/
+def checkStatefulCrypto (idx : Nat) (lu : List (String × Nat))
     (outerProt : List String) (st : SCheckState) (bn func : String) (args : List String) :
     Option SCheckState :=
-  match BabyBearProof.babyBearArity func with
+  match CryptoDispatch.cryptoBuiltinSig func with
   | none => none
-  | some k =>
-      if args.length != k then none
+  | some (argTys, retTy) =>
+      if args.length != argTys.length then none
       else
-        match checkSArgsGeneral idx lu outerProt args st.γB 0 (args.map (·, .tInt)) st.sm st.tags with
+        match checkSArgsGeneral idx lu outerProt args st.γB 0 (args.zip argTys) st.sm st.tags with
         | none => none
         | some (sm1, t1) =>
             some { st with
               sm := (sm1.popN args.length).push bn
               tags := .bind :: maskBindTags (sm1.popN args.length) (t1.drop args.length) bn
-              γB := (bn, .tInt) :: st.γB }
+              γB := (bn, retTy) :: st.γB }
 
-theorem lowerStateful_sm_struct_babyBear
+theorem lowerStateful_sm_struct_crypto
     (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lu : List (String × Nat))
     (outerProt : List String) (constInts : List (String × Int))
     (insideBranch : Bool) (arrayElems : List (String × List String))
     {st st' : SCheckState} {bn func : String} {args : List String}
-    (hChk : checkStatefulBabyBear idx lu outerProt st bn func args = some st') :
+    (hChk : checkStatefulCrypto idx lu outerProt st bn func args = some st') :
     let res := Lower.lowerValueP progMethods props budget idx lu outerProt
       st.localBindings constInts st.sm bn (.call func args) [] insideBranch arrayElems
     res.2.1 = st'.sm ∧ res.2.2 = st'.localBindings ∧
     ∃ opsS, structureFlatIfs res.1 = some opsS := by
-  unfold checkStatefulBabyBear at hChk
-  cases hBB : BabyBearProof.babyBearArity func with
-  | none => rw [hBB] at hChk; cases hChk
-  | some k =>
-      rw [hBB] at hChk; dsimp only at hChk
-      cases hLenB : (args.length != k) with
+  unfold checkStatefulCrypto at hChk
+  cases hCD : CryptoDispatch.cryptoBuiltinSig func with
+  | none => rw [hCD] at hChk; cases hChk
+  | some sig =>
+      rcases sig with ⟨argTys, retTy⟩
+      rw [hCD] at hChk; dsimp only at hChk
+      cases hLenB : (args.length != argTys.length) with
       | true => rw [hLenB] at hChk; simp at hChk
       | false =>
+          have hLenEq : args.length = argTys.length := by simpa [bne_eq_false_iff_eq] using hLenB
           rw [hLenB] at hChk
           simp only [Bool.false_eq_true, ↓reduceIte] at hChk
-          cases hArgs : checkSArgsGeneral idx lu outerProt args st.γB 0 (args.map (·, .tInt)) st.sm st.tags with
+          cases hArgs : checkSArgsGeneral idx lu outerProt args st.γB 0 (args.zip argTys) st.sm st.tags with
           | none => rw [hArgs] at hChk; cases hChk
           | some p =>
               rcases p with ⟨sm1, t1⟩
               rw [hArgs] at hChk
               simp only [Option.some.injEq] at hChk; subst hChk
-              obtain ⟨hSmArgs, hNoArgs⟩ := checkSArgsGeneral_sm_noFlat 0 (args.map (·, .tInt)) st.sm st.tags sm1 t1 hArgs
-              have hMapFst : (args.map (fun a => (a, ValType.tInt))).map Prod.fst = args := by
-                simp [Function.comp_def]
-              rw [hMapFst] at hSmArgs hNoArgs
-              rw [BabyBearProof.lowerValueP_call_babyBear _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hBB,
-                  BabyBearProof.lowerBabyBearBuiltinOpsLive_eq]
+              obtain ⟨hSmArgs, hNoArgs⟩ := checkSArgsGeneral_sm_noFlat 0 (args.zip argTys) st.sm st.tags sm1 t1 hArgs
+              have hZipFst : (args.zip argTys).map Prod.fst = args :=
+                List.map_fst_zip (Nat.le_of_eq hLenEq)
+              rw [hZipFst] at hSmArgs hNoArgs
+              rw [CryptoDispatch.lowerValueP_call_crypto _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hCD hLenEq]
               refine ⟨by dsimp only; rw [hSmArgs], rfl,
-                (Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++ BabyBearProof.babyBearBody func, ?_⟩
+                (Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++ CryptoDispatch.cryptoBuiltinBody func, ?_⟩
               apply structureFlatIfs_of_noFlatIfTokens
-              rw [noFlatIfTokens_append, hNoArgs, BabyBearProof.noFlatIfTokens_babyBearBody hBB]; rfl
+              rw [noFlatIfTokens_append, hNoArgs, CryptoDispatch.noFlatIfTokens_cryptoBuiltinBody hCD]; rfl
 
-theorem sim_statefulBinding_babyBear
+theorem sim_statefulBinding_crypto
     (progMethods : List ANFMethod) (props : List ANFProperty) (usesCode : Bool)
     (cp : ByteArray) (γP : List (String × ValType))
     (budget idx : Nat) (lu : List (String × Nat))
@@ -277,7 +279,7 @@ theorem sim_statefulBinding_babyBear
     (insideBranch : Bool) (arrayElems : List (String × List String))
     {st st' : SCheckState} {bn func : String} {args : List String}
     {anf : ANF.Eval.State} {stk : StackState}
-    (hChk : checkStatefulBabyBear idx lu outerProt st bn func args = some st')
+    (hChk : checkStatefulCrypto idx lu outerProt st bn func args = some st')
     (hInv : SStateInv props cp γP st.γProp st.sm st.tags st.untouched st.γB anf stk) :
     let res := Lower.lowerValueP progMethods props budget idx lu outerProt
       st.localBindings constInts st.sm bn (.call func args) [] insideBranch arrayElems
@@ -287,59 +289,52 @@ theorem sim_statefulBinding_babyBear
       (do let (val, s1) ← ANF.Eval.evalValuePS props usesCode cp progMethods anf (.call func args)
           .ok (s1.addBinding bn val))
       (runOps opsS stk) := by
-  unfold checkStatefulBabyBear at hChk
-  cases hBB : BabyBearProof.babyBearArity func with
-  | none => rw [hBB] at hChk; cases hChk
-  | some k =>
-      rw [hBB] at hChk; dsimp only at hChk
-      cases hLenB : (args.length != k) with
+  unfold checkStatefulCrypto at hChk
+  cases hCD : CryptoDispatch.cryptoBuiltinSig func with
+  | none => rw [hCD] at hChk; cases hChk
+  | some sig =>
+      rcases sig with ⟨argTys, retTy⟩
+      rw [hCD] at hChk; dsimp only at hChk
+      cases hLenB : (args.length != argTys.length) with
       | true => rw [hLenB] at hChk; simp at hChk
       | false =>
-          have hLenK : args.length = k := by simpa [bne_eq_false_iff_eq] using hLenB
+          have hLenEq : args.length = argTys.length := by simpa [bne_eq_false_iff_eq] using hLenB
           rw [hLenB] at hChk
           simp only [Bool.false_eq_true, ↓reduceIte] at hChk
-          cases hArgs : checkSArgsGeneral idx lu outerProt args st.γB 0 (args.map (·, .tInt)) st.sm st.tags with
+          cases hArgs : checkSArgsGeneral idx lu outerProt args st.γB 0 (args.zip argTys) st.sm st.tags with
           | none => rw [hArgs] at hChk; cases hChk
           | some p =>
               rcases p with ⟨sm1, t1⟩
               rw [hArgs] at hChk
               simp only [Option.some.injEq] at hChk; subst hChk
-              obtain ⟨hSmArgs, hNoArgs⟩ := checkSArgsGeneral_sm_noFlat 0 (args.map (·, .tInt)) st.sm st.tags sm1 t1 hArgs
+              obtain ⟨hSmArgs, hNoArgs⟩ := checkSArgsGeneral_sm_noFlat 0 (args.zip argTys) st.sm st.tags sm1 t1 hArgs
               obtain ⟨argVals, tail, stk1, hLenVals, hMapVals, hTypesVals, hRunArgs, hStk1, _, _, _, _, hInvTail⟩ :=
-                sim_sArgsGeneral (args.map (·, .tInt)) [] stk.stack st.sm st.tags stk sm1 t1 rfl hInv hArgs
-              have hMapFst : (args.map (fun a => (a, ValType.tInt))).map Prod.fst = args := by
-                simp [Function.comp_def]
-              rw [hMapFst] at hSmArgs hNoArgs hMapVals hRunArgs
-              simp only [List.length_map, List.length_nil, Nat.add_zero, List.append_nil] at hLenVals hStk1 hInvTail
-              have hAllInts : ∀ v ∈ argVals, valMatchesType v .tInt := by
-                intro v hv
-                obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hv
-                have hTy := hTypesVals i hi
-                have hSnd : ((args.map (fun a => (a, ValType.tInt))).map Prod.snd)[i]! = ValType.tInt := by
-                  have hi2 : i < ((args.map (fun a => (a, ValType.tInt))).map Prod.snd).length := by
-                    simp; omega
-                  rw [getElem!_pos _ i hi2]
-                  simp
-                rw [hSnd] at hTy; exact hTy
+                sim_sArgsGeneral (args.zip argTys) [] stk.stack st.sm st.tags stk sm1 t1 rfl hInv hArgs
+              have hZipFst : (args.zip argTys).map Prod.fst = args :=
+                List.map_fst_zip (Nat.le_of_eq hLenEq)
+              have hZipSnd : (args.zip argTys).map Prod.snd = argTys :=
+                List.map_snd_zip (Nat.le_of_eq hLenEq.symm)
+              rw [hZipFst] at hSmArgs hNoArgs hMapVals hRunArgs
+              rw [hZipSnd] at hTypesVals
+              simp only [List.length_zip, hLenEq, Nat.min_self, List.length_nil, Nat.add_zero, List.append_nil] at hLenVals hStk1 hInvTail
               have hNoAll : noFlatIfTokens
-                  ((Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++ BabyBearProof.babyBearBody func) = true := by
-                rw [noFlatIfTokens_append, hNoArgs, BabyBearProof.noFlatIfTokens_babyBearBody hBB]; rfl
-              rw [BabyBearProof.lowerValueP_call_babyBear _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hBB,
-                  BabyBearProof.lowerBabyBearBuiltinOpsLive_eq]
+                  ((Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++ CryptoDispatch.cryptoBuiltinBody func) = true := by
+                rw [noFlatIfTokens_append, hNoArgs, CryptoDispatch.noFlatIfTokens_cryptoBuiltinBody hCD]; rfl
+              rw [CryptoDispatch.lowerValueP_call_crypto _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hCD hLenEq]
               refine ⟨by dsimp only; rw [hSmArgs], rfl,
-                (Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++ BabyBearProof.babyBearBody func,
+                (Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++ CryptoDispatch.cryptoBuiltinBody func,
                 structureFlatIfs_of_noFlatIfTokens hNoAll, ?_⟩
               rw [evalValuePS_call_helper]
               have hCBS : ANF.Eval.callBuiltinStateful? cp func argVals = ANF.Eval.callBuiltin? func argVals :=
-                ANF.Eval.callBuiltinStateful?_of_not_override (BabyBearProof.isStatefulBuiltinOverride_false_of_babyBear hBB)
-              have hBody := BabyBearProof.runOps_babyBearBody_sim hBB (by omega) hAllInts
+                ANF.Eval.callBuiltinStateful?_of_not_override (CryptoDispatch.isStatefulBuiltinOverride_false_crypto hCD)
+              have hBody := CryptoDispatch.runOps_cryptoBuiltinBody_sim hCD hLenVals hTypesVals
                 (s0 := stk1) (rest := tail) hStk1
               rcases hBody with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
               · left
                 refine ⟨anf.addBinding bn vRes, { stk1 with stack := vRes :: tail }, ?_, ?_, ?_⟩
                 · simp [hMapVals, hCBS, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
                 · rw [Stack.Eval.runOps_append, hRunArgs]; exact hStkB
-                · exact sStateInv_push_bind hInvTail bn vRes .tInt hMatchRes
+                · rw [hLenEq]; exact sStateInv_push_bind hInvTail bn vRes retTy hMatchRes
               · right
                 refine ⟨e1, e2, ?_, ?_⟩
                 · simp [hMapVals, hCBS, hAnfErr, Bind.bind, Except.bind]

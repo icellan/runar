@@ -1945,7 +1945,7 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
             | none =>
                 match checkStatefulMath idx lu outerProt st bn func args with
                 | some st' => some st'
-                | none => checkStatefulBabyBear idx lu outerProt st bn func args
+                | none => checkStatefulCrypto idx lu outerProt st bn func args
   | .ifVal cond thn els results =>
       match sm.depth? cond, lookupType st.γB cond with
       | some dC, some .tBool =>
@@ -3174,7 +3174,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                               constInts insideBranch arrayElems hM
                         | none =>
                             simp only [hM] at hChk
-                            exact lowerStateful_sm_struct_babyBear progMethods props budget idx lu outerProt
+                            exact lowerStateful_sm_struct_crypto progMethods props budget idx lu outerProt
                               constInts insideBranch arrayElems hChk
                 | some sig =>
                     rcases sig with ⟨argTys, retTy⟩
@@ -5659,7 +5659,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                               constInts insideBranch arrayElems hM hInv
                         | none =>
                             simp only [hM] at hChk
-                            exact sim_statefulBinding_babyBear progMethods props uc cp γP budget idx lu outerProt
+                            exact sim_statefulBinding_crypto progMethods props uc cp γP budget idx lu outerProt
                               constInts insideBranch arrayElems hChk hInv
                 | some sig =>
                     rcases sig with ⟨argTys, retTy⟩

@@ -676,7 +676,7 @@ private theorem topTruthy_eq_of_canonStateRel_sd {tags altTags : List CanonTag} 
                     · rfl
                     · cases b <;> rfl
                 | intAsBytes =>
-                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero⟩
+                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
                     · rfl
                     · simp only [Stack.Eval.asBool?]
                       by_cases hi : i = 0
