@@ -445,8 +445,8 @@ private theorem mlevel_stepNonIf_rshiftnum
     = Except.ok { s with stack := .vBigint (a / (2 ^ b.toNat)) :: rest } := by
   show runOpcode "OP_RSHIFTNUM" s = _
   unfold runOpcode
-  show liftIntBin s (fun a b => .vBigint (a / (2 ^ b.toNat))) = _
-  unfold liftIntBin
+  show liftIntBinNum s (fun a b => .vBigint (a / (2 ^ b.toNat))) = _
+  unfold liftIntBinNum
   rw [popN_two_cons s (.vBigint b) (.vBigint a) rest hStk]
   show Except.ok (({ s with stack := rest } : StackState).push
         (.vBigint (a / (2 ^ b.toNat)))) = _

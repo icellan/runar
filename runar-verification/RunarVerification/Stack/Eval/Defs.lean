@@ -638,10 +638,10 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_1SUB"    => liftIntUnary s (fun i => .vBigint (i - 1))
   | "OP_2MUL"    => liftIntUnary s (fun i => .vBigint (2 * i))
   | "OP_2DIV"    => liftIntUnary s (fun i => .vBigint (i / 2))
-  | "OP_LSHIFT"  => liftIntBin s (fun a b => .vBigint (a * (2 ^ b.toNat)))
-  | "OP_RSHIFT"  => liftIntBin s (fun a b => .vBigint (a / (2 ^ b.toNat)))
-  | "OP_LSHIFTNUM" => liftIntBin s (fun a b => .vBigint (a * (2 ^ b.toNat)))
-  | "OP_RSHIFTNUM" => liftIntBin s (fun a b => .vBigint (a / (2 ^ b.toNat)))
+  | "OP_LSHIFT"  => liftIntBinNum s (fun a b => .vBigint (a * (2 ^ b.toNat)))
+  | "OP_RSHIFT"  => liftIntBinNum s (fun a b => .vBigint (a / (2 ^ b.toNat)))
+  | "OP_LSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a * (2 ^ b.toNat)))
+  | "OP_RSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a / (2 ^ b.toNat)))
   -- ---------------------------------------------------------------- comparison
   -- Consensus CScriptNum coercion (see `asNum?`): parsed numeric pushes
   -- above OP_16 re-enter as `vBytes`; the comparison + numeric-select
