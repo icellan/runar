@@ -20,7 +20,15 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=49        # -14 net (2026-12-12 — Wave 4e-2 NIST P-256 & P-384 EC/ECDSA:
+TARGET_AXIOMS=43        # -6 net (2026-12-12 — Wave 4e-3 FIPS 205 SHA-2 SLH-DSA:
+                        # RETIRED all 6 Phase B9 codegen-to-spec axioms in
+                        # `Stack/SlhDsa.lean` (`runOps_emitVerifySLHDSABody_SHA2_128s_eq` ..
+                        # `runOps_emitVerifySLHDSABody_SHA2_256f_eq`, −6, replaced by
+                        # zero-axiom, kernel-checked parametric theorems in
+                        # `CompSim/SlhDsaProof.lean` and `CompSim/SlhDsaTopProof.lean`
+                        # covering all 6 FIPS 205 SHA-2 parameter sets, wired into
+                        # `CryptoDispatch`). 49 → 43.)
+                        # Previous: 49 (-14 net, 2026-12-12 — Wave 4e-2 NIST P-256 & P-384 EC/ECDSA:
                         # RETIRED all 14 Phase B5 codegen-to-spec axioms in
                         # `Stack/P256P384.lean` (`emitP256Add_runOps_eq` ..
                         # `emitVerifyECDSA_P384_runOps_eq`, −14, replaced by

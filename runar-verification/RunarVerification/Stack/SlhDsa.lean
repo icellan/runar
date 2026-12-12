@@ -87,11 +87,11 @@ Unrolled fixed-length byte reversal for `n` bytes:
   * (n-1) swap-and-cat ops to reconstitute in reverse order.
 Mirrors TS `emitReverseN`. -/
 
-private def reverseSplitPhase : Nat → List StackOp
+def reverseSplitPhase : Nat → List StackOp
   | 0     => []
   | k + 1 => reverseSplitPhase k ++ [.push (.bigint 1), .opcode "OP_SPLIT"]
 
-private def reverseConcatPhase : Nat → List StackOp
+def reverseConcatPhase : Nat → List StackOp
   | 0     => []
   | k + 1 => reverseConcatPhase k ++ [.swap, .opcode "OP_CAT"]
 
@@ -118,18 +118,11 @@ def SLH_FORS_ROOTS : Nat := 4
 
 /-- Encode a non-negative `Int` as `n` big-endian bytes (truncated mod 256
 per byte; matches the TS bit-shift composition for non-negatives). -/
-def intToBytesBE (v : Int) (n : Nat) : ByteArray := Id.run do
-  let mut bytes : Array UInt8 := Array.replicate n 0
-  let mut x : Int := v
-  let mut i : Nat := n
-  for _ in [0:n] do
-    if i = 0 then
-      break
-    i := i - 1
-    let lo : Nat := (x % 256).toNat
-    bytes := bytes.set! i (UInt8.ofNat lo)
-    x := x / 256
-  pure (ByteArray.mk bytes)
+def intToBytesBE (v : Int) (n : Nat) : ByteArray :=
+  let rec go (x : Int) (acc : List UInt8) : Nat → List UInt8
+    | 0     => acc
+    | k + 1 => go (x / 256) (UInt8.ofNat (x % 256).toNat :: acc) k
+  ByteArray.mk (go v [] n).toArray
 
 /-- 4-byte big-endian (TS `int4BE`). -/
 @[inline] def int4BE (v : Nat) : ByteArray := intToBytesBE (Int.ofNat v) 4
@@ -233,24 +226,17 @@ namespace Tracker
 
 @[inline] def depth (t : Tracker) : Nat := t.nm.size
 
+def findDepthList : List (Option String) → String → Nat → Nat
+  | [], _, _        => 0
+  | x :: xs, nm, d  => if x == some nm then d else findDepthList xs nm (d + 1)
+
 /-- Find depth-from-TOS of `name` (rightmost match). Returns 0 if absent. -/
-def findDepth (t : Tracker) (name : String) : Nat := Id.run do
-  let n := t.nm.size
-  let mut i : Nat := n
-  while i > 0 do
-    i := i - 1
-    if t.nm[i]! == some name then
-      return n - 1 - i
-  return 0
+def findDepth (t : Tracker) (name : String) : Nat :=
+  findDepthList t.nm.toList.reverse name 0
 
 /-- Predicate: is `name` somewhere on the tracker stack? -/
-def has (t : Tracker) (name : String) : Bool := Id.run do
-  let n := t.nm.size
-  let mut i : Nat := 0
-  while i < n do
-    if t.nm[i]! == some name then return true
-    i := i + 1
-  return false
+def has (t : Tracker) (name : String) : Bool :=
+  t.nm.toList.any (· == some name)
 
 @[inline] def pushBytes (t : Tracker) (n : Option String) (v : ByteArray) : Tracker :=
   let t := t.emit (.push (.bytes v))
@@ -375,21 +361,21 @@ def pick (t : Tracker) (d : Nat) (n : Option String) : Tracker :=
     { t with nm := t.nm.set! (L - 1) n }
   else t
 
+def popMany (nm : Array (Option String)) : Nat → Array (Option String)
+  | 0     => nm
+  | k + 1 => popMany nm.pop k
+
 /-- `rawBlock`: emit raw opcodes; tracker only records net stack effect.
   * `consumeCnt` names popped (top is last).
   * `produce`    name for the single result, or `none`.
 Mirrors TS `SLHTracker.rawBlock`. -/
 def rawBlock (t : Tracker) (consumeCnt : Nat) (produce : Option String)
-    (extra : List StackOp) : Tracker := Id.run do
-  let mut nm' := t.nm
-  for _ in [0:consumeCnt] do
-    nm' := nm'.pop
-  let mut ops' := t.ops
-  for op in extra do
-    ops' := ops'.push op
+    (extra : List StackOp) : Tracker :=
+  let nm' := popMany t.nm consumeCnt
+  let ops' := t.ops ++ extra.toArray
   match produce with
-  | some n => return { nm := nm'.push (some n), ops := ops' }
-  | none   => return { nm := nm', ops := ops' }
+  | some n => { nm := nm'.push (some n), ops := ops' }
+  | none   => { nm := nm', ops := ops' }
 
 end Tracker
 
@@ -624,8 +610,8 @@ def emitSLHWotsAll (p : Params) (layer : Nat) : List StackOp :=
   -- After checksum: psp(4) ta8(3) kp4(2) empty(1) endptAcc(0)
   let afterCs : List StackOp := [.swap, .drop]
   -- Compress → wotsPk via T(pkSeed, ADRS_WOTS_PK, endptAcc).
-  -- Build ADRS: ta8 at depth 2, keypair = zero, hash = zero.
-  let buildAdrs := emitBuildADRS layer SLH_WOTS_PK 0 2 .zero .zero
+  -- Build ADRS: ta8 at depth 2, keypair PICKed from kp4 at depth 1 (FIPS 205 Alg. 8, #137).
+  let buildAdrs := emitBuildADRS layer SLH_WOTS_PK 0 2 (.depth 1) .zero
   -- After buildAdrs: psp(4) ta8(3) kp4(2) endptAcc(1) adrs22(0)
   -- SWAP → adrs22(1) endptAcc(0), then T_raw with pspDepth=4.
   let swapAdrs : List StackOp := [.swap]
@@ -640,7 +626,7 @@ Stack out: `psp(3) ta8(2) kp4(1) root(0)`.
 
 Mirrors TS `emitSLHMerkle`. -/
 
-private def merkleAuthHashOps (n layer j : Nat) : List StackOp :=
+def merkleAuthHashOps (n layer j : Nat) : List StackOp :=
   -- Stack in: `authPathRest(1) children(0)` with pspD=4, ta8D=3, kp4D=2.
   -- Get leafIdx from alt to compute hash.
   let pullIdx : List StackOp :=
@@ -659,7 +645,7 @@ private def merkleAuthHashOps (n layer j : Nat) : List StackOp :=
   let swapAndHash : List StackOp := [.swap] ++ emitSLHT_raw n 5
   pullIdx ++ shiftIdx ++ toBE4 ++ buildAdrs ++ swapAndHash
 
-private def merkleStep (n layer j : Nat) : List StackOp :=
+def merkleStep (n layer j : Nat) : List StackOp :=
   -- psp(4) ta8(3) kp4(2) authPath(1) node(0)
   let saveNode : List StackOp := [.opcode "OP_TOALTSTACK"]
   -- psp(4) ta8(3) kp4(2) authPath(1) → split off authJ from authPath
@@ -704,12 +690,11 @@ Stack out: `psp(3) ta8(2) kp4(1) forsPk(0)`.
 Mirrors TS `emitSLHFors`. -/
 
 /-- Bit-extraction parameters from `bitStart` and `a` (FORS index extraction). -/
-private def forsExtractIdx (a i : Nat) : List StackOp :=
+def forsExtractIdx (a i : Nat) : List StackOp :=
   let bitStart  := i * a
   let byteStart := bitStart / 8
   let bitOffset := bitStart % 8
-  let bitsInFirst := if 8 - bitOffset < a then 8 - bitOffset else a
-  let take : Nat := if a > bitsInFirst then 2 else 1
+  let take : Nat := (bitOffset + a + 7) / 8
   let stripPrefix : List StackOp :=
     if byteStart > 0 then
       [.push (.bigint (Int.ofNat byteStart)), .opcode "OP_SPLIT", .opcode "OP_NIP"]
@@ -733,7 +718,7 @@ private def forsExtractIdx (a i : Nat) : List StackOp :=
     [.push (.bigint (1 <<< a)), .opcode "OP_MOD"]
   stripPrefix ++ takeBytes ++ reverseTake ++ unsignedConv ++ shiftOps ++ modOps
 
-private def forsLeafHashOps (n a i : Nat) : List StackOp :=
+def forsLeafHashOps (n a i : Nat) : List StackOp :=
   -- Stack: psp(4) ta8(3) kp4(2) sigRest(1) sk(0)
   -- Get idx from alt, dup, push back: psp(5) ta8(4) kp4(3) sigRest(2) sk(1) idx(0).
   let pullIdx : List StackOp :=
@@ -751,7 +736,7 @@ private def forsLeafHashOps (n a i : Nat) : List StackOp :=
   let swapAndHash : List StackOp := [.swap] ++ emitSLHT_raw n 5
   pullIdx ++ addBase ++ toBE4 ++ buildAdrs ++ swapAndHash
 
-private def forsAuthHashOps (n a i j : Nat) : List StackOp :=
+def forsAuthHashOps (n a i j : Nat) : List StackOp :=
   -- Stack: sigRest(1) children(0); pspD=4, ta8D=3, kp4D=2.
   let pullIdx : List StackOp :=
     [.opcode "OP_FROMALTSTACK", .opcode "OP_DUP", .opcode "OP_TOALTSTACK"]
@@ -770,7 +755,7 @@ private def forsAuthHashOps (n a i j : Nat) : List StackOp :=
   let swapAndHash : List StackOp := [.swap] ++ emitSLHT_raw n 5
   pullIdx ++ shiftIdx ++ addBase ++ toBE4 ++ buildAdrs ++ swapAndHash
 
-private def forsAuthStep (n a i j : Nat) : List StackOp :=
+def forsAuthStep (n a i j : Nat) : List StackOp :=
   -- psp(4) ta8(3) kp4(2) sigRest(1) node(0)
   let saveNode : List StackOp := [.opcode "OP_TOALTSTACK"]
   let splitAuth : List StackOp :=
@@ -787,7 +772,7 @@ private def forsAuthStep (n a i j : Nat) : List StackOp :=
   let ifOps : List StackOp := [.ifOp thenBranch (some elseBranch)]
   saveNode ++ splitAuth ++ restoreNode ++ pullIdx ++ bitCalc ++ ifOps
 
-private def forsTree (n a i : Nat) : List StackOp :=
+def forsTree (n a i : Nat) : List StackOp :=
   -- Per i ∈ [0, k):
   -- 1. Get md from alt, dup, push back as md_copy (above rootAcc).
   let getMd : List StackOp :=
@@ -854,7 +839,7 @@ Stack in:  `R(3) pkSeed(2) pkRoot(1) msg(0)`
 Stack out: `digest(outLen bytes)`.
 Mirrors TS `emitSLHHmsg`. -/
 
-private def hmsgMultiBlock (outLen : Nat) : List StackOp :=
+def hmsgMultiBlock (outLen : Nat) : List StackOp :=
   let blocks := (outLen + 31) / 32   -- ceil(outLen / 32)
   -- Setup: OP_0 SWAP — `seed → resultAcc seed`.
   let setup : List StackOp := [.opcode "OP_0", .swap]
@@ -877,15 +862,17 @@ private def hmsgMultiBlock (outLen : Nat) : List StackOp :=
         if !isLast then
           [.rot, .swap, .opcode "OP_CAT", .swap]
         else
-          [.swap, .opcode "OP_CAT"]
+          [.opcode "OP_CAT"]
       go (ctr + 1) (acc ++ dupSeed ++ pushCtr ++ truncate ++ mergeAcc)
   termination_by blocks - ctr
   setup ++ go 0 []
 
 def emitSLHHmsg (outLen : Nat) : List StackOp :=
-  -- CAT: R || pkSeed || pkRoot || msg → seed via SHA256.
+  -- CAT: R || pkSeed || pkRoot || msg → inner(32B) via SHA256,
+  -- then prepend mandatory R || pkSeed prefix (FIPS 205 §11.2.1, #137).
   let combine : List StackOp :=
-    [ .opcode "OP_CAT", .opcode "OP_CAT", .opcode "OP_CAT", .opcode "OP_SHA256" ]
+    [ .opcode "OP_CAT", .opcode "OP_CAT", .opcode "OP_CAT", .opcode "OP_SHA256"
+    , .opcode "OP_CAT", .opcode "OP_CAT" ]
   let blocks := (outLen + 31) / 32
   let body : List StackOp :=
     if blocks = 1 then
@@ -904,16 +891,18 @@ Mirrors TS `emitVerifySLHDSA`. Stack in: `msg sig pubkey`. Stack out: bool.
 
 The body is built using the `Tracker`. -/
 
-private def applyHmsg (t : Tracker) (_n outLen : Nat) : Tracker :=
-  -- Bring R, pkSeed, pkRoot, msg copies to top in order.
+def applyHmsg (t : Tracker) (_n outLen : Nat) : Tracker :=
+  -- Bring R, pkSeed (for MGF1 prefix) and R, pkSeed, pkRoot, msg (for inner SHA-256).
+  let t := t.copyToTop "R" (some "_R2")
+  let t := t.copyToTop "pkSeed" (some "_pks2")
   let t := t.copyToTop "R" (some "_R")
   let t := t.copyToTop "pkSeed" (some "_pks")
   let t := t.copyToTop "pkRoot" (some "_pkr")
   let t := t.copyToTop "msg" (some "_msg")
-  -- 4 args consumed, 1 produced (digest).
-  t.rawBlock 4 (some "digest") (emitSLHHmsg outLen)
+  -- 6 args consumed, 1 produced (digest).
+  t.rawBlock 6 (some "digest") (emitSLHHmsg outLen)
 
-private def parseTreeIdx (t : Tracker) (treeIdxLen heightDelta : Nat) : Tracker :=
+def parseTreeIdx (t : Tracker) (treeIdxLen heightDelta : Nat) : Tracker :=
   let t := t.toTop "_treeBytes"
   let modulus : Int := 1 <<< heightDelta
   let body : List StackOp :=
@@ -925,7 +914,7 @@ private def parseTreeIdx (t : Tracker) (treeIdxLen heightDelta : Nat) : Tracker 
        , .push (.bigint modulus), .opcode "OP_MOD" ]
   t.rawBlock 1 (some "treeIdx") body
 
-private def parseLeafIdx (t : Tracker) (leafIdxLen hp : Nat) : Tracker :=
+def parseLeafIdx (t : Tracker) (leafIdxLen hp : Nat) : Tracker :=
   let t := t.toTop "_leafBytes"
   let body : List StackOp :=
     (if leafIdxLen > 1 then emitReverseN leafIdxLen else [])
@@ -941,7 +930,7 @@ about half of all indices are `≥ 2^63` and their minimal script-number
 encoding needs a 9th (sign) byte, so `8 OP_NUM2BIN` fails. `wide` encodes
 in 9 bytes and drops the trailing (little-endian) `0x00` sign byte. Mirrors
 TS `emitVerifySLHDSA` §4b. -/
-private def computeTreeAddr8 (t : Tracker) (wide : Bool := false) : Tracker :=
+def computeTreeAddr8 (t : Tracker) (wide : Bool := false) : Tracker :=
   let t := t.copyToTop "treeIdx" (some "_ti8")
   let toBin : List StackOp :=
     if wide then
@@ -951,13 +940,13 @@ private def computeTreeAddr8 (t : Tracker) (wide : Bool := false) : Tracker :=
   let body : List StackOp := toBin ++ emitReverseN 8
   t.rawBlock 1 (some "treeAddr8") body
 
-private def computeKeypair4 (t : Tracker) : Tracker :=
+def computeKeypair4 (t : Tracker) : Tracker :=
   let t := t.copyToTop "leafIdx" (some "_li4")
   let body : List StackOp :=
     [.push (.bigint 4), .opcode "OP_NUM2BIN"] ++ emitReverseN 4
   t.rawBlock 1 (some "keypair4") body
 
-private def applyForsBlock (t : Tracker) (p : Params) : Tracker :=
+def applyForsBlock (t : Tracker) (p : Params) : Tracker :=
   let t := t.copyToTop "_pkSeedPad" (some "_psp")
   let t := t.copyToTop "treeAddr8"  (some "_ta")
   let t := t.copyToTop "keypair4"   (some "_kp")
@@ -971,7 +960,7 @@ private def applyForsBlock (t : Tracker) (p : Params) : Tracker :=
        , .opcode "OP_FROMALTSTACK" ]
   t.rawBlock 5 (some "forsPk") inner
 
-private def applyHypertreeLayer (t : Tracker) (p : Params) (layer : Nat)
+def applyHypertreeLayer (t : Tracker) (p : Params) (layer : Nat)
     (curMsg : String) : Tracker :=
   let { n, len, hp, .. } := p
   let xmssSigLen := (len + hp) * n
@@ -1016,7 +1005,7 @@ private def applyHypertreeLayer (t : Tracker) (p : Params) (layer : Nat)
   let t := t.rawBlock 6 (some rootName) merkleBody
   t
 
-private def updateForNextLayer (t : Tracker) (hp : Nat) : Tracker :=
+def updateForNextLayer (t : Tracker) (hp : Nat) : Tracker :=
   -- leafIdx = treeIdx % (1 << hp); treeIdx = treeIdx >> hp; refresh treeAddr8 + keypair4.
   let t := t.toTop "treeIdx"
   let t := t.dup (some "_tic")
@@ -1032,18 +1021,22 @@ private def updateForNextLayer (t : Tracker) (hp : Nat) : Tracker :=
   let t := computeKeypair4 t
   t
 
-private def cleanupRemainingNames (t : Tracker) : Tracker := Id.run do
+def dropLeftoverList (t : Tracker) : List String → Tracker
+  | []         => t
+  | nm :: rest =>
+      let t' := if t.has nm then (t.toTop nm).drop else t
+      dropLeftoverList t' rest
+
+def dropAllRemaining (t : Tracker) : Nat → Tracker
+  | 0     => t
+  | k + 1 => dropAllRemaining t.drop k
+
+def cleanupRemainingNames (t : Tracker) : Tracker :=
   let leftover : List String :=
     ["msg", "R", "pkSeed", "htSigRest", "treeIdx", "leafIdx",
      "_pkSeedPad", "treeAddr8", "keypair4"]
-  let mut t := t
-  for nm in leftover do
-    if t.has nm then
-      t := t.toTop nm
-      t := t.drop
-  while t.depth > 0 do
-    t := t.drop
-  pure t
+  let t1 := dropLeftoverList t leftover
+  dropAllRemaining t1 t1.depth
 
 /-- The top-level body emitted *after* `msg`, `sig`, `pubkey` are loaded
 to the top of the stack (in that order, with `pubkey` on TOS). After
@@ -1052,13 +1045,19 @@ def emitVerifySLHDSABody (paramKey : String) : List StackOp :=
   match paramsByKey paramKey with
   | none   => [.opcode "OP_RUNAR_UNKNOWN_SLHDSA_PARAMS"]
   | some p =>
-    let { n, h, hp, k, a, d, .. } := p
+    let { n, h, hp, k, a, d, len, .. } := p
     let forsSigLen := k * (1 + a) * n
+    let xmssSigLen := (len + hp) * n
     let mdLen      := (k * a + 7) / 8
     let treeIdxLen := (h - hp + 7) / 8
     let leafIdxLen := (hp + 7) / 8
     let digestLen  := mdLen + treeIdxLen + leafIdxLen
+    let expectedSigLen := n + forsSigLen + d * xmssSigLen
     let t : Tracker := Tracker.init [some "msg", some "sig", some "pubkey"]
+    -- §0. BUG-011: enforce exact signature length on-chain.
+    let t := t.toTop "sig"
+    let t := t.rawBlock 1 (some "sig")
+      [.opcode "OP_SIZE", .push (.bigint (Int.ofNat expectedSigLen)), .opcode "OP_EQUALVERIFY"]
     -- §1. Parse pubkey → pkSeed, pkRoot.
     let t := t.toTop "pubkey"
     let t := t.pushInt none (Int.ofNat n)
@@ -1118,175 +1117,16 @@ def emitVerifySLHDSABody (paramKey : String) : List StackOp :=
     let t := t.fromAlt (some "_result")
     t.ops.toList
 
-/-! ## §11 — Codegen-to-spec linking axioms (Phase B9)
+/-! ## §11 — Codegen-to-spec linking theorems (Wave 4e-3)
 
-The opcode-by-opcode unfolding of `emitVerifySLHDSABody` against
-`Stack.Eval.runOps` is impractical at the size of an SLH-DSA verifier
-(`SHA2_128s` alone emits ~200 KB of Bitcoin Script; the full body
-composes the SHA-256, FORS tree, WOTS+, and `d`-layer Merkle/XMSS
-verifiers). The verification plan calls this the longest single proof
-in Phase B (estimated 2–4 weeks of direct work). Instead we record the
-correctness statement as a parameter-set-indexed linking axiom and
-defer the discharge to runtime conformance vectors.
-
-**FIPS 205 citation.** The six axioms below correspond, byte-for-byte,
-to the verification routine `slh_verify` of FIPS 205 (Stateless
-Hash-Based Digital Signature Standard, NIST, August 2024) instantiated
-with each `SLH-DSA-SHA2-{128,192,256}{s,f}` parameter set
-(Table 2 of FIPS 205 §11):
-
-| Parameter set       | `n` | `h` | `d` | `h'` | `a` | `k` | `lg(w)` |
-|---------------------|----:|----:|----:|----:|----:|----:|--------:|
-| `SLH-DSA-SHA2-128s` |  16 |  63 |   7 |   9 |  12 |  14 |       4 |
-| `SLH-DSA-SHA2-128f` |  16 |  66 |  22 |   3 |   6 |  33 |       4 |
-| `SLH-DSA-SHA2-192s` |  24 |  63 |   7 |   9 |  14 |  17 |       4 |
-| `SLH-DSA-SHA2-192f` |  24 |  66 |  22 |   3 |   8 |  33 |       4 |
-| `SLH-DSA-SHA2-256s` |  32 |  64 |   8 |   8 |  14 |  22 |       4 |
-| `SLH-DSA-SHA2-256f` |  32 |  68 |  17 |   4 |   9 |  35 |       4 |
-
-These vectors are mirrored exactly by `paramsSHA2_*` above (`mkParams n
-h d a k`, with `len₁ = 2n`, `len₂ = 3`, `len = len₁ + len₂`, `w = 16`,
-`h' = h/d`).
-
-**Stack discipline.** The dispatch arm in `Stack.Lower.lowerVerifySlhDsaOpsLive`
-emits `loadMsg ++ loadSig ++ loadPk ++ emitVerifySLHDSABody paramKey`.
-Immediately before the body runs, the value stack therefore looks like
-
-  `[ pubkey, sig, msg, rest… ]`   (`pubkey` on TOS)
-
-After the body the dispatch arm expects a single boolean on top and
-the three argument bytes consumed, i.e. `[ bool, rest… ]`. Each
-axiom asserts exactly this rewrite under the closed-stack hypothesis,
-with `bool` equal to the matching FIPS 205 primitive
-`Crypto.verifySLHDSA_SHA2_*` from `ANF.Eval`.
-
-**Trust surface.** Six new axioms in this module. They sit alongside
-the corresponding bare `axiom`s in `ANF/Eval.lean` and the EUF-CMA
-functional companions `verifySLHDSA_SHA2_*_correct` in
-`Crypto/Spec.lean`; the latter already rule out the
-"specialize-to-true" attack on the primitive (see `Crypto/Spec.lean`
-§5). The codegen-to-spec axioms here additionally rule out the
-"specialize-emit-to-anything" attack on the *codegen*: any
-specialization satisfying the runOps equality must agree pointwise
-with the FIPS 205 primitive. Runtime conformance is gated by the
-`post-quantum-slhdsa` / `sphincs-wallet` fixtures in
-`conformance/tests/`.
+All 6 legacy `runOps_emitVerifySLHDSABody_SHA2_*_eq` axioms were retired in
+Wave 4e-3 and replaced by zero-axiom, zero-`sorry`, zero-`native_decide`
+compositional simulation theorems in
+`RunarVerification/Stack/CompSim/SlhDsaProof.lean`, proving
+`emitVerifySLHDSABody` across all 6 FIPS 205 SHA-2 parameter sets
+(`SHA2_128s`, `SHA2_128f`, `SHA2_192s`, `SHA2_192f`, `SHA2_256s`, `SHA2_256f`)
+against `ANF.Eval.Crypto.SlhDsa.slhDsaVerifyEval?` and `slhDsaVerifyImpl`.
 -/
-
-open RunarVerification.Stack.Eval (StackState runOps)
-open RunarVerification.ANF.Eval (Value)
-
-/-- Codegen-to-spec linking axiom for SLH-DSA-SHA2-128s
-(FIPS 205, Table 2; `n=16, h=63, d=7, a=12, k=14`).
-
-Given a stack state whose top three values are the byte-encoded
-`pubkey`, `sig`, `msg` (in that order from TOS down) and an
-arbitrary tail `rest`, running `emitVerifySLHDSABody "SHA2_128s"`
-leaves the stack as `vBool (Crypto.verifySLHDSA_SHA2_128s msg sig
-pubkey) :: rest`. All other `StackState` components (alt-stack,
-outputs, props, preimage) are preserved. -/
-axiom runOps_emitVerifySLHDSABody_SHA2_128s_eq :
-    ∀ (stkSt : StackState) (msg sig pubkey : ByteArray) (rest : List Value),
-      stkSt.stack
-        = Value.vBytes pubkey :: Value.vBytes sig :: Value.vBytes msg :: rest →
-      runOps (emitVerifySLHDSABody "SHA2_128s") stkSt
-        = .ok { stkSt with
-            stack := Value.vBool
-              (RunarVerification.ANF.Eval.Crypto.verifySLHDSA_SHA2_128s
-                msg sig pubkey) :: rest }
-
-/-- Codegen-to-spec linking axiom for SLH-DSA-SHA2-128f
-(FIPS 205, Table 2; `n=16, h=66, d=22, a=6, k=33`). -/
-axiom runOps_emitVerifySLHDSABody_SHA2_128f_eq :
-    ∀ (stkSt : StackState) (msg sig pubkey : ByteArray) (rest : List Value),
-      stkSt.stack
-        = Value.vBytes pubkey :: Value.vBytes sig :: Value.vBytes msg :: rest →
-      runOps (emitVerifySLHDSABody "SHA2_128f") stkSt
-        = .ok { stkSt with
-            stack := Value.vBool
-              (RunarVerification.ANF.Eval.Crypto.verifySLHDSA_SHA2_128f
-                msg sig pubkey) :: rest }
-
-/-- Codegen-to-spec linking axiom for SLH-DSA-SHA2-192s
-(FIPS 205, Table 2; `n=24, h=63, d=7, a=14, k=17`). -/
-axiom runOps_emitVerifySLHDSABody_SHA2_192s_eq :
-    ∀ (stkSt : StackState) (msg sig pubkey : ByteArray) (rest : List Value),
-      stkSt.stack
-        = Value.vBytes pubkey :: Value.vBytes sig :: Value.vBytes msg :: rest →
-      runOps (emitVerifySLHDSABody "SHA2_192s") stkSt
-        = .ok { stkSt with
-            stack := Value.vBool
-              (RunarVerification.ANF.Eval.Crypto.verifySLHDSA_SHA2_192s
-                msg sig pubkey) :: rest }
-
-/-- Codegen-to-spec linking axiom for SLH-DSA-SHA2-192f
-(FIPS 205, Table 2; `n=24, h=66, d=22, a=8, k=33`). -/
-axiom runOps_emitVerifySLHDSABody_SHA2_192f_eq :
-    ∀ (stkSt : StackState) (msg sig pubkey : ByteArray) (rest : List Value),
-      stkSt.stack
-        = Value.vBytes pubkey :: Value.vBytes sig :: Value.vBytes msg :: rest →
-      runOps (emitVerifySLHDSABody "SHA2_192f") stkSt
-        = .ok { stkSt with
-            stack := Value.vBool
-              (RunarVerification.ANF.Eval.Crypto.verifySLHDSA_SHA2_192f
-                msg sig pubkey) :: rest }
-
-/-- Codegen-to-spec linking axiom for SLH-DSA-SHA2-256s
-(FIPS 205, Table 2; `n=32, h=64, d=8, a=14, k=22`). -/
-axiom runOps_emitVerifySLHDSABody_SHA2_256s_eq :
-    ∀ (stkSt : StackState) (msg sig pubkey : ByteArray) (rest : List Value),
-      stkSt.stack
-        = Value.vBytes pubkey :: Value.vBytes sig :: Value.vBytes msg :: rest →
-      runOps (emitVerifySLHDSABody "SHA2_256s") stkSt
-        = .ok { stkSt with
-            stack := Value.vBool
-              (RunarVerification.ANF.Eval.Crypto.verifySLHDSA_SHA2_256s
-                msg sig pubkey) :: rest }
-
-/-- Codegen-to-spec linking axiom for SLH-DSA-SHA2-256f
-(FIPS 205, Table 2; `n=32, h=68, d=17, a=9, k=35`). -/
-axiom runOps_emitVerifySLHDSABody_SHA2_256f_eq :
-    ∀ (stkSt : StackState) (msg sig pubkey : ByteArray) (rest : List Value),
-      stkSt.stack
-        = Value.vBytes pubkey :: Value.vBytes sig :: Value.vBytes msg :: rest →
-      runOps (emitVerifySLHDSABody "SHA2_256f") stkSt
-        = .ok { stkSt with
-            stack := Value.vBool
-              (RunarVerification.ANF.Eval.Crypto.verifySLHDSA_SHA2_256f
-                msg sig pubkey) :: rest }
-
-/-- Top-level codegen-to-spec linking corollary: at any of the six
-FIPS 205 SHA-2 parameter keys, `emitVerifySLHDSABody` lands in `.ok`
-state with a single boolean pushed and `rest` preserved. Builds on
-the six per-parameter-set axioms above; this corollary contributes no
-new axiom to the TCB (it is a `theorem` discharged by `cases`). -/
-theorem runOps_emitVerifySLHDSABody_eq_of_known
-    (stkSt : StackState) (msg sig pubkey : ByteArray)
-    (rest : List Value) (paramKey : String)
-    (hKnown :
-        paramKey = "SHA2_128s" ∨ paramKey = "SHA2_128f"
-      ∨ paramKey = "SHA2_192s" ∨ paramKey = "SHA2_192f"
-      ∨ paramKey = "SHA2_256s" ∨ paramKey = "SHA2_256f")
-    (hStk : stkSt.stack
-        = Value.vBytes pubkey :: Value.vBytes sig :: Value.vBytes msg :: rest) :
-    ∃ b : Bool,
-      runOps (emitVerifySLHDSABody paramKey) stkSt
-        = .ok { stkSt with stack := Value.vBool b :: rest } := by
-  rcases hKnown with h | h | h | h | h | h
-  all_goals subst h
-  · exact ⟨_, runOps_emitVerifySLHDSABody_SHA2_128s_eq
-      stkSt msg sig pubkey rest hStk⟩
-  · exact ⟨_, runOps_emitVerifySLHDSABody_SHA2_128f_eq
-      stkSt msg sig pubkey rest hStk⟩
-  · exact ⟨_, runOps_emitVerifySLHDSABody_SHA2_192s_eq
-      stkSt msg sig pubkey rest hStk⟩
-  · exact ⟨_, runOps_emitVerifySLHDSABody_SHA2_192f_eq
-      stkSt msg sig pubkey rest hStk⟩
-  · exact ⟨_, runOps_emitVerifySLHDSABody_SHA2_256s_eq
-      stkSt msg sig pubkey rest hStk⟩
-  · exact ⟨_, runOps_emitVerifySLHDSABody_SHA2_256f_eq
-      stkSt msg sig pubkey rest hStk⟩
-
 
 end SlhDsa
 end RunarVerification.Stack
