@@ -864,14 +864,22 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- 22 stored anchors `[fresh]` and all 4 live anchors (`babybear`,
 -- `ec-chained-rewrite`, `merkle-proof`, `state-covenant`) `byte-exact=true`
 -- (0ms), so only their recorded fingerprints move.
-  ⟨"babybear",           .regenLive, "v2:28f:1090466b:ad93cc811e53844d"⟩,
+-- 2026-12-12 (Wave 4b — BabyBear base + ext4 & Stateful Merkle): added concrete
+-- `bbFieldAdd`/`Sub`/`Mul`/`Inv`, `bbExt4Mul0..3`, and `bbExt4Inv0..3` semantics
+-- (with R-119 `[0, p)` range checks) to `ANF/Eval/Defs.lean`, moving the
+-- executable model fingerprint to v2:28f:1096359b:07d80179fc455be0. A full live
+-- RUNAR_VERIFICATION_REGEN=1 across all 22 crypto fixtures returned all 22
+-- stored anchors `[fresh]` and all 4 live anchors (`babybear`,
+-- `ec-chained-rewrite`, `merkle-proof`, `state-covenant`) `byte-exact=true`
+-- (0-1ms), so only their recorded fingerprints move.
+  ⟨"babybear",           .regenLive, "v2:28f:1096359b:07d80179fc455be0"⟩,
   ⟨"babybear-ext4",      .inert,     modelFingerprintAdopted⟩,
   ⟨"convergence-proof",  .inert,     modelFingerprintAdopted⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1090466b:ad93cc811e53844d"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1096359b:07d80179fc455be0"⟩,
   ⟨"ec-demo",            .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-primitives",      .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-unit",            .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1090466b:ad93cc811e53844d"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1096359b:07d80179fc455be0"⟩,
   -- p256/p384: `.regenLive` from 2026-07-28 (promoted from `.inherited` once
   -- the Peephole tail-recursion fix let live `compileHex` finish at the stock
   -- 8 MB stack). Demoted to `.inert` on 2026-08-11: the stored constants no
@@ -894,7 +902,7 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
   ⟨"post-quantum-slhdsa-256s", .inert,     modelFingerprintAdopted⟩,
   ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
   ⟨"sphincs-wallet",           .inert,     modelFingerprintAdopted⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1090466b:ad93cc811e53844d"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1096359b:07d80179fc455be0"⟩,
 ]
 
 /--

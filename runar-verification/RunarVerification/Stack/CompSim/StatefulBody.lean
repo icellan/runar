@@ -1,5 +1,6 @@
 import RunarVerification.Stack.CompSim.StatefulHelpers
 import RunarVerification.Stack.CompSim.StatefulMath
+import RunarVerification.Stack.CompSim.StatefulCrypto
 import RunarVerification.Stack.CompSim.StatefulIf
 
 /-!
@@ -1941,7 +1942,10 @@ def checkStatefulBinding (progMethods : List ANFMethod) (props : List ANFPropert
         | none =>
             match checkStatefulPureMath idx lu outerProt st bn func args with
             | some st' => some st'
-            | none => checkStatefulMath idx lu outerProt st bn func args
+            | none =>
+                match checkStatefulMath idx lu outerProt st bn func args with
+                | some st' => some st'
+                | none => checkStatefulBabyBear idx lu outerProt st bn func args
   | .ifVal cond thn els results =>
       match sm.depth? cond, lookupType st.γB cond with
       | some dC, some .tBool =>
@@ -2106,7 +2110,19 @@ def checkStatefulBindings (progMethods : List ANFMethod) (props : List ANFProper
       match checkStatefulBinding progMethods props uc γP budget idx lu outerProt constInts insideBranch arrayElems st b with
       | none => none
       | some st' =>
-          checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' rest
+          match rest with
+          | [] =>
+              checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' []
+          | b2 :: rest' =>
+              match b.value, b2.value with
+              | .loadConst (.int di), .call mFunc mArgs =>
+                  match checkStatefulMerkle (idx + 1) lu outerProt constInts st' b2.name mFunc mArgs b.name di with
+                  | some st2 =>
+                      checkStatefulBindings progMethods props uc γP budget (idx + 2) lu outerProt constInts insideBranch arrayElems st2 rest'
+                  | none =>
+                      checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest')
+              | _, _ =>
+                  checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts insideBranch arrayElems st' (b2 :: rest')
 termination_by bs => (budget, sizeOf bs, 0)
 decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
@@ -3151,8 +3167,15 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                           constInts insideBranch arrayElems st stPM bn func args hPM
                     | none =>
                         simp only [hPM, Bool.false_eq_true, ↓reduceIte] at hChk
-                        exact lowerStateful_sm_struct_math progMethods props budget idx lu outerProt
-                          constInts insideBranch arrayElems hChk
+                        cases hM : checkStatefulMath idx lu outerProt st bn func args with
+                        | some stM =>
+                            simp only [hM, Option.some.injEq] at hChk; subst hChk
+                            exact lowerStateful_sm_struct_math progMethods props budget idx lu outerProt
+                              constInts insideBranch arrayElems hM
+                        | none =>
+                            simp only [hM] at hChk
+                            exact lowerStateful_sm_struct_babyBear progMethods props budget idx lu outerProt
+                              constInts insideBranch arrayElems hChk
                 | some sig =>
                     rcases sig with ⟨argTys, retTy⟩
                     simp only [hSig] at hChk
@@ -3566,12 +3589,51 @@ theorem lowerStateful_sm_struct_bindings (progMethods : List ANFMethod) (props :
             lowerStateful_sm_struct_binding progMethods props uc γP budget idx lu outerProt
               constInts insideBranch arrayElems st st1 ⟨bn, bv, bl⟩ hB
           dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hS1
-          have ⟨hSm2, ops2S, hS2⟩ :=
-            lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-              constInts insideBranch arrayElems st1 st' rest hChk
-          unfold Lower.lowerBindingsP
-          simp only [hSm1, hLB1]
-          exact ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2⟩
+          cases rest with
+          | nil =>
+              have ⟨hSm2, ops2S, hS2⟩ :=
+                lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
+                  constInts insideBranch arrayElems st1 st' [] hChk
+              unfold Lower.lowerBindingsP
+              simp only [hSm1, hLB1]
+              exact ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2⟩
+          | cons b2 rest' =>
+              cases b2; rename_i mBn mBv mBl
+              dsimp only [ANFBinding.name, ANFBinding.value] at hChk
+              have hFallback :
+                  checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts
+                    insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') = some st' →
+                  let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
+                    constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems
+                  res.2 = st'.sm ∧ ∃ opsS, structureFlatIfs res.1 = some opsS := by
+                intro hRest
+                have ⟨hSm2, ops2S, hS2⟩ :=
+                  lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
+                    constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') hRest
+                unfold Lower.lowerBindingsP
+                simp only [hSm1, hLB1]
+                exact ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2⟩
+              split at hChk
+              · rename_i di mFunc mArgs
+                cases hMk : checkStatefulMerkle (idx + 1) lu outerProt constInts st1 mBn mFunc mArgs bn di with
+                | none =>
+                    rw [hMk] at hChk
+                    exact hFallback hChk
+                | some st2 =>
+                    rw [hMk] at hChk
+                    have ⟨hSm2, hLB2, ops2S, hS2⟩ :=
+                      lowerStateful_sm_struct_merkle progMethods props budget (idx + 1) lu outerProt
+                        constInts insideBranch arrayElems hMk
+                    have ⟨hSm3, ops3S, hS3⟩ :=
+                      lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 2) lu outerProt
+                        constInts insideBranch arrayElems st2 st' rest' hChk
+                    unfold Lower.lowerBindingsP
+                    simp only [hSm1, hLB1]
+                    unfold Lower.lowerBindingsP
+                    simp only [hSm2, hLB2, Nat.add_assoc]
+                    exact ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
+                      structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3)⟩
+              · exact hFallback hChk
 termination_by (budget, sizeOf bs, 0)
 decreasing_by all_goals (simp_wf; subst_vars; simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 
@@ -5590,8 +5652,15 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                           constInts insideBranch arrayElems st stPM anf stk bn func args hInv hPM
                     | none =>
                         simp only [hPM, Bool.false_eq_true, ↓reduceIte] at hChk
-                        exact sim_statefulBinding_math progMethods props uc cp γP budget idx lu outerProt
-                          constInts insideBranch arrayElems hChk hInv
+                        cases hM : checkStatefulMath idx lu outerProt st bn func args with
+                        | some stM =>
+                            simp only [hM, Option.some.injEq] at hChk; subst hChk
+                            exact sim_statefulBinding_math progMethods props uc cp γP budget idx lu outerProt
+                              constInts insideBranch arrayElems hM hInv
+                        | none =>
+                            simp only [hM] at hChk
+                            exact sim_statefulBinding_babyBear progMethods props uc cp γP budget idx lu outerProt
+                              constInts insideBranch arrayElems hChk hInv
                 | some sig =>
                     rcases sig with ⟨argTys, retTy⟩
                     simp only [hSig] at hChk
@@ -5984,32 +6053,131 @@ theorem sim_statefulBindings (progMethods : List ANFMethod) (props : List ANFPro
             sim_statefulBinding progMethods props uc cp γP hDistProps budget idx lu outerProt
               constInts insideBranch arrayElems st st1 anf stk ⟨bn, bv, bl⟩ hInv hB
           dsimp only [ANFBinding.name, ANFBinding.value] at hSm1 hLB1 hS1 hSim1
-          unfold Lower.lowerBindingsP
-          simp only [hSm1, hLB1]
-          rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
-          · have ⟨hSm2, ops2S, hS2, hSim2⟩ :=
-              sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 1) lu outerProt
-                constInts insideBranch arrayElems st1 st' anf1 stk1 rest hInv1 hChk
-            refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, ?_⟩
-            rw [ANF.Eval.evalBindingsPS.eq_2, runOps_append, hStk1]
-            dsimp only at hAnf1 ⊢
-            cases hV : ANF.Eval.evalValuePS props uc cp progMethods anf bv with
-            | error e => simp [hV, Bind.bind, Except.bind] at hAnf1
-            | ok p =>
-                rcases p with ⟨v, s1⟩
-                simp only [hV, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
-                subst hAnf1
-                exact hSim2
-          · have ⟨hSm2, ops2S, hS2⟩ :=
-              lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
-                constInts insideBranch arrayElems st1 st' rest hChk
-            refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, Or.inr ?_⟩
-            rw [ANF.Eval.evalBindingsPS.eq_2, runOps_append, hErrS]
-            cases hV : ANF.Eval.evalValuePS props uc cp progMethods anf bv with
-            | error e => exact ⟨e, e2, rfl, rfl⟩
-            | ok p =>
-                rcases p with ⟨v, s1⟩
-                simp [hV, Bind.bind, Except.bind, Pure.pure, Except.pure] at hErrA
+          cases rest with
+          | nil =>
+              unfold Lower.lowerBindingsP
+              simp only [hSm1, hLB1]
+              rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
+              · have ⟨hSm2, ops2S, hS2, hSim2⟩ :=
+                  sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 1) lu outerProt
+                    constInts insideBranch arrayElems st1 st' anf1 stk1 [] hInv1 hChk
+                refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, ?_⟩
+                rw [ANF.Eval.evalBindingsPS.eq_2, runOps_append, hStk1]
+                dsimp only at hAnf1 ⊢
+                cases hV : ANF.Eval.evalValuePS props uc cp progMethods anf bv with
+                | error e => simp [hV, Bind.bind, Except.bind] at hAnf1
+                | ok p =>
+                    rcases p with ⟨v, s1⟩
+                    simp only [hV, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
+                    subst hAnf1
+                    exact hSim2
+              · have ⟨hSm2, ops2S, hS2⟩ :=
+                  lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
+                    constInts insideBranch arrayElems st1 st' [] hChk
+                refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, Or.inr ?_⟩
+                rw [ANF.Eval.evalBindingsPS.eq_2, runOps_append, hErrS]
+                cases hV : ANF.Eval.evalValuePS props uc cp progMethods anf bv with
+                | error e => exact ⟨e, e2, rfl, rfl⟩
+                | ok p =>
+                    rcases p with ⟨v, s1⟩
+                    simp [hV, Bind.bind, Except.bind, Pure.pure, Except.pure] at hErrA
+          | cons b2 rest' =>
+              cases b2; rename_i mBn mBv mBl
+              dsimp only [ANFBinding.name, ANFBinding.value] at hChk
+              have hFallback :
+                  checkStatefulBindings progMethods props uc γP budget (idx + 1) lu outerProt constInts
+                    insideBranch arrayElems st1 (⟨mBn, mBv, mBl⟩ :: rest') = some st' →
+                  let res := Lower.lowerBindingsP progMethods props budget idx lu outerProt st.localBindings
+                    constInts st.sm (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest') [] insideBranch arrayElems
+                  res.2 = st'.sm ∧
+                  ∃ opsS, structureFlatIfs res.1 = some opsS ∧
+                    SimResultS props cp γP st'
+                      (ANF.Eval.evalBindingsPS props uc cp progMethods anf (⟨bn, bv, bl⟩ :: ⟨mBn, mBv, mBl⟩ :: rest'))
+                      (runOps opsS stk) := by
+                intro hRest
+                unfold Lower.lowerBindingsP
+                simp only [hSm1, hLB1]
+                rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
+                · have ⟨hSm2, ops2S, hS2, hSim2⟩ :=
+                    sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 1) lu outerProt
+                      constInts insideBranch arrayElems st1 st' anf1 stk1 (⟨mBn, mBv, mBl⟩ :: rest') hInv1 hRest
+                  refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, ?_⟩
+                  rw [ANF.Eval.evalBindingsPS.eq_2, runOps_append, hStk1]
+                  dsimp only at hAnf1 ⊢
+                  cases hV : ANF.Eval.evalValuePS props uc cp progMethods anf bv with
+                  | error e => simp [hV, Bind.bind, Except.bind] at hAnf1
+                  | ok p =>
+                      rcases p with ⟨v, s1⟩
+                      simp only [hV, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
+                      subst hAnf1
+                      exact hSim2
+                · have ⟨hSm2, ops2S, hS2⟩ :=
+                    lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 1) lu outerProt
+                      constInts insideBranch arrayElems st1 st' (⟨mBn, mBv, mBl⟩ :: rest') hRest
+                  refine ⟨hSm2, ops1S ++ ops2S, structureFlatIfs_append hS1 hS2, Or.inr ?_⟩
+                  rw [ANF.Eval.evalBindingsPS.eq_2, runOps_append, hErrS]
+                  cases hV : ANF.Eval.evalValuePS props uc cp progMethods anf bv with
+                  | error e => exact ⟨e, e2, rfl, rfl⟩
+                  | ok p =>
+                      rcases p with ⟨v, s1⟩
+                      simp [hV, Bind.bind, Except.bind, Pure.pure, Except.pure] at hErrA
+              split at hChk
+              · rename_i di mFunc mArgs
+                cases hMk : checkStatefulMerkle (idx + 1) lu outerProt constInts st1 mBn mFunc mArgs bn di with
+                | none =>
+                    rw [hMk] at hChk
+                    exact hFallback hChk
+                | some st2 =>
+                    rw [hMk] at hChk
+                    unfold Lower.lowerBindingsP
+                    simp only [hSm1, hLB1]
+                    unfold Lower.lowerBindingsP
+                    rcases hSim1 with ⟨anf1, stk1, hAnf1, hStk1, hInv1⟩ | ⟨e1, e2, hErrA, hErrS⟩
+                    · have hVal1 : ANF.Eval.evalValuePS props uc cp progMethods anf (.loadConst (.int di)) =
+                          .ok (.vBigint di, anf) := by
+                        unfold ANF.Eval.evalValuePS; rfl
+                      simp only [hVal1, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hAnf1
+                      subst hAnf1
+                      have hDepthRes : (anf.addBinding bn (.vBigint di)).resolveRef bn = some (.vBigint di) := by
+                        simp [ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding]
+                      have ⟨hSm2, hLB2, ops2S, hS2, hSim2⟩ :=
+                        sim_statefulBinding_merkle progMethods props uc cp γP budget (idx + 1) lu outerProt
+                          constInts insideBranch arrayElems hDepthRes hMk hInv1
+                      simp only [hSm2, hLB2, Nat.add_assoc]
+                      rcases hSim2 with ⟨anf2, stk2, hAnf2, hStk2, hInv2⟩ | ⟨e1, e2, hErrA2, hErrS2⟩
+                      · have ⟨hSm3, ops3S, hS3, hSim3⟩ :=
+                          sim_statefulBindings progMethods props uc cp γP hDistProps budget (idx + 2) lu outerProt
+                            constInts insideBranch arrayElems st2 st' anf2 stk2 rest' hInv2 hChk
+                        refine ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
+                          structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3), ?_⟩
+                        rw [ANF.Eval.evalBindingsPS.eq_2, hVal1]; simp only [Bind.bind, Except.bind]
+                        rw [ANF.Eval.evalBindingsPS.eq_2, runOps_append, hStk1]; dsimp only
+                        rw [runOps_append, hStk2]; dsimp only
+                        cases hV2 : ANF.Eval.evalValuePS props uc cp progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) with
+                        | error e => simp [hV2, Bind.bind, Except.bind] at hAnf2
+                        | ok p =>
+                            rcases p with ⟨v2, s2⟩
+                            simp only [hV2, Bind.bind, Except.bind, Except.ok.injEq] at hAnf2
+                            subst hAnf2
+                            exact hSim3
+                      · have ⟨hSm3, ops3S, hS3⟩ :=
+                          lowerStateful_sm_struct_bindings progMethods props uc γP budget (idx + 2) lu outerProt
+                            constInts insideBranch arrayElems st2 st' rest' hChk
+                        refine ⟨hSm3, ops1S ++ (ops2S ++ ops3S),
+                          structureFlatIfs_append hS1 (structureFlatIfs_append hS2 hS3), Or.inr ?_⟩
+                        rw [ANF.Eval.evalBindingsPS.eq_2, hVal1]; simp only [Bind.bind, Except.bind]
+                        rw [ANF.Eval.evalBindingsPS.eq_2, runOps_append, hStk1]; dsimp only
+                        rw [runOps_append, hErrS2]
+                        cases hV2 : ANF.Eval.evalValuePS props uc cp progMethods (anf.addBinding bn (.vBigint di)) (.call mFunc mArgs) with
+                        | error e => exact ⟨e, e2, rfl, rfl⟩
+                        | ok p =>
+                            rcases p with ⟨v2, s2⟩
+                            simp [hV2, Bind.bind, Except.bind] at hErrA2
+                    · have hVal1 : ANF.Eval.evalValuePS props uc cp progMethods anf (.loadConst (.int di)) =
+                          .ok (.vBigint di, anf) := by
+                        unfold ANF.Eval.evalValuePS; rfl
+                      simp [hVal1, Bind.bind, Except.bind, Pure.pure, Except.pure] at hErrA
+              · exact hFallback hChk
 termination_by (budget, sizeOf bs, 0)
 decreasing_by all_goals (simp_wf; subst_vars; simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
 

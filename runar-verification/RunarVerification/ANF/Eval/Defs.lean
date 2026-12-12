@@ -548,6 +548,69 @@ behaviour (`Stack/BabyBear.lean#fieldInv` does not special-case `a = 0`). -/
 def bbFieldInv (a : Int) : Int :=
   bbFieldPowNat (bbFieldMod a) (bbFieldPrime - 2).toNat
 
+/-- Quadratic non-residue `W = 11` for BabyBear degree-4 extension `F[X]/(X⁴ - W)`. -/
+def bbFieldW : Int := 11
+
+/-- Fast binary modular exponentiation matching `bbFieldPowNat` (31 steps for `p - 2`). -/
+def bbFieldPowFast (fuel : Nat) (base : Int) (exp : Nat) : Int :=
+  match fuel with
+  | 0 => 1
+  | fuel' + 1 =>
+      if exp == 0 then 1
+      else
+        let half := bbFieldPowFast fuel' base (exp / 2)
+        let sq := bbFieldMul half half
+        if exp % 2 == 1 then bbFieldMul sq base else sq
+
+/-- Executable BabyBear inverse matching `bbFieldInv` (31 squarings). -/
+def bbFieldInvFast (a : Int) : Int :=
+  bbFieldPowFast 32 (bbFieldMod a) (bbFieldPrime - 2).toNat
+
+/-- BabyBear degree-4 extension multiplication components (`F[X]/(X⁴ - 11)`). -/
+def bbExt4Mul0 (a0 a1 a2 a3 b0 b1 b2 b3 : Int) : Int :=
+  bbFieldAdd (bbFieldMul a0 b0)
+    (bbFieldMul bbFieldW (bbFieldAdd (bbFieldAdd (bbFieldMul a1 b3) (bbFieldMul a2 b2)) (bbFieldMul a3 b1)))
+
+def bbExt4Mul1 (a0 a1 a2 a3 b0 b1 b2 b3 : Int) : Int :=
+  bbFieldAdd (bbFieldAdd (bbFieldMul a0 b1) (bbFieldMul a1 b0))
+    (bbFieldMul bbFieldW (bbFieldAdd (bbFieldMul a2 b3) (bbFieldMul a3 b2)))
+
+def bbExt4Mul2 (a0 a1 a2 a3 b0 b1 b2 b3 : Int) : Int :=
+  bbFieldAdd (bbFieldAdd (bbFieldAdd (bbFieldMul a0 b2) (bbFieldMul a1 b1)) (bbFieldMul a2 b0))
+    (bbFieldMul bbFieldW (bbFieldMul a3 b3))
+
+def bbExt4Mul3 (a0 a1 a2 a3 b0 b1 b2 b3 : Int) : Int :=
+  bbFieldAdd (bbFieldAdd (bbFieldAdd (bbFieldMul a0 b3) (bbFieldMul a1 b2)) (bbFieldMul a2 b1))
+    (bbFieldMul a3 b0)
+
+/-- Shared tower-of-quadratics inverse prologue `(invN0, invN1)` for `bbExt4Inv0..3`. -/
+def bbExt4InvNorms (a0 a1 a2 a3 : Int) : Int × Int :=
+  let norm0 := bbFieldSub (bbFieldAdd (bbFieldMul a0 a0) (bbFieldMul bbFieldW (bbFieldMul a2 a2)))
+                 (bbFieldMul 22 (bbFieldMul a1 a3))
+  let norm1 := bbFieldSub (bbFieldSub (bbFieldMul 2 (bbFieldMul a0 a2)) (bbFieldMul a1 a1))
+                 (bbFieldMul bbFieldW (bbFieldMul a3 a3))
+  let det := bbFieldSub (bbFieldMul norm0 norm0) (bbFieldMul bbFieldW (bbFieldMul norm1 norm1))
+  let scalar := bbFieldInvFast det
+  let invN0 := bbFieldMul norm0 scalar
+  let invN1 := bbFieldMul (bbFieldSub bbFieldPrime norm1) scalar
+  (invN0, invN1)
+
+def bbExt4Inv0 (a0 a1 a2 a3 : Int) : Int :=
+  let (invN0, invN1) := bbExt4InvNorms a0 a1 a2 a3
+  bbFieldAdd (bbFieldMul a0 invN0) (bbFieldMul bbFieldW (bbFieldMul a2 invN1))
+
+def bbExt4Inv1 (a0 a1 a2 a3 : Int) : Int :=
+  let (invN0, invN1) := bbExt4InvNorms a0 a1 a2 a3
+  bbFieldSub 0 (bbFieldAdd (bbFieldMul a1 invN0) (bbFieldMul bbFieldW (bbFieldMul a3 invN1)))
+
+def bbExt4Inv2 (a0 a1 a2 a3 : Int) : Int :=
+  let (invN0, invN1) := bbExt4InvNorms a0 a1 a2 a3
+  bbFieldAdd (bbFieldMul a0 invN1) (bbFieldMul a2 invN0)
+
+def bbExt4Inv3 (a0 a1 a2 a3 : Int) : Int :=
+  let (invN0, invN1) := bbExt4InvNorms a0 a1 a2 a3
+  bbFieldSub 0 (bbFieldAdd (bbFieldMul a1 invN1) (bbFieldMul a3 invN0))
+
 -- Merkle / Rabin / Post-quantum
 
 /-! ### Merkle path verifier — concrete helpers (Path 2, 2026-05-17)
@@ -1962,6 +2025,78 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
           match mv.asBytes?, sv.asBytes?, pv.asBytes? with
           | some m, some s, some p => return some (.vBool (Crypto.verifyWOTSPlus m s p))
           | _, _, _ => return none
+      | _ => return none
+  | "bbFieldAdd" =>
+      match args with
+      | [.vBigint a, .vBigint b] =>
+          if 0 ≤ a ∧ a < Crypto.bbFieldPrime ∧ 0 ≤ b ∧ b < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbFieldAdd a b))
+          else .error .assertFailed
+      | _ => return none
+  | "bbFieldSub" =>
+      match args with
+      | [.vBigint a, .vBigint b] =>
+          if 0 ≤ a ∧ a < Crypto.bbFieldPrime ∧ 0 ≤ b ∧ b < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbFieldSub a b))
+          else .error .assertFailed
+      | _ => return none
+  | "bbFieldMul" =>
+      match args with
+      | [.vBigint a, .vBigint b] =>
+          if 0 ≤ a ∧ a < Crypto.bbFieldPrime ∧ 0 ≤ b ∧ b < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbFieldMul a b))
+          else .error .assertFailed
+      | _ => return none
+  | "bbFieldInv" =>
+      match args with
+      | [.vBigint a] =>
+          if 0 ≤ a ∧ a < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbFieldInvFast a))
+          else .error .assertFailed
+      | _ => return none
+  | "bbExt4Mul0" =>
+      match args with
+      | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
+         .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
+          return some (.vBigint (Crypto.bbExt4Mul0 a0 a1 a2 a3 b0 b1 b2 b3))
+      | _ => return none
+  | "bbExt4Mul1" =>
+      match args with
+      | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
+         .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
+          return some (.vBigint (Crypto.bbExt4Mul1 a0 a1 a2 a3 b0 b1 b2 b3))
+      | _ => return none
+  | "bbExt4Mul2" =>
+      match args with
+      | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
+         .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
+          return some (.vBigint (Crypto.bbExt4Mul2 a0 a1 a2 a3 b0 b1 b2 b3))
+      | _ => return none
+  | "bbExt4Mul3" =>
+      match args with
+      | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
+         .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
+          return some (.vBigint (Crypto.bbExt4Mul3 a0 a1 a2 a3 b0 b1 b2 b3))
+      | _ => return none
+  | "bbExt4Inv0" =>
+      match args with
+      | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
+          return some (.vBigint (Crypto.bbExt4Inv0 a0 a1 a2 a3))
+      | _ => return none
+  | "bbExt4Inv1" =>
+      match args with
+      | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
+          return some (.vBigint (Crypto.bbExt4Inv1 a0 a1 a2 a3))
+      | _ => return none
+  | "bbExt4Inv2" =>
+      match args with
+      | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
+          return some (.vBigint (Crypto.bbExt4Inv2 a0 a1 a2 a3))
+      | _ => return none
+  | "bbExt4Inv3" =>
+      match args with
+      | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
+          return some (.vBigint (Crypto.bbExt4Inv3 a0 a1 a2 a3))
       | _ => return none
   | _ => return none
 

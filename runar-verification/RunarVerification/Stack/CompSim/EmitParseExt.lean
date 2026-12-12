@@ -90,7 +90,7 @@ mutual
 
 def compEmittableOpExt : StackOp → Bool
   | .dup | .swap | .nip | .over | .rot | .tuck | .drop => true
-  | .pick d | .pickStruct d | .roll d => decide (d ≤ 16)
+  | .pick d | .pickStruct d | .roll d => decide (d ≤ 32767)
   | .placeholder _ _ | .pushCodesepIndex => true
   | .push v => compEmittablePushValExt v
   | .opcode name =>
@@ -205,6 +205,150 @@ private theorem emitPushBigInt_large_eq (i : Int) (hNotSmall : ¬(i = -1 ∨ (0 
   have hNeM1 : i ≠ -1 := by omega
   have hNot116 : ¬(1 ≤ i ∧ i ≤ 16) := by omega
   simp [hNe0, hNeM1, hNot116]
+
+private theorem uint8_and_0x80_eq_zero_of_lt128 (n : Nat) (h : n < 128) :
+    (UInt8.ofNat n &&& 0x80) = 0 := by
+  apply UInt8.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [UInt8.toBitVec_and, BitVec.getLsbD_and]
+  have h0 : ((0 : UInt8).toBitVec).getLsbD i = false := by simp
+  rw [h0]
+  have h1 : (UInt8.ofNat n).toBitVec.toNat = n := uint8_ofNat_toNat_le255_ext n (by omega)
+  by_cases h7 : i = 7
+  · subst h7
+    have hTest : ((UInt8.ofNat n).toBitVec).getLsbD 7 = (UInt8.ofNat n).toBitVec.toNat.testBit 7 := rfl
+    rw [hTest, h1, Nat.testBit_eq_decide_div_mod_eq]
+    have : n / 2 ^ 7 = 0 := Nat.div_eq_of_lt (by omega)
+    simp [this]
+  · have h80 : ((0x80 : UInt8).toBitVec).getLsbD i = false := by
+      have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 := by omega
+      rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+    rw [h80, Bool.and_false]
+
+private theorem uint8_and_0x80_ne_zero_of_ge128 (n : Nat) (h1 : 128 ≤ n) (h2 : n < 256) :
+    (UInt8.ofNat n &&& 0x80) ≠ 0 := by
+  intro hEq
+  have hBit := congrArg (fun x : UInt8 => x.toBitVec.getLsbD 7) hEq
+  simp only [UInt8.toBitVec_and, BitVec.getLsbD_and] at hBit
+  have h0 : ((0 : UInt8).toBitVec).getLsbD 7 = false := by decide
+  have h80 : ((0x80 : UInt8).toBitVec).getLsbD 7 = true := by decide
+  rw [h0, h80, Bool.and_true] at hBit
+  change (UInt8.ofNat n).toBitVec.toNat.testBit 7 = false at hBit
+  have hTo : (UInt8.ofNat n).toBitVec.toNat = n := uint8_ofNat_toNat_le255_ext n (by omega)
+  rw [hTo, Nat.testBit_eq_decide_div_mod_eq] at hBit
+  have : n / 2 ^ 7 = 1 := by omega
+  simp [this] at hBit
+
+private theorem uint8_and_0x7f_of_lt128 (n : Nat) (h : n < 128) :
+    (UInt8.ofNat n &&& 0x7f) = UInt8.ofNat n := by
+  apply UInt8.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  have h1 : (UInt8.ofNat n).toNat = n := uint8_ofNat_toNat_le255_ext n (by omega)
+  change (UInt8.ofNat n).toNat &&& 127 = (UInt8.ofNat n).toNat
+  rw [h1]
+  have : (127 : Nat) = 2 ^ 7 - 1 := rfl
+  rw [this, Nat.and_two_pow_sub_one_eq_mod]
+  exact Nat.mod_eq_of_lt h
+
+private theorem absToBytesLE_lt256_ext (n : Nat) (hPos : 0 < n) (hLt : n < 256) :
+    Emit.absToBytesLE n = [UInt8.ofNat n] := by
+  unfold Emit.absToBytesLE
+  have hNe : n ≠ 0 := by omega
+  have hShr : n >>> 8 = 0 := by rw [Nat.shiftRight_eq_div_pow]; omega
+  have hAnd : n &&& 0xff = n := by
+    have : (0xff : Nat) = 2 ^ 8 - 1 := rfl
+    rw [this, Nat.and_two_pow_sub_one_eq_mod]; exact Nat.mod_eq_of_lt hLt
+  simp only [hNe, ↓reduceDIte, hShr, hAnd]
+  unfold Emit.absToBytesLE; simp
+
+private theorem absToBytesLE_256_32767_ext (n : Nat) (hLo : 256 ≤ n) (hHi : n ≤ 32767) :
+    Emit.absToBytesLE n = [UInt8.ofNat (n % 256), UInt8.ofNat (n / 256)] := by
+  unfold Emit.absToBytesLE
+  have hNe : n ≠ 0 := by omega
+  have hShr : n >>> 8 = n / 256 := by rw [Nat.shiftRight_eq_div_pow]
+  have hAnd : n &&& 0xff = n % 256 := by
+    have : (0xff : Nat) = 2 ^ 8 - 1 := rfl
+    rw [this, Nat.and_two_pow_sub_one_eq_mod]
+  simp only [hNe, ↓reduceDIte, hShr, hAnd]
+  exact congrArg (UInt8.ofNat (n % 256) :: ·) (absToBytesLE_lt256_ext (n / 256) (by omega) (by omega))
+
+private theorem byteArray_toList_mk_pair_ext (a b : UInt8) :
+    (ByteArray.mk #[a, b]).toList = [a, b] := by
+  have h : ByteArray.mk #[a, b] = ByteArray.mk #[a] ++ ByteArray.mk #[b] := by
+    apply ByteArray.ext
+    change #[a, b] = #[a] ++ #[b]
+    rfl
+  rw [h, ByteArray.toList_append, ByteArray.toList_mk_singleton, ByteArray.toList_mk_singleton]
+  rfl
+
+private theorem decodeScriptNumberL_1_pos (b : UInt8) (hZ : (b &&& 0x80) = 0) (h7f : (b &&& 0x7f) = b) :
+    decodeScriptNumberL [b] = Int.ofNat b.toNat := by
+  unfold decodeScriptNumberL
+  have hL : ([b] : List UInt8).getLast! = b := rfl
+  have hD : ([b] : List UInt8).dropLast = [] := rfl
+  simp only [hL, hD, hZ, h7f, ne_eq, not_true_eq_false, decide_false, Bool.false_eq_true, ↓reduceIte,
+    List.nil_append]
+  change Int.ofNat (b.toNat + 256 * 0) = Int.ofNat b.toNat
+  simp
+
+private theorem decodeScriptNumberL_2_pos (b0 b1 : UInt8) (hZ : (b1 &&& 0x80) = 0) (h7f : (b1 &&& 0x7f) = b1) :
+    decodeScriptNumberL [b0, b1] = Int.ofNat (b0.toNat + 256 * b1.toNat) := by
+  unfold decodeScriptNumberL
+  have hL : ([b0, b1] : List UInt8).getLast! = b1 := rfl
+  have hD : ([b0, b1] : List UInt8).dropLast = [b0] := rfl
+  simp only [hL, hD, hZ, h7f, ne_eq, not_true_eq_false, decide_false, Bool.false_eq_true, ↓reduceIte,
+    List.cons_append, List.nil_append]
+  change Int.ofNat (b0.toNat + 256 * (b1.toNat + 256 * 0)) = Int.ofNat (b0.toNat + 256 * b1.toNat)
+  simp
+
+private theorem encodeScriptNumber_nat_17_32767 (d : Nat) (hLo : 17 ≤ d) (hHi : d ≤ 32767) :
+    1 ≤ (Emit.encodeScriptNumber (Int.ofNat d)).size ∧
+    (Emit.encodeScriptNumber (Int.ofNat d)).size ≤ 255 ∧
+    decodeScriptNumberL (Emit.encodeScriptNumber (Int.ofNat d)).toList = Int.ofNat d := by
+  have hNe0 : Int.ofNat d ≠ 0 := by rw [Int.ofNat_eq_natCast]; omega
+  have hNotNeg : ¬(Int.ofNat d < 0) := by rw [Int.ofNat_eq_natCast]; omega
+  have hAbs : Emit.absNat (Int.ofNat d) = d := rfl
+  unfold Emit.encodeScriptNumber
+  simp only [hNe0, ↓reduceIte, hNotNeg, hAbs]
+  by_cases h128 : d < 128
+  · rw [absToBytesLE_lt256_ext d (by omega) (by omega)]
+    have hZ : (UInt8.ofNat d &&& 0x80) = 0 := uint8_and_0x80_eq_zero_of_lt128 d h128
+    have h7f : (UInt8.ofNat d &&& 0x7f) = UInt8.ofNat d := uint8_and_0x7f_of_lt128 d h128
+    have hTo : (UInt8.ofNat d).toNat = d := uint8_ofNat_toNat_le255_ext d (by omega)
+    have hLast : ([UInt8.ofNat d] : List UInt8).getLast! = UInt8.ofNat d := rfl
+    simp only [hLast, hZ, ne_eq, not_true_eq_false, ↓reduceIte]
+    have hEqBA : ByteArray.mk [UInt8.ofNat d].toArray = ByteArray.mk #[UInt8.ofNat d] := rfl
+    rw [hEqBA]
+    refine ⟨by change 1 ≤ 1; omega, by change 1 ≤ 255; omega, ?_⟩
+    rw [ByteArray.toList_mk_singleton, decodeScriptNumberL_1_pos _ hZ h7f, hTo]
+  · by_cases h256 : d < 256
+    · rw [absToBytesLE_lt256_ext d (by omega) h256]
+      have hNZ : (UInt8.ofNat d &&& 0x80) ≠ 0 := uint8_and_0x80_ne_zero_of_ge128 d (by omega) h256
+      have hTo : (UInt8.ofNat d).toNat = d := uint8_ofNat_toNat_le255_ext d (by omega)
+      have hLast : ([UInt8.ofNat d] : List UInt8).getLast! = UInt8.ofNat d := rfl
+      have hDrop : ([UInt8.ofNat d] : List UInt8).dropLast = [] := rfl
+      simp only [hLast, hDrop, List.nil_append]
+      rw [if_pos hNZ]
+      have hEqBA : ByteArray.mk [UInt8.ofNat d, 0x00].toArray = ByteArray.mk #[UInt8.ofNat d, 0x00] := rfl
+      rw [hEqBA]
+      refine ⟨by change 1 ≤ 2; omega, by change 2 ≤ 255; omega, ?_⟩
+      rw [byteArray_toList_mk_pair_ext, decodeScriptNumberL_2_pos _ 0x00 (by decide) (by decide), hTo]
+      simp
+    · rw [absToBytesLE_256_32767_ext d (by omega) hHi]
+      have hQ : d / 256 < 128 := by omega
+      have hZ : (UInt8.ofNat (d / 256) &&& 0x80) = 0 := uint8_and_0x80_eq_zero_of_lt128 (d / 256) hQ
+      have h7f : (UInt8.ofNat (d / 256) &&& 0x7f) = UInt8.ofNat (d / 256) := uint8_and_0x7f_of_lt128 (d / 256) hQ
+      have hToR : (UInt8.ofNat (d % 256)).toNat = d % 256 := uint8_ofNat_toNat_le255_ext (d % 256) (by omega)
+      have hToQ : (UInt8.ofNat (d / 256)).toNat = d / 256 := uint8_ofNat_toNat_le255_ext (d / 256) (by omega)
+      have hLast2 : ([UInt8.ofNat (d % 256), UInt8.ofNat (d / 256)] : List UInt8).getLast! = UInt8.ofNat (d / 256) := rfl
+      simp only [hLast2, hZ, ne_eq, not_true_eq_false, ↓reduceIte]
+      have hEqBA : ByteArray.mk [UInt8.ofNat (d % 256), UInt8.ofNat (d / 256)].toArray =
+          ByteArray.mk #[UInt8.ofNat (d % 256), UInt8.ofNat (d / 256)] := rfl
+      rw [hEqBA]
+      refine ⟨by change 1 ≤ 2; omega, by change 2 ≤ 255; omega, ?_⟩
+      rw [byteArray_toList_mk_pair_ext, decodeScriptNumberL_2_pos _ _ hZ h7f, hToR, hToQ]
+      congr 1; omega
 
 private theorem parsePushBigInt_small_ext (i : Int) (hi : i = -1 ∨ (0 ≤ i ∧ i ≤ 16)) (rest : List UInt8) :
     parsePushVal? (encodePushBigIntL i ++ rest) = some (.ok (.bigint i, rest)) := by
@@ -322,31 +466,55 @@ private theorem head_byte_not_special_op_ext :
   | rawBytes _ => simp [compEmittableOpExt] at hOp
   | pick d =>
       simp only [compEmittableOpExt, decide_eq_true_eq] at hOp
-      obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ :=
-        encodePushBigIntL_small_head_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hOp⟩)
-      refine ⟨b, tail ++ [0x79], ?_, h67, h68, h79, h7a⟩
-      change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
-      rw [ByteArray.toList_append, ByteArray.toList_mk_singleton,
-        emitPushBigInt_small_toList_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hOp⟩), hEnc]
-      rfl
+      by_cases hSmall : d ≤ 16
+      · obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ :=
+          encodePushBigIntL_small_head_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hSmall⟩)
+        refine ⟨b, tail ++ [0x79], ?_, h67, h68, h79, h7a⟩
+        change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
+        rw [ByteArray.toList_append, ByteArray.toList_mk_singleton,
+          emitPushBigInt_small_toList_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hSmall⟩), hEnc]
+        rfl
+      · have hNotS : ¬(Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16)) := by rw [Int.ofNat_eq_natCast]; omega
+        obtain ⟨hGe, hLe, _⟩ := encodeScriptNumber_nat_17_32767 d (by omega) hOp
+        obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ := emitPushData_head_not_special _ hGe hLe
+        refine ⟨b, tail ++ [0x79], ?_, h67, h68, h79, h7a⟩
+        change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
+        rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_large_eq _ hNotS, hEnc]
+        rfl
   | pickStruct d =>
       simp only [compEmittableOpExt, decide_eq_true_eq] at hOp
-      obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ :=
-        encodePushBigIntL_small_head_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hOp⟩)
-      refine ⟨b, tail ++ [0x79], ?_, h67, h68, h79, h7a⟩
-      change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
-      rw [ByteArray.toList_append, ByteArray.toList_mk_singleton,
-        emitPushBigInt_small_toList_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hOp⟩), hEnc]
-      rfl
+      by_cases hSmall : d ≤ 16
+      · obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ :=
+          encodePushBigIntL_small_head_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hSmall⟩)
+        refine ⟨b, tail ++ [0x79], ?_, h67, h68, h79, h7a⟩
+        change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
+        rw [ByteArray.toList_append, ByteArray.toList_mk_singleton,
+          emitPushBigInt_small_toList_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hSmall⟩), hEnc]
+        rfl
+      · have hNotS : ¬(Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16)) := by rw [Int.ofNat_eq_natCast]; omega
+        obtain ⟨hGe, hLe, _⟩ := encodeScriptNumber_nat_17_32767 d (by omega) hOp
+        obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ := emitPushData_head_not_special _ hGe hLe
+        refine ⟨b, tail ++ [0x79], ?_, h67, h68, h79, h7a⟩
+        change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
+        rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_large_eq _ hNotS, hEnc]
+        rfl
   | roll d =>
       simp only [compEmittableOpExt, decide_eq_true_eq] at hOp
-      obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ :=
-        encodePushBigIntL_small_head_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hOp⟩)
-      refine ⟨b, tail ++ [0x7a], ?_, h67, h68, h79, h7a⟩
-      change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x7a]).toList = _
-      rw [ByteArray.toList_append, ByteArray.toList_mk_singleton,
-        emitPushBigInt_small_toList_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hOp⟩), hEnc]
-      rfl
+      by_cases hSmall : d ≤ 16
+      · obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ :=
+          encodePushBigIntL_small_head_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hSmall⟩)
+        refine ⟨b, tail ++ [0x7a], ?_, h67, h68, h79, h7a⟩
+        change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x7a]).toList = _
+        rw [ByteArray.toList_append, ByteArray.toList_mk_singleton,
+          emitPushBigInt_small_toList_ext (Int.ofNat d) (Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hSmall⟩), hEnc]
+        rfl
+      · have hNotS : ¬(Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16)) := by rw [Int.ofNat_eq_natCast]; omega
+        obtain ⟨hGe, hLe, _⟩ := encodeScriptNumber_nat_17_32767 d (by omega) hOp
+        obtain ⟨b, tail, hEnc, h67, h68, h79, h7a⟩ := emitPushData_head_not_special _ hGe hLe
+        refine ⟨b, tail ++ [0x7a], ?_, h67, h68, h79, h7a⟩
+        change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x7a]).toList = _
+        rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_large_eq _ hNotS, hEnc]
+        rfl
   | push pv =>
       cases pv with
       | bool b =>
@@ -521,52 +689,100 @@ private theorem parse_round_trip_ext_aux :
                 rw [hToL]; exact hP f' suf
             | pick d =>
                 simp only [compEmittableOpExt, decide_eq_true_eq] at hOp
-                have hSmall : Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16) :=
-                  Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hOp⟩
-                have hE : (Emit.emitStackOp (.pick d)).toList = encodePushBigIntL (Int.ofNat d) ++ [0x79] := by
-                  change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
-                  rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_small_toList_ext _ hSmall]
-                rw [hE, List.append_assoc]
-                have hP := parsePushBigInt_small_ext (Int.ofNat d) hSmall (0x79 :: suf)
-                obtain ⟨c, cs, hEnc, _⟩ := encodePushBigIntL_small_head_ext (Int.ofNat d) hSmall
-                have hEqC : encodePushBigIntL (Int.ofNat d) ++ (0x79 :: suf) = c :: (cs ++ (0x79 :: suf)) := by
-                  rw [hEnc]; rfl
-                change parseStackOpFuel (f' + 1) (encodePushBigIntL (Int.ofNat d) ++ (0x79 :: suf)) = _
-                rw [hEqC] at hP ⊢
-                unfold parseStackOpFuel
-                rw [hP]; simp [canonOpExt]
+                by_cases hSmallN : d ≤ 16
+                · have hSmall : Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16) :=
+                    Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hSmallN⟩
+                  have hE : (Emit.emitStackOp (.pick d)).toList = encodePushBigIntL (Int.ofNat d) ++ [0x79] := by
+                    change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
+                    rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_small_toList_ext _ hSmall]
+                  rw [hE, List.append_assoc]
+                  have hP := parsePushBigInt_small_ext (Int.ofNat d) hSmall (0x79 :: suf)
+                  obtain ⟨c, cs, hEnc, _⟩ := encodePushBigIntL_small_head_ext (Int.ofNat d) hSmall
+                  have hEqC : encodePushBigIntL (Int.ofNat d) ++ (0x79 :: suf) = c :: (cs ++ (0x79 :: suf)) := by
+                    rw [hEnc]; rfl
+                  change parseStackOpFuel (f' + 1) (encodePushBigIntL (Int.ofNat d) ++ (0x79 :: suf)) = _
+                  rw [hEqC] at hP ⊢
+                  unfold parseStackOpFuel
+                  rw [hP]; simp [canonOpExt]
+                · have hNotS : ¬(Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16)) := by rw [Int.ofNat_eq_natCast]; omega
+                  obtain ⟨hGe, hLe, hDec⟩ := encodeScriptNumber_nat_17_32767 d (by omega) hOp
+                  have hE : (Emit.emitStackOp (.pick d)).toList =
+                      (Emit.encodePushData (Emit.encodeScriptNumber (Int.ofNat d))).toList ++ [0x79] := by
+                    change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
+                    rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_large_eq _ hNotS]
+                  rw [hE, List.append_assoc]
+                  have hP := parsePushData_1_to_255 (Emit.encodeScriptNumber (Int.ofNat d)) hGe hLe (0x79 :: suf)
+                  obtain ⟨c, cs, hEnc, _⟩ := emitPushData_head_not_special (Emit.encodeScriptNumber (Int.ofNat d)) hGe hLe
+                  have hEqC : (Emit.encodePushData (Emit.encodeScriptNumber (Int.ofNat d))).toList ++ (0x79 :: suf) =
+                      c :: (cs ++ (0x79 :: suf)) := by rw [hEnc]; rfl
+                  change parseStackOpFuel (f' + 1) ((Emit.encodePushData (Emit.encodeScriptNumber (Int.ofNat d))).toList ++ (0x79 :: suf)) = _
+                  rw [hEqC] at hP ⊢
+                  unfold parseStackOpFuel
+                  rw [hP]; simp only; rw [hDec]; simp [canonOpExt]
             | pickStruct d =>
                 simp only [compEmittableOpExt, decide_eq_true_eq] at hOp
-                have hSmall : Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16) :=
-                  Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hOp⟩
-                have hE : (Emit.emitStackOp (.pickStruct d)).toList = encodePushBigIntL (Int.ofNat d) ++ [0x79] := by
-                  change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
-                  rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_small_toList_ext _ hSmall]
-                rw [hE, List.append_assoc]
-                have hP := parsePushBigInt_small_ext (Int.ofNat d) hSmall (0x79 :: suf)
-                obtain ⟨c, cs, hEnc, _⟩ := encodePushBigIntL_small_head_ext (Int.ofNat d) hSmall
-                have hEqC : encodePushBigIntL (Int.ofNat d) ++ (0x79 :: suf) = c :: (cs ++ (0x79 :: suf)) := by
-                  rw [hEnc]; rfl
-                change parseStackOpFuel (f' + 1) (encodePushBigIntL (Int.ofNat d) ++ (0x79 :: suf)) = _
-                rw [hEqC] at hP ⊢
-                unfold parseStackOpFuel
-                rw [hP]; simp [canonOpExt]
+                by_cases hSmallN : d ≤ 16
+                · have hSmall : Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16) :=
+                    Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hSmallN⟩
+                  have hE : (Emit.emitStackOp (.pickStruct d)).toList = encodePushBigIntL (Int.ofNat d) ++ [0x79] := by
+                    change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
+                    rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_small_toList_ext _ hSmall]
+                  rw [hE, List.append_assoc]
+                  have hP := parsePushBigInt_small_ext (Int.ofNat d) hSmall (0x79 :: suf)
+                  obtain ⟨c, cs, hEnc, _⟩ := encodePushBigIntL_small_head_ext (Int.ofNat d) hSmall
+                  have hEqC : encodePushBigIntL (Int.ofNat d) ++ (0x79 :: suf) = c :: (cs ++ (0x79 :: suf)) := by
+                    rw [hEnc]; rfl
+                  change parseStackOpFuel (f' + 1) (encodePushBigIntL (Int.ofNat d) ++ (0x79 :: suf)) = _
+                  rw [hEqC] at hP ⊢
+                  unfold parseStackOpFuel
+                  rw [hP]; simp [canonOpExt]
+                · have hNotS : ¬(Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16)) := by rw [Int.ofNat_eq_natCast]; omega
+                  obtain ⟨hGe, hLe, hDec⟩ := encodeScriptNumber_nat_17_32767 d (by omega) hOp
+                  have hE : (Emit.emitStackOp (.pickStruct d)).toList =
+                      (Emit.encodePushData (Emit.encodeScriptNumber (Int.ofNat d))).toList ++ [0x79] := by
+                    change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x79]).toList = _
+                    rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_large_eq _ hNotS]
+                  rw [hE, List.append_assoc]
+                  have hP := parsePushData_1_to_255 (Emit.encodeScriptNumber (Int.ofNat d)) hGe hLe (0x79 :: suf)
+                  obtain ⟨c, cs, hEnc, _⟩ := emitPushData_head_not_special (Emit.encodeScriptNumber (Int.ofNat d)) hGe hLe
+                  have hEqC : (Emit.encodePushData (Emit.encodeScriptNumber (Int.ofNat d))).toList ++ (0x79 :: suf) =
+                      c :: (cs ++ (0x79 :: suf)) := by rw [hEnc]; rfl
+                  change parseStackOpFuel (f' + 1) ((Emit.encodePushData (Emit.encodeScriptNumber (Int.ofNat d))).toList ++ (0x79 :: suf)) = _
+                  rw [hEqC] at hP ⊢
+                  unfold parseStackOpFuel
+                  rw [hP]; simp only; rw [hDec]; simp [canonOpExt]
             | roll d =>
                 simp only [compEmittableOpExt, decide_eq_true_eq] at hOp
-                have hSmall : Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16) :=
-                  Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hOp⟩
-                have hE : (Emit.emitStackOp (.roll d)).toList = encodePushBigIntL (Int.ofNat d) ++ [0x7a] := by
-                  change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x7a]).toList = _
-                  rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_small_toList_ext _ hSmall]
-                rw [hE, List.append_assoc]
-                have hP := parsePushBigInt_small_ext (Int.ofNat d) hSmall (0x7a :: suf)
-                obtain ⟨c, cs, hEnc, _⟩ := encodePushBigIntL_small_head_ext (Int.ofNat d) hSmall
-                have hEqC : encodePushBigIntL (Int.ofNat d) ++ (0x7a :: suf) = c :: (cs ++ (0x7a :: suf)) := by
-                  rw [hEnc]; rfl
-                change parseStackOpFuel (f' + 1) (encodePushBigIntL (Int.ofNat d) ++ (0x7a :: suf)) = _
-                rw [hEqC] at hP ⊢
-                unfold parseStackOpFuel
-                rw [hP]; simp [canonOpExt]
+                by_cases hSmallN : d ≤ 16
+                · have hSmall : Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16) :=
+                    Or.inr ⟨Int.natCast_nonneg d, Int.ofNat_le.mpr hSmallN⟩
+                  have hE : (Emit.emitStackOp (.roll d)).toList = encodePushBigIntL (Int.ofNat d) ++ [0x7a] := by
+                    change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x7a]).toList = _
+                    rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_small_toList_ext _ hSmall]
+                  rw [hE, List.append_assoc]
+                  have hP := parsePushBigInt_small_ext (Int.ofNat d) hSmall (0x7a :: suf)
+                  obtain ⟨c, cs, hEnc, _⟩ := encodePushBigIntL_small_head_ext (Int.ofNat d) hSmall
+                  have hEqC : encodePushBigIntL (Int.ofNat d) ++ (0x7a :: suf) = c :: (cs ++ (0x7a :: suf)) := by
+                    rw [hEnc]; rfl
+                  change parseStackOpFuel (f' + 1) (encodePushBigIntL (Int.ofNat d) ++ (0x7a :: suf)) = _
+                  rw [hEqC] at hP ⊢
+                  unfold parseStackOpFuel
+                  rw [hP]; simp [canonOpExt]
+                · have hNotS : ¬(Int.ofNat d = -1 ∨ (0 ≤ Int.ofNat d ∧ Int.ofNat d ≤ 16)) := by rw [Int.ofNat_eq_natCast]; omega
+                  obtain ⟨hGe, hLe, hDec⟩ := encodeScriptNumber_nat_17_32767 d (by omega) hOp
+                  have hE : (Emit.emitStackOp (.roll d)).toList =
+                      (Emit.encodePushData (Emit.encodeScriptNumber (Int.ofNat d))).toList ++ [0x7a] := by
+                    change (Emit.encodePushBigInt (Int.ofNat d) ++ ByteArray.mk #[0x7a]).toList = _
+                    rw [ByteArray.toList_append, ByteArray.toList_mk_singleton, emitPushBigInt_large_eq _ hNotS]
+                  rw [hE, List.append_assoc]
+                  have hP := parsePushData_1_to_255 (Emit.encodeScriptNumber (Int.ofNat d)) hGe hLe (0x7a :: suf)
+                  obtain ⟨c, cs, hEnc, _⟩ := emitPushData_head_not_special (Emit.encodeScriptNumber (Int.ofNat d)) hGe hLe
+                  have hEqC : (Emit.encodePushData (Emit.encodeScriptNumber (Int.ofNat d))).toList ++ (0x7a :: suf) =
+                      c :: (cs ++ (0x7a :: suf)) := by rw [hEnc]; rfl
+                  change parseStackOpFuel (f' + 1) ((Emit.encodePushData (Emit.encodeScriptNumber (Int.ofNat d))).toList ++ (0x7a :: suf)) = _
+                  rw [hEqC] at hP ⊢
+                  unfold parseStackOpFuel
+                  rw [hP]; simp only; rw [hDec]; simp [canonOpExt]
             | push pv =>
                 cases pv with
                 | bool bv =>
@@ -2754,10 +2970,10 @@ termination_by op => sizeOf op
 def foldPushRollPick : List StackOp → List StackOp
   | [] => []
   | .push (.bigint d) :: .opcode "OP_ROLL" :: rest =>
-      if 0 ≤ d ∧ d ≤ 16 then .roll d.toNat :: foldPushRollPick rest
+      if 0 ≤ d ∧ d ≤ 32767 then .roll d.toNat :: foldPushRollPick rest
       else .push (.bigint d) :: foldPushRollPick (.opcode "OP_ROLL" :: rest)
   | .push (.bigint d) :: .opcode "OP_PICK" :: rest =>
-      if 0 ≤ d ∧ d ≤ 16 then .pick d.toNat :: foldPushRollPick rest
+      if 0 ≤ d ∧ d ≤ 32767 then .pick d.toNat :: foldPushRollPick rest
       else .push (.bigint d) :: foldPushRollPick (.opcode "OP_PICK" :: rest)
   | op :: rest => foldPushRollPickOp op :: foldPushRollPick rest
 termination_by ops => sizeOf ops
@@ -2846,7 +3062,7 @@ private theorem emitOps_foldPushRollPick_both :
                 simp_wf; omega
               omega
             rw [foldPushRollPick.eq_2]
-            by_cases hRng : 0 ≤ d ∧ d ≤ 16
+            by_cases hRng : 0 ≤ d ∧ d ≤ 32767
             · rw [if_pos hRng]
               simp only [Emit.emitOps]
               rw [← ByteArray.append_assoc, emitStackOp_push_roll_eq d hRng.1,
@@ -2862,7 +3078,7 @@ private theorem emitOps_foldPushRollPick_both :
                   simp_wf; omega
                 omega
               rw [foldPushRollPick.eq_3]
-              by_cases hRng : 0 ≤ d ∧ d ≤ 16
+              by_cases hRng : 0 ≤ d ∧ d ≤ 32767
               · rw [if_pos hRng]
                 simp only [Emit.emitOps]
                 rw [← ByteArray.append_assoc, emitStackOp_push_pick_eq d hRng.1,
@@ -2927,7 +3143,7 @@ private theorem runOps_foldPushRollPick_ind :
               simp_wf; omega
             omega
           rw [foldPushRollPick.eq_2]
-          by_cases hRng : 0 ≤ d ∧ d ≤ 16
+          by_cases hRng : 0 ≤ d ∧ d ≤ 32767
           · rw [if_pos hRng]
             rw [runOps_push_roll_eq d hRng.1,
                 Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h),
@@ -2954,7 +3170,7 @@ private theorem runOps_foldPushRollPick_ind :
                 simp_wf; omega
               omega
             rw [foldPushRollPick.eq_3]
-            by_cases hRng : 0 ≤ d ∧ d ≤ 16
+            by_cases hRng : 0 ≤ d ∧ d ≤ 32767
             · rw [if_pos hRng]
               rw [runOps_push_pick_eq d hRng.1,
                   Stack.Eval.runOps_cons_nonIf_eq (.push (.bigint d)) _ s (by intro _ _ h; cases h),
