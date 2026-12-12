@@ -375,10 +375,10 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
           by_cases h0 : (bi == 0) = true
           · simp [h0] at hRun
           · simp only [h0, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun

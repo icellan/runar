@@ -368,8 +368,8 @@ private theorem runOps_mShiftBits (i : Nat) (idx : Int) (hNonNeg : 0 ≤ idx)
             altstack := alt, outputs := out, props := pr, preimage := pre } =
           .ok { stack := .vBigint (Int.ofNat (idx.natAbs / 2 ^ (n + 2))) :: rest,
                 altstack := alt, outputs := out, props := pr, preimage := pre } := by
-        simp only [stepNonIf, Stack.Eval.runOpcode, Stack.Eval.liftIntBin, Stack.Eval.popN,
-                   StackState.pop?, Stack.Eval.asInt?, StackState.push, hDiv]
+        simp only [stepNonIf, Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum, Stack.Eval.popN,
+                   StackState.pop?, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push, hDiv]
       rw [runOps_nonIf_step_mm _ _ _ _ (by intro _ _ h; cases h) hStep, Stack.Eval.runOps_nil]
 
 private theorem runOps_mLevel_short_error (i : Nat) (hashOp : String)

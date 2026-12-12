@@ -1242,11 +1242,12 @@ private def isNumBinCode (code : String) : Bool :=
   code == "OP_LESSTHAN" || code == "OP_GREATERTHAN" || code == "OP_LESSTHANOREQUAL" ||
   code == "OP_GREATERTHANOREQUAL" || code == "OP_NUMEQUAL" || code == "OP_NUMNOTEQUAL" ||
   code == "OP_MIN" || code == "OP_MAX" || code == "OP_ADD" || code == "OP_SUB" ||
-  code == "OP_MUL" || code == "OP_DIV" || code == "OP_MOD" || code == "OP_NUM2BIN"
+  code == "OP_MUL" || code == "OP_LSHIFT" || code == "OP_RSHIFT" ||
+  code == "OP_LSHIFTNUM" || code == "OP_RSHIFTNUM" ||
+  code == "OP_DIV" || code == "OP_MOD" || code == "OP_NUM2BIN"
 
 private def isIntBinCode (code : String) : Bool :=
-  code == "OP_BOOLAND" || code == "OP_BOOLOR" || code == "OP_LSHIFT" ||
-  code == "OP_RSHIFT" || code == "OP_LSHIFTNUM" || code == "OP_RSHIFTNUM"
+  code == "OP_BOOLAND" || code == "OP_BOOLOR"
 
 private def isIntUnaryCode (code : String) : Bool :=
   code == "OP_NEGATE" || code == "OP_ABS" || code == "OP_1ADD" ||
@@ -1734,7 +1735,11 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
               · cases hStep
                 unfold isNumBinCode at hNB
                 simp only [Bool.or_eq_true, beq_iff_eq] at hNB
-                rcases hNB with (((((((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
+                rcases hNB with (((((((((((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
@@ -1801,11 +1806,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                         simp only [isIntTag, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hTagB
                         unfold isIntBinCode at hIB
                         simp only [Bool.or_eq_true, beq_iff_eq] at hIB
-                        rcases hIB with (((((rfl | rfl) | rfl) | rfl) | rfl) | rfl)
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                        rcases hIB with rfl | rfl
                         · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
                         · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
               | false =>

@@ -3775,10 +3775,10 @@ private theorem stepScalarDepth_preserves (op : StackOp) (d d' : Nat) (s s' : St
                                allScalar_cons (t := .tInt) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftIntBin (t := .tInt) hGe hLen hSc hRun (fun _ _ => trivial)
+        exact scalar_liftIntBinNum (t := .tInt) hGe hLen hSc hRun (fun _ _ => trivial)
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftIntBin (t := .tInt) hGe hLen hSc hRun (fun _ _ => trivial)
+        exact scalar_liftIntBinNum (t := .tInt) hGe hLen hSc hRun (fun _ _ => trivial)
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
         exact scalar_liftIntBinNum (t := .tBool) hGe hLen hSc hRun (fun _ _ => trivial)
