@@ -164,7 +164,7 @@ private theorem checkStatefulMethodLowS_expand_emit (p : ANFProgram) (m : ANFMet
       obtain ⟨⟨hBvB, hFlagB⟩, hFull⟩ := hLowS
       have hBv : sp.bv = .lowS := bindingVariant_eq_lowS_of_beq hBvB
       have hFlag := validPushTxFlagByte_of_B hFlagB
-      unfold checkStatefulMethodFull at hFull
+      unfold checkStatefulMethodFull checkStatefulMethodFullOps at hFull
       cases hChkM : checkStatefulMethod p m with
       | none => simp [hChkM] at hFull
       | some quint =>

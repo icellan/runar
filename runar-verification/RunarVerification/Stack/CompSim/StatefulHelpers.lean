@@ -76,14 +76,11 @@ theorem structureFlatIfs_ifOp_none_of_noFlat {thn : List StackOp}
           simp [hNil]
 
 private theorem callBuiltinStateful_of_not_extract {cp : ByteArray} {func : String} {args : List Value}
-    (hExt : func.startsWith "extract" = false)
-    (hCso : func ≠ "computeStateOutput") (hBco : func ≠ "buildChangeOutput") :
-    ANF.Eval.callBuiltinStateful? cp func args = ANF.Eval.callBuiltin? func args := by
-  unfold ANF.Eval.callBuiltinStateful?
-  rw [hExt]
-  simp only [Bool.false_eq_true, ↓reduceIte]
+    (h : ANF.Eval.isStatefulBuiltinOverride func = false) :
+    ANF.Eval.callBuiltinStateful? cp func args = ANF.Eval.callBuiltin? func args :=
+  ANF.Eval.callBuiltinStateful?_of_not_override h
 
-private theorem evalValuePS_call_helper (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+theorem evalValuePS_call_helper (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
     (methods : List ANFMethod) (s : ANF.Eval.State) (func : String) (args : List String) :
     ANF.Eval.evalValuePS props uc cp methods s (.call func args) =
       (do let argVals ← args.mapM (ANF.Eval.lookupRef s)
@@ -92,7 +89,7 @@ private theorem evalValuePS_call_helper (props : List ANFProperty) (uc : Bool) (
           | none => .error (.unsupported s!"call {func}")) := by
   unfold ANF.Eval.evalValuePS; rfl
 
-private theorem typedBind_addBinding_cons_h {γB : List (String × ValType)} {anf : ANF.Eval.State}
+theorem typedBind_addBinding_cons_h {γB : List (String × ValType)} {anf : ANF.Eval.State}
     (hTB : TypedBind γB anf) (bn : String) (v : Value) (t : ValType) (hMatch : valMatchesType v t) :
     TypedBind ((bn, t) :: γB) (anf.addBinding bn v) := by
   intro nm t' hTy
@@ -107,7 +104,7 @@ private theorem typedBind_addBinding_cons_h {γB : List (String × ValType)} {an
     obtain ⟨v', hLv', hMv'⟩ := hTB nm t' hTy
     exact ⟨v', by simp only [ANF.Eval.State.addBinding, ANF.Eval.State.lookupBinding, List.find?_cons, hBeq]; exact hLv', hMv'⟩
 
-private theorem sStateInv_push_bind_helper {props : List ANFProperty} {cp : ByteArray}
+theorem sStateInv_push_bind_helper {props : List ANFProperty} {cp : ByteArray}
     {γP γProp : List (String × ValType)} {sm : StackMap} {tags : List STag}
     {untouched : List String} {γB : List (String × ValType)}
     {anf : ANF.Eval.State} {stk : StackState}
@@ -120,11 +117,11 @@ private theorem sStateInv_push_bind_helper {props : List ANFProperty} {cp : Byte
    typedBind_addBinding_cons_h hInv.tBind bn v t hMatch,
    hInv.tParam, hInv.tProp⟩
 
-private theorem lookupRef_of_lookupBinding_h {s : ANF.Eval.State} {nm : String} {v : Value}
+theorem lookupRef_of_lookupBinding_h {s : ANF.Eval.State} {nm : String} {v : Value}
     (h : s.lookupBinding nm = some v) : ANF.Eval.lookupRef s nm = .ok v := by
   simp [ANF.Eval.lookupRef, ANF.Eval.State.resolveRef, h]
 
-private theorem runOps_loadTwoOperandsS {cp : ByteArray} {sm : StackMap} {tags : List STag}
+theorem runOps_loadTwoOperandsS {cp : ByteArray} {sm : StackMap} {tags : List STag}
     {anf : ANF.Eval.State} {stk : StackState}
     {a b : String} {allArgs : List String} {idx : Nat}
     {lu : List (String × Nat)} {outerProt : List String}
@@ -532,7 +529,7 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
             rw [runOps_append, hRun12]; dsimp only
             have hCBS : ANF.Eval.callBuiltinStateful? cp "safediv" [.vBigint ia, .vBigint ib] =
                 ANF.Eval.callBuiltin? "safediv" [.vBigint ia, .vBigint ib] :=
-              callBuiltinStateful_of_not_extract (by decide +kernel) (by decide) (by decide)
+              callBuiltinStateful_of_not_extract (by decide +kernel)
             rcases runOps_safediv_body ia ib stk2 tail hStk2 with
               ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
             · left
@@ -584,7 +581,7 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
             rw [runOps_append, hRun12]; dsimp only
             have hCBS : ANF.Eval.callBuiltinStateful? cp "safemod" [.vBigint ia, .vBigint ib] =
                 ANF.Eval.callBuiltin? "safemod" [.vBigint ia, .vBigint ib] :=
-              callBuiltinStateful_of_not_extract (by decide +kernel) (by decide) (by decide)
+              callBuiltinStateful_of_not_extract (by decide +kernel)
             rcases runOps_safemod_body ia ib stk2 tail hStk2 with
               ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
             · left
@@ -636,7 +633,7 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
             rw [runOps_append, hRun12]; dsimp only
             have hCBS : ANF.Eval.callBuiltinStateful? cp "divmod" [.vBigint ia, .vBigint ib] =
                 ANF.Eval.callBuiltin? "divmod" [.vBigint ia, .vBigint ib] :=
-              callBuiltinStateful_of_not_extract (by decide +kernel) (by decide) (by decide)
+              callBuiltinStateful_of_not_extract (by decide +kernel)
             rcases runOps_divmod_body ia ib stk2 tail hStk2 with
               ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
             · left
@@ -688,7 +685,7 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
             rw [runOps_append, hRun12]; dsimp only
             have hCBS : ANF.Eval.callBuiltinStateful? cp "percentOf" [.vBigint ia, .vBigint ib] =
                 ANF.Eval.callBuiltin? "percentOf" [.vBigint ia, .vBigint ib] :=
-              callBuiltinStateful_of_not_extract (by decide +kernel) (by decide) (by decide)
+              callBuiltinStateful_of_not_extract (by decide +kernel)
             have ⟨hAnfB, hStkB⟩ := runOps_percentOf_body ia ib stk2 tail hStk2
             left
             have hSInvPop : SStateInv props cp γP st.γProp
@@ -774,7 +771,7 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
                   rw [hMul]; dsimp only; rw [hOp3]; dsimp only
                   have hCBS : ANF.Eval.callBuiltinStateful? cp "mulDiv" [.vBigint ia, .vBigint ib, .vBigint ic] =
                       ANF.Eval.callBuiltin? "mulDiv" [.vBigint ia, .vBigint ib, .vBigint ic] :=
-                    callBuiltinStateful_of_not_extract (by decide +kernel) (by decide) (by decide)
+                    callBuiltinStateful_of_not_extract (by decide +kernel)
                   have hDiv := runOps_div_step (ia * ib) ic stk3 tail3 hStk3
                   by_cases hIc0 : ic = 0
                   · right
@@ -876,7 +873,7 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
                   have hMin := runOps_min_step (max iv il) ih stk3 tail3 hStk3
                   have hCBS : ANF.Eval.callBuiltinStateful? cp "clamp" [.vBigint iv, .vBigint il, .vBigint ih] =
                       ANF.Eval.callBuiltin? "clamp" [.vBigint iv, .vBigint il, .vBigint ih] :=
-                    callBuiltinStateful_of_not_extract (by decide +kernel) (by decide) (by decide)
+                    callBuiltinStateful_of_not_extract (by decide +kernel)
                   left
                   have hPop3 := statefulInv_popN hL3.2.2 2
                   have hPop3' : StatefulInv cp
@@ -925,7 +922,7 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
       rw [runOps_append, hOp1]; dsimp only
       have hCBS : ANF.Eval.callBuiltinStateful? cp "sign" [.vBigint ix] =
           ANF.Eval.callBuiltin? "sign" [.vBigint ix] :=
-        callBuiltinStateful_of_not_extract (by decide +kernel) (by decide) (by decide)
+        callBuiltinStateful_of_not_extract (by decide +kernel)
       have ⟨hAnfB, hStkB⟩ := runOps_sign_body ix stk1 rest1 rfl
       left
       have hPop1 := statefulInv_popN hL1.2.2 1

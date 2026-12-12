@@ -784,6 +784,742 @@ termination_by xs _ => sizeOf xs
 decreasing_by all_goals (simp_wf; try omega)
 end
 
+/-! ## 5b. Parameter Shadow Alpha-Renaming Equivalence (Wave 4a) -/
+
+/-- True when `n` equals the renamed `__param_<pn>` slot of some shadowed parameter `pn`. -/
+def isShadowSlot (props : List ANFProperty) (pNames : List String) (n : String) : Bool :=
+  pNames.any (fun pn => Lower.shadowsMutableProp props pn && Lower.shadowParamSlot props pn == n)
+
+private theorem shadowParamSlot_ne_txPreimage (props : List ANFProperty) (pn : String)
+    (hS : Lower.shadowsMutableProp props pn = true) :
+    Lower.shadowParamSlot props pn ≠ "txPreimage" := by
+  unfold Lower.shadowParamSlot
+  simp only [hS, ↓reduceIte]
+  intro hEq
+  have h1 := congrArg String.toList hEq
+  simp [String.toList_append] at h1
+
+private theorem isShadowSlot_txPreimage_false (props : List ANFProperty) (pNames : List String) :
+    isShadowSlot props pNames "txPreimage" = false := by
+  unfold isShadowSlot
+  cases h : pNames.any (fun pn => Lower.shadowsMutableProp props pn && Lower.shadowParamSlot props pn == "txPreimage") with
+  | false => rfl
+  | true =>
+      obtain ⟨pn, _, hP⟩ := List.any_eq_true.mp h
+      simp only [Bool.and_eq_true, beq_iff_eq] at hP
+      exact absurd hP.2 (shadowParamSlot_ne_txPreimage props pn hP.1)
+
+mutual
+
+/-- Syntactic check that no identifier in `v` collides with a synthetic `__param_<pn>`
+shadow slot (trivially true for every Runar contract). -/
+def noShadowSlotRefValue (props : List ANFProperty) (pNames : List String) : ANFValue → Bool
+  | .loadParam n => !isShadowSlot props pNames n
+  | .loadProp _ => true
+  | .loadConst (.refAlias r) => !isShadowSlot props pNames r
+  | .loadConst _ => true
+  | .binOp _ l r _ => !isShadowSlot props pNames l && !isShadowSlot props pNames r
+  | .unaryOp _ x _ => !isShadowSlot props pNames x
+  | .call _ args => args.all (fun a => !isShadowSlot props pNames a)
+  | .methodCall obj _ args => !isShadowSlot props pNames obj && args.all (fun a => !isShadowSlot props pNames a)
+  | .ifVal cond thn els _ =>
+      !isShadowSlot props pNames cond &&
+      noShadowSlotRefBindings props pNames thn &&
+      noShadowSlotRefBindings props pNames els
+  | .loop _ body iterVar _ _ =>
+      !pNames.contains iterVar && !isShadowSlot props pNames iterVar &&
+      noShadowSlotRefBindings props pNames body
+  | .assert r => !isShadowSlot props pNames r
+  | .updateProp _ r => !isShadowSlot props pNames r
+  | .getStateScript => true
+  | .checkPreimage pre _ _ => !isShadowSlot props pNames pre
+  | .deserializeState pre => !isShadowSlot props pNames pre
+  | .addOutput sat vals pre =>
+      !isShadowSlot props pNames sat &&
+      vals.all (fun a => !isShadowSlot props pNames a) &&
+      !isShadowSlot props pNames pre
+  | .addRawOutput sat scr => !isShadowSlot props pNames sat && !isShadowSlot props pNames scr
+  | .addDataOutput sat scr => !isShadowSlot props pNames sat && !isShadowSlot props pNames scr
+  | .arrayLiteral es => es.all (fun a => !isShadowSlot props pNames a)
+  | .rawScript _ _ _ => true
+termination_by v => sizeOf v
+
+def noShadowSlotRefBindings (props : List ANFProperty) (pNames : List String) :
+    List ANFBinding → Bool
+  | [] => true
+  | ⟨_, v, _⟩ :: rest => noShadowSlotRefValue props pNames v && noShadowSlotRefBindings props pNames rest
+termination_by bs => sizeOf bs
+
+end
+
+/-- Parameter-environment alpha-renaming relation between original `m` (`s`) and
+shadow-renamed `m'` (`s'`). -/
+private def ParamsAlphaRel (props : List ANFProperty) (pNames : List String)
+    (s s' : ANF.Eval.State) : Prop :=
+  s'.props = s.props ∧
+  s'.bindings = s.bindings ∧
+  s'.outputs = s.outputs ∧
+  (∀ pn, pNames.contains pn = true → s'.lookupParam (Lower.shadowParamSlot props pn) = s.lookupParam pn) ∧
+  (∀ n, isShadowSlot props pNames n = false → s'.lookupParam n = s.lookupParam n)
+
+private theorem paramsAlphaRel_lookupRef {props : List ANFProperty} {pNames : List String}
+    {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
+    {r : String} (hNo : isShadowSlot props pNames r = false) :
+    ANF.Eval.lookupRef s' r = ANF.Eval.lookupRef s r := by
+  simp only [ANF.Eval.lookupRef, ANF.Eval.State.resolveRef,
+    ANF.Eval.State.lookupBinding, ANF.Eval.State.lookupProp,
+    hRel.1, hRel.2.1, hRel.2.2.2.2 r hNo]
+
+private theorem paramsAlphaRel_lookupRefs {props : List ANFProperty} {pNames : List String}
+    {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
+    {rs : List String} (hAll : rs.all (fun a => !isShadowSlot props pNames a) = true) :
+    rs.mapM (ANF.Eval.lookupRef s') = rs.mapM (ANF.Eval.lookupRef s) := by
+  induction rs with
+  | nil => rfl
+  | cons r rest ih =>
+      simp only [List.all_cons, Bool.and_eq_true, Bool.not_eq_true'] at hAll
+      simp only [List.mapM_cons, paramsAlphaRel_lookupRef hRel hAll.1, ih hAll.2]
+
+private theorem paramsAlphaRel_addBinding {props : List ANFProperty} {pNames : List String}
+    {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s') (bn : String) (v : Value) :
+    ParamsAlphaRel props pNames (s.addBinding bn v) (s'.addBinding bn v) := by
+  refine ⟨hRel.1, ?_, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2⟩
+  simp [ANF.Eval.State.addBinding, hRel.2.1]
+
+private theorem paramsAlphaRel_pushIter {props : List ANFProperty} {pNames : List String}
+    {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
+    {iterVar : String} (hNotP : pNames.contains iterVar = false)
+    (hNotS : isShadowSlot props pNames iterVar = false) (v : Value) :
+    ParamsAlphaRel props pNames
+      { s with params := (iterVar, v) :: s.params }
+      { s' with params := (iterVar, v) :: s'.params } := by
+  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_⟩
+  · intro pn hMem
+    have hNe1 : (iterVar == pn) = false := by
+      cases hEq : (iterVar == pn) with
+      | false => rfl
+      | true =>
+          have := beq_iff_eq.mp hEq; subst this
+          rw [hMem] at hNotP; cases hNotP
+    have hNe2 : (iterVar == Lower.shadowParamSlot props pn) = false := by
+      cases hEq : (iterVar == Lower.shadowParamSlot props pn) with
+      | false => rfl
+      | true =>
+          have hE := beq_iff_eq.mp hEq
+          cases hSh : Lower.shadowsMutableProp props pn with
+          | false =>
+              simp only [Lower.shadowParamSlot, hSh, Bool.false_eq_true, ↓reduceIte] at hE
+              subst hE; rw [hMem] at hNotP; cases hNotP
+          | true =>
+              have hAny : isShadowSlot props pNames iterVar = true :=
+                List.any_eq_true.mpr ⟨pn, List.contains_iff_mem.mp hMem, by simp [hSh, hE]⟩
+              rw [hAny] at hNotS; cases hNotS
+    simp only [ANF.Eval.State.lookupParam, List.find?_cons, hNe1, hNe2]
+    exact hRel.2.2.2.1 pn hMem
+  · intro n hNo
+    simp only [ANF.Eval.State.lookupParam, List.find?_cons]
+    cases (iterVar == n) with
+    | true => rfl
+    | false => exact hRel.2.2.2.2 n hNo
+
+private theorem find?_filter_ne_sd {α : Type} (p q : α → Bool) :
+    ∀ (xs : List α), (∀ x ∈ xs, p x = true → q x = true) →
+      (xs.filter q).find? p = xs.find? p
+  | [], _ => rfl
+  | x :: xs, h => by
+      simp only [List.filter_cons, List.find?_cons]
+      cases hp : p x with
+      | true =>
+          have hq : q x = true := h x (List.mem_cons_self ..) hp
+          simp [hq, hp]
+      | false =>
+          cases q x with
+          | true => simp [hp, find?_filter_ne_sd p q xs (fun y hy => h y (List.mem_cons_of_mem _ hy))]
+          | false => exact find?_filter_ne_sd p q xs (fun y hy => h y (List.mem_cons_of_mem _ hy))
+
+private theorem paramsAlphaRel_stripIter {props : List ANFProperty} {pNames : List String}
+    {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
+    {iterVar : String} (hNotP : pNames.contains iterVar = false)
+    (hNotS : isShadowSlot props pNames iterVar = false) :
+    ParamsAlphaRel props pNames
+      { s with params := s.params.filter (·.fst != iterVar) }
+      { s' with params := s'.params.filter (·.fst != iterVar) } := by
+  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_⟩
+  · intro pn hMem
+    have hNe1 : pn ≠ iterVar := by
+      intro h; subst h; rw [hMem] at hNotP; cases hNotP
+    have hNe2 : Lower.shadowParamSlot props pn ≠ iterVar := by
+      intro hE
+      cases hSh : Lower.shadowsMutableProp props pn with
+      | false =>
+          simp only [Lower.shadowParamSlot, hSh, Bool.false_eq_true, ↓reduceIte] at hE
+          subst hE; rw [hMem] at hNotP; cases hNotP
+      | true =>
+          have hAny : isShadowSlot props pNames iterVar = true :=
+            List.any_eq_true.mpr ⟨pn, List.contains_iff_mem.mp hMem, by simp [hSh, hE]⟩
+          rw [hAny] at hNotS; cases hNotS
+    unfold ANF.Eval.State.lookupParam
+    rw [find?_filter_ne_sd _ _ s'.params (fun kv _ hk => by
+          have := beq_iff_eq.mp hk; simp [this, hNe2]),
+        find?_filter_ne_sd _ _ s.params (fun kv _ hk => by
+          have := beq_iff_eq.mp hk; simp [this, hNe1])]
+    exact hRel.2.2.2.1 pn hMem
+  · intro n hNo
+    unfold ANF.Eval.State.lookupParam
+    by_cases hEq : n = iterVar
+    · subst hEq
+      have hNone : ∀ (ps : List (String × Value)),
+          (ps.filter (·.fst != n)).find? (·.fst == n) = none := by
+        intro ps; induction ps with
+        | nil => rfl
+        | cons kv rest ih =>
+            simp only [List.filter_cons]
+            cases hNe : (kv.fst != n) with
+            | false => exact ih
+            | true =>
+                have hBeq : (kv.fst == n) = false := by
+                  simp [bne] at hNe; exact beq_false_of_ne hNe
+                simp [List.find?_cons, hBeq, ih]
+      rw [hNone, hNone]
+    · rw [find?_filter_ne_sd (fun kv : String × Value => kv.fst == n) (fun kv => kv.fst != iterVar) s'.params (fun kv _ hk => by
+            have := beq_iff_eq.mp hk; simp [this, hEq]),
+          find?_filter_ne_sd (fun kv : String × Value => kv.fst == n) (fun kv => kv.fst != iterVar) s.params (fun kv _ hk => by
+            have := beq_iff_eq.mp hk; simp [this, hEq])]
+      exact hRel.2.2.2.2 n hNo
+
+private theorem evalValuePS_renameShadow_bindCallArgs {props : List ANFProperty} {pNames : List String}
+    {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
+    (args params : List String)
+    (hAll : args.all (fun a => !isShadowSlot props pNames a) = true) :
+    ANF.Eval.bindCallArgs s' args params = ANF.Eval.bindCallArgs s args params := by
+  induction args generalizing params with
+  | nil => cases params <;> rfl
+  | cons a rest ih =>
+      cases params with
+      | nil => rfl
+      | cons p ps =>
+          simp only [List.all_cons, Bool.and_eq_true, Bool.not_eq_true'] at hAll
+          unfold ANF.Eval.bindCallArgs
+          rw [paramsAlphaRel_lookupRef hRel hAll.1]
+          cases ANF.Eval.lookupRef s a with
+          | error _ => rfl
+          | ok v => simp only [Bind.bind, Except.bind, ih ps hAll.2]
+
+private theorem renameShadowParamsBindings_getLast? (props : List ANFProperty) (pNames : List String) :
+    ∀ (bs : List ANFBinding),
+      (Lower.renameShadowParamsBindings props pNames bs).getLast?.map (·.name) =
+      bs.getLast?.map (·.name)
+  | [] => rfl
+  | [⟨_, _, _⟩] => rfl
+  | ⟨n1, v1, l1⟩ :: ⟨n2, v2, l2⟩ :: rest => by
+      have hStep : Lower.renameShadowParamsBindings props pNames (⟨n2, v2, l2⟩ :: rest) =
+          ⟨n2, Lower.renameShadowParamsValue props pNames v2, l2⟩ :: Lower.renameShadowParamsBindings props pNames rest := rfl
+      have hCons : Lower.renameShadowParamsBindings props pNames (⟨n1, v1, l1⟩ :: ⟨n2, v2, l2⟩ :: rest) =
+          ⟨n1, Lower.renameShadowParamsValue props pNames v1, l1⟩ ::
+            Lower.renameShadowParamsBindings props pNames (⟨n2, v2, l2⟩ :: rest) := rfl
+      rw [hCons, hStep, List.getLast?_cons_cons, List.getLast?_cons_cons, ← hStep]
+      exact renameShadowParamsBindings_getLast? props pNames (⟨n2, v2, l2⟩ :: rest)
+
+private theorem serializeStatePropsChecked_eq_of_props_eq {props : List ANFProperty}
+    {s s' : ANF.Eval.State} (hP : s'.props = s.props) :
+    ANF.Eval.serializeStatePropsChecked props s' = ANF.Eval.serializeStatePropsChecked props s := by
+  unfold ANF.Eval.serializeStatePropsChecked
+  have hAux : ∀ (ps : List ANFProperty) (acc : ByteArray),
+      ANF.Eval.serializeStatePropsChecked.go s' acc ps =
+      ANF.Eval.serializeStatePropsChecked.go s acc ps := by
+    intro ps; induction ps with
+    | nil => intro _; rfl
+    | cons p rest ih =>
+        intro acc
+        unfold ANF.Eval.serializeStatePropsChecked.go
+        simp only [ANF.Eval.State.lookupProp, hP]
+        cases ANF.Eval.serializeStateFieldChecked p _ with
+        | error _ => rfl
+        | ok enc => exact ih (acc ++ enc)
+  exact hAux (props.filter (fun p => !p.readonly)) ByteArray.empty
+
+private theorem paramsAlphaRel_setProp_fold {props : List ANFProperty} {pNames : List String} :
+    ∀ (kvs : List (String × Value)) (s s' : ANF.Eval.State),
+      ParamsAlphaRel props pNames s s' →
+      ParamsAlphaRel props pNames
+        (kvs.foldl (fun st (nm, val) => st.setProp nm val) s)
+        (kvs.foldl (fun st (nm, val) => st.setProp nm val) s')
+  | [], _, _, hRel => hRel
+  | (nm, val) :: rest, s, s', hRel =>
+      paramsAlphaRel_setProp_fold rest (s.setProp nm val) (s'.setProp nm val)
+        ⟨by simp [ANF.Eval.State.setProp, hRel.1], hRel.2.1, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2⟩
+
+mutual
+
+private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (methods : List ANFMethod) (pNames : List String)
+    (s s' : ANF.Eval.State) (v : ANFValue)
+    (hRel : ParamsAlphaRel props pNames s s')
+    (hNo : noShadowSlotRefValue props pNames v = true) :
+    match ANF.Eval.evalValuePS props uc cp methods s v,
+          ANF.Eval.evalValuePS props uc cp methods s' (Lower.renameShadowParamsValue props pNames v) with
+    | .ok (v1, s1), .ok (v2, s2) => v1 = v2 ∧ ParamsAlphaRel props pNames s1 s2
+    | .error _, .error _ => True
+    | _, _ => False := by
+  cases v with
+  | loadParam n =>
+      simp only [noShadowSlotRefValue, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      cases hC : pNames.contains n with
+      | true =>
+          simp only [↓reduceIte, hRel.2.2.2.1 n hC]
+          cases s.lookupParam n <;> simp [hRel]
+      | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte, hRel.2.2.2.2 n hNo]
+          cases s.lookupParam n <;> simp [hRel]
+  | loadProp n =>
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      simp only [ANF.Eval.State.lookupProp, hRel.1]
+      cases s.props.find? (·.fst == n) <;> simp [hRel]
+  | loadConst c =>
+      cases c with
+      | int i => unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS; exact ⟨rfl, hRel⟩
+      | bool b => unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS; exact ⟨rfl, hRel⟩
+      | bytes bs => unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS; exact ⟨rfl, hRel⟩
+      | thisRef => unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS; exact ⟨rfl, hRel⟩
+      | refAlias r =>
+          simp only [noShadowSlotRefValue, Bool.not_eq_true'] at hNo
+          unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+          rw [paramsAlphaRel_lookupRef hRel hNo]
+          cases ANF.Eval.lookupRef s r with
+          | error _ => trivial
+          | ok vr => exact ⟨rfl, hRel⟩
+  | binOp op l r rt =>
+      simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNo.1, paramsAlphaRel_lookupRef hRel hNo.2]
+      cases ANF.Eval.lookupRef s l with
+      | error _ => trivial
+      | ok vl =>
+          cases ANF.Eval.lookupRef s r with
+          | error _ => trivial
+          | ok vr =>
+              simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
+              cases ANF.Eval.evalBinOp op vl vr rt <;> simp [hRel]
+  | unaryOp op x rt =>
+      simp only [noShadowSlotRefValue, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNo]
+      cases ANF.Eval.lookupRef s x with
+      | error _ => trivial
+      | ok vx =>
+          simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
+          cases ANF.Eval.evalUnaryOp op vx rt <;> simp [hRel]
+  | call fn args =>
+      simp only [noShadowSlotRefValue] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRefs hRel hNo]
+      cases args.mapM (ANF.Eval.lookupRef s) with
+      | error _ => trivial
+      | ok vals =>
+          simp only [Bind.bind, Except.bind]
+          cases ANF.Eval.callBuiltinStateful? cp fn vals with
+          | error _ => trivial
+          | ok opt => cases opt <;> simp [Pure.pure, Except.pure, hRel]
+  | methodCall obj mName args =>
+      simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS ANF.Eval.evalMethodCallPS
+      cases hM : ANF.Eval.lookupMethod methods mName with
+      | none => trivial
+      | some cm =>
+          simp only [evalValuePS_renameShadow_bindCallArgs hRel args _ hNo.2]
+          cases hBA : ANF.Eval.bindCallArgs s args (cm.params.map (·.name)) with
+          | error _ => trivial
+          | ok argPairs =>
+              have hPre : s'.lookupParam "txPreimage" = s.lookupParam "txPreimage" :=
+                hRel.2.2.2.2 "txPreimage" (isShadowSlot_txPreimage_false props pNames)
+              simp only [Bind.bind, Except.bind, hRel.1, hRel.2.2.1, hPre]
+              cases hEv : ANF.Eval.evalBindingsPSNoCall props uc cp _ cm.body with
+              | error _ => trivial
+              | ok cOut =>
+                  dsimp only [Bind.bind, Except.bind]
+                  cases hGL : cm.body.getLast? with
+                  | none => trivial
+                  | some lastB =>
+                      cases hLB : cOut.lookupBinding lastB.name with
+                      | none => simp only [hLB]
+                      | some vRes =>
+                          simp only [hLB]
+                          dsimp only [Pure.pure, Except.pure]
+                          exact ⟨rfl, rfl, hRel.2.1, rfl, hRel.2.2.2.1, hRel.2.2.2.2⟩
+  | ifVal cond thn els results =>
+      simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
+      obtain ⟨⟨hNoC, hNoT⟩, hNoE⟩ := hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNoC]
+      cases ANF.Eval.lookupRef s cond with
+      | error _ => trivial
+      | ok vc =>
+          simp only [Bind.bind, Except.bind]
+          cases vc with
+          | vBigint _ | vBytes _ | vOpaque _ | vThis => trivial
+          | vBool b =>
+              cases b with
+              | true =>
+                  have hIH := evalBindingsPS_renameShadow props uc cp methods pNames s s' thn hRel hNoT
+                  cases h1 : ANF.Eval.evalBindingsPS props uc cp methods s thn with
+                  | error _ =>
+                      cases h2 : ANF.Eval.evalBindingsPS props uc cp methods s' (Lower.renameShadowParamsBindings props pNames thn) with
+                      | error _ => simp [Bind.bind, Except.bind]
+                      | ok _ => simp [h1, h2] at hIH
+                  | ok s1 =>
+                      cases h2 : ANF.Eval.evalBindingsPS props uc cp methods s' (Lower.renameShadowParamsBindings props pNames thn) with
+                      | error _ => simp [h1, h2] at hIH
+                      | ok s2 =>
+                          simp only [h1, h2] at hIH
+                          simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
+                          have hGL := renameShadowParamsBindings_getLast? props pNames thn
+                          cases hGT : thn.getLast? <;> cases hGT' : (Lower.renameShadowParamsBindings props pNames thn).getLast? <;>
+                            simp only [hGT, hGT', Option.map_none, Option.map_some, reduceCtorEq, Option.some.injEq] at hGL
+                          · exact ⟨rfl, hIH⟩
+                          · simp only [ANF.Eval.State.lookupBinding, hIH.2.1, hGL]
+                            cases s1.bindings.find? _ <;> exact ⟨rfl, hIH⟩
+              | false =>
+                  have hIH := evalBindingsPS_renameShadow props uc cp methods pNames s s' els hRel hNoE
+                  cases h1 : ANF.Eval.evalBindingsPS props uc cp methods s els with
+                  | error _ =>
+                      cases h2 : ANF.Eval.evalBindingsPS props uc cp methods s' (Lower.renameShadowParamsBindings props pNames els) with
+                      | error _ => simp [Bind.bind, Except.bind]
+                      | ok _ => simp [h1, h2] at hIH
+                  | ok s1 =>
+                      cases h2 : ANF.Eval.evalBindingsPS props uc cp methods s' (Lower.renameShadowParamsBindings props pNames els) with
+                      | error _ => simp [h1, h2] at hIH
+                      | ok s2 =>
+                          simp only [h1, h2] at hIH
+                          simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
+                          have hGL := renameShadowParamsBindings_getLast? props pNames els
+                          cases hGE : els.getLast? <;> cases hGE' : (Lower.renameShadowParamsBindings props pNames els).getLast? <;>
+                            simp only [hGE, hGE', Option.map_none, Option.map_some, reduceCtorEq, Option.some.injEq] at hGL
+                          · exact ⟨rfl, hIH⟩
+                          · simp only [ANF.Eval.State.lookupBinding, hIH.2.1, hGL]
+                            cases s1.bindings.find? _ <;> exact ⟨rfl, hIH⟩
+  | loop count body iterVar start step =>
+      simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
+      obtain ⟨⟨hNotP, hNotS⟩, hNoB⟩ := hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      have hIH := runLoopPS_renameShadow props uc cp methods pNames iterVar body hNotP hNotS hNoB count s s' start step hRel
+      cases h1 : ANF.Eval.runLoopPS props uc cp methods iterVar body count s start step <;>
+      cases h2 : ANF.Eval.runLoopPS props uc cp methods iterVar (Lower.renameShadowParamsBindings props pNames body) count s' start step <;>
+      simp only [h1, h2, Bind.bind, Except.bind, Pure.pure, Except.pure] at hIH ⊢
+      all_goals first | trivial | exact False.elim hIH | exact ⟨rfl, hIH⟩
+  | assert r =>
+      simp only [noShadowSlotRefValue, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNo]
+      cases ANF.Eval.lookupRef s r with
+      | error _ => trivial
+      | ok vr =>
+          simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
+          cases vr with | vBool b => cases b <;> simp [hRel] | _ => trivial
+  | updateProp pn r =>
+      simp only [noShadowSlotRefValue, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNo]
+      cases ANF.Eval.lookupRef s r with
+      | error _ => trivial
+      | ok vr =>
+          dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
+          exact ⟨rfl, by simp [ANF.Eval.State.setProp, hRel.1], hRel.2.1, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2⟩
+  | getStateScript =>
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [serializeStatePropsChecked_eq_of_props_eq hRel.1]
+      cases ANF.Eval.serializeStatePropsChecked props s <;> simp [Bind.bind, Except.bind, hRel]
+  | checkPreimage pre flag bv =>
+      simp only [noShadowSlotRefValue, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNo]
+      cases ANF.Eval.lookupRef s pre with
+      | error _ => trivial
+      | ok vp =>
+          dsimp only [Bind.bind, Except.bind]
+          cases vp.asBytes? with
+          | none => trivial
+          | some bs =>
+              cases hCP : ANF.Eval.Crypto.checkPreimage bs with
+              | false => simp [hCP, hRel]
+              | true =>
+                  simp only [hCP, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+                  cases uc with
+                  | false => simp [hRel]
+                  | true =>
+                      simp only [↓reduceIte]
+                      cases hAuth : ANF.Eval.authCodePartChecked props bs cp with
+                      | error _ => simp [hAuth, Bind.bind, Except.bind]
+                      | ok _ => simp [hAuth, Bind.bind, Except.bind, hRel]
+  | deserializeState pre =>
+      simp only [noShadowSlotRefValue, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNo]
+      cases ANF.Eval.lookupRef s pre with
+      | error _ => trivial
+      | ok vp =>
+          dsimp only [Bind.bind, Except.bind]
+          cases vp.asBytes? with
+          | none => trivial
+          | some bs =>
+              dsimp only
+              cases hDec : ANF.Eval.deserializeStateChecked props uc cp bs with
+              | error _ => trivial
+              | ok decoded =>
+                  dsimp only [Bind.bind, Except.bind]
+                  exact ⟨rfl, paramsAlphaRel_setProp_fold decoded s s' hRel⟩
+  | addOutput sat vals pre =>
+      simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
+      obtain ⟨⟨hNoSat, hNoVals⟩, hNoPre⟩ := hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNoSat, paramsAlphaRel_lookupRefs hRel hNoVals]
+      cases ANF.Eval.lookupRef s sat with
+      | error _ => trivial
+      | ok vs =>
+          dsimp only [Bind.bind, Except.bind]
+          cases vals.mapM (ANF.Eval.lookupRef s) with
+          | error _ => trivial
+          | ok valList =>
+              dsimp only [Bind.bind, Except.bind]
+              cases ANF.Eval.valueAsNum? vs with
+              | none => trivial
+              | some satI =>
+                  dsimp only
+                  cases hSer : ANF.Eval.serializeAddOutputValsChecked valList (props.filter (fun p => !p.readonly)) ByteArray.empty with
+                  | error _ => trivial
+                  | ok stateBytes =>
+                      dsimp only [Bind.bind, Except.bind]
+                      cases hOut : ANF.Eval.computeStateOutputChecked cp stateBytes satI with
+                      | error _ => trivial
+                      | ok outBytes =>
+                          dsimp only [Bind.bind, Except.bind]
+                          exact ⟨rfl, hRel.1, hRel.2.1, by simp [hRel.2.2.1], hRel.2.2.2.1, hRel.2.2.2.2⟩
+  | addRawOutput sat scr =>
+      simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNo.1, paramsAlphaRel_lookupRef hRel hNo.2]
+      cases ANF.Eval.lookupRef s sat with
+      | error _ => trivial
+      | ok vSat =>
+          dsimp only [Bind.bind, Except.bind]
+          cases ANF.Eval.lookupRef s scr with
+          | error _ => trivial
+          | ok vScr =>
+              dsimp only [Bind.bind, Except.bind]
+              cases ANF.Eval.valueAsNum? vSat with
+              | none => trivial
+              | some satI =>
+                  cases ANF.Eval.valueAsBytesNum? vScr with
+                  | none => trivial
+                  | some scrBytes =>
+                      dsimp only
+                      cases hOut : ANF.Eval.buildRawOutputChecked satI scrBytes with
+                      | error _ => trivial
+                      | ok outBytes =>
+                          dsimp only [Bind.bind, Except.bind]
+                          exact ⟨rfl, hRel.1, hRel.2.1, by simp [hRel.2.2.1], hRel.2.2.2.1, hRel.2.2.2.2⟩
+  | addDataOutput sat scr =>
+      simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      rw [paramsAlphaRel_lookupRef hRel hNo.1, paramsAlphaRel_lookupRef hRel hNo.2]
+      cases ANF.Eval.lookupRef s sat with
+      | error _ => trivial
+      | ok vSat =>
+          dsimp only [Bind.bind, Except.bind]
+          cases ANF.Eval.lookupRef s scr with
+          | error _ => trivial
+          | ok vScr =>
+              dsimp only [Bind.bind, Except.bind]
+              cases ANF.Eval.valueAsNum? vSat with
+              | none => trivial
+              | some satI =>
+                  cases ANF.Eval.valueAsBytesNum? vScr with
+                  | none => trivial
+                  | some scrBytes =>
+                      dsimp only
+                      cases hOut : ANF.Eval.buildRawOutputChecked satI scrBytes with
+                      | error _ => trivial
+                      | ok outBytes =>
+                          dsimp only [Bind.bind, Except.bind]
+                          exact ⟨rfl, hRel.1, hRel.2.1, by simp [hRel.2.2.1], hRel.2.2.2.1, hRel.2.2.2.2⟩
+  | arrayLiteral es =>
+      simp only [noShadowSlotRefValue] at hNo
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS ANF.Eval.evalValueP
+      rw [paramsAlphaRel_lookupRefs hRel hNo]
+      cases es.mapM (ANF.Eval.lookupRef s) with
+      | error _ => trivial
+      | ok vals =>
+          dsimp only [Bind.bind, Except.bind]
+          have hAux : ∀ o : Option (List ByteArray),
+              match ((match o with
+                     | some bs => Except.ok (Value.vOpaque (ANF.Eval.encodeByteList bs), s)
+                     | none => Except.ok (Value.vOpaque ByteArray.empty, s)) : EvalResult (Value × ANF.Eval.State)),
+                    ((match o with
+                     | some bs => Except.ok (Value.vOpaque (ANF.Eval.encodeByteList bs), s')
+                     | none => Except.ok (Value.vOpaque ByteArray.empty, s')) : EvalResult (Value × ANF.Eval.State)) with
+              | .ok (v1, s1), .ok (v2, s2) => v1 = v2 ∧ ParamsAlphaRel props pNames s1 s2
+              | .error _, .error _ => True
+              | _, _ => False := fun o => (by cases o <;> exact ⟨rfl, hRel⟩)
+          exact hAux _
+  | rawScript bytes _ _ =>
+      unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePS
+      exact ⟨rfl, hRel⟩
+termination_by (sizeOf v, 0)
+
+private theorem evalBindingsPS_renameShadow (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (methods : List ANFMethod) (pNames : List String)
+    (s s' : ANF.Eval.State) (bs : List ANFBinding)
+    (hRel : ParamsAlphaRel props pNames s s')
+    (hNo : noShadowSlotRefBindings props pNames bs = true) :
+    match ANF.Eval.evalBindingsPS props uc cp methods s bs,
+          ANF.Eval.evalBindingsPS props uc cp methods s' (Lower.renameShadowParamsBindings props pNames bs) with
+    | .ok s1, .ok s2 => ParamsAlphaRel props pNames s1 s2
+    | .error _, .error _ => True
+    | _, _ => False := by
+  match bs with
+  | [] =>
+      unfold Lower.renameShadowParamsBindings
+      rw [ANF.Eval.evalBindingsPS.eq_1, ANF.Eval.evalBindingsPS.eq_1]
+      exact hRel
+  | ⟨bn, bv, bl⟩ :: rest =>
+      simp only [noShadowSlotRefBindings, Bool.and_eq_true] at hNo
+      unfold Lower.renameShadowParamsBindings
+      rw [ANF.Eval.evalBindingsPS.eq_2, ANF.Eval.evalBindingsPS.eq_2]
+      have hV := evalValuePS_renameShadow props uc cp methods pNames s s' bv hRel hNo.1
+      cases h1 : ANF.Eval.evalValuePS props uc cp methods s bv with
+      | error _ =>
+          cases h2 : ANF.Eval.evalValuePS props uc cp methods s' (Lower.renameShadowParamsValue props pNames bv) with
+          | error _ => simp [Bind.bind, Except.bind]
+          | ok _ => simp [h1, h2] at hV
+      | ok p1 =>
+          cases h2 : ANF.Eval.evalValuePS props uc cp methods s' (Lower.renameShadowParamsValue props pNames bv) with
+          | error _ => simp [h1, h2] at hV
+          | ok p2 =>
+              simp only [h1, h2] at hV
+              rcases p1 with ⟨v1, s1⟩; rcases p2 with ⟨v2, s2⟩
+              obtain ⟨rfl, hRel1⟩ := hV
+              dsimp only [Bind.bind, Except.bind]
+              exact evalBindingsPS_renameShadow props uc cp methods pNames
+                (s1.addBinding bn v1) (s2.addBinding bn v1) rest
+                (paramsAlphaRel_addBinding hRel1 bn v1) hNo.2
+termination_by (sizeOf bs, 0)
+
+private theorem runLoopPS_renameShadow (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (methods : List ANFMethod) (pNames : List String) (iterVar : String) (body : List ANFBinding)
+    (hNotP : pNames.contains iterVar = false)
+    (hNotS : isShadowSlot props pNames iterVar = false)
+    (hNoB : noShadowSlotRefBindings props pNames body = true)
+    (rem : Nat) (s s' : ANF.Eval.State) (cur step : Int)
+    (hRel : ParamsAlphaRel props pNames s s') :
+    match ANF.Eval.runLoopPS props uc cp methods iterVar body rem s cur step,
+          ANF.Eval.runLoopPS props uc cp methods iterVar (Lower.renameShadowParamsBindings props pNames body) rem s' cur step with
+    | .ok s1, .ok s2 => ParamsAlphaRel props pNames s1 s2
+    | .error _, .error _ => True
+    | _, _ => False := by
+  cases rem with
+  | zero =>
+      unfold ANF.Eval.runLoopPS
+      exact hRel
+  | succ rem' =>
+      unfold ANF.Eval.runLoopPS
+      have hRelIn := paramsAlphaRel_pushIter hRel hNotP hNotS (.vBigint cur)
+      have hB := evalBindingsPS_renameShadow props uc cp methods pNames _ _ body hRelIn hNoB
+      cases h1 : ANF.Eval.evalBindingsPS props uc cp methods { s with params := (iterVar, .vBigint cur) :: s.params } body <;>
+      cases h2 : ANF.Eval.evalBindingsPS props uc cp methods { s' with params := (iterVar, .vBigint cur) :: s'.params } (Lower.renameShadowParamsBindings props pNames body) <;>
+      simp only [h1, h2, Bind.bind, Except.bind] at hB ⊢
+      all_goals first | trivial | exact False.elim hB |
+        exact runLoopPS_renameShadow props uc cp methods pNames iterVar body hNotP hNotS hNoB rem' _ _ (cur + step) step
+          (paramsAlphaRel_stripIter hB hNotP hNotS)
+termination_by (sizeOf body, rem + 1)
+
+end
+
+private def prependShadowParams (props : List ANFProperty) (pNames : List String)
+    (s : ANF.Eval.State) : ANF.Eval.State :=
+  { s with params :=
+      pNames.filterMap (fun pn =>
+        if Lower.shadowsMutableProp props pn then
+          (s.lookupParam pn).map (Lower.shadowParamSlot props pn, ·)
+        else none) ++ s.params }
+
+private theorem find?_append_filterMap_shadow (props : List ANFProperty)
+    (ps : List String) (s : ANF.Eval.State) (hDist : ps.Nodup)
+    (hBound : ∀ pn ∈ ps, (s.lookupParam pn).isSome = true) :
+    (∀ pn ∈ ps, Lower.shadowsMutableProp props pn = true →
+      (prependShadowParams props ps s).lookupParam (Lower.shadowParamSlot props pn) = s.lookupParam pn) ∧
+    (∀ n, isShadowSlot props ps n = false →
+      (prependShadowParams props ps s).lookupParam n = s.lookupParam n) := by
+  have hAux : ∀ (xs : List String), xs.Nodup → (∀ pn ∈ xs, (s.lookupParam pn).isSome = true) →
+      let pref := xs.filterMap (fun pn =>
+        if Lower.shadowsMutableProp props pn then
+          (s.lookupParam pn).map (Lower.shadowParamSlot props pn, ·)
+        else none)
+      (∀ pn ∈ xs, Lower.shadowsMutableProp props pn = true →
+        (pref ++ s.params).find? (·.fst == Lower.shadowParamSlot props pn) =
+          (s.lookupParam pn).map (Lower.shadowParamSlot props pn, ·)) ∧
+      (∀ n, xs.any (fun pn => Lower.shadowsMutableProp props pn && Lower.shadowParamSlot props pn == n) = false →
+        (pref ++ s.params).find? (·.fst == n) = s.params.find? (·.fst == n)) := by
+    intro xs; induction xs with
+    | nil =>
+        intro _ _
+        constructor
+        · intro _ h; cases h
+        · intro _ _; rfl
+    | cons x rest ih =>
+        intro hNd hB
+        rw [List.nodup_cons] at hNd
+        obtain ⟨hIH1, hIH2⟩ := ih hNd.2 (fun pn hp => hB pn (List.mem_cons_of_mem x hp))
+        have hBx := hB x (List.mem_cons_self ..)
+        constructor
+        · intro pn hp hSh
+          rcases List.mem_cons.mp hp with rfl | hpR
+          · cases hLx : s.lookupParam pn with
+            | none => simp [hLx] at hBx
+            | some vx => simp [List.filterMap_cons, hSh, hLx, List.find?_cons]
+          · have hNe : x ≠ pn := fun hEq => hNd.1 (hEq ▸ hpR)
+            cases hShX : Lower.shadowsMutableProp props x with
+            | false =>
+                simp only [List.filterMap_cons, hShX, Bool.false_eq_true, ↓reduceIte]
+                exact hIH1 pn hpR hSh
+            | true =>
+                cases hLx : s.lookupParam x with
+                | none => simp [hLx] at hBx
+                | some vx =>
+                    have hSlotNe : Lower.shadowParamSlot props x ≠ Lower.shadowParamSlot props pn := by
+                      simp only [Lower.shadowParamSlot, hShX, hSh, ↓reduceIte]
+                      intro hE
+                      have hS : x = pn := by
+                        have hL := congrArg String.toList hE
+                        simp [String.toList_append] at hL
+                        exact String.ext hL
+                      exact hNe hS
+                    simp only [List.filterMap_cons, hShX, ↓reduceIte, hLx, Option.map_some, List.cons_append,
+                      List.find?_cons, beq_false_of_ne hSlotNe]
+                    exact hIH1 pn hpR hSh
+        · intro n hAny
+          simp only [List.any_cons, Bool.or_eq_false_iff] at hAny
+          cases hShX : Lower.shadowsMutableProp props x with
+          | false =>
+              simp only [List.filterMap_cons, hShX, Bool.false_eq_true, ↓reduceIte]
+              exact hIH2 n hAny.2
+          | true =>
+              have hBeqF : (Lower.shadowParamSlot props x == n) = false := by
+                simpa [hShX] using hAny.1
+              cases hLx : s.lookupParam x with
+              | none => simp [hLx] at hBx
+              | some vx =>
+                  simp only [List.filterMap_cons, hShX, ↓reduceIte, hLx, Option.map_some, List.cons_append,
+                    List.find?_cons, hBeqF]
+                  exact hIH2 n hAny.2
+  obtain ⟨h1, h2⟩ := hAux ps hDist hBound
+  refine ⟨?_, ?_⟩
+  · intro pn hp hSh
+    have h1' := congrArg (Option.map Prod.snd) (h1 pn hp hSh)
+    simpa [prependShadowParams, ANF.Eval.State.lookupParam] using h1'
+  · intro n hNo
+    have h2' := congrArg (Option.map Prod.snd) (h2 n hNo)
+    simpa [prependShadowParams, ANF.Eval.State.lookupParam] using h2'
+
 /-! ## 6. Decidable Stateful Method Checker & End-to-End Gate (`compSimStatefulVerifiedB`) -/
 
 /-- Body-checking core of `checkStatefulMethod`, parameterized on the already-parsed
@@ -793,8 +1529,6 @@ def checkStatefulMethodBody (p : ANFProgram) (m : ANFMethod) (sp : StatefulBodyS
   if m.name == "constructor" then none
   if !(distinctNamesS (m.params.map (·.name))) then none
   if !(distinctNamesS (p.properties.map (·.name))) then none
-  if m.params.any (fun q => Lower.shadowsMutableProp p.properties q.name) then none
-  if !(Lower.collectRawSlots m.body).isEmpty then none
   let Γ0 ← initialParamTypes? m.params
   let usesCode := methodUsesCodePart p.methods p.properties m
   let lu := Lower.computeLastUses m.body
@@ -867,17 +1601,75 @@ def checkStatefulMethodBody (p : ANFProgram) (m : ANFMethod) (sp : StatefulBodyS
   | _ => none
 
 /-- Decidable check of the body structure & typing for a single-`check_preimage`
-stateful public method `m`. Returns the checked split, pre-blob ops, structured
-post-blob ops, and pre-blob abstract stack types on success. -/
+stateful public method `m`. Supports both direct lowering and N-007 parameter-shadow
+alpha-renaming (`Lower.shadowRenameMethod`). -/
 def checkStatefulMethod (p : ANFProgram) (m : ANFMethod) :
     Option (StatefulBodySplit × List StackOp × List StackOp × List StackOp × List ValType) :=
   match splitStatefulBody m.body with
   | none => none
   | some sp =>
-      match checkStatefulMethodBody p m sp with
-      | none => none
-      | some (rawPreS, sAuthS, rawTailS, initTypes) =>
-          some (sp, rawPreS, sAuthS, rawTailS, initTypes)
+      let isShad := Lower.bindingsUseDeserializeState m.body &&
+        m.params.any (fun q => Lower.shadowsMutableProp p.properties q.name)
+      if !isShad then
+        match checkStatefulMethodBody p m sp with
+        | none => none
+        | some (rawPreS, sAuthS, rawTailS, initTypes) =>
+            some (sp, rawPreS, sAuthS, rawTailS, initTypes)
+      else
+        let pNames := m.params.map (·.name)
+        let m' := Lower.shadowRenameMethod p.properties m
+        if !(distinctNamesS pNames) then none
+        else if !(noShadowSlotRefBindings p.properties pNames m.body) then none
+        else if methodUsesCodePart p.methods p.properties m' != methodUsesCodePart p.methods p.properties m then none
+        else
+          match splitStatefulBody m'.body with
+          | none => none
+          | some sp' =>
+              if sp'.flag != sp.flag || sp'.bv != sp.bv then none
+              else
+                match checkStatefulMethodBody p m' sp' with
+                | none => none
+                | some (rawPreS, sAuthS, rawTailS, initTypes) =>
+                    some (sp, rawPreS, sAuthS, rawTailS, initTypes)
+
+/-- Factored peephole, emit, and canonicalization check on already-peepholed `finalOps`. -/
+def checkStatefulMethodFullOps (finalOps : List StackOp) (sp : StatefulBodySplit)
+    (rawPreS sAuthS rawTailS : List StackOp) (initTypes : List ValType) : Bool :=
+  let blob := Lower.checkPreimageBindingBytesFor sp.flag sp.bv
+  match splitAtRawBytes finalOps with
+  | none => false
+  | some (peepPre, blob', peepPost) =>
+      if !(blob'.data == blob.data) then false
+      else
+        match structureFlatIfs peepPre, structureFlatIfs peepPost,
+              checkStackTypesIf rawPreS (initTypes, []) with
+        | some peepPreS, some peepPostS, some (.tBytes :: midTail, []) =>
+            let midTypes := .tBytes :: midTail
+            let authPreservesMid : Bool :=
+              match checkStackTypesIf sAuthS (midTypes, []) with
+              | some (midTypes', []) => midTypes' == midTypes
+              | _ => false
+            let prePeepOK :=
+              stackOpsEqS peepPreS rawPreS ||
+              (stackOpsEqS peepPreS (Pipeline.peepholeMethodOps rawPreS) &&
+               peepholeIfTypesOK rawPreS initTypes)
+            let optAuth := Pipeline.peepholeMethodOps sAuthS
+            let optTail := Pipeline.peepholeMethodOps rawTailS
+            let authOK := peepholeIfTypesOK sAuthS midTypes
+            let tailOK := peepholeIfTypesOK rawTailS midTail
+            let postPeepOK :=
+              stackOpsEqS peepPostS (sAuthS ++ [.opcode "OP_VERIFY"] ++ rawTailS) ||
+              (stackOpsEqS peepPostS (sAuthS ++ [.opcode "OP_VERIFY"] ++ optTail) && tailOK) ||
+              (stackOpsEqS peepPostS (optAuth ++ [.opcode "OP_VERIFY"] ++ rawTailS) && authOK) ||
+              (stackOpsEqS peepPostS (optAuth ++ [.opcode "OP_VERIFY"] ++ optTail) && authOK && tailOK)
+            let preFold := foldPushRollPick peepPreS
+            let postFold := foldPushRollPick peepPostS
+            authPreservesMid && prePeepOK && postPeepOK &&
+            compEmittableOpsExt preFold &&
+            compEmittableOpsExt postFold &&
+            canonOpsExtRunEq preFold &&
+            checkCanonMethod postFold midTypes.length
+        | _, _, _ => false
 
 /-- Decidable full verification check for a single public stateful method `m`
 within `p`: body simulation (`checkStatefulMethod`), top-level `.rawBytes`
@@ -888,43 +1680,9 @@ def checkStatefulMethodFull (p : ANFProgram) (m : ANFMethod) : Bool :=
   match checkStatefulMethod p m with
   | none => false
   | some (sp, rawPreS, sAuthS, rawTailS, initTypes) =>
-      let blob := Lower.checkPreimageBindingBytesFor sp.flag sp.bv
       let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
       let finalOps := Pipeline.peepholeMethodOps loweredOps
-      match splitAtRawBytes finalOps with
-      | none => false
-      | some (peepPre, blob', peepPost) =>
-          if !(blob'.data == blob.data) then false
-          else
-            match structureFlatIfs peepPre, structureFlatIfs peepPost,
-                  checkStackTypesIf rawPreS (initTypes, []) with
-            | some peepPreS, some peepPostS, some (.tBytes :: midTail, []) =>
-                let midTypes := .tBytes :: midTail
-                let authPreservesMid : Bool :=
-                  match checkStackTypesIf sAuthS (midTypes, []) with
-                  | some (midTypes', []) => midTypes' == midTypes
-                  | _ => false
-                let prePeepOK :=
-                  stackOpsEqS peepPreS rawPreS ||
-                  (stackOpsEqS peepPreS (Pipeline.peepholeMethodOps rawPreS) &&
-                   peepholeIfTypesOK rawPreS initTypes)
-                let optAuth := Pipeline.peepholeMethodOps sAuthS
-                let optTail := Pipeline.peepholeMethodOps rawTailS
-                let authOK := peepholeIfTypesOK sAuthS midTypes
-                let tailOK := peepholeIfTypesOK rawTailS midTail
-                let postPeepOK :=
-                  stackOpsEqS peepPostS (sAuthS ++ [.opcode "OP_VERIFY"] ++ rawTailS) ||
-                  (stackOpsEqS peepPostS (sAuthS ++ [.opcode "OP_VERIFY"] ++ optTail) && tailOK) ||
-                  (stackOpsEqS peepPostS (optAuth ++ [.opcode "OP_VERIFY"] ++ rawTailS) && authOK) ||
-                  (stackOpsEqS peepPostS (optAuth ++ [.opcode "OP_VERIFY"] ++ optTail) && authOK && tailOK)
-                let preFold := foldPushRollPick peepPreS
-                let postFold := foldPushRollPick peepPostS
-                authPreservesMid && prePeepOK && postPeepOK &&
-                compEmittableOpsExt preFold &&
-                compEmittableOpsExt postFold &&
-                canonOpsExtRunEq preFold &&
-                checkCanonMethod postFold midTypes.length
-            | _, _, _ => false
+      checkStatefulMethodFullOps finalOps sp rawPreS sAuthS rawTailS initTypes
 
 /-- **Decidable Wave 3a static verification gate for single-method stateful contracts.**
 
@@ -1006,8 +1764,23 @@ theorem checkStatefulMethodFull_name_ne_constructor {p : ANFProgram} {m : ANFMet
       | none => simp [hSp] at hM
       | some sp =>
           simp only [hSp] at hM
-          unfold checkStatefulMethodBody at hM
-          simp [heq] at hM
+          split at hM
+          · unfold checkStatefulMethodBody at hM; simp [heq] at hM
+          · split at hM
+            · simp at hM
+            · split at hM
+              · simp at hM
+              · split at hM
+                · simp at hM
+                · cases hSp' : splitStatefulBody (Lower.shadowRenameMethod p.properties m).body with
+                  | none => simp [hSp'] at hM
+                  | some sp' =>
+                      simp only [hSp'] at hM
+                      split at hM
+                      · simp at hM
+                      · unfold checkStatefulMethodBody at hM
+                        rw [Lower.shadowRenameMethod_name] at hM
+                        simp [heq] at hM
 
 /-- The `StatefulBodySplit` returned by `checkStatefulMethod` always equals the
 split from `splitStatefulBody`. -/
@@ -1018,89 +1791,81 @@ theorem checkStatefulMethod_split_eq {p : ANFProgram} {m : ANFMethod}
     sp' = sp := by
   unfold checkStatefulMethod at hChk
   rw [hSplit] at hChk
-  cases hB : checkStatefulMethodBody p m sp with
-  | none => simp [hB] at hChk
-  | some q =>
-      rcases q with ⟨a, b, c, d⟩
-      simp only [hB, Option.some.injEq, Prod.mk.injEq] at hChk
-      exact hChk.1.symm
+  dsimp only at hChk
+  split at hChk
+  · cases hB : checkStatefulMethodBody p m sp with
+    | none => simp [hB] at hChk
+    | some q =>
+        rcases q with ⟨a, b, c, d⟩
+        simp only [hB, Option.some.injEq, Prod.mk.injEq] at hChk
+        exact hChk.1.symm
+  · split at hChk
+    · simp at hChk
+    · split at hChk
+      · simp at hChk
+      · split at hChk
+        · simp at hChk
+        · cases hSp' : splitStatefulBody (Lower.shadowRenameMethod p.properties m).body with
+          | none => simp [hSp'] at hChk
+          | some sp2 =>
+              simp only [hSp'] at hChk
+              split at hChk
+              · simp at hChk
+              · cases hB : checkStatefulMethodBody p (Lower.shadowRenameMethod p.properties m) sp2 with
+                | none => simp [hB] at hChk
+                | some q =>
+                    rcases q with ⟨a, b, c, d⟩
+                    simp only [hB, Option.some.injEq, Prod.mk.injEq] at hChk
+                    exact hChk.1.symm
 
-/-- Per-method stateful simulation theorem (factored for reuse by both single-method
-`compileSafe_compSim_stateful_acceptAgrees` and multi-method `StatefulDispatch`). -/
-theorem statefulMethod_core_acceptAgrees
+/-- Body-level stateful simulation theorem parameterized on already-peepholed `finalOps`,
+reused for both direct methods and N-007 shadow-renamed methods. -/
+private theorem statefulMethod_body_acceptAgrees
     (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
     (codePart : ByteArray)
     (sp : StatefulBodySplit) (decoded : List StackOp)
+    (finalOps rawPreS sAuthS0 rawTailS0 : List StackOp) (initTypes : List ValType)
     (initialAnf : ANF.Eval.State) (initialStack : StackState)
-    (hVer : checkStatefulMethodFull p m = true)
+    (hChkM : checkStatefulMethodBody p m sp = some (rawPreS, sAuthS0, rawTailS0, initTypes))
+    (hVer : checkStatefulMethodFullOps finalOps sp rawPreS sAuthS0 rawTailS0 initTypes = true)
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
-    let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
     acceptAgrees
       (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m)
         codePart p.methods initialAnf m.body)
       (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack) := by
-  -- 1. Unpack the decidable per-method gate `hVer`.
-  dsimp only
-  unfold checkStatefulMethodFull at hVer
-  cases hChkM0 : checkStatefulMethod p m with
-  | none => simp [hChkM0] at hVer
-  | some quint =>
-      rcases quint with ⟨sp', rawPreS, sAuthS0, rawTailS0, initTypes⟩
-      have hSpEq : sp' = sp := checkStatefulMethod_split_eq hChkM0 hSplit
-      subst sp'
-      simp only [hChkM0] at hVer
-      have hChkM : checkStatefulMethodBody p m sp = some (rawPreS, sAuthS0, rawTailS0, initTypes) := by
-        unfold checkStatefulMethod at hChkM0
-        rw [hSplit] at hChkM0
-        cases hB : checkStatefulMethodBody p m sp with
-        | none => simp [hB] at hChkM0
-        | some q =>
-            rcases q with ⟨a, b, c, d⟩
-            simp only [hB, Option.some.injEq, Prod.mk.injEq] at hChkM0
-            obtain ⟨_, rfl, rfl, rfl, rfl⟩ := hChkM0
-            rfl
-      -- Unpack `checkStatefulMethodBody p m sp = some (rawPreS, sAuthS0, rawTailS0, initTypes)`.
-      unfold checkStatefulMethodBody at hChkM
-      simp only [Bind.bind, Option.bind] at hChkM
-      cases hCtor : (m.name == "constructor") with
-      | true => simp [hCtor] at hChkM
-      | false =>
-              simp only [hCtor, Bool.false_eq_true, ↓reduceIte] at hChkM
-              cases hDistP : distinctNamesS (m.params.map (·.name)) with
-              | false => simp [hDistP] at hChkM
-              | true =>
-                  simp only [hDistP, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChkM
-                  cases hDistProps : distinctNamesS (p.properties.map (·.name)) with
-                  | false => simp [hDistProps] at hChkM
-                  | true =>
-                      simp only [hDistProps, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChkM
-                      cases hShad : m.params.any (fun q => Lower.shadowsMutableProp p.properties q.name) with
-                      | true => simp [hShad] at hChkM
-                      | false =>
-                          simp only [hShad, Bool.false_eq_true, ↓reduceIte] at hChkM
-                          cases hRawEmpty : (Lower.collectRawSlots m.body).isEmpty with
-                          | false =>
-                              simp only [hRawEmpty, Bool.not_false, ↓reduceIte] at hChkM
-                              cases hChkM
-                          | true =>
-                              simp only [hRawEmpty, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hΓ0] at hChkM
-                              let usesCode := methodUsesCodePart p.methods p.properties m
-                              let lu := Lower.computeLastUses m.body
-                              let topLocal := m.body.map (·.name)
-                              let bodyConstInts := Lower.collectConstInts m.body
-                              let bodyArrayElems := Lower.arrayElemsOf m.body
-                              let st0 : SCheckState :=
-                                { sm := statefulInitialMap m usesCode
-                                  tags := statefulInitialTags m usesCode
-                                  untouched := p.properties.map (·.name)
-                                  γB := []
-                                  γProp := []
-                                  localBindings := topLocal }
-                              cases hPreChk : checkStatefulBindings p.methods p.properties usesCode Γ0 Lower.defaultInlineBudget 0 lu [] bodyConstInts false bodyArrayElems st0 sp.preBs with
+  -- 1. Unpack `checkStatefulMethodBody p m sp = some (rawPreS, sAuthS0, rawTailS0, initTypes)`.
+  unfold checkStatefulMethodFullOps at hVer
+  unfold checkStatefulMethodBody at hChkM
+  simp only [Bind.bind, Option.bind] at hChkM
+  cases hCtor : (m.name == "constructor") with
+  | true => simp [hCtor] at hChkM
+  | false =>
+      simp only [hCtor, Bool.false_eq_true, ↓reduceIte] at hChkM
+      cases hDistP : distinctNamesS (m.params.map (·.name)) with
+      | false => simp [hDistP] at hChkM
+      | true =>
+          simp only [hDistP, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChkM
+          cases hDistProps : distinctNamesS (p.properties.map (·.name)) with
+          | false => simp [hDistProps] at hChkM
+          | true =>
+              simp only [hDistProps, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hΓ0] at hChkM
+              let usesCode := methodUsesCodePart p.methods p.properties m
+              let lu := Lower.computeLastUses m.body
+              let topLocal := m.body.map (·.name)
+              let bodyConstInts := Lower.collectConstInts m.body
+              let bodyArrayElems := Lower.arrayElemsOf m.body
+              let st0 : SCheckState :=
+                { sm := statefulInitialMap m usesCode
+                  tags := statefulInitialTags m usesCode
+                  untouched := p.properties.map (·.name)
+                  γB := []
+                  γProp := []
+                  localBindings := topLocal }
+              cases hPreChk : checkStatefulBindings p.methods p.properties usesCode Γ0 Lower.defaultInlineBudget 0 lu [] bodyConstInts false bodyArrayElems st0 sp.preBs with
                               | none => simp [usesCode, lu, topLocal, bodyConstInts, bodyArrayElems, st0, hPreChk] at hChkM
                               | some st1 =>
                                   simp only [usesCode, lu, topLocal, bodyConstInts, bodyArrayElems, st0, hPreChk] at hChkM
@@ -1214,13 +1979,11 @@ theorem statefulMethod_core_acceptAgrees
                                                                                           subst hRawPreEq; subst hSAuthEq; subst hRawTailEq; subst hInitTyEq
                                                                                           -- Unpack emit/peephole checks from `hVer`.
                                                                                           let blob := Lower.checkPreimageBindingBytesFor sp.flag sp.bv
-                                                                                          let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
-                                                                                          let finalOps := Pipeline.peepholeMethodOps loweredOps
                                                                                           cases hSplitRaw : splitAtRawBytes finalOps with
-                                                                                          | none => simp [loweredOps, finalOps, hSplitRaw] at hVer
+                                                                                          | none => simp [hSplitRaw] at hVer
                                                                                           | some tri =>
                                                                                               rcases tri with ⟨peepPre, blob', peepPost⟩
-                                                                                              simp only [loweredOps, finalOps, hSplitRaw] at hVer
+                                                                                              simp only [hSplitRaw] at hVer
                                                                                               cases hBlobEqB : (blob'.data == blob.data) with
                                                                                               | false =>
                                                                                                   have hBlobEqB' := hBlobEqB; dsimp only [blob] at hBlobEqB'
@@ -1495,6 +2258,381 @@ theorem statefulMethod_core_acceptAgrees
                                                                                                                             · dsimp only [s0, s1, sAuthS, sm1]
                                                                                                                               rw [hErrA2, hErrS2]; simp [scriptAccepts, Bind.bind, Except.bind, Except.toOption]
                                                                                                                           · rw [hErrA1, hErrS1]; simp [scriptAccepts, Bind.bind, Except.bind, Except.toOption]
+
+private theorem initialParamTypes?_map_shadow (props : List ANFProperty) :
+    ∀ (ps : List ANFParam) (Γ : List (String × ValType)),
+      initialParamTypes? ps = some Γ →
+      initialParamTypes? (ps.map (fun q => { q with name := Lower.shadowParamSlot props q.name })) =
+        some (Γ.map (fun kv => (Lower.shadowParamSlot props kv.1, kv.2)))
+  | [], Γ, h => by simp [initialParamTypes?] at h; subst h; rfl
+  | q :: qs, Γ, h => by
+      unfold initialParamTypes? at h ⊢
+      simp only [List.map_cons, List.mapM_cons] at h ⊢
+      cases hT : anfTypeToValType q.type with
+      | none => simp [hT] at h
+      | some t =>
+          simp only [hT, Option.map_some, Bind.bind, Option.bind] at h ⊢
+          cases hR : qs.mapM (fun p => (anfTypeToValType p.type).map (p.name, ·)) with
+          | none => simp [hR] at h
+          | some Γr =>
+              simp only [hR, Pure.pure, Option.some.injEq] at h
+              subst h
+              have ih := initialParamTypes?_map_shadow props qs Γr hR
+              unfold initialParamTypes? at ih
+              rw [ih]; rfl
+
+/-- Per-method stateful simulation theorem (factored for reuse by both single-method
+`compileSafe_compSim_stateful_acceptAgrees` and multi-method `StatefulDispatch`). -/
+theorem statefulMethod_core_acceptAgrees
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart : ByteArray)
+    (sp : StatefulBodySplit) (decoded : List StackOp)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hVer : checkStatefulMethodFull p m = true)
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
+      codePart Γ0 initialAnf initialStack) :
+    let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+    acceptAgrees
+      (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m)
+        codePart p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack) := by
+  dsimp only
+  let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+  unfold checkStatefulMethodFull at hVer
+  cases hChkM0 : checkStatefulMethod p m with
+  | none => simp [hChkM0] at hVer
+  | some quint =>
+      rcases quint with ⟨sp', rawPreS, sAuthS0, rawTailS0, initTypes⟩
+      have hSpEq : sp' = sp := checkStatefulMethod_split_eq hChkM0 hSplit
+      subst sp'
+      simp only [hChkM0] at hVer
+      unfold checkStatefulMethod at hChkM0
+      rw [hSplit] at hChkM0
+      let isShad := Lower.bindingsUseDeserializeState m.body &&
+        m.params.any (fun q => Lower.shadowsMutableProp p.properties q.name)
+      cases hSh : isShad with
+      | false =>
+          have hSh' : (Lower.bindingsUseDeserializeState m.body &&
+              m.params.any (fun q => Lower.shadowsMutableProp p.properties q.name)) = false := hSh
+          simp only [hSh', Bool.not_false, ↓reduceIte] at hChkM0
+          cases hB : checkStatefulMethodBody p m sp with
+          | none => simp [hB] at hChkM0
+          | some q =>
+              rcases q with ⟨a, b, c, d⟩
+              simp only [hB, Option.some.injEq, Prod.mk.injEq] at hChkM0
+              obtain ⟨_, rfl, rfl, rfl, rfl⟩ := hChkM0
+              exact statefulMethod_body_acceptAgrees p m Γ0 codePart sp decoded
+                finalOps a b c d initialAnf initialStack hB hVer hSplit hΓ0 hPushTx hEntry
+      | true =>
+          have hSh' : (Lower.bindingsUseDeserializeState m.body &&
+              m.params.any (fun q => Lower.shadowsMutableProp p.properties q.name)) = true := hSh
+          simp only [hSh', Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChkM0
+          let pNames := m.params.map (·.name)
+          let m' := Lower.shadowRenameMethod p.properties m
+          have hm'Def : m' =
+              { m with
+                params := m.params.map (fun q => { q with name := Lower.shadowParamSlot p.properties q.name })
+                body := Lower.renameShadowParamsBindings p.properties pNames m.body } := by
+            unfold m' Lower.shadowRenameMethod
+            simp only [hSh', ↓reduceIte, pNames]
+          cases hDistOrig : distinctNamesS pNames with
+          | false => simp [pNames, hDistOrig] at hChkM0
+          | true =>
+              simp only [pNames, hDistOrig, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChkM0
+              cases hNoSh : noShadowSlotRefBindings p.properties pNames m.body with
+              | false => simp [pNames, hNoSh] at hChkM0
+              | true =>
+                  simp only [pNames, hNoSh, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChkM0
+                  cases hUcB : (methodUsesCodePart p.methods p.properties m' != methodUsesCodePart p.methods p.properties m) with
+                  | true =>
+                      have hUcB' := hUcB; dsimp only [m'] at hUcB'
+                      simp [hUcB'] at hChkM0
+                  | false =>
+                      have hUcEq : methodUsesCodePart p.methods p.properties m' = methodUsesCodePart p.methods p.properties m := by
+                        simp [bne] at hUcB; exact hUcB
+                      have hUcB' := hUcB; dsimp only [m'] at hUcB'
+                      simp only [hUcB', Bool.false_eq_true, ↓reduceIte] at hChkM0
+                      cases hSp' : splitStatefulBody m'.body with
+                      | none =>
+                          have hSp'' := hSp'; dsimp only [m'] at hSp''
+                          simp [hSp''] at hChkM0
+                      | some sp2 =>
+                          have hSp'' := hSp'; dsimp only [m'] at hSp''
+                          simp only [hSp''] at hChkM0
+                          cases hFlagB : (sp2.flag != sp.flag || sp2.bv != sp.bv) with
+                          | true => simp [hFlagB] at hChkM0
+                          | false =>
+                              simp only [hFlagB, Bool.false_eq_true, ↓reduceIte] at hChkM0
+                              simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hFlagB
+                              obtain ⟨hFlagEq, hBvEq⟩ := hFlagB
+                              cases hB : checkStatefulMethodBody p m' sp2 with
+                              | none =>
+                                  have hB' := hB; dsimp only [m'] at hB'
+                                  simp [hB'] at hChkM0
+                              | some q =>
+                                  rcases q with ⟨a, b, c, d⟩
+                                  have hB' := hB; dsimp only [m'] at hB'
+                                  simp only [hB', Option.some.injEq, Prod.mk.injEq] at hChkM0
+                                  obtain ⟨_, rfl, rfl, rfl, rfl⟩ := hChkM0
+                                  let Γ0' := Γ0.map (fun kv => (Lower.shadowParamSlot p.properties kv.1, kv.2))
+                                  have hΓ0' : initialParamTypes? m'.params = some Γ0' := by
+                                    rw [hm'Def]; exact initialParamTypes?_map_shadow p.properties m.params Γ0 hΓ0
+                                  let anf' := prependShadowParams p.properties pNames initialAnf
+                                  have hNdP : pNames.Nodup := nodup_of_distinctNamesS pNames hDistOrig
+                                  have hBoundP : ∀ pn ∈ pNames, (initialAnf.lookupParam pn).isSome = true := by
+                                    intro pn hMem
+                                    have hInΓ : ∃ t, lookupType Γ0 pn = some t := by
+                                      have hAux : ∀ (ps : List ANFParam) (Γ : List (String × ValType)),
+                                          initialParamTypes? ps = some Γ →
+                                          ∀ x ∈ ps.map (·.name), ∃ t, lookupType Γ x = some t := by
+                                        intro ps; induction ps with
+                                        | nil => intro Γ _ x hx; cases hx
+                                        | cons q qs ih =>
+                                            intro Γ hG x hx
+                                            unfold initialParamTypes? at hG
+                                            simp only [List.mapM_cons] at hG
+                                            cases hT : anfTypeToValType q.type with | none => simp [hT] at hG | some qt =>
+                                            simp only [hT, Option.map_some, Bind.bind, Option.bind] at hG
+                                            cases hR : qs.mapM (fun p => (anfTypeToValType p.type).map (p.name, ·)) with
+                                            | none => simp [hR] at hG
+                                            | some Γr =>
+                                                simp only [hR, Pure.pure, Option.some.injEq] at hG; subst hG
+                                                rcases List.mem_cons.mp hx with rfl | hxR
+                                                · exact ⟨qt, by simp [lookupType]⟩
+                                                · by_cases hEq : q.name = x
+                                                  · subst hEq; exact ⟨qt, by simp [lookupType]⟩
+                                                  · obtain ⟨t, ht⟩ := ih Γr hR x hxR
+                                                    exact ⟨t, by simp only [lookupType, List.find?_cons, beq_false_of_ne hEq]; exact ht⟩
+                                      exact hAux m.params Γ0 hΓ0 pn hMem
+                                    obtain ⟨t, ht⟩ := hInΓ
+                                    obtain ⟨v, hLv, _⟩ := hEntry.tParam pn t ht
+                                    simp [hLv]
+                                  obtain ⟨hLookSh, hLookNon⟩ := find?_append_filterMap_shadow p.properties pNames initialAnf hNdP hBoundP
+                                  have hLookParamEq : ∀ pn, pNames.contains pn = true →
+                                      anf'.lookupParam (Lower.shadowParamSlot p.properties pn) = initialAnf.lookupParam pn := by
+                                    intro pn hC
+                                    cases hShPn : Lower.shadowsMutableProp p.properties pn with
+                                    | true => exact hLookSh pn (List.contains_iff_mem.mp hC) hShPn
+                                    | false =>
+                                        have hSl : Lower.shadowParamSlot p.properties pn = pn := by
+                                          simp [Lower.shadowParamSlot, hShPn]
+                                        rw [hSl]
+                                        cases hIs : isShadowSlot p.properties pNames pn with
+                                        | false => exact hLookNon pn hIs
+                                        | true =>
+                                            obtain ⟨pn2, hMem2, hP2⟩ := List.any_eq_true.mp hIs
+                                            simp only [Bool.and_eq_true, beq_iff_eq] at hP2
+                                            have hDistM' : distinctNamesS (m'.params.map (·.name)) = true := by
+                                              unfold checkStatefulMethodBody at hB
+                                              simp only [Bind.bind, Option.bind] at hB
+                                              cases hC1 : (m'.name == "constructor") with
+                                              | true => simp [hC1] at hB
+                                              | false =>
+                                                  simp only [hC1, Bool.false_eq_true, ↓reduceIte] at hB
+                                                  cases hD : distinctNamesS (m'.params.map (·.name)) with
+                                                  | true => rfl
+                                                  | false => simp [hD] at hB
+                                            have hNdM' : (pNames.map (Lower.shadowParamSlot p.properties)).Nodup := by
+                                              have h := nodup_of_distinctNamesS _ hDistM'
+                                              rw [hm'Def] at h
+                                              have hMapEq : List.map (fun x => x.name) (List.map (fun q => { q with name := Lower.shadowParamSlot p.properties q.name }) m.params) =
+                                                  pNames.map (Lower.shadowParamSlot p.properties) := by
+                                                dsimp only [pNames]; rw [List.map_map, List.map_map]; rfl
+                                              rwa [hMapEq] at h
+                                            have hNe : pn2 ≠ pn := fun hEq => by subst hEq; rw [hShPn] at hP2; cases hP2.1
+                                            have hMem1 := List.contains_iff_mem.mp hC
+                                            have hInj : ∀ (xs : List String),
+                                                (xs.map (Lower.shadowParamSlot p.properties)).Nodup →
+                                                ∀ x ∈ xs, ∀ y ∈ xs, Lower.shadowParamSlot p.properties x = Lower.shadowParamSlot p.properties y → x = y := by
+                                              intro xs; induction xs with
+                                              | nil => intro _ x hx; cases hx
+                                              | cons u us ih =>
+                                                  intro hN x hx y hy hEq
+                                                  simp only [List.map_cons, List.nodup_cons] at hN
+                                                  rcases List.mem_cons.mp hx with rfl | hx' <;>
+                                                  rcases List.mem_cons.mp hy with rfl | hy'
+                                                  · rfl
+                                                  · exact absurd (hEq ▸ List.mem_map.mpr ⟨y, hy', rfl⟩) hN.1
+                                                  · exact absurd (hEq.symm ▸ List.mem_map.mpr ⟨x, hx', rfl⟩) hN.1
+                                                  · exact ih hN.2 x hx' y hy' hEq
+                                            exact absurd (hInj pNames hNdM' pn2 hMem2 pn hMem1 (hP2.2.trans hSl.symm)) hNe
+                                  have hRel0 : ParamsAlphaRel p.properties pNames initialAnf anf' :=
+                                    ⟨rfl, rfl, rfl, hLookParamEq, hLookNon⟩
+                                  have hEntry' : StatefulEntryInv p m' (methodUsesCodePart p.methods p.properties m')
+                                      codePart Γ0' anf' initialStack := by
+                                    rw [hUcEq]
+                                    refine ⟨?_, hEntry.altEmpty, hEntry.propsInv, ?_⟩
+                                    · have hMapLen : (statefulInitialMap m' (methodUsesCodePart p.methods p.properties m)).length =
+                                          (statefulInitialMap m (methodUsesCodePart p.methods p.properties m)).length := by
+                                        unfold statefulInitialMap; rw [hm'Def]; cases methodUsesCodePart p.methods p.properties m <;> simp
+                                      have hTagsEq : statefulInitialTags m' (methodUsesCodePart p.methods p.properties m) =
+                                          statefulInitialTags m (methodUsesCodePart p.methods p.properties m) := by
+                                        unfold statefulInitialTags; rw [hm'Def]; cases methodUsesCodePart p.methods p.properties m <;> simp
+                                      refine ⟨hEntry.stkInv.lenEq.trans hMapLen.symm, by rw [hTagsEq, hMapLen]; exact hEntry.stkInv.tagsLenEq, ?_⟩
+                                      intro i nm hi
+                                      rw [hTagsEq]
+                                      unfold statefulInitialMap at hi
+                                      rw [hm'Def] at hi
+                                      have hRevMap : ((m.params.map (fun q => { q with name := Lower.shadowParamSlot p.properties q.name })).map (fun q => some q.name)).reverse =
+                                          (m.params.map (fun q => some q.name)).reverse.map (Option.map (Lower.shadowParamSlot p.properties)) := by
+                                        rw [List.map_reverse, List.map_map, List.map_map]; rfl
+                                      cases hU : methodUsesCodePart p.methods p.properties m with
+                                      | false =>
+                                          simp only [hU, Bool.false_eq_true, ↓reduceIte] at hi
+                                          rw [hRevMap, List.getElem?_map] at hi
+                                          cases hOrig : ((m.params.map (fun q => some q.name)).reverse)[i]? with
+                                          | none => simp [hOrig] at hi
+                                          | some optO =>
+                                              cases optO with
+                                              | none => simp [hOrig] at hi
+                                              | some origNm =>
+                                                  simp only [hOrig, Option.map_some, Option.some.injEq] at hi
+                                                  subst hi
+                                                  have hMemO : pNames.contains origNm = true := by
+                                                    have hLt : i < (m.params.map (fun q => some q.name)).reverse.length := (List.getElem?_eq_some_iff.mp hOrig).1
+                                                    have hM := List.getElem_mem hLt
+                                                    have hE : ((m.params.map (fun q => some q.name)).reverse)[i]'hLt = some origNm :=
+                                                      Option.some.inj (by rw [← List.getElem?_eq_getElem hLt, hOrig])
+                                                    rw [hE, List.mem_reverse, List.mem_map] at hM
+                                                    obtain ⟨q, hqM, hqN⟩ := hM
+                                                    exact List.contains_iff_mem.mpr (List.mem_map.mpr ⟨q, hqM, Option.some.inj hqN⟩)
+                                                  have hSlot := hEntry.stkInv.slotEq i origNm (by simpa [statefulInitialMap, hU] using hOrig)
+                                                  rw [hU] at hSlot
+                                                  have hTagP : (statefulInitialTags m false)[i]? = some .param := by
+                                                    have hLt : i < m.params.length := by
+                                                      have := (List.getElem?_eq_some_iff.mp hOrig).1; simpa using this
+                                                    simp [statefulInitialTags, hLt]
+                                                  rw [hTagP] at hSlot ⊢
+                                                  rw [hLookParamEq origNm hMemO]; exact hSlot
+                                      | true =>
+                                          simp only [hU, ↓reduceIte] at hi
+                                          by_cases hiLt : i < m.params.length
+                                          · have hiLen : i < ((m.params.map (fun q => { q with name := Lower.shadowParamSlot p.properties q.name })).map (fun q => some q.name)).reverse.length := by
+                                              simpa using hiLt
+                                            rw [List.getElem?_append_left hiLen, hRevMap, List.getElem?_map] at hi
+                                            cases hOrig : ((m.params.map (fun q => some q.name)).reverse)[i]? with
+                                            | none => simp [hOrig] at hi
+                                            | some optO =>
+                                                cases optO with
+                                                | none => simp [hOrig] at hi
+                                                | some origNm =>
+                                                    simp only [hOrig, Option.map_some, Option.some.injEq] at hi
+                                                    subst hi
+                                                    have hMemO : pNames.contains origNm = true := by
+                                                      have hLt : i < (m.params.map (fun q => some q.name)).reverse.length := (List.getElem?_eq_some_iff.mp hOrig).1
+                                                      have hM := List.getElem_mem hLt
+                                                      have hE : ((m.params.map (fun q => some q.name)).reverse)[i]'hLt = some origNm :=
+                                                        Option.some.inj (by rw [← List.getElem?_eq_getElem hLt, hOrig])
+                                                      rw [hE, List.mem_reverse, List.mem_map] at hM
+                                                      obtain ⟨q, hqM, hqN⟩ := hM
+                                                      exact List.contains_iff_mem.mpr (List.mem_map.mpr ⟨q, hqM, Option.some.inj hqN⟩)
+                                                    have hOrigLen : i < (m.params.map (fun q => some q.name)).reverse.length := by simpa using hiLt
+                                                    have hSlot := hEntry.stkInv.slotEq i origNm (by
+                                                      unfold statefulInitialMap; simp only [hU, ↓reduceIte]
+                                                      rw [List.getElem?_append_left hOrigLen]; exact hOrig)
+                                                    rw [hU] at hSlot
+                                                    have hTagP : (statefulInitialTags m true)[i]? = some .param := by
+                                                      unfold statefulInitialTags; simp only [↓reduceIte]
+                                                      rw [List.getElem?_append_left (by simp [hiLt])]
+                                                      simp [hiLt]
+                                                    rw [hTagP] at hSlot ⊢
+                                                    rw [hLookParamEq origNm hMemO]; exact hSlot
+                                          · have hiGe : ((m.params.map (fun q => { q with name := Lower.shadowParamSlot p.properties q.name })).map (fun q => some q.name)).reverse.length ≤ i := by
+                                              simp; omega
+                                            rw [List.getElem?_append_right hiGe] at hi
+                                            have hSubEq : i - ((m.params.map (fun q => { q with name := Lower.shadowParamSlot p.properties q.name })).map (fun q => some q.name)).reverse.length = i - m.params.length := by
+                                              simp
+                                            rw [hSubEq] at hi
+                                            cases hIdx : i - m.params.length with
+                                            | succ k => rw [hIdx] at hi; simp at hi
+                                            | zero =>
+                                                rw [hIdx] at hi
+                                                simp only [List.getElem?_cons_zero, Option.some.injEq] at hi
+                                                subst hi
+                                                have hiEq : i = m.params.length := by omega
+                                                subst hiEq
+                                                have hSlotCP := hEntry.stkInv.slotEq m.params.length "_codePart" (by
+                                                  unfold statefulInitialMap; simp only [hU, ↓reduceIte]
+                                                  rw [List.getElem?_append_right (by simp)]
+                                                  simp)
+                                                rw [hU] at hSlotCP
+                                                have hTagCP : (statefulInitialTags m true)[m.params.length]? = some .codePart := by
+                                                  unfold statefulInitialTags; simp only [↓reduceIte]
+                                                  rw [List.getElem?_append_right (by simp)]; simp
+                                                rw [hTagCP] at hSlotCP ⊢; exact hSlotCP
+                                    · intro nm t hTy
+                                      unfold lookupType at hTy
+                                      cases hF : Γ0'.find? (fun kv => kv.1 == nm) with
+                                      | none => simp [hF] at hTy
+                                      | some kv =>
+                                          rcases kv with ⟨kNm, kTy⟩
+                                          simp only [hF, Option.map_some, Option.some.injEq] at hTy; subst hTy
+                                          have hMemG' := List.mem_of_find?_eq_some hF
+                                          have hPred := beq_iff_eq.mp (List.find?_some (p := fun kv : String × ValType => kv.1 == nm) hF)
+                                          obtain ⟨orig, hOrigMem, hOrigEq⟩ := List.mem_map.mp hMemG'
+                                          rcases orig with ⟨oNm, oTy⟩
+                                          simp only [Prod.mk.injEq] at hOrigEq
+                                          obtain ⟨hNmEq, hTyEq⟩ := hOrigEq
+                                          have hNamesEq : Γ0.map Prod.fst = pNames := by
+                                            have hAux : ∀ (ps : List ANFParam) (Γ : List (String × ValType)),
+                                                initialParamTypes? ps = some Γ → Γ.map Prod.fst = ps.map (·.name) := by
+                                              intro ps; induction ps with
+                                              | nil => intro Γ h; simp [initialParamTypes?] at h; subst h; rfl
+                                              | cons q qs ih =>
+                                                  intro Γ h; unfold initialParamTypes? at h; simp only [List.mapM_cons] at h
+                                                  cases h1 : anfTypeToValType q.type with | none => simp [h1] at h | some qt =>
+                                                  simp only [h1, Option.map_some, Bind.bind, Option.bind] at h
+                                                  cases h2 : qs.mapM (fun p => (anfTypeToValType p.type).map (p.name, ·)) with
+                                                  | none => simp [h2] at h
+                                                  | some Γr =>
+                                                      simp only [h2, Pure.pure, Option.some.injEq] at h; subst h
+                                                      simp [ih Γr h2]
+                                            exact hAux m.params Γ0 hΓ0
+                                          have hMemP : pNames.contains oNm = true :=
+                                            List.contains_iff_mem.mpr (hNamesEq ▸ List.mem_map.mpr ⟨(oNm, oTy), hOrigMem, rfl⟩)
+                                          have hNdΓ0 : (Γ0.map Prod.fst).Nodup := hNamesEq ▸ hNdP
+                                          have hLookΓ0 : lookupType Γ0 oNm = some oTy := by
+                                            have hAuxF : ∀ (xs : List (String × ValType)), (xs.map Prod.fst).Nodup →
+                                                (oNm, oTy) ∈ xs → lookupType xs oNm = some oTy := by
+                                              intro xs; induction xs with
+                                              | nil => intro _ h; cases h
+                                              | cons p0 ps ih =>
+                                                  intro hN hM
+                                                  simp only [List.map_cons, List.nodup_cons] at hN
+                                                  rcases List.mem_cons.mp hM with rfl | hMR
+                                                  · simp [lookupType]
+                                                  · have hNe : p0.1 ≠ oNm := fun hE => hN.1 (hE ▸ List.mem_map.mpr ⟨(oNm, oTy), hMR, rfl⟩)
+                                                    simp only [lookupType, List.find?_cons, beq_false_of_ne hNe]; exact ih hN.2 hMR
+                                            exact hAuxF Γ0 hNdΓ0 hOrigMem
+                                          obtain ⟨v, hLv, hMv⟩ := hEntry.tParam oNm oTy hLookΓ0
+                                          refine ⟨v, ?_, hTyEq ▸ hMv⟩
+                                          rw [← hPred, ← hNmEq, hLookParamEq oNm hMemP]; exact hLv
+                                  have hBvEq' : sp2.bv = sp.bv := by
+                                    cases h1 : sp2.bv <;> cases h2 : sp.bv <;> simp only [h1, h2] at hBvEq ⊢
+                                    · exact absurd hBvEq (by decide)
+                                    · exact absurd hBvEq (by decide)
+                                  have hVer' : checkStatefulMethodFullOps finalOps sp2 a b c d = true := by
+                                    unfold checkStatefulMethodFullOps at hVer ⊢
+                                    rw [hFlagEq, hBvEq']; exact hVer
+                                  have hPushTx' : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp2.flag sp2.bv) decoded := by
+                                    rw [hFlagEq, hBvEq']; exact hPushTx
+                                  have hBodyAcc := statefulMethod_body_acceptAgrees p m' Γ0' codePart sp2 decoded
+                                    finalOps a b c d anf' initialStack hB hVer' hSp' hΓ0' hPushTx' hEntry'
+                                  have hEvalRel := evalBindingsPS_renameShadow p.properties (methodUsesCodePart p.methods p.properties m)
+                                    codePart p.methods pNames initialAnf anf' m.body hRel0 hNoSh
+                                  have hm'Body : m'.body = Lower.renameShadowParamsBindings p.properties pNames m.body := by
+                                    rw [hm'Def]
+                                  rw [hUcEq, hm'Body] at hBodyAcc
+                                  unfold acceptAgrees at hBodyAcc ⊢
+                                  cases hE1 : ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m)
+                                      codePart p.methods initialAnf m.body <;>
+                                  cases hE2 : ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m)
+                                      codePart p.methods anf' (Lower.renameShadowParamsBindings p.properties pNames m.body) <;>
+                                  simp only [hE1, hE2] at hEvalRel hBodyAcc ⊢
+                                  all_goals first | exact hBodyAcc | exact False.elim hEvalRel
 
 /-- **Headline Wave 3a End-to-End Stateful Compiler Soundness Theorem.**
 
