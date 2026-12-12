@@ -359,11 +359,11 @@ def checkTypedArgsExt (idx : Nat) (lastUses : List (String × Nat))
   | [], pushedSm, smOuter, tagsOuter => some (pushedSm, smOuter, tagsOuter)
   | (a, reqTy) :: ar, pushedSm, smOuter, tagsOuter =>
       let smCur := pushedSm ++ smOuter
-      let tagsCur := List.replicate pushedSm.length .dead ++ tagsOuter
+      let tagsCur := List.replicate pushedSm.length .ref ++ tagsOuter
       match smCur.depth? a, lookupType Γ a with
       | some d, some ta =>
-          if ta == reqTy && tagsCur[d]? == some .ref then
-            let c := Lower.operandConsume lastUses outerProtected a allArgs idx
+          let c := Lower.operandConsume lastUses outerProtected a allArgs idx
+          if ta == reqTy && tagsCur[d]? == some .ref && !(c && decide (d < pushedSm.length)) then
             let smOuter' := if c then smOuter.eraseIdx (d - pushedSm.length) else smOuter
             let tagsOuter' := if c then tagsOuter.eraseIdx (d - pushedSm.length) else tagsOuter
             checkTypedArgsExt idx lastUses outerProtected allArgs Γ ar
@@ -412,6 +412,49 @@ private theorem bringToTop_snd_eq_cons_ext (sm : StackMap) (name : String) (d : 
               | false => rfl
               | true => simp [StackMap.push, removeAtDepth_eq_eraseIdx]
 
+private theorem checkTypedArgsExt_sm (idx : Nat) (lastUses : List (String × Nat))
+    (outerProtected allArgs : List String) (Γ : List (String × ValType)) :
+    ∀ (xs : List (String × ValType)) (pSm smO : StackMap) (tO : List SlotTag)
+      (pOut smOOut : StackMap) (tOOut : List SlotTag),
+      checkTypedArgsExt idx lastUses outerProtected allArgs Γ xs pSm smO tO = some (pOut, smOOut, tOOut) →
+      pOut = (xs.map (fun q => some q.1)).reverse ++ pSm ∧
+      (Lower.lowerArgsLive idx lastUses outerProtected allArgs (pSm ++ smO) (xs.map Prod.fst)).2 = pOut ++ smOOut
+  | [], pSm, smO, tO, pOut, smOOut, tOOut, hC => by
+      simp only [checkTypedArgsExt, Option.some.injEq, Prod.mk.injEq] at hC
+      obtain ⟨rfl, rfl, rfl⟩ := hC; exact ⟨rfl, rfl⟩
+  | (a, ty) :: tl, pSm, smO, tO, pOut, smOOut, tOOut, hC => by
+      unfold checkTypedArgsExt at hC
+      cases hd1 : (pSm ++ smO).depth? a with
+      | none => simp [hd1] at hC
+      | some d =>
+          cases ht1 : lookupType Γ a with
+          | none => simp [hd1, ht1] at hC
+          | some ta =>
+              simp only [hd1, ht1] at hC
+              cases hK : ((ta == ty) && ((List.replicate pSm.length SlotTag.ref ++ tO)[d]? == some .ref) &&
+                  !(Lower.operandConsume lastUses outerProtected a allArgs idx && decide (d < pSm.length))) with
+              | false => simp only [hK, Bool.false_eq_true, ↓reduceIte] at hC; cases hC
+              | true =>
+                  simp only [hK, ↓reduceIte] at hC
+                  have hNotCLt := (Bool.and_eq_true _ _ |>.mp hK).2
+                  let c := Lower.operandConsume lastUses outerProtected a allArgs idx
+                  have hStepSm : (Lower.bringToTop (pSm ++ smO) a c).2 =
+                      (some a :: pSm) ++ (if c then smO.eraseIdx (d - pSm.length) else smO) := by
+                    rw [bringToTop_snd_eq_cons_ext (pSm ++ smO) a d c hd1]
+                    cases hc : c with
+                    | false => rfl
+                    | true =>
+                        have hGe : pSm.length ≤ d := by
+                          dsimp only [c] at hc; rw [hc] at hNotCLt; simp at hNotCLt; omega
+                        simp [List.eraseIdx_append_of_length_le hGe]
+                  obtain ⟨hPO, hSO⟩ := checkTypedArgsExt_sm idx lastUses outerProtected allArgs Γ tl
+                    (some a :: pSm) _ _ pOut smOOut tOOut hC
+                  refine ⟨by rw [hPO]; simp [List.reverse_cons, List.append_assoc], ?_⟩
+                  simp only [List.map_cons, Lower.lowerArgsLive, Lower.loadRefOperand]
+                  change (Lower.lowerArgsLive idx lastUses outerProtected allArgs
+                    (Lower.bringToTop (pSm ++ smO) a c).2 (tl.map Prod.fst)).2 = _
+                  rw [hStepSm]; exact hSO
+
 private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat))
     (outerProtected allArgs : List String) (Γ : List (String × ValType))
     (anf : ANF.Eval.State) (hT : TypedEnv Γ anf) :
@@ -420,6 +463,7 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
       (pushedVals outerVals : List Value) (stk : StackState)
       (pushedOut smOuterOut : StackMap) (tagsOuterOut : List SlotTag),
       pushedVals.length = pushedSm.length →
+      (∀ (i : Nat) nm, pushedSm[i]? = some (some nm) → anf.resolveRef nm = pushedVals[i]?) →
       stk.stack = pushedVals ++ outerVals →
       StackInvLive smOuter tagsOuter anf { stk with stack := outerVals } →
       checkTypedArgsExt idx lastUses outerProtected allArgs Γ args pushedSm smOuter tagsOuter =
@@ -433,16 +477,17 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
           pushedOut ++ smOuterOut ∧
         runOps (Lower.lowerArgsLive idx lastUses outerProtected allArgs (pushedSm ++ smOuter) (args.map Prod.fst)).1 stk =
           .ok { stk with stack := vals.reverse ++ pushedVals ++ outerValsOut } ∧
-        StackInvLive smOuterOut tagsOuterOut anf { stk with stack := outerValsOut }
+        StackInvLive smOuterOut tagsOuterOut anf { stk with stack := outerValsOut } ∧
+        (∀ (i : Nat) nm, pushedOut[i]? = some (some nm) → anf.resolveRef nm = (vals.reverse ++ pushedVals)[i]?)
   | [], pushedSm, smOuter, tagsOuter, pushedVals, outerVals, stk, pushedOut, smOuterOut, tagsOuterOut,
-      _, hStk, hInvOuter, hChk => by
+      _, hPushed, hStk, hInvOuter, hChk => by
       simp only [checkTypedArgsExt, Option.some.injEq, Prod.mk.injEq] at hChk
       obtain ⟨rfl, rfl, rfl⟩ := hChk
-      refine ⟨[], outerVals, rfl, rfl, trivial, rfl, rfl, ?_, hInvOuter⟩
+      refine ⟨[], outerVals, rfl, rfl, trivial, rfl, rfl, ?_, hInvOuter, by simpa using hPushed⟩
       cases stk; simp only at hStk; subst hStk
       exact Stack.Eval.runOps_nil _
   | (a, reqTy) :: ar, pushedSm, smOuter, tagsOuter, pushedVals, outerVals, stk,
-      pushedOut, smOuterOut, tagsOuterOut, hPLen, hStk, hInvOuter, hChk => by
+      pushedOut, smOuterOut, tagsOuterOut, hPLen, hPushed, hStk, hInvOuter, hChk => by
       unfold checkTypedArgsExt at hChk
       cases hd : (pushedSm ++ smOuter).depth? a with
       | none => simp [hd] at hChk
@@ -451,36 +496,40 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
           | none => simp [hd, ht] at hChk
           | some ta =>
               simp only [hd, ht] at hChk
-              cases hCond : ((ta == reqTy) && ((List.replicate pushedSm.length SlotTag.dead ++ tagsOuter)[d]? == some .ref)) with
-              | false => simp [hCond] at hChk
+              cases hCond : ((ta == reqTy) && ((List.replicate pushedSm.length SlotTag.ref ++ tagsOuter)[d]? == some .ref) &&
+                  !(Lower.operandConsume lastUses outerProtected a allArgs idx && decide (d < pushedSm.length))) with
+              | false => simp only [hCond, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
               | true =>
                   simp only [hCond, ↓reduceIte] at hChk
-                  have hTyEq : ta = reqTy := beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hCond).1
+                  have hCond1 := (Bool.and_eq_true _ _ |>.mp hCond).1
+                  have hNotCLt := (Bool.and_eq_true _ _ |>.mp hCond).2
+                  have hTyEq : ta = reqTy := beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hCond1).1
                   subst hTyEq
-                  have hTagRef : (List.replicate pushedSm.length SlotTag.dead ++ tagsOuter)[d]? = some .ref :=
-                    beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hCond).2
-                  have hGe : pushedSm.length ≤ d :=
-                    Nat.le_of_not_lt fun hLt => by
-                      have hLt' : d < (List.replicate pushedSm.length SlotTag.dead).length := by simp; omega
-                      rw [List.getElem?_append_left hLt', List.getElem?_replicate] at hTagRef
-                      simp [hLt] at hTagRef
+                  have hTagRef : (List.replicate pushedSm.length SlotTag.ref ++ tagsOuter)[d]? = some .ref :=
+                    beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hCond1).2
+                  let c := Lower.operandConsume lastUses outerProtected a allArgs idx
+                  have hGeOfC : c = true → pushedSm.length ≤ d := by
+                    intro hc; dsimp only [c] at hc; rw [hc] at hNotCLt; simp at hNotCLt; omega
                   obtain ⟨va, hResA, hMatchA⟩ := hT a ta ht
                   have hInvCur : StackInvLive (pushedSm ++ smOuter)
-                      (List.replicate pushedSm.length .dead ++ tagsOuter) anf stk := by
+                      (List.replicate pushedSm.length .ref ++ tagsOuter) anf stk := by
                     refine ⟨by rw [hStk, List.length_append, List.length_append, hPLen, hInvOuter.lenEq],
                             by simp [hInvOuter.tagsLenEq], ?_⟩
                     intro i nm hi
                     by_cases hLt : i < pushedSm.length
-                    · have hLtR : i < (List.replicate pushedSm.length SlotTag.dead).length := by simp; omega
-                      rw [List.getElem?_append_left hLtR, List.getElem?_replicate]; simp [hLt]
+                    · have hLtR : i < (List.replicate pushedSm.length SlotTag.ref).length := by simp; omega
+                      rw [List.getElem?_append_left hLt] at hi
+                      rw [List.getElem?_append_left hLtR, List.getElem?_replicate]
+                      simp only [hLt, ↓reduceIte]
+                      rw [hStk, List.getElem?_append_left (by omega)]
+                      exact (hPushed i nm hi).symm
                     · have hGeI : pushedSm.length ≤ i := by omega
-                      have hGeR : (List.replicate pushedSm.length SlotTag.dead).length ≤ i := by simp; omega
+                      have hGeR : (List.replicate pushedSm.length SlotTag.ref).length ≤ i := by simp; omega
                       rw [List.getElem?_append_right hGeI] at hi
                       rw [List.getElem?_append_right hGeR, List.length_replicate]
                       have hSlot := hInvOuter.slotEq (i - pushedSm.length) nm hi
                       rw [hStk, List.getElem?_append_right (by omega), hPLen]
                       exact hSlot
-                  let c := Lower.operandConsume lastUses outerProtected a allArgs idx
                   let smOuter1 := if c then smOuter.eraseIdx (d - pushedSm.length) else smOuter
                   let tagsOuter1 := if c then tagsOuter.eraseIdx (d - pushedSm.length) else tagsOuter
                   let outerVals1 := if c then outerVals.eraseIdx (d - pushedSm.length) else outerVals
@@ -491,7 +540,7 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
                     | true =>
                         simp only [smOuter1, hc, ↓reduceIte, List.cons_append]
                         congr 1
-                        exact List.eraseIdx_append_of_length_le hGe smOuter
+                        exact List.eraseIdx_append_of_length_le (hGeOfC hc) smOuter
                   obtain ⟨stk1, hRun1, _, _, hAlt1, hPr1, hOut1, hPre1, _⟩ :=
                     runOps_bringToTopLive c hInvCur hd hTagRef (by decide) hResA
                   have hOuterEq : stk1 = { stk with stack := (va :: pushedVals) ++ outerVals1 } := by
@@ -548,6 +597,7 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
                     cases hc : c with
                     | false => simp [outerVals1, hc]
                     | true =>
+                        have hGe := hGeOfC hc
                         simp only [outerVals1, hc, ↓reduceIte, List.cons_append]
                         congr 1
                         rw [List.eraseIdx_append_of_length_le (by omega), hPLen]
@@ -555,13 +605,21 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
                     cases hc : c with
                     | false => simpa [smOuter1, tagsOuter1, outerVals1, hc] using hInvOuter
                     | true => simpa [smOuter1, tagsOuter1, outerVals1, hc, removeAtDepth_eq_eraseIdx] using stackInvLive_eraseIdx hInvOuter (d - pushedSm.length)
-                  obtain ⟨valsR, outerValsOut, hLenR, hMapR, hMatchR, hPushOut, hSmOut, hRunR, hInvOut⟩ :=
+                  have hPushed1 : ∀ (i : Nat) nm, (some a :: pushedSm)[i]? = some (some nm) →
+                      anf.resolveRef nm = (va :: pushedVals)[i]? := by
+                    intro i nm hi
+                    cases i with
+                    | zero =>
+                        simp only [List.getElem?_cons_zero, Option.some.injEq] at hi
+                        subst hi; exact hResA
+                    | succ j => exact hPushed j nm hi
+                  obtain ⟨valsR, outerValsOut, hLenR, hMapR, hMatchR, hPushOut, hSmOut, hRunR, hInvOut, hPushRelOut⟩ :=
                     sim_loadTypedArgsExt idx lastUses outerProtected allArgs Γ anf hT
                       ar (some a :: pushedSm) smOuter1 tagsOuter1 (va :: pushedVals) outerVals1
                       { stk with stack := (va :: pushedVals) ++ outerVals1 }
                       pushedOut smOuterOut tagsOuterOut
-                      (by simp [hPLen]) rfl hInvOuter1 hChk
-                  refine ⟨va :: valsR, outerValsOut, by simp [hLenR], ?_, ⟨hMatchA, hMatchR⟩, ?_, ?_, ?_, hInvOut⟩
+                      (by simp [hPLen]) hPushed1 rfl hInvOuter1 hChk
+                  refine ⟨va :: valsR, outerValsOut, by simp [hLenR], ?_, ⟨hMatchA, hMatchR⟩, ?_, ?_, ?_, hInvOut, ?_⟩
                   · simp [List.mapM_cons, hResA, hMapR, Bind.bind, Option.bind, Pure.pure]
                   · rw [hPushOut]; simp [List.reverse_cons, List.append_assoc]
                   · simp only [List.map_cons, Lower.lowerArgsLive, Lower.loadRefOperand]
@@ -576,6 +634,7 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
                           (Lower.bringToTop (pushedSm ++ smOuter) a c).2 (ar.map Prod.fst)).1 s') = _
                     rw [hRun1, hOuterEq, hSm1Eq]
                     simpa [List.reverse_cons, List.append_assoc] using hRunR
+                  · simpa [List.reverse_cons, List.append_assoc] using hPushRelOut
 
 /-! ## Extended Bindings Checker (`checkStepExt` / `checkBindingsExt`) -/
 
@@ -1061,11 +1120,11 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                         obtain ⟨pkBs, hResPks, hMapPks⟩ := arrayEnvAll_lookup hAEnv hP2
                                         have hPush0 : runOps [.push (.bigint 0)] stk = .ok (stk.push (.vBigint 0)) := by
                                           simp [runOps, stepNonIf, StackState.push]
-                                        obtain ⟨sigVals, outerVals1, hLenS, hMapSV, _, hPush1Eq, hSm1Eq, hRunSigs, hInv1⟩ :=
+                                        obtain ⟨sigVals, outerVals1, hLenS, hMapSV, _, hPush1Eq, hSm1Eq, hRunSigs, hInv1, hPushRel1⟩ :=
                                           sim_loadTypedArgsExt idx lastUses outerProtected msigOps Γ anf hT
                                             (sigElems.map (·, .tBytes)) [none] sm tags [.vBigint 0] stk.stack
                                             (stk.push (.vBigint 0)) smPushed1 smOuter1 tagsOuter1
-                                            rfl (by simp [StackState.push]) (by cases stk; exact hInv) hArg1
+                                            rfl (fun i _ hi => by cases i <;> simp at hi) (by simp [StackState.push]) (by cases stk; exact hInv) hArg1
                                         have hMapFstS : (sigElems.map (·, ValType.tBytes)).map Prod.fst = sigElems := by simp [Function.comp_def]
                                         rw [hMapFstS] at hMapSV hSm1Eq hRunSigs
                                         have hSigValsEq : sigVals = sigBs.map Value.vBytes :=
@@ -1079,13 +1138,19 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                         have hPushedLen2 : (.vBigint (Int.ofNat sigElems.length) :: (sigVals.reverse ++ [.vBigint 0])).length =
                                             (none :: smPushed1).length := by
                                           rw [hPush1Eq]; simp [hLenS]
-                                        obtain ⟨pkVals, outerVals2, hLenP, hMapPV, _, hPush2Eq, hSm2Eq, hRunPks, hInv2⟩ :=
+                                        have hPushRel2 : ∀ (i : Nat) nm, (none :: smPushed1)[i]? = some (some nm) →
+                                            anf.resolveRef nm = (.vBigint (Int.ofNat sigElems.length) :: (sigVals.reverse ++ [.vBigint 0]))[i]? := by
+                                          intro i nm hi
+                                          cases i with
+                                          | zero => simp at hi
+                                          | succ j => exact hPushRel1 j nm hi
+                                        obtain ⟨pkVals, outerVals2, hLenP, hMapPV, _, hPush2Eq, hSm2Eq, hRunPks, hInv2, _⟩ :=
                                           sim_loadTypedArgsExt idx lastUses outerProtected msigOps Γ anf hT
                                             (pkElems.map (·, .tBytes)) (none :: smPushed1) smOuter1 tagsOuter1
                                             (.vBigint (Int.ofNat sigElems.length) :: (sigVals.reverse ++ [.vBigint 0])) outerVals1
                                             { stk with stack := (.vBigint (Int.ofNat sigElems.length) :: (sigVals.reverse ++ [.vBigint 0])) ++ outerVals1 }
                                             smPushed2 smOuter2 tagsOuter2
-                                            hPushedLen2 rfl hInv1 hArg2
+                                            hPushedLen2 hPushRel2 rfl hInv1 hArg2
                                         have hMapFstP : (pkElems.map (·, ValType.tBytes)).map Prod.fst = pkElems := by simp [Function.comp_def]
                                         rw [hMapFstP] at hMapPV hSm2Eq hRunPks
                                         have hPkValsEq : pkVals = pkBs.map Value.vBytes :=
@@ -1273,11 +1338,11 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                            rfl, rfl, rfl, rfl⟩
                               obtain ⟨stkD, hSmDEq, hRunD, hInvD, hAltD, hPrD, hOutD, hPreD⟩ := hDropStep
                               -- Step 2: Load [leaf, proof, indexRef] via `sim_loadTypedArgsExt`
-                              obtain ⟨valsA, outerValsA, hLenA, hMapA, hMatchA, hPushAEq, hSmAEq, hRunA, hInvA⟩ :=
+                              obtain ⟨valsA, outerValsA, hLenA, hMapA, hMatchA, hPushAEq, hSmAEq, hRunA, hInvA, _⟩ :=
                                 sim_loadTypedArgsExt idx lastUses outerProtected allArgs Γ anf hT
                                   [(leaf, .tBytes), (proof, .tBytes), (indexRef, .tInt)]
                                   [] pDepth.1 pDepth.2 [] stkD.stack stkD smPushedA smOuterA tagsOuterA
-                                  rfl rfl hInvD hArgs
+                                  rfl (fun _ _ hi => by cases hi) rfl hInvD hArgs
                               -- Relate `lowerArgsLive` to the 3 chained `loadRefOperand` calls in `lowerMerkleRootOpsLive`
                               have hThreeOps :
                                   let p1 := Lower.loadRefOperand pDepth.1 leaf allArgs idx lastUses outerProtected
@@ -1412,11 +1477,11 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                 rw [hArgs] at hChk
                                 simp only [Option.some.injEq, Prod.mk.injEq] at hChk
                                 obtain ⟨rfl, rfl, rfl⟩ := hChk
-                                obtain ⟨argVals, outerValsA, hLenA, hMapA, hTypesA, hPushAEq, hSmAEq, hRunA, hInvA⟩ :=
+                                obtain ⟨argVals, outerValsA, hLenA, hMapA, hTypesA, hPushAEq, hSmAEq, hRunA, hInvA, _⟩ :=
                                   sim_loadTypedArgsExt idx lastUses outerProtected allArgs Γ anf hT
                                     [(msg, .tBytes), (sig, .tBytes), (padding, .tBytes), (pubKey, .tBytes)]
                                     [] sm tags [] stk.stack stk smPA smOA tOA
-                                    rfl rfl hInv hArgs
+                                    rfl (fun _ _ hi => by cases hi) rfl hInv hArgs
                                 rcases argVals with _ | ⟨vMsg, _ | ⟨vSig, _ | ⟨vPad, _ | ⟨vPk, _ | _⟩⟩⟩⟩ <;>
                                   try (simp at hLenA)
                                 simp only [List.reverse_cons, List.reverse_nil, List.nil_append,
@@ -1540,10 +1605,10 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                         rw [hArgs] at hChk
                         simp only [Option.some.injEq, Prod.mk.injEq] at hChk
                         obtain ⟨rfl, rfl, rfl⟩ := hChk
-                        obtain ⟨argVals, outerValsA, hLenA, hMapA, hTypesA, hPushAEq, hSmAEq, hRunA, hInvA⟩ :=
+                        obtain ⟨argVals, outerValsA, hLenA, hMapA, hTypesA, hPushAEq, hSmAEq, hRunA, hInvA, _⟩ :=
                           sim_loadTypedArgsExt idx lastUses outerProtected args Γ anf hT
                             (args.zip argTys) [] sm tags [] stk.stack stk smPA smOA tOA
-                            rfl rfl hInv hArgs
+                            rfl (fun _ _ hi => by cases hi) rfl hInv hArgs
                         have hZipFst : (args.zip argTys).map Prod.fst = args :=
                           List.map_fst_zip (Nat.le_of_eq hBadParts.2)
                         have hZipSnd : (args.zip argTys).map Prod.snd = argTys :=
@@ -1865,52 +1930,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
                                 subst hEqS; subst hEqP
                                 let msigOps := sigElems ++ pkElems
                                 -- Pure stack-map helper for `checkTypedArgsExt`
-                                have hSmArgs : ∀ (xs : List (String × ValType)) (pSm smO : StackMap) (tO : List SlotTag)
-                                    (pOut smOOut : StackMap) (tOOut : List SlotTag),
-                                    checkTypedArgsExt idx lastUses outerProtected msigOps Γ xs pSm smO tO = some (pOut, smOOut, tOOut) →
-                                    pOut = (xs.map (fun q => some q.1)).reverse ++ pSm ∧
-                                    (Lower.lowerArgsLive idx lastUses outerProtected msigOps (pSm ++ smO) (xs.map Prod.fst)).2 = pOut ++ smOOut := by
-                                  intro xs
-                                  induction xs with
-                                  | nil =>
-                                      intro pSm smO tO pOut smOOut tOOut hC
-                                      simp only [checkTypedArgsExt, Option.some.injEq, Prod.mk.injEq] at hC
-                                      obtain ⟨rfl, rfl, rfl⟩ := hC; exact ⟨rfl, rfl⟩
-                                  | cons hd tl ih =>
-                                      rcases hd with ⟨a, ty⟩
-                                      intro pSm smO tO pOut smOOut tOOut hC
-                                      unfold checkTypedArgsExt at hC
-                                      cases hd1 : (pSm ++ smO).depth? a with
-                                      | none => simp [hd1] at hC
-                                      | some d =>
-                                          cases ht1 : lookupType Γ a with
-                                          | none => simp [hd1, ht1] at hC
-                                          | some ta =>
-                                              simp only [hd1, ht1] at hC
-                                              cases hK : ((ta == ty) && ((List.replicate pSm.length SlotTag.dead ++ tO)[d]? == some .ref)) with
-                                              | false => simp [hK] at hC
-                                              | true =>
-                                                  simp only [hK, ↓reduceIte] at hC
-                                                  have hTagRef : (List.replicate pSm.length SlotTag.dead ++ tO)[d]? = some .ref :=
-                                                    beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hK).2
-                                                  have hGe : pSm.length ≤ d :=
-                                                    Nat.le_of_not_lt fun hLt => by
-                                                      have hLt' : d < (List.replicate pSm.length SlotTag.dead).length := by simp; omega
-                                                      rw [List.getElem?_append_left hLt', List.getElem?_replicate] at hTagRef
-                                                      simp [hLt] at hTagRef
-                                                  let c := Lower.operandConsume lastUses outerProtected a msigOps idx
-                                                  have hStepSm : (Lower.bringToTop (pSm ++ smO) a c).2 =
-                                                      (some a :: pSm) ++ (if c then smO.eraseIdx (d - pSm.length) else smO) := by
-                                                    rw [bringToTop_snd_eq_cons_ext (pSm ++ smO) a d c hd1]
-                                                    cases c with
-                                                    | false => rfl
-                                                    | true => simp [List.eraseIdx_append_of_length_le hGe]
-                                                  obtain ⟨hPO, hSO⟩ := ih (some a :: pSm) _ _ pOut smOOut tOOut hC
-                                                  refine ⟨by rw [hPO]; simp [List.reverse_cons, List.append_assoc], ?_⟩
-                                                  simp only [List.map_cons, Lower.lowerArgsLive, Lower.loadRefOperand]
-                                                  change (Lower.lowerArgsLive idx lastUses outerProtected msigOps
-                                                    (Lower.bringToTop (pSm ++ smO) a c).2 (tl.map Prod.fst)).2 = _
-                                                  rw [hStepSm]; exact hSO
+                                have hSmArgs := checkTypedArgsExt_sm idx lastUses outerProtected msigOps Γ
                                 cases hA1 : checkTypedArgsExt idx lastUses outerProtected msigOps Γ
                                     (sigElems.map (·, .tBytes)) [none] sm tags with
                                 | none =>
@@ -1994,52 +2014,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
                             | some dd => (((Lower.bringToTop sm depthArg true).2.popN 1), tags.eraseIdx dd)
                             | none => (sm, tags)
                           let allArgs := [leaf, proof, indexRef, depthArg]
-                          have hSmArgs : ∀ (xs : List (String × ValType)) (pSm smO : StackMap) (tO : List SlotTag)
-                              (pOut smOOut : StackMap) (tOOut : List SlotTag),
-                              checkTypedArgsExt idx lastUses outerProtected allArgs Γ xs pSm smO tO = some (pOut, smOOut, tOOut) →
-                              pOut = (xs.map (fun q => some q.1)).reverse ++ pSm ∧
-                              (Lower.lowerArgsLive idx lastUses outerProtected allArgs (pSm ++ smO) (xs.map Prod.fst)).2 = pOut ++ smOOut := by
-                            intro xs
-                            induction xs with
-                            | nil =>
-                                intro pSm smO tO pOut smOOut tOOut hC
-                                simp only [checkTypedArgsExt, Option.some.injEq, Prod.mk.injEq] at hC
-                                obtain ⟨rfl, rfl, rfl⟩ := hC; exact ⟨rfl, rfl⟩
-                            | cons hd tl ih =>
-                                rcases hd with ⟨a, ty⟩
-                                intro pSm smO tO pOut smOOut tOOut hC
-                                unfold checkTypedArgsExt at hC
-                                cases hd1 : (pSm ++ smO).depth? a with
-                                | none => simp [hd1] at hC
-                                | some d =>
-                                    cases ht1 : lookupType Γ a with
-                                    | none => simp [hd1, ht1] at hC
-                                    | some ta =>
-                                        simp only [hd1, ht1] at hC
-                                        cases hK : ((ta == ty) && ((List.replicate pSm.length SlotTag.dead ++ tO)[d]? == some .ref)) with
-                                        | false => simp [hK] at hC
-                                        | true =>
-                                            simp only [hK, ↓reduceIte] at hC
-                                            have hTagRef : (List.replicate pSm.length SlotTag.dead ++ tO)[d]? = some .ref :=
-                                              beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hK).2
-                                            have hGe : pSm.length ≤ d :=
-                                              Nat.le_of_not_lt fun hLt => by
-                                                have hLt' : d < (List.replicate pSm.length SlotTag.dead).length := by simp; omega
-                                                rw [List.getElem?_append_left hLt', List.getElem?_replicate] at hTagRef
-                                                simp [hLt] at hTagRef
-                                            let c := Lower.operandConsume lastUses outerProtected a allArgs idx
-                                            have hStepSm : (Lower.bringToTop (pSm ++ smO) a c).2 =
-                                                (some a :: pSm) ++ (if c then smO.eraseIdx (d - pSm.length) else smO) := by
-                                              rw [bringToTop_snd_eq_cons_ext (pSm ++ smO) a d c hd1]
-                                              cases c with
-                                              | false => rfl
-                                              | true => simp [List.eraseIdx_append_of_length_le hGe]
-                                            obtain ⟨hPO, hSO⟩ := ih (some a :: pSm) _ _ pOut smOOut tOOut hC
-                                            refine ⟨by rw [hPO]; simp [List.reverse_cons, List.append_assoc], ?_⟩
-                                            simp only [List.map_cons, Lower.lowerArgsLive, Lower.loadRefOperand]
-                                            change (Lower.lowerArgsLive idx lastUses outerProtected allArgs
-                                              (Lower.bringToTop (pSm ++ smO) a c).2 (tl.map Prod.fst)).2 = _
-                                            rw [hStepSm]; exact hSO
+                          have hSmArgs := checkTypedArgsExt_sm idx lastUses outerProtected allArgs Γ
                           cases hArgs : checkTypedArgsExt idx lastUses outerProtected allArgs Γ
                               [(leaf, .tBytes), (proof, .tBytes), (indexRef, .tInt)]
                               [] pDepth.1 pDepth.2 with
@@ -2086,52 +2061,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
                             rw [hPar] at hChk
                             simp only [Bool.false_eq_true, ↓reduceIte] at hChk
                             let allArgs := [msg, sig, padding, pubKey]
-                            have hSmArgs : ∀ (xs : List (String × ValType)) (pSm smO : StackMap) (tO : List SlotTag)
-                                (pOut smOOut : StackMap) (tOOut : List SlotTag),
-                                checkTypedArgsExt idx lastUses outerProtected allArgs Γ xs pSm smO tO = some (pOut, smOOut, tOOut) →
-                                pOut = (xs.map (fun q => some q.1)).reverse ++ pSm ∧
-                                (Lower.lowerArgsLive idx lastUses outerProtected allArgs (pSm ++ smO) (xs.map Prod.fst)).2 = pOut ++ smOOut := by
-                              intro xs
-                              induction xs with
-                              | nil =>
-                                  intro pSm smO tO pOut smOOut tOOut hC
-                                  simp only [checkTypedArgsExt, Option.some.injEq, Prod.mk.injEq] at hC
-                                  obtain ⟨rfl, rfl, rfl⟩ := hC; exact ⟨rfl, rfl⟩
-                              | cons hd tl ih =>
-                                  rcases hd with ⟨a, ty⟩
-                                  intro pSm smO tO pOut smOOut tOOut hC
-                                  unfold checkTypedArgsExt at hC
-                                  cases hd1 : (pSm ++ smO).depth? a with
-                                  | none => simp [hd1] at hC
-                                  | some d =>
-                                      cases ht1 : lookupType Γ a with
-                                      | none => simp [hd1, ht1] at hC
-                                      | some ta =>
-                                          simp only [hd1, ht1] at hC
-                                          cases hK : ((ta == ty) && ((List.replicate pSm.length SlotTag.dead ++ tO)[d]? == some .ref)) with
-                                          | false => simp [hK] at hC
-                                          | true =>
-                                              simp only [hK, ↓reduceIte] at hC
-                                              have hTagRef : (List.replicate pSm.length SlotTag.dead ++ tO)[d]? = some .ref :=
-                                                beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hK).2
-                                              have hGe : pSm.length ≤ d :=
-                                                Nat.le_of_not_lt fun hLt => by
-                                                  have hLt' : d < (List.replicate pSm.length SlotTag.dead).length := by simp; omega
-                                                  rw [List.getElem?_append_left hLt', List.getElem?_replicate] at hTagRef
-                                                  simp [hLt] at hTagRef
-                                              let c := Lower.operandConsume lastUses outerProtected a allArgs idx
-                                              have hStepSm : (Lower.bringToTop (pSm ++ smO) a c).2 =
-                                                  (some a :: pSm) ++ (if c then smO.eraseIdx (d - pSm.length) else smO) := by
-                                                rw [bringToTop_snd_eq_cons_ext (pSm ++ smO) a d c hd1]
-                                                cases c with
-                                                | false => rfl
-                                                | true => simp [List.eraseIdx_append_of_length_le hGe]
-                                              obtain ⟨hPO, hSO⟩ := ih (some a :: pSm) _ _ pOut smOOut tOOut hC
-                                              refine ⟨by rw [hPO]; simp [List.reverse_cons, List.append_assoc], ?_⟩
-                                              simp only [List.map_cons, Lower.lowerArgsLive, Lower.loadRefOperand]
-                                              change (Lower.lowerArgsLive idx lastUses outerProtected allArgs
-                                                (Lower.bringToTop (pSm ++ smO) a c).2 (tl.map Prod.fst)).2 = _
-                                              rw [hStepSm]; exact hSO
+                            have hSmArgs := checkTypedArgsExt_sm idx lastUses outerProtected allArgs Γ
                             cases hArgs : checkTypedArgsExt idx lastUses outerProtected allArgs Γ
                                 [(msg, .tBytes), (sig, .tBytes), (padding, .tBytes), (pubKey, .tBytes)]
                                 [] sm tags with
@@ -2171,52 +2101,7 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
                     have hBadParts : paramNames.contains bn = false ∧ args.length = argTys.length := by
                       simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hBad
                       exact hBad
-                    have hSmArgs : ∀ (xs : List (String × ValType)) (pSm smO : StackMap) (tO : List SlotTag)
-                        (pOut smOOut : StackMap) (tOOut : List SlotTag),
-                        checkTypedArgsExt idx lastUses outerProtected args Γ xs pSm smO tO = some (pOut, smOOut, tOOut) →
-                        pOut = (xs.map (fun q => some q.1)).reverse ++ pSm ∧
-                        (Lower.lowerArgsLive idx lastUses outerProtected args (pSm ++ smO) (xs.map Prod.fst)).2 = pOut ++ smOOut := by
-                      intro xs
-                      induction xs with
-                      | nil =>
-                          intro pSm smO tO pOut smOOut tOOut hC
-                          simp only [checkTypedArgsExt, Option.some.injEq, Prod.mk.injEq] at hC
-                          obtain ⟨rfl, rfl, rfl⟩ := hC; exact ⟨rfl, rfl⟩
-                      | cons hd tl ih =>
-                          rcases hd with ⟨a, ty⟩
-                          intro pSm smO tO pOut smOOut tOOut hC
-                          unfold checkTypedArgsExt at hC
-                          cases hd1 : (pSm ++ smO).depth? a with
-                          | none => simp [hd1] at hC
-                          | some d =>
-                              cases ht1 : lookupType Γ a with
-                              | none => simp [hd1, ht1] at hC
-                              | some ta =>
-                                  simp only [hd1, ht1] at hC
-                                  cases hK : ((ta == ty) && ((List.replicate pSm.length SlotTag.dead ++ tO)[d]? == some .ref)) with
-                                  | false => simp [hK] at hC
-                                  | true =>
-                                      simp only [hK, ↓reduceIte] at hC
-                                      have hTagRef : (List.replicate pSm.length SlotTag.dead ++ tO)[d]? = some .ref :=
-                                        beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hK).2
-                                      have hGe : pSm.length ≤ d :=
-                                        Nat.le_of_not_lt fun hLt => by
-                                          have hLt' : d < (List.replicate pSm.length SlotTag.dead).length := by simp; omega
-                                          rw [List.getElem?_append_left hLt', List.getElem?_replicate] at hTagRef
-                                          simp [hLt] at hTagRef
-                                      let c := Lower.operandConsume lastUses outerProtected a args idx
-                                      have hStepSm : (Lower.bringToTop (pSm ++ smO) a c).2 =
-                                          (some a :: pSm) ++ (if c then smO.eraseIdx (d - pSm.length) else smO) := by
-                                        rw [bringToTop_snd_eq_cons_ext (pSm ++ smO) a d c hd1]
-                                        cases c with
-                                        | false => rfl
-                                        | true => simp [List.eraseIdx_append_of_length_le hGe]
-                                      obtain ⟨hPO, hSO⟩ := ih (some a :: pSm) _ _ pOut smOOut tOOut hC
-                                      refine ⟨by rw [hPO]; simp [List.reverse_cons, List.append_assoc], ?_⟩
-                                      simp only [List.map_cons, Lower.lowerArgsLive, Lower.loadRefOperand]
-                                      change (Lower.lowerArgsLive idx lastUses outerProtected args
-                                        (Lower.bringToTop (pSm ++ smO) a c).2 (tl.map Prod.fst)).2 = _
-                                      rw [hStepSm]; exact hSO
+                    have hSmArgs := checkTypedArgsExt_sm idx lastUses outerProtected args Γ
                     cases hArgs : checkTypedArgsExt idx lastUses outerProtected args Γ
                         (args.zip argTys) [] sm tags with
                     | none => rw [hArgs] at hChk; cases hChk

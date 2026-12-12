@@ -654,7 +654,7 @@ private theorem chainFold_extract_int_top_sub
   have hWell1 : wellTypedRun (.opcode "OP_SUB" :: rest) (s.push (.vBigint a)) :=
     hCont _ hStepPush
   have ⟨hPrecond1, _⟩ := wellTypedRun_cons _ _ _ |>.mp hWell1
-  exact twoInts_after_push_bigint s a hPrecond1
+  exact precondMet_boolOrIntAndInt_pushBigint s a hPrecond1
 
 /-! ### `applyPushAddPush*_cons_no_match` helpers (Lean-level rewrite glue) -/
 
@@ -1182,13 +1182,8 @@ theorem applyPushAddPushSub_preserves_wellTypedRun :
         unfold StackState.push; simp [hStack]
       show precondMet (opPrecondition (.opcode "OP_SUB")) (s.push (.vBigint (a + b)))
       unfold opPrecondition
-      show precondMet .twoInts (s.push (.vBigint (a + b)))
-      have hUnfold : precondMet .twoInts (s.push (.vBigint (a + b)))
-                  = (match (s.push (.vBigint (a + b))).stack with
-                     | .vBigint _ :: .vBigint _ :: _ => True
-                     | _ => False) := rfl
-      rw [hUnfold, hPushed]
-      exact True.intro
+      show precondMet .boolOrIntAndInt (s.push (.vBigint (a + b)))
+      simp [precondMet, hPushed]
     · intro s'' hStepSub
       have hPushed : (s.push (.vBigint (a + b))).stack
                    = .vBigint (a + b) :: .vBigint x :: rest_stack := by

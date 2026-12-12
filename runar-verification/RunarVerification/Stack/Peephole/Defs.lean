@@ -749,24 +749,83 @@ def postFoldList : List StackOp → List StackOp
 
 end
 
-/-- Tail-recursive runtime twin of `postFoldList` (same rationale as the
-`apply*.tr` block above — the structural definition keeps its `.eq_*` /
-`.induct` lemmas for `postFoldList_eq_of_noIfOp` and friends, while the
-compiled code walks the list with a constant-depth accumulator).
-`postFoldList` is the outermost traversal of `peepholePostFold`, so its
-48-byte frames overflow the same 8 MB stack that `applyPushOneAdd`'s
-80-byte frames did — just ~1.6x further out (past ~175K ops), which is
-why `p256-wallet` happened to die in `applyPushOneAdd` first. Fixing only
-`applyPushOneAdd` would have moved the abort here for `p384-wallet`,
-whose single method body is roughly twice as long. -/
-private def postFoldList.tr.go : List StackOp → List StackOp → List StackOp
+mutual
+
+private def postFoldOpTR : StackOp → StackOp
+  | .ifOp thn els =>
+      let thn' := applyPushOneSub (applyPushOneAdd (postFoldListTR.go thn []))
+      let els' : Option (List StackOp) :=
+        match els with
+        | some e => some (applyPushOneSub (applyPushOneAdd (postFoldListTR.go e [])))
+        | none   => none
+      .ifOp thn' els'
+  | other => other
+termination_by op => sizeOf op
+
+private def postFoldListTR.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
-  | op :: rest, acc => postFoldList.tr.go rest (postFoldOp op :: acc)
+  | op :: rest, acc => postFoldListTR.go rest (postFoldOpTR op :: acc)
+termination_by ops _ => sizeOf ops
 
-@[inline] private def postFoldList.tr (ops : List StackOp) : List StackOp :=
-  postFoldList.tr.go ops []
+end
 
-attribute [implemented_by postFoldList.tr] postFoldList
+@[inline] private def postFoldListTR (ops : List StackOp) : List StackOp :=
+  postFoldListTR.go ops []
+
+private theorem postFoldTR_ind :
+    ∀ (sz : Nat),
+      (∀ (op : StackOp), sizeOf op ≤ sz → postFoldOpTR op = postFoldOp op) ∧
+      (∀ (ops acc : List StackOp), sizeOf ops ≤ sz →
+        postFoldListTR.go ops acc = acc.reverse ++ postFoldList ops) := by
+  intro sz
+  induction sz using Nat.strongRecOn with
+  | ind n ih =>
+      constructor
+      · intro op hSz
+        cases op with
+        | ifOp thn els =>
+            have hT : sizeOf thn < n := by
+              have : sizeOf thn < sizeOf (StackOp.ifOp thn els) := by simp_wf; omega
+              omega
+            cases els with
+            | none =>
+                simp only [postFoldOpTR, postFoldOp, (ih (sizeOf thn) hT).2 thn [] (Nat.le_refl _),
+                  List.reverse_nil, List.nil_append]
+            | some e =>
+                have hE : sizeOf e < n := by
+                  have : sizeOf e < sizeOf (StackOp.ifOp thn (some e)) := by simp_wf; omega
+                  omega
+                simp only [postFoldOpTR, postFoldOp,
+                  (ih (sizeOf thn) hT).2 thn [] (Nat.le_refl _),
+                  (ih (sizeOf e) hE).2 e [] (Nat.le_refl _),
+                  List.reverse_nil, List.nil_append]
+        | _ => simp [postFoldOpTR, postFoldOp]
+      · intro ops acc hSz
+        cases ops with
+        | nil => simp [postFoldListTR.go, postFoldList]
+        | cons op rest =>
+            have hOp : sizeOf op < n := by
+              have : sizeOf op < sizeOf (op :: rest) := by simp_wf; omega
+              omega
+            have hRest : sizeOf rest < n := by
+              have : sizeOf rest < sizeOf (op :: rest) := by simp_wf; omega
+              omega
+            simp only [postFoldListTR.go, postFoldList,
+              (ih (sizeOf op) hOp).1 op (Nat.le_refl _),
+              (ih (sizeOf rest) hRest).2 rest _ (Nat.le_refl _),
+              List.reverse_cons, List.append_assoc, List.singleton_append]
+
+@[csimp] private theorem postFoldList_eq_postFoldListTR :
+    postFoldList = postFoldListTR := by
+  funext ops
+  unfold postFoldListTR
+  have h := (postFoldTR_ind (sizeOf ops)).2 ops [] (Nat.le_refl _)
+  simpa using h.symm
+
+@[csimp] private theorem postFoldOp_eq_postFoldOpTR :
+    postFoldOp = postFoldOpTR := by
+  funext op
+  exact ((postFoldTR_ind (sizeOf op)).1 op (Nat.le_refl _)).symm
 
 /-- Apply the Phase 7.1 push+1ADD / push+1SUB consolidation pass
 to `ops`, including recursive descent into `.ifOp` branches. -/

@@ -416,26 +416,7 @@ private theorem topTruthy_eq_of_canonStateRel {tags altTags : List CanonTag} {sP
           | nil => simp [CanonListRel, h1, h2] at hStk
           | cons vO rO =>
               simp only [CanonListRel, h1, h2] at hStk
-              have hV := hStk.1
-              have hBool : Stack.Eval.asBool? vP = Stack.Eval.asBool? vO := by
-                cases t with
-                | exact => rw [hV]
-                | boolAsInt =>
-                    rcases hV with rfl | ⟨b, rfl, rfl⟩
-                    · rfl
-                    · cases b <;> rfl
-                | intAsBytes =>
-                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
-                    · rfl
-                    · simp only [Stack.Eval.asBool?]
-                      by_cases hi : i = 0
-                      · simp [hi, hZero hi]
-                      · simp [hi, hPos hi]
-                | bytes0AsInt =>
-                    rcases hV with rfl | ⟨rfl, rfl⟩
-                    · rfl
-                    · simp [Stack.Eval.asBool?, ByteArray.size_empty]
-              simp only [Stack.Eval.topTruthy_cons, hBool]
+              simp only [Stack.Eval.topTruthy_cons, asBool?_eq_of_canonValRel hStk.1]
 
 /-- **Decidable Wave 1b + 2a static verification gate (control flow + private method
 inlining + pure builtins + `arrayLiteral`/`checkMultiSig`/`merkleRoot*`).**
@@ -1400,6 +1381,249 @@ private def wotsStatefulGuardProg : ANFProgram :=
 
 #guard compSimStatefulLowSVerifiedB wotsStatefulGuardProg == true
 #guard (Pipeline.compileSafe wotsStatefulGuardProg).isOk == true
+
+/-- Wave 4d anti-vacuity guard 1: `sha256Compress` verified end-to-end by
+`compSimCFVerifiedB`. -/
+private def sha256CompressGuardProg : ANFProgram :=
+  { contractName := "Sha256CompressGuard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0xaa))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "state", type := .byteString }
+            , { name := "block", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "state", none⟩
+            , ⟨"t1", .loadParam "block", none⟩
+            , ⟨"t2", .call "sha256Compress" ["t0", "t1"], none⟩
+            , ⟨"t3", .loadProp "expected", none⟩
+            , ⟨"t4", .binOp "===" "t2" "t3" (some "bytes"), none⟩
+            , ⟨"t5", .assert "t4", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB sha256CompressGuardProg == true
+#guard (Pipeline.compileSafe sha256CompressGuardProg).isOk == true
+
+/-- Wave 4d anti-vacuity guard 2: `sha256Finalize` verified end-to-end by
+`compSimCFVerifiedB`. -/
+private def sha256FinalizeGuardProg : ANFProgram :=
+  { contractName := "Sha256FinalizeGuard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0xbb))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "state", type := .byteString }
+            , { name := "remaining", type := .byteString }
+            , { name := "msgBitLen", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "state", none⟩
+            , ⟨"t1", .loadParam "remaining", none⟩
+            , ⟨"t2", .loadParam "msgBitLen", none⟩
+            , ⟨"t3", .call "sha256Finalize" ["t0", "t1", "t2"], none⟩
+            , ⟨"t4", .loadProp "expected", none⟩
+            , ⟨"t5", .binOp "===" "t3" "t4" (some "bytes"), none⟩
+            , ⟨"t6", .assert "t5", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB sha256FinalizeGuardProg == true
+#guard (Pipeline.compileSafe sha256FinalizeGuardProg).isOk == true
+
+/-- Wave 4d anti-vacuity guard 3: multi-method `blake3Compress` + `blake3Hash`
+verified end-to-end by `compSimDispatchVerifiedB`. -/
+private def blake3DispatchGuardProg : ANFProgram :=
+  { contractName := "Blake3DispatchGuard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0xcc))) } ]
+    methods :=
+      [ { name := "verifyCompress"
+          params :=
+            [ { name := "cv", type := .byteString }
+            , { name := "block", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "cv", none⟩
+            , ⟨"t1", .loadParam "block", none⟩
+            , ⟨"t2", .call "blake3Compress" ["t0", "t1"], none⟩
+            , ⟨"t3", .loadProp "expected", none⟩
+            , ⟨"t4", .binOp "===" "t2" "t3" (some "bytes"), none⟩
+            , ⟨"t5", .assert "t4", none⟩ ]
+          isPublic := true }
+      , { name := "verifyHash"
+          params := [ { name := "msg", type := .byteString } ]
+          body :=
+            [ ⟨"h0", .loadParam "msg", none⟩
+            , ⟨"h1", .call "blake3Hash" ["h0"], none⟩
+            , ⟨"h2", .loadProp "expected", none⟩
+            , ⟨"h3", .binOp "===" "h1" "h2" (some "bytes"), none⟩
+            , ⟨"h4", .assert "h3", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimDispatchVerifiedB blake3DispatchGuardProg == true
+#guard (Pipeline.compileSafe blake3DispatchGuardProg).isOk == true
+
+/-- Wave 4e-1 anti-vacuity guard 1: secp256k1 EC builtins (`ecMakePoint`,
+`ecPointX`, `ecPointY`, `ecModReduce`, `ecNegate`, `ecEncodeCompressed`,
+`ecOnCurve`, `ecAdd`) verified end-to-end by `compSimCFVerifiedB`. -/
+private def secp256k1EcGuardProg : ANFProgram :=
+  { contractName := "Secp256k1EcGuard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x02))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "pt", type := .byteString }
+            , { name := "x", type := .bigint }
+            , { name := "y", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "x", none⟩
+            , ⟨"t1", .loadParam "y", none⟩
+            , ⟨"t2", .call "ecMakePoint" ["t0", "t1"], none⟩
+            , ⟨"t3", .call "ecPointX" ["t2"], none⟩
+            , ⟨"t4", .call "ecPointY" ["t2"], none⟩
+            , ⟨"t5", .loadConst (.int 7), none⟩
+            , ⟨"t6", .call "ecModReduce" ["t3", "t5"], none⟩
+            , ⟨"t7", .binOp "===" "t6" "t4" (some "bigint"), none⟩
+            , ⟨"t8", .assert "t7", none⟩
+            , ⟨"t9", .loadParam "pt", none⟩
+            , ⟨"t10", .call "ecOnCurve" ["t9"], none⟩
+            , ⟨"t11", .assert "t10", none⟩
+            , ⟨"t12", .call "ecNegate" ["t9"], none⟩
+            , ⟨"t13", .call "ecAdd" ["t2", "t12"], none⟩
+            , ⟨"t14", .call "ecEncodeCompressed" ["t13"], none⟩
+            , ⟨"t15", .loadProp "expected", none⟩
+            , ⟨"t16", .binOp "===" "t14" "t15" (some "bytes"), none⟩
+            , ⟨"t17", .assert "t16", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB secp256k1EcGuardProg == true
+#guard (Pipeline.compileSafe secp256k1EcGuardProg).isOk == true
+
+/-- Wave 4e-1 anti-vacuity guard 2: `ecMul` and `ecMulGen` accepted by
+`compSimCFVerifiedB` (compiled script emission is verified in `pipelineConformance`
+on `ec-unit`, `ec-demo`, `ec-primitives`, `schnorr-zkp`, `convergence-proof`). -/
+private def secp256k1EcMulGuardProg : ANFProgram :=
+  { contractName := "Secp256k1EcMulGuard"
+    properties :=
+      [ { name := "pubPt", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 64 0x01))) } ]
+    methods :=
+      [ { name := "verify"
+          params := [ { name := "k", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "k", none⟩
+            , ⟨"t1", .call "ecMulGen" ["t0"], none⟩
+            , ⟨"t2", .loadProp "pubPt", none⟩
+            , ⟨"t3", .call "ecMul" ["t2", "t0"], none⟩
+            , ⟨"t4", .binOp "===" "t1" "t3" (some "bytes"), none⟩
+            , ⟨"t5", .assert "t4", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB secp256k1EcMulGuardProg == true
+
+/-- Wave 4e-2 anti-vacuity guard 1: all 7 NIST P-256 builtins (`p256OnCurve`,
+`p256Negate`, `p256Add`, `p256EncodeCompressed`, `p256MulGen`, `p256Mul`,
+`verifyECDSA_P256`) verified end-to-end by `compSimCFVerifiedB`. -/
+private def nistP256GuardProg : ANFProgram :=
+  { contractName := "NistP256Guard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x02))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "pt", type := .p256Point }
+            , { name := "k", type := .bigint }
+            , { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString }
+            , { name := "pk", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "pt", none⟩
+            , ⟨"t1", .call "p256OnCurve" ["t0"], none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .call "p256Negate" ["t0"], none⟩
+            , ⟨"t4", .loadParam "k", none⟩
+            , ⟨"t5", .call "p256MulGen" ["t4"], none⟩
+            , ⟨"t6", .call "p256Mul" ["t3", "t4"], none⟩
+            , ⟨"t7", .call "p256Add" ["t5", "t6"], none⟩
+            , ⟨"t8", .call "p256EncodeCompressed" ["t7"], none⟩
+            , ⟨"t9", .loadProp "expected", none⟩
+            , ⟨"t10", .binOp "===" "t8" "t9" (some "bytes"), none⟩
+            , ⟨"t11", .assert "t10", none⟩
+            , ⟨"t12", .loadParam "msg", none⟩
+            , ⟨"t13", .loadParam "sig", none⟩
+            , ⟨"t14", .loadParam "pk", none⟩
+            , ⟨"t15", .call "verifyECDSA_P256" ["t12", "t13", "t14"], none⟩
+            , ⟨"t16", .assert "t15", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB nistP256GuardProg == true
+
+/-- Wave 4e-2 anti-vacuity guard 2: all 7 NIST P-384 builtins (`p384OnCurve`,
+`p384Negate`, `p384Add`, `p384EncodeCompressed`, `p384MulGen`, `p384Mul`,
+`verifyECDSA_P384`) verified end-to-end by `compSimCFVerifiedB`. -/
+private def nistP384GuardProg : ANFProgram :=
+  { contractName := "NistP384Guard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 49 0x02))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "pt", type := .p384Point }
+            , { name := "k", type := .bigint }
+            , { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString }
+            , { name := "pk", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "pt", none⟩
+            , ⟨"t1", .call "p384OnCurve" ["t0"], none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .call "p384Negate" ["t0"], none⟩
+            , ⟨"t4", .loadParam "k", none⟩
+            , ⟨"t5", .call "p384MulGen" ["t4"], none⟩
+            , ⟨"t6", .call "p384Mul" ["t3", "t4"], none⟩
+            , ⟨"t7", .call "p384Add" ["t5", "t6"], none⟩
+            , ⟨"t8", .call "p384EncodeCompressed" ["t7"], none⟩
+            , ⟨"t9", .loadProp "expected", none⟩
+            , ⟨"t10", .binOp "===" "t8" "t9" (some "bytes"), none⟩
+            , ⟨"t11", .assert "t10", none⟩
+            , ⟨"t12", .loadParam "msg", none⟩
+            , ⟨"t13", .loadParam "sig", none⟩
+            , ⟨"t14", .loadParam "pk", none⟩
+            , ⟨"t15", .call "verifyECDSA_P384" ["t12", "t13", "t14"], none⟩
+            , ⟨"t16", .assert "t15", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB nistP384GuardProg == true
+
+/-- Wave 4e-3 anti-vacuity guard: FIPS 205 SHA-2 SLH-DSA (`verifySLHDSA_SHA2_128s`)
+verified end-to-end by `compSimCFVerifiedB` (full script emission for all 6
+parameter sets is checked in `pipelineConformance` on `post-quantum-slhdsa`,
+`post-quantum-slhdsa-{128f,192s,192f,256s,256f}`, and `sphincs-wallet`). -/
+private def slhDsa128sGuardProg : ANFProgram :=
+  { contractName := "SlhDsa128sGuard"
+    properties :=
+      [ { name := "pubkey", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0x42))) } ]
+    methods :=
+      [ { name := "spend"
+          params :=
+            [ { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "msg", none⟩
+            , ⟨"t1", .loadParam "sig", none⟩
+            , ⟨"t2", .loadProp "pubkey", none⟩
+            , ⟨"t3", .call "verifySLHDSA_SHA2_128s" ["t0", "t1", "t2"], none⟩
+            , ⟨"t4", .assert "t3", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB slhDsa128sGuardProg == true
 
 end CompSim
 end RunarVerification.Stack
