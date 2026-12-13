@@ -224,3 +224,89 @@ func TestI279LoopFinalValueReadAfterLoop_MatchesTSScript(t *testing.T) {
 		})
 	}
 }
+
+// review r3 (#279 follow-up): an `if` inside a loop implicitly READS the
+// locals one arm rebinds that the other arm does not (the untaken path keeps
+// their incoming value), so a read before it — its condition, or an earlier
+// read in the body — must not consume them. And an output arm's "reassigns
+// local variables read after it" refusal counts only the arm's DIRECT rebinds,
+// so S3E — whose output arm rebinds `a` and `b` only inside a nested `if`,
+// both read after it — compiles. Hexes are the fixed TS compiler's output.
+
+const i279CondRebindCarriedSource = `import { SmartContract, assert } from 'runar-lang';
+
+class I279_condRebindCarried extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint, e2: bigint) {
+    let v0: bigint = 0n; let v1: bigint = 0n; let v2: bigint = 0n;
+    v1 = n + 5n;
+    for (let i = 0n; i < 2n; i++) { if (n > 4n) { v1 = n; } const w: bigint = v1; v2 = v2 + w; }
+    assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+  }
+}`
+
+const i279CondRebindAfterCondSource = `import { SmartContract, assert } from 'runar-lang';
+
+class I279_condRebindAfterCond extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint, e2: bigint) {
+    let v0: bigint = 1n; let v1: bigint = 0n; let v2: bigint = 0n;
+    v0 = n - 2n;
+    for (let i = 0n; i < 1n; i++) { if (v0 > 2n) { v0 = 7n; } }
+    assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+  }
+}`
+
+const r3C1Source = `import { SmartContract, assert } from 'runar-lang';
+
+class R3_C1 extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, p: bigint, e0: bigint, e1: bigint, e2: bigint) {
+    let v0: bigint = 4n; let v1: bigint = 4n; let v2: bigint = 0n; if (p >= 8n) { } else { for (let i3 = 0n; i3 < 3n; i3++) { if (n >= 1n) { v1 = i3 - 1n; } const w6: bigint = v1; } }
+    assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+  }
+}`
+
+const s3eSource = `import { StatefulSmartContract, assert } from 'runar-lang';
+
+class S3E extends StatefulSmartContract {
+  count: bigint;
+  tot: bigint;
+  constructor(count: bigint, tot: bigint) { super(count, tot); this.count = count; this.tot = tot; }
+  public step(n: bigint, e: bigint) {
+    let a: bigint = n;
+    let b: bigint = 1n;
+    if (n > 3n) { if (n > 5n) { a = a + 1n; b = b + 1n; } this.addOutput(60000n, a, b); }
+    else { this.addOutput(60000n, n, b); }
+    assert(a + b === e);
+  }
+}`
+
+func TestR3IfImplicitReadInLoop_MatchesTSScript(t *testing.T) {
+	cases := []struct {
+		label                  string
+		source                 string
+		disableConstantFolding bool
+		want                   string
+	}{
+		{"condRebindCarried/fold-on", i279CondRebindCarriedSource, false, "0000005679559300587954a06358796778687b7576537a7c937b7551587954a063587a67587a75527968537a7576537a7c937b75567a547a7c9d547a7b7c9d7b9c77"},
+		{"condRebindCarried/fold-off", i279CondRebindCarriedSource, true, "0000005679559300587954a06358796778687b7576537a7c937b7551587954a063587a67587a75527968537a7576537a7c937b75567a547a7c9d547a7b7c9d7b9c77"},
+		{"condRebindAfterCond/fold-on", i279CondRebindAfterCondSource, false, "510000567a5294005252797ca063576778687b7577567a9d547a7b7c9d7b9c77"},
+		{"condRebindAfterCond/fold-off", i279CondRebindAfterCondSource, true, "510000567a5294005252797ca063576778687b7577567a9d547a7b7c9d7b9c77"},
+		{"r3c1/fold-on", r3C1Source, false, "545400567a58a26378577a756700577951a2638c677578687b757651587951a2638c677578687b757652597a51a2638c677578687b757678547a75537a75777b7c687b757c557a537a7c9d537a7b7c9d7c9c"},
+		{"r3c1/fold-off", r3C1Source, true, "545400567a58a26378577a756700577951a2638c677578687b757651587951a2638c677578687b757652597a51a2638c677578687b757678547a75537a75777b7c687b757c557a537a7c9d537a7b7c9d7c9c"},
+		{"s3e/fold-on", s3eSource, false, "61ab52798201149d757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686857798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101419d7601687f7782012c947f758258947f758260947f77587f7c817c81567951587953a063587a55a0635152797c93526e7b757b75676e687b757b750360ea005979016a7e537958807e527958807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e670360ea00597a5a79016a7e7c58807e527958807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e687b7b93577a9d557a557a00787c9c9163041976a9147b7e0288ac7e7c58807c7e67007b7577687eaa537a820128947f7701207f7587777777"},
+		{"s3e/fold-off", s3eSource, true, "61ab52798201149d757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686857798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101419d7601687f7782012c947f758258947f758260947f77587f7c817c81567951587953a063587a55a0635152797c935152797c936e7b757b75676e687b757b750360ea005979016a7e537958807e527958807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e670360ea00597a5a79016a7e7c58807e527958807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e687b7b93577a9d557a557a00787c9c9163041976a9147b7e0288ac7e7c58807c7e67007b7577687eaa537a820128947f7701207f7587777777"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			got := compileScriptHex(t, tc.source, tc.disableConstantFolding)
+			if got != tc.want {
+				t.Fatalf("script hex diverged from the fixed TS compiler\n want %s\n  got %s", tc.want, got)
+			}
+		})
+	}
+}

@@ -621,6 +621,24 @@ const LoopTask = struct {
                     const enclosing_last_uses = &t.enclosing_last_uses;
                     self.last_uses = .empty;
                     try self.computeLastUsesWithArrays(fl.body_bindings, &t.outer_arrays);
+                    // Review r3 (#279 follow-up): an `if` READS the locals one
+                    // arm rebinds (see `ifImplicitReads`), so a read before it
+                    // — its own condition — must not consume them. Only names
+                    // already on the stack count; a name first bound later in
+                    // the body has no incoming value to keep.
+                    for (fl.body_bindings, 0..) |ir_binding, ir_j| {
+                        const ir_if = switch (ir_binding.value) {
+                            .@"if" => |x| x,
+                            else => continue,
+                        };
+                        const implicit = try LowerCtx.ifImplicitReads(self.allocator, ir_if);
+                        defer self.allocator.free(implicit);
+                        for (implicit) |ir_name| {
+                            if (self.stack.findDepth(ir_name) == null) continue;
+                            const prev = self.last_uses.get(ir_name);
+                            if (prev == null or prev.? < ir_j) try self.last_uses.put(self.allocator, ir_name, ir_j);
+                        }
+                    }
                     try self.extendLastUsesForHelpers(fl.body_bindings, &self.last_uses);
 
                     // Prevent outer-scope refs from being consumed by pinning their
@@ -6947,7 +6965,7 @@ const LowerCtx = struct {
         out: *std.StringHashMapUnmanaged(void),
     ) !void {
         var flat_buf: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
-        defer flat_buf.deinit(allocator);
+        defer deinitFlattened(allocator, &flat_buf);
         try flattenNestedLoopBodies(allocator, body, &flat_buf);
         const flat = flat_buf.items;
 
@@ -7017,6 +7035,15 @@ const LowerCtx = struct {
     /// rebinding, making a local that BOTH arms rebind look "read after its
     /// last rebinding" — which protected a K=1 alias that must stay consumable.
     ///
+    /// An `if` IS preceded by one synthetic read (review r3, #279 follow-up): the
+    /// locals an arm rebinds that the other arm does not also rebind at its top
+    /// level are READ by the `if` itself, because the untaken path keeps their
+    /// incoming value. Without it a read before the `if` (its condition, or an
+    /// earlier iteration's read) consumed that value and the `if` preserved a dead
+    /// older copy of the name. It sits BEFORE the arms, so it can never make a
+    /// name look "read after its last rebinding" — the shape the previous
+    /// paragraph rules out.
+    ///
     /// A body with no nested loop and no `if` is appended entry-for-entry
     /// unchanged, which is what makes this byte-neutral for every flat loop.
     fn flattenNestedLoopBodies(
@@ -7028,12 +7055,82 @@ const LowerCtx = struct {
             switch (binding.value) {
                 .loop => |lp| try flattenNestedLoopBodies(allocator, lp.body, out),
                 .@"if" => |ie| {
+                    const implicit = try ifImplicitReads(allocator, ie);
+                    if (implicit.len > 0) {
+                        errdefer allocator.free(implicit);
+                        try out.append(allocator, .{
+                            .name = implicit_read_binding,
+                            .value = .{ .call = .{ .func = implicit_read_binding, .args = implicit } },
+                        });
+                    } else {
+                        allocator.free(implicit);
+                    }
                     try flattenNestedLoopBodies(allocator, ie.then, out);
                     try flattenNestedLoopBodies(allocator, ie.@"else", out);
                 },
                 else => try out.append(allocator, binding),
             }
         }
+    }
+
+    /// Free a `flattenNestedLoopBodies` result: the synthetic
+    /// `__implicit_if_read` bindings own their `args` slice; every other entry
+    /// is borrowed from the ANF body.
+    fn deinitFlattened(allocator: Allocator, flat: *std.ArrayListUnmanaged(types.ANFBinding)) void {
+        for (flat.items) |binding| {
+            if (!std.mem.eql(u8, binding.name, implicit_read_binding)) continue;
+            switch (binding.value) {
+                .call => |c| if (std.mem.eql(u8, c.func, implicit_read_binding)) allocator.free(c.args),
+                else => {},
+            }
+        }
+        flat.deinit(allocator);
+    }
+
+    /// Name of the synthetic liveness-only read `flattenNestedLoopBodies` inserts.
+    const implicit_read_binding = "__implicit_if_read";
+
+    /// The user-visible locals an `if` implicitly READS: those an arm rebinds
+    /// (nested arms and loops included) that the other arm does not also
+    /// rebind at its top level. ANF temps (`t<n>`) and compiler-internal `__`
+    /// names are branch-private and never carried in, so they are excluded.
+    /// Sorted (byte order), so the result does not depend on traversal order.
+    /// Mirrors the TS `ifImplicitReads` (review r3, #279 follow-up). The
+    /// returned slice is owned by the caller; its names are borrowed from the
+    /// ANF body.
+    fn ifImplicitReads(allocator: Allocator, ie: *const types.ANFIf) ![]const []const u8 {
+        var deep: std.StringHashMapUnmanaged(void) = .empty;
+        defer deep.deinit(allocator);
+        try collectDeepBindingNames(allocator, ie.then, &deep);
+        try collectDeepBindingNames(allocator, ie.@"else", &deep);
+
+        var out: std.ArrayListUnmanaged([]const u8) = .empty;
+        errdefer out.deinit(allocator);
+        var it = deep.keyIterator();
+        while (it.next()) |k| {
+            const name = k.*;
+            if (isAnfTempName(name) or std.mem.startsWith(u8, name, "__")) continue;
+            if (boundAtTopLevel(ie.then, name) and boundAtTopLevel(ie.@"else", name)) continue;
+            try out.append(allocator, name);
+        }
+        std.mem.sort([]const u8, out.items, {}, struct {
+            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.order(u8, a, b) == .lt;
+            }
+        }.lessThan);
+        return try out.toOwnedSlice(allocator);
+    }
+
+    /// `/^t\d+$/`: an ANF temp name.
+    fn isAnfTempName(name: []const u8) bool {
+        if (name.len < 2 or name[0] != 't') return false;
+        for (name[1..]) |c| if (!std.ascii.isDigit(c)) return false;
+        return true;
+    }
+
+    fn boundAtTopLevel(arm: []const types.ANFBinding, name: []const u8) bool {
+        for (arm) |b| if (std.mem.eql(u8, b.name, name)) return true;
+        return false;
     }
 
     /// `lowerForLoop` up to its first iteration (N-264): returns the task
@@ -7116,7 +7213,7 @@ const LowerCtx = struct {
         // (deeply), minus the iteration variable.
         {
             var flat_buf: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
-            defer flat_buf.deinit(self.allocator);
+            defer deinitFlattened(self.allocator, &flat_buf);
             try flattenNestedLoopBodies(self.allocator, fl.body_bindings, &flat_buf);
             const flat = flat_buf.items;
             var last_bind: std.StringHashMapUnmanaged(usize) = .empty;

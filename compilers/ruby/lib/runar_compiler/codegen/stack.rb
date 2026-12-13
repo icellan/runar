@@ -567,6 +567,15 @@ module RunarCompiler::Codegen
   # rebinding, making a local that BOTH arms rebind look "read after its last
   # rebinding" -- which protected a K=1 alias that must stay consumable.
   #
+  # An +if+ IS preceded by one synthetic read (review r3, #279 follow-up): the
+  # locals an arm rebinds that the other arm does not also rebind at its top
+  # level are READ by the +if+ itself, because the untaken path keeps their
+  # incoming value. Without it a read before the +if+ (its condition, or an
+  # earlier iteration's read) consumed that value and the +if+ preserved a dead
+  # older copy of the name. It sits BEFORE the arms, so it can never make a
+  # name look "read after its last rebinding" -- the shape the previous
+  # paragraph rules out.
+  #
   # A body with no nested loop and no +if+ is returned entry-for-entry
   # unchanged, which is what makes this byte-neutral for every flat loop.
   #
@@ -581,6 +590,14 @@ module RunarCompiler::Codegen
       when "loop"
         flat.concat(flatten_nested_loop_bodies(b.value.body || []))
       when "if"
+        implicit = if_implicit_reads(b.value)
+        unless implicit.empty?
+          read = ::RunarCompiler::IR::ANFValue.new(kind: "call").tap do |v|
+            v.func = IMPLICIT_READ_BINDING
+            v.args = implicit
+          end
+          flat << ::RunarCompiler::IR::ANFBinding.new(name: IMPLICIT_READ_BINDING, value: read)
+        end
         flat.concat(flatten_nested_loop_bodies(b.value.then || []))
         flat.concat(flatten_nested_loop_bodies(b.value.else_ || []))
       else
@@ -588,6 +605,33 @@ module RunarCompiler::Codegen
       end
     end
     flat
+  end
+
+  # Name of the synthetic liveness-only read +flatten_nested_loop_bodies+
+  # inserts.
+  IMPLICIT_READ_BINDING = "__implicit_if_read"
+
+  # The user-visible locals an +if+ implicitly READS: those an arm rebinds
+  # (nested arms and loops included) that the other arm does not also rebind
+  # at its top level. ANF temps (+t<n>+) and compiler-internal +__+ names are
+  # branch-private and never carried in, so they are excluded. Sorted, so the
+  # result does not depend on traversal order. Mirrors the TS +ifImplicitReads+
+  # (review r3, #279 follow-up).
+  #
+  # @param value [IR::ANFValue] an +if+ value
+  # @return [Array<String>]
+  def self.if_implicit_reads(value)
+    then_arm = value.then || []
+    else_arm = value.else_ || []
+    else_names = else_arm.map(&:name)
+    both_arms = then_arm.map(&:name).select { |n| else_names.include?(n) }.to_set
+    out = Set.new
+    collect_deep_binding_names(then_arm + else_arm).each do |name|
+      next if name.match?(/\At\d+\z/) || name.start_with?("__")
+
+      out.add(name) unless both_arms.include?(name)
+    end
+    out.to_a.sort
   end
 
   # -----------------------------------------------------------------------
@@ -3788,6 +3832,18 @@ module RunarCompiler::Codegen
             @sm.push(iter_var)
 
             lu = RunarCompiler::Codegen.compute_last_uses(body, outer_arrays)
+            # Review r3 (#279 follow-up): an +if+ READS the locals one arm
+            # rebinds (see +if_implicit_reads+), so a read before it -- its own
+            # condition -- must not consume them. Only names already on the
+            # stack count; a name first bound later in the body has no incoming
+            # value to keep.
+            body.each_with_index do |b, bj|
+              next unless b.value.kind == "if"
+
+              RunarCompiler::Codegen.if_implicit_reads(b.value).each do |name|
+                lu[name] = bj if @sm.has?(name) && (lu[name] || -1) < bj
+              end
+            end
             _extend_last_uses_for_helpers(body, lu)
 
             # Prevent outer-scope refs from being consumed by setting their

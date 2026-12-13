@@ -1958,7 +1958,6 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
             &else_ctx,
             then_output_bytes,
             else_output_bytes,
-            merged_locals,
             try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx, false),
             reads_after,
         )) |reason| {
@@ -2158,16 +2157,15 @@ fn branchOutputRejectionReason(
     else_ctx: *const LowerCtx,
     then_output_bytes: []const u8,
     else_output_bytes: []const u8,
-    merged_locals: []const []const u8,
     direct_merged_locals: []const []const u8,
     reads_after: *const NameSet,
 ) LowerError!?[]const u8 {
     // 1. Two or more merged locals: normalising them would need a multi-result
     //    `if` node, and the arms' single value is already the output concat.
-    //    Counts the arms' DIRECT rebinds only (#280 follow-up): a local rebound
-    //    only inside a nested `if` or loop of an output arm is not normalised
-    //    here, so it is harmless while dead after the `if`, and clause 4 below
-    //    still refuses it when it is read after the `if`.
+    //    Counts the arms' DIRECT rebinds only (#280 follow-up), exactly as
+    //    before nested rebinds were merged: an output arm's `if` declares no
+    //    results, so the nested-rebind merge never reaches this path, and main
+    //    compiles and spends such arms correctly (review r3).
     if (direct_merged_locals.len >= 2) {
         const names = std.mem.join(ctx.allocator, ", ", direct_merged_locals) catch "";
         return try std.fmt.allocPrint(
@@ -2210,8 +2208,11 @@ fn branchOutputRejectionReason(
 
     // 4. INV-B: a rebound local that survives the `if` is protected from being
     //    rolled away, so the arm ends one slot deeper than lowerIf accounts for.
+    //    Direct rebinds only, as on main and as clause 1 (review r3): a local
+    //    rebound only inside a nested `if` or loop of an output arm compiles
+    //    and spends correctly there, live after the `if` or not.
     var live_merged: std.ArrayListUnmanaged([]const u8) = .empty;
-    for (merged_locals) |name| {
+    for (direct_merged_locals) |name| {
         if (reads_after.contains(sourceLocalName(name))) try live_merged.append(ctx.allocator, name);
     }
     if (live_merged.items.len > 0) {

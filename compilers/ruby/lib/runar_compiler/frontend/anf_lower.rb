@@ -1532,7 +1532,7 @@ module RunarCompiler
         if branch_has_outputs
           reason = Frontend._branch_output_rejection_reason(
             then_ctx, else_ctx, then_output_bytes, else_output_bytes,
-            merged_locals, collect_branch_merged_locals(then_ctx, else_ctx, false), reads_after
+            collect_branch_merged_locals(then_ctx, else_ctx, false), reads_after
           )
           unless reason.nil?
             raise ArgumentError,
@@ -2728,16 +2728,16 @@ module RunarCompiler
     # The clauses are checked in a fixed order so all seven tiers report the same
     # reason for a source that trips more than one.
     def self._branch_output_rejection_reason(
-      then_ctx, else_ctx, then_output_bytes, else_output_bytes, merged_locals,
+      then_ctx, else_ctx, then_output_bytes, else_output_bytes,
       direct_merged_locals, reads_after
     )
       # 1. Two or more merged locals: normalising them would need a
       #    multi-result +if+ node, and the arms' single value is already the
       #    output concat. Counts the arms' DIRECT rebinds only (#280
-      #    follow-up): a local rebound only inside a nested +if+ or loop of an
-      #    output arm is not normalised here, so it is harmless while dead
-      #    after the +if+, and clause 4 below still refuses it when it is read
-      #    after the +if+.
+      #    follow-up), exactly as before nested rebinds were merged: an output
+      #    arm's +if+ declares no results, so the nested-rebind merge never
+      #    reaches this path, and main compiles and spends such arms correctly
+      #    (review r3).
       if direct_merged_locals.length >= 2
         return "merges #{direct_merged_locals.length} local variables " \
                "(#{direct_merged_locals.join(', ')})"
@@ -2762,9 +2762,11 @@ module RunarCompiler
 
       # 4. INV-B: a rebound local that survives the +if+ is protected from being
       #    rolled away, so the arm ends one slot deeper than lowerIf accounts
-      #    for.
+      #    for. Direct rebinds only, as on main and as clause 1 (review r3): a
+      #    local rebound only inside a nested +if+ or loop of an output arm
+      #    compiles and spends correctly there, live after the +if+ or not.
       # N-016 / N-046: the source spelling is everything before the first `@`.
-      live_merged = merged_locals.select { |name| reads_after.include?(name.split("@", 2).first) }
+      live_merged = direct_merged_locals.select { |name| reads_after.include?(name.split("@", 2).first) }
       unless live_merged.empty?
         return "reassigns local variables read after it (#{live_merged.join(', ')})"
       end

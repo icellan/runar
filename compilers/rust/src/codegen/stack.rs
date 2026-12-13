@@ -13,6 +13,7 @@
 //! - super() is a no-op at stack level
 
 use num_bigint::BigInt;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::ir::{ANFBinding, ANFMethod, ANFProgram, ANFProperty, ANFValue, ConstValue, MERGED_LOCAL_TEMP_PREFIX};
@@ -910,16 +911,25 @@ fn collect_loop_carried_rebinds(body: &[ANFBinding]) -> HashSet<String> {
 /// rebinding, making a local that BOTH arms rebind look "read after its last
 /// rebinding" — which protected a K=1 alias that must stay consumable.
 ///
+/// An `if` IS preceded by one synthetic read (review r3, #279 follow-up): the
+/// locals an arm rebinds that the other arm does not also rebind at its top
+/// level are READ by the `if` itself, because the untaken path keeps their
+/// incoming value. Without it a read before the `if` (its condition, or an
+/// earlier iteration's read) consumed that value and the `if` preserved a dead
+/// older copy of the name. It sits BEFORE the arms, so it can never make a
+/// name look "read after its last rebinding" — the shape the previous
+/// paragraph rules out.
+///
 /// A body with no nested loop and no `if` is returned entry-for-entry
 /// unchanged, which is what makes this byte-neutral for every flat loop.
-fn flatten_nested_loop_bodies(body: &[ANFBinding]) -> Vec<&ANFBinding> {
+fn flatten_nested_loop_bodies(body: &[ANFBinding]) -> Vec<Cow<'_, ANFBinding>> {
     if !body
         .iter()
         .any(|b| matches!(b.value, ANFValue::Loop { .. } | ANFValue::If { .. }))
     {
-        return body.iter().collect();
+        return body.iter().map(Cow::Borrowed).collect();
     }
-    let mut flat: Vec<&ANFBinding> = Vec::with_capacity(body.len());
+    let mut flat: Vec<Cow<'_, ANFBinding>> = Vec::with_capacity(body.len());
     for b in body {
         match &b.value {
             ANFValue::Loop { body: inner, .. } => {
@@ -928,13 +938,52 @@ fn flatten_nested_loop_bodies(body: &[ANFBinding]) -> Vec<&ANFBinding> {
             ANFValue::If {
                 then, else_branch, ..
             } => {
+                let implicit = if_implicit_reads(then, else_branch);
+                if !implicit.is_empty() {
+                    flat.push(Cow::Owned(ANFBinding {
+                        name: IMPLICIT_READ_BINDING.to_string(),
+                        value: ANFValue::Call {
+                            func: IMPLICIT_READ_BINDING.to_string(),
+                            args: implicit,
+                        },
+                        source_loc: None,
+                    }));
+                }
                 flat.extend(flatten_nested_loop_bodies(then));
                 flat.extend(flatten_nested_loop_bodies(else_branch));
             }
-            _ => flat.push(b),
+            _ => flat.push(Cow::Borrowed(b)),
         }
     }
     flat
+}
+
+/// Name of the synthetic liveness-only read `flatten_nested_loop_bodies` inserts.
+const IMPLICIT_READ_BINDING: &str = "__implicit_if_read";
+
+/// The user-visible locals an `if` implicitly READS: those an arm rebinds
+/// (nested arms and loops included) that the other arm does not also rebind
+/// at its top level. ANF temps (`t<n>`) and compiler-internal `__` names are
+/// branch-private and never carried in, so they are excluded. Sorted, so the
+/// result does not depend on traversal order. Mirrors 05-stack-lower.ts
+/// `ifImplicitReads`.
+fn if_implicit_reads(then: &[ANFBinding], else_branch: &[ANFBinding]) -> Vec<String> {
+    let is_temp = |n: &str| {
+        n.len() >= 2 && n.starts_with('t') && n[1..].bytes().all(|c| c.is_ascii_digit())
+    };
+    let both_arms: HashSet<&str> = then
+        .iter()
+        .map(|b| b.name.as_str())
+        .filter(|n| else_branch.iter().any(|e| e.name == *n))
+        .collect();
+    let mut names = collect_deep_binding_names(then);
+    names.extend(collect_deep_binding_names(else_branch));
+    let mut out: Vec<String> = names
+        .into_iter()
+        .filter(|n| !is_temp(n) && !n.starts_with("__") && !both_arms.contains(n.as_str()))
+        .collect();
+    out.sort();
+    out
 }
 
 
@@ -1367,6 +1416,22 @@ impl<'a> LoopTask<'a> {
                 ctx.sm.push(self.iter_var);
 
                 let mut last_uses = compute_last_uses_with_arrays(self.body, Some(&self.outer_arrays));
+                // Review r3 (#279 follow-up): an `if` READS the locals one arm
+                // rebinds (see `if_implicit_reads`), so a read before it — its
+                // own condition — must not consume them. Only names already on
+                // the stack count; a name first bound later in the body has no
+                // incoming value to keep.
+                for (j, b) in self.body.iter().enumerate() {
+                    if let ANFValue::If { then, else_branch, .. } = &b.value {
+                        for name in if_implicit_reads(then, else_branch) {
+                            if ctx.sm.has(&name)
+                                && last_uses.get(&name).map_or(true, |&lu| lu < j)
+                            {
+                                last_uses.insert(name, j);
+                            }
+                        }
+                    }
+                }
                 ctx.extend_last_uses_for_helpers(self.body, &mut last_uses);
 
                 // Prevent outer-scope refs from being consumed by setting their

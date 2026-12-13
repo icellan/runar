@@ -1292,7 +1292,6 @@ class _LowerCtx:
         if branch_has_outputs:
             reason = _branch_output_rejection_reason(
                 then_ctx, else_ctx, then_output_bytes, else_output_bytes,
-                merged_locals,
                 self._collect_branch_merged_locals(then_ctx, else_ctx, False),
                 reads_after,
             )
@@ -2611,7 +2610,6 @@ def _branch_output_rejection_reason(
     else_ctx: "_LowerCtx",
     then_output_bytes: str,
     else_output_bytes: str,
-    merged_locals: list[str],
     direct_merged_locals: list[str],
     reads_after: frozenset[str],
 ) -> str | None:
@@ -2650,10 +2648,10 @@ def _branch_output_rejection_reason(
     """
     # 1. Two or more merged locals: normalising them would need a multi-result
     #    ``if`` node, and the arms' single value is already the output concat.
-    #    Counts the arms' DIRECT rebinds only (#280 follow-up): a local rebound
-    #    only inside a nested ``if`` or loop of an output arm is not normalised
-    #    here, so it is harmless while dead after the ``if``, and clause 4 below
-    #    still refuses it when it is read after the ``if``.
+    #    Counts the arms' DIRECT rebinds only (#280 follow-up), exactly as
+    #    before nested rebinds were merged: an output arm's ``if`` declares no
+    #    results, so the nested-rebind merge never reaches this path, and main
+    #    compiles and spends such arms correctly (review r3).
     if len(direct_merged_locals) >= 2:
         return (
             f"merges {len(direct_merged_locals)} local variables "
@@ -2680,7 +2678,10 @@ def _branch_output_rejection_reason(
 
     # 4. INV-B: a rebound local that survives the ``if`` is protected from being
     #    rolled away, so the arm ends one slot deeper than lowerIf accounts for.
-    live_merged = [name for name in merged_locals if _source_local_name(name) in reads_after]
+    #    Direct rebinds only, as on main and as clause 1 (review r3): a local
+    #    rebound only inside a nested ``if`` or loop of an output arm compiles
+    #    and spends correctly there, live after the ``if`` or not.
+    live_merged = [name for name in direct_merged_locals if _source_local_name(name) in reads_after]
     if live_merged:
         return f"reassigns local variables read after it ({', '.join(live_merged)})"
 

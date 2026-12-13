@@ -1632,7 +1632,7 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 
 	if branchHasOutputs {
 		if reason := branchOutputRejectionReason(
-			thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals,
+			thenCtx, elseCtx, thenOutputBytes, elseOutputBytes,
 			ctx.collectBranchMergedLocals(thenCtx, elseCtx, false), readsAfter,
 		); reason != "" {
 			panic(fmt.Sprintf(
@@ -1978,16 +1978,15 @@ func appendBranchOutputConcat(branchCtx *lowerCtx) string {
 func branchOutputRejectionReason(
 	thenCtx, elseCtx *lowerCtx,
 	thenOutputBytes, elseOutputBytes string,
-	mergedLocals []string,
 	directMergedLocals []string,
 	readsAfter map[string]bool,
 ) string {
 	// 1. Two or more merged locals: normalising them would need a multi-result
 	//    `if` node, and the arms' single value is already the output concat.
-	//    Counts the arms' DIRECT rebinds only (#280 follow-up): a local rebound
-	//    only inside a nested `if` or loop of an output arm is not normalised
-	//    here, so it is harmless while dead after the `if`, and clause 4 below
-	//    still refuses it when it is read after the `if`.
+	//    Counts the arms' DIRECT rebinds only (#280 follow-up), exactly as
+	//    before nested rebinds were merged: an output arm's `if` declares no
+	//    results, so the nested-rebind merge never reaches this path, and main
+	//    compiles and spends such arms correctly (review r3).
 	if len(directMergedLocals) >= 2 {
 		return fmt.Sprintf("merges %d local variables (%s)",
 			len(directMergedLocals), strings.Join(directMergedLocals, ", "))
@@ -2018,8 +2017,11 @@ func branchOutputRejectionReason(
 
 	// 4. INV-B: a rebound local that survives the `if` is protected from being
 	//    rolled away, so the arm ends one slot deeper than lowerIf accounts for.
+	//    Direct rebinds only, as on main and as clause 1 (review r3): a local
+	//    rebound only inside a nested `if` or loop of an output arm compiles
+	//    and spends correctly there, live after the `if` or not.
 	var liveMerged []string
-	for _, name := range mergedLocals {
+	for _, name := range directMergedLocals {
 		if readsAfter[sourceLocalName(name)] {
 			liveMerged = append(liveMerged, name)
 		}

@@ -1551,7 +1551,7 @@ public final class AnfLower {
 
             if (branchHasOutputs) {
                 String reason = branchOutputRejectionReason(
-                    thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals,
+                    thenCtx, elseCtx, thenOutputBytes, elseOutputBytes,
                     collectBranchMergedLocals(thenCtx, elseCtx, false), readsAfter);
                 if (reason != null) {
                     throw new IllegalStateException(
@@ -1896,16 +1896,15 @@ public final class AnfLower {
             LowerCtx elseCtx,
             String thenOutputBytes,
             String elseOutputBytes,
-            List<String> mergedLocals,
             List<String> directMergedLocals,
             Set<String> readsAfter) {
             // 1. Two or more merged locals: normalising them would need a
             //    multi-result `if` node, and the arms' single value is already
             //    the output concat. Counts the arms' DIRECT rebinds only (#280
-            //    follow-up): a local rebound only inside a nested `if` or loop of
-            //    an output arm is not normalised here, so it is harmless while
-            //    dead after the `if`, and clause 4 below still refuses it when it
-            //    is read after the `if`.
+            //    follow-up), exactly as before nested rebinds were merged: an
+            //    output arm's `if` declares no results, so the nested-rebind
+            //    merge never reaches this path, and main compiles and spends
+            //    such arms correctly (review r3).
             if (directMergedLocals.size() >= 2) {
                 return "merges " + directMergedLocals.size() + " local variables ("
                     + String.join(", ", directMergedLocals) + ")";
@@ -1937,9 +1936,12 @@ public final class AnfLower {
 
             // 4. INV-B: a rebound local that survives the `if` is protected from
             //    being rolled away, so the arm ends one slot deeper than
-            //    lowerIf accounts for.
+            //    lowerIf accounts for. Direct rebinds only, as on main and as
+            //    clause 1 (review r3): a local rebound only inside a nested `if`
+            //    or loop of an output arm compiles and spends correctly there,
+            //    live after the `if` or not.
             List<String> liveMerged = new ArrayList<>();
-            for (String name : mergedLocals) {
+            for (String name : directMergedLocals) {
                 if (readsAfter.contains(sourceLocalName(name))) {
                     liveMerged.add(name);
                 }

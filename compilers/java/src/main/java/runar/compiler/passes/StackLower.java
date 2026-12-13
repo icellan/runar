@@ -867,6 +867,15 @@ public final class StackLower {
      * after its last rebinding" — which protected a K=1 alias that must stay
      * consumable.
      *
+     * <p>An {@code if} IS preceded by one synthetic read (review r3, #279 follow-up): the
+     * locals an arm rebinds that the other arm does not also rebind at its top
+     * level are READ by the {@code if} itself, because the untaken path keeps their
+     * incoming value. Without it a read before the {@code if} (its condition, or an
+     * earlier iteration's read) consumed that value and the {@code if} preserved a dead
+     * older copy of the name. It sits BEFORE the arms, so it can never make a
+     * name look "read after its last rebinding" — the shape the previous
+     * paragraph rules out.
+     *
      * <p>A body with no nested loop and no {@code if} is returned
      * entry-for-entry unchanged, which is what makes this byte-neutral for
      * every flat loop.
@@ -885,6 +894,11 @@ public final class StackLower {
             if (b.value() instanceof Loop l) {
                 flat.addAll(flattenNestedLoopBodies(l.body()));
             } else if (b.value() instanceof If iv) {
+                List<String> implicit = ifImplicitReads(iv);
+                if (!implicit.isEmpty()) {
+                    flat.add(new AnfBinding(IMPLICIT_READ_BINDING,
+                        new Call(IMPLICIT_READ_BINDING, implicit), null));
+                }
                 flat.addAll(flattenNestedLoopBodies(iv.thenBranch()));
                 flat.addAll(flattenNestedLoopBodies(iv.elseBranch()));
             } else {
@@ -892,6 +906,35 @@ public final class StackLower {
             }
         }
         return flat;
+    }
+
+    /** Name of the synthetic liveness-only read {@code flattenNestedLoopBodies} inserts. */
+    private static final String IMPLICIT_READ_BINDING = "__implicit_if_read";
+
+    /**
+     * The user-visible locals an {@code if} implicitly READS: those an arm
+     * rebinds (nested arms and loops included) that the other arm does not
+     * also rebind at its top level. ANF temps ({@code t<n>}) and
+     * compiler-internal {@code __} names are branch-private and never carried
+     * in, so they are excluded. Sorted, so the result does not depend on
+     * traversal order. Mirrors the TS {@code ifImplicitReads} (review r3, #279
+     * follow-up).
+     */
+    static List<String> ifImplicitReads(If iv) {
+        Set<String> elseNames = new HashSet<>();
+        for (AnfBinding e : iv.elseBranch()) elseNames.add(e.name());
+        Set<String> bothArms = new HashSet<>();
+        for (AnfBinding t : iv.thenBranch()) {
+            if (elseNames.contains(t.name())) bothArms.add(t.name());
+        }
+        List<AnfBinding> arms = new ArrayList<>(iv.thenBranch());
+        arms.addAll(iv.elseBranch());
+        java.util.TreeSet<String> out = new java.util.TreeSet<>();
+        for (String name : collectDeepBindingNames(arms)) {
+            if (name.matches("t\\d+") || name.startsWith("__")) continue;
+            if (!bothArms.contains(name)) out.add(name);
+        }
+        return new ArrayList<>(out);
     }
 
     static List<String> collectRefs(AnfValue value) {
@@ -4567,6 +4610,19 @@ public final class StackLower {
                             start.add(BigInteger.valueOf((long) i * step)))));
                         sm.push(iterVar);
                         lastUses = computeLastUses(body, outerArrays);
+                        // Review r3 (#279 follow-up): an `if` READS the locals one
+                        // arm rebinds (see `ifImplicitReads`), so a read before it —
+                        // its own condition — must not consume them. Only names
+                        // already on the stack count; a name first bound later in
+                        // the body has no incoming value to keep.
+                        for (int bj = 0; bj < body.size(); bj++) {
+                            if (!(body.get(bj).value() instanceof If biv)) continue;
+                            for (String name : ifImplicitReads(biv)) {
+                                if (sm.has(name) && lastUses.getOrDefault(name, -1) < bj) {
+                                    lastUses.put(name, bj);
+                                }
+                            }
+                        }
                         extendLastUsesForHelpers(body, lastUses);
 
                         // Prevent outer-scope refs from being consumed by setting their

@@ -863,6 +863,15 @@ def flatten_nested_loop_bodies(body: list[ANFBinding]) -> list[ANFBinding]:
     rebinding, making a local that BOTH arms rebind look "read after its last
     rebinding" -- which protected a K=1 alias that must stay consumable.
 
+    An ``if`` IS preceded by one synthetic read (review r3, #279 follow-up):
+    the locals an arm rebinds that the other arm does not also rebind at its
+    top level are READ by the ``if`` itself, because the untaken path keeps
+    their incoming value. Without it a read before the ``if`` (its condition,
+    or an earlier iteration's read) consumed that value and the ``if``
+    preserved a dead older copy of the name. It sits BEFORE the arms, so it
+    can never make a name look "read after its last rebinding" -- the shape
+    the previous paragraph rules out.
+
     A body with no nested loop and no ``if`` is returned entry-for-entry
     unchanged, which is what makes this byte-neutral for every flat loop.
     """
@@ -873,11 +882,44 @@ def flatten_nested_loop_bodies(body: list[ANFBinding]) -> list[ANFBinding]:
         if b.value.kind == "loop":
             flat.extend(flatten_nested_loop_bodies(b.value.body))
         elif b.value.kind == "if":
+            implicit = if_implicit_reads(b.value)
+            if implicit:
+                flat.append(ANFBinding(
+                    name=IMPLICIT_READ_BINDING,
+                    value=ANFValue(kind="call", func=IMPLICIT_READ_BINDING, args=implicit),
+                ))
             flat.extend(flatten_nested_loop_bodies(b.value.then))
             flat.extend(flatten_nested_loop_bodies(b.value.else_))
         else:
             flat.append(b)
     return flat
+
+
+# Name of the synthetic liveness-only read ``flatten_nested_loop_bodies`` inserts.
+IMPLICIT_READ_BINDING = "__implicit_if_read"
+
+
+def _is_anf_temp_name(name: str) -> bool:
+    """``/^t\\d+$/`` with ASCII digits only, as in the TS tier."""
+    return len(name) >= 2 and name[0] == "t" and all("0" <= c <= "9" for c in name[1:])
+
+
+def if_implicit_reads(value: ANFValue) -> list[str]:
+    """The user-visible locals an ``if`` implicitly READS: those an arm
+    rebinds (nested arms and loops included) that the other arm does not also
+    rebind at its top level. ANF temps (``t<n>``) and compiler-internal ``__``
+    names are branch-private and never carried in, so they are excluded.
+    Sorted, so the result does not depend on traversal order. Mirrors
+    05-stack-lower.ts ``ifImplicitReads``.
+    """
+    then = value.then or []
+    else_ = value.else_ or []
+    else_names = {e.name for e in else_}
+    both_arms = {b.name for b in then if b.name in else_names}
+    return sorted(
+        name for name in collect_deep_binding_names(then + else_)
+        if not _is_anf_temp_name(name) and not name.startswith("__") and name not in both_arms
+    )
 
 
 def collect_refs(value: ANFValue) -> list[str]:
@@ -3413,6 +3455,17 @@ class _LoweringContext:
             self.sm.push(iter_var)
 
             last_uses = compute_last_uses(body, outer_arrays)
+            # Review r3 (#279 follow-up): an ``if`` READS the locals one arm
+            # rebinds (see ``if_implicit_reads``), so a read before it -- its
+            # own condition -- must not consume them. Only names already on
+            # the stack count; a name first bound later in the body has no
+            # incoming value to keep.
+            for j, b in enumerate(body):
+                if b.value.kind != "if":
+                    continue
+                for name in if_implicit_reads(b.value):
+                    if self.sm.has(name) and last_uses.get(name, -1) < j:
+                        last_uses[name] = j
             self._extend_last_uses_for_helpers(body, last_uses)
 
             # Prevent outer-scope refs from being consumed by setting their

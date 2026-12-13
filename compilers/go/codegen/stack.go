@@ -742,6 +742,15 @@ func collectLoopCarriedRebinds(body []ir.ANFBinding) map[string]bool {
 // making a local that BOTH arms rebind look "read after its last rebinding" —
 // which protected a K=1 alias that must stay consumable.
 //
+// An if IS preceded by one synthetic read (review r3, #279 follow-up): the
+// locals an arm rebinds that the other arm does not also rebind at its top
+// level are READ by the if itself, because the untaken path keeps their
+// incoming value. Without it a read before the if (its condition, or an
+// earlier iteration's read) consumed that value and the if preserved a dead
+// older copy of the name. It sits BEFORE the arms, so it can never make a name
+// look "read after its last rebinding" — the shape the previous paragraph
+// rules out.
+//
 // A body with no nested loop and no if is returned entry-for-entry unchanged,
 // which is what makes this byte-neutral for every flat loop.
 func flattenNestedLoopBodies(body []ir.ANFBinding) []ir.ANFBinding {
@@ -761,6 +770,12 @@ func flattenNestedLoopBodies(body []ir.ANFBinding) []ir.ANFBinding {
 		case "loop":
 			flat = append(flat, flattenNestedLoopBodies(body[i].Value.Body)...)
 		case "if":
+			if implicit := ifImplicitReads(&body[i].Value); len(implicit) > 0 {
+				flat = append(flat, ir.ANFBinding{
+					Name:  implicitReadBinding,
+					Value: ir.ANFValue{Kind: "call", Func: implicitReadBinding, Args: implicit},
+				})
+			}
 			flat = append(flat, flattenNestedLoopBodies(body[i].Value.Then)...)
 			flat = append(flat, flattenNestedLoopBodies(body[i].Value.Else)...)
 		default:
@@ -768,6 +783,54 @@ func flattenNestedLoopBodies(body []ir.ANFBinding) []ir.ANFBinding {
 		}
 	}
 	return flat
+}
+
+// implicitReadBinding is the name of the synthetic liveness-only read
+// flattenNestedLoopBodies inserts.
+const implicitReadBinding = "__implicit_if_read"
+
+// ifImplicitReads returns the user-visible locals an `if` implicitly READS:
+// those an arm rebinds (nested arms and loops included) that the other arm
+// does not also rebind at its top level. ANF temps (`t<n>`) and
+// compiler-internal `__` names are branch-private and never carried in, so
+// they are excluded. Sorted, so the result does not depend on traversal order.
+// Mirrors 05-stack-lower.ts ifImplicitReads.
+func ifImplicitReads(v *ir.ANFValue) []string {
+	elseNames := make(map[string]bool, len(v.Else))
+	for i := range v.Else {
+		elseNames[v.Else[i].Name] = true
+	}
+	bothArms := make(map[string]bool)
+	for i := range v.Then {
+		if elseNames[v.Then[i].Name] {
+			bothArms[v.Then[i].Name] = true
+		}
+	}
+	arms := make([]ir.ANFBinding, 0, len(v.Then)+len(v.Else))
+	arms = append(arms, v.Then...)
+	arms = append(arms, v.Else...)
+	var out []string
+	for name := range collectDeepBindingNames(arms) {
+		if isANFTempName(name) || strings.HasPrefix(name, "__") || bothArms[name] {
+			continue
+		}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// isANFTempName reports whether name matches /^t\d+$/.
+func isANFTempName(name string) bool {
+	if len(name) < 2 || name[0] != 't' {
+		return false
+	}
+	for _, c := range name[1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // dropSlotAtDepth physically removes the stack slot `depth` places below the
@@ -3731,6 +3794,23 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 		ctx.sm.push(iterVar)
 
 		lastUses := computeLastUsesWithArrays(body, outerArrays)
+		// Review r3 (#279 follow-up): an `if` READS the locals one arm rebinds
+		// (see ifImplicitReads), so a read before it — its own condition — must
+		// not consume them. Only names already on the stack count; a name first
+		// bound later in the body has no incoming value to keep.
+		for j := range body {
+			if body[j].Value.Kind != "if" {
+				continue
+			}
+			for _, name := range ifImplicitReads(&body[j].Value) {
+				if !ctx.sm.has(name) {
+					continue
+				}
+				if lu, ok := lastUses[name]; !ok || lu < j {
+					lastUses[name] = j
+				}
+			}
+		}
 		ctx.extendLastUsesForHelpers(body, lastUses)
 
 		// Prevent outer-scope refs from being consumed by setting their
