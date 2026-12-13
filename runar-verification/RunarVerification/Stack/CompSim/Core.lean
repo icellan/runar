@@ -58,6 +58,7 @@ def anfTypeToValType : ANFType → Option ValType
   | .p384Point   => some .tBytes
   | .rabinPubKey => some .tBytes
   | .rabinSig    => some .tBytes
+  | .sigHashPreimage => some .tBytes
   | _            => none
 
 /-- Runtime value produced by a `ConstValue` literal. -/

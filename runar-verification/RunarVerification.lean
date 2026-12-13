@@ -4,6 +4,7 @@ import RunarVerification.ANF.WF
 import RunarVerification.ANF.Typed
 import RunarVerification.ANF.TypeCheck
 import RunarVerification.ANF.Eval
+import RunarVerification.ANF.Eval.Stateful
 import RunarVerification.Crypto.Secp256k1
 import RunarVerification.Crypto.NistEC
 import RunarVerification.Crypto.WotsPlusSpec
@@ -64,6 +65,29 @@ import RunarVerification.Stack.AgreesLoopAccept
 import RunarVerification.Stack.AgreesLoopCountGeneric
 import RunarVerification.Stack.AgreesLoopWholeMethod
 import RunarVerification.OmnibusLoop
+import RunarVerification.Stack.CompSim.StatefulEmit
+import RunarVerification.Stack.CompSim.StatefulCore
+import RunarVerification.Stack.CompSim.StatefulOutputs
+import RunarVerification.Stack.CompSim.StatefulSim
+import RunarVerification.Stack.CompSim.StatefulHelpers
+import RunarVerification.Stack.CompSim.StatefulMath
+import RunarVerification.Stack.CompSim.TrackerSim
+import RunarVerification.Stack.CompSim.BabyBearProof
+import RunarVerification.Stack.CompSim.WotsProof
+import RunarVerification.Stack.CompSim.Word32Sim
+import RunarVerification.Stack.CompSim.Blake3Proof
+import RunarVerification.Stack.CompSim.Sha256Proof
+import RunarVerification.Stack.CompSim.EcProof
+import RunarVerification.Stack.CompSim.NistEcProof
+import RunarVerification.Stack.CompSim.SlhDsaProof
+import RunarVerification.Stack.CompSim.SlhDsaTopProof
+import RunarVerification.Stack.CompSim.CryptoDispatch
+import RunarVerification.Stack.CompSim.StatefulCrypto
+import RunarVerification.Stack.CompSim.StatefulIf
+import RunarVerification.Stack.CompSim.StatefulBody
+import RunarVerification.Stack.CompSim.StatefulEndToEnd
+import RunarVerification.Stack.CompSim.PushTxProof
+import RunarVerification.Stack.CompSim.StatefulDispatch
 import RunarVerification.Stack.CompSim.EndToEnd
 import RunarVerification.AxiomAuditCmd
 

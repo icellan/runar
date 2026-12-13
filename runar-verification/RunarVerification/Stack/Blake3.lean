@@ -172,19 +172,18 @@ def b3MsgPermutation : Array Nat :=
 /-- Domain-separation flag: `CHUNK_START | CHUNK_END | ROOT = 1 | 2 | 8 = 11`. -/
 def b3FullFlags : UInt32 := 11
 
+/-- Permute a 16-entry message schedule for the next round. -/
+def b3PermuteSchedule (current : Array Nat) : Array Nat :=
+  Array.ofFn (n := 16) (fun i => current[b3MsgPermutation[i.val]!]!)
+
+def b3ComputeMsgScheduleAux : Nat → Array Nat → Array (Array Nat) → Array (Array Nat)
+  | 0, _, acc => acc
+  | n + 1, cur, acc => b3ComputeMsgScheduleAux n (b3PermuteSchedule cur) (acc.push cur)
+
 /-- Compute the message schedule (which message-word index appears at
 each position in each of the 7 rounds). Returns `schedule[round][pos]`. -/
-def b3ComputeMsgSchedule : Array (Array Nat) := Id.run do
-  let mut schedule : Array (Array Nat) := #[]
-  let mut current : Array Nat :=
-    Array.ofFn (n := 16) (fun i => i.val)
-  for _ in [0:7] do
-    schedule := schedule.push current
-    let mut next : Array Nat := Array.replicate 16 0
-    for i in [0:16] do
-      next := next.set! i (current[b3MsgPermutation[i]!]!)
-    current := next
-  pure schedule
+def b3ComputeMsgSchedule : Array (Array Nat) :=
+  b3ComputeMsgScheduleAux 7 (Array.ofFn (n := 16) (fun i => i.val)) #[]
 
 /-! ## State tracker (pure model of TS `StateTracker`) -/
 
@@ -195,7 +194,7 @@ abbrev StateTracker := Array Int
 
 def b3InitTracker : StateTracker :=
   -- v[0] at depth 15 (deepest), v[15] at depth 0 (TOS).
-  Array.ofFn (n := 16) (fun i => 15 - (i.val : Int))
+  #[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
 
 @[inline] def stDepth (t : StateTracker) (i : Nat) : Nat :=
   -- Convert the stored Int (always nonneg here) back to Nat.
@@ -204,16 +203,15 @@ def b3InitTracker : StateTracker :=
 /-- After rolling word `i` from its current depth `d` to TOS, every
 other word with depth in `[0, d)` shifts down by one (i.e. its depth
 *from TOS* increases). Word `i` lands at depth 0. -/
-def b3OnRollToTop (t : StateTracker) (i : Nat) : StateTracker := Id.run do
+def b3OnRollToTop (t : StateTracker) (i : Nat) : StateTracker :=
   let d : Int := t[i]!
-  let mut t := t
-  for j in [0:16] do
-    if j ≠ i then
+  let upd (j : Nat) : Int :=
+    if j == i then 0
+    else
       let dj := t[j]!
-      if dj ≥ 0 ∧ dj < d then
-        t := t.set! j (dj + 1)
-  t := t.set! i 0
-  pure t
+      if dj ≥ 0 ∧ dj < d then dj + 1 else dj
+  #[upd 0, upd 1, upd 2, upd 3, upd 4, upd 5, upd 6, upd 7,
+    upd 8, upd 9, upd 10, upd 11, upd 12, upd 13, upd 14, upd 15]
 
 /-! ## G function (quarter-round) -/
 
@@ -281,97 +279,81 @@ def b3EmitG : List StackOp :=
 -/
 def b3EmitGCall
     (t : StateTracker) (ai bi ci di mxIdx myIdx : Nat) :
-    (List StackOp × StateTracker) := Id.run do
-  let mut t := t
-  let mut ops : List StackOp := []
-  for idx in [ai, bi, ci, di] do
-    ops := ops ++ b3Roll (stDepth t idx)
-    t := b3OnRollToTop t idx
-  -- Pick the two message words. m[i] sits at depth 16 + (15 - i).
-  ops := ops ++ b3Pick (16 + (15 - mxIdx))
-  -- After pushing mx, the depth of my shifts up by 1 (so we add +1).
-  ops := ops ++ b3Pick (16 + (15 - myIdx) + 1)
-  ops := ops ++ b3EmitG
-  -- After G: result words at depths [3, 2, 1, 0] for [ai, bi, ci, di].
-  t := t.set! ai 3
-  t := t.set! bi 2
-  t := t.set! ci 1
-  t := t.set! di 0
-  pure (ops, t)
+    (List StackOp × StateTracker) :=
+  let o0 := b3Roll (stDepth t ai)
+  let t1 := b3OnRollToTop t ai
+  let o1 := b3Roll (stDepth t1 bi)
+  let t2 := b3OnRollToTop t1 bi
+  let o2 := b3Roll (stDepth t2 ci)
+  let t3 := b3OnRollToTop t2 ci
+  let o3 := b3Roll (stDepth t3 di)
+  let t4 := b3OnRollToTop t3 di
+  let ops := o0 ++ o1 ++ o2 ++ o3
+    ++ b3Pick (16 + (15 - mxIdx))
+    ++ b3Pick (16 + (15 - myIdx) + 1)
+    ++ b3EmitG
+  let t5 := (((t4.set! ai 3).set! bi 2).set! ci 1).set! di 0
+  (ops, t5)
 
 /-! ## Round emission -/
 
 /-- Emit all 8 G calls for one round (4 column + 4 diagonal).
 `s` is the round's message schedule. -/
 def b3EmitRound (t : StateTracker) (s : Array Nat) :
-    (List StackOp × StateTracker) := Id.run do
-  let mut t := t
-  let mut ops : List StackOp := []
-  -- Column mixing
+    (List StackOp × StateTracker) :=
   let (o1, t1) := b3EmitGCall t  0 4  8 12 s[0]!  s[1]!
-  ops := ops ++ o1; t := t1
-  let (o2, t2) := b3EmitGCall t  1 5  9 13 s[2]!  s[3]!
-  ops := ops ++ o2; t := t2
-  let (o3, t3) := b3EmitGCall t  2 6 10 14 s[4]!  s[5]!
-  ops := ops ++ o3; t := t3
-  let (o4, t4) := b3EmitGCall t  3 7 11 15 s[6]!  s[7]!
-  ops := ops ++ o4; t := t4
-  -- Diagonal mixing
-  let (o5, t5) := b3EmitGCall t  0 5 10 15 s[8]!  s[9]!
-  ops := ops ++ o5; t := t5
-  let (o6, t6) := b3EmitGCall t  1 6 11 12 s[10]! s[11]!
-  ops := ops ++ o6; t := t6
-  let (o7, t7) := b3EmitGCall t  2 7  8 13 s[12]! s[13]!
-  ops := ops ++ o7; t := t7
-  let (o8, t8) := b3EmitGCall t  3 4  9 14 s[14]! s[15]!
-  ops := ops ++ o8; t := t8
-  pure (ops, t)
+  let (o2, t2) := b3EmitGCall t1 1 5  9 13 s[2]!  s[3]!
+  let (o3, t3) := b3EmitGCall t2 2 6 10 14 s[4]!  s[5]!
+  let (o4, t4) := b3EmitGCall t3 3 7 11 15 s[6]!  s[7]!
+  let (o5, t5) := b3EmitGCall t4 0 5 10 15 s[8]!  s[9]!
+  let (o6, t6) := b3EmitGCall t5 1 6 11 12 s[10]! s[11]!
+  let (o7, t7) := b3EmitGCall t6 2 7  8 13 s[12]! s[13]!
+  let (o8, t8) := b3EmitGCall t7 3 4  9 14 s[14]! s[15]!
+  (o1 ++ o2 ++ o3 ++ o4 ++ o5 ++ o6 ++ o7 ++ o8, t8)
+
+def b3EmitAllRoundsAux (schedule : Array (Array Nat)) :
+    Nat → Nat → StateTracker → List StackOp → (List StackOp × StateTracker)
+  | _, 0, t, ops => (ops, t)
+  | r, n + 1, t, ops =>
+      let (o, t') := b3EmitRound t schedule[r]!
+      b3EmitAllRoundsAux schedule (r + 1) n t' (ops ++ o)
 
 /-- Emit all 7 rounds. -/
-def b3EmitAllRounds : (List StackOp × StateTracker) := Id.run do
-  let schedule := b3ComputeMsgSchedule
-  let mut t := b3InitTracker
-  let mut ops : List StackOp := []
-  for round in [0:7] do
-    let s := schedule[round]!
-    let (o, t') := b3EmitRound t s
-    ops := ops ++ o; t := t'
-  pure (ops, t)
+def b3EmitAllRounds : (List StackOp × StateTracker) :=
+  b3EmitAllRoundsAux b3ComputeMsgSchedule 0 7 b3InitTracker []
 
 /-! ## Phase 4 — canonical reorder using alt stack -/
+
+def b3CanonicalReorderStep (t : StateTracker) (i : Nat) :
+    (List StackOp × StateTracker) :=
+  let d : Nat := stDepth t i
+  let t1 := b3OnRollToTop t i
+  let upd (j : Nat) : Int :=
+    if j == i then -1
+    else
+      let dj := t1[j]!
+      if dj ≥ 0 then dj - 1 else dj
+  let t2 : StateTracker :=
+    #[upd 0, upd 1, upd 2, upd 3, upd 4, upd 5, upd 6, upd 7,
+      upd 8, upd 9, upd 10, upd 11, upd 12, upd 13, upd 14, upd 15]
+  (b3Roll d ++ [b3Opc "OP_TOALTSTACK"], t2)
+
+def b3CanonicalReorderAux :
+    Nat → Nat → StateTracker → List StackOp → (List StackOp × StateTracker)
+  | _, 0, t, ops => (ops, t)
+  | k, n + 1, t, ops =>
+      let (o, t') := b3CanonicalReorderStep t (15 - k)
+      b3CanonicalReorderAux (k + 1) n t' (ops ++ o)
 
 /-- Mirror TS `blake3-codegen.ts:336-348`. For `i = 15..0`:
 * Roll word `i` to TOS.
 * TOALTSTACK.
 * For all `j ≠ i` with `positions[j] ≥ 0`, decrement (the main stack
   shrunk by one because we shipped a word to alt).
-* Set `positions[i] = -1`.
-
-Note: between `roll(d)` and `toAlt`, the tracker had been updated by
-`onRollToTop` (which only adjusts deeper neighbours). The post-toAlt
-loop bumps **everyone** still on main down by one. -/
+* Set `positions[i] = -1`. -/
 def b3CanonicalReorder (t : StateTracker) :
-    (List StackOp × StateTracker) := Id.run do
-  let mut t := t
-  let mut ops : List StackOp := []
-  -- i = 15, 14, ..., 0
-  for k in [0:16] do
-    let i : Nat := 15 - k
-    let d : Nat := stDepth t i
-    ops := ops ++ b3Roll d
-    t := b3OnRollToTop t i
-    ops := ops ++ [b3Opc "OP_TOALTSTACK"]
-    -- Shift remaining main-stack words down by one (their depth-from-TOS
-    -- decreases) and ship word i to alt by setting its position to -1.
-    let mut t' := t
-    for j in [0:16] do
-      if j ≠ i then
-        let dj := t'[j]!
-        if dj ≥ 0 then
-          t' := t'.set! j (dj - 1)
-    t' := t'.set! i (-1)
-    t := t'
-  pure (ops, t)
+    (List StackOp × StateTracker) :=
+  b3CanonicalReorderAux 0 16 t []
 
 /-! ## XOR-and-pack output stage (TS `blake3-codegen.ts:357-388`) -/
 
@@ -587,60 +569,14 @@ assert collision-resistance or any other cryptographic property of
 BLAKE3 itself — those properties remain external assumptions.
 -/
 
-open RunarVerification.ANF.Eval (Value EvalResult)
-open RunarVerification.ANF.Eval.Crypto (blake3Hash blake3Compress)
+/-! ## Codegen-to-Spec Proofs (Wave 4d — Legacy Axioms Retired)
 
-/-- **Codegen-to-spec for `b3HashOps`** (BLAKE3 single-block hash entry).
-
-Given a `StackState` whose top element is a `ByteArray` of length at
-most 64 bytes, running `b3HashOps` yields a `StackState` whose top
-element is the 32-byte BLAKE3 hash of those bytes (with the rest of
-the stack unchanged).
-
-The length bound `msg.size ≤ 64` mirrors the codegen's single-block
-domain — the emitted op list pads `msg` with `64 - msg.size` zero
-bytes and feeds the result through one compression. Inputs longer
-than 64 bytes are out of scope for `b3HashOps` (multi-block Merkle
-chaining is a separate codegen path not yet present).
-
-See module-level comment for the soundness story. Citation:
-BLAKE3 spec §2 (compression function `F`) + `emitBlake3Hash` at
-`packages/runar-compiler/src/passes/blake3-codegen.ts:418-447`. -/
-axiom runOps_b3HashOps_eq (msg : ByteArray) (rest : List Value)
-    (s : Eval.StackState) (hLen : msg.size ≤ 64)
-    (hStack : s.stack = .vBytes msg :: rest) :
-    Eval.runOps b3HashOps s
-      = .ok { s with stack := .vBytes (blake3Hash msg) :: rest }
-
-/-- **Codegen-to-spec for `b3CompressOps`** (BLAKE3 compression function).
-
-Given a `StackState` whose top two elements are a 64-byte block (TOS)
-and a 32-byte chaining value (depth 1), running `b3CompressOps` yields
-a `StackState` whose top element is the 32-byte BLAKE3 compression
-output `blake3Compress cv block`, with the rest of the stack unchanged
-(net depth: -1).
-
-The length preconditions `cv.size = 32` and `block.size = 64` mirror
-the BLAKE3 compression-function domain (8 × 32-bit chaining-value
-words + 16 × 32-bit message words). Inputs of any other length are out
-of scope for the compression codegen.
-
-The single-block hash identity is the well-known
-`blake3 m = blake3Compress IV (pad₆₄ m)` for `m.size ≤ 64`, where
-`IV` is the BLAKE3 initialization vector and `pad₆₄ m` zero-pads
-`m` to 64 bytes. We do **not** restate that identity as a separate
-axiom because `b3HashOps` is the operational concatenation of the IV
-push, the zero-pad, and `b3CompressOps`; `runOps_b3HashOps_eq` above
-is the direct top-level statement clients consume.
-
-See module-level comment for the soundness story. Citation:
-BLAKE3 spec §2.1 (compression function `F`) + `generateCompressOps`
-at `packages/runar-compiler/src/passes/blake3-codegen.ts:260-388`. -/
-axiom runOps_b3CompressOps_eq (cv block : ByteArray) (rest : List Value)
-    (s : Eval.StackState) (hCv : cv.size = 32) (hBlock : block.size = 64)
-    (hStack : s.stack = .vBytes block :: .vBytes cv :: rest) :
-    Eval.runOps b3CompressOps s
-      = .ok { s with stack := .vBytes (blake3Compress cv block) :: rest }
+The two legacy Phase B3 axioms `runOps_b3HashOps_eq` and `runOps_b3CompressOps_eq`
+that previously lived here have been **retired** (Wave 4d) and replaced by
+zero-axiom, kernel-checked theorems in
+`RunarVerification/Stack/CompSim/Blake3Proof.lean`
+(`runOps_b3CompressOps_eq`, `runOps_b3HashOps_eq`, `runOps_b3CompressOps_sim`,
+`runOps_b3HashOps_sim`). -/
 
 end Blake3
 end RunarVerification.Stack
