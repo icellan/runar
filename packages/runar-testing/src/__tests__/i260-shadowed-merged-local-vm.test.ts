@@ -106,6 +106,72 @@ const NESTED: Record<string, string> = {
     if (n > 0n) { if (v1 > 1n) { v0 = 1n; v0 = v0 + v1; } }`,
 };
 
+/**
+ * #279: a local the loop body rebinds BEFORE reading it (so it is not
+ * loop-carried) but that is read AFTER the loop. The final iteration consumed
+ * its rebound value at the body's last read, so the post-loop read resolved to
+ * the stale pre-loop slot — accepting the wrong value. The #260/#280 shapes
+ * (`r2a`, `r2b`) only exposed it: main got them right by accident.
+ */
+const LOOPS: Record<string, string> = {
+  i279: `let v0: bigint = 0n; let v1: bigint = 4n; let v2: bigint = 0n;
+    for (let i = 0n; i < 1n; i++) { v0 = 1n; v1 = v0 + v1; }`,
+  i279x2: `let v0: bigint = 0n; let v1: bigint = 4n; let v2: bigint = 0n;
+    for (let i = 0n; i < 2n; i++) { v0 = v1 + 1n; v2 = v0 + 3n; }`,
+  r2a: `let v0: bigint = 1n; let v1: bigint = 2n; let v2: bigint = 3n;
+    for (let i = 0n; i < 1n; i++) {
+      v2 = 4n; if (n > 8n) { v1 = 5n; } else { v2 = v2 + 3n; } v0 = v2 + v1; v1 = v2 - v0;
+    }
+    v0 = v1 + 1n;`,
+  r2b: `let v0: bigint = 1n; let v1: bigint = 2n; let v2: bigint = 3n;
+    if (n > 0n) { for (let i = 0n; i < 1n; i++) { for (let j = 0n; j < 1n; j++) { v0 = 2n; } v1 = v0; } }`,
+  condCarried: `let v0: bigint = 0n; let v1: bigint = 4n; let v2: bigint = 0n;
+    for (let i = 0n; i < 2n; i++) { if (n > 4n) { v0 = v0 + 1n; } v1 = v0 + v1; }`,
+  // Review follow-ups: K=3 merged locals, two dead same-named copies, and a
+  // reassigned parameter as a merged result (loop-free, #260 path).
+  k3: `let v0: bigint = n * 2n; let v1: bigint = n * 3n; let v2: bigint = n * 4n;
+    v0 = n + 1n; v1 = n + 2n; v2 = n + 3n;
+    if (n > 4n) { v0 = v0 + v1; v1 = v1 + v2; v2 = v2 + v0; } else { v2 = v2 + 1n; }`,
+  twoDead: `let v0: bigint = n * 2n; let v1: bigint = n + 1n; let v2: bigint = 0n;
+    v0 = n * 3n; v0 = n + 5n;
+    if (v1 > 3n) { v0 = v0 + 1n; v1 = v1 + v0; } else { v1 = v1 + 2n; }`,
+  param: `let v0: bigint = n * 2n; let v1: bigint = 1n; let v2: bigint = 0n;
+    v0 = n + 1n;
+    if (n > 4n) { n = n + 10n; v0 = v0 + n; } else { v1 = n; }
+    v2 = n;`,
+};
+
+describe('#279: a local rebound in a loop body and read after the loop', () => {
+  for (const [shape, body] of Object.entries(LOOPS)) {
+    it(`${shape}: the compiled script agrees with the source`, () => {
+      const source = `import { SmartContract, assert } from 'runar-lang';
+
+class L extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint, e2: bigint) {
+    ${body}
+    assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+  }
+}
+`;
+      const evaluate = new Function('n', `${body.replace(/: bigint/g, '')}; return [v0, v1, v2];`) as
+        (n: bigint) => [bigint, bigint, bigint];
+      for (const disableConstantFolding of [true, false]) {
+        const sc = ScriptExecutionContract.fromSource(source, { k: 1n }, 'L.runar.ts', { disableConstantFolding });
+        for (const n of [0n, 1n, 5n, 9n]) {
+          const [e0, e1, e2] = evaluate(n);
+          const tag = `${shape} n=${n} fold=${!disableConstantFolding}`;
+          expect(sc.execute('v', [n, e0, e1, e2]).success, `${tag} correct`).toBe(true);
+          for (const [w0, w1, w2] of [[e0 + 1n, e1, e2], [e0 - 1n, e1, e2], [e0, e1 + 1n, e2], [e0, e1, e2 + 1n]]) {
+            expect(sc.execute('v', [n, w0, w1, w2]).success, `${tag} wrong value accepted`).toBe(false);
+          }
+        }
+      }
+    });
+  }
+});
+
 describe('#280/#281: an outer if declares locals rebound in nested arms and loops', () => {
   for (const [shape, body] of Object.entries(NESTED)) {
     it(`${shape}: the compiled script agrees with the source`, () => {

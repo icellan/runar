@@ -494,3 +494,54 @@ describe('branch output must be the arm terminal value — ANF shape', () => {
     expect(armEndsWithItsOutputs(arms.else)).toBe(true);
   });
 });
+
+/**
+ * #260/#280 follow-up: an output arm that rebinds two outer locals ONLY inside
+ * a nested `if` (or loop), none of them read after the `if`. Main compiled and
+ * spent it; once nested rebinds counted as merged locals, clause 1 ("merges N
+ * local variables") refused it. Clause 1 counts direct rebinds only, as before;
+ * a nested rebind that IS read after the `if` is still refused by clause 4.
+ */
+describe('output arms with locals rebound only in nested arms (#280 follow-up)', () => {
+  const S3 = (inner: string, after = '') => `import { StatefulSmartContract, assert } from 'runar-lang';
+
+class S3 extends StatefulSmartContract {
+  count: bigint;
+  tot: bigint;
+  constructor(count: bigint, tot: bigint) { super(count, tot); this.count = count; this.tot = tot; }
+  public step(n: bigint) {
+    let a: bigint = n;
+    let b: bigint = 1n;
+    if (n > 3n) { ${inner} this.addOutput(60000n, a, b); }
+    else { this.addOutput(60000n, n, b); }
+    ${after}
+  }
+}
+`;
+  const NESTED_IF = 'if (n > 5n) { a = a + 1n; b = b + 1n; }';
+  const NESTED_LOOP = 'for (let i = 0n; i < 2n; i++) { if (n > 5n) { a = a + 1n; b = b + a; } }';
+
+  for (const [label, inner] of [['nested if', NESTED_IF], ['loop', NESTED_LOOP]] as const) {
+    for (const n of [0n, 4n, 6n, 8n]) {
+      it(`${label}, n=${n}: compiles and the continuation spends`, async () => {
+        const a0 = n, b0 = 1n;
+        let a = a0, b = b0;
+        if (n > 3n) {
+          if (label === 'nested if') { if (n > 5n) { a += 1n; b += 1n; } }
+          else { for (let i = 0; i < 2; i++) { if (n > 5n) { a += 1n; b += a; } } }
+        }
+        const state = await deployAndCall(S3(inner), 'S3.runar.ts', [0n, 0n], 'step', [n]);
+        expect(state.count).toBe(n > 3n ? a : n);
+        expect(state.tot).toBe(b);
+      });
+    }
+  }
+
+  it('a nested rebind read after the output arm is still refused', () => {
+    expectRejected(
+      S3(NESTED_IF, 'assert(a + b > 0n);'),
+      'S3.runar.ts',
+      'reassigns local variables read after it',
+    );
+  });
+});

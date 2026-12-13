@@ -1482,7 +1482,8 @@ function lowerIfStatement(
 
   if (branchHasOutputs) {
     const reason = branchOutputRejectionReason(
-      thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals, readsAfter,
+      thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals,
+      collectBranchMergedLocals(thenCtx, elseCtx, ctx, false), readsAfter,
     );
     if (reason !== null) {
       throw new Error(
@@ -1730,6 +1731,7 @@ function collectBranchMergedLocals(
   thenCtx: LoweringContext,
   elseCtx: LoweringContext,
   ctx: LoweringContext,
+  includeNested = true,
 ): string[] {
   // N-360: a reassigned parameter merges like a local (by its slot name).
   const isOuterLocal = (name: string): boolean => ctx.isLocal(name) || ctx.isParamSlot(name);
@@ -1754,7 +1756,7 @@ function collectBranchMergedLocals(
     const seen = new Map<string, number>();
     branch.bindings.forEach((b, i) => {
       if (isOuterLocal(b.name)) seen.set(b.name, i);
-      if (b.value.kind === 'if' || b.value.kind === 'loop') {
+      if (includeNested && (b.value.kind === 'if' || b.value.kind === 'loop')) {
         const inner = new Set<string>();
         nestedRebinds(b.value.kind === 'if' ? [...b.value.then, ...b.value.else] : b.value.body, inner);
         // Re-insert so names tied at position `i` keep the depth-first order
@@ -1814,12 +1816,17 @@ function branchOutputRejectionReason(
   thenOutputBytes: string,
   elseOutputBytes: string,
   mergedLocals: string[],
+  directMergedLocals: string[],
   readsAfter: ReadonlySet<string>,
 ): string | null {
   // 1. Two or more merged locals: normalising them would need a multi-result
   //    `if` node, and the arms' single value is already the output concat.
-  if (mergedLocals.length >= 2) {
-    return `merges ${mergedLocals.length} local variables (${mergedLocals.join(', ')})`;
+  //    Counts the arms' DIRECT rebinds only (#280 follow-up): a local rebound
+  //    only inside a nested `if` or loop of an output arm is not normalised
+  //    here, so it is harmless while dead after the `if`, and clause 4 below
+  //    still refuses it when it is read after the `if`.
+  if (directMergedLocals.length >= 2) {
+    return `merges ${directMergedLocals.length} local variables (${directMergedLocals.join(', ')})`;
   }
 
   // 2. INV-A: the arm's terminal binding must BE its output bytes.

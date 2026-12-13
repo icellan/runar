@@ -3782,6 +3782,22 @@ class LoweringContext {
     // here.
     const deepBodyBindingNames = collectDeepBindingNames(body);
     const bodyBindingNames = new Set(body.map(b => b.name));
+    // #279: the names whose FINAL value in an iteration is read again later in
+    // that iteration — some read follows the name's last binding, in the
+    // flattened order `collectLoopCarriedRebinds` uses (nested arms and loop
+    // bodies spliced in place).
+    const readAfterLastBind = new Set<string>();
+    {
+      const flat = flattenNestedLoopBodies(body);
+      const lastBind = new Map<string, number>();
+      flat.forEach((b, j) => lastBind.set(b.name, j));
+      flat.forEach((b, j) => {
+        for (const ref of collectRefs(b.value)) {
+          const last = lastBind.get(ref);
+          if (last !== undefined && j > last) readAfterLastBind.add(ref);
+        }
+      });
+    }
 
     // Collect ALL outer-scope refs used anywhere in the body — including
     // refs that only occur inside nested if-branches (collectRefs recurses).
@@ -3859,6 +3875,25 @@ class LoweringContext {
           (enclosingLastUses.get(refName) ?? -1) > loopBindingIndex;
         if (!isFinalIteration || usedAfterLoop) {
           lastUses.set(refName, body.length);
+        }
+      }
+      // #279: a local the body REBINDS before reading it is neither an outer
+      // ref nor loop-carried, so nothing above protects it — yet when the
+      // enclosing scope reads it AFTER the loop, the final iteration's last
+      // body read consumed the rebound value and the post-loop read resolved to
+      // the stale pre-loop slot (accepting the wrong value). Its final value is
+      // live past the loop exactly like a `usedAfterLoop` outer ref, so the
+      // final iteration copies instead of consuming it. Only a read AFTER the
+      // name's last binding consumes that final value; an earlier read (the
+      // `sum + i` of `sum = sum + i`) consumes an older one, which is correct
+      // and keeps every accumulator's bytes. Earlier iterations are unaffected:
+      // the next iteration rebinds the name before any read.
+      if (isFinalIteration && enclosingLastUses !== undefined && loopBindingIndex !== undefined) {
+        for (const name of readAfterLastBind) {
+          if (name === _iterVar || !deepBodyBindingNames.has(name)) continue;
+          if ((enclosingLastUses.get(name) ?? -1) > loopBindingIndex) {
+            lastUses.set(name, body.length);
+          }
         }
       }
 
