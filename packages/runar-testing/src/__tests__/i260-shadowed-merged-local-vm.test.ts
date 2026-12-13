@@ -141,6 +141,19 @@ const LOOPS: Record<string, string> = {
     let p: bigint = n + 1n;
     for (let i = 0n; i < 2n; i++) { if (n > 5n) { p = n; } v0 = p + i; }
     v1 = p;`,
+  // Review r4 P0: a declared-results `if` inside a loop; both arms rebind the
+  // result at top level, yet each arm's normalisation block reads it first.
+  declaredInLoop: `let v0: bigint = 6n; let v1: bigint = 0n; let v2: bigint = 0n;
+    v1 = 5n;
+    for (let i = 0n; i < 2n; i++) {
+      if (n > 100n) { for (let j = 0n; j < 2n; j++) { v1 = n; } v0 = 2n; }
+      v0 = v1;
+    }`,
+  // Review r4 P1-1: a user local spelled with a leading `__` is an ordinary
+  // local, not a compiler temp.
+  dunderLocal: `let v0: bigint = 0n; let v1: bigint = 0n; let v2: bigint = 0n;
+    let __q: bigint = 0n; __q = n + 5n;
+    for (let i = 0n; i < 2n; i++) { if (n > 4n) { __q = n; } const w: bigint = __q; v0 = w; }`,
   // Review follow-ups: K=3 merged locals, two dead same-named copies, and a
   // reassigned parameter as a merged result (loop-free, #260 path).
   k3: `let v0: bigint = n * 2n; let v1: bigint = n * 3n; let v2: bigint = n * 4n;
@@ -231,6 +244,81 @@ describe('#260: a branch-merged local over an older same-named slot', () => {
         if (n !== 0n) {
           expect(sc.execute('v', [n, '30']).success, `${shape} n=${n} stale`).toBe(false);
         }
+      }
+    });
+  }
+});
+
+/**
+ * A reassigned METHOD PARAMETER carried through a loop (review r3/r4 asked for
+ * a real parameter, not a local named `p`): K1-param and B1.
+ */
+describe('#279: a reassigned method parameter through a loop', () => {
+  const PARAM: Record<string, { body: string; ev: (n: bigint, p: bigint) => bigint }> = {
+    k1Param: {
+      body: `p = p + 1n; for (let i = 0n; i < 2n; i++) { if (n > 5n) { p = n; } const t: bigint = p + i; }`,
+      ev: (n, p) => { p = p + 1n; for (let i = 0n; i < 2n; i++) { if (n > 5n) { p = n; } } return p; },
+    },
+    b1: {
+      body: `for (let i = 0n; i < 2n; i++) { if (n > 4n) { p = p + n; } const t: bigint = p; }`,
+      ev: (n, p) => { for (let i = 0n; i < 2n; i++) { if (n > 4n) { p = p + n; } } return p; },
+    },
+  };
+  for (const [shape, { body, ev }] of Object.entries(PARAM)) {
+    it(`${shape}: the compiled script agrees with the source, and the original p is rejected`, () => {
+      const source = `import { SmartContract, assert } from 'runar-lang';
+
+class P extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, p: bigint, e: bigint) {
+    ${body}
+    assert(p === e);
+  }
+}
+`;
+      for (const disableConstantFolding of [true, false]) {
+        const sc = ScriptExecutionContract.fromSource(source, { k: 1n }, 'P.runar.ts', { disableConstantFolding });
+        for (const [n, p] of [[0n, 3n], [4n, 8n], [7n, 1n], [9n, 6n]] as const) {
+          const e = ev(n, p);
+          expect(sc.execute('v', [n, p, e]).success, `${shape} n=${n} p=${p} correct`).toBe(true);
+          for (const w of [e + 1n, e - 1n, p, p + 1n].filter((x) => x !== e)) {
+            expect(sc.execute('v', [n, p, w]).success, `${shape} n=${n} p=${p} wrong ${w}`).toBe(false);
+          }
+        }
+      }
+    });
+  }
+});
+
+/**
+ * The fail-closed guard: a read that would resolve a name to an older binding
+ * than its newest one refuses to compile. #283's nested-position shapes still
+ * have that liveness gap, so they must REFUSE rather than accept a stale value.
+ */
+describe('#260 guard: a superseded read refuses to compile (#283 shapes)', () => {
+  const REFUSED: Record<string, string> = {
+    nestRead: `let v0: bigint = 1n; v0 = n - 2n;
+      for (let i = 0n; i < 1n; i++) { const w: bigint = v0 + 0n; for (let j = 0n; j < 1n; j++) { if (n > 100n) { v0 = 7n; } } }`,
+    armRead: `let v0: bigint = 1n; v0 = n - 2n;
+      for (let i = 0n; i < 1n; i++) { if (n > 2n) { const w: bigint = v0 + 1n; if (n > 4n) { v0 = 7n; } } }`,
+  };
+  for (const [shape, body] of Object.entries(REFUSED)) {
+    it(`${shape}: refused, never compiled to a script that reads a stale value`, () => {
+      const source = `import { SmartContract, assert } from 'runar-lang';
+
+class G extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint) {
+    ${body}
+    assert(v0 === e0);
+  }
+}
+`;
+      for (const disableConstantFolding of [true, false]) {
+        expect(() => ScriptExecutionContract.fromSource(source, { k: 1n }, 'G.runar.ts', { disableConstantFolding }))
+          .toThrow(/older binding of the same name/);
       }
     });
   }
