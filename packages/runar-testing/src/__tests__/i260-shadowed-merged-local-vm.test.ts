@@ -127,6 +127,20 @@ const LOOPS: Record<string, string> = {
     if (n > 0n) { for (let i = 0n; i < 1n; i++) { for (let j = 0n; j < 1n; j++) { v0 = 2n; } v1 = v0; } }`,
   condCarried: `let v0: bigint = 0n; let v1: bigint = 4n; let v2: bigint = 0n;
     for (let i = 0n; i < 2n; i++) { if (n > 4n) { v0 = v0 + 1n; } v1 = v0 + v1; }`,
+  // Review r3: a loop body's else-less `if` whose arm rebinds a local
+  // implicitly READS that local (the untaken path keeps it). Loop liveness
+  // ignored that read, so an earlier read consumed the value and the `if`
+  // preserved a dead older copy — accepting the wrong value.
+  condRebindCarried: `let v0: bigint = 0n; let v1: bigint = 0n; let v2: bigint = 0n;
+    v1 = n + 5n;
+    for (let i = 0n; i < 2n; i++) { if (n > 4n) { v1 = n; } const w: bigint = v1; v2 = v2 + w; }`,
+  condRebindAfterCond: `let v0: bigint = 1n; let v1: bigint = 0n; let v2: bigint = 0n;
+    v0 = n - 2n;
+    for (let i = 0n; i < 1n; i++) { if (v0 > 2n) { v0 = 7n; } }`,
+  condRebindParam: `let v0: bigint = 0n; let v1: bigint = 0n; let v2: bigint = 0n;
+    let p: bigint = n + 1n;
+    for (let i = 0n; i < 2n; i++) { if (n > 5n) { p = n; } v0 = p + i; }
+    v1 = p;`,
   // Review follow-ups: K=3 merged locals, two dead same-named copies, and a
   // reassigned parameter as a merged result (loop-free, #260 path).
   k3: `let v0: bigint = n * 2n; let v1: bigint = n * 3n; let v2: bigint = n * 4n;

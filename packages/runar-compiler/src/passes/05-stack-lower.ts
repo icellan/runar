@@ -536,6 +536,15 @@ function collectLoopCarriedRebinds(body: ANFBinding[]): Set<string> {
  * rebinding" — which protected a K=1 alias that must stay consumable and
  * broke `if (c) { acc = acc + s } else { acc = acc + 1n }` in a loop.
  *
+ * An `if` IS preceded by one synthetic read (review r3, #279 follow-up): the
+ * locals an arm rebinds that the other arm does not also rebind at its top
+ * level are READ by the `if` itself, because the untaken path keeps their
+ * incoming value. Without it a read before the `if` (its condition, or an
+ * earlier iteration's read) consumed that value and the `if` preserved a dead
+ * older copy of the name. It sits BEFORE the arms, so it can never make a
+ * name look "read after its last rebinding" — the shape the previous
+ * paragraph rules out.
+ *
  * A body with no nested loop and no `if` is returned entry-for-entry
  * unchanged, which is what makes this byte-neutral for every flat loop.
  */
@@ -546,6 +555,10 @@ function flattenNestedLoopBodies(body: ANFBinding[]): ANFBinding[] {
     if (b.value.kind === 'loop') {
       flat.push(...flattenNestedLoopBodies(b.value.body));
     } else if (b.value.kind === 'if') {
+      const implicit = ifImplicitReads(b.value);
+      if (implicit.length > 0) {
+        flat.push({ name: IMPLICIT_READ_BINDING, value: { kind: 'call', func: IMPLICIT_READ_BINDING, args: implicit } });
+      }
       flat.push(...flattenNestedLoopBodies(b.value.then));
       flat.push(...flattenNestedLoopBodies(b.value.else));
     } else {
@@ -553,6 +566,26 @@ function flattenNestedLoopBodies(body: ANFBinding[]): ANFBinding[] {
     }
   }
   return flat;
+}
+
+/** Name of the synthetic liveness-only read `flattenNestedLoopBodies` inserts. */
+const IMPLICIT_READ_BINDING = '__implicit_if_read';
+
+/**
+ * The user-visible locals an `if` implicitly READS: those an arm rebinds
+ * (nested arms and loops included) that the other arm does not also rebind
+ * at its top level. ANF temps (`t<n>`) and compiler-internal `__` names are
+ * branch-private and never carried in, so they are excluded. Sorted, so the
+ * result does not depend on traversal order.
+ */
+function ifImplicitReads(value: Extract<ANFValue, { kind: 'if' }>): string[] {
+  const userVisible = (name: string): boolean => !/^t\d+$/.test(name) && !name.startsWith('__');
+  const bothArms = new Set(value.then.map(b => b.name).filter(n => value.else.some(e => e.name === n)));
+  const out = new Set<string>();
+  for (const name of collectDeepBindingNames([...value.then, ...value.else])) {
+    if (userVisible(name) && !bothArms.has(name)) out.add(name);
+  }
+  return [...out].sort();
 }
 
 function collectRefs(value: ANFValue): string[] {
@@ -3855,6 +3888,16 @@ class LoweringContext {
       this.stackMap.push(_iterVar);
 
       const lastUses = computeLastUses(body, outerArrays);
+      // Review r3 (#279 follow-up): an `if` READS the locals one arm rebinds
+      // (see `ifImplicitReads`), so a read before it — its own condition —
+      // must not consume them. Only names already on the stack count; a name
+      // first bound later in the body has no incoming value to keep.
+      body.forEach((b, j) => {
+        if (b.value.kind !== 'if') return;
+        for (const name of ifImplicitReads(b.value)) {
+          if (this.stackMap.has(name) && (lastUses.get(name) ?? -1) < j) lastUses.set(name, j);
+        }
+      });
       this.extendLastUsesForHelpers(body, lastUses);
 
       // Prevent outer-scope refs from being consumed by setting their

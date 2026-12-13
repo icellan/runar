@@ -1482,7 +1482,7 @@ function lowerIfStatement(
 
   if (branchHasOutputs) {
     const reason = branchOutputRejectionReason(
-      thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals,
+      thenCtx, elseCtx, thenOutputBytes, elseOutputBytes,
       collectBranchMergedLocals(thenCtx, elseCtx, ctx, false), readsAfter,
     );
     if (reason !== null) {
@@ -1815,16 +1815,15 @@ function branchOutputRejectionReason(
   elseCtx: LoweringContext,
   thenOutputBytes: string,
   elseOutputBytes: string,
-  mergedLocals: string[],
   directMergedLocals: string[],
   readsAfter: ReadonlySet<string>,
 ): string | null {
   // 1. Two or more merged locals: normalising them would need a multi-result
   //    `if` node, and the arms' single value is already the output concat.
-  //    Counts the arms' DIRECT rebinds only (#280 follow-up): a local rebound
-  //    only inside a nested `if` or loop of an output arm is not normalised
-  //    here, so it is harmless while dead after the `if`, and clause 4 below
-  //    still refuses it when it is read after the `if`.
+  //    Counts the arms' DIRECT rebinds only (#280 follow-up), exactly as
+  //    before nested rebinds were merged: an output arm's `if` declares no
+  //    results, so the nested-rebind merge never reaches this path, and main
+  //    compiles and spends such arms correctly (review r3).
   if (directMergedLocals.length >= 2) {
     return `merges ${directMergedLocals.length} local variables (${directMergedLocals.join(', ')})`;
   }
@@ -1853,7 +1852,10 @@ function branchOutputRejectionReason(
 
   // 4. INV-B: a rebound local that survives the `if` is protected from being
   //    rolled away, so the arm ends one slot deeper than lowerIf accounts for.
-  const liveMerged = mergedLocals.filter((name) => readsAfter.has(sourceLocalName(name)));
+  //    Direct rebinds only, as on main and as clause 1 (review r3): a local
+  //    rebound only inside a nested `if` or loop of an output arm compiles
+  //    and spends correctly there, live after the `if` or not.
+  const liveMerged = directMergedLocals.filter((name) => readsAfter.has(sourceLocalName(name)));
   if (liveMerged.length > 0) {
     return `reassigns local variables read after it (${liveMerged.join(', ')})`;
   }

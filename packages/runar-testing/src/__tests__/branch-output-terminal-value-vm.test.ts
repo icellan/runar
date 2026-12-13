@@ -537,11 +537,32 @@ class S3 extends StatefulSmartContract {
     }
   }
 
-  it('a nested rebind read after the output arm is still refused', () => {
-    expectRejected(
-      S3(NESTED_IF, 'assert(a + b > 0n);'),
-      'S3.runar.ts',
-      'reassigns local variables read after it',
-    );
-  });
+  // A local rebound ONLY in a nested arm and read after the `if` compiles on
+  // main and spends correctly (review r3). Clause 4 counts direct rebinds
+  // only, as on main, so it stays compilable; the wrong value is rejected.
+  const S3E = `import { StatefulSmartContract, assert } from 'runar-lang';
+
+class S3E extends StatefulSmartContract {
+  count: bigint;
+  tot: bigint;
+  constructor(count: bigint, tot: bigint) { super(count, tot); this.count = count; this.tot = tot; }
+  public step(n: bigint, e: bigint) {
+    let a: bigint = n;
+    let b: bigint = 1n;
+    if (n > 3n) { ${NESTED_IF} this.addOutput(60000n, a, b); }
+    else { this.addOutput(60000n, n, b); }
+    assert(a + b === e);
+  }
+}
+`;
+  for (const n of [0n, 4n, 7n, 9n]) {
+    const a = n > 5n ? n + 1n : n;
+    const b = n > 5n ? 2n : 1n;
+    it(`a nested rebind read after the output arm, n=${n}: spends, wrong value rejected`, async () => {
+      const state = await deployAndCall(S3E, 'S3E.runar.ts', [0n, 0n], 'step', [n, a + b]);
+      expect(state.count).toBe(n > 3n ? a : n);
+      expect(state.tot).toBe(b);
+      await expect(deployAndCall(S3E, 'S3E.runar.ts', [0n, 0n], 'step', [n, a + b + 1n])).rejects.toThrow();
+    });
+  }
 });
