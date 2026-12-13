@@ -56,7 +56,7 @@ module RunarCompiler
       # Post-pass: lift update_prop from if-else branches into flat conditionals.
       # Mirrors the TS reference compiler's liftBranchUpdateProps (04-anf-lower.ts line 50).
       methods.each do |m|
-        m.body = _lift_branch_update_props(m.body)
+        m.body = _lift_branch_update_props(m.body, _lift_mutable_props(contract), !m.is_public)
         _drop_terminal_if_results(m.body) if m.is_public
       end
 
@@ -264,6 +264,7 @@ module RunarCompiler
 
       # Lower constructor
       ctor_ctx = LoweringContext.new(contract)
+      ctor_ctx.lift_untrusted_inputs = true
       contract.constructor.params.each do |p|
         ctor_ctx.register_param_type(p.name, _type_node_to_string(p.type))
       end
@@ -290,6 +291,7 @@ module RunarCompiler
       # Lower each method
       contract.methods.each do |method|
         method_ctx = LoweringContext.new(contract)
+        method_ctx.lift_untrusted_inputs = method.visibility != "public"
 
         # Issue #123: a non-default @sighash mode drives the OP_PUSH_TX binding
         # flag for any checkPreimage (auto-injected below, or a manual call) in
@@ -728,11 +730,18 @@ module RunarCompiler
       # @return [Array<IR::ANFBinding>]
       attr_reader :bindings
 
+      # F-0169: this context lowers a method that is not public (a private
+      # helper that stays a method_call, or the constructor). Its parameters
+      # and the properties it reads hold whatever its caller passed or stored,
+      # so the lift trusts none of them (see _lift_seed_written).
+      attr_accessor :lift_untrusted_inputs
+
       # @return [IR::SourceLocation, nil]
       attr_accessor :current_source_loc
 
       def initialize(contract)
         @bindings = []
+        @lift_untrusted_inputs = false
         @counter = 0
         @contract = contract
         @local_names = Set.new
@@ -1641,7 +1650,12 @@ module RunarCompiler
         # _collect_update_branches strips a declared block before matching
         # (_strip_declared_results).
         lifted = Frontend.send(:_collect_update_branches,
-                               cond_ref, then_ctx.bindings, else_ctx.bindings)
+                               cond_ref, then_ctx.bindings, else_ctx.bindings,
+                               Frontend._lift_written_names(
+                                 bindings, Frontend._lift_mutable_props(@contract),
+                                 Frontend._lift_seed_written(@lift_untrusted_inputs,
+                                                             Frontend._lift_mutable_props(@contract))
+                               ))
         will_be_lifted = !nested && !lifted.nil? && lifted.length >= 2
         declares_results = !branch_has_outputs && !will_be_lifted &&
                            (merged_locals.length >= 2 ||
@@ -3435,6 +3449,104 @@ module RunarCompiler
     end
     private_class_method :_all_side_effect_free?
 
+    # Binary operators that cannot fail when both operands are minimally
+    # encoded numbers (or, for `===` / `!==` with result_type "bytes", any byte
+    # strings: OP_EQUAL never fails), and whose result is again minimal:
+    # OP_ADD / OP_SUB / OP_MUL (the number size limit is out of reach of any
+    # practical spend), the comparisons, OP_BOOLAND / OP_BOOLOR. `+` on bytes
+    # is OP_CAT and is not admitted.
+    LIFT_SAFE_BIN_OPS = %w[+ - * === !== < > <= >= && ||].freeze
+
+    # OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one.
+    LIFT_SAFE_UNARY_OPS = %w[! -].freeze
+
+    # A name no identifier can take: in `written`, it marks EVERY parameter as
+    # rebound, so _cond_setup_cannot_abort? trusts no load_param.
+    LIFT_ALL_PARAMS = "*params"
+
+    # The `written` set a method's prefix starts from. A public method's
+    # parameters are the spender's own pushes and its properties come from the
+    # deserialized state, so nothing is seeded. A method that is not public (a
+    # private helper that stays a method_call, or the constructor) receives
+    # its parameters and the mutable property values from its caller, which
+    # may pass a non-minimal number (`this.pick(sel, ~d)`, or `this.b = ~d`
+    # before the call): every parameter and every mutable property counts as
+    # rebound. Readonly properties and literals stay trusted.
+    def self._lift_seed_written(untrusted, mutable)
+      untrusted ? Set.new([LIFT_ALL_PARAMS, *mutable]) : Set.new
+    end
+
+    # The contract's mutable (non-readonly) property names, for
+    # _lift_written_names.
+    def self._lift_mutable_props(contract)
+      contract.properties.reject(&:readonly).map(&:name)
+    end
+
+    # Adds to `into` the names a method prefix may have rebound: every binding
+    # that is not a compiler temp (locals, reassigned parameters, merge temps)
+    # and every property an update_prop writes, at any depth. A load_param or
+    # load_prop of such a name reads whatever was stored there, which need not
+    # be a minimal number (`d = ~d`, `this.b = ~d`). A method_call (a private
+    # helper that stays a call) can write any mutable property, so it counts
+    # as writing all of `mutable`.
+    def self._lift_written_names(bindings, mutable, into)
+      bindings.each do |b|
+        into << b.name unless b.name.match?(/\At[0-9]+\z/)
+        v = b.value
+        case v.kind
+        when "update_prop" then into << v.name
+        when "method_call" then into.merge(mutable)
+        when "if"
+          _lift_written_names(v.then || [], mutable, into)
+          _lift_written_names(v.else_ || [], mutable, into)
+        when "loop" then _lift_written_names(v.body || [], mutable, into)
+        end
+      end
+      into
+    end
+
+    # F-0169: whether an else-if's condition setup provably cannot abort the
+    # script. The lift hoists that setup in front of the whole chain, so it
+    # runs on paths where an earlier condition held and the source never
+    # evaluates it: `if (d == 0) {...} else if (100 / d > 5) {...}` divided by
+    # zero for d = 0, and `const x = ~d; ... else if (x > 5)` fed a non-minimal
+    # number to OP_GREATERTHAN. Fail-closed: every binding must be a literal, a
+    # read of a parameter or property that `written` shows was not rebound
+    # before the chain, or a LIFT_SAFE operator over operands bound earlier in
+    # this same setup. Anything else (`/`, `%`, shifts, bitwise ops, `~`, a
+    # `@ref` alias, a local, an outer temp, a call) keeps the chain un-lifted:
+    # it lowers as a nested `if` with declared results, which keeps the
+    # condition inside its arm.
+    def self._cond_setup_cannot_abort?(bindings, written)
+      own = {}
+      bindings.each do |b|
+        v = b.value
+        ok =
+          case v.kind
+          when "load_const"
+            raw = v.const_string.nil? ? v.raw_value : v.const_string
+            !(raw.is_a?(String) && raw.start_with?("@ref:"))
+          when "load_param"
+            !written.include?(v.name) && !written.include?(LIFT_ALL_PARAMS)
+          when "load_prop"
+            !written.include?(v.name)
+          when "bin_op"
+            LIFT_SAFE_BIN_OPS.include?(v.op) &&
+              !(v.op == "+" && v.result_type == "bytes") &&
+              own.key?(v.left) && own.key?(v.right)
+          when "unary_op"
+            LIFT_SAFE_UNARY_OPS.include?(v.op) && own.key?(v.operand)
+          else
+            false
+          end
+        return false unless ok
+
+        own[b.name] = true
+      end
+      true
+    end
+    private_class_method :_cond_setup_cannot_abort?
+
     # Extract the update_prop target from a branch's last binding.
     # Returns { prop_name:, value_bindings:, value_ref:, update_loc: } or nil.
     # update_loc (N-350) is the original update_prop statement's source_loc.
@@ -3495,7 +3607,7 @@ module RunarCompiler
     private_class_method :_strip_declared_results
 
     # Recursively collect update branches from a nested if-else chain.
-    def self._collect_update_branches(if_cond, then_bindings, else_bindings)
+    def self._collect_update_branches(if_cond, then_bindings, else_bindings, written)
       then_update = _extract_branch_update(then_bindings)
       return nil unless then_update
 
@@ -3513,11 +3625,13 @@ module RunarCompiler
         inner_if = last_else.value
         cond_setup = else_bindings[0...-1]
         return nil unless _all_side_effect_free?(cond_setup)
+        return nil unless _cond_setup_cannot_abort?(cond_setup, written)
 
         inner_branches = _collect_update_branches(
           inner_if.cond,
           _strip_declared_results(inner_if.then || [], inner_if.results),
-          _strip_declared_results(inner_if.else_ || [], inner_if.results)
+          _strip_declared_results(inner_if.else_ || [], inner_if.results),
+          written
         )
         return nil unless inner_branches
 
@@ -3727,14 +3841,17 @@ module RunarCompiler
 
     # Transform if-bindings whose branches all end with update_prop into
     # flat conditional assignments.
-    def self._lift_branch_update_props(bindings)
+    def self._lift_branch_update_props(bindings, mutable, untrusted)
       next_idx = _max_temp_index(bindings) + 1
       fresh = -> { name = "t#{next_idx}"; next_idx += 1; name }
 
       result = []
+      # F-0169: names rebound by the bindings before the current one.
+      written = _lift_seed_written(untrusted, mutable)
 
       bindings.each do |binding|
         unless binding.value.kind == "if"
+          _lift_written_names([binding], mutable, written)
           result << binding
           next
         end
@@ -3747,8 +3864,11 @@ module RunarCompiler
         branches = _collect_update_branches(
           if_val.cond,
           _strip_declared_results(if_val.then || [], if_val.results),
-          _strip_declared_results(if_val.else_ || [], if_val.results)
+          _strip_declared_results(if_val.else_ || [], if_val.results),
+          written
         )
+        # Only now: the chain's own names are not part of its prefix.
+        _lift_written_names([binding], mutable, written)
 
         unless branches && branches.length >= 2
           result << binding

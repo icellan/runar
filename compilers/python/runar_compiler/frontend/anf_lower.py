@@ -108,7 +108,9 @@ def lower_to_anf(contract: ContractNode) -> ANFProgram:
     # stack entries in stack lowering for patterns like position dispatch,
     # where different properties get updated in different branches.
     for method in methods:
-        method.body = _lift_branch_update_props(method.body)
+        method.body = _lift_branch_update_props(
+            method.body, _lift_mutable_props(contract), not method.is_public
+        )
         if method.is_public:
             _drop_terminal_if_results(method.body)
 
@@ -342,6 +344,7 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
 
     # Lower constructor
     ctor_ctx = _LowerCtx(contract, side_effects)
+    ctor_ctx.lift_untrusted_inputs = True
     for p in contract.constructor.params:
         ctor_ctx.register_param_type(p.name, _type_node_to_string(p.type))
     ctor_ctx.lower_statements(contract.constructor.body)
@@ -355,6 +358,7 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
     # Lower each method
     for method in contract.methods:
         method_ctx = _LowerCtx(contract, side_effects)
+        method_ctx.lift_untrusted_inputs = method.visibility != "public"
         # Issue #123: non-default @sighash mode drives the OP_PUSH_TX binding
         # flag for any checkPreimage (auto-injected below, or a manual call) in
         # this method.
@@ -779,6 +783,11 @@ class _LowerCtx:
         method_scope: _MethodScope | None = None,
     ) -> None:
         self.bindings: list[ANFBinding] = []
+        # F-0169: this context lowers a method that is not public (a private
+        # helper that stays a method_call, or the constructor). Its parameters
+        # and the properties it reads hold whatever its caller passed or
+        # stored, so the lift trusts none of them (see _lift_seed_written).
+        self.lift_untrusted_inputs: bool = False
         self._counter: int = 0
         self._contract: ContractNode = contract
         self._local_names: set[str] = set()
@@ -1405,7 +1414,12 @@ class _LowerCtx:
         # ``_collect_update_branches`` strips a declared block before matching
         # (``_strip_declared_results``).
         lifted = _collect_update_branches(
-            cond_ref, then_ctx.bindings, else_ctx.bindings
+            cond_ref, then_ctx.bindings, else_ctx.bindings,
+            _lift_written_names(
+                self.bindings,
+                _lift_mutable_props(self._contract),
+                _lift_seed_written(self.lift_untrusted_inputs, _lift_mutable_props(self._contract)),
+            ),
         )
         will_be_lifted = (
             not self.nested and lifted is not None and len(lifted) >= 2
@@ -3199,10 +3213,116 @@ def _strip_declared_results(
     return bindings[: max(0, len(bindings) - 2 * n)]
 
 
+# Binary operators that cannot fail when both operands are minimally encoded
+# numbers (or, for ``===`` / ``!==`` with result_type "bytes", any byte
+# strings: OP_EQUAL never fails), and whose result is again minimal: OP_ADD /
+# OP_SUB / OP_MUL (the number size limit is out of reach of any practical
+# spend), the comparisons, OP_BOOLAND / OP_BOOLOR. ``+`` on bytes is OP_CAT and
+# is not admitted.
+_LIFT_SAFE_BIN_OPS = frozenset({"+", "-", "*", "===", "!==", "<", ">", "<=", ">=", "&&", "||"})
+
+# OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one.
+_LIFT_SAFE_UNARY_OPS = frozenset({"!", "-"})
+
+
+# A name no identifier can take: in ``written``, it marks EVERY parameter as
+# rebound, so _cond_setup_cannot_abort trusts no ``load_param``.
+_LIFT_ALL_PARAMS = "*params"
+
+
+def _lift_seed_written(untrusted: bool, mutable: list[str]) -> set[str]:
+    """The ``written`` set a method's prefix starts from.
+
+    A public method's parameters are the spender's own pushes and its
+    properties come from the deserialized state, so nothing is seeded. A
+    method that is not public (a private helper that stays a method_call, or
+    the constructor) receives its parameters and the mutable property values
+    from its caller, which may pass a non-minimal number
+    (``this.pick(sel, ~d)``, or ``this.b = ~d`` before the call): every
+    parameter and every mutable property counts as rebound. Readonly
+    properties and literals stay trusted.
+    """
+    return {_LIFT_ALL_PARAMS, *mutable} if untrusted else set()
+
+
+def _lift_mutable_props(contract: ContractNode) -> list[str]:
+    """The contract's mutable (non-readonly) property names, for _lift_written_names."""
+    return [p.name for p in contract.properties if not p.readonly]
+
+
+def _lift_written_names(bindings: list[ANFBinding], mutable: list[str], into: set[str]) -> set[str]:
+    """Add the names a method prefix may have rebound to *into*.
+
+    Every binding that is not a compiler temp (locals, reassigned parameters,
+    merge temps) and every property an ``update_prop`` writes, at any depth. A
+    ``load_param`` or ``load_prop`` of such a name reads whatever was stored
+    there, which need not be a minimal number (``d = ~d``, ``this.b = ~d``).
+    A ``method_call`` (a private helper that stays a call) can write any
+    mutable property, so it counts as writing all of *mutable*.
+    """
+    for b in bindings:
+        if not _is_temp_name(b.name):
+            into.add(b.name)
+        v = b.value
+        if v.kind == "update_prop":
+            into.add(v.name or "")
+        elif v.kind == "method_call":
+            into.update(mutable)
+        elif v.kind == "if":
+            _lift_written_names(v.then or [], mutable, into)
+            _lift_written_names(v.else_ or [], mutable, into)
+        elif v.kind == "loop":
+            _lift_written_names(v.body or [], mutable, into)
+    return into
+
+
+def _cond_setup_cannot_abort(bindings: list[ANFBinding], written: set[str]) -> bool:
+    """Whether an else-if's condition setup provably cannot abort (F-0169).
+
+    The lift hoists that setup in front of the whole chain, so it runs on
+    paths where an earlier condition held and the source never evaluates it:
+    ``if (d == 0) {...} else if (100 / d > 5) {...}`` divided by zero for
+    d = 0, and ``const x = ~d; ... else if (x > 5)`` fed a non-minimal number
+    to OP_GREATERTHAN. Fail-closed: every binding must be a literal, a read of
+    a parameter or property that *written* shows was not rebound before the
+    chain, or a _LIFT_SAFE operator over operands bound earlier in this same
+    setup. Anything else (``/``, ``%``, shifts, bitwise ops, ``~``, a ``@ref``
+    alias, a local, an outer temp, a call) keeps the chain un-lifted: it lowers
+    as a nested ``if`` with declared results, which keeps the condition inside
+    its arm.
+    """
+    own: set[str] = set()
+    for b in bindings:
+        v = b.value
+        if v.kind == "load_const":
+            raw = v.const_string if v.const_string is not None else v.raw_value
+            ok = not (isinstance(raw, str) and raw.startswith("@ref:"))
+        elif v.kind == "load_param":
+            ok = (v.name or "") not in written and _LIFT_ALL_PARAMS not in written
+        elif v.kind == "load_prop":
+            ok = (v.name or "") not in written
+        elif v.kind == "bin_op":
+            ok = (
+                v.op in _LIFT_SAFE_BIN_OPS
+                and not (v.op == "+" and v.result_type == "bytes")
+                and v.left in own
+                and v.right in own
+            )
+        elif v.kind == "unary_op":
+            ok = v.op in _LIFT_SAFE_UNARY_OPS and v.operand in own
+        else:
+            ok = False
+        if not ok:
+            return False
+        own.add(b.name)
+    return True
+
+
 def _collect_update_branches(
     if_cond: str,
     then_bindings: list[ANFBinding],
     else_bindings: list[ANFBinding],
+    written: set[str],
 ) -> list[_UpdateBranch] | None:
     """Recursively collect branches from a nested if-else chain where every
     branch ends with exactly one ``update_prop``."""
@@ -3229,13 +3349,14 @@ def _collect_update_branches(
     last_else = else_bindings[-1]
     if last_else.value.kind == "if":
         cond_setup = else_bindings[:-1]
-        if not _all_bindings_side_effect_free(cond_setup):
+        if not _all_bindings_side_effect_free(cond_setup) or not _cond_setup_cannot_abort(cond_setup, written):
             return None
 
         inner_branches = _collect_update_branches(
             last_else.value.cond or "",
             _strip_declared_results(last_else.value.then or [], last_else.value.results),
             _strip_declared_results(last_else.value.else_ or [], last_else.value.results),
+            written,
         )
         if inner_branches is None:
             return None
@@ -3378,7 +3499,9 @@ def _drop_terminal_if_results(bindings: list[ANFBinding]) -> None:
     _drop_terminal_if_results(else_arm)
 
 
-def _lift_branch_update_props(bindings: list[ANFBinding]) -> list[ANFBinding]:
+def _lift_branch_update_props(
+    bindings: list[ANFBinding], mutable: list[str], untrusted: bool
+) -> list[ANFBinding]:
     """Transform if-bindings whose branches all end with ``update_prop`` into
     flat conditional assignments."""
     next_idx = _max_temp_index(bindings) + 1
@@ -3390,10 +3513,13 @@ def _lift_branch_update_props(bindings: list[ANFBinding]) -> list[ANFBinding]:
         return name
 
     result: list[ANFBinding] = []
+    # F-0169: names rebound by the bindings before the current one.
+    written: set[str] = _lift_seed_written(untrusted, mutable)
 
     for binding in bindings:
         if binding.value.kind != "if":
             # Recurse into nested if-bindings (loops etc. are not transformed)
+            _lift_written_names([binding], mutable, written)
             result.append(binding)
             continue
 
@@ -3406,7 +3532,10 @@ def _lift_branch_update_props(bindings: list[ANFBinding]) -> list[ANFBinding]:
             if_val.cond or "",
             _strip_declared_results(if_val.then or [], if_val.results),
             _strip_declared_results(if_val.else_ or [], if_val.results),
+            written,
         )
+        # Only now: the chain's own names are not part of its prefix.
+        _lift_written_names([binding], mutable, written)
 
         if branches is None or len(branches) < 2:
             result.append(binding)

@@ -713,7 +713,8 @@ test "e2e FixedArray: TicTacToe v2 is byte-identical to v1" {
     // #180 / #213 took it 7762 -> 7804: six 7-byte public-method entry width gates (<d> OP_PICK OP_SIZE <w> OP_NUMEQUALVERIFY OP_DROP); equals the TS reference for the same sources.
     // D25 took it 7804 -> 7715: every continuation method is mutate-only, so the contract defaults to SIGHASH_SINGLE|FORKID and its continuations drop the change segment and the `_changePKH` gate; equals the TS reference for the same sources.
     // F-0097 took it 7715 -> 7729: join also asserts extractAmount(txPreimage) == betAmount (+14); equals the TS reference for the same sources.
-    const expected_bytes: usize = 7729;
+    // F-0169 took it 7729 -> 7988: the lift no longer flattens an if/else-if property-update chain inside a private helper, so placeMove's position dispatch takes the declared-results path (+259); equals the TS reference.
+    const expected_bytes: usize = 7988;
     const actual_bytes = v1_hex.len / 2;
     try std.testing.expectEqual(expected_bytes, actual_bytes);
 

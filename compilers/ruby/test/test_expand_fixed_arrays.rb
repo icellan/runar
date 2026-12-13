@@ -357,8 +357,9 @@ class TestExpandFixedArrays < Minitest::Test
     # #180 / #213 took it 7762 -> 7804: six 7-byte public-method entry width gates (<d> OP_PICK OP_SIZE <w> OP_NUMEQUALVERIFY OP_DROP); equals the TS reference for the same sources.
     # D25 took it 7804 -> 7715: every continuation method is mutate-only, so they commit under SIGHASH_SINGLE (no change segment, no _changePKH gate); equals the TS reference and the Python tier.
     # F-0097 took it 7715 -> 7729: join also asserts extractAmount(txPreimage) == betAmount (+14); equals the TS reference.
-    assert_equal 7729, v1.script.length / 2, "v1 script must be 7729 bytes" # F-0097: +14; D25: -89; Ports #170: -36 (six C=1 binding blobs); #180/#213: +42
-    assert_equal 7729, v2.script.length / 2, "v2 script must be 7729 bytes"
+    # F-0169 took it 7729 -> 7988: the lift no longer flattens an if/else-if property-update chain inside a private helper, so placeMove's position dispatch takes the declared-results path (+259); equals the TS reference.
+    assert_equal 7988, v1.script.length / 2, "v1 script must be 7988 bytes" # F-0169: +259; F-0097: +14; D25: -89; Ports #170: -36 (six C=1 binding blobs); #180/#213: +42
+    assert_equal 7988, v2.script.length / 2, "v2 script must be 7988 bytes"
     assert_equal v1.script, v2.script, "TicTacToe v1 and v2 scripts must be byte-identical"
   end
 

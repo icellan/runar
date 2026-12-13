@@ -41,7 +41,7 @@ func LowerToANF(contract *ContractNode) *ir.ANFProgram {
 	// position dispatch (different properties updated in different branches).
 	// Mirrors the TS reference compiler's liftBranchUpdateProps (04-anf-lower.ts line 50).
 	for i := range methods {
-		methods[i].Body = liftBranchUpdateProps(methods[i].Body)
+		methods[i].Body = liftBranchUpdateProps(methods[i].Body, liftMutableProps(contract), !methods[i].IsPublic)
 		if methods[i].IsPublic {
 			dropTerminalIfResults(methods[i].Body)
 		}
@@ -259,6 +259,7 @@ func lowerMethods(contract *ContractNode) []ir.ANFMethod {
 
 	// Lower constructor (the TS reference includes the constructor in output)
 	ctorCtx := newLowerCtxWithEffects(contract, sideEffects)
+	ctorCtx.liftUntrustedInputs = true
 	ctorCtx.setMethodParamTypes(contract.Constructor.Params)
 	ctorCtx.lowerStatements(contract.Constructor.Body)
 	result = append(result, ir.ANFMethod{
@@ -288,6 +289,7 @@ func lowerMethods(contract *ContractNode) []ir.ANFMethod {
 	// Lower each method (including private methods as separate entries)
 	for _, method := range contract.Methods {
 		methodCtx := newLowerCtxWithEffects(contract, sideEffects)
+		methodCtx.liftUntrustedInputs = method.Visibility != "public"
 		methodCtx.setMethodParamTypes(method.Params)
 
 		// Issue #123: a non-default @sighash mode drives the OP_PUSH_TX binding
@@ -654,6 +656,11 @@ func lowerParams(params []ParamNode) []ir.ANFParam {
 // ---------------------------------------------------------------------------
 
 type lowerCtx struct {
+	// F-0169: this context lowers a method that is not public (a private
+	// helper that stays a method_call, or the constructor). Its parameters and
+	// the properties it reads hold whatever its caller passed or stored, so
+	// the lift trusts none of them (see liftSeedWritten).
+	liftUntrustedInputs bool
 	bindings          []ir.ANFBinding
 	counter           int
 	contract          *ContractNode
@@ -1755,7 +1762,8 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 	// strips a declared block before matching (stripDeclaredResults). The
 	// enclosing chain is still recognised, still lifted, and the lift discards
 	// the inner node, so the chain's bytes do not move.
-	lifted := collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings)
+	lifted := collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings, liftWrittenNames(ctx.bindings, liftMutableProps(ctx.contract),
+		liftSeedWritten(ctx.liftUntrustedInputs, liftMutableProps(ctx.contract))))
 	willBeLifted := !ctx.nested && lifted != nil && len(lifted) >= 2
 	declaresResults := !branchHasOutputs &&
 		!willBeLifted &&
@@ -3347,6 +3355,120 @@ func allBindingsSideEffectFree(bindings []ir.ANFBinding) bool {
 	return true
 }
 
+// liftSafeBinOps are the binary operators that cannot fail when both operands
+// are minimally encoded numbers (or, for `===` / `!==` with result_type
+// "bytes", any byte strings: OP_EQUAL never fails), and whose result is again
+// minimal: OP_ADD / OP_SUB / OP_MUL (the number size limit is out of reach of
+// any practical spend), the comparisons, OP_BOOLAND / OP_BOOLOR. `+` on bytes
+// is OP_CAT and is not admitted.
+var liftSafeBinOps = map[string]bool{"+": true, "-": true, "*": true, "===": true, "!==": true, "<": true, ">": true, "<=": true, ">=": true, "&&": true, "||": true}
+
+// liftSafeUnaryOps: OP_NOT and OP_NEGATE cannot fail on a minimal number, and
+// return one.
+var liftSafeUnaryOps = map[string]bool{"!": true, "-": true}
+
+// liftAllParams is a name no identifier can take: in `written`, it marks
+// EVERY parameter as rebound, so condSetupCannotAbort trusts no load_param.
+const liftAllParams = "*params"
+
+// liftSeedWritten returns the `written` set a method's prefix starts from. A
+// public method's parameters are the spender's own pushes and its properties
+// come from the deserialized state, so nothing is seeded. A method that is not
+// public (a private helper that stays a method_call, or the constructor)
+// receives its parameters and the mutable property values from its caller,
+// which may pass a non-minimal number (`this.pick(sel, ~d)`, or `this.b = ~d`
+// before the call): every parameter and every mutable property counts as
+// rebound. Readonly properties and literals stay trusted.
+func liftSeedWritten(untrusted bool, mutable []string) map[string]bool {
+	out := map[string]bool{}
+	if untrusted {
+		out[liftAllParams] = true
+		for _, m := range mutable {
+			out[m] = true
+		}
+	}
+	return out
+}
+
+// liftMutableProps returns the contract's mutable (non-readonly) property
+// names, for liftWrittenNames.
+func liftMutableProps(contract *ContractNode) []string {
+	var out []string
+	for _, p := range contract.Properties {
+		if !p.Readonly {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
+// liftWrittenNames adds to `into` the names a method prefix may have rebound:
+// every binding that is not a compiler temp (locals, reassigned parameters,
+// merge temps) and every property an update_prop writes, at any depth. A
+// load_param or load_prop of such a name reads whatever was stored there,
+// which need not be a minimal number (`d = ~d`, `this.b = ~d`). A method_call
+// (a private helper that stays a call) can write any mutable property, so it
+// counts as writing all of `mutable`.
+func liftWrittenNames(bindings []ir.ANFBinding, mutable []string, into map[string]bool) map[string]bool {
+	for i := range bindings {
+		b := &bindings[i]
+		if !isTempName(b.Name) {
+			into[b.Name] = true
+		}
+		switch b.Value.Kind {
+		case "update_prop":
+			into[b.Value.Name] = true
+		case "method_call":
+			for _, m := range mutable {
+				into[m] = true
+			}
+		case "if":
+			liftWrittenNames(b.Value.Then, mutable, into)
+			liftWrittenNames(b.Value.Else, mutable, into)
+		case "loop":
+			liftWrittenNames(b.Value.Body, mutable, into)
+		}
+	}
+	return into
+}
+
+// condSetupCannotAbort reports whether an else-if's condition setup provably
+// cannot abort the script (F-0169). The lift hoists that setup in front of the
+// whole chain, so it runs on paths where an earlier condition held and the
+// source never evaluates it: `if (d == 0) {...} else if (100 / d > 5) {...}`
+// divided by zero for d = 0, and `const x = ~d; ... else if (x > 5)` fed a
+// non-minimal number to OP_GREATERTHAN. Fail-closed: every binding must be a
+// literal, a read of a parameter or property that `written` shows was not
+// rebound before the chain, or a liftSafe operator over operands bound earlier
+// in this same setup. Anything else (`/`, `%`, shifts, bitwise ops, `~`, a
+// `@ref` alias, a local, an outer temp, a call) keeps the chain un-lifted: it
+// lowers as a nested `if` with declared results, which keeps the condition
+// inside its arm.
+func condSetupCannotAbort(bindings []ir.ANFBinding, written map[string]bool) bool {
+	own := map[string]bool{}
+	for i := range bindings {
+		v := &bindings[i].Value
+		ok := false
+		switch v.Kind {
+		case "load_const":
+			ok = !(v.ConstString != nil && strings.HasPrefix(*v.ConstString, "@ref:"))
+		case "load_param":
+			ok = !written[v.Name] && !written[liftAllParams]
+		case "load_prop":
+			ok = !written[v.Name]
+		case "bin_op":
+			ok = liftSafeBinOps[v.Op] && !(v.Op == "+" && v.ResultType == "bytes") && own[v.Left] && own[v.Right]
+		case "unary_op":
+			ok = liftSafeUnaryOps[v.Op] && own[v.Operand]
+		}
+		if !ok {
+			return false
+		}
+		own[bindings[i].Name] = true
+	}
+	return true
+}
+
 // extractBranchUpdate checks if a branch's bindings end with update_prop.
 // Returns (propName, valueBindings, valueRef, updateLoc, ok).
 func extractBranchUpdate(bindings []ir.ANFBinding) (string, []ir.ANFBinding, string, *ir.SourceLocation, bool) {
@@ -3407,7 +3529,7 @@ func stripDeclaredResults(bindings []ir.ANFBinding, results []string) []ir.ANFBi
 }
 
 // collectUpdateBranches recursively collects update branches from a nested if-else chain.
-func collectUpdateBranches(ifCond string, thenBindings, elseBindings []ir.ANFBinding) []updateBranch {
+func collectUpdateBranches(ifCond string, thenBindings, elseBindings []ir.ANFBinding, written map[string]bool) []updateBranch {
 	propName, valBindings, valRef, updateLoc, ok := extractBranchUpdate(thenBindings)
 	if !ok {
 		return nil
@@ -3430,7 +3552,7 @@ func collectUpdateBranches(ifCond string, thenBindings, elseBindings []ir.ANFBin
 	if lastElse.Value.Kind == "if" {
 		condSetup := make([]ir.ANFBinding, len(elseBindings)-1)
 		copy(condSetup, elseBindings[:len(elseBindings)-1])
-		if !allBindingsSideEffectFree(condSetup) {
+		if !allBindingsSideEffectFree(condSetup) || !condSetupCannotAbort(condSetup, written) {
 			return nil
 		}
 
@@ -3438,6 +3560,7 @@ func collectUpdateBranches(ifCond string, thenBindings, elseBindings []ir.ANFBin
 			lastElse.Value.Cond,
 			stripDeclaredResults(lastElse.Value.Then, lastElse.Value.Results),
 			stripDeclaredResults(lastElse.Value.Else, lastElse.Value.Results),
+			written,
 		)
 		if innerBranches == nil {
 			return nil
@@ -3621,7 +3744,7 @@ func dropTerminalIfResults(bindings []ir.ANFBinding) {
 
 // liftBranchUpdateProps transforms if-bindings whose branches all end
 // with update_prop into flat conditional assignments.
-func liftBranchUpdateProps(bindings []ir.ANFBinding) []ir.ANFBinding {
+func liftBranchUpdateProps(bindings []ir.ANFBinding, mutable []string, untrusted bool) []ir.ANFBinding {
 	nextIdx := maxTempIndex(bindings) + 1
 	fresh := func() string {
 		name := fmt.Sprintf("t%d", nextIdx)
@@ -3630,9 +3753,12 @@ func liftBranchUpdateProps(bindings []ir.ANFBinding) []ir.ANFBinding {
 	}
 
 	result := make([]ir.ANFBinding, 0, len(bindings))
+	// F-0169: names rebound by the bindings before the current one.
+	written := liftSeedWritten(untrusted, mutable)
 
-	for _, binding := range bindings {
+	for bi, binding := range bindings {
 		if binding.Value.Kind != "if" {
+			liftWrittenNames(bindings[bi:bi+1], mutable, written)
 			result = append(result, binding)
 			continue
 		}
@@ -3645,7 +3771,10 @@ func liftBranchUpdateProps(bindings []ir.ANFBinding) []ir.ANFBinding {
 			binding.Value.Cond,
 			stripDeclaredResults(binding.Value.Then, binding.Value.Results),
 			stripDeclaredResults(binding.Value.Else, binding.Value.Results),
+			written,
 		)
+		// Only now: the chain's own names are not part of its prefix.
+		liftWrittenNames(bindings[bi:bi+1], mutable, written)
 
 		if branches == nil || len(branches) < 2 {
 			result = append(result, binding)

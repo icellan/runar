@@ -226,7 +226,7 @@ fn lowerBoundToANF(
     // (packages/runar-compiler/src/passes/04-anf-lower.ts).
     for (methods) |*m| {
         const old_bindings = m.bindings;
-        const lifted = try liftBranchUpdateProps(allocator, old_bindings);
+        const lifted = try liftBranchUpdateProps(allocator, old_bindings, contract.properties, !m.is_public);
         // Release the outer slice from `lowerMethods`. Inner ANFBinding entries
         // that survived (those that did not match the lift pattern) are
         // copied by value into `lifted`, so the strings/sub-slices they
@@ -523,6 +523,7 @@ fn lowerMethods(allocator: Allocator, contract: ContractNode, diag: ?*LowerDiagn
     {
         var ctor_ctx = LowerCtx.init(allocator, contract);
         ctor_ctx.diagnostic = diag;
+        ctor_ctx.lift_untrusted_inputs = true;
         defer ctor_ctx.deinit();
         try lowerConstructorBody(&ctor_ctx, contract.constructor);
         const bindings = try ctor_ctx.bindings.toOwnedSlice(allocator);
@@ -549,6 +550,7 @@ fn lowerMethods(allocator: Allocator, contract: ContractNode, diag: ?*LowerDiagn
     for (contract.methods) |method| {
         var method_ctx = LowerCtx.init(allocator, contract);
         method_ctx.diagnostic = diag;
+        method_ctx.lift_untrusted_inputs = !method.is_public;
         defer method_ctx.deinit();
         for (method.params) |param| {
             // N-453: a StatefulContext handle is not a value and is never
@@ -1147,6 +1149,11 @@ const InlinedScopeState = struct {
 const LowerCtx = struct {
     allocator: Allocator,
     contract: ContractNode,
+    /// F-0169: this context lowers a method that is not public (a private
+    /// helper that stays a `method_call`, or the constructor). Its parameters
+    /// and the properties it reads hold whatever its caller passed or stored,
+    /// so the lift trusts none of them (see `liftSeedWritten`).
+    lift_untrusted_inputs: bool = false,
     bindings: std.ArrayListUnmanaged(ANFBinding),
     counter: u32,
     local_names: std.StringHashMapUnmanaged(void),
@@ -2133,11 +2140,16 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
     // A chain's DEEPEST `if` is never at top level, so it now declares results
     // and carries a normalisation block — which is why `collectUpdateBranches`
     // strips a declared block before matching (`stripDeclaredResults`).
+    var prefix_written: NameSet = .empty;
+    defer prefix_written.deinit(ctx.allocator);
+    try liftSeedWritten(ctx.allocator, ctx.lift_untrusted_inputs, ctx.contract.properties, &prefix_written);
+    try liftWrittenNames(ctx.allocator, ctx.bindings.items, ctx.contract.properties, &prefix_written);
     const lifted_maybe = try collectUpdateBranches(
         ctx.allocator,
         cond_ref,
         then_ctx.bindings.items,
         else_ctx.bindings.items,
+        &prefix_written,
     );
     const will_be_lifted = !ctx.nested and
         (if (lifted_maybe) |l| l.len >= 2 else false);
@@ -4363,6 +4375,110 @@ fn allBindingsSideEffectFree(bindings: []const ANFBinding) bool {
     return true;
 }
 
+/// Binary operators that cannot fail when both operands are minimally encoded
+/// numbers (or, for `===` / `!==` with `result_type: "bytes"`, any byte
+/// strings: OP_EQUAL never fails), and whose result is again minimal: OP_ADD /
+/// OP_SUB / OP_MUL (the number size limit is out of reach of any practical
+/// spend), the comparisons, OP_BOOLAND / OP_BOOLOR. `+` on bytes is OP_CAT and
+/// is not admitted.
+const lift_safe_bin_ops = [_][]const u8{ "+", "-", "*", "===", "!==", "<", ">", "<=", ">=", "&&", "||" };
+
+/// OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one.
+const lift_safe_unary_ops = [_][]const u8{ "!", "-" };
+
+fn liftOpIn(op: []const u8, comptime set: []const []const u8) bool {
+    for (set) |o| {
+        if (std.mem.eql(u8, op, o)) return true;
+    }
+    return false;
+}
+
+/// Adds to `into` the names a method prefix may have rebound: every binding
+/// that is not a compiler temp (locals, reassigned parameters, merge temps)
+/// and every property an `update_prop` writes, at any depth. A `load_param` or
+/// `load_prop` of such a name reads whatever was stored there, which need not
+/// be a minimal number (`d = ~d`, `this.b = ~d`). A `method_call` (a private
+/// helper that stays a call) can write any mutable property, so it counts as
+/// writing every non-readonly entry of `props`.
+/// A name no identifier can take: in `written`, it marks EVERY parameter as
+/// rebound, so `condSetupCannotAbort` trusts no `load_param`.
+const lift_all_params = "*params";
+
+/// Seeds `into` with the names a method's prefix starts from. A public
+/// method's parameters are the spender's own pushes and its properties come
+/// from the deserialized state, so nothing is seeded. A method that is not
+/// public (a private helper that stays a `method_call`, or the constructor)
+/// receives its parameters and the mutable property values from its caller,
+/// which may pass a non-minimal number (`this.pick(sel, ~d)`, or
+/// `this.b = ~d` before the call): every parameter and every mutable property
+/// counts as rebound. Readonly properties and literals stay trusted.
+fn liftSeedWritten(allocator: Allocator, untrusted: bool, props: []const types.PropertyNode, into: *NameSet) LowerError!void {
+    if (!untrusted) return;
+    try into.put(allocator, lift_all_params, {});
+    for (props) |p| {
+        if (!p.readonly) try into.put(allocator, p.name, {});
+    }
+}
+
+fn liftWrittenNames(allocator: Allocator, bindings: []const ANFBinding, props: []const types.PropertyNode, into: *NameSet) LowerError!void {
+    for (bindings) |b| {
+        if (!isTempName(b.name)) try into.put(allocator, b.name, {});
+        switch (b.value) {
+            .update_prop => |u| try into.put(allocator, u.name, {}),
+            .method_call => {
+                for (props) |p| {
+                    if (!p.readonly) try into.put(allocator, p.name, {});
+                }
+            },
+            .@"if" => |v| {
+                try liftWrittenNames(allocator, v.then, props, into);
+                try liftWrittenNames(allocator, v.@"else", props, into);
+            },
+            .loop => |l| try liftWrittenNames(allocator, l.body, props, into),
+            else => {},
+        }
+    }
+}
+
+fn liftBoundEarlier(earlier: []const ANFBinding, name: []const u8) bool {
+    for (earlier) |e| {
+        if (std.mem.eql(u8, e.name, name)) return true;
+    }
+    return false;
+}
+
+/// Whether an else-if's condition setup provably cannot abort the script
+/// (F-0169). The lift hoists that setup in front of the whole chain, so it
+/// runs on paths where an earlier condition held and the source never
+/// evaluates it: `if (d == 0) {...} else if (100 / d > 5) {...}` divided by
+/// zero for d = 0, and `const x = ~d; ... else if (x > 5)` fed a non-minimal
+/// number to OP_GREATERTHAN. Fail-closed: every binding must be a literal, a
+/// read of a parameter or property that `written` shows was not rebound before
+/// the chain, or a lift-safe operator over operands bound earlier in this same
+/// setup. Anything else (`/`, `%`, shifts, bitwise ops, `~`, a `@ref` alias, a
+/// local, an outer temp, a call) keeps the chain un-lifted: it lowers as a
+/// nested `if` with declared results, which keeps the condition inside its arm.
+fn condSetupCannotAbort(bindings: []const ANFBinding, written: *const NameSet) bool {
+    for (bindings, 0..) |b, i| {
+        const earlier = bindings[0..i];
+        const ok = switch (b.value) {
+            .load_const => |c| switch (c.value) {
+                .string => |str| !std.mem.startsWith(u8, str, "@ref:"),
+                else => true,
+            },
+            .load_param => |lp| !written.contains(lp.name) and !written.contains(lift_all_params),
+            .load_prop => |lp| !written.contains(lp.name),
+            .bin_op => |bop| liftOpIn(bop.op, &lift_safe_bin_ops) and
+                !(std.mem.eql(u8, bop.op, "+") and bop.result_type != null and std.mem.eql(u8, bop.result_type.?, "bytes")) and
+                liftBoundEarlier(earlier, bop.left) and liftBoundEarlier(earlier, bop.right),
+            .unary_op => |uop| liftOpIn(uop.op, &lift_safe_unary_ops) and liftBoundEarlier(earlier, uop.operand),
+            else => false,
+        };
+        if (!ok) return false;
+    }
+    return true;
+}
+
 /// Extract the update_prop target from a branch's last binding.
 /// Returns null if the branch doesn't end with a simple update_prop.
 const BranchUpdate = struct {
@@ -4434,6 +4550,7 @@ fn collectUpdateBranches(
     if_cond: []const u8,
     then_bindings: []const ANFBinding,
     else_bindings: []const ANFBinding,
+    written: *const NameSet,
 ) LowerError!?[]UpdateBranch {
     const then_update = extractBranchUpdate(then_bindings) orelse return null;
 
@@ -4457,7 +4574,7 @@ fn collectUpdateBranches(
     switch (last_else.value) {
         .@"if" => |inner_if| {
             const cond_setup = else_bindings[0 .. else_bindings.len - 1];
-            if (!allBindingsSideEffectFree(cond_setup)) {
+            if (!allBindingsSideEffectFree(cond_setup) or !condSetupCannotAbort(cond_setup, written)) {
                 branches.deinit(allocator);
                 return null;
             }
@@ -4467,6 +4584,7 @@ fn collectUpdateBranches(
                 inner_if.cond,
                 stripDeclaredResults(inner_if.then, inner_if.results),
                 stripDeclaredResults(inner_if.@"else", inner_if.results),
+                written,
             );
             const inner = inner_maybe orelse {
                 branches.deinit(allocator);
@@ -4649,6 +4767,8 @@ fn remapValueRefs(
 fn liftBranchUpdateProps(
     allocator: Allocator,
     bindings: []const ANFBinding,
+    props: []const types.PropertyNode,
+    untrusted: bool,
 ) LowerError![]ANFBinding {
     var next_idx: i64 = maxTempIndex(bindings) + 1;
     const FreshCtx = struct {
@@ -4663,11 +4783,16 @@ fn liftBranchUpdateProps(
     const fctx = FreshCtx{ .allocator = allocator, .next_idx = &next_idx };
 
     var result: std.ArrayListUnmanaged(ANFBinding) = .empty;
+    // F-0169: names rebound by the bindings before the current one.
+    var written: NameSet = .empty;
+    defer written.deinit(allocator);
+    try liftSeedWritten(allocator, untrusted, props, &written);
 
     for (bindings) |binding| {
         const if_val = switch (binding.value) {
             .@"if" => |v| v,
             else => {
+                try liftWrittenNames(allocator, &.{binding}, props, &written);
                 try result.append(allocator, binding);
                 continue;
             },
@@ -4682,7 +4807,10 @@ fn liftBranchUpdateProps(
             if_val.cond,
             stripDeclaredResults(if_val.then, if_val.results),
             stripDeclaredResults(if_val.@"else", if_val.results),
+            &written,
         );
+        // Only now: the chain's own names are not part of its prefix.
+        try liftWrittenNames(allocator, &.{binding}, props, &written);
         const branches = branches_maybe orelse {
             try result.append(allocator, binding);
             continue;

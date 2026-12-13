@@ -80,7 +80,7 @@ export function lowerToANF(contract: ContractNode): ANFProgram {
   // This prevents phantom stack entries in stack lowering for patterns like
   // position dispatch (different properties updated in different branches).
   for (const method of methods) {
-    method.body = liftBranchUpdateProps(method.body);
+    method.body = liftBranchUpdateProps(method.body, liftMutableProps(contract), !method.isPublic);
     if (method.isPublic) dropTerminalIfResults(method.body);
   }
 
@@ -308,6 +308,7 @@ function lowerMethods(contract: ContractNode): ANFMethod[] {
 
   // Lower constructor
   const ctorCtx = new LoweringContext(contract, sideEffects);
+  ctorCtx.liftUntrustedInputs = true;
   ctorCtx.setMethodParamTypes(contract.constructor.params);
   lowerStatements(contract.constructor.body, ctorCtx);
   result.push({
@@ -320,6 +321,7 @@ function lowerMethods(contract: ContractNode): ANFMethod[] {
   // Lower each method
   for (const method of contract.methods) {
     const methodCtx = new LoweringContext(contract, sideEffects);
+    methodCtx.liftUntrustedInputs = method.visibility !== 'public';
     methodCtx.setMethodParamTypes(method.params);
     // Issue #123: non-default @sighash mode drives the OP_PUSH_TX binding flag
     // for any checkPreimage (auto-injected below, or a manual call) in this method.
@@ -905,6 +907,19 @@ class LoweringContext {
   propertyNames(): string[] {
     return this.contract.properties.map(p => p.name);
   }
+
+  /** F-0169: the contract's mutable (non-readonly) property names. */
+  mutablePropertyNames(): string[] {
+    return liftMutableProps(this.contract);
+  }
+
+  /**
+   * F-0169: this context lowers a method that is not public (a private
+   * helper that stays a `method_call`, or the constructor). Its parameters
+   * and the properties it reads hold whatever its caller passed or stored,
+   * so the lift trusts none of them (see liftSeedWritten).
+   */
+  liftUntrustedInputs = false;
 
   /** Check if name matches a private method on the contract. */
   isPrivateMethod(name: string): boolean {
@@ -1620,7 +1635,8 @@ function lowerIfStatement(
   // strips a declared block before matching (see `stripDeclaredResults`). The
   // enclosing chain is still recognised and still lifted, and the lift
   // discards the inner node (block and all), so the chain's bytes do not move.
-  const lifted = collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings);
+  const lifted = collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings, liftWrittenNames(ctx.bindings, ctx.mutablePropertyNames(),
+    liftSeedWritten(ctx.liftUntrustedInputs, ctx.mutablePropertyNames())));
   const willBeLifted = !ctx.nested && lifted !== null && lifted.length >= 2;
   const declaresResults =
     !branchHasOutputs &&
@@ -3186,6 +3202,7 @@ function collectUpdateBranches(
   ifCond: string,
   thenBindings: ANFBinding[],
   elseBindings: ANFBinding[],
+  written: Set<string>,
 ): UpdateBranch[] | null {
   const thenUpdate = extractBranchUpdate(thenBindings);
   if (!thenUpdate) return null;
@@ -3203,12 +3220,13 @@ function collectUpdateBranches(
   if (lastElse.value.kind === 'if') {
     const innerIf = lastElse.value;
     const condSetup = elseBindings.slice(0, -1);
-    if (!allBindingsSideEffectFree(condSetup)) return null;
+    if (!allBindingsSideEffectFree(condSetup) || !condSetupCannotAbort(condSetup, written)) return null;
 
     const innerBranches = collectUpdateBranches(
       innerIf.cond,
       stripDeclaredResults(innerIf.then, innerIf.results),
       stripDeclaredResults(innerIf.else, innerIf.results),
+      written,
     );
     if (!innerBranches) return null;
 
@@ -3298,6 +3316,111 @@ function allBindingsSideEffectFree(bindings: ANFBinding[]): boolean {
     return k === 'load_prop' || k === 'load_param' || k === 'load_const' ||
            k === 'bin_op' || k === 'unary_op';
   });
+}
+
+/**
+ * Binary operators that cannot fail when both operands are minimally encoded
+ * numbers (or, for `===` / `!==` with `result_type: "bytes"`, any byte
+ * strings: OP_EQUAL never fails), and whose result is again minimal:
+ * OP_ADD / OP_SUB / OP_MUL (the number size limit is out of reach of any
+ * practical spend), the comparisons, OP_BOOLAND / OP_BOOLOR. `+` on bytes is
+ * OP_CAT and is not admitted.
+ */
+const LIFT_SAFE_BIN_OPS = new Set(['+', '-', '*', '===', '!==', '<', '>', '<=', '>=', '&&', '||']);
+
+/** OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one. */
+const LIFT_SAFE_UNARY_OPS = new Set(['!', '-']);
+
+/**
+ * A name no identifier can take: in `written`, it marks EVERY parameter as
+ * rebound, so condSetupCannotAbort trusts no `load_param`.
+ */
+const LIFT_ALL_PARAMS = '*params';
+
+/**
+ * The `written` set a method's prefix starts from. A public method's
+ * parameters are the spender's own pushes and its properties come from the
+ * deserialized state, so nothing is seeded. A method that is not public (a
+ * private helper that stays a `method_call`, or the constructor) receives
+ * its parameters and the mutable property values from its caller, which may
+ * pass a non-minimal number (`this.pick(sel, ~d)`, or `this.b = ~d` before
+ * the call): every parameter and every mutable property counts as rebound.
+ * Readonly properties and literals stay trusted.
+ */
+function liftSeedWritten(untrusted: boolean, mutable: string[]): Set<string> {
+  return untrusted ? new Set([LIFT_ALL_PARAMS, ...mutable]) : new Set();
+}
+
+/** The contract's mutable (non-readonly) property names, for liftWrittenNames. */
+function liftMutableProps(contract: ContractNode): string[] {
+  return contract.properties.filter(p => !p.readonly).map(p => p.name);
+}
+
+/**
+ * Names a method prefix may have rebound: every binding that is not a
+ * compiler temp (locals, reassigned parameters, merge temps) and every
+ * property an `update_prop` writes, at any depth. A `load_param` or
+ * `load_prop` of such a name reads whatever was stored there, which need not
+ * be a minimal number (`d = ~d`, `this.b = ~d`). A `method_call` (a private
+ * helper that stays a call) can write any mutable property, so it counts as
+ * writing all of `mutable`.
+ */
+function liftWrittenNames(bindings: ANFBinding[], mutable: string[], into: Set<string> = new Set()): Set<string> {
+  for (const b of bindings) {
+    if (!/^t[0-9]+$/.test(b.name)) into.add(b.name);
+    const v = b.value;
+    if (v.kind === 'update_prop') into.add(v.name);
+    else if (v.kind === 'method_call') for (const m of mutable) into.add(m);
+    else if (v.kind === 'if') {
+      liftWrittenNames(v.then, mutable, into);
+      liftWrittenNames(v.else, mutable, into);
+    } else if (v.kind === 'loop') liftWrittenNames(v.body, mutable, into);
+  }
+  return into;
+}
+
+/**
+ * Whether an else-if's condition setup provably cannot abort the script
+ * (F-0169). The lift hoists that setup in front of the whole chain, so it runs
+ * on paths where an earlier condition held and the source never evaluates it:
+ * `if (d === 0n) {...} else if (100n / d > 5n) {...}` divided by zero for
+ * d = 0, and `const x = ~d; ... else if (x > 5n)` fed a non-minimal number to
+ * OP_GREATERTHAN. Fail-closed: every binding must be a literal, a read of a
+ * parameter or property that `written` shows was not rebound before the
+ * chain, or a LIFT_SAFE operator over operands bound earlier in this same
+ * setup. Anything else (`/`, `%`, shifts, bitwise ops, `~`, a `@ref` alias, a
+ * local, an outer temp, a call) keeps the chain un-lifted: it lowers as a
+ * nested `if` with declared results, which keeps the condition inside its arm.
+ */
+function condSetupCannotAbort(bindings: ANFBinding[], written: Set<string>): boolean {
+  const own = new Set<string>();
+  for (const b of bindings) {
+    const v = b.value;
+    let ok: boolean;
+    switch (v.kind) {
+      case 'load_const':
+        ok = !(typeof v.value === 'string' && v.value.startsWith('@ref:'));
+        break;
+      case 'load_param':
+        ok = !written.has(v.name) && !written.has(LIFT_ALL_PARAMS);
+        break;
+      case 'load_prop':
+        ok = !written.has(v.name);
+        break;
+      case 'bin_op':
+        ok = LIFT_SAFE_BIN_OPS.has(v.op) && !(v.op === '+' && v.result_type === 'bytes') &&
+             own.has(v.left) && own.has(v.right);
+        break;
+      case 'unary_op':
+        ok = LIFT_SAFE_UNARY_OPS.has(v.op) && own.has(v.operand);
+        break;
+      default:
+        ok = false;
+    }
+    if (!ok) return false;
+    own.add(b.name);
+  }
+  return true;
 }
 
 /**
@@ -3427,14 +3550,17 @@ function dropTerminalIfResults(bindings: ANFBinding[]): void {
  * Walk a method body and transform if-bindings whose branches all end
  * with update_prop into flat conditional assignments.
  */
-function liftBranchUpdateProps(bindings: ANFBinding[]): ANFBinding[] {
+function liftBranchUpdateProps(bindings: ANFBinding[], mutable: string[], untrusted: boolean): ANFBinding[] {
   let nextIdx = maxTempIndex(bindings) + 1;
   const fresh = () => `t${nextIdx++}`;
 
   const result: ANFBinding[] = [];
+  // F-0169: names rebound by the bindings before the current one.
+  const written = liftSeedWritten(untrusted, mutable);
 
   for (const binding of bindings) {
     if (binding.value.kind !== 'if') {
+      liftWrittenNames([binding], mutable, written);
       result.push(binding);
       continue;
     }
@@ -3450,7 +3576,10 @@ function liftBranchUpdateProps(bindings: ANFBinding[]): ANFBinding[] {
       ifVal.cond,
       stripDeclaredResults(ifVal.then, ifVal.results),
       stripDeclaredResults(ifVal.else, ifVal.results),
+      written,
     );
+    // Only now: the chain's own names are not part of its prefix.
+    liftWrittenNames([binding], mutable, written);
 
     if (!branches || branches.length < 2) {
       result.push(binding);

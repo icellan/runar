@@ -67,7 +67,7 @@ pub fn lower_to_anf(contract: &ContractNode) -> ANFProgram {
     // conditional assignments. This matches the TS reference compiler's
     // liftBranchUpdateProps transformation (04-anf-lower.ts line 50).
     for method in &mut methods {
-        method.body = lift_branch_update_props(method.body.clone());
+        method.body = lift_branch_update_props(method.body.clone(), &lift_mutable_props(contract), !method.is_public);
         if method.is_public {
             drop_terminal_if_results(&mut method.body);
         }
@@ -392,6 +392,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
 
     // Lower constructor (the TS reference includes the constructor in output)
     let mut ctor_ctx = LoweringContext::with_effects(contract, Some(side_effects.clone()));
+    ctor_ctx.lift_untrusted_inputs = true;
     for p in &contract.constructor.params {
         ctor_ctx.register_param_type(&p.name, &type_node_to_string(&p.param_type));
     }
@@ -407,6 +408,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
     // Lower each method (including private methods as separate entries)
     for method in &contract.methods {
         let mut method_ctx = LoweringContext::with_effects(contract, Some(side_effects.clone()));
+        method_ctx.lift_untrusted_inputs = method.visibility != Visibility::Public;
         // Issue #123: a non-default @sighash mode drives the OP_PUSH_TX binding
         // flag for any checkPreimage (auto-injected below, or a manual call) in
         // this method. Default ALL|FORKID leaves the flag `None` so the pinned
@@ -967,6 +969,11 @@ struct InlinedScopeState {
 }
 
 struct LoweringContext<'a> {
+    /// F-0169: this context lowers a method that is not public (a private
+    /// helper that stays a `method_call`, or the constructor). Its parameters
+    /// and the properties it reads hold whatever its caller passed or stored,
+    /// so the lift trusts none of them (see `lift_seed_written`).
+    lift_untrusted_inputs: bool,
     bindings: Vec<ANFBinding>,
     counter: usize,
     contract: &'a ContractNode,
@@ -1076,6 +1083,7 @@ impl<'a> LoweringContext<'a> {
 
     fn with_effects(contract: &'a ContractNode, side_effects: Option<SideEffectSummary>) -> Self {
         LoweringContext {
+            lift_untrusted_inputs: false,
             bindings: Vec::new(),
             counter: 0,
             contract,
@@ -2004,7 +2012,10 @@ fn lower_if_statement(
     // A chain's DEEPEST `if` is never at top level, so it now declares results
     // and carries a normalisation block — which is why `collect_update_branches`
     // strips a declared block before matching (`strip_declared_results`).
-    let lifted = collect_update_branches(&cond_ref, &then_ctx.bindings, &else_ctx.bindings);
+    let mutable = lift_mutable_props(ctx.contract);
+    let mut prefix_written = lift_seed_written(ctx.lift_untrusted_inputs, &mutable);
+    lift_written_names(&ctx.bindings, &mutable, &mut prefix_written);
+    let lifted = collect_update_branches(&cond_ref, &then_ctx.bindings, &else_ctx.bindings, &prefix_written);
     let will_be_lifted = !ctx.nested && lifted.as_ref().is_some_and(|b| b.len() >= 2);
     let declares_results = !branch_has_outputs
         && !will_be_lifted
@@ -3886,6 +3897,109 @@ fn all_bindings_side_effect_free(bindings: &[ANFBinding]) -> bool {
         .all(|b| is_temp_name(&b.name) && is_side_effect_free(&b.value))
 }
 
+/// Binary operators that cannot fail when both operands are minimally encoded
+/// numbers (or, for `===` / `!==` with `result_type: "bytes"`, any byte
+/// strings: OP_EQUAL never fails), and whose result is again minimal: OP_ADD /
+/// OP_SUB / OP_MUL (the number size limit is out of reach of any practical
+/// spend), the comparisons, OP_BOOLAND / OP_BOOLOR. `+` on bytes is OP_CAT and
+/// is not admitted.
+const LIFT_SAFE_BIN_OPS: [&str; 11] = ["+", "-", "*", "===", "!==", "<", ">", "<=", ">=", "&&", "||"];
+
+/// OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one.
+const LIFT_SAFE_UNARY_OPS: [&str; 2] = ["!", "-"];
+
+/// A name no identifier can take: in `written`, it marks EVERY parameter as
+/// rebound, so `cond_setup_cannot_abort` trusts no `load_param`.
+const LIFT_ALL_PARAMS: &str = "*params";
+
+/// The `written` set a method's prefix starts from. A public method's
+/// parameters are the spender's own pushes and its properties come from the
+/// deserialized state, so nothing is seeded. A method that is not public (a
+/// private helper that stays a `method_call`, or the constructor) receives its
+/// parameters and the mutable property values from its caller, which may pass
+/// a non-minimal number (`this.pick(sel, ~d)`, or `this.b = ~d` before the
+/// call): every parameter and every mutable property counts as rebound.
+/// Readonly properties and literals stay trusted.
+fn lift_seed_written(untrusted: bool, mutable: &[String]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if untrusted {
+        out.insert(LIFT_ALL_PARAMS.to_string());
+        out.extend(mutable.iter().cloned());
+    }
+    out
+}
+
+/// The contract's mutable (non-readonly) property names, for `lift_written_names`.
+fn lift_mutable_props(contract: &ContractNode) -> Vec<String> {
+    contract.properties.iter().filter(|p| !p.readonly).map(|p| p.name.clone()).collect()
+}
+
+/// Adds to `into` the names a method prefix may have rebound: every binding
+/// that is not a compiler temp (locals, reassigned parameters, merge temps)
+/// and every property an `update_prop` writes, at any depth. A `load_param` or
+/// `load_prop` of such a name reads whatever was stored there, which need not
+/// be a minimal number (`d = ~d`, `this.b = ~d`). A `method_call` (a private
+/// helper that stays a call) can write any mutable property, so it counts as
+/// writing all of `mutable`.
+fn lift_written_names(bindings: &[ANFBinding], mutable: &[String], into: &mut HashSet<String>) {
+    for b in bindings {
+        if !is_temp_name(&b.name) {
+            into.insert(b.name.clone());
+        }
+        match &b.value {
+            ANFValue::UpdateProp { name, .. } => {
+                into.insert(name.clone());
+            }
+            ANFValue::MethodCall { .. } => {
+                into.extend(mutable.iter().cloned());
+            }
+            ANFValue::If { then, else_branch, .. } => {
+                lift_written_names(then, mutable, into);
+                lift_written_names(else_branch, mutable, into);
+            }
+            ANFValue::Loop { body, .. } => lift_written_names(body, mutable, into),
+            _ => {}
+        }
+    }
+}
+
+/// Whether an else-if's condition setup provably cannot abort the script
+/// (F-0169). The lift hoists that setup in front of the whole chain, so it
+/// runs on paths where an earlier condition held and the source never
+/// evaluates it: `if (d == 0) {...} else if (100 / d > 5) {...}` divided by
+/// zero for d = 0, and `const x = ~d; ... else if (x > 5)` fed a non-minimal
+/// number to OP_GREATERTHAN. Fail-closed: every binding must be a literal, a
+/// read of a parameter or property that `written` shows was not rebound before
+/// the chain, or a LIFT_SAFE operator over operands bound earlier in this same
+/// setup. Anything else (`/`, `%`, shifts, bitwise ops, `~`, a `@ref` alias, a
+/// local, an outer temp, a call) keeps the chain un-lifted: it lowers as a
+/// nested `if` with declared results, which keeps the condition inside its arm.
+fn cond_setup_cannot_abort(bindings: &[ANFBinding], written: &HashSet<String>) -> bool {
+    let mut own: HashSet<&str> = HashSet::new();
+    for b in bindings {
+        let ok = match &b.value {
+            ANFValue::LoadConst { value } => !value.as_str().is_some_and(|s| s.starts_with("@ref:")),
+            ANFValue::LoadParam { name } => !written.contains(name) && !written.contains(LIFT_ALL_PARAMS),
+            ANFValue::LoadProp { name, .. } => !written.contains(name),
+            ANFValue::BinOp { op, left, right, result_type } => {
+                LIFT_SAFE_BIN_OPS.contains(&op.as_str())
+                    && !(op == "+" && result_type.as_deref() == Some("bytes"))
+                    && own.contains(left.as_str())
+                    && own.contains(right.as_str())
+            }
+            ANFValue::UnaryOp { op, operand, .. } => {
+                LIFT_SAFE_UNARY_OPS.contains(&op.as_str()) && own.contains(operand.as_str())
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+        own.insert(b.name.as_str());
+    }
+    true
+}
+
 /// Extract the update_prop target from a branch's bindings.
 /// Returns (prop_name, value_bindings_before_update, value_ref, update_loc) if
 /// the last binding is update_prop and all preceding bindings are
@@ -3952,6 +4066,7 @@ fn collect_update_branches(
     if_cond: &str,
     then_bindings: &[ANFBinding],
     else_bindings: &[ANFBinding],
+    written: &HashSet<String>,
 ) -> Option<Vec<UpdateBranch>> {
     let then_update = extract_branch_update(then_bindings)?;
 
@@ -3972,7 +4087,7 @@ fn collect_update_branches(
     let last_else = &else_bindings[else_bindings.len() - 1];
     if let ANFValue::If { cond, then, else_branch, results } = &last_else.value {
         let cond_setup = &else_bindings[..else_bindings.len() - 1];
-        if !all_bindings_side_effect_free(cond_setup) {
+        if !all_bindings_side_effect_free(cond_setup) || !cond_setup_cannot_abort(cond_setup, written) {
             return None;
         }
 
@@ -3981,6 +4096,7 @@ fn collect_update_branches(
             cond,
             strip_declared_results(then, &inner_results),
             strip_declared_results(else_branch, &inner_results),
+            written,
         )?;
 
         // Prepend condition setup to first inner branch
@@ -4143,7 +4259,7 @@ fn drop_terminal_if_results(bindings: &mut [ANFBinding]) {
 
 /// Transform if-bindings whose branches all end with update_prop into
 /// flat conditional assignments. Mirrors TS liftBranchUpdateProps.
-fn lift_branch_update_props(bindings: Vec<ANFBinding>) -> Vec<ANFBinding> {
+fn lift_branch_update_props(bindings: Vec<ANFBinding>, mutable: &[String], untrusted: bool) -> Vec<ANFBinding> {
     let mut next_idx = (max_temp_index(&bindings) + 1) as usize;
     let mut fresh = || -> String {
         let name = format!("t{}", next_idx);
@@ -4152,6 +4268,8 @@ fn lift_branch_update_props(bindings: Vec<ANFBinding>) -> Vec<ANFBinding> {
     };
 
     let mut result: Vec<ANFBinding> = Vec::new();
+    // F-0169: names rebound by the bindings before the current one.
+    let mut written: HashSet<String> = lift_seed_written(untrusted, mutable);
 
     for binding in &bindings {
         let if_val = match &binding.value {
@@ -4162,6 +4280,7 @@ fn lift_branch_update_props(bindings: Vec<ANFBinding>) -> Vec<ANFBinding> {
         };
 
         if if_val.is_none() {
+            lift_written_names(std::slice::from_ref(binding), mutable, &mut written);
             result.push(binding.clone());
             continue;
         }
@@ -4177,7 +4296,10 @@ fn lift_branch_update_props(bindings: Vec<ANFBinding>) -> Vec<ANFBinding> {
             cond,
             strip_declared_results(then_bindings, &own_results),
             strip_declared_results(else_bindings, &own_results),
+            &written,
         );
+        // Only now: the chain's own names are not part of its prefix.
+        lift_written_names(std::slice::from_ref(binding), mutable, &mut written);
 
         if branches.is_none() || branches.as_ref().map_or(true, |b| b.len() < 2) {
             result.push(binding.clone());
