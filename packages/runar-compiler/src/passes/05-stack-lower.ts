@@ -242,6 +242,8 @@ const UNARYOP_OPCODES: Record<string, string[]> = {
  */
 /** Monotonic birth stamps for `StackMap` slots, shared by every clone. */
 let nextSlotBirth = 0;
+/** Suffix for helper-scope slots retired at the helper's exit (see `retireBornSince`). */
+let retiredSlotCounter = 0;
 
 class StackMap {
   private slots: (string | null)[];
@@ -283,12 +285,6 @@ class StackMap {
     this.births.push(nextSlotBirth++);
   }
 
-  /**
-   * Record that `name` was just BOUND: its newest binding is the shallowest
-   * slot carrying it. Called by the binding driver after each ANF binding and
-   * by the post-ENDIF reconcile for each declared result — the only places a
-   * name gets a new value. Copies (PICK/OVER/DUP) and moves never do.
-   */
   /** The top slot is a COPY of the slot now at `sourceDepthFromTop`: same value, same stamp. */
   inheritTopBirthFrom(sourceDepthFromTop: number): void {
     this.births[this.births.length - 1] = this.births[this.births.length - 1 - sourceDepthFromTop]!;
@@ -303,6 +299,12 @@ class StackMap {
     this.latest = new Map(saved);
   }
 
+  /**
+   * Record that `name` was just BOUND: its newest binding is the shallowest
+   * slot carrying it. Called by the binding driver after each ANF binding and
+   * by the post-ENDIF reconcile for each declared result — the only places a
+   * name gets a new value. Copies (PICK/OVER/DUP) and moves never do.
+   */
   markBound(name: string): void {
     for (let i = this.slots.length - 1; i >= 0; i--) {
       if (this.slots[i] === name) {
@@ -359,6 +361,7 @@ class StackMap {
     const newest = this.latest.get(name);
     return newest !== undefined && birth < newest;
   }
+
 
   /** Peek at a depth without modifying. */
   peekAtDepth(depthFromTop: number): string | null {
@@ -419,6 +422,41 @@ class StackMap {
     }
     this.slots[index] = newName;
     this.births[index] = nextSlotBirth++;
+  }
+
+  /**
+   * Rename a slot but keep its stamp: the value is the same one, only parked
+   * under another name (helper parameter shadowing). `renameAtDepth` stamps
+   * fresh, which would make a parked caller slot look helper-born.
+   */
+  relabelAtDepth(depthFromTop: number, newName: string): void {
+    const index = this.slots.length - 1 - depthFromTop;
+    if (index < 0 || index >= this.slots.length) {
+      throw new Error(`Invalid stack depth for rename: ${depthFromTop}`);
+    }
+    this.slots[index] = newName;
+  }
+
+  /** The stamp the next new slot will get; slots stamped at or after it are newer. */
+  static birthMark(): number {
+    return nextSlotBirth;
+  }
+
+  /**
+   * Rename every slot stamped at or after `mark` (except the top slot when
+   * `keepTop` is set, and any slot `keep` accepts) to a unique name no source
+   * can spell. The value stays on the stack, and the cleanups that drop dead
+   * slots by name still see it, but no read of the old name can reach it.
+   */
+  retireBornSince(mark: number, keepTop: boolean, keep: (name: string) => boolean): void {
+    const top = this.slots.length - 1;
+    for (let i = 0; i <= top; i++) {
+      const name = this.slots[i];
+      if (name === null || name === undefined || this.births[i]! < mark) continue;
+      if (keepTop && i === top) continue;
+      if (keep(name)) continue;
+      this.slots[i] = `@retired:${retiredSlotCounter++}:${name}`;
+    }
   }
 
 }
@@ -1655,11 +1693,6 @@ class LoweringContext {
   }
 
   /**
-   * Bring a named value to the top of the stack.
-   * If `consume` is true, use ROLL (removes from original position).
-   * If `consume` is false, use PICK (copies, leaving original in place).
-   */
-  /**
    * #260/#279 guard bookkeeping: after a binding is lowered, its name's
    * newest value is the shallowest slot carrying it. An `if` or `loop` also
    * rebinds every name bound inside it — the arms ran on cloned stack maps,
@@ -1689,6 +1722,11 @@ class LoweringContext {
     }
   }
 
+  /**
+   * Bring a named value to the top of the stack.
+   * If `consume` is true, use ROLL (removes from original position).
+   * If `consume` is false, use PICK (copies, leaving original in place).
+   */
   bringToTop(name: string, consume: boolean): void {
     const depth = this.stackMap.findDepth(name);
     this.checkSupersededRead(name, depth);
@@ -2918,6 +2956,9 @@ class LoweringContext {
     // the existing entry to avoid duplicate names which break Set-based
     // branch reconciliation in lowerIf.
     const shadowed: { paramName: string; shadowedName: string; depth: number }[] = [];
+    // Every slot the helper creates from here on (its parameters, locals and
+    // temps) is stamped at or after this mark; see the scope exit below.
+    const helperScopeMark = StackMap.birthMark();
 
     // N-111: arity is checked HERE, for the same reason `lowerCheckMultiSig`
     // checks its own — "checking in the lowerer rather than the typechecker
@@ -2956,26 +2997,35 @@ class LoweringContext {
       );
     }
 
-    // Bind call arguments to private method params.
-    for (let i = 0; i < args.length; i++) {
-      if (i < method.params.length) {
-        const arg = args[i]!;
-        const paramName = method.params[i]!.name;
-        const consume = this.operandConsume(arg, args, bindingIndex, lastUses);
-        this.bringToTop(arg, consume);
-        this.stackMap.pop();
-
-        // If paramName already exists on the stack, temporarily rename
-        // the existing entry to prevent duplicate-name issues.
-        if (this.stackMap.has(paramName)) {
-          const existingDepth = this.stackMap.findDepth(paramName);
-          const shadowedName = `__shadowed_${bindingIndex}_${paramName}`;
-          this.stackMap.renameAtDepth(existingDepth, shadowedName);
-          shadowed.push({ paramName, shadowedName, depth: existingDepth });
-        }
-
-        this.stackMap.push(paramName);
+    // Bind call arguments to private method params, in two phases. First
+    // every argument is brought to the top as an unnamed slot; only then are
+    // the slots named after the parameters. Naming parameter i before
+    // argument i+1 was resolved let a later argument that spells an earlier
+    // parameter's name (`this.h(1n, v1)` into `h(v1, v0)`) resolve to that
+    // parameter instead of the caller's local: `h` received the wrong value.
+    // The emitted ops are the same either way; only the names differ.
+    const bound = Math.min(args.length, method.params.length);
+    for (let i = 0; i < bound; i++) {
+      const arg = args[i]!;
+      const consume = this.operandConsume(arg, args, bindingIndex, lastUses);
+      this.bringToTop(arg, consume);
+      this.stackMap.pop();
+      this.stackMap.push(null);
+    }
+    for (let i = 0; i < bound; i++) {
+      const paramName = method.params[i]!.name;
+      // If paramName already exists on the stack, temporarily rename
+      // the existing entry to prevent duplicate-name issues.
+      if (this.stackMap.has(paramName)) {
+        const existingDepth = this.stackMap.findDepth(paramName);
+        const shadowedName = `__shadowed_${bindingIndex}_${paramName}`;
+        this.stackMap.relabelAtDepth(existingDepth, shadowedName);
+        shadowed.push({ paramName, shadowedName, depth: existingDepth });
       }
+      // A fresh stamp: the parameter is a new binding in the helper's scope,
+      // so the scope exit below can tell a leftover parameter slot from a
+      // caller slot even when the argument moved in had the same name.
+      this.stackMap.renameAtDepth(bound - 1 - i, paramName);
     }
 
     // A caller-scope slot the helper reads and the caller reads again after
@@ -2996,11 +3046,30 @@ class LoweringContext {
     this.stackMap.restoreLatest(callerBindings);
     this.outerProtectedRefs = prevProtected;
 
+    // Close the helper's scope. A helper value left on the stack when the
+    // body ends (a parameter or local the helper never consumed, such as
+    // the dead first binding of `let x = a; x = x + 1n;`) still carried its
+    // helper-scope name. If the caller has a local of the same name, the
+    // caller's next read found that shallower helper slot instead of its own:
+    // the script accepted a wrong value or could not be spent. Such slots are
+    // now renamed out of reach (`@retired:*`). Kept by name: the return value (the top slot, renamed to
+    // the call's binding below), caller slots parked under `__shadowed_*`
+    // while a parameter of the same name was live, and mutable contract properties
+    // the helper updated, which the caller reads by name.
+    const lastName = method.body.length > 0 ? method.body[method.body.length - 1]!.name : null;
+    const returnsOnTop = lastName !== null && this.stackMap.depth > 0
+      && this.stackMap.peekAtDepth(0) === lastName;
+    this.stackMap.retireBornSince(
+      helperScopeMark,
+      returnsOnTop,
+      (name) => name.startsWith('__shadowed_') || this._properties.some((p) => !p.readonly && p.name === name),
+    );
+
     // Restore shadowed names so the caller's scope sees its original entries.
     for (const { paramName, shadowedName } of shadowed) {
       if (this.stackMap.has(shadowedName)) {
         const depth = this.stackMap.findDepth(shadowedName);
-        this.stackMap.renameAtDepth(depth, paramName);
+        this.stackMap.relabelAtDepth(depth, paramName);
       }
     }
 

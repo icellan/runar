@@ -143,6 +143,8 @@ const LOOPS: Record<string, string> = {
     v1 = p;`,
   // Review r4 P0: a declared-results `if` inside a loop; both arms rebind the
   // result at top level, yet each arm's normalisation block reads it first.
+  // Correct on main: this pins a regression an earlier round of THIS fix
+  // introduced, not a main bug.
   declaredInLoop: `let v0: bigint = 6n; let v1: bigint = 0n; let v2: bigint = 0n;
     v1 = 5n;
     for (let i = 0n; i < 2n; i++) {
@@ -162,6 +164,10 @@ const LOOPS: Record<string, string> = {
   twoDead: `let v0: bigint = n * 2n; let v1: bigint = n + 1n; let v2: bigint = 0n;
     v0 = n * 3n; v0 = n + 5n;
     if (v1 > 3n) { v0 = v0 + 1n; v1 = v1 + v0; } else { v1 = v1 + 2n; }`,
+  // Review r5: a self-assignment in a loop body is the same value, not a new
+  // one. Correct on main; must not be refused by the superseded-read guard.
+  selfAssign: `let v0: bigint = n + 6n; let v1: bigint = 0n; let v2: bigint = 0n;
+    for (let i = 0n; i < 2n; i++) { v0 = v0; const w: bigint = v0 + i; v1 = v1 + w; }`,
   param: `let v0: bigint = n * 2n; let v1: bigint = 1n; let v2: bigint = 0n;
     v0 = n + 1n;
     if (n > 4n) { n = n + 10n; v0 = v0 + n; } else { v1 = n; }
@@ -251,7 +257,8 @@ describe('#260: a branch-merged local over an older same-named slot', () => {
 
 /**
  * A reassigned METHOD PARAMETER carried through a loop (review r3/r4 asked for
- * a real parameter, not a local named `p`): K1-param and B1.
+ * a real parameter, not a local named `p`): K1-param and B1. `k1Param` fails
+ * on main. `b1` is correct on main and guards against this fix breaking it.
  */
 describe('#279: a reassigned method parameter through a loop', () => {
   const PARAM: Record<string, { body: string; ev: (n: bigint, p: bigint) => bigint }> = {
@@ -319,6 +326,126 @@ class G extends SmartContract {
       for (const disableConstantFolding of [true, false]) {
         expect(() => ScriptExecutionContract.fromSource(source, { k: 1n }, 'G.runar.ts', { disableConstantFolding }))
           .toThrow(/older binding of the same name/);
+      }
+    });
+  }
+});
+
+/**
+ * Review r5 P1-1 (pre-existing on main): an inlined private helper whose local
+ * or parameter shares a name with a caller local. The helper's dead older
+ * binding stayed on the stack under that name after the call returned, so the
+ * caller's next read resolved to it — accepting a wrong value, or (H5) making
+ * the script unspendable for every valid input.
+ */
+describe('#260 family: a helper local named like a caller local does not leak past the call', () => {
+  const F1 = {
+    helper: `private f(a: bigint): bigint { let x: bigint = a; x = x + 1n; return x * 2n; }`,
+    js: (a: bigint): bigint => { let x = a; x = x + 1n; return x * 2n; },
+  };
+  const F2 = {
+    helper: `private f(x: bigint): bigint { x = x + 1n; if (x > 5n) { x = x * 2n; } return x; }`,
+    js: (x: bigint): bigint => { x = x + 1n; if (x > 5n) { x = x * 2n; } return x; },
+  };
+  const F4 = {
+    helper: `private f(a: bigint): bigint { let x: bigint = a; for (let j = 0n; j < 2n; j++) { if (a > 3n) { x = x + j; } } return x; }`,
+    js: (a: bigint): bigint => { let x = a; for (let j = 0n; j < 2n; j++) { if (a > 3n) { x = x + j; } } return x; },
+  };
+  const FA = {
+    helper: `private f(a: bigint): bigint { a = a + 1n; if (a > 5n) { a = a * 2n; } return a; }`,
+    js: (a: bigint): bigint => { a = a + 1n; if (a > 5n) { a = a * 2n; } return a; },
+  };
+  type Fn = (a: bigint) => bigint;
+  const CASES: Record<string, { helper: string; body: string; out: string; ev: (n: bigint, p: bigint, f: Fn) => bigint; f: Fn }> = {
+    localCollide: {
+      ...F1, f: F1.js, out: 'x',
+      body: `let x: bigint = p + 3n; const r: bigint = this.f(n); x = x + r;`,
+      ev: (n, p, f) => p + 3n + f(n),
+    },
+    paramShadow: {
+      ...FA, f: FA.js, out: 'a',
+      body: `let a: bigint = p; a = a + 1n; const r: bigint = this.f(n); a = a + r;`,
+      ev: (n, p, f) => p + 1n + f(n),
+    },
+    inLoop: {
+      ...F1, f: F1.js, out: 'x',
+      body: `let x: bigint = p + 3n; for (let i = 0n; i < 2n; i++) { const r: bigint = this.f(n + i); x = x + r; }`,
+      ev: (n, p, f) => p + 3n + f(n) + f(n + 1n),
+    },
+    inArm: {
+      ...F1, f: F1.js, out: 'x',
+      body: `let x: bigint = p + 3n; if (n > 2n) { const r: bigint = this.f(n); x = x + r; }`,
+      ev: (n, p, f) => p + 3n + (n > 2n ? f(n) : 0n),
+    },
+    readAfterIf: {
+      ...F1, f: F1.js, out: 'q',
+      body: `let x: bigint = p + 3n; let q: bigint = 0n; if (n > 2n) { q = this.f(n); } q = q + x;`,
+      ev: (n, p, f) => (n > 2n ? f(n) : 0n) + p + 3n,
+    },
+    helperParamNamedLikeLocal: {
+      ...F2, f: F2.js, out: 'x',
+      body: `let x: bigint = p; const r: bigint = this.f(n); x = x + r;`,
+      ev: (n, p, f) => p + f(n),
+    },
+    // Nested helpers: g's inner call parks and restores the caller's `a`
+    // while f's parameter `a` is live. Unspendable on main; the scope exit
+    // must not mistake the parked caller slot for one of g's own.
+    nestedHelpers: {
+      helper: `private f(a: bigint): bigint { a = a + 1n; return a * 3n; }
+  private g(b: bigint): bigint { const c: bigint = this.f(b); return c + 1n; }`,
+      f: (b) => (b + 1n) * 3n + 1n, out: 'a',
+      body: `let a: bigint = p + 2n; const r: bigint = this.g(n); a = a + r;`,
+      ev: (n, p, f) => p + 2n + f(n),
+    },
+    // An argument passed to a parameter of the same name, rebound inside.
+    sameNameArg: {
+      helper: `private f(x: bigint): bigint { x = x + 1n; return x * 2n; }`,
+      f: (x) => (x + 1n) * 2n, out: 'x',
+      body: `let x: bigint = p + n; const r: bigint = this.f(x); x = x + r;`,
+      ev: (n, p, f) => p + n + f(p + n),
+    },
+    // A later argument spelling an EARLIER parameter's name: binding the
+    // parameters one at a time made `v1` (2nd argument) resolve to the helper's
+    // own parameter `v1` (= 1n). Accept-wrong on main.
+    argSpellsEarlierParam: {
+      helper: `private f(v1: bigint, v0: bigint): bigint { for (let k = 0n; k < 2n; k++) { if (v0 > k) { v1 = v1 + k; } } return v1; }`,
+      f: (v0) => { let v1 = 1n; for (let k = 0n; k < 2n; k++) { if (v0 > k) { v1 = v1 + k; } } return v1; }, out: 'v0',
+      body: `let v0: bigint = 1n; let v1: bigint = p + 1n; v1 = this.f(1n, v1); v0 = v1 + n;`,
+      ev: (n, p, f) => f(p + 1n) + n,
+    },
+    helperLoop: {
+      ...F4, f: F4.js, out: 'x',
+      body: `let x: bigint = p; x = x + 1n; const r: bigint = this.f(n); x = x + r;`,
+      ev: (n, p, f) => p + 1n + f(n),
+    },
+  };
+  for (const [shape, { helper, body, out, ev, f }] of Object.entries(CASES)) {
+    it(`${shape}: the compiled script agrees with the source`, () => {
+      const source = `import { SmartContract, assert } from 'runar-lang';
+
+class H extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  ${helper}
+  public v(n: bigint, p: bigint, e: bigint) {
+    ${body}
+    assert(${out} === e);
+  }
+}
+`;
+      const tc = TestContract.fromSource(source, { k: 1n }, 'H.runar.ts');
+      for (const disableConstantFolding of [true, false]) {
+        const sc = ScriptExecutionContract.fromSource(source, { k: 1n }, 'H.runar.ts', { disableConstantFolding });
+        for (const [n, p] of [[0n, 3n], [3n, 1n], [4n, 8n], [7n, 1n], [200n, 6n]] as const) {
+          const e = ev(n, p, f);
+          const tag = `${shape} n=${n} p=${p} fold=${!disableConstantFolding}`;
+          expect(tc.call('v', { n, p, e }).success, `${tag} source`).toBe(true);
+          expect(sc.execute('v', [n, p, e]).success, `${tag} correct`).toBe(true);
+          for (const w of [e + 1n, e - 1n, 2n]) {
+            if (w === e) continue;
+            expect(sc.execute('v', [n, p, w]).success, `${tag} wrong ${w}`).toBe(false);
+          }
+        }
       }
     });
   }
