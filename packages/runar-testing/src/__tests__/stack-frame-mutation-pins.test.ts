@@ -31,6 +31,8 @@
  * either folding mode. W2 now has a new source witness; the empty-else
  * condition is pinned by the hand-built-IR test at the end of this file (W5).
  *   05-stack-lower.ts:2538 `d - nDeclared`    -> `d + nDeclared` (#149 sinkBelow)
+ *     #260/#280 removed `sinkBelow`; W4 now pins the in-place restore that
+ *     replaced it (`if (d === 0) continue;` -> `if (d <= 1) continue;`).
  *
  * Each witness below was delta-reduced from the generated program that first
  * distinguished the mutant, and each kills EXACTLY the mutants named on it and
@@ -206,9 +208,16 @@ export class EmptyElseGuard extends SmartContract {
 //
 // Needs an arm that writes a PROPERTY beside a merged local, so the declared
 // result list has something for the adopted block to cross.
+//
+// #260/#280 (2026-12): `sinkBelow` is gone. The post-ENDIF reconcile now
+// restores the parent's pre-`if` layout with each result in place of its
+// stale slot, so W4 pins that restore instead. Its rolls are what puts the
+// result block back under the crossed slots here; the mutant
+// `if (d === 0) continue;` -> `if (d <= 1) continue;` skips the depth-1 rolls
+// and leaves the layout rotated. Measured: both digests move under it.
 const W4: Pin = {
   fileName: 'SinkDistance.runar.ts',
-  kills: '2538 (#149 sinkBelow distance)',
+  kills: 'in-place restore roll depth (#149 / #260)',
   source: `import { StatefulSmartContract, abs } from 'runar-lang';
 
 export class SinkDistance extends StatefulSmartContract {
@@ -246,8 +255,8 @@ export class SinkDistance extends StatefulSmartContract {
   // no `_changePKH` / `_changeAmount` (no change segment, no entry width gate).
   // Re-measured against the same mutant: it no longer compiles at all
   // ("Invalid stack depth: 6", both modes), so it is still killed.
-  foldOff: '746b3ee4921a52f46e04ebb44ba76331a02cc696af276cbe674ddd6297932c5c',
-  foldOn: 'a112e345410e4540877d73e418ff7784054a0f162349b050828b2489db9cc118',
+  foldOff: '20bf945a8777cf70e14e45689c08df85c357d02781ce9807d7f6a3d66964115c',
+  foldOn: '0cd2d48b18a758e2ed1899b0abc85e3591f4305f33c5c9df54a8a2f7687282df',
 };
 
 const PINS: Pin[] = [W1, W2, W3, W4];
@@ -275,10 +284,12 @@ describe('stack-frame byte pins (mutation survivors the golden corpus misses)', 
         // entry width gate on the injected `_changePKH`; digests re-stamped, gate-only delta).
         // D25: -84 hex chars fold-OFF (1476 -> 1392), -84 fold-ON (1474 -> 1390):
         // SIGHASH_SINGLE drops the change segment and its `_changePKH` gate.
-        expect(off.length, `${p.fileName} fold-OFF script length moved`).toBe(1392);
+        // #260/#280: +4 hex chars in both modes (1392 -> 1396, 1390 -> 1394): the
+        // in-place restore replaces the #149 sink's rotation.
+        expect(off.length, `${p.fileName} fold-OFF script length moved`).toBe(1396);
         // N-138 (2026-10-30): fold-ON no longer carries the dead operand pushes
         // the folder orphaned (-22 hex chars); fold-OFF is unchanged.
-        expect(on.length, `${p.fileName} fold-ON script length moved`).toBe(1390);
+        expect(on.length, `${p.fileName} fold-ON script length moved`).toBe(1394);
         expect(sha256(off), `${p.fileName} fold-OFF bytes moved`).toBe(p.foldOff);
         expect(sha256(on), `${p.fileName} fold-ON bytes moved`).toBe(p.foldOn);
       } else {

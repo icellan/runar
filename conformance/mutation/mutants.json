@@ -341,10 +341,10 @@
       ]
     },
     {
-      "id": "stacklower-sinkbelow-wrong-distance",
+      "id": "stacklower-inplace-restore-skips-swaps",
       "file": "packages/runar-compiler/src/passes/05-stack-lower.ts",
-      "find": "if (d - nDeclared > sinkBelow) sinkBelow = d - nDeclared;",
-      "replace": "if (d - nDeclared > sinkBelow) sinkBelow = d + nDeclared;",
+      "find": "if (d === 0) continue;",
+      "replace": "if (d <= 1) continue;",
       "class": "branch-merge regression",
       "stage": "stack-lower",
       "expectCaughtBy": [
