@@ -1731,11 +1731,40 @@ function collectBranchMergedLocals(
   elseCtx: LoweringContext,
   ctx: LoweringContext,
 ): string[] {
+  // N-360: a reassigned parameter merges like a local (by its slot name).
+  const isOuterLocal = (name: string): boolean => ctx.isLocal(name) || ctx.isParamSlot(name);
+  // #280/#281: a local rebound only INSIDE a nested `if` arm or loop body is
+  // rebound by this arm just the same, so it is merged too — positioned at the
+  // top-level arm binding that contains the rebind. Scanning only the arm's
+  // direct bindings left the outer `if` without that result, and its
+  // reconcile then kept a dead copy of the local. Same recursion as
+  // `collectUpdatedProps` uses for properties.
+  const nestedRebinds = (bindings: ANFBinding[], out: Set<string>): void => {
+    for (const b of bindings) {
+      if (isOuterLocal(b.name)) out.add(b.name);
+      if (b.value.kind === 'if') {
+        nestedRebinds(b.value.then, out);
+        nestedRebinds(b.value.else, out);
+      } else if (b.value.kind === 'loop') {
+        nestedRebinds(b.value.body, out);
+      }
+    }
+  };
   const lastRebindOrder = (branch: LoweringContext): string[] => {
     const seen = new Map<string, number>();
     branch.bindings.forEach((b, i) => {
-      // N-360: a reassigned parameter merges like a local (by its slot name).
-      if (ctx.isLocal(b.name) || ctx.isParamSlot(b.name)) seen.set(b.name, i);
+      if (isOuterLocal(b.name)) seen.set(b.name, i);
+      if (b.value.kind === 'if' || b.value.kind === 'loop') {
+        const inner = new Set<string>();
+        nestedRebinds(b.value.kind === 'if' ? [...b.value.then, ...b.value.else] : b.value.body, inner);
+        // Re-insert so names tied at position `i` keep the depth-first order
+        // `inner` found them in (then-arm before else-arm), not the order they
+        // were first seen at an earlier position.
+        for (const name of inner) {
+          seen.delete(name);
+          seen.set(name, i);
+        }
+      }
     });
     return [...seen.entries()].sort((a, b) => a[1] - b[1]).map(([name]) => name);
   };

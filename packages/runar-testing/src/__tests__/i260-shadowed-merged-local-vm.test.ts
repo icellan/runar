@@ -83,6 +83,57 @@ function decimal(n: bigint): string {
   return Buffer.from(n.toString()).toString('hex');
 }
 
+/**
+ * #280 / #281, and the regression the first #260 fix exposed: an outer `if`
+ * must declare a local that an arm rebinds only INSIDE a nested `if` or loop.
+ * Before, it saw only the arm's direct bindings, so the outer reconcile kept a
+ * dead copy of the local; the old #149 sink happened to mask that for `p1`.
+ */
+const NESTED: Record<string, string> = {
+  p1: `let v0: bigint = 4n; let v1: bigint = 1n;
+    if (n > 7n) {
+      if (n > 8n) { v0 = 1n; v0 = 2n; }
+      if (n > 9n) { } else { v1 = 1n; v0 = 1n; }
+    } else { v1 = 5n; }`,
+  i280: `let v0: bigint = 3n; let v1: bigint = 4n;
+    if (v0 > 4n) { } else { for (let i = 0n; i < 1n; i++) { v0 = 2n; } }`,
+  i281: `let v0: bigint = 3n; let v1: bigint = 4n;
+    if (n > 0n) { } else { if (v1 > 1n) { v0 = 1n; v0 = v0 + v1; } }`,
+  // Else-less mirrors: compiled correctly before, must stay so.
+  m280: `let v0: bigint = 3n; let v1: bigint = 4n;
+    if (n > 0n) { for (let i = 0n; i < 1n; i++) { v0 = 2n; } }`,
+  m281: `let v0: bigint = 3n; let v1: bigint = 4n;
+    if (n > 0n) { if (v1 > 1n) { v0 = 1n; v0 = v0 + v1; } }`,
+};
+
+describe('#280/#281: an outer if declares locals rebound in nested arms and loops', () => {
+  for (const [shape, body] of Object.entries(NESTED)) {
+    it(`${shape}: the compiled script agrees with the source`, () => {
+      const source = `import { SmartContract, assert } from 'runar-lang';
+
+class N extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint) {
+    ${body}
+    assert(v0 === e0); assert(v1 === e1);
+  }
+}
+`;
+      const evaluate = new Function('n', `${body.replace(/: bigint/g, '')}; return [v0, v1];`) as
+        (n: bigint) => [bigint, bigint];
+      const tc = TestContract.fromSource(source, { k: 1n }, 'N.runar.ts');
+      const sc = ScriptExecutionContract.fromSource(source, { k: 1n }, 'N.runar.ts');
+      for (const n of [0n, 1n, 7n, 8n, 9n, 10n, 11n]) {
+        const [e0, e1] = evaluate(n);
+        expect(tc.call('v', { n, e0, e1 }).success, `${shape} n=${n} source`).toBe(true);
+        expect(sc.execute('v', [n, e0, e1]).success, `${shape} n=${n} script`).toBe(true);
+        expect(sc.execute('v', [n, e0 + 1n, e1]).success, `${shape} n=${n} wrong e0`).toBe(false);
+      }
+    });
+  }
+});
+
 describe('#260: a branch-merged local over an older same-named slot', () => {
   for (const [shape, body] of Object.entries(SHAPES)) {
     it(`${shape}: the compiled script agrees with the source`, () => {
