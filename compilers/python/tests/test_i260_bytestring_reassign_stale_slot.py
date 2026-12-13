@@ -139,3 +139,92 @@ _NESTED_CASES = [
 )
 def test_i260_nested_rebind_merged_matches_ts_script(label, source, file_name, disable, want):
     test_i260_shadowed_merged_local_matches_ts_script(label, source, file_name, disable, want)
+
+
+# #279: a local the loop body rebinds BEFORE reading it, and that the
+# enclosing scope reads AFTER the loop, must survive the final iteration (its
+# final value is live past the loop). And (#280 follow-up) an output arm's
+# "merges N local variables" refusal counts only the arm's DIRECT rebinds, so
+# S3_nestedIf -- whose output arm rebinds ``a`` and ``b`` only inside a nested
+# ``if`` -- compiles. Hexes are the fixed TS compiler's output.
+
+I279_I279 = """import { SmartContract, assert } from 'runar-lang';
+
+class I279_i279 extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint, e2: bigint) {
+    let v0: bigint = 0n; let v1: bigint = 4n; let v2: bigint = 0n;
+    for (let i = 0n; i < 1n; i++) { v0 = 1n; v1 = v0 + v1; }
+    assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+  }
+}"""
+
+I279_R2A = """import { SmartContract, assert } from 'runar-lang';
+
+class I279_r2a extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint, e2: bigint) {
+    let v0: bigint = 1n; let v1: bigint = 2n; let v2: bigint = 3n;
+    for (let i = 0n; i < 1n; i++) {
+      v2 = 4n; if (n > 8n) { v1 = 5n; } else { v2 = v2 + 3n; } v0 = v2 + v1; v1 = v2 - v0;
+    }
+    v0 = v1 + 1n;
+    assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+  }
+}"""
+
+I279_R2B = """import { SmartContract, assert } from 'runar-lang';
+
+class I279_r2b extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint, e2: bigint) {
+    let v0: bigint = 1n; let v1: bigint = 2n; let v2: bigint = 3n;
+    if (n > 0n) { for (let i = 0n; i < 1n; i++) { for (let j = 0n; j < 1n; j++) { v0 = 2n; } v1 = v0; } }
+    assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+  }
+}"""
+
+S3_NESTED_IF = """import { StatefulSmartContract, assert } from 'runar-lang';
+
+class S3_nestedIf extends StatefulSmartContract {
+  count: bigint;
+  tot: bigint;
+  constructor(count: bigint, tot: bigint) { super(count, tot); this.count = count; this.tot = tot; }
+  public step(n: bigint) {
+    let a: bigint = n;
+    let b: bigint = 1n;
+    if (n > 3n) { if (n > 5n) { a = a + 1n; b = b + 1n; } this.addOutput(60000n, a, b); }
+    else { this.addOutput(60000n, n, b); }
+  }
+}"""
+
+_I279_CASES = [
+    ("i279/fold-on", I279_I279, "I279_i279.runar.ts", False,
+     "005400005176547a937b75567a7b7c9d547a9d7b9c7777"),
+    ("i279/fold-off", I279_I279, "I279_i279.runar.ts", True,
+     "005400005176547a937b75567a7b7c9d547a9d7b9c7777"),
+    ("r2a/fold-on", I279_R2A, "I279_r2a.runar.ts", False,
+     "5152530054587a58a063557652797b7567575479787b75687b75547a757c537a537a537a76547a936e94537a7551787c93587a9d567a9d547a7b7c9c777777"),
+    ("r2a/fold-off", I279_R2A, "I279_r2a.runar.ts", True,
+     "5152530054587a58a063557652797b756753787c935479787b75687b75547a757c537a537a537a76547a936e94537a7551787c93587a9d567a9d547a7b7c9c777777"),
+    ("r2b/fold-on", I279_R2B, "I279_r2b.runar.ts", False,
+     "515253567a00a06300005277767b756e7b757b75675279527968537a75537a757b557a537a7c9d537a7b7c9d7c9c"),
+    ("r2b/fold-off", I279_R2B, "I279_r2b.runar.ts", True,
+     "515253567a00a06300005277767b756e7b757b75675279527968537a75537a757b557a537a7c9d537a7b7c9d7c9c"),
+    ("nestedIf/fold-on", S3_NESTED_IF, "S3_nestedIf.runar.ts", False,
+     "61ab52798201149d757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686856798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101419d7601687f7782012c947f758258947f758260947f77587f7c817c81557951577953a063577a55a0635152797c93526e7b757b75676e687b757b750360ea005879016a7e537a58807e7b58807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e670360ea00587a5979016a7e7c58807e7b58807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e7768557a557a00787c9c9163041976a9147b7e0288ac7e7c58807c7e67007b7577687eaa537a820128947f7701207f7587777777"),
+    ("nestedIf/fold-off", S3_NESTED_IF, "S3_nestedIf.runar.ts", True,
+     "61ab52798201149d757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686856798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101419d7601687f7782012c947f758258947f758260947f77587f7c817c81557951577953a063577a55a0635152797c935152797c936e7b757b75676e687b757b750360ea005879016a7e537a58807e7b58807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e670360ea00587a5979016a7e7c58807e7b58807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e7768557a557a00787c9c9163041976a9147b7e0288ac7e7c58807c7e67007b7577687eaa537a820128947f7701207f7587777777"),
+]
+
+
+@pytest.mark.parametrize(
+    "label,source,file_name,disable,want",
+    _I279_CASES,
+    ids=[c[0] for c in _I279_CASES],
+)
+def test_i279_loop_final_value_read_after_loop_matches_ts_script(label, source, file_name, disable, want):
+    test_i260_shadowed_merged_local_matches_ts_script(label, source, file_name, disable, want)

@@ -1885,7 +1885,7 @@ fn lower_if_statement(
     //
     // Fix: give both arms the SAME result set in the SAME order by appending
     // an explicit rebind of every merged local to each arm.
-    let merged_locals = collect_branch_merged_locals(&then_ctx, &else_ctx, ctx);
+    let merged_locals = collect_branch_merged_locals(&then_ctx, &else_ctx, ctx, true);
 
     if branch_has_outputs {
         if let Some(reason) = branch_output_rejection_reason(
@@ -1894,6 +1894,7 @@ fn lower_if_statement(
             &then_output_bytes,
             &else_output_bytes,
             &merged_locals,
+            &collect_branch_merged_locals(&then_ctx, &else_ctx, ctx, false),
             reads_after,
         ) {
             panic!(
@@ -2056,10 +2057,15 @@ fn lower_if_statement(
 /// the local-name set by value, so a local declared inside a branch never
 /// reaches the parent's set and is correctly excluded (it is not live after
 /// the if).
+///
+/// `include_nested = false` skips the nested `if`/loop collection entirely
+/// (the pre-#280 direct-rebinds-only list), which
+/// `branch_output_rejection_reason`'s clause 1 counts.
 fn collect_branch_merged_locals(
     then_ctx: &LoweringContext,
     else_ctx: &LoweringContext,
     ctx: &LoweringContext,
+    include_nested: bool,
 ) -> Vec<String> {
     // N-360: a reassigned parameter merges like a local (by its slot name).
     let is_outer_local = |name: &str| -> bool { ctx.is_local(name) || ctx.is_param_slot(name) };
@@ -2106,11 +2112,13 @@ fn collect_branch_merged_locals(
             match &b.value {
                 ANFValue::If {
                     then, else_branch, ..
-                } => {
+                } if include_nested => {
                     nested_rebinds(then, &is_outer_local, &mut inner);
                     nested_rebinds(else_branch, &is_outer_local, &mut inner);
                 }
-                ANFValue::Loop { body, .. } => nested_rebinds(body, &is_outer_local, &mut inner),
+                ANFValue::Loop { body, .. } if include_nested => {
+                    nested_rebinds(body, &is_outer_local, &mut inner)
+                }
                 _ => {}
             }
             // Re-insert so names tied at position `i` keep the depth-first order
@@ -2250,15 +2258,20 @@ fn branch_output_rejection_reason(
     then_output_bytes: &str,
     else_output_bytes: &str,
     merged_locals: &[String],
+    direct_merged_locals: &[String],
     reads_after: &HashSet<String>,
 ) -> Option<String> {
     // 1. Two or more merged locals: normalising them would need a multi-result
     //    `if` node, and the arms' single value is already the output concat.
-    if merged_locals.len() >= 2 {
+    //    Counts the arms' DIRECT rebinds only (#280 follow-up): a local rebound
+    //    only inside a nested `if` or loop of an output arm is not normalised
+    //    here, so it is harmless while dead after the `if`, and clause 4 below
+    //    still refuses it when it is read after the `if`.
+    if direct_merged_locals.len() >= 2 {
         return Some(format!(
             "merges {} local variables ({})",
-            merged_locals.len(),
-            merged_locals.join(", ")
+            direct_merged_locals.len(),
+            direct_merged_locals.join(", ")
         ));
     }
 

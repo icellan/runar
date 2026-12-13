@@ -1334,6 +1334,10 @@ struct LoopTask<'a> {
     loop_binding_index: Option<usize>,
     enclosing_last_uses: Option<HashMap<String, usize>>,
     outer_refs: HashSet<String>,
+    /// #279: body-bound names (not the iteration variable) whose final value
+    /// in an iteration is read after their last binding — see
+    /// `lower_loop_task`.
+    read_after_last_bind: HashSet<String>,
     outer_arrays: HashMap<String, Vec<String>>,
     prev_local_bindings: Option<HashSet<String>>,
     /// Current iteration, and body index within it (`None`: not begun).
@@ -1383,6 +1387,24 @@ impl<'a> LoopTask<'a> {
                     };
                     if !is_final_iteration || used_after_loop {
                         last_uses.insert(ref_name.clone(), self.body.len());
+                    }
+                }
+                // #279: a local the body REBINDS before reading it is neither an
+                // outer ref nor loop-carried, so nothing above protects it — yet
+                // when the enclosing scope reads it AFTER the loop, the final
+                // iteration's last body read consumed the rebound value and the
+                // post-loop read resolved to the stale pre-loop slot. Its final
+                // value is live past the loop exactly like a `used_after_loop`
+                // outer ref, so the final iteration copies instead of consuming
+                // it. Only a read AFTER the name's last binding consumes that
+                // final value. Mirrors 05-stack-lower.ts `lowerLoopTask`.
+                if is_final_iteration {
+                    if let (Some(idx), Some(elu)) = (self.loop_binding_index, self.enclosing_last_uses.as_ref()) {
+                        for name in &self.read_after_last_bind {
+                            if elu.get(name).map_or(false, |&lu| lu > idx) {
+                                last_uses.insert(name.clone(), self.body.len());
+                            }
+                        }
                     }
                 }
 
@@ -4389,6 +4411,31 @@ impl LoweringContext {
         // here.
         let deep_body_binding_names = collect_deep_binding_names(body);
         let body_binding_names: HashSet<String> = body.iter().map(|b| b.name.clone()).collect();
+        // #279: the names whose FINAL value in an iteration is read again later
+        // in that iteration — some read follows the name's last binding, in the
+        // flattened order `collect_loop_carried_rebinds` uses (nested arms and
+        // loop bodies spliced in place). Restricted here to body-bound names
+        // other than the iteration variable; the final iteration protects those
+        // the enclosing scope reads after the loop.
+        let read_after_last_bind: HashSet<String> = {
+            let flat = flatten_nested_loop_bodies(body);
+            let mut last_bind: HashMap<&str, usize> = HashMap::new();
+            for (j, b) in flat.iter().enumerate() {
+                last_bind.insert(b.name.as_str(), j);
+            }
+            let mut out = HashSet::new();
+            for (j, b) in flat.iter().enumerate() {
+                for r in collect_refs(&b.value) {
+                    if last_bind.get(r.as_str()).map_or(false, |&last| j > last)
+                        && r.as_str() != iter_var
+                        && deep_body_binding_names.contains(&r)
+                    {
+                        out.insert(r);
+                    }
+                }
+            }
+            out
+        };
 
         // Collect ALL outer-scope refs used anywhere in the body — including
         // refs that only occur inside nested if-branches (collect_refs recurses).
@@ -4453,6 +4500,7 @@ impl LoweringContext {
             loop_binding_index,
             enclosing_last_uses: enclosing_last_uses.cloned(),
             outer_refs,
+            read_after_last_bind,
             outer_arrays,
             prev_local_bindings: Some(prev_local_bindings),
             i: 0,

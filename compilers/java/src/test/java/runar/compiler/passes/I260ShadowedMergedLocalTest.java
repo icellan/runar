@@ -25,6 +25,11 @@ import org.junit.jupiter.api.Test;
  *                   {@code if} arm or loop body must be merged by the outer
  *                   {@code if} too
  *
+ *   i279, r2a, r2b  (#279) a local rebound in a loop body and read after the
+ *                   loop must survive the final iteration's last body read
+ *   s3NestedIf      an output arm whose only extra rebinds sit in a nested
+ *                   {@code if} compiles (direct-only merge count)
+ *
  * Fix: the reconcile always restores the pre-{@code if} layout with each stale
  * slot replaced in place by its result, and asserts each result is the
  * shallowest slot of its name; ANF lowering merges nested-arm rebinds.
@@ -103,6 +108,63 @@ class I260ShadowedMergedLocalTest {
           }
         }""";
 
+    private static final String I279 = """
+        import { SmartContract, assert } from 'runar-lang';
+
+        class I279_i279 extends SmartContract {
+          readonly k: bigint;
+          constructor(k: bigint) { super(k); this.k = k; }
+          public v(n: bigint, e0: bigint, e1: bigint, e2: bigint) {
+            let v0: bigint = 0n; let v1: bigint = 4n; let v2: bigint = 0n;
+            for (let i = 0n; i < 1n; i++) { v0 = 1n; v1 = v0 + v1; }
+            assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+          }
+        }""";
+
+    private static final String R2A = """
+        import { SmartContract, assert } from 'runar-lang';
+
+        class I279_r2a extends SmartContract {
+          readonly k: bigint;
+          constructor(k: bigint) { super(k); this.k = k; }
+          public v(n: bigint, e0: bigint, e1: bigint, e2: bigint) {
+            let v0: bigint = 1n; let v1: bigint = 2n; let v2: bigint = 3n;
+            for (let i = 0n; i < 1n; i++) {
+              v2 = 4n; if (n > 8n) { v1 = 5n; } else { v2 = v2 + 3n; } v0 = v2 + v1; v1 = v2 - v0;
+            }
+            v0 = v1 + 1n;
+            assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+          }
+        }""";
+
+    private static final String R2B = """
+        import { SmartContract, assert } from 'runar-lang';
+
+        class I279_r2b extends SmartContract {
+          readonly k: bigint;
+          constructor(k: bigint) { super(k); this.k = k; }
+          public v(n: bigint, e0: bigint, e1: bigint, e2: bigint) {
+            let v0: bigint = 1n; let v1: bigint = 2n; let v2: bigint = 3n;
+            if (n > 0n) { for (let i = 0n; i < 1n; i++) { for (let j = 0n; j < 1n; j++) { v0 = 2n; } v1 = v0; } }
+            assert(v0 === e0); assert(v1 === e1); assert(v2 === e2);
+          }
+        }""";
+
+    private static final String S3_NESTED_IF = """
+        import { StatefulSmartContract, assert } from 'runar-lang';
+
+        class S3_nestedIf extends StatefulSmartContract {
+          count: bigint;
+          tot: bigint;
+          constructor(count: bigint, tot: bigint) { super(count, tot); this.count = count; this.tot = tot; }
+          public step(n: bigint) {
+            let a: bigint = n;
+            let b: bigint = 1n;
+            if (n > 3n) { if (n > 5n) { a = a + 1n; b = b + 1n; } this.addOutput(60000n, a, b); }
+            else { this.addOutput(60000n, n, b); }
+          }
+        }""";
+
     private record Case(String label, String fileName, String source, String want) {}
 
     // The fixed TS compiler's output; identical fold on and off.
@@ -136,7 +198,19 @@ class I260ShadowedMergedLocalTest {
             "5354006378670052777677687b757c537a7b7c9d7c9c77"),
         new ModeCase("i281", "I260_i281.runar.ts", I281,
             "5354547a00a063786751787ca063517652799367787668537a7576537a7b7b77687b757c537a7b7c9d7c9c",
-            "5354547a00a06378675163515567787668537a7576537a7b7b77687b757c537a7b7c9d7c9c"));
+            "5354547a00a06378675163515567787668537a7576537a7b7b77687b757c537a7b7c9d7c9c"),
+        new ModeCase("i279", "I279_i279.runar.ts", I279,
+            "005400005176547a937b75567a7b7c9d547a9d7b9c7777",
+            "005400005176547a937b75567a7b7c9d547a9d7b9c7777"),
+        new ModeCase("r2a", "I279_r2a.runar.ts", R2A,
+            "5152530054587a58a063557652797b756753787c935479787b75687b75547a757c537a537a537a76547a936e94537a7551787c93587a9d567a9d547a7b7c9c777777",
+            "5152530054587a58a063557652797b7567575479787b75687b75547a757c537a537a537a76547a936e94537a7551787c93587a9d567a9d547a7b7c9c777777"),
+        new ModeCase("r2b", "I279_r2b.runar.ts", R2B,
+            "515253567a00a06300005277767b756e7b757b75675279527968537a75537a757b557a537a7c9d537a7b7c9d7c9c",
+            "515253567a00a06300005277767b756e7b757b75675279527968537a75537a757b557a537a7c9d537a7b7c9d7c9c"),
+        new ModeCase("s3NestedIf", "S3_nestedIf.runar.ts", S3_NESTED_IF,
+            "61ab52798201149d757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686856798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101419d7601687f7782012c947f758258947f758260947f77587f7c817c81557951577953a063577a55a0635152797c935152797c936e7b757b75676e687b757b750360ea005879016a7e537a58807e7b58807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e670360ea00587a5979016a7e7c58807e7b58807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e7768557a557a00787c9c9163041976a9147b7e0288ac7e7c58807c7e67007b7577687eaa537a820128947f7701207f7587777777",
+            "61ab52798201149d757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686856798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101419d7601687f7782012c947f758258947f758260947f77587f7c817c81557951577953a063577a55a0635152797c93526e7b757b75676e687b757b750360ea005879016a7e537a58807e7b58807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e670360ea00587a5979016a7e7c58807e7b58807e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e7c58807c7e7768557a557a00787c9c9163041976a9147b7e0288ac7e7c58807c7e67007b7577687eaa537a820128947f7701207f7587777777"));
 
     @Test
     void nestedArmRebindsMatchTs() throws Exception {

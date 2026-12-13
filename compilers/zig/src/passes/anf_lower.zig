@@ -1949,7 +1949,7 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
     //
     // Fix: give both arms the SAME result set in the SAME order by appending an
     // explicit rebind of every merged local to each arm.
-    const merged_locals = try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx);
+    const merged_locals = try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx, true);
 
     if (branch_has_outputs) {
         if (try branchOutputRejectionReason(
@@ -1959,6 +1959,7 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
             then_output_bytes,
             else_output_bytes,
             merged_locals,
+            try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx, false),
             reads_after,
         )) |reason| {
             ctx.setDiagnostic(
@@ -2158,16 +2159,21 @@ fn branchOutputRejectionReason(
     then_output_bytes: []const u8,
     else_output_bytes: []const u8,
     merged_locals: []const []const u8,
+    direct_merged_locals: []const []const u8,
     reads_after: *const NameSet,
 ) LowerError!?[]const u8 {
     // 1. Two or more merged locals: normalising them would need a multi-result
     //    `if` node, and the arms' single value is already the output concat.
-    if (merged_locals.len >= 2) {
-        const names = std.mem.join(ctx.allocator, ", ", merged_locals) catch "";
+    //    Counts the arms' DIRECT rebinds only (#280 follow-up): a local rebound
+    //    only inside a nested `if` or loop of an output arm is not normalised
+    //    here, so it is harmless while dead after the `if`, and clause 4 below
+    //    still refuses it when it is read after the `if`.
+    if (direct_merged_locals.len >= 2) {
+        const names = std.mem.join(ctx.allocator, ", ", direct_merged_locals) catch "";
         return try std.fmt.allocPrint(
             ctx.allocator,
             "merges {d} local variables ({s})",
-            .{ merged_locals.len, names },
+            .{ direct_merged_locals.len, names },
         );
     }
 
@@ -3313,10 +3319,14 @@ fn makeLoadConstBool(val: bool) ANFValue {
 /// Only names the PARENT already knows as locals count — subContext copies the
 /// local-name set by value, so a local declared inside a branch never reaches
 /// the parent's set and is correctly excluded (it is not live after the if).
+///
+/// `include_nested` false skips the nested `if`/loop collection (the arms'
+/// DIRECT rebinds only) -- the count the output-arm check uses.
 fn collectBranchMergedLocals(
     ctx: *LowerCtx,
     then_ctx: *LowerCtx,
     else_ctx: *LowerCtx,
+    include_nested: bool,
 ) LowerError![]const []const u8 {
     var merged: std.ArrayListUnmanaged([]const u8) = .empty;
     for ([_]*LowerCtx{ then_ctx, else_ctx }) |branch| {
@@ -3329,6 +3339,7 @@ fn collectBranchMergedLocals(
             // body is rebound by this arm just the same, so it is merged too --
             // positioned at the top-level arm binding that contains the rebind,
             // in the depth-first order the scan finds them (then before else).
+            if (!include_nested) continue;
             switch (b.value) {
                 .@"if", .loop => {
                     var inner: std.ArrayListUnmanaged([]const u8) = .empty;

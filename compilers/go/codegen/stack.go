@@ -3641,6 +3641,25 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 	// locals (e.g. `off = off + ...` inside an if) flow through lowerIf's
 	// branch-reassignment reconciliation, not through protection here.
 	deepBodyBindingNames := collectDeepBindingNames(body)
+	// #279: the names whose FINAL value in an iteration is read again later in
+	// that iteration — some read follows the name's last binding, in the
+	// flattened order collectLoopCarriedRebinds uses (nested arms and loop
+	// bodies spliced in place).
+	readAfterLastBind := make(map[string]bool)
+	{
+		flat := flattenNestedLoopBodies(body)
+		lastBind := make(map[string]int, len(flat))
+		for j := range flat {
+			lastBind[flat[j].Name] = j
+		}
+		for j := range flat {
+			for _, ref := range collectRefs(&flat[j].Value) {
+				if last, ok := lastBind[ref]; ok && j > last {
+					readAfterLastBind[ref] = true
+				}
+			}
+		}
+	}
 
 	// Collect ALL outer-scope refs used anywhere in the body — including refs
 	// that only occur inside nested if-branches (collectRefs recurses). The
@@ -3735,6 +3754,24 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 			}
 			if !isFinalIteration || usedAfterLoop {
 				lastUses[refName] = len(body)
+			}
+		}
+		// #279: a local the body REBINDS before reading it is neither an outer
+		// ref nor loop-carried, so nothing above protects it — yet when the
+		// enclosing scope reads it AFTER the loop, the final iteration's last
+		// body read consumed the rebound value and the post-loop read resolved
+		// to the stale pre-loop slot. Its final value is live past the loop
+		// exactly like a usedAfterLoop outer ref, so the final iteration copies
+		// instead of consuming it. Only a read AFTER the name's last binding
+		// consumes that final value. Mirrors 05-stack-lower.ts lowerLoopTask.
+		if isFinalIteration && enclosingLastUses != nil {
+			for name := range readAfterLastBind {
+				if name == iterVar || !deepBodyBindingNames[name] {
+					continue
+				}
+				if lu, ok := enclosingLastUses[name]; ok && lu > loopBindingIndex {
+					lastUses[name] = len(body)
+				}
 			}
 		}
 

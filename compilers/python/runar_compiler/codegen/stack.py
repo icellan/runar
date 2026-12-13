@@ -3345,6 +3345,20 @@ class _LoweringContext:
         # _lower_if's branch-reassignment reconciliation, not through
         # protection here.
         deep_body_binding_names = collect_deep_binding_names(body)
+        # #279: the names whose FINAL value in an iteration is read again later
+        # in that iteration -- some read follows the name's last binding, in
+        # the flattened order collect_loop_carried_rebinds uses (nested arms
+        # and loop bodies spliced in place).
+        read_after_last_bind: set[str] = set()
+        flat = flatten_nested_loop_bodies(body)
+        last_bind: dict[str, int] = {}
+        for j, fb in enumerate(flat):
+            last_bind[fb.name] = j
+        for j, fb in enumerate(flat):
+            for ref in collect_refs(fb.value):
+                last = last_bind.get(ref)
+                if last is not None and j > last:
+                    read_after_last_bind.add(ref)
 
         # Collect ALL outer-scope refs used anywhere in the body -- including
         # refs that only occur inside nested if-branches (collect_refs
@@ -3422,6 +3436,22 @@ class _LoweringContext:
                 )
                 if (not is_final_iteration) or used_after_loop:
                     last_uses[ref_name] = len(body)
+            # #279: a local the body REBINDS before reading it is neither an
+            # outer ref nor loop-carried, so nothing above protects it -- yet
+            # when the enclosing scope reads it AFTER the loop, the final
+            # iteration's last body read consumed the rebound value and the
+            # post-loop read resolved to the stale pre-loop slot. Its final
+            # value is live past the loop exactly like a used_after_loop outer
+            # ref, so the final iteration copies instead of consuming it. Only
+            # a read AFTER the name's last binding consumes that final value.
+            # Mirrors 05-stack-lower.ts lowerLoopTask.
+            if (is_final_iteration and enclosing_last_uses is not None
+                    and loop_binding_index is not None):
+                for name in read_after_last_bind:
+                    if name == iter_var or name not in deep_body_binding_names:
+                        continue
+                    if enclosing_last_uses.get(name, -1) > loop_binding_index:
+                        last_uses[name] = len(body)
 
             # F-259: each body binding's ops carry that binding's own location
             # (a binding without one keeps the loop's). The iteration-variable

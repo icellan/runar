@@ -581,6 +581,9 @@ const LoopTask = struct {
     bind_name: []const u8,
     fl: types.ANFForLoop,
     outer_refs: std.StringHashMapUnmanaged(void) = .empty,
+    /// #279: body-bound names (minus the iteration variable) whose final
+    /// in-iteration value is read after their last binding.
+    read_after_last_bind: std.StringHashMapUnmanaged(void) = .empty,
     outer_arrays: std.StringHashMapUnmanaged([]const []const u8) = .empty,
     saved: ?struct {
         local_bindings: std.StringHashMapUnmanaged(void),
@@ -643,6 +646,29 @@ const LoopTask = struct {
                             try self.last_uses.put(self.allocator, ref, fl.body_bindings.len);
                         }
                     }
+                    // #279: a local the body REBINDS before reading it is neither an
+                    // outer ref nor loop-carried, so nothing above protects it — yet
+                    // when the enclosing scope reads it AFTER the loop, the final
+                    // iteration's last body read consumed the rebound value and the
+                    // post-loop read resolved to the stale pre-loop slot (accepting
+                    // the wrong value). Its final value is live past the loop exactly
+                    // like a `used_after_loop` outer ref, so the final iteration
+                    // copies instead of consuming it. Only a read AFTER the name's
+                    // last binding consumes that final value; an earlier read (the
+                    // `sum + i` of `sum = sum + i`) consumes an older one, which is
+                    // correct and keeps every accumulator's bytes. Earlier iterations
+                    // are unaffected: the next iteration rebinds the name before any
+                    // read.
+                    if (is_final_iteration) {
+                        var ralb_it = t.read_after_last_bind.keyIterator();
+                        while (ralb_it.next()) |k| {
+                            if (enclosing_last_uses.get(k.*)) |lu| {
+                                if (lu > t.loop_binding_index) {
+                                    try self.last_uses.put(self.allocator, k.*, fl.body_bindings.len);
+                                }
+                            }
+                        }
+                    }
 
                     // F-259: each body binding's ops carry that binding's own location
                     // (a binding without one keeps the loop's). The iteration-variable
@@ -697,6 +723,7 @@ const LoopTask = struct {
             self.force_copy_bindings = saved.force_copy_bindings;
         }
         t.outer_arrays.deinit(self.allocator);
+        t.read_after_last_bind.deinit(self.allocator);
         t.outer_refs.deinit(self.allocator);
         self.allocator.destroy(t);
     }
@@ -7079,6 +7106,34 @@ const LowerCtx = struct {
             const ref = entry.key_ptr.*;
             if (!std.mem.eql(u8, ref, fl.var_name)) {
                 try outer_refs.put(self.allocator, ref, {});
+            }
+        }
+
+        // #279: the names whose FINAL value in an iteration is read again
+        // later in that iteration — some read follows the name's last binding,
+        // in the flattened order `collectLoopCarriedRebinds` uses (nested arms
+        // and loop bodies spliced in place). Kept to the names the body binds
+        // (deeply), minus the iteration variable.
+        {
+            var flat_buf: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
+            defer flat_buf.deinit(self.allocator);
+            try flattenNestedLoopBodies(self.allocator, fl.body_bindings, &flat_buf);
+            const flat = flat_buf.items;
+            var last_bind: std.StringHashMapUnmanaged(usize) = .empty;
+            defer last_bind.deinit(self.allocator);
+            for (flat, 0..) |binding, k| try last_bind.put(self.allocator, binding.name, k);
+            for (flat, 0..) |binding, k| {
+                var refs: std.StringHashMapUnmanaged(void) = .empty;
+                defer refs.deinit(self.allocator);
+                try collectValueRefs(self.allocator, binding.value, &refs);
+                var refs_it = refs.keyIterator();
+                while (refs_it.next()) |r| {
+                    const ref = r.*;
+                    const last = last_bind.get(ref) orelse continue;
+                    if (k <= last) continue;
+                    if (std.mem.eql(u8, ref, fl.var_name) or !deep_body_names.contains(ref)) continue;
+                    try t.read_after_last_bind.put(self.allocator, ref, {});
+                }
             }
         }
 

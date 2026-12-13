@@ -1628,11 +1628,12 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 	//
 	// Fix: give both arms the SAME result set in the SAME order by appending
 	// an explicit rebind of every merged local to each arm.
-	mergedLocals := ctx.collectBranchMergedLocals(thenCtx, elseCtx)
+	mergedLocals := ctx.collectBranchMergedLocals(thenCtx, elseCtx, true)
 
 	if branchHasOutputs {
 		if reason := branchOutputRejectionReason(
-			thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals, readsAfter,
+			thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals,
+			ctx.collectBranchMergedLocals(thenCtx, elseCtx, false), readsAfter,
 		); reason != "" {
 			panic(fmt.Sprintf(
 				"Cannot compile conditional that both declares outputs and %s. "+
@@ -1798,7 +1799,11 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 // Only names the PARENT already knows as locals count — subContext copies the
 // local-name set by value, so a local declared inside a branch never reaches
 // the parent's set and is correctly excluded (it is not live after the if).
-func (ctx *lowerCtx) collectBranchMergedLocals(thenCtx, elseCtx *lowerCtx) []string {
+//
+// includeNested=false skips the nested if/loop collection entirely (the
+// pre-#280 direct-rebinds-only list), which branchOutputRejectionReason's
+// clause 1 counts.
+func (ctx *lowerCtx) collectBranchMergedLocals(thenCtx, elseCtx *lowerCtx, includeNested bool) []string {
 	// N-360: a reassigned parameter merges like a local (by its slot name).
 	isOuterLocal := func(name string) bool { return ctx.isLocal(name) || ctx.isParamSlot(name) }
 	// #280/#281: a local rebound only INSIDE a nested `if` arm or loop body is
@@ -1836,7 +1841,7 @@ func (ctx *lowerCtx) collectBranchMergedLocals(thenCtx, elseCtx *lowerCtx) []str
 				}
 				lastIndex[b.Name] = i
 			}
-			if b.Value.Kind == "if" || b.Value.Kind == "loop" {
+			if includeNested && (b.Value.Kind == "if" || b.Value.Kind == "loop") {
 				var inner []string
 				innerSeen := make(map[string]bool)
 				if b.Value.Kind == "if" {
@@ -1974,13 +1979,18 @@ func branchOutputRejectionReason(
 	thenCtx, elseCtx *lowerCtx,
 	thenOutputBytes, elseOutputBytes string,
 	mergedLocals []string,
+	directMergedLocals []string,
 	readsAfter map[string]bool,
 ) string {
 	// 1. Two or more merged locals: normalising them would need a multi-result
 	//    `if` node, and the arms' single value is already the output concat.
-	if len(mergedLocals) >= 2 {
+	//    Counts the arms' DIRECT rebinds only (#280 follow-up): a local rebound
+	//    only inside a nested `if` or loop of an output arm is not normalised
+	//    here, so it is harmless while dead after the `if`, and clause 4 below
+	//    still refuses it when it is read after the `if`.
+	if len(directMergedLocals) >= 2 {
 		return fmt.Sprintf("merges %d local variables (%s)",
-			len(mergedLocals), strings.Join(mergedLocals, ", "))
+			len(directMergedLocals), strings.Join(directMergedLocals, ", "))
 	}
 
 	// 2. INV-A: the arm's terminal binding must BE its output bytes.

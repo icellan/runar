@@ -4441,6 +4441,8 @@ public final class StackLower {
             private final Map<String, Integer> enclosingLastUses;
             private boolean started;
             private Set<String> outerRefs;
+            /** #279: names whose final in-iteration value is read after their last binding. */
+            private Set<String> readAfterLastBind;
             private Map<String, List<String>> outerArrays;
             private Map<String, Boolean> prevLocal;
             /** Current iteration, and body index within it ({@code -1}: not begun). */
@@ -4476,6 +4478,26 @@ public final class StackLower {
 
                     Map<String, Boolean> bodyNames = new HashMap<>();
                     for (AnfBinding b : body) bodyNames.put(b.name(), true);
+
+                    // #279: the names whose FINAL value in an iteration is read again
+                    // later in that iteration — some read follows the name's last
+                    // binding, in the flattened order collectLoopCarriedRebinds uses
+                    // (nested arms and loop bodies spliced in place). Kept to the
+                    // names the body binds (deeply), minus the iteration variable.
+                    readAfterLastBind = new LinkedHashSet<>();
+                    {
+                        List<AnfBinding> flat = flattenNestedLoopBodies(body);
+                        Map<String, Integer> lastBind = new HashMap<>();
+                        for (int k = 0; k < flat.size(); k++) lastBind.put(flat.get(k).name(), k);
+                        for (int k = 0; k < flat.size(); k++) {
+                            for (String ref : collectRefs(flat.get(k).value())) {
+                                Integer last = lastBind.get(ref);
+                                if (last != null && k > last) readAfterLastBind.add(ref);
+                            }
+                        }
+                        readAfterLastBind.removeIf(
+                            name -> name.equals(iterVar) || !deepBodyBindingNames.contains(name));
+                    }
 
                     // Collect ALL outer-scope refs used anywhere in the body — including
                     // refs that only occur inside nested if-branches (collectRefs
@@ -4565,6 +4587,26 @@ public final class StackLower {
                                 && enclosingLastUses.getOrDefault(ref, -1) > loopBindingIndex;
                             if (!isFinalIteration || usedAfterLoop) {
                                 lastUses.put(ref, body.size());
+                            }
+                        }
+                        // #279: a local the body REBINDS before reading it is neither
+                        // an outer ref nor loop-carried, so nothing above protects it —
+                        // yet when the enclosing scope reads it AFTER the loop, the
+                        // final iteration's last body read consumed the rebound value
+                        // and the post-loop read resolved to the stale pre-loop slot
+                        // (accepting the wrong value). Its final value is live past the
+                        // loop exactly like a usedAfterLoop outer ref, so the final
+                        // iteration copies instead of consuming it. Only a read AFTER
+                        // the name's last binding consumes that final value; an earlier
+                        // read (the `sum + i` of `sum = sum + i`) consumes an older
+                        // one, which is correct and keeps every accumulator's bytes.
+                        // Earlier iterations are unaffected: the next iteration rebinds
+                        // the name before any read.
+                        if (isFinalIteration && enclosingLastUses != null && loopBindingIndex != null) {
+                            for (String name : readAfterLastBind) {
+                                if (enclosingLastUses.getOrDefault(name, -1) > loopBindingIndex) {
+                                    lastUses.put(name, body.size());
+                                }
                             }
                         }
 

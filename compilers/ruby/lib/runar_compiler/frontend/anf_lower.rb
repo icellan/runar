@@ -1532,7 +1532,7 @@ module RunarCompiler
         if branch_has_outputs
           reason = Frontend._branch_output_rejection_reason(
             then_ctx, else_ctx, then_output_bytes, else_output_bytes,
-            merged_locals, reads_after
+            merged_locals, collect_branch_merged_locals(then_ctx, else_ctx, false), reads_after
           )
           unless reason.nil?
             raise ArgumentError,
@@ -1680,7 +1680,9 @@ module RunarCompiler
       # copies the local-name set by value, so a local declared inside a branch
       # never reaches the parent's set and is correctly excluded (it is not live
       # after the if).
-      def collect_branch_merged_locals(then_ctx, else_ctx)
+      # +include_nested+ false skips the nested +if+/loop collection (the
+      # arms' DIRECT rebinds only) -- the count the output-arm check uses.
+      def collect_branch_merged_locals(then_ctx, else_ctx, include_nested = true)
         # N-360: a reassigned parameter merges like a local (by its slot name).
         outer_local = ->(name) { local?(name) || param_slot?(name) }
         # #280/#281: a local rebound only INSIDE a nested +if+ arm or loop body
@@ -1704,7 +1706,7 @@ module RunarCompiler
           branch.bindings.each_with_index do |b, i|
             last_index[b.name] = i if outer_local.call(b.name)
             v = b.value
-            next unless v.kind == "if" || v.kind == "loop"
+            next unless include_nested && (v.kind == "if" || v.kind == "loop")
 
             inner = {}
             if v.kind == "if"
@@ -2726,14 +2728,19 @@ module RunarCompiler
     # The clauses are checked in a fixed order so all seven tiers report the same
     # reason for a source that trips more than one.
     def self._branch_output_rejection_reason(
-      then_ctx, else_ctx, then_output_bytes, else_output_bytes, merged_locals, reads_after
+      then_ctx, else_ctx, then_output_bytes, else_output_bytes, merged_locals,
+      direct_merged_locals, reads_after
     )
       # 1. Two or more merged locals: normalising them would need a
       #    multi-result +if+ node, and the arms' single value is already the
-      #    output concat.
-      if merged_locals.length >= 2
-        return "merges #{merged_locals.length} local variables " \
-               "(#{merged_locals.join(', ')})"
+      #    output concat. Counts the arms' DIRECT rebinds only (#280
+      #    follow-up): a local rebound only inside a nested +if+ or loop of an
+      #    output arm is not normalised here, so it is harmless while dead
+      #    after the +if+, and clause 4 below still refuses it when it is read
+      #    after the +if+.
+      if direct_merged_locals.length >= 2
+        return "merges #{direct_merged_locals.length} local variables " \
+               "(#{direct_merged_locals.join(', ')})"
       end
 
       arms = [["then", then_ctx, then_output_bytes], ["else", else_ctx, else_output_bytes]]

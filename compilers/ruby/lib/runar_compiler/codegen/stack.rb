@@ -3706,6 +3706,20 @@ module RunarCompiler::Codegen
       # Collect body binding names (top-level only) for the local-bindings merge.
       body_binding_names = {}
       body.each { |b| body_binding_names[b.name] = true }
+      # #279: the names whose FINAL value in an iteration is read again later in
+      # that iteration -- some read follows the name's last binding, in the
+      # flattened order collect_loop_carried_rebinds uses (nested arms and loop
+      # bodies spliced in place).
+      read_after_last_bind = Set.new
+      flat = RunarCompiler::Codegen.flatten_nested_loop_bodies(body)
+      last_bind = {}
+      flat.each_with_index { |b, idx| last_bind[b.name] = idx }
+      flat.each_with_index do |b, idx|
+        RunarCompiler::Codegen.collect_refs(b.value).each do |ref|
+          last = last_bind[ref]
+          read_after_last_bind.add(ref) if !last.nil? && idx > last
+        end
+      end
 
       # Collect ALL outer-scope refs used anywhere in the body -- including
       # refs that only occur inside nested if-branches (collect_refs recurses).
@@ -3793,6 +3807,25 @@ module RunarCompiler::Codegen
                 !loop_binding_index.nil? &&
                 (enclosing_last_uses[ref_name] || -1) > loop_binding_index
               lu[ref_name] = body.length if !is_final_iteration || used_after_loop
+            end
+            # #279: a local the body REBINDS before reading it is neither an
+            # outer ref nor loop-carried, so nothing above protects it -- yet
+            # when the enclosing scope reads it AFTER the loop, the final
+            # iteration's last body read consumed the rebound value and the
+            # post-loop read resolved to the stale pre-loop slot (accepting the
+            # wrong value). Its final value is live past the loop exactly like a
+            # used_after_loop outer ref, so the final iteration copies instead of
+            # consuming it. Only a read AFTER the name's last binding consumes
+            # that final value; an earlier read (the `sum + i` of `sum = sum + i`)
+            # consumes an older one, which is correct and keeps every
+            # accumulator's bytes. Earlier iterations are unaffected: the next
+            # iteration rebinds the name before any read.
+            if is_final_iteration && !enclosing_last_uses.nil? && !loop_binding_index.nil?
+              read_after_last_bind.each do |name|
+                next if name == iter_var || !deep_body_binding_names.include?(name)
+
+                lu[name] = body.length if (enclosing_last_uses[name] || -1) > loop_binding_index
+              end
             end
 
             # F-259: each body binding's ops carry that binding's own location (a

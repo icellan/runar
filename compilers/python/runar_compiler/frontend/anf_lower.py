@@ -1292,7 +1292,9 @@ class _LowerCtx:
         if branch_has_outputs:
             reason = _branch_output_rejection_reason(
                 then_ctx, else_ctx, then_output_bytes, else_output_bytes,
-                merged_locals, reads_after,
+                merged_locals,
+                self._collect_branch_merged_locals(then_ctx, else_ctx, False),
+                reads_after,
             )
             if reason is not None:
                 raise ValueError(
@@ -1433,7 +1435,8 @@ class _LowerCtx:
             if then_last.name == else_last.name and self.is_local(then_last.name):
                 self.set_local_alias(then_last.name, if_name)
 
-    def _collect_branch_merged_locals(self, then_ctx, else_ctx) -> list[str]:
+    def _collect_branch_merged_locals(self, then_ctx, else_ctx,
+                                      include_nested: bool = True) -> list[str]:
         """Locals from the enclosing scope that either arm of an if-statement
         reassigns, in a canonical order both arms can agree on: the then-arm's
         reassignments in order of last rebind, then the else-only ones in the
@@ -1443,6 +1446,10 @@ class _LowerCtx:
         copies the local-name set by value, so a local declared inside a branch
         never reaches the parent's set and is correctly excluded (it is not live
         after the if).
+
+        ``include_nested=False`` skips the nested if/loop collection entirely
+        (the pre-#280 direct-rebinds-only list), which
+        ``_branch_output_rejection_reason``'s clause 1 counts.
         """
         # N-360: a reassigned parameter merges like a local (by its slot name).
         def is_outer_local(name: str) -> bool:
@@ -1473,7 +1480,7 @@ class _LowerCtx:
             for i, b in enumerate(branch.bindings):
                 if is_outer_local(b.name):
                     last_index[b.name] = i
-                if b.value.kind in ("if", "loop"):
+                if include_nested and b.value.kind in ("if", "loop"):
                     inner: dict[str, None] = {}
                     if b.value.kind == "if":
                         nested_rebinds(b.value.then or [], inner)
@@ -2605,6 +2612,7 @@ def _branch_output_rejection_reason(
     then_output_bytes: str,
     else_output_bytes: str,
     merged_locals: list[str],
+    direct_merged_locals: list[str],
     reads_after: frozenset[str],
 ) -> str | None:
     """Why an ``if`` whose arms declare outputs cannot be represented -- or
@@ -2642,10 +2650,14 @@ def _branch_output_rejection_reason(
     """
     # 1. Two or more merged locals: normalising them would need a multi-result
     #    ``if`` node, and the arms' single value is already the output concat.
-    if len(merged_locals) >= 2:
+    #    Counts the arms' DIRECT rebinds only (#280 follow-up): a local rebound
+    #    only inside a nested ``if`` or loop of an output arm is not normalised
+    #    here, so it is harmless while dead after the ``if``, and clause 4 below
+    #    still refuses it when it is read after the ``if``.
+    if len(direct_merged_locals) >= 2:
         return (
-            f"merges {len(merged_locals)} local variables "
-            f"({', '.join(merged_locals)})"
+            f"merges {len(direct_merged_locals)} local variables "
+            f"({', '.join(direct_merged_locals)})"
         )
 
     arms = (("then", then_ctx, then_output_bytes), ("else", else_ctx, else_output_bytes))
