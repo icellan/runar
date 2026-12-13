@@ -1444,12 +1444,50 @@ class _LowerCtx:
         never reaches the parent's set and is correctly excluded (it is not live
         after the if).
         """
+        # N-360: a reassigned parameter merges like a local (by its slot name).
+        def is_outer_local(name: str) -> bool:
+            return self.is_local(name) or self.is_param_slot(name)
+
+        # #280/#281: a local rebound only INSIDE a nested ``if`` arm or loop
+        # body is rebound by this arm just the same, so it is merged too --
+        # positioned at the top-level arm binding that contains the rebind.
+        # Scanning only the arm's direct bindings left the outer ``if`` without
+        # that result, and its reconcile then kept a dead copy of the local.
+        # Same recursion as ``_collect_updated_props`` uses for properties.
+        # ``out`` keeps first-found (depth-first, then-arm before else-arm)
+        # order without duplicates.
+        def nested_rebinds(bindings, out: dict[str, None]) -> None:
+            for b in bindings:
+                if is_outer_local(b.name):
+                    out.setdefault(b.name, None)
+                if b.value.kind == "if":
+                    nested_rebinds(b.value.then or [], out)
+                    nested_rebinds(b.value.else_ or [], out)
+                elif b.value.kind == "loop":
+                    nested_rebinds(b.value.body or [], out)
+
         def last_rebind_order(branch) -> list[str]:
+            # dict keeps insertion order, and updating a key keeps its slot --
+            # the same semantics as the TS Map.
             last_index: dict[str, int] = {}
             for i, b in enumerate(branch.bindings):
-                # N-360: a reassigned parameter merges like a local (by its slot name).
-                if self.is_local(b.name) or self.is_param_slot(b.name):
+                if is_outer_local(b.name):
                     last_index[b.name] = i
+                if b.value.kind in ("if", "loop"):
+                    inner: dict[str, None] = {}
+                    if b.value.kind == "if":
+                        nested_rebinds(b.value.then or [], inner)
+                        nested_rebinds(b.value.else_ or [], inner)
+                    else:
+                        nested_rebinds(b.value.body or [], inner)
+                    # Re-insert so names tied at position ``i`` keep the
+                    # depth-first order ``inner`` found them in (then-arm before
+                    # else-arm), not the order they were first seen at an
+                    # earlier position.
+                    for name in inner:
+                        last_index.pop(name, None)
+                        last_index[name] = i
+            # sorted() is stable: ties keep insertion order.
             return [n for n, _ in sorted(last_index.items(), key=lambda kv: kv[1])]
 
         merged = last_rebind_order(then_ctx)

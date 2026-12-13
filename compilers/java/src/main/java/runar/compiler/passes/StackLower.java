@@ -3914,7 +3914,7 @@ public final class StackLower {
             // slot on that path took its neighbour's value.
             //
             // Roll each arm's inherited slots back into the parent's pre-`if`
-            // order: the same contract the #149 sinkBelow repair keeps for
+            // order: the same contract the post-ENDIF in-place restore keeps for
             // declared results, one layer earlier, so the parent's model of
             // every slot it does not adopt stays "the depth it recorded before
             // the branch" on every path. Emits nothing for an arm already in
@@ -4189,41 +4189,22 @@ public final class StackLower {
                 //
                 // Then each parent slot the block shadows (the pre-`if` binding
                 // of a merged local, the stale value of a written property) is
-                // physically rolled out from under the results, exactly as the
-                // pre-existing N>=2 reconcile did — which is why the four
-                // `__merge$` goldens keep their bytes.
+                // physically rolled out from under the results, and the
+                // parent's pre-`if` layout is restored with each result IN PLACE
+                // of the stale slot it replaces.
                 //
-                // #260: slot IDENTITIES mirrored alongside the stack map, bottom
-                // to top. Parent slot j keeps id j; result i gets id
-                // `preIfDepth + i`. Names are not enough: the parent can hold the
-                // same name in several slots (a rebound local leaves its dead
-                // older binding behind), and every reorder below has to keep the
-                // live one shallowest.
+                // Slot IDENTITIES are mirrored alongside the stack map, bottom
+                // to top: parent slot j keeps id j, result i gets id
+                // `preIfDepth + i`. Names are not enough, because the parent can
+                // hold one name in several slots (a rebound local leaves its
+                // dead older binding behind).
                 final int preIfDepth = sm.depth();
                 final List<Integer> slotIds = new ArrayList<>();
                 for (int j = 0; j < preIfDepth + nDeclared; j++) slotIds.add(j);
                 final Map<Integer, Integer> resultOfStale = new HashMap<>();
-                // The parent holds a result's name in MORE than one slot: the
-                // stale binding the reconcile drops plus at least one dead older
-                // one. Only then can a reorder put a same-named slot above the
-                // result; every other layout keeps the #149 sink, byte for byte.
-                Map<String, Integer> parentCounts = sm.nameCounts();
-                boolean shadowRisk = false;
-                for (String name : results) {
-                    if (parentCounts.getOrDefault(name, 0) >= 2) shadowRisk = true;
-                }
                 for (String name : results) {
                     sm.push(name);
                 }
-                // How far below the result block the deepest stale slot sat.
-                // Adopting a result puts it ON TOP, but its pre-`if` binding
-                // lived at depth `d`, i.e. BENEATH the `d - nDeclared` slots in
-                // between. Removing the stale copy does not reorder those, so
-                // the adopted result has crossed them: the layout is rotated
-                // even though the NAME SET and the DEPTH are both unchanged.
-                // Invisible to the reconcile's name-set check and to Layer C's
-                // depth check — the whole of issue #149.
-                int sinkBelow = 0;
                 for (int i = nDeclared - 1; i >= 0; i--) {
                     String name = results.get(i);
                     for (int d = nDeclared; d < sm.depth(); d++) {
@@ -4238,60 +4219,37 @@ public final class StackLower {
                             sm.pop();
                             postEndifDrops++;
                             resultOfStale.put(slotIds.remove(slotIds.size() - 1 - d), preIfDepth + i);
-                            if (d - nDeclared > sinkBelow) {
-                                sinkBelow = d - nDeclared;
-                            }
                             break;
                         }
                     }
                 }
 
-                // Restore the inherited layout: sink the result block back
-                // under the `sinkBelow` slots it just crossed, so BOTH paths of
-                // the enclosing `if` leave the same slot order and every
-                // post-OP_ENDIF read resolves against the layout it was
-                // generated for. Rolling the deepest item of the
-                // (nDeclared + sinkBelow) window to the top, `sinkBelow` times,
-                // lifts those slots back above the results while preserving
-                // their own relative order.
+                // Restore the inherited layout (#149, #260). Adopting a result
+                // puts it ON TOP, but its pre-`if` binding lived beneath other
+                // parent slots, so the layout is rotated even though the name
+                // set and the depth are unchanged — invisible to the reconcile's
+                // name-set check and Layer C's depth check. Both paths of an
+                // ENCLOSING `if` must leave the same slot order, and lowerIf has
+                // no view of its parent here, so the pre-`if` order is restored
+                // unconditionally: the target is the parent's layout with each
+                // stale slot replaced by its result (a result whose name the
+                // parent did not hold stays on top, in declared order). Emits
+                // nothing when the results already sit there.
                 //
-                // Applied unconditionally, NOT gated on this `if`'s own else:
-                // the asymmetry belongs to the ENCLOSING `if`, which lowerIf
-                // cannot see from here. Gating on an empty else was measured in
-                // the TS tier and is WRONG — the #149 inner `if` HAS a real
-                // else, so the gate disables the repair exactly where it is
-                // needed.
-                if (sinkBelow > 0 && !shadowRisk) {
-                    int windowSize = nDeclared + sinkBelow;
-                    for (int j = 0; j < sinkBelow; j++) {
-                        emitOp(new PushOp(PushValue.of(windowSize - 1)));
-                        sm.push("");
-                        emitOp(new RollOp(windowSize - 1));
-                        sm.pop();
-                        String lifted = sm.removeAtDepth(windowSize - 1);
-                        sm.push(lifted);
-                        slotIds.add(slotIds.remove(slotIds.size() - 1 - (windowSize - 1)));
-                    }
-                }
-
-                // #260: when the parent holds a dead older binding of a result's
-                // name, the sink above is unsafe. Its `sinkBelow` is the largest
-                // crossing seen at each removal, which counts stale slots removed
-                // a moment later, and it lifts every crossed slot over the result
-                // block — including that dead same-named binding, which then
-                // SHADOWS the result: every later read of the local resolved to
-                // the stale value. For that case, restore the parent's pre-`if`
-                // layout instead, with each stale slot replaced IN PLACE by its
-                // result (a result whose name the parent did not hold stays on
-                // top, in declared order), so the dead binding keeps its place
-                // beneath the live one.
+                // This replaces the #149 `sinkBelow` repair, which rotated the
+                // result block as a unit under "the slots it crossed". It
+                // measured that crossing at each removal, so it counted stale
+                // slots removed a moment later: it could lift a slot the results
+                // never crossed, run its roll window off the stack, or lift a
+                // dead older binding of a result's own name above the result,
+                // which then SHADOWED it (#260).
                 List<Integer> targetIds = new ArrayList<>();
-                for (int j = 0; shadowRisk && j < preIfDepth; j++) {
+                for (int j = 0; j < preIfDepth; j++) {
                     Integer r = resultOfStale.get(j);
                     if (r != null) targetIds.add(r);
                     else if (slotIds.contains(j)) targetIds.add(j);
                 }
-                for (int i = 0; shadowRisk && i < nDeclared; i++) {
+                for (int i = 0; i < nDeclared; i++) {
                     if (!targetIds.contains(preIfDepth + i)) targetIds.add(preIfDepth + i);
                 }
                 int firstOff = 0;

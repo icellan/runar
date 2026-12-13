@@ -1681,13 +1681,46 @@ module RunarCompiler
       # never reaches the parent's set and is correctly excluded (it is not live
       # after the if).
       def collect_branch_merged_locals(then_ctx, else_ctx)
+        # N-360: a reassigned parameter merges like a local (by its slot name).
+        outer_local = ->(name) { local?(name) || param_slot?(name) }
+        # #280/#281: a local rebound only INSIDE a nested +if+ arm or loop body
+        # is rebound by this arm just the same, so it is merged too --
+        # positioned at the top-level arm binding that contains the rebind.
+        nested_rebinds = lambda do |bindings, out|
+          bindings.each do |b|
+            out[b.name] = true if outer_local.call(b.name)
+            v = b.value
+            if v.kind == "if"
+              nested_rebinds.call(v.then || [], out)
+              nested_rebinds.call(v.else_ || [], out)
+            elsif v.kind == "loop"
+              nested_rebinds.call(v.body || [], out)
+            end
+          end
+        end
         last_rebind_order = lambda do |branch|
+          # Insertion-ordered: updating an existing key keeps its position.
           last_index = {}
           branch.bindings.each_with_index do |b, i|
-            # N-360: a reassigned parameter merges like a local (by its slot name).
-            last_index[b.name] = i if local?(b.name) || param_slot?(b.name)
+            last_index[b.name] = i if outer_local.call(b.name)
+            v = b.value
+            next unless v.kind == "if" || v.kind == "loop"
+
+            inner = {}
+            if v.kind == "if"
+              nested_rebinds.call((v.then || []) + (v.else_ || []), inner)
+            else
+              nested_rebinds.call(v.body || [], inner)
+            end
+            # Re-insert so names tied at position +i+ keep the depth-first
+            # order +inner+ found them in (then-arm before else-arm).
+            inner.each_key do |name|
+              last_index.delete(name)
+              last_index[name] = i
+            end
           end
-          last_index.sort_by { |_, i| i }.map(&:first)
+          # Stable sort: ties keep insertion order (+sort_by+ alone is not).
+          last_index.each_with_index.sort_by { |(_, i), pos| [i, pos] }.map { |(name, _), _| name }
         end
         merged = last_rebind_order.call(then_ctx)
         last_rebind_order.call(else_ctx).each do |name|

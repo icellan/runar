@@ -13,9 +13,12 @@
 //   oneIf   `s` declared before `m`
 //   mFirst  `m` declared before `s`
 //
-// Fix: when a result's name is held in >= 2 parent slots, the reconcile
-// restores the pre-`if` layout with each stale slot replaced in place by its
-// result, and always asserts each result is the shallowest slot of its name.
+//   p1, i280, i281  (#280/#281) a local rebound only inside a nested `if` arm
+//                   or loop body must be merged by the outer `if` too
+//
+// Fix: the reconcile always restores the pre-`if` layout with each stale slot
+// replaced in place by its result, and asserts each result is the shallowest
+// slot of its name; ANF lowering merges nested-arm rebinds.
 
 const std = @import("std");
 const compiler_api = @import("../compiler_api.zig");
@@ -52,6 +55,51 @@ const M_FIRST =
     \\}
 ;
 
+const P1 =
+    \\import { SmartContract, assert } from 'runar-lang';
+    \\
+    \\class I260_p1 extends SmartContract {
+    \\  readonly k: bigint;
+    \\  constructor(k: bigint) { super(k); this.k = k; }
+    \\  public v(n: bigint, e0: bigint, e1: bigint) {
+    \\    let v0: bigint = 4n; let v1: bigint = 1n;
+    \\    if (n > 7n) {
+    \\      if (n > 8n) { v0 = 1n; v0 = 2n; }
+    \\      if (n > 9n) { } else { v1 = 1n; v0 = 1n; }
+    \\    } else { v1 = 5n; }
+    \\    assert(v0 === e0); assert(v1 === e1);
+    \\  }
+    \\}
+;
+
+const I280 =
+    \\import { SmartContract, assert } from 'runar-lang';
+    \\
+    \\class I260_i280 extends SmartContract {
+    \\  readonly k: bigint;
+    \\  constructor(k: bigint) { super(k); this.k = k; }
+    \\  public v(n: bigint, e0: bigint, e1: bigint) {
+    \\    let v0: bigint = 3n; let v1: bigint = 4n;
+    \\    if (v0 > 4n) { } else { for (let i = 0n; i < 1n; i++) { v0 = 2n; } }
+    \\    assert(v0 === e0); assert(v1 === e1);
+    \\  }
+    \\}
+;
+
+const I281 =
+    \\import { SmartContract, assert } from 'runar-lang';
+    \\
+    \\class I260_i281 extends SmartContract {
+    \\  readonly k: bigint;
+    \\  constructor(k: bigint) { super(k); this.k = k; }
+    \\  public v(n: bigint, e0: bigint, e1: bigint) {
+    \\    let v0: bigint = 3n; let v1: bigint = 4n;
+    \\    if (n > 0n) { } else { if (v1 > 1n) { v0 = 1n; v0 = v0 + v1; } }
+    \\    assert(v0 === e0); assert(v1 === e1);
+    \\  }
+    \\}
+;
+
 const Case = struct {
     label: []const u8,
     file_name: []const u8,
@@ -82,6 +130,55 @@ test "issue 260: a dead older binding does not shadow a merged branch result" {
             const result = try compiler_api.compileSourceWithOptions(allocator, tc.source, tc.file_name, disable);
             defer result.deinit(allocator);
             std.testing.expectEqualStrings(tc.want, result.script_hex) catch |err| {
+                std.debug.print("{s} (fold {s}): script hex diverged from the TS reference\n", .{ tc.label, if (disable) "off" else "on" });
+                return err;
+            };
+        }
+    }
+}
+
+const ModeCase = struct {
+    label: []const u8,
+    file_name: []const u8,
+    source: []const u8,
+    fold_off: []const u8,
+    fold_on: []const u8,
+};
+
+// #280/#281: locals rebound only inside a nested `if` arm or loop body.
+// The fixed TS compiler's output, fold off and fold on.
+const NESTED_CASES = [_]ModeCase{
+    .{
+        .label = "p1",
+        .file_name = "I260_p1.runar.ts",
+        .source = P1,
+        .fold_off = "5451547957a063547958a063515267787668537a75557a59a0635279786751516e7b757b75687b75537a757c7b7b527978547a537a537a537a7b756755765379577a757b7568537a757b757c537a7b7c9d7c9c",
+        .fold_on = "5451547957a063547958a063515267787668537a75557a59a0635279786751516e7b757b75687b75537a757c7b7b527978547a537a537a537a7b756755765379577a757b7568537a757b757c537a7b7c9d7c9c",
+    },
+    .{
+        .label = "i280",
+        .file_name = "I260_i280.runar.ts",
+        .source = I280,
+        .fold_off = "53545452797ca06378670052777677687b757c537a7b7c9d7c9c77",
+        .fold_on = "5354006378670052777677687b757c537a7b7c9d7c9c77",
+    },
+    .{
+        .label = "i281",
+        .file_name = "I260_i281.runar.ts",
+        .source = I281,
+        .fold_off = "5354547a00a063786751787ca063517652799367787668537a7576537a7b7b77687b757c537a7b7c9d7c9c",
+        .fold_on = "5354547a00a06378675163515567787668537a7576537a7b7b77687b757c537a7b7c9d7c9c",
+    },
+};
+
+test "issues 280/281: a local rebound in a nested arm or loop is merged by the outer if" {
+    const allocator = std.testing.allocator;
+    for (NESTED_CASES) |tc| {
+        for ([_]bool{ true, false }) |disable| {
+            const result = try compiler_api.compileSourceWithOptions(allocator, tc.source, tc.file_name, disable);
+            defer result.deinit(allocator);
+            const want = if (disable) tc.fold_off else tc.fold_on;
+            std.testing.expectEqualStrings(want, result.script_hex) catch |err| {
                 std.debug.print("{s} (fold {s}): script hex diverged from the TS reference\n", .{ tc.label, if (disable) "off" else "on" });
                 return err;
             };

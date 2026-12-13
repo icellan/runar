@@ -8,7 +8,7 @@
 //! dead same-named slot, which then shadowed the result, so
 //! `assert(s === expected)` compared against '30'. Silent miscompile.
 //!
-//! Fix: when a result's name occurs >= 2 times in the parent, skip the sink and
+//! Fix: the #149 sink is gone; after OP_ENDIF, always
 //! restore the parent's pre-`if` layout with each stale slot replaced in place
 //! by its result. Fail closed if a result is not the shallowest slot of its
 //! name. The hexes are the fixed TS compiler's output (fold on and off agree).
@@ -73,4 +73,74 @@ fn i260_shadowed_merged_local_matches_ts_script() {
             label
         );
     }
+}
+
+// #260 follow-up (#280/#281): a local rebound only inside a NESTED `if` arm or
+// loop body of an outer `if` arm is merged out of the outer `if` too, and the
+// post-ENDIF in-place restore of the pre-`if` layout runs unconditionally (the
+// #149 sink_below repair is gone). Hexes are the fixed TS compiler's output.
+
+const P1_SOURCE: &str = r#"import { SmartContract, assert } from 'runar-lang';
+
+class I260_p1 extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint) {
+    let v0: bigint = 4n; let v1: bigint = 1n;
+    if (n > 7n) {
+      if (n > 8n) { v0 = 1n; v0 = 2n; }
+      if (n > 9n) { } else { v1 = 1n; v0 = 1n; }
+    } else { v1 = 5n; }
+    assert(v0 === e0); assert(v1 === e1);
+  }
+}"#;
+
+const I280_SOURCE: &str = r#"import { SmartContract, assert } from 'runar-lang';
+
+class I260_i280 extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint) {
+    let v0: bigint = 3n; let v1: bigint = 4n;
+    if (v0 > 4n) { } else { for (let i = 0n; i < 1n; i++) { v0 = 2n; } }
+    assert(v0 === e0); assert(v1 === e1);
+  }
+}"#;
+
+const I281_SOURCE: &str = r#"import { SmartContract, assert } from 'runar-lang';
+
+class I260_i281 extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint, e1: bigint) {
+    let v0: bigint = 3n; let v1: bigint = 4n;
+    if (n > 0n) { } else { if (v1 > 1n) { v0 = 1n; v0 = v0 + v1; } }
+    assert(v0 === e0); assert(v1 === e1);
+  }
+}"#;
+
+const P1_HEX: &str = "5451547957a063547958a063515267787668537a75557a59a0635279786751516e7b757b75687b75537a757c7b7b527978547a537a537a537a7b756755765379577a757b7568537a757b757c537a7b7c9d7c9c";
+
+#[test]
+fn i260_nested_rebind_merged_matches_ts_script() {
+    let cases = [
+        ("p1/fold-on", P1_SOURCE, "I260_p1.runar.ts", false, P1_HEX),
+        ("p1/fold-off", P1_SOURCE, "I260_p1.runar.ts", true, P1_HEX),
+        ("i280/fold-on", I280_SOURCE, "I260_i280.runar.ts", false,
+            "5354006378670052777677687b757c537a7b7c9d7c9c77"),
+        ("i280/fold-off", I280_SOURCE, "I260_i280.runar.ts", true,
+            "53545452797ca06378670052777677687b757c537a7b7c9d7c9c77"),
+        ("i281/fold-on", I281_SOURCE, "I260_i281.runar.ts", false,
+            "5354547a00a06378675163515567787668537a7576537a7b7b77687b757c537a7b7c9d7c9c"),
+        ("i281/fold-off", I281_SOURCE, "I260_i281.runar.ts", true,
+            "5354547a00a063786751787ca063517652799367787668537a7576537a7b7b77687b757c537a7b7c9d7c9c"),
+    ];
+    let mut failures = Vec::new();
+    for (label, source, file_name, fold_off, want) in cases {
+        let got = compile_script_hex(source, file_name, fold_off);
+        if got != want {
+            failures.push(format!("{}: want {}\n  got {}", label, want, got));
+        }
+    }
+    assert!(failures.is_empty(), "script hex diverged from the fixed TS compiler:\n{}", failures.join("\n"));
 }

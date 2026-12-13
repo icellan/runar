@@ -2862,7 +2862,7 @@ class _LoweringContext:
         # that path took its neighbour's value.
         #
         # Roll each arm's inherited slots back into the parent's pre-``if``
-        # order: the same contract the #149 ``sink_below`` repair keeps for
+        # order: the same contract the post-ENDIF in-place restore keeps for
         # declared results, one layer earlier, so the parent's model of every
         # slot it does not adopt stays "the depth it recorded before the branch"
         # on every path. Emits nothing for an arm already in that order. Before
@@ -3104,15 +3104,15 @@ class _LoweringContext:
             #
             # Then each parent slot the block shadows (the pre-``if`` binding of
             # a merged local, the stale value of a written property) is
-            # physically rolled out from under the results, exactly as the
-            # pre-existing N>=2 reconcile did -- which is why the four
-            # ``__merge$`` goldens keep their bytes.
-            # #260: slot IDENTITIES mirrored alongside the stack map, bottom to
-            # top.  Parent slot j keeps id j; result i gets id
-            # ``pre_if_depth + i``.  Names are not enough: the parent can hold
-            # the same name in several slots (a rebound local leaves its dead
-            # older binding behind), and every reorder below has to keep the
-            # live one shallowest.
+            # physically rolled out from under the results, and the parent's
+            # pre-``if`` layout is restored with each result IN PLACE of the
+            # stale slot it replaces.
+            #
+            # Slot IDENTITIES are mirrored alongside the stack map, bottom to
+            # top: parent slot j keeps id j, result i gets id
+            # ``pre_if_depth + i``.  Names are not enough, because the parent
+            # can hold one name in several slots (a rebound local leaves its
+            # dead older binding behind).
             pre_if_depth = self.sm.depth()
             slot_ids: list[int] = list(range(pre_if_depth + n_declared))
 
@@ -3120,24 +3120,8 @@ class _LoweringContext:
                 return slot_ids.pop(len(slot_ids) - 1 - d)
 
             result_of_stale: dict[int, int] = {}
-            # The parent holds a result's name in MORE than one slot: the stale
-            # binding the reconcile drops plus at least one dead older one.
-            # Only then can a reorder put a same-named slot above the result;
-            # every other layout keeps the #149 sink, byte for byte.
-            parent_counts = self.sm.name_counts()
-            shadow_risk = any(parent_counts.get(name, 0) >= 2 for name in results)
             for name in results:
                 self.sm.push(name)
-            # How far below the result block the deepest stale slot sat.
-            # Adopting a result puts it ON TOP, but its pre-``if`` binding lived
-            # at depth ``d``, i.e. BENEATH the ``d - n_declared`` slots in
-            # between.  Removing the stale copy does not reorder those
-            # in-between slots, so after the loop the adopted result has crossed
-            # them: the layout is rotated even though the NAME SET and the DEPTH
-            # are both unchanged.  That is invisible to the reconcile's name-set
-            # check and to Layer C's depth check, and it is the whole of issue
-            # #149 -- see ``sink_below`` below.
-            sink_below = 0
             for i in range(n_declared - 1, -1, -1):
                 name = results[i]
                 d = n_declared
@@ -3153,61 +3137,38 @@ class _LoweringContext:
                         self.sm.pop()
                         post_endif_drops += 1
                         result_of_stale[take_id_at_depth(d)] = pre_if_depth + i
-                        if d - n_declared > sink_below:
-                            sink_below = d - n_declared
                         break
                     d += 1
 
-            # Restore the inherited layout: sink the whole result block back
-            # under the ``sink_below`` slots it just crossed, so BOTH paths of
-            # the enclosing ``if`` leave the same slot order and every
-            # post-OP_ENDIF read resolves against the layout it was generated
-            # for.  Rolling the deepest item of the ``n_declared + sink_below``
-            # window to the top, ``sink_below`` times, lifts those slots back
-            # above the results while preserving their own relative order.
-            # Applied unconditionally, NOT gated on this ``if``'s own else.  The
-            # asymmetry that makes #149 unspendable belongs to the ENCLOSING
-            # ``if`` (whose fall-through path keeps the pre-``if`` layout), and
-            # ``lower_if`` has no view of its parent here.  Gating on
-            # ``not else_bindings`` was measured and is WRONG: the #149 inner
-            # ``if`` has a real else, so the gate disables the repair exactly
-            # where it is needed.  Restoring the pre-``if`` order unconditionally
-            # keeps the parent's own model -- names at the depths it recorded
-            # before the branch -- true on every path.
-            if sink_below > 0 and not shadow_risk:
-                window_size = n_declared + sink_below
-                for _j in range(sink_below):
-                    self.emit_op(
-                        StackOp(op="push", value=big_int_push(window_size - 1))
-                    )
-                    self.sm.push("")
-                    self.emit_op(StackOp(op="roll", depth=window_size - 1))
-                    self.sm.pop()
-                    lifted = self.sm.remove_at_depth(window_size - 1)
-                    self.sm.push(lifted)
-                    slot_ids.append(take_id_at_depth(window_size - 1))
-
-            # #260: when the parent holds a dead older binding of a result's
-            # name, the sink above is unsafe.  Its ``sink_below`` is the largest
-            # crossing seen at each removal, which counts stale slots removed a
-            # moment later, and it lifts every crossed slot over the result
-            # block -- including that dead same-named binding, which then
-            # SHADOWS the result: every later read of the local resolved to the
-            # stale value.  For that case, restore the parent's pre-``if``
-            # layout instead, with each stale slot replaced IN PLACE by its
-            # result (a result whose name the parent did not hold stays on top,
-            # in declared order), so the dead binding keeps its place beneath
-            # the live one.
+            # Restore the inherited layout (#149, #260).  Adopting a result puts
+            # it ON TOP, but its pre-``if`` binding lived beneath other parent
+            # slots, so the layout is rotated even though the name set and the
+            # depth are unchanged -- invisible to the reconcile's name-set check
+            # and Layer C's depth check.  Both paths of an ENCLOSING ``if`` must
+            # leave the same slot order, and ``lower_if`` has no view of its
+            # parent here, so the pre-``if`` order is restored unconditionally:
+            # the target is the parent's layout with each stale slot replaced by
+            # its result (a result whose name the parent did not hold stays on
+            # top, in declared order).  Emits nothing when the results already
+            # sit there.
+            #
+            # This replaces the #149 ``sink_below`` repair, which rotated the
+            # result block as a unit under "the slots it crossed".  It measured
+            # that crossing at each removal, so it counted stale slots removed a
+            # moment later: it could lift a slot the results never crossed, run
+            # its roll window off the stack ("Invalid stack depth"), or lift a
+            # dead older binding of a result's own name above the result, which
+            # then SHADOWED it and every later read of the local returned the
+            # stale value (#260).
             target_ids: list[int] = []
-            if shadow_risk:
-                for j in range(pre_if_depth):
-                    if j in result_of_stale:
-                        target_ids.append(result_of_stale[j])
-                    elif j in slot_ids:
-                        target_ids.append(j)
-                for i in range(n_declared):
-                    if pre_if_depth + i not in target_ids:
-                        target_ids.append(pre_if_depth + i)
+            for j in range(pre_if_depth):
+                if j in result_of_stale:
+                    target_ids.append(result_of_stale[j])
+                elif j in slot_ids:
+                    target_ids.append(j)
+            for i in range(n_declared):
+                if pre_if_depth + i not in target_ids:
+                    target_ids.append(pre_if_depth + i)
             first_off = 0
             while (first_off < len(target_ids)
                     and slot_ids[first_off] == target_ids[first_off]):

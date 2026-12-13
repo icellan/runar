@@ -3324,18 +3324,27 @@ fn collectBranchMergedLocals(
         defer arm.deinit(ctx.allocator);
         for (branch.bindings.items) |b| {
             // N-360: a reassigned parameter merges like a local (by its slot name).
-            if (!ctx.isLocal(b.name) and !ctx.isParamSlot(b.name)) continue;
-            var seen = false;
-            for (arm.items, 0..) |existing, i| {
-                if (std.mem.eql(u8, existing, b.name)) {
-                    // Move to the back: canonical order is last rebind.
-                    _ = arm.orderedRemove(i);
-                    try arm.append(ctx.allocator, b.name);
-                    seen = true;
-                    break;
-                }
+            if (isOuterLocal(ctx, b.name)) try moveToBack(ctx.allocator, &arm, b.name);
+            // #280/#281: a local rebound only INSIDE a nested `if` arm or loop
+            // body is rebound by this arm just the same, so it is merged too --
+            // positioned at the top-level arm binding that contains the rebind,
+            // in the depth-first order the scan finds them (then before else).
+            switch (b.value) {
+                .@"if", .loop => {
+                    var inner: std.ArrayListUnmanaged([]const u8) = .empty;
+                    defer inner.deinit(ctx.allocator);
+                    switch (b.value) {
+                        .@"if" => |iv| {
+                            try collectNestedRebinds(ctx, iv.then, &inner);
+                            try collectNestedRebinds(ctx, iv.@"else", &inner);
+                        },
+                        .loop => |lv| try collectNestedRebinds(ctx, lv.body, &inner),
+                        else => unreachable,
+                    }
+                    for (inner.items) |name| try moveToBack(ctx.allocator, &arm, name);
+                },
+                else => {},
             }
-            if (!seen) try arm.append(ctx.allocator, b.name);
         }
         for (arm.items) |name| {
             var dup = false;
@@ -3349,6 +3358,41 @@ fn collectBranchMergedLocals(
         }
     }
     return merged.toOwnedSlice(ctx.allocator);
+}
+
+fn isOuterLocal(ctx: *LowerCtx, name: []const u8) bool {
+    return ctx.isLocal(name) or ctx.isParamSlot(name);
+}
+
+/// Move `name` to the back of `list` (appending it when absent): the canonical
+/// order is the position of the last rebind, ties in rebind order.
+fn moveToBack(allocator: Allocator, list: *std.ArrayListUnmanaged([]const u8), name: []const u8) LowerError!void {
+    for (list.items, 0..) |existing, i| {
+        if (std.mem.eql(u8, existing, name)) {
+            _ = list.orderedRemove(i);
+            break;
+        }
+    }
+    try list.append(allocator, name);
+}
+
+/// Outer locals rebound anywhere in `bindings`, recursing into nested `if`
+/// arms (then before else) and loop bodies; first-found order, no duplicates.
+/// Same recursion as `collectUpdatedProps` uses for properties.
+fn collectNestedRebinds(ctx: *LowerCtx, bindings: []const types.ANFBinding, out: *std.ArrayListUnmanaged([]const u8)) LowerError!void {
+    for (bindings) |b| {
+        if (isOuterLocal(ctx, b.name) and !containsName(out.items, b.name)) {
+            try out.append(ctx.allocator, b.name);
+        }
+        switch (b.value) {
+            .@"if" => |iv| {
+                try collectNestedRebinds(ctx, iv.then, out);
+                try collectNestedRebinds(ctx, iv.@"else", out);
+            },
+            .loop => |lv| try collectNestedRebinds(ctx, lv.body, out),
+            else => {},
+        }
+    }
 }
 
 /// Append the canonical result block to one arm of an if-statement: a copy of

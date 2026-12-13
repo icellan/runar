@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1719,15 +1720,55 @@ public final class AnfLower {
             return merged;
         }
 
+        /** N-360: a reassigned parameter merges like a local (by its slot name). */
+        private boolean isOuterLocal(String name) {
+            return isLocal(name) || isParamSlot(name);
+        }
+
+        /**
+         * #280/#281: a local rebound only INSIDE a nested {@code if} arm or
+         * loop body is rebound by the enclosing arm just the same, so it is
+         * merged too. Collects those names depth-first, first-found order.
+         */
+        private void nestedRebinds(List<AnfBinding> bindings, LinkedHashSet<String> out) {
+            for (AnfBinding b : bindings) {
+                if (isOuterLocal(b.name())) out.add(b.name());
+                if (b.value() instanceof If iv) {
+                    nestedRebinds(iv.thenBranch(), out);
+                    nestedRebinds(iv.elseBranch(), out);
+                } else if (b.value() instanceof Loop lv) {
+                    nestedRebinds(lv.body(), out);
+                }
+            }
+        }
+
         private List<String> lastRebindOrder(LowerCtx branch) {
             LinkedHashMap<String, Integer> lastIndex = new LinkedHashMap<>();
             for (int i = 0; i < branch.bindings.size(); i++) {
-                String name = branch.bindings.get(i).name();
-                // N-360: a reassigned parameter merges like a local (by its slot name).
-                if (isLocal(name) || isParamSlot(name)) {
+                AnfBinding b = branch.bindings.get(i);
+                String name = b.name();
+                if (isOuterLocal(name)) {
+                    // LinkedHashMap: re-putting a key keeps its insertion position.
                     lastIndex.put(name, i);
                 }
+                if (b.value() instanceof If || b.value() instanceof Loop) {
+                    LinkedHashSet<String> inner = new LinkedHashSet<>();
+                    if (b.value() instanceof If iv) {
+                        nestedRebinds(iv.thenBranch(), inner);
+                        nestedRebinds(iv.elseBranch(), inner);
+                    } else {
+                        nestedRebinds(((Loop) b.value()).body(), inner);
+                    }
+                    // Re-insert so names tied at position `i` keep the
+                    // depth-first order `inner` found them in (then-arm before
+                    // else-arm), not the order they were first seen earlier.
+                    for (String n : inner) {
+                        lastIndex.remove(n);
+                        lastIndex.put(n, i);
+                    }
+                }
             }
+            // Stream.sorted is stable for ordered streams: ties keep insertion order.
             return lastIndex.entrySet().stream()
                 .sorted(java.util.Map.Entry.comparingByValue())
                 .map(java.util.Map.Entry::getKey)

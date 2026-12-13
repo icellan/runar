@@ -2061,18 +2061,67 @@ fn collect_branch_merged_locals(
     else_ctx: &LoweringContext,
     ctx: &LoweringContext,
 ) -> Vec<String> {
-    let last_rebind_order = |branch: &LoweringContext| -> Vec<String> {
-        let mut order: Vec<(String, usize)> = Vec::new();
-        for (i, b) in branch.bindings.iter().enumerate() {
-            // N-360: a reassigned parameter merges like a local (by its slot name).
-            if !ctx.is_local(&b.name) && !ctx.is_param_slot(&b.name) {
-                continue;
+    // N-360: a reassigned parameter merges like a local (by its slot name).
+    let is_outer_local = |name: &str| -> bool { ctx.is_local(name) || ctx.is_param_slot(name) };
+    // #280/#281: a local rebound only INSIDE a nested `if` arm or loop body is
+    // rebound by this arm just the same, so it is merged too — positioned at the
+    // top-level arm binding that contains the rebind. Scanning only the arm's
+    // direct bindings left the outer `if` without that result, and its
+    // reconcile then kept a dead copy of the local. Same recursion as
+    // `collect_updated_props` uses for properties. `out` keeps first-found
+    // (depth-first, then-arm before else-arm) order without duplicates.
+    fn nested_rebinds(
+        bindings: &[ANFBinding],
+        is_outer_local: &dyn Fn(&str) -> bool,
+        out: &mut Vec<String>,
+    ) {
+        for b in bindings {
+            if is_outer_local(&b.name) && !out.contains(&b.name) {
+                out.push(b.name.clone());
             }
-            match order.iter_mut().find(|(n, _)| *n == b.name) {
-                Some(entry) => entry.1 = i,
-                None => order.push((b.name.clone(), i)),
+            match &b.value {
+                ANFValue::If {
+                    then, else_branch, ..
+                } => {
+                    nested_rebinds(then, is_outer_local, out);
+                    nested_rebinds(else_branch, is_outer_local, out);
+                }
+                ANFValue::Loop { body, .. } => nested_rebinds(body, is_outer_local, out),
+                _ => {}
             }
         }
+    }
+    let last_rebind_order = |branch: &LoweringContext| -> Vec<String> {
+        // Insertion-ordered (name, position) pairs, mirroring the TS Map:
+        // updating a name keeps its insertion slot.
+        let mut order: Vec<(String, usize)> = Vec::new();
+        for (i, b) in branch.bindings.iter().enumerate() {
+            if is_outer_local(&b.name) {
+                match order.iter_mut().find(|(n, _)| *n == b.name) {
+                    Some(entry) => entry.1 = i,
+                    None => order.push((b.name.clone(), i)),
+                }
+            }
+            let mut inner: Vec<String> = Vec::new();
+            match &b.value {
+                ANFValue::If {
+                    then, else_branch, ..
+                } => {
+                    nested_rebinds(then, &is_outer_local, &mut inner);
+                    nested_rebinds(else_branch, &is_outer_local, &mut inner);
+                }
+                ANFValue::Loop { body, .. } => nested_rebinds(body, &is_outer_local, &mut inner),
+                _ => {}
+            }
+            // Re-insert so names tied at position `i` keep the depth-first order
+            // `inner` found them in (then-arm before else-arm), not the order
+            // they were first seen at an earlier position.
+            for name in inner {
+                order.retain(|(n, _)| *n != name);
+                order.push((name, i));
+            }
+        }
+        // Stable sort: ties keep insertion order.
         order.sort_by_key(|(_, i)| *i);
         order.into_iter().map(|(n, _)| n).collect()
     };

@@ -1799,18 +1799,68 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 // local-name set by value, so a local declared inside a branch never reaches
 // the parent's set and is correctly excluded (it is not live after the if).
 func (ctx *lowerCtx) collectBranchMergedLocals(thenCtx, elseCtx *lowerCtx) []string {
+	// N-360: a reassigned parameter merges like a local (by its slot name).
+	isOuterLocal := func(name string) bool { return ctx.isLocal(name) || ctx.isParamSlot(name) }
+	// #280/#281: a local rebound only INSIDE a nested `if` arm or loop body is
+	// rebound by this arm just the same, so it is merged too — positioned at
+	// the top-level arm binding that contains the rebind. Scanning only the
+	// arm's direct bindings left the outer `if` without that result, and its
+	// reconcile then kept a dead copy of the local. Same recursion as
+	// collectUpdatedProps uses for properties. `out` keeps first-found
+	// (depth-first, then-arm before else-arm) order without duplicates.
+	var nestedRebinds func(bindings []ir.ANFBinding, seen map[string]bool, out *[]string)
+	nestedRebinds = func(bindings []ir.ANFBinding, seen map[string]bool, out *[]string) {
+		for _, b := range bindings {
+			if isOuterLocal(b.Name) && !seen[b.Name] {
+				seen[b.Name] = true
+				*out = append(*out, b.Name)
+			}
+			switch b.Value.Kind {
+			case "if":
+				nestedRebinds(b.Value.Then, seen, out)
+				nestedRebinds(b.Value.Else, seen, out)
+			case "loop":
+				nestedRebinds(b.Value.Body, seen, out)
+			}
+		}
+	}
 	lastRebindOrder := func(branch *lowerCtx) []string {
+		// `order` is the insertion order and `lastIndex` the position of each
+		// name, mirroring the TS Map (updating a key keeps its insertion slot).
 		lastIndex := make(map[string]int)
 		var order []string
 		for i, b := range branch.bindings {
-			// N-360: a reassigned parameter merges like a local (by its slot name).
-			if !ctx.isLocal(b.Name) && !ctx.isParamSlot(b.Name) {
-				continue
+			if isOuterLocal(b.Name) {
+				if _, seen := lastIndex[b.Name]; !seen {
+					order = append(order, b.Name)
+				}
+				lastIndex[b.Name] = i
 			}
-			if _, seen := lastIndex[b.Name]; !seen {
-				order = append(order, b.Name)
+			if b.Value.Kind == "if" || b.Value.Kind == "loop" {
+				var inner []string
+				innerSeen := make(map[string]bool)
+				if b.Value.Kind == "if" {
+					nestedRebinds(b.Value.Then, innerSeen, &inner)
+					nestedRebinds(b.Value.Else, innerSeen, &inner)
+				} else {
+					nestedRebinds(b.Value.Body, innerSeen, &inner)
+				}
+				// Re-insert so names tied at position `i` keep the depth-first
+				// order `inner` found them in (then-arm before else-arm), not
+				// the order they were first seen at an earlier position.
+				for _, name := range inner {
+					if _, seen := lastIndex[name]; seen {
+						for k, existing := range order {
+							if existing == name {
+								order = append(order[:k], order[k+1:]...)
+								break
+							}
+						}
+					}
+					order = append(order, name)
+					lastIndex[name] = i
+				}
 			}
-			lastIndex[b.Name] = i
 		}
 		sort.SliceStable(order, func(a, b int) bool {
 			return lastIndex[order[a]] < lastIndex[order[b]]
