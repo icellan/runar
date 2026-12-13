@@ -1626,12 +1626,23 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // remediation/v1-multi-review brings that branch's own contract.ts edits
     // (F-0083 / F-0141 / F-0162 and others) onto the file, so the content pin
     // no longer matches and the entry suppresses nothing.
+    // 2026-12-10 — one entry, `packages/runar-zig/src/sdk_contract.zig` (PR
+    // #262): stateful prepareCall now derives the post-call state from the ANF
+    // through the same autoComputeState call() uses (its results are pinned
+    // cross-SDK by conformance/anf-interpreter); explicit new_state still wins;
+    // data/raw-output methods are refused. No splicing or framing code changed.
+    // Spent, and must be deleted, on the next edit to sdk_contract.zig.
+    // 2026-12-13 — SPENT and deleted: merging main into
+    // remediation/v1-multi-review brings that branch's own sdk_contract.zig
+    // edits (F-0021 / F-0141 / F-0162) onto the file, so the content pin no
+    // longer matches and the entry suppresses nothing.
     const entries = loadExceptions(REPO_ROOT);
-    expect(entries.map((e) => e.path).sort()).toEqual([]);
+    const expiry: Record<string, string> = {};
+    expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expiry).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
     // exception, it is a permanent hole.
     for (const e of entries) {
-      expect(e.expires).toBe('2027-06-06');
+      expect(e.expires).toBe(expiry[e.path]);
       expect(e.reviewer).toBe('gh:icellan');
       expect(e.sha256).toMatch(/^[0-9a-f]{64}$/);
     }

@@ -8,6 +8,9 @@ import RunarVerification.Stack.CompSim.PeepholeIf
 import RunarVerification.Stack.CompSim.EmitParseExt
 import RunarVerification.Stack.CompSim.Dispatch
 import RunarVerification.Stack.CompSim.WotsHook
+import RunarVerification.Stack.CompSim.StatefulEndToEnd
+import RunarVerification.Stack.CompSim.PushTxProof
+import RunarVerification.Stack.CompSim.StatefulDispatch
 import RunarVerification.Pipeline.Defs
 import RunarVerification.Pipeline.Foundation
 import RunarVerification.Pipeline.ConsumeArithUpdate
@@ -413,26 +416,7 @@ private theorem topTruthy_eq_of_canonStateRel {tags altTags : List CanonTag} {sP
           | nil => simp [CanonListRel, h1, h2] at hStk
           | cons vO rO =>
               simp only [CanonListRel, h1, h2] at hStk
-              have hV := hStk.1
-              have hBool : Stack.Eval.asBool? vP = Stack.Eval.asBool? vO := by
-                cases t with
-                | exact => rw [hV]
-                | boolAsInt =>
-                    rcases hV with rfl | ⟨b, rfl, rfl⟩
-                    · rfl
-                    · cases b <;> rfl
-                | intAsBytes =>
-                    rcases hV with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero⟩
-                    · rfl
-                    · simp only [Stack.Eval.asBool?]
-                      by_cases hi : i = 0
-                      · simp [hi, hZero hi]
-                      · simp [hi, hPos hi]
-                | bytes0AsInt =>
-                    rcases hV with rfl | ⟨rfl, rfl⟩
-                    · rfl
-                    · simp [Stack.Eval.asBool?, ByteArray.size_empty]
-              simp only [Stack.Eval.topTruthy_cons, hBool]
+              simp only [Stack.Eval.topTruthy_cons, asBool?_eq_of_canonValRel hStk.1]
 
 /-- **Decidable Wave 1b + 2a static verification gate (control flow + private method
 inlining + pure builtins + `arrayLiteral`/`checkMultiSig`/`merkleRoot*`).**
@@ -876,6 +860,770 @@ private def rabinTerminalIfDispatchProg : ANFProgram :=
 
 #guard compSimDispatchVerifiedB rabinTerminalIfDispatchProg == true
 #guard (Pipeline.compileSafe rabinTerminalIfDispatchProg).isOk == true
+
+/-! ## Wave 3a Stateful Compositional Soundness Audit & Anti-Vacuity Guards -/
+
+#audit_axioms compileSafe_compSim_stateful_acceptAgrees
+
+/-- Wave 3a anti-vacuity guard 1: readonly-preimage stateful contract
+(`check_preimage` + `extractLocktime` + comparison + terminal `assert`). -/
+private def statefulReadonlyPreimageProg : ANFProgram :=
+  { contractName := "StatefulReadonlyPreimageGuard"
+    properties :=
+      [ { name := "minLocktime", type := .bigint, readonly := true, initialValue := some (.int 100) } ]
+    methods :=
+      [ { name := "unlock"
+          params := [{ name := "txPreimage", type := .sigHashPreimage }]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .call "extractLocktime" ["t3"], none⟩
+            , ⟨"t5", .loadProp "minLocktime", none⟩
+            , ⟨"t6", .binOp ">=" "t4" "t5" (some "bigint"), none⟩
+            , ⟨"t7", .assert "t6", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulVerifiedB statefulReadonlyPreimageProg == true
+#guard (Pipeline.compileSafe statefulReadonlyPreimageProg).isOk == true
+
+/-- Wave 3a anti-vacuity guard 2: fixed-width stateful counter (`check_preimage`,
+`deserialize_state`, `load_prop`, `update_prop`, `get_state_script`,
+`computeStateOutput`, `hash256`, `extractOutputHash`, terminal `assert`). -/
+private def statefulCounterProg : ANFProgram :=
+  { contractName := "StatefulCounterGuard"
+    properties :=
+      [ { name := "count", type := .bigint, readonly := false, initialValue := none } ]
+    methods :=
+      [ { name := "increment"
+          params :=
+            [ { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadProp "count", none⟩
+            , ⟨"t6", .loadConst (.int 1), none⟩
+            , ⟨"t7", .binOp "+" "t5" "t6" (some "bigint"), none⟩
+            , ⟨"t8", .updateProp "count" "t7", none⟩
+            , ⟨"t9", .getStateScript, none⟩
+            , ⟨"t10", .loadParam "txPreimage", none⟩
+            , ⟨"t11", .call "extractAmount" ["t10"], none⟩
+            , ⟨"t12", .loadParam "txPreimage", none⟩
+            , ⟨"t13", .call "computeStateOutput" ["t12", "t9", "t11"], none⟩
+            , ⟨"t14", .loadParam "_changePKH", none⟩
+            , ⟨"t15", .loadParam "_changeAmount", none⟩
+            , ⟨"t16", .call "buildChangeOutput" ["t14", "t15"], none⟩
+            , ⟨"t17", .call "cat" ["t13", "t16"], none⟩
+            , ⟨"t18", .call "hash256" ["t17"], none⟩
+            , ⟨"t19", .loadParam "txPreimage", none⟩
+            , ⟨"t20", .call "extractOutputHash" ["t19"], none⟩
+            , ⟨"t21", .binOp "===" "t18" "t20" (some "bytes"), none⟩
+            , ⟨"t22", .assert "t21", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulVerifiedB statefulCounterProg == true
+#guard (Pipeline.compileSafe statefulCounterProg).isOk == true
+
+/-! ## Wave 3b Low-S OP_PUSH_TX, Multi-Method Stateful Dispatch & VarLen State Audits & Guards -/
+
+#audit_axioms pushTxBindingSound_lowS
+#audit_axioms compileSafe_compSim_stateful_acceptAgrees_lowS
+#audit_axioms compileSafe_compSim_statefulDispatch_acceptAgrees_lowS
+#audit_axioms compileSafe_compSim_statefulDispatch_statelessArm_acceptAgrees
+#audit_axioms compileSafe_compSim_statefulDispatch_invalid_selector_rejects
+
+-- Wave 3b anti-vacuity guard 1: default sighash flag byte and single-method low-S gates
+#guard pushTxFlagByte none == 0x41
+#guard validPushTxFlagByteB (pushTxFlagByte none) == true
+#guard compSimStatefulLowSVerifiedB statefulReadonlyPreimageProg == true
+#guard compSimStatefulLowSVerifiedB statefulCounterProg == true
+
+/-- Wave 3b anti-vacuity guard 2: multi-method stateful dispatch contract
+combining a state-mutating `increment` arm and a stateless `verify` arm
+(exercises both `compileSafe_compSim_statefulDispatch_acceptAgrees_lowS` and
+`compileSafe_compSim_statefulDispatch_statelessArm_acceptAgrees`). -/
+private def statefulDispatch2Prog : ANFProgram :=
+  { contractName := "StatefulDispatch2Guard"
+    properties :=
+      [ { name := "count", type := .bigint, readonly := false, initialValue := none }
+      , { name := "minVal", type := .bigint, readonly := true, initialValue := some (.int 10) } ]
+    methods :=
+      [ { name := "increment"
+          params :=
+            [ { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadProp "count", none⟩
+            , ⟨"t6", .loadConst (.int 1), none⟩
+            , ⟨"t7", .binOp "+" "t5" "t6" (some "bigint"), none⟩
+            , ⟨"t8", .updateProp "count" "t7", none⟩
+            , ⟨"t9", .getStateScript, none⟩
+            , ⟨"t10", .loadParam "txPreimage", none⟩
+            , ⟨"t11", .call "extractAmount" ["t10"], none⟩
+            , ⟨"t12", .loadParam "txPreimage", none⟩
+            , ⟨"t13", .call "computeStateOutput" ["t12", "t9", "t11"], none⟩
+            , ⟨"t14", .loadParam "_changePKH", none⟩
+            , ⟨"t15", .loadParam "_changeAmount", none⟩
+            , ⟨"t16", .call "buildChangeOutput" ["t14", "t15"], none⟩
+            , ⟨"t17", .call "cat" ["t13", "t16"], none⟩
+            , ⟨"t18", .call "hash256" ["t17"], none⟩
+            , ⟨"t19", .loadParam "txPreimage", none⟩
+            , ⟨"t20", .call "extractOutputHash" ["t19"], none⟩
+            , ⟨"t21", .binOp "===" "t18" "t20" (some "bytes"), none⟩
+            , ⟨"t22", .assert "t21", none⟩ ]
+          isPublic := true }
+      , { name := "verify"
+          params := [{ name := "x", type := .bigint }]
+          body :=
+            [ ⟨"v0", .loadParam "x", none⟩
+            , ⟨"v1", .loadProp "minVal", none⟩
+            , ⟨"v2", .binOp ">=" "v0" "v1" (some "bigint"), none⟩
+            , ⟨"v3", .assert "v2", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulDispatchVerifiedB statefulDispatch2Prog == true
+#guard (Pipeline.compileSafe statefulDispatch2Prog).isOk == true
+
+/-- Wave 3b anti-vacuity guard 3: variable-length `ByteString` mutable state
+contract (exercises `deserialize_state` varint + push-data decoding and
+`_codePart` reconstruction). -/
+private def statefulVarLenByteStringProg : ANFProgram :=
+  { contractName := "StatefulVarLenByteStringGuard"
+    properties :=
+      [ { name := "message", type := .byteString, readonly := false, initialValue := none } ]
+    methods :=
+      [ { name := "setMessage"
+          params :=
+            [ { name := "newMsg", type := .byteString }
+            , { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadParam "newMsg", none⟩
+            , ⟨"t6", .updateProp "message" "t5", none⟩
+            , ⟨"t7", .getStateScript, none⟩
+            , ⟨"t8", .loadParam "txPreimage", none⟩
+            , ⟨"t9", .call "extractAmount" ["t8"], none⟩
+            , ⟨"t10", .loadParam "txPreimage", none⟩
+            , ⟨"t11", .call "computeStateOutput" ["t10", "t7", "t9"], none⟩
+            , ⟨"t12", .loadParam "_changePKH", none⟩
+            , ⟨"t13", .loadParam "_changeAmount", none⟩
+            , ⟨"t14", .call "buildChangeOutput" ["t12", "t13"], none⟩
+            , ⟨"t15", .call "cat" ["t11", "t14"], none⟩
+            , ⟨"t16", .call "hash256" ["t15"], none⟩
+            , ⟨"t17", .loadParam "txPreimage", none⟩
+            , ⟨"t18", .call "extractOutputHash" ["t17"], none⟩
+            , ⟨"t19", .binOp "===" "t16" "t18" (some "bytes"), none⟩
+            , ⟨"t20", .assert "t19", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulLowSVerifiedB statefulVarLenByteStringProg == true
+#guard (Pipeline.compileSafe statefulVarLenByteStringProg).isOk == true
+
+/-! ## Wave 4a Stateful Control-Flow, Math Builtins & Param-Shadow Anti-Vacuity Guards -/
+
+/-- Wave 4a anti-vacuity guard 1: stateful contract with multi-result `ifVal`
+(`results = ["na", "nb"]`), branch-local `update_prop` inside an `if` arm,
+and a readonly placeholder `load_prop` (`initialValue := none`). -/
+private def statefulMergedLocalsBranchUpdProg : ANFProgram :=
+  { contractName := "StatefulMergedLocalsBranchUpdGuard"
+    properties :=
+      [ { name := "count", type := .bigint, readonly := false, initialValue := none }
+      , { name := "bonus", type := .bigint, readonly := true, initialValue := none } ]
+    methods :=
+      [ { name := "step"
+          params :=
+            [ { name := "flag", type := .bool }
+            , { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadProp "count", none⟩
+            , ⟨"t6", .loadProp "bonus", none⟩
+            , ⟨"t7", .loadParam "flag", none⟩
+            , ⟨"t8", .ifVal "t7"
+                [ ⟨"ta0", .binOp "+" "t5" "t6" (some "bigint"), none⟩
+                , ⟨"ta1", .updateProp "count" "ta0", none⟩
+                , ⟨"na", .loadConst (.int 1), none⟩
+                , ⟨"nb", .loadConst (.int 2), none⟩ ]
+                [ ⟨"ea0", .loadConst (.int 3), none⟩
+                , ⟨"ea1", .updateProp "count" "ea0", none⟩
+                , ⟨"na", .loadConst (.int 4), none⟩
+                , ⟨"nb", .loadConst (.int 5), none⟩ ]
+                ["count", "na", "nb"], none⟩
+            , ⟨"t9", .binOp "+" "na" "nb" (some "bigint"), none⟩
+            , ⟨"t10", .loadProp "count", none⟩
+            , ⟨"t11", .binOp "+" "t10" "t9" (some "bigint"), none⟩
+            , ⟨"t12", .updateProp "count" "t11", none⟩
+            , ⟨"t13", .getStateScript, none⟩
+            , ⟨"t14", .loadParam "txPreimage", none⟩
+            , ⟨"t15", .call "extractAmount" ["t14"], none⟩
+            , ⟨"t16", .loadParam "txPreimage", none⟩
+            , ⟨"t17", .call "computeStateOutput" ["t16", "t13", "t15"], none⟩
+            , ⟨"t18", .loadParam "_changePKH", none⟩
+            , ⟨"t19", .loadParam "_changeAmount", none⟩
+            , ⟨"t20", .call "buildChangeOutput" ["t18", "t19"], none⟩
+            , ⟨"t21", .call "cat" ["t17", "t20"], none⟩
+            , ⟨"t22", .call "hash256" ["t21"], none⟩
+            , ⟨"t23", .loadParam "txPreimage", none⟩
+            , ⟨"t24", .call "extractOutputHash" ["t23"], none⟩
+            , ⟨"t25", .binOp "===" "t22" "t24" (some "bytes"), none⟩
+            , ⟨"t26", .assert "t25", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulLowSVerifiedB statefulMergedLocalsBranchUpdProg == true
+#guard (Pipeline.compileSafe statefulMergedLocalsBranchUpdProg).isOk == true
+
+/-- Wave 4a anti-vacuity guard 2: stateful math contract exercising `pow`,
+`sqrt`, `gcd`, and `log2` inside a stateful `check_preimage` method. -/
+private def statefulMathBuiltinsProg : ANFProgram :=
+  { contractName := "StatefulMathBuiltinsGuard"
+    properties :=
+      [ { name := "val", type := .bigint, readonly := false, initialValue := none } ]
+    methods :=
+      [ { name := "compute"
+          params :=
+            [ { name := "exp", type := .bigint }
+            , { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadProp "val", none⟩
+            , ⟨"t6", .loadParam "exp", none⟩
+            , ⟨"t7", .call "pow" ["t5", "t6"], none⟩
+            , ⟨"t8", .call "sqrt" ["t7"], none⟩
+            , ⟨"t9", .call "gcd" ["t8", "t6"], none⟩
+            , ⟨"t10", .call "log2" ["t9"], none⟩
+            , ⟨"t11", .updateProp "val" "t10", none⟩
+            , ⟨"t12", .getStateScript, none⟩
+            , ⟨"t13", .loadParam "txPreimage", none⟩
+            , ⟨"t14", .call "extractAmount" ["t13"], none⟩
+            , ⟨"t15", .loadParam "txPreimage", none⟩
+            , ⟨"t16", .call "computeStateOutput" ["t15", "t12", "t14"], none⟩
+            , ⟨"t17", .loadParam "_changePKH", none⟩
+            , ⟨"t18", .loadParam "_changeAmount", none⟩
+            , ⟨"t19", .call "buildChangeOutput" ["t17", "t18"], none⟩
+            , ⟨"t20", .call "cat" ["t16", "t19"], none⟩
+            , ⟨"t21", .call "hash256" ["t20"], none⟩
+            , ⟨"t22", .loadParam "txPreimage", none⟩
+            , ⟨"t23", .call "extractOutputHash" ["t22"], none⟩
+            , ⟨"t24", .binOp "===" "t21" "t23" (some "bytes"), none⟩
+            , ⟨"t25", .assert "t24", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulLowSVerifiedB statefulMathBuiltinsProg == true
+#guard (Pipeline.compileSafe statefulMathBuiltinsProg).isOk == true
+
+/-- Wave 4a anti-vacuity guard 3: stateful contract whose parameter `count`
+shadows mutable property `count` (`shadowRenameMethod`) with an `if`-without-`else`
+branch performing `update_prop`. -/
+private def statefulParamShadowProg : ANFProgram :=
+  { contractName := "StatefulParamShadowGuard"
+    properties :=
+      [ { name := "count", type := .bigint, readonly := false, initialValue := none } ]
+    methods :=
+      [ { name := "set"
+          params :=
+            [ { name := "flag", type := .bool }
+            , { name := "count", type := .bigint }
+            , { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadParam "flag", none⟩
+            , ⟨"t6", .ifVal "t5"
+                [ ⟨"t7", .loadParam "count", none⟩
+                , ⟨"t8", .updateProp "count" "t7", none⟩ ]
+                [] [], none⟩
+            , ⟨"t9", .getStateScript, none⟩
+            , ⟨"t10", .loadParam "txPreimage", none⟩
+            , ⟨"t11", .call "extractAmount" ["t10"], none⟩
+            , ⟨"t12", .loadParam "txPreimage", none⟩
+            , ⟨"t13", .call "computeStateOutput" ["t12", "t9", "t11"], none⟩
+            , ⟨"t14", .loadParam "_changePKH", none⟩
+            , ⟨"t15", .loadParam "_changeAmount", none⟩
+            , ⟨"t16", .call "buildChangeOutput" ["t14", "t15"], none⟩
+            , ⟨"t17", .call "cat" ["t13", "t16"], none⟩
+            , ⟨"t18", .call "hash256" ["t17"], none⟩
+            , ⟨"t19", .loadParam "txPreimage", none⟩
+            , ⟨"t20", .call "extractOutputHash" ["t19"], none⟩
+            , ⟨"t21", .binOp "===" "t18" "t20" (some "bytes"), none⟩
+            , ⟨"t22", .assert "t21", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulLowSVerifiedB statefulParamShadowProg == true
+#guard (Pipeline.compileSafe statefulParamShadowProg).isOk == true
+
+/-- Wave 4b anti-vacuity guard 1: BabyBear base field (`bbFieldAdd`, `bbFieldSub`,
+`bbFieldMul`, `bbFieldInv`) single-method stateless contract verified by
+`compSimCFVerifiedB`. -/
+private def babyBearBaseGuardProg : ANFProgram :=
+  { contractName := "BabyBearBaseGuard"
+    properties := []
+    methods :=
+      [ { name := "check"
+          params :=
+            [ { name := "a", type := .bigint }
+            , { name := "b", type := .bigint }
+            , { name := "expected", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "a", none⟩
+            , ⟨"t1", .loadParam "b", none⟩
+            , ⟨"t2", .call "bbFieldAdd" ["t0", "t1"], none⟩
+            , ⟨"t3", .call "bbFieldSub" ["t2", "t1"], none⟩
+            , ⟨"t4", .call "bbFieldInv" ["t1"], none⟩
+            , ⟨"t5", .call "bbFieldMul" ["t3", "t4"], none⟩
+            , ⟨"t6", .loadParam "expected", none⟩
+            , ⟨"t7", .binOp "===" "t5" "t6" none, none⟩
+            , ⟨"t8", .assert "t7", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB babyBearBaseGuardProg == true
+#guard (Pipeline.compileSafe babyBearBaseGuardProg).isOk == true
+
+/-- Wave 4b anti-vacuity guard 2: BabyBear quartic extension (`bbExt4Mul0`, `bbExt4Inv0`)
+multi-method dispatch contract verified by `compSimDispatchVerifiedB`. -/
+private def babyBearExt4GuardProg : ANFProgram :=
+  { contractName := "BabyBearExt4Guard"
+    properties := []
+    methods :=
+      [ { name := "checkMul"
+          params :=
+            [ { name := "a0", type := .bigint }, { name := "a1", type := .bigint }
+            , { name := "a2", type := .bigint }, { name := "a3", type := .bigint }
+            , { name := "b0", type := .bigint }, { name := "b1", type := .bigint }
+            , { name := "b2", type := .bigint }, { name := "b3", type := .bigint }
+            , { name := "e0", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "a0", none⟩, ⟨"t1", .loadParam "a1", none⟩
+            , ⟨"t2", .loadParam "a2", none⟩, ⟨"t3", .loadParam "a3", none⟩
+            , ⟨"t4", .loadParam "b0", none⟩, ⟨"t5", .loadParam "b1", none⟩
+            , ⟨"t6", .loadParam "b2", none⟩, ⟨"t7", .loadParam "b3", none⟩
+            , ⟨"t8", .call "bbExt4Mul0" ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"], none⟩
+            , ⟨"t9", .loadParam "e0", none⟩
+            , ⟨"t10", .binOp "===" "t8" "t9" none, none⟩
+            , ⟨"t11", .assert "t10", none⟩ ]
+          isPublic := true }
+      , { name := "checkInv"
+          params :=
+            [ { name := "a0", type := .bigint }, { name := "a1", type := .bigint }
+            , { name := "a2", type := .bigint }, { name := "a3", type := .bigint }
+            , { name := "e0", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "a0", none⟩, ⟨"t1", .loadParam "a1", none⟩
+            , ⟨"t2", .loadParam "a2", none⟩, ⟨"t3", .loadParam "a3", none⟩
+            , ⟨"t4", .call "bbExt4Inv0" ["t0", "t1", "t2", "t3"], none⟩
+            , ⟨"t5", .loadParam "e0", none⟩
+            , ⟨"t6", .binOp "===" "t4" "t5" none, none⟩
+            , ⟨"t7", .assert "t6", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimDispatchVerifiedB babyBearExt4GuardProg == true
+#guard (Pipeline.compileSafe babyBearExt4GuardProg).isOk == true
+
+/-- Wave 4b anti-vacuity guard 3: stateful contract combining `bbFieldMul` and
+`merkleRootSha256` verified by `compSimStatefulLowSVerifiedB`. -/
+private def statefulBabyBearMerkleGuardProg : ANFProgram :=
+  { contractName := "StatefulBabyBearMerkleGuard"
+    properties :=
+      [ { name := "root", type := .sha256, readonly := false, initialValue := none } ]
+    methods :=
+      [ { name := "advance"
+          params :=
+            [ { name := "x", type := .bigint }
+            , { name := "y", type := .bigint }
+            , { name := "leaf", type := .sha256 }
+            , { name := "proof", type := .byteString }
+            , { name := "idx", type := .bigint }
+            , { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadParam "x", none⟩
+            , ⟨"t6", .loadParam "y", none⟩
+            , ⟨"t7", .call "bbFieldMul" ["t5", "t6"], none⟩
+            , ⟨"t8", .loadConst (.int 0), none⟩
+            , ⟨"t9", .binOp ">=" "t7" "t8" none, none⟩
+            , ⟨"t10", .assert "t9", none⟩
+            , ⟨"t11", .loadParam "leaf", none⟩
+            , ⟨"t12", .loadParam "proof", none⟩
+            , ⟨"t13", .loadParam "idx", none⟩
+            , ⟨"t14", .loadConst (.int 2), none⟩
+            , ⟨"t15", .call "merkleRootSha256" ["t11", "t12", "t13", "t14"], none⟩
+            , ⟨"t16", .updateProp "root" "t15", none⟩
+            , ⟨"t17", .getStateScript, none⟩
+            , ⟨"t18", .loadParam "txPreimage", none⟩
+            , ⟨"t19", .call "extractAmount" ["t18"], none⟩
+            , ⟨"t20", .loadParam "txPreimage", none⟩
+            , ⟨"t21", .call "computeStateOutput" ["t20", "t17", "t19"], none⟩
+            , ⟨"t22", .loadParam "_changePKH", none⟩
+            , ⟨"t23", .loadParam "_changeAmount", none⟩
+            , ⟨"t24", .call "buildChangeOutput" ["t22", "t23"], none⟩
+            , ⟨"t25", .call "cat" ["t21", "t24"], none⟩
+            , ⟨"t26", .call "hash256" ["t25"], none⟩
+            , ⟨"t27", .loadParam "txPreimage", none⟩
+            , ⟨"t28", .call "extractOutputHash" ["t27"], none⟩
+            , ⟨"t29", .binOp "===" "t26" "t28" (some "bytes"), none⟩
+            , ⟨"t30", .assert "t29", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulLowSVerifiedB statefulBabyBearMerkleGuardProg == true
+#guard (Pipeline.compileSafe statefulBabyBearMerkleGuardProg).isOk == true
+
+/-! ## Wave 4c Legacy WOTS+ Anti-Vacuity Guards -/
+
+/-- Wave 4c anti-vacuity guard 1: stateless single-method `verifyWOTS` contract
+verified end-to-end by `compSimCFVerifiedB`. -/
+private def wotsStatelessGuardProg : ANFProgram :=
+  { contractName := "WotsStatelessGuard"
+    properties :=
+      [ { name := "pubkey", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 64 0x42))) } ]
+    methods :=
+      [ { name := "spend"
+          params :=
+            [ { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "msg", none⟩
+            , ⟨"t1", .loadParam "sig", none⟩
+            , ⟨"t2", .loadProp "pubkey", none⟩
+            , ⟨"t3", .call "verifyWOTS" ["t0", "t1", "t2"], none⟩
+            , ⟨"t4", .assert "t3", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB wotsStatelessGuardProg == true
+#guard (Pipeline.compileSafe wotsStatelessGuardProg).isOk == true
+
+/-- Wave 4c anti-vacuity guard 2: stateful `verifyWOTS` gate verified end-to-end
+by `compSimStatefulLowSVerifiedB`. -/
+private def wotsStatefulGuardProg : ANFProgram :=
+  { contractName := "WotsStatefulGuard"
+    properties :=
+      [ { name := "count", type := .bigint, readonly := false, initialValue := none }
+      , { name := "wotsPk", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 64 0x42))) } ]
+    methods :=
+      [ { name := "advance"
+          params :=
+            [ { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString }
+            , { name := "txPreimage", type := .sigHashPreimage }
+            , { name := "_changePKH", type := .ripemd160 }
+            , { name := "_changeAmount", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "txPreimage", none⟩
+            , ⟨"t1", .checkPreimage "t0" none .lowS, none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .loadParam "txPreimage", none⟩
+            , ⟨"t4", .deserializeState "t3", none⟩
+            , ⟨"t5", .loadParam "msg", none⟩
+            , ⟨"t6", .loadParam "sig", none⟩
+            , ⟨"t7", .loadProp "wotsPk", none⟩
+            , ⟨"t8", .call "verifyWOTS" ["t5", "t6", "t7"], none⟩
+            , ⟨"t9", .assert "t8", none⟩
+            , ⟨"t10", .loadProp "count", none⟩
+            , ⟨"t11", .loadConst (.int 1), none⟩
+            , ⟨"t12", .binOp "+" "t10" "t11" (some "bigint"), none⟩
+            , ⟨"t13", .updateProp "count" "t12", none⟩
+            , ⟨"t14", .getStateScript, none⟩
+            , ⟨"t15", .loadParam "txPreimage", none⟩
+            , ⟨"t16", .call "extractAmount" ["t15"], none⟩
+            , ⟨"t17", .loadParam "txPreimage", none⟩
+            , ⟨"t18", .call "computeStateOutput" ["t17", "t14", "t16"], none⟩
+            , ⟨"t19", .loadParam "_changePKH", none⟩
+            , ⟨"t20", .loadParam "_changeAmount", none⟩
+            , ⟨"t21", .call "buildChangeOutput" ["t19", "t20"], none⟩
+            , ⟨"t22", .call "cat" ["t18", "t21"], none⟩
+            , ⟨"t23", .call "hash256" ["t22"], none⟩
+            , ⟨"t24", .loadParam "txPreimage", none⟩
+            , ⟨"t25", .call "extractOutputHash" ["t24"], none⟩
+            , ⟨"t26", .binOp "===" "t23" "t25" (some "bytes"), none⟩
+            , ⟨"t27", .assert "t26", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimStatefulLowSVerifiedB wotsStatefulGuardProg == true
+#guard (Pipeline.compileSafe wotsStatefulGuardProg).isOk == true
+
+/-- Wave 4d anti-vacuity guard 1: `sha256Compress` verified end-to-end by
+`compSimCFVerifiedB`. -/
+private def sha256CompressGuardProg : ANFProgram :=
+  { contractName := "Sha256CompressGuard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0xaa))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "state", type := .byteString }
+            , { name := "block", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "state", none⟩
+            , ⟨"t1", .loadParam "block", none⟩
+            , ⟨"t2", .call "sha256Compress" ["t0", "t1"], none⟩
+            , ⟨"t3", .loadProp "expected", none⟩
+            , ⟨"t4", .binOp "===" "t2" "t3" (some "bytes"), none⟩
+            , ⟨"t5", .assert "t4", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB sha256CompressGuardProg == true
+#guard (Pipeline.compileSafe sha256CompressGuardProg).isOk == true
+
+/-- Wave 4d anti-vacuity guard 2: `sha256Finalize` verified end-to-end by
+`compSimCFVerifiedB`. -/
+private def sha256FinalizeGuardProg : ANFProgram :=
+  { contractName := "Sha256FinalizeGuard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0xbb))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "state", type := .byteString }
+            , { name := "remaining", type := .byteString }
+            , { name := "msgBitLen", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "state", none⟩
+            , ⟨"t1", .loadParam "remaining", none⟩
+            , ⟨"t2", .loadParam "msgBitLen", none⟩
+            , ⟨"t3", .call "sha256Finalize" ["t0", "t1", "t2"], none⟩
+            , ⟨"t4", .loadProp "expected", none⟩
+            , ⟨"t5", .binOp "===" "t3" "t4" (some "bytes"), none⟩
+            , ⟨"t6", .assert "t5", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB sha256FinalizeGuardProg == true
+#guard (Pipeline.compileSafe sha256FinalizeGuardProg).isOk == true
+
+/-- Wave 4d anti-vacuity guard 3: multi-method `blake3Compress` + `blake3Hash`
+verified end-to-end by `compSimDispatchVerifiedB`. -/
+private def blake3DispatchGuardProg : ANFProgram :=
+  { contractName := "Blake3DispatchGuard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0xcc))) } ]
+    methods :=
+      [ { name := "verifyCompress"
+          params :=
+            [ { name := "cv", type := .byteString }
+            , { name := "block", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "cv", none⟩
+            , ⟨"t1", .loadParam "block", none⟩
+            , ⟨"t2", .call "blake3Compress" ["t0", "t1"], none⟩
+            , ⟨"t3", .loadProp "expected", none⟩
+            , ⟨"t4", .binOp "===" "t2" "t3" (some "bytes"), none⟩
+            , ⟨"t5", .assert "t4", none⟩ ]
+          isPublic := true }
+      , { name := "verifyHash"
+          params := [ { name := "msg", type := .byteString } ]
+          body :=
+            [ ⟨"h0", .loadParam "msg", none⟩
+            , ⟨"h1", .call "blake3Hash" ["h0"], none⟩
+            , ⟨"h2", .loadProp "expected", none⟩
+            , ⟨"h3", .binOp "===" "h1" "h2" (some "bytes"), none⟩
+            , ⟨"h4", .assert "h3", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimDispatchVerifiedB blake3DispatchGuardProg == true
+#guard (Pipeline.compileSafe blake3DispatchGuardProg).isOk == true
+
+/-- Wave 4e-1 anti-vacuity guard 1: secp256k1 EC builtins (`ecMakePoint`,
+`ecPointX`, `ecPointY`, `ecModReduce`, `ecNegate`, `ecEncodeCompressed`,
+`ecOnCurve`, `ecAdd`) verified end-to-end by `compSimCFVerifiedB`. -/
+private def secp256k1EcGuardProg : ANFProgram :=
+  { contractName := "Secp256k1EcGuard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x02))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "pt", type := .byteString }
+            , { name := "x", type := .bigint }
+            , { name := "y", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "x", none⟩
+            , ⟨"t1", .loadParam "y", none⟩
+            , ⟨"t2", .call "ecMakePoint" ["t0", "t1"], none⟩
+            , ⟨"t3", .call "ecPointX" ["t2"], none⟩
+            , ⟨"t4", .call "ecPointY" ["t2"], none⟩
+            , ⟨"t5", .loadConst (.int 7), none⟩
+            , ⟨"t6", .call "ecModReduce" ["t3", "t5"], none⟩
+            , ⟨"t7", .binOp "===" "t6" "t4" (some "bigint"), none⟩
+            , ⟨"t8", .assert "t7", none⟩
+            , ⟨"t9", .loadParam "pt", none⟩
+            , ⟨"t10", .call "ecOnCurve" ["t9"], none⟩
+            , ⟨"t11", .assert "t10", none⟩
+            , ⟨"t12", .call "ecNegate" ["t9"], none⟩
+            , ⟨"t13", .call "ecAdd" ["t2", "t12"], none⟩
+            , ⟨"t14", .call "ecEncodeCompressed" ["t13"], none⟩
+            , ⟨"t15", .loadProp "expected", none⟩
+            , ⟨"t16", .binOp "===" "t14" "t15" (some "bytes"), none⟩
+            , ⟨"t17", .assert "t16", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB secp256k1EcGuardProg == true
+#guard (Pipeline.compileSafe secp256k1EcGuardProg).isOk == true
+
+/-- Wave 4e-1 anti-vacuity guard 2: `ecMul` and `ecMulGen` accepted by
+`compSimCFVerifiedB` (compiled script emission is verified in `pipelineConformance`
+on `ec-unit`, `ec-demo`, `ec-primitives`, `schnorr-zkp`, `convergence-proof`). -/
+private def secp256k1EcMulGuardProg : ANFProgram :=
+  { contractName := "Secp256k1EcMulGuard"
+    properties :=
+      [ { name := "pubPt", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 64 0x01))) } ]
+    methods :=
+      [ { name := "verify"
+          params := [ { name := "k", type := .bigint } ]
+          body :=
+            [ ⟨"t0", .loadParam "k", none⟩
+            , ⟨"t1", .call "ecMulGen" ["t0"], none⟩
+            , ⟨"t2", .loadProp "pubPt", none⟩
+            , ⟨"t3", .call "ecMul" ["t2", "t0"], none⟩
+            , ⟨"t4", .binOp "===" "t1" "t3" (some "bytes"), none⟩
+            , ⟨"t5", .assert "t4", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB secp256k1EcMulGuardProg == true
+
+/-- Wave 4e-2 anti-vacuity guard 1: all 7 NIST P-256 builtins (`p256OnCurve`,
+`p256Negate`, `p256Add`, `p256EncodeCompressed`, `p256MulGen`, `p256Mul`,
+`verifyECDSA_P256`) verified end-to-end by `compSimCFVerifiedB`. -/
+private def nistP256GuardProg : ANFProgram :=
+  { contractName := "NistP256Guard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 33 0x02))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "pt", type := .p256Point }
+            , { name := "k", type := .bigint }
+            , { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString }
+            , { name := "pk", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "pt", none⟩
+            , ⟨"t1", .call "p256OnCurve" ["t0"], none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .call "p256Negate" ["t0"], none⟩
+            , ⟨"t4", .loadParam "k", none⟩
+            , ⟨"t5", .call "p256MulGen" ["t4"], none⟩
+            , ⟨"t6", .call "p256Mul" ["t3", "t4"], none⟩
+            , ⟨"t7", .call "p256Add" ["t5", "t6"], none⟩
+            , ⟨"t8", .call "p256EncodeCompressed" ["t7"], none⟩
+            , ⟨"t9", .loadProp "expected", none⟩
+            , ⟨"t10", .binOp "===" "t8" "t9" (some "bytes"), none⟩
+            , ⟨"t11", .assert "t10", none⟩
+            , ⟨"t12", .loadParam "msg", none⟩
+            , ⟨"t13", .loadParam "sig", none⟩
+            , ⟨"t14", .loadParam "pk", none⟩
+            , ⟨"t15", .call "verifyECDSA_P256" ["t12", "t13", "t14"], none⟩
+            , ⟨"t16", .assert "t15", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB nistP256GuardProg == true
+
+/-- Wave 4e-2 anti-vacuity guard 2: all 7 NIST P-384 builtins (`p384OnCurve`,
+`p384Negate`, `p384Add`, `p384EncodeCompressed`, `p384MulGen`, `p384Mul`,
+`verifyECDSA_P384`) verified end-to-end by `compSimCFVerifiedB`. -/
+private def nistP384GuardProg : ANFProgram :=
+  { contractName := "NistP384Guard"
+    properties :=
+      [ { name := "expected", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 49 0x02))) } ]
+    methods :=
+      [ { name := "verify"
+          params :=
+            [ { name := "pt", type := .p384Point }
+            , { name := "k", type := .bigint }
+            , { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString }
+            , { name := "pk", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "pt", none⟩
+            , ⟨"t1", .call "p384OnCurve" ["t0"], none⟩
+            , ⟨"t2", .assert "t1", none⟩
+            , ⟨"t3", .call "p384Negate" ["t0"], none⟩
+            , ⟨"t4", .loadParam "k", none⟩
+            , ⟨"t5", .call "p384MulGen" ["t4"], none⟩
+            , ⟨"t6", .call "p384Mul" ["t3", "t4"], none⟩
+            , ⟨"t7", .call "p384Add" ["t5", "t6"], none⟩
+            , ⟨"t8", .call "p384EncodeCompressed" ["t7"], none⟩
+            , ⟨"t9", .loadProp "expected", none⟩
+            , ⟨"t10", .binOp "===" "t8" "t9" (some "bytes"), none⟩
+            , ⟨"t11", .assert "t10", none⟩
+            , ⟨"t12", .loadParam "msg", none⟩
+            , ⟨"t13", .loadParam "sig", none⟩
+            , ⟨"t14", .loadParam "pk", none⟩
+            , ⟨"t15", .call "verifyECDSA_P384" ["t12", "t13", "t14"], none⟩
+            , ⟨"t16", .assert "t15", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB nistP384GuardProg == true
+
+/-- Wave 4e-3 anti-vacuity guard: FIPS 205 SHA-2 SLH-DSA (`verifySLHDSA_SHA2_128s`)
+verified end-to-end by `compSimCFVerifiedB` (full script emission for all 6
+parameter sets is checked in `pipelineConformance` on `post-quantum-slhdsa`,
+`post-quantum-slhdsa-{128f,192s,192f,256s,256f}`, and `sphincs-wallet`). -/
+private def slhDsa128sGuardProg : ANFProgram :=
+  { contractName := "SlhDsa128sGuard"
+    properties :=
+      [ { name := "pubkey", type := .byteString, readonly := true
+          initialValue := some (.bytes (ByteArray.mk (Array.replicate 32 0x42))) } ]
+    methods :=
+      [ { name := "spend"
+          params :=
+            [ { name := "msg", type := .byteString }
+            , { name := "sig", type := .byteString } ]
+          body :=
+            [ ⟨"t0", .loadParam "msg", none⟩
+            , ⟨"t1", .loadParam "sig", none⟩
+            , ⟨"t2", .loadProp "pubkey", none⟩
+            , ⟨"t3", .call "verifySLHDSA_SHA2_128s" ["t0", "t1", "t2"], none⟩
+            , ⟨"t4", .assert "t3", none⟩ ]
+          isPublic := true } ] }
+
+#guard compSimCFVerifiedB slhDsa128sGuardProg == true
 
 end CompSim
 end RunarVerification.Stack

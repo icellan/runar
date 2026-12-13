@@ -264,53 +264,60 @@ transport they close the M2 leg for `ecModReduce`: the ANF side now COMPUTES
 No new axiom: the backend defs are concrete. -/
 
 open RunarVerification.ANF.Eval (callBuiltin?) in
-/-- The `ecModReduce` arm now fires on a two-int argument list, returning the
-backend reduction.  Pins the ANF half of the `ecModReduce` M2 agreement. -/
-theorem callBuiltin_ecModReduce_arm (a m : Int) :
+/-- The `ecModReduce` arm fires on a two-int argument list with `m ≠ 0`. -/
+theorem callBuiltin_ecModReduce_arm (a m : Int) (hm : m ≠ 0) :
     callBuiltin? "ecModReduce" [.vBigint a, .vBigint m]
-      = .ok (some (.vBigint (RunarVerification.ANF.Eval.Crypto.ecModReduce a m))) := rfl
+      = .ok (some (.vBigint (RunarVerification.ANF.Eval.Crypto.ecModReduce a m))) := by
+  simp [callBuiltin?, hm]; rfl
 
 open RunarVerification.ANF.Eval (callBuiltin?) in
-/-- The `ecAdd` arm fires on two byte-valued points. -/
-theorem callBuiltin_ecAdd_arm (p q : ByteArray) :
+/-- The `ecAdd` arm fires on two ≥64-byte points. -/
+theorem callBuiltin_ecAdd_arm (p q : ByteArray) (hp : p.size ≥ 64) (hq : q.size ≥ 64) :
     callBuiltin? "ecAdd" [.vBytes p, .vBytes q]
-      = .ok (some (.vBytes (RunarVerification.ANF.Eval.Crypto.ecAdd p q))) := rfl
+      = .ok (some (.vBytes (RunarVerification.Crypto.Secp256k1.ecAddDirect p q))) := by
+  simp [callBuiltin?, RunarVerification.ANF.Eval.Value.asBytes?, hp, hq]; rfl
 
 open RunarVerification.ANF.Eval (callBuiltin?) in
-/-- The `ecNegate` arm fires on one byte-valued point. -/
-theorem callBuiltin_ecNegate_arm (p : ByteArray) :
+/-- The `ecNegate` arm fires on a ≥64-byte point. -/
+theorem callBuiltin_ecNegate_arm (p : ByteArray) (hp : p.size ≥ 64) :
     callBuiltin? "ecNegate" [.vBytes p]
-      = .ok (some (.vBytes (RunarVerification.ANF.Eval.Crypto.ecNegate p))) := rfl
+      = .ok (some (.vBytes (RunarVerification.Crypto.Secp256k1.ecNegateRaw p))) := by
+  simp [callBuiltin?, RunarVerification.ANF.Eval.Value.asBytes?, hp]; rfl
 
 open RunarVerification.ANF.Eval (callBuiltin?) in
-/-- The `ecOnCurve` arm fires on one byte-valued point, returning a Bool. -/
-theorem callBuiltin_ecOnCurve_arm (p : ByteArray) :
+/-- The `ecOnCurve` arm fires on a ≥64-byte point, returning a Bool. -/
+theorem callBuiltin_ecOnCurve_arm (p : ByteArray) (hp : p.size ≥ 64) :
     callBuiltin? "ecOnCurve" [.vBytes p]
-      = .ok (some (.vBool (RunarVerification.ANF.Eval.Crypto.ecOnCurve p))) := rfl
+      = .ok (some (.vBool (RunarVerification.ANF.Eval.Crypto.ecOnCurve p))) := by
+  simp [callBuiltin?, RunarVerification.ANF.Eval.Value.asBytes?, hp]; rfl
 
 open RunarVerification.ANF.Eval (callBuiltin?) in
-/-- The `ecEncodeCompressed` arm fires on one byte-valued point. -/
-theorem callBuiltin_ecEncodeCompressed_arm (p : ByteArray) :
+/-- The `ecEncodeCompressed` arm fires on a ≥33-byte point. -/
+theorem callBuiltin_ecEncodeCompressed_arm (p : ByteArray) (hp : p.size ≥ 33) :
     callBuiltin? "ecEncodeCompressed" [.vBytes p]
-      = .ok (some (.vBytes (RunarVerification.ANF.Eval.Crypto.ecEncodeCompressed p))) := rfl
+      = .ok (some (.vBytes (RunarVerification.Crypto.Secp256k1.ecEncodeCompressedRaw p))) := by
+  simp [callBuiltin?, RunarVerification.ANF.Eval.Value.asBytes?, hp]; rfl
 
 open RunarVerification.ANF.Eval (callBuiltin?) in
-/-- The `ecMakePoint` arm fires on two ints. -/
-theorem callBuiltin_ecMakePoint_arm (x y : Int) :
+/-- The `ecMakePoint` arm fires on two ints fitting in 33-byte CScriptNum. -/
+theorem callBuiltin_ecMakePoint_arm (x y : Int) (hx : x.natAbs < 2 ^ 263) (hy : y.natAbs < 2 ^ 263) :
     callBuiltin? "ecMakePoint" [.vBigint x, .vBigint y]
-      = .ok (some (.vBytes (RunarVerification.ANF.Eval.Crypto.ecMakePoint x y))) := rfl
+      = .ok (some (.vBytes (RunarVerification.Crypto.Secp256k1.ecMakePointRaw x y))) := by
+  simp [callBuiltin?, hx, hy]; rfl
 
 open RunarVerification.ANF.Eval (callBuiltin?) in
-/-- The `ecPointX` arm fires on one byte-valued point, returning an Int. -/
-theorem callBuiltin_ecPointX_arm (p : ByteArray) :
+/-- The `ecPointX` arm fires on a ≥32-byte point, returning an Int. -/
+theorem callBuiltin_ecPointX_arm (p : ByteArray) (hp : p.size ≥ 32) :
     callBuiltin? "ecPointX" [.vBytes p]
-      = .ok (some (.vBigint (RunarVerification.ANF.Eval.Crypto.ecPointX p))) := rfl
+      = .ok (some (.vBigint (RunarVerification.ANF.Eval.Crypto.ecPointX p))) := by
+  simp [callBuiltin?, RunarVerification.ANF.Eval.Value.asBytes?, hp]; rfl
 
 open RunarVerification.ANF.Eval (callBuiltin?) in
-/-- The `ecPointY` arm fires on one byte-valued point, returning an Int. -/
-theorem callBuiltin_ecPointY_arm (p : ByteArray) :
+/-- The `ecPointY` arm fires on a ≥64-byte point, returning an Int. -/
+theorem callBuiltin_ecPointY_arm (p : ByteArray) (hp : p.size ≥ 64) :
     callBuiltin? "ecPointY" [.vBytes p]
-      = .ok (some (.vBigint (RunarVerification.ANF.Eval.Crypto.ecPointY p))) := rfl
+      = .ok (some (.vBigint (RunarVerification.ANF.Eval.Crypto.ecPointY p))) := by
+  simp [callBuiltin?, RunarVerification.ANF.Eval.Value.asBytes?, hp]; rfl
 
 /-- SMOKE (deliverable 2, ANF arm anti-vacuity).  The wired `ecModReduce` arm,
 applied to the same concrete pair `(23, 7)`, computes the spec value `2` — the
@@ -321,11 +328,9 @@ theorem smoke_callBuiltin_ecModReduce_arm :
      | .ok (some (.vBigint n)) => n == 2
      | _ => false) = true := by native_decide
 
-/-- SMOKE (deliverable 2).  A NOT-wired op (`ecMul`, scoped out) still returns
-`.ok none` — confirming the scope boundary: only the eight in-scope arms route
-through the backend; `ecMul` / `ecMulGen` keep falling through to `crypto_call`. -/
-theorem smoke_callBuiltin_ecMul_unwired :
-    callBuiltin? "ecMul" [.vBytes (ByteArray.mk #[0x00]), .vBigint 1] = .ok none := rfl
+/-- SMOKE (Wave 4e-1): `ecMul` is now wired and rejects malformed (<64B) points. -/
+theorem smoke_callBuiltin_ecMul_short_reject :
+    callBuiltin? "ecMul" [.vBytes (ByteArray.mk #[0x00]), .vBigint 1] = .error .assertFailed := rfl
 
 /-! ## Part 5 — the `reverse32` loop transport (deliverable 3)
 

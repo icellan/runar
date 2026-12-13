@@ -184,6 +184,40 @@ def num2binEncode? (n : Int) (target : Nat) : Option ByteArray :=
             let signByte : UInt8 := if negative then 0x80 else 0x00
             some (ByteArray.mk (leading ++ [signByte]).toArray)
 
+/-! ## Big-endian byte-array shifts (`OP_LSHIFT` / `OP_RSHIFT`) -/
+
+/-- Decode a byte list as an unsigned big-endian natural number. -/
+def decodeBEAux (acc : Nat) : List UInt8 → Nat
+  | []      => acc
+  | b :: bs => decodeBEAux (acc * 256 + b.toNat) bs
+
+/-- Encode a natural number as `k` big-endian bytes (truncating high bits). -/
+def encodeBEList : Nat → Nat → List UInt8
+  | 0, _     => []
+  | k + 1, n => UInt8.ofNat ((n / 256 ^ k) % 256) :: encodeBEList k n
+
+/-- BSV `OP_LSHIFT` byte-array shift: treats `bs` as an unsigned big-endian bit
+vector of width `8 * bs.size`, shifts left by `n` bits (filling with zeros),
+and truncates back to `bs.size` bytes (length-preserving). -/
+def lshiftBytes (bs : ByteArray) (n : Nat) : ByteArray :=
+  let len := bs.size
+  if len == 0 || n == 0 then bs
+  else
+    let val := decodeBEAux 0 bs.toList
+    let shifted := (val * 2 ^ n) % (2 ^ (len * 8))
+    ByteArray.mk (encodeBEList len shifted).toArray
+
+/-- BSV `OP_RSHIFT` byte-array shift: treats `bs` as an unsigned big-endian bit
+vector of width `8 * bs.size`, shifts right by `n` bits (filling with zeros),
+and preserves `bs.size` bytes. -/
+def rshiftBytes (bs : ByteArray) (n : Nat) : ByteArray :=
+  let len := bs.size
+  if len == 0 || n == 0 then bs
+  else
+    let val := decodeBEAux 0 bs.toList
+    let shifted := val / (2 ^ n)
+    ByteArray.mk (encodeBEList len shifted).toArray
+
 /-! ## Round-trip lemmas
 
 The full bidirectional round-trip

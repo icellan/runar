@@ -1296,22 +1296,22 @@ private theorem runOps_swap_swap_shl_pushTrue_of_agreesTagged
   have hShl :
       Stack.Eval.runOpcode "OP_LSHIFT" initialStack
         = .ok ({initialStack with stack := rest}.push
-                 (.vBigint (a * (2 ^ b.toNat)))) :=
+                 (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     Stack.Sim.runOpcode_LSHIFT_intInt initialStack a b rest hStk
   have hTailTail : initialStack.stack.tail.tail = rest := by
     rw [hStk]; rfl
   have hShl' :
       Stack.Eval.runOpcode "OP_LSHIFT" initialStack
         = .ok ({initialStack with stack := initialStack.stack.tail.tail}.push
-                 (.vBigint (a * (2 ^ b.toNat)))) := by
+                 (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
     rw [hShl, hTailTail]
   have hSubstrate :
       Stack.Eval.runOps [.swap, .swap, .opcode "OP_LSHIFT"] initialStack
         = .ok ({initialStack with stack := initialStack.stack.tail.tail}.push
-                 (.vBigint (a * (2 ^ b.toNat)))) :=
+                 (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     stageC_simpleStep_binOp_d1d0_consume_core
       n2 n1 .param .param tsm_rest anfSt initialStack a b
-      "OP_LSHIFT" (.vBigint (a * (2 ^ b.toNat)))
+      "OP_LSHIFT" (.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat))
       [.swap, .swap, .opcode "OP_LSHIFT"]
       hAgrees hLookupL hLookupR rfl hShl'
   show (Stack.Eval.runOps
@@ -1338,22 +1338,22 @@ private theorem runOps_swap_swap_shr_pushTrue_of_agreesTagged
   have hShr :
       Stack.Eval.runOpcode "OP_RSHIFT" initialStack
         = .ok ({initialStack with stack := rest}.push
-                 (.vBigint (a / (2 ^ b.toNat)))) :=
+                 (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     Stack.Sim.runOpcode_RSHIFT_intInt initialStack a b rest hStk
   have hTailTail : initialStack.stack.tail.tail = rest := by
     rw [hStk]; rfl
   have hShr' :
       Stack.Eval.runOpcode "OP_RSHIFT" initialStack
         = .ok ({initialStack with stack := initialStack.stack.tail.tail}.push
-                 (.vBigint (a / (2 ^ b.toNat)))) := by
+                 (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) := by
     rw [hShr, hTailTail]
   have hSubstrate :
       Stack.Eval.runOps [.swap, .swap, .opcode "OP_RSHIFT"] initialStack
         = .ok ({initialStack with stack := initialStack.stack.tail.tail}.push
-                 (.vBigint (a / (2 ^ b.toNat)))) :=
+                 (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))) :=
     stageC_simpleStep_binOp_d1d0_consume_core
       n2 n1 .param .param tsm_rest anfSt initialStack a b
-      "OP_RSHIFT" (.vBigint (a / (2 ^ b.toNat)))
+      "OP_RSHIFT" (.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat))
       [.swap, .swap, .opcode "OP_RSHIFT"]
       hAgrees hLookupL hLookupR rfl hShr'
   show (Stack.Eval.runOps
