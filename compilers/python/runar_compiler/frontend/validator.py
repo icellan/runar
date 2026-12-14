@@ -224,6 +224,23 @@ def ternary_output_intrinsic_msg(intrinsic: str, via: str | None = None) -> str:
     )
 
 
+def local_write_in_conditional_arm_msg(name: str) -> str:
+    """Build the F-0172 rejection, shared verbatim with the other six tiers.
+
+    The ANF lowering lowers a ternary arm (and the right operand of ``&&`` /
+    ``||``, which desugars to one) into its own sub-scope and, unlike the
+    if-statement lowering, does not merge a local rebound there back into the
+    enclosing scope. TS reference: ``localWriteInConditionalArmDiagnostic`` in
+    02-validate.ts.
+    """
+    return (
+        f"Local variable '{name}' cannot be changed by ++/-- inside a conditional "
+        "(ternary) expression arm or the right operand of && / ||: a write there is "
+        "not merged back into the enclosing scope, so the code after the expression "
+        "would not see it. Use an if/else statement instead"
+    )
+
+
 @dataclass
 class _ValidationContext:
     contract: ContractNode
@@ -242,6 +259,10 @@ class _ValidationContext:
     #: "somewhere in your contract" and "line 14"; expression granularity needs
     #: the AST change R-142 made on the TypeScript side.
     current_stmt_loc: SourceLocation | None = None
+    #: F-0172: how many conditional-expression arms (a ternary's consequent or
+    #: alternate, the right operand of ``&&`` / ``||``) enclose the expression
+    #: being validated.
+    conditional_arm_depth: int = 0
 
     def _add_error(self, msg: str, loc: SourceLocation | None = None) -> None:
         self.errors.append(
@@ -1498,7 +1519,12 @@ class _ValidationContext:
             return
         if isinstance(expr, BinaryExpr):
             self._validate_expression(expr.left)
-            self._validate_expression(expr.right)
+            if expr.op in ("&&", "||"):
+                # F-0172: the right operand is only evaluated conditionally;
+                # the ANF lowering lowers it as a ternary arm.
+                self._validate_in_conditional_arm(expr.right)
+            else:
+                self._validate_expression(expr.right)
         elif isinstance(expr, UnaryExpr):
             self._validate_expression(expr.operand)
         elif isinstance(expr, CallExpr):
@@ -1514,14 +1540,13 @@ class _ValidationContext:
         elif isinstance(expr, TernaryExpr):
             self._validate_no_output_intrinsic_in_ternary_arm(expr)
             self._validate_expression(expr.condition)
-            self._validate_expression(expr.consequent)
-            self._validate_expression(expr.alternate)
+            self._validate_in_conditional_arm(expr.consequent)
+            self._validate_in_conditional_arm(expr.alternate)
         elif isinstance(expr, IndexAccessExpr):
             self._validate_expression(expr.object)
             self._validate_expression(expr.index)
-        elif isinstance(expr, IncrementExpr):
-            self._validate_expression(expr.operand)
-        elif isinstance(expr, DecrementExpr):
+        elif isinstance(expr, (IncrementExpr, DecrementExpr)):
+            self._check_local_write_in_conditional_arm(expr.operand)
             self._validate_expression(expr.operand)
         elif isinstance(expr, ArrayLiteralExpr):
             for el in expr.elements:
@@ -1548,6 +1573,28 @@ class _ValidationContext:
                         severity=Severity.ERROR,
                         loc=expr.source_location,
                     ))
+
+    def _validate_in_conditional_arm(self, expr: Expression | None) -> None:
+        """Validate ``expr`` as (part of) a conditional-expression arm (F-0172)."""
+        self.conditional_arm_depth += 1
+        try:
+            self._validate_expression(expr)
+        finally:
+            self.conditional_arm_depth -= 1
+
+    def _check_local_write_in_conditional_arm(self, operand: Expression | None) -> None:
+        """Refuse a ``++`` / ``--`` of a local (or parameter) inside a
+        conditional-expression arm (F-0172). The operand's root through any
+        index chain must be a bare identifier; a property operand (``this.x``,
+        ``this.arr[i]``) is not a local write.
+        """
+        if self.conditional_arm_depth == 0:
+            return
+        e = operand
+        while isinstance(e, IndexAccessExpr):
+            e = e.object
+        if isinstance(e, Identifier):
+            self._add_error(local_write_in_conditional_arm_msg(e.name), _expr_loc(e))
 
     # -------------------------------------------------------------------
     # Recursion detection

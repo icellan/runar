@@ -254,6 +254,12 @@ interface ValidationContext {
   errors: CompilerDiagnostic[];
   warnings: CompilerDiagnostic[];
   contract: ContractNode;
+  /**
+   * F-0172: how many conditional-expression arms (a ternary's consequent or
+   * alternate, the right operand of `&&` / `||`) enclose the expression being
+   * validated.
+   */
+  conditionalArmDepth?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -1908,7 +1914,13 @@ function validateExpression(expr: Expression, ctx: ValidationContext): void {
   switch (expr.kind) {
     case 'binary_expr':
       validateExpression(expr.left, ctx);
-      validateExpression(expr.right, ctx);
+      if (expr.op === '&&' || expr.op === '||') {
+        // F-0172: the right operand is only evaluated conditionally; pass 04
+        // lowers it as a ternary arm.
+        validateInConditionalArm(expr.right, ctx);
+      } else {
+        validateExpression(expr.right, ctx);
+      }
       break;
 
     case 'unary_expr':
@@ -1933,8 +1945,8 @@ function validateExpression(expr: Expression, ctx: ValidationContext): void {
     case 'ternary_expr':
       validateNoOutputIntrinsicInTernaryArm(expr, ctx);
       validateExpression(expr.condition, ctx);
-      validateExpression(expr.consequent, ctx);
-      validateExpression(expr.alternate, ctx);
+      validateInConditionalArm(expr.consequent, ctx);
+      validateInConditionalArm(expr.alternate, ctx);
       break;
 
     case 'index_access':
@@ -1943,9 +1955,16 @@ function validateExpression(expr: Expression, ctx: ValidationContext): void {
       break;
 
     case 'increment_expr':
-    case 'decrement_expr':
+    case 'decrement_expr': {
+      const local = writtenLocal(expr.operand);
+      if (local !== undefined && (ctx.conditionalArmDepth ?? 0) > 0) {
+        // Anchored at the written local's own token (prefix `++x` included),
+        // the one position every tier's AST records for it.
+        ctx.errors.push(localWriteInConditionalArmDiagnostic(local.name, local.sourceLocation));
+      }
       validateExpression(expr.operand, ctx);
       break;
+    }
 
     case 'array_literal':
       for (const el of expr.elements) validateExpression(el, ctx);
@@ -1978,6 +1997,55 @@ function validateExpression(expr: Expression, ctx: ValidationContext): void {
       break;
     }
   }
+}
+
+/** Validate `expr` as (part of) a conditional-expression arm (F-0172). */
+function validateInConditionalArm(expr: Expression, ctx: ValidationContext): void {
+  ctx.conditionalArmDepth = (ctx.conditionalArmDepth ?? 0) + 1;
+  try {
+    validateExpression(expr, ctx);
+  } finally {
+    ctx.conditionalArmDepth -= 1;
+  }
+}
+
+/**
+ * The local (or parameter) a `++` / `--` operand writes: a bare identifier,
+ * or the identifier at the root of an index chain. A property operand
+ * (`this.x`, `this.arr[i]`) is not a local write and gives undefined.
+ */
+function writtenLocal(operand: Expression): Extract<Expression, { kind: 'identifier' }> | undefined {
+  let e = operand;
+  while (e.kind === 'index_access') e = e.object;
+  return e.kind === 'identifier' ? e : undefined;
+}
+
+/**
+ * The F-0172 diagnostic, shared verbatim with the other six tiers.
+ *
+ * Pass 04 lowers a ternary arm (and the right operand of `&&` / `||`, which
+ * desugars to one) into its own sub-scope, and unlike `lowerIfStatement` it
+ * does not merge a local rebound there back into the enclosing scope. Before
+ * F-0170, `const y = c ? x++ : 0n` therefore compiled to a script whose arm
+ * yielded the new value and whose later reads of `x` saw the old one, so it
+ * accepted a spend the source rejects and rejected the honest one. After
+ * F-0170 such a write outside a loop died with an internal stack-lowering
+ * error instead, and inside a loop body it compiled; no merge exists either way.
+ * Refusal is the fix (fail-closed, as N-049): an if/else statement already
+ * expresses a conditional write, with a real merge. Reads and pure arm
+ * expressions are untouched; a write in the ternary's CONDITION or the left
+ * operand of `&&` / `||` is evaluated unconditionally and stays accepted.
+ * Inline template at the `makeDiagnostic` call for the diagnostic-coverage
+ * extractor.
+ */
+function localWriteInConditionalArmDiagnostic(name: string, loc?: SourceLocation): CompilerDiagnostic {
+  return makeDiagnostic(
+    `Local variable '${name}' cannot be changed by ++/-- inside a conditional (ternary) expression arm `
+    + `or the right operand of && / ||: a write there is not merged back into the enclosing scope, `
+    + `so the code after the expression would not see it. Use an if/else statement instead`,
+    'error',
+    loc,
+  );
 }
 
 // ---------------------------------------------------------------------------

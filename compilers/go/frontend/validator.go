@@ -343,6 +343,10 @@ type validationContext struct {
 	errors   []Diagnostic
 	warnings []Diagnostic
 	contract *ContractNode
+	// conditionalArmDepth counts the conditional-expression arms (a ternary's
+	// consequent or alternate, the right operand of && / ||) that enclose the
+	// expression being validated (F-0172).
+	conditionalArmDepth int
 }
 
 func (ctx *validationContext) addError(msg string) {
@@ -1915,7 +1919,13 @@ func (ctx *validationContext) validateExpression(expr Expression) {
 	switch e := expr.(type) {
 	case BinaryExpr:
 		ctx.validateExpression(e.Left)
-		ctx.validateExpression(e.Right)
+		if e.Op == "&&" || e.Op == "||" {
+			// F-0172: the right operand is only evaluated conditionally; the
+			// ANF lowering lowers it as a ternary arm.
+			ctx.validateInConditionalArm(e.Right)
+		} else {
+			ctx.validateExpression(e.Right)
+		}
 	case UnaryExpr:
 		ctx.validateExpression(e.Operand)
 	case CallExpr:
@@ -1936,14 +1946,16 @@ func (ctx *validationContext) validateExpression(expr Expression) {
 	case TernaryExpr:
 		ctx.validateNoOutputIntrinsicInTernaryArm(e)
 		ctx.validateExpression(e.Condition)
-		ctx.validateExpression(e.Consequent)
-		ctx.validateExpression(e.Alternate)
+		ctx.validateInConditionalArm(e.Consequent)
+		ctx.validateInConditionalArm(e.Alternate)
 	case IndexAccessExpr:
 		ctx.validateExpression(e.Object)
 		ctx.validateExpression(e.Index)
 	case IncrementExpr:
+		ctx.checkLocalWriteInConditionalArm(e.Operand, exprLoc(e.Operand))
 		ctx.validateExpression(e.Operand)
 	case DecrementExpr:
+		ctx.checkLocalWriteInConditionalArm(e.Operand, exprLoc(e.Operand))
 		ctx.validateExpression(e.Operand)
 	case ArrayLiteralExpr:
 		for _, el := range e.Elements {
@@ -1960,6 +1972,47 @@ func (ctx *validationContext) validateExpression(expr Expression) {
 			}
 		}
 	}
+}
+
+// validateInConditionalArm validates expr as (part of) a conditional-expression
+// arm (F-0172).
+func (ctx *validationContext) validateInConditionalArm(expr Expression) {
+	ctx.conditionalArmDepth++
+	defer func() { ctx.conditionalArmDepth-- }()
+	ctx.validateExpression(expr)
+}
+
+// checkLocalWriteInConditionalArm refuses a ++/-- of a local (or parameter)
+// inside a conditional-expression arm (F-0172). The ANF lowering lowers a
+// ternary arm (and the right operand of && / ||, which desugars to one) into
+// its own sub-scope and, unlike the if-statement lowering, does not merge a
+// local rebound there back into the enclosing scope. A property operand
+// (this.x, this.arr[i]) is not a local write and is left alone. TS reference:
+// localWriteInConditionalArmDiagnostic in
+// packages/runar-compiler/src/passes/02-validate.ts.
+func (ctx *validationContext) checkLocalWriteInConditionalArm(operand Expression, loc *SourceLocation) {
+	if ctx.conditionalArmDepth == 0 {
+		return
+	}
+	e := operand
+	for {
+		ia, ok := e.(IndexAccessExpr)
+		if !ok {
+			break
+		}
+		e = ia.Object
+	}
+	if id, ok := e.(Identifier); ok {
+		ctx.addErrorWithLoc(localWriteInConditionalArmMsg(id.Name), loc)
+	}
+}
+
+// localWriteInConditionalArmMsg builds the F-0172 rejection, shared verbatim
+// with the other six tiers.
+func localWriteInConditionalArmMsg(name string) string {
+	return "Local variable '" + name + "' cannot be changed by ++/-- inside a conditional (ternary) expression arm " +
+		"or the right operand of && / ||: a write there is not merged back into the enclosing scope, " +
+		"so the code after the expression would not see it. Use an if/else statement instead"
 }
 
 // isHexString returns true if s contains only hexadecimal characters.

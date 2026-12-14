@@ -2082,47 +2082,65 @@ fn is_compile_time_constant(expr: &Expression) -> bool {
 // ---------------------------------------------------------------------------
 
 fn validate_expression(expr: &Expression, errors: &mut Vec<Diagnostic>) {
+    validate_expression_in(expr, errors, 0);
+}
+
+/// `arm_depth` counts the conditional-expression arms (a ternary's consequent
+/// or alternate, the right operand of `&&` / `||`) that enclose `expr`
+/// (F-0172).
+fn validate_expression_in(expr: &Expression, errors: &mut Vec<Diagnostic>, arm_depth: usize) {
     match expr {
-        Expression::BinaryExpr { left, right, .. } => {
-            validate_expression(left, errors);
-            validate_expression(right, errors);
+        Expression::BinaryExpr { op, left, right, .. } => {
+            validate_expression_in(left, errors, arm_depth);
+            // F-0172: the right operand of && / || is only evaluated
+            // conditionally; the ANF lowering lowers it as a ternary arm.
+            let right_depth = if matches!(op, BinaryOp::And | BinaryOp::Or) { arm_depth + 1 } else { arm_depth };
+            validate_expression_in(right, errors, right_depth);
         }
         Expression::UnaryExpr { operand, .. } => {
-            validate_expression(operand, errors);
+            validate_expression_in(operand, errors, arm_depth);
         }
         Expression::CallExpr { callee, args, .. } => {
-            validate_expression(callee, errors);
+            validate_expression_in(callee, errors, arm_depth);
             // assert() message (2nd arg) is a human-readable string, not hex — skip validation
             let is_assert = matches!(callee.as_ref(), Expression::Identifier { name, .. } if name == "assert");
             for (i, arg) in args.iter().enumerate() {
                 if is_assert && i >= 1 {
                     continue;
                 }
-                validate_expression(arg, errors);
+                validate_expression_in(arg, errors, arm_depth);
             }
         }
         Expression::MemberExpr { object, .. } => {
-            validate_expression(object, errors);
+            validate_expression_in(object, errors, arm_depth);
         }
         Expression::TernaryExpr {
             condition,
             consequent,
             alternate,
         } => {
-            validate_expression(condition, errors);
-            validate_expression(consequent, errors);
-            validate_expression(alternate, errors);
+            validate_expression_in(condition, errors, arm_depth);
+            validate_expression_in(consequent, errors, arm_depth + 1);
+            validate_expression_in(alternate, errors, arm_depth + 1);
         }
         Expression::IndexAccess { object, index } => {
-            validate_expression(object, errors);
-            validate_expression(index, errors);
+            validate_expression_in(object, errors, arm_depth);
+            validate_expression_in(index, errors, arm_depth);
         }
         Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => {
-            validate_expression(operand, errors);
+            if arm_depth > 0 {
+                if let Some(name) = written_local_name(operand) {
+                    errors.push(Diagnostic::error(
+                        local_write_in_conditional_arm_msg(name),
+                        super::typecheck::expr_loc(operand).cloned(),
+                    ));
+                }
+            }
+            validate_expression_in(operand, errors, arm_depth);
         }
         Expression::ArrayLiteral { elements } => {
             for elem in elements {
-                validate_expression(elem, errors);
+                validate_expression_in(elem, errors, arm_depth);
             }
         }
         // Leaf nodes -- nothing to validate (except ByteStringLiteral)
@@ -2150,6 +2168,35 @@ fn validate_expression(expr: &Expression, errors: &mut Vec<Diagnostic>) {
             }
         }
     }
+}
+
+/// The local (or parameter) a `++` / `--` operand writes: a bare identifier,
+/// or the identifier at the root of an index chain. A property operand
+/// (`this.x`, `this.arr[i]`) is not a local write (F-0172).
+fn written_local_name(operand: &Expression) -> Option<&str> {
+    let mut e = operand;
+    while let Expression::IndexAccess { object, .. } = e {
+        e = object;
+    }
+    match e {
+        Expression::Identifier { name, .. } => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// The F-0172 rejection, shared verbatim with the other six tiers. The ANF
+/// lowering lowers a ternary arm (and the right operand of && / ||, which
+/// desugars to one) into its own sub-scope and, unlike the if-statement
+/// lowering, does not merge a local rebound there back into the enclosing
+/// scope. TS reference: `localWriteInConditionalArmDiagnostic` in
+/// packages/runar-compiler/src/passes/02-validate.ts.
+pub(crate) fn local_write_in_conditional_arm_msg(name: &str) -> String {
+    format!(
+        "Local variable '{}' cannot be changed by ++/-- inside a conditional (ternary) expression arm \
+         or the right operand of && / ||: a write there is not merged back into the enclosing scope, \
+         so the code after the expression would not see it. Use an if/else statement instead",
+        name
+    )
 }
 
 // ---------------------------------------------------------------------------

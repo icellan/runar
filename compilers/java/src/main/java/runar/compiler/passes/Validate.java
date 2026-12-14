@@ -203,6 +203,21 @@ public final class Validate {
     }
 
     /**
+     * The F-0172 diagnostic, shared verbatim with the other six tiers (TS
+     * reference: {@code localWriteInConditionalArmDiagnostic} in
+     * 02-validate.ts). AnfLower lowers a ternary arm (and the right operand of
+     * {@code &&} / {@code ||}, which desugars to one) into its own sub-scope
+     * and, unlike the if-statement lowering, does not merge a local rebound
+     * there back into the enclosing scope.
+     */
+    static String localWriteInConditionalArmMessage(String name) {
+        return "Local variable '" + name + "' cannot be changed by ++/-- inside a conditional (ternary)"
+            + " expression arm or the right operand of && / ||: a write there is not merged back into"
+            + " the enclosing scope, so the code after the expression would not see it. Use an if/else"
+            + " statement instead";
+    }
+
+    /**
      * The F-286 diagnostic, shared verbatim with the other six tiers (TS
      * reference: {@code RABIN_PUBKEY_PROVENANCE_MESSAGE} in 02-validate.ts).
      */
@@ -613,6 +628,12 @@ public final class Validate {
         final ContractNode contract;
         final List<String> errors = new ArrayList<>();
         final List<String> warnings = new ArrayList<>();
+        /**
+         * F-0172: how many conditional-expression arms (a ternary's consequent
+         * or alternate, the right operand of {@code &&} / {@code ||}) enclose
+         * the expression being validated.
+         */
+        int conditionalArmDepth = 0;
 
         Ctx(ContractNode contract) {
             this.contract = contract;
@@ -1956,7 +1977,13 @@ public final class Validate {
             }
             if (e instanceof BinaryExpr be) {
                 validateExpression(be.left());
-                validateExpression(be.right());
+                if (be.op() == Expression.BinaryOp.AND || be.op() == Expression.BinaryOp.OR) {
+                    // F-0172: the right operand is only evaluated conditionally;
+                    // AnfLower lowers it as a ternary arm.
+                    validateInConditionalArm(be.right());
+                } else {
+                    validateExpression(be.right());
+                }
             } else if (e instanceof UnaryExpr ue) {
                 validateExpression(ue.operand());
             } else if (e instanceof CallExpr c) {
@@ -1966,14 +1993,16 @@ public final class Validate {
             } else if (e instanceof TernaryExpr te) {
                 validateNoOutputIntrinsicInTernaryArm(te);
                 validateExpression(te.condition());
-                validateExpression(te.consequent());
-                validateExpression(te.alternate());
+                validateInConditionalArm(te.consequent());
+                validateInConditionalArm(te.alternate());
             } else if (e instanceof IndexAccessExpr ia) {
                 validateExpression(ia.object());
                 validateExpression(ia.index());
             } else if (e instanceof IncrementExpr ie) {
+                checkLocalWriteInConditionalArm(ie.operand());
                 validateExpression(ie.operand());
             } else if (e instanceof DecrementExpr de) {
+                checkLocalWriteInConditionalArm(de.operand());
                 validateExpression(de.operand());
             } else if (e instanceof ByteStringLiteral bsl) {
                 validateByteString(bsl);
@@ -1981,6 +2010,35 @@ public final class Validate {
                 for (Expression el : al.elements()) {
                     validateExpression(el);
                 }
+            }
+        }
+
+        /** Validates {@code e} as (part of) a conditional-expression arm (F-0172). */
+        private void validateInConditionalArm(Expression e) {
+            conditionalArmDepth++;
+            try {
+                validateExpression(e);
+            } finally {
+                conditionalArmDepth--;
+            }
+        }
+
+        /**
+         * F-0172: refuses a {@code ++} / {@code --} of a local (or parameter)
+         * inside a conditional-expression arm. The operand's root through any
+         * index chain must be a bare identifier; a property operand
+         * ({@code this.x}, {@code this.arr[i]}) is not a local write.
+         */
+        private void checkLocalWriteInConditionalArm(Expression operand) {
+            if (conditionalArmDepth == 0) {
+                return;
+            }
+            Expression node = operand;
+            while (node instanceof IndexAccessExpr ia) {
+                node = ia.object();
+            }
+            if (node instanceof Identifier id) {
+                error(localWriteInConditionalArmMessage(id.name()), Typecheck.exprLoc(id));
             }
         }
 

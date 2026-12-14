@@ -89,6 +89,7 @@ fn validateWithMode(
     try validateConstructor(allocator, contract, mode, &errors);
     try validateMethods(allocator, contract, &errors, &warnings);
     try checkInjectedParamWrites(allocator, contract, &errors);
+    try checkLocalWritesInConditionalArms(allocator, contract, &errors);
     const call_depth_exceeded = try checkNoRecursion(allocator, contract, &errors);
     try checkReservedNames(allocator, contract, &errors);
     try checkRedeclarations(allocator, contract, &errors);
@@ -1960,6 +1961,124 @@ fn validateNoOutputIntrinsicInTernaryArmsOfStatement(
         .return_stmt => |r| if (r.value) |v| try validateNoOutputIntrinsicInTernaryArm(allocator, contract, v, null, errors),
         .if_stmt => |i| try validateNoOutputIntrinsicInTernaryArm(allocator, contract, i.condition, i.source_loc, errors),
         .for_stmt => {},
+    }
+}
+
+/// The F-0172 diagnostic (`{name}`), shared verbatim with the other six tiers
+/// (TS reference: `localWriteInConditionalArmDiagnostic` in 02-validate.ts).
+pub const LOCAL_WRITE_IN_CONDITIONAL_ARM_FMT =
+    "Local variable '{s}' cannot be changed by ++/-- inside a conditional (ternary) expression arm " ++
+    "or the right operand of && / ||: a write there is not merged back into the enclosing scope, " ++
+    "so the code after the expression would not see it. Use an if/else statement instead";
+
+/// F-0172: refuse a `++` / `--` of a local (or parameter) inside a
+/// conditional-expression arm -- a ternary's then/else arm or the right
+/// operand of `&&` / `||`, at any depth below one. `anf_lower` lowers such an
+/// arm (the `&&` / `||` operand desugars to a ternary) into its own
+/// sub-context and, unlike the if-statement lowering, does not merge a local
+/// rebound there back into the enclosing scope. The operand's root through any
+/// index chain must be a bare identifier; a `this.<name>` property operand is
+/// not a local write. Reads, pure arm expressions and a write in the ternary
+/// CONDITION or the left operand of `&&` / `||` stay accepted.
+fn validateNoLocalWriteInConditionalArm(
+    allocator: Allocator,
+    expr: Expression,
+    in_arm: bool,
+    loc: ?SourceLocation,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) Allocator.Error!void {
+    switch (expr) {
+        .ternary => |t| {
+            try validateNoLocalWriteInConditionalArm(allocator, t.condition, in_arm, loc, errors);
+            try validateNoLocalWriteInConditionalArm(allocator, t.then_expr, true, loc, errors);
+            try validateNoLocalWriteInConditionalArm(allocator, t.else_expr, true, loc, errors);
+        },
+        .binary_op => |b| {
+            try validateNoLocalWriteInConditionalArm(allocator, b.left, in_arm, loc, errors);
+            const right_in_arm = in_arm or b.op == .and_op or b.op == .or_op;
+            try validateNoLocalWriteInConditionalArm(allocator, b.right, right_in_arm, loc, errors);
+        },
+        .increment, .decrement => {
+            const operand = switch (expr) {
+                .increment => |inc| inc.operand,
+                .decrement => |dec| dec.operand,
+                else => unreachable,
+            };
+            if (in_arm) {
+                var node = operand;
+                while (node == .index_access) node = node.index_access.object;
+                if (node == .identifier) {
+                    try errors.append(allocator, .{
+                        .owned_message = true,
+                        .message = try std.fmt.allocPrint(allocator, LOCAL_WRITE_IN_CONDITIONAL_ARM_FMT, .{node.identifier}),
+                        .severity = .@"error",
+                        .location = loc,
+                    });
+                }
+            }
+            try validateNoLocalWriteInConditionalArm(allocator, operand, in_arm, loc, errors);
+        },
+        .call => |c| for (c.args) |a| try validateNoLocalWriteInConditionalArm(allocator, a, in_arm, loc, errors),
+        .method_call => |mc| for (mc.args) |a| try validateNoLocalWriteInConditionalArm(allocator, a, in_arm, loc, errors),
+        .unary_op => |u| try validateNoLocalWriteInConditionalArm(allocator, u.operand, in_arm, loc, errors),
+        .index_access => |ia| {
+            try validateNoLocalWriteInConditionalArm(allocator, ia.object, in_arm, loc, errors);
+            try validateNoLocalWriteInConditionalArm(allocator, ia.index, in_arm, loc, errors);
+        },
+        .array_literal => |els| for (els) |el| try validateNoLocalWriteInConditionalArm(allocator, el, in_arm, loc, errors),
+        else => {},
+    }
+}
+
+/// The F-0172 check over every statement of the constructor and of every
+/// method, nested bodies included (the TS validator walks both).
+fn checkLocalWritesInConditionalArms(
+    allocator: Allocator,
+    contract: ContractNode,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) Allocator.Error!void {
+    // The `super(...)` arguments live in `super_args`, outside `body`; the
+    // other six tiers validate them as part of the constructor body.
+    for (contract.constructor.super_args) |a| {
+        try validateNoLocalWriteInConditionalArm(allocator, a, false, contract.constructor.super_loc, errors);
+    }
+    // Surfaces with a constructor body carry it in `body`; the synthesized
+    // constructors carry only `assignments`.
+    if (contract.constructor.body.len > 0) {
+        try walkLocalWritesInConditionalArms(allocator, contract.constructor.body, errors);
+    } else {
+        for (contract.constructor.assignments) |a| {
+            try validateNoLocalWriteInConditionalArm(allocator, a.value, false, null, errors);
+        }
+    }
+    for (contract.methods) |m| try walkLocalWritesInConditionalArms(allocator, m.body, errors);
+}
+
+fn walkLocalWritesInConditionalArms(
+    allocator: Allocator,
+    stmts: []const Statement,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) Allocator.Error!void {
+    for (stmts) |stmt| {
+        switch (stmt) {
+            .expr_stmt => |e| try validateNoLocalWriteInConditionalArm(allocator, e.expr, false, e.source_loc, errors),
+            .const_decl => |d| try validateNoLocalWriteInConditionalArm(allocator, d.value, false, d.source_loc, errors),
+            .let_decl => |d| if (d.value) |v| try validateNoLocalWriteInConditionalArm(allocator, v, false, d.source_loc, errors),
+            .assign => |a| {
+                // The outermost IndexAccess of the target: walk object AND
+                // index, so an inner index of a nested target is reached.
+                if (a.index_target) |it| try validateNoLocalWriteInConditionalArm(allocator, .{ .index_access = it }, false, a.source_loc, errors);
+                try validateNoLocalWriteInConditionalArm(allocator, a.value, false, a.source_loc, errors);
+            },
+            .assert_stmt => |a| try validateNoLocalWriteInConditionalArm(allocator, a.condition, false, a.source_loc, errors),
+            .return_stmt => |r| if (r.value) |v| try validateNoLocalWriteInConditionalArm(allocator, v, false, r.source_loc, errors),
+            .if_stmt => |i| {
+                try validateNoLocalWriteInConditionalArm(allocator, i.condition, false, i.source_loc, errors);
+                try walkLocalWritesInConditionalArms(allocator, i.then_body, errors);
+                if (i.else_body) |eb| try walkLocalWritesInConditionalArms(allocator, eb, errors);
+            },
+            .for_stmt => |f| try walkLocalWritesInConditionalArms(allocator, f.body, errors),
+        }
     }
 }
 

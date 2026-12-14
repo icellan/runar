@@ -544,6 +544,17 @@ end
     ),
   },
   {
+    // F-0172. The seven-tier gate for this rule is
+    // conformance/negatives/f0172-conditional-arm-local-write-parity.test.ts.
+    target: 'cannot be changed by ++/-- inside a conditional (ternary) expression arm',
+    name: 'conditional-arm-local-write',
+    source: stateless(
+      `    let y = x;
+    const z = x > 0n ? y++ : 0n;
+    assert(y + z > 0n);`,
+    ),
+  },
+  {
     // F-0034. The seven-tier gate for this rule is
     // conformance/negatives/f0034-non-lvalue-assignment-target.test.ts.
     target: 'Invalid assignment target',

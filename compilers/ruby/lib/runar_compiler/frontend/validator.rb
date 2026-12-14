@@ -147,6 +147,10 @@ module RunarCompiler
         @contract = contract
         @errors = []
         @warnings = []
+        # F-0172: how many conditional-expression arms (a ternary's consequent
+        # or alternate, the right operand of && / ||) enclose the expression
+        # being validated.
+        @conditional_arm_depth = 0
       end
 
       # -------------------------------------------------------------------
@@ -1887,7 +1891,13 @@ module RunarCompiler
         case expr
         when BinaryExpr
           validate_expression(expr.left)
-          validate_expression(expr.right)
+          if expr.op == "&&" || expr.op == "||"
+            # F-0172: the right operand is only evaluated conditionally; the
+            # ANF lowering lowers it as a ternary arm.
+            validate_in_conditional_arm(expr.right)
+          else
+            validate_expression(expr.right)
+          end
         when UnaryExpr
           validate_expression(expr.operand)
         when CallExpr
@@ -1903,14 +1913,13 @@ module RunarCompiler
         when TernaryExpr
           validate_no_output_intrinsic_in_ternary_arm(expr)
           validate_expression(expr.condition)
-          validate_expression(expr.consequent)
-          validate_expression(expr.alternate)
+          validate_in_conditional_arm(expr.consequent)
+          validate_in_conditional_arm(expr.alternate)
         when IndexAccessExpr
           validate_expression(expr.object)
           validate_expression(expr.index)
-        when IncrementExpr
-          validate_expression(expr.operand)
-        when DecrementExpr
+        when IncrementExpr, DecrementExpr
+          check_local_write_in_conditional_arm(expr.operand)
           validate_expression(expr.operand)
         when ArrayLiteralExpr
           expr.elements.each { |el| validate_expression(el) }
@@ -1934,6 +1943,39 @@ module RunarCompiler
             end
           end
         end
+      end
+
+      # Validate +expr+ as (part of) a conditional-expression arm (F-0172).
+      def validate_in_conditional_arm(expr)
+        @conditional_arm_depth += 1
+        validate_expression(expr)
+      ensure
+        @conditional_arm_depth -= 1
+      end
+
+      # F-0172: refuse a ++/-- of a local (or parameter) inside a
+      # conditional-expression arm. The ANF lowering lowers a ternary arm (and
+      # the right operand of && / ||, which desugars to one) into its own
+      # sub-scope and, unlike the if-statement lowering, does not merge a local
+      # rebound there back into the enclosing scope. The operand's root through
+      # any index chain must be a bare identifier; a property operand
+      # (this.x, this.arr[i]) is not a local write.
+      def check_local_write_in_conditional_arm(operand)
+        return if @conditional_arm_depth.zero?
+
+        node = operand
+        node = node.object while node.is_a?(IndexAccessExpr)
+        return unless node.is_a?(Identifier)
+
+        add_error(self.class.local_write_in_conditional_arm_msg(node.name), loc: TypeChecker.expr_loc(node))
+      end
+
+      # The F-0172 rejection, shared verbatim with the other six tiers (TS
+      # reference: localWriteInConditionalArmDiagnostic in 02-validate.ts).
+      def self.local_write_in_conditional_arm_msg(name)
+        "Local variable '#{name}' cannot be changed by ++/-- inside a conditional (ternary) expression arm " \
+          "or the right operand of && / ||: a write there is not merged back into the enclosing scope, " \
+          "so the code after the expression would not see it. Use an if/else statement instead"
       end
 
       # -------------------------------------------------------------------
