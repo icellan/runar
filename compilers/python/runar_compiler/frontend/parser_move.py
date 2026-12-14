@@ -26,6 +26,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_li
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
     with_lex_errors,
@@ -285,21 +286,34 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 i += 1
             continue
 
-        # Multi-line comment /* ... */
+        # Multi-line comment /* ... */. F-0183: block comments nest, as in the
+        # Move compiler: each `/*` opens a level and each `*/` closes one, so a
+        # function commented out around an inner comment stays commented out.
+        # A comment still open at end of file is refused.
         if i + 1 < n and ch == "/" and source[i + 1] == "*":
+            open_line, open_col = line, col
             i += 2
             col += 2
-            while i + 1 < n:
-                if source[i] == "*" and source[i + 1] == "/":
+            depth = 1
+            while depth > 0 and i < n:
+                if i + 1 < n and source[i] == "/" and source[i + 1] == "*":
+                    depth += 1
                     i += 2
                     col += 2
-                    break
+                    continue
+                if i + 1 < n and source[i] == "*" and source[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                    col += 2
+                    continue
                 if source[i] == "\n":
                     line += 1
                     col = 0
                 else:
                     col += 1
                 i += 1
+            if depth > 0:
+                lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col))
             continue
 
         start_col = col

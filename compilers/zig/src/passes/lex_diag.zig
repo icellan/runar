@@ -8,6 +8,10 @@ const std = @import("std");
 /// strings, .runar.go backtick raw strings and .runar.ts template literals).
 pub const UNTERMINATED_STRING_LITERAL = "unterminated string literal";
 
+/// F-0183: a .runar.rs or .runar.move block comment still open at end of
+/// file (those block comments nest), located at the outermost `/*`.
+pub const UNTERMINATED_BLOCK_COMMENT = "unterminated block comment";
+
 /// N-121 (user decision R85; the TS reference's OPTIONAL_CHAINING): a
 /// .runar.ts `?.`, located at the `?`. Only the first `?.` in a file is
 /// reported.

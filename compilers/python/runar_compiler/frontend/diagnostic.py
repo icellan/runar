@@ -42,6 +42,11 @@ class Diagnostic:
 # raw strings, which may span lines, only end of file counts.
 UNTERMINATED_STRING_LITERAL = "unterminated string literal"
 
+# F-0183: a .runar.rs or .runar.move block comment still open at end of file
+# (those block comments nest, as in rustc and the Move compiler), reported at
+# the outermost opener.
+UNTERMINATED_BLOCK_COMMENT = "unterminated block comment"
+
 # N-121 (user decision R85; the TS reference's OPTIONAL_CHAINING): a .runar.ts
 # ``?.``, located at the ``?``. Only the first ``?.`` in a file is reported.
 OPTIONAL_CHAINING = "optional chaining '?.' is not supported"

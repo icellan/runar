@@ -400,11 +400,17 @@ public final class RustParser {
                 continue;
             }
 
-            // Block comments
+            // Block comments. F-0183: they nest, as in rustc: each `/*` opens a
+            // level and each `*/` closes one, so a method commented out around
+            // an inner comment stays commented out. A comment still open at
+            // end of file is refused, never ended silently.
             if (ch == '/' && pos + 1 < n && source.charAt(pos + 1) == '*') {
+                int openLine = line;
+                int openCol = col;
                 pos += 2;
                 col += 2;
-                while (pos + 1 < n) {
+                int depth = 1;
+                while (depth > 0 && pos < n) {
                     // N-406: a newline resets the column; it is not counted again.
                     if (source.charAt(pos) == '\n') {
                         line++;
@@ -412,13 +418,23 @@ public final class RustParser {
                         pos++;
                         continue;
                     }
-                    if (source.charAt(pos) == '*' && source.charAt(pos + 1) == '/') {
+                    if (pos + 1 < n && source.charAt(pos) == '/' && source.charAt(pos + 1) == '*') {
+                        depth++;
                         pos += 2;
                         col += 2;
-                        break;
+                        continue;
+                    }
+                    if (pos + 1 < n && source.charAt(pos) == '*' && source.charAt(pos + 1) == '/') {
+                        depth--;
+                        pos += 2;
+                        col += 2;
+                        continue;
                     }
                     pos++;
                     col++;
+                }
+                if (depth > 0) {
+                    lex.add(LexDiag.at(filename, openLine, openCol, LexDiag.UNTERMINATED_BLOCK_COMMENT));
                 }
                 continue;
             }

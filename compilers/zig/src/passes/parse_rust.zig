@@ -100,7 +100,7 @@ pub fn parseRust(allocator: Allocator, source: []const u8, file_name: []const u8
     while (guard <= source.len) : (guard += 1) {
         if (t.next().kind == .eof) break;
     }
-    const lex_errs = lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
+    const lex_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated), file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment);
     // N-344: a `let` without `mut` cannot be reassigned.
     const errs = if (r.contract) |c| const_reassign.check(allocator, file_name, c, lex_errs) else lex_errs;
     return .{ .contract = r.contract, .errors = errs };
@@ -178,6 +178,8 @@ const Tokenizer = struct {
     source: []const u8,
     /// F-011: the first unterminated quoted literal, if any.
     unterminated: ?lex_diag.Pos = null,
+    /// F-0183: the first block comment still open at end of file, if any.
+    unterminated_comment: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
     pos: usize,
@@ -221,16 +223,30 @@ const Tokenizer = struct {
                 // Line comment (including /// doc comments)
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
-                // Block comment
+                // F-0183: block comments nest, as in rustc: each `/*` opens a
+                // level and each `*/` closes one, so code commented out around an
+                // inner comment stays commented out. A comment still open at end
+                // of file is recorded and refused, never ended silently.
+                const open_line = self.line;
+                const open_col = self.col;
                 _ = self.advance();
                 _ = self.advance();
-                while (self.pos < self.source.len) {
-                    if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
+                var depth: usize = 1;
+                while (depth > 0 and self.pos < self.source.len) {
+                    if (self.source[self.pos] == '/' and self.peekAt(1) == '*') {
                         _ = self.advance();
                         _ = self.advance();
-                        break;
+                        depth += 1;
+                    } else if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
+                        _ = self.advance();
+                        _ = self.advance();
+                        depth -= 1;
+                    } else {
+                        _ = self.advance();
                     }
-                    _ = self.advance();
+                }
+                if (depth > 0 and self.unterminated_comment == null) {
+                    self.unterminated_comment = .{ .line = open_line, .col = open_col };
                 }
             } else break;
         }

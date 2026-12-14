@@ -60,6 +60,11 @@ func ZigBareStringLiteralMsg(lit string) string {
 // triple-quoted strings, which may span lines, only end of file counts.
 const UnterminatedStringLiteralMsg = "unterminated string literal"
 
+// UnterminatedBlockCommentMsg is F-0183's shared diagnostic for a .runar.rs or
+// .runar.move block comment still open at end of file (the Rust tier's
+// UNTERMINATED_BLOCK_COMMENT). It is reported at the outermost `/*`.
+const UnterminatedBlockCommentMsg = "unterminated block comment"
+
 // OptionalChainingMsg is N-121's refusal (user decision R85; the TS
 // reference's OPTIONAL_CHAINING) of a .runar.ts `?.`, located at the `?`.
 // Only the first `?.` in a file is reported.

@@ -9,7 +9,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::identifier_collision::DeclaredIdents;
@@ -96,14 +96,22 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> Vec<Token
             continue;
         }
 
-        // Block comments
+        // Block comments. F-0183: they nest, as in rustc: each `/*` opens a
+        // level and each `*/` closes one, so a method commented out around an
+        // inner comment stays commented out. A comment still open at end of
+        // file is refused, never ended silently.
         if ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '*' {
             pos += 2; col += 2;
-            while pos + 1 < chars.len() {
+            let mut depth = 1usize;
+            while depth > 0 && pos < chars.len() {
                 // N-406: a newline resets the column; it is not counted again.
                 if chars[pos] == '\n' { line += 1; col = 1; pos += 1; continue; }
-                if chars[pos] == '*' && chars[pos + 1] == '/' { pos += 2; col += 2; break; }
+                if pos + 1 < chars.len() && chars[pos] == '/' && chars[pos + 1] == '*' { depth += 1; pos += 2; col += 2; continue; }
+                if pos + 1 < chars.len() && chars[pos] == '*' && chars[pos + 1] == '/' { depth -= 1; pos += 2; col += 2; continue; }
                 pos += 1; col += 1;
+            }
+            if depth > 0 {
+                errors.push(lex_error(UNTERMINATED_BLOCK_COMMENT, file, l, c - 1));
             }
             continue;
         }

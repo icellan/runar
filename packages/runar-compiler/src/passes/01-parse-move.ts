@@ -19,7 +19,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { promoteTailReturns } from './tail-return.js';
 import { normalizeLoopCondition } from './loop-condition.js';
@@ -96,12 +96,18 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
       while (pos < source.length && peek() !== '\n') advance();
       continue;
     }
+    // F-0183: block comments nest, as in the Move compiler: each `/*` opens a level
+    // and each `*/` closes one, so code commented out around an inner comment
+    // stays commented out. A comment still open at end of file is refused.
     if (ch === '/' && peekN(1) === '*') {
       advance(); advance();
-      while (pos < source.length - 1) {
-        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); break; }
-        advance();
+      let depth = 1;
+      while (depth > 0 && pos < source.length) {
+        if (peek() === '/' && peekN(1) === '*') { advance(); advance(); depth++; }
+        else if (peek() === '*' && peekN(1) === '/') { advance(); advance(); depth--; }
+        else advance();
       }
+      if (depth > 0) errors.push(makeDiagnostic(UNTERMINATED_BLOCK_COMMENT, 'error', { file, line: l, column: c }));
       continue;
     }
 

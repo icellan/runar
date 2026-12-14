@@ -72,6 +72,13 @@ export class TypeError extends CompilerError {
 export const UNTERMINATED_STRING_LITERAL = 'unterminated string literal';
 
 /**
+ * F-0183: a `.runar.rs` or `.runar.move` block comment still open at end of
+ * file (those block comments nest, as in rustc and the Move compiler),
+ * reported at the outermost opener.
+ */
+export const UNTERMINATED_BLOCK_COMMENT = 'unterminated block comment';
+
+/**
  * N-121 (user decision R85): optional chaining is disallowed (spec/grammar.md).
  * Every tier refuses a `.runar.ts` `?.` with this diagnostic, at the `?`.
  * Only the first `?.` in a file is reported.

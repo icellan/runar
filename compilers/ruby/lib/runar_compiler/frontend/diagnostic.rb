@@ -50,6 +50,11 @@ module RunarCompiler
     # end of file counts.
     UNTERMINATED_STRING_LITERAL = "unterminated string literal"
 
+    # F-0183: a .runar.rs or .runar.move block comment still open at end of
+    # file (those block comments nest, as in rustc and the Move compiler),
+    # reported at the outermost opener.
+    UNTERMINATED_BLOCK_COMMENT = "unterminated block comment"
+
     # N-448 (user decision R174): a bare, non-empty string literal used as a
     # ByteString value on .runar.go / .runar.zig is refused -- natively it is
     # ASCII text but the compiler reads it as hex. Every tier emits these

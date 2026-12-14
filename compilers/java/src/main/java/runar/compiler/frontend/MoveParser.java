@@ -159,15 +159,28 @@ public final class MoveParser {
                 continue;
             }
 
-            // Multi-line comment /* ... */
+            // Multi-line comment /* ... */. F-0183: block comments nest, as in
+            // the Move compiler: each `/*` opens a level and each `*/` closes
+            // one, so a function commented out around an inner comment stays
+            // commented out. A comment still open at end of file is refused.
             if (ch == '/' && i + 1 < n && source.charAt(i + 1) == '*') {
+                int openLine = line;
+                int openCol = col;
                 i += 2;
                 col += 2;
-                while (i + 1 < n) {
-                    if (source.charAt(i) == '*' && source.charAt(i + 1) == '/') {
+                int depth = 1;
+                while (depth > 0 && i < n) {
+                    if (i + 1 < n && source.charAt(i) == '/' && source.charAt(i + 1) == '*') {
+                        depth++;
                         i += 2;
                         col += 2;
-                        break;
+                        continue;
+                    }
+                    if (i + 1 < n && source.charAt(i) == '*' && source.charAt(i + 1) == '/') {
+                        depth--;
+                        i += 2;
+                        col += 2;
+                        continue;
                     }
                     if (source.charAt(i) == '\n') {
                         line++;
@@ -176,6 +189,9 @@ public final class MoveParser {
                         col++;
                     }
                     i++;
+                }
+                if (depth > 0) {
+                    lex.add(LexDiag.at(filename, openLine, openCol, LexDiag.UNTERMINATED_BLOCK_COMMENT));
                 }
                 continue;
             }

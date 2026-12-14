@@ -325,11 +325,17 @@ module RunarCompiler
           next
         end
 
-        # Block comments /* ... */
+        # Block comments /* ... */. F-0183: they nest, as in rustc: each `/*`
+        # opens a level and each `*/` closes one, so a method commented out
+        # around an inner comment stays commented out. A comment still open at
+        # end of file is refused, never ended silently.
         if ch == "/" && pos + 1 < n && source[pos + 1] == "*"
+          open_line = line
+          open_col = col
           pos += 2
           col += 2
-          while pos + 1 < n
+          depth = 1
+          while depth > 0 && pos < n
             # N-406: a newline resets the column; it is not counted again.
             if source[pos] == "\n"
               line += 1
@@ -337,14 +343,22 @@ module RunarCompiler
               pos += 1
               next
             end
-            if source[pos] == "*" && source[pos + 1] == "/"
+            if pos + 1 < n && source[pos] == "/" && source[pos + 1] == "*"
+              depth += 1
               pos += 2
               col += 2
-              break
+              next
+            end
+            if pos + 1 < n && source[pos] == "*" && source[pos + 1] == "/"
+              depth -= 1
+              pos += 2
+              col += 2
+              next
             end
             pos += 1
             col += 1
           end
+          lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col) if depth > 0
           next
         end
 

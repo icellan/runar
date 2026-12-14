@@ -302,15 +302,28 @@ module RunarCompiler
           next
         end
 
-        # Multi-line comment /* ... */
+        # Multi-line comment /* ... */. F-0183: block comments nest, as in the
+        # Move compiler: each `/*` opens a level and each `*/` closes one, so a
+        # function commented out around an inner comment stays commented out.
+        # A comment still open at end of file is refused.
         if ch == "/" && i + 1 < n && source[i + 1] == "*"
+          open_line = line
+          open_col = col
           i += 2
           col += 2
-          while i + 1 < n
-            if source[i] == "*" && source[i + 1] == "/"
+          depth = 1
+          while depth > 0 && i < n
+            if i + 1 < n && source[i] == "/" && source[i + 1] == "*"
+              depth += 1
               i += 2
               col += 2
-              break
+              next
+            end
+            if i + 1 < n && source[i] == "*" && source[i + 1] == "/"
+              depth -= 1
+              i += 2
+              col += 2
+              next
             end
             if source[i] == "\n"
               line += 1
@@ -320,6 +333,7 @@ module RunarCompiler
             end
             i += 1
           end
+          lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col) if depth > 0
           next
         end
 

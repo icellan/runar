@@ -57,6 +57,7 @@ test {
     _ = @import("tests/n279_private_call_depth.zig");
     _ = @import("tests/f026_int_literal.zig");
     _ = @import("tests/n021_ruby_block_comment.zig");
+    _ = @import("tests/f0183_nested_block_comment.zig");
     _ = @import("tests/n004_ruby_stray_tokens.zig");
     _ = @import("tests/n038_sighash_single_stateful.zig");
     _ = @import("tests/n016_property_shadow_scoping.zig");

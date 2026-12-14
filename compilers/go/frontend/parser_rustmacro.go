@@ -167,23 +167,34 @@ func rustTokenize(source, fileName string) ([]rustToken, []Diagnostic) {
 			continue
 		}
 
-		// Block comments: /* ... */
+		// Block comments: /* ... */. F-0183: they nest, as in rustc: each
+		// `/*` opens a level and each `*/` closes one, so a method commented
+		// out around an inner comment stays commented out. A comment still
+		// open at end of file is refused, never ended silently.
 		if ch == '/' && pos+1 < len(chars) && chars[pos+1] == '*' {
 			pos += 2
 			col += 2
-			for pos+1 < len(chars) {
+			depth := 1
+			for depth > 0 && pos < len(chars) {
 				if chars[pos] == '\n' {
 					line++
 					col = 0
 					pos++
-				} else if chars[pos] == '*' && chars[pos+1] == '/' {
+				} else if pos+1 < len(chars) && chars[pos] == '/' && chars[pos+1] == '*' {
+					depth++
 					pos += 2
 					col += 2
-					break
+				} else if pos+1 < len(chars) && chars[pos] == '*' && chars[pos+1] == '/' {
+					depth--
+					pos += 2
+					col += 2
 				} else {
 					pos++
 					col++
 				}
+			}
+			if depth > 0 {
+				errs = append(errs, lexDiag(UnterminatedBlockCommentMsg, fileName, l, c))
 			}
 			continue
 		}

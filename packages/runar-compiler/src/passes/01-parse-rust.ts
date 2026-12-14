@@ -37,7 +37,7 @@ import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.j
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, staticMethodMessage, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
@@ -128,13 +128,18 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): R
       continue;
     }
 
-    // Block comments /* ... */
+    // F-0183: block comments nest, as in rustc: each `/*` opens a level
+    // and each `*/` closes one, so code commented out around an inner comment
+    // stays commented out. A comment still open at end of file is refused.
     if (ch === '/' && peekN(1) === '*') {
       advance(); advance();
-      while (pos < source.length - 1) {
-        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); break; }
-        advance();
+      let depth = 1;
+      while (depth > 0 && pos < source.length) {
+        if (peek() === '/' && peekN(1) === '*') { advance(); advance(); depth++; }
+        else if (peek() === '*' && peekN(1) === '/') { advance(); advance(); depth--; }
+        else advance();
       }
+      if (depth > 0) errors.push(makeDiagnostic(UNTERMINATED_BLOCK_COMMENT, 'error', { file, line: l, column: c }));
       continue;
     }
 
