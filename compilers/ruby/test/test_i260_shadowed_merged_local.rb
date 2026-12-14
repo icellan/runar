@@ -291,6 +291,115 @@ class TestI260ShadowedMergedLocal < Minitest::Test
     ]
   }.freeze
 
+  # #284: an inlined helper is its own scope -- parameters bound in two
+  # phases, helper values left on the stack retired at exit -- and (#260/#283)
+  # a read resolving a name to a slot older than its newest binding is
+  # refused. Hexes are the fixed TS compiler's output.
+  H_LOCAL_COLLIDE = <<~SRC
+    import { SmartContract, assert } from 'runar-lang';
+
+    class H_localCollide extends SmartContract {
+      readonly k: bigint;
+      constructor(k: bigint) { super(k); this.k = k; }
+      private f(a: bigint): bigint { let x: bigint = a; x = x + 1n; return x * 2n; }
+      public v(n: bigint, p: bigint, e: bigint) {
+        let x: bigint = p + 3n; const r: bigint = this.f(n); x = x + r;
+        assert(x === e);
+      }
+    }
+  SRC
+
+  H_NESTED = <<~SRC
+    import { SmartContract, assert } from 'runar-lang';
+
+    class H_nested extends SmartContract {
+      readonly k: bigint;
+      constructor(k: bigint) { super(k); this.k = k; }
+      private f(a: bigint): bigint { a = a + 1n; return a * 3n; }
+      private g(b: bigint): bigint { const c: bigint = this.f(b); return c + 1n; }
+      public v(n: bigint, p: bigint, e: bigint) {
+        let a: bigint = p + 2n; const r: bigint = this.g(n); a = a + r;
+        assert(a === e);
+      }
+    }
+  SRC
+
+  H_ARG_SPELLS_EARLIER = <<~SRC
+    import { SmartContract, assert } from 'runar-lang';
+
+    class H_argSpellsEarlier extends SmartContract {
+      readonly k: bigint;
+      constructor(k: bigint) { super(k); this.k = k; }
+      private f(v1: bigint, v0: bigint): bigint { for (let k = 0n; k < 2n; k++) { if (v0 > k) { v1 = v1 + k; } } return v1; }
+      public v(n: bigint, p: bigint, e: bigint) {
+        let v0: bigint = 1n; let v1: bigint = p + 1n; v1 = this.f(1n, v1); v0 = v1 + n;
+        assert(v0 === e);
+      }
+    }
+  SRC
+
+  H_SAME_NAME_ARG = <<~SRC
+    import { SmartContract, assert } from 'runar-lang';
+
+    class H_sameNameArg extends SmartContract {
+      readonly k: bigint;
+      constructor(k: bigint) { super(k); this.k = k; }
+      private f(x: bigint): bigint { x = x + 1n; return x * 2n; }
+      public v(n: bigint, p: bigint, e: bigint) {
+        let x: bigint = p + n; const r: bigint = this.f(x); x = x + r;
+        assert(x === e);
+      }
+    }
+  SRC
+
+  S284_UPDATES = <<~SRC
+    import { StatefulSmartContract, assert } from 'runar-lang';
+
+    class S284_updates extends StatefulSmartContract {
+      count: bigint;
+      tot: bigint;
+      constructor(count: bigint, tot: bigint) { super(count, tot); this.count = count; this.tot = tot; }
+      private f(a: bigint): bigint { let x: bigint = a; x = x + 1n; this.count = this.count + x; return x * 2n; }
+      public v(n: bigint) { let x: bigint = n + 3n; const r: bigint = this.f(n); x = x + r; this.tot = x + this.count; }
+    }
+  SRC
+
+  REFUSE_NEST_READ = <<~SRC
+    import { SmartContract, assert } from 'runar-lang';
+
+    class REFUSE_nestRead extends SmartContract {
+      readonly k: bigint;
+      constructor(k: bigint) { super(k); this.k = k; }
+      public v(n: bigint, e0: bigint) {
+        let v0: bigint = 1n; v0 = n - 2n; for (let i = 0n; i < 1n; i++) { const w: bigint = v0 + 0n; for (let j = 0n; j < 1n; j++) { if (n > 100n) { v0 = 7n; } } }
+        assert(v0 === e0);
+      }
+    }
+  SRC
+
+  I284_SCRIPT = {
+    "H_localCollide" => [
+      "7c53937b51787c9352957653797c9376557a9c77777777",
+      "7c53937b51787c9352957653797c9376557a9c77777777"
+    ],
+    "H_nested" => [
+      "7c52937b768b53958b52797c9376547a9c777777",
+      "7c52937b768b53958b52797c9376547a9c777777"
+    ],
+    "H_argSpellsEarlier" => [
+      "517b8b5178006ea0637b7c937c677568517c78a0639367756876557a93547a9c777777",
+      "517b8b5178006ea0637b7c937c677568517c78a0639367756876557a93547a9c777777"
+    ],
+    "H_sameNameArg" => [
+      "7c7b9376768b529552797c93537a9c7777",
+      "7c7b9376768b529552797c93537a9c7777"
+    ],
+    "S284_updates" => [
+      "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758260947f77587f7c817c8154795393557a51787c9354797893557a75527b7c957654797c9376537993567a755679820134947f77587f758158797ca269537a58807c58807e5579577a7c7558806b5679016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa557a820128947f7701207f75877777777777",
+      "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758260947f77587f7c817c8154795393557a51787c9354797893557a75527b7c957654797c9376537993567a755679820134947f77587f758158797ca269537a58807c58807e5579577a7c7558806b5679016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa557a820128947f7701207f75877777777777"
+    ]
+  }.freeze
+
   def compile_script_hex(file_name, source, disable_constant_folding)
     Dir.mktmpdir do |dir|
       path = File.join(dir, file_name)
@@ -335,6 +444,31 @@ class TestI260ShadowedMergedLocal < Minitest::Test
                    "#{label} (fold off): script hex diverged from the TS reference"
       assert_equal on, compile_script_hex(file_name, source, false),
                    "#{label} (fold on): script hex diverged from the TS reference"
+    end
+  end
+
+  def test_i284_helper_scope_matches_ts
+    [
+      ["H_localCollide", H_LOCAL_COLLIDE],
+      ["H_nested", H_NESTED],
+      ["H_argSpellsEarlier", H_ARG_SPELLS_EARLIER],
+      ["H_sameNameArg", H_SAME_NAME_ARG],
+      ["S284_updates", S284_UPDATES]
+    ].each do |label, source|
+      off, on = I284_SCRIPT.fetch(label)
+      assert_equal off, compile_script_hex("#{label}.runar.ts", source, true),
+                   "#{label} (fold off): script hex diverged from the TS reference"
+      assert_equal on, compile_script_hex("#{label}.runar.ts", source, false),
+                   "#{label} (fold on): script hex diverged from the TS reference"
+    end
+  end
+
+  def test_i260_superseded_read_is_refused
+    [false, true].each do |disable|
+      err = assert_raises(StandardError) do
+        compile_script_hex("REFUSE_nestRead.runar.ts", REFUSE_NEST_READ, disable)
+      end
+      assert_includes err.message, "older binding of the same name"
     end
   end
 end

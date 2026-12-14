@@ -371,3 +371,163 @@ test "issues 280/281: a local rebound in a nested arm or loop is merged by the o
         }
     }
 }
+
+// #284: an inlined helper closes its scope. A helper local or parameter left
+// on the stack when the body ends no longer answers to its name, and arguments
+// are bound to parameters only after every argument is resolved.
+
+const H_LOCAL_COLLIDE =
+    \\import { SmartContract, assert } from 'runar-lang';
+    \\
+    \\class H_localCollide extends SmartContract {
+    \\  readonly k: bigint;
+    \\  constructor(k: bigint) { super(k); this.k = k; }
+    \\  private f(a: bigint): bigint { let x: bigint = a; x = x + 1n; return x * 2n; }
+    \\  public v(n: bigint, p: bigint, e: bigint) {
+    \\    let x: bigint = p + 3n; const r: bigint = this.f(n); x = x + r;
+    \\    assert(x === e);
+    \\  }
+    \\}
+;
+
+const H_NESTED =
+    \\import { SmartContract, assert } from 'runar-lang';
+    \\
+    \\class H_nested extends SmartContract {
+    \\  readonly k: bigint;
+    \\  constructor(k: bigint) { super(k); this.k = k; }
+    \\  private f(a: bigint): bigint { a = a + 1n; return a * 3n; }
+    \\  private g(b: bigint): bigint { const c: bigint = this.f(b); return c + 1n; }
+    \\  public v(n: bigint, p: bigint, e: bigint) {
+    \\    let a: bigint = p + 2n; const r: bigint = this.g(n); a = a + r;
+    \\    assert(a === e);
+    \\  }
+    \\}
+;
+
+const H_ARG_SPELLS_EARLIER =
+    \\import { SmartContract, assert } from 'runar-lang';
+    \\
+    \\class H_argSpellsEarlier extends SmartContract {
+    \\  readonly k: bigint;
+    \\  constructor(k: bigint) { super(k); this.k = k; }
+    \\  private f(v1: bigint, v0: bigint): bigint { for (let k = 0n; k < 2n; k++) { if (v0 > k) { v1 = v1 + k; } } return v1; }
+    \\  public v(n: bigint, p: bigint, e: bigint) {
+    \\    let v0: bigint = 1n; let v1: bigint = p + 1n; v1 = this.f(1n, v1); v0 = v1 + n;
+    \\    assert(v0 === e);
+    \\  }
+    \\}
+;
+
+const H_SAME_NAME_ARG =
+    \\import { SmartContract, assert } from 'runar-lang';
+    \\
+    \\class H_sameNameArg extends SmartContract {
+    \\  readonly k: bigint;
+    \\  constructor(k: bigint) { super(k); this.k = k; }
+    \\  private f(x: bigint): bigint { x = x + 1n; return x * 2n; }
+    \\  public v(n: bigint, p: bigint, e: bigint) {
+    \\    let x: bigint = p + n; const r: bigint = this.f(x); x = x + r;
+    \\    assert(x === e);
+    \\  }
+    \\}
+;
+
+const S284_UPDATES =
+    \\import { StatefulSmartContract, assert } from 'runar-lang';
+    \\
+    \\class S284_updates extends StatefulSmartContract {
+    \\  count: bigint;
+    \\  tot: bigint;
+    \\  constructor(count: bigint, tot: bigint) { super(count, tot); this.count = count; this.tot = tot; }
+    \\  private f(a: bigint): bigint { let x: bigint = a; x = x + 1n; this.count = this.count + x; return x * 2n; }
+    \\  public v(n: bigint) { let x: bigint = n + 3n; const r: bigint = this.f(n); x = x + r; this.tot = x + this.count; }
+    \\}
+;
+
+const REFUSE_NEST_READ =
+    \\import { SmartContract, assert } from 'runar-lang';
+    \\
+    \\class REFUSE_nestRead extends SmartContract {
+    \\  readonly k: bigint;
+    \\  constructor(k: bigint) { super(k); this.k = k; }
+    \\  public v(n: bigint, e0: bigint) {
+    \\    let v0: bigint = 1n; v0 = n - 2n; for (let i = 0n; i < 1n; i++) { const w: bigint = v0 + 0n; for (let j = 0n; j < 1n; j++) { if (n > 100n) { v0 = 7n; } } }
+    \\    assert(v0 === e0);
+    \\  }
+    \\}
+;
+
+// The fixed TS compiler's output, fold off and fold on.
+const HELPER_SCOPE_CASES = [_]ModeCase{
+    .{
+        .label = "H_localCollide",
+        .file_name = "H_localCollide.runar.ts",
+        .source = H_LOCAL_COLLIDE,
+        .fold_off = "7c53937b51787c9352957653797c9376557a9c77777777",
+        .fold_on = "7c53937b51787c9352957653797c9376557a9c77777777",
+    },
+    .{
+        .label = "H_nested",
+        .file_name = "H_nested.runar.ts",
+        .source = H_NESTED,
+        .fold_off = "7c52937b768b53958b52797c9376547a9c777777",
+        .fold_on = "7c52937b768b53958b52797c9376547a9c777777",
+    },
+    .{
+        .label = "H_argSpellsEarlier",
+        .file_name = "H_argSpellsEarlier.runar.ts",
+        .source = H_ARG_SPELLS_EARLIER,
+        .fold_off = "517b8b5178006ea0637b7c937c677568517c78a0639367756876557a93547a9c777777",
+        .fold_on = "517b8b5178006ea0637b7c937c677568517c78a0639367756876557a93547a9c777777",
+    },
+    .{
+        .label = "H_sameNameArg",
+        .file_name = "H_sameNameArg.runar.ts",
+        .source = H_SAME_NAME_ARG,
+        .fold_off = "7c7b9376768b529552797c93537a9c7777",
+        .fold_on = "7c7b9376768b529552797c93537a9c7777",
+    },
+    .{
+        .label = "S284_updates",
+        .file_name = "S284_updates.runar.ts",
+        .source = S284_UPDATES,
+        .fold_off = "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758260947f77587f7c817c8154795393557a51787c9354797893557a75527b7c957654797c9376537993567a755679820134947f77587f758158797ca269537a58807c58807e5579577a7c7558806b5679016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa557a820128947f7701207f75877777777777",
+        .fold_on = "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758260947f77587f7c817c8154795393557a51787c9354797893557a75527b7c957654797c9376537993567a755679820134947f77587f758158797ca269537a58807c58807e5579577a7c7558806b5679016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa557a820128947f7701207f75877777777777",
+    },
+};
+
+test "issue 284: an inlined helper's leftover slots do not shadow the caller's locals" {
+    const allocator = std.testing.allocator;
+    for (HELPER_SCOPE_CASES) |tc| {
+        for ([_]bool{ true, false }) |disable| {
+            const result = try compiler_api.compileSourceWithOptions(allocator, tc.source, tc.file_name, disable);
+            defer result.deinit(allocator);
+            const want = if (disable) tc.fold_off else tc.fold_on;
+            std.testing.expectEqualStrings(want, result.script_hex) catch |err| {
+                std.debug.print("{s} (fold {s}): script hex diverged from the TS reference\n", .{ tc.label, if (disable) "off" else "on" });
+                return err;
+            };
+        }
+    }
+}
+
+// #260/#283 fail-closed guard: a read that resolves a name to a slot older
+// than its newest binding is refused, never emitted.
+test "issue 260: a read of a superseded binding slot is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]bool{ true, false }) |disable| {
+        var diag: compiler_api.Diagnostics = .{};
+        if (compiler_api.runPipeline(a, REFUSE_NEST_READ, "REFUSE_nestRead.runar.ts", .{ .disable_constant_folding = disable }, &diag)) |_| {
+            std.debug.print("REFUSE_nestRead (fold {s}): compiled, expected a refusal\n", .{if (disable) "off" else "on"});
+            return error.TestUnexpectedResult;
+        } else |_| {}
+        const joined = try std.mem.join(a, "\n", diag.errors.items);
+        std.testing.expect(std.mem.indexOf(u8, joined, "older binding of the same name") != null) catch |err| {
+            std.debug.print("refusal message lacks the guard text: {s}\n", .{joined});
+            return err;
+        };
+    }
+}

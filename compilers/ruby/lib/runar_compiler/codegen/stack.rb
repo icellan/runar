@@ -123,12 +123,43 @@ module RunarCompiler::Codegen
   # StackMap -- tracks named values on the stack
   # -----------------------------------------------------------------------
 
+  # Monotonic birth stamps for StackMap slots, shared by every clone.
+  @next_slot_birth = 0
+  # Suffix for helper-scope slots retired at the helper's exit (see
+  # StackMap#retire_born_since). Only name lookups see it, never the bytes.
+  @retired_slot_counter = 0
+
+  class << self
+    attr_reader :next_slot_birth
+
+    def fresh_slot_birth
+      b = @next_slot_birth
+      @next_slot_birth += 1
+      b
+    end
+
+    def next_retired_slot_id
+      n = @retired_slot_counter
+      @retired_slot_counter += 1
+      n
+    end
+  end
+
+  # #260/#279 fail-closed guard: +births[i]+ stamps slot i with the moment its
+  # value was created (a ROLL -- pop/remove_at_depth immediately followed by a
+  # push of the same name -- keeps the stamp); +latest+ maps a name to the
+  # stamp of its newest BINDING. A read resolving to an older slot is refused
+  # (see +superseded?+). Mirrors the TS StackMap.
   class StackMap
     attr_reader :slots
 
     # @param initial [Array<String>, nil] initial slot names
     def initialize(initial = nil)
       @slots = initial ? initial.dup : []
+      @births = @slots.map { RunarCompiler::Codegen.fresh_slot_birth }
+      @latest = {}
+      @slots.each_with_index { |name, i| @latest[name] = @births[i] }
+      @pending_move = nil
     end
 
     def depth
@@ -137,14 +168,47 @@ module RunarCompiler::Codegen
 
     # @param name [String] name to push
     def push(name)
+      move = @pending_move
+      @pending_move = nil
       @slots.push(name)
+      @births.push(move && move[0] == name ? move[1] : RunarCompiler::Codegen.fresh_slot_birth)
+    end
+
+    # The top slot is a COPY of the slot now at +source_depth_from_top+.
+    def inherit_top_birth_from(source_depth_from_top)
+      @births[-1] = @births[@births.length - 1 - source_depth_from_top]
+    end
+
+    # Snapshot / restore the newest-binding record around an inlined helper.
+    def save_latest
+      @latest.dup
+    end
+
+    def restore_latest(saved)
+      @latest = saved.dup
+    end
+
+    # Record that +name+ was just BOUND: its newest binding is the shallowest
+    # slot carrying it.
+    def mark_bound(name)
+      i = @slots.length - 1
+      while i >= 0
+        if @slots[i] == name
+          @latest[name] = @births[i]
+          return
+        end
+        i -= 1
+      end
     end
 
     # @return [String] popped name
     def pop
       raise "stack underflow" if @slots.empty?
 
-      @slots.pop
+      birth = @births.pop
+      name = @slots.pop
+      @pending_move = [name, birth]
+      name
     end
 
     # Return distance from top of stack to +name+.  0 = TOS.  -1 if absent.
@@ -175,7 +239,17 @@ module RunarCompiler::Codegen
       index = @slots.length - 1 - depth_from_top
       raise "invalid stack depth: #{depth_from_top}" if index < 0 || index >= @slots.length
 
-      @slots.delete_at(index)
+      removed = @slots.delete_at(index)
+      @pending_move = [removed, @births.delete_at(index)]
+      removed
+    end
+
+    # Whether the slot +name+ resolves to at +depth_from_top+ is older than
+    # +name+'s newest binding.
+    def superseded?(name, depth_from_top)
+      birth = @births[@slots.length - 1 - depth_from_top]
+      newest = @latest[name]
+      !newest.nil? && birth < newest
     end
 
     # Peek at the entry at the given depth from top.
@@ -193,6 +267,8 @@ module RunarCompiler::Codegen
     def clone
       sm = StackMap.new
       sm.instance_variable_set(:@slots, @slots.dup)
+      sm.instance_variable_set(:@births, @births.dup)
+      sm.instance_variable_set(:@latest, @latest.dup)
       sm
     end
 
@@ -201,15 +277,17 @@ module RunarCompiler::Codegen
       raise "stack underflow on swap" if n < 2
 
       @slots[n - 1], @slots[n - 2] = @slots[n - 2], @slots[n - 1]
+      @births[n - 1], @births[n - 2] = @births[n - 2], @births[n - 1]
     end
 
     def dup
       raise "stack underflow on dup" if @slots.empty?
 
       @slots.push(@slots.last)
+      @births.push(@births.last)
     end
 
-    # Rename a slot at a given depth from top.
+    # Rename a slot at a given depth from top (stamps it fresh).
     #
     # @param depth_from_top [Integer]
     # @param new_name [String, nil]
@@ -218,6 +296,38 @@ module RunarCompiler::Codegen
       raise "invalid stack depth for rename: #{depth_from_top}" if idx < 0 || idx >= @slots.length
 
       @slots[idx] = new_name || ""
+      @births[idx] = RunarCompiler::Codegen.fresh_slot_birth
+    end
+
+    # Rename a slot but keep its stamp: the same value parked under another
+    # name (helper parameter shadowing).
+    def relabel_at_depth(depth_from_top, new_name)
+      idx = @slots.length - 1 - depth_from_top
+      raise "invalid stack depth for rename: #{depth_from_top}" if idx < 0 || idx >= @slots.length
+
+      @slots[idx] = new_name
+    end
+
+    # Open a scope: the stamp the next new slot will get. A pending pop/ROLL
+    # from before the scope is forgotten.
+    def scope_mark
+      @pending_move = nil
+      RunarCompiler::Codegen.next_slot_birth
+    end
+
+    # Rename every slot stamped at or after +mark+ (except the top slot when
+    # +keep_top+, and any name +keep+ accepts) to a name no source can spell,
+    # so no read of the old name can reach it.
+    def retire_born_since(mark, keep_top, keep)
+      top = @slots.length - 1
+      (0..top).each do |i|
+        name = @slots[i]
+        next if name.nil? || name.empty? || @births[i] < mark
+        next if keep_top && i == top
+        next if keep.call(name)
+
+        @slots[i] = "@retired:#{RunarCompiler::Codegen.next_retired_slot_id}:#{name}"
+      end
     end
 
     # @return [Set<String>] set of all non-empty slot names
@@ -608,15 +718,19 @@ module RunarCompiler::Codegen
   end
 
   # Name of the synthetic liveness-only read +flatten_nested_loop_bodies+
-  # inserts.
-  IMPLICIT_READ_BINDING = "__implicit_if_read"
+  # inserts. +@+ is not an identifier character in any source surface, so no
+  # user binding can collide with it.
+  IMPLICIT_READ_BINDING = "@implicit-if-read"
+
+  # Branch-private names minted by ANF lowering and FixedArray expansion:
+  # bound fresh, never carrying a value into an +if+.
+  BRANCH_PRIVATE_NAME = /\A(t[0-9]+|__merge\$[0-9]+|__idx_[0-9]+|__val_[0-9]+)\z/
 
   # The user-visible locals an +if+ implicitly READS: those an arm rebinds
   # (nested arms and loops included) that the other arm does not also rebind
-  # at its top level. ANF temps (+t<n>+) and compiler-internal +__+ names are
-  # branch-private and never carried in, so they are excluded. Sorted, so the
-  # result does not depend on traversal order. Mirrors the TS +ifImplicitReads+
-  # (review r3, #279 follow-up).
+  # at its top level, plus every declared result (each arm's merge block
+  # reads the incoming value). Branch-private minted names are excluded.
+  # Sorted. Mirrors the TS +ifImplicitReads+.
   #
   # @param value [IR::ANFValue] an +if+ value
   # @return [Array<String>]
@@ -627,9 +741,12 @@ module RunarCompiler::Codegen
     both_arms = then_arm.map(&:name).select { |n| else_names.include?(n) }.to_set
     out = Set.new
     collect_deep_binding_names(then_arm + else_arm).each do |name|
-      next if name.match?(/\At\d+\z/) || name.start_with?("__")
+      next if name.match?(BRANCH_PRIVATE_NAME)
 
       out.add(name) unless both_arms.include?(name)
+    end
+    (value.results || []).each do |name|
+      out.add(name) unless name.match?(BRANCH_PRIVATE_NAME)
     end
     out.to_a.sort
   end
@@ -1116,6 +1233,9 @@ module RunarCompiler::Codegen
   class LoweringContext
     # helper_reads_memo: shared by every if-arm context of one contract.
     attr_accessor :helper_reads_memo
+    # How many loop bodies enclose this context (arm contexts inherit it).
+    # The #260 guard trusts +last_uses+ liveness only at 0.
+    attr_accessor :loop_nesting
     attr_accessor :sm, :ops, :max_depth, :properties, :private_methods,
                   :local_bindings, :outer_protected_refs, :inside_branch,
                   :current_source_loc,
@@ -1232,6 +1352,7 @@ module RunarCompiler::Codegen
       # Memo for helper_outer_reads, per private method name.
       @helper_reads_memo = {}
       @inside_branch = false
+      @loop_nesting = 0
       @current_source_loc = nil
 
       # #130 (stack layer): a method param whose name collides with a MUTABLE
@@ -1823,9 +1944,31 @@ module RunarCompiler::Codegen
       _track_depth
     end
 
+    # #260 guard bookkeeping: after a binding is lowered its name's newest
+    # value is the shallowest slot carrying it. An +if+/+loop+ also rebinds
+    # every name bound inside it (its arms ran on cloned maps).
+    def mark_bound_after(binding)
+      @sm.mark_bound(binding.name)
+      return unless %w[if loop].include?(binding.value.kind)
+
+      RunarCompiler::Codegen.collect_deep_binding_names([binding]).each { |n| @sm.mark_bound(n) }
+    end
+
+    # #260 fail-closed guard: refuse a read resolving +name+ to a slot older
+    # than its newest binding.
+    def check_superseded_read(name, depth)
+      return unless @sm.superseded?(name, depth)
+
+      raise "Internal codegen error: '#{name}' would be read from an older binding of the " \
+            "same name than its newest one (a superseded stack slot), so the script could " \
+            "use the wrong value. Refusing to compile (#260)."
+    end
+
     def bring_to_top(name, consume)
       depth = @sm.find_depth(name)
       raise "value #{name.inspect} not found on stack" if depth < 0
+
+      check_superseded_read(name, depth)
 
       if depth == 0
         unless consume
@@ -1860,6 +2003,7 @@ module RunarCompiler::Codegen
           emit_op({ op: "over" })
           picked = @sm.peek_at_depth(1)
           @sm.push(picked)
+          @sm.inherit_top_birth_from(2)
         else
           emit_push_int(depth)
           @sm.push("") # temporary depth literal
@@ -1867,6 +2011,7 @@ module RunarCompiler::Codegen
           @sm.pop # remove depth literal
           picked = @sm.peek_at_depth(depth)
           @sm.push(picked)
+          @sm.inherit_top_birth_from(depth + 1)
         end
       end
 
@@ -2138,9 +2283,11 @@ module RunarCompiler::Codegen
 
       i = 0
       awaiting_child = false
+      mark_after = false
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
+          mark_bound_after(bindings[i]) if mark_after
           @current_source_loc = nil
           i += 1
         end
@@ -2149,6 +2296,7 @@ module RunarCompiler::Codegen
           binding = bindings[i]
           # Propagate source location from ANF binding to StackOps
           @current_source_loc = binding.source_loc
+          mark_after = false
           child =
             if binding.value.kind == "assert" && i == last_assert_idx
               # Terminal assert: leave value on stack instead of OP_VERIFY
@@ -2163,10 +2311,12 @@ module RunarCompiler::Codegen
                 i, last_uses, true
               )
             else
+              mark_after = true
               lower_binding_task(binding, i, last_uses)
             end
           break if child
 
+          mark_bound_after(binding) if mark_after
           @current_source_loc = nil
           i += 1
         end
@@ -2849,6 +2999,9 @@ module RunarCompiler::Codegen
 
       # Track shadowed names so we can restore them after the body runs.
       shadowed = []
+      # Every slot the helper creates from here on (parameters, locals, temps)
+      # is stamped at or after this mark; see _inline_method_call_tail.
+      helper_scope_mark = @sm.scope_mark
 
       # N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
       # checks its own -- checking in the lowerer rather than the typechecker also
@@ -2882,24 +3035,32 @@ module RunarCompiler::Codegen
               "unconsumed on the stack silently changes the emitted script"
       end
 
-      # Bring all args to top and rename them to the method param names
-      args.each_with_index do |arg, i|
-        next unless i < method.params.length
-
-        param_name = method.params[i].name
+      # Bind call arguments to the method params in two phases (#284): first
+      # every argument is brought to the top as an unnamed slot, then the slots
+      # are named. Naming parameter i before argument i+1 was resolved let a
+      # later argument spelling an earlier parameter's name resolve to that
+      # parameter instead of the caller's local. Same ops; only names differ.
+      bound = [args.length, method.params.length].min
+      bound.times do |i|
+        arg = args[i]
         consume = _operand_consume(arg, args, binding_index, last_uses)
         bring_to_top(arg, consume)
         @sm.pop
-
-        # If param_name already exists on the stack, temporarily rename
+        @sm.push("")
+      end
+      bound.times do |i|
+        param_name = method.params[i].name
+        # If param_name already exists on the stack, park the existing entry
+        # (keeping its stamp) to prevent duplicate names.
         if @sm.has?(param_name)
           existing_depth = @sm.find_depth(param_name)
           shadowed_name = "__shadowed_#{binding_index}_#{param_name}"
-          @sm.rename_at_depth(existing_depth, shadowed_name)
+          @sm.relabel_at_depth(existing_depth, shadowed_name)
           shadowed << { param_name: param_name, shadowed_name: shadowed_name }
         end
-
-        @sm.push(param_name)
+        # The push("") above stamped the slot after the scope mark, so a
+        # leftover parameter is retired at the scope exit.
+        @sm.rename_at_depth(bound - 1 - i, param_name)
       end
 
       # A caller-scope slot the helper reads and the caller reads again after
@@ -2913,27 +3074,43 @@ module RunarCompiler::Codegen
         protected_refs.add(n) if (last_uses[n] || -1) > binding_index && @sm.has?(n)
       end
 
+      # The helper's names live in their own scope and may reuse the caller's
+      # spellings: its bindings must not become the caller's newest binding of
+      # those names (#260 guard).
+      caller_bindings = nil
       RunarCompiler::Codegen.seq_task(
         lambda do
           @outer_protected_refs = protected_refs unless protected_refs.empty?
+          caller_bindings = @sm.save_latest
           _lower_bindings_task(method.body, false)
         end,
         lambda do
+          @sm.restore_latest(caller_bindings)
           @outer_protected_refs = prev_protected
-          _inline_method_call_tail(binding_name, method, shadowed)
+          _inline_method_call_tail(binding_name, method, shadowed, helper_scope_mark)
           nil
         end
       )
     end
 
-    def _inline_method_call_tail(binding_name, method, shadowed)
+    def _inline_method_call_tail(binding_name, method, shadowed, helper_scope_mark)
+      # Close the helper's scope (#284): a helper value left on the stack still
+      # carries its helper-scope name and would shadow a caller local of the
+      # same name. Rename it out of reach, keeping the return value (top slot)
+      # and mutable properties the caller reads by name. Caller slots parked as
+      # +__shadowed_*+ keep their pre-call stamp.
+      last_name = method.body && !method.body.empty? ? method.body.last.name : nil
+      returns_on_top = !last_name.nil? && @sm.depth > 0 && @sm.peek_at_depth(0) == last_name
+      mutable_props = (@properties || []).reject(&:readonly).map(&:name)
+      @sm.retire_born_since(helper_scope_mark, returns_on_top, ->(name) { mutable_props.include?(name) })
+
       # Restore shadowed names
       shadowed.each do |entry|
         sn = entry[:shadowed_name]
         pn = entry[:param_name]
         if @sm.has?(sn)
           depth = @sm.find_depth(sn)
-          @sm.rename_at_depth(depth, pn)
+          @sm.relabel_at_depth(depth, pn)
         end
       end
 
@@ -3100,6 +3277,7 @@ module RunarCompiler::Codegen
       # checkPreimage inside an if-branch emits a stray per-method separator,
       # which executes AFTER the script-level one and re-narrows scriptCode.
       then_ctx.script_level_code_separator = @script_level_code_separator
+      then_ctx.loop_nesting = @loop_nesting
       # N-007 / issue #130: the arm's cloned stack carries the parent's reserved
       # `__param_<name>` slot for a param that shadows a mutable property, so the
       # arm must resolve load_param through the same map. A fresh context starts
@@ -3147,6 +3325,7 @@ module RunarCompiler::Codegen
         else_ctx.private_methods = @private_methods
         else_ctx.helper_reads_memo = @helper_reads_memo
         else_ctx.script_level_code_separator = @script_level_code_separator
+        else_ctx.loop_nesting = @loop_nesting
         else_ctx.renamed_params = @renamed_params.dup # N-007, see then_ctx above
         else_ctx.array_elements = @array_elements.transform_values(&:dup) # F-081, see then_ctx above
         else_ctx.array_lengths = @array_lengths.dup
@@ -3361,6 +3540,12 @@ module RunarCompiler::Codegen
           then_name = then_ctx.sm.peek_at_depth(result_depth)
           if else_bindings.empty? && then_name && !then_name.empty? && else_ctx.sm.has?(then_name)
             var_depth = else_ctx.sm.find_depth(then_name)
+            # A preserve copy of a name dead after the +if+ is padding no one
+            # reads; only a live name's copy must be its newest value. Liveness
+            # is trusted only outside loop bodies.
+            if @loop_nesting > 0 || (last_uses[then_name] || -1) > binding_index
+              else_ctx.check_superseded_read(then_name, var_depth)
+            end
             if var_depth == 0
               else_ctx.emit_op({ op: "dup" })
             else
@@ -3370,6 +3555,7 @@ module RunarCompiler::Codegen
               else_ctx.sm.pop
             end
             else_ctx.sm.push(then_name)
+            else_ctx.sm.inherit_top_birth_from(var_depth + 1)
           else
             # N-262: padding an EMPTY else arm is the legitimate #99 fallback;
             # padding a NON-EMPTY one writes a placeholder the post-ENDIF code
@@ -3578,6 +3764,8 @@ module RunarCompiler::Codegen
             @sm.push(moved)
             slot_ids.push(take_id_at_depth.call(dd))
           end
+
+          results.each { |name| @sm.mark_bound(name) }
 
           # Fail closed: each result must be the shallowest slot carrying its
           # name, or a later read of that local resolves to an older value.
@@ -3808,6 +3996,7 @@ module RunarCompiler::Codegen
       new_local_bindings = prev_local_bindings.dup
       new_local_bindings.merge!(body_binding_names)
       @local_bindings = new_local_bindings
+      @loop_nesting += 1
 
       i = 0
       j = -1 # body index within iteration i; -1: iteration not begun
@@ -3817,6 +4006,7 @@ module RunarCompiler::Codegen
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
+          mark_bound_after(body[j])
           @current_source_loc = loop_loc
           j += 1
         end
@@ -3896,6 +4086,7 @@ module RunarCompiler::Codegen
             child = lower_binding_task(b, j, lu)
             break if child
 
+            mark_bound_after(b)
             @current_source_loc = loop_loc
             j += 1
           end
@@ -3940,6 +4131,7 @@ module RunarCompiler::Codegen
 
         # Restore localBindings
         @local_bindings = prev_local_bindings
+        @loop_nesting -= 1
 
         # NOTE: loops are statements, not expressions -- they don't produce a
         # physical stack value.  Do NOT push a dummy stackMap entry.

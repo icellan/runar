@@ -324,3 +324,137 @@ fn r3_if_implicit_read_in_loop_matches_ts_script() {
     }
     assert!(failures.is_empty(), "script hex diverged from the fixed TS compiler:\n{}", failures.join("\n"));
 }
+
+// #260 round 5 + #284: an inlined helper's parameters are bound in two phases
+// and its scope is closed at exit (helper-born slots left on the stack are
+// renamed out of reach), so a helper that reuses a caller's local name — as a
+// local, a parameter, or via an argument spelling an earlier parameter — no
+// longer shadows the caller's slot. And a read that would resolve a name to a
+// slot older than its newest binding is refused (fail-closed guard). Hexes are
+// the fixed TS compiler's output.
+
+const R56_H_LOCALCOLLIDE_SOURCE: &str = r#"import { SmartContract, assert } from 'runar-lang';
+
+class H_localCollide extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private f(a: bigint): bigint { let x: bigint = a; x = x + 1n; return x * 2n; }
+  public v(n: bigint, p: bigint, e: bigint) {
+    let x: bigint = p + 3n; const r: bigint = this.f(n); x = x + r;
+    assert(x === e);
+  }
+}"#;
+
+const R56_H_NESTED_SOURCE: &str = r#"import { SmartContract, assert } from 'runar-lang';
+
+class H_nested extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private f(a: bigint): bigint { a = a + 1n; return a * 3n; }
+  private g(b: bigint): bigint { const c: bigint = this.f(b); return c + 1n; }
+  public v(n: bigint, p: bigint, e: bigint) {
+    let a: bigint = p + 2n; const r: bigint = this.g(n); a = a + r;
+    assert(a === e);
+  }
+}"#;
+
+const R56_H_ARGSPELLSEARLIER_SOURCE: &str = r#"import { SmartContract, assert } from 'runar-lang';
+
+class H_argSpellsEarlier extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private f(v1: bigint, v0: bigint): bigint { for (let k = 0n; k < 2n; k++) { if (v0 > k) { v1 = v1 + k; } } return v1; }
+  public v(n: bigint, p: bigint, e: bigint) {
+    let v0: bigint = 1n; let v1: bigint = p + 1n; v1 = this.f(1n, v1); v0 = v1 + n;
+    assert(v0 === e);
+  }
+}"#;
+
+const R56_H_SAMENAMEARG_SOURCE: &str = r#"import { SmartContract, assert } from 'runar-lang';
+
+class H_sameNameArg extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private f(x: bigint): bigint { x = x + 1n; return x * 2n; }
+  public v(n: bigint, p: bigint, e: bigint) {
+    let x: bigint = p + n; const r: bigint = this.f(x); x = x + r;
+    assert(x === e);
+  }
+}"#;
+
+const R56_S284_UPDATES_SOURCE: &str = r#"import { StatefulSmartContract, assert } from 'runar-lang';
+
+class S284_updates extends StatefulSmartContract {
+  count: bigint;
+  tot: bigint;
+  constructor(count: bigint, tot: bigint) { super(count, tot); this.count = count; this.tot = tot; }
+  private f(a: bigint): bigint { let x: bigint = a; x = x + 1n; this.count = this.count + x; return x * 2n; }
+  public v(n: bigint) { let x: bigint = n + 3n; const r: bigint = this.f(n); x = x + r; this.tot = x + this.count; }
+}"#;
+
+const R56_REFUSE_NESTREAD_SOURCE: &str = r#"import { SmartContract, assert } from 'runar-lang';
+
+class REFUSE_nestRead extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint) {
+    let v0: bigint = 1n; v0 = n - 2n; for (let i = 0n; i < 1n; i++) { const w: bigint = v0 + 0n; for (let j = 0n; j < 1n; j++) { if (n > 100n) { v0 = 7n; } } }
+    assert(v0 === e0);
+  }
+}"#;
+
+#[test]
+fn r56_helper_scope_matches_ts_script() {
+    let cases = [
+        ("H_localCollide/fold-on", R56_H_LOCALCOLLIDE_SOURCE, "H_localCollide.runar.ts", false,
+            "7c53937b51787c9352957653797c9376557a9c77777777"),
+        ("H_localCollide/fold-off", R56_H_LOCALCOLLIDE_SOURCE, "H_localCollide.runar.ts", true,
+            "7c53937b51787c9352957653797c9376557a9c77777777"),
+        ("H_nested/fold-on", R56_H_NESTED_SOURCE, "H_nested.runar.ts", false,
+            "7c52937b768b53958b52797c9376547a9c777777"),
+        ("H_nested/fold-off", R56_H_NESTED_SOURCE, "H_nested.runar.ts", true,
+            "7c52937b768b53958b52797c9376547a9c777777"),
+        ("H_argSpellsEarlier/fold-on", R56_H_ARGSPELLSEARLIER_SOURCE, "H_argSpellsEarlier.runar.ts", false,
+            "517b8b5178006ea0637b7c937c677568517c78a0639367756876557a93547a9c777777"),
+        ("H_argSpellsEarlier/fold-off", R56_H_ARGSPELLSEARLIER_SOURCE, "H_argSpellsEarlier.runar.ts", true,
+            "517b8b5178006ea0637b7c937c677568517c78a0639367756876557a93547a9c777777"),
+        ("H_sameNameArg/fold-on", R56_H_SAMENAMEARG_SOURCE, "H_sameNameArg.runar.ts", false,
+            "7c7b9376768b529552797c93537a9c7777"),
+        ("H_sameNameArg/fold-off", R56_H_SAMENAMEARG_SOURCE, "H_sameNameArg.runar.ts", true,
+            "7c7b9376768b529552797c93537a9c7777"),
+        ("S284_updates/fold-on", R56_S284_UPDATES_SOURCE, "S284_updates.runar.ts", false,
+            "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758260947f77587f7c817c8154795393557a51787c9354797893557a75527b7c957654797c9376537993567a755679820134947f77587f758158797ca269537a58807c58807e5579577a7c7558806b5679016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa557a820128947f7701207f75877777777777"),
+        ("S284_updates/fold-off", R56_S284_UPDATES_SOURCE, "S284_updates.runar.ts", true,
+            "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758260947f77587f7c817c8154795393557a51787c9354797893557a75527b7c957654797c9376537993567a755679820134947f77587f758158797ca269537a58807c58807e5579577a7c7558806b5679016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa557a820128947f7701207f75877777777777"),
+    ];
+    let mut failures = Vec::new();
+    for (label, source, file_name, fold_off, want) in cases {
+        let got = compile_script_hex(source, file_name, fold_off);
+        if got != want {
+            failures.push(format!("{}: want {}\n  got {}", label, want, got));
+        }
+    }
+    assert!(failures.is_empty(), "script hex diverged from the fixed TS compiler:\n{}", failures.join("\n"));
+}
+
+// REFUSE_nestRead: the loop body reads v0 before a nested loop's else-less if
+// rebinds it; the read would resolve to a superseded slot, so the compiler
+// must refuse rather than emit a script that may use the wrong value.
+#[test]
+fn r56_superseded_read_refused() {
+    for fold_off in [false, true] {
+        let opts = CompileOptions {
+            disable_constant_folding: fold_off,
+            ..CompileOptions::default()
+        };
+        match compile_from_source_str_with_options(R56_REFUSE_NESTREAD_SOURCE, Some("REFUSE_nestRead.runar.ts"), &opts) {
+            Ok(artifact) => panic!("fold-off={}: compiled ({}), want a refusal", fold_off, artifact.script),
+            Err(e) => assert!(
+                e.contains("older binding of the same name"),
+                "fold-off={}: refused for the wrong reason: {}",
+                fold_off,
+                e
+            ),
+        }
+    }
+}

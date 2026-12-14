@@ -16,7 +16,10 @@ package compiler
 //
 // The hexes are the fixed TS compiler's output (fold on and off agree).
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const i260OneIfSource = `import { SmartContract, assert, ByteString, num2bin, cat } from 'runar-lang';
 
@@ -308,5 +311,130 @@ func TestR3IfImplicitReadInLoop_MatchesTSScript(t *testing.T) {
 				t.Fatalf("script hex diverged from the fixed TS compiler\n want %s\n  got %s", tc.want, got)
 			}
 		})
+	}
+}
+
+// #260 round 5 + #284: an inlined helper's parameters are bound in two phases
+// and its scope is closed at exit (helper-born slots left on the stack are
+// renamed out of reach), so a helper that reuses a caller's local name — as a
+// local, a parameter, or via an argument spelling an earlier parameter — no
+// longer shadows the caller's slot. And a read that would resolve a name to a
+// slot older than its newest binding is refused (fail-closed guard). Hexes are
+// the fixed TS compiler's output.
+
+const r56HlocalCollideSource = `import { SmartContract, assert } from 'runar-lang';
+
+class H_localCollide extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private f(a: bigint): bigint { let x: bigint = a; x = x + 1n; return x * 2n; }
+  public v(n: bigint, p: bigint, e: bigint) {
+    let x: bigint = p + 3n; const r: bigint = this.f(n); x = x + r;
+    assert(x === e);
+  }
+}`
+
+const r56HnestedSource = `import { SmartContract, assert } from 'runar-lang';
+
+class H_nested extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private f(a: bigint): bigint { a = a + 1n; return a * 3n; }
+  private g(b: bigint): bigint { const c: bigint = this.f(b); return c + 1n; }
+  public v(n: bigint, p: bigint, e: bigint) {
+    let a: bigint = p + 2n; const r: bigint = this.g(n); a = a + r;
+    assert(a === e);
+  }
+}`
+
+const r56HargSpellsEarlierSource = `import { SmartContract, assert } from 'runar-lang';
+
+class H_argSpellsEarlier extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private f(v1: bigint, v0: bigint): bigint { for (let k = 0n; k < 2n; k++) { if (v0 > k) { v1 = v1 + k; } } return v1; }
+  public v(n: bigint, p: bigint, e: bigint) {
+    let v0: bigint = 1n; let v1: bigint = p + 1n; v1 = this.f(1n, v1); v0 = v1 + n;
+    assert(v0 === e);
+  }
+}`
+
+const r56HsameNameArgSource = `import { SmartContract, assert } from 'runar-lang';
+
+class H_sameNameArg extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  private f(x: bigint): bigint { x = x + 1n; return x * 2n; }
+  public v(n: bigint, p: bigint, e: bigint) {
+    let x: bigint = p + n; const r: bigint = this.f(x); x = x + r;
+    assert(x === e);
+  }
+}`
+
+const r56S284updatesSource = `import { StatefulSmartContract, assert } from 'runar-lang';
+
+class S284_updates extends StatefulSmartContract {
+  count: bigint;
+  tot: bigint;
+  constructor(count: bigint, tot: bigint) { super(count, tot); this.count = count; this.tot = tot; }
+  private f(a: bigint): bigint { let x: bigint = a; x = x + 1n; this.count = this.count + x; return x * 2n; }
+  public v(n: bigint) { let x: bigint = n + 3n; const r: bigint = this.f(n); x = x + r; this.tot = x + this.count; }
+}`
+
+const r56REFUSEnestReadSource = `import { SmartContract, assert } from 'runar-lang';
+
+class REFUSE_nestRead extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public v(n: bigint, e0: bigint) {
+    let v0: bigint = 1n; v0 = n - 2n; for (let i = 0n; i < 1n; i++) { const w: bigint = v0 + 0n; for (let j = 0n; j < 1n; j++) { if (n > 100n) { v0 = 7n; } } }
+    assert(v0 === e0);
+  }
+}`
+
+func TestR56HelperScope_MatchesTSScript(t *testing.T) {
+	cases := []struct {
+		label                  string
+		source                 string
+		disableConstantFolding bool
+		want                   string
+	}{
+		{"H_localCollide/fold-on", r56HlocalCollideSource, false, "7c53937b51787c9352957653797c9376557a9c77777777"},
+		{"H_localCollide/fold-off", r56HlocalCollideSource, true, "7c53937b51787c9352957653797c9376557a9c77777777"},
+		{"H_nested/fold-on", r56HnestedSource, false, "7c52937b768b53958b52797c9376547a9c777777"},
+		{"H_nested/fold-off", r56HnestedSource, true, "7c52937b768b53958b52797c9376547a9c777777"},
+		{"H_argSpellsEarlier/fold-on", r56HargSpellsEarlierSource, false, "517b8b5178006ea0637b7c937c677568517c78a0639367756876557a93547a9c777777"},
+		{"H_argSpellsEarlier/fold-off", r56HargSpellsEarlierSource, true, "517b8b5178006ea0637b7c937c677568517c78a0639367756876557a93547a9c777777"},
+		{"H_sameNameArg/fold-on", r56HsameNameArgSource, false, "7c7b9376768b529552797c93537a9c7777"},
+		{"H_sameNameArg/fold-off", r56HsameNameArgSource, true, "7c7b9376768b529552797c93537a9c7777"},
+		{"S284_updates/fold-on", r56S284updatesSource, false, "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758260947f77587f7c817c8154795393557a51787c9354797893557a75527b7c957654797c9376537993567a755679820134947f77587f758158797ca269537a58807c58807e5579577a7c7558806b5679016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa557a820128947f7701207f75877777777777"},
+		{"S284_updates/fold-off", r56S284updatesSource, true, "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201119d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f758260947f77587f7c817c8154795393557a51787c9354797893557a75527b7c957654797c9376537993567a755679820134947f77587f758158797ca269537a58807c58807e5579577a7c7558806b5679016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa557a820128947f7701207f75877777777777"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			got := compileScriptHex(t, tc.source, tc.disableConstantFolding)
+			if got != tc.want {
+				t.Fatalf("script hex diverged from the fixed TS compiler\n want %s\n  got %s", tc.want, got)
+			}
+		})
+	}
+}
+
+// REFUSE_nestRead: the loop body reads v0 before a nested loop's else-less if
+// rebinds it; the read would resolve to a superseded slot, so the compiler
+// must refuse rather than emit a script that may use the wrong value.
+func TestR56SupersededRead_Refused(t *testing.T) {
+	for _, fold := range []bool{false, true} {
+		result := CompileFromSourceStrWithResult(r56REFUSEnestReadSource, "C.runar.ts", CompileOptions{DisableConstantFolding: fold})
+		if result.Success {
+			t.Fatalf("fold-off=%v: compiled (%s), want a refusal", fold, result.ScriptHex)
+		}
+		var msgs []string
+		for _, d := range result.Diagnostics {
+			msgs = append(msgs, d.Message)
+		}
+		if !strings.Contains(strings.Join(msgs, "\n"), "older binding of the same name") {
+			t.Fatalf("fold-off=%v: refused for the wrong reason: %v", fold, msgs)
+		}
 	}
 }

@@ -9,6 +9,7 @@ Port of ``compilers/go/codegen/stack.go``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Generator, Optional
 
@@ -505,27 +506,79 @@ def _roll_sequence(depth: int, rolls: list[int]) -> list[int]:
     return depths
 
 
+# Monotonic birth stamps for StackMap slots, shared by every clone.
+_next_slot_birth = 0
+# Suffix for helper-scope slots retired at the helper's exit (see
+# ``StackMap.retire_born_since``). Only name lookups see it; never the bytes.
+_retired_slot_counter = 0
+
+
+def _fresh_birth() -> int:
+    global _next_slot_birth
+    b = _next_slot_birth
+    _next_slot_birth += 1
+    return b
+
+
 class StackMap:
     """Tracks named values on the stack.
 
     Element is variable name or ``""`` for anonymous values.
+
+    #260/#279 fail-closed guard: ``births[i]`` stamps slot i with the moment
+    its value was created (a ROLL -- pop/remove_at_depth immediately followed
+    by a push of the same name -- keeps the stamp). ``latest`` maps a name to
+    the stamp of its newest BINDING; a read resolving to an older slot is
+    refused (see ``is_superseded``). Mirrors 05-stack-lower.ts ``StackMap``.
     """
 
-    __slots__ = ("slots",)
+    __slots__ = ("slots", "births", "latest", "pending_move")
 
     def __init__(self, initial: Optional[list[str]] = None) -> None:
         self.slots: list[str] = list(initial) if initial else []
+        self.births: list[int] = [_fresh_birth() for _ in self.slots]
+        self.latest: dict[str, int] = {}
+        for name, birth in zip(self.slots, self.births):
+            self.latest[name] = birth
+        self.pending_move: Optional[tuple[str, int]] = None
 
     def depth(self) -> int:
         return len(self.slots)
 
     def push(self, name: str) -> None:
+        move = self.pending_move
+        self.pending_move = None
         self.slots.append(name)
+        if move is not None and move[0] == name:
+            self.births.append(move[1])
+        else:
+            self.births.append(_fresh_birth())
+
+    def inherit_top_birth_from(self, source_depth_from_top: int) -> None:
+        """The top slot is a COPY of the slot at ``source_depth_from_top``."""
+        self.births[-1] = self.births[len(self.births) - 1 - source_depth_from_top]
+
+    def save_latest(self) -> dict[str, int]:
+        return dict(self.latest)
+
+    def restore_latest(self, saved: dict[str, int]) -> None:
+        self.latest = dict(saved)
+
+    def mark_bound(self, name: str) -> None:
+        """Record that *name* was just BOUND: its newest binding is the
+        shallowest slot carrying it."""
+        for i in range(len(self.slots) - 1, -1, -1):
+            if self.slots[i] == name:
+                self.latest[name] = self.births[i]
+                return
 
     def pop(self) -> str:
         if not self.slots:
             raise RuntimeError("stack underflow")
-        return self.slots.pop()
+        birth = self.births.pop()
+        name = self.slots.pop()
+        self.pending_move = (name, birth)
+        return name
 
     def find_depth(self, name: str) -> int:
         """Return distance from top of stack to *name*.  0 = TOS.  -1 if absent."""
@@ -542,8 +595,18 @@ class StackMap:
         if index < 0 or index >= len(self.slots):
             raise RuntimeError(f"invalid stack depth: {depth_from_top}")
         removed = self.slots[index]
+        birth = self.births[index]
         del self.slots[index]
+        del self.births[index]
+        self.pending_move = (removed, birth)
         return removed
+
+    def is_superseded(self, name: str, depth_from_top: int) -> bool:
+        """Whether the slot *name* resolves to at *depth_from_top* is older
+        than *name*'s newest binding."""
+        birth = self.births[len(self.slots) - 1 - depth_from_top]
+        newest = self.latest.get(name)
+        return newest is not None and birth < newest
 
     def peek_at_depth(self, depth_from_top: int) -> str:
         index = len(self.slots) - 1 - depth_from_top
@@ -554,6 +617,8 @@ class StackMap:
     def clone(self) -> StackMap:
         sm = StackMap()
         sm.slots = list(self.slots)
+        sm.births = list(self.births)
+        sm.latest = dict(self.latest)
         return sm
 
     def swap(self) -> None:
@@ -561,18 +626,52 @@ class StackMap:
         if n < 2:
             raise RuntimeError("stack underflow on swap")
         self.slots[n - 1], self.slots[n - 2] = self.slots[n - 2], self.slots[n - 1]
+        self.births[n - 1], self.births[n - 2] = self.births[n - 2], self.births[n - 1]
 
     def dup(self) -> None:
         if not self.slots:
             raise RuntimeError("stack underflow on dup")
         self.slots.append(self.slots[-1])
+        self.births.append(self.births[-1])
 
     def rename_at_depth(self, depth_from_top: int, new_name: Optional[str]) -> None:
-        """Rename a slot at a given depth from top."""
+        """Rename a slot at a given depth from top (stamps it fresh)."""
         idx = len(self.slots) - 1 - depth_from_top
         if idx < 0 or idx >= len(self.slots):
             raise RuntimeError(f"invalid stack depth for rename: {depth_from_top}")
         self.slots[idx] = new_name if new_name is not None else ""
+        self.births[idx] = _fresh_birth()
+
+    def relabel_at_depth(self, depth_from_top: int, new_name: str) -> None:
+        """Rename a slot but keep its stamp: same value, parked under another
+        name (helper parameter shadowing)."""
+        idx = len(self.slots) - 1 - depth_from_top
+        if idx < 0 or idx >= len(self.slots):
+            raise RuntimeError(f"invalid stack depth for rename: {depth_from_top}")
+        self.slots[idx] = new_name
+
+    def scope_mark(self) -> int:
+        """Open a scope: the stamp the next new slot will get. A pending
+        pop/ROLL from before the scope is forgotten."""
+        self.pending_move = None
+        return _next_slot_birth
+
+    def retire_born_since(self, mark: int, keep_top: bool, keep) -> None:
+        """Rename every slot stamped at or after *mark* (except the top slot
+        when *keep_top*, and any name *keep* accepts) to a name no source can
+        spell, so no read of the old name can reach it."""
+        global _retired_slot_counter
+        top = len(self.slots) - 1
+        for i in range(top + 1):
+            name = self.slots[i]
+            if not name or self.births[i] < mark:
+                continue
+            if keep_top and i == top:
+                continue
+            if keep(name):
+                continue
+            self.slots[i] = f"@retired:{_retired_slot_counter}:{name}"
+            _retired_slot_counter += 1
 
     def named_slots(self) -> set[str]:
         """Return the set of all non-empty slot names."""
@@ -896,30 +995,38 @@ def flatten_nested_loop_bodies(body: list[ANFBinding]) -> list[ANFBinding]:
 
 
 # Name of the synthetic liveness-only read ``flatten_nested_loop_bodies`` inserts.
-IMPLICIT_READ_BINDING = "__implicit_if_read"
+# ``@`` is not an identifier character in any source surface, so no user
+# binding can collide with it.
+IMPLICIT_READ_BINDING = "@implicit-if-read"
+
+# Branch-private names minted by ANF lowering and FixedArray expansion: bound
+# fresh, never carrying a value into an ``if``.
+_BRANCH_PRIVATE_NAME = re.compile(r"t[0-9]+|__merge\$[0-9]+|__idx_[0-9]+|__val_[0-9]+")
 
 
-def _is_anf_temp_name(name: str) -> bool:
-    """``/^t\\d+$/`` with ASCII digits only, as in the TS tier."""
-    return len(name) >= 2 and name[0] == "t" and all("0" <= c <= "9" for c in name[1:])
+def _is_branch_private_name(name: str) -> bool:
+    return _BRANCH_PRIVATE_NAME.fullmatch(name) is not None
 
 
 def if_implicit_reads(value: ANFValue) -> list[str]:
     """The user-visible locals an ``if`` implicitly READS: those an arm
     rebinds (nested arms and loops included) that the other arm does not also
-    rebind at its top level. ANF temps (``t<n>``) and compiler-internal ``__``
-    names are branch-private and never carried in, so they are excluded.
-    Sorted, so the result does not depend on traversal order. Mirrors
-    05-stack-lower.ts ``ifImplicitReads``.
+    rebind at its top level, plus every declared result (each arm's merge
+    block reads the incoming value). Branch-private minted names are
+    excluded. Sorted. Mirrors 05-stack-lower.ts ``ifImplicitReads``.
     """
     then = value.then or []
     else_ = value.else_ or []
     else_names = {e.name for e in else_}
     both_arms = {b.name for b in then if b.name in else_names}
-    return sorted(
+    out = {
         name for name in collect_deep_binding_names(then + else_)
-        if not _is_anf_temp_name(name) and not name.startswith("__") and name not in both_arms
-    )
+        if not _is_branch_private_name(name) and name not in both_arms
+    }
+    for name in value.results or []:
+        if not _is_branch_private_name(name):
+            out.add(name)
+    return sorted(out)
 
 
 def collect_refs(value: ANFValue) -> list[str]:
@@ -1065,6 +1172,9 @@ class _LoweringContext:
         # Memo for helper_outer_reads, per private method name.
         self._helper_reads_memo: dict[str, frozenset[str]] = {}
         self.inside_branch: bool = False
+        # How many loop bodies enclose this context (arm contexts inherit it).
+        # The #260 guard trusts ``last_uses`` liveness only at 0.
+        self.loop_nesting: int = 0
         self.current_source_loc: Optional[SourceLocation] = None
         self.const_values: dict[str, int | str | bool] = {}
         # Element counts for array_literal bindings (used by checkMultiSig).
@@ -1507,11 +1617,31 @@ class _LoweringContext:
     # bring_to_top
     # -----------------------------------------------------------------
 
+    def mark_bound_after(self, binding: ANFBinding) -> None:
+        """#260 guard bookkeeping: after a binding is lowered its name's newest
+        value is the shallowest slot carrying it. An ``if``/``loop`` also
+        rebinds every name bound inside it (its arms ran on cloned maps)."""
+        self.sm.mark_bound(binding.name)
+        if binding.value.kind in ("if", "loop"):
+            for name in collect_deep_binding_names([binding]):
+                self.sm.mark_bound(name)
+
+    def check_superseded_read(self, name: str, depth: int) -> None:
+        """#260 fail-closed guard: refuse a read resolving *name* to a slot
+        older than its newest binding."""
+        if self.sm.is_superseded(name, depth):
+            raise RuntimeError(
+                f"Internal codegen error: '{name}' would be read from an older binding "
+                "of the same name than its newest one (a superseded stack slot), so the "
+                "script could use the wrong value. Refusing to compile (#260)."
+            )
+
     def bring_to_top(self, name: str, consume: bool) -> None:
         """Move *name* to TOS.  ROLL if *consume*, else PICK (copy)."""
         depth = self.sm.find_depth(name)
         if depth < 0:
             raise RuntimeError(f"value {name!r} not found on stack")
+        self.check_superseded_read(name, depth)
 
         if depth == 0:
             if not consume:
@@ -1542,6 +1672,7 @@ class _LoweringContext:
                 self.emit_op(StackOp(op="over"))
                 picked = self.sm.peek_at_depth(1)
                 self.sm.push(picked)
+                self.sm.inherit_top_birth_from(2)
             else:
                 self.emit_op(StackOp(op="push", value=big_int_push(depth)))
                 self.sm.push("")  # temporary depth literal
@@ -1549,6 +1680,7 @@ class _LoweringContext:
                 self.sm.pop()  # remove depth literal
                 picked = self.sm.peek_at_depth(depth)
                 self.sm.push(picked)
+                self.sm.inherit_top_birth_from(depth + 1)
 
         self._track_depth()
 
@@ -1903,6 +2035,7 @@ class _LoweringContext:
                 )
             else:
                 yield self._lower_binding_task(binding, i, last_uses)
+                self.mark_bound_after(binding)
             self.current_source_loc = None
 
     def _lower_bindings_protected(self, bindings: list[ANFBinding], protected_names: set[str]) -> None:
@@ -2491,6 +2624,9 @@ class _LoweringContext:
         # the existing entry to avoid duplicate names which break Set-based
         # branch reconciliation in lower_if.
         shadowed: list[dict[str, object]] = []
+        # Every slot the helper creates from here on (parameters, locals,
+        # temps) is stamped at or after this mark; see the scope exit below.
+        helper_scope_mark = self.sm.scope_mark()
 
         # N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
         # checks its own -- checking in the lowerer rather than the typechecker also
@@ -2525,23 +2661,31 @@ class _LoweringContext:
                 "unconsumed on the stack silently changes the emitted script"
             )
 
-        # Bring all args to top and rename them to the method param names
-        for i, arg in enumerate(args):
-            if i < len(method.params):
-                param_name = method.params[i].name
-                consume = self._operand_consume(arg, args, binding_index, last_uses)
-                self.bring_to_top(arg, consume)
-                self.sm.pop()
-
-                # If param_name already exists on the stack, temporarily rename
-                # the existing entry to prevent duplicate-name issues.
-                if self.sm.has(param_name):
-                    existing_depth = self.sm.find_depth(param_name)
-                    shadowed_name = f"__shadowed_{binding_index}_{param_name}"
-                    self.sm.rename_at_depth(existing_depth, shadowed_name)
-                    shadowed.append({"param_name": param_name, "shadowed_name": shadowed_name})
-
-                self.sm.push(param_name)
+        # Bind call arguments to the method params in two phases (#284):
+        # first every argument is brought to the top as an unnamed slot, then
+        # the slots are named. Naming parameter i before argument i+1 was
+        # resolved let a later argument spelling an earlier parameter's name
+        # resolve to that parameter instead of the caller's local. The ops are
+        # the same either way; only the names differ.
+        bound = min(len(args), len(method.params))
+        for i in range(bound):
+            arg = args[i]
+            consume = self._operand_consume(arg, args, binding_index, last_uses)
+            self.bring_to_top(arg, consume)
+            self.sm.pop()
+            self.sm.push("")
+        for i in range(bound):
+            param_name = method.params[i].name
+            # If param_name already exists on the stack, temporarily park the
+            # existing entry (keeping its stamp) to prevent duplicate names.
+            if self.sm.has(param_name):
+                existing_depth = self.sm.find_depth(param_name)
+                shadowed_name = f"__shadowed_{binding_index}_{param_name}"
+                self.sm.relabel_at_depth(existing_depth, shadowed_name)
+                shadowed.append({"param_name": param_name, "shadowed_name": shadowed_name})
+            # The push("") above stamped the slot after the scope mark, so a
+            # leftover parameter is retired at the scope exit below.
+            self.sm.rename_at_depth(bound - 1 - i, param_name)
 
         # Lower the method body
         # A caller-scope slot the helper reads and the caller reads again after
@@ -2556,8 +2700,25 @@ class _LoweringContext:
                 protected_refs.add(n)
         if protected_refs:
             self.outer_protected_refs = protected_refs
+        # The helper's names live in their own scope and may reuse the
+        # caller's spellings: its bindings must not become the caller's newest
+        # binding of those names (#260 guard).
+        caller_bindings = self.sm.save_latest()
         yield self._lower_bindings_task(method.body, False)
+        self.sm.restore_latest(caller_bindings)
         self.outer_protected_refs = prev_protected
+
+        # Close the helper's scope (#284): a helper value left on the stack
+        # still carries its helper-scope name and would shadow a caller local
+        # of the same name. Rename it out of reach, keeping the return value
+        # (top slot) and mutable properties the caller reads by name.
+        # Caller slots parked as ``__shadowed_*`` keep their pre-call stamp.
+        last_name = method.body[-1].name if method.body else None
+        returns_on_top = (last_name is not None and self.sm.depth() > 0
+                          and self.sm.peek_at_depth(0) == last_name)
+        mutable_props = {p.name for p in self.properties if not p.readonly}
+        self.sm.retire_born_since(helper_scope_mark, returns_on_top,
+                                  lambda name: name in mutable_props)
 
         # Restore shadowed names so the caller's scope sees its original entries.
         for entry in shadowed:
@@ -2565,7 +2726,7 @@ class _LoweringContext:
             pn = str(entry["param_name"])
             if self.sm.has(sn):
                 depth = self.sm.find_depth(sn)
-                self.sm.rename_at_depth(depth, pn)
+                self.sm.relabel_at_depth(depth, pn)
 
         # The last binding's result should be on top of the stack.
         # Rename it to the calling binding name.
@@ -2721,6 +2882,7 @@ class _LoweringContext:
         # separator, which executes AFTER the script-level one and re-narrows
         # scriptCode.
         then_ctx.script_level_code_separator = self.script_level_code_separator
+        then_ctx.loop_nesting = self.loop_nesting
         # N-051: same reason as R-010 above. A fresh _LoweringContext starts
         # with an EMPTY private_methods map, so a method_call inside an arm
         # found no callee, _lower_method_call fell through to _lower_call, and
@@ -2770,6 +2932,7 @@ class _LoweringContext:
         else_ctx.sm = self.sm.clone()
         else_ctx.outer_protected_refs = protected_refs
         else_ctx.script_level_code_separator = self.script_level_code_separator
+        else_ctx.loop_nesting = self.loop_nesting
         else_ctx.private_methods = self.private_methods  # N-051, see then_ctx above
         else_ctx._helper_reads_memo = self._helper_reads_memo  # shared: one contract
         else_ctx.renamed_params = self.renamed_params  # F-015, see then_ctx above
@@ -2997,6 +3160,11 @@ class _LoweringContext:
             if (not else_bindings and then_name
                     and else_ctx.sm.has(then_name)):
                 var_depth = else_ctx.sm.find_depth(then_name)
+                # A preserve copy of a name dead after the ``if`` is padding no
+                # one reads; only a live name's copy must be its newest value.
+                # Liveness is trusted only outside loop bodies.
+                if self.loop_nesting > 0 or last_uses.get(then_name, -1) > binding_index:
+                    else_ctx.check_superseded_read(then_name, var_depth)
                 if var_depth == 0:
                     else_ctx.emit_op(StackOp(op="dup"))
                 else:
@@ -3005,6 +3173,7 @@ class _LoweringContext:
                     else_ctx.emit_op(StackOp(op="pick", depth=var_depth))
                     else_ctx.sm.pop()
                 else_ctx.sm.push(then_name)
+                else_ctx.sm.inherit_top_birth_from(var_depth + 1)
             else:
                 # N-262: padding an EMPTY else arm is the legitimate #99
                 # fallback; padding a NON-EMPTY one writes a placeholder the
@@ -3227,6 +3396,9 @@ class _LoweringContext:
                 self.sm.push(moved)
                 slot_ids.append(take_id_at_depth(d))
 
+            for name in results:
+                self.sm.mark_bound(name)
+
             # Fail closed: each result must be the shallowest slot carrying its
             # name, or a later read of that local resolves to an older value.
             for i in range(n_declared):
@@ -3445,6 +3617,7 @@ class _LoweringContext:
         new_local_bindings = dict(prev_local_bindings)
         new_local_bindings.update(body_binding_names)
         self.local_bindings = new_local_bindings
+        self.loop_nesting += 1
 
         for i in range(count):
             # Push the iteration variable value (in case the loop body uses it).
@@ -3514,6 +3687,7 @@ class _LoweringContext:
                 if binding.source_loc is not None:
                     self.current_source_loc = binding.source_loc
                 yield self._lower_binding_task(binding, j, last_uses)
+                self.mark_bound_after(binding)
                 self.current_source_loc = loop_loc
 
             # Clean up the iteration variable if it was not consumed
@@ -3547,6 +3721,7 @@ class _LoweringContext:
 
         # Restore localBindings
         self.local_bindings = prev_local_bindings
+        self.loop_nesting -= 1
 
         # NOTE: loops are statements, not expressions -- they don't produce a
         # physical stack value.  Do NOT push a dummy stackMap entry.

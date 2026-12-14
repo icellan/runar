@@ -6,10 +6,13 @@ package codegen
 import (
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math/big"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/icellan/runar/compilers/go/ir"
 )
@@ -403,14 +406,44 @@ var unaryopOpcodes = map[string][]string{
 // Stack map — tracks named values on the stack
 // ---------------------------------------------------------------------------
 
+// slotBirthCounter stamps stackMap slots; shared by every clone (#260 guard).
+// Atomic so concurrent compiles keep each compile's stamps monotonic.
+var slotBirthCounter atomic.Int64
+
+// newSlotBirth returns a fresh stamp, greater than every stamp issued before.
+func newSlotBirth() int { return int(slotBirthCounter.Add(1)) }
+
+// retiredSlotCounter suffixes helper-scope slots retired at the helper's exit
+// (see retireBornSince). Only name lookups see it; it never reaches the bytes.
+var retiredSlotCounter atomic.Int64
+
+// pendingMove records the slot a pop/removeAtDepth just took off, so an
+// immediately following push of the same name (a ROLL) keeps its stamp.
+type pendingMove struct {
+	name  string
+	birth int
+}
+
 type stackMap struct {
 	slots []string // element is variable name or "" for anonymous
+	// #260/#279 fail-closed guard: births[i] stamps slot i with the moment its
+	// value was created; latest maps a name to the stamp of its newest
+	// BINDING. A read resolving a name to an older slot is refused.
+	births  []int
+	latest  map[string]int
+	pending *pendingMove
 }
 
 func newStackMap(initial []string) *stackMap {
 	slots := make([]string, len(initial))
 	copy(slots, initial)
-	return &stackMap{slots: slots}
+	births := make([]int, len(initial))
+	latest := make(map[string]int, len(initial))
+	for i, name := range initial {
+		births[i] = newSlotBirth()
+		latest[name] = births[i]
+	}
+	return &stackMap{slots: slots, births: births, latest: latest}
 }
 
 func (s *stackMap) depth() int {
@@ -418,15 +451,62 @@ func (s *stackMap) depth() int {
 }
 
 func (s *stackMap) push(name string) {
+	move := s.pending
+	s.pending = nil
 	s.slots = append(s.slots, name)
+	if move != nil && move.name == name {
+		s.births = append(s.births, move.birth)
+		return
+	}
+	s.births = append(s.births, newSlotBirth())
+}
+
+// inheritTopBirthFrom marks the top slot as a COPY of the slot now at
+// sourceDepthFromTop: same value, same stamp.
+func (s *stackMap) inheritTopBirthFrom(sourceDepthFromTop int) {
+	n := len(s.births)
+	s.births[n-1] = s.births[n-1-sourceDepthFromTop]
+}
+
+// saveLatest / restoreLatest snapshot the newest-binding record around an
+// inlined helper's scope.
+func (s *stackMap) saveLatest() map[string]int {
+	return maps.Clone(s.latest)
+}
+
+func (s *stackMap) restoreLatest(saved map[string]int) {
+	s.latest = maps.Clone(saved)
+}
+
+// markBound records that name was just BOUND: its newest binding is the
+// shallowest slot carrying it. Copies and moves never call this.
+func (s *stackMap) markBound(name string) {
+	for i := len(s.slots) - 1; i >= 0; i-- {
+		if s.slots[i] == name {
+			s.latest[name] = s.births[i]
+			return
+		}
+	}
+}
+
+// isSuperseded reports whether the slot name resolves to at depthFromTop holds
+// a value older than name's newest binding.
+func (s *stackMap) isSuperseded(name string, depthFromTop int) bool {
+	birth := s.births[len(s.slots)-1-depthFromTop]
+	newest, ok := s.latest[name]
+	return ok && birth < newest
 }
 
 func (s *stackMap) pop() string {
 	if len(s.slots) == 0 {
 		panic("stack underflow")
 	}
-	last := s.slots[len(s.slots)-1]
-	s.slots = s.slots[:len(s.slots)-1]
+	n := len(s.slots)
+	last := s.slots[n-1]
+	birth := s.births[n-1]
+	s.slots = s.slots[:n-1]
+	s.births = s.births[:n-1]
+	s.pending = &pendingMove{name: last, birth: birth}
 	return last
 }
 
@@ -495,7 +575,10 @@ func (s *stackMap) removeAtDepth(depthFromTop int) string {
 		panic(fmt.Sprintf("invalid stack depth: %d", depthFromTop))
 	}
 	removed := s.slots[index]
+	birth := s.births[index]
 	s.slots = append(s.slots[:index], s.slots[index+1:]...)
+	s.births = append(s.births[:index], s.births[index+1:]...)
+	s.pending = &pendingMove{name: removed, birth: birth}
 	return removed
 }
 
@@ -513,12 +596,54 @@ func (s *stackMap) renameAtDepth(depthFromTop int, newName string) {
 		panic(fmt.Sprintf("invalid stack depth for rename: %d", depthFromTop))
 	}
 	s.slots[idx] = newName
+	s.births[idx] = newSlotBirth()
+}
+
+// relabelAtDepth renames a slot but keeps its stamp: the same value parked
+// under another name (helper parameter shadowing).
+func (s *stackMap) relabelAtDepth(depthFromTop int, newName string) {
+	idx := len(s.slots) - 1 - depthFromTop
+	if idx < 0 || idx >= len(s.slots) {
+		panic(fmt.Sprintf("invalid stack depth for rename: %d", depthFromTop))
+	}
+	s.slots[idx] = newName
+}
+
+// scopeMark opens a scope: slots stamped at or after the returned value are
+// newer. A pending pop/ROLL from before the scope is forgotten, so the scope's
+// first push cannot inherit an older stamp.
+func (s *stackMap) scopeMark() int {
+	s.pending = nil
+	return int(slotBirthCounter.Load()) + 1
+}
+
+// retireBornSince renames every slot stamped at or after mark (except the top
+// slot when keepTop is set, and any slot keep accepts) to a unique name no
+// source can spell. The value stays on the stack; no read of the old name can
+// reach it.
+func (s *stackMap) retireBornSince(mark int, keepTop bool, keep func(string) bool) {
+	top := len(s.slots) - 1
+	for i := 0; i <= top; i++ {
+		name := s.slots[i]
+		if name == "" || s.births[i] < mark {
+			continue
+		}
+		if keepTop && i == top {
+			continue
+		}
+		if keep(name) {
+			continue
+		}
+		s.slots[i] = fmt.Sprintf("@retired:%d:%s", retiredSlotCounter.Add(1), name)
+	}
 }
 
 func (s *stackMap) clone() *stackMap {
 	slots := make([]string, len(s.slots))
 	copy(slots, s.slots)
-	return &stackMap{slots: slots}
+	births := make([]int, len(s.births))
+	copy(births, s.births)
+	return &stackMap{slots: slots, births: births, latest: maps.Clone(s.latest)}
 }
 
 func (s *stackMap) swap() {
@@ -527,6 +652,7 @@ func (s *stackMap) swap() {
 		panic("stack underflow on swap")
 	}
 	s.slots[n-1], s.slots[n-2] = s.slots[n-2], s.slots[n-1]
+	s.births[n-1], s.births[n-2] = s.births[n-2], s.births[n-1]
 }
 
 func (s *stackMap) dup() {
@@ -534,6 +660,7 @@ func (s *stackMap) dup() {
 		panic("stack underflow on dup")
 	}
 	s.slots = append(s.slots, s.slots[len(s.slots)-1])
+	s.births = append(s.births, s.births[len(s.births)-1])
 }
 
 // debugSlots renders the slot names (bottom -> top) for error messages.
@@ -786,15 +913,20 @@ func flattenNestedLoopBodies(body []ir.ANFBinding) []ir.ANFBinding {
 }
 
 // implicitReadBinding is the name of the synthetic liveness-only read
-// flattenNestedLoopBodies inserts.
-const implicitReadBinding = "__implicit_if_read"
+// flattenNestedLoopBodies inserts. `@` is not an identifier character in any
+// source surface, so no user binding can collide with it.
+const implicitReadBinding = "@implicit-if-read"
+
+// branchPrivateName matches the names ANF lowering and FixedArray expansion
+// mint fresh, which never carry a value into an `if`.
+var branchPrivateName = regexp.MustCompile(`^(t[0-9]+|__merge\$[0-9]+|__idx_[0-9]+|__val_[0-9]+)$`)
 
 // ifImplicitReads returns the user-visible locals an `if` implicitly READS:
 // those an arm rebinds (nested arms and loops included) that the other arm
-// does not also rebind at its top level. ANF temps (`t<n>`) and
-// compiler-internal `__` names are branch-private and never carried in, so
-// they are excluded. Sorted, so the result does not depend on traversal order.
-// Mirrors 05-stack-lower.ts ifImplicitReads.
+// does not also rebind at its top level, plus every declared result (each
+// arm's normalisation block reads the incoming value first). Branch-private
+// minted names are excluded. Sorted, so the result does not depend on
+// traversal order. Mirrors 05-stack-lower.ts ifImplicitReads.
 func ifImplicitReads(v *ir.ANFValue) []string {
 	elseNames := make(map[string]bool, len(v.Else))
 	for i := range v.Else {
@@ -809,28 +941,20 @@ func ifImplicitReads(v *ir.ANFValue) []string {
 	arms := make([]ir.ANFBinding, 0, len(v.Then)+len(v.Else))
 	arms = append(arms, v.Then...)
 	arms = append(arms, v.Else...)
-	var out []string
+	seen := make(map[string]bool)
 	for name := range collectDeepBindingNames(arms) {
-		if isANFTempName(name) || strings.HasPrefix(name, "__") || bothArms[name] {
+		if branchPrivateName.MatchString(name) || bothArms[name] {
 			continue
 		}
-		out = append(out, name)
+		seen[name] = true
 	}
-	sort.Strings(out)
-	return out
-}
-
-// isANFTempName reports whether name matches /^t\d+$/.
-func isANFTempName(name string) bool {
-	if len(name) < 2 || name[0] != 't' {
-		return false
-	}
-	for _, c := range name[1:] {
-		if c < '0' || c > '9' {
-			return false
+	for _, name := range v.Results {
+		if !branchPrivateName.MatchString(name) {
+			seen[name] = true
 		}
 	}
-	return true
+	out := slices.Sorted(maps.Keys(seen))
+	return out
 }
 
 // dropSlotAtDepth physically removes the stack slot `depth` places below the
@@ -960,6 +1084,10 @@ type loweringContext struct {
 	constValues              map[string]*big.Int // compile-time constant values tracked for extraction (e.g., Merkle depth)
 	arrayLengths             map[string]int      // element counts for array_literal bindings (used by checkMultiSig)
 	arrayElements            map[string][]string // element refs for array_literal bindings (used by checkMultiSig)
+
+	// loopNesting counts the loop bodies enclosing this context (arm contexts
+	// inherit it). The #260 guard trusts lastUses liveness only at 0.
+	loopNesting int
 
 	// renamedParams maps a method param name whose name collides with a MUTABLE
 	// property to the reserved stack-slot name its witness value lives under
@@ -1600,6 +1728,28 @@ func (ctx *loweringContext) emitFixedWidthCheck(t string) {
 	ctx.sm.pop()
 }
 
+// markBoundAfter is the #260 guard bookkeeping after a binding is lowered: its
+// name's newest value is the shallowest slot carrying it. An `if` or `loop`
+// also rebinds every name bound inside it (the arms ran on cloned maps).
+func (ctx *loweringContext) markBoundAfter(binding *ir.ANFBinding) {
+	ctx.sm.markBound(binding.Name)
+	if binding.Value.Kind == "if" || binding.Value.Kind == "loop" {
+		for name := range collectDeepBindingNames([]ir.ANFBinding{*binding}) {
+			ctx.sm.markBound(name)
+		}
+	}
+}
+
+// checkSupersededRead is the #260/#279 fail-closed guard: refuse a read that
+// resolves name to a slot older than its newest binding.
+func (ctx *loweringContext) checkSupersededRead(name string, depth int) {
+	if ctx.sm.isSuperseded(name, depth) {
+		panic(fmt.Sprintf("internal codegen error: '%s' would be read from an older binding of the same "+
+			"name than its newest one (a superseded stack slot), so the script could use the "+
+			"wrong value. Refusing to compile (#260).", name))
+	}
+}
+
 // bringToTop moves the named value to the top of the stack.
 // If consume is true, the original position is freed (ROLL semantics).
 // If consume is false, a copy is made (PICK semantics).
@@ -1608,6 +1758,7 @@ func (ctx *loweringContext) bringToTop(name string, consume bool) {
 	if depth < 0 {
 		panic(fmt.Sprintf("value %q not found on stack", name))
 	}
+	ctx.checkSupersededRead(name, depth)
 
 	if depth == 0 {
 		if !consume {
@@ -1642,6 +1793,7 @@ func (ctx *loweringContext) bringToTop(name string, consume bool) {
 			ctx.emitOp(StackOp{Op: "over"})
 			picked := ctx.sm.peekAtDepth(1)
 			ctx.sm.push(picked)
+			ctx.sm.inheritTopBirthFrom(2)
 		} else {
 			ctx.emitOp(StackOp{Op: "push", Value: bigIntPush(int64(depth))})
 			ctx.sm.push("") // temporary depth literal
@@ -1649,6 +1801,7 @@ func (ctx *loweringContext) bringToTop(name string, consume bool) {
 			ctx.sm.pop() // remove depth literal
 			picked := ctx.sm.peekAtDepth(depth)
 			ctx.sm.push(picked)
+			ctx.sm.inheritTopBirthFrom(depth + 1)
 		}
 	}
 
@@ -2011,6 +2164,7 @@ func (ctx *loweringContext) lowerBindingsWithArrays(bindings []ir.ANFBinding, te
 			ctx.lowerIf(binding.Name, binding.Value.Cond, binding.Value.Then, binding.Value.Else, binding.Value.Results, i, lastUses, true)
 		} else {
 			ctx.lowerBinding(&binding, i, lastUses)
+			ctx.markBoundAfter(&binding)
 		}
 		ctx.currentSourceLoc = nil
 	}
@@ -2726,6 +2880,9 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 		shadowedName string
 	}
 	var shadowed []shadowEntry
+	// Every slot the helper creates from here on (parameters, locals, temps)
+	// is stamped at or after this mark; see the scope exit below.
+	helperScopeMark := ctx.sm.scopeMark()
 
 	// N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
 	// checks its own -- checking in the lowerer rather than the typechecker also
@@ -2759,26 +2916,33 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 			method.Name, len(args), method.Name, len(method.Params)))
 	}
 
-	// Bind call arguments to private method params.
-	for i, arg := range args {
-		if i < len(method.Params) {
-			consume := ctx.operandConsume(arg, args, bindingIndex, lastUses)
-			ctx.bringToTop(arg, consume)
-			ctx.sm.pop()
-
-			paramName := method.Params[i].Name
-
-			// If paramName already exists on the stack, temporarily rename
-			// the existing entry to prevent duplicate-name issues.
-			if ctx.sm.has(paramName) {
-				existingDepth := ctx.sm.findDepth(paramName)
-				shadowedName := fmt.Sprintf("__shadowed_%d_%s", bindingIndex, paramName)
-				ctx.sm.renameAtDepth(existingDepth, shadowedName)
-				shadowed = append(shadowed, shadowEntry{paramName: paramName, shadowedName: shadowedName})
-			}
-
-			ctx.sm.push(paramName)
+	// Bind call arguments to private method params in two phases: first bring
+	// every argument to the top as an unnamed slot, then name the slots. Naming
+	// parameter i before argument i+1 was resolved let a later argument that
+	// spells an earlier parameter's name resolve to that parameter instead of
+	// the caller's local. The emitted ops are the same; only names differ.
+	bound := min(len(args), len(method.Params))
+	for i := 0; i < bound; i++ {
+		arg := args[i]
+		consume := ctx.operandConsume(arg, args, bindingIndex, lastUses)
+		ctx.bringToTop(arg, consume)
+		ctx.sm.pop()
+		ctx.sm.push("")
+	}
+	for i := 0; i < bound; i++ {
+		paramName := method.Params[i].Name
+		// If paramName already exists on the stack, temporarily rename
+		// the existing entry to prevent duplicate-name issues. Relabel keeps
+		// the caller slot's stamp, so the scope exit never retires it.
+		if ctx.sm.has(paramName) {
+			existingDepth := ctx.sm.findDepth(paramName)
+			shadowedName := fmt.Sprintf("__shadowed_%d_%s", bindingIndex, paramName)
+			ctx.sm.relabelAtDepth(existingDepth, shadowedName)
+			shadowed = append(shadowed, shadowEntry{paramName: paramName, shadowedName: shadowedName})
 		}
+		// The slot was stamped after the scope mark by push("") above, so a
+		// leftover parameter is helper-born even when the argument had its name.
+		ctx.sm.renameAtDepth(bound-1-i, paramName)
 	}
 
 	// A caller-scope slot the helper reads and the caller reads again after
@@ -2799,15 +2963,38 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 		ctx.outerProtectedRefs = protectedRefs
 	}
 
-	// Lower the method body
+	// Lower the method body. Its ANF names live in their own scope and may
+	// reuse the caller's spellings, so its bindings must not become the
+	// caller's newest binding of those names (#260 guard).
+	callerBindings := ctx.sm.saveLatest()
 	ctx.lowerBindings(method.Body, false)
+	ctx.sm.restoreLatest(callerBindings)
 	ctx.outerProtectedRefs = prevProtected
+
+	// Close the helper's scope (#284): a helper value left on the stack (a
+	// parameter or local the helper never consumed) kept its helper-scope
+	// name, so a caller local of the same name resolved to it. Rename such
+	// slots out of reach. Kept: the return value on top (renamed to the
+	// call's binding below) and mutable properties the helper updated.
+	lastName := ""
+	if len(method.Body) > 0 {
+		lastName = method.Body[len(method.Body)-1].Name
+	}
+	returnsOnTop := lastName != "" && ctx.sm.depth() > 0 && ctx.sm.peekAtDepth(0) == lastName
+	ctx.sm.retireBornSince(helperScopeMark, returnsOnTop, func(name string) bool {
+		for _, p := range ctx.properties {
+			if !p.Readonly && p.Name == name {
+				return true
+			}
+		}
+		return false
+	})
 
 	// Restore shadowed names so the caller's scope sees its original entries.
 	for _, s := range shadowed {
 		if ctx.sm.has(s.shadowedName) {
 			depth := ctx.sm.findDepth(s.shadowedName)
-			ctx.sm.renameAtDepth(depth, s.paramName)
+			ctx.sm.relabelAtDepth(depth, s.paramName)
 		}
 	}
 
@@ -2984,6 +3171,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	// checkPreimage inside an if-branch emits a stray per-method separator,
 	// which executes AFTER the script-level one and re-narrows scriptCode.
 	thenCtx.scriptLevelCodeSeparator = ctx.scriptLevelCodeSeparator
+	thenCtx.loopNesting = ctx.loopNesting
 	// N-051: same reason as R-010 above. newLoweringContext starts with an
 	// EMPTY privateMethods map, so a `method_call` inside an arm found no
 	// callee, lowerMethodCall fell through to lowerCall, and the helper lowered
@@ -3035,6 +3223,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	elseCtx.sm = ctx.sm.clone()
 	elseCtx.outerProtectedRefs = protectedRefs
 	elseCtx.scriptLevelCodeSeparator = ctx.scriptLevelCodeSeparator
+	elseCtx.loopNesting = ctx.loopNesting
 	elseCtx.privateMethods = ctx.privateMethods // N-051, see thenCtx above
 	elseCtx.helperReadsMemo = ctx.helperReadsMemo
 	// N-007, see thenCtx above.
@@ -3282,6 +3471,12 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		thenName := thenCtx.sm.peekAtDepth(resultDepth)
 		if len(elseBindings) == 0 && thenName != "" && elseCtx.sm.has(thenName) {
 			varDepth := elseCtx.sm.findDepth(thenName)
+			// A preserve copy of a name dead after the `if` is padding no one
+			// reads; only a live name's copy must be its newest value.
+			// Liveness is trusted only outside loop bodies.
+			if lu, ok := lastUses[thenName]; ctx.loopNesting > 0 || (ok && lu > bindingIndex) {
+				elseCtx.checkSupersededRead(thenName, varDepth)
+			}
 			if varDepth == 0 {
 				elseCtx.emitOp(StackOp{Op: "dup"})
 			} else {
@@ -3291,6 +3486,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 				elseCtx.sm.pop()
 			}
 			elseCtx.sm.push(thenName)
+			elseCtx.sm.inheritTopBirthFrom(varDepth + 1)
 		} else {
 			// R-161: this is the DANGEROUS padding path, and it is the one the
 			// #99 guard below was meant to catch — except that guard sits
@@ -3530,6 +3726,10 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 			ctx.sm.push(moved)
 			liftedId := takeIdAtDepth(d)
 			slotIds = append(slotIds, liftedId)
+		}
+
+		for _, name := range results {
+			ctx.sm.markBound(name)
 		}
 
 		// Fail closed: each result must be the shallowest slot carrying its
@@ -3784,6 +3984,7 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 		newLocalBindings[k] = v
 	}
 	ctx.localBindings = newLocalBindings
+	ctx.loopNesting++
 
 	for i := 0; i < count; i++ {
 		// Push the iteration variable value: start + i*step (issue #121).
@@ -3864,6 +4065,7 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 				ctx.currentSourceLoc = binding.SourceLoc
 			}
 			ctx.lowerBinding(&binding, j, lastUses)
+			ctx.markBoundAfter(&binding)
 			ctx.currentSourceLoc = loopLoc
 		}
 
@@ -3900,6 +4102,7 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 	}
 	// Restore localBindings
 	ctx.localBindings = prevLocalBindings
+	ctx.loopNesting--
 	// Note: loops are statements, not expressions — they don't produce a
 	// physical stack value. Do NOT push a dummy stackMap entry, as it would
 	// desync the stackMap depth from the physical stack.

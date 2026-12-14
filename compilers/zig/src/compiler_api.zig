@@ -521,7 +521,7 @@ pub fn runPipeline(
     // rather than dropped — collapsing it to `StackLowerFailed` alone would
     // leave the caller with an unactionable message.
     const stack_program = stack_lower.lower(work, program) catch |err| {
-        diag.addError(work, "  stack lowering error: ", @errorName(err));
+        diag.addError(work, "  stack lowering error: ", if (err == error.SupersededSlotRead) stack_lower.superseded_read_error else @errorName(err));
         return error.StackLowerFailed;
     };
     const optimized_methods = peephole.optimize(work, stack_program.methods) catch |err| {

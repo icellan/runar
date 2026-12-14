@@ -466,22 +466,139 @@ public final class StackLower {
     // StackMap: tracks named values on the stack
     // ------------------------------------------------------------------
 
+    /** #260: monotonic birth stamps for {@link StackMap} slots, shared by every clone. */
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_SLOT_BIRTH =
+        new java.util.concurrent.atomic.AtomicLong();
+    /** #284: suffix for helper-scope slots retired at the helper's exit; never reaches the bytes. */
+    private static final java.util.concurrent.atomic.AtomicLong RETIRED_SLOT_COUNTER =
+        new java.util.concurrent.atomic.AtomicLong();
+
     static final class StackMap {
         final List<String> slots = new ArrayList<>();
+        /**
+         * #260/#279 fail-closed guard, parallel to {@code slots}: the stamp of
+         * the moment each slot's value was created. A ROLL (pop/removeAtDepth
+         * then a push of the same name) keeps the stamp; copies inherit their
+         * source's. {@code latest} maps a name to the stamp of its newest
+         * BINDING; a read resolving the name to an older slot is refused.
+         */
+        final List<Long> births = new ArrayList<>();
+        Map<String, Long> latest = new HashMap<>();
+        private String pendingMoveName;
+        private long pendingMoveBirth;
+        private boolean pendingMove;
 
         StackMap() {}
 
         StackMap(List<String> initial) {
-            if (initial != null) slots.addAll(initial);
+            if (initial != null) {
+                for (String n : initial) {
+                    slots.add(n);
+                    long b = NEXT_SLOT_BIRTH.getAndIncrement();
+                    births.add(b);
+                    latest.put(n, b);
+                }
+            }
         }
 
         int depth() { return slots.size(); }
 
-        void push(String name) { slots.add(name); }
+        void push(String name) {
+            boolean move = pendingMove && java.util.Objects.equals(pendingMoveName, name);
+            pendingMove = false;
+            slots.add(name);
+            births.add(move ? pendingMoveBirth : NEXT_SLOT_BIRTH.getAndIncrement());
+        }
 
         String pop() {
             if (slots.isEmpty()) throw new RuntimeException("stack underflow");
+            setPendingMove(slots.get(slots.size() - 1), births.remove(births.size() - 1));
             return slots.remove(slots.size() - 1);
+        }
+
+        private void setPendingMove(String name, long birth) {
+            pendingMove = true;
+            pendingMoveName = name;
+            pendingMoveBirth = birth;
+        }
+
+        /** The top slot is a COPY of the slot now at {@code sourceDepthFromTop}: same stamp. */
+        void inheritTopBirthFrom(int sourceDepthFromTop) {
+            int n = births.size();
+            births.set(n - 1, births.get(n - 1 - sourceDepthFromTop));
+        }
+
+        /**
+         * Record that {@code name} was just BOUND: its newest binding is the
+         * shallowest slot carrying it. Copies and moves never call this.
+         */
+        void markBound(String name) {
+            for (int i = slots.size() - 1; i >= 0; i--) {
+                if (name.equals(slots.get(i))) {
+                    latest.put(name, births.get(i));
+                    return;
+                }
+            }
+        }
+
+        /** Whether the slot {@code name} resolves to at {@code depthFromTop} is older than its newest binding. */
+        boolean isSuperseded(String name, int depthFromTop) {
+            long birth = births.get(slots.size() - 1 - depthFromTop);
+            Long newest = latest.get(name);
+            return newest != null && birth < newest;
+        }
+
+        /** Snapshot / restore the newest-binding record around an inlined helper's scope. */
+        Map<String, Long> saveLatest() { return new HashMap<>(latest); }
+
+        void restoreLatest(Map<String, Long> saved) { latest = new HashMap<>(saved); }
+
+        /**
+         * Rename a slot but keep its stamp: the same value parked under another
+         * name (helper parameter shadowing).
+         */
+        void relabelAtDepth(int depthFromTop, String newName) {
+            int idx = slots.size() - 1 - depthFromTop;
+            if (idx < 0 || idx >= slots.size()) {
+                throw new RuntimeException("invalid stack depth for rename: " + depthFromTop);
+            }
+            slots.set(idx, newName);
+        }
+
+        /**
+         * Open a scope: the stamp the next new slot gets. A pending pop is
+         * forgotten so the scope's first push cannot inherit an older stamp.
+         */
+        long scopeMark() {
+            pendingMove = false;
+            return NEXT_SLOT_BIRTH.get();
+        }
+
+        /**
+         * #284: rename every slot stamped at or after {@code mark} to an
+         * unspellable {@code @retired:<n>:<name>}, except the top slot when
+         * {@code keepTop} and any name {@code keep} accepts. The value stays;
+         * only reads of the old name lose it.
+         */
+        void retireBornSince(long mark, boolean keepTop, java.util.function.Predicate<String> keep) {
+            int top = slots.size() - 1;
+            for (int i = 0; i <= top; i++) {
+                String name = slots.get(i);
+                if (name == null || name.isEmpty() || births.get(i) < mark) continue;
+                if (keepTop && i == top) continue;
+                if (keep.test(name)) continue;
+                slots.set(i, "@retired:" + RETIRED_SLOT_COUNTER.getAndIncrement() + ":" + name);
+            }
+        }
+
+        /** Replace this map's contents with a copy of {@code other}'s (a clone in place). */
+        void restoreFrom(StackMap other) {
+            slots.clear();
+            slots.addAll(other.slots);
+            births.clear();
+            births.addAll(other.births);
+            latest = new HashMap<>(other.latest);
+            pendingMove = false;
         }
 
         int findDepth(String name) {
@@ -503,6 +620,7 @@ public final class StackLower {
             if (idx < 0 || idx >= slots.size()) {
                 throw new RuntimeException("invalid stack depth: " + depthFromTop);
             }
+            setPendingMove(slots.get(idx), births.remove(idx));
             return slots.remove(idx);
         }
 
@@ -516,7 +634,7 @@ public final class StackLower {
 
         StackMap clone0() {
             StackMap sm = new StackMap();
-            sm.slots.addAll(this.slots);
+            sm.restoreFrom(this);
             return sm;
         }
 
@@ -526,19 +644,25 @@ public final class StackLower {
             String t = slots.get(n - 1);
             slots.set(n - 1, slots.get(n - 2));
             slots.set(n - 2, t);
+            Long tb = births.get(n - 1);
+            births.set(n - 1, births.get(n - 2));
+            births.set(n - 2, tb);
         }
 
         void dup() {
             if (slots.isEmpty()) throw new RuntimeException("stack underflow on dup");
             slots.add(slots.get(slots.size() - 1));
+            births.add(births.get(births.size() - 1));
         }
 
+        /** Rename a slot. A rename is a new binding, so it is stamped fresh (see {@link #relabelAtDepth}). */
         void renameAtDepth(int depthFromTop, String newName) {
             int idx = slots.size() - 1 - depthFromTop;
             if (idx < 0 || idx >= slots.size()) {
                 throw new RuntimeException("invalid stack depth for rename: " + depthFromTop);
             }
             slots.set(idx, newName == null ? "" : newName);
+            births.set(idx, NEXT_SLOT_BIRTH.getAndIncrement());
         }
 
         Set<String> namedSlots() {
@@ -909,14 +1033,21 @@ public final class StackLower {
     }
 
     /** Name of the synthetic liveness-only read {@code flattenNestedLoopBodies} inserts. */
-    private static final String IMPLICIT_READ_BINDING = "__implicit_if_read";
+    private static final String IMPLICIT_READ_BINDING = "@implicit-if-read";
+
+    /**
+     * Branch-private names minted by ANF lowering and FixedArray expansion;
+     * they never carry a value into an {@code if}.
+     */
+    private static final java.util.regex.Pattern BRANCH_PRIVATE_NAME =
+        java.util.regex.Pattern.compile("^(t[0-9]+|__merge\\$[0-9]+|__idx_[0-9]+|__val_[0-9]+)$");
 
     /**
      * The user-visible locals an {@code if} implicitly READS: those an arm
      * rebinds (nested arms and loops included) that the other arm does not
-     * also rebind at its top level. ANF temps ({@code t<n>}) and
-     * compiler-internal {@code __} names are branch-private and never carried
-     * in, so they are excluded. Sorted, so the result does not depend on
+     * also rebind at its top level, plus every declared result (each arm's
+     * normalisation block reads it first). The branch-private minted names
+     * ({@code BRANCH_PRIVATE_NAME}) are excluded. Sorted, so the result does not depend on
      * traversal order. Mirrors the TS {@code ifImplicitReads} (review r3, #279
      * follow-up).
      */
@@ -931,8 +1062,13 @@ public final class StackLower {
         arms.addAll(iv.elseBranch());
         java.util.TreeSet<String> out = new java.util.TreeSet<>();
         for (String name : collectDeepBindingNames(arms)) {
-            if (name.matches("t\\d+") || name.startsWith("__")) continue;
+            if (BRANCH_PRIVATE_NAME.matcher(name).matches()) continue;
             if (!bothArms.contains(name)) out.add(name);
+        }
+        if (iv.results() != null) {
+            for (String name : iv.results()) {
+                if (!BRANCH_PRIVATE_NAME.matcher(name).matches()) out.add(name);
+            }
         }
         return new ArrayList<>(out);
     }
@@ -1504,6 +1640,11 @@ public final class StackLower {
          */
         boolean scriptLevelCodeSeparator;
         /**
+         * How many loop bodies enclose this context (arm contexts inherit it).
+         * The #260 guard trusts {@code lastUses} liveness only at 0.
+         */
+        int loopNesting;
+        /**
          * Method params whose names collide with a MUTABLE property. Maps the
          * param name to the reserved stack-slot name its witness value lives
          * under, so {@code lowerLoadParam} reads the param and not the
@@ -1690,7 +1831,7 @@ public final class StackLower {
 
         LoweringContext subContext() {
             LoweringContext c = new LoweringContext(null, properties);
-            c.sm.slots.addAll(this.sm.slots);
+            c.sm.restoreFrom(this.sm);
             c.privateMethods = this.privateMethods;
             c.helperReadsMemo = this.helperReadsMemo; // shared: one contract
             // Issue #130: a `load_param` for a shadowed param inside a branch
@@ -1703,6 +1844,7 @@ public final class StackLower {
             // separator, which executes AFTER the script-level one and
             // re-narrows scriptCode.
             c.scriptLevelCodeSeparator = this.scriptLevelCodeSeparator;
+            c.loopNesting = this.loopNesting;
             // F-081: an array declared before the `if` is visible in the arm,
             // and `checkMultiSig(sigs, pks)` there needs its element refs; a
             // fresh context had none and threw "array_literal metadata
@@ -1821,9 +1963,35 @@ public final class StackLower {
             trackDepth();
         }
 
+        /**
+         * #260/#279 bookkeeping: after a binding is lowered its name's newest
+         * value is the shallowest slot carrying it. An {@code if} or loop also
+         * rebinds every name bound inside it (the arms ran on cloned maps).
+         */
+        void markBoundAfter(AnfBinding b) {
+            sm.markBound(b.name());
+            if (b.value() instanceof If || b.value() instanceof Loop) {
+                for (String n : collectDeepBindingNames(List.of(b))) sm.markBound(n);
+            }
+        }
+
+        /**
+         * #260/#279 fail-closed guard: refuse a read that resolves {@code name}
+         * to a slot older than its newest binding.
+         */
+        void checkSupersededRead(String name, int depth) {
+            if (sm.isSuperseded(name, depth)) {
+                throw new RuntimeException(
+                    "Internal codegen error: '" + name + "' would be read from an older binding of the same "
+                    + "name than its newest one (a superseded stack slot), so the script could use the "
+                    + "wrong value. Refusing to compile (#260).");
+            }
+        }
+
         void bringToTop(String name, boolean consume) {
             int depth = sm.findDepth(name);
             if (depth < 0) throw new RuntimeException("value '" + name + "' not found on stack");
+            checkSupersededRead(name, depth);
 
             if (depth == 0) {
                 if (!consume) {
@@ -1857,6 +2025,7 @@ public final class StackLower {
                     emitOp(new OverOp());
                     String picked = sm.peekAtDepth(1);
                     sm.push(picked);
+                    sm.inheritTopBirthFrom(2);
                 } else {
                     emitOp(new PushOp(PushValue.of(depth)));
                     sm.push("");
@@ -1864,6 +2033,7 @@ public final class StackLower {
                     sm.pop();
                     String picked = sm.peekAtDepth(depth);
                     sm.push(picked);
+                    sm.inheritTopBirthFrom(depth + 1);
                 }
             }
             trackDepth();
@@ -2146,6 +2316,7 @@ public final class StackLower {
                     }
                 } else if (awaitingChild) {
                     awaitingChild = false;
+                    if (i != lastAssertIdx && i != terminalIfIdx) markBoundAfter(bindings.get(i));
                     currentSourceLoc = prev;
                     i++;
                 }
@@ -2180,6 +2351,9 @@ public final class StackLower {
                         awaitingChild = true;
                         return child;
                     }
+                    // #260 guard: the terminal assert / terminal if are not
+                    // recorded as bindings, as in the reference tier.
+                    if (i != lastAssertIdx && i != terminalIfIdx) markBoundAfter(b);
                     currentSourceLoc = prev;
                 }
                 return null;
@@ -3487,6 +3661,10 @@ public final class StackLower {
             private final List<Map<String, String>> shadowed = new ArrayList<>();
             private boolean bodyLowered;
             private Set<String> prevProtected;
+            /** #284: the first stamp of the helper's scope. */
+            private long scopeMark;
+            /** The caller's newest-binding record, restored after the body. */
+            private Map<String, Long> callerLatest;
 
             InlineTask(String bindingName, AnfMethod m, List<String> args,
                        int idx, Map<String, Integer> lastUses) {
@@ -3501,6 +3679,9 @@ public final class StackLower {
             public LowerTask step() {
                 if (!bodyLowered) {
                     bodyLowered = true;
+                    // Every slot the helper creates from here on (parameters,
+                    // locals, temps) is stamped at or after this mark.
+                    scopeMark = sm.scopeMark();
                     inlineMethodCallHead(bindingName, m, args, idx, lastUses, shadowed);
                     // A caller-scope slot the helper reads and the caller reads
                     // again after this call must survive the helper's body:
@@ -3515,10 +3696,14 @@ public final class StackLower {
                         if (last != null && last > idx && sm.has(n)) protectedRefs.add(n);
                     }
                     if (!protectedRefs.isEmpty()) outerProtectedRefs = protectedRefs;
+                    // The helper's names may reuse the caller's spellings, so its
+                    // bindings must not become the caller's newest (#260 guard).
+                    callerLatest = sm.saveLatest();
                     return new BindingsTask(m.body(), false, null);
                 }
+                sm.restoreLatest(callerLatest);
                 outerProtectedRefs = prevProtected;
-                inlineMethodCallTail(bindingName, m, shadowed);
+                inlineMethodCallTail(bindingName, m, shadowed, scopeMark);
                 return null;
             }
         }
@@ -3565,39 +3750,57 @@ public final class StackLower {
                     + " them unconsumed on the stack silently changes the emitted script");
             }
 
-            for (int i = 0; i < args.size() && i < m.params().size(); i++) {
-                String paramName = m.params().get(i).name();
+            // Bind arguments to parameters in two phases: bring every argument
+            // up as an unnamed slot, then name the slots. Naming parameter i
+            // before argument i+1 was resolved let a later argument spelling an
+            // earlier parameter's name resolve to that parameter. Same ops.
+            int bound = Math.min(args.size(), m.params().size());
+            for (int i = 0; i < bound; i++) {
                 String arg = args.get(i);
                 bringToTop(arg, operandConsume(arg, args, idx, lastUses));
                 sm.pop();
-
+                sm.push("");
+            }
+            for (int i = 0; i < bound; i++) {
+                String paramName = m.params().get(i).name();
                 if (sm.has(paramName)) {
                     int existingDepth = sm.findDepth(paramName);
                     String shadowName = "__shadowed_" + idx + "_" + paramName;
-                    sm.renameAtDepth(existingDepth, shadowName);
+                    // Keeps the stamp: a parked caller slot is never retired.
+                    sm.relabelAtDepth(existingDepth, shadowName);
                     Map<String, String> entry = new HashMap<>();
                     entry.put("paramName", paramName);
                     entry.put("shadowName", shadowName);
                     shadowed.add(entry);
                 }
-                sm.push(paramName);
+                // The `push("")` above stamped the slot after the scope mark.
+                sm.renameAtDepth(bound - 1 - i, paramName);
             }
 
         }
 
         void inlineMethodCallTail(String bindingName, AnfMethod m,
-                                  List<Map<String, String>> shadowed) {
+                                  List<Map<String, String>> shadowed, long scopeMark) {
+            // #284: close the helper's scope. A helper value left on the stack
+            // (a parameter or local it never consumed) kept its helper-scope
+            // name and shadowed a same-named caller local. Rename such slots
+            // out of reach, except the return value on top and mutable
+            // properties the helper updated (read by name later).
+            String lastName = m.body().isEmpty() ? null : m.body().get(m.body().size() - 1).name();
+            boolean returnsOnTop = lastName != null && sm.depth() > 0 && lastName.equals(sm.peekAtDepth(0));
+            sm.retireBornSince(scopeMark, returnsOnTop,
+                name -> properties != null && properties.stream().anyMatch(p -> !p.readonly() && p.name().equals(name)));
+
             for (Map<String, String> e : shadowed) {
                 String sn = e.get("shadowName");
                 String pn = e.get("paramName");
                 if (sm.has(sn)) {
                     int d = sm.findDepth(sn);
-                    sm.renameAtDepth(d, pn);
+                    sm.relabelAtDepth(d, pn);
                 }
             }
 
-            if (!m.body().isEmpty()) {
-                String lastName = m.body().get(m.body().size() - 1).name();
+            if (lastName != null) {
                 if (sm.depth() > 0 && lastName.equals(sm.peekAtDepth(0))) {
                     sm.pop();
                     sm.push(bindingName);
@@ -4063,6 +4266,11 @@ public final class StackLower {
                 String thenName = thenCtx.sm.peekAtDepth(resultDepth);
                 if (elseB.isEmpty() && thenName != null && !thenName.isEmpty() && elseCtx.sm.has(thenName)) {
                     int varDepth = elseCtx.sm.findDepth(thenName);
+                    // Only a name live after the `if` must copy its newest
+                    // value; liveness is trusted only outside loop bodies.
+                    if (loopNesting > 0 || lastUses.getOrDefault(thenName, -1) > idx) {
+                        elseCtx.checkSupersededRead(thenName, varDepth);
+                    }
                     if (varDepth == 0) {
                         elseCtx.emitOp(new DupOp());
                     } else {
@@ -4072,6 +4280,7 @@ public final class StackLower {
                         elseCtx.sm.pop();
                     }
                     elseCtx.sm.push(thenName);
+                    elseCtx.sm.inheritTopBirthFrom(varDepth + 1);
                 } else {
                     // N-262: padding an EMPTY else arm is the legitimate #99
                     // fallback; padding a NON-EMPTY one writes a placeholder
@@ -4311,6 +4520,8 @@ public final class StackLower {
                     sm.push(moved);
                     slotIds.add(slotIds.remove(slotIds.size() - 1 - d));
                 }
+
+                for (String name : results) sm.markBound(name);
 
                 // Fail closed: each result must be the shallowest slot carrying
                 // its name, or a later read of that local resolves to an older
@@ -4592,8 +4803,10 @@ public final class StackLower {
                     Map<String, Boolean> newLocal = new HashMap<>(prevLocal);
                     newLocal.putAll(bodyNames);
                     localBindings = newLocal;
+                    loopNesting++;
                 } else if (awaitingChild) {
                     awaitingChild = false;
+                    markBoundAfter(body.get(j));
                     currentSourceLoc = loopLoc;
                     j++;
                 }
@@ -4689,6 +4902,7 @@ public final class StackLower {
                             awaitingChild = true;
                             return child;
                         }
+                        markBoundAfter(b);
                         currentSourceLoc = loopLoc;
                         j++;
                     }
@@ -4727,6 +4941,7 @@ public final class StackLower {
                 }
 
                 localBindings = prevLocal;
+                loopNesting--;
                 trackDepth();
                 return null;
             }
@@ -4876,8 +5091,7 @@ public final class StackLower {
             emitOp(new DropOp());
             sm.pop();
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(smAt1ByteIf.slots);
+            sm.restoreFrom(smAt1ByteIf);
             // ELSE: fb_num >= 253. Check 0xfe (5-byte varint) next.
             emitOp(new DupOp());
             sm.dup();
@@ -4894,8 +5108,7 @@ public final class StackLower {
             sm.pop();
             emitDropMoreVarintBytes(4);
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(smAtFEIf.slots);
+            sm.restoreFrom(smAtFEIf);
             // ELSE: fb_num != 254. Check 0xff (9-byte varint) next.
             // NOTE: 0xff is physically unreachable on BSV (it signifies a
             // scriptCode > 4 GiB, which no transaction policy permits). We
@@ -4917,8 +5130,7 @@ public final class StackLower {
             sm.pop();
             emitDropMoreVarintBytes(8);
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(smAtFFIf.slots);
+            sm.restoreFrom(smAtFFIf);
             // ELSE: fb_num must be 253 (0xfd) — 3-byte varint.
             emitOp(new DropOp());
             sm.pop();
@@ -5486,8 +5698,7 @@ public final class StackLower {
             StackMap smEndTarget = sm.clone0();
 
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(smAfterOuterIf.slots);
+            sm.restoreFrom(smAfterOuterIf);
 
             // ELSE: map the header to its length width (1, 2 or 4).
             emitOp(new DupOp());
@@ -5508,8 +5719,7 @@ public final class StackLower {
             StackMap smWidth = sm.clone0();
 
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(smAfterPd1If.slots);
+            sm.restoreFrom(smAfterPd1If);
             emitOp(new DupOp());
             sm.push("");
             emitOp(new PushOp(PushValue.of(77)));
@@ -5527,8 +5737,7 @@ public final class StackLower {
             sm.push("");
 
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(smAfterPd2If.slots);
+            sm.restoreFrom(smAfterPd2If);
             // 0x4e → width 4; any other header fails the script
             emitOp(new PushOp(PushValue.of(78)));
             sm.push("");
@@ -5539,8 +5748,7 @@ public final class StackLower {
 
             emitOp(new OpcodeOp("OP_ENDIF"));
             emitOp(new OpcodeOp("OP_ENDIF"));
-            sm.slots.clear();
-            sm.slots.addAll(smWidth.slots);
+            sm.restoreFrom(smWidth);
             // [..., rest, width]
             emitOp(new OpcodeOp("OP_SPLIT"));
             sm.pop(); sm.pop();
@@ -5553,8 +5761,7 @@ public final class StackLower {
             sm.push(""); sm.push("");
 
             emitOp(new OpcodeOp("OP_ENDIF"));
-            sm.slots.clear();
-            sm.slots.addAll(smEndTarget.slots);
+            sm.restoreFrom(smEndTarget);
         }
 
         // Fail the script unless the value on top (the rest of the state
@@ -6241,8 +6448,7 @@ public final class StackLower {
             StackMap snap1 = sm.clone0();
             emitNumToLowBytes(1);
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(snap1.slots);
+            sm.restoreFrom(snap1);
 
             emitOp(new DupOp());
             sm.dup();
@@ -6257,8 +6463,7 @@ public final class StackLower {
             emitNumToLowBytes(2);
             emitPrefix(0xFD);
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(snap3.slots);
+            sm.restoreFrom(snap3);
 
             emitOp(new DupOp());
             sm.dup();
@@ -6273,8 +6478,7 @@ public final class StackLower {
             emitNumToLowBytes(4);
             emitPrefix(0xFE);
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(snap5.slots);
+            sm.restoreFrom(snap5);
 
             emitNumToLowBytes(8);
             emitPrefix(0xFF);
@@ -6345,8 +6549,7 @@ public final class StackLower {
             StackMap endTarget = sm.clone0();
 
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(afterOuterIf.slots);
+            sm.restoreFrom(afterOuterIf);
 
             emitOp(new DupOp());
             sm.push("");
@@ -6387,8 +6590,7 @@ public final class StackLower {
             sm.push("");
 
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(afterInnerIf.slots);
+            sm.restoreFrom(afterInnerIf);
 
             // ELSE: >= 256
             emitOp(new DupOp());
@@ -6430,8 +6632,7 @@ public final class StackLower {
             sm.push("");
 
             emitOp(new OpcodeOp("OP_ELSE"));
-            sm.slots.clear();
-            sm.slots.addAll(afterPd4If.slots);
+            sm.restoreFrom(afterPd4If);
 
             // ELSE: >= 65536 -> 0x4e + 4-byte LE (N-044 / F-083: this arm was
             // missing, so the length was silently truncated mod 65536).
@@ -6464,8 +6665,7 @@ public final class StackLower {
             emitOp(new OpcodeOp("OP_ENDIF"));
             emitOp(new OpcodeOp("OP_ENDIF"));
             emitOp(new OpcodeOp("OP_ENDIF"));
-            sm.slots.clear();
-            sm.slots.addAll(endTarget.slots);
+            sm.restoreFrom(endTarget);
         }
     }
 }
