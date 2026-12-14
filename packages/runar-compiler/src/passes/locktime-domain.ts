@@ -358,13 +358,20 @@ class SourceGates {
         if (e.callee.kind !== 'identifier') s = this.expr(e.callee, s);
         for (const a of e.args) s = this.expr(a, s);
         if (isCallTo(e, 'assert') && e.args[0] !== undefined && this.assertedPin(e.args[0])) return orAll(s, P);
-        const callee = e.callee;
-        const name =
-          callee.kind === 'property_access' || callee.kind === 'member_expr' ? callee.property : undefined;
-        const helper = name !== undefined ? this.privates.get(name) : undefined;
+        // A bare `h(...)` resolves to the private method first, as the ANF
+        // lowerer resolves it (F-0175): it is how the Solidity, Move, Java, Go,
+        // Rust, Python and Zig surfaces spell a helper call.
+        const helper = this.privates.get(helperCallName(e) ?? '');
         return helper ? compose(s, this.helper(helper, e.args.map(this.level))) : s;
       }
       case 'binary_expr': {
+        // The right operand of && / || runs on some paths only: union the
+        // paths that skip it with the paths through it, as the ternary case
+        // does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+        if (e.op === '&&' || e.op === '||') {
+          const l = this.expr(e.left, states);
+          return new Set([...l, ...this.expr(e.right, l)]);
+        }
         const s = this.expr(e.right, this.expr(e.left, states));
         return this.compare(e) === 'gate' ? orAll(s, G) : s;
       }
@@ -431,20 +438,65 @@ function exprLevel(e: Expression, names: Map<string, number>, helperReturn?: Hel
     case 'ternary_expr':
       return any(e.consequent, e.alternate);
     case 'call_expr': {
-      // A builtin (identifier callee) derives from its arguments.
-      if (e.callee.kind === 'identifier') return any(...e.args);
       // A private helper's return carries the locktime taint into the caller
       // (inlined, `this.height()` IS its returned expression): without this a
       // helper returning extractLocktime(...) let the caller gate on it with
-      // no pin, and any timestamp-domain nLockTime passed a height gate.
-      const callee = e.callee;
-      const name = callee.kind === 'property_access' || callee.kind === 'member_expr' ? callee.property : undefined;
-      if (name === undefined || helperReturn === undefined) return NONE;
-      return helperReturn(name, e.args.map((a) => exprLevel(a, names, helperReturn))) ?? NONE;
+      // no pin, and any timestamp-domain nLockTime passed a height gate. A
+      // bare `h(...)` naming a private method is that helper too (F-0175),
+      // as the ANF lowerer resolves it.
+      const name = helperCallName(e);
+      const lv =
+        name !== undefined && helperReturn !== undefined
+          ? helperReturn(name, e.args.map((a) => exprLevel(a, names, helperReturn)))
+          : undefined;
+      if (lv !== undefined) return lv;
+      // A builtin (identifier callee) derives from its arguments.
+      if (e.callee.kind === 'identifier') return any(...e.args);
+      return NONE;
     }
     default:
       return NONE;
   }
+}
+
+/**
+ * Bare callees 04-anf-lower.ts's lowerCallExpr takes as an intrinsic BEFORE it
+ * looks the name up among the private methods: a private helper of that name
+ * called bare is never emitted, the intrinsic is (F-0175). Kept equal to the
+ * lowerer by conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+ */
+// F-0175 lowerer-first: begin
+const LOWERER_FIRST = new Set([
+  'toByteString', // only with one byte-string literal argument (see below)
+  'super',
+  'assert',
+  'checkPreimage', // only with at least one argument
+  'extractPrevOutputScript',
+  'requireOutputP2PKH',
+  'currentBlockHeight',
+  'continuationAmount',
+  'asm',
+]);
+// F-0175 lowerer-first: end
+
+/** True when the lowerer emits the intrinsic for this bare call, not a private helper. */
+function lowersAsIntrinsic(name: string, args: Expression[]): boolean {
+  if (!LOWERER_FIRST.has(name)) return false;
+  if (name === 'toByteString') return args.length === 1 && args[0]!.kind === 'bytestring_literal';
+  if (name === 'checkPreimage') return args.length >= 1;
+  return true;
+}
+
+/**
+ * The private helper a call names, as the ANF lowerer resolves it: `this.h` /
+ * member `h`, or a bare `h` (F-0175) unless the lowerer takes that bare call
+ * as an intrinsic first; undefined for any other callee.
+ */
+function helperCallName(e: Extract<Expression, { kind: 'call_expr' }>): string | undefined {
+  const callee = e.callee;
+  if (callee.kind === 'property_access' || callee.kind === 'member_expr') return callee.property;
+  if (callee.kind === 'identifier' && !lowersAsIntrinsic(callee.name, e.args)) return callee.name;
+  return undefined;
 }
 
 /** Every `return` expression of a method body (if arms and loop bodies included). */
@@ -499,7 +551,9 @@ function collectLocktimeLocals(
         ? b === DIRECT
         : isCallTo(b, 'extractLocktime') ||
           (b.kind === 'identifier' && d.has(b.name)) ||
-          (b.kind === 'call_expr' && b.callee.kind !== 'identifier' && exprLevel(b, asMap(d), helperReturn) === DIRECT),
+          // A builtin call is never DIRECT (exprLevel derives it); a helper
+          // call, bare or `this.`, is DIRECT when its return is.
+          (b.kind === 'call_expr' && exprLevel(b, asMap(d), helperReturn) === DIRECT),
   );
 }
 

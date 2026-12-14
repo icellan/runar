@@ -2396,8 +2396,10 @@ module RunarCompiler
 
           # Follow calls into private helpers so a guard (or locktime read)
           # supplied by an inlined helper is seen by the public entry point.
+          # Bare h(...) calls too (F-0175); only private-method names are
+          # followed below.
           calls = Set.new
-          collect_method_calls(current.body, calls)
+          collect_method_calls(current.body, calls, true)
           calls.each do |callee|
             next if visited.include?(callee) || !private_methods.key?(callee)
 

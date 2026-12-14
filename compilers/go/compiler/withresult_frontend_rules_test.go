@@ -17,10 +17,12 @@ import (
 // refuses therefore compiled to a script through the *WithResult paths:
 //
 //   - LtBare: a block-height gate `extractLocktime(p) >= 800000n` in a private
-//     helper called bare (`gate(p)`, not `this.gate(p)`). The AST-side D26
-//     check misses the bare call; the ANF-side AssertIRLocktimeDomain inside
-//     checkIRFrontendRules catches it. Without it, any timestamp-domain
-//     nLockTime (>= 500000000) passes the gate at once: a fail-open timelock.
+//     helper called bare (`gate(p)`, not `this.gate(p)`). When F-0101 was
+//     written the AST-side D26 check missed the bare call and only the
+//     ANF-side AssertIRLocktimeDomain inside checkIRFrontendRules caught it;
+//     since F-0175 the AST-side check follows the bare call too and refuses
+//     it first (with a location). Unrefused, any timestamp-domain nLockTime
+//     (>= 500000000) passes the gate at once: a fail-open timelock.
 //   - StNoAssert: a terminal StatefulSmartContract method (no state write, no
 //     output) with no assert. The AST validator exempts stateful methods from
 //     the terminal-assert rule; the ANF-side checkIRTerminalAssert refuses
@@ -88,11 +90,17 @@ func f0101ErrorMessages(r *CompileResult) []string {
 func TestWithResultPaths_RunIRFrontendRules_F0101(t *testing.T) {
 	cases := []struct {
 		name, fileName, source, wantSubstr string
+		// containsOnly: some WithResult error diagnostic must CONTAIN
+		// wantSubstr rather than equal the CLI's error. F-0175: the AST-side
+		// D26 rule now follows the bare call, so the CLI refuses LtBare at
+		// typecheck ("type check errors:\n  <path>:<line>:<col>: ...") while
+		// the WithResult diagnostic carries the bare sentence; both still refuse.
+		containsOnly bool
 	}{
 		{"D26 bare-call locktime gate", "LtBare.runar.ts", f0101LtBareSource,
-			"without pinning the locktime domain"},
+			"without pinning the locktime domain", true},
 		{"stateful terminal method without assert", "StNoAssert.runar.ts", f0101StNoAssertSource,
-			"must end with an assert() call"},
+			"must end with an assert() call", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,7 +127,7 @@ func TestWithResultPaths_RunIRFrontendRules_F0101(t *testing.T) {
 				}
 				found := false
 				for _, m := range msgs {
-					if m == cliErr.Error() {
+					if m == cliErr.Error() || (tc.containsOnly && strings.Contains(m, tc.wantSubstr)) {
 						found = true
 					}
 				}

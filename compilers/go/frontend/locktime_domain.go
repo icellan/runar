@@ -565,13 +565,10 @@ func (sg *sourceGates) expr(e Expression, states pathSet) pathSet {
 		if ltIsCallTo(x, "assert") && len(x.Args) > 0 && sg.assertedPin(x.Args[0]) {
 			return s.orAll(ltPin)
 		}
-		name := ""
-		switch c := x.Callee.(type) {
-		case PropertyAccessExpr:
-			name = c.Property
-		case MemberExpr:
-			name = c.Property
-		}
+		// A bare `h(...)` resolves to the private method first, as the ANF
+		// lowerer resolves it (F-0175): it is how the Solidity, Move, Java,
+		// Go, Rust, Python and Zig surfaces spell a helper call.
+		name := ltHelperCallName(x)
 		if helper, ok := sg.privates[name]; ok && name != "" {
 			levels := make([]int, len(x.Args))
 			for i, a := range x.Args {
@@ -581,6 +578,13 @@ func (sg *sourceGates) expr(e Expression, states pathSet) pathSet {
 		}
 		return s
 	case BinaryExpr:
+		// The right operand of && / || runs on some paths only: union the
+		// paths that skip it with the paths through it, as the ternary case
+		// does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+		if x.Op == "&&" || x.Op == "||" {
+			l := sg.expr(x.Left, states)
+			return l.union(sg.expr(x.Right, l))
+		}
 		s := sg.expr(x.Right, sg.expr(x.Left, states))
 		if sg.compare(x) == ltGateK {
 			return s.orAll(ltGate)
@@ -664,31 +668,80 @@ func ltExprLevel(e Expression, names map[string]int, hr ltHelperReturnLevel) int
 	case TernaryExpr:
 		return anyOf(x.Consequent, x.Alternate)
 	case CallExpr:
+		// A private helper's return carries the locktime taint into the
+		// caller (inlined, `this.height()` IS its returned expression). A
+		// bare `h(...)` naming a private method is that helper too (F-0175),
+		// as the ANF lowerer resolves it.
+		if name := ltHelperCallName(x); name != "" && hr != nil {
+			levels := make([]int, len(x.Args))
+			for i, a := range x.Args {
+				levels[i] = ltExprLevel(a, names, hr)
+			}
+			if lv, ok := hr(name, levels); ok {
+				return lv
+			}
+		}
 		// A builtin (identifier callee) derives from its arguments.
 		if _, ok := x.Callee.(Identifier); ok {
 			return anyOf(x.Args...)
 		}
-		// A private helper's return carries the locktime taint into the
-		// caller (inlined, `this.height()` IS its returned expression).
-		name := ""
-		switch c := x.Callee.(type) {
-		case PropertyAccessExpr:
-			name = c.Property
-		case MemberExpr:
-			name = c.Property
-		}
-		if name == "" || hr == nil {
-			return ltNone
-		}
-		levels := make([]int, len(x.Args))
-		for i, a := range x.Args {
-			levels[i] = ltExprLevel(a, names, hr)
-		}
-		if lv, ok := hr(name, levels); ok {
-			return lv
-		}
 	}
 	return ltNone
+}
+
+// ltLowererFirst: bare callees anf_lower.go's lowerCallExpr takes as an
+// intrinsic BEFORE it looks the name up among the private methods: a private
+// helper of that name called bare is never emitted, the intrinsic is (F-0175).
+// Kept equal to the lowerer by
+// conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+var ltLowererFirst = map[string]bool{
+	// F-0175 lowerer-first: begin
+	"toByteString":            true, // only with one byte-string literal argument
+	"super":                   true,
+	"assert":                  true,
+	"checkPreimage":           true, // only with at least one argument
+	"extractPrevOutputScript": true,
+	"requireOutputP2PKH":      true,
+	"continuationAmount":      true,
+	"currentBlockHeight":      true,
+	"asm":                     true,
+	// F-0175 lowerer-first: end
+}
+
+// ltLowersAsIntrinsic: the lowerer emits the intrinsic for this bare call,
+// not a private helper.
+func ltLowersAsIntrinsic(name string, args []Expression) bool {
+	if !ltLowererFirst[name] {
+		return false
+	}
+	switch name {
+	case "toByteString":
+		if len(args) != 1 {
+			return false
+		}
+		_, lit := args[0].(ByteStringLiteral)
+		return lit
+	case "checkPreimage":
+		return len(args) >= 1
+	}
+	return true
+}
+
+// ltHelperCallName: the private helper a call names, as the ANF lowerer
+// resolves it: `this.h` / member `h`, or a bare `h` (F-0175) unless the
+// lowerer takes that bare call as an intrinsic first; "" for any other callee.
+func ltHelperCallName(c CallExpr) string {
+	switch callee := c.Callee.(type) {
+	case PropertyAccessExpr:
+		return callee.Property
+	case MemberExpr:
+		return callee.Property
+	case Identifier:
+		if !ltLowersAsIntrinsic(callee.Name, c.Args) {
+			return callee.Name
+		}
+	}
+	return ""
 }
 
 // ltSourceBind is one binding of a local: an expression, or (for a tainted
@@ -749,10 +802,10 @@ func collectLocktimeLocals(body []Statement, params map[string]int, hr ltHelperR
 			if ltIsRead(b.expr) {
 				return true
 			}
-			if c, ok := b.expr.(CallExpr); ok {
-				if _, isID := c.Callee.(Identifier); !isID {
-					return ltExprLevel(b.expr, asMap(d), hr) == ltDirect
-				}
+			// A builtin call is never DIRECT (ltExprLevel derives it); a
+			// helper call, bare or `this.`, is DIRECT when its return is.
+			if _, ok := b.expr.(CallExpr); ok {
+				return ltExprLevel(b.expr, asMap(d), hr) == ltDirect
 			}
 			id, ok := b.expr.(Identifier)
 			return ok && d[id.Name]

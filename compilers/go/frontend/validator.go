@@ -2175,9 +2175,10 @@ func (ctx *validationContext) warnLocktimeWithoutSequenceGuard(method MethodNode
 			}
 		})
 		// Follow calls into private helpers so a guard (or locktime read) supplied
-		// by an inlined helper is seen by the public entry point.
+		// by an inlined helper is seen by the public entry point. Bare `h(...)`
+		// calls too (F-0175); only private-method names are followed below.
 		calls := make(map[string]bool)
-		collectMethodCalls(current.Body, calls, false)
+		collectMethodCalls(current.Body, calls, true)
 		for callee := range calls {
 			if visited[callee] {
 				continue

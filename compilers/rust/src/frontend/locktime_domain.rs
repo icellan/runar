@@ -536,18 +536,24 @@ impl<'a> SourceGates<'a> {
                 if is_call_to(e, "assert") && args.first().is_some_and(|a| self.asserted_pin(a)) {
                     return s.or_all(P);
                 }
-                let name = match callee.as_ref() {
-                    Expression::PropertyAccess { property, .. } | Expression::MemberExpr { property, .. } => {
-                        Some(property.as_str())
-                    }
-                    _ => None,
-                };
-                if let Some(helper) = name.and_then(|n| self.privates.get(n).copied()) {
+                // A bare `h(...)` resolves to the private method first, as the
+                // ANF lowerer resolves it (F-0175): it is how the Solidity,
+                // Move, Java, Go, Rust, Python and Zig surfaces spell a helper call.
+                if let Some(helper) = helper_call_name(callee, args).and_then(|n| self.privates.get(n).copied()) {
                     let levels: Vec<u8> = args.iter().map(|a| self.level(a)).collect();
                     let ex = self.helper(helper, &levels);
                     return s.compose_or(ex);
                 }
                 s
+            }
+            // The right operand of && / || runs on some paths only: union the
+            // paths that skip it with the paths through it, as the ternary
+            // case does (F-0175 review B2). Otherwise a pin helper there
+            // pinned every path.
+            Expression::BinaryExpr { op: BinaryOp::And | BinaryOp::Or, left, right, .. } => {
+                let l = self.expr(left, states);
+                let r = self.expr(right, l);
+                l.union(r)
             }
             Expression::BinaryExpr { left, right, .. } => {
                 let s = self.expr(left, states);
@@ -619,23 +625,66 @@ fn expr_level(e: &Expression, names: &HashMap<String, u8>, hr: Option<&SourceRet
         Expression::BinaryExpr { op, left, right, .. } if propagates(op.as_str()) => any(&[left, right]),
         Expression::UnaryExpr { op, operand, .. } if propagates_unary(op.as_str()) => any(&[operand]),
         Expression::TernaryExpr { consequent, alternate, .. } => any(&[consequent, alternate]),
-        // A builtin (identifier callee) derives from its arguments.
-        Expression::CallExpr { callee, args, .. } if matches!(callee.as_ref(), Expression::Identifier { .. }) => {
-            let xs: Vec<&Expression> = args.iter().collect();
-            any(&xs)
-        }
         // A private helper's return carries the locktime taint into the
-        // caller (inlined, `this.height()` IS its returned expression).
+        // caller (inlined, `this.height()` IS its returned expression). A bare
+        // `h(...)` naming a private method is that helper too (F-0175), as the
+        // ANF lowerer resolves it.
         Expression::CallExpr { callee, args, .. } => {
-            let name = match callee.as_ref() {
-                Expression::PropertyAccess { property, .. } | Expression::MemberExpr { property, .. } => property,
-                _ => return NONE,
-            };
-            let Some(hr) = hr else { return NONE };
-            let levels: Vec<u8> = args.iter().map(|a| expr_level(a, names, Some(hr))).collect();
-            hr.ret(name, &levels).unwrap_or(NONE)
+            if let (Some(name), Some(hr)) = (helper_call_name(callee, args), hr) {
+                let levels: Vec<u8> = args.iter().map(|a| expr_level(a, names, Some(hr))).collect();
+                if let Some(lv) = hr.ret(name, &levels) {
+                    return lv;
+                }
+            }
+            // A builtin (identifier callee) derives from its arguments.
+            if matches!(callee.as_ref(), Expression::Identifier { .. }) {
+                let xs: Vec<&Expression> = args.iter().collect();
+                return any(&xs);
+            }
+            NONE
         }
         _ => NONE,
+    }
+}
+
+/// Bare callees anf_lower.rs's lower_call_expr takes as an intrinsic BEFORE it
+/// looks the name up among the private methods: a private helper of that name
+/// called bare is never emitted, the intrinsic is (F-0175). Kept equal to the
+/// lowerer by conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+const LOWERER_FIRST: &[&str] = &[
+    // F-0175 lowerer-first: begin
+    "toByteString", // only with one byte-string literal argument
+    "super",
+    "assert",
+    "checkPreimage", // only with at least one argument
+    "extractPrevOutputScript",
+    "requireOutputP2PKH",
+    "continuationAmount",
+    "currentBlockHeight",
+    "asm",
+    // F-0175 lowerer-first: end
+];
+
+/// True when the lowerer emits the intrinsic for this bare call, not a private helper.
+fn lowers_as_intrinsic(name: &str, args: &[Expression]) -> bool {
+    if !LOWERER_FIRST.contains(&name) {
+        return false;
+    }
+    match name {
+        "toByteString" => args.len() == 1 && matches!(args[0], Expression::ByteStringLiteral { .. }),
+        "checkPreimage" => !args.is_empty(),
+        _ => true,
+    }
+}
+
+/// The private helper a call names, as the ANF lowerer resolves it: `this.h` /
+/// member `h`, or a bare `h` (F-0175) unless the lowerer takes that bare call as
+/// an intrinsic first; None for any other callee.
+fn helper_call_name<'e>(callee: &'e Expression, args: &[Expression]) -> Option<&'e str> {
+    match callee {
+        Expression::PropertyAccess { property, .. } | Expression::MemberExpr { property, .. } => Some(property.as_str()),
+        Expression::Identifier { name, .. } if !lowers_as_intrinsic(name, args) => Some(name.as_str()),
+        _ => None,
     }
 }
 
@@ -690,8 +739,9 @@ fn collect_locktime_locals(
             SourceBind::Expr(e) => {
                 is_read(e)
                     || matches!(e, Expression::Identifier { name, .. } if d.contains(name))
-                    || (matches!(e, Expression::CallExpr { callee, .. } if !matches!(callee.as_ref(), Expression::Identifier { .. }))
-                        && expr_level(e, &as_map(d), hr) == DIRECT)
+                    // A builtin call is never DIRECT (expr_level derives it); a
+                    // helper call, bare or `this.`, is DIRECT when its return is.
+                    || (matches!(e, Expression::CallExpr { .. }) && expr_level(e, &as_map(d), hr) == DIRECT)
             }
         },
     )

@@ -152,6 +152,46 @@ module RunarCompiler
         e.is_a?(CallExpr) && e.callee.is_a?(Identifier) && e.callee.name == name
       end
 
+      # Bare callees anf_lower.rb's _lower_call_expr takes as an intrinsic BEFORE
+      # it looks the name up among the private methods: a private helper of that
+      # name called bare is never emitted, the intrinsic is (F-0175). Kept equal
+      # to the lowerer by
+      # conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+      LOWERER_FIRST = [
+        # F-0175 lowerer-first: begin
+        "toByteString", # only with one byte-string literal argument
+        "super",
+        "assert",
+        "checkPreimage", # only with at least one argument
+        "extractPrevOutputScript",
+        "requireOutputP2PKH",
+        "continuationAmount",
+        "currentBlockHeight",
+        "asm",
+        # F-0175 lowerer-first: end
+      ].freeze
+
+      # True when the lowerer emits the intrinsic for this bare call, not a
+      # private helper.
+      def self.lowers_as_intrinsic?(name, args)
+        return false unless LOWERER_FIRST.include?(name)
+        return args.length == 1 && args[0].is_a?(ByteStringLiteral) if name == "toByteString"
+        return args.length >= 1 if name == "checkPreimage"
+
+        true
+      end
+
+      # The private helper a call names, as the ANF lowerer resolves it: this.h /
+      # member h, or a bare h (F-0175) unless the lowerer takes that bare call as
+      # an intrinsic first; nil for any other callee.
+      def self.helper_call_name(e)
+        callee = e.callee
+        return callee.property if callee.is_a?(PropertyAccessExpr) || callee.is_a?(MemberExpr)
+        return callee.name if callee.is_a?(Identifier) && !lowers_as_intrinsic?(callee.name, e.args || [])
+
+        nil
+      end
+
       # currentBlockHeight() pins itself (anf_lower.rb); mirrors locktime-domain.ts.
       def self.read?(e)
         call_to?(e, "extractLocktime")
@@ -254,21 +294,20 @@ module RunarCompiler
         when UnaryExpr then PROPAGATE_UNARY.include?(e.op) ? any.call(e.operand) : NONE
         when TernaryExpr then any.call(e.consequent, e.alternate)
         when CallExpr
-          # A builtin (identifier callee) derives from its arguments.
-          next_level = nil
-          if e.callee.is_a?(Identifier)
-            next_level = any.call(*(e.args || []))
+          # A private helper's return carries the locktime taint into the
+          # caller (inlined, this.height() IS its returned expression). A bare
+          # h(...) naming a private method is that helper too (F-0175), as the
+          # ANF lowerer resolves it.
+          name = helper_call_name(e)
+          lv = (helper_return.call(name, (e.args || []).map { |a| expr_level(a, names, helper_return) }) if name && helper_return)
+          if !lv.nil?
+            lv
+          elsif e.callee.is_a?(Identifier)
+            # A builtin (identifier callee) derives from its arguments.
+            any.call(*(e.args || []))
           else
-            # A private helper's return carries the locktime taint into the
-            # caller (inlined, this.height() IS its returned expression).
-            callee = e.callee
-            name = callee.is_a?(PropertyAccessExpr) || callee.is_a?(MemberExpr) ? callee.property : nil
-            if name && helper_return
-              lv = helper_return.call(name, (e.args || []).map { |a| expr_level(a, names, helper_return) })
-              next_level = lv
-            end
+            NONE
           end
-          next_level || NONE
         else NONE
         end
       end
@@ -318,7 +357,9 @@ module RunarCompiler
         end
         direct = lambda do |b, d|
           next b == DIRECT if b.is_a?(Integer)
-          if b.is_a?(CallExpr) && !b.callee.is_a?(Identifier)
+          # A builtin call is never DIRECT (expr_level derives it); a helper
+          # call, bare or this., is DIRECT when its return is.
+          if b.is_a?(CallExpr) && !read?(b)
             next expr_level(b, d.to_h { |n| [n, DIRECT] }, helper_return) == DIRECT
           end
 
@@ -439,13 +480,23 @@ module RunarCompiler
             args.each { |a| s = expr(a, s) }
             return LocktimeDomain.or_all(s, P) if LocktimeDomain.call_to?(e, "assert") && args[0] && asserted_pin?(args[0])
 
-            callee = e.callee
-            name = callee.is_a?(PropertyAccessExpr) || callee.is_a?(MemberExpr) ? callee.property : nil
+            # A bare h(...) resolves to the private method first, as the ANF
+            # lowerer resolves it (F-0175): it is how the Solidity, Move, Java,
+            # Go, Rust, Python and Zig surfaces spell a helper call.
+            name = LocktimeDomain.helper_call_name(e)
             h = name && @privates[name]
             h ? LocktimeDomain.compose(s, helper(h, args.map { |a| level(a) })) : s
           when BinaryExpr
-            s = expr(e.right, expr(e.left, states))
-            compare(e) == :gate ? LocktimeDomain.or_all(s, G) : s
+            # The right operand of && / || runs on some paths only: union the
+            # paths that skip it with the paths through it, as the ternary case
+            # does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+            if e.op == "&&" || e.op == "||"
+              left = expr(e.left, states)
+              left | expr(e.right, left)
+            else
+              s = expr(e.right, expr(e.left, states))
+              compare(e) == :gate ? LocktimeDomain.or_all(s, G) : s
+            end
           when UnaryExpr, IncrementExpr, DecrementExpr then expr(e.operand, states)
           when TernaryExpr
             c = expr(e.condition, states)

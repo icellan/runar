@@ -30,6 +30,7 @@ import runar.compiler.ir.ast.ArrayLiteralExpr;
 import runar.compiler.ir.ast.AssignmentStatement;
 import runar.compiler.ir.ast.BigIntLiteral;
 import runar.compiler.ir.ast.BinaryExpr;
+import runar.compiler.ir.ast.ByteStringLiteral;
 import runar.compiler.ir.ast.CallExpr;
 import runar.compiler.ir.ast.ContractNode;
 import runar.compiler.ir.ast.DecrementExpr;
@@ -354,22 +355,67 @@ public final class LocktimeDomain {
             return exprLevel(t.consequent(), names, hr) != NONE || exprLevel(t.alternate(), names, hr) != NONE ? DERIVED : NONE;
         }
         if (e instanceof CallExpr c) {
+            // A private helper's return carries the locktime taint into the
+            // caller (inlined, this.height() IS its returned expression). A
+            // bare h(...) naming a private method is that helper too (F-0175),
+            // as the ANF lowerer resolves it.
+            String name = helperCallName(c);
+            if (name != null && hr != null) {
+                int[] levels = new int[c.args().size()];
+                for (int i = 0; i < levels.length; i++) levels[i] = exprLevel(c.args().get(i), names, hr);
+                Integer lv = hr.level(name, levels);
+                if (lv != null) return lv;
+            }
             // A builtin (identifier callee) derives from its arguments.
             if (c.callee() instanceof Identifier) {
                 for (Expression a : c.args()) if (exprLevel(a, names, hr) != NONE) return DERIVED;
-                return NONE;
             }
-            // A private helper's return carries the locktime taint into the
-            // caller (inlined, this.height() IS its returned expression).
-            String name = c.callee() instanceof PropertyAccessExpr pa ? pa.property()
-                : c.callee() instanceof MemberExpr me ? me.property() : null;
-            if (name == null || hr == null) return NONE;
-            int[] levels = new int[c.args().size()];
-            for (int i = 0; i < levels.length; i++) levels[i] = exprLevel(c.args().get(i), names, hr);
-            Integer lv = hr.level(name, levels);
-            return lv == null ? NONE : lv;
+            return NONE;
         }
         return NONE;
+    }
+
+    /**
+     * Bare callees AnfLower.lowerCallExpr takes as an intrinsic BEFORE it looks
+     * the name up among the private methods: a private helper of that name
+     * called bare is never emitted, the intrinsic is (F-0175). Kept equal to
+     * the lowerer by
+     * conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+     */
+    private static final Set<String> LOWERER_FIRST = Set.of(
+        // F-0175 lowerer-first: begin
+        "toByteString", // only with one byte-string literal argument
+        "asm",
+        "super",
+        "assert",
+        "assertThat",
+        "checkPreimage", // only with at least one argument
+        "extractPrevOutputScript",
+        "requireOutputP2PKH",
+        "continuationAmount",
+        "currentBlockHeight"
+        // F-0175 lowerer-first: end
+    );
+
+    /** True when the lowerer emits the intrinsic for this bare call, not a private helper. */
+    private static boolean lowersAsIntrinsic(String name, List<Expression> args) {
+        if (!LOWERER_FIRST.contains(name)) return false;
+        if ("toByteString".equals(name)) return args.size() == 1 && args.get(0) instanceof ByteStringLiteral;
+        if ("checkPreimage".equals(name)) return !args.isEmpty();
+        return true;
+    }
+
+    /**
+     * The private helper a call names, as the ANF lowerer resolves it:
+     * {@code this.h} / member {@code h}, or a bare {@code h} (F-0175) unless the
+     * lowerer takes that bare call as an intrinsic first; null for any other callee.
+     */
+    private static String helperCallName(CallExpr c) {
+        Expression callee = c.callee();
+        if (callee instanceof PropertyAccessExpr pa) return pa.property();
+        if (callee instanceof MemberExpr me) return me.property();
+        if (callee instanceof Identifier id && !lowersAsIntrinsic(id.name(), c.args())) return id.name();
+        return null;
     }
 
     /** Every return expression of a method body (if arms and loop bodies included). */
@@ -436,7 +482,9 @@ public final class LocktimeDomain {
             (b, d) -> {
                 if (b instanceof Integer lv) return lv == DIRECT;
                 Expression e = (Expression) b;
-                if (e instanceof CallExpr c && !(c.callee() instanceof Identifier)) {
+                // A builtin call is never DIRECT (exprLevel derives it); a helper
+                // call, bare or this., is DIRECT when its return is.
+                if (e instanceof CallExpr && !isLocktimeRead(e)) {
                     Map<String, Integer> asMap = new HashMap<>();
                     for (String n : d) asMap.put(n, DIRECT);
                     return exprLevel(e, asMap, hr) == DIRECT;
@@ -578,8 +626,10 @@ public final class LocktimeDomain {
                         && !call.args().isEmpty() && assertedPin(call.args().get(0))) {
                     return orAll(s, P);
                 }
-                String name = call.callee() instanceof PropertyAccessExpr pa ? pa.property()
-                    : call.callee() instanceof MemberExpr me ? me.property() : null;
+                // A bare h(...) resolves to the private method first, as the ANF
+                // lowerer resolves it (F-0175): it is how the Solidity, Move, Java,
+                // Go, Rust, Python and Zig surfaces spell a helper call.
+                String name = helperCallName(call);
                 MethodNode helper = name != null ? privates.get(name) : null;
                 if (helper == null) return s;
                 int[] levels = new int[call.args().size()];
@@ -587,6 +637,14 @@ public final class LocktimeDomain {
                 return compose(s, helper(helper, levels));
             }
             if (e instanceof BinaryExpr b) {
+                // The right operand of && / || runs on some paths only: union the
+                // paths that skip it with the paths through it, as the ternary
+                // case does (F-0175 review B2). Otherwise a pin helper there
+                // pinned every path.
+                if (b.op() == Expression.BinaryOp.AND || b.op() == Expression.BinaryOp.OR) {
+                    int l = expr(b.left(), states);
+                    return l | expr(b.right(), l);
+                }
                 int s = expr(b.right(), expr(b.left(), states));
                 return compare(e) == Cls.GATE ? orAll(s, G) : s;
             }

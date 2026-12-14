@@ -350,6 +350,35 @@ fn propagates(op: types.BinOperator) bool {
     return false;
 }
 
+/// Bare callees anf_lower.zig's lowerCallExpr takes as an intrinsic BEFORE it
+/// looks the name up among the contract's methods: a private helper of that
+/// name called bare is never emitted, the intrinsic is (F-0175). Kept equal to
+/// the lowerer by conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+const lowerer_first = [_][]const u8{
+    // F-0175 lowerer-first: begin
+    "toByteString", // only with one byte-string literal argument
+    "super",
+    "asm",
+    "assert",
+    "checkPreimage", // only with at least one argument
+    "extractPrevOutputScript",
+    "requireOutputP2PKH",
+    "continuationAmount",
+    "currentBlockHeight",
+    // F-0175 lowerer-first: end
+};
+
+/// True when the lowerer emits the intrinsic for this bare call, not a private helper.
+fn lowersAsIntrinsic(name: []const u8, args: []const Expression) bool {
+    for (lowerer_first) |n| {
+        if (!std.mem.eql(u8, n, name)) continue;
+        if (std.mem.eql(u8, name, "toByteString")) return args.len == 1 and args[0] == .literal_bytes;
+        if (std.mem.eql(u8, name, "checkPreimage")) return args.len >= 1;
+        return true;
+    }
+    return false;
+}
+
 /// Taint level of a source expression, given the taint of the names in scope.
 /// `g` (when given) resolves a private helper's return level.
 fn exprLevel(e: Expression, names: *const Levels, g: ?*SourceGates) u2 {
@@ -359,8 +388,18 @@ fn exprLevel(e: Expression, names: *const Levels, g: ?*SourceGates) u2 {
         .binary_op => |b| return if (propagates(b.op) and (exprLevel(b.left, names, g) != NONE or exprLevel(b.right, names, g) != NONE)) DERIVED else NONE,
         .unary_op => |u| return if ((u.op == .negate or u.op == .bitnot) and exprLevel(u.operand, names, g) != NONE) DERIVED else NONE,
         .ternary => |t| return if (exprLevel(t.then_expr, names, g) != NONE or exprLevel(t.else_expr, names, g) != NONE) DERIVED else NONE,
-        // A builtin (bare callee) derives from its arguments.
         .call => |c| {
+            // A bare `h(...)` naming a private method is that helper (F-0175),
+            // as the ANF lowerer resolves it: its return carries the taint
+            // exactly as `this.h(...)`'s does (below).
+            if (g) |gg| {
+                if (if (lowersAsIntrinsic(c.callee, c.args)) null else gg.lookupPrivate(c.callee)) |h| {
+                    const levels = gg.a.alloc(u2, c.args.len) catch @panic("out of memory");
+                    for (c.args, 0..) |x, i| levels[i] = exprLevel(x, names, g);
+                    return gg.helperReturn(h, levels) catch @panic("out of memory");
+                }
+            }
+            // A builtin (bare callee) derives from its arguments.
             for (c.args) |x| if (exprLevel(x, names, g) != NONE) return DERIVED;
             return NONE;
         },
@@ -419,7 +458,9 @@ const SourceTaintCtx = struct {
         return switch (b) {
             .level => |lv| lv == DIRECT,
             .expr => |e| isLocktimeRead(e) or (e == .identifier and d.contains(e.identifier)) or
-                (e == .method_call and exprLevel(e, d, c.g) == DIRECT),
+                // A builtin call is never DIRECT (exprLevel derives it); a
+                // helper call, bare or `this.`, is DIRECT when its return is.
+                ((e == .method_call or e == .call) and exprLevel(e, d, c.g) == DIRECT),
         };
     }
 };
@@ -556,7 +597,16 @@ const SourceGates = struct {
                 var s = states;
                 for (c.args) |x| s = try g.expr(x, s);
                 if (std.mem.eql(u8, c.callee, "assert") and c.args.len > 0 and g.assertedPin(c.args[0])) return orAll(s, P);
-                return s;
+                // A bare `h(...)` resolves to the private method first, as the
+                // ANF lowerer resolves it (F-0175): it is how the Solidity,
+                // Move, Java, Go, Rust, Python and Zig surfaces spell a helper call.
+                // Not when the lowerer takes that bare call as an intrinsic
+                // first: then the helper is never emitted.
+                if (lowersAsIntrinsic(c.callee, c.args)) return s;
+                const h = g.lookupPrivate(c.callee) orelse return s;
+                var levels = try g.a.alloc(u2, c.args.len);
+                for (c.args, 0..) |x, i| levels[i] = g.level(x);
+                return compose(s, try g.helper(h, levels));
             },
             .method_call => |mc| {
                 var s = states;
@@ -567,6 +617,14 @@ const SourceGates = struct {
                 return compose(s, try g.helper(h, levels));
             },
             .binary_op => |b| {
+                // The right operand of && / || runs on some paths only: union
+                // the paths that skip it with the paths through it, as the
+                // ternary case does (F-0175 review B2). Otherwise a pin helper
+                // there pinned every path.
+                if (b.op == .and_op or b.op == .or_op) {
+                    const l = try g.expr(b.left, states);
+                    return l | (try g.expr(b.right, l));
+                }
                 const s = try g.expr(b.right, try g.expr(b.left, states));
                 return if (g.compare(e) == .gate) orAll(s, G) else s;
             },

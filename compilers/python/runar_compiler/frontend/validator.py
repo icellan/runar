@@ -2002,8 +2002,10 @@ def _warn_locktime_without_sequence_guard(method, contract, warnings: list[Diagn
         _walk_expressions_in_body(current.body, visitor)
         # Follow calls into private helpers so a guard (or locktime read)
         # supplied by an inlined helper is seen by the public entry point.
+        # Bare ``h(...)`` calls too (F-0175); only private-method names are
+        # followed below.
         calls: set[str] = set()
-        _collect_method_calls(current.body, calls)
+        _collect_method_calls(current.body, calls, bare=True)
         for callee in calls:
             if callee not in visited and callee in private_methods:
                 visited.add(callee)

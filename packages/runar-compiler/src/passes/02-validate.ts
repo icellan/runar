@@ -2792,9 +2792,10 @@ function warnLocktimeWithoutSequenceGuard(method: MethodNode, ctx: ValidationCon
       }
     });
     // Follow calls into private helpers so a guard (or locktime read) supplied
-    // by an inlined helper is seen by the public entry point.
+    // by an inlined helper is seen by the public entry point. Bare `h(...)`
+    // calls too (F-0175); only private-method names are followed below.
     const calls = new Set<string>();
-    collectMethodCalls(current.body, calls);
+    collectMethodCalls(current.body, calls, true);
     for (const callee of calls) {
       if (!visited.has(callee) && privateMethods.has(callee)) {
         visited.add(callee);

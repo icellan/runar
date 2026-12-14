@@ -2870,8 +2870,10 @@ public final class Validate {
             });
             // Follow calls into private helpers so a guard (or locktime read)
             // supplied by an inlined helper is seen by the public entry point.
+            // Bare h(...) calls too (F-0175); only private-method names are
+            // followed below.
             Set<String> calls = new HashSet<>();
-            collectMethodCalls(current.body(), calls);
+            collectMethodCalls(current.body(), calls, true);
             for (String callee : calls) {
                 if (!visited.contains(callee) && privateMethods.containsKey(callee)) {
                     visited.add(callee);

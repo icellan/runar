@@ -31,6 +31,7 @@ from runar_compiler.frontend.ast_nodes import (
     AssignmentStmt,
     BigIntLiteral,
     BinaryExpr,
+    ByteStringLiteral,
     CallExpr,
     DecrementExpr,
     ExpressionStmt,
@@ -297,18 +298,63 @@ def _expr_level(e, names: dict[str, int], helper_return=None) -> int:
     if isinstance(e, TernaryExpr):
         return any_(e.consequent, e.alternate)
     if isinstance(e, CallExpr):
+        # A private helper's return carries the locktime taint into the caller
+        # (inlined, ``this.height()`` IS its returned expression). A bare
+        # ``h(...)`` naming a private method is that helper too (F-0175), as
+        # the ANF lowerer resolves it.
+        name = _helper_call_name(e)
+        if name is not None and helper_return is not None:
+            lv = helper_return(name, [_expr_level(a, names, helper_return) for a in e.args])
+            if lv is not None:
+                return lv
         # A builtin (identifier callee) derives from its arguments.
         if isinstance(e.callee, Identifier):
             return any_(*e.args)
-        # A private helper's return carries the locktime taint into the caller
-        # (inlined, ``this.height()`` IS its returned expression).
-        callee = e.callee
-        name = callee.property if isinstance(callee, (PropertyAccessExpr, MemberExpr)) else None
-        if name is None or helper_return is None:
-            return NONE
-        lv = helper_return(name, [_expr_level(a, names, helper_return) for a in e.args])
-        return NONE if lv is None else lv
+        return NONE
     return NONE
+
+
+# Bare callees anf_lower.py's _lower_call_expr takes as an intrinsic BEFORE it
+# looks the name up among the private methods: a private helper of that name
+# called bare is never emitted, the intrinsic is (F-0175). Kept equal to the
+# lowerer by conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+_LOWERER_FIRST = frozenset({
+    # F-0175 lowerer-first: begin
+    "toByteString",  # only with one byte-string literal argument
+    "super",
+    "assert",
+    "checkPreimage",  # only with at least one argument
+    "extractPrevOutputScript",
+    "requireOutputP2PKH",
+    "continuationAmount",
+    "currentBlockHeight",
+    "asm",
+    # F-0175 lowerer-first: end
+})
+
+
+def _lowers_as_intrinsic(name: str, args) -> bool:
+    """True when the lowerer emits the intrinsic for this bare call, not a
+    private helper."""
+    if name not in _LOWERER_FIRST:
+        return False
+    if name == "toByteString":
+        return len(args) == 1 and isinstance(args[0], ByteStringLiteral)
+    if name == "checkPreimage":
+        return len(args) >= 1
+    return True
+
+
+def _helper_call_name(e: CallExpr) -> str | None:
+    """The private helper a call names, as the ANF lowerer resolves it:
+    ``this.h`` / member ``h``, or a bare ``h`` (F-0175) unless the lowerer takes
+    that bare call as an intrinsic first; None for any other callee."""
+    callee = e.callee
+    if isinstance(callee, (PropertyAccessExpr, MemberExpr)):
+        return callee.property
+    if isinstance(callee, Identifier) and not _lowers_as_intrinsic(callee.name, e.args or []):
+        return callee.name
+    return None
 
 
 def _return_expressions(body) -> list:
@@ -360,7 +406,9 @@ def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -
     def direct(b, d) -> bool:
         if isinstance(b, int):
             return b == DIRECT
-        if isinstance(b, CallExpr) and not isinstance(b.callee, Identifier):
+        # A builtin call is never DIRECT (_expr_level derives it); a helper
+        # call, bare or ``this.``, is DIRECT when its return is.
+        if isinstance(b, CallExpr) and not _is_read(b):
             return _expr_level(b, {n: DIRECT for n in d}, helper_return) == DIRECT
         return _is_read(b) or (isinstance(b, Identifier) and b.name in d)
 
@@ -474,13 +522,21 @@ class _SourceGates:
                 s = self._expr(a, s)
             if _is_call_to(e, "assert") and e.args and self._asserted_pin(e.args[0]):
                 return or_all(s, P)
-            callee = e.callee
-            name = callee.property if isinstance(callee, (PropertyAccessExpr, MemberExpr)) else None
+            # A bare ``h(...)`` resolves to the private method first, as the ANF
+            # lowerer resolves it (F-0175): it is how the Solidity, Move, Java,
+            # Go, Rust, Python and Zig surfaces spell a helper call.
+            name = _helper_call_name(e)
             helper = self.privates.get(name) if name is not None else None
             if helper is not None:
                 return compose(s, self._helper(helper, [self._level(a) for a in e.args]))
             return s
         if isinstance(e, BinaryExpr):
+            # The right operand of && / || runs on some paths only: union the
+            # paths that skip it with the paths through it, as the ternary case
+            # does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+            if e.op in ("&&", "||"):
+                left = self._expr(e.left, states)
+                return left | self._expr(e.right, left)
             s = self._expr(e.right, self._expr(e.left, states))
             return or_all(s, G) if self._compare(e) == "gate" else s
         if isinstance(e, (UnaryExpr, IncrementExpr, DecrementExpr)):

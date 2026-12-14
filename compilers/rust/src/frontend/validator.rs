@@ -2602,8 +2602,10 @@ fn warn_locktime_without_sequence_guard(
         // Follow calls into private helpers so a guard (or locktime read)
         // supplied by an inlined helper is seen by the public entry point.
         // Reuses the shared `collect_method_calls` recursion-detection helper.
+        // Bare `h(...)` calls too (F-0175); only private-method names are
+        // followed below.
         let mut calls = HashSet::new();
-        collect_method_calls(&current.body, &mut calls, false);
+        collect_method_calls(&current.body, &mut calls, true);
         for callee in calls {
             if !visited.contains(&callee) {
                 if let Some(m) = private_methods.get(callee.as_str()) {
