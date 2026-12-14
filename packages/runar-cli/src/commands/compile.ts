@@ -4,7 +4,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 
 interface CompileOptions {
@@ -93,6 +93,31 @@ function writeSourceMapFile(emitPath: string, sm: unknown): string {
 }
 
 /**
+ * F-0181: choose the compiler module from the location of this CLI module,
+ * never from `process.cwd()`. The CLI used to import
+ * `<cwd>/packages/runar-compiler/src/index.ts` whenever it existed, so any
+ * directory the CLI ran in could substitute the compiler (and an
+ * anyone-can-spend artifact came out with exit 0).
+ *
+ * - CLI running as TypeScript source (`src/commands/compile.ts` under tsx or
+ *   vitest, i.e. inside the monorepo): import the sibling
+ *   `packages/runar-compiler/src/index.ts`, so dev runs, the conformance
+ *   runner and the negatives tier harness see the latest compiler source
+ *   rather than a possibly stale `dist/`.
+ * - Otherwise (the built/published CLI): the installed `runar-compiler`
+ *   package.
+ */
+export function compilerEntryFor(moduleUrl: string): string {
+  if (moduleUrl.startsWith('file:') && moduleUrl.endsWith('.ts')) {
+    const sourceEntry = new URL('../../../runar-compiler/src/index.ts', moduleUrl);
+    if (fs.existsSync(fileURLToPath(sourceEntry))) {
+      return sourceEntry.href;
+    }
+  }
+  return 'runar-compiler';
+}
+
+/**
  * Compile one or more Rúnar contract source files into artifact JSON.
  *
  * For each input file:
@@ -143,39 +168,30 @@ export async function compileCommand(
   let compile: CompileFn | null = null;
   let compileFromANF: CompileFromANFFn | null = null;
   let loadANFFromJSON: LoadANFFn | null = null;
+  // F-0181: the compiler is chosen from this module's own location, never from
+  // the working directory (see compilerEntryFor). A failed import is reported
+  // with its cause and stops the command: nothing is compiled or written.
+  const compilerEntry = compilerEntryFor(import.meta.url);
+  let compiler: Record<string, unknown>;
   try {
-    // In monorepo/dev mode, prefer the source entry so conformance and CLI
-    // runs always reflect the latest compiler implementation.
-    const sourceEntry = path.resolve(process.cwd(), 'packages/runar-compiler/src/index.ts');
-    if (fs.existsSync(sourceEntry)) {
-      const compiler = (await import(pathToFileURL(sourceEntry).href)) as Record<string, unknown>;
-      if (typeof compiler.compile === 'function') {
-        compile = compiler.compile as CompileFn;
-      }
-      if (typeof compiler.compileFromANF === 'function') {
-        compileFromANF = compiler.compileFromANF as CompileFromANFFn;
-      }
-      if (typeof compiler.loadANFFromJSON === 'function') {
-        loadANFFromJSON = compiler.loadANFFromJSON as LoadANFFn;
-      }
-    }
-
-    // Fallback for packaged/non-monorepo usage.
-    if (!compile) {
-      const moduleName = 'runar-compiler';
-      const compiler = (await import(moduleName)) as Record<string, unknown>;
-      if (typeof compiler.compile === 'function') {
-        compile = compiler.compile as CompileFn;
-      }
-      if (!compileFromANF && typeof compiler.compileFromANF === 'function') {
-        compileFromANF = compiler.compileFromANF as CompileFromANFFn;
-      }
-      if (!loadANFFromJSON && typeof compiler.loadANFFromJSON === 'function') {
-        loadANFFromJSON = compiler.loadANFFromJSON as LoadANFFn;
-      }
-    }
-  } catch {
-    // Compiler not available — will fall back to error message below
+    compiler = (await import(compilerEntry)) as Record<string, unknown>;
+  } catch (err) {
+    const cause = (err as { cause?: unknown })?.cause;
+    console.error(
+      `  Error: could not load the Rúnar compiler (${compilerEntry}): ${(err as Error)?.message ?? String(err)}` +
+        (cause instanceof Error ? ` (cause: ${cause.message})` : ''),
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if (typeof compiler.compile === 'function') {
+    compile = compiler.compile as CompileFn;
+  }
+  if (typeof compiler.compileFromANF === 'function') {
+    compileFromANF = compiler.compileFromANF as CompileFromANFFn;
+  }
+  if (typeof compiler.loadANFFromJSON === 'function') {
+    loadANFFromJSON = compiler.loadANFFromJSON as LoadANFFn;
   }
 
   // --from-ir mode: compile a single ANF IR JSON file straight to a
