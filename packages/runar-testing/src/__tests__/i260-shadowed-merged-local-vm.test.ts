@@ -452,3 +452,52 @@ class H extends SmartContract {
     });
   }
 });
+
+/**
+ * #284 / N-264: a chain of helpers that each reuse the caller's names `x` and
+ * `r`, with a value that differs at every level (N-264's own chain passes `x`
+ * through unchanged, so a read of the wrong slot is invisible there). The
+ * caller's `r` survives the call and is combined with the result; the callee
+ * leaves a dead `r` behind. Unspendable on main from depth 2.
+ */
+describe('#284: a value-distinct helper chain reusing the caller\'s names', () => {
+  function chain(d: number, k: number): string {
+    const body = (i: number) => `    let r: bigint = x * 2n + ${i}n; r = r + 1n;\n`
+      + Array.from({ length: k }, (_, j) => `    if (x > ${j}n) {\n`).join('')
+      + `    r = this.m${i + 1}(x + 1n) + r + x;\n` + '    }\n'.repeat(k) + '    return r - x;\n';
+    const ms = Array.from({ length: d }, (_, i) => `  private m${i}(x: bigint): bigint {\n${body(i)}  }\n`).join('');
+    return `import { SmartContract, assert } from 'runar-lang';
+class P extends SmartContract {
+  readonly t: bigint;
+  constructor(t: bigint) { super(t); this.t = t; }
+${ms}  private m${d}(x: bigint): bigint { return x * 3n; }
+  public verify(a: bigint, e: bigint) { assert(this.m0(a) === e); }
+}
+`;
+  }
+  function evaluate(d: number, k: number, a: bigint): bigint {
+    const rec = (i: number, x: bigint): bigint => {
+      if (i === d) return x * 3n;
+      let r = x * 2n + BigInt(i); r = r + 1n;
+      let taken = true;
+      for (let j = 0; j < k; j++) if (!(x > BigInt(j))) taken = false;
+      if (taken) r = rec(i + 1, x + 1n) + r + x;
+      return r - x;
+    };
+    return rec(0, a);
+  }
+  for (const [d, k] of [[2, 1], [3, 1], [4, 2]] as const) {
+    it(`d=${d} k=${k}: the compiled script agrees with the source`, () => {
+      const source = chain(d, k);
+      for (const disableConstantFolding of [true, false]) {
+        const sc = ScriptExecutionContract.fromSource(source, { t: 1n }, 'P.runar.ts', { disableConstantFolding });
+        for (const a of [-3n, 0n, 1n, 2n, 7n]) {
+          const e = evaluate(d, k, a);
+          const tag = `d=${d} k=${k} a=${a} fold=${!disableConstantFolding}`;
+          expect(sc.execute('verify', [a, e]).success, `${tag} correct`).toBe(true);
+          expect(sc.execute('verify', [a, e + 1n]).success, `${tag} wrong`).toBe(false);
+        }
+      }
+    });
+  }
+});
