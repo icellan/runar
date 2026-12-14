@@ -1172,6 +1172,41 @@ module RunarCompiler
         param?(name) ? param_slot(name) : name
       end
 
+      # F-0170: whether reading +name+ lowers to the bare binding name a
+      # ++/-- of it rebinds.
+      # @return [Boolean]
+      def _bare_local_read?(name)
+        renamed = @scope_renames[name]
+        if !renamed.nil?
+          local = renamed
+        elsif !get_param_alias(name).nil? || param?(name)
+          return false
+        else
+          local = local_name(name)
+        end
+        local?(local) && get_local_alias(local).empty? && local == local_target(name)
+      end
+
+      # F-0170: a bare read of a local is the local's own binding NAME, and it
+      # is consumed only when its parent operation is emitted, after every
+      # later sibling has been lowered. A later sibling that ++/--es the same
+      # local rebinds that name first, so the earlier read would see the new
+      # value (`x + x++`, `x += x++`, `x === x++`, `max(x, x++)`, `x + ++x`).
+      # Such an expression is refused, the same in every tier. A read AFTER the
+      # update in evaluation order (`x++ + x`) is correct and is not affected;
+      # neither is a read through a fresh temp (a parameter, a property, an
+      # if-merged alias).
+      def _refuse_read_before_increment(operands)
+        (0...(operands.length - 1)).each do |i|
+          e = operands[i]
+          next unless e.is_a?(Identifier) && _bare_local_read?(e.name)
+
+          operands[(i + 1)..].each do |later|
+            raise Frontend._read_before_increment_diagnostic(e.name) if Frontend._expression_reassigns(later, e.name)
+          end
+        end
+      end
+
       # N-360: whether +name+ is the load_param slot of one of this method's
       # parameters.
       # @return [Boolean]
@@ -1337,7 +1372,16 @@ module RunarCompiler
         when ForStmt
           _lower_for_statement(stmt, reads_after)
         when ExpressionStmt
-          lower_expr_to_ref(stmt.expr)
+          # F-0170: a statement `x++;` has no value, so it never needs the
+          # old-value copy a postfix expression makes.
+          case stmt.expr
+          when IncrementExpr
+            _lower_increment_expr(stmt.expr, true)
+          when DecrementExpr
+            _lower_decrement_expr(stmt.expr, true)
+          else
+            lower_expr_to_ref(stmt.expr)
+          end
         when ReturnStmt
           if stmt.value
             ref = lower_expr_to_ref(stmt.value)
@@ -1430,6 +1474,7 @@ module RunarCompiler
                                        ))
           end
 
+          _refuse_read_before_increment([expr.left, expr.right])
           left_ref = lower_expr_to_ref(expr.left)
           right_ref = lower_expr_to_ref(expr.right)
 
@@ -1465,6 +1510,7 @@ module RunarCompiler
         when TernaryExpr
           _lower_ternary_expr(expr)
         when IndexAccessExpr
+          _refuse_read_before_increment([expr.object, expr.index])
           obj_ref = lower_expr_to_ref(expr.object)
           index_ref = lower_expr_to_ref(expr.index)
           emit(Frontend._make_call("__array_access", [obj_ref, index_ref]))
@@ -1473,6 +1519,7 @@ module RunarCompiler
         when DecrementExpr
           _lower_decrement_expr(expr)
         when ArrayLiteralExpr
+          _refuse_read_before_increment(expr.elements)
           element_refs = expr.elements.map { |elem| lower_expr_to_ref(elem) }
           emit(IR::ANFValue.new(kind: "array_literal").tap { |v| v.elements = element_refs })
         else
@@ -1883,6 +1930,8 @@ module RunarCompiler
       # @return [String]
       def _lower_call_expr(e)
         callee = e.callee
+        _refuse_read_before_increment(e.args)
+        _refuse_read_before_increment(_flatten_add_output_args(e.args))
 
         # `toByteString('<hex>')` IS the ByteStringLiteral production -- see
         # spec/grammar.md section 11:
@@ -2388,8 +2437,16 @@ module RunarCompiler
 
       # @param e [IncrementExpr]
       # @return [String]
-      def _lower_increment_expr(e)
+      def _lower_increment_expr(e, value_discarded = false)
         operand_ref = lower_expr_to_ref(e.operand)
+        # F-0170: for a local, the operand's ref is the local's own name, which
+        # the rebind below makes mean the NEW value. A postfix whose value is
+        # used copies the old value to a fresh temp first and yields that temp.
+        old_ref = operand_ref
+        if !e.prefix && !value_discarded && e.operand.is_a?(Identifier) &&
+           operand_ref == local_target(e.operand.name)
+          old_ref = emit(Frontend._make_load_const_string("@ref:#{operand_ref}"))
+        end
         one_ref = emit(Frontend._make_load_const_int(1))
         result = emit(IR::ANFValue.new(kind: "bin_op").tap do |v|
           v.op = "+"
@@ -2405,13 +2462,21 @@ module RunarCompiler
           emit(Frontend._make_update_prop(e.operand.property, result))
         end
 
-        e.prefix ? result : operand_ref
+        e.prefix ? result : old_ref
       end
 
       # @param e [DecrementExpr]
       # @return [String]
-      def _lower_decrement_expr(e)
+      def _lower_decrement_expr(e, value_discarded = false)
         operand_ref = lower_expr_to_ref(e.operand)
+        # F-0170: for a local, the operand's ref is the local's own name, which
+        # the rebind below makes mean the NEW value. A postfix whose value is
+        # used copies the old value to a fresh temp first and yields that temp.
+        old_ref = operand_ref
+        if !e.prefix && !value_discarded && e.operand.is_a?(Identifier) &&
+           operand_ref == local_target(e.operand.name)
+          old_ref = emit(Frontend._make_load_const_string("@ref:#{operand_ref}"))
+        end
         one_ref = emit(Frontend._make_load_const_int(1))
         result = emit(IR::ANFValue.new(kind: "bin_op").tap do |v|
           v.op = "-"
@@ -2427,7 +2492,7 @@ module RunarCompiler
           emit(Frontend._make_update_prop(e.operand.property, result))
         end
 
-        e.prefix ? result : operand_ref
+        e.prefix ? result : old_ref
       end
     end # class LoweringContext
 
@@ -2647,6 +2712,14 @@ module RunarCompiler
       else
         false
       end
+    end
+
+    # F-0170: the one diagnostic every tier emits for a local read before a
+    # later ++/-- of it in the same expression.
+    def self._read_before_increment_diagnostic(name)
+      "Local variable '#{name}' is read and then changed by ++/-- later in the same expression; " \
+        "the read would see the changed value, which is not source order. " \
+        "Copy it into a separate local in an earlier statement first"
     end
 
     def self._expression_reassigns(expr, name)

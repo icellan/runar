@@ -1355,6 +1355,48 @@ function localTarget(name: string, ctx: LoweringContext): string {
 }
 
 /**
+ * F-0170: a bare read of a local is the local's own binding NAME, and it is
+ * consumed only when its parent operation is emitted, after every later
+ * sibling has been lowered. A later sibling that `++`/`--`es the same local
+ * rebinds that name first, so the earlier read would see the new value
+ * (`x + x++`, `x += x++`, `x === x++`, `max(x, x++)`, `x + ++x`). Such an
+ * expression is refused, the same in every tier. A read AFTER the update in
+ * evaluation order (`x++ + x`) is correct and is not affected; neither is a
+ * read through a fresh temp (a parameter, a property, an if-merged alias).
+ */
+const READ_BEFORE_INCREMENT_DIAGNOSTIC = (name: string): string =>
+  `Local variable '${name}' is read and then changed by ++/-- later in the same expression; ` +
+  `the read would see the changed value, which is not source order. ` +
+  `Copy it into a separate local in an earlier statement first`;
+
+/** Whether reading `name` lowers to the bare binding name a `++`/`--` of it rebinds. */
+function isBareLocalRead(name: string, ctx: LoweringContext): boolean {
+  let local: string;
+  const renamed = ctx.scopeRename(name);
+  if (renamed !== undefined) {
+    local = renamed;
+  } else if (ctx.getParamAlias(name) !== undefined || ctx.isParam(name)) {
+    return false;
+  } else {
+    local = ctx.localName(name);
+  }
+  return ctx.isLocal(local) && ctx.getLocalAlias(local) === undefined && local === localTarget(name, ctx);
+}
+
+/** F-0170: refuse a bare local operand that a later sibling operand `++`/`--`es. */
+function refuseReadBeforeIncrement(operands: readonly Expression[], ctx: LoweringContext): void {
+  for (let i = 0; i + 1 < operands.length; i++) {
+    const e = operands[i]!;
+    if (e.kind !== 'identifier' || !isBareLocalRead(e.name, ctx)) continue;
+    for (let j = i + 1; j < operands.length; j++) {
+      if (expressionReassigns(operands[j]!, e.name)) {
+        throw new Error(READ_BEFORE_INCREMENT_DIAGNOSTIC(e.name));
+      }
+    }
+  }
+}
+
+/**
  * N-360: whether any statement writes the bare identifier `name` — an
  * assignment to it, or a `++` / `--` of it — anywhere, nested blocks included.
  */
@@ -2148,7 +2190,18 @@ function lowerExpressionStatement(
   stmt: Extract<Statement, { kind: 'expression_statement' }>,
   ctx: LoweringContext,
 ): void {
-  lowerExprToRef(stmt.expression, ctx);
+  // F-0170: a statement `x++;` has no value, so it never needs the old-value
+  // copy a postfix expression makes.
+  const e = stmt.expression;
+  if (e.kind === 'increment_expr') {
+    lowerIncrementExpr(e, ctx, true);
+    return;
+  }
+  if (e.kind === 'decrement_expr') {
+    lowerDecrementExpr(e, ctx, true);
+    return;
+  }
+  lowerExprToRef(e, ctx);
 }
 
 function lowerReturnStatement(
@@ -2229,6 +2282,7 @@ function lowerExprToRef(expr: Expression, ctx: LoweringContext): string {
       return lowerTernaryExpr(expr, ctx);
 
     case 'index_access':
+      refuseReadBeforeIncrement([expr.object, expr.index], ctx);
       return lowerIndexAccess(expr, ctx);
 
     case 'increment_expr':
@@ -2238,6 +2292,7 @@ function lowerExprToRef(expr: Expression, ctx: LoweringContext): string {
       return lowerDecrementExpr(expr, ctx);
 
     case 'array_literal': {
+      refuseReadBeforeIncrement(expr.elements, ctx);
       const elementRefs = expr.elements.map(elem => lowerExprToRef(elem, ctx));
       return ctx.emit({ kind: 'array_literal', elements: elementRefs });
     }
@@ -2381,6 +2436,7 @@ function lowerBinaryExpr(
     );
   }
 
+  refuseReadBeforeIncrement([expr.left, expr.right], ctx);
   const leftRef = lowerExprToRef(expr.left, ctx);
   const rightRef = lowerExprToRef(expr.right, ctx);
 
@@ -2413,6 +2469,8 @@ function lowerCallExpr(
 ): string {
   const callee = expr.callee;
   const normalizedAddOutputArgs = flattenAddOutputArgs(expr.args);
+  refuseReadBeforeIncrement(expr.args, ctx);
+  refuseReadBeforeIncrement(normalizedAddOutputArgs, ctx);
 
   // `toByteString('<hex>')` IS the ByteStringLiteral production -- see
   // spec/grammar.md section 11:
@@ -3045,8 +3103,17 @@ function lowerIndexAccess(
 function lowerIncrementExpr(
   expr: Extract<Expression, { kind: 'increment_expr' }>,
   ctx: LoweringContext,
+  valueDiscarded = false,
 ): string {
   const operandRef = lowerExprToRef(expr.operand, ctx);
+  // F-0170: for a local, the operand's ref is the local's own name, which the
+  // rebind below makes mean the NEW value. A postfix whose value is used
+  // copies the old value to a fresh temp first and yields that temp.
+  const oldRef =
+    !expr.prefix && !valueDiscarded &&
+    expr.operand.kind === 'identifier' && operandRef === localTarget(expr.operand.name, ctx)
+      ? ctx.emit({ kind: 'load_const', value: `@ref:${operandRef}` })
+      : operandRef;
   const oneRef = ctx.emit({ kind: 'load_const', value: 1n });
   const result = ctx.emit({ kind: 'bin_op', op: '+', left: operandRef, right: oneRef });
 
@@ -3059,14 +3126,23 @@ function lowerIncrementExpr(
   }
 
   // Prefix: return new value. Postfix: return original value.
-  return expr.prefix ? result : operandRef;
+  return expr.prefix ? result : oldRef;
 }
 
 function lowerDecrementExpr(
   expr: Extract<Expression, { kind: 'decrement_expr' }>,
   ctx: LoweringContext,
+  valueDiscarded = false,
 ): string {
   const operandRef = lowerExprToRef(expr.operand, ctx);
+  // F-0170: for a local, the operand's ref is the local's own name, which the
+  // rebind below makes mean the NEW value. A postfix whose value is used
+  // copies the old value to a fresh temp first and yields that temp.
+  const oldRef =
+    !expr.prefix && !valueDiscarded &&
+    expr.operand.kind === 'identifier' && operandRef === localTarget(expr.operand.name, ctx)
+      ? ctx.emit({ kind: 'load_const', value: `@ref:${operandRef}` })
+      : operandRef;
   const oneRef = ctx.emit({ kind: 'load_const', value: 1n });
   const result = ctx.emit({ kind: 'bin_op', op: '-', left: operandRef, right: oneRef });
 
@@ -3078,7 +3154,7 @@ function lowerDecrementExpr(
     ctx.emit({ kind: 'update_prop', name: expr.operand.property, value: result });
   }
 
-  return expr.prefix ? result : operandRef;
+  return expr.prefix ? result : oldRef;
 }
 
 // ---------------------------------------------------------------------------

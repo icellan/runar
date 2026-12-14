@@ -710,6 +710,13 @@ public final class AnfLower {
         return false;
     }
 
+    /** F-0170: the one diagnostic every tier emits for a local read before a later ++/-- of it. */
+    static String readBeforeIncrementDiagnostic(String name) {
+        return "Local variable '" + name + "' is read and then changed by ++/-- later in the same expression; "
+            + "the read would see the changed value, which is not source order. "
+            + "Copy it into a separate local in an earlier statement first";
+    }
+
     private static boolean expressionReassigns(Expression expr, String name) {
         if (expr == null) {
             return false;
@@ -1221,6 +1228,44 @@ public final class AnfLower {
             return isParam(name) ? paramSlot(name) : name;
         }
 
+        /** F-0170: whether reading {@code name} lowers to the bare binding name a ++/-- of it rebinds. */
+        boolean isBareLocalRead(String name) {
+            String local;
+            String renamed = scopeRenames.get(name);
+            if (renamed != null) {
+                local = renamed;
+            } else if (getParamAlias(name) != null || isParam(name)) {
+                return false;
+            } else {
+                local = localName(name);
+            }
+            return isLocal(local) && getLocalAlias(local) == null && local.equals(localTarget(name));
+        }
+
+        /**
+         * F-0170: a bare read of a local is the local's own binding NAME, and it
+         * is consumed only when its parent operation is emitted, after every later
+         * sibling has been lowered. A later sibling that ++/--es the same local
+         * rebinds that name first, so the earlier read would see the new value
+         * ({@code x + x++}, {@code x += x++}, {@code x === x++}, {@code max(x, x++)},
+         * {@code x + ++x}). Such an expression is refused, the same in every tier.
+         * A read AFTER the update in evaluation order ({@code x++ + x}) is correct
+         * and is not affected; neither is a read through a fresh temp (a
+         * parameter, a property, an if-merged alias).
+         */
+        void refuseReadBeforeIncrement(List<Expression> operands) {
+            for (int i = 0; i + 1 < operands.size(); i++) {
+                if (!(operands.get(i) instanceof Identifier id) || !isBareLocalRead(id.name())) {
+                    continue;
+                }
+                for (int j = i + 1; j < operands.size(); j++) {
+                    if (expressionReassigns(operands.get(j), id.name())) {
+                        throw new IllegalStateException(readBeforeIncrementDiagnostic(id.name()));
+                    }
+                }
+            }
+        }
+
         /** N-360: whether {@code name} is the load_param slot of one of this method's parameters. */
         boolean isParamSlot(String name) {
             for (String p : paramNames) {
@@ -1492,7 +1537,15 @@ public final class AnfLower {
                 } else if (stmt instanceof ForStatement f) {
                     lowerForStatement(f, readsAfter);
                 } else if (stmt instanceof ExpressionStatement e) {
-                    lowerExprToRef(e.expression());
+                    // F-0170: a statement `x++;` has no value, so it never needs
+                    // the old-value copy a postfix expression makes.
+                    if (e.expression() instanceof IncrementExpr inc) {
+                        lowerIncrementExpr(inc, true);
+                    } else if (e.expression() instanceof DecrementExpr dec) {
+                        lowerDecrementExpr(dec, true);
+                    } else {
+                        lowerExprToRef(e.expression());
+                    }
                 } else if (stmt instanceof ReturnStatement r) {
                     if (r.value() != null) {
                         String ref = lowerExprToRef(r.value());
@@ -2130,6 +2183,7 @@ public final class AnfLower {
                         isOr ? be.right() : constant));
                 }
 
+                refuseReadBeforeIncrement(List.of(be.left(), be.right()));
                 String leftRef = lowerExprToRef(be.left());
                 String rightRef = lowerExprToRef(be.right());
                 String resultType = null;
@@ -2162,17 +2216,19 @@ public final class AnfLower {
                 return lowerTernaryExpr(te);
             }
             if (expr instanceof IndexAccessExpr ia) {
+                refuseReadBeforeIncrement(List.of(ia.object(), ia.index()));
                 String objRef = lowerExprToRef(ia.object());
                 String indexRef = lowerExprToRef(ia.index());
                 return emit(new Call("__array_access", List.of(objRef, indexRef)));
             }
             if (expr instanceof IncrementExpr ie) {
-                return lowerIncrementExpr(ie);
+                return lowerIncrementExpr(ie, false);
             }
             if (expr instanceof DecrementExpr de) {
-                return lowerDecrementExpr(de);
+                return lowerDecrementExpr(de, false);
             }
             if (expr instanceof ArrayLiteralExpr al) {
+                refuseReadBeforeIncrement(al.elements());
                 List<String> elementRefs = new ArrayList<>(al.elements().size());
                 for (Expression el : al.elements()) {
                     elementRefs.add(lowerExprToRef(el));
@@ -2257,6 +2313,8 @@ public final class AnfLower {
 
         private String lowerCallExpr(CallExpr e) {
             Expression callee = e.callee();
+            refuseReadBeforeIncrement(e.args());
+            refuseReadBeforeIncrement(flattenAddOutputArgs(e.args()));
 
             // `toByteString('<hex>')` IS the ByteStringLiteral production — see
             // spec/grammar.md section 11:
@@ -2679,8 +2737,16 @@ public final class AnfLower {
             return emit(new If(condRef, thenCtx.bindings, elseCtx.bindings));
         }
 
-        private String lowerIncrementExpr(IncrementExpr e) {
+        private String lowerIncrementExpr(IncrementExpr e, boolean valueDiscarded) {
             String operandRef = lowerExprToRef(e.operand());
+            // F-0170: for a local, the operand's ref is the local's own name, which
+            // the rebind below makes mean the NEW value. A postfix whose value is
+            // used copies the old value to a fresh temp first and yields that temp.
+            String oldRef = operandRef;
+            if (!e.prefix() && !valueDiscarded && e.operand() instanceof Identifier oid
+                && operandRef.equals(localTarget(oid.name()))) {
+                oldRef = emit(makeLoadConstString("@ref:" + operandRef));
+            }
             String oneRef = emit(makeLoadConstInt(BigInteger.ONE));
             String result = emit(new BinOp("+", operandRef, oneRef, null));
 
@@ -2690,11 +2756,19 @@ public final class AnfLower {
             if (e.operand() instanceof PropertyAccessExpr pa) {
                 emit(new UpdateProp(pa.property(), result));
             }
-            return e.prefix() ? result : operandRef;
+            return e.prefix() ? result : oldRef;
         }
 
-        private String lowerDecrementExpr(DecrementExpr e) {
+        private String lowerDecrementExpr(DecrementExpr e, boolean valueDiscarded) {
             String operandRef = lowerExprToRef(e.operand());
+            // F-0170: for a local, the operand's ref is the local's own name, which
+            // the rebind below makes mean the NEW value. A postfix whose value is
+            // used copies the old value to a fresh temp first and yields that temp.
+            String oldRef = operandRef;
+            if (!e.prefix() && !valueDiscarded && e.operand() instanceof Identifier oid
+                && operandRef.equals(localTarget(oid.name()))) {
+                oldRef = emit(makeLoadConstString("@ref:" + operandRef));
+            }
             String oneRef = emit(makeLoadConstInt(BigInteger.ONE));
             String result = emit(new BinOp("-", operandRef, oneRef, null));
 
@@ -2704,7 +2778,7 @@ public final class AnfLower {
             if (e.operand() instanceof PropertyAccessExpr pa) {
                 emit(new UpdateProp(pa.property(), result));
             }
-            return e.prefix() ? result : operandRef;
+            return e.prefix() ? result : oldRef;
         }
 
     }

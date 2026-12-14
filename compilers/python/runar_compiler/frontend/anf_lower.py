@@ -1095,6 +1095,36 @@ class _LowerCtx:
         # N-360: a renamed parameter is read from its slot, so it is rebound there.
         return self.param_slot(name) if self.is_param(name) else name
 
+    def _is_bare_local_read(self, name: str) -> bool:
+        """F-0170: whether reading ``name`` lowers to the bare binding name a
+        ``++``/``--`` of it rebinds."""
+        renamed = self._scope_renames.get(name)
+        if renamed is not None:
+            local = renamed
+        elif self.get_param_alias(name) is not None or self.is_param(name):
+            return False
+        else:
+            local = self.local_name(name)
+        return self.is_local(local) and not self.get_local_alias(local) and local == self.local_target(name)
+
+    def _refuse_read_before_increment(self, operands: list[Expression]) -> None:
+        """F-0170: a bare read of a local is the local's own binding NAME, and
+        it is consumed only when its parent operation is emitted, after every
+        later sibling has been lowered. A later sibling that ``++``/``--``es
+        the same local rebinds that name first, so the earlier read would see
+        the new value (``x + x++``, ``x += x++``, ``x === x++``,
+        ``max(x, x++)``, ``x + ++x``). Such an expression is refused, the same
+        in every tier. A read AFTER the update in evaluation order
+        (``x++ + x``) is correct and is not affected; neither is a read through
+        a fresh temp (a parameter, a property, an if-merged alias)."""
+        for i in range(len(operands) - 1):
+            e = operands[i]
+            if not isinstance(e, Identifier) or not self._is_bare_local_read(e.name):
+                continue
+            for later in operands[i + 1:]:
+                if _expression_reassigns(later, e.name):
+                    raise ValueError(_read_before_increment_diagnostic(e.name))
+
     def is_param_slot(self, name: str) -> bool:
         """N-360: whether ``name`` is the ``load_param`` slot of one of this
         method's parameters."""
@@ -1234,7 +1264,14 @@ class _LowerCtx:
         elif isinstance(stmt, ForStmt):
             self._lower_for_statement(stmt, reads_after)
         elif isinstance(stmt, ExpressionStmt):
-            self.lower_expr_to_ref(stmt.expr)
+            # F-0170: a statement `x++;` has no value, so it never needs the
+            # old-value copy a postfix expression makes.
+            if isinstance(stmt.expr, IncrementExpr):
+                self._lower_increment_expr(stmt.expr, value_discarded=True)
+            elif isinstance(stmt.expr, DecrementExpr):
+                self._lower_decrement_expr(stmt.expr, value_discarded=True)
+            else:
+                self.lower_expr_to_ref(stmt.expr)
         elif isinstance(stmt, ReturnStmt):
             if stmt.value is not None:
                 ref = self.lower_expr_to_ref(stmt.value)
@@ -1646,6 +1683,7 @@ class _LowerCtx:
                     alternate=expr.right if is_or else constant,
                 ))
 
+            self._refuse_read_before_increment([expr.left, expr.right])
             left_ref = self.lower_expr_to_ref(expr.left)
             right_ref = self.lower_expr_to_ref(expr.right)
 
@@ -1678,6 +1716,7 @@ class _LowerCtx:
             return self._lower_ternary_expr(expr)
 
         if isinstance(expr, IndexAccessExpr):
+            self._refuse_read_before_increment([expr.object, expr.index])
             obj_ref = self.lower_expr_to_ref(expr.object)
             index_ref = self.lower_expr_to_ref(expr.index)
             return self.emit(_make_call("__array_access", [obj_ref, index_ref]))
@@ -1689,6 +1728,7 @@ class _LowerCtx:
             return self._lower_decrement_expr(expr)
 
         if isinstance(expr, ArrayLiteralExpr):
+            self._refuse_read_before_increment(list(expr.elements))
             element_refs = [self.lower_expr_to_ref(elem) for elem in expr.elements]
             return self.emit(ANFValue(kind="array_literal", elements=element_refs))
 
@@ -1768,6 +1808,8 @@ class _LowerCtx:
 
     def _lower_call_expr(self, e: CallExpr) -> str:
         callee = e.callee
+        self._refuse_read_before_increment(list(e.args))
+        self._refuse_read_before_increment(_flatten_add_output_args(list(e.args)))
 
         # `toByteString('<hex>')` IS the ByteStringLiteral production — see
         # spec/grammar.md section 11:
@@ -2315,8 +2357,15 @@ class _LowerCtx:
             else_=else_ctx.bindings,
         ))
 
-    def _lower_increment_expr(self, e: IncrementExpr) -> str:
+    def _lower_increment_expr(self, e: IncrementExpr, value_discarded: bool = False) -> str:
         operand_ref = self.lower_expr_to_ref(e.operand)
+        # F-0170: for a local, the operand's ref is the local's own name, which
+        # the rebind below makes mean the NEW value. A postfix whose value is
+        # used copies the old value to a fresh temp first and yields that temp.
+        old_ref = operand_ref
+        if (not e.prefix and not value_discarded and isinstance(e.operand, Identifier)
+                and operand_ref == self.local_target(e.operand.name)):
+            old_ref = self.emit(_make_load_const_string("@ref:" + operand_ref))
         one_ref = self.emit(_make_load_const_int(1))
         result = self.emit(ANFValue(kind="bin_op", op="+", left=operand_ref, right=one_ref))
 
@@ -2328,10 +2377,17 @@ class _LowerCtx:
 
         if e.prefix:
             return result
-        return operand_ref
+        return old_ref
 
-    def _lower_decrement_expr(self, e: DecrementExpr) -> str:
+    def _lower_decrement_expr(self, e: DecrementExpr, value_discarded: bool = False) -> str:
         operand_ref = self.lower_expr_to_ref(e.operand)
+        # F-0170: for a local, the operand's ref is the local's own name, which
+        # the rebind below makes mean the NEW value. A postfix whose value is
+        # used copies the old value to a fresh temp first and yields that temp.
+        old_ref = operand_ref
+        if (not e.prefix and not value_discarded and isinstance(e.operand, Identifier)
+                and operand_ref == self.local_target(e.operand.name)):
+            old_ref = self.emit(_make_load_const_string("@ref:" + operand_ref))
         one_ref = self.emit(_make_load_const_int(1))
         result = self.emit(ANFValue(kind="bin_op", op="-", left=operand_ref, right=one_ref))
 
@@ -2343,7 +2399,7 @@ class _LowerCtx:
 
         if e.prefix:
             return result
-        return operand_ref
+        return old_ref
 
 
 # ---------------------------------------------------------------------------
@@ -2549,6 +2605,16 @@ def _statement_reassigns(stmt: Statement | None, name: str) -> bool:
     if isinstance(stmt, ExpressionStmt):
         return _expression_reassigns(stmt.expr, name)
     return False
+
+
+def _read_before_increment_diagnostic(name: str) -> str:
+    """F-0170: the one diagnostic every tier emits for a local read before a
+    later ``++``/``--`` of it in the same expression."""
+    return (
+        f"Local variable '{name}' is read and then changed by ++/-- later in the same expression; "
+        "the read would see the changed value, which is not source order. "
+        "Copy it into a separate local in an earlier statement first"
+    )
 
 
 def _expression_reassigns(expr: Expression | None, name: str) -> bool:

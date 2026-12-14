@@ -1627,6 +1627,49 @@ fn statement_reassigns(stmt: &Statement, name: &str) -> bool {
     }
 }
 
+/// F-0170: a bare read of a local is the local's own binding NAME, and it is
+/// consumed only when its parent operation is emitted, after every later
+/// sibling has been lowered. A later sibling that `++`/`--`es the same local
+/// rebinds that name first, so the earlier read would see the new value
+/// (`x + x++`, `x += x++`, `x === x++`, `max(x, x++)`, `x + ++x`). Such an
+/// expression is refused, the same in every tier. A read AFTER the update in
+/// evaluation order (`x++ + x`) is correct and is not affected; neither is a
+/// read through a fresh temp (a parameter, a property, an if-merged alias).
+fn read_before_increment_diagnostic(name: &str) -> String {
+    format!(
+        "Local variable '{}' is read and then changed by ++/-- later in the same expression; \
+         the read would see the changed value, which is not source order. \
+         Copy it into a separate local in an earlier statement first",
+        name
+    )
+}
+
+/// Whether reading `name` lowers to the bare binding name a `++`/`--` of it rebinds.
+fn is_bare_local_read(name: &str, ctx: &LoweringContext) -> bool {
+    let local = if let Some(renamed) = ctx.scope_renames.get(name) {
+        renamed.clone()
+    } else if ctx.get_param_alias(name).is_some() || ctx.is_param(name) {
+        return false;
+    } else {
+        ctx.local_name(name)
+    };
+    ctx.is_local(&local) && ctx.get_local_alias(&local).is_none() && local == ctx.local_target(name)
+}
+
+/// F-0170: refuse a bare local operand that a later sibling operand `++`/`--`es.
+fn refuse_read_before_increment(operands: &[&Expression], ctx: &LoweringContext) {
+    for i in 0..operands.len().saturating_sub(1) {
+        if let Expression::Identifier { name, .. } = operands[i] {
+            if !is_bare_local_read(name, ctx) {
+                continue;
+            }
+            if operands[i + 1..].iter().any(|o| expression_reassigns(o, name)) {
+                panic!("{}", read_before_increment_diagnostic(name));
+            }
+        }
+    }
+}
+
 fn expression_reassigns(expr: &Expression, name: &str) -> bool {
     match expr {
         Expression::BinaryExpr { left, right, .. } => {
@@ -1780,7 +1823,19 @@ fn lower_statement_with_reads(
             lower_for_statement(init, condition, update, body, ctx, reads_after);
         }
         Statement::ExpressionStatement { expression, .. } => {
-            lower_expr_to_ref(expression, ctx);
+            // F-0170: a statement `x++;` has no value, so it never needs the
+            // old-value copy a postfix expression makes.
+            match expression {
+                Expression::IncrementExpr { operand, prefix } => {
+                    lower_increment_expr(operand, *prefix, true, ctx);
+                }
+                Expression::DecrementExpr { operand, prefix } => {
+                    lower_decrement_expr(operand, *prefix, true, ctx);
+                }
+                _ => {
+                    lower_expr_to_ref(expression, ctx);
+                }
+            }
         }
         Statement::ReturnStatement { value, .. } => {
             if let Some(v) = value {
@@ -2639,14 +2694,18 @@ fn lower_expr_to_ref(expr: &Expression, ctx: &mut LoweringContext) -> String {
         Expression::IndexAccess { object, index } => lower_index_access(object, index, ctx),
 
         Expression::IncrementExpr { operand, prefix } => {
-            lower_increment_expr(operand, *prefix, ctx)
+            lower_increment_expr(operand, *prefix, false, ctx)
         }
 
         Expression::DecrementExpr { operand, prefix } => {
-            lower_decrement_expr(operand, *prefix, ctx)
+            lower_decrement_expr(operand, *prefix, false, ctx)
         }
 
         Expression::ArrayLiteral { elements } => {
+            {
+                let elems: Vec<&Expression> = elements.iter().collect();
+                refuse_read_before_increment(&elems, ctx);
+            }
             // Lower each element to a reference, then emit an array_literal ANF node.
             let element_refs: Vec<String> = elements
                 .iter()
@@ -2838,6 +2897,7 @@ fn lower_binary_expr(
         return lower_ternary_expr(left, &consequent, &alternate, ctx);
     }
 
+    refuse_read_before_increment(&[left, right], ctx);
     let left_ref = lower_expr_to_ref(left, ctx);
     let right_ref = lower_expr_to_ref(right, ctx);
 
@@ -2888,6 +2948,13 @@ fn lower_call_expr(
     args: &[Expression],
     ctx: &mut LoweringContext,
 ) -> String {
+    {
+        let raw: Vec<&Expression> = args.iter().collect();
+        refuse_read_before_increment(&raw, ctx);
+        let flat = flatten_add_output_args(args);
+        let flat: Vec<&Expression> = flat.iter().collect();
+        refuse_read_before_increment(&flat, ctx);
+    }
     // `toByteString('<hex>')` IS the ByteStringLiteral production -- see
     // spec/grammar.md section 11:
     //
@@ -3511,6 +3578,7 @@ fn lower_index_access(
     index: &Expression,
     ctx: &mut LoweringContext,
 ) -> String {
+    refuse_read_before_increment(&[object, index], ctx);
     let obj_ref = lower_expr_to_ref(object, ctx);
     let index_ref = lower_expr_to_ref(index, ctx);
 
@@ -3523,9 +3591,23 @@ fn lower_index_access(
 fn lower_increment_expr(
     operand: &Expression,
     prefix: bool,
+    value_discarded: bool,
     ctx: &mut LoweringContext,
 ) -> String {
     let operand_ref = lower_expr_to_ref(operand, ctx);
+    // F-0170: for a local, the operand's ref is the local's own name, which the
+    // rebind below makes mean the NEW value. A postfix whose value is used
+    // copies the old value to a fresh temp first and yields that temp.
+    let old_ref = match operand {
+        Expression::Identifier { name, .. }
+            if !prefix && !value_discarded && operand_ref == ctx.local_target(name) =>
+        {
+            ctx.emit(ANFValue::LoadConst {
+                value: serde_json::Value::String(format!("@ref:{}", operand_ref)),
+            })
+        }
+        _ => operand_ref.clone(),
+    };
     let one_ref = ctx.emit(ANFValue::LoadConst {
         value: serde_json::Value::Number(serde_json::Number::from(1i64)),
     });
@@ -3556,16 +3638,30 @@ fn lower_increment_expr(
     if prefix {
         result
     } else {
-        operand_ref
+        old_ref
     }
 }
 
 fn lower_decrement_expr(
     operand: &Expression,
     prefix: bool,
+    value_discarded: bool,
     ctx: &mut LoweringContext,
 ) -> String {
     let operand_ref = lower_expr_to_ref(operand, ctx);
+    // F-0170: for a local, the operand's ref is the local's own name, which the
+    // rebind below makes mean the NEW value. A postfix whose value is used
+    // copies the old value to a fresh temp first and yields that temp.
+    let old_ref = match operand {
+        Expression::Identifier { name, .. }
+            if !prefix && !value_discarded && operand_ref == ctx.local_target(name) =>
+        {
+            ctx.emit(ANFValue::LoadConst {
+                value: serde_json::Value::String(format!("@ref:{}", operand_ref)),
+            })
+        }
+        _ => operand_ref.clone(),
+    };
     let one_ref = ctx.emit(ANFValue::LoadConst {
         value: serde_json::Value::Number(serde_json::Number::from(1i64)),
     });
@@ -3596,7 +3692,7 @@ fn lower_decrement_expr(
     if prefix {
         result
     } else {
-        operand_ref
+        old_ref
     }
 }
 

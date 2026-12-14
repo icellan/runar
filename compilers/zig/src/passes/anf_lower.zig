@@ -87,6 +87,9 @@ pub const LowerError = error{
     /// ReleaseFast), so the magnitude has to be refused BEFORE the narrowing.
     /// CL-BUG-088.
     LoopCountTooLarge,
+    /// F-0170: a bare local read that a later sibling `++`/`--`es in the same
+    /// expression. See `refuseReadBeforeIncrement`.
+    ReadBeforeIncrement,
     /// An `asm({...})` `in_arity` / `out_arity` literal that does not fit the
     /// `i32` arity of the `raw_script` node. `passes/validate.zig` refuses it
     /// with a located diagnostic; this is the backstop for callers that lower
@@ -1808,6 +1811,66 @@ fn statementReassigns(stmt: Statement, name: []const u8) bool {
     };
 }
 
+/// F-0170: the one diagnostic every tier emits for a local read before a
+/// later `++`/`--` of it in the same expression.
+pub const READ_BEFORE_INCREMENT_FMT = "Local variable '{s}' is read and then changed by ++/-- later in the same expression; " ++
+    "the read would see the changed value, which is not source order. " ++
+    "Copy it into a separate local in an earlier statement first";
+
+/// F-0170: whether reading `name` lowers to the bare binding name a `++`/`--`
+/// of it rebinds (mirrors `lowerIdentifier`'s non-emitting branches).
+fn isBareLocalRead(ctx: *const LowerCtx, name: []const u8) bool {
+    var local: []const u8 = undefined;
+    if (ctx.scope_renames.get(name)) |renamed| {
+        local = renamed;
+    } else if (ctx.getParamAlias(name) != null or ctx.isParam(name)) {
+        return false;
+    } else {
+        local = ctx.localTarget(name);
+    }
+    return ctx.isLocal(local) and ctx.getLocalAlias(local) == null and
+        std.mem.eql(u8, local, ctx.writeTarget(name));
+}
+
+/// F-0170: a bare read of a local is the local's own binding NAME, and it is
+/// consumed only when its parent operation is emitted, after every later
+/// sibling has been lowered. A later sibling that `++`/`--`es the same local
+/// rebinds that name first, so the earlier read would see the new value
+/// (`x + x++`, `x += x++`, `x === x++`, `max(x, x++)`, `x + ++x`). Such an
+/// expression is refused, the same in every tier. A read AFTER the update in
+/// evaluation order (`x++ + x`) is correct and is not affected; neither is a
+/// read through a fresh temp (a parameter, a property, an if-merged alias).
+fn refuseReadBeforeIncrement(ctx: *LowerCtx, operands: []const Expression) LowerError!void {
+    if (operands.len < 2) return;
+    for (operands[0 .. operands.len - 1], 0..) |e, i| {
+        if (e != .identifier) continue;
+        const name = e.identifier;
+        if (!isBareLocalRead(ctx, name)) continue;
+        for (operands[i + 1 ..]) |later| {
+            if (expressionReassigns(later, name)) {
+                ctx.setDiagnostic(READ_BEFORE_INCREMENT_FMT, .{name});
+                return LowerError.ReadBeforeIncrement;
+            }
+        }
+    }
+}
+
+/// The raw call arguments, then the addOutput-flattened view of them (the
+/// array literal's elements become siblings of the satoshis argument), as the
+/// other tiers check both.
+fn refuseReadBeforeIncrementInArgs(ctx: *LowerCtx, args: []const Expression) LowerError!void {
+    try refuseReadBeforeIncrement(ctx, args);
+    if (args.len == 2 and args[1] == .array_literal) {
+        const elems = args[1].array_literal;
+        var flat: std.ArrayListUnmanaged(Expression) = .empty;
+        try flat.append(ctx.allocator, args[0]);
+        try flat.appendSlice(ctx.allocator, elems);
+        try refuseReadBeforeIncrement(ctx, flat.items);
+    } else {
+        try refuseReadBeforeIncrement(ctx, args);
+    }
+}
+
 fn expressionReassigns(expr: Expression, name: []const u8) bool {
     return switch (expr) {
         .binary_op => |b| expressionReassigns(b.left, name) or expressionReassigns(b.right, name),
@@ -1967,7 +2030,19 @@ fn lowerStatementWithReads(ctx: *LowerCtx, stmt: Statement, reads_after: *const 
             try lowerForStatement(ctx, for_s, reads_after);
         },
         .expr_stmt => |expr| {
-            _ = try lowerExprToRef(ctx, expr.expr);
+            // F-0170: a statement `x++;` has no value, so it never needs the
+            // old-value copy a postfix expression makes.
+            switch (expr.expr) {
+                .increment => |inc| {
+                    _ = try lowerIncrementExpr(ctx, inc, true);
+                },
+                .decrement => |dec| {
+                    _ = try lowerDecrementExpr(ctx, dec, true);
+                },
+                else => {
+                    _ = try lowerExprToRef(ctx, expr.expr);
+                },
+            }
         },
         .assert_stmt => |assert_s| {
             const cond_ref = try lowerExprToRef(ctx, assert_s.condition);
@@ -2547,6 +2622,7 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
                 return try lowerTernaryExpr(ctx, t);
             }
 
+            try refuseReadBeforeIncrement(ctx, &.{ bop.left, bop.right });
             const left_ref = try lowerExprToRef(ctx, bop.left);
             const right_ref = try lowerExprToRef(ctx, bop.right);
 
@@ -2593,6 +2669,7 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
             return try lowerTernaryExpr(ctx, t);
         },
         .index_access => |ia| {
+            try refuseReadBeforeIncrement(ctx, &.{ ia.object, ia.index });
             const obj_ref = try lowerExprToRef(ctx, ia.object);
             const idx_ref = try lowerExprToRef(ctx, ia.index);
             return try ctx.emit(.{ .call = .{
@@ -2601,12 +2678,13 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
             } });
         },
         .increment => |inc| {
-            return try lowerIncrementExpr(ctx, inc);
+            return try lowerIncrementExpr(ctx, inc, false);
         },
         .decrement => |dec| {
-            return try lowerDecrementExpr(ctx, dec);
+            return try lowerDecrementExpr(ctx, dec, false);
         },
         .array_literal => |elems| {
+            try refuseReadBeforeIncrement(ctx, elems);
             var refs: std.ArrayListUnmanaged([]const u8) = .empty;
             for (elems) |elem| {
                 const ref = try lowerExprToRef(ctx, elem);
@@ -2731,6 +2809,7 @@ fn isStatefulContextParam(ctx: *const LowerCtx, name: []const u8) bool {
 }
 
 fn lowerCallExpr(ctx: *LowerCtx, c: *const types.CallExpr) LowerError![]const u8 {
+    try refuseReadBeforeIncrementInArgs(ctx, c.args);
     // `toByteString('<hex>')` IS the ByteStringLiteral production — see
     // spec/grammar.md section 11:
     //
@@ -3044,6 +3123,7 @@ fn lowerCallExpr(ctx: *LowerCtx, c: *const types.CallExpr) LowerError![]const u8
 }
 
 fn lowerMethodCallExpr(ctx: *LowerCtx, mc: *const types.MethodCall) LowerError![]const u8 {
+    try refuseReadBeforeIncrementInArgs(ctx, mc.args);
     const is_self = std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self");
     const is_stateful_ctx = isStatefulContextParam(ctx, mc.object);
 
@@ -3313,8 +3393,17 @@ fn lowerAddOutputArgs(ctx: *LowerCtx, args: []const Expression) LowerError![]con
     return try lowerArgs(ctx, args);
 }
 
-fn lowerIncrementExpr(ctx: *LowerCtx, inc: *const types.IncrementExpr) LowerError![]const u8 {
+fn lowerIncrementExpr(ctx: *LowerCtx, inc: *const types.IncrementExpr, value_discarded: bool) LowerError![]const u8 {
     const operand_ref = try lowerExprToRef(ctx, inc.operand);
+    // F-0170: for a local, the operand's ref is the local's own name, which the
+    // rebind below makes mean the NEW value. A postfix whose value is used
+    // copies the old value to a fresh temp first and yields that temp.
+    var old_ref = operand_ref;
+    if (!inc.prefix and !value_discarded and inc.operand == .identifier and
+        std.mem.eql(u8, operand_ref, ctx.writeTarget(inc.operand.identifier)))
+    {
+        old_ref = try ctx.emit(makeLoadConstString(ctx.allocator, try refString(ctx.allocator, operand_ref)));
+    }
     const one_ref = try ctx.emit(makeLoadConstInt(1));
     const result = try ctx.emit(.{ .bin_op = .{
         .op = "+",
@@ -3340,11 +3429,20 @@ fn lowerIncrementExpr(ctx: *LowerCtx, inc: *const types.IncrementExpr) LowerErro
     }
 
     if (inc.prefix) return result;
-    return operand_ref;
+    return old_ref;
 }
 
-fn lowerDecrementExpr(ctx: *LowerCtx, dec: *const types.DecrementExpr) LowerError![]const u8 {
+fn lowerDecrementExpr(ctx: *LowerCtx, dec: *const types.DecrementExpr, value_discarded: bool) LowerError![]const u8 {
     const operand_ref = try lowerExprToRef(ctx, dec.operand);
+    // F-0170: for a local, the operand's ref is the local's own name, which the
+    // rebind below makes mean the NEW value. A postfix whose value is used
+    // copies the old value to a fresh temp first and yields that temp.
+    var old_ref = operand_ref;
+    if (!dec.prefix and !value_discarded and dec.operand == .identifier and
+        std.mem.eql(u8, operand_ref, ctx.writeTarget(dec.operand.identifier)))
+    {
+        old_ref = try ctx.emit(makeLoadConstString(ctx.allocator, try refString(ctx.allocator, operand_ref)));
+    }
     const one_ref = try ctx.emit(makeLoadConstInt(1));
     const result = try ctx.emit(.{ .bin_op = .{
         .op = "-",
@@ -3370,7 +3468,7 @@ fn lowerDecrementExpr(ctx: *LowerCtx, dec: *const types.DecrementExpr) LowerErro
     }
 
     if (dec.prefix) return result;
-    return operand_ref;
+    return old_ref;
 }
 
 fn lowerArgs(ctx: *LowerCtx, args: []const Expression) LowerError![]const []const u8 {

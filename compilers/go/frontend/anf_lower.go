@@ -1081,6 +1081,50 @@ func (ctx *lowerCtx) localTarget(name string) string {
 	return name
 }
 
+// F-0170: a bare read of a local is the local's own binding NAME, and it is
+// consumed only when its parent operation is emitted, after every later
+// sibling has been lowered. A later sibling that ++/--es the same local
+// rebinds that name first, so the earlier read would see the new value
+// (`x + x++`, `x += x++`, `x === x++`, `max(x, x++)`, `x + ++x`). Such an
+// expression is refused, the same in every tier. A read AFTER the update in
+// evaluation order (`x++ + x`) is correct and is not affected; neither is a
+// read through a fresh temp (a parameter, a property, an if-merged alias).
+func readBeforeIncrementDiagnostic(name string) string {
+	return "Local variable '" + name + "' is read and then changed by ++/-- later in the same expression; " +
+		"the read would see the changed value, which is not source order. " +
+		"Copy it into a separate local in an earlier statement first"
+}
+
+// isBareLocalRead reports whether reading name lowers to the bare binding
+// name a ++/-- of it rebinds.
+func (ctx *lowerCtx) isBareLocalRead(name string) bool {
+	var local string
+	if renamed, ok := ctx.scopeRenames[name]; ok {
+		local = renamed
+	} else if _, aliased := ctx.getParamAlias(name); aliased || ctx.isParam(name) {
+		return false
+	} else {
+		local = ctx.localName(name)
+	}
+	return ctx.isLocal(local) && ctx.getLocalAlias(local) == "" && local == ctx.localTarget(name)
+}
+
+// refuseReadBeforeIncrement (F-0170) refuses a bare local operand that a later
+// sibling operand ++/--es.
+func (ctx *lowerCtx) refuseReadBeforeIncrement(operands []Expression) {
+	for i := 0; i+1 < len(operands); i++ {
+		id, ok := operands[i].(Identifier)
+		if !ok || !ctx.isBareLocalRead(id.Name) {
+			continue
+		}
+		for j := i + 1; j < len(operands); j++ {
+			if expressionReassigns(operands[j], id.Name) {
+				panic(readBeforeIncrementDiagnostic(id.Name))
+			}
+		}
+	}
+}
+
 // isParamSlot (N-360) reports whether name is the load_param slot of one of
 // this method's parameters.
 func (ctx *lowerCtx) isParamSlot(name string) bool {
@@ -1540,7 +1584,16 @@ func (ctx *lowerCtx) lowerStatementWithReads(stmt Statement, readsAfter map[stri
 	case ForStmt:
 		ctx.lowerForStatement(s, readsAfter)
 	case ExpressionStmt:
-		ctx.lowerExprToRef(s.Expr)
+		// F-0170: a statement `x++;` has no value, so it never needs the
+		// old-value copy a postfix expression makes.
+		switch e := s.Expr.(type) {
+		case IncrementExpr:
+			ctx.lowerIncrementExpr(e, true)
+		case DecrementExpr:
+			ctx.lowerDecrementExpr(e, true)
+		default:
+			ctx.lowerExprToRef(s.Expr)
+		}
 	case ReturnStmt:
 		if s.Value != nil {
 			ref := ctx.lowerExprToRef(s.Value)
@@ -2356,6 +2409,7 @@ func (ctx *lowerCtx) lowerExprToRef(expr Expression) string {
 			return ctx.lowerTernaryExpr(t)
 		}
 
+		ctx.refuseReadBeforeIncrement([]Expression{e.Left, e.Right})
 		leftRef := ctx.lowerExprToRef(e.Left)
 		rightRef := ctx.lowerExprToRef(e.Right)
 
@@ -2386,17 +2440,19 @@ func (ctx *lowerCtx) lowerExprToRef(expr Expression) string {
 		return ctx.lowerTernaryExpr(e)
 
 	case IndexAccessExpr:
+		ctx.refuseReadBeforeIncrement([]Expression{e.Object, e.Index})
 		objRef := ctx.lowerExprToRef(e.Object)
 		indexRef := ctx.lowerExprToRef(e.Index)
 		return ctx.emit(makeCall("__array_access", []string{objRef, indexRef}))
 
 	case IncrementExpr:
-		return ctx.lowerIncrementExpr(e)
+		return ctx.lowerIncrementExpr(e, false)
 
 	case DecrementExpr:
-		return ctx.lowerDecrementExpr(e)
+		return ctx.lowerDecrementExpr(e, false)
 
 	case ArrayLiteralExpr:
+		ctx.refuseReadBeforeIncrement(e.Elements)
 		elementRefs := make([]string, len(e.Elements))
 		for i, elem := range e.Elements {
 			elementRefs[i] = ctx.lowerExprToRef(elem)
@@ -2499,6 +2555,8 @@ func (ctx *lowerCtx) lowerMemberExpr(e MemberExpr) string {
 
 func (ctx *lowerCtx) lowerCallExpr(e CallExpr) string {
 	callee := e.Callee
+	ctx.refuseReadBeforeIncrement(e.Args)
+	ctx.refuseReadBeforeIncrement(flattenAddOutputArgs(e.Args))
 
 	// `toByteString('<hex>')` IS the ByteStringLiteral production -- see
 	// spec/grammar.md section 11:
@@ -2964,8 +3022,15 @@ func (ctx *lowerCtx) lowerTernaryExpr(e TernaryExpr) string {
 	})
 }
 
-func (ctx *lowerCtx) lowerIncrementExpr(e IncrementExpr) string {
+func (ctx *lowerCtx) lowerIncrementExpr(e IncrementExpr, valueDiscarded bool) string {
 	operandRef := ctx.lowerExprToRef(e.Operand)
+	// F-0170: for a local, the operand's ref is the local's own name, which the
+	// rebind below makes mean the NEW value. A postfix whose value is used
+	// copies the old value to a fresh temp first and yields that temp.
+	oldRef := operandRef
+	if id, ok := e.Operand.(Identifier); ok && !e.Prefix && !valueDiscarded && operandRef == ctx.localTarget(id.Name) {
+		oldRef = ctx.emit(makeLoadConstString("@ref:" + operandRef))
+	}
 	oneRef := ctx.emit(makeLoadConstInt(big.NewInt(1)))
 	result := ctx.emit(ir.ANFValue{Kind: "bin_op", Op: "+", Left: operandRef, Right: oneRef})
 
@@ -2980,11 +3045,18 @@ func (ctx *lowerCtx) lowerIncrementExpr(e IncrementExpr) string {
 	if e.Prefix {
 		return result
 	}
-	return operandRef
+	return oldRef
 }
 
-func (ctx *lowerCtx) lowerDecrementExpr(e DecrementExpr) string {
+func (ctx *lowerCtx) lowerDecrementExpr(e DecrementExpr, valueDiscarded bool) string {
 	operandRef := ctx.lowerExprToRef(e.Operand)
+	// F-0170: for a local, the operand's ref is the local's own name, which the
+	// rebind below makes mean the NEW value. A postfix whose value is used
+	// copies the old value to a fresh temp first and yields that temp.
+	oldRef := operandRef
+	if id, ok := e.Operand.(Identifier); ok && !e.Prefix && !valueDiscarded && operandRef == ctx.localTarget(id.Name) {
+		oldRef = ctx.emit(makeLoadConstString("@ref:" + operandRef))
+	}
 	oneRef := ctx.emit(makeLoadConstInt(big.NewInt(1)))
 	result := ctx.emit(ir.ANFValue{Kind: "bin_op", Op: "-", Left: operandRef, Right: oneRef})
 
@@ -2999,7 +3071,7 @@ func (ctx *lowerCtx) lowerDecrementExpr(e DecrementExpr) string {
 	if e.Prefix {
 		return result
 	}
-	return operandRef
+	return oldRef
 }
 
 // ---------------------------------------------------------------------------
