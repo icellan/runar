@@ -465,13 +465,33 @@ fn lowerPropertiesWithDiagnostic(
         // `constructorAssignsUniquely`.
         if (prop.initializer) |init_expr| {
             if (!constructorAssignsUniquely(contract, prop.name)) {
-                anf_prop.initial_value = extractLiteralValue(init_expr);
+                anf_prop.initial_value = try extractInitialValue(allocator, init_expr);
             }
         }
         try checkStateBigintMagnitude(allocator, anf_prop, diag);
         try result.append(allocator, anf_prop);
     }
     return try result.toOwnedSlice(allocator);
+}
+
+/// The ANF initial value of a property initializer the validator accepted.
+///
+/// F-0180: `isLiteralExpression` in validate.zig accepts `-<literal_bigint>`
+/// (a negative literal of magnitude >= 2^63), but `extractLiteralValue` is
+/// allocation-free and returned null for it. A null initial value is not
+/// "no default": the property is still left out of the auto constructor, so
+/// stack lowering gave its load a constructor placeholder carrying the NEXT
+/// constructor property's slot index, and the deployer's argument for that
+/// property was spliced in where the constant belonged. The value is kept as
+/// `-` + the operand's canonical decimal text, the same `big_integer` shape
+/// the unnegated literal_bigint takes, so it serialises as the
+/// `"-<n>n"` initialValue the other six tiers emit.
+fn extractInitialValue(allocator: Allocator, expr: Expression) LowerError!?ConstValue {
+    if (expr == .unary_op and expr.unary_op.op == .negate and expr.unary_op.operand == .literal_bigint) {
+        const magnitude = expr.unary_op.operand.literal_bigint;
+        return .{ .big_integer = try std.fmt.allocPrint(allocator, "-{s}", .{magnitude}) };
+    }
+    return extractLiteralValue(expr);
 }
 
 fn extractLiteralValue(expr: Expression) ?ConstValue {
@@ -484,14 +504,8 @@ fn extractLiteralValue(expr: Expression) ?ConstValue {
             if (uop.op == .negate) {
                 switch (uop.operand) {
                     .literal_int => |v| return .{ .integer = -v },
-                    // Negate of a literal_bigint is preserved as a
-                    // prefixed-`-` decimal so the value remains a single
-                    // canonical text token through ANF / JSON / codegen.
-                    // Producing `-` + bigint text avoids any per-tier
-                    // ambiguity around two's-complement vs sign-magnitude.
-                    // Allocation-free: we'd need an allocator to prepend the
-                    // `-`, so leave this path to the lowerExprToRef pipeline
-                    // (which emits load_const(0) and a unary-op binding).
+                    // Negate of a literal_bigint needs an allocator to
+                    // prepend the `-`; `extractInitialValue` handles it.
                     else => {},
                 }
             }
