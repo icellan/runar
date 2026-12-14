@@ -437,8 +437,13 @@ class StackMap {
     this.slots[index] = newName;
   }
 
-  /** The stamp the next new slot will get; slots stamped at or after it are newer. */
-  static birthMark(): number {
+  /**
+   * Open a scope: returns the stamp the next new slot will get (slots stamped
+   * at or after it are newer). A pop/ROLL still pending from before the scope
+   * is forgotten, so the scope's first push cannot inherit an older stamp.
+   */
+  scopeMark(): number {
+    this.pendingMove = null;
     return nextSlotBirth;
   }
 
@@ -2958,7 +2963,7 @@ class LoweringContext {
     const shadowed: { paramName: string; shadowedName: string; depth: number }[] = [];
     // Every slot the helper creates from here on (its parameters, locals and
     // temps) is stamped at or after this mark; see the scope exit below.
-    const helperScopeMark = StackMap.birthMark();
+    const helperScopeMark = this.stackMap.scopeMark();
 
     // N-111: arity is checked HERE, for the same reason `lowerCheckMultiSig`
     // checks its own — "checking in the lowerer rather than the typechecker
@@ -3022,9 +3027,9 @@ class LoweringContext {
         this.stackMap.relabelAtDepth(existingDepth, shadowedName);
         shadowed.push({ paramName, shadowedName, depth: existingDepth });
       }
-      // A fresh stamp: the parameter is a new binding in the helper's scope,
-      // so the scope exit below can tell a leftover parameter slot from a
-      // caller slot even when the argument moved in had the same name.
+      // `push(null)` above already stamped the slot after the scope mark, so
+      // the scope exit below treats a leftover parameter as helper-born even
+      // when the argument moved in had the parameter's name.
       this.stackMap.renameAtDepth(bound - 1 - i, paramName);
     }
 
@@ -3052,17 +3057,18 @@ class LoweringContext {
     // helper-scope name. If the caller has a local of the same name, the
     // caller's next read found that shallower helper slot instead of its own:
     // the script accepted a wrong value or could not be spent. Such slots are
-    // now renamed out of reach (`@retired:*`). Kept by name: the return value (the top slot, renamed to
-    // the call's binding below), caller slots parked under `__shadowed_*`
-    // while a parameter of the same name was live, and mutable contract properties
-    // the helper updated, which the caller reads by name.
+    // now renamed out of reach (`@retired:*`). Kept by name: the return
+    // value (the top slot, renamed to the call's binding below) and mutable
+    // contract properties the helper updated, which the caller and the state
+    // continuation read by name. Caller slots parked under `__shadowed_*`
+    // keep their pre-call stamp (`relabelAtDepth`), so they are never retired.
     const lastName = method.body.length > 0 ? method.body[method.body.length - 1]!.name : null;
     const returnsOnTop = lastName !== null && this.stackMap.depth > 0
       && this.stackMap.peekAtDepth(0) === lastName;
     this.stackMap.retireBornSince(
       helperScopeMark,
       returnsOnTop,
-      (name) => name.startsWith('__shadowed_') || this._properties.some((p) => !p.readonly && p.name === name),
+      (name) => this._properties.some((p) => !p.readonly && p.name === name),
     );
 
     // Restore shadowed names so the caller's scope sees its original entries.

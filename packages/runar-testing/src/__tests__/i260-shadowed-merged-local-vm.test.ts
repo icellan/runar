@@ -398,6 +398,7 @@ describe('#260 family: a helper local named like a caller local does not leak pa
       ev: (n, p, f) => p + 2n + f(n),
     },
     // An argument passed to a parameter of the same name, rebound inside.
+    // Correct on main; guards the two-phase parameter binding.
     sameNameArg: {
       helper: `private f(x: bigint): bigint { x = x + 1n; return x * 2n; }`,
       f: (x) => (x + 1n) * 2n, out: 'x',
@@ -413,6 +414,7 @@ describe('#260 family: a helper local named like a caller local does not leak pa
       body: `let v0: bigint = 1n; let v1: bigint = p + 1n; v1 = this.f(1n, v1); v0 = v1 + n;`,
       ev: (n, p, f) => f(p + 1n) + n,
     },
+    // Correct on main (the helper's loop consumes its leftover); a guard.
     helperLoop: {
       ...F4, f: F4.js, out: 'x',
       body: `let x: bigint = p; x = x + 1n; const r: bigint = this.f(n); x = x + r;`,
