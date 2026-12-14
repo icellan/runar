@@ -252,8 +252,12 @@ class SourceGates {
   /** Taint level of the locals and parameters of the method being walked. */
   private locals = new Map<string, number>();
 
+  /** F-0178 round 2: the contract's property names (see `scopedBody`). */
+  private readonly props: ReadonlySet<string>;
+
   constructor(contract: ContractNode) {
     for (const m of contract.methods) if (m.visibility === 'private') this.privates.set(m.name, m);
+    this.props = new Set(contract.properties.map((p) => p.name));
   }
 
   /** Helper return levels, by helper name and argument levels. */
@@ -278,8 +282,9 @@ class SourceGates {
     if (cached !== undefined) return cached;
     if (this.returnInProgress.has(key)) return NONE;
     this.returnInProgress.add(key);
-    const locals = collectLocktimeLocals(m.body, params, this.helperReturn);
-    const levels = returnExpressions(m.body).map((r) => exprLevel(r, locals, this.helperReturn));
+    const body = scopedBody(m, this.props);
+    const locals = collectLocktimeLocals(body, seedParams(m, params), this.helperReturn);
+    const levels = returnExpressions(body).map((r) => exprLevel(r, locals, this.helperReturn));
     this.returnInProgress.delete(key);
     const lv = levels.every((l) => l === NONE) ? NONE : levels.every((l) => l === DIRECT) ? DIRECT : DERIVED;
     this.returnLevels.set(key, lv);
@@ -288,8 +293,9 @@ class SourceGates {
 
   exits(method: MethodNode, params: Map<string, number>): Set<number> {
     const saved = this.locals;
-    this.locals = collectLocktimeLocals(method.body, params, this.helperReturn);
-    const { live, returned } = this.stmts(method.body, new Set([0]));
+    const body = scopedBody(method, this.props);
+    this.locals = collectLocktimeLocals(body, seedParams(method, params), this.helperReturn);
+    const { live, returned } = this.stmts(body, new Set([0]));
     this.locals = saved;
     return new Set([...live, ...returned]);
   }
@@ -520,10 +526,121 @@ function returnExpressions(body: Statement[]): Expression[] {
 }
 
 /**
+ * F-0178: every parameter of `m`, at the level its call passes it (NONE for a
+ * public method's, or an untainted argument). Each is one binding of its
+ * name, so a parameter that is also assigned a locktime read is DERIVED
+ * (bound to both), never DIRECT: its own value is no read.
+ */
+function seedParams(m: MethodNode, params: Map<string, number>): Map<string, number> {
+  return new Map(m.params.map((p) => [p.name, params.get(p.name) ?? NONE]));
+}
+
+/**
+ * F-0178: the method body with every shadowing declaration alpha-renamed, as
+ * the ANF lowerer renames it (04-anf-lower.ts `declareLocal`, N-046): a
+ * declaration (a local or a loop variable) whose name is already in scope (a
+ * parameter, a local of an enclosing block or declared earlier in this one, a
+ * loop variable) is bound under the fresh `<name>@<n>` for the rest of its
+ * block, and every use it binds is renamed with it. A declaration that
+ * collides with nothing keeps its name, exactly as the lowerer keeps it (two
+ * sibling arms that each declare `t` share one name there too). Without
+ * this a block-scoped `const y = extractLocktime(p)` lent its taint to the
+ * parameter `y` it shadows, and an assert on the spender's `y` counted as the
+ * domain pin. `@` appears in no surface's identifiers. A call's identifier
+ * callee is a function name, never renamed. Memoized per method node.
+ *
+ * Round 2 (N-016 `localName`): a declaration that collides with nothing in
+ * scope but shares a contract PROPERTY's name is bound as `<name>@local`, as
+ * the lowerer binds it. A bare read of that name outside the declaration's
+ * block is the property (`load_prop`), which has no binding here and is no
+ * locktime read. Before this, `assert(h < 500000000n); if (c) { const h =
+ * extractLocktime(p); assert(h >= H); }` on a property `h` counted the
+ * property compare as the pin of the local's gate.
+ */
+const scopedBodies = new WeakMap<MethodNode, Statement[]>();
+function scopedBody(m: MethodNode, props: ReadonlySet<string>): Statement[] {
+  const cached = scopedBodies.get(m);
+  if (cached) return cached;
+  let seq = 0;
+  // Innermost scope last: source name -> binding name.
+  const scopes: Array<Map<string, string>> = [new Map(m.params.map((p) => [p.name, p.name]))];
+  const lookup = (name: string): string => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      const b = scopes[i]!.get(name);
+      if (b !== undefined) return b;
+    }
+    return name;
+  };
+  const declare = (name: string): string => {
+    const binding = scopes.some((s) => s.has(name))
+      ? `${name}@${++seq}`
+      : props.has(name)
+        ? `${name}@local`
+        : name;
+    scopes[scopes.length - 1]!.set(name, binding);
+    return binding;
+  };
+  const isNode = (v: unknown): v is { kind: string } =>
+    typeof v === 'object' && v !== null && typeof (v as { kind?: unknown }).kind === 'string';
+  const expr = (e: Expression): Expression => {
+    if (e.kind === 'identifier') return { ...e, name: lookup(e.name) };
+    if (e.kind === 'call_expr' && e.callee.kind === 'identifier') return { ...e, args: e.args.map(expr) };
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(e)) {
+      out[k] = Array.isArray(v) ? v.map((x) => (isNode(x) ? expr(x as Expression) : x)) : isNode(v) ? expr(v as Expression) : v;
+    }
+    return out as unknown as Expression;
+  };
+  const block = (stmts: Statement[]): Statement[] => {
+    scopes.push(new Map());
+    const out = stmts.map(stmt);
+    scopes.pop();
+    return out;
+  };
+  const stmt = (st: Statement): Statement => {
+    switch (st.kind) {
+      case 'variable_decl': {
+        // The initializer is read before the new name is bound.
+        const init = expr(st.init);
+        return { ...st, init, name: declare(st.name) };
+      }
+      case 'assignment':
+        return { ...st, target: expr(st.target), value: expr(st.value) };
+      case 'expression_statement':
+        return { ...st, expression: expr(st.expression) };
+      case 'return_statement':
+        return st.value ? { ...st, value: expr(st.value) } : st;
+      case 'if_statement': {
+        const condition = expr(st.condition);
+        const then = block(st.then);
+        return st.else ? { ...st, condition, then, else: block(st.else) } : { ...st, condition, then };
+      }
+      case 'for_statement': {
+        // The loop variable is scoped to the loop (header and body).
+        scopes.push(new Map());
+        const init = stmt(st.init) as typeof st.init;
+        const condition = expr(st.condition);
+        const body = block(st.body);
+        const update = stmt(st.update);
+        scopes.pop();
+        return { ...st, init, condition, body, update };
+      }
+      default:
+        return st;
+    }
+  };
+  const body = m.body.map(stmt);
+  scopedBodies.set(m, body);
+  return body;
+}
+
+/**
  * Taint of the method's locals and parameters, from every binding in the body
- * (declaration or assignment, anywhere) plus one binding per tainted parameter
- * (the level its call passes it). Order-blind on purpose: the ANF the --ir
- * path sees names a local's every binding the same.
+ * (declaration or assignment, anywhere) plus one binding per parameter (the
+ * level its call passes it; F-0178: every parameter, NONE included). Run on
+ * the alpha-renamed body (`scopedBody`), so a name is one binding of the
+ * lowered program. Order-blind on purpose within a name: the ANF the --ir path
+ * sees names a local's every binding the same.
  */
 function collectLocktimeLocals(
   body: Statement[],

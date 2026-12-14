@@ -26,6 +26,8 @@ ir/locktime_domain.py.
 
 from __future__ import annotations
 
+import dataclasses
+
 from runar_compiler.frontend.ast_nodes import (
     ArrayLiteralExpr,
     AssignmentStmt,
@@ -378,10 +380,115 @@ def _return_expressions(body) -> list:
     return out
 
 
+def _seed_params(m, params: dict[str, int]) -> dict[str, int]:
+    """F-0178: every parameter of ``m``, at the level its call passes it (NONE
+    for a public method's, or an untainted argument). Each is one binding of
+    its name, so a parameter that is also assigned a locktime read is DERIVED
+    (bound to both), never DIRECT. Mirrors seedParams in locktime-domain.ts."""
+    return {p.name: params.get(p.name, NONE) for p in (m.params or [])}
+
+
+def _scoped_body(m, props=frozenset()) -> list:
+    """F-0178: the method body with every shadowing declaration alpha-renamed,
+    as the ANF lowerer's declare_local renames it (N-046): a declaration (a
+    local or a loop variable) whose name is already in scope (a parameter, a
+    local of an enclosing block or declared earlier in this one, a loop
+    variable) is bound under the fresh ``<name>@<n>`` for the rest of its
+    block, and every use it binds is renamed with it. A declaration that
+    collides with nothing keeps its name, as the lowerer keeps it. Without this
+    a block-scoped ``y = extract_locktime(p)`` lent its taint to the parameter
+    ``y`` it shadows, and an assert on the spender's ``y`` counted as the
+    domain pin. A call's identifier callee is a function name, never renamed.
+    Mirrors scopedBody in locktime-domain.ts.
+
+    Round 2 (N-016 local_name): a declaration that collides with nothing in
+    scope but shares a contract PROPERTY's name is bound as ``<name>@local``,
+    as the lowerer binds it, so a bare read of the property outside the
+    declaration's block is not mistaken for the local (and its locktime
+    taint)."""
+    seq = [0]
+    scopes: list[dict[str, str]] = [{p.name: p.name for p in (m.params or [])}]
+
+    def lookup(name: str) -> str:
+        for sc in reversed(scopes):
+            if name in sc:
+                return sc[name]
+        return name
+
+    def declare(name: str) -> str:
+        binding = f"{name}@local" if name in props else name
+        if any(name in sc for sc in scopes):
+            seq[0] += 1
+            binding = f"{name}@{seq[0]}"
+        scopes[-1][name] = binding
+        return binding
+
+    def expr(e):
+        if e is None:
+            return None
+        if isinstance(e, Identifier):
+            return dataclasses.replace(e, name=lookup(e.name))
+        if isinstance(e, CallExpr):
+            callee = e.callee if isinstance(e.callee, Identifier) else expr(e.callee)
+            return dataclasses.replace(e, callee=callee, args=[expr(a) for a in (e.args or [])])
+        if isinstance(e, BinaryExpr):
+            return dataclasses.replace(e, left=expr(e.left), right=expr(e.right))
+        if isinstance(e, (UnaryExpr, IncrementExpr, DecrementExpr)):
+            return dataclasses.replace(e, operand=expr(e.operand))
+        if isinstance(e, MemberExpr):
+            return dataclasses.replace(e, object=expr(e.object))
+        if isinstance(e, TernaryExpr):
+            return dataclasses.replace(
+                e, condition=expr(e.condition), consequent=expr(e.consequent), alternate=expr(e.alternate)
+            )
+        if isinstance(e, IndexAccessExpr):
+            return dataclasses.replace(e, object=expr(e.object), index=expr(e.index))
+        if isinstance(e, ArrayLiteralExpr):
+            return dataclasses.replace(e, elements=[expr(x) for x in (e.elements or [])])
+        return e
+
+    def block(stmts):
+        if stmts is None:
+            return None
+        scopes.append({})
+        out = [stmt(x) for x in stmts]
+        scopes.pop()
+        return out
+
+    def stmt(st):
+        if isinstance(st, VariableDeclStmt):
+            # The initializer is read before the new name is bound.
+            init = expr(st.init)
+            return dataclasses.replace(st, init=init, name=declare(st.name))
+        if isinstance(st, AssignmentStmt):
+            return dataclasses.replace(st, target=expr(st.target), value=expr(st.value))
+        if isinstance(st, ExpressionStmt):
+            return dataclasses.replace(st, expr=expr(st.expr))
+        if isinstance(st, ReturnStmt):
+            return dataclasses.replace(st, value=expr(st.value))
+        if isinstance(st, IfStmt):
+            cond = expr(st.condition)
+            return dataclasses.replace(st, condition=cond, then=block(st.then), else_=block(st.else_))
+        if isinstance(st, ForStmt):
+            # The loop variable is scoped to the loop (header and body).
+            scopes.append({})
+            init = stmt(st.init) if st.init is not None else None
+            cond = expr(st.condition)
+            body = block(st.body)
+            update = stmt(st.update) if st.update is not None else None
+            scopes.pop()
+            return dataclasses.replace(st, init=init, condition=cond, body=body, update=update)
+        return st
+
+    return [stmt(x) for x in (m.body or [])]
+
+
 def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -> dict[str, int]:
     """Taint of the method's locals and parameters, from every binding in the
-    body (declaration or assignment, anywhere) plus one binding per tainted
-    parameter. Order-blind on purpose, as the ANF names every binding the same."""
+    body (declaration or assignment, anywhere) plus one binding per parameter
+    (F-0178: every parameter, NONE included), run on the alpha-renamed body
+    (_scoped_body). Order-blind on purpose within a name, as the ANF names
+    every binding the same."""
     binds: list = [(n, lv) for n, lv in params.items()]
 
     def visit(stmts) -> None:
@@ -437,6 +544,8 @@ def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -
 class _SourceGates:
     def __init__(self, contract) -> None:
         self.privates = {m.name: m for m in contract.methods if m.visibility == "private"}
+        # F-0178 round 2: the contract's property names (see _scoped_body).
+        self.props = frozenset(p.name for p in (contract.properties or []))
         # Helper exits, by helper name and the taint level of each parameter.
         self.helper_exits: dict[tuple, frozenset[int]] = {}
         self.in_progress: set[str] = set()
@@ -460,8 +569,9 @@ class _SourceGates:
         if key in self.return_in_progress:
             return NONE
         self.return_in_progress.add(key)
-        locals_ = _collect_locktime_locals(m.body, params, self._helper_return)
-        levels = [_expr_level(r, locals_, self._helper_return) for r in _return_expressions(m.body)]
+        body = _scoped_body(m, self.props)
+        locals_ = _collect_locktime_locals(body, _seed_params(m, params), self._helper_return)
+        levels = [_expr_level(r, locals_, self._helper_return) for r in _return_expressions(body)]
         self.return_in_progress.discard(key)
         if all(lv == NONE for lv in levels):
             lv = NONE
@@ -474,8 +584,9 @@ class _SourceGates:
 
     def exits(self, method, params: dict[str, int]) -> frozenset[int]:
         saved = self.locals
-        self.locals = _collect_locktime_locals(method.body, params, self._helper_return)
-        live, returned = self._stmts(method.body, FRESH)
+        body = _scoped_body(method, self.props)
+        self.locals = _collect_locktime_locals(body, _seed_params(method, params), self._helper_return)
+        live, returned = self._stmts(body, FRESH)
         self.locals = saved
         return live | returned
 

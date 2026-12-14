@@ -443,9 +443,151 @@ public final class LocktimeDomain {
     }
 
     /**
+     * F-0178: every parameter of {@code m}, at the level its call passes it
+     * (NONE for a public method's, or an untainted argument). Each is one
+     * binding of its name, so a parameter that is also assigned a locktime
+     * read is DERIVED (bound to both), never DIRECT. Mirrors seedParams in
+     * locktime-domain.ts.
+     */
+    private static Map<String, Integer> seedParams(MethodNode m, Map<String, Integer> params) {
+        Map<String, Integer> out = new HashMap<>();
+        for (ParamNode p : m.params()) out.put(p.name(), params.getOrDefault(p.name(), NONE));
+        return out;
+    }
+
+    /**
+     * F-0178: the method body with every shadowing declaration alpha-renamed,
+     * as the ANF lowerer's declareLocal renames it (N-046): a declaration (a
+     * local or a loop variable) whose name is already in scope (a parameter,
+     * a local of an enclosing block or declared earlier in this one, a loop
+     * variable) is bound under the fresh {@code <name>@<n>} for the rest of
+     * its block, and every use it binds is renamed with it. A declaration
+     * that collides with nothing keeps its name, as the lowerer keeps it.
+     * Without this a block-scoped {@code var y = extractLocktime(p)} lent its
+     * taint to the parameter {@code y} it shadows, and an assert on the
+     * spender's {@code y} counted as the domain pin. A call's identifier
+     * callee is a function name, never renamed. Mirrors scopedBody in
+     * locktime-domain.ts.
+     *
+     * <p>Round 2 (N-016 localName): a declaration that collides with nothing
+     * in scope but shares a contract PROPERTY's name is bound as
+     * {@code <name>@local}, as the lowerer binds it, so a bare read of the
+     * property outside the declaration's block is not mistaken for the local
+     * (and its locktime taint).
+     */
+    private static List<Statement> scopedBody(MethodNode m, Set<String> props) {
+        return new Scoper(m, props).run(m.body());
+    }
+
+    private static final class Scoper {
+        private final ArrayList<Map<String, String>> scopes = new ArrayList<>();
+        private int seq = 0;
+        private final Set<String> props;
+
+        Scoper(MethodNode m, Set<String> props) {
+            this.props = props;
+            Map<String, String> root = new HashMap<>();
+            for (ParamNode p : m.params()) root.put(p.name(), p.name());
+            scopes.add(root);
+        }
+
+        List<Statement> run(List<Statement> body) {
+            List<Statement> out = new ArrayList<>();
+            for (Statement st : body) out.add(stmt(st));
+            return out;
+        }
+
+        private String lookup(String name) {
+            for (int i = scopes.size() - 1; i >= 0; i--) {
+                String b = scopes.get(i).get(name);
+                if (b != null) return b;
+            }
+            return name;
+        }
+
+        private String declare(String name) {
+            String binding = props.contains(name) ? name + "@local" : name;
+            for (Map<String, String> sc : scopes) {
+                if (sc.containsKey(name)) {
+                    binding = name + "@" + (++seq);
+                    break;
+                }
+            }
+            scopes.get(scopes.size() - 1).put(name, binding);
+            return binding;
+        }
+
+        private List<Expression> exprs(List<Expression> es) {
+            if (es == null) return null;
+            List<Expression> out = new ArrayList<>();
+            for (Expression e : es) out.add(expr(e));
+            return out;
+        }
+
+        private Expression expr(Expression e) {
+            if (e == null) return null;
+            if (e instanceof Identifier id) return new Identifier(lookup(id.name()), id.sourceLocation());
+            if (e instanceof BinaryExpr b) {
+                return new BinaryExpr(b.op(), expr(b.left()), expr(b.right()), b.sourceLocation(), b.operandType());
+            }
+            if (e instanceof UnaryExpr u) return new UnaryExpr(u.op(), expr(u.operand()), u.sourceLocation(), u.operandType());
+            if (e instanceof CallExpr c) {
+                Expression callee = c.callee() instanceof Identifier ? c.callee() : expr(c.callee());
+                return new CallExpr(callee, exprs(c.args()), c.asmReturnType());
+            }
+            if (e instanceof MemberExpr me) return new MemberExpr(expr(me.object()), me.property());
+            if (e instanceof TernaryExpr t) return new TernaryExpr(expr(t.condition()), expr(t.consequent()), expr(t.alternate()));
+            if (e instanceof IndexAccessExpr ia) return new IndexAccessExpr(expr(ia.object()), expr(ia.index()));
+            if (e instanceof IncrementExpr ie) return new IncrementExpr(expr(ie.operand()), ie.prefix());
+            if (e instanceof DecrementExpr de) return new DecrementExpr(expr(de.operand()), de.prefix());
+            if (e instanceof ArrayLiteralExpr al) return new ArrayLiteralExpr(exprs(al.elements()));
+            return e;
+        }
+
+        private List<Statement> block(List<Statement> stmts) {
+            if (stmts == null) return null;
+            scopes.add(new HashMap<>());
+            List<Statement> out = run(stmts);
+            scopes.remove(scopes.size() - 1);
+            return out;
+        }
+
+        private VariableDeclStatement decl(VariableDeclStatement vd) {
+            // The initializer is read before the new name is bound.
+            Expression init = expr(vd.init());
+            return new VariableDeclStatement(declare(vd.name()), vd.type(), init, vd.sourceLocation());
+        }
+
+        private Statement stmt(Statement st) {
+            if (st == null) return null;
+            if (st instanceof VariableDeclStatement vd) return decl(vd);
+            if (st instanceof AssignmentStatement a) return new AssignmentStatement(expr(a.target()), expr(a.value()), a.sourceLocation());
+            if (st instanceof ExpressionStatement es) return new ExpressionStatement(expr(es.expression()), es.sourceLocation());
+            if (st instanceof ReturnStatement r) return new ReturnStatement(expr(r.value()), r.sourceLocation());
+            if (st instanceof IfStatement i) {
+                Expression cond = expr(i.condition());
+                return new IfStatement(cond, block(i.thenBody()), block(i.elseBody()), i.sourceLocation());
+            }
+            if (st instanceof ForStatement f) {
+                // The loop variable is scoped to the loop (header and body).
+                scopes.add(new HashMap<>());
+                VariableDeclStatement init = f.init() == null ? null : decl(f.init());
+                Expression cond = expr(f.condition());
+                List<Statement> body = block(f.body());
+                Statement update = stmt(f.update());
+                scopes.remove(scopes.size() - 1);
+                return new ForStatement(init, cond, update, body, f.sourceLocation());
+            }
+            return st;
+        }
+    }
+
+    /**
      * Taint of the method's locals and parameters, from every binding in the
-     * body (declaration or assignment, anywhere) plus one binding per tainted
-     * parameter (the level its call passes it). Order-blind on purpose.
+     * body (declaration or assignment, anywhere) plus one binding per
+     * parameter (F-0178: every parameter, NONE included; the level its call
+     * passes it), run on the alpha-renamed body ({@link #scopedBody}).
+     * Order-blind on purpose within a name.
      */
     private static Map<String, Integer> collectLocals(List<Statement> body, Map<String, Integer> params, HelperReturn hr) {
         List<String> names = new ArrayList<>();
@@ -547,10 +689,11 @@ public final class LocktimeDomain {
             Integer cached = returnLevels.get(k);
             if (cached != null) return cached;
             if (!returnInProgress.add(k)) return NONE;
-            Map<String, Integer> ls = collectLocals(m.body(), params, this::helperReturn);
+            List<Statement> body = scopedBody(m, props);
+            Map<String, Integer> ls = collectLocals(body, seedParams(m, params), this::helperReturn);
             boolean allNone = true;
             boolean allDirect = true;
-            for (Expression r : returnExpressions(m.body())) {
+            for (Expression r : returnExpressions(body)) {
                 int lv = exprLevel(r, ls, this::helperReturn);
                 if (lv != NONE) allNone = false;
                 if (lv != DIRECT) allDirect = false;
@@ -561,16 +704,21 @@ public final class LocktimeDomain {
             return lv;
         }
 
+        /** F-0178 round 2: the contract's property names (see {@link #scopedBody}). */
+        private final Set<String> props = new HashSet<>();
+
         SourceGates(ContractNode contract) {
             for (MethodNode m : contract.methods()) {
                 if (m.visibility() == Visibility.PRIVATE) privates.put(m.name(), m);
             }
+            for (var p : contract.properties()) props.add(p.name());
         }
 
         int exits(MethodNode method, Map<String, Integer> params) {
             Map<String, Integer> saved = locals;
-            locals = collectLocals(method.body(), params, this::helperReturn);
-            Flow f = stmts(method.body(), ZERO);
+            List<Statement> body = scopedBody(method, props);
+            locals = collectLocals(body, seedParams(method, params), this::helperReturn);
+            Flow f = stmts(body, ZERO);
             locals = saved;
             return f.live() | f.returned();
         }

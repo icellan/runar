@@ -375,6 +375,8 @@ type sourceGates struct {
 	// Helper return levels, by helper key (name + argument levels).
 	returnLevels     map[string]int
 	returnInProgress map[string]bool
+	// F-0178 round 2: the contract's property names (see ltScopedBody).
+	props map[string]bool
 }
 
 func newSourceGates(contract *ContractNode) *sourceGates {
@@ -392,13 +394,18 @@ func newSourceGates(contract *ContractNode) *sourceGates {
 			sg.privates[m.Name] = m
 		}
 	}
+	sg.props = map[string]bool{}
+	for _, p := range contract.Properties {
+		sg.props[p.Name] = true
+	}
 	return sg
 }
 
 func (sg *sourceGates) exits(method MethodNode, params map[string]int) pathSet {
 	saved := sg.locals
-	sg.locals = collectLocktimeLocals(method.Body, params, sg.helperReturn)
-	live, returned := sg.stmts(method.Body, pathSetOf(0))
+	body := ltScopedBody(method, sg.props)
+	sg.locals = collectLocktimeLocals(body, ltSeedParams(method, params), sg.helperReturn)
+	live, returned := sg.stmts(body, pathSetOf(0))
 	sg.locals = saved
 	return live.union(returned)
 }
@@ -431,9 +438,10 @@ func (sg *sourceGates) helperReturn(name string, argLevels []int) (int, bool) {
 		return ltNone, true
 	}
 	sg.returnInProgress[key] = true
-	locals := collectLocktimeLocals(m.Body, params, sg.helperReturn)
+	body := ltScopedBody(m, sg.props)
+	locals := collectLocktimeLocals(body, ltSeedParams(m, params), sg.helperReturn)
 	allNone, allDirect := true, true
-	for _, r := range ltReturnExpressions(m.Body) {
+	for _, r := range ltReturnExpressions(body) {
 		lv := ltExprLevel(r, locals, sg.helperReturn)
 		if lv != ltNone {
 			allNone = false
@@ -756,9 +764,182 @@ type ltSourceBind struct {
 	level int
 }
 
+// ltSeedParams (F-0178): every parameter of m, at the level its call passes
+// it (NONE for a public method's, or an untainted argument). Each is one
+// binding of its name, so a parameter that is also assigned a locktime read
+// is DERIVED (bound to both), never DIRECT. Mirrors seedParams in
+// locktime-domain.ts.
+func ltSeedParams(m MethodNode, params map[string]int) map[string]int {
+	out := make(map[string]int, len(m.Params))
+	for _, p := range m.Params {
+		out[p.Name] = params[p.Name] // absent: ltNone (0)
+	}
+	return out
+}
+
+// ltScopedBody (F-0178): the method body with every shadowing declaration
+// alpha-renamed, as the ANF lowerer's declareLocal renames it (N-046): a
+// declaration (a local or a loop variable) whose name is already in scope (a
+// parameter, a local of an enclosing block or declared earlier in this one, a
+// loop variable) is bound under the fresh `<name>@<n>` for the rest of its
+// block, and every use it binds is renamed with it. A declaration that
+// collides with nothing keeps its name, as the lowerer keeps it. Without this
+// a block-scoped `y := extractLocktime(p)` lent its taint to the parameter `y`
+// it shadows, and an assert on the spender's `y` counted as the domain pin. A
+// call's identifier callee is a function name, never renamed. Mirrors
+// scopedBody in locktime-domain.ts.
+//
+// Round 2 (N-016 localName): a declaration that collides with nothing in
+// scope but shares a contract PROPERTY's name is bound as `<name>@local`, as
+// the lowerer binds it, so a bare read of the property outside the
+// declaration's block is not mistaken for the local (and its locktime taint).
+func ltScopedBody(m MethodNode, props map[string]bool) []Statement {
+	seq := 0
+	root := map[string]string{}
+	for _, p := range m.Params {
+		root[p.Name] = p.Name
+	}
+	scopes := []map[string]string{root}
+	lookup := func(name string) string {
+		for i := len(scopes) - 1; i >= 0; i-- {
+			if b, ok := scopes[i][name]; ok {
+				return b
+			}
+		}
+		return name
+	}
+	declare := func(name string) string {
+		binding := name
+		if props[name] {
+			binding = name + "@local"
+		}
+		for _, s := range scopes {
+			if _, ok := s[name]; ok {
+				seq++
+				binding = fmt.Sprintf("%s@%d", name, seq)
+				break
+			}
+		}
+		scopes[len(scopes)-1][name] = binding
+		return binding
+	}
+	var expr func(e Expression) Expression
+	exprs := func(es []Expression) []Expression {
+		if es == nil {
+			return nil
+		}
+		out := make([]Expression, len(es))
+		for i, x := range es {
+			out[i] = expr(x)
+		}
+		return out
+	}
+	expr = func(e Expression) Expression {
+		switch x := e.(type) {
+		case Identifier:
+			x.Name = lookup(x.Name)
+			return x
+		case BinaryExpr:
+			x.Left, x.Right = expr(x.Left), expr(x.Right)
+			return x
+		case UnaryExpr:
+			x.Operand = expr(x.Operand)
+			return x
+		case CallExpr:
+			if _, ok := x.Callee.(Identifier); !ok {
+				x.Callee = expr(x.Callee)
+			}
+			x.Args = exprs(x.Args)
+			return x
+		case MemberExpr:
+			x.Object = expr(x.Object)
+			return x
+		case TernaryExpr:
+			x.Condition, x.Consequent, x.Alternate = expr(x.Condition), expr(x.Consequent), expr(x.Alternate)
+			return x
+		case IndexAccessExpr:
+			x.Object, x.Index = expr(x.Object), expr(x.Index)
+			return x
+		case IncrementExpr:
+			x.Operand = expr(x.Operand)
+			return x
+		case DecrementExpr:
+			x.Operand = expr(x.Operand)
+			return x
+		case ArrayLiteralExpr:
+			x.Elements = exprs(x.Elements)
+			return x
+		}
+		return e
+	}
+	var stmt func(st Statement) Statement
+	block := func(stmts []Statement) []Statement {
+		if stmts == nil {
+			return nil
+		}
+		scopes = append(scopes, map[string]string{})
+		out := make([]Statement, len(stmts))
+		for i, st := range stmts {
+			out[i] = stmt(st)
+		}
+		scopes = scopes[:len(scopes)-1]
+		return out
+	}
+	declStmt := func(s VariableDeclStmt) VariableDeclStmt {
+		// The initializer is read before the new name is bound.
+		if s.Init != nil {
+			s.Init = expr(s.Init)
+		}
+		s.Name = declare(s.Name)
+		return s
+	}
+	stmt = func(st Statement) Statement {
+		switch s := st.(type) {
+		case VariableDeclStmt:
+			return declStmt(s)
+		case AssignmentStmt:
+			s.Target, s.Value = expr(s.Target), expr(s.Value)
+			return s
+		case ExpressionStmt:
+			s.Expr = expr(s.Expr)
+			return s
+		case ReturnStmt:
+			if s.Value != nil {
+				s.Value = expr(s.Value)
+			}
+			return s
+		case IfStmt:
+			s.Condition = expr(s.Condition)
+			s.Then = block(s.Then)
+			s.Else = block(s.Else)
+			return s
+		case ForStmt:
+			// The loop variable is scoped to the loop (header and body).
+			scopes = append(scopes, map[string]string{})
+			s.Init = declStmt(s.Init)
+			if s.Condition != nil {
+				s.Condition = expr(s.Condition)
+			}
+			s.Body = block(s.Body)
+			if s.Update != nil {
+				s.Update = stmt(s.Update)
+			}
+			scopes = scopes[:len(scopes)-1]
+			return s
+		}
+		return st
+	}
+	out := make([]Statement, len(m.Body))
+	for i, st := range m.Body {
+		out[i] = stmt(st)
+	}
+	return out
+}
+
 // collectLocktimeLocals: taint of the method's locals and parameters, from
 // every binding in the body (declaration or assignment, anywhere) plus one
-// binding per tainted parameter. Order-blind on purpose.
+// binding per parameter (F-0178: every parameter, NONE included), run on the
+// alpha-renamed body (ltScopedBody). Order-blind on purpose within a name.
 func collectLocktimeLocals(body []Statement, params map[string]int, hr ltHelperReturnLevel) map[string]int {
 	var binds []ltBind[ltSourceBind]
 	for n, lv := range params {

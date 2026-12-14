@@ -332,9 +332,124 @@ module RunarCompiler
         out
       end
 
+      # F-0178: every parameter of m, at the level its call passes it (NONE for
+      # a public method's, or an untainted argument). Each is one binding of
+      # its name, so a parameter that is also assigned a locktime read is
+      # DERIVED (bound to both), never DIRECT. Mirrors seedParams in
+      # locktime-domain.ts.
+      def self.seed_params(m, params)
+        (m.params || []).to_h { |p| [p.name, params.fetch(p.name, NONE)] }
+      end
+
+      # F-0178: the method body with every shadowing declaration alpha-renamed,
+      # as the ANF lowerer's declare_local renames it (N-046): a declaration (a
+      # local or a loop variable) whose name is already in scope (a parameter,
+      # a local of an enclosing block or declared earlier in this one, a loop
+      # variable) is bound under the fresh `<name>@<n>` for the rest of its
+      # block, and every use it binds is renamed with it. A declaration that
+      # collides with nothing keeps its name, as the lowerer keeps it. Without
+      # this a block-scoped `y = extract_locktime(p)` lent its taint to the
+      # parameter `y` it shadows, and an assert on the spender's `y` counted as
+      # the domain pin. A call's identifier callee is a function name, never
+      # renamed. Mirrors scopedBody in locktime-domain.ts.
+      #
+      # Round 2 (N-016 local_name): a declaration that collides with nothing in
+      # scope but shares a contract PROPERTY's name is bound as `<name>@local`,
+      # as the lowerer binds it, so a bare read of the property outside the
+      # declaration's block is not mistaken for the local (and its locktime
+      # taint).
+      def self.scoped_body(m, props = Set.new)
+        seq = 0
+        scopes = [(m.params || []).to_h { |p| [p.name, p.name] }]
+        lookup = lambda do |name|
+          scopes.reverse_each { |sc| return sc[name] if sc.key?(name) }
+          name
+        end
+        declare = lambda do |name|
+          binding = props.include?(name) ? "#{name}@local" : name
+          if scopes.any? { |sc| sc.key?(name) }
+            seq += 1
+            binding = "#{name}@#{seq}"
+          end
+          scopes.last[name] = binding
+          binding
+        end
+        expr = nil
+        node = lambda do |v|
+          if v.is_a?(Array)
+            v.map { |x| node.call(x) }
+          elsif v.is_a?(Struct) && !v.is_a?(SourceLocation)
+            expr.call(v)
+          else
+            v
+          end
+        end
+        expr = lambda do |e|
+          next e unless e.is_a?(Struct)
+
+          out = e.dup
+          if e.is_a?(Identifier)
+            out.name = lookup.call(e.name)
+            next out
+          end
+          e.each_pair do |k, v|
+            next if e.is_a?(CallExpr) && k == :callee && v.is_a?(Identifier)
+
+            out[k] = node.call(v)
+          end
+          out
+        end
+        stmt = nil
+        block = lambda do |list|
+          next nil if list.nil?
+
+          scopes.push({})
+          out = list.map { |x| stmt.call(x) }
+          scopes.pop
+          out
+        end
+        stmt = lambda do |st|
+          case st
+          when VariableDeclStmt
+            # The initializer is read before the new name is bound.
+            out = st.dup
+            out.init = expr.call(st.init)
+            out.name = declare.call(st.name)
+            out
+          when IfStmt
+            out = st.dup
+            out.condition = expr.call(st.condition)
+            out.then = block.call(st.then)
+            out.else_ = block.call(st.else_)
+            out
+          when ForStmt
+            # The loop variable is scoped to the loop (header and body).
+            scopes.push({})
+            out = st.dup
+            out.init = stmt.call(st.init) if st.init
+            out.condition = expr.call(st.condition)
+            out.body = block.call(st.body)
+            out.update = stmt.call(st.update) if st.update
+            scopes.pop
+            out
+          when Struct
+            # Assignment, return, expression and assert statements: their
+            # expressions only.
+            out = st.dup
+            st.each_pair { |k, v| out[k] = node.call(v) }
+            out
+          else
+            st
+          end
+        end
+        (m.body || []).map { |x| stmt.call(x) }
+      end
+
       # Taint of the method's locals and parameters, from every binding in the
-      # body (declaration or assignment, anywhere) plus one binding per tainted
-      # parameter. Order-blind on purpose, as the ANF names every binding the same.
+      # body (declaration or assignment, anywhere) plus one binding per
+      # parameter (F-0178: every parameter, NONE included), run on the
+      # alpha-renamed body (scoped_body). Order-blind on purpose within a name,
+      # as the ANF names every binding the same.
       def self.collect_locktime_locals(body, params, helper_return = nil)
         binds = params.map { |n, lv| [n, lv] }
         visit = lambda do |stmts|
@@ -387,6 +502,8 @@ module RunarCompiler
         def initialize(contract)
           @privates = {}
           (contract.methods || []).each { |m| @privates[m.name] = m if m.visibility == "private" }
+          # F-0178 round 2: the contract's property names (see scoped_body).
+          @props = Set.new((contract.properties || []).map(&:name))
           # Helper exits, by helper name and the taint level of each parameter.
           @helper_exits = {}
           @in_progress = Set.new
@@ -411,8 +528,9 @@ module RunarCompiler
           return NONE if @return_in_progress.include?(key)
 
           @return_in_progress.add(key)
-          locals = LocktimeDomain.collect_locktime_locals(m.body || [], params, @helper_return)
-          levels = LocktimeDomain.return_expressions(m.body).map { |r| LocktimeDomain.expr_level(r, locals, @helper_return) }
+          body = LocktimeDomain.scoped_body(m, @props)
+          locals = LocktimeDomain.collect_locktime_locals(body, LocktimeDomain.seed_params(m, params), @helper_return)
+          levels = LocktimeDomain.return_expressions(body).map { |r| LocktimeDomain.expr_level(r, locals, @helper_return) }
           @return_in_progress.delete(key)
           lv = if levels.all? { |l| l == NONE } then NONE
                elsif levels.all? { |l| l == DIRECT } then DIRECT
@@ -423,8 +541,9 @@ module RunarCompiler
 
         def exits(method, params)
           saved = @locals
-          @locals = LocktimeDomain.collect_locktime_locals(method.body || [], params, @helper_return)
-          live, returned = stmts(method.body, FRESH)
+          body = LocktimeDomain.scoped_body(method, @props)
+          @locals = LocktimeDomain.collect_locktime_locals(body, LocktimeDomain.seed_params(method, params), @helper_return)
+          live, returned = stmts(body, FRESH)
           @locals = saved
           live | returned
         end

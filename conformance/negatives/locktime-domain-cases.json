@@ -428,6 +428,90 @@
       "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  private height(): bigint {\n    return extractLocktime(this.txPreimage);\n  }\n\n  private pinb(): boolean {\n    assert(extractLocktime(this.txPreimage) < 500000000n);\n    return true;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    assert(c > 0n && pinb());\n    assert(this.height() >= this.h);\n    this.count = this.count + 1n;\n  }\n}\n",
       "file": "Lt.runar.ts",
       "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-param-if-arm",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    assert(c < 500000000n);\n    if (c > 0n) {\n      const c = extractLocktime(this.txPreimage);\n      assert(c >= this.h);\n    }\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-param-else-arm",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    assert(c < 500000000n);\n    if (c > 0n) {\n      assert(c > 1n);\n    } else {\n      const c = extractLocktime(this.txPreimage);\n      assert(c >= this.h);\n    }\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-param-loop-body",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    assert(c < 500000000n);\n    for (let i = 0n; i < 2n; i++) {\n      const c = extractLocktime(this.txPreimage);\n      assert(c >= this.h);\n    }\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-param-pin-after-block",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    if (c > 0n) {\n      const c = extractLocktime(this.txPreimage);\n      assert(c >= this.h);\n    }\n    assert(c < 500000000n);\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-local-if-arm",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    const t = c + 1n;\n    assert(t < 500000000n);\n    if (c > 0n) {\n      const t = extractLocktime(this.txPreimage);\n      assert(t >= this.h);\n    }\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-param-in-helper",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  private g(c: bigint): boolean {\n    assert(c < 500000000n);\n    if (c > 0n) {\n      const c = extractLocktime(this.txPreimage);\n      assert(c >= this.h);\n    }\n    return true;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    assert(this.g(c));\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-property-if-arm",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    assert(h < 500000000n);\n    if (c > 0n) {\n      const h = extractLocktime(this.txPreimage);\n      assert(h >= 800000n);\n    }\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-property-loop-body",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    assert(h < 500000000n);\n    for (let i = 0n; i < 2n; i++) {\n      const h = extractLocktime(this.txPreimage);\n      assert(h >= 800000n);\n    }\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-property-pin-after-block",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    if (c > 0n) {\n      const h = extractLocktime(this.txPreimage);\n      assert(h >= 800000n);\n    }\n    assert(h < 500000000n);\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-property-in-helper",
+      "method": "spend",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  private g(c: bigint): boolean {\n    assert(h < 500000000n);\n    if (c > 0n) {\n      const h = extractLocktime(this.txPreimage);\n      assert(h >= 800000n);\n    }\n    return true;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    assert(this.g(c));\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts",
+      "error": "method 'spend' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-property-java",
+      "method": "close",
+      "src": "package runar.examples.probe;\n\nimport runar.lang.StatefulSmartContract;\nimport runar.lang.annotations.Public;\nimport runar.lang.annotations.Readonly;\nimport runar.lang.types.Bigint;\nimport runar.lang.types.PubKey;\nimport runar.lang.types.Sig;\n\nimport static runar.lang.Builtins.assertThat;\nimport static runar.lang.Builtins.checkSig;\nimport static runar.lang.Builtins.extractLocktime;\nimport static runar.lang.Builtins.extractSequence;\n\nclass PropShadowJ extends StatefulSmartContract {\n    @Readonly PubKey auctioneer;\n    @Readonly Bigint deadline;\n\n    PropShadowJ(PubKey auctioneer, Bigint deadline) {\n        super(auctioneer, deadline);\n        this.auctioneer = auctioneer;\n        this.deadline = deadline;\n    }\n\n    @Public\n    void close(Sig sig, Bigint y) {\n        assertThat(checkSig(sig, this.auctioneer));\n        assertThat(deadline.lt(Bigint.of(500000000L)));\n        if (y.gt(Bigint.of(0L))) {\n            Bigint deadline = Bigint.of(extractLocktime(this.txPreimage));\n            assertThat(deadline.ge(Bigint.of(800000L)));\n        }\n        assertThat(Bigint.of(extractSequence(this.txPreimage)).neq(Bigint.of(4294967295L)));\n    }\n}\n",
+      "file": "PropShadowJ.runar.java",
+      "error": "method 'close' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
+    },
+    {
+      "name": "shadow-property-py",
+      "method": "close",
+      "src": "from runar import (\n    StatefulSmartContract, PubKey, Sig, Bigint, Readonly,\n    public, assert_, check_sig, extract_locktime, extract_sequence,\n)\n\n\nclass PropShadowP(StatefulSmartContract):\n    auctioneer: Readonly[PubKey]\n    deadline: Readonly[Bigint]\n\n    def __init__(self, auctioneer: PubKey, deadline: Bigint):\n        super().__init__(auctioneer, deadline)\n        self.auctioneer = auctioneer\n        self.deadline = deadline\n\n    @public\n    def close(self, sig: Sig, y: Bigint):\n        assert_(check_sig(sig, self.auctioneer))\n        assert_(deadline < 500000000)\n        if y > 0:\n            deadline = extract_locktime(self.tx_preimage)\n            assert_(deadline >= 800000)\n        assert_(extract_sequence(self.tx_preimage) != 4294967295)\n",
+      "file": "PropShadowP.runar.py",
+      "error": "method 'close' compares extractLocktime against a lower bound without pinning the locktime domain: consensus reads an nLockTime of 500000000 or more as a Unix timestamp, so on that path any such locktime passes a block-height gate at once. On every path that compares, assert(extractLocktime(preimage) < 500000000n) for a block-height gate, or assert(extractLocktime(preimage) >= 500000000n) for a timestamp gate"
     }
   ],
   "accept": [
@@ -609,6 +693,21 @@
     {
       "name": "lowerer-first-current-block-height-gate-helper",
       "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  private height(): bigint {\n    return extractLocktime(this.txPreimage);\n  }\n\n  private currentBlockHeight(): bigint {\n    assert(extractLocktime(this.txPreimage) >= this.h);\n    return 0n;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    const k = currentBlockHeight();\n    assert(k >= 0n);\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts"
+    },
+    {
+      "name": "shadow-pin-same-block",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    if (c > 0n) {\n      const c = extractLocktime(this.txPreimage);\n      assert(c < 500000000n);\n      assert(c >= this.h);\n    }\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts"
+    },
+    {
+      "name": "shadow-outer-pin-inner-unrelated",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    const t = extractLocktime(this.txPreimage);\n    assert(t < 500000000n);\n    if (c > 0n) {\n      const t = c + 1n;\n      assert(t > 1n);\n    }\n    assert(t >= this.h);\n    this.count = this.count + 1n;\n  }\n}\n",
+      "file": "Lt.runar.ts"
+    },
+    {
+      "name": "shadow-property-pin-same-block",
+      "src": "import { StatefulSmartContract, assert, extractLocktime, extractSequence, toByteString } from 'runar-lang';\nimport type { ByteString, Ripemd160, SigHashPreimage } from 'runar-lang';\n\nclass G extends StatefulSmartContract {\n  readonly h: bigint;\n  count: bigint;\n\n  constructor(h: bigint, count: bigint) {\n    super(h, count);\n    this.h = h;\n    this.count = count;\n  }\n\n  public spend(c: bigint) {\n    assert(extractSequence(this.txPreimage) !== 0xffffffffn);\n    if (c > 0n) {\n      const h = extractLocktime(this.txPreimage);\n      assert(h < 500000000n);\n      assert(h >= 800000n);\n    }\n    this.count = this.count + 1n;\n  }\n}\n",
       "file": "Lt.runar.ts"
     }
   ]

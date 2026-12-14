@@ -500,10 +500,11 @@ const SourceGates = struct {
         if (g.return_levels.get(key.items)) |lv| return lv;
         if (g.return_in_progress.contains(key.items)) return NONE;
         try g.return_in_progress.put(g.a, key.items, {});
-        const locals = try collectLocals(g.a, m.body, params, g);
+        const body = try scopedBody(g.a, m, g.contract.properties);
+        const locals = try collectLocals(g.a, body, try seedParams(g.a, m, params), g);
         var all_none = true;
         var all_direct = true;
-        for (try returnExpressions(g.a, m.body)) |r| {
+        for (try returnExpressions(g.a, body)) |r| {
             const lv = exprLevel(r, &locals, g);
             if (lv != NONE) all_none = false;
             if (lv != DIRECT) all_direct = false;
@@ -523,8 +524,9 @@ const SourceGates = struct {
 
     fn exits(g: *SourceGates, method: MethodNode, params: Levels) Allocator.Error!u4 {
         const saved = g.locals;
-        g.locals = try collectLocals(g.a, method.body, params, g);
-        const f = try g.stmts(method.body, ZERO);
+        const body = try scopedBody(g.a, method, g.contract.properties);
+        g.locals = try collectLocals(g.a, body, try seedParams(g.a, method, params), g);
+        const f = try g.stmts(body, ZERO);
         g.locals = saved;
         return f.live | f.returned;
     }
@@ -670,9 +672,222 @@ const SourceGates = struct {
     }
 };
 
+/// F-0178: every parameter of `m`, at the level its call passes it (NONE for a
+/// public method's, or an untainted argument). Each is one binding of its
+/// name, so a parameter that is also assigned a locktime read is DERIVED
+/// (bound to both), never DIRECT. Mirrors `seedParams` in locktime-domain.ts.
+fn seedParams(a: Allocator, m: MethodNode, params: Levels) Allocator.Error!Levels {
+    var out: Levels = .empty;
+    for (m.params) |p| try out.put(a, p.name, params.get(p.name) orelse NONE);
+    return out;
+}
+
+/// F-0178: the method body with every shadowing declaration alpha-renamed, as
+/// the ANF lowerer's `declareLocal` renames it (N-046): a declaration (a
+/// `const`, a `let` with a value, or a loop variable) whose name is already in
+/// scope (a parameter, a local of an enclosing block or declared earlier in
+/// this one, a loop variable) is bound under the fresh `<name>@<n>` for the
+/// rest of its block, and every use it binds is renamed with it. A declaration
+/// that collides with nothing keeps its name, as the lowerer keeps it; so does
+/// a valueless `let`, which the lowerer never renames. Without this a
+/// block-scoped `const y = extractLocktime(p)` lent its taint to the parameter
+/// `y` it shadows, and an assert on the spender's `y` counted as the domain
+/// pin. Callees and property names are strings, never renamed. Mirrors
+/// `scopedBody` in locktime-domain.ts.
+///
+/// Round 2 (N-016 `localName`): a declaration that collides with nothing in
+/// scope but shares a contract PROPERTY's name is bound as `<name>@local`, as
+/// the lowerer binds it, so a bare read of the property outside the
+/// declaration's block is not mistaken for the local (and its locktime taint).
+fn scopedBody(a: Allocator, m: MethodNode, props: []const types.PropertyNode) Allocator.Error![]Statement {
+    const Scope = std.StringHashMapUnmanaged([]const u8);
+    const Scoper = struct {
+        a: Allocator,
+        props: []const types.PropertyNode,
+        scopes: std.ArrayListUnmanaged(Scope) = .empty,
+        seq: usize = 0,
+
+        fn isProperty(sc: *@This(), name: []const u8) bool {
+            for (sc.props) |p| {
+                if (std.mem.eql(u8, p.name, name)) return true;
+            }
+            return false;
+        }
+
+        fn lookup(sc: *@This(), name: []const u8) []const u8 {
+            var i = sc.scopes.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (sc.scopes.items[i].get(name)) |b| return b;
+            }
+            return name;
+        }
+
+        fn declare(sc: *@This(), name: []const u8) Allocator.Error![]const u8 {
+            var binding = name;
+            if (sc.isProperty(name)) binding = try std.fmt.allocPrint(sc.a, "{s}@local", .{name});
+            for (sc.scopes.items) |s_| {
+                if (s_.contains(name)) {
+                    sc.seq += 1;
+                    binding = try std.fmt.allocPrint(sc.a, "{s}@{d}", .{ name, sc.seq });
+                    break;
+                }
+            }
+            try sc.scopes.items[sc.scopes.items.len - 1].put(sc.a, name, binding);
+            return binding;
+        }
+
+        fn exprs(sc: *@This(), es: []const Expression) Allocator.Error![]Expression {
+            const out = try sc.a.alloc(Expression, es.len);
+            for (es, 0..) |x, i| out[i] = try sc.expr(x);
+            return out;
+        }
+
+        fn expr(sc: *@This(), e: Expression) Allocator.Error!Expression {
+            switch (e) {
+                .identifier => |n| return .{ .identifier = sc.lookup(n) },
+                .binary_op => |b| {
+                    const p = try sc.a.create(types.BinaryOp);
+                    p.* = b.*;
+                    p.left = try sc.expr(b.left);
+                    p.right = try sc.expr(b.right);
+                    return .{ .binary_op = p };
+                },
+                .unary_op => |u| {
+                    const p = try sc.a.create(types.UnaryOp);
+                    p.* = u.*;
+                    p.operand = try sc.expr(u.operand);
+                    return .{ .unary_op = p };
+                },
+                .call => |c| {
+                    const p = try sc.a.create(types.CallExpr);
+                    p.* = c.*;
+                    p.args = try sc.exprs(c.args);
+                    return .{ .call = p };
+                },
+                .method_call => |mc| {
+                    const p = try sc.a.create(types.MethodCall);
+                    p.* = mc.*;
+                    p.args = try sc.exprs(mc.args);
+                    return .{ .method_call = p };
+                },
+                .ternary => |t| {
+                    const p = try sc.a.create(types.Ternary);
+                    p.* = t.*;
+                    p.condition = try sc.expr(t.condition);
+                    p.then_expr = try sc.expr(t.then_expr);
+                    p.else_expr = try sc.expr(t.else_expr);
+                    return .{ .ternary = p };
+                },
+                .index_access => |ia| return .{ .index_access = try sc.indexAccess(ia) },
+                .increment => |inc| {
+                    const p = try sc.a.create(types.IncrementExpr);
+                    p.* = inc.*;
+                    p.operand = try sc.expr(inc.operand);
+                    return .{ .increment = p };
+                },
+                .decrement => |dec| {
+                    const p = try sc.a.create(types.DecrementExpr);
+                    p.* = dec.*;
+                    p.operand = try sc.expr(dec.operand);
+                    return .{ .decrement = p };
+                },
+                .array_literal => |els| return .{ .array_literal = try sc.exprs(els) },
+                else => return e,
+            }
+        }
+
+        fn indexAccess(sc: *@This(), ia: *types.IndexAccess) Allocator.Error!*types.IndexAccess {
+            const p = try sc.a.create(types.IndexAccess);
+            p.* = .{ .object = try sc.expr(ia.object), .index = try sc.expr(ia.index) };
+            return p;
+        }
+
+        fn block(sc: *@This(), list: []const Statement) Allocator.Error![]Statement {
+            try sc.scopes.append(sc.a, .empty);
+            const out = try sc.a.alloc(Statement, list.len);
+            for (list, 0..) |st, i| out[i] = try sc.stmt(st);
+            _ = sc.scopes.pop();
+            return out;
+        }
+
+        fn stmt(sc: *@This(), st: Statement) Allocator.Error!Statement {
+            switch (st) {
+                .const_decl => |cd| {
+                    // The initializer is read before the new name is bound.
+                    var out = cd;
+                    out.value = try sc.expr(cd.value);
+                    out.name = try sc.declare(cd.name);
+                    return .{ .const_decl = out };
+                },
+                .let_decl => |ld| {
+                    var out = ld;
+                    if (ld.value) |v| {
+                        out.value = try sc.expr(v);
+                        out.name = try sc.declare(ld.name);
+                    }
+                    return .{ .let_decl = out };
+                },
+                .assign => |as_| {
+                    var out = as_;
+                    if (!as_.target_is_property and as_.index_target == null) out.target = sc.lookup(as_.target);
+                    if (as_.index_target) |it| out.index_target = try sc.indexAccess(it);
+                    out.value = try sc.expr(as_.value);
+                    return .{ .assign = out };
+                },
+                .expr_stmt => |es| {
+                    var out = es;
+                    out.expr = try sc.expr(es.expr);
+                    return .{ .expr_stmt = out };
+                },
+                .assert_stmt => |as_s| {
+                    var out = as_s;
+                    out.condition = try sc.expr(as_s.condition);
+                    return .{ .assert_stmt = out };
+                },
+                .return_stmt => |r| {
+                    var out = r;
+                    if (r.value) |v| out.value = try sc.expr(v);
+                    return .{ .return_stmt = out };
+                },
+                .if_stmt => |if_s| {
+                    var out = if_s;
+                    out.condition = try sc.expr(if_s.condition);
+                    out.then_body = try sc.block(if_s.then_body);
+                    if (if_s.else_body) |eb| out.else_body = try sc.block(eb);
+                    return .{ .if_stmt = out };
+                },
+                .for_stmt => |fs| {
+                    // The loop variable is scoped to the loop (header and body).
+                    try sc.scopes.append(sc.a, .empty);
+                    var out = fs;
+                    out.var_name = try sc.declare(fs.var_name);
+                    out.body = try sc.block(fs.body);
+                    if (fs.update) |u| {
+                        const p = try sc.a.create(Statement);
+                        p.* = try sc.stmt(u.*);
+                        out.update = p;
+                    }
+                    _ = sc.scopes.pop();
+                    return .{ .for_stmt = out };
+                },
+            }
+        }
+    };
+    var sc: Scoper = .{ .a = a, .props = props };
+    var root: Scope = .empty;
+    for (m.params) |p| try root.put(a, p.name, p.name);
+    try sc.scopes.append(a, root);
+    const out = try a.alloc(Statement, m.body.len);
+    for (m.body, 0..) |st, i| out[i] = try sc.stmt(st);
+    return out;
+}
+
 /// Taint of the method's locals and parameters, from every binding in the
-/// body (declaration or assignment, anywhere) plus one binding per tainted
-/// parameter (the level its call passes it). Order-blind on purpose.
+/// body (declaration or assignment, anywhere) plus one binding per parameter
+/// (F-0178: every parameter, NONE included; the level its call passes it),
+/// run on the alpha-renamed body (`scopedBody`). Order-blind on purpose
+/// within a name.
 fn collectLocals(a: Allocator, body: []const Statement, params: Levels, g: ?*SourceGates) Allocator.Error!Levels {
     var names: std.ArrayListUnmanaged([]const u8) = .empty;
     var binds: std.ArrayListUnmanaged(SourceBind) = .empty;
