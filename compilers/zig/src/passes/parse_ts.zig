@@ -915,7 +915,12 @@ const Parser = struct {
         // start with a name (a string, number or computed name, a stray token)
         // is refused, never skipped silently.
         if (self.current.kind != .ident) {
-            self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{self.current.text});
+            // F-0176: a quoted, numeric or computed name gets the shared
+            // sentence (the TS and Go tiers used to accept such a property).
+            switch (self.current.kind) {
+                .string_literal, .number, .lbracket => self.addError(lex_diag.NON_IDENTIFIER_MEMBER_NAME),
+                else => self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{self.current.text}),
+            }
             _ = self.bump();
             return .none;
         }

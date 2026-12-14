@@ -46,7 +46,7 @@ import type {
   ReturnStatement,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral } from './int-literal.js';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 import { parseSolSource } from './01-parse-sol.js';
@@ -429,6 +429,13 @@ function parseProperties(
   const result: PropertyNode[] = [];
 
   for (const prop of cls.getProperties()) {
+    // F-0176: a quoted, numeric or computed name is refused. `'count'`
+    // became a second state field next to `count`.
+    const nameKind = prop.getNameNode().getKind();
+    if (nameKind !== SyntaxKind.Identifier && nameKind !== SyntaxKind.PrivateIdentifier) {
+      errors.push(makeDiagnostic(NON_IDENTIFIER_MEMBER_NAME, 'error', locFromNode(prop, file)));
+      continue;
+    }
     const name = prop.getName();
     const isReadonly = prop.isReadonly();
     const typeNodeTsm = prop.getTypeNode();
@@ -455,6 +462,11 @@ function parseProperties(
     // Issue #109: `/** @embedAlways */` (or `// @embedAlways`) directive
     // immediately preceding the field opts it out of DCE elimination.
     const embedAlways = hasEmbedAlwaysDirective(prop);
+
+    // F-0176: a `static` property is not a contract property (it lives on
+    // the class, and `this.x` does not read it). It is dropped after its type
+    // and initializer are checked, as the six other tiers do.
+    if (prop.isStatic()) continue;
 
     result.push({
       kind: 'property',

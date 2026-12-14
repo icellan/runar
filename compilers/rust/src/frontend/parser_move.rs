@@ -1208,7 +1208,14 @@ impl<'a> MoveParser<'a> {
             if *self.peek() == Token::RParen {
                 break;
             }
-            params.push(self.parse_one_param());
+            // F-0176: a later `self` / `contract` parameter is the receiver
+            // spelling too, and is dropped like the first one, as the six
+            // other tiers' Move parsers do. Keeping it made it a real
+            // parameter here only (`7c009c77` against `009c`).
+            let p = self.parse_one_param();
+            if p.name != "self" && p.name != "contract" {
+                params.push(p);
+            }
         }
         params
     }

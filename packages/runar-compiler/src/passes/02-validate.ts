@@ -55,6 +55,7 @@ export function validate(contract: ContractNode): ValidationResult {
   checkReservedNames(ctx);
   checkRedeclarations(ctx);
   checkDuplicateMethods(ctx);
+  checkDuplicatePropertiesAndParams(ctx);
   checkBuiltinCapturedByPrivateMethod(ctx);
   // N-180: the Rabin-provenance and sighash passes walk the private-method
   // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
@@ -182,6 +183,42 @@ function checkDuplicateMethods(ctx: ValidationContext): void {
       ));
     }
     seen.add(method.name);
+  }
+}
+
+/**
+ * F-0176: a contract cannot declare two properties with the same name, and a
+ * method (constructor and private helpers included) cannot declare two
+ * parameters with the same name. Both are resolved by name after the parser,
+ * so the second declaration silently stood in for the first: `unlock(sig: Sig,
+ * sig: Sig)` checked only the second argument while the ABI advertised two,
+ * and two initialised `a` properties baked the first value. Anchored on each
+ * repeat (a parameter on its method).
+ */
+function checkDuplicatePropertiesAndParams(ctx: ValidationContext): void {
+  const props = new Set<string>();
+  for (const prop of ctx.contract.properties) {
+    if (props.has(prop.name)) {
+      ctx.errors.push(makeDiagnostic(
+        `property '${prop.name}' is already declared in this contract and cannot be re-declared`,
+        'error',
+        prop.sourceLocation,
+      ));
+    }
+    props.add(prop.name);
+  }
+  for (const method of [ctx.contract.constructor, ...ctx.contract.methods]) {
+    const params = new Set<string>();
+    for (const p of method.params) {
+      if (params.has(p.name)) {
+        ctx.errors.push(makeDiagnostic(
+          `parameter '${p.name}' is already declared in method '${method.name}' and cannot be re-declared`,
+          'error',
+          method.sourceLocation,
+        ));
+      }
+      params.add(p.name);
+    }
   }
 }
 

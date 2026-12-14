@@ -94,6 +94,7 @@ fn validateWithMode(
     try checkReservedNames(allocator, contract, &errors);
     try checkRedeclarations(allocator, contract, &errors);
     try checkDuplicateMethods(allocator, contract, &errors);
+    try checkDuplicatePropertiesAndParams(allocator, contract, &errors);
     try checkBuiltinCapturedByPrivateMethod(allocator, contract, format, &errors);
     // N-180: the Rabin-provenance and sighash passes walk the private-method
     // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
@@ -211,6 +212,47 @@ fn checkDuplicateMethods(
         if (!gop.found_existing) continue;
         const msg = try std.fmt.allocPrint(allocator, "method '{s}' is already declared in this contract and cannot be re-declared", .{m.name});
         try errors.append(allocator, .{ .message = msg, .location = m.source_loc, .severity = .@"error", .owned_message = true });
+    }
+}
+
+/// F-0176: a contract cannot declare two properties with the same name, and a
+/// method (constructor and private helpers included) cannot declare two
+/// parameters with the same name. Both are resolved by name after the parser,
+/// so the second declaration silently stood in for the first. Anchored on each
+/// repeat (a parameter on its method; the constructor on its super() call).
+fn checkDuplicatePropertiesAndParams(
+    allocator: Allocator,
+    contract: ContractNode,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    var props: std.StringHashMapUnmanaged(void) = .empty;
+    defer props.deinit(allocator);
+    for (contract.properties) |p| {
+        const gop = try props.getOrPut(allocator, p.name);
+        if (!gop.found_existing) continue;
+        const msg = try std.fmt.allocPrint(allocator, "property '{s}' is already declared in this contract and cannot be re-declared", .{p.name});
+        try errors.append(allocator, .{ .message = msg, .location = p.source_loc, .severity = .@"error", .owned_message = true });
+    }
+    try checkDuplicateParams(allocator, "constructor", contract.constructor.params, contract.constructor.super_loc, errors);
+    for (contract.methods) |m| {
+        try checkDuplicateParams(allocator, m.name, m.params, m.source_loc, errors);
+    }
+}
+
+fn checkDuplicateParams(
+    allocator: Allocator,
+    method_name: []const u8,
+    params: []const types.ParamNode,
+    loc: ?SourceLocation,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(allocator);
+    for (params) |p| {
+        const gop = try seen.getOrPut(allocator, p.name);
+        if (!gop.found_existing) continue;
+        const msg = try std.fmt.allocPrint(allocator, "parameter '{s}' is already declared in method '{s}' and cannot be re-declared", .{ p.name, method_name });
+        try errors.append(allocator, .{ .message = msg, .location = loc, .severity = .@"error", .owned_message = true });
     }
 }
 

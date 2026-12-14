@@ -34,6 +34,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     static_method_message,
     member_in_accessor_message,
     unsupported_member_message,
+    NON_IDENTIFIER_MEMBER_NAME,
     with_lex_errors,
 )
 from runar_compiler.frontend.diagnostic import Diagnostic, Severity
@@ -869,8 +870,13 @@ class _TsParser:
             # number or computed name, a stray token) is refused. Skipping
             # it silently one token at a time let its `}` end the class.
             tok = self.advance()
+            # F-0176: a quoted, numeric or computed name gets the shared
+            # sentence (the TS and Go tiers used to accept such a property).
+            message = (NON_IDENTIFIER_MEMBER_NAME
+                       if tok.kind in (TOK_STRING, TOK_NUMBER, TOK_LBRACKET)
+                       else unsupported_member_message(tok.value))
             self.errors.append(Diagnostic(
-                message=unsupported_member_message(tok.value),
+                message=message,
                 severity=Severity.ERROR, loc=location))
             return None
 

@@ -108,6 +108,7 @@ public final class Validate {
         ctx.checkReservedNames();
         ctx.checkRedeclarations();
         ctx.checkDuplicateMethods();
+        ctx.checkDuplicatePropertiesAndParams();
         ctx.checkBuiltinCapturedByPrivateMethod();
         ctx.warnStrippedReadonlyFields();
         // N-180: the Rabin-provenance and sighash passes walk the private-method
@@ -2134,6 +2135,36 @@ public final class Validate {
                 if (!seen.add(m.name())) {
                     error("method '" + m.name() + "' is already declared in this contract and cannot be re-declared",
                         m.sourceLocation());
+                }
+            }
+        }
+
+        /**
+         * F-0176: a contract cannot declare two properties with the same
+         * name, and a method (constructor and private helpers included)
+         * cannot declare two parameters with the same name. Both are resolved
+         * by name after the parser, so the second declaration silently stood
+         * in for the first. Anchored on each repeat (a parameter on its
+         * method).
+         */
+        void checkDuplicatePropertiesAndParams() {
+            Set<String> props = new HashSet<>();
+            for (PropertyNode p : contract.properties()) {
+                if (!props.add(p.name())) {
+                    error("property '" + p.name() + "' is already declared in this contract and cannot be re-declared",
+                        p.sourceLocation());
+                }
+            }
+            List<MethodNode> methods = new ArrayList<>();
+            if (contract.constructor() != null) methods.add(contract.constructor());
+            methods.addAll(contract.methods());
+            for (MethodNode m : methods) {
+                Set<String> params = new HashSet<>();
+                for (ParamNode p : m.params()) {
+                    if (!params.add(p.name())) {
+                        error("parameter '" + p.name() + "' is already declared in method '" + m.name()
+                            + "' and cannot be re-declared", m.sourceLocation());
+                    }
                 }
             }
         }

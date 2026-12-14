@@ -533,6 +533,46 @@ end
     ),
   },
   {
+    // F-0176. The seven-tier gate for this rule (and the next) is
+    // conformance/negatives/f0176-duplicate-declaration-parity.test.ts.
+    target: "property '*' is already declared in this contract",
+    name: 'duplicate-property',
+    source: `import { SmartContract, assert } from 'runar-lang';
+
+export class Neg extends SmartContract {
+  readonly a: bigint = 1n;
+  readonly a: bigint = 2n;
+
+  constructor() {
+    super();
+  }
+
+  public go(x: bigint) {
+    assert(x > this.a);
+  }
+}
+`,
+  },
+  {
+    target: "parameter '*' is already declared in method",
+    name: 'duplicate-parameter',
+    source: `import { SmartContract, assert } from 'runar-lang';
+
+export class Neg extends SmartContract {
+  readonly a: bigint;
+
+  constructor(a: bigint) {
+    super(a);
+    this.a = a;
+  }
+
+  public go(x: bigint, x: bigint) {
+    assert(x > this.a);
+  }
+}
+`,
+  },
+  {
     // F-0171. The seven-tier gate for this rule is
     // conformance/negatives/f0171-injected-param-write-parity.test.ts.
     target: 'cannot assign to compiler-injected parameter',

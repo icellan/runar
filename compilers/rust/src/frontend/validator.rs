@@ -43,6 +43,7 @@ pub fn validate(contract: &ContractNode) -> ValidationResult {
     check_reserved_names(contract, &mut errors);
     check_redeclarations(contract, &mut errors);
     check_duplicate_methods(contract, &mut errors);
+    check_duplicate_properties_and_params(contract, &mut errors);
     check_builtin_captured_by_private_method(contract, &mut errors);
     // N-180: the Rabin-provenance and sighash passes walk the private-method
     // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
@@ -105,6 +106,40 @@ fn check_duplicate_methods(contract: &ContractNode, errors: &mut Vec<Diagnostic>
                 ),
                 Some(m.source_location.clone()),
             ));
+        }
+    }
+}
+
+/// F-0176: a contract cannot declare two properties with the same name, and a
+/// method (constructor and private helpers included) cannot declare two
+/// parameters with the same name. Both are resolved by name after the parser,
+/// so the second declaration silently stood in for the first. Anchored on each
+/// repeat (a parameter on its method).
+fn check_duplicate_properties_and_params(contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
+    let mut props: HashSet<&str> = HashSet::new();
+    for p in &contract.properties {
+        if !props.insert(p.name.as_str()) {
+            errors.push(Diagnostic::error(
+                format!(
+                    "property '{}' is already declared in this contract and cannot be re-declared",
+                    p.name
+                ),
+                Some(p.source_location.clone()),
+            ));
+        }
+    }
+    for m in std::iter::once(&contract.constructor).chain(contract.methods.iter()) {
+        let mut params: HashSet<&str> = HashSet::new();
+        for p in &m.params {
+            if !params.insert(p.name.as_str()) {
+                errors.push(Diagnostic::error(
+                    format!(
+                        "parameter '{}' is already declared in method '{}' and cannot be re-declared",
+                        p.name, m.name
+                    ),
+                    Some(m.source_location.clone()),
+                ));
+            }
         }
     }
 }

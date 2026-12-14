@@ -468,7 +468,12 @@ fn parse_properties(
             let name = match &prop.key {
                 PropName::Ident(ident) => ident.sym.to_string(),
                 _ => {
-                    errors.push(Diagnostic::error("Property must have an identifier name", None));
+                    // F-0176: one sentence for a quoted, numeric or computed
+                    // property name, shared by all seven tiers.
+                    errors.push(Diagnostic::error(
+                        "a class member name must be an identifier: quoted, numeric and computed member names are not supported",
+                        Some(real_loc(cm, file, prop.span().lo)),
+                    ));
                     continue;
                 }
             };
@@ -487,6 +492,13 @@ fn parse_properties(
 
             // Parse initializer if present (SWC ClassProp.value)
             let initializer = prop.value.as_ref().map(|v| parse_expression(v, file, errors, cm));
+
+            // F-0176: a `static` property is not a contract property (it lives
+            // on the class; `this.x` does not read it). Dropped after its type
+            // and initializer are checked, as the TS reference does.
+            if prop.is_static {
+                continue;
+            }
 
             // Issue #109: a `/** @embedAlways */` (or `// @embedAlways`)
             // directive immediately preceding the field opts it out of DCE.

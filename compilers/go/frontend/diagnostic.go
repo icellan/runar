@@ -139,6 +139,11 @@ func ParameterRebindInBlockMsg(name string) string {
 		"Copy the parameter into a local variable before the block and assign to that instead."
 }
 
+// NonIdentifierMemberNameMsg is F-0176's refusal of a .runar.ts property whose
+// name is a quoted, numeric or computed name (the TS reference's
+// NON_IDENTIFIER_MEMBER_NAME).
+const NonIdentifierMemberNameMsg = "a class member name must be an identifier: quoted, numeric and computed member names are not supported"
+
 // StaticMethodMsg is N-050's refusal of a static or class-level method (the
 // TS reference's staticMethodMessage): `static` on .runar.ts / .runar.java,
 // `@staticmethod` / `@classmethod` on .runar.py, `def self.m` on .runar.rb,

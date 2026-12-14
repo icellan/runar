@@ -143,6 +143,15 @@ export function staticMethodMessage(name: string): string {
 }
 
 /**
+ * F-0176: a .runar.ts property whose name is not an identifier (a quoted,
+ * numeric or computed name). The TS and Go tiers used to take `'count'` for a
+ * second state field (TS) or drop it (Go); the other five refused it, each in
+ * its own words. Shared wording, all seven tiers.
+ */
+export const NON_IDENTIFIER_MEMBER_NAME =
+  'a class member name must be an identifier: quoted, numeric and computed member names are not supported';
+
+/**
  * F-0255: a `public` get/set accessor on .runar.ts. An accessor is never a
  * contract method (ts-morph's getMethods() returns none, so it is ignored);
  * a `public` one reads as a spending path that would silently not exist.

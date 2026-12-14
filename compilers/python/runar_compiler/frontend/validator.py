@@ -125,6 +125,7 @@ def validate(contract: ContractNode) -> ValidationResult:
     ctx.check_reserved_names()
     ctx.check_redeclarations()
     ctx.check_duplicate_methods()
+    ctx.check_duplicate_properties_and_params()
     ctx.check_builtin_captured_by_private_method()
     # N-180: the Rabin-provenance and sighash passes walk the private-method
     # call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
@@ -444,6 +445,32 @@ class _ValidationContext:
                     loc=method.source_location,
                 )
             seen.add(method.name)
+
+    def check_duplicate_properties_and_params(self) -> None:
+        """F-0176: a contract cannot declare two properties with the same
+        name, and a method (constructor and private helpers included) cannot
+        declare two parameters with the same name. Both are resolved by name
+        after the parser, so the second declaration silently stood in for the
+        first. The diagnostic anchors on each repeat (a parameter on its
+        method).
+        """
+        props: set[str] = set()
+        for prop in self.contract.properties:
+            if prop.name in props:
+                self._add_error(
+                    f"property '{prop.name}' is already declared in this contract and cannot be re-declared",
+                    loc=prop.source_location,
+                )
+            props.add(prop.name)
+        for method in [self.contract.constructor, *self.contract.methods]:
+            params: set[str] = set()
+            for p in method.params:
+                if p.name in params:
+                    self._add_error(
+                        f"parameter '{p.name}' is already declared in method '{method.name}' and cannot be re-declared",
+                        loc=method.source_location,
+                    )
+                params.add(p.name)
 
     # -------------------------------------------------------------------
     # Property validation

@@ -69,6 +69,10 @@ pub const PUBLIC_ACCESSOR_FMT = "accessor '{s}' is declared public: a get/set ac
 /// not closed before the next member.
 pub const MEMBER_IN_ACCESSOR_FMT = "'{s}' inside a get/set accessor starts a class member; close the accessor's brackets before it";
 
+/// F-0176: a .runar.ts class member whose name is quoted, numeric or computed.
+/// Shared wording with the six other tiers.
+pub const NON_IDENTIFIER_MEMBER_NAME = "a class member name must be an identifier: quoted, numeric and computed member names are not supported";
+
 /// F-0193: a .runar.ts class member of no shape the hand-written parser reads
 /// (a property, a method or the constructor).
 pub const UNSUPPORTED_MEMBER_FMT = "unsupported class member '{s}': expected a property, a method or the constructor";

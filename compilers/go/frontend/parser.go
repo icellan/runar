@@ -898,14 +898,27 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 	var typeNode TypeNode
 
 	var initializer Expression
+	isStatic := false
+	nonIdentName := false
 
 	for i := 0; i < int(node.ChildCount()); i++ {
 		child := node.Child(i)
 		switch child.Type() {
 		case "readonly":
 			isReadonly = true
+		case "static":
+			isStatic = true
 		case "property_identifier":
 			nameStr = p.nodeText(child)
+		case "string", "number", "computed_property_name":
+			// F-0176: a quoted, numeric or computed name. It used to leave
+			// nameStr empty, so the property was dropped without a word
+			// (`'count'` next to `count`).
+			if nameStr == "" && typeNode == nil {
+				nonIdentName = true
+			} else if nameStr != "" && typeNode != nil && initializer == nil {
+				initializer = p.parseExpression(child)
+			}
 		case "type_annotation":
 			typeNode = p.parseTypeAnnotation(child)
 		default:
@@ -916,6 +929,11 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 		}
 	}
 
+	if nonIdentName {
+		loc := p.loc(node)
+		p.errors = append(p.errors, Diagnostic{Message: NonIdentifierMemberNameMsg, Severity: SeverityError, Loc: &loc})
+		return nil
+	}
 	if nameStr == "" {
 		return nil
 	}
@@ -923,6 +941,13 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 	if typeNode == nil {
 		p.addError(fmt.Sprintf("property '%s' must have an explicit type annotation", nameStr))
 		typeNode = CustomType{Name: "unknown"}
+	}
+
+	// F-0176: a `static` property is not a contract property (it lives on the
+	// class; `this.x` does not read it). Dropped after its type is checked,
+	// as the TS reference does.
+	if isStatic {
+		return nil
 	}
 
 	// Issue #109: `/** @embedAlways */` (or `// @embedAlways`) directive in the

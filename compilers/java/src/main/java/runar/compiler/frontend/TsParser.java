@@ -1049,7 +1049,12 @@ public final class TsParser {
                 // number or computed name, a stray token) is refused. Skipping
                 // it silently one token at a time let its `}` end the class.
                 Token t = advance();
-                addError(LexDiag.at(fileName, location.line(), location.column(), LexDiag.unsupportedMember(t.value)));
+                // F-0176: a quoted, numeric or computed name gets the shared
+                // sentence (the TS and Go tiers used to accept such a property).
+                String message = (t.kind == TOK_STRING || t.kind == TOK_NUMBER || t.kind == TOK_LBRACKET)
+                    ? LexDiag.NON_IDENTIFIER_MEMBER_NAME
+                    : LexDiag.unsupportedMember(t.value);
+                addError(LexDiag.at(fileName, location.line(), location.column(), message));
                 return null;
             }
 

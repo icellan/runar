@@ -231,6 +231,15 @@ def member_in_accessor_message(word: str) -> str:
     )
 
 
+# F-0176: a .runar.ts class member whose name is quoted, numeric or computed.
+# Shared wording with the six other tiers (the TS reference's
+# NON_IDENTIFIER_MEMBER_NAME).
+NON_IDENTIFIER_MEMBER_NAME = (
+    "a class member name must be an identifier: "
+    "quoted, numeric and computed member names are not supported"
+)
+
+
 def unsupported_member_message(name: str) -> str:
     """F-0193's refusal of a .runar.ts class member of no shape the
     hand-written parser reads (a property, a method or the constructor)."""

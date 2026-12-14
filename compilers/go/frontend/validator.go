@@ -58,6 +58,7 @@ func Validate(contract *ContractNode) *ValidationResult {
 	ctx.checkReservedNames()
 	ctx.checkRedeclarations()
 	ctx.checkDuplicateMethods()
+	ctx.checkDuplicatePropertiesAndParams()
 	ctx.checkBuiltinCapturedByPrivateMethod()
 	// N-180: the Rabin-provenance and sighash passes walk the private-method
 	// call graph; past MaxCallDepth that walk is the very depth the limit
@@ -178,6 +179,33 @@ func (ctx *validationContext) checkDuplicateMethods() {
 			ctx.addErrorWithLoc(fmt.Sprintf("method '%s' is already declared in this contract and cannot be re-declared", m.Name), &l)
 		}
 		seen[m.Name] = true
+	}
+}
+
+// checkDuplicatePropertiesAndParams is F-0176: a contract cannot declare two
+// properties with the same name, and a method (constructor and private helpers
+// included) cannot declare two parameters with the same name. Both are
+// resolved by name after the parser, so the second declaration silently stood
+// in for the first. Anchored on each repeat (a parameter on its method).
+func (ctx *validationContext) checkDuplicatePropertiesAndParams() {
+	props := map[string]bool{}
+	for _, p := range ctx.contract.Properties {
+		if props[p.Name] {
+			l := p.SourceLocation
+			ctx.addErrorWithLoc(fmt.Sprintf("property '%s' is already declared in this contract and cannot be re-declared", p.Name), &l)
+		}
+		props[p.Name] = true
+	}
+	methods := append([]MethodNode{ctx.contract.Constructor}, ctx.contract.Methods...)
+	for _, m := range methods {
+		params := map[string]bool{}
+		for _, p := range m.Params {
+			if params[p.Name] {
+				l := m.SourceLocation
+				ctx.addErrorWithLoc(fmt.Sprintf("parameter '%s' is already declared in method '%s' and cannot be re-declared", p.Name, m.Name), &l)
+			}
+			params[p.Name] = true
+		}
 	}
 }
 

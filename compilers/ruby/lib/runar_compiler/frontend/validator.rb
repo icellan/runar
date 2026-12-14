@@ -104,6 +104,7 @@ module RunarCompiler
       ctx.check_reserved_names
       ctx.check_redeclarations
       ctx.check_duplicate_methods
+      ctx.check_duplicate_properties_and_params
       ctx.check_builtin_captured_by_private_method
       # N-180: the Rabin-provenance and sighash passes walk the private-method
       # call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
@@ -747,6 +748,32 @@ module RunarCompiler
                       loc: m.source_location)
           end
           seen[m.name] = true
+        end
+      end
+
+      # F-0176: a contract cannot declare two properties with the same name,
+      # and a method (constructor and private helpers included) cannot declare
+      # two parameters with the same name. Both are resolved by name after the
+      # parser, so the second declaration silently stood in for the first.
+      # Anchored on each repeat (a parameter on its method).
+      def check_duplicate_properties_and_params
+        props = {}
+        (@contract.properties || []).each do |p|
+          if props.key?(p.name)
+            add_error("property '#{p.name}' is already declared in this contract and cannot be re-declared",
+                      loc: p.source_location)
+          end
+          props[p.name] = true
+        end
+        ([@contract.constructor] + (@contract.methods || [])).compact.each do |m|
+          params = {}
+          (m.params || []).each do |p|
+            if params.key?(p.name)
+              add_error("parameter '#{p.name}' is already declared in method '#{m.name}' and cannot be re-declared",
+                        loc: m.source_location)
+            end
+            params[p.name] = true
+          end
         end
       end
 

@@ -827,7 +827,14 @@ module RunarCompiler
           # number or computed name, a stray token) is refused. Skipping it
           # silently one token at a time let its `}` end the class.
           tok = advance
-          @errors << Diagnostic.new(message: Frontend.unsupported_member_message(tok.value),
+          # F-0176: a quoted, numeric or computed name gets the shared
+          # sentence (the TS and Go tiers used to accept such a property).
+          message = if [TOK_STRING, TOK_NUMBER, TOK_LBRACKET].include?(tok.kind)
+                      Frontend::NON_IDENTIFIER_MEMBER_NAME
+                    else
+                      Frontend.unsupported_member_message(tok.value)
+                    end
+          @errors << Diagnostic.new(message: message,
                                     severity: Severity::ERROR, loc: location)
           return nil
         end
