@@ -1747,6 +1747,11 @@ func subExpressions(expr Expression) []Expression {
 		return []Expression{e.Left, e.Right}
 	case UnaryExpr:
 		return []Expression{e.Operand}
+	// F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+	case IncrementExpr:
+		return []Expression{e.Operand}
+	case DecrementExpr:
+		return []Expression{e.Operand}
 	case TernaryExpr:
 		return []Expression{e.Condition, e.Consequent, e.Alternate}
 	case IndexAccessExpr:

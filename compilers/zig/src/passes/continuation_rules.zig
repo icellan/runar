@@ -108,8 +108,10 @@ const ElementWalk = struct {
 
     fn expr(w: *ElementWalk, e: Expression) bool {
         switch (e) {
-            .increment => |inc| return isMutableElement(inc.operand, w.contract),
-            .decrement => |dec| return isMutableElement(dec.operand, w.contract),
+            // F-0177: when the operand is not itself a mutable element, descend
+            // into it: a call can hide in it.
+            .increment => |inc| return isMutableElement(inc.operand, w.contract) or w.expr(inc.operand),
+            .decrement => |dec| return isMutableElement(dec.operand, w.contract) or w.expr(dec.operand),
             .call => |call| {
                 w.enqueue(call.callee);
                 for (call.args) |arg| if (w.expr(arg)) return true;

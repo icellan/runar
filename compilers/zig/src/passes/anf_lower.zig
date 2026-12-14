@@ -3889,6 +3889,11 @@ fn stmtMutatesStateRec(stmt: Statement, contract: ContractNode, q: *CalleeQueue)
                     if (!p.readonly and std.mem.eql(u8, p.name, assign.target)) return true;
                 }
             }
+            // F-0177: an element target's index can hold a call too.
+            if (assign.index_target) |it| {
+                if (exprMutatesStateRec(it.object, contract, q)) return true;
+                if (exprMutatesStateRec(it.index, contract, q)) return true;
+            }
             return exprMutatesStateRec(assign.value, contract, q);
         },
         .const_decl => |cd| return exprMutatesStateRec(cd.value, contract, q),
@@ -3924,8 +3929,8 @@ fn stmtMutatesStateRec(stmt: Statement, contract: ContractNode, q: *CalleeQueue)
 
 fn exprMutatesStateRec(expr: Expression, contract: ContractNode, q: *CalleeQueue) bool {
     switch (expr) {
-        // The reference stops at an increment/decrement — it does not descend
-        // into the operand.
+        // A write of a mutable property; otherwise (F-0177) descend into the
+        // operand, which can hold a call (`this.arr[this.h()]++`).
         .increment => |inc| {
             switch (inc.operand) {
                 .property_access => |pa| {
@@ -3935,6 +3940,7 @@ fn exprMutatesStateRec(expr: Expression, contract: ContractNode, q: *CalleeQueue
                 },
                 else => {},
             }
+            if (exprMutatesStateRec(inc.operand, contract, q)) return true;
         },
         .decrement => |dec| {
             switch (dec.operand) {
@@ -3945,6 +3951,7 @@ fn exprMutatesStateRec(expr: Expression, contract: ContractNode, q: *CalleeQueue
                 },
                 else => {},
             }
+            if (exprMutatesStateRec(dec.operand, contract, q)) return true;
         },
         .call => |call| {
             // Bareword call: callee is the function name. Recurse into
@@ -4038,7 +4045,14 @@ fn stmtHasIntrinsicCallRec(
             if (ld.value) |v| return exprHasIntrinsicCallRec(v, params, contract, names, q);
             return false;
         },
-        .assign => |assign| return exprHasIntrinsicCallRec(assign.value, params, contract, names, q),
+        .assign => |assign| {
+            // F-0177: an element target's index can hold a call too.
+            if (assign.index_target) |it| {
+                if (exprHasIntrinsicCallRec(it.object, params, contract, names, q)) return true;
+                if (exprHasIntrinsicCallRec(it.index, params, contract, names, q)) return true;
+            }
+            return exprHasIntrinsicCallRec(assign.value, params, contract, names, q);
+        },
         // The canonical AST has no assert node — the reference tiers see an
         // expression-statement calling `assert` and walk its argument. The
         // sol / rust / ruby surface parsers here lower it to `.assert_stmt`.
@@ -4107,6 +4121,13 @@ fn exprHasIntrinsicCallRec(
         .unary_op => |un| {
             if (exprHasIntrinsicCallRec(un.operand, params, contract, names, q)) return true;
         },
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        .increment => |inc| {
+            if (exprHasIntrinsicCallRec(inc.operand, params, contract, names, q)) return true;
+        },
+        .decrement => |dec| {
+            if (exprHasIntrinsicCallRec(dec.operand, params, contract, names, q)) return true;
+        },
         .ternary => |tern| {
             if (exprHasIntrinsicCallRec(tern.condition, params, contract, names, q)) return true;
             if (exprHasIntrinsicCallRec(tern.then_expr, params, contract, names, q)) return true;
@@ -4156,7 +4177,14 @@ fn stmtCallsRequireOutputP2PKHRec(stmt: Statement, contract: ContractNode, zero_
             if (ld.value) |v| return exprCallsRequireOutputP2PKHRec(v, contract, zero_only, q);
             return false;
         },
-        .assign => |assign| return exprCallsRequireOutputP2PKHRec(assign.value, contract, zero_only, q),
+        .assign => |assign| {
+            // F-0177: an element target's index can hold a call too.
+            if (assign.index_target) |it| {
+                if (exprCallsRequireOutputP2PKHRec(it.object, contract, zero_only, q)) return true;
+                if (exprCallsRequireOutputP2PKHRec(it.index, contract, zero_only, q)) return true;
+            }
+            return exprCallsRequireOutputP2PKHRec(assign.value, contract, zero_only, q);
+        },
         .assert_stmt => |as_s| return exprCallsRequireOutputP2PKHRec(as_s.condition, contract, zero_only, q),
         .if_stmt => |if_s| {
             if (exprCallsRequireOutputP2PKHRec(if_s.condition, contract, zero_only, q)) return true;
@@ -4211,6 +4239,13 @@ fn exprCallsRequireOutputP2PKHRec(expr: Expression, contract: ContractNode, zero
         .unary_op => |un| {
             if (exprCallsRequireOutputP2PKHRec(un.operand, contract, zero_only, q)) return true;
         },
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        .increment => |inc| {
+            if (exprCallsRequireOutputP2PKHRec(inc.operand, contract, zero_only, q)) return true;
+        },
+        .decrement => |dec| {
+            if (exprCallsRequireOutputP2PKHRec(dec.operand, contract, zero_only, q)) return true;
+        },
         .ternary => |tern| {
             if (exprCallsRequireOutputP2PKHRec(tern.condition, contract, zero_only, q)) return true;
             if (exprCallsRequireOutputP2PKHRec(tern.then_expr, contract, zero_only, q)) return true;
@@ -4258,7 +4293,14 @@ fn stmtCallsExtractPrevOutputScriptRec(stmt: Statement, contract: ContractNode, 
             if (ld.value) |v| return exprCallsExtractPrevOutputScriptRec(v, contract, q);
             return false;
         },
-        .assign => |assign| return exprCallsExtractPrevOutputScriptRec(assign.value, contract, q),
+        .assign => |assign| {
+            // F-0177: an element target's index can hold a call too.
+            if (assign.index_target) |it| {
+                if (exprCallsExtractPrevOutputScriptRec(it.object, contract, q)) return true;
+                if (exprCallsExtractPrevOutputScriptRec(it.index, contract, q)) return true;
+            }
+            return exprCallsExtractPrevOutputScriptRec(assign.value, contract, q);
+        },
         .assert_stmt => |as_s| return exprCallsExtractPrevOutputScriptRec(as_s.condition, contract, q),
         .if_stmt => |if_s| {
             if (exprCallsExtractPrevOutputScriptRec(if_s.condition, contract, q)) return true;
@@ -4304,6 +4346,13 @@ fn exprCallsExtractPrevOutputScriptRec(expr: Expression, contract: ContractNode,
         },
         .unary_op => |un| {
             if (exprCallsExtractPrevOutputScriptRec(un.operand, contract, q)) return true;
+        },
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        .increment => |inc| {
+            if (exprCallsExtractPrevOutputScriptRec(inc.operand, contract, q)) return true;
+        },
+        .decrement => |dec| {
+            if (exprCallsExtractPrevOutputScriptRec(dec.operand, contract, q)) return true;
         },
         .ternary => |tern| {
             if (exprCallsExtractPrevOutputScriptRec(tern.condition, contract, q)) return true;

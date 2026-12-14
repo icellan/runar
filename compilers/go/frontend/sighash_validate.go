@@ -275,6 +275,11 @@ func scanSighashMethod(method MethodNode, privateByName map[string]MethodNode) m
 			walkExpr(e.Right)
 		case UnaryExpr:
 			walkExpr(e.Operand)
+		// F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+		case IncrementExpr:
+			walkExpr(e.Operand)
+		case DecrementExpr:
+			walkExpr(e.Operand)
 		case TernaryExpr:
 			walkExpr(e.Condition)
 			walkExpr(e.Consequent)

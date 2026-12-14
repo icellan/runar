@@ -2290,6 +2290,13 @@ fn findOutputIntrinsicInExpr(
         .unary_op => |u| {
             if (try findOutputIntrinsicInExpr(allocator, contract, u.operand, loc, seen)) |site| return site;
         },
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        .increment => |inc| {
+            if (try findOutputIntrinsicInExpr(allocator, contract, inc.operand, loc, seen)) |site| return site;
+        },
+        .decrement => |dec| {
+            if (try findOutputIntrinsicInExpr(allocator, contract, dec.operand, loc, seen)) |site| return site;
+        },
         .ternary => |t| {
             if (try findOutputIntrinsicInExpr(allocator, contract, t.condition, loc, seen)) |site| return site;
             if (try findOutputIntrinsicInExpr(allocator, contract, t.then_expr, loc, seen)) |site| return site;

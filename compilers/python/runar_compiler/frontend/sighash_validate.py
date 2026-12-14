@@ -36,6 +36,8 @@ from runar_compiler.frontend.ast_nodes import (
     CallExpr,
     BinaryExpr,
     UnaryExpr,
+    IncrementExpr,
+    DecrementExpr,
     TernaryExpr,
     IndexAccessExpr,
     MemberExpr,
@@ -319,7 +321,8 @@ def _scan_method(method: MethodNode, private_by_name: dict[str, MethodNode]) -> 
             walk_expr(expr.left)
             walk_expr(expr.right)
             return
-        if isinstance(expr, UnaryExpr):
+        # F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        if isinstance(expr, (UnaryExpr, IncrementExpr, DecrementExpr)):
             walk_expr(expr.operand)
             return
         if isinstance(expr, TernaryExpr):

@@ -624,6 +624,8 @@ fn expr_level(e: &Expression, names: &HashMap<String, u8>, hr: Option<&SourceRet
         Expression::Identifier { name, .. } => names.get(name).copied().unwrap_or(NONE),
         Expression::BinaryExpr { op, left, right, .. } if propagates(op.as_str()) => any(&[left, right]),
         Expression::UnaryExpr { op, operand, .. } if propagates_unary(op.as_str()) => any(&[operand]),
+        // F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+        Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => any(&[operand]),
         Expression::TernaryExpr { consequent, alternate, .. } => any(&[consequent, alternate]),
         // A private helper's return carries the locktime taint into the
         // caller (inlined, `this.height()` IS its returned expression). A bare
@@ -724,9 +726,79 @@ fn collect_locktime_locals(
             }
         }
     }
+    // F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of the
+    // local `t`, derived from it, exactly as `t = t + 1n` is.
+    fn incs_stmts<'e>(stmts: &'e [Statement], binds: &mut Vec<(String, SourceBind<'e>)>) {
+        for st in stmts {
+            match st {
+                Statement::VariableDecl { init, .. } => incs(init, binds),
+                Statement::Assignment { target, value, .. } => {
+                    incs(target, binds);
+                    incs(value, binds);
+                }
+                Statement::IfStatement { condition, then_branch, else_branch, .. } => {
+                    incs(condition, binds);
+                    incs_stmts(then_branch, binds);
+                    if let Some(e) = else_branch {
+                        incs_stmts(e, binds);
+                    }
+                }
+                Statement::ForStatement { init, condition, update, body, .. } => {
+                    incs_stmts(std::slice::from_ref(init.as_ref()), binds);
+                    incs(condition, binds);
+                    incs_stmts(std::slice::from_ref(update.as_ref()), binds);
+                    incs_stmts(body, binds);
+                }
+                Statement::ReturnStatement { value, .. } => {
+                    if let Some(v) = value {
+                        incs(v, binds);
+                    }
+                }
+                Statement::ExpressionStatement { expression, .. } => incs(expression, binds),
+            }
+        }
+    }
+    fn incs<'e>(e: &'e Expression, binds: &mut Vec<(String, SourceBind<'e>)>) {
+        match e {
+            Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => {
+                if let Expression::Identifier { name, .. } = operand.as_ref() {
+                    binds.push((name.clone(), SourceBind::Expr(e)));
+                }
+                incs(operand, binds);
+            }
+            Expression::BinaryExpr { left, right, .. } => {
+                incs(left, binds);
+                incs(right, binds);
+            }
+            Expression::UnaryExpr { operand, .. } => incs(operand, binds),
+            Expression::CallExpr { callee, args, .. } => {
+                incs(callee, binds);
+                for a in args {
+                    incs(a, binds);
+                }
+            }
+            Expression::MemberExpr { object, .. } => incs(object, binds),
+            Expression::TernaryExpr { condition, consequent, alternate } => {
+                incs(condition, binds);
+                incs(consequent, binds);
+                incs(alternate, binds);
+            }
+            Expression::IndexAccess { object, index } => {
+                incs(object, binds);
+                incs(index, binds);
+            }
+            Expression::ArrayLiteral { elements } => {
+                for x in elements {
+                    incs(x, binds);
+                }
+            }
+            _ => {}
+        }
+    }
     let mut binds: Vec<(String, SourceBind)> =
         params.iter().map(|(n, lv)| (n.clone(), SourceBind::Level(*lv))).collect();
     visit(body, &mut binds);
+    incs_stmts(body, &mut binds);
     let as_map = |t: &HashSet<String>| -> HashMap<String, u8> { t.iter().map(|n| (n.clone(), DIRECT)).collect() };
     solve_taint(
         &binds,

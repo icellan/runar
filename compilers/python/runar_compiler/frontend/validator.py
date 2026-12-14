@@ -2675,7 +2675,8 @@ def _sub_expressions(expr):
         return list(expr.args)
     if isinstance(expr, BinaryExpr):
         return [expr.left, expr.right]
-    if isinstance(expr, UnaryExpr):
+    # F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+    if isinstance(expr, (UnaryExpr, IncrementExpr, DecrementExpr)):
         return [expr.operand]
     if isinstance(expr, TernaryExpr):
         return [expr.condition, expr.consequent, expr.alternate]

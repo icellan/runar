@@ -388,6 +388,9 @@ fn exprLevel(e: Expression, names: *const Levels, g: ?*SourceGates) u2 {
         .binary_op => |b| return if (propagates(b.op) and (exprLevel(b.left, names, g) != NONE or exprLevel(b.right, names, g) != NONE)) DERIVED else NONE,
         .unary_op => |u| return if ((u.op == .negate or u.op == .bitnot) and exprLevel(u.operand, names, g) != NONE) DERIVED else NONE,
         .ternary => |t| return if (exprLevel(t.then_expr, names, g) != NONE or exprLevel(t.else_expr, names, g) != NONE) DERIVED else NONE,
+        // F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+        .increment => |inc| return if (exprLevel(inc.operand, names, g) != NONE) DERIVED else NONE,
+        .decrement => |dec| return if (exprLevel(dec.operand, names, g) != NONE) DERIVED else NONE,
         .call => |c| {
             // A bare `h(...)` naming a private method is that helper (F-0175),
             // as the ANF lowerer resolves it: its return carries the taint
@@ -703,6 +706,78 @@ fn collectLocals(a: Allocator, body: []const Statement, params: Levels, g: ?*Sou
         }
     };
     try Visit.run(a, body, &names, &binds);
+    // F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of the
+    // local `t`, derived from it, exactly as `t = t + 1n` is.
+    const Incs = struct {
+        al: Allocator,
+        ns: *std.ArrayListUnmanaged([]const u8),
+        bs: *std.ArrayListUnmanaged(SourceBind),
+        fn stmts(w: @This(), list: []const Statement) Allocator.Error!void {
+            for (list) |st| try w.stmt(st);
+        }
+        fn stmt(w: @This(), st: Statement) Allocator.Error!void {
+            switch (st) {
+                .const_decl => |cd| try w.expr(cd.value),
+                .let_decl => |ld| if (ld.value) |v| try w.expr(v),
+                .assign => |as_| {
+                    if (as_.index_target) |it_| {
+                        try w.expr(it_.object);
+                        try w.expr(it_.index);
+                    }
+                    try w.expr(as_.value);
+                },
+                .expr_stmt => |es| try w.expr(es.expr),
+                .assert_stmt => |as_s| try w.expr(as_s.condition),
+                .if_stmt => |if_s| {
+                    try w.expr(if_s.condition);
+                    try w.stmts(if_s.then_body);
+                    if (if_s.else_body) |eb| try w.stmts(eb);
+                },
+                .for_stmt => |fs| {
+                    if (fs.update) |u| try w.stmt(u.*);
+                    try w.stmts(fs.body);
+                },
+                .return_stmt => |r| if (r.value) |v| try w.expr(v),
+            }
+        }
+        fn expr(w: @This(), e: Expression) Allocator.Error!void {
+            switch (e) {
+                .increment => |inc| {
+                    if (inc.operand == .identifier) {
+                        try w.ns.append(w.al, inc.operand.identifier);
+                        try w.bs.append(w.al, .{ .expr = e });
+                    }
+                    try w.expr(inc.operand);
+                },
+                .decrement => |dec| {
+                    if (dec.operand == .identifier) {
+                        try w.ns.append(w.al, dec.operand.identifier);
+                        try w.bs.append(w.al, .{ .expr = e });
+                    }
+                    try w.expr(dec.operand);
+                },
+                .call => |c| for (c.args) |x| try w.expr(x),
+                .method_call => |mc| for (mc.args) |x| try w.expr(x),
+                .binary_op => |b| {
+                    try w.expr(b.left);
+                    try w.expr(b.right);
+                },
+                .unary_op => |u| try w.expr(u.operand),
+                .ternary => |t| {
+                    try w.expr(t.condition);
+                    try w.expr(t.then_expr);
+                    try w.expr(t.else_expr);
+                },
+                .index_access => |ia| {
+                    try w.expr(ia.object);
+                    try w.expr(ia.index);
+                },
+                .array_literal => |els| for (els) |x| try w.expr(x),
+                else => {},
+            }
+        }
+    };
+    try (Incs{ .al = a, .ns = &names, .bs = &binds }).stmts(body);
     return solveTaint(SourceBind, a, names.items, binds.items, SourceTaintCtx{ .g = g });
 }
 

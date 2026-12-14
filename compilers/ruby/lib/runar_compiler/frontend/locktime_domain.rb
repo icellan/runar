@@ -292,6 +292,8 @@ module RunarCompiler
         when Identifier then names[e.name] || NONE
         when BinaryExpr then PROPAGATE.include?(e.op) ? any.call(e.left, e.right) : NONE
         when UnaryExpr then PROPAGATE_UNARY.include?(e.op) ? any.call(e.operand) : NONE
+        # F-0177: a ++/-- value carries its operand's taint, as `t + 1n` does.
+        when IncrementExpr, DecrementExpr then any.call(e.operand)
         when TernaryExpr then any.call(e.consequent, e.alternate)
         when CallExpr
           # A private helper's return carries the locktime taint into the
@@ -350,6 +352,19 @@ module RunarCompiler
           end
         end
         visit.call(body)
+        # F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of
+        # the local `t`, derived from it, exactly as `t = t + 1n` is.
+        incs = lambda do |node|
+          if node.is_a?(Array)
+            node.each { |x| incs.call(x) }
+          elsif node.is_a?(Struct)
+            if (node.is_a?(IncrementExpr) || node.is_a?(DecrementExpr)) && node.operand.is_a?(Identifier)
+              binds << [node.operand.name, node]
+            end
+            node.to_h.each_value { |v| incs.call(v) }
+          end
+        end
+        incs.call(body)
         tainted = lambda do |b, t|
           next b != NONE if b.is_a?(Integer)
 

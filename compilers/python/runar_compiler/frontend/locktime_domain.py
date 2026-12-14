@@ -295,6 +295,9 @@ def _expr_level(e, names: dict[str, int], helper_return=None) -> int:
         return any_(e.left, e.right) if e.op in PROPAGATE else NONE
     if isinstance(e, UnaryExpr):
         return any_(e.operand) if e.op in PROPAGATE_UNARY else NONE
+    # F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+    if isinstance(e, (IncrementExpr, DecrementExpr)):
+        return any_(e.operand)
     if isinstance(e, TernaryExpr):
         return any_(e.consequent, e.alternate)
     if isinstance(e, CallExpr):
@@ -397,6 +400,22 @@ def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -
                 visit(st.body)
 
     visit(body)
+
+    # F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of the
+    # local `t`, derived from it, exactly as `t = t + 1n` is.
+    def incs(x) -> None:
+        if isinstance(x, (list, tuple)):
+            for y in x:
+                incs(y)
+            return
+        if not hasattr(x, "__dict__") or isinstance(x, type):
+            return
+        if isinstance(x, (IncrementExpr, DecrementExpr)) and isinstance(x.operand, Identifier):
+            binds.append((x.operand.name, x))
+        for v in vars(x).values():
+            incs(v)
+
+    incs(body)
 
     def tainted(b, t) -> bool:
         if isinstance(b, int):

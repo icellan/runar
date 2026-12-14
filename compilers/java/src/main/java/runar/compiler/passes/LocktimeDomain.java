@@ -351,6 +351,9 @@ public final class LocktimeDomain {
         if (e instanceof UnaryExpr u) {
             return PROPAGATE_UNARY.contains(u.op().canonical()) && exprLevel(u.operand(), names, hr) != NONE ? DERIVED : NONE;
         }
+        // F-0177: a ++/-- value carries its operand's taint, as `t + 1n` does.
+        if (e instanceof IncrementExpr ie) return exprLevel(ie.operand(), names, hr) != NONE ? DERIVED : NONE;
+        if (e instanceof DecrementExpr de) return exprLevel(de.operand(), names, hr) != NONE ? DERIVED : NONE;
         if (e instanceof TernaryExpr t) {
             return exprLevel(t.consequent(), names, hr) != NONE || exprLevel(t.alternate(), names, hr) != NONE ? DERIVED : NONE;
         }
@@ -470,6 +473,17 @@ public final class LocktimeDomain {
                 }
             }
         }
+        // F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of
+        // the local `t`, derived from it, exactly as `t = t + 1n` is.
+        containsExpr(new ArrayList<>(body), e -> {
+            Expression operand = e instanceof IncrementExpr ie ? ie.operand()
+                : e instanceof DecrementExpr de ? de.operand() : null;
+            if (operand instanceof Identifier id) {
+                names.add(id.name());
+                binds.add(e);
+            }
+            return false;
+        });
         return solveTaint(
             names,
             binds,

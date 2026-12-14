@@ -217,6 +217,9 @@ export function computeSideEffectSummary(contract: ContractNode): SideEffectSumm
         if (writesMutableProperty(expr.operand)) {
           into.mutatesState = true;
         }
+        // F-0177: the operand may still hold a call (`this.arr[this.h()]++`),
+        // whose helper's effects must surface like any other call's.
+        collectExpr(expr.operand, into);
         return;
       case 'call_expr': {
         const callee = expr.callee;

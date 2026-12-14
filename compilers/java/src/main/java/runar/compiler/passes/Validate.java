@@ -1891,6 +1891,13 @@ public final class Validate {
             if (expr instanceof UnaryExpr u) {
                 return List.of(u.operand());
             }
+            // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+            if (expr instanceof IncrementExpr ie) {
+                return List.of(ie.operand());
+            }
+            if (expr instanceof DecrementExpr de) {
+                return List.of(de.operand());
+            }
             if (expr instanceof TernaryExpr t) {
                 return List.of(t.condition(), t.consequent(), t.alternate());
             }

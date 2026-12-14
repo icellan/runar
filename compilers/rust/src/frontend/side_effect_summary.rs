@@ -311,6 +311,9 @@ fn collect_expr<'a>(
             if writes_mutable_property(operand, mutable_props) {
                 into.mutates_state = true;
             }
+            // F-0177: the operand may still hold a call
+            // (`this.arr[this.h()]++`), whose helper's effects must surface.
+            collect_expr(operand, into, mutable_props, private_by_name, summary, in_progress)?;
         }
         Expression::CallExpr { callee, args, .. } => {
             // this.X(...) or member.X(...) — output intrinsics or

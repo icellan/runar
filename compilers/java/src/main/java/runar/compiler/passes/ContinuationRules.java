@@ -390,8 +390,10 @@ public final class ContinuationRules {
     private static boolean elementExpr(
             Expression e, Set<String> mutable, ContractNode c, Set<String> v, ArrayDeque<List<Statement>> q) {
         if (e == null) return false;
-        if (e instanceof IncrementExpr ie) return isMutableElement(ie.operand(), mutable);
-        if (e instanceof DecrementExpr de) return isMutableElement(de.operand(), mutable);
+        // F-0177: when the operand is not itself a mutable element, descend
+        // into it below: a call can hide in it.
+        if (e instanceof IncrementExpr ie && isMutableElement(ie.operand(), mutable)) return true;
+        if (e instanceof DecrementExpr de && isMutableElement(de.operand(), mutable)) return true;
         if (e instanceof CallExpr call) {
             MethodNode target = AnfLower.lookupPrivateMethod(c, calleeName(call.callee()));
             if (target != null && v.add(target.name())) q.add(target.body());
@@ -453,6 +455,10 @@ public final class ContinuationRules {
             out.add(b.right());
         } else if (expr instanceof UnaryExpr u) {
             out.add(u.operand());
+        } else if (expr instanceof IncrementExpr ie) {
+            out.add(ie.operand());
+        } else if (expr instanceof DecrementExpr de) {
+            out.add(de.operand());
         } else if (expr instanceof TernaryExpr t) {
             out.add(t.condition());
             out.add(t.consequent());

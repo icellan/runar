@@ -2961,8 +2961,8 @@ module RunarCompiler
     private_class_method :_statement_expressions
 
     # Child EXPRESSIONS of an expression. Mirrors the reference +collectExpr+
-    # descent exactly -- note that an increment/decrement operand is NOT
-    # descended into (the reference stops after its property check).
+    # descent exactly, including an increment/decrement operand (F-0177: a
+    # call can hide in it, as in `this.arr[this.h()]++`).
     # @return [Array<Expression>]
     def self._child_expressions(expr)
       if expr.is_a?(CallExpr)
@@ -2973,7 +2973,7 @@ module RunarCompiler
         return kids
       end
       return [expr.left, expr.right].compact if expr.is_a?(BinaryExpr)
-      return [expr.operand].compact if expr.is_a?(UnaryExpr)
+      return [expr.operand].compact if expr.is_a?(UnaryExpr) || expr.is_a?(IncrementExpr) || expr.is_a?(DecrementExpr)
       if expr.is_a?(TernaryExpr)
         return [expr.condition, expr.consequent, expr.alternate].compact
       end
@@ -3061,9 +3061,10 @@ module RunarCompiler
     def self._expr_mutates_state(expr, mutable_props, contract, q)
       return false if expr.nil?
       if expr.is_a?(IncrementExpr) || expr.is_a?(DecrementExpr)
-        # The reference stops here -- it does not descend into the operand.
-        return expr.operand.is_a?(PropertyAccessExpr) &&
-               mutable_props.include?(expr.operand.property)
+        return true if expr.operand.is_a?(PropertyAccessExpr) &&
+                       mutable_props.include?(expr.operand.property)
+        # F-0177: otherwise fall through and descend into the operand, which
+        # can hold a call to a state-writing helper.
       end
       if expr.is_a?(CallExpr)
         target = _resolve_private_method(expr.callee, contract)

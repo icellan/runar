@@ -1778,7 +1778,8 @@ module RunarCompiler
         case expr
         when CallExpr then expr.args || []
         when BinaryExpr then [expr.left, expr.right]
-        when UnaryExpr then [expr.operand]
+        # F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        when UnaryExpr, IncrementExpr, DecrementExpr then [expr.operand]
         when TernaryExpr then [expr.condition, expr.consequent, expr.alternate]
         when IndexAccessExpr then [expr.object, expr.index]
         when ArrayLiteralExpr then expr.elements || []

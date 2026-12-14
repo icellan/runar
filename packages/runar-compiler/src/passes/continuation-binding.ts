@@ -135,6 +135,8 @@ function reachableCalls(body: Statement[], privates: Map<string, MethodNode>): S
       }
       case 'binary_expr': expr(e.left); expr(e.right); return;
       case 'unary_expr': expr(e.operand); return;
+      // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+      case 'increment_expr': case 'decrement_expr': expr(e.operand); return;
       case 'ternary_expr': expr(e.condition); expr(e.consequent); expr(e.alternate); return;
       case 'index_access': expr(e.object); expr(e.index); return;
       case 'member_expr': expr(e.object); return;

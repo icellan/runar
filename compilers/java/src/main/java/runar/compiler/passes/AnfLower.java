@@ -2921,9 +2921,9 @@ public final class AnfLower {
 
     /**
      * Child EXPRESSIONS of an expression. Mirrors the reference
-     * {@code collectExpr} descent exactly — note that an increment/decrement
-     * operand is NOT descended into (the reference stops after its property
-     * check).
+     * {@code collectExpr} descent exactly, including an increment/decrement
+     * operand (F-0177: a call can hide in it, as in
+     * {@code this.arr[this.h()]++}).
      */
     private static List<Expression> childExpressions(Expression expr) {
         List<Expression> out = new ArrayList<>();
@@ -2937,6 +2937,10 @@ public final class AnfLower {
             out.add(b.right());
         } else if (expr instanceof UnaryExpr u) {
             out.add(u.operand());
+        } else if (expr instanceof IncrementExpr ie) {
+            out.add(ie.operand());
+        } else if (expr instanceof DecrementExpr de) {
+            out.add(de.operand());
         } else if (expr instanceof TernaryExpr t) {
             out.add(t.condition());
             out.add(t.consequent());
@@ -3013,12 +3017,15 @@ public final class AnfLower {
     private static boolean exprMutatesState(
             Expression expr, Set<String> mutable, ContractNode contract, CalleeQueue q) {
         if (expr == null) return false;
-        // The reference stops here — it does not descend into the operand.
-        if (expr instanceof IncrementExpr ie) {
-            return ie.operand() instanceof PropertyAccessExpr pa && mutable.contains(pa.property());
+        // F-0177: a `++`/`--` of a mutable property is a write; otherwise fall
+        // through and descend into the operand, which can hold a call.
+        if (expr instanceof IncrementExpr ie
+            && ie.operand() instanceof PropertyAccessExpr pa && mutable.contains(pa.property())) {
+            return true;
         }
-        if (expr instanceof DecrementExpr de) {
-            return de.operand() instanceof PropertyAccessExpr pa && mutable.contains(pa.property());
+        if (expr instanceof DecrementExpr de
+            && de.operand() instanceof PropertyAccessExpr pa && mutable.contains(pa.property())) {
+            return true;
         }
         if (expr instanceof CallExpr c) {
             String name = calleeName(c.callee());

@@ -1506,6 +1506,9 @@ function subExpressions(expr: Expression): Expression[] {
     case 'binary_expr':
       return [expr.left, expr.right];
     case 'unary_expr':
+    // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+    case 'increment_expr':
+    case 'decrement_expr':
       return [expr.operand];
     case 'ternary_expr':
       return [expr.condition, expr.consequent, expr.alternate];

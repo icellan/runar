@@ -163,6 +163,9 @@ const CallNames = struct {
                 try self.expr(b.right);
             },
             .unary_op => |u| try self.expr(u.operand),
+            // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+            .increment => |inc| try self.expr(inc.operand),
+            .decrement => |dec| try self.expr(dec.operand),
             .ternary => |t| {
                 try self.expr(t.condition);
                 try self.expr(t.then_expr);

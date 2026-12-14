@@ -154,7 +154,10 @@ impl<'a> Reach<'a> {
                 self.expr(left);
                 self.expr(right);
             }
-            Expression::UnaryExpr { operand, .. } => self.expr(operand),
+            // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+            Expression::UnaryExpr { operand, .. }
+            | Expression::IncrementExpr { operand, .. }
+            | Expression::DecrementExpr { operand, .. } => self.expr(operand),
             Expression::TernaryExpr { condition, consequent, alternate } => {
                 self.expr(condition);
                 self.expr(consequent);

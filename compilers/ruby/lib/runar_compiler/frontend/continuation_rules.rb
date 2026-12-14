@@ -92,7 +92,9 @@ module RunarCompiler
 
       def self.expr_writes_element?(expr, mutable_props, contract, q)
         return false if expr.nil?
-        return mutable_element?(expr.operand, mutable_props) if expr.is_a?(IncrementExpr) || expr.is_a?(DecrementExpr)
+        # F-0177: when the operand is not itself a mutable element, descend
+        # into it: a call can hide in it, as in `local[this.h()]++`.
+        return true if (expr.is_a?(IncrementExpr) || expr.is_a?(DecrementExpr)) && mutable_element?(expr.operand, mutable_props)
 
         q.enqueue(fe.send(:_resolve_private_method, expr.callee, contract)) if expr.is_a?(CallExpr)
         fe.send(:_child_expressions, expr).any? { |e| expr_writes_element?(e, mutable_props, contract, q) }

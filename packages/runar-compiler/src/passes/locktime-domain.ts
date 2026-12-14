@@ -435,6 +435,10 @@ function exprLevel(e: Expression, names: Map<string, number>, helperReturn?: Hel
       return PROPAGATE.has(e.op) ? any(e.left, e.right) : NONE;
     case 'unary_expr':
       return PROPAGATE_UNARY.has(e.op) ? any(e.operand) : NONE;
+    // F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+    case 'increment_expr':
+    case 'decrement_expr':
+      return any(e.operand);
     case 'ternary_expr':
       return any(e.consequent, e.alternate);
     case 'call_expr': {
@@ -542,6 +546,21 @@ function collectLocktimeLocals(
     }
   };
   visit(body);
+  // F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of the
+  // local `t`, derived from it, exactly as `t = t + 1n` is.
+  const incs = (e: unknown): void => {
+    if (typeof e !== 'object' || e === null) return;
+    if (Array.isArray(e)) {
+      for (const x of e) incs(x);
+      return;
+    }
+    const x = e as Expression;
+    if ((x.kind === 'increment_expr' || x.kind === 'decrement_expr') && x.operand.kind === 'identifier') {
+      binds.push([x.operand.name, x]);
+    }
+    for (const v of Object.values(x)) if (typeof v === 'object' && v !== null) incs(v);
+  };
+  incs(body);
   const asMap = (set: Set<string>): Map<string, number> => new Map([...set].map((n) => [n, DIRECT]));
   return solveTaint<B>(
     binds,

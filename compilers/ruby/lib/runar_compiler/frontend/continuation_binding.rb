@@ -116,7 +116,8 @@ module RunarCompiler
             (e.args || []).each { |a| expr.call(a) }
             expr.call(e.callee) unless e.callee.is_a?(Identifier)
           when BinaryExpr then expr.call(e.left); expr.call(e.right)
-          when UnaryExpr then expr.call(e.operand)
+          # F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+          when UnaryExpr, IncrementExpr, DecrementExpr then expr.call(e.operand)
           when TernaryExpr then expr.call(e.condition); expr.call(e.consequent); expr.call(e.alternate)
           when IndexAccessExpr then expr.call(e.object); expr.call(e.index)
           when MemberExpr then expr.call(e.object)

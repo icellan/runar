@@ -1742,7 +1742,10 @@ fn sub_expressions(expr: &Expression) -> Vec<&Expression> {
     match expr {
         Expression::CallExpr { args, .. } => args.iter().collect(),
         Expression::BinaryExpr { left, right, .. } => vec![left.as_ref(), right.as_ref()],
-        Expression::UnaryExpr { operand, .. } => vec![operand.as_ref()],
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        Expression::UnaryExpr { operand, .. }
+        | Expression::IncrementExpr { operand, .. }
+        | Expression::DecrementExpr { operand, .. } => vec![operand.as_ref()],
         Expression::TernaryExpr { condition, consequent, alternate } => {
             vec![condition.as_ref(), consequent.as_ref(), alternate.as_ref()]
         }

@@ -665,6 +665,11 @@ func ltExprLevel(e Expression, names map[string]int, hr ltHelperReturnLevel) int
 		if ltPropagateUnary[x.Op] {
 			return anyOf(x.Operand)
 		}
+	// F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+	case IncrementExpr:
+		return anyOf(x.Operand)
+	case DecrementExpr:
+		return anyOf(x.Operand)
 	case TernaryExpr:
 		return anyOf(x.Consequent, x.Alternate)
 	case CallExpr:
@@ -781,6 +786,22 @@ func collectLocktimeLocals(body []Statement, params map[string]int, hr ltHelperR
 		}
 	}
 	visit(body)
+	// F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of
+	// the local `t`, derived from it, exactly as `t = t + 1n` is.
+	walkExpressionsInBody(body, func(e Expression) {
+		var operand Expression
+		switch x := e.(type) {
+		case IncrementExpr:
+			operand = x.Operand
+		case DecrementExpr:
+			operand = x.Operand
+		default:
+			return
+		}
+		if id, ok := operand.(Identifier); ok {
+			binds = append(binds, ltBind[ltSourceBind]{id.Name, ltSourceBind{expr: e}})
+		}
+	})
 	asMap := func(set map[string]bool) map[string]int {
 		out := make(map[string]int, len(set))
 		for n := range set {
