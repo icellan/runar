@@ -312,6 +312,13 @@ func checkProgramRules(program *ir.ANFProgram) error {
 		return err
 	}
 
+	// F-0173: a method_call must name a private method (or getStateScript);
+	// see ir/method_call_targets.go. After F-0159 / F-0160 so a method_call
+	// spelling of those builtins keeps its own, more specific diagnostic.
+	if err := ir.AssertMethodCallTargets(program); err != nil {
+		return err
+	}
+
 	// F-004: re-assert the validator rules that decide covenant vs
 	// anyone-can-spend (terminal assert, no readonly writes) on the ANF.
 	// See ir_frontend_rules.go.

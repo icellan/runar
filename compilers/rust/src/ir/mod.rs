@@ -7,6 +7,7 @@
 pub mod continuation_rules;
 pub mod input_limits;
 pub mod loader;
+pub mod method_call_targets;
 pub mod preimage_rules;
 pub mod rabin_key_provenance;
 pub mod ref_scope;

@@ -355,6 +355,10 @@ pub fn validate_ir(program: &ANFProgram) -> Result<(), String> {
     // written (shared rule and diagnostic, 7 tiers).
     super::synthetic_array_chain::assert_synthetic_array_chains(program)?;
 
+    // F-0173: a method_call must name a private method (or getStateScript);
+    // see method_call_targets.rs.
+    super::method_call_targets::assert_method_call_targets(program)?;
+
     // N-205: F-286's verifyRabinSig key provenance, and the write rule for a
     // mutable key property (shared rule and diagnostics, 7 tiers).
     super::rabin_key_provenance::assert_rabin_key_provenance(program)?;

@@ -9,6 +9,7 @@
 # Port of compilers/python/runar_compiler/codegen/stack.py
 
 require_relative "../ir/types"
+require_relative "../ir/method_call_targets"
 
 module RunarCompiler::Codegen
   # -----------------------------------------------------------------------
@@ -2939,17 +2940,6 @@ module RunarCompiler::Codegen
 
     # Returns the inlining task for a private-method call (N-264), else nil.
     def _lower_method_call_task(binding_name, obj, method_name, args, binding_index, last_uses, value = nil)
-      if method_name == "getStateScript"
-        # Consume the @this object reference
-        if @sm.has?(obj)
-          bring_to_top(obj, true)
-          emit_op({ op: "drop" })
-          @sm.pop
-        end
-        _lower_get_state_script(binding_name, value)
-        return nil
-      end
-
       # Check if this is a private method call that should be inlined
       private_method = @private_methods[method_name]
       if private_method
@@ -2962,9 +2952,13 @@ module RunarCompiler::Codegen
         return _inline_method_call_task(binding_name, private_method, args, binding_index, last_uses)
       end
 
-      # For other method calls, treat like a function call
-      _lower_call(binding_name, method_name, args, binding_index, last_uses)
-      nil
+      # F-0173: a method_call that names no private method used to fall
+      # through to the builtin of that name, as if it were a call, skipping
+      # every IR rule keyed on kind "call". The source path reaches it too
+      # (`this.<publicName>(...)`), so it is refused here, not only in the IR
+      # gate (ir/method_call_targets.rb). getStateScript is not exempt: the
+      # frontend lowers `this.getStateScript()` to the get_state_script kind.
+      raise RuntimeError, RunarCompiler::IR::MethodCallTargets.message(method_name)
     end
 
     # _inline_method_call as a LowerTask (N-264): the arguments are bound now,

@@ -10,6 +10,7 @@ require "time"
 require "set"
 
 require_relative "ir/types"
+require_relative "ir/method_call_targets"
 require_relative "frontend/sighash_directive"
 require_relative "frontend/binding_variant_directive"
 require_relative "frontend/embed_always_dce"
@@ -671,6 +672,11 @@ module RunarCompiler
   #   (unique property names) after stack lowering.
   # @return [Artifact]
   def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil, ir_input: false)
+    # F-0173: a method_call must name a private method (or getStateScript).
+    # Also run here, not only in the IR loader, so a caller-built program is
+    # held to it (see ir/method_call_targets.rb).
+    IR::MethodCallTargets.assert!(program)
+
     unless constructor_args.nil? || (!constructor_args.is_a?(Array) && constructor_args.empty?)
       program = program.dup
       program.properties = program.properties.map(&:dup)

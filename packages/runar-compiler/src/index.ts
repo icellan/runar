@@ -125,7 +125,7 @@ import { injectContinuationBinding } from './passes/continuation-binding.js';
 import { lowerToANF } from './passes/04-anf-lower.js';
 import { assertIrPreimageRules, assertIrUniqueMethodNames } from './passes/ir-preimage-rules.js';
 import { assertIrSighashUsage } from './passes/ir-sighash-usage.js';
-import { lowerToStack, bakedPropPushOrigin } from './passes/05-stack-lower.js';
+import { lowerToStack, bakedPropPushOrigin, methodCallTargetMessage } from './passes/05-stack-lower.js';
 import { emit } from './passes/06-emit.js';
 import { optimizeStackIR } from './optimizer/peephole.js';
 import { optimizeEC } from './optimizer/anf-ec.js';
@@ -677,6 +677,9 @@ export function compileFromANF(
   // a method up by name (the source path's validator already refuses it).
   assertIrUniqueMethodNames(anf);
 
+  // F-0173: a method_call must name a private method.
+  assertIrMethodCallTargets(anf);
+
   // N-071: IR input skips 02-validate, whose endsWithAssert rule is what makes
   // a public method's script a covenant. Stack lowering leaves the method's
   // last binding as the script result, so a body of [] compiled to an EMPTY
@@ -823,6 +826,32 @@ function forEachIrBinding(bindings: ANFBinding[], fn: (v: ANFBinding['value']) =
     fn(b.value);
     const v = b.value as { then?: ANFBinding[]; else?: ANFBinding[]; body?: ANFBinding[] };
     for (const nested of [v.then, v.else, v.body]) if (nested) forEachIrBinding(nested, fn);
+  }
+}
+
+/**
+ * F-0173 (CL-BUG-078): stack lowering used to resolve a `method_call` that
+ * names no private method as the BUILTIN of that name, as if the node were a
+ * `call`. Every IR rule that guards a builtin (F-286 Rabin key provenance, D14
+ * extractors, D26 locktime pin, arity, `super` only in the constructor) is
+ * keyed on kind `call`, so the `method_call` spelling compiled past all of
+ * them to the same bytes (a spender-supplied Rabin modulus forged any
+ * signature). The lowerer now refuses that fall-through itself (the source
+ * path reaches it through `this.<publicName>(...)`); this gate refuses it
+ * earlier on IR input, at any depth, in every method, naming the method. No
+ * name is exempt: `this.getStateScript()` lowers to the `get_state_script`
+ * kind, never to a `method_call`. Shared diagnostic, 7 tiers.
+ */
+function assertIrMethodCallTargets(program: ANFProgram): void {
+  const privates = new Set(
+    program.methods.filter((m) => !m.isPublic && m.name !== 'constructor').map((m) => m.name),
+  );
+  for (const m of program.methods) {
+    forEachIrBinding(m.body, (v) => {
+      if (v.kind === 'method_call' && !privates.has(v.method)) {
+        throw new Error(`IR validation: method '${m.name}': ${methodCallTargetMessage(v.method)}`);
+      }
+    });
   }
 }
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Generator, Optional
 
+from runar_compiler.ir.method_call_targets import method_call_target_message
 from runar_compiler.ir.types import (
     ANFBinding,
     ANFMethod,
@@ -2524,15 +2525,6 @@ class _LoweringContext:
     def _lower_method_call_task(self, binding_name: str, _obj: str, method: str,
                                 args: list[str], binding_index: int, last_uses: dict[str, int],
                                 value=None) -> _LowerTask:
-        if method == "getStateScript":
-            # Consume the @this object reference — compile-time concept, not a runtime value.
-            if self.sm.has(_obj):
-                self.bring_to_top(_obj, True)
-                self.emit_op(StackOp(op="drop"))
-                self.sm.pop()
-            self._lower_get_state_script(binding_name, value)
-            return
-
         # Check if this is a private method call that should be inlined
         private_method = self.private_methods.get(method)
         if private_method is not None:
@@ -2544,8 +2536,14 @@ class _LoweringContext:
             yield self._inline_method_call_task(binding_name, private_method, args, binding_index, last_uses)
             return
 
-        # For other method calls, treat like a function call
-        self._lower_call(binding_name, method, args, binding_index, last_uses)
+        # F-0173: a method_call that names no private method used to fall
+        # through to the builtin of that name, as if it were a ``call``,
+        # skipping every IR rule keyed on kind ``call``. The source path
+        # reaches it too (``this.<publicName>(...)``), so it is refused here,
+        # not only in the IR gate (ir/method_call_targets.py).
+        # ``getStateScript`` is not exempt: the frontend lowers
+        # ``this.getStateScript()`` to the ``get_state_script`` kind.
+        raise RuntimeError(method_call_target_message(method))
 
     def _inline_method_call_task(self, binding_name: str, method: ANFMethod,
                                  args: list[str], binding_index: int, last_uses: dict[str, int]) -> _LowerTask:

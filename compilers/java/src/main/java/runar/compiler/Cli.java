@@ -28,6 +28,7 @@ import runar.compiler.passes.PassLocation;
 import runar.compiler.passes.StackLower;
 import runar.compiler.passes.ContinuationBinding;
 import runar.compiler.passes.IrRefScope;
+import runar.compiler.passes.MethodCallTargets;
 import runar.compiler.passes.StatefulScaffold;
 import runar.compiler.passes.Typecheck;
 import runar.compiler.passes.Validate;
@@ -383,6 +384,10 @@ public final class Cli {
         // or below for the branches that never lower.
         irInput = true;
         try {
+            // F-0173: a method_call must name a private method (or
+            // getStateScript); see MethodCallTargets. Here, beside F-0164 S2,
+            // for the same reason: AnfLoader's unit tests parse fragments.
+            MethodCallTargets.check(anf.methods());
             IrRefScope.checkRefScope(anf.methods());
         } catch (RuntimeException e) {
             err.println("runar-java: ir validation error: " + e.getMessage());

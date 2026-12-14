@@ -2744,19 +2744,19 @@ func (ctx *loweringContext) lowerMethodCall(bindingName, object string, method s
 		ctx.sm.pop()
 	}
 
-	if method == "getStateScript" {
-		ctx.lowerGetStateScript(bindingName, bindingIndex)
-		return
-	}
-
 	// Check if this is a private method call that should be inlined
 	if privateMethod, ok := ctx.privateMethods[method]; ok {
 		ctx.inlineMethodCall(bindingName, privateMethod, args, bindingIndex, lastUses)
 		return
 	}
 
-	// For other method calls, treat like a function call
-	ctx.lowerCall(bindingName, method, args, bindingIndex, lastUses)
+	// F-0173: a method_call that names no private method used to fall through
+	// to the builtin of that name, as if it were a call, skipping every IR
+	// rule keyed on kind "call". The source path reaches it too
+	// (`this.<publicName>(...)`), so it is refused here, not only in the IR
+	// gate (ir/method_call_targets.go). getStateScript is not exempt: the
+	// frontend lowers `this.getStateScript()` to the get_state_script kind.
+	panic(ir.MethodCallTargetMessage(method))
 }
 
 // inlineMethodCall inlines a private method by lowering its body in the current context.

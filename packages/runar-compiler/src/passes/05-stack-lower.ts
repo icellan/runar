@@ -2801,19 +2801,6 @@ class LoweringContext {
     lastUses: Map<string, number>,
     value?: ANFValue,
   ): LowerTask {
-    // Method calls on `this` are treated as builtin calls
-    // e.g. this.getStateScript(), this.buildP2PKH(addr)
-    if (method === 'getStateScript') {
-      // Consume the @this object before dispatching
-      if (this.stackMap.has(object)) {
-        this.bringToTop(object, true);
-        this.emitOp({ op: 'drop' });
-        this.stackMap.pop();
-      }
-      this.lowerGetStateScript(bindingName, value);
-      return;
-    }
-
     const privateMethod = this.privateMethods.get(method);
     if (privateMethod) {
       // Consume the @this object reference — it's a compile-time concept,
@@ -2827,8 +2814,15 @@ class LoweringContext {
       return;
     }
 
-    // For other method calls, treat like a function call
-    this.lowerCall(bindingName, method, args, bindingIndex, lastUses);
+    // F-0173: a method_call that names no private method used to fall
+    // through to the builtin of that name, as if it were a `call`, skipping
+    // every IR rule keyed on kind `call` (Rabin key provenance, D14, D26,
+    // arity, super). The source path reaches it too (`this.<publicName>(..)`
+    // lowers to a method_call), so it is an error here, not only in the IR
+    // gates. `getStateScript` is not exempt: the frontend lowers
+    // `this.getStateScript()` to the `get_state_script` kind.
+    void value;
+    throw new Error(methodCallTargetMessage(method));
   }
 
   private *inlineMethodCallTask(
@@ -7748,6 +7742,16 @@ function recordConsumableStateProps(
     }
     after = new Set([...after, ...stateReadsIn([bindings[i]!], properties, privateMethods)]);
   }
+}
+
+/**
+ * F-0173: the one sentence every tier gives a `method_call` whose method is
+ * not a private method of the contract (stack lowering here; the IR gates
+ * prefix it with "IR validation: method '<m>': ").
+ */
+export function methodCallTargetMessage(target: string): string {
+  return `method_call '${target}' does not name a private method of this contract; ` +
+    `a builtin is a 'call', where the IR rules that guard it apply`;
 }
 
 /**

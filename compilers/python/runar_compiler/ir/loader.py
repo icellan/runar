@@ -19,6 +19,7 @@ from .preimage_rules import assert_preimage_rules, assert_unique_method_names
 from .sighash_usage import assert_ir_sighash_usage
 from .locktime_domain import locktime_domain_error
 from .rabin_key_provenance import assert_rabin_key_provenance
+from .method_call_targets import assert_method_call_targets
 from .types import (
     ANFBinding,
     ANFMethod,
@@ -237,6 +238,10 @@ def _validate_decoded(program: ANFProgram) -> None:
     # N-096: a syntheticArrayChain must be one expand-fixed-arrays could have
     # written (shared rule and diagnostic, 7 tiers).
     assert_synthetic_array_chains(program)
+
+    # F-0173: a method_call must name a private method (or getStateScript);
+    # see method_call_targets.py.
+    assert_method_call_targets(program)
 
     # N-205: F-286's verifyRabinSig key provenance, and the write rule for a
     # mutable key property (shared rule and diagnostics, 7 tiers).

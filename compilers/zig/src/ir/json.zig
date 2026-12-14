@@ -768,6 +768,57 @@ fn checkNoInjectedParamBindings(bindings: []const types.ANFBinding, method: []co
     }
 }
 
+/// F-0173 (CL-BUG-078): stack lowering used to resolve a `method_call` that
+/// names no private method as the BUILTIN of that name, as if the node were a
+/// `call`. Every IR rule that guards a builtin (F-286 Rabin key provenance, D14
+/// extractors, D26 locktime pin, arity, `super` only in the constructor) is
+/// keyed on kind `call`, so the `method_call` spelling compiled past all of
+/// them to the same bytes (a spender-supplied Rabin modulus forged any
+/// signature). The lowerer now refuses that fall-through itself (the source
+/// path reaches it through `this.<publicName>(...)`); this gate refuses it
+/// earlier on IR input, at any depth, in every method, naming the method. No
+/// name is exempt: `this.getStateScript()` lowers to the `get_state_script`
+/// kind, never to a `method_call`. Shared diagnostic, 7 tiers.
+/// The error tag only routes the diagnostic to main.zig's printer (as F-0171
+/// reuses IllegalPropertyWrite); the text is in required_fields' channel.
+/// Run by main.zig's compileFromIR beside F-0164's ref-scope rule, not inside
+/// parseANFProgram, whose unit tests parse semantically incomplete fragments.
+pub fn assertMethodCallTargets(methods: []const types.ANFMethod) ParseError!void {
+    for (methods) |m| {
+        try checkMethodCallTargets(m.body, m.name, methods);
+    }
+}
+
+fn checkMethodCallTargets(bindings: []const types.ANFBinding, method: []const u8, methods: []const types.ANFMethod) ParseError!void {
+    for (bindings) |b| {
+        switch (b.value) {
+            .method_call => |mc| {
+                var private = false;
+                for (methods) |m| {
+                    if (!m.is_public and !std.mem.eql(u8, m.name, "constructor") and std.mem.eql(u8, m.name, mc.method)) {
+                        private = true;
+                        break;
+                    }
+                }
+                if (!private) {
+                    required_fields.setDiag(
+                        "IR validation: method '{s}': method_call '{s}' does not name a private method of this contract; " ++
+                            "a builtin is a 'call', where the IR rules that guard it apply",
+                        .{ method, mc.method },
+                    );
+                    return ParseError.BuiltinArityMismatch;
+                }
+            },
+            .@"if" => |v| {
+                try checkMethodCallTargets(v.then, method, methods);
+                try checkMethodCallTargets(v.@"else", method, methods);
+            },
+            .loop => |v| try checkMethodCallTargets(v.body, method, methods),
+            else => {},
+        }
+    }
+}
+
 /// Walk a binding list — nested `if` arms and `loop` bodies included — and
 /// refuse any `add_output` whose stateValues list is not exactly
 /// `mutable_count` long. See the call site in `parseProgram` for why.

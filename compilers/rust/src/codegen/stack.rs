@@ -3460,11 +3460,6 @@ impl LoweringContext {
             self.sm.pop();
         }
 
-        if method == "getStateScript" {
-            self.lower_get_state_script(binding_name, value);
-            return None;
-        }
-
         // Check if this is a private method call that should be inlined. The
         // body is read from `arena`, which holds the same methods as
         // `self.private_methods`.
@@ -3473,9 +3468,15 @@ impl LoweringContext {
             return Some(self.inline_method_call_task(binding_name, private_method, args, binding_index, last_uses));
         }
 
-        // For other method calls, treat like a function call
-        self.lower_call(binding_name, method, args, binding_index, last_uses);
-        None
+        // F-0173: a method_call that names no private method used to fall
+        // through to the builtin of that name, as if it were a `call`,
+        // skipping every IR rule keyed on kind `call`. The source path reaches
+        // it too (`this.<publicName>(...)`), so it is refused here, not only in
+        // the IR gate (ir/method_call_targets.rs). `getStateScript` is not
+        // exempt: the frontend lowers `this.getStateScript()` to the
+        // `get_state_script` kind.
+        let _ = (binding_name, args, binding_index, last_uses, value);
+        panic!("{}", crate::ir::method_call_targets::method_call_target_message(method));
     }
 
     /// Inline a private method by lowering its body in the current context.

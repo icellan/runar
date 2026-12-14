@@ -307,6 +307,10 @@ const LowerError = error{
     /// refused at compile time rather than defended against with extra
     /// opcodes, which would move bytes for every existing valid contract.
     DegenerateMultiSigThreshold,
+    /// F-0173: a `method_call` whose method is not a private method. It used
+    /// to fall through to the builtin of that name, skipping every IR rule
+    /// keyed on kind `call`. The sentence is in `methodCallTargetDiag()`.
+    MethodCallTarget,
 };
 
 // ============================================================================
@@ -2179,16 +2183,6 @@ const LowerCtx = struct {
 
     /// Returns the inlining task for a private-method call (N-264), else null.
     fn lowerMethodCallTask(self: *LowerCtx, bind_name: []const u8, mc: types.ANFMethodCall) LowerError!?LowerTask {
-        if (std.mem.eql(u8, mc.method, "getStateScript")) {
-            if (self.stack.findDepth(mc.object) != null) {
-                try self.bringToTop(mc.object, true);
-                try self.emitOp(.op_drop);
-                _ = self.stack.pop();
-            }
-            try self.lowerGetStateScript(bind_name);
-            return null;
-        }
-
         if (findPrivateMethod(self.program.methods, mc.method)) |method| {
             if (self.stack.findDepth(mc.object) != null) {
                 try self.bringToTop(mc.object, true);
@@ -2198,8 +2192,15 @@ const LowerCtx = struct {
             return try self.startInlineTask(bind_name, method, mc.args);
         }
 
-        try self.lowerBuiltinCall(bind_name, .{ .name = mc.method, .args = mc.args });
-        return null;
+        // F-0173: a method_call that names no private method used to fall
+        // through to the builtin of that name, as if it were a `call`,
+        // skipping every IR rule keyed on kind `call`. The source path reaches
+        // it too (`this.<publicName>(...)`), so it is refused here, not only
+        // in the IR gate (ir/json.zig assertMethodCallTargets).
+        // `getStateScript` is not exempt: the frontend lowers
+        // `this.getStateScript()` to the `get_state_script` kind.
+        setMethodCallTargetDiag(mc.method);
+        return LowerError.MethodCallTarget;
     }
 
     /// `inlineMethodCall` up to its body (N-264): binds the arguments and
@@ -8128,6 +8129,27 @@ fn methodUsesCheckPreimageRec(
 
 /// N-055: the one diagnostic all seven tiers give an `--ir` program whose
 /// `method_call` reaches a private method holding an output intrinsic.
+/// F-0173: the shared sentence, without the IR gate's "method '<m>': " prefix.
+pub const method_call_target_fmt = "method_call '{s}' does not name a private method of this contract; " ++
+    "a builtin is a 'call', where the IR rules that guard it apply";
+
+threadlocal var method_call_target_buf: [1024]u8 = undefined;
+threadlocal var method_call_target_len: usize = 0;
+
+fn setMethodCallTargetDiag(target: []const u8) void {
+    const msg = std.fmt.bufPrint(&method_call_target_buf, method_call_target_fmt, .{target}) catch {
+        method_call_target_len = 0;
+        return;
+    };
+    method_call_target_len = msg.len;
+}
+
+/// The sentence recorded by the last `MethodCallTarget` refusal on this thread.
+pub fn methodCallTargetDiag() []const u8 {
+    if (method_call_target_len == 0) return "method_call does not name a private method of this contract";
+    return method_call_target_buf[0..method_call_target_len];
+}
+
 pub const ir_output_delegation_error = "output intrinsics must be called from the public method or an inlined helper; --ir method_call delegation is not supported";
 
 /// True if `bindings`, at any `if` / `loop` depth, hold an output intrinsic.

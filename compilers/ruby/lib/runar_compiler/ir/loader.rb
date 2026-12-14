@@ -20,6 +20,7 @@ require_relative "../frontend/input_limits"
 require_relative "stateful_scaffold"
 require_relative "synthetic_array_chain"
 require_relative "rabin_key_provenance"
+require_relative "method_call_targets"
 require_relative "preimage_rules"
 require_relative "sighash_usage"
 require_relative "continuation_rules"
@@ -126,6 +127,10 @@ module RunarCompiler
       # N-096: a syntheticArrayChain must be one expand-fixed-arrays could have
       # written (shared rule and diagnostic, 7 tiers).
       SyntheticArrayChain.assert!(program)
+
+      # F-0173: a method_call must name a private method (or getStateScript);
+      # see method_call_targets.rb.
+      MethodCallTargets.assert!(program)
 
       # N-205: F-286's verifyRabinSig key provenance, and the write rule for a
       # mutable key property (shared rule and diagnostics, 7 tiers).

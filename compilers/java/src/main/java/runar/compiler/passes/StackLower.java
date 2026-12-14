@@ -3602,15 +3602,6 @@ public final class StackLower {
 
         LowerTask lowerMethodCall(String bindingName, String obj, String method,
                              List<String> args, int idx, Map<String, Integer> lastUses, AnfValue value) {
-            if ("getStateScript".equals(method)) {
-                if (sm.has(obj)) {
-                    bringToTop(obj, true);
-                    emitOp(new DropOp());
-                    sm.pop();
-                }
-                lowerGetStateScript(bindingName, value);
-                return null;
-            }
             AnfMethod pm = privateMethods.get(method);
             if (pm != null) {
                 if (sm.has(obj)) {
@@ -3620,9 +3611,14 @@ public final class StackLower {
                 }
                 return new InlineTask(bindingName, pm, args, idx, lastUses);
             }
-            // Treat as a function call
-            lowerCall(bindingName, method, args, idx, lastUses);
-            return null;
+            // F-0173: a method_call that names no private method used to fall
+            // through to the builtin of that name, as if it were a call,
+            // skipping every IR rule keyed on kind "call". The source path
+            // reaches it too (this.<publicName>(...)), so it is refused here,
+            // not only in the IR gate (MethodCallTargets). getStateScript is
+            // not exempt: the frontend lowers this.getStateScript() to the
+            // get_state_script kind.
+            throw new RuntimeException(MethodCallTargets.message(method));
         }
 
         /**
