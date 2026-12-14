@@ -88,6 +88,7 @@ fn validateWithMode(
     try validateProperties(allocator, contract, &errors, &warnings);
     try validateConstructor(allocator, contract, mode, &errors);
     try validateMethods(allocator, contract, &errors, &warnings);
+    try checkInjectedParamWrites(allocator, contract, &errors);
     const call_depth_exceeded = try checkNoRecursion(allocator, contract, &errors);
     try checkReservedNames(allocator, contract, &errors);
     try checkRedeclarations(allocator, contract, &errors);
@@ -1404,6 +1405,153 @@ fn walkExprForReadonlyMutation(
         },
         .array_literal => |els| {
             for (els) |e| try walkExprForReadonlyMutation(allocator, contract, e, errors);
+        },
+        else => {},
+    }
+}
+
+const InjectedWriteCtx = struct {
+    allocator: Allocator,
+    contract: ContractNode,
+    stateful: bool,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+
+    fn isDeclared(self: InjectedWriteCtx, name: []const u8) bool {
+        for (self.contract.properties) |p| {
+            if (std.mem.eql(u8, p.name, name)) return true;
+        }
+        return false;
+    }
+
+    /// One sentence, shared verbatim by all seven tiers.
+    fn report(self: InjectedWriteCtx, name: []const u8) !void {
+        if (self.isDeclared(name) or !types.isInjectedParamName(name, self.stateful)) return;
+        const msg = try std.fmt.allocPrint(
+            self.allocator,
+            "cannot assign to compiler-injected parameter '{s}'; it is read-only",
+            .{name},
+        );
+        try self.errors.append(self.allocator, .{
+            .message = msg,
+            .severity = .@"error",
+            .owned_message = true,
+        });
+    }
+};
+
+/// F-0171 (CL-BUG-059): refuse a write (`=`, `op=`, `++`, `--`) to a
+/// parameter the compiler injects into a method, in the constructor and in
+/// every method.
+///
+/// The readonly rule only knows DECLARED properties, and `txPreimage` is not
+/// one, so `this.txPreimage = fake` lowered to `update_prop txPreimage` and
+/// every later read of the parameter saw `fake` -- including the auto-injected
+/// state-continuation check, which then compared the outputs against a
+/// preimage the spender chose rather than the one checkPreimage verified.
+///
+/// `Assign.target` is the bare name for both a bare write and `this.<name>`
+/// (index chains already resolved to their root), so it is checked by name. A
+/// `++` / `--` operand is resolved through index access to an identifier or a
+/// `this.<name>` property access. A name the contract declares as a property
+/// is left to the rules that refuse declaring it.
+fn checkInjectedParamWrites(
+    allocator: Allocator,
+    contract: ContractNode,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    const ctx = InjectedWriteCtx{
+        .allocator = allocator,
+        .contract = contract,
+        .stateful = contract.parent_class == .stateful_smart_contract,
+        .errors = errors,
+    };
+    // Surfaces with a constructor body carry it in `body`; the synthesized
+    // constructors carry only `assignments`.
+    if (contract.constructor.body.len > 0) {
+        try walkInjectedWrites(ctx, contract.constructor.body);
+    } else {
+        for (contract.constructor.assignments) |a| {
+            try ctx.report(a.target);
+            try walkExprForInjectedMutation(ctx, a.value);
+        }
+    }
+    for (contract.methods) |m| try walkInjectedWrites(ctx, m.body);
+}
+
+fn walkInjectedWrites(ctx: InjectedWriteCtx, stmts: []const Statement) !void {
+    for (stmts) |stmt| {
+        switch (stmt) {
+            .assign => |a| {
+                try ctx.report(a.target);
+                if (a.index_target) |it| try walkExprForInjectedMutation(ctx, it.index);
+                try walkExprForInjectedMutation(ctx, a.value);
+            },
+            .const_decl => |d| try walkExprForInjectedMutation(ctx, d.value),
+            .let_decl => |d| {
+                if (d.value) |v| try walkExprForInjectedMutation(ctx, v);
+            },
+            .expr_stmt => |e| try walkExprForInjectedMutation(ctx, e.expr),
+            .assert_stmt => |a| try walkExprForInjectedMutation(ctx, a.condition),
+            .return_stmt => |v_r| {
+                if (v_r.value) |e| try walkExprForInjectedMutation(ctx, e);
+            },
+            .if_stmt => |if_s| {
+                try walkExprForInjectedMutation(ctx, if_s.condition);
+                try walkInjectedWrites(ctx, if_s.then_body);
+                if (if_s.else_body) |eb| try walkInjectedWrites(ctx, eb);
+            },
+            .for_stmt => |f| {
+                if (f.update) |u| try walkInjectedWrites(ctx, u[0..1]);
+                try walkInjectedWrites(ctx, f.body);
+            },
+        }
+    }
+}
+
+/// The name a `++` / `--` operand writes, unwrapping index access: a bare
+/// identifier or a `this.<name>` property access.
+fn mutatedName(operand: Expression) ?[]const u8 {
+    var node = operand;
+    while (node == .index_access) node = node.index_access.object;
+    return switch (node) {
+        .identifier => |name| name,
+        .property_access => |pa| if (std.mem.eql(u8, pa.object, "this") or std.mem.eql(u8, pa.object, "self")) pa.property else null,
+        else => null,
+    };
+}
+
+fn walkExprForInjectedMutation(ctx: InjectedWriteCtx, expr: Expression) !void {
+    switch (expr) {
+        .increment => |inc| {
+            if (mutatedName(inc.operand)) |name| try ctx.report(name);
+            try walkExprForInjectedMutation(ctx, inc.operand);
+        },
+        .decrement => |dec| {
+            if (mutatedName(dec.operand)) |name| try ctx.report(name);
+            try walkExprForInjectedMutation(ctx, dec.operand);
+        },
+        .binary_op => |b| {
+            try walkExprForInjectedMutation(ctx, b.left);
+            try walkExprForInjectedMutation(ctx, b.right);
+        },
+        .unary_op => |u| try walkExprForInjectedMutation(ctx, u.operand),
+        .call => |c| {
+            for (c.args) |a| try walkExprForInjectedMutation(ctx, a);
+        },
+        .method_call => |mc| {
+            for (mc.args) |a| try walkExprForInjectedMutation(ctx, a);
+        },
+        .ternary => |t| {
+            try walkExprForInjectedMutation(ctx, t.condition);
+            try walkExprForInjectedMutation(ctx, t.then_expr);
+            try walkExprForInjectedMutation(ctx, t.else_expr);
+        },
+        .index_access => |ia| {
+            try walkExprForInjectedMutation(ctx, ia.object);
+            try walkExprForInjectedMutation(ctx, ia.index);
+        },
+        .array_literal => |els| {
+            for (els) |e| try walkExprForInjectedMutation(ctx, e);
         },
         else => {},
     }

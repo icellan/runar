@@ -56,6 +56,19 @@ module RunarCompiler
           (stateful && name == "txPreimage")
       end
 
+      # F-0171: a parameter a compiler pass injects into a method and reads
+      # back itself. txPreimage is one only in a StatefulSmartContract: a
+      # stateless contract declares its own. Shared by the validator's write
+      # rule and the IR loader's binding-name rule.
+      INJECTED_PARAM_NAMES = %w[_changePKH _changeAmount _newAmount _serialisedOutputs].freeze
+
+      def self.injected_param_name?(name, stateful)
+        return true if INJECTED_PARAM_NAMES.include?(name)
+        return stateful if name == "txPreimage"
+
+        name.match?(/\A_prevOutScript_[0-9]+\z/)
+      end
+
       # --ir rule. +declaration+ is true for a property / method / parameter /
       # loop-variable name and for the name a load_param / load_prop /
       # update_prop addresses; false for a binding name or reference.

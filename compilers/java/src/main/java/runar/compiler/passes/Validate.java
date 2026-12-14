@@ -103,6 +103,7 @@ public final class Validate {
         ctx.validateProperties();
         ctx.validateConstructor();
         ctx.validateMethods();
+        ctx.checkInjectedParamWrites();
         boolean callDepthExceeded = ctx.checkNoRecursion();
         ctx.checkReservedNames();
         ctx.checkRedeclarations();
@@ -1224,6 +1225,105 @@ public final class Validate {
                 node = ia.object();
             }
             return node instanceof PropertyAccessExpr pa ? pa.property() : null;
+        }
+
+        // --------------------------------------------------------------
+        // Writes to compiler-injected parameters
+        // --------------------------------------------------------------
+
+        /**
+         * F-0171 (CL-BUG-059): refuse a write ({@code =}, {@code op=},
+         * {@code ++}, {@code --}) to a parameter the compiler injects into a
+         * method, in the constructor and in every method.
+         *
+         * <p>The readonly rule only knows DECLARED properties, and
+         * {@code txPreimage} is not one, so {@code this.txPreimage = fake}
+         * lowered to {@code update_prop txPreimage} and every later read of the
+         * parameter saw {@code fake} -- including the auto-injected
+         * state-continuation check, which then compared the outputs against a
+         * preimage the spender chose rather than the one checkPreimage verified.
+         *
+         * <p>The target is resolved through any {@code IndexAccessExpr} chain
+         * to an {@code Identifier} (a bare write) or a
+         * {@code PropertyAccessExpr} ({@code this.<name>}). A name the contract
+         * declares as a property is left to the rules that refuse declaring it.
+         */
+        void checkInjectedParamWrites() {
+            boolean stateful = contract.parentClass() == ParentClass.STATEFUL_SMART_CONTRACT;
+            Set<String> declared = new HashSet<>();
+            for (PropertyNode p : contract.properties()) {
+                declared.add(p.name());
+            }
+            if (contract.constructor() != null) {
+                visitInjectedWrites(contract.constructor().body(), stateful, declared);
+            }
+            for (MethodNode m : contract.methods()) {
+                visitInjectedWrites(m.body(), stateful, declared);
+            }
+        }
+
+        private void visitInjectedWrites(List<Statement> stmts, boolean stateful, Set<String> declared) {
+            for (Statement s : stmts) {
+                if (s instanceof AssignmentStatement a) {
+                    reportIfInjected(a.target(), stateful, declared, a.sourceLocation());
+                    visitInjectedMutations(a.target(), stateful, declared, a.sourceLocation());
+                    visitInjectedMutations(a.value(), stateful, declared, a.sourceLocation());
+                } else if (s instanceof VariableDeclStatement v) {
+                    visitInjectedMutations(v.init(), stateful, declared, v.sourceLocation());
+                } else if (s instanceof ExpressionStatement e) {
+                    visitInjectedMutations(e.expression(), stateful, declared, e.sourceLocation());
+                } else if (s instanceof ReturnStatement r) {
+                    visitInjectedMutations(r.value(), stateful, declared, r.sourceLocation());
+                } else if (s instanceof IfStatement i) {
+                    visitInjectedMutations(i.condition(), stateful, declared, i.sourceLocation());
+                    visitInjectedWrites(i.thenBody(), stateful, declared);
+                    if (i.elseBody() != null) {
+                        visitInjectedWrites(i.elseBody(), stateful, declared);
+                    }
+                } else if (s instanceof ForStatement f) {
+                    List<Statement> head = new ArrayList<>();
+                    if (f.init() != null) head.add(f.init());
+                    if (f.update() != null) head.add(f.update());
+                    visitInjectedWrites(head, stateful, declared);
+                    visitInjectedMutations(f.condition(), stateful, declared, f.sourceLocation());
+                    visitInjectedWrites(f.body(), stateful, declared);
+                }
+            }
+        }
+
+        /** Flag {@code ++} / {@code --} of an injected parameter anywhere inside an expression. */
+        private void visitInjectedMutations(
+            Expression expr, boolean stateful, Set<String> declared, SourceLocation loc
+        ) {
+            walkExpression(expr, e -> {
+                if (e instanceof IncrementExpr ie) {
+                    reportIfInjected(ie.operand(), stateful, declared, loc);
+                } else if (e instanceof DecrementExpr de) {
+                    reportIfInjected(de.operand(), stateful, declared, loc);
+                }
+            });
+        }
+
+        private void reportIfInjected(
+            Expression target, boolean stateful, Set<String> declared, SourceLocation loc
+        ) {
+            Expression node = target;
+            while (node instanceof IndexAccessExpr ia) {
+                node = ia.object();
+            }
+            String name;
+            if (node instanceof Identifier id) {
+                name = id.name();
+            } else if (node instanceof PropertyAccessExpr pa) {
+                name = pa.property();
+            } else {
+                return;
+            }
+            if (declared.contains(name) || !ReservedNames.isInjectedParamName(name, stateful)) {
+                return;
+            }
+            // One sentence, shared verbatim by all seven tiers.
+            error("cannot assign to compiler-injected parameter '" + name + "'; it is read-only", loc);
         }
 
         // --------------------------------------------------------------

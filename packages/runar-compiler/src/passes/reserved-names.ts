@@ -103,3 +103,25 @@ export function isReservedIrName(name: string, declaration: boolean): boolean {
     (declaration && matchesAny(name, ANF_BINDING_RESERVED))
   );
 }
+
+/**
+ * F-0171: the parameters a compiler pass injects into a method and reads back
+ * itself. `txPreimage` is one only in a StatefulSmartContract (a stateless
+ * contract declares its own, and may rebind it like any parameter).
+ *
+ * A write to one of them is refused: the auto-injected checks read the
+ * parameter AFTER the method body, so `this.txPreimage = fake` made the state
+ * continuation check its outputs against a preimage the spender chose, not
+ * the one checkPreimage verified (CL-BUG-059).
+ */
+const INJECTED_PARAMS: readonly RegExp[] = [
+  /^_changePKH$/,
+  /^_changeAmount$/,
+  /^_newAmount$/,
+  /^_serialisedOutputs$/,
+  /^_prevOutScript_[0-9]+$/,
+];
+
+export function isInjectedParamName(name: string, stateful: boolean): boolean {
+  return (stateful && name === 'txPreimage') || matchesAny(name, INJECTED_PARAMS);
+}

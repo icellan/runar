@@ -38,6 +38,7 @@ pub fn validate(contract: &ContractNode) -> ValidationResult {
     validate_properties(contract, &mut errors, &mut warnings);
     validate_constructor(contract, &mut errors);
     validate_methods(contract, &mut errors, &mut warnings);
+    check_injected_param_writes(contract, &mut errors);
     let call_depth_exceeded = check_no_recursion(contract, &mut errors);
     check_reserved_names(contract, &mut errors);
     check_redeclarations(contract, &mut errors);
@@ -1036,6 +1037,156 @@ fn check_readonly_writes(
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Writes to compiler-injected parameters
+// ---------------------------------------------------------------------------
+
+/// F-0171: `name` is a parameter a compiler pass injects into a method and
+/// reads back itself. `txPreimage` is one only in a StatefulSmartContract: a
+/// stateless contract declares its own.
+pub(crate) fn is_injected_param_name(name: &str, stateful: bool) -> bool {
+    match name {
+        "_changePKH" | "_changeAmount" | "_newAmount" | "_serialisedOutputs" => true,
+        "txPreimage" => stateful,
+        _ => match name.strip_prefix("_prevOutScript_") {
+            Some(rest) => !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()),
+            None => false,
+        },
+    }
+}
+
+/// F-0171 (CL-BUG-059): refuse a write (`=`, `op=`, `++`, `--`) to a
+/// parameter the compiler injects into a method, in the constructor and in
+/// every method.
+///
+/// The readonly rule only knows DECLARED properties, and `txPreimage` is not
+/// one, so `this.txPreimage = fake` lowered to `update_prop txPreimage` and
+/// every later read of the parameter saw `fake` -- including the
+/// auto-injected state-continuation check, which then compared the outputs
+/// against a preimage the spender chose rather than the one checkPreimage
+/// verified.
+///
+/// The target is resolved through any `IndexAccess` chain to an `Identifier`
+/// (a bare write) or a `PropertyAccess` (`this.<name>`). A name the contract
+/// declares as a property is left to the rules that refuse declaring it.
+fn check_injected_param_writes(contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
+    struct Ctx<'a> {
+        stateful: bool,
+        declared: HashSet<&'a str>,
+        hits: Vec<(String, SourceLocation)>,
+    }
+
+    fn injected_target(ctx: &Ctx, target: &Expression) -> Option<String> {
+        let mut node = target;
+        while let Expression::IndexAccess { object, .. } = node {
+            node = object.as_ref();
+        }
+        let name = match node {
+            Expression::Identifier { name, .. } => name.as_str(),
+            Expression::PropertyAccess { property, .. } => property.as_str(),
+            _ => return None,
+        };
+        if ctx.declared.contains(name) || !is_injected_param_name(name, ctx.stateful) {
+            return None;
+        }
+        Some(name.to_string())
+    }
+
+    fn visit_expr(ctx: &mut Ctx, expr: &Expression, loc: &SourceLocation) {
+        let mut found: Vec<String> = Vec::new();
+        walk_expression(expr, &mut |e| {
+            let operand = match e {
+                Expression::IncrementExpr { operand, .. } => operand.as_ref(),
+                Expression::DecrementExpr { operand, .. } => operand.as_ref(),
+                _ => return,
+            };
+            if let Some(name) = injected_target(ctx, operand) {
+                found.push(name);
+            }
+        });
+        for name in found {
+            ctx.hits.push((name, loc.clone()));
+        }
+    }
+
+    fn visit_statements(ctx: &mut Ctx, stmts: &[Statement]) {
+        for stmt in stmts {
+            match stmt {
+                Statement::Assignment {
+                    target,
+                    value,
+                    source_location,
+                } => {
+                    if let Some(name) = injected_target(ctx, target) {
+                        ctx.hits.push((name, source_location.clone()));
+                    }
+                    visit_expr(ctx, target, source_location);
+                    visit_expr(ctx, value, source_location);
+                }
+                Statement::VariableDecl {
+                    init,
+                    source_location,
+                    ..
+                } => visit_expr(ctx, init, source_location),
+                Statement::ExpressionStatement {
+                    expression,
+                    source_location,
+                } => visit_expr(ctx, expression, source_location),
+                Statement::ReturnStatement {
+                    value,
+                    source_location,
+                } => {
+                    if let Some(v) = value {
+                        visit_expr(ctx, v, source_location);
+                    }
+                }
+                Statement::IfStatement {
+                    condition,
+                    then_branch,
+                    else_branch,
+                    source_location,
+                } => {
+                    visit_expr(ctx, condition, source_location);
+                    visit_statements(ctx, then_branch);
+                    if let Some(else_body) = else_branch {
+                        visit_statements(ctx, else_body);
+                    }
+                }
+                Statement::ForStatement {
+                    init,
+                    condition,
+                    update,
+                    body,
+                    source_location,
+                } => {
+                    visit_statements(ctx, std::slice::from_ref(init.as_ref()));
+                    visit_statements(ctx, std::slice::from_ref(update.as_ref()));
+                    visit_expr(ctx, condition, source_location);
+                    visit_statements(ctx, body);
+                }
+            }
+        }
+    }
+
+    let mut ctx = Ctx {
+        stateful: contract.parent_class == "StatefulSmartContract",
+        declared: contract.properties.iter().map(|p| p.name.as_str()).collect(),
+        hits: Vec::new(),
+    };
+    visit_statements(&mut ctx, &contract.constructor.body);
+    for method in &contract.methods {
+        visit_statements(&mut ctx, &method.body);
+    }
+
+    for (name, loc) in ctx.hits {
+        // One sentence, shared verbatim by all seven tiers.
+        errors.push(Diagnostic::error(
+            format!("cannot assign to compiler-injected parameter '{}'; it is read-only", name),
+            Some(loc),
+        ));
+    }
+}
 
 /// Enforces `spec/grammar.md:161` ("Public methods MUST return `void`") and
 /// `:162` ("Public methods MUST end with an `assert(...)` call as their final

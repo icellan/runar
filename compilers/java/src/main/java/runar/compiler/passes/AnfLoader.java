@@ -230,6 +230,7 @@ public final class AnfLoader {
         // readonly / undeclared-property write rule.
         String effectiveClass = checkParentClassRules(parentClass, props, methods);
         checkNoIllegalPropertyWrites(props, methods);
+        checkNoInjectedParamBindings(effectiveClass, methods);
         // N-101: a StatefulSmartContract (declared or inferred) must carry
         // exactly the scaffolding the frontend injects. See StatefulScaffold.
         if ("StatefulSmartContract".equals(effectiveClass)) {
@@ -495,6 +496,39 @@ public final class AnfLoader {
             }
         }
         return pc;
+    }
+
+    /**
+     * F-0171: a binding NAMED like a compiler-injected parameter is how a
+     * write to that parameter lowers ({@code txPreimage = fake} binds
+     * {@code txPreimage}), and every later load_param of it then reads the
+     * binding, the auto-injected continuation check included. No lowering
+     * mints one. Shared sentence with Validate.
+     */
+    private static void checkNoInjectedParamBindings(String parentClass, List<AnfMethod> methods) {
+        boolean stateful = "StatefulSmartContract".equals(parentClass);
+        for (AnfMethod m : methods) {
+            String hit = firstInjectedBinding(m.body(), stateful);
+            if (hit != null) {
+                throw new RuntimeException("IR validation: method '" + m.name()
+                    + "': cannot assign to compiler-injected parameter '" + hit + "'; it is read-only");
+            }
+        }
+    }
+
+    private static String firstInjectedBinding(List<AnfBinding> bindings, boolean stateful) {
+        for (AnfBinding b : bindings) {
+            if (b.name() != null && ReservedNames.isInjectedParamName(b.name(), stateful)) return b.name();
+            String hit = null;
+            if (b.value() instanceof If iff) {
+                hit = firstInjectedBinding(iff.thenBranch(), stateful);
+                if (hit == null) hit = firstInjectedBinding(iff.elseBranch(), stateful);
+            } else if (b.value() instanceof Loop loop) {
+                hit = firstInjectedBinding(loop.body(), stateful);
+            }
+            if (hit != null) return hit;
+        }
+        return null;
     }
 
     /**

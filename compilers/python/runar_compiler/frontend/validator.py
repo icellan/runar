@@ -94,6 +94,20 @@ class ValidationResult:
         return [d.format_message() for d in self.warnings]
 
 
+_INJECTED_PREV_OUT_SCRIPT = re.compile(r"^_prevOutScript_[0-9]+\Z")
+
+
+def _is_injected_param_name(name: str, stateful: bool) -> bool:
+    """F-0171: ``name`` is a parameter a compiler pass injects into a method
+    and reads back itself. ``txPreimage`` is one only in a
+    StatefulSmartContract: a stateless contract declares its own."""
+    if name in ("_changePKH", "_changeAmount", "_newAmount", "_serialisedOutputs"):
+        return True
+    if name == "txPreimage":
+        return stateful
+    return _INJECTED_PREV_OUT_SCRIPT.match(name) is not None
+
+
 def validate(contract: ContractNode) -> ValidationResult:
     """Validate a Runar AST against language subset constraints.
 
@@ -106,6 +120,7 @@ def validate(contract: ContractNode) -> ValidationResult:
     ctx.validate_properties()
     ctx.validate_constructor()
     ctx.validate_methods()
+    ctx.check_injected_param_writes()
     call_depth_exceeded = ctx.check_no_recursion()
     ctx.check_reserved_names()
     ctx.check_redeclarations()
@@ -890,6 +905,91 @@ class _ValidationContext:
                     visit_statements(stmt.body)
 
         visit_statements(method.body)
+
+    # -------------------------------------------------------------------
+    # Writes to compiler-injected parameters
+    # -------------------------------------------------------------------
+
+    def check_injected_param_writes(self) -> None:
+        """F-0171 (CL-BUG-059): refuse a write (``=``, ``op=``, ``++``,
+        ``--``) to a parameter the compiler injects into a method, in the
+        constructor and in every method.
+
+        The readonly rule only knows DECLARED properties, and ``txPreimage``
+        is not one, so ``this.txPreimage = fake`` lowered to ``update_prop
+        txPreimage`` and every later read of the parameter saw ``fake`` --
+        including the auto-injected state-continuation check, which then
+        compared the outputs against a preimage the spender chose rather than
+        the one checkPreimage verified.
+
+        The target is resolved through any ``IndexAccessExpr`` chain to an
+        ``Identifier`` (a bare write) or a ``PropertyAccessExpr``
+        (``this.<name>``). A name the contract declares as a property is left
+        to the rules that refuse declaring it.
+        """
+        stateful = self.contract.parent_class == "StatefulSmartContract"
+        declared = {p.name for p in self.contract.properties}
+
+        def injected_target(target: Expression) -> str | None:
+            node = target
+            while isinstance(node, IndexAccessExpr):
+                node = node.object
+            if isinstance(node, Identifier):
+                name = node.name
+            elif isinstance(node, PropertyAccessExpr):
+                name = node.property
+            else:
+                return None
+            if name in declared or not _is_injected_param_name(name, stateful):
+                return None
+            return name
+
+        def report(name: str, loc: SourceLocation | None) -> None:
+            # One sentence, shared verbatim by all seven tiers.
+            self._add_error(
+                f"cannot assign to compiler-injected parameter '{name}'; it is read-only",
+                loc=loc,
+            )
+
+        def visit_expr(expr: Expression | None, loc: SourceLocation | None) -> None:
+            if expr is None:
+                return
+
+            def visitor(e: Expression) -> None:
+                if not isinstance(e, (IncrementExpr, DecrementExpr)):
+                    return
+                name = injected_target(e.operand)
+                if name is not None:
+                    report(name, loc)
+
+            _walk_expr(expr, visitor)
+
+        def visit_statements(stmts) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, AssignmentStmt):
+                    name = injected_target(stmt.target)
+                    if name is not None:
+                        report(name, stmt.source_location)
+                    visit_expr(stmt.target, stmt.source_location)
+                    visit_expr(stmt.value, stmt.source_location)
+                elif isinstance(stmt, VariableDeclStmt):
+                    visit_expr(stmt.init, stmt.source_location)
+                elif isinstance(stmt, ExpressionStmt):
+                    visit_expr(stmt.expr, stmt.source_location)
+                elif isinstance(stmt, ReturnStmt):
+                    visit_expr(stmt.value, stmt.source_location)
+                elif isinstance(stmt, IfStmt):
+                    visit_expr(stmt.condition, stmt.source_location)
+                    visit_statements(stmt.then)
+                    visit_statements(stmt.else_)
+                elif isinstance(stmt, ForStmt):
+                    visit_statements([stmt.init, stmt.update])
+                    visit_expr(stmt.condition, stmt.source_location)
+                    visit_statements(stmt.body)
+
+        visit_statements(self.contract.constructor.body)
+        for method in self.contract.methods:
+            visit_statements(method.body)
 
     # -------------------------------------------------------------------
     # asm() intrinsic validation

@@ -140,7 +140,7 @@ import { assertSyntheticArrayChains } from './ir/synthetic-array-chain.js';
 import { assertRabinKeyProvenance } from './ir/rabin-key-provenance.js';
 import { assertIrRefScope, assertIrUniquePropertyNames } from './ir/ir-ref-scope.js';
 import { builtinArityViolation } from './ir/builtin-arity.js';
-import { isReservedIrName, reservedNameMessage } from './passes/reserved-names.js';
+import { isReservedIrName, reservedNameMessage, isInjectedParamName } from './passes/reserved-names.js';
 import { assertIrContinuationBinding, assertIrStatefulScaffolding } from './passes/stateful-scaffold.js';
 import { assertIrNoDroppedContinuation } from './passes/continuation-rules.js';
 import { assertIrLocktimeDomain } from './passes/locktime-domain.js';
@@ -1024,6 +1024,24 @@ function assertIrParentClassRules(program: ANFProgram): NonNullable<ANFProgram['
       }
     });
   }
+
+  // F-0171: a binding NAMED like a compiler-injected parameter is how a write
+  // to that parameter lowers (`txPreimage = fake` binds `txPreimage`), and
+  // every later `load_param` of it then reads the binding -- the auto-injected
+  // continuation check included. No lowering mints such a binding.
+  const stateful = pc === 'StatefulSmartContract';
+  const refuseInjectedBindings = (method: string, bindings: ANFBinding[]): void => {
+    for (const b of bindings) {
+      if (isInjectedParamName(b.name, stateful)) {
+        throw new Error(
+          `IR validation: method '${method}': cannot assign to compiler-injected parameter '${b.name}'; it is read-only`,
+        );
+      }
+      const v = b.value as { then?: ANFBinding[]; else?: ANFBinding[]; body?: ANFBinding[] };
+      for (const nested of [v.then, v.else, v.body]) if (nested) refuseInjectedBindings(method, nested);
+    }
+  };
+  for (const m of program.methods) refuseInjectedBindings(m.name, m.body);
   return pc;
 }
 

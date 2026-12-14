@@ -741,6 +741,37 @@ fn check_no_readonly_writes(
     Ok(())
 }
 
+/// F-0171: a binding NAMED like a compiler-injected parameter is how a write
+/// to that parameter lowers (`txPreimage = fake` binds `txPreimage`), and
+/// every later `load_param` of it then reads the binding, the auto-injected
+/// continuation check included. No lowering mints one. Port of the TS
+/// reference's rule in `assertIrParentClassRules`, diagnostic verbatim.
+fn check_ir_no_injected_param_bindings(program: &ir::ANFProgram, stateful: bool) -> Result<(), String> {
+    fn walk(bindings: &[ir::ANFBinding], method_name: &str, stateful: bool) -> Result<(), String> {
+        for b in bindings {
+            if frontend::validator::is_injected_param_name(&b.name, stateful) {
+                return Err(format!(
+                    "IR validation: method '{}': cannot assign to compiler-injected parameter '{}'; it is read-only",
+                    method_name, b.name
+                ));
+            }
+            match &b.value {
+                ir::ANFValue::If { then, else_branch, .. } => {
+                    walk(then, method_name, stateful)?;
+                    walk(else_branch, method_name, stateful)?;
+                }
+                ir::ANFValue::Loop { body, .. } => walk(body, method_name, stateful)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    for m in &program.methods {
+        walk(&m.body, &m.name, stateful)?;
+    }
+    Ok(())
+}
+
 /// N-265: `--ir` skips `frontend::validator`'s `check_no_recursion`, which
 /// enforces both the call-graph cycle rule and N-180's `MAX_CALL_DEPTH` (128)
 /// bound. Stack lowering (codegen/stack.rs's `inline_method_call`) inlines
@@ -1062,6 +1093,8 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
     // validator). Same check and wording as Go F-004's checkIRFrontendRules.
     let parent_class = check_ir_parent_class_rules(program)?;
     check_ir_no_readonly_writes(program)?;
+    // F-0171: see check_ir_no_injected_param_bindings.
+    check_ir_no_injected_param_bindings(program, parent_class == "StatefulSmartContract")?;
     // N-101: a StatefulSmartContract (declared or inferred) must carry exactly
     // the scaffolding the frontend injects. See stateful_scaffold.rs.
     if parent_class == "StatefulSmartContract" {

@@ -533,6 +533,17 @@ end
     ),
   },
   {
+    // F-0171. The seven-tier gate for this rule is
+    // conformance/negatives/f0171-injected-param-write-parity.test.ts.
+    target: 'cannot assign to compiler-injected parameter',
+    name: 'injected-param-write',
+    source: stateful(
+      `    this.count = this.count + x;
+    this.txPreimage = this.txPreimage;
+    assert(x > 0n);`,
+    ),
+  },
+  {
     // F-0034. The seven-tier gate for this rule is
     // conformance/negatives/f0034-non-lvalue-assignment-target.test.ts.
     target: 'Invalid assignment target',

@@ -99,6 +99,7 @@ module RunarCompiler
       ctx.validate_properties
       ctx.validate_constructor
       ctx.validate_methods
+      ctx.check_injected_param_writes
       call_depth_exceeded = ctx.check_no_recursion
       ctx.check_reserved_names
       ctx.check_redeclarations
@@ -864,6 +865,88 @@ module RunarCompiler
           (m.params || []).each { |pr| declared[pr.name] = true }
           walk.call(m.body, declared)
         end
+      end
+
+      # F-0171 (CL-BUG-059): refuse a write (=, op=, ++, --) to a parameter
+      # the compiler injects into a method, in the constructor and in every
+      # method.
+      #
+      # The readonly rule only knows DECLARED properties, and txPreimage is not
+      # one, so `this.txPreimage = fake` lowered to update_prop txPreimage and
+      # every later read of the parameter saw fake -- including the
+      # auto-injected state-continuation check, which then compared the
+      # outputs against a preimage the spender chose rather than the one
+      # checkPreimage verified.
+      #
+      # The target is resolved through any IndexAccessExpr chain to an
+      # Identifier (a bare write) or a PropertyAccessExpr (this.<name>). A name
+      # the contract declares as a property is left to the rules that refuse
+      # declaring it.
+      def check_injected_param_writes
+        stateful = @contract.parent_class == "StatefulSmartContract"
+        declared = @contract.properties.map(&:name).to_set
+
+        injected_target = lambda do |target|
+          node = target
+          node = node.object while node.is_a?(IndexAccessExpr)
+          name =
+            if node.is_a?(Identifier)
+              node.name
+            elsif node.is_a?(PropertyAccessExpr)
+              node.property
+            end
+          next nil if name.nil? || declared.include?(name)
+          next nil unless ReservedNames.injected_param_name?(name, stateful)
+
+          name
+        end
+
+        report = lambda do |name, loc|
+          # One sentence, shared verbatim by all seven tiers.
+          add_error("cannot assign to compiler-injected parameter '#{name}'; it is read-only", loc: loc)
+        end
+
+        visit_expr = lambda do |expr, loc|
+          next if expr.nil?
+
+          visitor = proc do |e|
+            next unless e.is_a?(IncrementExpr) || e.is_a?(DecrementExpr)
+
+            name = injected_target.call(e.operand)
+            report.call(name, loc) unless name.nil?
+          end
+          walk_expr(expr, visitor)
+        end
+
+        visit_statements = nil
+        visit_statements = lambda do |stmts|
+          stmts.each do |stmt|
+            case stmt
+            when AssignmentStmt
+              name = injected_target.call(stmt.target)
+              report.call(name, stmt.source_location) unless name.nil?
+              visit_expr.call(stmt.target, stmt.source_location)
+              visit_expr.call(stmt.value, stmt.source_location)
+            when VariableDeclStmt
+              visit_expr.call(stmt.init, stmt.source_location)
+            when ExpressionStmt
+              visit_expr.call(stmt.expr, stmt.source_location)
+            when ReturnStmt
+              visit_expr.call(stmt.value, stmt.source_location)
+            when IfStmt
+              visit_expr.call(stmt.condition, stmt.source_location)
+              visit_statements.call(stmt.then)
+              visit_statements.call(stmt.else_ || [])
+            when ForStmt
+              visit_statements.call([stmt.init, stmt.update].compact)
+              visit_expr.call(stmt.condition, stmt.source_location)
+              visit_statements.call(stmt.body)
+            end
+          end
+        end
+
+        visit_statements.call(@contract.constructor.body)
+        @contract.methods.each { |m| visit_statements.call(m.body) }
       end
 
       # N-065 / N-060: refuse a declared identifier spelled like a name a

@@ -363,6 +363,36 @@ pub fn appendUnwritableTarget(allocator: std.mem.Allocator, errors: *std.ArrayLi
     errors.append(allocator, f) catch @panic("out of memory");
 }
 
+/// F-0171: `name` is a parameter a compiler pass injects into a method and
+/// reads back itself. `txPreimage` is one only in a StatefulSmartContract: a
+/// stateless contract declares its own. Shared by the validator's write rule
+/// and the IR loader's binding-name rule (ir/json.zig).
+pub fn isInjectedParamName(name: []const u8, stateful: bool) bool {
+    const fixed = [_][]const u8{ "_changePKH", "_changeAmount", "_newAmount", "_serialisedOutputs" };
+    for (fixed) |f| {
+        if (std.mem.eql(u8, name, f)) return true;
+    }
+    if (std.mem.eql(u8, name, "txPreimage")) return stateful;
+    const prefix = "_prevOutScript_";
+    if (!std.mem.startsWith(u8, name, prefix) or name.len == prefix.len) return false;
+    for (name[prefix.len..]) |c| {
+        if (c < '0' or c > '9') return false;
+    }
+    return true;
+}
+
+/// F-0171: record the refusal of a write to the compiler-injected parameter
+/// `name`, located at the statement, in the sentence every tier's validator
+/// uses. Used by the `.runar.zig` parser for `ctx.txPreimage = v`, a target
+/// this tier's `Assign` node cannot carry. Same must-record contract as
+/// `appendUnwritableTarget`.
+pub fn appendInjectedParamWrite(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, name: []const u8) void {
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: cannot assign to compiler-injected parameter '{s}'; it is read-only", .{ file_name, loc.line, col, name }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
 /// F-0035 (the TS reference's `parameterRebindInBlockMessage`). `.runar.py`
 /// and `.runar.rb` have no declaration keyword, so a plain `name = expr` whose
 /// name is not yet a local of the method declares one. When the name is a

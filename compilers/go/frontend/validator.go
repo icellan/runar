@@ -53,6 +53,7 @@ func Validate(contract *ContractNode) *ValidationResult {
 	ctx.validateProperties()
 	ctx.validateConstructor()
 	ctx.validateMethods()
+	ctx.checkInjectedParamWrites()
 	callDepthExceeded := ctx.checkNoRecursion()
 	ctx.checkReservedNames()
 	ctx.checkRedeclarations()
@@ -999,6 +1000,134 @@ func (ctx *validationContext) checkReadonlyWrites(method MethodNode) {
 	}
 
 	visitStatements(method.Body)
+}
+
+// IsInjectedParamName reports whether name is a parameter a compiler pass
+// injects into a method and reads back itself (F-0171). txPreimage is one only
+// in a StatefulSmartContract: a stateless contract declares its own. The IR
+// loader rules (compiler/ir_frontend_rules.go) share it.
+func IsInjectedParamName(name string, stateful bool) bool {
+	switch name {
+	case "_changePKH", "_changeAmount", "_newAmount", "_serialisedOutputs":
+		return true
+	case "txPreimage":
+		return stateful
+	}
+	rest, ok := strings.CutPrefix(name, "_prevOutScript_")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// checkInjectedParamWrites refuses a write (=, op=, ++, --) to a parameter the
+// compiler injects into a method, in the constructor and in every method
+// (F-0171 / CL-BUG-059).
+//
+// The readonly rule only knows DECLARED properties, and txPreimage is not one,
+// so `this.txPreimage = fake` lowered to update_prop txPreimage and every later
+// read of the parameter saw fake, including the auto-injected
+// state-continuation check, which then compared the outputs against a
+// preimage the spender chose rather than the one checkPreimage verified.
+//
+// The target is resolved through any IndexAccessExpr chain to an Identifier
+// (a bare write) or a PropertyAccessExpr (this.<name>). A name the contract
+// declares as a property is left to the rules that refuse declaring it.
+func (ctx *validationContext) checkInjectedParamWrites() {
+	stateful := ctx.contract.ParentClass == "StatefulSmartContract"
+	declared := make(map[string]bool)
+	for _, prop := range ctx.contract.Properties {
+		declared[prop.Name] = true
+	}
+
+	injectedTarget := func(target Expression) (string, bool) {
+		node := target
+		for {
+			idx, ok := node.(IndexAccessExpr)
+			if !ok {
+				break
+			}
+			node = idx.Object
+		}
+		var name string
+		switch v := node.(type) {
+		case Identifier:
+			name = v.Name
+		case PropertyAccessExpr:
+			name = v.Property
+		default:
+			return "", false
+		}
+		if declared[name] || !IsInjectedParamName(name, stateful) {
+			return "", false
+		}
+		return name, true
+	}
+
+	report := func(name string, loc SourceLocation) {
+		// One sentence, shared verbatim by all seven tiers.
+		ctx.addErrorWithLoc(fmt.Sprintf(
+			"cannot assign to compiler-injected parameter '%s'; it is read-only", name,
+		), &loc)
+	}
+
+	var visitStatements func(stmts []Statement)
+	visitExpr := func(expr Expression, loc SourceLocation) {
+		if expr == nil {
+			return
+		}
+		walkExpr(expr, func(e Expression) {
+			var operand Expression
+			switch v := e.(type) {
+			case IncrementExpr:
+				operand = v.Operand
+			case DecrementExpr:
+				operand = v.Operand
+			default:
+				return
+			}
+			if name, ok := injectedTarget(operand); ok {
+				report(name, loc)
+			}
+		})
+	}
+
+	visitStatements = func(stmts []Statement) {
+		for _, stmt := range stmts {
+			switch s := stmt.(type) {
+			case AssignmentStmt:
+				if name, ok := injectedTarget(s.Target); ok {
+					report(name, s.SourceLocation)
+				}
+				visitExpr(s.Target, s.SourceLocation)
+				visitExpr(s.Value, s.SourceLocation)
+			case VariableDeclStmt:
+				visitExpr(s.Init, s.SourceLocation)
+			case ExpressionStmt:
+				visitExpr(s.Expr, s.SourceLocation)
+			case ReturnStmt:
+				visitExpr(s.Value, s.SourceLocation)
+			case IfStmt:
+				visitExpr(s.Condition, s.SourceLocation)
+				visitStatements(s.Then)
+				visitStatements(s.Else)
+			case ForStmt:
+				visitStatements([]Statement{s.Init, s.Update})
+				visitExpr(s.Condition, s.SourceLocation)
+				visitStatements(s.Body)
+			}
+		}
+	}
+
+	visitStatements(ctx.contract.Constructor.Body)
+	for _, m := range ctx.contract.Methods {
+		visitStatements(m.Body)
+	}
 }
 
 // writtenProperty resolves the contract property an assignment target writes

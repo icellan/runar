@@ -63,6 +63,16 @@ func checkIRFrontendRules(program *ir.ANFProgram) error {
 			return err
 		}
 	}
+	// F-0171: a binding NAMED like a compiler-injected parameter is how a
+	// write to that parameter lowers (`txPreimage = fake` binds txPreimage),
+	// and every later load_param of it then reads the binding, the
+	// auto-injected continuation check included. No lowering mints one.
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if err := checkNoInjectedParamBindings(m.Body, m.Name, parentClass == "StatefulSmartContract"); err != nil {
+			return err
+		}
+	}
 	// N-101: a StatefulSmartContract (declared or inferred) must carry exactly
 	// the scaffolding the frontend injects. See ir_stateful_scaffold.go.
 	if parentClass == "StatefulSmartContract" {
@@ -220,6 +230,23 @@ func endsWithTerminalAssert(bindings []ir.ANFBinding) bool {
 		return last.OutArity == 1
 	}
 	return false
+}
+
+func checkNoInjectedParamBindings(bindings []ir.ANFBinding, methodName string, stateful bool) error {
+	for _, b := range bindings {
+		if frontend.IsInjectedParamName(b.Name, stateful) {
+			return fmt.Errorf(
+				"IR validation: method '%s': cannot assign to compiler-injected parameter '%s'; it is read-only",
+				methodName, b.Name)
+		}
+		v := &b.Value
+		for _, nested := range [][]ir.ANFBinding{v.Then, v.Else, v.Body} {
+			if err := checkNoInjectedParamBindings(nested, methodName, stateful); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func checkNoReadonlyWrites(bindings []ir.ANFBinding, methodName string, readonly map[string]bool) error {

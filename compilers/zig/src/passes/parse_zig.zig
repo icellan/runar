@@ -1481,6 +1481,14 @@ const Parser = struct {
             const rhs = self.parseExpression() orelse return null;
             _ = self.expect(.semicolon);
             if (!types.isWritableTarget(expr) or (expr == .identifier and std.mem.eql(u8, expr.identifier, "self"))) {
+                // F-0171: `ctx.txPreimage = v` (or `ctx.txPreimage[i] = v`)
+                // writes the compiler-injected preimage, which the peer tiers'
+                // `.runar.zig` parsers read as `this.txPreimage`; refuse it
+                // with the shared sentence.
+                if (writesCtxTxPreimage(expr)) {
+                    types.appendInjectedParamWrite(self.allocator, &self.errors, self.file_name, loc, "txPreimage");
+                    return null;
+                }
                 // F-0034: not a writable target (see types.appendUnwritableTarget).
                 types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, expr);
                 return null;
@@ -1506,6 +1514,14 @@ const Parser = struct {
                 return Statement{ .expr_stmt = .{ .expr = rhs, .source_loc = loc } };
             }
             if (!types.isWritableTarget(expr) or (expr == .identifier and std.mem.eql(u8, expr.identifier, "self"))) {
+                // F-0171: `ctx.txPreimage = v` (or `ctx.txPreimage[i] = v`)
+                // writes the compiler-injected preimage, which the peer tiers'
+                // `.runar.zig` parsers read as `this.txPreimage`; refuse it
+                // with the shared sentence.
+                if (writesCtxTxPreimage(expr)) {
+                    types.appendInjectedParamWrite(self.allocator, &self.errors, self.file_name, loc, "txPreimage");
+                    return null;
+                }
                 // F-0034: not a writable target (see types.appendUnwritableTarget).
                 types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, expr);
                 return null;
@@ -2553,4 +2569,12 @@ test "F-0132 indexed writes make a FixedArray field mutable" {
     try std.testing.expect(!c.properties[2].readonly);
     try std.testing.expectEqualStrings("ro", c.properties[3].name);
     try std.testing.expect(c.properties[3].readonly);
+}
+
+/// F-0171: whether an assignment target writes `<receiver>.txPreimage`,
+/// directly or through an index chain (`ctx.txPreimage[0]`).
+fn writesCtxTxPreimage(target: Expression) bool {
+    var node = target;
+    while (node == .index_access) node = node.index_access.object;
+    return node == .property_access and std.mem.eql(u8, node.property_access.property, "txPreimage");
 }

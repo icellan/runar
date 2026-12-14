@@ -17,7 +17,7 @@ import type { CompilerDiagnostic } from '../errors.js';
 import { makeDiagnostic } from '../errors.js';
 import { validateSighashUsage } from './sighash-validate.js';
 import { resolveContinuationBinding } from './continuation-binding.js';
-import { isReservedSourceName } from './reserved-names.js';
+import { isReservedSourceName, isInjectedParamName } from './reserved-names.js';
 import { InputLimits } from 'runar-ir-schema';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { releaseTrapWarning } from './continuation-rules.js';
@@ -50,6 +50,7 @@ export function validate(contract: ContractNode): ValidationResult {
   validateProperties(ctx);
   validateConstructor(ctx);
   validateMethods(ctx);
+  checkInjectedParamWrites(ctx);
   const callDepthExceeded = checkNoRecursion(ctx);
   checkReservedNames(ctx);
   checkRedeclarations(ctx);
@@ -1802,6 +1803,101 @@ function checkReadonlyWrites(method: MethodNode, ctx: ValidationContext): void {
   };
 
   visitStatements(method.body);
+}
+
+// ---------------------------------------------------------------------------
+// Writes to compiler-injected parameters
+// ---------------------------------------------------------------------------
+
+/**
+ * F-0171 (CL-BUG-059): refuse a write (`=`, `op=`, `++`, `--`) to a parameter
+ * the compiler injects into a method (`isInjectedParamName`), in the
+ * constructor and in every method.
+ *
+ * The readonly rule only knows DECLARED properties, and `txPreimage` is not
+ * one, so `this.txPreimage = fake` lowered to `update_prop txPreimage` and
+ * every later read of the parameter saw `fake` -- including the auto-injected
+ * state-continuation check, which then compared the outputs against a
+ * preimage the spender chose rather than the one checkPreimage verified.
+ *
+ * The target is resolved through any `index_access` chain to an identifier
+ * (a bare write) or a `property_access` (`this.<name>`). A name the contract
+ * declares as a property is left to the rules that already refuse declaring
+ * it, so a program carries one diagnostic per mistake.
+ */
+function checkInjectedParamWrites(ctx: ValidationContext): void {
+  const stateful = ctx.contract.parentClass === 'StatefulSmartContract';
+  const declared = new Set(ctx.contract.properties.map(p => p.name));
+
+  const injectedTarget = (target: Expression): string | undefined => {
+    let node: Expression = target;
+    while (node.kind === 'index_access') node = node.object;
+    const name =
+      node.kind === 'identifier' ? node.name :
+      node.kind === 'property_access' ? node.property :
+      undefined;
+    if (name === undefined || declared.has(name) || !isInjectedParamName(name, stateful)) return undefined;
+    return name;
+  };
+
+  const report = (name: string, loc: SourceLocation | undefined): void => {
+    // One sentence, shared verbatim by all seven tiers.
+    ctx.errors.push(makeDiagnostic(
+      `cannot assign to compiler-injected parameter '${name}'; it is read-only`,
+      'error',
+      loc,
+    ));
+  };
+
+  const visitExpr = (expr: Expression, loc: SourceLocation | undefined): void => {
+    walkExpr(expr, (e) => {
+      if (e.kind !== 'increment_expr' && e.kind !== 'decrement_expr') return;
+      const name = injectedTarget(e.operand);
+      if (name !== undefined) report(name, e.sourceLocation ?? loc);
+    });
+  };
+
+  const visitStatements = (stmts: Statement[]): void => {
+    for (const stmt of stmts) {
+      switch (stmt.kind) {
+        case 'assignment': {
+          const name = injectedTarget(stmt.target);
+          if (name !== undefined) report(name, stmt.sourceLocation);
+          visitExpr(stmt.target, stmt.sourceLocation);
+          visitExpr(stmt.value, stmt.sourceLocation);
+          break;
+        }
+
+        case 'variable_decl':
+          visitExpr(stmt.init, stmt.sourceLocation);
+          break;
+
+        case 'expression_statement':
+          visitExpr(stmt.expression, stmt.sourceLocation);
+          break;
+
+        case 'return_statement':
+          if (stmt.value) visitExpr(stmt.value, stmt.sourceLocation);
+          break;
+
+        case 'if_statement':
+          visitExpr(stmt.condition, stmt.sourceLocation);
+          visitStatements(stmt.then);
+          if (stmt.else) visitStatements(stmt.else);
+          break;
+
+        case 'for_statement':
+          visitStatements([stmt.init, stmt.update]);
+          visitExpr(stmt.condition, stmt.sourceLocation);
+          visitStatements(stmt.body);
+          break;
+      }
+    }
+  };
+
+  for (const method of [ctx.contract.constructor, ...ctx.contract.methods]) {
+    visitStatements(method.body);
+  }
 }
 
 // ---------------------------------------------------------------------------

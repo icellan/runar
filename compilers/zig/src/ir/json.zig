@@ -550,6 +550,10 @@ fn parseProgram(allocator: std.mem.Allocator, root: std.json.Value) !types.ANFPr
 
     const effective_class = try checkParentClassRules(parent_class, properties, method_list.items);
     try checkNoIllegalPropertyWrites(properties, method_list.items);
+    // F-0171: see checkNoInjectedParamBindings.
+    for (method_list.items) |m| {
+        try checkNoInjectedParamBindings(m.body, m.name, effective_class == .stateful_smart_contract);
+    }
     // N-101: a StatefulSmartContract (declared or inferred) must carry exactly
     // the scaffolding the frontend injects. See stateful_scaffold.zig.
     if (effective_class == .stateful_smart_contract) {
@@ -734,6 +738,31 @@ fn checkWrites(bindings: []const types.ANFBinding, method: []const u8, propertie
                 try checkWrites(v.@"else", method, properties);
             },
             .loop => |v| try checkWrites(v.body, method, properties),
+            else => {},
+        }
+    }
+}
+
+/// F-0171: a binding NAMED like a compiler-injected parameter is how a write
+/// to that parameter lowers (`txPreimage = fake` binds `txPreimage`), and
+/// every later load_param of it then reads the binding, the auto-injected
+/// continuation check included. No lowering mints one. Shared sentence with
+/// passes/validate.zig.
+fn checkNoInjectedParamBindings(bindings: []const types.ANFBinding, method: []const u8, stateful: bool) ParseError!void {
+    for (bindings) |b| {
+        if (types.isInjectedParamName(b.name, stateful)) {
+            required_fields.setDiag(
+                "IR validation: method '{s}': cannot assign to compiler-injected parameter '{s}'; it is read-only",
+                .{ method, b.name },
+            );
+            return ParseError.IllegalPropertyWrite;
+        }
+        switch (b.value) {
+            .@"if" => |v| {
+                try checkNoInjectedParamBindings(v.then, method, stateful);
+                try checkNoInjectedParamBindings(v.@"else", method, stateful);
+            },
+            .loop => |v| try checkNoInjectedParamBindings(v.body, method, stateful),
             else => {},
         }
     }

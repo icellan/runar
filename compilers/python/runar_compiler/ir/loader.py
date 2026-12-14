@@ -405,6 +405,15 @@ def validate_ir(program: ANFProgram) -> list[str]:
             )
         )
 
+    # F-0171: a binding NAMED like a compiler-injected parameter is how a
+    # write to that parameter lowers (``txPreimage = fake`` binds
+    # ``txPreimage``), and every later load_param of it then reads the
+    # binding, the auto-injected continuation check included. No lowering
+    # mints one. Shared sentence with frontend/validator.py.
+    injected_error = _injected_param_binding_error(program)
+    if injected_error:
+        errors.append(injected_error)
+
     for i, prop in enumerate(program.properties):
         if not prop.name:
             errors.append(f"properties[{i}].name must be a non-empty string")
@@ -522,6 +531,33 @@ _STATEFUL_ONLY_KINDS = frozenset({
     "add_output", "add_raw_output", "add_data_output",
     "get_state_script", "deserialize_state",
 })
+
+
+def _injected_param_binding_error(program: ANFProgram) -> str | None:
+    """F-0171: the first binding, at any nesting depth, named like a
+    compiler-injected parameter (see validator ``_is_injected_param_name``)."""
+    from runar_compiler.frontend.validator import _is_injected_param_name
+
+    stateful = _effective_parent_class(program) == "StatefulSmartContract"
+
+    def walk(bindings: list[ANFBinding] | None) -> str | None:
+        for binding in bindings or []:
+            if _is_injected_param_name(binding.name or "", stateful):
+                return binding.name
+            for nested in (binding.value.then, binding.value.else_, binding.value.body):
+                hit = walk(nested)
+                if hit is not None:
+                    return hit
+        return None
+
+    for method in program.methods:
+        hit = walk(method.body)
+        if hit is not None:
+            return (
+                f"method '{method.name}': cannot assign to compiler-injected "
+                f"parameter '{hit}'; it is read-only"
+            )
+    return None
 
 
 def _walk_values(bindings: list[ANFBinding] | None):

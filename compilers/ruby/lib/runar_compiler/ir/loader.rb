@@ -214,7 +214,7 @@ module RunarCompiler
       # N-087: the source validator's parentClass rules, then Go F-004's
       # readonly / undeclared-property write rule. See _parent_class_error and
       # _write_error.
-      pc_err = _parent_class_error(program) || _write_error(program)
+      pc_err = _parent_class_error(program) || _write_error(program) || _injected_binding_error(program)
       errors << pc_err if pc_err
 
       # N-071: --ir skips frontend/validator.rb, whose ends-with-assert rule
@@ -486,6 +486,31 @@ module RunarCompiler
                    "the locking script"
           end
         end
+      end
+      nil
+    end
+
+    # F-0171: a binding NAMED like a compiler-injected parameter is how a
+    # write to that parameter lowers (`txPreimage = fake` binds txPreimage),
+    # and every later load_param of it then reads the binding, the
+    # auto-injected continuation check included. No lowering mints one.
+    # Shared sentence with frontend/validator.rb.
+    def self._injected_binding_error(program)
+      stateful = _effective_parent_class(program) == "StatefulSmartContract"
+      walk = lambda do |bindings|
+        (bindings || []).each do |b|
+          return b.name if Frontend::ReservedNames.injected_param_name?(b.name.to_s, stateful)
+
+          [b.value.then, b.value.else_, b.value.body].each do |nested|
+            hit = walk.call(nested)
+            return hit if hit
+          end
+        end
+        nil
+      end
+      program.methods.each do |m|
+        hit = walk.call(m.body)
+        return "method '#{m.name}': cannot assign to compiler-injected parameter '#{hit}'; it is read-only" if hit
       end
       nil
     end
