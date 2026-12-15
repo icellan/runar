@@ -81,6 +81,12 @@ pub const StackMap = struct {
     /// older slot reads a superseded value and is refused (`bringToTop`).
     latest: std.StringHashMapUnmanaged(u64) = .empty,
     pending_move: ?struct { name: ?[]const u8, birth: u64 } = null,
+    /// The open helper scope's undo log for `latest` (see `saveLatest`).
+    /// Clones share it, so a snapshot restored mid-scope keeps logging.
+    latest_log: ?*LatestLog = null,
+
+    pub const LatestUndo = struct { name: []const u8, prev: ?u64 };
+    pub const LatestLog = std.ArrayListUnmanaged(LatestUndo);
 
     /// Push a value onto the top of the stack (appends to end — O(1) amortized).
     pub fn push(self: *StackMap, allocator: Allocator, name: ?[]const u8) !void {
@@ -119,6 +125,16 @@ pub const StackMap = struct {
         std.mem.swap(u64, &self.births.items[n - 1], &self.births.items[n - 2]);
     }
 
+    /// OP_DUP: copy the top slot with its stamp. Unlike `push`, a pending
+    /// move survives it, as in the reference tier.
+    pub fn dup(self: *StackMap, allocator: Allocator) !void {
+        const n = self.slots.items.len;
+        const name = self.slots.items[n - 1];
+        try self.births.append(guard_allocator, self.births.items[n - 1]);
+        try self.slots.append(allocator, name);
+        if (name) |nm| try self.name_index.put(allocator, nm, n);
+    }
+
     /// The top slot is a COPY of the slot now at `source_depth`: same stamp.
     pub fn inheritTopBirthFrom(self: *StackMap, source_depth: usize) void {
         const n = self.births.items.len;
@@ -133,6 +149,9 @@ pub const StackMap = struct {
             i -= 1;
             const slot = self.slots.items[i] orelse continue;
             if (std.mem.eql(u8, slot, name)) {
+                if (self.latest_log) |log| {
+                    try log.append(guard_allocator, .{ .name = name, .prev = self.latest.get(name) });
+                }
                 try self.latest.put(guard_allocator, name, self.births.items[i]);
                 return;
             }
@@ -147,20 +166,33 @@ pub const StackMap = struct {
         return birth < newest;
     }
 
-    /// Snapshot / restore the newest-binding record around an inlined helper.
-    pub fn saveLatest(self: *const StackMap) !std.StringHashMapUnmanaged(u64) {
-        return self.latest.clone(guard_allocator);
+    /// Open an inlined helper's scope on the newest-binding record: from here
+    /// every `markBound` logs the value it overwrites into `log`, so
+    /// `restoreLatest` can put the record back as it was (the reference tier
+    /// snapshots the whole map; an undo log restores the same state without
+    /// holding a full copy per helper level). Returns the enclosing log.
+    pub fn saveLatest(self: *StackMap, log: *LatestLog) ?*LatestLog {
+        const outer = self.latest_log;
+        self.latest_log = log;
+        return outer;
     }
 
-    /// Takes ownership of `saved`.
-    pub fn restoreLatest(self: *StackMap, saved: std.StringHashMapUnmanaged(u64)) void {
-        self.latest.deinit(guard_allocator);
-        self.latest = saved;
-    }
-
-    /// Free a `saveLatest` snapshot that was never restored.
-    pub fn freeLatest(saved: *std.StringHashMapUnmanaged(u64)) void {
-        saved.deinit(guard_allocator);
+    /// Undo every write logged since `saveLatest`, newest first, then reopen
+    /// the enclosing scope's log. Frees `log`'s entries.
+    pub fn restoreLatest(self: *StackMap, log: *LatestLog, outer: ?*LatestLog) !void {
+        var i = log.items.len;
+        while (i > 0) {
+            i -= 1;
+            const e = log.items[i];
+            if (e.prev) |p| {
+                try self.latest.put(guard_allocator, e.name, p);
+            } else {
+                _ = self.latest.remove(e.name);
+            }
+        }
+        log.deinit(guard_allocator);
+        log.* = .empty;
+        self.latest_log = outer;
     }
 
     /// Rename a slot but keep its stamp: the same value parked under another
@@ -273,7 +305,7 @@ pub const StackMap = struct {
         errdefer new_births.deinit(guard_allocator);
         try new_births.appendSlice(guard_allocator, self.births.items);
         const new_latest = try self.latest.clone(guard_allocator);
-        return .{ .slots = new_slots, .name_index = new_index, .births = new_births, .latest = new_latest };
+        return .{ .slots = new_slots, .name_index = new_index, .births = new_births, .latest = new_latest, .latest_log = self.latest_log };
     }
 
     pub fn depth(self: *const StackMap) usize {
@@ -658,17 +690,20 @@ const InlineTask = struct {
     /// newest-binding record, restored after the body (the helper's names
     /// may reuse the caller's spellings).
     scope_mark: u64 = 0,
-    caller_latest: ?std.StringHashMapUnmanaged(u64) = null,
+    latest_log: StackMap.LatestLog = .empty,
+    outer_latest_log: ?*StackMap.LatestLog = null,
+    latest_open: bool = false,
 
     fn step(t: *InlineTask) LowerError!?LowerTask {
         if (!t.body_lowered) {
             t.body_lowered = true;
             if (t.has_protected) t.ctx.outer_protected_refs = &t.protected;
-            t.caller_latest = try t.ctx.stack.saveLatest();
+            t.outer_latest_log = t.ctx.stack.saveLatest(&t.latest_log);
+            t.latest_open = true;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
-        t.ctx.stack.restoreLatest(t.caller_latest.?);
-        t.caller_latest = null;
+        t.latest_open = false;
+        try t.ctx.stack.restoreLatest(&t.latest_log, t.outer_latest_log);
         t.ctx.outer_protected_refs = t.prev_protected;
         try t.ctx.inlineMethodCallTail(t);
         return null;
@@ -680,7 +715,8 @@ const InlineTask = struct {
             self.outer_protected_refs = t.prev_protected;
         }
         t.protected.deinit(self.allocator);
-        if (t.caller_latest) |*cl| StackMap.freeLatest(cl);
+        if (t.latest_open) self.stack.latest_log = t.outer_latest_log;
+        t.latest_log.deinit(guard_allocator);
         if (t.saved) |saved| {
             self.force_copy_bindings.deinit(self.allocator);
             self.force_copy_bindings = saved.force_copy_bindings;
@@ -698,13 +734,12 @@ const InlineTask = struct {
 
 /// `lowerIfExpr` as a resumable task (N-264). `destroy` runs what the
 /// recursive version's `defer`s did: deinit both arm contexts and the
-/// protected-ref / pre-if-name / base-stack snapshots.
+/// protected-ref / pre-if-name snapshots.
 const IfTask = struct {
     parent: *LowerCtx,
     bind_name: []const u8,
     ie: types.ANFIfExpr,
     terminal_assert: bool,
-    base_stack: StackMap = .{},
     pre_if_names: std.StringHashMapUnmanaged(void) = .empty,
     protected_refs: std.StringHashMapUnmanaged(void) = .empty,
     then_ctx: LowerCtx,
@@ -736,7 +771,6 @@ const IfTask = struct {
         t.then_ctx.deinit();
         t.protected_refs.deinit(allocator);
         t.pre_if_names.deinit(allocator);
-        t.base_stack.deinit(allocator);
         allocator.destroy(t);
     }
 };
@@ -1436,8 +1470,9 @@ const LowerCtx = struct {
         if (depth == 2) {
             // push(2)+roll(2)+drop → rot+drop (TS peephole fold).
             try ctx.emitOp(.op_rot);
+            const rolled2 = ctx.stack.peekAtDepth(2);
             try ctx.stack.removeAtDepth(ctx.allocator, 2);
-            try ctx.stack.push(ctx.allocator, null);
+            try ctx.stack.push(ctx.allocator, rolled2);
             try ctx.emitOp(.op_drop);
             _ = ctx.stack.pop();
             return;
@@ -1547,8 +1582,7 @@ const LowerCtx = struct {
 
         if (d == 0 and !consume) {
             try self.emitOp(.op_dup);
-            try self.stack.push(self.allocator, name);
-            self.stack.inheritTopBirthFrom(1);
+            try self.stack.dup(self.allocator);
             self.trackDepth();
             return;
         }
@@ -6164,7 +6198,6 @@ const LowerCtx = struct {
 
         try self.bringToTop(ie.condition, !cond_read_in_arms and self.isLastUse(ie.condition));
         _ = self.stack.pop();
-        t.base_stack = try self.stack.clone(self.allocator);
         t.pre_if_names = try self.stack.namedSlots(self.allocator);
 
         const protected_refs = &t.protected_refs;
@@ -6224,7 +6257,7 @@ const LowerCtx = struct {
         }
 
         const then_ctx = &t.then_ctx;
-        then_ctx.stack = try t.base_stack.clone(self.allocator);
+        then_ctx.stack = try self.stack.clone(self.allocator);
         then_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
         then_ctx.force_copy_bindings = try cloneVoidMap(self.allocator, self.force_copy_bindings);
         then_ctx.in_branch = true;
@@ -6256,7 +6289,6 @@ const LowerCtx = struct {
         const terminal_assert = t.terminal_assert;
         const pre_if_names = &t.pre_if_names;
         const protected_refs = &t.protected_refs;
-        const base_stack = &t.base_stack;
         const then_ctx = &t.then_ctx;
         const else_ctx = &t.else_ctx;
         try then_ctx.drainBranchPrivateResidue(pre_if_names);
@@ -6279,7 +6311,8 @@ const LowerCtx = struct {
             try then_ctx.stack.push(self.allocator, null);
         }
 
-        else_ctx.stack = try base_stack.clone(self.allocator);
+        // The parent's map is unchanged since the then-arm was cloned from it.
+        else_ctx.stack = try self.stack.clone(self.allocator);
         else_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
         else_ctx.force_copy_bindings = try cloneVoidMap(self.allocator, self.force_copy_bindings);
         else_ctx.in_branch = true;
