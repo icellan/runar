@@ -130,8 +130,10 @@ pub const StackMap = struct {
     pub fn dup(self: *StackMap, allocator: Allocator) !void {
         const n = self.slots.items.len;
         const name = self.slots.items[n - 1];
-        try self.births.append(guard_allocator, self.births.items[n - 1]);
-        try self.slots.append(allocator, name);
+        try self.slots.ensureUnusedCapacity(allocator, 1);
+        try self.births.ensureUnusedCapacity(guard_allocator, 1);
+        self.births.appendAssumeCapacity(self.births.items[n - 1]);
+        self.slots.appendAssumeCapacity(name);
         if (name) |nm| try self.name_index.put(allocator, nm, n);
     }
 
@@ -149,8 +151,12 @@ pub const StackMap = struct {
             i -= 1;
             const slot = self.slots.items[i] orelse continue;
             if (std.mem.eql(u8, slot, name)) {
+                const prev = self.latest.get(name);
+                // Re-marking an unchanged binding writes nothing, so it needs no
+                // undo entry (keeps a helper's log bounded in unrolled loops).
+                if (prev != null and prev.? == self.births.items[i]) return;
                 if (self.latest_log) |log| {
-                    try log.append(guard_allocator, .{ .name = name, .prev = self.latest.get(name) });
+                    try log.append(guard_allocator, .{ .name = name, .prev = prev });
                 }
                 try self.latest.put(guard_allocator, name, self.births.items[i]);
                 return;
@@ -177,9 +183,12 @@ pub const StackMap = struct {
         return outer;
     }
 
-    /// Undo every write logged since `saveLatest`, newest first, then reopen
-    /// the enclosing scope's log. Frees `log`'s entries.
+    /// Reopen the enclosing scope's log, then undo every write logged since
+    /// `saveLatest`, newest first. Frees `log`'s entries.
     pub fn restoreLatest(self: *StackMap, log: *LatestLog, outer: ?*LatestLog) !void {
+        // Reopen the enclosing log first, so an allocation failure below never
+        // leaves this map pointing at a log its owner is about to free.
+        self.latest_log = outer;
         var i = log.items.len;
         while (i > 0) {
             i -= 1;
@@ -192,7 +201,6 @@ pub const StackMap = struct {
         }
         log.deinit(guard_allocator);
         log.* = .empty;
-        self.latest_log = outer;
     }
 
     /// Rename a slot but keep its stamp: the same value parked under another
@@ -702,8 +710,8 @@ const InlineTask = struct {
             t.latest_open = true;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
-        t.latest_open = false;
         try t.ctx.stack.restoreLatest(&t.latest_log, t.outer_latest_log);
+        t.latest_open = false;
         t.ctx.outer_protected_refs = t.prev_protected;
         try t.ctx.inlineMethodCallTail(t);
         return null;
@@ -8464,6 +8472,87 @@ fn findPrivateMethod(methods: []const types.ANFMethod, name: []const u8) ?types.
 // ============================================================================
 // Tests
 // ============================================================================
+
+fn expectSameLatest(want: *const std.StringHashMapUnmanaged(u64), got: *const std.StringHashMapUnmanaged(u64)) !void {
+    try std.testing.expectEqual(want.count(), got.count());
+    var it = want.iterator();
+    while (it.next()) |e| try std.testing.expectEqual(@as(?u64, e.value_ptr.*), got.get(e.key_ptr.*));
+}
+
+test "#284 latest undo log restores the scope-entry record across arm clones and nested scopes" {
+    const allocator = std.testing.allocator;
+    var map = StackMap{};
+    defer map.deinit(allocator);
+    try map.push(allocator, "a");
+    try map.markBound("a");
+    try map.push(allocator, "b");
+    try map.markBound("b");
+    var want = try map.latest.clone(guard_allocator);
+    defer want.deinit(guard_allocator);
+
+    var log: StackMap.LatestLog = .empty;
+    const outer = map.saveLatest(&log);
+    try std.testing.expectEqual(@as(?*StackMap.LatestLog, null), outer);
+    {
+        // Two arm clones diverge from the parent and both write the shared log.
+        var arm1 = try map.clone(allocator);
+        defer arm1.deinit(allocator);
+        try arm1.push(allocator, "a");
+        try arm1.markBound("a");
+        try arm1.push(allocator, "c");
+        try arm1.markBound("c");
+        var arm2 = try map.clone(allocator);
+        defer arm2.deinit(allocator);
+        // A nested scope inside an arm undoes its own writes and hands back the outer log.
+        var log2: StackMap.LatestLog = .empty;
+        const outer2 = arm2.saveLatest(&log2);
+        try std.testing.expectEqual(@as(?*StackMap.LatestLog, &log), outer2);
+        try arm2.push(allocator, "b");
+        try arm2.markBound("b");
+        try arm2.restoreLatest(&log2, outer2);
+        try std.testing.expectEqual(@as(?*StackMap.LatestLog, &log), arm2.latest_log);
+        try arm2.push(allocator, "a");
+        try arm2.markBound("a");
+    }
+    try map.push(allocator, "b");
+    try map.markBound("b");
+    try map.push(allocator, "d");
+    try map.markBound("d");
+    try map.restoreLatest(&log, outer);
+    try std.testing.expectEqual(@as(?*StackMap.LatestLog, null), map.latest_log);
+    try expectSameLatest(&want, &map.latest);
+}
+
+test "#284 re-marking an unchanged binding does not grow the undo log" {
+    const allocator = std.testing.allocator;
+    var map = StackMap{};
+    defer map.deinit(allocator);
+    try map.push(allocator, "a");
+    var log: StackMap.LatestLog = .empty;
+    const outer = map.saveLatest(&log);
+    try map.markBound("a");
+    try map.markBound("a");
+    try map.markBound("a");
+    try std.testing.expectEqual(@as(usize, 1), log.items.len);
+    try map.restoreLatest(&log, outer);
+    try std.testing.expectEqual(@as(?u64, null), map.latest.get("a"));
+}
+
+test "#260 dup copies the top stamp and keeps a pending move" {
+    const allocator = std.testing.allocator;
+    var map = StackMap{};
+    defer map.deinit(allocator);
+    try map.push(allocator, "a");
+    try map.push(allocator, "b");
+    const b_birth = map.births.items[1];
+    _ = map.pop();
+    try map.dup(allocator);
+    try std.testing.expectEqual(map.births.items[0], map.births.items[1]);
+    try std.testing.expectEqual(@as(?usize, 0), map.findDepth("a"));
+    // The pending move of `b` survives the dup, so re-pushing `b` keeps its stamp.
+    try map.push(allocator, "b");
+    try std.testing.expectEqual(b_birth, map.births.items[2]);
+}
 
 test "stack map basics" {
     const allocator = std.testing.allocator;
