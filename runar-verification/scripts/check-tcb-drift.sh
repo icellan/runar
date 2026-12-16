@@ -20,7 +20,28 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=43        # -6 net (2026-12-12 — Wave 4e-3 FIPS 205 SHA-2 SLH-DSA:
+TARGET_AXIOMS=40        # -3 net (2026-12-12 — Wave 5b ZERO COMPILER AXIOMS:
+                        # RETIRED the final 3 compiler/codegen axioms in the entire
+                        # repository:
+                        #   1. `Stack/AgreesStateful.lean`: `runOps_checkPreimageBindingRaw_eq`
+                        #      (-1, proved directly from `CompSim.runOps_pushTxLowSOps_eq` +
+                        #      `parseScript_emitOpsFast_of_compEmittableExt` under
+                        #      `PushTxOracleConsistent 0x41`; 0 axioms, 0 `native_decide`);
+                        #   2. `Stack/AgreesStateful.lean`: `runOps_statefulFullParsedOps_scriptAccepts`
+                        #      (-1, proved directly from `CompSim.scriptAccepts_parseScript_emitOpsFast_splitRawPushTx`
+                        #      + `pushTxBindingSound_lowS` + `runOps_emitCodePartAuthenticationStruct`
+                        #      + `runOps_varintPrefixScript` + `runOps_prependAmount8LE` with honest
+                        #      R-010 `authCodePartChecked` & serialization readiness; 0 axioms, 0 `native_decide`);
+                        #   3. `Pipeline/Counterexamples.lean`:
+                        #      `compileSafe_observational_correct_modulo_crypto_call_codegen` (-1, deleted;
+                        #      replaced by keyed `omnibusResidualB` premise in `Pipeline/Omnibus.lean`,
+                        #      discharged via `CompSim.compileSafe_compSim_cf_acceptAgrees` on deployed
+                        #      `basic-p2pkh` in `tests/OmnibusInstantiation.lean`; all 3 retired names
+                        #      removed from `AxiomAuditCmd.allowedSubstrings`).
+                        # All 40 remaining axioms are 100% pure crypto/VM primitive assumptions
+                        # (4 in `ANF/Eval/Defs.lean` + 36 in `Crypto/Spec.lean`). 0 compiler axioms!
+                        # 43 → 40.)
+                        # Previous: 43 (-6 net, 2026-12-12 — Wave 4e-3 FIPS 205 SHA-2 SLH-DSA:
                         # RETIRED all 6 Phase B9 codegen-to-spec axioms in
                         # `Stack/SlhDsa.lean` (`runOps_emitVerifySLHDSABody_SHA2_128s_eq` ..
                         # `runOps_emitVerifySLHDSABody_SHA2_256f_eq`, −6, replaced by

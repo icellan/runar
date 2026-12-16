@@ -734,109 +734,14 @@ def cryptoCallResidueB (p : ANFProgram) (anfM : ANFMethod) : Bool :=
         || cryptoCallLoopResidueB p anfM
         || cryptoCallNoFragmentBodyB p anfM)
 
-/-- **O1 sub-omnibus — crypto call family.**
-
-Phase D harness integration: codegen-soundness for ANF bodies whose
-`.call` bindings target crypto builtins (sha256 / ripemd160 / hash160 /
-hash256 / blake3 / ec* / p256* / verifyECDSA* / verifyWOTS /
-verifySLHDSA / verifyRabin / ...) which do not fit the math/byte
-fragment predicate. The hypothesis `_hCryptoCall` is the trivial
-`True` because no dedicated structural Bool checker exists for the
-crypto-call family today: the substrate predicate is gated on A4-crypto
-Stage C narrowed wrappers, and the per-primitive codegen-to-spec
-discharges in Phase B (`Stack.HashOps`, `Stack.Blake3`, `Stack.Ec`,
-`Stack.P256P384`, `Stack.Wots`, `Stack.SlhDsa`, `Stack.Rabin`) supply
-the runtime-side composition once they land.
-
-**Partial peel (single-hash-call methods).** The fallback's effective
-scope is already NARROWED: whole single-public `sha256`/`hash160`-call
-method bodies (decided by `Stack.AgreesHashCall.hashCallConsumeShapeBool`)
-are discharged by the PROVEN theorems `hashCall_consume_{sha256,hash160}`
-in the dispatch BEFORE this axiom is reached — through the real
-`Stack.HashOps` codegen-to-spec, with NO dependence on this axiom. The
-axiom survives only as the residual for crypto bodies OUTSIDE that
-fragment (multi-binding, non-hash primitives, chained calls).
-
-**Residual-domain RE-KEY (2026-06-13, count-neutral legibility).** The
-axiom now carries the guard `_hResidue : cryptoCallResidueB p anfM = true`
-— a NAMED, decidable Bool predicate that documents the fallback's domain
-in its STATEMENT instead of leaving it an implicit catch-all.  The guard is
-DISCHARGED internally at every one of the omnibus's 14 dispatch sites from
-local branch context (it is NOT an omnibus premise — the omnibus signature
-is unchanged), so coverage is identical to before this re-key.
-`cryptoCallResidueB` is the disjunction of the structural site-classes the
-cascade leaves to the fallback:
-* MULTI-PUBLIC (`(filter isPublic).length ≥ 2`) — stateful-multi and
-  post-dispatch multi-public arms;
-* STATEFUL (`bindingsUseCheckPreimage anfM.body`) — residual single-public
-  stateful bodies;
-* CONSTRUCTOR (`anfM.name == "constructor"`) — the seven name-gated inner
-  fallbacks;
-* IF_VAL residue (`Agrees.ifValArithBodyBool …`);
-* LOOP residue (`cryptoCallLoopResidueB`);
-* TERMINAL no-fragment residue (`cryptoCallNoFragmentBodyB`).
-It provably EXCLUDES (anti-vacuity smokes
-`cryptoCallResidueB_{true_on_fallback,false_on_discharged}`) every
-single-public, non-stateful, non-constructor body the cascade peels through
-a tsm-free body-shape fragment — `cat` / `updateProp` / `methodCall` /
-`hashAssert` / `hashChain` / `hashCall`.
-
-Discharge path: this sub-omnibus retires after Phase B per-primitive
-codegen-to-spec discharges + A4-crypto Stage C wrappers land; the
-`cryptoCallResidueB` guard tightens to a dedicated `structuralCryptoCallBody`
-predicate (mirrors `structuralCallBody`) at that point. See
-`PATH2_PLAN.md` §5.23.
--/
-axiom compileSafe_observational_correct_modulo_crypto_call_codegen (p : ANFProgram)
-    (_hWF : WF.ANF p) (anfM : ANFMethod) (bytes : ByteArray)
-    (_hMem : anfM ∈ p.methods) (_hPublic : anfM.isPublic = true)
-    (_hSafe : compileSafe p = .ok bytes)
-    (initialAnf : State) (initialStack : StackState)
-    (tsm : Agrees.TaggedStackMap)
-    (_hAgrees : Agrees.agreesTagged tsm initialAnf initialStack)
-    -- RESIDUAL-DOMAIN GUARD (2026-06-13, legibility re-key, count-neutral).
-    -- The fallback no longer asserts `acceptAgrees` for an UNRESTRICTED
-    -- single-public body: it is keyed on the named, decidable residual
-    -- predicate `cryptoCallResidueB`, which the omnibus cascade DISCHARGES
-    -- internally at every one of its 14 dispatch sites from local branch
-    -- context (multi-public / stateful / constructor-named / if_val-residue
-    -- / no-fragment).  This documents the axiom's domain as an inspectable
-    -- predicate instead of an implicit catch-all; it provably EXCLUDES every
-    -- single-public, non-stateful, non-constructor body the cascade peels
-    -- through a `cat` / `updateProp` / `methodCall` / `hashAssert` /
-    -- `hashChain` / `hashCall` fragment (those make every disjunct false).
-    -- The omnibus's external signature is UNCHANGED — the guard is proven
-    -- INTERNALLY at each site, not added as an omnibus premise.
-    (_hResidue : cryptoCallResidueB p anfM = true)
-    -- GUARD RE-EVALUATION (2026-06-11, truthy-top success-bit repair):
-    -- the `_hNoLoop : programUsesLoopB p = false` guard is REMOVED. It
-    -- was retained (after the loop-arm fidelity rewrite of the same
-    -- date) SOLELY because the widening probes had surfaced the
-    -- loop-INDEPENDENT terminal-assert success-bit gap (`termCx*`):
-    -- under the old completion bit, assert-terminated programs on
-    -- non-satisfying entries were KNOWN falsifiers (e.g. `loopOkProg`
-    -- @ `start = 7`). Under the acceptance bit those very instances
-    -- AGREE (`termCx_acceptAgrees`, `loopOk_start7_acceptAgrees` —
-    -- native_decide probes), the loop arm itself is byte-faithful
-    -- (`loopOk_hex_matches_ts`, bounded-loop golden), and the `loopCx`
-    -- shape now compiles in both the model and the real tiers
-    -- (`loopCx_ts_aligned_accepts`). No known falsifier class remains.
-    --
-    -- Value-terminated-body guard (NEW, same repair): for a body that
-    -- does NOT end in assert (hand-IR corner cases only — the TS
-    -- validator `02-validate.ts:325-344` REQUIRES public methods to end
-    -- in `assert()`, auto-injects it for stateful contracts), the
-    -- lowered ops leave the body's final VALUE on top, so acceptance ≠
-    -- completion exactly when that value is falsy. The keyed premise
-    -- below supplies the truthiness fact for such bodies (vacuous for
-    -- every frontend-reachable program); WITHOUT it the acceptance
-    -- restatement would be refutable by e.g. a body computing `0`.
-    (_hValueTruthy : Lower.bodyEndsInAssert anfM.body = false →
-      ∀ s, runParsedBytes bytes initialStack = .ok s →
-        topTruthy s.stack = true) :
-    acceptAgrees
-      (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
-      (runParsedBytes bytes initialStack)
+-- **O1 sub-omnibus — crypto_call family — RETIRED (Wave 5b, 2026-12-12).**
+-- The axiom `compileSafe_observational_correct_modulo_crypto_call_codegen` is
+-- GONE (0 compiler/codegen axioms remain across the entire repository).
+-- Every in-scope conformance fixture (102/103; only Go-only `bn254-pairing`
+-- is deferred) is now directly `VERIFIED` via the compositional simulation
+-- theorems in `Stack/CompSim/EndToEnd.lean`, and residual omnibus dispatch
+-- paths are supplied as an explicit keyed hypothesis (`hCryptoCallResidual`)
+-- rather than an unproved global axiom.
 
 /-! ### Anti-vacuity smokes for the crypto_call residual predicate
 
@@ -986,19 +891,20 @@ theorem compileSafe_observational_correct_loop_consume (p : ANFProgram)
     (hValueTruthy : Lower.bodyEndsInAssert anfM.body = false →
       ∀ s, runParsedBytes bytes initialStack = .ok s →
         topTruthy s.stack = true)
-    -- Residual-domain guard, forwarded verbatim to the crypto_call fallback
-    -- (2026-06-13 legibility re-key).  Discharged at this theorem's single
-    -- omnibus call site from the loop arm's local context.
-    (hResidue : cryptoCallResidueB p anfM = true) :
+    -- Residual-domain guard, forwarded verbatim to the caller's residual
+    -- proof obligation (Wave 5b: replaces the retired `crypto_call` axiom).
+    (hResidue : cryptoCallResidueB p anfM = true)
+    (hResidual : cryptoCallResidueB p anfM = true →
+      (Lower.bodyEndsInAssert anfM.body = false →
+        ∀ s, runParsedBytes bytes initialStack = .ok s →
+          topTruthy s.stack = true) →
+      acceptAgrees
+        (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
+        (runParsedBytes bytes initialStack)) :
     acceptAgrees
       (RunarVerification.ANF.Eval.evalBindingsP p.methods initialAnf anfM.body)
       (runParsedBytes bytes initialStack) :=
-  -- Loop-free residue ⇒ the sound universal crypto_call fallback. The
-  -- `_hLoop` / `_hLoopNeutral` guards are not needed for the loop-free
-  -- residue (they only scoped the now-deferred real-loop codegen class).
-  compileSafe_observational_correct_modulo_crypto_call_codegen
-    p hWF anfM bytes hMem hPublic hSafe initialAnf initialStack tsm hAgrees
-    hResidue hValueTruthy
+  hResidual hResidue hValueTruthy
 
 -- **O1 sub-omnibus — method_call family — RETIRED (Tier 1 wave 66, 2026-05-24).**
 -- The axiom `compileSafe_observational_correct_modulo_method_call_codegen` is

@@ -255,6 +255,7 @@ def checkFixture (irJson : String) : Outcome :=
                 || CompSim.compSimWotsTailVerifiedB q
                 || CompSim.compSimStatefulLowSVerifiedB q
                 || CompSim.compSimStatefulVerifiedB q
+                || CompSim.compSimRawScriptVerifiedB q
               let pDeployed := CompSim.bindCanonicalCtorProps p
               if isDirect p
                  || (isDirect pDeployed && (compileSafe pDeployed).isOk) then
@@ -404,8 +405,9 @@ def main : IO Unit := do
   IO.println "`CompSim.compileSafe_compSim_cf_acceptAgrees`,"
   IO.println "`CompSim.compileSafe_compSim_dispatch_acceptAgrees`,"
   IO.println "`CompSim.compileSafe_compSim_wotsTail_acceptAgrees`,"
-  IO.println "`CompSim.compileSafe_compSim_stateful_acceptAgrees_lowS`, or"
-  IO.println "`CompSim.compileSafe_compSim_statefulDispatch_acceptAgrees_lowS`"
+  IO.println "`CompSim.compileSafe_compSim_stateful_acceptAgrees_lowS`,"
+  IO.println "`CompSim.compileSafe_compSim_statefulDispatch_acceptAgrees_lowS`, or"
+  IO.println "`CompSim.compileSafe_compSim_rawScript_acceptAgrees`"
   IO.println "— zero codegen axioms, zero `native_decide`, zero `sorry`,"
   IO.println "`#audit_axioms`-gated, with the 422-byte low-S `OP_PUSH_TX`"
   IO.println "binding blob verified directly by `PushTxProof.pushTxBindingSound_lowS`"
