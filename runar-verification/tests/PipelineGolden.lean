@@ -890,14 +890,22 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- `-192f`, `-256s`, `-256f`, `sphincs-wallet`) compile byte-exact (50–218ms)
 -- and all 15 remaining stored anchors `[fresh]`, promoting all 7 SLH-DSA
 -- fixtures from `.inert` to `.regenLive` (84 → 91/103 byte-exact).
-  ⟨"babybear",           .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
-  ⟨"babybear-ext4",      .inert,     modelFingerprintAdopted⟩,
+-- Wave 5a-1 (2026-12-12): ported R-119 canonical range checks (`emitCanonVerify`)
+-- to the 8 BabyBear ext4 entry points (`emitBBExt4Mul0..3`, `emitBBExt4Inv0..3`)
+-- in `Stack/BabyBear.lean`, matching guards in `ANF/Eval/Defs.lean`, and updated
+-- `Stack/CompSim/BabyBearProof.lean`, moving the executable model fingerprint to
+-- v2:28f:1128470b:5bae403a4e511025. Full live `RUNAR_VERIFICATION_REGEN=1`
+-- confirmed `babybear-ext4` compiles byte-exact (2ms) and all 11 remaining
+-- live anchors `[fresh]`, promoting `babybear-ext4` from `.inert` to `.regenLive`
+-- (91 → 92/103 byte-exact).
+  ⟨"babybear",           .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
   ⟨"convergence-proof",  .inert,     modelFingerprintAdopted⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
   ⟨"ec-demo",            .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-primitives",      .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-unit",            .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
   -- p256/p384: `.regenLive` from 2026-07-28 (promoted from `.inherited` once
   -- the Peephole tail-recursion fix let live `compileHex` finish at the stock
   -- 8 MB stack). Demoted to `.inert` on 2026-08-11: the stored constants no
@@ -912,15 +920,15 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
   ⟨"p384-primitives",                 .inert,     modelFingerprintAdopted⟩,
   ⟨"p384-wallet",                 .inert,     modelFingerprintAdopted⟩,
   ⟨"r1-k1-wallet",             .inert,     modelFingerprintAdopted⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
   ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1125246b:162929c8e4047961"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
 ]
 
 /--
@@ -1092,7 +1100,9 @@ number. It is pinned from both sides:
 -- by the terminal assert): 82 = baselineMatches (79) + (22 - 19).
 -- 2026-12-07: `post-quantum-wots-plus` (byte-exact, baselineMatches; RFC 8391
 -- verifyWOTSPlus via Stack/WotsPlus.lean): 83 = baselineMatches (80) + (22 - 19).
-def expectedByteExact : Nat := 91
+-- 2026-12-12 (Wave 5a-1): `babybear-ext4` (byte-exact after porting R-119
+-- `emitCanonVerify` to the 8 ext4 entry points): 92 = baselineMatches (80) + (22 - 10).
+def expectedByteExact : Nat := 92
 
 /--
 Number of fixtures the run must DISCOVER under `conformance/tests`.
@@ -1352,11 +1362,9 @@ Count: 19 (cryptoAxiomPending minus the three 2026-09 live anchors
 matches the goldens after the R-119 / R-120 / R-095 ports).
 -/
 def cryptoAnchorGaps : List String := [
-  -- 2026-09: remaining inert after R-095/R-119/R-120. `babybear` /
-  -- `merkle-proof` / `state-covenant` live-matched and left this list.
-  -- `babybear-ext4` still misses R-119 on the ext4 public entry points.
+  -- 2026-12-12 (Wave 5a-1): `babybear-ext4` live-matched after porting R-119
+  -- to the 8 ext4 entry points and left this list (11 → 10).
   -- Do NOT paste the golden.
-  "babybear-ext4",
   "p256-primitives",
   "p256-wallet",
   "p384-primitives",

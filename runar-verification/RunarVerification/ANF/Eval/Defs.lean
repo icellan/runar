@@ -2808,45 +2808,77 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
          .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
-          return some (.vBigint (Crypto.bbExt4Mul0 a0 a1 a2 a3 b0 b1 b2 b3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime ∧
+             0 ≤ b0 ∧ b0 < Crypto.bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < Crypto.bbFieldPrime ∧
+             0 ≤ b2 ∧ b2 < Crypto.bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Mul0 a0 a1 a2 a3 b0 b1 b2 b3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Mul1" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
          .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
-          return some (.vBigint (Crypto.bbExt4Mul1 a0 a1 a2 a3 b0 b1 b2 b3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime ∧
+             0 ≤ b0 ∧ b0 < Crypto.bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < Crypto.bbFieldPrime ∧
+             0 ≤ b2 ∧ b2 < Crypto.bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Mul1 a0 a1 a2 a3 b0 b1 b2 b3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Mul2" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
          .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
-          return some (.vBigint (Crypto.bbExt4Mul2 a0 a1 a2 a3 b0 b1 b2 b3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime ∧
+             0 ≤ b0 ∧ b0 < Crypto.bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < Crypto.bbFieldPrime ∧
+             0 ≤ b2 ∧ b2 < Crypto.bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Mul2 a0 a1 a2 a3 b0 b1 b2 b3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Mul3" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
          .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
-          return some (.vBigint (Crypto.bbExt4Mul3 a0 a1 a2 a3 b0 b1 b2 b3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime ∧
+             0 ≤ b0 ∧ b0 < Crypto.bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < Crypto.bbFieldPrime ∧
+             0 ≤ b2 ∧ b2 < Crypto.bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Mul3 a0 a1 a2 a3 b0 b1 b2 b3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Inv0" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
-          return some (.vBigint (Crypto.bbExt4Inv0 a0 a1 a2 a3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Inv0 a0 a1 a2 a3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Inv1" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
-          return some (.vBigint (Crypto.bbExt4Inv1 a0 a1 a2 a3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Inv1 a0 a1 a2 a3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Inv2" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
-          return some (.vBigint (Crypto.bbExt4Inv2 a0 a1 a2 a3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Inv2 a0 a1 a2 a3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Inv3" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
-          return some (.vBigint (Crypto.bbExt4Inv3 a0 a1 a2 a3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Inv3 a0 a1 a2 a3))
+          else .error .assertFailed
       | _ => return none
   | _ => return none
 
