@@ -46,3 +46,7 @@ lean_exe wotsPlusKat where
 lean_exe foldParity where
   root := `tests.FoldParity
   supportInterpreter := true
+
+lean_exe runarVerify where
+  root := `tests.RunarVerify
+  supportInterpreter := true
