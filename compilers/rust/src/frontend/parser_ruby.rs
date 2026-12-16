@@ -950,6 +950,28 @@ struct RbParser<'a> {
     /// each token is scanned once, so the check stays linear.
     cmd_assert_scanned: usize,
     cmd_assert_depth: i64,
+    /// X-0030: true while a statement-level expression is parsed (nested
+    /// parse_expression calls are part of it), and whether the next
+    /// statement-level expression is an assignment right-hand side.
+    kw_scan_active: bool,
+    kw_strict_next: bool,
+}
+
+/// X-0030: one parenthesis/bracket group of `check_keyword_mix`.
+#[derive(Clone, Copy)]
+struct RbKwGroup {
+    first_kw: Option<usize>,
+    saw_or: bool,
+    and_after_or: Option<usize>,
+    saw_sym: bool,
+    pending_not: Option<usize>,
+    not_hit: Option<usize>,
+}
+
+impl RbKwGroup {
+    fn new() -> Self {
+        RbKwGroup { first_kw: None, saw_or: false, and_after_or: None, saw_sym: false, pending_not: None, not_hit: None }
+    }
 }
 
 impl<'a> RbParser<'a> {
@@ -974,6 +996,8 @@ impl<'a> RbParser<'a> {
             cmd_assert_keyword: None,
             cmd_assert_scanned: 0,
             cmd_assert_depth: 0,
+            kw_scan_active: false,
+            kw_strict_next: false,
         }
     }
 
@@ -2119,7 +2143,7 @@ impl<'a> RbParser<'a> {
 
         // Simple assignment: @var = expr  |  @var[i] = expr
         if self.match_tok(&Token::Eq) {
-            let value = self.parse_expression();
+            let value = self.parse_assigned_value();
             return Statement::Assignment {
                 target,
                 value,
@@ -2139,7 +2163,7 @@ impl<'a> RbParser<'a> {
 
         if let Some(bin_op) = compound_op {
             self.advance();
-            let rhs = self.parse_expression();
+            let rhs = self.parse_assigned_value();
             let value = Expression::BinaryExpr {
                 operand_type: Default::default(),
                 op: bin_op,
@@ -2180,7 +2204,7 @@ impl<'a> RbParser<'a> {
         {
             self.advance(); // consume ident
             self.advance(); // consume '='
-            let value = self.parse_expression();
+            let value = self.parse_assigned_value();
             let camel_name = self.idents.declare(&raw_name, snake_to_camel(&raw_name));
 
             if self.declared_locals.contains(&camel_name) {
@@ -2212,7 +2236,7 @@ impl<'a> RbParser<'a> {
 
         // Simple assignment (e.g. a.b = expr)
         if self.match_tok(&Token::Eq) {
-            let value = self.parse_expression();
+            let value = self.parse_assigned_value();
             return Statement::Assignment {
                 target: expr,
                 value,
@@ -2232,7 +2256,7 @@ impl<'a> RbParser<'a> {
 
         if let Some(bin_op) = compound_op {
             self.advance();
-            let rhs = self.parse_expression();
+            let rhs = self.parse_assigned_value();
             let value = Expression::BinaryExpr {
                 operand_type: Default::default(),
                 op: bin_op,
@@ -2259,7 +2283,129 @@ impl<'a> RbParser<'a> {
     // -----------------------------------------------------------------------
 
     fn parse_expression(&mut self) -> Expression {
-        self.nested(zero(), |p| p.parse_ternary())
+        if self.kw_scan_active {
+            return self.nested(zero(), |p| p.parse_ternary());
+        }
+        // X-0030: a statement-level expression; scanned once it is parsed. A
+        // command-form assert argument whose depth-0 keyword X-0029 already
+        // refuses is left to that one diagnostic.
+        let start = self.pos;
+        let strict = self.kw_strict_next;
+        self.kw_strict_next = false;
+        let armed = self.cmd_assert_arg_start == Some(start);
+        self.kw_scan_active = true;
+        let expr = self.nested(zero(), |p| p.parse_ternary());
+        self.kw_scan_active = false;
+        // After a nesting refusal the input is treated as ended; the other
+        // tiers abort the parse there, so nothing more is scanned.
+        if !(armed && self.cmd_assert_keyword.is_some()) && !self.nest.exceeded() {
+            self.check_keyword_mix(start, self.pos, strict);
+        }
+        expr
+    }
+
+    /// X-0030: parse an assignment right-hand side (rule R1 of
+    /// `check_keyword_mix`).
+    fn parse_assigned_value(&mut self) -> Expression {
+        self.kw_strict_next = true;
+        self.parse_expression()
+    }
+
+    /// X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
+    /// reading can differ from Ruby's. Ruby gives `or` / `and` equal
+    /// precedence (left-associative) below `=`, `?:`, `||` and `&&`, and
+    /// `not` an operand that runs up to the next `or` / `and`; this parser
+    /// reads them as `||` / `&&` / `!` at their levels. Scanned over the
+    /// tokens [start, end) of one statement-level expression, per
+    /// parenthesis/bracket group, a `,` starting a new group:
+    ///   - R1 (strict, an assignment right-hand side): an `or` / `and` at
+    ///     depth 0 (`x = a or b` is `(x = a) or b` in Ruby);
+    ///   - R2: an `and` to the right of an `or` (`b or d and e` is
+    ///     `(b or d) and e`);
+    ///   - R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the
+    ///     group's first keyword (`b || d and e`, `b or d ? e : f`);
+    ///   - R4: a `not` followed in its group by `||`, `&&` or `?` before the
+    ///     next `or` / `and` (`not b || d` is `not (b || d)`).
+    /// The earliest offending token is reported with the X-0029 sentence.
+    fn check_keyword_mix(&mut self, start: usize, end: usize, strict: bool) {
+        let mut best: Option<usize> = None;
+        let take = |best: &mut Option<usize>, i: Option<usize>| {
+            if let Some(i) = i {
+                if best.map_or(true, |b| i < b) {
+                    *best = Some(i);
+                }
+            }
+        };
+        let judge = |best: &mut Option<usize>, g: &RbKwGroup, depth0: bool| {
+            if depth0 && strict {
+                take(best, g.first_kw);
+            }
+            if g.saw_sym {
+                take(best, g.first_kw);
+            }
+            take(best, g.and_after_or);
+            take(best, g.not_hit);
+        };
+        let mut stack = vec![RbKwGroup::new()];
+        let mut i = start;
+        while i < end && i < self.tokens.len() {
+            let depth0 = stack.len() == 1;
+            match self.tokens[i] {
+                Token::LParen | Token::LBracket => stack.push(RbKwGroup::new()),
+                Token::RParen | Token::RBracket => {
+                    if stack.len() > 1 {
+                        let g = stack.pop().unwrap();
+                        judge(&mut best, &g, false);
+                    }
+                }
+                Token::Comma => {
+                    let g = *stack.last().unwrap();
+                    judge(&mut best, &g, depth0);
+                    *stack.last_mut().unwrap() = RbKwGroup::new();
+                }
+                Token::Or | Token::And => {
+                    let g = stack.last_mut().unwrap();
+                    if g.first_kw.is_none() {
+                        g.first_kw = Some(i);
+                    }
+                    if self.tokens[i] == Token::Or {
+                        g.saw_or = true;
+                    } else if g.saw_or && g.and_after_or.is_none() {
+                        g.and_after_or = Some(i);
+                    }
+                    g.pending_not = None;
+                }
+                Token::Not => {
+                    let g = stack.last_mut().unwrap();
+                    if g.pending_not.is_none() {
+                        g.pending_not = Some(i);
+                    }
+                }
+                Token::OrOr | Token::AndAnd | Token::Question => {
+                    let g = stack.last_mut().unwrap();
+                    g.saw_sym = true;
+                    if g.pending_not.is_some() && g.not_hit.is_none() {
+                        g.not_hit = g.pending_not;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        while let Some(g) = stack.pop() {
+            judge(&mut best, &g, stack.is_empty());
+        }
+        if let Some(at) = best {
+            let (line, col) = self.pos_at(at);
+            let text = rb_token_text(self.tokens.get(at).unwrap_or(&Token::Eof));
+            self.errors.push(format!(
+                "{}:{}:{}: {}",
+                self.file,
+                line,
+                col - 1,
+                unsupported_statement_message(&text)
+            ));
+        }
     }
 
     /// Ruby ternary: `condition ? consequent : alternate`

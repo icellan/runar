@@ -169,6 +169,12 @@ type rbParser struct {
 	// token is scanned once, so the check stays linear.
 	cmdAssertScanned int
 	cmdAssertDepth   int
+
+	// X-0030: true while a statement-level expression is parsed (nested
+	// parseExpression calls are part of it), and whether the next
+	// statement-level expression is an assignment right-hand side.
+	kwScanActive bool
+	kwStrictNext bool
 }
 
 func (p *rbParser) addError(msg string) {
@@ -1773,7 +1779,7 @@ func (p *rbParser) parseIvarStatement(loc SourceLocation) Statement {
 
 	// Simple assignment: @var = expr | @var[i] = expr
 	if p.match(rbTokAssign) {
-		value := p.parseExpression()
+		value := p.parseAssignedValue()
 		return AssignmentStmt{Target: target, Value: value, SourceLocation: loc}
 	}
 
@@ -1788,7 +1794,7 @@ func (p *rbParser) parseIvarStatement(loc SourceLocation) Statement {
 
 	for kind, binOp := range compoundOps {
 		if p.match(kind) {
-			right := p.parseExpression()
+			right := p.parseAssignedValue()
 			value := BinaryExpr{Op: binOp, Left: target, Right: right}
 			return AssignmentStmt{Target: target, Value: value, SourceLocation: loc}
 		}
@@ -1810,7 +1816,7 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 	if p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].kind == rbTokAssign {
 		p.advance() // consume ident
 		p.advance() // consume '='
-		value := p.parseExpression()
+		value := p.parseAssignedValue()
 		camelName := p.idents.declare(rawName, rbConvertName(rawName))
 
 		if p.declaredLocals[camelName] {
@@ -1840,7 +1846,7 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 
 	// Simple assignment (e.g. a.b = expr)
 	if p.match(rbTokAssign) {
-		value := p.parseExpression()
+		value := p.parseAssignedValue()
 		return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 	}
 
@@ -1855,7 +1861,7 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 
 	for kind, binOp := range compoundOps {
 		if p.match(kind) {
-			right := p.parseExpression()
+			right := p.parseAssignedValue()
 			value := BinaryExpr{Op: binOp, Left: expr, Right: right}
 			return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 		}
@@ -1870,7 +1876,120 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 // ---------------------------------------------------------------------------
 
 func (p *rbParser) parseExpression() Expression {
-	return nested(&p.nest, p.loc(), p.parseTernary)
+	if p.kwScanActive {
+		return nested(&p.nest, p.loc(), p.parseTernary)
+	}
+	// X-0030: a statement-level expression; scanned once it is parsed. A
+	// command-form assert argument whose depth-0 keyword X-0029 already
+	// refuses is left to that one diagnostic.
+	start := p.pos
+	strict := p.kwStrictNext
+	p.kwStrictNext = false
+	armed := p.inCmdAssertArg && p.cmdAssertArgStart == start
+	p.kwScanActive = true
+	expr := nested(&p.nest, p.loc(), p.parseTernary)
+	p.kwScanActive = false
+	if !(armed && p.cmdAssertKeyword != nil) {
+		p.checkKeywordMix(start, p.pos, strict)
+	}
+	return expr
+}
+
+// parseAssignedValue parses an assignment right-hand side (X-0030 rule R1
+// of checkKeywordMix).
+func (p *rbParser) parseAssignedValue() Expression {
+	p.kwStrictNext = true
+	return p.parseExpression()
+}
+
+// rbKwGroup is one parenthesis/bracket group of checkKeywordMix.
+type rbKwGroup struct {
+	firstKw, andAfterOr, pendingNot, notHit int
+	sawOr, sawSym                           bool
+}
+
+func newRbKwGroup() rbKwGroup {
+	return rbKwGroup{firstKw: -1, andAfterOr: -1, pendingNot: -1, notHit: -1}
+}
+
+// checkKeywordMix (X-0030) refuses a keyword `or` / `and` / `not` wherever
+// this parser's reading can differ from Ruby's. Ruby gives `or` / `and`
+// equal precedence (left-associative) below `=`, `?:`, `||` and `&&`, and
+// `not` an operand that runs up to the next `or` / `and`; this parser reads
+// them as `||` / `&&` / `!` at their levels. Scanned over the tokens
+// [start, end) of one statement-level expression, per parenthesis/bracket
+// group, a `,` starting a new group:
+//   - R1 (strict, an assignment right-hand side): an `or` / `and` at depth 0
+//     (`x = a or b` is `(x = a) or b` in Ruby);
+//   - R2: an `and` to the right of an `or` (`b or d and e` is
+//     `(b or d) and e`);
+//   - R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the group's
+//     first keyword (`b || d and e`, `b or d ? e : f`);
+//   - R4: a `not` followed in its group by `||`, `&&` or `?` before the next
+//     `or` / `and` (`not b || d` is `not (b || d)`).
+//
+// The earliest offending token is reported with the X-0029 sentence.
+func (p *rbParser) checkKeywordMix(start, end int, strict bool) {
+	best := -1
+	take := func(i int) {
+		if i >= 0 && (best < 0 || i < best) {
+			best = i
+		}
+	}
+	judge := func(g rbKwGroup, depth0 bool) {
+		if depth0 && strict {
+			take(g.firstKw)
+		}
+		if g.sawSym {
+			take(g.firstKw)
+		}
+		take(g.andAfterOr)
+		take(g.notHit)
+	}
+	stack := []rbKwGroup{newRbKwGroup()}
+	for i := start; i < end && i < len(p.tokens); i++ {
+		g := &stack[len(stack)-1]
+		switch p.tokens[i].kind {
+		case rbTokLParen, rbTokLBracket:
+			stack = append(stack, newRbKwGroup())
+		case rbTokRParen, rbTokRBracket:
+			if len(stack) > 1 {
+				judge(stack[len(stack)-1], false)
+				stack = stack[:len(stack)-1]
+			}
+		case rbTokComma:
+			judge(*g, len(stack) == 1)
+			*g = newRbKwGroup()
+		case rbTokOr, rbTokAnd:
+			if g.firstKw < 0 {
+				g.firstKw = i
+			}
+			if p.tokens[i].kind == rbTokOr {
+				g.sawOr = true
+			} else if g.sawOr && g.andAfterOr < 0 {
+				g.andAfterOr = i
+			}
+			g.pendingNot = -1
+		case rbTokNot:
+			if g.pendingNot < 0 {
+				g.pendingNot = i
+			}
+		case rbTokPipePipe, rbTokAmpAmp, rbTokQuestion:
+			g.sawSym = true
+			if g.pendingNot >= 0 && g.notHit < 0 {
+				g.notHit = g.pendingNot
+			}
+		}
+	}
+	for len(stack) > 0 {
+		g := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		judge(g, len(stack) == 0)
+	}
+	if best >= 0 {
+		t := p.tokens[best]
+		p.errors = append(p.errors, lexDiag(UnsupportedStatementMsg(t.value), p.fileName, t.line, t.col))
+	}
 }
 
 // Ruby ternary: condition ? consequent : alternate

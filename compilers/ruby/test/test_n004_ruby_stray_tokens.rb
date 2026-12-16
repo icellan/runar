@@ -159,4 +159,46 @@ class TestN004RubyStrayTokens < Minitest::Test
       refute_nil r.contract, body
     end
   end
+
+  # X-0030: Ruby gives `or` / `and` equal precedence below `=`, `?:`, `||`
+  # and `&&`, and gives `not` an operand that runs up to the next `or` /
+  # `and`. Where this parser's reading (`||` / `&&` / `!` at their own
+  # levels) can differ, the keyword is refused at the stated token:
+  # `x = a == @k or b` is `(x = a == @k) or b`, `b or d and e` is
+  # `(b or d) and e`, `b or d ? e : b` is `b or (d ? e : b)`, `not b || d` is
+  # `not (b || d)`. Shapes that mean the same either way keep parsing.
+  # Cross-tier gate:
+  # conformance/negatives/x0030-rb-keyword-precedence-parity.test.ts.
+  def x0030_src(body)
+    "require 'runar'\n\nclass KwMix < Runar::SmartContract\n  prop :k, Bigint\n\n" \
+      "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n" \
+      "  runar_public a: Bigint, b: Boolean, d: Boolean, e: Boolean\n" \
+      "  def unlock(a, b, d, e)\n    #{body}\n  end\nend\n"
+  end
+
+  def test_x0030_keyword_precedence_divergence_is_refused
+    [
+      ['x = a == @k or b', 16, 'or'],
+      ['assert (b or d and e)', 19, 'and'],
+      ['assert (b || d and e)', 19, 'and'],
+      ['assert (b or d ? e : b)', 14, 'or'],
+      ['assert not b || d', 11, 'not'],
+      ['assert (not b ? d : e)', 12, 'not'],
+      ['x = not b || d', 8, 'not'],
+    ].each do |body, at, tok|
+      msgs = RunarCompiler::Frontend.parse_ruby(x0030_src(body), 'KwMix.runar.rb').errors.map(&:message)
+      assert_equal ["KwMix.runar.rb:13:#{at}: Unsupported statement starting with '#{tok}'"], msgs, body
+    end
+    [
+      "if b and d or e\n      assert e\n    end",
+      'assert (not b == d)',
+      'assert (not b or d)',
+      'x = (b or d)',
+      'assert not b',
+    ].each do |body|
+      r = RunarCompiler::Frontend.parse_ruby(x0030_src(body), 'KwMix.runar.rb')
+      assert_empty r.errors.map(&:message), body
+      refute_nil r.contract, body
+    end
+  end
 end

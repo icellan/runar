@@ -1638,3 +1638,60 @@ end
     }
   });
 });
+
+// X-0030: Ruby gives `or` / `and` equal precedence below `=`, `?:`, `||` and
+// `&&`, and gives `not` an operand that runs up to the next `or` / `and`.
+// Where this parser's reading (`||` / `&&` / `!` at their own levels) can
+// differ, the keyword is refused at the stated token: `x = a == @k or b` is
+// `(x = a == @k) or b`, `b or d and e` is `(b or d) and e`, `b or d ? e : b`
+// is `b or (d ? e : b)`, `not b || d` is `not (b || d)`. Shapes that mean the
+// same either way keep parsing. Cross-tier gate:
+// conformance/negatives/x0030-rb-keyword-precedence-parity.test.ts.
+describe('X-0030: keyword or/and/not refused where Ruby precedence differs', () => {
+  const src = (body: string) => `require 'runar'
+
+class KwMix < Runar::SmartContract
+  prop :k, Bigint
+
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+
+  runar_public a: Bigint, b: Boolean, d: Boolean, e: Boolean
+  def unlock(a, b, d, e)
+    ${body}
+  end
+end
+`;
+
+  for (const [body, col, tok] of [
+    ['x = a == @k or b', 16, 'or'],
+    ['assert (b or d and e)', 19, 'and'],
+    ['assert (b || d and e)', 19, 'and'],
+    ['assert (b or d ? e : b)', 14, 'or'],
+    ['assert not b || d', 11, 'not'],
+    ['assert (not b ? d : e)', 12, 'not'],
+    ['x = not b || d', 8, 'not'],
+  ] as const) {
+    it(`refuses \`${body}\` at the \`${tok}\``, () => {
+      const errors = parseRubySource(src(body), 'KwMix.runar.rb').errors.filter(e => e.severity === 'error');
+      expect(errors.map(e => [e.message, e.loc?.line, e.loc?.column])).toEqual([
+        [`Unsupported statement starting with '${tok}'`, 13, col],
+      ]);
+    });
+  }
+
+  it('keeps the shapes whose reading is the same in Ruby', () => {
+    for (const body of [
+      'if b and d or e\n      assert e\n    end',
+      'assert (not b == d)',
+      'assert (not b or d)',
+      'x = (b or d)',
+      'assert not b',
+    ]) {
+      const result = parseRubySource(src(body), 'KwMix.runar.rb');
+      expect(result.errors.filter(e => e.severity === 'error'), body).toEqual([]);
+    }
+  });
+});

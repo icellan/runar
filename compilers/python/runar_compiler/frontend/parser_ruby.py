@@ -752,6 +752,11 @@ class _RbParser:
         # scanned once, so the check stays linear.
         self._cmd_assert_scanned = 0
         self._cmd_assert_depth = 0
+        # X-0030: True while a statement-level expression is parsed (nested
+        # _parse_expression calls are part of it), and whether the next
+        # statement-level expression is an assignment right-hand side.
+        self._kw_scan_active = False
+        self._kw_strict_next = False
 
     def _note_cmd_assert_keyword(self) -> None:
         """X-0029: record the keyword ``or`` / ``and`` at the current token
@@ -1682,14 +1687,14 @@ class _RbParser:
 
         # Simple assignment: @var = expr | @var[i] = expr
         if self._match(TOK_ASSIGN):
-            value = self._parse_expression()
+            value = self._parse_assigned_value()
             return AssignmentStmt(target=target, value=value, source_location=loc)
 
         # Compound assignment: @var += expr, @var -= expr, etc.
         op_kind = self._peek().kind
         if op_kind in _COMPOUND_OPS:
             self._advance()
-            right = self._parse_expression()
+            right = self._parse_assigned_value()
             value = BinaryExpr(op=_COMPOUND_OPS[op_kind], left=target, right=right)
             return AssignmentStmt(target=target, value=value, source_location=loc)
 
@@ -1709,7 +1714,7 @@ class _RbParser:
         if self._peek_ahead(1).kind == TOK_ASSIGN:
             self._advance()  # consume ident
             self._advance()  # consume '='
-            value = self._parse_expression()
+            value = self._parse_assigned_value()
             camel_name = self._declare(raw_name)
 
             if camel_name in self._declared_locals:
@@ -1734,14 +1739,14 @@ class _RbParser:
 
         # Simple assignment (e.g. ``a.b = expr``)
         if self._match(TOK_ASSIGN):
-            value = self._parse_expression()
+            value = self._parse_assigned_value()
             return AssignmentStmt(target=expr, value=value, source_location=loc)
 
         # Compound assignment
         op_kind = self._peek().kind
         if op_kind in _COMPOUND_OPS:
             self._advance()
-            right = self._parse_expression()
+            right = self._parse_assigned_value()
             value = BinaryExpr(op=_COMPOUND_OPS[op_kind], left=expr, right=right)
             return AssignmentStmt(target=expr, value=value, source_location=loc)
 
@@ -1752,8 +1757,111 @@ class _RbParser:
     # -----------------------------------------------------------------------
 
     def _parse_expression(self) -> Expression:
-        with self._nest.nested(self._loc):
-            return self._parse_ternary()
+        if self._kw_scan_active:
+            with self._nest.nested(self._loc):
+                return self._parse_ternary()
+        # X-0030: a statement-level expression; scanned once it is parsed. A
+        # command-form assert argument whose depth-0 keyword X-0029 already
+        # refuses is left to that one diagnostic.
+        start = self._pos
+        strict = self._kw_strict_next
+        self._kw_strict_next = False
+        armed = self._cmd_assert_arg_start == start
+        self._kw_scan_active = True
+        try:
+            with self._nest.nested(self._loc):
+                expr = self._parse_ternary()
+        finally:
+            self._kw_scan_active = False
+        if not (armed and self._cmd_assert_keyword is not None):
+            self._check_keyword_mix(start, self._pos, strict)
+        return expr
+
+    def _parse_assigned_value(self) -> Expression:
+        """X-0030: parse an assignment right-hand side (rule R1 of
+        _check_keyword_mix)."""
+        self._kw_strict_next = True
+        return self._parse_expression()
+
+    def _check_keyword_mix(self, start: int, end: int, strict: bool) -> None:
+        """X-0030: refuse a keyword ``or`` / ``and`` / ``not`` wherever this
+        parser's reading can differ from Ruby's. Ruby gives ``or`` / ``and``
+        equal precedence (left-associative) below ``=``, ``?:``, ``||`` and
+        ``&&``, and ``not`` an operand that runs up to the next ``or`` /
+        ``and``; this parser reads them as ``||`` / ``&&`` / ``!`` at their
+        levels. Scanned over the tokens [start, end) of one statement-level
+        expression, per parenthesis/bracket group, a ``,`` starting a new
+        group:
+
+        - R1 (strict, an assignment right-hand side): an ``or`` / ``and`` at
+          depth 0 (``x = a or b`` is ``(x = a) or b`` in Ruby);
+        - R2: an ``and`` to the right of an ``or`` (``b or d and e`` is
+          ``(b or d) and e``);
+        - R3: an ``or`` / ``and`` beside ``||``, ``&&`` or ``?``, reported at
+          the group's first keyword (``b || d and e``, ``b or d ? e : f``);
+        - R4: a ``not`` followed in its group by ``||``, ``&&`` or ``?``
+          before the next ``or`` / ``and`` (``not b || d`` is
+          ``not (b || d)``).
+
+        The earliest offending token is reported with the X-0029 sentence."""
+
+        def fresh() -> dict:
+            return {"first_kw": -1, "saw_or": False, "and_after_or": -1,
+                    "saw_sym": False, "pending_not": -1, "not_hit": -1}
+
+        best = -1
+
+        def take(i: int) -> None:
+            nonlocal best
+            if i >= 0 and (best < 0 or i < best):
+                best = i
+
+        def judge(g: dict, depth0: bool) -> None:
+            if depth0 and strict:
+                take(g["first_kw"])
+            if g["saw_sym"]:
+                take(g["first_kw"])
+            take(g["and_after_or"])
+            take(g["not_hit"])
+
+        stack = [fresh()]
+        i = start
+        while i < end and i < len(self._tokens):
+            g = stack[-1]
+            kind = self._tokens[i].kind
+            if kind in (TOK_LPAREN, TOK_LBRACKET):
+                stack.append(fresh())
+            elif kind in (TOK_RPAREN, TOK_RBRACKET):
+                if len(stack) > 1:
+                    judge(stack.pop(), False)
+            elif kind == TOK_COMMA:
+                judge(g, len(stack) == 1)
+                stack[-1] = fresh()
+            elif kind in (TOK_OR, TOK_AND):
+                if g["first_kw"] < 0:
+                    g["first_kw"] = i
+                if kind == TOK_OR:
+                    g["saw_or"] = True
+                elif g["saw_or"] and g["and_after_or"] < 0:
+                    g["and_after_or"] = i
+                g["pending_not"] = -1
+            elif kind == TOK_NOT:
+                if g["pending_not"] < 0:
+                    g["pending_not"] = i
+            elif kind in (TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION):
+                g["saw_sym"] = True
+                if g["pending_not"] >= 0 and g["not_hit"] < 0:
+                    g["not_hit"] = g["pending_not"]
+            i += 1
+        while stack:
+            g = stack.pop()
+            judge(g, not stack)
+        if best >= 0:
+            t = self._tokens[best]
+            self._errors.append(
+                f"{self._file}:{t.line}:{t.col}: "
+                f"{unsupported_statement_message(t.value)}"
+            )
 
     def _parse_ternary(self) -> Expression:
         expr = self._parse_or()

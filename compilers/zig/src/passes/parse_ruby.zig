@@ -813,6 +813,11 @@ const Parser = struct {
     /// each token is scanned once, so the check stays linear.
     cmd_assert_scanned: usize = 0,
     cmd_assert_depth: i64 = 0,
+    /// X-0030: true while a statement-level expression is parsed (nested
+    /// parseExpression calls are part of it), and whether the next
+    /// statement-level expression is an assignment right-hand side.
+    kw_scan_active: bool = false,
+    kw_strict_next: bool = false,
 
     /// X-0029: record the keyword `or` / `and` at the current token when it
     /// sits at depth 0 of a command-form assert argument.
@@ -2056,7 +2061,7 @@ const Parser = struct {
 
         // Simple assignment: @var = expr  |  @var[i] = expr
         if (self.match(.assign)) {
-            const value = self.parseExpression() orelse return null;
+            const value = self.parseAssignedValue() orelse return null;
             return self.buildAssignment(target_expr, value, loc);
         }
 
@@ -2064,7 +2069,7 @@ const Parser = struct {
         if (isCompoundAssignOp(self.peek().kind)) {
             const op_kind = self.peek().kind;
             _ = self.bump();
-            const rhs = self.parseExpression() orelse return null;
+            const rhs = self.parseAssignedValue() orelse return null;
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, target_expr, rhs) orelse return null;
             return self.buildAssignment(target_expr, compound_rhs, loc);
@@ -2106,7 +2111,7 @@ const Parser = struct {
 
             // Assignment: self.field = expr
             if (self.match(.assign)) {
-                const value = self.parseExpression() orelse return null;
+                const value = self.parseAssignedValue() orelse return null;
                 return .{ .assign = .{ .target = prop_name, .value = value, .source_loc = loc, .target_is_property = true } };
             }
 
@@ -2114,7 +2119,7 @@ const Parser = struct {
             if (isCompoundAssignOp(self.peek().kind)) {
                 const op_kind = self.peek().kind;
                 _ = self.bump();
-                const rhs = self.parseExpression() orelse return null;
+                const rhs = self.parseAssignedValue() orelse return null;
                 const bin_op = binOpFromCompoundAssign(op_kind);
                 const target_expr: Expression = .{ .property_access = .{ .object = "this", .property = prop_name } };
                 const compound_rhs = self.makeBinaryExpr(bin_op, target_expr, rhs) orelse return null;
@@ -2130,7 +2135,7 @@ const Parser = struct {
         if (tok.kind == .ident and self.peekAhead(1).kind == .assign) {
             _ = self.bump(); // consume ident
             _ = self.bump(); // consume '='
-            const value = self.parseExpression() orelse return null;
+            const value = self.parseAssignedValue() orelse return null;
             const camel_name = self.declare(tok.text);
 
             if (self.declared_locals.contains(camel_name)) {
@@ -2152,7 +2157,7 @@ const Parser = struct {
 
         // Simple assignment (e.g. a.b = expr)
         if (self.match(.assign)) {
-            const value = self.parseExpression() orelse return null;
+            const value = self.parseAssignedValue() orelse return null;
             return self.buildAssignment(expr, value, loc);
         }
 
@@ -2160,7 +2165,7 @@ const Parser = struct {
         if (isCompoundAssignOp(self.peek().kind)) {
             const op_kind = self.peek().kind;
             _ = self.bump();
-            const rhs = self.parseExpression() orelse return null;
+            const rhs = self.parseAssignedValue() orelse return null;
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
             return self.buildAssignment(expr, compound_rhs, loc);
@@ -2248,9 +2253,131 @@ const Parser = struct {
     //   primary
 
     fn parseExpression(self: *Parser) ?Expression {
-        if (!self.enterNest()) return null;
-        defer self.nest.exit();
-        return self.parseTernary();
+        if (self.kw_scan_active) {
+            if (!self.enterNest()) return null;
+            defer self.nest.exit();
+            return self.parseTernary();
+        }
+        // X-0030: a statement-level expression; scanned once it is parsed. A
+        // command-form assert argument whose depth-0 keyword X-0029 already
+        // refuses is left to that one diagnostic.
+        const start = self.pos;
+        const strict = self.kw_strict_next;
+        self.kw_strict_next = false;
+        const armed = if (self.cmd_assert_arg_start) |s| s == start else false;
+        self.kw_scan_active = true;
+        const expr: ?Expression = blk: {
+            if (!self.enterNest()) break :blk null;
+            defer self.nest.exit();
+            break :blk self.parseTernary();
+        };
+        self.kw_scan_active = false;
+        // After a nesting refusal the other tiers abort the parse, so
+        // nothing more is scanned.
+        if (!(armed and self.cmd_assert_keyword != null) and !self.nest.exceeded) self.checkKeywordMix(start, self.pos, strict);
+        return expr;
+    }
+
+    /// X-0030: parse an assignment right-hand side (rule R1 of
+    /// checkKeywordMix).
+    fn parseAssignedValue(self: *Parser) ?Expression {
+        self.kw_strict_next = true;
+        return self.parseExpression();
+    }
+
+    /// X-0030: one parenthesis/bracket group of checkKeywordMix.
+    const KwGroup = struct {
+        first_kw: ?usize = null,
+        saw_or: bool = false,
+        and_after_or: ?usize = null,
+        saw_sym: bool = false,
+        pending_not: ?usize = null,
+        not_hit: ?usize = null,
+    };
+
+    fn kwTake(best: *?usize, i: ?usize) void {
+        if (i) |v| {
+            if (best.* == null or v < best.*.?) best.* = v;
+        }
+    }
+
+    fn kwJudge(best: *?usize, g: KwGroup, depth0: bool, strict: bool) void {
+        if (depth0 and strict) kwTake(best, g.first_kw);
+        if (g.saw_sym) kwTake(best, g.first_kw);
+        kwTake(best, g.and_after_or);
+        kwTake(best, g.not_hit);
+    }
+
+    /// X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
+    /// reading can differ from Ruby's. Ruby gives `or` / `and` equal
+    /// precedence (left-associative) below `=`, `?:`, `||` and `&&`, and
+    /// `not` an operand that runs up to the next `or` / `and`; this parser
+    /// reads them as `||` / `&&` / `!` at their levels. Scanned over the
+    /// tokens [start, end) of one statement-level expression, per
+    /// parenthesis/bracket group, a `,` starting a new group:
+    ///   - R1 (strict, an assignment right-hand side): an `or` / `and` at
+    ///     depth 0 (`x = a or b` is `(x = a) or b` in Ruby);
+    ///   - R2: an `and` to the right of an `or` (`b or d and e` is
+    ///     `(b or d) and e`);
+    ///   - R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the
+    ///     group's first keyword (`b || d and e`, `b or d ? e : f`);
+    ///   - R4: a `not` followed in its group by `||`, `&&` or `?` before the
+    ///     next `or` / `and` (`not b || d` is `not (b || d)`).
+    /// The earliest offending token is reported with the X-0029 sentence.
+    fn checkKeywordMix(self: *Parser, start: usize, end: usize, strict: bool) void {
+        var best: ?usize = null;
+        var stack: std.ArrayListUnmanaged(KwGroup) = .empty;
+        defer stack.deinit(self.allocator);
+        stack.append(self.allocator, .{}) catch return;
+        var i = start;
+        while (i < end and i < self.tokens.len) : (i += 1) {
+            const g = &stack.items[stack.items.len - 1];
+            const kind = self.tokens[i].kind;
+            switch (kind) {
+                .lparen, .lbracket => stack.append(self.allocator, .{}) catch return,
+                .rparen, .rbracket => {
+                    if (stack.items.len > 1) {
+                        kwJudge(&best, stack.items[stack.items.len - 1], false, strict);
+                        stack.items.len -= 1;
+                    }
+                },
+                .comma => {
+                    kwJudge(&best, g.*, stack.items.len == 1, strict);
+                    g.* = .{};
+                },
+                .kw_or, .kw_and => {
+                    if (g.first_kw == null) g.first_kw = i;
+                    if (kind == .kw_or) {
+                        g.saw_or = true;
+                    } else if (g.saw_or and g.and_after_or == null) {
+                        g.and_after_or = i;
+                    }
+                    g.pending_not = null;
+                },
+                .kw_not => {
+                    if (g.pending_not == null) g.pending_not = i;
+                },
+                .pipe_pipe, .amp_amp, .question => {
+                    g.saw_sym = true;
+                    if (g.pending_not != null and g.not_hit == null) g.not_hit = g.pending_not;
+                },
+                else => {},
+            }
+        }
+        while (stack.items.len > 0) {
+            const g = stack.items[stack.items.len - 1];
+            stack.items.len -= 1;
+            kwJudge(&best, g, stack.items.len == 0, strict);
+        }
+        if (best) |at| {
+            const t = self.tokens[at];
+            const msg = std.fmt.allocPrint(self.allocator, lex_diag.UNSUPPORTED_STATEMENT_FMT, .{t.text}) catch null;
+            if (msg) |m| {
+                const full_msg = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, t.line, lex_diag.diagCol(t.col), m }) catch null;
+                self.allocator.free(m);
+                if (full_msg) |full| self.errors.append(self.allocator, full) catch {};
+            }
+        }
     }
 
     fn parseTernary(self: *Parser) ?Expression {
@@ -3314,6 +3441,51 @@ test "X-0029 rb keyword or/and in a command-form assert argument is refused" {
     }
     inline for (.{ "assert (a == @k or b)", "assert(a == @k or b)", "assert a == @k || (b and b)" }) |body| {
         const r = parseRuby(arena.allocator(), f0186Source(body), "AParOr.runar.rb");
+        for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    }
+}
+
+// X-0030: Ruby gives `or` / `and` equal precedence below `=`, `?:`, `||` and
+// `&&`, and gives `not` an operand that runs up to the next `or` / `and`.
+// Where this parser's reading (`||` / `&&` / `!` at their own levels) can
+// differ, the keyword is refused at the stated token: `x = a == @k or b` is
+// `(x = a == @k) or b`, `b or d and e` is `(b or d) and e`, `b or d ? e : b`
+// is `b or (d ? e : b)`, `not b || d` is `not (b || d)`. Shapes that mean the
+// same either way keep parsing. Cross-tier gate:
+// conformance/negatives/x0030-rb-keyword-precedence-parity.test.ts.
+fn x0030Source(comptime body: []const u8) []const u8 {
+    return "require 'runar'\n\nclass KwMix < Runar::SmartContract\n  prop :k, Bigint\n\n" ++
+        "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n" ++
+        "  runar_public a: Bigint, b: Boolean, d: Boolean, e: Boolean\n  def unlock(a, b, d, e)\n    " ++
+        body ++ "\n  end\nend\n";
+}
+
+test "X-0030 rb keyword or/and/not refused where Ruby precedence differs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = .{
+        .{ "x = a == @k or b", "KwMix.runar.rb:13:16: Unsupported statement starting with 'or'" },
+        .{ "assert (b or d and e)", "KwMix.runar.rb:13:19: Unsupported statement starting with 'and'" },
+        .{ "assert (b || d and e)", "KwMix.runar.rb:13:19: Unsupported statement starting with 'and'" },
+        .{ "assert (b or d ? e : b)", "KwMix.runar.rb:13:14: Unsupported statement starting with 'or'" },
+        .{ "assert not b || d", "KwMix.runar.rb:13:11: Unsupported statement starting with 'not'" },
+        .{ "assert (not b ? d : e)", "KwMix.runar.rb:13:12: Unsupported statement starting with 'not'" },
+        .{ "x = not b || d", "KwMix.runar.rb:13:8: Unsupported statement starting with 'not'" },
+    };
+    inline for (cases) |c| {
+        const r = parseRuby(arena.allocator(), x0030Source(c[0]), "KwMix.runar.rb");
+        try std.testing.expectEqual(@as(usize, 1), r.errors.len);
+        try std.testing.expectEqualStrings(c[1], r.errors[0]);
+    }
+    inline for (.{
+        "if b and d or e\n      assert e\n    end",
+        "assert (not b == d)",
+        "assert (not b or d)",
+        "x = (b or d)",
+        "assert not b",
+    }) |body| {
+        const r = parseRuby(arena.allocator(), x0030Source(body), "KwMix.runar.rb");
         for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
         try std.testing.expectEqual(@as(usize, 0), r.errors.len);
     }

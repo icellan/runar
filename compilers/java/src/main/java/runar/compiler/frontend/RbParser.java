@@ -711,6 +711,98 @@ public final class RbParser {
             if (cmdAssertDepth == 0) cmdAssertKeyword = peek();
         }
 
+        /**
+         * X-0030: true while a statement-level expression is parsed (nested
+         * parseExpression calls are part of it), and whether the next
+         * statement-level expression is an assignment right-hand side.
+         */
+        boolean kwScanActive = false;
+        boolean kwStrictNext = false;
+
+        /** X-0030: one parenthesis/bracket group of {@link #checkKeywordMix}. */
+        static final class KwGroup {
+            int firstKw = -1;
+            boolean sawOr = false;
+            int andAfterOr = -1;
+            boolean sawSym = false;
+            int pendingNot = -1;
+            int notHit = -1;
+        }
+
+        private int kwBest;
+
+        private void kwTake(int i) {
+            if (i >= 0 && (kwBest < 0 || i < kwBest)) kwBest = i;
+        }
+
+        private void kwJudge(KwGroup g, boolean depth0, boolean strict) {
+            if (depth0 && strict) kwTake(g.firstKw);
+            if (g.sawSym) kwTake(g.firstKw);
+            kwTake(g.andAfterOr);
+            kwTake(g.notHit);
+        }
+
+        /**
+         * X-0030: refuse a keyword {@code or} / {@code and} / {@code not}
+         * wherever this parser's reading can differ from Ruby's. Ruby gives
+         * {@code or} / {@code and} equal precedence (left-associative) below
+         * {@code =}, {@code ?:}, {@code ||} and {@code &&}, and {@code not} an
+         * operand that runs up to the next {@code or} / {@code and}; this
+         * parser reads them as {@code ||} / {@code &&} / {@code !} at their
+         * levels. Scanned over the tokens [start, end) of one statement-level
+         * expression, per parenthesis/bracket group, a {@code ,} starting a
+         * new group:
+         * <ul>
+         *   <li>R1 (strict, an assignment right-hand side): an {@code or} /
+         *       {@code and} at depth 0 ({@code x = a or b} is
+         *       {@code (x = a) or b} in Ruby);</li>
+         *   <li>R2: an {@code and} to the right of an {@code or}
+         *       ({@code b or d and e} is {@code (b or d) and e});</li>
+         *   <li>R3: an {@code or} / {@code and} beside {@code ||}, {@code &&}
+         *       or {@code ?}, reported at the group's first keyword;</li>
+         *   <li>R4: a {@code not} followed in its group by {@code ||},
+         *       {@code &&} or {@code ?} before the next {@code or} /
+         *       {@code and} ({@code not b || d} is {@code not (b || d)}).</li>
+         * </ul>
+         * The earliest offending token is reported with the X-0029 sentence.
+         */
+        void checkKeywordMix(int start, int end, boolean strict) {
+            kwBest = -1;
+            java.util.ArrayDeque<KwGroup> stack = new java.util.ArrayDeque<>();
+            stack.push(new KwGroup());
+            for (int i = start; i < end && i < tokens.size(); i++) {
+                KwGroup g = stack.peek();
+                TK k = tokens.get(i).kind;
+                if (k == TK.LPAREN || k == TK.LBRACKET) {
+                    stack.push(new KwGroup());
+                } else if (k == TK.RPAREN || k == TK.RBRACKET) {
+                    if (stack.size() > 1) kwJudge(stack.pop(), false, strict);
+                } else if (k == TK.COMMA) {
+                    kwJudge(g, stack.size() == 1, strict);
+                    stack.pop();
+                    stack.push(new KwGroup());
+                } else if (k == TK.OR || k == TK.AND) {
+                    if (g.firstKw < 0) g.firstKw = i;
+                    if (k == TK.OR) g.sawOr = true;
+                    else if (g.sawOr && g.andAfterOr < 0) g.andAfterOr = i;
+                    g.pendingNot = -1;
+                } else if (k == TK.NOT) {
+                    if (g.pendingNot < 0) g.pendingNot = i;
+                } else if (k == TK.PIPEPIPE || k == TK.AMPAMP || k == TK.QUESTION) {
+                    g.sawSym = true;
+                    if (g.pendingNot >= 0 && g.notHit < 0) g.notHit = g.pendingNot;
+                }
+            }
+            while (!stack.isEmpty()) {
+                KwGroup g = stack.pop();
+                kwJudge(g, stack.isEmpty(), strict);
+            }
+            if (kwBest >= 0) {
+                Token t = tokens.get(kwBest);
+                errors.add(file + ":" + t.line + ":" + t.col + ": " + LexDiag.unsupportedStatement(t.value));
+            }
+        }
+
         Parser(List<Token> tokens, String file) {
             this.tokens = tokens;
             this.file = file;
@@ -1543,7 +1635,7 @@ public final class RbParser {
             }
 
             if (match(TK.ASSIGN)) {
-                Expression value = parseExpression();
+                Expression value = parseAssignedValue();
                 return new AssignmentStatement(target, value, l);
             }
 
@@ -1551,7 +1643,7 @@ public final class RbParser {
             Expression.BinaryOp compoundOp = COMPOUND_OPS.get(opKind);
             if (compoundOp != null) {
                 advance();
-                Expression right = parseExpression();
+                Expression right = parseAssignedValue();
                 Expression value = new BinaryExpr(compoundOp, target, right);
                 return new AssignmentStatement(target, value, l);
             }
@@ -1572,7 +1664,7 @@ public final class RbParser {
             if (peekAhead(1).kind == TK.ASSIGN) {
                 advance(); // ident
                 advance(); // '='
-                Expression value = parseExpression();
+                Expression value = parseAssignedValue();
                 String camel = idents.declare(rawName, snakeToCamel(rawName));
                 if (declaredLocals.contains(camel)) {
                     return new AssignmentStatement(new Identifier(camel), value, l);
@@ -1588,14 +1680,14 @@ public final class RbParser {
 
             Expression expr = parseExpression();
             if (match(TK.ASSIGN)) {
-                Expression value = parseExpression();
+                Expression value = parseAssignedValue();
                 return new AssignmentStatement(expr, value, l);
             }
             TK opKind = peek().kind;
             Expression.BinaryOp compoundOp = COMPOUND_OPS.get(opKind);
             if (compoundOp != null) {
                 advance();
-                Expression right = parseExpression();
+                Expression right = parseAssignedValue();
                 Expression value = new BinaryExpr(compoundOp, expr, right);
                 return new AssignmentStatement(expr, value, l);
             }
@@ -1607,7 +1699,29 @@ public final class RbParser {
         // ----------------------------------------------------------
 
         Expression parseExpression() {
-            return nest.nested(this::parseTernary);
+            if (kwScanActive) return nest.nested(this::parseTernary);
+            // X-0030: a statement-level expression; scanned once it is
+            // parsed. A command-form assert argument whose depth-0 keyword
+            // X-0029 already refuses is left to that one diagnostic.
+            int start = pos;
+            boolean strict = kwStrictNext;
+            kwStrictNext = false;
+            boolean armed = cmdAssertArgStart == start;
+            kwScanActive = true;
+            Expression e;
+            try {
+                e = nest.nested(this::parseTernary);
+            } finally {
+                kwScanActive = false;
+            }
+            if (!(armed && cmdAssertKeyword != null)) checkKeywordMix(start, pos, strict);
+            return e;
+        }
+
+        /** X-0030: parse an assignment right-hand side (rule R1 of {@link #checkKeywordMix}). */
+        Expression parseAssignedValue() {
+            kwStrictNext = true;
+            return parseExpression();
         }
 
         Expression parseTernary() {

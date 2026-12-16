@@ -750,6 +750,11 @@ module RunarCompiler
         # scanned once, so the check stays linear.
         @cmd_assert_scanned = 0
         @cmd_assert_depth = 0
+        # X-0030: true while a statement-level expression is parsed (nested
+        # parse_expression calls are part of it), and whether the next
+        # statement-level expression is an assignment right-hand side.
+        @kw_scan_active = false
+        @kw_strict_next = false
       end
 
       # X-0029: record the keyword `or` / `and` at the current token when it
@@ -1711,7 +1716,7 @@ module RunarCompiler
 
         # Simple assignment: @var = expr | @var[i] = expr
         if match_tok(TOK_ASSIGN)
-          value = parse_expression
+          value = parse_assigned_value
           return AssignmentStmt.new(target: target, value: value, source_location: current_loc)
         end
 
@@ -1719,7 +1724,7 @@ module RunarCompiler
         op_kind = peek.kind
         if COMPOUND_OPS.key?(op_kind)
           advance
-          right = parse_expression
+          right = parse_assigned_value
           value = BinaryExpr.new(op: COMPOUND_OPS[op_kind], left: target, right: right)
           return AssignmentStmt.new(target: target, value: value, source_location: current_loc)
         end
@@ -1741,7 +1746,7 @@ module RunarCompiler
         if peek_ahead(1).kind == TOK_ASSIGN
           advance # consume ident
           advance # consume '='
-          value = parse_expression
+          value = parse_assigned_value
           camel_name = declare(raw_name)
 
           if @declared_locals.include?(camel_name)
@@ -1769,7 +1774,7 @@ module RunarCompiler
 
         # Simple assignment (e.g. +a.b = expr+)
         if match_tok(TOK_ASSIGN)
-          value = parse_expression
+          value = parse_assigned_value
           return AssignmentStmt.new(target: expr, value: value, source_location: current_loc)
         end
 
@@ -1777,7 +1782,7 @@ module RunarCompiler
         op_kind = peek.kind
         if COMPOUND_OPS.key?(op_kind)
           advance
-          right = parse_expression
+          right = parse_assigned_value
           value = BinaryExpr.new(op: COMPOUND_OPS[op_kind], left: expr, right: right)
           return AssignmentStmt.new(target: expr, value: value, source_location: current_loc)
         end
@@ -1790,7 +1795,95 @@ module RunarCompiler
       # -------------------------------------------------------------------
 
       def parse_expression
-        nested { parse_ternary }
+        return nested { parse_ternary } if @kw_scan_active
+
+        # X-0030: a statement-level expression; scanned once it is parsed. A
+        # command-form assert argument whose depth-0 keyword X-0029 already
+        # refuses is left to that one diagnostic.
+        start = @pos
+        strict = @kw_strict_next
+        @kw_strict_next = false
+        armed = @cmd_assert_arg_start == start
+        @kw_scan_active = true
+        begin
+          expr = nested { parse_ternary }
+        ensure
+          @kw_scan_active = false
+        end
+        check_keyword_mix(start, @pos, strict) unless armed && !@cmd_assert_keyword.nil?
+        expr
+      end
+
+      # X-0030: parse an assignment right-hand side (rule R1 of
+      # check_keyword_mix).
+      def parse_assigned_value
+        @kw_strict_next = true
+        parse_expression
+      end
+
+      # X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
+      # reading can differ from Ruby's. Ruby gives `or` / `and` equal
+      # precedence (left-associative) below `=`, `?:`, `||` and `&&`, and
+      # `not` an operand that runs up to the next `or` / `and`; this parser
+      # reads them as `||` / `&&` / `!` at their levels. Scanned over the
+      # tokens [start, end) of one statement-level expression, per
+      # parenthesis/bracket group, a `,` starting a new group:
+      #   R1 (strict, an assignment right-hand side): an `or` / `and` at
+      #      depth 0 (`x = a or b` is `(x = a) or b` in Ruby);
+      #   R2: an `and` to the right of an `or` (`b or d and e` is
+      #      `(b or d) and e`);
+      #   R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the
+      #      group's first keyword (`b || d and e`, `b or d ? e : f`);
+      #   R4: a `not` followed in its group by `||`, `&&` or `?` before the
+      #      next `or` / `and` (`not b || d` is `not (b || d)`).
+      # The earliest offending token is reported with the X-0029 sentence.
+      def check_keyword_mix(start, finish, strict)
+        fresh = -> { { first_kw: -1, saw_or: false, and_after_or: -1, saw_sym: false, pending_not: -1, not_hit: -1 } }
+        best = -1
+        take = ->(i) { best = i if i >= 0 && (best.negative? || i < best) }
+        judge = lambda do |g, depth0|
+          take.call(g[:first_kw]) if depth0 && strict
+          take.call(g[:first_kw]) if g[:saw_sym]
+          take.call(g[:and_after_or])
+          take.call(g[:not_hit])
+        end
+        stack = [fresh.call]
+        i = start
+        while i < finish && i < @tokens.length
+          g = stack.last
+          kind = @tokens[i].kind
+          case kind
+          when TOK_LPAREN, TOK_LBRACKET
+            stack << fresh.call
+          when TOK_RPAREN, TOK_RBRACKET
+            judge.call(stack.pop, false) if stack.length > 1
+          when TOK_COMMA
+            judge.call(g, stack.length == 1)
+            stack[-1] = fresh.call
+          when TOK_OR, TOK_AND
+            g[:first_kw] = i if g[:first_kw].negative?
+            if kind == TOK_OR
+              g[:saw_or] = true
+            elsif g[:saw_or] && g[:and_after_or].negative?
+              g[:and_after_or] = i
+            end
+            g[:pending_not] = -1
+          when TOK_NOT
+            g[:pending_not] = i if g[:pending_not].negative?
+          when TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION
+            g[:saw_sym] = true
+            g[:not_hit] = g[:pending_not] if g[:pending_not] >= 0 && g[:not_hit].negative?
+          end
+          i += 1
+        end
+        until stack.empty?
+          g = stack.pop
+          judge.call(g, stack.empty?)
+        end
+        return if best.negative?
+
+        t = @tokens[best]
+        @errors << "#{@file}:#{t.line}:#{t.col}: #{Frontend.unsupported_statement_message(t.value)}"
       end
 
       def parse_ternary

@@ -643,6 +643,74 @@ class RbParser {
     if (this.cmdAssertDepth === 0) this.cmdAssertKeyword = this.peek();
   }
 
+  /**
+   * X-0030: true while a statement-level expression is parsed (nested
+   * parseExpression calls are part of it), and whether the next
+   * statement-level expression is an assignment right-hand side.
+   */
+  private kwScanActive = false;
+  private kwStrictNext = false;
+
+  /**
+   * X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
+   * reading can differ from Ruby's. Ruby gives `or` / `and` equal precedence
+   * (left-associative) below `=`, `?:`, `||` and `&&`, and `not` an operand
+   * that runs up to the next `or` / `and`; this parser reads them as `||` /
+   * `&&` / `!` at their levels. Scanned over the tokens [start, end) of one
+   * statement-level expression, per parenthesis/bracket group, a `,`
+   * starting a new group:
+   *   R1 (strict, an assignment right-hand side): an `or` / `and` at depth 0
+   *       (`x = a or b` is `(x = a) or b` in Ruby);
+   *   R2: an `and` to the right of an `or` (`b or d and e` is
+   *       `(b or d) and e`);
+   *   R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the group's
+   *       first keyword (`b || d and e`, `b or d ? e : f`);
+   *   R4: a `not` followed in its group by `||`, `&&` or `?` before the next
+   *       `or` / `and` (`not b || d` is `not (b || d)`).
+   * The earliest offending token is reported with the X-0029 sentence.
+   */
+  private checkKeywordMix(start: number, end: number, strict: boolean): void {
+    interface Group { firstKw: number; sawOr: boolean; andAfterOr: number; sawSym: boolean; pendingNot: number; notHit: number }
+    const fresh = (): Group => ({ firstKw: -1, sawOr: false, andAfterOr: -1, sawSym: false, pendingNot: -1, notHit: -1 });
+    let best = -1;
+    const take = (i: number) => { if (i >= 0 && (best < 0 || i < best)) best = i; };
+    const judge = (g: Group, depth0: boolean) => {
+      if (depth0 && strict) take(g.firstKw);
+      if (g.sawSym) take(g.firstKw);
+      take(g.andAfterOr);
+      take(g.notHit);
+    };
+    const stack: Group[] = [fresh()];
+    for (let i = start; i < end && i < this.tokens.length; i++) {
+      const g = stack[stack.length - 1]!;
+      switch (this.tokens[i]!.type) {
+        case '(': case '[': stack.push(fresh()); break;
+        case ')': case ']': if (stack.length > 1) judge(stack.pop()!, false); break;
+        case ',': judge(g, stack.length === 1); stack[stack.length - 1] = fresh(); break;
+        case 'or': case 'and':
+          if (g.firstKw < 0) g.firstKw = i;
+          if (this.tokens[i]!.type === 'or') g.sawOr = true;
+          else if (g.sawOr && g.andAfterOr < 0) g.andAfterOr = i;
+          g.pendingNot = -1;
+          break;
+        case 'not': if (g.pendingNot < 0) g.pendingNot = i; break;
+        case '||': case '&&': case '?':
+          g.sawSym = true;
+          if (g.pendingNot >= 0 && g.notHit < 0) g.notHit = g.pendingNot;
+          break;
+      }
+    }
+    while (stack.length > 0) judge(stack.pop()!, stack.length === 0);
+    if (best >= 0) {
+      const t = this.tokens[best]!;
+      this.errors.push(makeDiagnostic(
+        unsupportedStatementMessage(t.value || t.type),
+        'error',
+        { file: this.file, line: t.line, column: t.column },
+      ));
+    }
+  }
+
   /** F-0035: refuse a block-local declaration that shadows a parameter. */
   private refuseParameterRebindInBlock(name: string, rawName: string, loc: SourceLocation): void {
     if (this.blockDepth > 1 && this.methodParams.has(name) && !this.declaredLocals.has(name)) {
@@ -1697,7 +1765,7 @@ class RbParser {
 
     // Simple assignment: @var = expr  |  @var[i] = expr  |  @var.field = expr
     if (this.match('=')) {
-      const value = this.parseExpression();
+      const value = this.parseAssignedValue();
       return { kind: 'assignment', target, value, sourceLocation: loc };
     }
 
@@ -1709,7 +1777,7 @@ class RbParser {
     for (const [tok, binOp] of Object.entries(compoundOps)) {
       if (this.peek().type === tok) {
         this.advance();
-        const right = this.parseExpression();
+        const right = this.parseAssignedValue();
         const value: Expression = { kind: 'binary_expr', op: binOp, left: target, right };
         return { kind: 'assignment', target, value, sourceLocation: loc };
       }
@@ -1731,7 +1799,7 @@ class RbParser {
     if (this.tokens[this.pos + 1]?.type === '=') {
       this.advance(); // consume ident
       this.advance(); // consume '='
-      const value = this.parseExpression();
+      const value = this.parseAssignedValue();
       const camelName = this.declare(rawName);
 
       if (this.declaredLocals.has(camelName)) {
@@ -1761,7 +1829,7 @@ class RbParser {
 
     // Simple assignment (e.g. a.b = expr)
     if (this.match('=')) {
-      const value = this.parseExpression();
+      const value = this.parseAssignedValue();
       return { kind: 'assignment', target: expr, value, sourceLocation: loc };
     }
 
@@ -1773,7 +1841,7 @@ class RbParser {
     for (const [tok, binOp] of Object.entries(compoundOps)) {
       if (this.peek().type === tok) {
         this.advance();
-        const right = this.parseExpression();
+        const right = this.parseAssignedValue();
         const value: Expression = { kind: 'binary_expr', op: binOp, left: expr, right };
         return { kind: 'assignment', target: expr, value, sourceLocation: loc };
       }
@@ -1788,7 +1856,29 @@ class RbParser {
   // ---------------------------------------------------------------------------
 
   private parseExpression(): Expression {
-    return this.nest.nested(this.loc(), () => this.parseTernary());
+    if (this.kwScanActive) return this.nest.nested(this.loc(), () => this.parseTernary());
+    // X-0030: a statement-level expression; scanned once it is parsed. A
+    // command-form assert argument whose depth-0 keyword X-0029 already
+    // refuses is left to that one diagnostic.
+    const start = this.pos;
+    const strict = this.kwStrictNext;
+    this.kwStrictNext = false;
+    const armed = this.cmdAssertArgStart === start;
+    this.kwScanActive = true;
+    let expr: Expression;
+    try {
+      expr = this.nest.nested(this.loc(), () => this.parseTernary());
+    } finally {
+      this.kwScanActive = false;
+    }
+    if (!(armed && this.cmdAssertKeyword !== null)) this.checkKeywordMix(start, this.pos, strict);
+    return expr;
+  }
+
+  /** X-0030: parse an assignment right-hand side (rule R1 of checkKeywordMix). */
+  private parseAssignedValue(): Expression {
+    this.kwStrictNext = true;
+    return this.parseExpression();
   }
 
   // Ruby ternary: condition ? consequent : alternate

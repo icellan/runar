@@ -167,3 +167,46 @@ fn x0029_keyword_or_and_in_command_assert_is_refused() {
         assert!(r.errors.is_empty() && r.contract.is_some(), "{}: {:?}", body, r.errors);
     }
 }
+
+// X-0030: Ruby gives `or` / `and` equal precedence below `=`, `?:`, `||` and
+// `&&`, and gives `not` an operand that runs up to the next `or` / `and`.
+// Where this parser's reading (`||` / `&&` / `!` at their own levels) can
+// differ, the keyword is refused at the stated token: `x = a == @k or b` is
+// `(x = a == @k) or b`, `b or d and e` is `(b or d) and e`, `b or d ? e : b`
+// is `b or (d ? e : b)`, `not b || d` is `not (b || d)`. Shapes that mean the
+// same either way keep parsing. Cross-tier gate:
+// conformance/negatives/x0030-rb-keyword-precedence-parity.test.ts.
+fn x0030_src(body: &str) -> String {
+    format!(
+        "require 'runar'\n\nclass KwMix < Runar::SmartContract\n  prop :k, Bigint\n\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n  runar_public a: Bigint, b: Boolean, d: Boolean, e: Boolean\n  def unlock(a, b, d, e)\n    {}\n  end\nend\n",
+        body
+    )
+}
+
+#[test]
+fn x0030_keyword_precedence_divergence_is_refused() {
+    for (body, at, tok) in [
+        ("x = a == @k or b", 16, "or"),
+        ("assert (b or d and e)", 19, "and"),
+        ("assert (b || d and e)", 19, "and"),
+        ("assert (b or d ? e : b)", 14, "or"),
+        ("assert not b || d", 11, "not"),
+        ("assert (not b ? d : e)", 12, "not"),
+        ("x = not b || d", 8, "not"),
+    ] {
+        let r = parse_source(&x0030_src(body), Some("KwMix.runar.rb"));
+        let want = format!("KwMix.runar.rb:13:{}: Unsupported statement starting with '{}'", at, tok);
+        let got: Vec<String> = r.errors.iter().map(|e| e.message.clone()).collect();
+        assert_eq!(got, vec![want], "{}", body);
+    }
+    for body in [
+        "if b and d or e\n      assert e\n    end",
+        "assert (not b == d)",
+        "assert (not b or d)",
+        "x = (b or d)",
+        "assert not b",
+    ] {
+        let r = parse_source(&x0030_src(body), Some("KwMix.runar.rb"));
+        assert!(r.errors.is_empty() && r.contract.is_some(), "{}: {:?}", body, r.errors);
+    }
+}

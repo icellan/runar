@@ -159,4 +159,47 @@ class N004RubyStrayTokensTest {
             assertDoesNotThrow(() -> ParserDispatch.parse(f0186Src(body), "AParOr.runar.rb"), body);
         }
     }
+
+    // X-0030: Ruby gives `or` / `and` equal precedence below `=`, `?:`, `||`
+    // and `&&`, and gives `not` an operand that runs up to the next `or` /
+    // `and`. Where this parser's reading (`||` / `&&` / `!` at their own
+    // levels) can differ, the keyword is refused at the stated token:
+    // `x = a == @k or b` is `(x = a == @k) or b`, `b or d and e` is
+    // `(b or d) and e`, `b or d ? e : b` is `b or (d ? e : b)`, `not b || d`
+    // is `not (b || d)`. Shapes that mean the same either way keep parsing.
+    // Cross-tier gate:
+    // conformance/negatives/x0030-rb-keyword-precedence-parity.test.ts.
+    private static String x0030Src(String body) {
+        return "require 'runar'\n\nclass KwMix < Runar::SmartContract\n  prop :k, Bigint\n\n"
+            + "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n"
+            + "  runar_public a: Bigint, b: Boolean, d: Boolean, e: Boolean\n"
+            + "  def unlock(a, b, d, e)\n    " + body + "\n  end\nend\n";
+    }
+
+    @Test
+    void x0030KeywordPrecedenceDivergenceIsRefused() {
+        String[][] cases = {
+            {"x = a == @k or b", "16", "or"},
+            {"assert (b or d and e)", "19", "and"},
+            {"assert (b || d and e)", "19", "and"},
+            {"assert (b or d ? e : b)", "14", "or"},
+            {"assert not b || d", "11", "not"},
+            {"assert (not b ? d : e)", "12", "not"},
+            {"x = not b || d", "8", "not"},
+        };
+        for (String[] c : cases) {
+            Exception e = assertThrows(Exception.class, () -> ParserDispatch.parse(x0030Src(c[0]), "KwMix.runar.rb"), c[0]);
+            String want = "KwMix.runar.rb:13:" + c[1] + ": Unsupported statement starting with '" + c[2] + "'";
+            assertTrue(e.getMessage().startsWith(want), c[0] + ": " + e.getMessage());
+            assertTrue(e.getMessage().indexOf("KwMix.runar.rb:", 1) < 0, c[0] + ": more than one error: " + e.getMessage());
+        }
+        for (String body : List.of(
+                "if b and d or e\n      assert e\n    end",
+                "assert (not b == d)",
+                "assert (not b or d)",
+                "x = (b or d)",
+                "assert not b")) {
+            assertDoesNotThrow(() -> ParserDispatch.parse(x0030Src(body), "KwMix.runar.rb"), body);
+        }
+    }
 }
