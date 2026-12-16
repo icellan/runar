@@ -16,10 +16,11 @@
     9. Void / assert-ending stateless private helper (`helperVoidAssertProg`)
    10. 3-level chained private helpers `top → mid → leaf` (`helperChain3Prog`)
    11. 3-method dispatch sharing void, branching, & chained helpers (`dispatchSharedHelpersProg`)
-   12. Negative anti-regression guard for Bug B (`bugBNestedIfNoElseProg`):
-       proves both `compSimCFVerifiedB` and `compSimCFFuelVerifiedB` REJECT the
-       known `05-stack-lower.ts` / `Lower.lean` silent miscompilation where
-       `sinkResultBlock` rolls a stale outer-protected slot above live results.
+   12. Positive anti-regression guard for Bug B / #260 (`bugBNestedIfNoElseProg`):
+       originally caught by `CompSim` when `sinkResultBlock` rolled a stale
+       outer-protected slot above live results; now fixed by #260 / #282
+       in-place post-`OP_ENDIF` layout restore (`restoreInPlace`) and certified
+       by both `compSimCFVerifiedB` and `compSimCFFuelVerifiedB` (Fold-OFF & Fold-ON).
 
   Zero new axioms, zero `native_decide`, zero `sorry`.
 -/
@@ -578,13 +579,13 @@ def dispatchSharedHelpersProg : ANFProgram :=
             , ⟨"cok", .assert "cc", none⟩ ]
           isPublic := true } ] }
 
-/-- 12. **Negative anti-regression guard for Bug B (`nested-if-no-else` silent miscompilation)**.
+/-- 12. **Positive anti-regression guard for Bug B / #260 (`nested-if-no-else`)**.
 When `flag1 = true, flag2 = true`, ANF evaluates `acc = (a + b) * 2`, `bonus = 1 + 5 + 10 = 16`,
 so for `(a=3, b=4)` ANF expects `acc + bonus = 30`.
-However, `05-stack-lower.ts` / `Lower.lean`'s `adoptDeclaredResults` sinks depth 2 (which is
-the stale outer-protected `acc = 3`) above the updated `acc = 14`, so the compiled Bitcoin
-Script computes `3 + 16 = 19` instead of `30`!
-Our zero-axiom `CompSim` gate catches this by tagging stale `acc` as `.dead` and MUST reject it. -/
+Prior to #260 / #282, `sinkResultBlock` rolled the stale outer-protected `acc = 3` above the
+updated `acc = 14`, so the compiled script computed `19` instead of `30` and `CompSim` rejected
+it. With `restoreInPlace`, the compiled script restores `acc = 14` in place and `CompSim`
+certifies it in both Fold-OFF and Fold-ON modes. -/
 def bugBNestedIfNoElseProg (targetVal : Int := 30) : ANFProgram :=
   { contractName := "BugBNestedIfNoElse"
     properties :=
@@ -682,10 +683,11 @@ def bugBNestedIfNoElseProg (targetVal : Int := 30) : ANFProgram :=
 #guard checkFoldPruneSafeB dispatchSharedHelpersProg == true
 #guard compSimDispatchFuelVerifiedB (foldConstantsAndPrune dispatchSharedHelpersProg) == true
 
--- 12. NEGATIVE ANTI-REGRESSION GUARD (Bug B): CompSim MUST REJECT miscompiled nested-if-no-else!
-#guard compSimCFVerifiedB (bugBNestedIfNoElseProg 30) == false
-#guard compSimCFFuelVerifiedB (bugBNestedIfNoElseProg 30) == false
-#guard compSimCFVerifiedB (foldConstantsAndPrune (bugBNestedIfNoElseProg 30)) == false
-#guard compSimCFFuelVerifiedB (foldConstantsAndPrune (bugBNestedIfNoElseProg 30)) == false
+-- 12. POSITIVE ANTI-REGRESSION GUARD (Bug B / #260 / #282): fixed by `restoreInPlace`, certified!
+#guard compSimCFVerifiedB (bugBNestedIfNoElseProg 30) == true
+#guard compSimCFFuelVerifiedB (bugBNestedIfNoElseProg 30) == true
+#guard checkFoldPruneSafeB (bugBNestedIfNoElseProg 30) == true
+#guard compSimCFVerifiedB (foldConstantsAndPrune (bugBNestedIfNoElseProg 30)) == true
+#guard compSimCFFuelVerifiedB (foldConstantsAndPrune (bugBNestedIfNoElseProg 30)) == true
 
 end RunarVerification.Stack.CompSim.ControlFlowSuite

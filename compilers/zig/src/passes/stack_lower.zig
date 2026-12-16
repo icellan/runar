@@ -49,6 +49,22 @@ pub var spliced_insts: usize = 0;
 // StackMap — tracks named variables at stack positions
 // ============================================================================
 
+/// #260: monotonic birth stamps for `StackMap` slots, shared by every clone.
+var next_slot_birth: u64 = 0;
+/// #284: suffix for helper-scope slots retired at the helper's exit (see
+/// `retireBornSince`). Only name lookups see it, never the bytes.
+var retired_slot_counter: u64 = 0;
+
+/// The #260 guard's `births` / `latest` live on a freeing allocator, not the
+/// compile arena: every `if` clones its stack map three times, and on the
+/// arena each `latest` copy stayed resident (D=127 x 120 grew 1.3 -> 2.1 GB).
+const guard_allocator = std.heap.smp_allocator;
+
+fn optNameEql(a: ?[]const u8, b: ?[]const u8) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return std.mem.eql(u8, a.?, b.?);
+}
+
 /// StackMap tracks which named variable lives at which stack depth.
 /// Depth 0 = top of stack = last element in the slots array.
 /// A parallel hash map provides O(1) name-to-depth lookup.
@@ -57,11 +73,34 @@ pub const StackMap = struct {
     slots: std.ArrayListUnmanaged(?[]const u8) = .empty,
     /// Maps variable names to their array index in slots for O(1) findDepth.
     name_index: std.StringHashMapUnmanaged(usize) = .empty,
+    /// #260/#279 fail-closed guard, parallel to `slots`: the stamp of the
+    /// moment each slot's value was created. A ROLL (pop/removeAtDepth then a
+    /// push of the same name) keeps the stamp; copies inherit their source's.
+    births: std.ArrayListUnmanaged(u64) = .empty,
+    /// Name -> stamp of its newest BINDING. A read resolving a name to an
+    /// older slot reads a superseded value and is refused (`bringToTop`).
+    latest: std.StringHashMapUnmanaged(u64) = .empty,
+    pending_move: ?struct { name: ?[]const u8, birth: u64 } = null,
+    /// The open helper scope's undo log for `latest` (see `saveLatest`).
+    /// Clones share it, so a snapshot restored mid-scope keeps logging.
+    latest_log: ?*LatestLog = null,
+
+    pub const LatestUndo = struct { name: []const u8, prev: ?u64 };
+    pub const LatestLog = std.ArrayListUnmanaged(LatestUndo);
 
     /// Push a value onto the top of the stack (appends to end — O(1) amortized).
     pub fn push(self: *StackMap, allocator: Allocator, name: ?[]const u8) !void {
+        const move = self.pending_move;
+        self.pending_move = null;
+        try self.births.ensureUnusedCapacity(guard_allocator, 1);
         const idx = self.slots.items.len;
         try self.slots.append(allocator, name);
+        if (move != null and optNameEql(move.?.name, name)) {
+            self.births.appendAssumeCapacity(move.?.birth);
+        } else {
+            self.births.appendAssumeCapacity(next_slot_birth);
+            next_slot_birth += 1;
+        }
         if (name) |n| {
             try self.name_index.put(allocator, n, idx);
         }
@@ -75,7 +114,138 @@ pub const StackMap = struct {
             _ = self.name_index.remove(v);
         }
         self.slots.items.len -= 1;
+        self.pending_move = .{ .name = val, .birth = self.births.pop().? };
         return val;
+    }
+
+    /// Swap the top two slots, stamps included.
+    pub fn swap(self: *StackMap) void {
+        const n = self.slots.items.len;
+        std.mem.swap(?[]const u8, &self.slots.items[n - 1], &self.slots.items[n - 2]);
+        std.mem.swap(u64, &self.births.items[n - 1], &self.births.items[n - 2]);
+    }
+
+    /// OP_DUP: copy the top slot with its stamp. Unlike `push`, a pending
+    /// move survives it, as in the reference tier.
+    pub fn dup(self: *StackMap, allocator: Allocator) !void {
+        const n = self.slots.items.len;
+        const name = self.slots.items[n - 1];
+        try self.slots.ensureUnusedCapacity(allocator, 1);
+        try self.births.ensureUnusedCapacity(guard_allocator, 1);
+        self.births.appendAssumeCapacity(self.births.items[n - 1]);
+        self.slots.appendAssumeCapacity(name);
+        if (name) |nm| try self.name_index.put(allocator, nm, n);
+    }
+
+    /// The top slot is a COPY of the slot now at `source_depth`: same stamp.
+    pub fn inheritTopBirthFrom(self: *StackMap, source_depth: usize) void {
+        const n = self.births.items.len;
+        self.births.items[n - 1] = self.births.items[n - 1 - source_depth];
+    }
+
+    /// Record that `name` was just BOUND: its newest binding is the shallowest
+    /// slot carrying it. Copies and moves never call this.
+    pub fn markBound(self: *StackMap, name: []const u8) !void {
+        var i = self.slots.items.len;
+        while (i > 0) {
+            i -= 1;
+            const slot = self.slots.items[i] orelse continue;
+            if (std.mem.eql(u8, slot, name)) {
+                const prev = self.latest.get(name);
+                // Re-marking an unchanged binding writes nothing, so it needs no
+                // undo entry (keeps a helper's log bounded in unrolled loops).
+                if (prev != null and prev.? == self.births.items[i]) return;
+                if (self.latest_log) |log| {
+                    try log.append(guard_allocator, .{ .name = name, .prev = prev });
+                }
+                try self.latest.put(guard_allocator, name, self.births.items[i]);
+                return;
+            }
+        }
+    }
+
+    /// Whether the slot `name` resolves to at depth `d` is older than the
+    /// name's newest binding.
+    pub fn isSuperseded(self: *const StackMap, name: []const u8, d: usize) bool {
+        const birth = self.births.items[self.slots.items.len - 1 - d];
+        const newest = self.latest.get(name) orelse return false;
+        return birth < newest;
+    }
+
+    /// Open an inlined helper's scope on the newest-binding record: from here
+    /// every `markBound` logs the value it overwrites into `log`, so
+    /// `restoreLatest` can put the record back as it was (the reference tier
+    /// snapshots the whole map; an undo log restores the same state without
+    /// holding a full copy per helper level). Returns the enclosing log.
+    pub fn saveLatest(self: *StackMap, log: *LatestLog) ?*LatestLog {
+        const outer = self.latest_log;
+        self.latest_log = log;
+        return outer;
+    }
+
+    /// Reopen the enclosing scope's log, then undo every write logged since
+    /// `saveLatest`, newest first. Frees `log`'s entries.
+    pub fn restoreLatest(self: *StackMap, log: *LatestLog, outer: ?*LatestLog) !void {
+        // Reopen the enclosing log first, so an allocation failure below never
+        // leaves this map pointing at a log its owner is about to free.
+        self.latest_log = outer;
+        var i = log.items.len;
+        while (i > 0) {
+            i -= 1;
+            const e = log.items[i];
+            if (e.prev) |p| {
+                try self.latest.put(guard_allocator, e.name, p);
+            } else {
+                _ = self.latest.remove(e.name);
+            }
+        }
+        log.deinit(guard_allocator);
+        log.* = .empty;
+    }
+
+    /// Rename a slot but keep its stamp: the same value parked under another
+    /// name (helper parameter shadowing).
+    pub fn relabelAtDepth(self: *StackMap, allocator: Allocator, d: usize, new_name: ?[]const u8) !void {
+        const idx = self.slots.items.len - 1 - d;
+        self.slots.items[idx] = new_name;
+        try self.rebuildNameIndex(allocator);
+    }
+
+    /// Open a scope: the stamp the next new slot gets. A pending pop is
+    /// forgotten so the scope's first push cannot inherit an older stamp.
+    pub fn scopeMark(self: *StackMap) u64 {
+        self.pending_move = null;
+        return next_slot_birth;
+    }
+
+    /// #284: rename every slot stamped at or after `mark` to an unspellable
+    /// `@retired:<n>:<name>`, except the top slot when `keep_top` and mutable
+    /// property names. The value stays; only reads of the old name lose it.
+    /// The new names are appended to `owned`.
+    pub fn retireBornSince(
+        self: *StackMap,
+        allocator: Allocator,
+        mark: u64,
+        keep_top: bool,
+        properties: []const types.ANFProperty,
+        owned: *std.ArrayListUnmanaged([]u8),
+    ) !void {
+        const n = self.slots.items.len;
+        for (self.slots.items, 0..) |slot, i| {
+            const name = slot orelse continue;
+            if (self.births.items[i] < mark) continue;
+            if (keep_top and i == n - 1) continue;
+            const is_mutable_prop = for (properties) |prop| {
+                if (!prop.readonly and std.mem.eql(u8, prop.name, name)) break true;
+            } else false;
+            if (is_mutable_prop) continue;
+            try owned.ensureUnusedCapacity(allocator, 1);
+            const retired = try std.fmt.allocPrint(allocator, "@retired:{d}:{s}", .{ retired_slot_counter, name });
+            retired_slot_counter += 1;
+            owned.appendAssumeCapacity(retired);
+            self.slots.items[i] = retired;
+        }
+        try self.rebuildNameIndex(allocator);
     }
 
     /// Find the stack depth (0 = top) of a named variable — O(1) via hash map.
@@ -104,14 +274,20 @@ pub const StackMap = struct {
     /// index `len - 1 - d`.
     pub fn removeAtDepth(self: *StackMap, allocator: Allocator, d: usize) !void {
         const idx = self.slots.items.len - 1 - d;
-        _ = self.slots.orderedRemove(idx);
+        const removed = self.slots.orderedRemove(idx);
+        self.pending_move = .{ .name = removed, .birth = self.births.orderedRemove(idx) };
         try self.rebuildNameIndex(allocator);
     }
 
-    /// Rename the variable at the given depth.
+    /// Rename the variable at the given depth. A rename is a new binding of
+    /// the slot, so it is stamped fresh (see `relabelAtDepth`). To rebind the
+    /// TOP slot use `pop` + `push`, as the reference tier does: a same-named
+    /// rebind (`x = @ref:x`) then keeps its stamp.
     pub fn renameAtDepth(self: *StackMap, allocator: Allocator, d: usize, new_name: ?[]const u8) !void {
         const idx = self.slots.items.len - 1 - d;
         self.slots.items[idx] = new_name;
+        self.births.items[idx] = next_slot_birth;
+        next_slot_birth += 1;
         try self.rebuildNameIndex(allocator);
     }
 
@@ -123,15 +299,21 @@ pub const StackMap = struct {
 
     pub fn clone(self: *const StackMap, allocator: Allocator) !StackMap {
         var new_slots: std.ArrayListUnmanaged(?[]const u8) = .empty;
+        errdefer new_slots.deinit(allocator);
         try new_slots.appendSlice(allocator, self.slots.items);
         var new_index: std.StringHashMapUnmanaged(usize) = .empty;
+        errdefer new_index.deinit(allocator);
         try new_index.ensureTotalCapacity(allocator, @intCast(self.slots.items.len));
         for (self.slots.items, 0..) |slot, idx| {
             if (slot) |name| {
                 try new_index.put(allocator, name, idx);
             }
         }
-        return .{ .slots = new_slots, .name_index = new_index };
+        var new_births: std.ArrayListUnmanaged(u64) = .empty;
+        errdefer new_births.deinit(guard_allocator);
+        try new_births.appendSlice(guard_allocator, self.births.items);
+        const new_latest = try self.latest.clone(guard_allocator);
+        return .{ .slots = new_slots, .name_index = new_index, .births = new_births, .latest = new_latest, .latest_log = self.latest_log };
     }
 
     pub fn depth(self: *const StackMap) usize {
@@ -212,6 +394,8 @@ pub const StackMap = struct {
     pub fn deinit(self: *StackMap, allocator: Allocator) void {
         self.slots.deinit(allocator);
         self.name_index.deinit(allocator);
+        self.births.deinit(guard_allocator);
+        self.latest.deinit(guard_allocator);
     }
 };
 
@@ -266,7 +450,9 @@ const LowerError = error{
     /// hold different parent names at the same slot, so every later read of
     /// either slot takes the wrong value on one path. Also raised when the arms
     /// inherit different parent slots, or the parent's post-ENDIF model is not
-    /// the inherited order the arms were rolled into.
+    /// the inherited order the arms were rolled into. #260: also raised when,
+    /// after the declared-results reconcile, a result is not the shallowest
+    /// slot of its name, so a later read would resolve to an older binding.
     BranchLayoutMismatch,
     /// N-111: a `method_call` passing MORE arguments than the callee declares.
     /// Surplus args were skipped by the binding loop, which is not the same as
@@ -292,7 +478,13 @@ const LowerError = error{
     /// refused at compile time rather than defended against with extra
     /// opcodes, which would move bytes for every existing valid contract.
     DegenerateMultiSigThreshold,
+    /// #260/#283 fail-closed guard: a read resolved a name to a stack slot
+    /// older than that name's newest binding, so the script would use a
+    /// superseded value. `compiler_api` prints `superseded_read_error`.
+    SupersededSlotRead,
 };
+
+pub const superseded_read_error = "Internal codegen error: a local would be read from an older binding of the same name than its newest one (a superseded stack slot), so the script could use the wrong value. Refusing to compile (#260).";
 
 // ============================================================================
 // N-264: iterative lowering
@@ -430,6 +622,7 @@ const BindingsTask = struct {
         const terminal_if_idx = t.terminal_if_idx;
         if (t.awaiting_child) {
             t.awaiting_child = false;
+            if (!t.isTerminal(t.idx)) try self.markBoundAfter(t.bindings[t.idx]);
             self.current_source_loc = null;
             t.idx += 1;
         }
@@ -457,9 +650,17 @@ const BindingsTask = struct {
                 t.awaiting_child = true;
                 return c;
             }
+            // #260 guard: the terminal assert / terminal if are not recorded
+            // as bindings, as in the reference tier.
+            if (!t.isTerminal(idx)) try self.markBoundAfter(binding);
             self.current_source_loc = null;
         }
         return null;
+    }
+
+    fn isTerminal(t: *const BindingsTask, idx: usize) bool {
+        return (t.terminal_assert_idx != null and idx == t.terminal_assert_idx.?) or
+            (t.terminal_if_idx != null and idx == t.terminal_if_idx.?);
     }
 
     fn destroy(t: *BindingsTask) void {
@@ -493,13 +694,24 @@ const InlineTask = struct {
     protected: std.StringHashMapUnmanaged(void) = .empty,
     has_protected: bool = false,
     prev_protected: ?*const std.StringHashMapUnmanaged(void) = null,
+    /// #284: the first stamp of the helper's scope, and the caller's
+    /// newest-binding record, restored after the body (the helper's names
+    /// may reuse the caller's spellings).
+    scope_mark: u64 = 0,
+    latest_log: StackMap.LatestLog = .empty,
+    outer_latest_log: ?*StackMap.LatestLog = null,
+    latest_open: bool = false,
 
     fn step(t: *InlineTask) LowerError!?LowerTask {
         if (!t.body_lowered) {
             t.body_lowered = true;
             if (t.has_protected) t.ctx.outer_protected_refs = &t.protected;
+            t.outer_latest_log = t.ctx.stack.saveLatest(&t.latest_log);
+            t.latest_open = true;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
+        try t.ctx.stack.restoreLatest(&t.latest_log, t.outer_latest_log);
+        t.latest_open = false;
         t.ctx.outer_protected_refs = t.prev_protected;
         try t.ctx.inlineMethodCallTail(t);
         return null;
@@ -511,6 +723,8 @@ const InlineTask = struct {
             self.outer_protected_refs = t.prev_protected;
         }
         t.protected.deinit(self.allocator);
+        if (t.latest_open) self.stack.latest_log = t.outer_latest_log;
+        t.latest_log.deinit(guard_allocator);
         if (t.saved) |saved| {
             self.force_copy_bindings.deinit(self.allocator);
             self.force_copy_bindings = saved.force_copy_bindings;
@@ -528,13 +742,12 @@ const InlineTask = struct {
 
 /// `lowerIfExpr` as a resumable task (N-264). `destroy` runs what the
 /// recursive version's `defer`s did: deinit both arm contexts and the
-/// protected-ref / pre-if-name / base-stack snapshots.
+/// protected-ref / pre-if-name snapshots.
 const IfTask = struct {
     parent: *LowerCtx,
     bind_name: []const u8,
     ie: types.ANFIfExpr,
     terminal_assert: bool,
-    base_stack: StackMap = .{},
     pre_if_names: std.StringHashMapUnmanaged(void) = .empty,
     protected_refs: std.StringHashMapUnmanaged(void) = .empty,
     then_ctx: LowerCtx,
@@ -566,7 +779,6 @@ const IfTask = struct {
         t.then_ctx.deinit();
         t.protected_refs.deinit(allocator);
         t.pre_if_names.deinit(allocator);
-        t.base_stack.deinit(allocator);
         allocator.destroy(t);
     }
 };
@@ -579,6 +791,9 @@ const LoopTask = struct {
     bind_name: []const u8,
     fl: types.ANFForLoop,
     outer_refs: std.StringHashMapUnmanaged(void) = .empty,
+    /// #279: body-bound names (minus the iteration variable) whose final
+    /// in-iteration value is read after their last binding.
+    read_after_last_bind: std.StringHashMapUnmanaged(void) = .empty,
     outer_arrays: std.StringHashMapUnmanaged([]const []const u8) = .empty,
     saved: ?struct {
         local_bindings: std.StringHashMapUnmanaged(void),
@@ -591,12 +806,15 @@ const LoopTask = struct {
     enclosing_last_uses: std.StringHashMapUnmanaged(usize) = .empty,
     loop_loc: ?types.SourceLocation = null,
     awaiting_child: bool = false,
+    /// Whether `ctx.loop_nesting` was raised for this loop (undone in destroy).
+    nested: bool = false,
 
     fn step(t: *LoopTask) LowerError!?LowerTask {
         const self = t.ctx;
         const fl = &t.fl;
         if (t.awaiting_child) {
             t.awaiting_child = false;
+            try self.markBoundAfter(fl.body_bindings[t.j.?]);
             self.current_source_loc = t.loop_loc;
             t.j = t.j.? + 1;
         }
@@ -616,6 +834,24 @@ const LoopTask = struct {
                     const enclosing_last_uses = &t.enclosing_last_uses;
                     self.last_uses = .empty;
                     try self.computeLastUsesWithArrays(fl.body_bindings, &t.outer_arrays);
+                    // Review r3 (#279 follow-up): an `if` READS the locals one
+                    // arm rebinds (see `ifImplicitReads`), so a read before it
+                    // — its own condition — must not consume them. Only names
+                    // already on the stack count; a name first bound later in
+                    // the body has no incoming value to keep.
+                    for (fl.body_bindings, 0..) |ir_binding, ir_j| {
+                        const ir_if = switch (ir_binding.value) {
+                            .@"if" => |x| x,
+                            else => continue,
+                        };
+                        const implicit = try LowerCtx.ifImplicitReads(self.allocator, ir_if);
+                        defer self.allocator.free(implicit);
+                        for (implicit) |ir_name| {
+                            if (self.stack.findDepth(ir_name) == null) continue;
+                            const prev = self.last_uses.get(ir_name);
+                            if (prev == null or prev.? < ir_j) try self.last_uses.put(self.allocator, ir_name, ir_j);
+                        }
+                    }
                     try self.extendLastUsesForHelpers(fl.body_bindings, &self.last_uses);
 
                     // Prevent outer-scope refs from being consumed by pinning their
@@ -641,6 +877,29 @@ const LoopTask = struct {
                             try self.last_uses.put(self.allocator, ref, fl.body_bindings.len);
                         }
                     }
+                    // #279: a local the body REBINDS before reading it is neither an
+                    // outer ref nor loop-carried, so nothing above protects it — yet
+                    // when the enclosing scope reads it AFTER the loop, the final
+                    // iteration's last body read consumed the rebound value and the
+                    // post-loop read resolved to the stale pre-loop slot (accepting
+                    // the wrong value). Its final value is live past the loop exactly
+                    // like a `used_after_loop` outer ref, so the final iteration
+                    // copies instead of consuming it. Only a read AFTER the name's
+                    // last binding consumes that final value; an earlier read (the
+                    // `sum + i` of `sum = sum + i`) consumes an older one, which is
+                    // correct and keeps every accumulator's bytes. Earlier iterations
+                    // are unaffected: the next iteration rebinds the name before any
+                    // read.
+                    if (is_final_iteration) {
+                        var ralb_it = t.read_after_last_bind.keyIterator();
+                        while (ralb_it.next()) |k| {
+                            if (enclosing_last_uses.get(k.*)) |lu| {
+                                if (lu > t.loop_binding_index) {
+                                    try self.last_uses.put(self.allocator, k.*, fl.body_bindings.len);
+                                }
+                            }
+                        }
+                    }
 
                     // F-259: each body binding's ops carry that binding's own location
                     // (a binding without one keeps the loop's). The iteration-variable
@@ -661,6 +920,7 @@ const LoopTask = struct {
                     t.awaiting_child = true;
                     return c;
                 }
+                try self.markBoundAfter(binding);
                 self.current_source_loc = t.loop_loc;
                 t.j = idx + 1;
             }
@@ -688,6 +948,7 @@ const LoopTask = struct {
 
     fn destroy(t: *LoopTask) void {
         const self = t.ctx;
+        if (t.nested) self.loop_nesting -= 1;
         if (t.saved) |saved| {
             self.local_bindings.deinit(self.allocator);
             self.local_bindings = saved.local_bindings;
@@ -695,6 +956,7 @@ const LoopTask = struct {
             self.force_copy_bindings = saved.force_copy_bindings;
         }
         t.outer_arrays.deinit(self.allocator);
+        t.read_after_last_bind.deinit(self.allocator);
         t.outer_refs.deinit(self.allocator);
         self.allocator.destroy(t);
     }
@@ -818,6 +1080,9 @@ const LowerCtx = struct {
     /// OP_CODESEPARATOR at offset 1 of the locking script and
     /// `lowerCheckPreimage` must NOT emit a per-method one.
     script_level_code_separator: bool = false,
+    /// How many loop bodies enclose this context (arm contexts inherit it).
+    /// The #260 guard trusts `last_uses` liveness only at 0.
+    loop_nesting: u32 = 0,
 
     fn init(allocator: Allocator, program: types.ANFProgram) LowerCtx {
         return .{
@@ -1013,10 +1278,7 @@ const LowerCtx = struct {
 
     fn emitSwapTracked(self: *LowerCtx) !void {
         try self.emitOp(.op_swap);
-        const top = self.stack.pop();
-        const next = self.stack.pop();
-        try self.stack.push(self.allocator, top);
-        try self.stack.push(self.allocator, next);
+        self.stack.swap();
     }
 
     /// N-343: move the open `instructions` tail onto the end of `sealed` as
@@ -1216,8 +1478,9 @@ const LowerCtx = struct {
         if (depth == 2) {
             // push(2)+roll(2)+drop → rot+drop (TS peephole fold).
             try ctx.emitOp(.op_rot);
+            const rolled2 = ctx.stack.peekAtDepth(2);
             try ctx.stack.removeAtDepth(ctx.allocator, 2);
-            try ctx.stack.push(ctx.allocator, null);
+            try ctx.stack.push(ctx.allocator, rolled2);
             try ctx.emitOp(.op_drop);
             _ = ctx.stack.pop();
             return;
@@ -1298,12 +1561,36 @@ const LowerCtx = struct {
     // bringToTop — THE critical function
     // ========================================================================
 
+    /// #260/#279 bookkeeping: after a binding is lowered its name's newest
+    /// value is the shallowest slot carrying it. An `if` or `loop` also
+    /// rebinds every name bound inside it (the arms ran on cloned maps).
+    fn markBoundAfter(self: *LowerCtx, binding: types.ANFBinding) !void {
+        try self.stack.markBound(binding.name);
+        switch (binding.value) {
+            .@"if", .loop => {
+                var deep: std.StringHashMapUnmanaged(void) = .empty;
+                defer deep.deinit(guard_allocator);
+                try collectDeepBindingNames(guard_allocator, &.{binding}, &deep);
+                var it = deep.keyIterator();
+                while (it.next()) |k| try self.stack.markBound(k.*);
+            },
+            else => {},
+        }
+    }
+
+    /// #260/#279 fail-closed guard: refuse a read that resolves `name` to a
+    /// slot older than its newest binding.
+    fn checkSupersededRead(self: *const LowerCtx, name: []const u8, d: usize) LowerError!void {
+        if (self.stack.isSuperseded(name, d)) return LowerError.SupersededSlotRead;
+    }
+
     fn bringToTop(self: *LowerCtx, name: []const u8, consume: bool) !void {
         const d = self.stack.findDepth(name) orelse return LowerError.VariableNotFound;
+        try self.checkSupersededRead(name, d);
 
         if (d == 0 and !consume) {
             try self.emitOp(.op_dup);
-            try self.stack.push(self.allocator, name);
+            try self.stack.dup(self.allocator);
             self.trackDepth();
             return;
         }
@@ -1316,14 +1603,7 @@ const LowerCtx = struct {
             switch (d) {
                 1 => {
                     try self.emitOp(.op_swap);
-                    // Swap the top two elements (last two in the array)
-                    const len = self.stack.slots.items.len;
-                    const top_idx = len - 1;
-                    const next_idx = len - 2;
-                    const old_top = self.stack.slots.items[top_idx];
-                    const old_next = self.stack.slots.items[next_idx];
-                    self.stack.slots.items[top_idx] = old_next;
-                    self.stack.slots.items[next_idx] = old_top;
+                    self.stack.swap();
                 },
                 2 => {
                     try self.emitOp(.op_rot);
@@ -1344,6 +1624,7 @@ const LowerCtx = struct {
                 1 => {
                     try self.emitOp(.op_over);
                     try self.stack.push(self.allocator, name);
+                    self.stack.inheritTopBirthFrom(2);
                 },
                 else => {
                     try self.emitPushInt(@intCast(d));
@@ -1351,6 +1632,7 @@ const LowerCtx = struct {
                     try self.emitOp(.op_pick);
                     _ = self.stack.pop();
                     try self.stack.push(self.allocator, name);
+                    self.stack.inheritTopBirthFrom(d + 1);
                 },
             }
         }
@@ -1647,8 +1929,7 @@ const LowerCtx = struct {
                 0 => {},
                 1 => {
                     try self.emitOp(.op_swap);
-                    const items = self.stack.slots.items;
-                    std.mem.swap(?[]const u8, &items[items.len - 1], &items[items.len - 2]);
+                    self.stack.swap();
                 },
                 2 => {
                     try self.emitOp(.op_rot);
@@ -2008,7 +2289,8 @@ const LowerCtx = struct {
         if (self.stack.findDepth(slot_name) != null) {
             const consume = self.isLastUse(param_name);
             try self.bringToTop(slot_name, consume);
-            try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+            _ = self.stack.pop();
+            try self.stack.push(self.allocator, bind_name);
             return;
         }
 
@@ -2090,21 +2372,31 @@ const LowerCtx = struct {
         // tests.
         if (args.len > method.params.len) return LowerError.MethodCallArityMismatch;
 
-        for (args, 0..) |arg, idx| {
-            if (idx >= method.params.len) break;
-            const param_name = method.params[idx].name;
+        // #284: every slot the helper creates from here on is stamped at or
+        // after this mark; see `inlineMethodCallTail`.
+        t.scope_mark = self.stack.scopeMark();
+
+        // Bind arguments to parameters in two phases: bring every argument
+        // up as an unnamed slot, then name the slots. Naming parameter i
+        // before argument i+1 was resolved let a later argument spelling an
+        // earlier parameter's name resolve to that parameter. Same ops.
+        const bound = @min(args.len, method.params.len);
+        for (args[0..bound]) |arg| {
             const consume = self.operandConsume(arg, args);
             try self.bringToTop(arg, consume);
             _ = self.stack.pop();
-
+            try self.stack.push(self.allocator, null);
+        }
+        for (method.params[0..bound], 0..) |param, idx| {
+            const param_name = param.name;
             if (self.stack.findDepth(param_name)) |depth| {
                 const shadowed_name = try std.fmt.allocPrint(self.allocator, "__shadowed_{d}_{s}", .{ self.current_idx, param_name });
                 try shadowed.append(self.allocator, .{ .param_name = param_name, .shadowed_name = shadowed_name });
-                try self.stack.renameAtDepth(self.allocator, depth, shadowed_name);
+                // Keeps the stamp: a parked caller slot is never retired.
+                try self.stack.relabelAtDepth(self.allocator, depth, shadowed_name);
             }
-
-            try self.stack.push(self.allocator, param_name);
-            self.trackDepth();
+            // `push(null)` above stamped the slot after the scope mark.
+            try self.stack.renameAtDepth(self.allocator, bound - 1 - idx, param_name);
         }
 
         // Match TS reference compiler: `inlineMethodCall` calls
@@ -2156,9 +2448,18 @@ const LowerCtx = struct {
         const bind_name = t.bind_name;
         const saved_force_copy_bindings = &t.saved.?.force_copy_bindings;
 
+        // #284: close the helper's scope. A helper value left on the stack
+        // (a parameter or local it never consumed) kept its helper-scope name
+        // and shadowed a same-named caller local. Rename such slots out of
+        // reach, except the return value on top and mutable properties the
+        // helper updated (read by name later).
+        const returns_on_top = method.body.len > 0 and self.stack.depth() > 0 and
+            optNameEql(self.stack.peekAtDepth(0), method.body[method.body.len - 1].name);
+        try self.stack.retireBornSince(self.allocator, t.scope_mark, returns_on_top, self.program.properties, &self.owned_push_data);
+
         for (shadowed.items) |entry| {
             if (self.stack.findDepth(entry.shadowed_name)) |depth| {
-                try self.stack.renameAtDepth(self.allocator, depth, entry.param_name);
+                try self.stack.relabelAtDepth(self.allocator, depth, entry.param_name);
             }
         }
 
@@ -2167,7 +2468,10 @@ const LowerCtx = struct {
             const last_binding_name = last_binding.name;
             if (self.stack.peekAtDepth(0)) |top_name| {
                 if (std.mem.eql(u8, top_name, last_binding_name)) {
-                    try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+                    // pop + push, as the reference tier does: a same-named
+                    // result keeps its stamp (#260 guard).
+                    _ = self.stack.pop();
+                    try self.stack.push(self.allocator, bind_name);
                     const should_force_copy =
                         self.isForceCopyBinding(last_binding_name) or
                         switch (last_binding.value) {
@@ -2224,7 +2528,10 @@ const LowerCtx = struct {
                     // use. No force-copy tracking — TS does not have it.
                     const consume = !self.copy_ref_aliases and self.hasLocalBinding(ref_name) and self.isLastUse(ref_name);
                     try self.bringToTop(ref_name, consume);
-                    try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+                    // pop + push, as the reference tier does: `x = @ref:x`
+                    // keeps the slot's stamp (#260 guard), a rename would not.
+                    _ = self.stack.pop();
+                    try self.stack.push(self.allocator, bind_name);
                     return;
                 }
 
@@ -2268,14 +2575,16 @@ const LowerCtx = struct {
         if (may_be_on_stack and self.updated_props.get(prop_name) != null) {
             if (self.stack.findDepth(prop_name)) |_| {
                 try self.bringToTop(prop_name, false);
-                try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+                _ = self.stack.pop();
+                try self.stack.push(self.allocator, bind_name);
                 return;
             }
         }
         // Property might be on stack from setup
         if (!may_be_on_stack) {} else if (self.stack.findDepth(prop_name)) |_| {
             try self.bringToTop(prop_name, false);
-            try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+            _ = self.stack.pop();
+            try self.stack.push(self.allocator, bind_name);
             return;
         }
         // Check if the property has an initial_value
@@ -2347,7 +2656,8 @@ const LowerCtx = struct {
     fn lowerPropertyWrite(self: *LowerCtx, bind_name: []const u8, pw: types.PropertyWrite) !void {
         const consume = self.isLastUse(pw.value_ref);
         try self.bringToTop(pw.value_ref, consume);
-        try self.stack.renameAtDepth(self.allocator, 0, pw.name);
+        _ = self.stack.pop();
+        try self.stack.push(self.allocator, pw.name);
         try self.updated_props.put(self.allocator, pw.name, {});
 
         // Remove stale entry via ROLL+DROP (unless inside branch)
@@ -4020,10 +4330,7 @@ const LowerCtx = struct {
         try self.stack.push(self.allocator, null); // rest
         // SWAP -> [..., rest, firstByte]
         try self.emitOp(.op_swap);
-        const vt_top = self.stack.pop();
-        const vt_next = self.stack.pop();
-        try self.stack.push(self.allocator, vt_top);
-        try self.stack.push(self.allocator, vt_next);
+        self.stack.swap();
         // Zero-pad firstByte before BIN2NUM so 0xfd/0xfe/0xff aren't read
         // as negative script numbers.
         try self.emitPushData(&.{0x00});
@@ -4039,6 +4346,7 @@ const LowerCtx = struct {
         // IF fb_num < 253: 1-byte varint, drop fb_num.
         try self.emitOp(.op_dup);
         try self.stack.push(self.allocator, self.stack.peekAtDepth(0));
+        self.stack.inheritTopBirthFrom(1);
         try self.emitPushInt(253);
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_lessthan);
@@ -4059,6 +4367,7 @@ const LowerCtx = struct {
         // ELSE: fb_num >= 253. Check 0xfe (5-byte varint) next.
         try self.emitOp(.op_dup);
         try self.stack.push(self.allocator, self.stack.peekAtDepth(0));
+        self.stack.inheritTopBirthFrom(1);
         try self.emitPushInt(254);
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_numequal);
@@ -4080,6 +4389,7 @@ const LowerCtx = struct {
         // ELSE: fb_num != 254. Check 0xff (9-byte varint) next.
         try self.emitOp(.op_dup);
         try self.stack.push(self.allocator, self.stack.peekAtDepth(0));
+        self.stack.inheritTopBirthFrom(1);
         try self.emitPushInt(255);
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_numequal);
@@ -4175,6 +4485,7 @@ const LowerCtx = struct {
         // 1. Work on a copy — the caller still needs the preimage.
         try self.emitOp(.op_dup);
         try self.stack.push(self.allocator, self.stack.peekAtDepth(0));
+        self.stack.inheritTopBirthFrom(1);
         self.trackDepth();
 
         // 2. Drop the fixed 104-byte BIP-143 header.
@@ -4252,12 +4563,7 @@ const LowerCtx = struct {
         try self.stack.removeAtDepth(self.allocator, 2);
         try self.stack.push(self.allocator, rotated);
         try self.emitOp(.op_swap);
-        {
-            const top = self.stack.pop();
-            const next = self.stack.pop();
-            try self.stack.push(self.allocator, top);
-            try self.stack.push(self.allocator, next);
-        }
+        self.stack.swap();
 
         // 8. Split scriptCode at n into the claimed code tail and the rest.
         try self.emitOp(.op_split);
@@ -4312,12 +4618,7 @@ const LowerCtx = struct {
         try self.emitPushData(&.{ 0x61, 0xab });
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_swap);
-        {
-            const top = self.stack.pop();
-            const next = self.stack.pop();
-            try self.stack.push(self.allocator, top);
-            try self.stack.push(self.allocator, next);
-        }
+        self.stack.swap();
         try self.emitOp(.op_cat);
         _ = self.stack.pop();
         _ = self.stack.pop();
@@ -4376,7 +4677,8 @@ const LowerCtx = struct {
         }
 
         // Preimage remains on top. Rename for field extractors.
-        try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+        _ = self.stack.pop();
+        try self.stack.push(self.allocator, bind_name);
         self.trackDepth();
     }
 
@@ -4606,10 +4908,7 @@ const LowerCtx = struct {
         _ = self.stack.pop();
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_swap);
-        const amount = self.stack.pop();
-        const script = self.stack.pop();
-        try self.stack.push(self.allocator, amount);
-        try self.stack.push(self.allocator, script);
+        self.stack.swap();
         try self.emitOp(.op_cat);
         _ = self.stack.pop();
         _ = self.stack.pop();
@@ -4676,7 +4975,8 @@ const LowerCtx = struct {
             first = false;
         }
 
-        try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+        _ = self.stack.pop();
+        try self.stack.push(self.allocator, bind_name);
         self.trackDepth();
     }
 
@@ -4859,19 +5159,13 @@ const LowerCtx = struct {
         try self.emitPushData(&.{0x4c});
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_swap);
-        const t1_top = self.stack.pop();
-        const t1_next = self.stack.pop();
-        try self.stack.push(self.allocator, t1_top);
-        try self.stack.push(self.allocator, t1_next);
+        self.stack.swap();
         _ = self.stack.pop();
         _ = self.stack.pop();
         try self.emitOp(.op_cat);
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_swap);
-        const t2_top = self.stack.pop();
-        const t2_next = self.stack.pop();
-        try self.stack.push(self.allocator, t2_top);
-        try self.stack.push(self.allocator, t2_next);
+        self.stack.swap();
         _ = self.stack.pop();
         _ = self.stack.pop();
         try self.emitOp(.op_cat);
@@ -4918,19 +5212,13 @@ const LowerCtx = struct {
         try self.emitPushData(&.{0x4d});
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_swap);
-        const t3_top = self.stack.pop();
-        const t3_next = self.stack.pop();
-        try self.stack.push(self.allocator, t3_top);
-        try self.stack.push(self.allocator, t3_next);
+        self.stack.swap();
         _ = self.stack.pop();
         _ = self.stack.pop();
         try self.emitOp(.op_cat);
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_swap);
-        const t4_top = self.stack.pop();
-        const t4_next = self.stack.pop();
-        try self.stack.push(self.allocator, t4_top);
-        try self.stack.push(self.allocator, t4_next);
+        self.stack.swap();
         _ = self.stack.pop();
         _ = self.stack.pop();
         try self.emitOp(.op_cat);
@@ -4964,19 +5252,13 @@ const LowerCtx = struct {
         try self.emitPushData(&.{0x4e});
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_swap);
-        const t5_top = self.stack.pop();
-        const t5_next = self.stack.pop();
-        try self.stack.push(self.allocator, t5_top);
-        try self.stack.push(self.allocator, t5_next);
+        self.stack.swap();
         _ = self.stack.pop();
         _ = self.stack.pop();
         try self.emitOp(.op_cat);
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_swap);
-        const t6_top = self.stack.pop();
-        const t6_next = self.stack.pop();
-        try self.stack.push(self.allocator, t6_top);
-        try self.stack.push(self.allocator, t6_next);
+        self.stack.swap();
         _ = self.stack.pop();
         _ = self.stack.pop();
         try self.emitOp(.op_cat);
@@ -5013,10 +5295,7 @@ const LowerCtx = struct {
         try self.stack.push(self.allocator, null); // rest
         // SWAP -> [..., rest, header]
         try self.emitOp(.op_swap);
-        const sw1_top = self.stack.pop();
-        const sw1_next = self.stack.pop();
-        try self.stack.push(self.allocator, sw1_top);
-        try self.stack.push(self.allocator, sw1_next);
+        self.stack.swap();
         // unsigned BIN2NUM -> [..., rest, hb]
         try self.emitUnsignedBin2Num();
         // DUP push 76 LESSTHAN -> [..., rest, hb, (hb<76)]
@@ -5113,10 +5392,7 @@ const LowerCtx = struct {
         try self.stack.push(self.allocator, null);
         // SWAP -> [..., rest2, len_bytes]
         try self.emitOp(.op_swap);
-        const sw2_top = self.stack.pop();
-        const sw2_next = self.stack.pop();
-        try self.stack.push(self.allocator, sw2_top);
-        try self.stack.push(self.allocator, sw2_next);
+        self.stack.swap();
         // unsigned BIN2NUM -> [..., rest2, len]
         try self.emitUnsignedBin2Num();
         // SPLIT -> [..., data, remaining]
@@ -5149,7 +5425,8 @@ const LowerCtx = struct {
         if (state_props.len == 1) {
             const prop = state_props[0];
             if (isNumericStateType(prop.type_info)) try self.emitOp(.op_bin2num);
-            try self.stack.renameAtDepth(self.allocator, 0, prop.name);
+            _ = self.stack.pop();
+            try self.stack.push(self.allocator, prop.name);
         } else {
             for (state_props, 0..) |prop, i| {
                 const sz = prop_sizes[i];
@@ -5163,22 +5440,17 @@ const LowerCtx = struct {
                     try self.stack.push(self.allocator, null);
 
                     try self.emitOp(.op_swap);
-                    const rest = self.stack.pop();
-                    const prop_bytes = self.stack.pop();
-                    try self.stack.push(self.allocator, rest);
-                    try self.stack.push(self.allocator, prop_bytes);
+                    self.stack.swap();
 
                     if (isNumericStateType(prop.type_info)) try self.emitOp(.op_bin2num);
 
                     try self.emitOp(.op_swap);
-                    const prop_value = self.stack.pop();
-                    const remainder = self.stack.pop();
-                    try self.stack.push(self.allocator, prop_value);
-                    try self.stack.push(self.allocator, remainder);
+                    self.stack.swap();
                     try self.stack.renameAtDepth(self.allocator, 1, prop.name);
                 } else {
                     if (isNumericStateType(prop.type_info)) try self.emitOp(.op_bin2num);
-                    try self.stack.renameAtDepth(self.allocator, 0, prop.name);
+                    _ = self.stack.pop();
+                    try self.stack.push(self.allocator, prop.name);
                 }
             }
         }
@@ -5197,7 +5469,8 @@ const LowerCtx = struct {
             } else if (isNumericStateType(prop.type_info)) {
                 try self.emitOp(.op_bin2num);
             }
-            try self.stack.renameAtDepth(self.allocator, 0, prop.name);
+            _ = self.stack.pop();
+            try self.stack.push(self.allocator, prop.name);
         } else {
             for (state_props, 0..) |prop, i| {
                 if (i < state_props.len - 1) {
@@ -5217,16 +5490,10 @@ const LowerCtx = struct {
                         try self.stack.push(self.allocator, null);
                         try self.stack.push(self.allocator, null);
                         try self.emitOp(.op_swap);
-                        const sw_top = self.stack.pop();
-                        const sw_next = self.stack.pop();
-                        try self.stack.push(self.allocator, sw_top);
-                        try self.stack.push(self.allocator, sw_next);
+                        self.stack.swap();
                         if (isNumericStateType(prop.type_info)) try self.emitOp(.op_bin2num);
                         try self.emitOp(.op_swap);
-                        const prop_val = self.stack.pop();
-                        const rest_val = self.stack.pop();
-                        try self.stack.push(self.allocator, prop_val);
-                        try self.stack.push(self.allocator, rest_val);
+                        self.stack.swap();
                         try self.stack.renameAtDepth(self.allocator, 1, prop.name);
                     }
                 } else {
@@ -5245,7 +5512,8 @@ const LowerCtx = struct {
                         try self.emitAssertStateConsumed(); // [..., field]
                         if (isNumericStateType(prop.type_info)) try self.emitOp(.op_bin2num);
                     }
-                    try self.stack.renameAtDepth(self.allocator, 0, prop.name);
+                    _ = self.stack.pop();
+                    try self.stack.push(self.allocator, prop.name);
                 }
             }
         }
@@ -5279,10 +5547,7 @@ const LowerCtx = struct {
         try self.stack.push(self.allocator, null);
 
         try self.emitOp(.op_swap);
-        const code_part_with_op_return = self.stack.pop();
-        const state_bytes = self.stack.pop();
-        try self.stack.push(self.allocator, code_part_with_op_return);
-        try self.stack.push(self.allocator, state_bytes);
+        self.stack.swap();
         try self.emitOp(.op_cat);
         _ = self.stack.pop();
         _ = self.stack.pop();
@@ -5293,10 +5558,7 @@ const LowerCtx = struct {
         try self.emitVarintEncoding();
 
         try self.emitOp(.op_swap);
-        const varint = self.stack.pop();
-        const script = self.stack.pop();
-        try self.stack.push(self.allocator, varint);
-        try self.stack.push(self.allocator, script);
+        self.stack.swap();
         try self.emitOp(.op_cat);
         _ = self.stack.pop();
         _ = self.stack.pop();
@@ -5385,7 +5647,8 @@ const LowerCtx = struct {
         try self.stack.push(self.allocator, null);
 
         try self.emitOp(.op_hash256);
-        try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+        _ = self.stack.pop();
+        try self.stack.push(self.allocator, bind_name);
         self.trackDepth();
     }
 
@@ -5584,7 +5847,8 @@ const LowerCtx = struct {
             else => return LowerError.InvalidBuiltin,
         }
 
-        try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+        _ = self.stack.pop();
+        try self.stack.push(self.allocator, bind_name);
         self.trackDepth();
     }
 
@@ -5819,10 +6083,7 @@ const LowerCtx = struct {
         try self.emitPushData(data);
         try self.stack.push(self.allocator, null);
         try self.emitOp(.op_swap);
-        const vp_top = self.stack.pop();
-        const vp_next = self.stack.pop();
-        try self.stack.push(self.allocator, vp_top);
-        try self.stack.push(self.allocator, vp_next);
+        self.stack.swap();
         _ = self.stack.pop();
         _ = self.stack.pop();
         try self.emitOp(.op_cat);
@@ -5945,7 +6206,6 @@ const LowerCtx = struct {
 
         try self.bringToTop(ie.condition, !cond_read_in_arms and self.isLastUse(ie.condition));
         _ = self.stack.pop();
-        t.base_stack = try self.stack.clone(self.allocator);
         t.pre_if_names = try self.stack.namedSlots(self.allocator);
 
         const protected_refs = &t.protected_refs;
@@ -6005,12 +6265,13 @@ const LowerCtx = struct {
         }
 
         const then_ctx = &t.then_ctx;
-        then_ctx.stack = try t.base_stack.clone(self.allocator);
+        then_ctx.stack = try self.stack.clone(self.allocator);
         then_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
         then_ctx.force_copy_bindings = try cloneVoidMap(self.allocator, self.force_copy_bindings);
         then_ctx.in_branch = true;
         then_ctx.copy_ref_aliases = self.copy_ref_aliases;
         then_ctx.script_level_code_separator = self.script_level_code_separator;
+        then_ctx.loop_nesting = self.loop_nesting;
         // N-007 / issue #130: the arm's cloned stack carries the parent's
         // reserved `__param_<name>` slot for a param that shadows a mutable
         // property, so the arm must resolve load_param through the same map.
@@ -6036,7 +6297,6 @@ const LowerCtx = struct {
         const terminal_assert = t.terminal_assert;
         const pre_if_names = &t.pre_if_names;
         const protected_refs = &t.protected_refs;
-        const base_stack = &t.base_stack;
         const then_ctx = &t.then_ctx;
         const else_ctx = &t.else_ctx;
         try then_ctx.drainBranchPrivateResidue(pre_if_names);
@@ -6059,12 +6319,14 @@ const LowerCtx = struct {
             try then_ctx.stack.push(self.allocator, null);
         }
 
-        else_ctx.stack = try base_stack.clone(self.allocator);
+        // The parent's map is unchanged since the then-arm was cloned from it.
+        else_ctx.stack = try self.stack.clone(self.allocator);
         else_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
         else_ctx.force_copy_bindings = try cloneVoidMap(self.allocator, self.force_copy_bindings);
         else_ctx.in_branch = true;
         else_ctx.copy_ref_aliases = self.copy_ref_aliases;
         else_ctx.script_level_code_separator = self.script_level_code_separator;
+        else_ctx.loop_nesting = self.loop_nesting;
         else_ctx.renamed_params = try self.renamed_params.clone(self.allocator); // N-007, see then_ctx
         else_ctx.max_depth = self.max_depth;
         else_ctx.outer_protected_refs = protected_refs;
@@ -6197,7 +6459,7 @@ const LowerCtx = struct {
         // that path took its neighbour's value.
         //
         // Roll each arm's inherited slots back into the parent's pre-`if`
-        // order: the same contract the #149 `sink_below` repair keeps for
+        // order: the same contract the post-ENDIF in-place restore keeps for
         // declared results, one layer earlier, so the parent's model of every
         // slot it does not adopt stays "the depth it recorded before the
         // branch" on every path. Emits nothing for an arm already in that
@@ -6301,7 +6563,14 @@ const LowerCtx = struct {
             const then_name = then_ctx.stack.peekAtDepth(result_depth);
             if (else_bindings.len == 0 and then_name != null and else_ctx.stack.findDepth(then_name.?) != null) {
                 const var_depth = else_ctx.stack.findDepth(then_name.?).?;
+                // Only a name live after the `if` must copy its newest value;
+                // liveness is trusted only outside loop bodies.
+                const live_after = if (self.last_uses.get(then_name.?)) |lu| lu > self.current_idx else false;
+                if (self.loop_nesting > 0 or live_after) {
+                    try else_ctx.checkSupersededRead(then_name.?, var_depth);
+                }
                 try duplicateBranchValueAtDepth(else_ctx, var_depth, then_name);
+                else_ctx.stack.inheritTopBirthFrom(var_depth + 1);
             } else {
                 // N-262: padding an EMPTY else arm is the legitimate #99
                 // fallback; padding a NON-EMPTY one writes a placeholder the
@@ -6511,22 +6780,31 @@ const LowerCtx = struct {
             //
             // Then each parent slot the block shadows (the pre-`if` binding of
             // a merged local, the stale value of a written property) is
-            // physically rolled out from under the results, exactly as the
-            // pre-existing N>=2 reconcile did -- which is why the four
-            // `__merge$` goldens keep their bytes.
+            // physically rolled out from under the results, and the parent's
+            // pre-`if` layout is restored with each result IN PLACE of the
+            // stale slot it replaces.
+            //
+            // Slot IDENTITIES are mirrored alongside the stack map, bottom to
+            // top: parent slot j keeps id j, result i gets id
+            // `pre_if_depth + i`. Names are not enough, because the parent can
+            // hold one name in several slots (a rebound local leaves its dead
+            // older binding behind).
+            const pre_if_depth = self.stack.depth();
+            var slot_ids: std.ArrayListUnmanaged(usize) = .empty;
+            defer slot_ids.deinit(self.allocator);
+            try slot_ids.ensureTotalCapacity(self.allocator, pre_if_depth + n_declared);
+            {
+                var j: usize = 0;
+                while (j < pre_if_depth + n_declared) : (j += 1) slot_ids.appendAssumeCapacity(j);
+            }
+            // Stale slots are always parent slots, so a per-parent-slot array
+            // indexed by id stands in for the reference tier's map.
+            const result_of_stale = try self.allocator.alloc(?usize, pre_if_depth);
+            defer self.allocator.free(result_of_stale);
+            @memset(result_of_stale, null);
             for (ie.results) |name| {
                 try self.stack.push(self.allocator, name);
             }
-            // How far below the result block the deepest stale slot sat.
-            // Adopting a result puts it ON TOP, but its pre-`if` binding lived
-            // at depth `d`, i.e. BENEATH the `d - n_declared` slots in between.
-            // Removing the stale copy does not reorder those in-between slots,
-            // so after the loop the adopted result has crossed them: the layout
-            // is rotated even though the NAME SET and the DEPTH are both
-            // unchanged. That is invisible to the reconcile's name-set check
-            // and to Layer C's depth check, and it is the whole of issue #149
-            // -- see `sink_below` below.
-            var sink_below: usize = 0;
             var ri2: usize = n_declared;
             while (ri2 > 0) {
                 ri2 -= 1;
@@ -6561,51 +6839,83 @@ const LowerCtx = struct {
                             try self.emitOp(.op_drop);
                             _ = self.stack.pop();
                             post_endif_drops += 1;
-                            if (d - n_declared > sink_below) sink_below = d - n_declared;
+                            result_of_stale[slot_ids.orderedRemove(slot_ids.items.len - 1 - d)] = pre_if_depth + ri2;
                             break;
                         }
                     }
                 }
             }
 
-            // Restore the inherited layout: sink the whole result block back
-            // under the `sink_below` slots it just crossed, so BOTH paths of
-            // the enclosing `if` leave the same slot order and every
-            // post-OP_ENDIF read resolves against the layout it was generated
-            // for. Rolling the deepest item of the `n_declared + sink_below`
-            // window to the top, `sink_below` times, lifts those slots back
-            // above the results while preserving their own relative order.
-            // Applied unconditionally, NOT gated on this `if`'s own else. The
-            // asymmetry that makes #149 unspendable belongs to the ENCLOSING
-            // `if` (whose fall-through path keeps the pre-`if` layout), and
-            // `lowerIf` has no view of its parent here. Gating on
-            // `else_bindings.len == 0` was measured and is WRONG: the #149
-            // inner `if` has a real else, so the gate disables the repair
-            // exactly where it is needed. Restoring the pre-`if` order
-            // unconditionally keeps the parent's own model -- names at the
-            // depths it recorded before the branch -- true on every path.
-            if (sink_below > 0) {
-                const window_size = n_declared + sink_below;
-                var sj: usize = 0;
-                while (sj < sink_below) : (sj += 1) {
-                    // N-231: TS emits `push(window_size - 1) +
-                    // roll(depth=window_size - 1)`, which its peephole folds to
-                    // OP_SWAP / OP_ROT at 1 / 2 (the roll used to carry depth
-                    // `window_size`, so it never folded).
-                    switch (window_size - 1) {
+            // Restore the inherited layout (#149, #260). Adopting a result puts
+            // it ON TOP, but its pre-`if` binding lived beneath other parent
+            // slots, so the layout is rotated even though the name set and the
+            // depth are unchanged -- invisible to the reconcile's name-set check
+            // and Layer C's depth check. Both paths of an ENCLOSING `if` must
+            // leave the same slot order, and `lowerIf` has no view of its parent
+            // here, so the pre-`if` order is restored unconditionally: the
+            // target is the parent's layout with each stale slot replaced by its
+            // result (a result whose name the parent did not hold stays on top,
+            // in declared order). Emits nothing when the results already sit
+            // there.
+            //
+            // This replaces the #149 `sink_below` repair, which rotated the
+            // result block as a unit under "the slots it crossed". It measured
+            // that crossing at each removal, so it counted stale slots removed a
+            // moment later: it could lift a slot the results never crossed, run
+            // its roll window off the stack, or lift a dead older binding of a
+            // result's own name above the result, which then SHADOWED it (#260).
+            {
+                var target_ids: std.ArrayListUnmanaged(usize) = .empty;
+                defer target_ids.deinit(self.allocator);
+                var j: usize = 0;
+                while (j < pre_if_depth) : (j += 1) {
+                    if (result_of_stale[j]) |r| {
+                        try target_ids.append(self.allocator, r);
+                    } else if (std.mem.indexOfScalar(usize, slot_ids.items, j) != null) {
+                        try target_ids.append(self.allocator, j);
+                    }
+                }
+                var ti: usize = 0;
+                while (ti < n_declared) : (ti += 1) {
+                    if (std.mem.indexOfScalar(usize, target_ids.items, pre_if_depth + ti) == null) {
+                        try target_ids.append(self.allocator, pre_if_depth + ti);
+                    }
+                }
+                var first_off: usize = 0;
+                while (first_off < target_ids.items.len and slot_ids.items[first_off] == target_ids.items[first_off]) first_off += 1;
+                var tj: usize = first_off;
+                while (tj < target_ids.items.len) : (tj += 1) {
+                    const pos = std.mem.indexOfScalar(usize, slot_ids.items, target_ids.items[tj]).?;
+                    const d = slot_ids.items.len - 1 - pos;
+                    if (d == 0) continue;
+                    // TS emits `push d + roll(depth=d)`, which its peephole
+                    // folds to OP_SWAP / OP_ROT at 1 / 2 (N-231).
+                    switch (d) {
                         1 => try self.emitOp(.op_swap),
                         2 => try self.emitOp(.op_rot),
                         else => {
-                            try self.emitPushInt(@intCast(window_size - 1));
+                            try self.emitPushInt(@intCast(d));
                             try self.stack.push(self.allocator, null);
                             try self.emitOp(.op_roll);
                             _ = self.stack.pop();
                         },
                     }
-                    const lifted = self.stack.peekAtDepth(window_size - 1);
-                    try self.stack.removeAtDepth(self.allocator, window_size - 1);
-                    try self.stack.push(self.allocator, lifted);
+                    const moved = self.stack.peekAtDepth(d);
+                    try self.stack.removeAtDepth(self.allocator, d);
+                    try self.stack.push(self.allocator, moved);
+                    const moved_id = slot_ids.orderedRemove(pos);
+                    slot_ids.appendAssumeCapacity(moved_id);
                 }
+            }
+
+            for (ie.results) |name| try self.stack.markBound(name);
+
+            // Fail closed: each result must be the shallowest slot carrying its
+            // name, or a later read of that local resolves to an older value.
+            for (ie.results, 0..) |name, i| {
+                const pos = std.mem.indexOfScalar(usize, slot_ids.items, pre_if_depth + i).?;
+                const want_depth = slot_ids.items.len - 1 - pos;
+                if (self.stack.findDepth(name) != want_depth) return LowerError.BranchLayoutMismatch;
             }
         } else if (then_depth > self_depth and n_results >= 2 and (else_bindings.len == 0 or else_matches_then_n_result_layout)) {
             // #99 Bug 1: a conditional write of N>=2 state fields leaves N result
@@ -6879,7 +7189,7 @@ const LowerCtx = struct {
         out: *std.StringHashMapUnmanaged(void),
     ) !void {
         var flat_buf: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
-        defer flat_buf.deinit(allocator);
+        defer deinitFlattened(allocator, &flat_buf);
         try flattenNestedLoopBodies(allocator, body, &flat_buf);
         const flat = flat_buf.items;
 
@@ -6949,6 +7259,15 @@ const LowerCtx = struct {
     /// rebinding, making a local that BOTH arms rebind look "read after its
     /// last rebinding" — which protected a K=1 alias that must stay consumable.
     ///
+    /// An `if` IS preceded by one synthetic read (review r3, #279 follow-up): the
+    /// locals an arm rebinds that the other arm does not also rebind at its top
+    /// level are READ by the `if` itself, because the untaken path keeps their
+    /// incoming value. Without it a read before the `if` (its condition, or an
+    /// earlier iteration's read) consumed that value and the `if` preserved a dead
+    /// older copy of the name. It sits BEFORE the arms, so it can never make a
+    /// name look "read after its last rebinding" — the shape the previous
+    /// paragraph rules out.
+    ///
     /// A body with no nested loop and no `if` is appended entry-for-entry
     /// unchanged, which is what makes this byte-neutral for every flat loop.
     fn flattenNestedLoopBodies(
@@ -6960,12 +7279,103 @@ const LowerCtx = struct {
             switch (binding.value) {
                 .loop => |lp| try flattenNestedLoopBodies(allocator, lp.body, out),
                 .@"if" => |ie| {
+                    const implicit = try ifImplicitReads(allocator, ie);
+                    if (implicit.len > 0) {
+                        errdefer allocator.free(implicit);
+                        try out.append(allocator, .{
+                            .name = implicit_read_binding,
+                            .value = .{ .call = .{ .func = implicit_read_binding, .args = implicit } },
+                        });
+                    } else {
+                        allocator.free(implicit);
+                    }
                     try flattenNestedLoopBodies(allocator, ie.then, out);
                     try flattenNestedLoopBodies(allocator, ie.@"else", out);
                 },
                 else => try out.append(allocator, binding),
             }
         }
+    }
+
+    /// Free a `flattenNestedLoopBodies` result: the synthetic
+    /// `@implicit-if-read` bindings own their `args` slice; every other entry
+    /// is borrowed from the ANF body.
+    fn deinitFlattened(allocator: Allocator, flat: *std.ArrayListUnmanaged(types.ANFBinding)) void {
+        for (flat.items) |binding| {
+            if (!std.mem.eql(u8, binding.name, implicit_read_binding)) continue;
+            switch (binding.value) {
+                .call => |c| if (std.mem.eql(u8, c.func, implicit_read_binding)) allocator.free(c.args),
+                else => {},
+            }
+        }
+        flat.deinit(allocator);
+    }
+
+    /// Name of the synthetic liveness-only read `flattenNestedLoopBodies`
+    /// inserts. `@` is no identifier character in any source surface.
+    const implicit_read_binding = "@implicit-if-read";
+
+    /// The user-visible locals an `if` implicitly READS: those an arm rebinds
+    /// (nested arms and loops included) that the other arm does not also
+    /// rebind at its top level, plus every declared result (each arm's
+    /// normalisation block reads it first). The branch-private minted names
+    /// (`isBranchPrivateName`) never carry a value in, so they are excluded.
+    /// Sorted (byte order), so the result does not depend on traversal order.
+    /// Mirrors the TS `ifImplicitReads` (review r3, #279 follow-up). The
+    /// returned slice is owned by the caller; its names are borrowed from the
+    /// ANF body.
+    fn ifImplicitReads(allocator: Allocator, ie: *const types.ANFIf) ![]const []const u8 {
+        var deep: std.StringHashMapUnmanaged(void) = .empty;
+        defer deep.deinit(allocator);
+        try collectDeepBindingNames(allocator, ie.then, &deep);
+        try collectDeepBindingNames(allocator, ie.@"else", &deep);
+
+        var out: std.ArrayListUnmanaged([]const u8) = .empty;
+        errdefer out.deinit(allocator);
+        var it = deep.keyIterator();
+        while (it.next()) |k| {
+            const name = k.*;
+            if (isBranchPrivateName(name)) continue;
+            if (boundAtTopLevel(ie.then, name) and boundAtTopLevel(ie.@"else", name)) continue;
+            try out.append(allocator, name);
+        }
+        for (ie.results) |name| {
+            if (isBranchPrivateName(name)) continue;
+            if (sliceHasName(out.items, name)) continue;
+            try out.append(allocator, name);
+        }
+        std.mem.sort([]const u8, out.items, {}, struct {
+            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.order(u8, a, b) == .lt;
+            }
+        }.lessThan);
+        return try out.toOwnedSlice(allocator);
+    }
+
+    /// `/^t\d+$/`: an ANF temp name.
+    fn isAnfTempName(name: []const u8) bool {
+        if (name.len < 2 or name[0] != 't') return false;
+        for (name[1..]) |c| if (!std.ascii.isDigit(c)) return false;
+        return true;
+    }
+
+    /// `^(t[0-9]+|__merge\$[0-9]+|__idx_[0-9]+|__val_[0-9]+)$`: the names ANF
+    /// lowering and FixedArray expansion mint fresh inside a branch.
+    fn isBranchPrivateName(name: []const u8) bool {
+        if (isAnfTempName(name)) return true;
+        for ([_][]const u8{ "__merge$", "__idx_", "__val_" }) |prefix| {
+            if (!std.mem.startsWith(u8, name, prefix)) continue;
+            const rest = name[prefix.len..];
+            if (rest.len == 0) return false;
+            for (rest) |c| if (!std.ascii.isDigit(c)) return false;
+            return true;
+        }
+        return false;
+    }
+
+    fn boundAtTopLevel(arm: []const types.ANFBinding, name: []const u8) bool {
+        for (arm) |b| if (std.mem.eql(u8, b.name, name)) return true;
+        return false;
     }
 
     /// `lowerForLoop` up to its first iteration (N-264): returns the task
@@ -7041,6 +7451,34 @@ const LowerCtx = struct {
             }
         }
 
+        // #279: the names whose FINAL value in an iteration is read again
+        // later in that iteration — some read follows the name's last binding,
+        // in the flattened order `collectLoopCarriedRebinds` uses (nested arms
+        // and loop bodies spliced in place). Kept to the names the body binds
+        // (deeply), minus the iteration variable.
+        {
+            var flat_buf: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
+            defer deinitFlattened(self.allocator, &flat_buf);
+            try flattenNestedLoopBodies(self.allocator, fl.body_bindings, &flat_buf);
+            const flat = flat_buf.items;
+            var last_bind: std.StringHashMapUnmanaged(usize) = .empty;
+            defer last_bind.deinit(self.allocator);
+            for (flat, 0..) |binding, k| try last_bind.put(self.allocator, binding.name, k);
+            for (flat, 0..) |binding, k| {
+                var refs: std.StringHashMapUnmanaged(void) = .empty;
+                defer refs.deinit(self.allocator);
+                try collectValueRefs(self.allocator, binding.value, &refs);
+                var refs_it = refs.keyIterator();
+                while (refs_it.next()) |r| {
+                    const ref = r.*;
+                    const last = last_bind.get(ref) orelse continue;
+                    if (k <= last) continue;
+                    if (std.mem.eql(u8, ref, fl.var_name) or !deep_body_names.contains(ref)) continue;
+                    try t.read_after_last_bind.put(self.allocator, ref, {});
+                }
+            }
+        }
+
         // F-081: an outer array_literal binding is metadata only — its
         // ELEMENTS are the stack slots. Protecting the array name protects
         // nothing, so the first iteration consumed the elements and the
@@ -7081,6 +7519,8 @@ const LowerCtx = struct {
         // explicit params to lowerLoop).
         t.loop_binding_index = self.current_idx;
 
+        self.loop_nesting += 1;
+        t.nested = true;
         return .{ .loop = t };
     }
 
@@ -7150,10 +7590,7 @@ const LowerCtx = struct {
         try self.stack.push(self.allocator, null);
         try self.emitVarintEncoding();
         try self.emitOp(.op_swap);
-        const script_len = self.stack.pop();
-        const script = self.stack.pop();
-        try self.stack.push(self.allocator, script_len);
-        try self.stack.push(self.allocator, script);
+        self.stack.swap();
         try self.emitOp(.op_cat);
         _ = self.stack.pop();
         _ = self.stack.pop();
@@ -7166,10 +7603,7 @@ const LowerCtx = struct {
         try self.emitOp(.op_num2bin);
         _ = self.stack.pop();
         try self.emitOp(.op_swap);
-        const satoshis = self.stack.pop();
-        const script_with_len = self.stack.pop();
-        try self.stack.push(self.allocator, satoshis);
-        try self.stack.push(self.allocator, script_with_len);
+        self.stack.swap();
         try self.emitOp(.op_cat);
         _ = self.stack.pop();
         _ = self.stack.pop();
@@ -7183,10 +7617,7 @@ const LowerCtx = struct {
         try self.stack.push(self.allocator, null);
         try self.emitVarintEncoding();
         try self.emitOp(.op_swap);
-        const script_len = self.stack.pop();
-        const script = self.stack.pop();
-        try self.stack.push(self.allocator, script_len);
-        try self.stack.push(self.allocator, script);
+        self.stack.swap();
         try self.emitOp(.op_cat);
         _ = self.stack.pop();
         _ = self.stack.pop();
@@ -7199,10 +7630,7 @@ const LowerCtx = struct {
         try self.emitOp(.op_num2bin);
         _ = self.stack.pop();
         try self.emitOp(.op_swap);
-        const satoshis = self.stack.pop();
-        const script_with_len = self.stack.pop();
-        try self.stack.push(self.allocator, satoshis);
-        try self.stack.push(self.allocator, script_with_len);
+        self.stack.swap();
         try self.emitOp(.op_cat);
         _ = self.stack.pop();
         _ = self.stack.pop();
@@ -8044,6 +8472,87 @@ fn findPrivateMethod(methods: []const types.ANFMethod, name: []const u8) ?types.
 // ============================================================================
 // Tests
 // ============================================================================
+
+fn expectSameLatest(want: *const std.StringHashMapUnmanaged(u64), got: *const std.StringHashMapUnmanaged(u64)) !void {
+    try std.testing.expectEqual(want.count(), got.count());
+    var it = want.iterator();
+    while (it.next()) |e| try std.testing.expectEqual(@as(?u64, e.value_ptr.*), got.get(e.key_ptr.*));
+}
+
+test "#284 latest undo log restores the scope-entry record across arm clones and nested scopes" {
+    const allocator = std.testing.allocator;
+    var map = StackMap{};
+    defer map.deinit(allocator);
+    try map.push(allocator, "a");
+    try map.markBound("a");
+    try map.push(allocator, "b");
+    try map.markBound("b");
+    var want = try map.latest.clone(guard_allocator);
+    defer want.deinit(guard_allocator);
+
+    var log: StackMap.LatestLog = .empty;
+    const outer = map.saveLatest(&log);
+    try std.testing.expectEqual(@as(?*StackMap.LatestLog, null), outer);
+    {
+        // Two arm clones diverge from the parent and both write the shared log.
+        var arm1 = try map.clone(allocator);
+        defer arm1.deinit(allocator);
+        try arm1.push(allocator, "a");
+        try arm1.markBound("a");
+        try arm1.push(allocator, "c");
+        try arm1.markBound("c");
+        var arm2 = try map.clone(allocator);
+        defer arm2.deinit(allocator);
+        // A nested scope inside an arm undoes its own writes and hands back the outer log.
+        var log2: StackMap.LatestLog = .empty;
+        const outer2 = arm2.saveLatest(&log2);
+        try std.testing.expectEqual(@as(?*StackMap.LatestLog, &log), outer2);
+        try arm2.push(allocator, "b");
+        try arm2.markBound("b");
+        try arm2.restoreLatest(&log2, outer2);
+        try std.testing.expectEqual(@as(?*StackMap.LatestLog, &log), arm2.latest_log);
+        try arm2.push(allocator, "a");
+        try arm2.markBound("a");
+    }
+    try map.push(allocator, "b");
+    try map.markBound("b");
+    try map.push(allocator, "d");
+    try map.markBound("d");
+    try map.restoreLatest(&log, outer);
+    try std.testing.expectEqual(@as(?*StackMap.LatestLog, null), map.latest_log);
+    try expectSameLatest(&want, &map.latest);
+}
+
+test "#284 re-marking an unchanged binding does not grow the undo log" {
+    const allocator = std.testing.allocator;
+    var map = StackMap{};
+    defer map.deinit(allocator);
+    try map.push(allocator, "a");
+    var log: StackMap.LatestLog = .empty;
+    const outer = map.saveLatest(&log);
+    try map.markBound("a");
+    try map.markBound("a");
+    try map.markBound("a");
+    try std.testing.expectEqual(@as(usize, 1), log.items.len);
+    try map.restoreLatest(&log, outer);
+    try std.testing.expectEqual(@as(?u64, null), map.latest.get("a"));
+}
+
+test "#260 dup copies the top stamp and keeps a pending move" {
+    const allocator = std.testing.allocator;
+    var map = StackMap{};
+    defer map.deinit(allocator);
+    try map.push(allocator, "a");
+    try map.push(allocator, "b");
+    const b_birth = map.births.items[1];
+    _ = map.pop();
+    try map.dup(allocator);
+    try std.testing.expectEqual(map.births.items[0], map.births.items[1]);
+    try std.testing.expectEqual(@as(?usize, 0), map.findDepth("a"));
+    // The pending move of `b` survives the dup, so re-pushing `b` keeps its stamp.
+    try map.push(allocator, "b");
+    try std.testing.expectEqual(b_birth, map.births.items[2]);
+}
 
 test "stack map basics" {
     const allocator = std.testing.allocator;

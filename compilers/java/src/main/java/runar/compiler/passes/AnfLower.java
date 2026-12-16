@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1550,7 +1551,8 @@ public final class AnfLower {
 
             if (branchHasOutputs) {
                 String reason = branchOutputRejectionReason(
-                    thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals, readsAfter);
+                    thenCtx, elseCtx, thenOutputBytes, elseOutputBytes,
+                    collectBranchMergedLocals(thenCtx, elseCtx, false), readsAfter);
                 if (reason != null) {
                     throw new IllegalStateException(
                         "Cannot compile conditional that both declares outputs and "
@@ -1710,8 +1712,18 @@ public final class AnfLower {
          * correctly excluded (it is not live after the if).
          */
         private List<String> collectBranchMergedLocals(LowerCtx thenCtx, LowerCtx elseCtx) {
-            List<String> merged = new ArrayList<>(lastRebindOrder(thenCtx));
-            for (String name : lastRebindOrder(elseCtx)) {
+            return collectBranchMergedLocals(thenCtx, elseCtx, true);
+        }
+
+        /**
+         * {@code includeNested} false skips the nested {@code if}/loop
+         * collection (the arms' DIRECT rebinds only) — the count the output-arm
+         * check uses.
+         */
+        private List<String> collectBranchMergedLocals(
+                LowerCtx thenCtx, LowerCtx elseCtx, boolean includeNested) {
+            List<String> merged = new ArrayList<>(lastRebindOrder(thenCtx, includeNested));
+            for (String name : lastRebindOrder(elseCtx, includeNested)) {
                 if (!merged.contains(name)) {
                     merged.add(name);
                 }
@@ -1719,15 +1731,55 @@ public final class AnfLower {
             return merged;
         }
 
-        private List<String> lastRebindOrder(LowerCtx branch) {
-            LinkedHashMap<String, Integer> lastIndex = new LinkedHashMap<>();
-            for (int i = 0; i < branch.bindings.size(); i++) {
-                String name = branch.bindings.get(i).name();
-                // N-360: a reassigned parameter merges like a local (by its slot name).
-                if (isLocal(name) || isParamSlot(name)) {
-                    lastIndex.put(name, i);
+        /** N-360: a reassigned parameter merges like a local (by its slot name). */
+        private boolean isOuterLocal(String name) {
+            return isLocal(name) || isParamSlot(name);
+        }
+
+        /**
+         * #280/#281: a local rebound only INSIDE a nested {@code if} arm or
+         * loop body is rebound by the enclosing arm just the same, so it is
+         * merged too. Collects those names depth-first, first-found order.
+         */
+        private void nestedRebinds(List<AnfBinding> bindings, LinkedHashSet<String> out) {
+            for (AnfBinding b : bindings) {
+                if (isOuterLocal(b.name())) out.add(b.name());
+                if (b.value() instanceof If iv) {
+                    nestedRebinds(iv.thenBranch(), out);
+                    nestedRebinds(iv.elseBranch(), out);
+                } else if (b.value() instanceof Loop lv) {
+                    nestedRebinds(lv.body(), out);
                 }
             }
+        }
+
+        private List<String> lastRebindOrder(LowerCtx branch, boolean includeNested) {
+            LinkedHashMap<String, Integer> lastIndex = new LinkedHashMap<>();
+            for (int i = 0; i < branch.bindings.size(); i++) {
+                AnfBinding b = branch.bindings.get(i);
+                String name = b.name();
+                if (isOuterLocal(name)) {
+                    // LinkedHashMap: re-putting a key keeps its insertion position.
+                    lastIndex.put(name, i);
+                }
+                if (includeNested && (b.value() instanceof If || b.value() instanceof Loop)) {
+                    LinkedHashSet<String> inner = new LinkedHashSet<>();
+                    if (b.value() instanceof If iv) {
+                        nestedRebinds(iv.thenBranch(), inner);
+                        nestedRebinds(iv.elseBranch(), inner);
+                    } else {
+                        nestedRebinds(((Loop) b.value()).body(), inner);
+                    }
+                    // Re-insert so names tied at position `i` keep the
+                    // depth-first order `inner` found them in (then-arm before
+                    // else-arm), not the order they were first seen earlier.
+                    for (String n : inner) {
+                        lastIndex.remove(n);
+                        lastIndex.put(n, i);
+                    }
+                }
+            }
+            // Stream.sorted is stable for ordered streams: ties keep insertion order.
             return lastIndex.entrySet().stream()
                 .sorted(java.util.Map.Entry.comparingByValue())
                 .map(java.util.Map.Entry::getKey)
@@ -1844,14 +1896,18 @@ public final class AnfLower {
             LowerCtx elseCtx,
             String thenOutputBytes,
             String elseOutputBytes,
-            List<String> mergedLocals,
+            List<String> directMergedLocals,
             Set<String> readsAfter) {
             // 1. Two or more merged locals: normalising them would need a
             //    multi-result `if` node, and the arms' single value is already
-            //    the output concat.
-            if (mergedLocals.size() >= 2) {
-                return "merges " + mergedLocals.size() + " local variables ("
-                    + String.join(", ", mergedLocals) + ")";
+            //    the output concat. Counts the arms' DIRECT rebinds only (#280
+            //    follow-up), exactly as before nested rebinds were merged: an
+            //    output arm's `if` declares no results, so the nested-rebind
+            //    merge never reaches this path, and main compiles and spends
+            //    such arms correctly (review r3).
+            if (directMergedLocals.size() >= 2) {
+                return "merges " + directMergedLocals.size() + " local variables ("
+                    + String.join(", ", directMergedLocals) + ")";
             }
 
             String[] labels = {"then", "else"};
@@ -1880,9 +1936,12 @@ public final class AnfLower {
 
             // 4. INV-B: a rebound local that survives the `if` is protected from
             //    being rolled away, so the arm ends one slot deeper than
-            //    lowerIf accounts for.
+            //    lowerIf accounts for. Direct rebinds only, as on main and as
+            //    clause 1 (review r3): a local rebound only inside a nested `if`
+            //    or loop of an output arm compiles and spends correctly there,
+            //    live after the `if` or not.
             List<String> liveMerged = new ArrayList<>();
-            for (String name : mergedLocals) {
+            for (String name : directMergedLocals) {
                 if (readsAfter.contains(sourceLocalName(name))) {
                     liveMerged.add(name);
                 }

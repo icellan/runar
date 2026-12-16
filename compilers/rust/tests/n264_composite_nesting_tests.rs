@@ -64,7 +64,8 @@ fn d32_x_120_compiles_byte_identical_to_go() {
     assert_eq!(
         digest_on_2mib_thread(32),
         // N-216 (2026-10-21): re-pinned to the post-fix Go output (D=32: 30586 -> 30525 B, D=127: 121406 -> 121155 B); the opcode diff vs the 5b75534ec pin is only the branch-reconcile `<k> OP_ROLL` -> OP_SWAP / OP_ROT folds.
-        "84c53e49c0d144c35d8db922859dd52fd71590d0c2e6ebea5b82501593301ec8"
+        // #284 (2026-12-14): re-pinned (D=32: 30525 -> 30463 B, D=127: 121155 -> 120903 B). Each helper reuses the caller's names x and r and leaves its dead first `r` behind; that slot is now retired and dropped inside the arm instead of merged into the parent. Go emits the new bytes, as do all seven tiers; the old bytes were right for this chain only because every slot holds the same value (a value-distinct variant was unspendable).
+        "0821d70d5a7e14b513853415f64676d13eb5f264571948d4012bf64b6e08c7c7"
     );
 }
 
@@ -72,6 +73,6 @@ fn d32_x_120_compiles_byte_identical_to_go() {
 fn d127_x_120_compiles_byte_identical_to_go() {
     assert_eq!(
         digest_on_2mib_thread(127),
-        "ccec07fd320da3dfe9c4013365bc1d9afbd83efbf6256ee009df920d129fab13"
+        "26a2df950b42b9e493e3ba36897f075b1ff57830916f8018340b4c41fe39cbee"
     );
 }

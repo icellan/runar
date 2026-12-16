@@ -228,8 +228,56 @@
           "name": "t49",
           "value": {
             "cond": "t20",
-            "else": [],
+            "else": [
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:foundMnee"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:foundExtra"
+                }
+              },
+              {
+                "name": "__merge$2",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:p"
+                }
+              },
+              {
+                "name": "foundMnee",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "foundExtra",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              },
+              {
+                "name": "p",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$2"
+                }
+              }
+            ],
             "kind": "if",
+            "results": [
+              "foundMnee",
+              "foundExtra",
+              "p"
+            ],
             "then": [
               {
                 "name": "t21",
@@ -511,6 +559,48 @@
                   "kind": "load_const",
                   "value": "@ref:t48"
                 }
+              },
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:foundMnee"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:foundExtra"
+                }
+              },
+              {
+                "name": "__merge$2",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:p"
+                }
+              },
+              {
+                "name": "foundMnee",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "foundExtra",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              },
+              {
+                "name": "p",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$2"
+                }
               }
             ]
           }
@@ -535,8 +625,56 @@
           "name": "t80",
           "value": {
             "cond": "t51",
-            "else": [],
+            "else": [
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:foundMnee"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:foundExtra"
+                }
+              },
+              {
+                "name": "__merge$2",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:p"
+                }
+              },
+              {
+                "name": "foundMnee",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "foundExtra",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              },
+              {
+                "name": "p",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$2"
+                }
+              }
+            ],
             "kind": "if",
+            "results": [
+              "foundMnee",
+              "foundExtra",
+              "p"
+            ],
             "then": [
               {
                 "name": "t52",
@@ -817,6 +955,48 @@
                 "value": {
                   "kind": "load_const",
                   "value": "@ref:t79"
+                }
+              },
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:foundMnee"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:foundExtra"
+                }
+              },
+              {
+                "name": "__merge$2",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:p"
+                }
+              },
+              {
+                "name": "foundMnee",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "foundExtra",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              },
+              {
+                "name": "p",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$2"
                 }
               }
             ]

@@ -1885,7 +1885,7 @@ fn lower_if_statement(
     //
     // Fix: give both arms the SAME result set in the SAME order by appending
     // an explicit rebind of every merged local to each arm.
-    let merged_locals = collect_branch_merged_locals(&then_ctx, &else_ctx, ctx);
+    let merged_locals = collect_branch_merged_locals(&then_ctx, &else_ctx, ctx, true);
 
     if branch_has_outputs {
         if let Some(reason) = branch_output_rejection_reason(
@@ -1893,7 +1893,7 @@ fn lower_if_statement(
             &else_ctx,
             &then_output_bytes,
             &else_output_bytes,
-            &merged_locals,
+            &collect_branch_merged_locals(&then_ctx, &else_ctx, ctx, false),
             reads_after,
         ) {
             panic!(
@@ -2056,23 +2056,79 @@ fn lower_if_statement(
 /// the local-name set by value, so a local declared inside a branch never
 /// reaches the parent's set and is correctly excluded (it is not live after
 /// the if).
+///
+/// `include_nested = false` skips the nested `if`/loop collection entirely
+/// (the pre-#280 direct-rebinds-only list), which
+/// `branch_output_rejection_reason`'s clause 1 counts.
 fn collect_branch_merged_locals(
     then_ctx: &LoweringContext,
     else_ctx: &LoweringContext,
     ctx: &LoweringContext,
+    include_nested: bool,
 ) -> Vec<String> {
-    let last_rebind_order = |branch: &LoweringContext| -> Vec<String> {
-        let mut order: Vec<(String, usize)> = Vec::new();
-        for (i, b) in branch.bindings.iter().enumerate() {
-            // N-360: a reassigned parameter merges like a local (by its slot name).
-            if !ctx.is_local(&b.name) && !ctx.is_param_slot(&b.name) {
-                continue;
+    // N-360: a reassigned parameter merges like a local (by its slot name).
+    let is_outer_local = |name: &str| -> bool { ctx.is_local(name) || ctx.is_param_slot(name) };
+    // #280/#281: a local rebound only INSIDE a nested `if` arm or loop body is
+    // rebound by this arm just the same, so it is merged too — positioned at the
+    // top-level arm binding that contains the rebind. Scanning only the arm's
+    // direct bindings left the outer `if` without that result, and its
+    // reconcile then kept a dead copy of the local. Same recursion as
+    // `collect_updated_props` uses for properties. `out` keeps first-found
+    // (depth-first, then-arm before else-arm) order without duplicates.
+    fn nested_rebinds(
+        bindings: &[ANFBinding],
+        is_outer_local: &dyn Fn(&str) -> bool,
+        out: &mut Vec<String>,
+    ) {
+        for b in bindings {
+            if is_outer_local(&b.name) && !out.contains(&b.name) {
+                out.push(b.name.clone());
             }
-            match order.iter_mut().find(|(n, _)| *n == b.name) {
-                Some(entry) => entry.1 = i,
-                None => order.push((b.name.clone(), i)),
+            match &b.value {
+                ANFValue::If {
+                    then, else_branch, ..
+                } => {
+                    nested_rebinds(then, is_outer_local, out);
+                    nested_rebinds(else_branch, is_outer_local, out);
+                }
+                ANFValue::Loop { body, .. } => nested_rebinds(body, is_outer_local, out),
+                _ => {}
             }
         }
+    }
+    let last_rebind_order = |branch: &LoweringContext| -> Vec<String> {
+        // Insertion-ordered (name, position) pairs, mirroring the TS Map:
+        // updating a name keeps its insertion slot.
+        let mut order: Vec<(String, usize)> = Vec::new();
+        for (i, b) in branch.bindings.iter().enumerate() {
+            if is_outer_local(&b.name) {
+                match order.iter_mut().find(|(n, _)| *n == b.name) {
+                    Some(entry) => entry.1 = i,
+                    None => order.push((b.name.clone(), i)),
+                }
+            }
+            let mut inner: Vec<String> = Vec::new();
+            match &b.value {
+                ANFValue::If {
+                    then, else_branch, ..
+                } if include_nested => {
+                    nested_rebinds(then, &is_outer_local, &mut inner);
+                    nested_rebinds(else_branch, &is_outer_local, &mut inner);
+                }
+                ANFValue::Loop { body, .. } if include_nested => {
+                    nested_rebinds(body, &is_outer_local, &mut inner)
+                }
+                _ => {}
+            }
+            // Re-insert so names tied at position `i` keep the depth-first order
+            // `inner` found them in (then-arm before else-arm), not the order
+            // they were first seen at an earlier position.
+            for name in inner {
+                order.retain(|(n, _)| *n != name);
+                order.push((name, i));
+            }
+        }
+        // Stable sort: ties keep insertion order.
         order.sort_by_key(|(_, i)| *i);
         order.into_iter().map(|(n, _)| n).collect()
     };
@@ -2200,16 +2256,20 @@ fn branch_output_rejection_reason(
     else_ctx: &LoweringContext,
     then_output_bytes: &str,
     else_output_bytes: &str,
-    merged_locals: &[String],
+    direct_merged_locals: &[String],
     reads_after: &HashSet<String>,
 ) -> Option<String> {
     // 1. Two or more merged locals: normalising them would need a multi-result
     //    `if` node, and the arms' single value is already the output concat.
-    if merged_locals.len() >= 2 {
+    //    Counts the arms' DIRECT rebinds only (#280 follow-up), exactly as
+    //    before nested rebinds were merged: an output arm's `if` declares no
+    //    results, so the nested-rebind merge never reaches this path, and main
+    //    compiles and spends such arms correctly (review r3).
+    if direct_merged_locals.len() >= 2 {
         return Some(format!(
             "merges {} local variables ({})",
-            merged_locals.len(),
-            merged_locals.join(", ")
+            direct_merged_locals.len(),
+            direct_merged_locals.join(", ")
         ));
     }
 
@@ -2245,7 +2305,10 @@ fn branch_output_rejection_reason(
 
     // 4. INV-B: a rebound local that survives the `if` is protected from being
     //    rolled away, so the arm ends one slot deeper than lowerIf accounts for.
-    let live_merged: Vec<String> = merged_locals
+    //    Direct rebinds only, as on main and as clause 1 (review r3): a local
+    //    rebound only inside a nested `if` or loop of an output arm compiles
+    //    and spends correctly there, live after the `if` or not.
+    let live_merged: Vec<String> = direct_merged_locals
         .iter()
         .filter(|name| reads_after.contains(source_local_name(name)))
         .cloned()

@@ -90,7 +90,8 @@ test "N-280: D=8 x 120 compiles to Go's bytes within a bounded peak RSS" {
     std.crypto.hash.sha2.Sha256.hash(std.mem.trimEnd(u8, hex, "\r\n"), &digest, .{});
     const got = std.fmt.bytesToHex(digest, .lower);
     // N-216 (2026-10-21): re-pinned; the branch-reconcile rolls now fold (`<k> OP_ROLL` -> OP_SWAP / OP_ROT), opcode diff vs the old pin is folds only (Go agrees).
-    try std.testing.expectEqualStrings("774fd304ca86e62cc9d0ebb59694c5ea8c8245f536c9ac039d3f2d52268526ac", &got);
+    // #284 (2026-12-14): re-pinned (D=8, now 7615 B). Each helper reuses the caller's names x and r and leaves its dead first `r` behind; that slot is now retired and dropped inside the arm instead of merged. All seven tiers emit the new bytes.
+    try std.testing.expectEqualStrings("0a54c18e82659c0703c9d40d1d8cf56d3324dab5c5eb086cc5569224d11e049d", &got);
 
     if (rss > rss_bound) {
         std.debug.print("N-280: D=8 x 120 peaked at {d} bytes RSS (bound {d})\n", .{ rss, rss_bound });

@@ -1482,7 +1482,8 @@ function lowerIfStatement(
 
   if (branchHasOutputs) {
     const reason = branchOutputRejectionReason(
-      thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals, readsAfter,
+      thenCtx, elseCtx, thenOutputBytes, elseOutputBytes,
+      collectBranchMergedLocals(thenCtx, elseCtx, ctx, false), readsAfter,
     );
     if (reason !== null) {
       throw new Error(
@@ -1730,12 +1731,42 @@ function collectBranchMergedLocals(
   thenCtx: LoweringContext,
   elseCtx: LoweringContext,
   ctx: LoweringContext,
+  includeNested = true,
 ): string[] {
+  // N-360: a reassigned parameter merges like a local (by its slot name).
+  const isOuterLocal = (name: string): boolean => ctx.isLocal(name) || ctx.isParamSlot(name);
+  // #280/#281: a local rebound only INSIDE a nested `if` arm or loop body is
+  // rebound by this arm just the same, so it is merged too — positioned at the
+  // top-level arm binding that contains the rebind. Scanning only the arm's
+  // direct bindings left the outer `if` without that result, and its
+  // reconcile then kept a dead copy of the local. Same recursion as
+  // `collectUpdatedProps` uses for properties.
+  const nestedRebinds = (bindings: ANFBinding[], out: Set<string>): void => {
+    for (const b of bindings) {
+      if (isOuterLocal(b.name)) out.add(b.name);
+      if (b.value.kind === 'if') {
+        nestedRebinds(b.value.then, out);
+        nestedRebinds(b.value.else, out);
+      } else if (b.value.kind === 'loop') {
+        nestedRebinds(b.value.body, out);
+      }
+    }
+  };
   const lastRebindOrder = (branch: LoweringContext): string[] => {
     const seen = new Map<string, number>();
     branch.bindings.forEach((b, i) => {
-      // N-360: a reassigned parameter merges like a local (by its slot name).
-      if (ctx.isLocal(b.name) || ctx.isParamSlot(b.name)) seen.set(b.name, i);
+      if (isOuterLocal(b.name)) seen.set(b.name, i);
+      if (includeNested && (b.value.kind === 'if' || b.value.kind === 'loop')) {
+        const inner = new Set<string>();
+        nestedRebinds(b.value.kind === 'if' ? [...b.value.then, ...b.value.else] : b.value.body, inner);
+        // Re-insert so names tied at position `i` keep the depth-first order
+        // `inner` found them in (then-arm before else-arm), not the order they
+        // were first seen at an earlier position.
+        for (const name of inner) {
+          seen.delete(name);
+          seen.set(name, i);
+        }
+      }
     });
     return [...seen.entries()].sort((a, b) => a[1] - b[1]).map(([name]) => name);
   };
@@ -1784,13 +1815,17 @@ function branchOutputRejectionReason(
   elseCtx: LoweringContext,
   thenOutputBytes: string,
   elseOutputBytes: string,
-  mergedLocals: string[],
+  directMergedLocals: string[],
   readsAfter: ReadonlySet<string>,
 ): string | null {
   // 1. Two or more merged locals: normalising them would need a multi-result
   //    `if` node, and the arms' single value is already the output concat.
-  if (mergedLocals.length >= 2) {
-    return `merges ${mergedLocals.length} local variables (${mergedLocals.join(', ')})`;
+  //    Counts the arms' DIRECT rebinds only (#280 follow-up), exactly as
+  //    before nested rebinds were merged: an output arm's `if` declares no
+  //    results, so the nested-rebind merge never reaches this path, and main
+  //    compiles and spends such arms correctly (review r3).
+  if (directMergedLocals.length >= 2) {
+    return `merges ${directMergedLocals.length} local variables (${directMergedLocals.join(', ')})`;
   }
 
   // 2. INV-A: the arm's terminal binding must BE its output bytes.
@@ -1817,7 +1852,10 @@ function branchOutputRejectionReason(
 
   // 4. INV-B: a rebound local that survives the `if` is protected from being
   //    rolled away, so the arm ends one slot deeper than lowerIf accounts for.
-  const liveMerged = mergedLocals.filter((name) => readsAfter.has(sourceLocalName(name)));
+  //    Direct rebinds only, as on main and as clause 1 (review r3): a local
+  //    rebound only inside a nested `if` or loop of an output arm compiles
+  //    and spends correctly there, live after the `if` or not.
+  const liveMerged = directMergedLocals.filter((name) => readsAfter.has(sourceLocalName(name)));
   if (liveMerged.length > 0) {
     return `reassigns local variables read after it (${liveMerged.join(', ')})`;
   }

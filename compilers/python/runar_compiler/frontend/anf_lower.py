@@ -1292,7 +1292,8 @@ class _LowerCtx:
         if branch_has_outputs:
             reason = _branch_output_rejection_reason(
                 then_ctx, else_ctx, then_output_bytes, else_output_bytes,
-                merged_locals, reads_after,
+                self._collect_branch_merged_locals(then_ctx, else_ctx, False),
+                reads_after,
             )
             if reason is not None:
                 raise ValueError(
@@ -1433,7 +1434,8 @@ class _LowerCtx:
             if then_last.name == else_last.name and self.is_local(then_last.name):
                 self.set_local_alias(then_last.name, if_name)
 
-    def _collect_branch_merged_locals(self, then_ctx, else_ctx) -> list[str]:
+    def _collect_branch_merged_locals(self, then_ctx, else_ctx,
+                                      include_nested: bool = True) -> list[str]:
         """Locals from the enclosing scope that either arm of an if-statement
         reassigns, in a canonical order both arms can agree on: the then-arm's
         reassignments in order of last rebind, then the else-only ones in the
@@ -1443,13 +1445,55 @@ class _LowerCtx:
         copies the local-name set by value, so a local declared inside a branch
         never reaches the parent's set and is correctly excluded (it is not live
         after the if).
+
+        ``include_nested=False`` skips the nested if/loop collection entirely
+        (the pre-#280 direct-rebinds-only list), which
+        ``_branch_output_rejection_reason``'s clause 1 counts.
         """
+        # N-360: a reassigned parameter merges like a local (by its slot name).
+        def is_outer_local(name: str) -> bool:
+            return self.is_local(name) or self.is_param_slot(name)
+
+        # #280/#281: a local rebound only INSIDE a nested ``if`` arm or loop
+        # body is rebound by this arm just the same, so it is merged too --
+        # positioned at the top-level arm binding that contains the rebind.
+        # Scanning only the arm's direct bindings left the outer ``if`` without
+        # that result, and its reconcile then kept a dead copy of the local.
+        # Same recursion as ``_collect_updated_props`` uses for properties.
+        # ``out`` keeps first-found (depth-first, then-arm before else-arm)
+        # order without duplicates.
+        def nested_rebinds(bindings, out: dict[str, None]) -> None:
+            for b in bindings:
+                if is_outer_local(b.name):
+                    out.setdefault(b.name, None)
+                if b.value.kind == "if":
+                    nested_rebinds(b.value.then or [], out)
+                    nested_rebinds(b.value.else_ or [], out)
+                elif b.value.kind == "loop":
+                    nested_rebinds(b.value.body or [], out)
+
         def last_rebind_order(branch) -> list[str]:
+            # dict keeps insertion order, and updating a key keeps its slot --
+            # the same semantics as the TS Map.
             last_index: dict[str, int] = {}
             for i, b in enumerate(branch.bindings):
-                # N-360: a reassigned parameter merges like a local (by its slot name).
-                if self.is_local(b.name) or self.is_param_slot(b.name):
+                if is_outer_local(b.name):
                     last_index[b.name] = i
+                if include_nested and b.value.kind in ("if", "loop"):
+                    inner: dict[str, None] = {}
+                    if b.value.kind == "if":
+                        nested_rebinds(b.value.then or [], inner)
+                        nested_rebinds(b.value.else_ or [], inner)
+                    else:
+                        nested_rebinds(b.value.body or [], inner)
+                    # Re-insert so names tied at position ``i`` keep the
+                    # depth-first order ``inner`` found them in (then-arm before
+                    # else-arm), not the order they were first seen at an
+                    # earlier position.
+                    for name in inner:
+                        last_index.pop(name, None)
+                        last_index[name] = i
+            # sorted() is stable: ties keep insertion order.
             return [n for n, _ in sorted(last_index.items(), key=lambda kv: kv[1])]
 
         merged = last_rebind_order(then_ctx)
@@ -2566,7 +2610,7 @@ def _branch_output_rejection_reason(
     else_ctx: "_LowerCtx",
     then_output_bytes: str,
     else_output_bytes: str,
-    merged_locals: list[str],
+    direct_merged_locals: list[str],
     reads_after: frozenset[str],
 ) -> str | None:
     """Why an ``if`` whose arms declare outputs cannot be represented -- or
@@ -2604,10 +2648,14 @@ def _branch_output_rejection_reason(
     """
     # 1. Two or more merged locals: normalising them would need a multi-result
     #    ``if`` node, and the arms' single value is already the output concat.
-    if len(merged_locals) >= 2:
+    #    Counts the arms' DIRECT rebinds only (#280 follow-up), exactly as
+    #    before nested rebinds were merged: an output arm's ``if`` declares no
+    #    results, so the nested-rebind merge never reaches this path, and main
+    #    compiles and spends such arms correctly (review r3).
+    if len(direct_merged_locals) >= 2:
         return (
-            f"merges {len(merged_locals)} local variables "
-            f"({', '.join(merged_locals)})"
+            f"merges {len(direct_merged_locals)} local variables "
+            f"({', '.join(direct_merged_locals)})"
         )
 
     arms = (("then", then_ctx, then_output_bytes), ("else", else_ctx, else_output_bytes))
@@ -2630,7 +2678,10 @@ def _branch_output_rejection_reason(
 
     # 4. INV-B: a rebound local that survives the ``if`` is protected from being
     #    rolled away, so the arm ends one slot deeper than lowerIf accounts for.
-    live_merged = [name for name in merged_locals if _source_local_name(name) in reads_after]
+    #    Direct rebinds only, as on main and as clause 1 (review r3): a local
+    #    rebound only inside a nested ``if`` or loop of an output arm compiles
+    #    and spends correctly there, live after the ``if`` or not.
+    live_merged = [name for name in direct_merged_locals if _source_local_name(name) in reads_after]
     if live_merged:
         return f"reassigns local variables read after it ({', '.join(live_merged)})"
 

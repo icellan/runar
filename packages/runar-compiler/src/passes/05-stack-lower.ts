@@ -240,11 +240,31 @@ const UNARYOP_OPCODES: Record<string, string[]> = {
  * or null (for anonymous/consumed slots). Index 0 is the bottom of the
  * stack, last element is the top.
  */
+/** Monotonic birth stamps for `StackMap` slots, shared by every clone. */
+let nextSlotBirth = 0;
+/** Suffix for helper-scope slots retired at the helper's exit (see `retireBornSince`). */
+let retiredSlotCounter = 0;
+
 class StackMap {
   private slots: (string | null)[];
+  /**
+   * #260/#279 fail-closed guard. `births[i]` stamps slot i with the moment its
+   * value was created; a ROLL (removeAtDepth/pop immediately followed by a
+   * push of the same name) moves a slot and keeps its stamp. `latest` maps a
+   * name to the stamp of its newest BINDING. A read that resolves a name to a
+   * slot older than that binding is reading a superseded value — the shape of
+   * every silent wrong-value miscompile in this family — so `bringToTop`
+   * refuses it instead of emitting the read.
+   */
+  private births: number[];
+  private latest: Map<string, number>;
+  private pendingMove: { name: string | null; birth: number } | null = null;
 
   constructor(initial: string[] = []) {
     this.slots = [...initial];
+    this.births = initial.map(() => nextSlotBirth++);
+    this.latest = new Map();
+    initial.forEach((name, i) => this.latest.set(name, this.births[i]!));
   }
 
   /** Current stack depth. */
@@ -254,7 +274,44 @@ class StackMap {
 
   /** Push a named value onto the top. */
   push(name: string | null): void {
+    const move = this.pendingMove;
+    this.pendingMove = null;
+    if (move !== null && move.name === name) {
+      this.slots.push(name);
+      this.births.push(move.birth);
+      return;
+    }
     this.slots.push(name);
+    this.births.push(nextSlotBirth++);
+  }
+
+  /** The top slot is a COPY of the slot now at `sourceDepthFromTop`: same value, same stamp. */
+  inheritTopBirthFrom(sourceDepthFromTop: number): void {
+    this.births[this.births.length - 1] = this.births[this.births.length - 1 - sourceDepthFromTop]!;
+  }
+
+  /** Snapshot / restore the newest-binding record around an inlined helper's scope. */
+  saveLatest(): Map<string, number> {
+    return new Map(this.latest);
+  }
+
+  restoreLatest(saved: Map<string, number>): void {
+    this.latest = new Map(saved);
+  }
+
+  /**
+   * Record that `name` was just BOUND: its newest binding is the shallowest
+   * slot carrying it. Called by the binding driver after each ANF binding and
+   * by the post-ENDIF reconcile for each declared result — the only places a
+   * name gets a new value. Copies (PICK/OVER/DUP) and moves never do.
+   */
+  markBound(name: string): void {
+    for (let i = this.slots.length - 1; i >= 0; i--) {
+      if (this.slots[i] === name) {
+        this.latest.set(name, this.births[i]!);
+        return;
+      }
+    }
   }
 
   /** Pop the top of the stack (returns the name or null). */
@@ -262,7 +319,10 @@ class StackMap {
     if (this.slots.length === 0) {
       throw new Error('Stack underflow');
     }
-    return this.slots.pop()!;
+    const birth = this.births.pop()!;
+    const name = this.slots.pop()!;
+    this.pendingMove = { name, birth };
+    return name;
   }
 
   /** Find the depth of a named value from the top of the stack (0 = top). */
@@ -287,8 +347,21 @@ class StackMap {
       throw new Error(`Invalid stack depth: ${depthFromTop}`);
     }
     const [removed] = this.slots.splice(index, 1);
+    const [birth] = this.births.splice(index, 1);
+    this.pendingMove = { name: removed ?? null, birth: birth! };
     return removed ?? null;
   }
+
+  /**
+   * #260/#279: whether the slot `name` resolves to at `depthFromTop` holds a
+   * value older than `name`'s newest binding (see `births`).
+   */
+  isSuperseded(name: string, depthFromTop: number): boolean {
+    const birth = this.births[this.slots.length - 1 - depthFromTop]!;
+    const newest = this.latest.get(name);
+    return newest !== undefined && birth < newest;
+  }
+
 
   /** Peek at a depth without modifying. */
   peekAtDepth(depthFromTop: number): string | null {
@@ -303,6 +376,8 @@ class StackMap {
   clone(): StackMap {
     const m = new StackMap();
     m.slots = [...this.slots];
+    m.births = [...this.births];
+    m.latest = new Map(this.latest);
     return m;
   }
 
@@ -313,12 +388,16 @@ class StackMap {
     const tmp = this.slots[len - 1]!;
     this.slots[len - 1] = this.slots[len - 2]!;
     this.slots[len - 2] = tmp;
+    const tb = this.births[len - 1]!;
+    this.births[len - 1] = this.births[len - 2]!;
+    this.births[len - 2] = tb;
   }
 
   /** Duplicate the top element. */
   dup(): void {
     if (this.slots.length < 1) throw new Error('Stack underflow on dup');
     this.slots.push(this.slots[this.slots.length - 1]!);
+    this.births.push(this.births[this.births.length - 1]!);
   }
 
   /** Debug string of the slot names (bottom -> top) for error messages. */
@@ -342,6 +421,47 @@ class StackMap {
       throw new Error(`Invalid stack depth for rename: ${depthFromTop}`);
     }
     this.slots[index] = newName;
+    this.births[index] = nextSlotBirth++;
+  }
+
+  /**
+   * Rename a slot but keep its stamp: the value is the same one, only parked
+   * under another name (helper parameter shadowing). `renameAtDepth` stamps
+   * fresh, which would make a parked caller slot look helper-born.
+   */
+  relabelAtDepth(depthFromTop: number, newName: string): void {
+    const index = this.slots.length - 1 - depthFromTop;
+    if (index < 0 || index >= this.slots.length) {
+      throw new Error(`Invalid stack depth for rename: ${depthFromTop}`);
+    }
+    this.slots[index] = newName;
+  }
+
+  /**
+   * Open a scope: returns the stamp the next new slot will get (slots stamped
+   * at or after it are newer). A pop/ROLL still pending from before the scope
+   * is forgotten, so the scope's first push cannot inherit an older stamp.
+   */
+  scopeMark(): number {
+    this.pendingMove = null;
+    return nextSlotBirth;
+  }
+
+  /**
+   * Rename every slot stamped at or after `mark` (except the top slot when
+   * `keepTop` is set, and any slot `keep` accepts) to a unique name no source
+   * can spell. The value stays on the stack, and the cleanups that drop dead
+   * slots by name still see it, but no read of the old name can reach it.
+   */
+  retireBornSince(mark: number, keepTop: boolean, keep: (name: string) => boolean): void {
+    const top = this.slots.length - 1;
+    for (let i = 0; i <= top; i++) {
+      const name = this.slots[i];
+      if (name === null || name === undefined || this.births[i]! < mark) continue;
+      if (keepTop && i === top) continue;
+      if (keep(name)) continue;
+      this.slots[i] = `@retired:${retiredSlotCounter++}:${name}`;
+    }
   }
 
 }
@@ -512,8 +632,8 @@ function collectLoopCarriedRebinds(body: ANFBinding[]): Set<string> {
  * A binding sequence with every nested `loop` binding — and every `if`
  * binding — replaced, in place, by its own (recursively flattened) body.
  *
- * Only `collectLoopCarriedRebinds` uses this, and only to order reads against
- * rebindings. Neither replaced binding contributes a stack slot that predicate
+ * `collectLoopCarriedRebinds` and `lowerLoopTask`'s read-after-last-bind scan
+ * use this, only to order reads against rebindings. Neither replaced binding contributes a stack slot that predicate
  * reasons about, so dropping it loses nothing; splicing the sub-body in at its
  * position is what lets an enclosing loop see a rebinding one level down.
  *
@@ -536,6 +656,15 @@ function collectLoopCarriedRebinds(body: ANFBinding[]): Set<string> {
  * rebinding" — which protected a K=1 alias that must stay consumable and
  * broke `if (c) { acc = acc + s } else { acc = acc + 1n }` in a loop.
  *
+ * An `if` IS preceded by one synthetic read (review r3, #279 follow-up): the
+ * locals an arm rebinds that the other arm does not also rebind at its top
+ * level are READ by the `if` itself, because the untaken path keeps their
+ * incoming value. Without it a read before the `if` (its condition, or an
+ * earlier iteration's read) consumed that value and the `if` preserved a dead
+ * older copy of the name. It sits BEFORE the arms, so it can never make a
+ * name look "read after its last rebinding" — the shape the previous
+ * paragraph rules out.
+ *
  * A body with no nested loop and no `if` is returned entry-for-entry
  * unchanged, which is what makes this byte-neutral for every flat loop.
  */
@@ -546,6 +675,10 @@ function flattenNestedLoopBodies(body: ANFBinding[]): ANFBinding[] {
     if (b.value.kind === 'loop') {
       flat.push(...flattenNestedLoopBodies(b.value.body));
     } else if (b.value.kind === 'if') {
+      const implicit = ifImplicitReads(b.value);
+      if (implicit.length > 0) {
+        flat.push({ name: IMPLICIT_READ_BINDING, value: { kind: 'call', func: IMPLICIT_READ_BINDING, args: implicit } });
+      }
       flat.push(...flattenNestedLoopBodies(b.value.then));
       flat.push(...flattenNestedLoopBodies(b.value.else));
     } else {
@@ -553,6 +686,45 @@ function flattenNestedLoopBodies(body: ANFBinding[]): ANFBinding[] {
     }
   }
   return flat;
+}
+
+/**
+ * Name of the synthetic liveness-only read `flattenNestedLoopBodies` inserts.
+ * `@` is not an identifier character in any of the nine source surfaces (see
+ * reserved-names.ts), so no user binding can collide with it.
+ */
+const IMPLICIT_READ_BINDING = '@implicit-if-read';
+
+/**
+ * Branch-private names minted by ANF lowering and FixedArray expansion — the
+ * reserved families of reserved-names.ts that are bound fresh and never carry a
+ * value into an `if`. Every other name (user locals, `__param_*` slots,
+ * `<name>__<n>` array slots, `<name>@<n>` renames) can.
+ */
+const BRANCH_PRIVATE_NAME = /^(t[0-9]+|__merge\$[0-9]+|__idx_[0-9]+|__val_[0-9]+)$/;
+
+/**
+ * The user-visible locals an `if` implicitly READS: those an arm rebinds
+ * (nested arms and loops included) that the other arm does not also rebind
+ * at its top level, plus every declared result. The branch-private minted
+ * names (`BRANCH_PRIVATE_NAME`) never carry a value in, so they are excluded.
+ * Sorted, so the result does not depend on traversal order.
+ */
+function ifImplicitReads(value: Extract<ANFValue, { kind: 'if' }>): string[] {
+  const userVisible = (name: string): boolean => !BRANCH_PRIVATE_NAME.test(name);
+  const bothArms = new Set(value.then.map(b => b.name).filter(n => value.else.some(e => e.name === n)));
+  const out = new Set<string>();
+  for (const name of collectDeepBindingNames([...value.then, ...value.else])) {
+    if (userVisible(name) && !bothArms.has(name)) out.add(name);
+  }
+  // Review r4 P0: a declared result is rebound at the top of BOTH arms by the
+  // normalisation block (`x = @ref:__merge$i`), which the filter above drops —
+  // yet each arm's block READS the incoming value first (`__merge$i = @ref:x`)
+  // in an arm that did not assign it. So every declared result is read.
+  for (const name of value.results ?? []) {
+    if (userVisible(name)) out.add(name);
+  }
+  return [...out].sort();
 }
 
 function collectRefs(value: ANFValue): string[] {
@@ -835,6 +1007,12 @@ class LoweringContext {
   /** Binding names defined in the current lowerBindings scope.
    *  Used by @ref: handler to decide whether to consume (local) or copy (outer-scope). */
   private localBindings: Set<string> = new Set();
+  /**
+   * How many loop bodies enclose this context (arm contexts inherit it). The
+   * #260/#279 guard trusts `lastUses` liveness only at 0: inside a loop body it
+   * is exactly that liveness the guard exists to cross-check.
+   */
+  loopNesting = 0;
   /** Parent-scope refs that must not be consumed (used after the current if-branch). */
   private outerProtectedRefs: Set<string> | null = null;
   /** True when executing inside an if-branch. update_prop skips old-value
@@ -1520,12 +1698,43 @@ class LoweringContext {
   }
 
   /**
+   * #260/#279 guard bookkeeping: after a binding is lowered, its name's
+   * newest value is the shallowest slot carrying it. An `if` or `loop` also
+   * rebinds every name bound inside it — the arms ran on cloned stack maps,
+   * so the parent learns of those bindings only here.
+   */
+  markBoundAfter(binding: ANFBinding): void {
+    this.stackMap.markBound(binding.name);
+    if (binding.value.kind === 'if' || binding.value.kind === 'loop') {
+      for (const name of collectDeepBindingNames([binding])) this.stackMap.markBound(name);
+    }
+  }
+
+  /**
+   * #260/#279 fail-closed guard: refuse a read that resolves `name` to a slot
+   * older than its newest binding (see `StackMap.births`). Every silent
+   * wrong-value miscompile in this family ended in exactly such a read, after
+   * liveness let the newest value be consumed too early. Refusing compiles
+   * nothing wrong; widening what compiles is a liveness fix, not a guard edit.
+   */
+  checkSupersededRead(name: string, depth: number): void {
+    if (this.stackMap.isSuperseded(name, depth)) {
+      throw new Error(
+        `Internal codegen error: '${name}' would be read from an older binding of the same ` +
+          `name than its newest one (a superseded stack slot), so the script could use the ` +
+          `wrong value. Refusing to compile (#260).`,
+      );
+    }
+  }
+
+  /**
    * Bring a named value to the top of the stack.
    * If `consume` is true, use ROLL (removes from original position).
    * If `consume` is false, use PICK (copies, leaving original in place).
    */
   bringToTop(name: string, consume: boolean): void {
     const depth = this.stackMap.findDepth(name);
+    this.checkSupersededRead(name, depth);
 
     if (depth === 0) {
       // Already on top.
@@ -1562,6 +1771,7 @@ class LoweringContext {
         this.emitOp({ op: 'over' });
         const name2 = this.stackMap.peekAtDepth(1);
         this.stackMap.push(name2);
+        this.stackMap.inheritTopBirthFrom(2);
       } else {
         this.emitOp({ op: 'push', value: BigInt(depth) });
         this.stackMap.push(null);
@@ -1570,6 +1780,7 @@ class LoweringContext {
         this.stackMap.pop(); // remove depth literal
         const picked = this.stackMap.peekAtDepth(depth);
         this.stackMap.push(picked);
+        this.stackMap.inheritTopBirthFrom(depth + 1);
       }
     }
 
@@ -1800,6 +2011,7 @@ class LoweringContext {
         yield this.lowerIfTask(binding.name, binding.value.cond, binding.value.then, binding.value.else, binding.value.results ?? [], i, lastUses, true);
       } else {
         yield this.lowerBindingTask(binding, i, lastUses);
+        this.markBoundAfter(binding);
       }
       this.currentSourceLoc = undefined;
     }
@@ -2749,6 +2961,9 @@ class LoweringContext {
     // the existing entry to avoid duplicate names which break Set-based
     // branch reconciliation in lowerIf.
     const shadowed: { paramName: string; shadowedName: string; depth: number }[] = [];
+    // Every slot the helper creates from here on (its parameters, locals and
+    // temps) is stamped at or after this mark; see the scope exit below.
+    const helperScopeMark = this.stackMap.scopeMark();
 
     // N-111: arity is checked HERE, for the same reason `lowerCheckMultiSig`
     // checks its own — "checking in the lowerer rather than the typechecker
@@ -2787,26 +3002,35 @@ class LoweringContext {
       );
     }
 
-    // Bind call arguments to private method params.
-    for (let i = 0; i < args.length; i++) {
-      if (i < method.params.length) {
-        const arg = args[i]!;
-        const paramName = method.params[i]!.name;
-        const consume = this.operandConsume(arg, args, bindingIndex, lastUses);
-        this.bringToTop(arg, consume);
-        this.stackMap.pop();
-
-        // If paramName already exists on the stack, temporarily rename
-        // the existing entry to prevent duplicate-name issues.
-        if (this.stackMap.has(paramName)) {
-          const existingDepth = this.stackMap.findDepth(paramName);
-          const shadowedName = `__shadowed_${bindingIndex}_${paramName}`;
-          this.stackMap.renameAtDepth(existingDepth, shadowedName);
-          shadowed.push({ paramName, shadowedName, depth: existingDepth });
-        }
-
-        this.stackMap.push(paramName);
+    // Bind call arguments to private method params, in two phases. First
+    // every argument is brought to the top as an unnamed slot; only then are
+    // the slots named after the parameters. Naming parameter i before
+    // argument i+1 was resolved let a later argument that spells an earlier
+    // parameter's name (`this.h(1n, v1)` into `h(v1, v0)`) resolve to that
+    // parameter instead of the caller's local: `h` received the wrong value.
+    // The emitted ops are the same either way; only the names differ.
+    const bound = Math.min(args.length, method.params.length);
+    for (let i = 0; i < bound; i++) {
+      const arg = args[i]!;
+      const consume = this.operandConsume(arg, args, bindingIndex, lastUses);
+      this.bringToTop(arg, consume);
+      this.stackMap.pop();
+      this.stackMap.push(null);
+    }
+    for (let i = 0; i < bound; i++) {
+      const paramName = method.params[i]!.name;
+      // If paramName already exists on the stack, temporarily rename
+      // the existing entry to prevent duplicate-name issues.
+      if (this.stackMap.has(paramName)) {
+        const existingDepth = this.stackMap.findDepth(paramName);
+        const shadowedName = `__shadowed_${bindingIndex}_${paramName}`;
+        this.stackMap.relabelAtDepth(existingDepth, shadowedName);
+        shadowed.push({ paramName, shadowedName, depth: existingDepth });
       }
+      // `push(null)` above already stamped the slot after the scope mark, so
+      // the scope exit below treats a leftover parameter as helper-born even
+      // when the argument moved in had the parameter's name.
+      this.stackMap.renameAtDepth(bound - 1 - i, paramName);
     }
 
     // A caller-scope slot the helper reads and the caller reads again after
@@ -2819,14 +3043,39 @@ class LoweringContext {
       if ((lastUses.get(n) ?? -1) > bindingIndex && this.stackMap.has(n)) protectedRefs.add(n);
     }
     this.outerProtectedRefs = protectedRefs.size > 0 ? protectedRefs : prevProtected;
+    // The helper's ANF names (its `t<n>` temps, its locals) live in their own
+    // scope and may reuse the caller's spellings, so its bindings must not
+    // become the caller's newest binding of those names (#260 guard).
+    const callerBindings = this.stackMap.saveLatest();
     yield this.lowerBindingsTask(method.body);
+    this.stackMap.restoreLatest(callerBindings);
     this.outerProtectedRefs = prevProtected;
+
+    // Close the helper's scope. A helper value left on the stack when the
+    // body ends (a parameter or local the helper never consumed, such as
+    // the dead first binding of `let x = a; x = x + 1n;`) still carried its
+    // helper-scope name. If the caller has a local of the same name, the
+    // caller's next read found that shallower helper slot instead of its own:
+    // the script accepted a wrong value or could not be spent. Such slots are
+    // now renamed out of reach (`@retired:*`). Kept by name: the return
+    // value (the top slot, renamed to the call's binding below) and mutable
+    // contract properties the helper updated, which the caller and the state
+    // continuation read by name. Caller slots parked under `__shadowed_*`
+    // keep their pre-call stamp (`relabelAtDepth`), so they are never retired.
+    const lastName = method.body.length > 0 ? method.body[method.body.length - 1]!.name : null;
+    const returnsOnTop = lastName !== null && this.stackMap.depth > 0
+      && this.stackMap.peekAtDepth(0) === lastName;
+    this.stackMap.retireBornSince(
+      helperScopeMark,
+      returnsOnTop,
+      (name) => this._properties.some((p) => !p.readonly && p.name === name),
+    );
 
     // Restore shadowed names so the caller's scope sees its original entries.
     for (const { paramName, shadowedName } of shadowed) {
       if (this.stackMap.has(shadowedName)) {
         const depth = this.stackMap.findDepth(shadowedName);
-        this.stackMap.renameAtDepth(depth, paramName);
+        this.stackMap.relabelAtDepth(depth, paramName);
       }
     }
 
@@ -3013,6 +3262,7 @@ class LoweringContext {
     // `checkPreimage` inside an if-branch emits a stray per-method separator,
     // which executes AFTER the script-level one and re-narrows `scriptCode`.
     thenCtx.scriptLevelCodeSeparator = this.scriptLevelCodeSeparator;
+    thenCtx.loopNesting = this.loopNesting;
     // N-007 / issue #130: the arm's cloned stack carries the parent's reserved
     // `__param_<name>` slot for a param that shadows a mutable property, so the
     // arm must resolve `load_param` through the same map. A fresh context
@@ -3071,6 +3321,7 @@ class LoweringContext {
     elseCtx.stackMap = this.stackMap.clone();
     elseCtx.outerProtectedRefs = protectedRefs;
     elseCtx.scriptLevelCodeSeparator = this.scriptLevelCodeSeparator;
+    elseCtx.loopNesting = this.loopNesting;
     for (const [param, slot] of this.renamedParams) elseCtx.renamedParams.set(param, slot); // N-007, see thenCtx
     elseCtx.inheritArrays(this); // F-081, see thenCtx
     elseCtx._insideBranch = true;
@@ -3236,7 +3487,7 @@ class LoweringContext {
     // value.
     //
     // Roll each arm's inherited slots back into the parent's pre-`if` order:
-    // the same contract the #149 `sinkBelow` repair keeps for declared
+    // the same contract the post-ENDIF in-place restore keeps for declared
     // results, one layer earlier, so the parent's model of every slot it does
     // not adopt stays "the depth it recorded before the branch" on every path.
     // Emits nothing for an arm already in that order. Before the result trim,
@@ -3343,6 +3594,13 @@ class LoweringContext {
       const thenName = thenCtx.stackMap.peekAtDepth(resultDepth);
       if (elseBindings.length === 0 && thenName && elseCtx.stackMap.has(thenName)) {
         const varDepth = elseCtx.stackMap.findDepth(thenName);
+        // A preserve copy of a name that is dead after the `if` is padding no
+        // one reads, so copying an older slot of it is harmless; only a live
+        // name's copy must be its newest value. Liveness is trusted only
+        // outside loop bodies — inside one it is what the guard cross-checks.
+        if (this.loopNesting > 0 || (lastUses.get(thenName) ?? -1) > bindingIndex) {
+          elseCtx.checkSupersededRead(thenName, varDepth);
+        }
         if (varDepth === 0) {
           elseCtx.emitOp({ op: 'dup' });
         } else {
@@ -3352,6 +3610,7 @@ class LoweringContext {
           elseCtx.stackMap.pop();
         }
         elseCtx.stackMap.push(thenName);
+        elseCtx.stackMap.inheritTopBirthFrom(varDepth + 1);
       } else {
         // N-262: padding an EMPTY else arm is the legitimate #99 fallback;
         // padding a NON-EMPTY one writes a placeholder the post-ENDIF code
@@ -3503,21 +3762,21 @@ class LoweringContext {
       //
       // Then each parent slot that the block shadows (the pre-`if` binding of a
       // merged local, the stale value of a written property) is physically
-      // rolled out from under the results, exactly as the pre-existing N>=2
-      // reconcile did — which is why the four `__merge$` goldens keep their
-      // bytes.
+      // rolled out from under the results, and the parent's pre-`if` layout is
+      // restored with each result IN PLACE of the stale slot it replaces.
+      //
+      // Slot IDENTITIES are mirrored alongside the stack map, bottom to top:
+      // parent slot j keeps id j, result i gets id `preIfDepth + i`. Names are
+      // not enough, because the parent can hold one name in several slots (a
+      // rebound local leaves its dead older binding behind).
+      const preIfDepth = this.stackMap.depth;
+      const slotIds: number[] = [];
+      for (let j = 0; j < preIfDepth + nDeclared; j++) slotIds.push(j);
+      const takeIdAtDepth = (d: number): number => slotIds.splice(slotIds.length - 1 - d, 1)[0]!;
+      const resultOfStale = new Map<number, number>();
       for (const name of results) {
         this.stackMap.push(name);
       }
-      // How far below the result block the deepest stale slot sat. Adopting a
-      // result puts it ON TOP, but its pre-`if` binding lived at depth `d`,
-      // i.e. BENEATH the `d - nDeclared` slots in between. Removing the stale
-      // copy does not reorder those in-between slots, so after the loop the
-      // adopted result has crossed them: the layout is rotated even though the
-      // NAME SET and the DEPTH are both unchanged. That is invisible to the
-      // reconcile's name-set check and to Layer C's depth check, and it is the
-      // whole of issue #149 — see `sinkBelow` below.
-      let sinkBelow = 0;
       for (let i = nDeclared - 1; i >= 0; i--) {
         const name = results[i]!;
         for (let d = nDeclared; d < this.stackMap.depth; d++) {
@@ -3531,36 +3790,65 @@ class LoweringContext {
             this.emitOp({ op: 'drop' });
             this.stackMap.pop();
             postEndifDrops++;
-            if (d - nDeclared > sinkBelow) sinkBelow = d - nDeclared;
+            resultOfStale.set(takeIdAtDepth(d), preIfDepth + i);
             break;
           }
         }
       }
 
-      // Restore the inherited layout: sink the whole result block back under
-      // the `sinkBelow` slots it just crossed, so BOTH paths of the enclosing
-      // `if` leave the same slot order and every post-OP_ENDIF read resolves
-      // against the layout it was generated for. Rolling the deepest item of
-      // the (nDeclared + sinkBelow) window to the top, `sinkBelow` times,
-      // lifts those slots back above the results while preserving their own
-      // relative order.
-      // Applied unconditionally, NOT gated on this `if`'s own else. The
-      // asymmetry that makes #149 unspendable belongs to the ENCLOSING `if`
-      // (whose fall-through path keeps the pre-`if` layout), and `lowerIf` has
-      // no view of its parent here. Gating on `elseBindings.length === 0` was
-      // measured and is WRONG: the #149 inner `if` has a real else, so the gate
-      // disables the repair exactly where it is needed. Restoring the pre-`if`
-      // order unconditionally keeps the parent's own model — names at the
-      // depths it recorded before the branch — true on every path.
-      if (sinkBelow > 0) {
-        const windowSize = nDeclared + sinkBelow;
-        for (let j = 0; j < sinkBelow; j++) {
-          this.emitOp({ op: 'push', value: BigInt(windowSize - 1) });
-          this.stackMap.push(null);
-          this.emitOp({ op: 'roll', depth: windowSize - 1 });
-          this.stackMap.pop();
-          const lifted = this.stackMap.removeAtDepth(windowSize - 1);
-          this.stackMap.push(lifted);
+      // Restore the inherited layout (#149, #260). Adopting a result puts it ON
+      // TOP, but its pre-`if` binding lived beneath other parent slots, so the
+      // layout is rotated even though the name set and the depth are unchanged
+      // — invisible to the reconcile's name-set check and Layer C's depth
+      // check. Both paths of an ENCLOSING `if` must leave the same slot order,
+      // and `lowerIf` has no view of its parent here, so the pre-`if` order is
+      // restored unconditionally: the target is the parent's layout with each
+      // stale slot replaced by its result (a result whose name the parent did
+      // not hold stays on top, in declared order). Emits nothing when the
+      // results already sit there.
+      //
+      // This replaces the #149 `sinkBelow` repair, which rotated the result
+      // block as a unit under "the slots it crossed". It measured that crossing
+      // at each removal, so it counted stale slots removed a moment later: it
+      // could lift a slot the results never crossed, run its roll window off
+      // the stack ("Invalid stack depth"), or lift a dead older binding of a
+      // result's own name above the result, which then SHADOWED it and every
+      // later read of the local returned the stale value (#260).
+      const targetIds: number[] = [];
+      for (let j = 0; j < preIfDepth; j++) {
+        const r = resultOfStale.get(j);
+        if (r !== undefined) targetIds.push(r);
+        else if (slotIds.includes(j)) targetIds.push(j);
+      }
+      for (let i = 0; i < nDeclared; i++) {
+        if (!targetIds.includes(preIfDepth + i)) targetIds.push(preIfDepth + i);
+      }
+      let firstOff = 0;
+      while (firstOff < targetIds.length && slotIds[firstOff] === targetIds[firstOff]) firstOff++;
+      for (let j = firstOff; j < targetIds.length; j++) {
+        const d = slotIds.length - 1 - slotIds.indexOf(targetIds[j]!);
+        if (d === 0) continue;
+        this.emitOp({ op: 'push', value: BigInt(d) });
+        this.stackMap.push(null);
+        this.emitOp({ op: 'roll', depth: d });
+        this.stackMap.pop();
+        const moved = this.stackMap.removeAtDepth(d);
+        this.stackMap.push(moved);
+        slotIds.push(takeIdAtDepth(d));
+      }
+
+      for (const name of results) this.stackMap.markBound(name);
+
+      // Fail closed: each result must be the shallowest slot carrying its name,
+      // or a later read of that local resolves to an older value.
+      for (let i = 0; i < nDeclared; i++) {
+        const d = slotIds.length - 1 - slotIds.indexOf(preIfDepth + i);
+        if (this.stackMap.findDepth(results[i]!) !== d) {
+          throw new Error(
+            `Internal codegen error: after the branch reconcile, result '${results[i]}' ` +
+              `is not the shallowest slot of that name — a later read would resolve to ` +
+              `an older binding. binding='${bindingName}'.`,
+          );
         }
       }
     } else if (thenCtx.stackMap.depth > this.stackMap.depth &&
@@ -3755,6 +4043,22 @@ class LoweringContext {
     // here.
     const deepBodyBindingNames = collectDeepBindingNames(body);
     const bodyBindingNames = new Set(body.map(b => b.name));
+    // #279: the names whose FINAL value in an iteration is read again later in
+    // that iteration — some read follows the name's last binding, in the
+    // flattened order `collectLoopCarriedRebinds` uses (nested arms and loop
+    // bodies spliced in place).
+    const readAfterLastBind = new Set<string>();
+    {
+      const flat = flattenNestedLoopBodies(body);
+      const lastBind = new Map<string, number>();
+      flat.forEach((b, j) => lastBind.set(b.name, j));
+      flat.forEach((b, j) => {
+        for (const ref of collectRefs(b.value)) {
+          const last = lastBind.get(ref);
+          if (last !== undefined && j > last) readAfterLastBind.add(ref);
+        }
+      });
+    }
 
     // Collect ALL outer-scope refs used anywhere in the body — including
     // refs that only occur inside nested if-branches (collectRefs recurses).
@@ -3801,6 +4105,7 @@ class LoweringContext {
     // @ref: to body-internal values can consume on last use.
     const prevLocalBindings = this.localBindings;
     this.localBindings = new Set([...this.localBindings, ...bodyBindingNames]);
+    this.loopNesting++;
 
     // Loops are unrolled at compile time. Repeat the body `count` times.
     for (let i = 0; i < count; i++) {
@@ -3812,6 +4117,16 @@ class LoweringContext {
       this.stackMap.push(_iterVar);
 
       const lastUses = computeLastUses(body, outerArrays);
+      // Review r3 (#279 follow-up): an `if` READS the locals one arm rebinds
+      // (see `ifImplicitReads`), so a read before it — its own condition —
+      // must not consume them. Only names already on the stack count; a name
+      // first bound later in the body has no incoming value to keep.
+      body.forEach((b, j) => {
+        if (b.value.kind !== 'if') return;
+        for (const name of ifImplicitReads(b.value)) {
+          if (this.stackMap.has(name) && (lastUses.get(name) ?? -1) < j) lastUses.set(name, j);
+        }
+      });
       this.extendLastUsesForHelpers(body, lastUses);
 
       // Prevent outer-scope refs from being consumed by setting their
@@ -3834,6 +4149,27 @@ class LoweringContext {
           lastUses.set(refName, body.length);
         }
       }
+      // #279: a local the body REBINDS before reading it is neither an outer
+      // ref nor loop-carried, so nothing above protects it — yet when the
+      // enclosing scope reads it AFTER the loop, the final iteration's last
+      // body read consumed the rebound value and the post-loop read resolved to
+      // the stale pre-loop slot (accepting the wrong value). Its final value is
+      // live past the loop exactly like a `usedAfterLoop` outer ref, so the
+      // final iteration copies instead of consuming it. Only a read AFTER the
+      // name's last binding consumes that final value; an earlier read (the
+      // `sum + i` of `sum = sum + i`) consumes an older one, which is correct
+      // and keeps every accumulator's bytes. Earlier iterations are covered by
+      // the loop-carried protection above: a read the next iteration makes
+      // before (or without) rebinding the name — including the implicit read
+      // of an else-less `if` that rebinds it — makes it loop-carried.
+      if (isFinalIteration && enclosingLastUses !== undefined && loopBindingIndex !== undefined) {
+        for (const name of readAfterLastBind) {
+          if (name === _iterVar || !deepBodyBindingNames.has(name)) continue;
+          if ((enclosingLastUses.get(name) ?? -1) > loopBindingIndex) {
+            lastUses.set(name, body.length);
+          }
+        }
+      }
 
       // F-259: each body binding's ops carry that binding's own location (a
       // binding without one keeps the loop's). The iteration-variable push
@@ -3842,6 +4178,7 @@ class LoweringContext {
       for (let j = 0; j < body.length; j++) {
         this.currentSourceLoc = body[j]!.sourceLoc ?? loopLoc;
         yield this.lowerBindingTask(body[j]!, j, lastUses);
+        this.markBoundAfter(body[j]!);
         this.currentSourceLoc = loopLoc;
       }
 
@@ -3882,6 +4219,7 @@ class LoweringContext {
     }
     // Restore localBindings
     this.localBindings = prevLocalBindings;
+    this.loopNesting--;
     // Note: loops are statements, not expressions — they don't produce a
     // physical stack value. Do NOT push a dummy stackMap entry, as it would
     // desync the stackMap depth from the physical stack.

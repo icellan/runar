@@ -420,7 +420,7 @@
       "stale": false
     },
     {
-      "id": "stacklower-sinkbelow-wrong-distance",
+      "id": "stacklower-inplace-restore-skips-swaps",
       "class": "branch-merge regression",
       "stage": "stack-lower",
       "caught": true,

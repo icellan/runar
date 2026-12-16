@@ -1949,7 +1949,7 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
     //
     // Fix: give both arms the SAME result set in the SAME order by appending an
     // explicit rebind of every merged local to each arm.
-    const merged_locals = try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx);
+    const merged_locals = try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx, true);
 
     if (branch_has_outputs) {
         if (try branchOutputRejectionReason(
@@ -1958,7 +1958,7 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
             &else_ctx,
             then_output_bytes,
             else_output_bytes,
-            merged_locals,
+            try collectBranchMergedLocals(ctx, &then_ctx, &else_ctx, false),
             reads_after,
         )) |reason| {
             ctx.setDiagnostic(
@@ -2157,17 +2157,21 @@ fn branchOutputRejectionReason(
     else_ctx: *const LowerCtx,
     then_output_bytes: []const u8,
     else_output_bytes: []const u8,
-    merged_locals: []const []const u8,
+    direct_merged_locals: []const []const u8,
     reads_after: *const NameSet,
 ) LowerError!?[]const u8 {
     // 1. Two or more merged locals: normalising them would need a multi-result
     //    `if` node, and the arms' single value is already the output concat.
-    if (merged_locals.len >= 2) {
-        const names = std.mem.join(ctx.allocator, ", ", merged_locals) catch "";
+    //    Counts the arms' DIRECT rebinds only (#280 follow-up), exactly as
+    //    before nested rebinds were merged: an output arm's `if` declares no
+    //    results, so the nested-rebind merge never reaches this path, and main
+    //    compiles and spends such arms correctly (review r3).
+    if (direct_merged_locals.len >= 2) {
+        const names = std.mem.join(ctx.allocator, ", ", direct_merged_locals) catch "";
         return try std.fmt.allocPrint(
             ctx.allocator,
             "merges {d} local variables ({s})",
-            .{ merged_locals.len, names },
+            .{ direct_merged_locals.len, names },
         );
     }
 
@@ -2204,8 +2208,11 @@ fn branchOutputRejectionReason(
 
     // 4. INV-B: a rebound local that survives the `if` is protected from being
     //    rolled away, so the arm ends one slot deeper than lowerIf accounts for.
+    //    Direct rebinds only, as on main and as clause 1 (review r3): a local
+    //    rebound only inside a nested `if` or loop of an output arm compiles
+    //    and spends correctly there, live after the `if` or not.
     var live_merged: std.ArrayListUnmanaged([]const u8) = .empty;
-    for (merged_locals) |name| {
+    for (direct_merged_locals) |name| {
         if (reads_after.contains(sourceLocalName(name))) try live_merged.append(ctx.allocator, name);
     }
     if (live_merged.items.len > 0) {
@@ -3313,10 +3320,14 @@ fn makeLoadConstBool(val: bool) ANFValue {
 /// Only names the PARENT already knows as locals count — subContext copies the
 /// local-name set by value, so a local declared inside a branch never reaches
 /// the parent's set and is correctly excluded (it is not live after the if).
+///
+/// `include_nested` false skips the nested `if`/loop collection (the arms'
+/// DIRECT rebinds only) -- the count the output-arm check uses.
 fn collectBranchMergedLocals(
     ctx: *LowerCtx,
     then_ctx: *LowerCtx,
     else_ctx: *LowerCtx,
+    include_nested: bool,
 ) LowerError![]const []const u8 {
     var merged: std.ArrayListUnmanaged([]const u8) = .empty;
     for ([_]*LowerCtx{ then_ctx, else_ctx }) |branch| {
@@ -3324,18 +3335,28 @@ fn collectBranchMergedLocals(
         defer arm.deinit(ctx.allocator);
         for (branch.bindings.items) |b| {
             // N-360: a reassigned parameter merges like a local (by its slot name).
-            if (!ctx.isLocal(b.name) and !ctx.isParamSlot(b.name)) continue;
-            var seen = false;
-            for (arm.items, 0..) |existing, i| {
-                if (std.mem.eql(u8, existing, b.name)) {
-                    // Move to the back: canonical order is last rebind.
-                    _ = arm.orderedRemove(i);
-                    try arm.append(ctx.allocator, b.name);
-                    seen = true;
-                    break;
-                }
+            if (isOuterLocal(ctx, b.name)) try moveToBack(ctx.allocator, &arm, b.name);
+            // #280/#281: a local rebound only INSIDE a nested `if` arm or loop
+            // body is rebound by this arm just the same, so it is merged too --
+            // positioned at the top-level arm binding that contains the rebind,
+            // in the depth-first order the scan finds them (then before else).
+            if (!include_nested) continue;
+            switch (b.value) {
+                .@"if", .loop => {
+                    var inner: std.ArrayListUnmanaged([]const u8) = .empty;
+                    defer inner.deinit(ctx.allocator);
+                    switch (b.value) {
+                        .@"if" => |iv| {
+                            try collectNestedRebinds(ctx, iv.then, &inner);
+                            try collectNestedRebinds(ctx, iv.@"else", &inner);
+                        },
+                        .loop => |lv| try collectNestedRebinds(ctx, lv.body, &inner),
+                        else => unreachable,
+                    }
+                    for (inner.items) |name| try moveToBack(ctx.allocator, &arm, name);
+                },
+                else => {},
             }
-            if (!seen) try arm.append(ctx.allocator, b.name);
         }
         for (arm.items) |name| {
             var dup = false;
@@ -3349,6 +3370,41 @@ fn collectBranchMergedLocals(
         }
     }
     return merged.toOwnedSlice(ctx.allocator);
+}
+
+fn isOuterLocal(ctx: *LowerCtx, name: []const u8) bool {
+    return ctx.isLocal(name) or ctx.isParamSlot(name);
+}
+
+/// Move `name` to the back of `list` (appending it when absent): the canonical
+/// order is the position of the last rebind, ties in rebind order.
+fn moveToBack(allocator: Allocator, list: *std.ArrayListUnmanaged([]const u8), name: []const u8) LowerError!void {
+    for (list.items, 0..) |existing, i| {
+        if (std.mem.eql(u8, existing, name)) {
+            _ = list.orderedRemove(i);
+            break;
+        }
+    }
+    try list.append(allocator, name);
+}
+
+/// Outer locals rebound anywhere in `bindings`, recursing into nested `if`
+/// arms (then before else) and loop bodies; first-found order, no duplicates.
+/// Same recursion as `collectUpdatedProps` uses for properties.
+fn collectNestedRebinds(ctx: *LowerCtx, bindings: []const types.ANFBinding, out: *std.ArrayListUnmanaged([]const u8)) LowerError!void {
+    for (bindings) |b| {
+        if (isOuterLocal(ctx, b.name) and !containsName(out.items, b.name)) {
+            try out.append(ctx.allocator, b.name);
+        }
+        switch (b.value) {
+            .@"if" => |iv| {
+                try collectNestedRebinds(ctx, iv.then, out);
+                try collectNestedRebinds(ctx, iv.@"else", out);
+            },
+            .loop => |lv| try collectNestedRebinds(ctx, lv.body, out),
+            else => {},
+        }
+    }
 }
 
 /// Append the canonical result block to one arm of an if-statement: a copy of

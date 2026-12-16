@@ -1532,7 +1532,7 @@ module RunarCompiler
         if branch_has_outputs
           reason = Frontend._branch_output_rejection_reason(
             then_ctx, else_ctx, then_output_bytes, else_output_bytes,
-            merged_locals, reads_after
+            collect_branch_merged_locals(then_ctx, else_ctx, false), reads_after
           )
           unless reason.nil?
             raise ArgumentError,
@@ -1680,14 +1680,49 @@ module RunarCompiler
       # copies the local-name set by value, so a local declared inside a branch
       # never reaches the parent's set and is correctly excluded (it is not live
       # after the if).
-      def collect_branch_merged_locals(then_ctx, else_ctx)
+      # +include_nested+ false skips the nested +if+/loop collection (the
+      # arms' DIRECT rebinds only) -- the count the output-arm check uses.
+      def collect_branch_merged_locals(then_ctx, else_ctx, include_nested = true)
+        # N-360: a reassigned parameter merges like a local (by its slot name).
+        outer_local = ->(name) { local?(name) || param_slot?(name) }
+        # #280/#281: a local rebound only INSIDE a nested +if+ arm or loop body
+        # is rebound by this arm just the same, so it is merged too --
+        # positioned at the top-level arm binding that contains the rebind.
+        nested_rebinds = lambda do |bindings, out|
+          bindings.each do |b|
+            out[b.name] = true if outer_local.call(b.name)
+            v = b.value
+            if v.kind == "if"
+              nested_rebinds.call(v.then || [], out)
+              nested_rebinds.call(v.else_ || [], out)
+            elsif v.kind == "loop"
+              nested_rebinds.call(v.body || [], out)
+            end
+          end
+        end
         last_rebind_order = lambda do |branch|
+          # Insertion-ordered: updating an existing key keeps its position.
           last_index = {}
           branch.bindings.each_with_index do |b, i|
-            # N-360: a reassigned parameter merges like a local (by its slot name).
-            last_index[b.name] = i if local?(b.name) || param_slot?(b.name)
+            last_index[b.name] = i if outer_local.call(b.name)
+            v = b.value
+            next unless include_nested && (v.kind == "if" || v.kind == "loop")
+
+            inner = {}
+            if v.kind == "if"
+              nested_rebinds.call((v.then || []) + (v.else_ || []), inner)
+            else
+              nested_rebinds.call(v.body || [], inner)
+            end
+            # Re-insert so names tied at position +i+ keep the depth-first
+            # order +inner+ found them in (then-arm before else-arm).
+            inner.each_key do |name|
+              last_index.delete(name)
+              last_index[name] = i
+            end
           end
-          last_index.sort_by { |_, i| i }.map(&:first)
+          # Stable sort: ties keep insertion order (+sort_by+ alone is not).
+          last_index.each_with_index.sort_by { |(_, i), pos| [i, pos] }.map { |(name, _), _| name }
         end
         merged = last_rebind_order.call(then_ctx)
         last_rebind_order.call(else_ctx).each do |name|
@@ -2693,14 +2728,19 @@ module RunarCompiler
     # The clauses are checked in a fixed order so all seven tiers report the same
     # reason for a source that trips more than one.
     def self._branch_output_rejection_reason(
-      then_ctx, else_ctx, then_output_bytes, else_output_bytes, merged_locals, reads_after
+      then_ctx, else_ctx, then_output_bytes, else_output_bytes,
+      direct_merged_locals, reads_after
     )
       # 1. Two or more merged locals: normalising them would need a
       #    multi-result +if+ node, and the arms' single value is already the
-      #    output concat.
-      if merged_locals.length >= 2
-        return "merges #{merged_locals.length} local variables " \
-               "(#{merged_locals.join(', ')})"
+      #    output concat. Counts the arms' DIRECT rebinds only (#280
+      #    follow-up), exactly as before nested rebinds were merged: an output
+      #    arm's +if+ declares no results, so the nested-rebind merge never
+      #    reaches this path, and main compiles and spends such arms correctly
+      #    (review r3).
+      if direct_merged_locals.length >= 2
+        return "merges #{direct_merged_locals.length} local variables " \
+               "(#{direct_merged_locals.join(', ')})"
       end
 
       arms = [["then", then_ctx, then_output_bytes], ["else", else_ctx, else_output_bytes]]
@@ -2722,9 +2762,11 @@ module RunarCompiler
 
       # 4. INV-B: a rebound local that survives the +if+ is protected from being
       #    rolled away, so the arm ends one slot deeper than lowerIf accounts
-      #    for.
+      #    for. Direct rebinds only, as on main and as clause 1 (review r3): a
+      #    local rebound only inside a nested +if+ or loop of an output arm
+      #    compiles and spends correctly there, live after the +if+ or not.
       # N-016 / N-046: the source spelling is everything before the first `@`.
-      live_merged = merged_locals.select { |name| reads_after.include?(name.split("@", 2).first) }
+      live_merged = direct_merged_locals.select { |name| reads_after.include?(name.split("@", 2).first) }
       unless live_merged.empty?
         return "reassigns local variables read after it (#{live_merged.join(', ')})"
       end

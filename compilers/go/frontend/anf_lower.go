@@ -1628,11 +1628,12 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 	//
 	// Fix: give both arms the SAME result set in the SAME order by appending
 	// an explicit rebind of every merged local to each arm.
-	mergedLocals := ctx.collectBranchMergedLocals(thenCtx, elseCtx)
+	mergedLocals := ctx.collectBranchMergedLocals(thenCtx, elseCtx, true)
 
 	if branchHasOutputs {
 		if reason := branchOutputRejectionReason(
-			thenCtx, elseCtx, thenOutputBytes, elseOutputBytes, mergedLocals, readsAfter,
+			thenCtx, elseCtx, thenOutputBytes, elseOutputBytes,
+			ctx.collectBranchMergedLocals(thenCtx, elseCtx, false), readsAfter,
 		); reason != "" {
 			panic(fmt.Sprintf(
 				"Cannot compile conditional that both declares outputs and %s. "+
@@ -1798,19 +1799,73 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 // Only names the PARENT already knows as locals count — subContext copies the
 // local-name set by value, so a local declared inside a branch never reaches
 // the parent's set and is correctly excluded (it is not live after the if).
-func (ctx *lowerCtx) collectBranchMergedLocals(thenCtx, elseCtx *lowerCtx) []string {
+//
+// includeNested=false skips the nested if/loop collection entirely (the
+// pre-#280 direct-rebinds-only list), which branchOutputRejectionReason's
+// clause 1 counts.
+func (ctx *lowerCtx) collectBranchMergedLocals(thenCtx, elseCtx *lowerCtx, includeNested bool) []string {
+	// N-360: a reassigned parameter merges like a local (by its slot name).
+	isOuterLocal := func(name string) bool { return ctx.isLocal(name) || ctx.isParamSlot(name) }
+	// #280/#281: a local rebound only INSIDE a nested `if` arm or loop body is
+	// rebound by this arm just the same, so it is merged too — positioned at
+	// the top-level arm binding that contains the rebind. Scanning only the
+	// arm's direct bindings left the outer `if` without that result, and its
+	// reconcile then kept a dead copy of the local. Same recursion as
+	// collectUpdatedProps uses for properties. `out` keeps first-found
+	// (depth-first, then-arm before else-arm) order without duplicates.
+	var nestedRebinds func(bindings []ir.ANFBinding, seen map[string]bool, out *[]string)
+	nestedRebinds = func(bindings []ir.ANFBinding, seen map[string]bool, out *[]string) {
+		for _, b := range bindings {
+			if isOuterLocal(b.Name) && !seen[b.Name] {
+				seen[b.Name] = true
+				*out = append(*out, b.Name)
+			}
+			switch b.Value.Kind {
+			case "if":
+				nestedRebinds(b.Value.Then, seen, out)
+				nestedRebinds(b.Value.Else, seen, out)
+			case "loop":
+				nestedRebinds(b.Value.Body, seen, out)
+			}
+		}
+	}
 	lastRebindOrder := func(branch *lowerCtx) []string {
+		// `order` is the insertion order and `lastIndex` the position of each
+		// name, mirroring the TS Map (updating a key keeps its insertion slot).
 		lastIndex := make(map[string]int)
 		var order []string
 		for i, b := range branch.bindings {
-			// N-360: a reassigned parameter merges like a local (by its slot name).
-			if !ctx.isLocal(b.Name) && !ctx.isParamSlot(b.Name) {
-				continue
+			if isOuterLocal(b.Name) {
+				if _, seen := lastIndex[b.Name]; !seen {
+					order = append(order, b.Name)
+				}
+				lastIndex[b.Name] = i
 			}
-			if _, seen := lastIndex[b.Name]; !seen {
-				order = append(order, b.Name)
+			if includeNested && (b.Value.Kind == "if" || b.Value.Kind == "loop") {
+				var inner []string
+				innerSeen := make(map[string]bool)
+				if b.Value.Kind == "if" {
+					nestedRebinds(b.Value.Then, innerSeen, &inner)
+					nestedRebinds(b.Value.Else, innerSeen, &inner)
+				} else {
+					nestedRebinds(b.Value.Body, innerSeen, &inner)
+				}
+				// Re-insert so names tied at position `i` keep the depth-first
+				// order `inner` found them in (then-arm before else-arm), not
+				// the order they were first seen at an earlier position.
+				for _, name := range inner {
+					if _, seen := lastIndex[name]; seen {
+						for k, existing := range order {
+							if existing == name {
+								order = append(order[:k], order[k+1:]...)
+								break
+							}
+						}
+					}
+					order = append(order, name)
+					lastIndex[name] = i
+				}
 			}
-			lastIndex[b.Name] = i
 		}
 		sort.SliceStable(order, func(a, b int) bool {
 			return lastIndex[order[a]] < lastIndex[order[b]]
@@ -1923,14 +1978,18 @@ func appendBranchOutputConcat(branchCtx *lowerCtx) string {
 func branchOutputRejectionReason(
 	thenCtx, elseCtx *lowerCtx,
 	thenOutputBytes, elseOutputBytes string,
-	mergedLocals []string,
+	directMergedLocals []string,
 	readsAfter map[string]bool,
 ) string {
 	// 1. Two or more merged locals: normalising them would need a multi-result
 	//    `if` node, and the arms' single value is already the output concat.
-	if len(mergedLocals) >= 2 {
+	//    Counts the arms' DIRECT rebinds only (#280 follow-up), exactly as
+	//    before nested rebinds were merged: an output arm's `if` declares no
+	//    results, so the nested-rebind merge never reaches this path, and main
+	//    compiles and spends such arms correctly (review r3).
+	if len(directMergedLocals) >= 2 {
 		return fmt.Sprintf("merges %d local variables (%s)",
-			len(mergedLocals), strings.Join(mergedLocals, ", "))
+			len(directMergedLocals), strings.Join(directMergedLocals, ", "))
 	}
 
 	// 2. INV-A: the arm's terminal binding must BE its output bytes.
@@ -1958,8 +2017,11 @@ func branchOutputRejectionReason(
 
 	// 4. INV-B: a rebound local that survives the `if` is protected from being
 	//    rolled away, so the arm ends one slot deeper than lowerIf accounts for.
+	//    Direct rebinds only, as on main and as clause 1 (review r3): a local
+	//    rebound only inside a nested `if` or loop of an output arm compiles
+	//    and spends correctly there, live after the `if` or not.
 	var liveMerged []string
-	for _, name := range mergedLocals {
+	for _, name := range directMergedLocals {
 		if readsAfter[sourceLocalName(name)] {
 			liveMerged = append(liveMerged, name)
 		}

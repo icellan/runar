@@ -1301,8 +1301,41 @@
           "name": "t25",
           "value": {
             "cond": "t14",
-            "else": [],
+            "else": [
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:na"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:nb"
+                }
+              },
+              {
+                "name": "na",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "nb",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
+                }
+              }
+            ],
             "kind": "if",
+            "results": [
+              "na",
+              "nb"
+            ],
             "then": [
               {
                 "name": "t15",
@@ -1456,6 +1489,34 @@
                       }
                     }
                   ]
+                }
+              },
+              {
+                "name": "__merge$0",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:na"
+                }
+              },
+              {
+                "name": "__merge$1",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:nb"
+                }
+              },
+              {
+                "name": "na",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$0"
+                }
+              },
+              {
+                "name": "nb",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:__merge$1"
                 }
               }
             ]
