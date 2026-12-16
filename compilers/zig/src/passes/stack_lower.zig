@@ -283,6 +283,11 @@ const LowerError = error{
     /// post-ENDIF sink would lift that copy above the result and every later
     /// read of the local would take the stale value, so it is refused.
     ConditionalReassignsLocalOverStaleCopy,
+    /// X-0032: a conditional's arm reassigns a local only inside a nested
+    /// conditional, so the local is not among the conditional's declared
+    /// results and the result trim would drop its new value while an earlier
+    /// copy stays deeper: every later read would take that earlier copy.
+    ConditionalReassignsLocalOnlyInNestedConditional,
     /// N-111: a `method_call` passing MORE arguments than the callee declares.
     /// Surplus args were skipped by the binding loop, which is not the same as
     /// ignoring them: an unbound ref is never consumed, so it stays live on the
@@ -6562,6 +6567,22 @@ const LowerCtx = struct {
             const target_depth = self.stack.depth() - consumed_from_parent + n_declared;
             for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
                 while (arm_ctx.stack.depth() > target_depth) {
+                    // X-0032: the trim assumes every slot beneath the results
+                    // is dead. A local the arm reassigns only inside a NESTED
+                    // conditional is not among `results`, its new value sits
+                    // here and an earlier copy stays deeper; dropping it leaves
+                    // every later read on the earlier copy. Refuse (emits no
+                    // opcodes). Same rule as the TS reference; the lowerer is
+                    // an error-enum channel, so the name is the diagnostic.
+                    if (arm_ctx.stack.peekAtDepth(n_declared)) |doomed| {
+                        if (t.protected_refs.contains(doomed) and arm_ctx.stack.count(doomed) > 1) {
+                            var doomed_is_result = false;
+                            for (ie.results) |r| {
+                                if (std.mem.eql(u8, r, doomed)) doomed_is_result = true;
+                            }
+                            if (!doomed_is_result) return LowerError.ConditionalReassignsLocalOnlyInNestedConditional;
+                        }
+                    }
                     try removeBranchValueAtDepth(arm_ctx, n_declared);
                 }
             }
@@ -6813,6 +6834,23 @@ const LowerCtx = struct {
             }
         }
 
+        // X-0032, zero-result route: the fallback below registers the arms'
+        // top slot under the `if`'s own name. When that slot is a local an arm
+        // reassigned only inside a nested conditional, the parent keeps the
+        // earlier copy under the local's name and every later read takes it.
+        // Computed here (pure reads; the parent is not changed before the
+        // fallback on any path that reaches it) and raised only on the two
+        // fallback paths. Same rule as the TS reference.
+        var stale_fallback_adopt = false;
+        for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
+            if (arm_ctx.stack.depth() == 0) continue;
+            if (arm_ctx.stack.peekAtDepth(0)) |top| {
+                if (!std.mem.eql(u8, top, bind_name) and t.protected_refs.contains(top) and self.stack.findDepth(top) != null) {
+                    stale_fallback_adopt = true;
+                }
+            }
+        }
+
         if (n_declared >= 1) {
             // DECLARED RESULTS. Both arms were normalised by
             // `appendBranchResults` and the layout check above proved they hold
@@ -7001,9 +7039,11 @@ const LowerCtx = struct {
                     }
                 }
             } else {
+                if (stale_fallback_adopt) return LowerError.ConditionalReassignsLocalOnlyInNestedConditional;
                 try self.stack.push(self.allocator, bind_name);
             }
         } else if (else_ctx.stack.depth() > self.stack.depth()) {
+            if (stale_fallback_adopt) return LowerError.ConditionalReassignsLocalOnlyInNestedConditional;
             try self.stack.push(self.allocator, bind_name);
         }
 

@@ -4267,6 +4267,23 @@ public final class StackLower {
                 int targetDepth = sm.depth() - consumedFromParent + nDeclared;
                 for (LoweringContext armCtx : List.of(thenCtx, elseCtx)) {
                     while (armCtx.sm.depth() > targetDepth) {
+                        // X-0032: the trim assumes every slot beneath the results
+                        // is dead. A local the arm reassigns only inside a NESTED
+                        // conditional is not among `results`, its new value sits
+                        // here and an earlier copy stays deeper; dropping it leaves
+                        // every later read on the earlier copy. Refuse (emits no
+                        // opcodes). Same rule as the TS reference.
+                        String doomed = armCtx.sm.peekAtDepth(nDeclared);
+                        if (doomed != null && !doomed.isEmpty() && protectedRefs.contains(doomed)
+                                && !results.contains(doomed) && armCtx.sm.count(doomed) > 1) {
+                            throw new RuntimeException(
+                                "conditional reassigns local '" + doomed + "' only inside a nested "
+                                + "conditional of one arm, so '" + doomed + "' is not among the values the "
+                                + "conditional merges and its new value would be discarded in favour "
+                                + "of an earlier copy. Refusing rather than emit a script that checks "
+                                + "the wrong value: also assign '" + doomed + "' directly in that arm, after "
+                                + "the nested conditional.");
+                        }
                         armCtx.dropSlotAtDepth(nDeclared);
                     }
                 }
@@ -4480,6 +4497,27 @@ public final class StackLower {
                 }
             }
 
+            // X-0032, zero-result route: the fallback below registers the arms'
+            // top slot under the `if`'s own name. When that slot is a local an
+            // arm reassigned only inside a nested conditional, the parent keeps
+            // the earlier copy under the local's name and every later read takes
+            // it. Refuse (emits no opcodes). Same rule as the TS reference.
+            Runnable refuseStaleFallbackAdopt = () -> {
+                for (LoweringContext armCtx : List.of(thenCtx, elseCtx)) {
+                    String top = armCtx.sm.depth() > 0 ? armCtx.sm.peekAtDepth(0) : null;
+                    if (top != null && !top.isEmpty() && !top.equals(bindingName)
+                            && protectedRefs.contains(top) && sm.has(top)) {
+                        throw new RuntimeException(
+                            "conditional reassigns local '" + top + "' only inside a nested "
+                            + "conditional of one arm, so '" + top + "' is not among the values the "
+                            + "conditional merges and its new value would be discarded in favour "
+                            + "of an earlier copy. Refusing rather than emit a script that checks "
+                            + "the wrong value: also assign '" + top + "' directly in that arm, after "
+                            + "the nested conditional.");
+                    }
+                }
+            };
+
             // If expression may produce a result value on top
             if (nDeclared >= 1) {
                 // DECLARED RESULTS. Both arms were normalised by
@@ -4622,9 +4660,11 @@ public final class StackLower {
                     sm.push(thenTop);
                     postEndifDrops += rebalanceDuplicate(thenTop);
                 } else {
+                    refuseStaleFallbackAdopt.run();
                     sm.push(bindingName);
                 }
             } else if (elseCtx.sm.depth() > sm.depth()) {
+                refuseStaleFallbackAdopt.run();
                 sm.push(bindingName);
             } else {
                 // Otherwise a void if — don't push a phantom.

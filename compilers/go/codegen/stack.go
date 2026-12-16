@@ -3435,6 +3435,22 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		targetDepth := ctx.sm.depth() - consumedFromParent + nDeclared
 		for _, armCtx := range []*loweringContext{thenCtx, elseCtx} {
 			for armCtx.sm.depth() > targetDepth {
+				// X-0032: the trim assumes every slot beneath the results is
+				// dead. A local the arm reassigns only inside a NESTED
+				// conditional is not among `results`, its new value sits here
+				// and an earlier copy stays deeper; dropping it leaves every
+				// later read on the earlier copy. Refuse (emits no opcodes).
+				// Same rule as the TS reference.
+				doomed := armCtx.sm.peekAtDepth(nDeclared)
+				doomedIsResult := false
+				for _, r := range results {
+					if r == doomed {
+						doomedIsResult = true
+					}
+				}
+				if doomed != "" && protectedRefs[doomed] && !doomedIsResult && armCtx.sm.count(doomed) > 1 {
+					panic(fmt.Sprintf("conditional reassigns local '%s' only inside a nested conditional of one arm, so '%s' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '%s' directly in that arm, after the nested conditional.", doomed, doomed, doomed))
+				}
 				armCtx.dropSlotAtDepth(nDeclared)
 			}
 		}
@@ -3619,6 +3635,23 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 			if tn == "" || tn != elseCtx.sm.peekAtDepth(i) {
 				elseMatchesThenNResultLayout = false
 				break
+			}
+		}
+	}
+
+	// X-0032, zero-result route: the fallback below registers the arms' top
+	// slot under the `if`'s own name. When that slot is a local an arm
+	// reassigned only inside a nested conditional, the parent keeps the
+	// earlier copy under the local's name and every later read takes it.
+	// Refuse (emits no opcodes). Same rule as the TS reference.
+	refuseStaleFallbackAdopt := func() {
+		for _, armCtx := range []*loweringContext{thenCtx, elseCtx} {
+			if armCtx.sm.depth() == 0 {
+				continue
+			}
+			top := armCtx.sm.peekAtDepth(0)
+			if top != "" && top != bindingName && protectedRefs[top] && ctx.sm.has(top) {
+				panic(fmt.Sprintf("conditional reassigns local '%s' only inside a nested conditional of one arm, so '%s' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '%s' directly in that arm, after the nested conditional.", top, top, top))
 			}
 		}
 	}
@@ -3812,9 +3845,11 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 				}
 			}
 		} else {
+			refuseStaleFallbackAdopt()
 			ctx.sm.push(bindingName)
 		}
 	} else if elseCtx.sm.depth() > ctx.sm.depth() {
+		refuseStaleFallbackAdopt()
 		ctx.sm.push(bindingName)
 	} else {
 		// Void if — don't push phantom

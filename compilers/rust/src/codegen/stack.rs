@@ -4160,6 +4160,24 @@ impl LoweringContext {
             let target_depth = self.sm.depth() - consumed_from_parent + n_declared;
             for arm_ctx in [&mut then_ctx, &mut else_ctx] {
                 while arm_ctx.sm.depth() > target_depth {
+                    // X-0032: the trim assumes every slot beneath the results
+                    // is dead. A local the arm reassigns only inside a NESTED
+                    // conditional is not among `results`, its new value sits
+                    // here and an earlier copy stays deeper; dropping it leaves
+                    // every later read on the earlier copy. Refuse (emits no
+                    // opcodes). The arm's `outer_protected_refs` is this `if`'s
+                    // protected set. Same rule as the TS reference.
+                    let doomed = arm_ctx.sm.peek_at_depth(n_declared).to_string();
+                    if !doomed.is_empty()
+                        && arm_ctx.outer_protected_refs.as_ref().is_some_and(|p| p.contains(&doomed))
+                        && !results.iter().any(|r| *r == doomed)
+                        && arm_ctx.sm.count(&doomed) > 1
+                    {
+                        panic!(
+                            "conditional reassigns local '{0}' only inside a nested conditional of one arm, so '{0}' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '{0}' directly in that arm, after the nested conditional.",
+                            doomed
+                        );
+                    }
                     arm_ctx.drop_slot_at_depth(n_declared);
                 }
             }
@@ -4357,6 +4375,42 @@ impl LoweringContext {
                     && tn == else_ctx.sm.peek_at_depth(i)
             });
 
+        // X-0032, zero-result route: the fallback below registers the arms'
+        // top slot under the `if`'s own name. When that slot is a local an arm
+        // reassigned only inside a nested conditional, the parent keeps the
+        // earlier copy under the local's name and every later read takes it.
+        // Refuse (emits no opcodes). The arms' `outer_protected_refs` is this
+        // `if`'s protected set. Computed here (pure reads) and raised only on
+        // the fallback paths. Same rule as the TS reference.
+        let stale_fallback_adopt: Option<String> = [
+            (&then_ctx.sm, &then_ctx.outer_protected_refs),
+            (&else_ctx.sm, &else_ctx.outer_protected_refs),
+        ]
+        .iter()
+        .find_map(|(arm_sm, arm_protected)| {
+            if arm_sm.depth() == 0 {
+                return None;
+            }
+            let top = arm_sm.peek_at_depth(0);
+            if !top.is_empty()
+                && top != binding_name
+                && arm_protected.as_ref().is_some_and(|p| p.contains(top))
+                && self.sm.has(top)
+            {
+                Some(top.to_string())
+            } else {
+                None
+            }
+        });
+        fn refuse_stale_fallback_adopt(name: &Option<String>) {
+            if let Some(n) = name {
+                panic!(
+                    "conditional reassigns local '{0}' only inside a nested conditional of one arm, so '{0}' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '{0}' directly in that arm, after the nested conditional.",
+                    n
+                );
+            }
+        }
+
         // The if expression may produce a result value on top.
         if n_declared >= 1 {
             // DECLARED RESULTS. Both arms were normalised by
@@ -4553,9 +4607,11 @@ impl LoweringContext {
                     }
                 }
             } else {
+                refuse_stale_fallback_adopt(&stale_fallback_adopt);
                 self.sm.push(binding_name);
             }
         } else if else_ctx.sm.depth() > self.sm.depth() {
+            refuse_stale_fallback_adopt(&stale_fallback_adopt);
             self.sm.push(binding_name);
         } else {
             // Void if — don't push phantom

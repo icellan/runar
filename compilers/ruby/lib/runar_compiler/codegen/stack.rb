@@ -3520,7 +3520,24 @@ module RunarCompiler::Codegen
           consumed_from_parent = pre_if_counts.sum { |name, held| [0, held - still_held_counts[name]].max }
           target_depth = @sm.depth - consumed_from_parent + n_declared
           [then_ctx, else_ctx].each do |arm_ctx|
-            arm_ctx.drop_slot_at_depth(n_declared) while arm_ctx.sm.depth > target_depth
+            while arm_ctx.sm.depth > target_depth
+              # X-0032: the trim assumes every slot beneath the results is dead.
+              # A local the arm reassigns only inside a NESTED conditional is not
+              # among +results+, its new value sits here and an earlier copy stays
+              # deeper; dropping it leaves every later read on the earlier copy.
+              # Refuse (emits no opcodes). Same rule as the TS reference.
+              doomed = arm_ctx.sm.peek_at_depth(n_declared)
+              if doomed && !doomed.empty? && protected_refs.include?(doomed) &&
+                 !results.include?(doomed) && arm_ctx.sm.count(doomed) > 1
+                raise "conditional reassigns local '#{doomed}' only inside a nested " \
+                      "conditional of one arm, so '#{doomed}' is not among the values the " \
+                      "conditional merges and its new value would be discarded in favour " \
+                      "of an earlier copy. Refusing rather than emit a script that checks " \
+                      "the wrong value: also assign '#{doomed}' directly in that arm, after " \
+                      "the nested conditional."
+              end
+              arm_ctx.drop_slot_at_depth(n_declared)
+            end
           end
 
           # The declared contract, checked rather than assumed: after the trim,
@@ -3692,6 +3709,26 @@ module RunarCompiler::Codegen
             !tn.nil? && !tn.empty? &&
               tn == else_ctx.sm.peek_at_depth(i)
           }
+
+        # X-0032, zero-result route: the fallback below registers the arms' top
+        # slot under the +if+'s own name. When that slot is a local an arm
+        # reassigned only inside a nested conditional, the parent keeps the
+        # earlier copy under the local's name and every later read takes it.
+        # Refuse (emits no opcodes). Same rule as the TS reference.
+        refuse_stale_fallback_adopt = lambda do
+          [then_ctx, else_ctx].each do |arm_ctx|
+            top = arm_ctx.sm.depth > 0 ? arm_ctx.sm.peek_at_depth(0) : nil
+            next if top.nil? || top.empty? || top == binding_name
+            next unless protected_refs.include?(top) && @sm.has?(top)
+
+            raise "conditional reassigns local '#{top}' only inside a nested " \
+                  "conditional of one arm, so '#{top}' is not among the values the " \
+                  "conditional merges and its new value would be discarded in favour " \
+                  "of an earlier copy. Refusing rather than emit a script that checks " \
+                  "the wrong value: also assign '#{top}' directly in that arm, after " \
+                  "the nested conditional."
+          end
+        end
 
         # The if expression may produce a result value on top.
         if n_declared >= 1
@@ -3866,9 +3903,11 @@ module RunarCompiler::Codegen
               break
             end
           else
+            refuse_stale_fallback_adopt.call
             @sm.push(binding_name)
           end
         elsif else_ctx.sm.depth > @sm.depth
+          refuse_stale_fallback_adopt.call
           @sm.push(binding_name)
         else
           # Otherwise a void if -- don't push phantom

@@ -3461,6 +3461,31 @@ class LoweringContext {
       const targetDepth = this.stackMap.depth - consumedFromParent + nDeclared;
       for (const ctx of [thenCtx, elseCtx]) {
         while (ctx.stackMap.depth > targetDepth) {
+          // X-0032: the trim assumes every slot beneath the results is dead.
+          // That fails for a local the arm reassigns only inside a NESTED
+          // conditional: 04-anf-lower collects merged locals from the arm's
+          // own bindings, so the name is not among `results`, its new value
+          // sits here, and an earlier copy of it stays deeper. Dropping the
+          // new value leaves every later read on the earlier copy: the script
+          // checks a value the source never computed. Refuse when the slot
+          // about to go carries a name read after the conditional that is
+          // not a result, while a deeper copy of it remains. Emits no
+          // opcodes, so it moves no bytes.
+          const doomed = ctx.stackMap.peekAtDepth(nDeclared);
+          if (
+            doomed !== null &&
+            protectedRefs.has(doomed) &&
+            !results.includes(doomed) &&
+            ctx.stackMap.count(doomed) > 1
+          ) {
+            throw new Error(
+              `conditional reassigns local '${doomed}' only inside a nested conditional ` +
+              `of one arm, so '${doomed}' is not among the values the conditional merges ` +
+              `and its new value would be discarded in favour of an earlier copy. ` +
+              `Refusing rather than emit a script that checks the wrong value: ` +
+              `also assign '${doomed}' directly in that arm, after the nested conditional.`,
+            );
+          }
           ctx.dropSlotAtDepth(nDeclared);
         }
       }
@@ -3663,6 +3688,29 @@ class LoweringContext {
         const tn = thenCtx.stackMap.peekAtDepth(i);
         return tn !== null && tn === elseCtx.stackMap.peekAtDepth(i);
       });
+
+    // X-0032, zero-result route: an `if` that declares no results and ends in
+    // the fallback below registers the slot the arms left on top under the
+    // `if`'s own name. When an arm's top slot is a local the arm reassigned
+    // only inside a nested conditional (so 04-anf-lower did not list it as a
+    // result), that slot IS the new value, the parent keeps the earlier copy
+    // under the local's name, and every later read takes the earlier copy.
+    // Refuse when an arm's top slot names a local that is read after the
+    // conditional and that the parent still holds. Emits no opcodes.
+    const refuseStaleFallbackAdopt = (): void => {
+      for (const ctx of [thenCtx, elseCtx]) {
+        const top = ctx.stackMap.depth > 0 ? ctx.stackMap.peekAtDepth(0) : null;
+        if (top !== null && top !== bindingName && protectedRefs.has(top) && this.stackMap.has(top)) {
+          throw new Error(
+            `conditional reassigns local '${top}' only inside a nested conditional ` +
+            `of one arm, so '${top}' is not among the values the conditional merges ` +
+            `and its new value would be discarded in favour of an earlier copy. ` +
+            `Refusing rather than emit a script that checks the wrong value: ` +
+            `also assign '${top}' directly in that arm, after the nested conditional.`,
+          );
+        }
+      }
+    };
 
     // The if expression may produce a result value on top.
     if (nDeclared >= 1) {
@@ -3870,10 +3918,12 @@ class LoweringContext {
           }
         }
       } else {
+        refuseStaleFallbackAdopt();
         this.stackMap.push(bindingName);
       }
     } else if (elseCtx.stackMap.depth > this.stackMap.depth) {
       // The else-branch produced a value even though the then-branch didn't.
+      refuseStaleFallbackAdopt();
       this.stackMap.push(bindingName);
     } else {
       // Neither branch increased depth beyond the (post-reconciliation) parent

@@ -278,12 +278,13 @@ const REWRITES: Pinned[] = [
 ];
 
 /**
- * KNOWN-OPEN, NOT closed by F-0031 (review answer 3; filed by the dispatcher as
- * its own critical item). Same root cause, a dead slot that keeps the local's
- * name, reached by another route: the outer conditional declares only `x`, the
- * lifted slot is `y`, so the refusal above cannot see it. For
- * (a=0, b=1, e=false, f=true) the source computes (0, 4); the script accepts
- * (0, 2), the value of the FIRST assignment to y in the nested arm.
+ * Formerly KNOWN-OPEN, NOT closed by F-0031 (review answer 3); closed by X-0032.
+ * Same root cause, a dead slot that keeps the local's name, reached by another
+ * route: the outer conditional declares only `x`, the lifted slot is `y`, so
+ * the refusal above cannot see it. For (a=0, b=1, e=false, f=true) the source
+ * computes (0, 4); the pre-X-0032 script accepts (0, 2), the value of the
+ * FIRST assignment to y in the nested arm. X-0032 refuses it with its own
+ * diagnostic (see `expectX0032Refusal`).
  */
 const KNOWN_OPEN: Pinned = {
   name: 'if/else whose else arm nests an if that reassigns y twice',
@@ -449,7 +450,11 @@ describe('N-512 the post-ENDIF sink never lifts a dead copy above its result —
 });
 
 /** Refuse with the shared diagnostic, or emit bytes that execute as the source. */
-function refuseOrExecute(group: string, shapes: Pinned[]): void {
+function refuseOrExecute(
+  group: string,
+  shapes: Pinned[],
+  expectRefusal: (tierId: string, diag: string) => void = expectSharedRefusal,
+): void {
   for (const [i, s] of shapes.entries()) {
     for (const mode of MODES) {
       describe(`${group}: ${s.name} (${mode.label})`, () => {
@@ -461,7 +466,7 @@ function refuseOrExecute(group: string, shapes: Pinned[]): void {
               expectExecutesAsSource(compileHex(mode.tier(tier), file), s);
               return;
             }
-            expectSharedRefusal(tier.id, diag);
+            expectRefusal(tier.id, diag);
           }, 240_000);
         }
       });
@@ -507,29 +512,44 @@ describe('N-512 the rewrite the diagnostic recommends compiles and executes as t
 });
 
 /**
- * KNOWN-OPEN. This block asserts the CURRENT, WRONG behaviour so the gate
- * records it without going red. It is not an endorsement of those bytes.
- * When the item that fixes this lands, these assertions turn red on purpose:
- * replace the block with a "refuse OR execute as the source" check (move
- * `KNOWN_OPEN` into a `refuseOrExecute` group) in the same change.
- * An unrelated byte-moving change turns the byte pin red too: if the new bytes
- * still accept (0, 2), re-pin `pre`; do not convert the block.
+ * X-0032 refusal, and nothing else. This shape is refused by X-0032's check
+ * (a local reassigned only in a nested conditional), not by F-0031's, so it is
+ * matched against X-0032's own sentence here. The file-level `DIAG` /
+ * `expectSharedRefusal` stay F-0031-only, so no F-0031 trigger or known
+ * over-refusal above can pass on an X-0032 refusal. Zig's lowerer is an error
+ * enum; its name is the diagnostic.
  */
-describe('N-512 KNOWN-OPEN (not closed by F-0031): a dead slot named y shadows the live y by another route', () => {
+const X0032_DIAG =
+  /conditional reassigns local '[xy]' only inside a nested conditional|ConditionalReassignsLocalOnlyInNestedConditional/;
+const x0032Sentence = (v: string) =>
+  `conditional reassigns local '${v}' only inside a nested conditional of one arm, so '${v}' ` +
+  `is not among the values the conditional merges and its new value would be discarded in ` +
+  `favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: ` +
+  `also assign '${v}' directly in that arm, after the nested conditional.`;
+function expectX0032Refusal(tierId: string, diag: string): void {
+  expect(diag).toMatch(X0032_DIAG);
+  expect(diag).not.toMatch(/internal|depth mismatch/i);
+  if (tierId === 'zig') return;
+  const named = /conditional reassigns local '([xy])'/.exec(diag)![1]!;
+  expect(diag.replace(/\s+/g, ' ')).toContain(x0032Sentence(named));
+}
+
+/**
+ * Formerly KNOWN-OPEN; closed by X-0032. The two rows that compile nothing are
+ * the proof that the refusal is a repair and not an over-refusal: the
+ * reference model, and the pre-X-0032 bytes (identical in every tier) that
+ * accept (0, 2) and reject the (0, 4) the source computes. Every tier must now
+ * refuse with X-0032's sentence, or emit bytes that execute as the source.
+ */
+describe('N-512 former residual (closed by X-0032): a dead slot named y shadowed the live y by another route', () => {
   it('the reference model gives (0, 4) for a=0 b=1 e=false f=true', () => {
     expect(KNOWN_OPEN.ref(0n, 1n, false, true)).toEqual([0n, 4n]);
   });
 
-  it('CURRENT behaviour: the pinned bytes accept (0, 2) and reject the (0, 4) the source computes', () => {
+  it('the pre-X-0032 bytes accept (0, 2) and reject the (0, 4) the source computes', () => {
     expect(accepted(KNOWN_OPEN.pre, 0n, 1n, false, true)).toEqual(['(0,2)']);
     expect(executesAsSource(KNOWN_OPEN.pre, KNOWN_OPEN)).toBe(false);
   });
 
-  for (const mode of MODES) {
-    for (const tier of TIERS) {
-      it(`CURRENT behaviour: ${tier.id} still emits those bytes (${mode.label})`, () => {
-        expect(compileHex(mode.tier(tier), write('K0.runar.ts', KNOWN_OPEN.src))).toBe(KNOWN_OPEN.pre);
-      }, 240_000);
-    }
-  }
+  refuseOrExecute('former residual', [KNOWN_OPEN], expectX0032Refusal);
 });

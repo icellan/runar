@@ -3102,6 +3102,28 @@ class _LoweringContext:
             target_depth = self.sm.depth() - consumed_from_parent + n_declared
             for arm_ctx in (then_ctx, else_ctx):
                 while arm_ctx.sm.depth() > target_depth:
+                    # X-0032: the trim assumes every slot beneath the results is
+                    # dead. A local the arm reassigns only inside a NESTED
+                    # conditional is not among `results`, its new value sits
+                    # here and an earlier copy stays deeper; dropping it leaves
+                    # every later read on the earlier copy. Refuse (emits no
+                    # opcodes). Same rule as the TS reference.
+                    doomed = arm_ctx.sm.peek_at_depth(n_declared)
+                    if (
+                        doomed
+                        and doomed in protected_refs
+                        and doomed not in results
+                        and arm_ctx.sm.count(doomed) > 1
+                    ):
+                        raise RuntimeError(
+                            f"conditional reassigns local '{doomed}' only inside a "
+                            f"nested conditional of one arm, so '{doomed}' is not among "
+                            f"the values the conditional merges and its new value would "
+                            f"be discarded in favour of an earlier copy. Refusing rather "
+                            f"than emit a script that checks the wrong value: also "
+                            f"assign '{doomed}' directly in that arm, after the nested "
+                            f"conditional."
+                        )
                     arm_ctx.drop_slot_at_depth(n_declared)
 
             # The declared contract, checked rather than assumed: after the
@@ -3284,6 +3306,30 @@ class _LoweringContext:
             )
         )
 
+        # X-0032, zero-result route: the fallback below registers the arms'
+        # top slot under the `if`'s own name. When that slot is a local an arm
+        # reassigned only inside a nested conditional, the parent keeps the
+        # earlier copy under the local's name and every later read takes it.
+        # Refuse (emits no opcodes). Same rule as the TS reference.
+        def refuse_stale_fallback_adopt() -> None:
+            for arm_ctx in (then_ctx, else_ctx):
+                top = arm_ctx.sm.peek_at_depth(0) if arm_ctx.sm.depth() > 0 else None
+                if (
+                    top
+                    and top != binding_name
+                    and top in protected_refs
+                    and self.sm.has(top)
+                ):
+                    raise RuntimeError(
+                        f"conditional reassigns local '{top}' only inside a "
+                        f"nested conditional of one arm, so '{top}' is not among "
+                        f"the values the conditional merges and its new value would "
+                        f"be discarded in favour of an earlier copy. Refusing rather "
+                        f"than emit a script that checks the wrong value: also "
+                        f"assign '{top}' directly in that arm, after the nested "
+                        f"conditional."
+                    )
+
         # The if expression may produce a result value on top.
         if n_declared >= 1:
             # DECLARED RESULTS.  Both arms were normalised by
@@ -3455,8 +3501,10 @@ class _LoweringContext:
                         post_endif_drops += 1
                         break
             else:
+                refuse_stale_fallback_adopt()
                 self.sm.push(binding_name)
         elif else_ctx.sm.depth() > self.sm.depth():
+            refuse_stale_fallback_adopt()
             self.sm.push(binding_name)
         else:
             pass  # Void if — don't push phantom
