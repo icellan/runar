@@ -1,7 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, utimesSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildSdkTools } from './sdk-runner.js';
 
 // N-441: the runner used to trust any executable it found at the prebuilt
@@ -23,6 +24,16 @@ import { buildSdkTools } from './sdk-runner.js';
 // both the tool's own sources and the SDK package it links. What it does not
 // prove: that the rebuild itself succeeds (that needs the toolchains; the
 // sdk-output runner's own CI step exercises it).
+
+// F-0231: the jar name carries the release version. Take it from the driver's
+// own gradle `version = "..."` (the line bump-version.sh maintains) rather than
+// spelling it here, so a version bump does not turn this fixture stale.
+const DRIVER_VERSION = /^version = "([^"]+)"/m.exec(
+  readFileSync(
+    resolve(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'java-driver', 'build.gradle.kts'),
+    'utf8',
+  ),
+)![1];
 
 const PAST = new Date('2000-01-01T00:00:00Z');
 const FUTURE = new Date('2100-01-01T00:00:00Z');
@@ -47,7 +58,7 @@ function makeTools(mtime: Date): string {
   put(join(scratch, 'go-sdk-tool-bin'), mtime, true);
   put(join(scratch, 'rs-sdk-tool', 'target', 'release', 'rs-sdk-tool'), mtime, true);
   put(join(scratch, 'zig-sdk-tool', 'zig-out', 'bin', 'zig-sdk-tool'), mtime, true);
-  put(join(scratch, 'java-driver', 'build', 'libs', 'java-sdk-driver-1.0.0-rc.1-all.jar'), mtime);
+  put(join(scratch, 'java-driver', 'build', 'libs', `java-sdk-driver-${DRIVER_VERSION}-all.jar`), mtime);
   return scratch;
 }
 
