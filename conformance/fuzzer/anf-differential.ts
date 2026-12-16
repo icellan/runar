@@ -681,7 +681,7 @@ const DEFAULT_GEN_OPTS: GenOpts = {
  * fast-check internal class (`fc.Random`, `fc.mersenne` are not
  * stable cross-version). The integer drawn from fast-check is the
  * per-program seed; identical `--seed` → identical corpus. */
-function arbAnfProgram(opts: GenOpts = DEFAULT_GEN_OPTS): fc.Arbitrary<AnfProgram> {
+export function arbAnfProgram(opts: GenOpts = DEFAULT_GEN_OPTS): fc.Arbitrary<AnfProgram> {
   return fc.integer({ min: 0, max: 2 ** 31 - 1 }).map((seed) => {
     const rng = mulberry32(seed);
     return generateProgram(rng, opts);
