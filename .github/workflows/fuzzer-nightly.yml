@@ -1016,3 +1016,62 @@ jobs:
           path: /tmp/mutation-current.json
           if-no-files-found: ignore
           retention-days: 30
+
+  lean-verify-fuzz:
+    name: Lean translation-validator suite & differential fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install elan
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | bash -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Restore elan toolchain cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain') }}
+      - name: Restore full Lake cache (read-only; never poisons lake-full-)
+        uses: actions/cache/restore@v4
+        with:
+          path: runar-verification/.lake/build
+          key: lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
+          restore-keys: |
+            lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
+      - name: Cache lean-verify-fuzz Lake build (isolated fallback)
+        uses: actions/cache@v4
+        with:
+          path: runar-verification/.lake/build
+          key: lake-runarverify-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/RunarVerify.lean') }}
+          restore-keys: |
+            lake-runarverify-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: cd conformance && npm ci
+      - name: Build Lean runarVerify binary
+        working-directory: runar-verification
+        run: lake build runarVerify
+      - name: Run TS-to-Lean complex control-flow & Bug B suite (Fold-OFF & Fold-ON)
+        working-directory: runar-verification
+        run: ./scripts/verify-control-flow-suite.sh
+      - name: Run Lean differential fuzzer (PR gate — fixed seed, 40 programs)
+        if: github.event_name == 'pull_request'
+        working-directory: runar-verification
+        run: ./scripts/fuzz-verify-lean.sh --num 40 --seed 424242
+      - name: Run Lean differential fuzzer (push / nightly — 100 programs)
+        if: github.event_name != 'pull_request'
+        working-directory: runar-verification
+        env:
+          INPUT_SEED: ${{ github.event.inputs.seed }}
+          INPUT_NUM: ${{ github.event.inputs.num_programs }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          SEED="${INPUT_SEED:-$RUN_ID}"
+          NUM="${INPUT_NUM:-100}"
+          ./scripts/fuzz-verify-lean.sh --num "$NUM" --seed "$SEED"
