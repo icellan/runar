@@ -1176,14 +1176,13 @@ def strip_comments_and_strings(src):
 drift = 0
 
 # --- Ratchet 1: native_decide ---
-MAX_ND_LIB = 336
-MAX_ND_TESTS = 139
+MAX_ND_LIB = 231
+MAX_ND_TESTS = 121
 ND_ALLOWLIST = {
     "RunarVerification/ANF/EntryDischarge.lean",
     "RunarVerification/ANF/Eval.lean",
     "RunarVerification/ANF/TypeCheck.lean",
     "RunarVerification/ANF/WellTyped.lean",
-    "RunarVerification/AxiomAuditCmd.lean",
     "RunarVerification/Pipeline/ConsumeArithUpdate.lean",
     "RunarVerification/Pipeline/ConsumeCryptoStateful.lean",
     "RunarVerification/Pipeline/Counterexamples.lean",
@@ -1193,13 +1192,9 @@ ND_ALLOWLIST = {
     "RunarVerification/Stack/Agrees/RefFragments.lean",
     "RunarVerification/Stack/AgreesA4.lean",
     "RunarVerification/Stack/AgreesA5.lean",
-    "RunarVerification/Stack/AgreesA7.lean",
     "RunarVerification/Stack/AgreesA8.lean",
     "RunarVerification/Stack/AgreesCat.lean",
     "RunarVerification/Stack/AgreesD2.lean",
-    "RunarVerification/Stack/AgreesEC.lean",
-    "RunarVerification/Stack/AgreesLoopBridge.lean",
-    "RunarVerification/Stack/AgreesLoopParsed.lean",
     "RunarVerification/Stack/AgreesStateful.lean",
     "RunarVerification/Stack/Eval.lean",
     "RunarVerification/Stack/Eval/Defs.lean",

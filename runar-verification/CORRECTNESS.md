@@ -1,259 +1,157 @@
 # Rúnar Verification — Correctness Statement
 
-**Scope:** what the Lean 4 verification under `runar-verification/` *proves*,
-what it *assumes*, and where the boundaries are. This is the public-facing
-narrative summary; the authoritative trust boundary is `TRUST_MANIFEST.md`
-§"v1 Trust Boundary" (where this document and the manifest disagree, the
-manifest is correct), and the proofs themselves are the ultimate authority.
+**Scope:** what the Lean 4 formal verification under `runar-verification/`
+*proves*, what it *assumes*, and where its boundaries are. The authoritative
+trust boundary and drift-checked axiom inventory live in
+[`TRUST_MANIFEST.md`](./TRUST_MANIFEST.md); the Lean proofs themselves are the
+ultimate authority.
 
-**Status:** 70 axioms (2026-06-21) (down from 125 at the start of the
-campaign). Build green, `tests/PipelineConformance.lean` exit 0, drift gate
-`scripts/check-tcb-drift.sh` exit 0. Every retirement was independently
-re-verified on `main` via `#print axioms`.
+**Status:** **40 axioms** (**0 compiler/codegen axioms**; down from 125),
+**0 `sorry`**, **0 `opaque`**, **0 `partial def`**, **`native_decide in TCB:
+false`** on every headline theorem. **102/102** in-scope conformance fixtures
+are directly `VERIFIED` (both Fold-OFF and Fold-ON) and **102/102** are
+live byte-exact (`tests/PipelineGolden.lean`; only Go-only `bn254-pairing` is
+deferred). Every headline theorem is machine-checked via `#audit_axioms` and
+drift-gated by `scripts/check-tcb-drift.sh`.
 
 ---
 
-## 1. The headline property
+## 1. The Headline Properties
 
-The capstone theorem is `compileSafe_observational_correct_modulo_codegen_axioms`
-in `RunarVerification/Pipeline.lean`. For a contract program `p` and one of
-its public methods `anfM` with compiled bytes `bytes := compileSafe p`:
+### 1.1 Back-half `ANF → [ConstantFold] → Stack → Peephole → Emit → Parse → Execute`
 
+In `RunarVerification/Stack/CompSim/EndToEnd.lean` and
+`RunarVerification/ANF/ConstantFoldEndToEnd.lean`, for any contract `p` accepted
+by the decidable compositional verifier (`compSim*VerifiedB`) and compiled to
+Bitcoin Script bytes `bytes := compileSafe p` (or `compileSafe (foldConstantsAndPrune p)`):
+
+```lean
+acceptAgrees
+  (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body)
+  (Pipeline.Soundness.runParsedBytes bytes initialStack)
 ```
-successAgrees
-  (evalBindingsP p.methods initialAnf anfM.body)        -- the contract's reference semantics
-  (runParsedBytes bytes initialStack)                    -- the compiled Bitcoin Script
+
+(and `ANF.Eval.evalBindingsPSFuel` for stateful contracts under
+`PushTxOracleConsistent`, and `{ initialStack with stack := .vBigint sel :: initialStack.stack }`
+for multi-method dispatch, plus invalid-selector rejection).
+
+### 1.2 Full-stack `Core AST → ANF → [ConstantFold] → Stack → Peephole → Emit → Parse → Execute`
+
+In `RunarVerification/Frontend/LowerProof.lean`, four `#audit_axioms`-gated
+theorems (`ast_to_script_{,_foldOn}_{cf,dispatch}_acceptAgrees`) extend the
+proof into the front end (Pass 4: AST → ANF lowering):
+
+```lean
+acceptAgrees
+  (Frontend.evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+  (Pipeline.Soundness.runParsedBytes bytes initialStack)
 ```
 
-where `successAgrees a b := a.toOption.isSome ↔ b.toOption.isSome`
-(`Pipeline.lean:309`).
-
-**In words:** for any input, the ANF reference interpreter accepts it **if and
-only if** the compiled Bitcoin Script accepts it. This is *accept/reject
-agreement* — the property Bitcoin consensus actually checks for a locking
-script — not full functional/output equivalence (cryptographic payloads are
-opaque axioms, so concrete values aren't compared, but accept/reject is).
-
-The verified pipeline is the **back half** of the compiler: ANF IR → Stack IR
-→ peephole → emit → bytes → parse → execute. The front end (parsing the 9
-source syntaxes, validation, typecheck, ANF lowering) is *not* in scope.
+**In words:** for every well-formed input, direct AST evaluation and ANF
+evaluation accept **if and only if** parsed-byte execution of the emitted
+Bitcoin Script accepts — in both Fold-OFF and Fold-ON modes — with **zero
+compiler axioms** and **`native_decide in TCB: false`**.
 
 ---
 
-## 2. What's proven (kernel-checked, no codegen axiom)
+## 2. What Is Proven (Zero Compiler Axioms, Zero `sorry`, Zero `native_decide` in TCB)
 
-For single-public-method programs whose body lies in one of these fragments,
-the capstone holds *unconditionally* in the codegen axioms (relying only on
-crypto-primitive axioms — see §4):
-
-* **arith** (wave 39): the emittable consume-arith fragment with no-double-negate.
-* **if_val** (wave 45): self-contained `.ifVal` with arith branches.
-* **math_byte** (wave 51): single-arg `abs`/`bin2num`/`toByteString` chains
-  (no `len` — OP_NIP byte collides with `.nip` short-form).
-* **update_prop** (wave 64): the canonical
-  `loadProp p; loadConst c; p ± c; updateProp p` stateful-method fragment
-  (op ∈ {+, −}, c ∈ [−1, 16]), discharged via the operational
-  `peepholePassAllFlat_sound` M3 regime + Phase-7.B push round-trip.
-* **method_call** (wave 66): the param-passthrough fragment
-  (`helper(p){return p}` called `helper(a)`) which lowers to empty ops,
-  making M3/M4 trivial.
-
-**Plus** the multi-method dispatch *selection* fact
-`merkle_dispatch_selection_correct` (wave 69) — witness `i` on the stack
-provably runs branch `i` and discards the witness — is now a theorem.
-
-### EC (secp256k1) codegen-to-spec
-
-The full secp256k1 EC codegen is verified byte-correct against its concrete
-spec in `RunarVerification/Crypto/Secp256k1.lean`. **8 of 10 EC ops** are
-discharged as theorems in `RunarVerification/Stack/AgreesEC.lean`:
-
-| Op | Wave | What's proven |
-|---|---|---|
-| `ecModReduce` | 73 | `runOps emitEcModReduce = Crypto.Secp256k1.ecModReduce`, under `m ≠ 0`. |
-| `ecEncodeCompressed` | 73 | The 14-op SEC1 compressed encode (parity tag + x-coord). |
-| `ecPointX`, `ecPointY` | 75 | Byte-slice + reverse32 decode → `pointX`/`pointY`. |
-| `ecMakePoint` | 75 | Build a `Point` from two 32-byte coords. |
-| `ecOnCurve` | 81 | The 518-op on-curve check `y² ≡ x³ + 7 (mod p)`. |
-| `ecNegate` | 82 | `(x, y) ↦ (x, p − y)`. |
-| `ecAdd` | 90 | The **full affine point addition** with the 254-iteration `fieldInv` via Fermat (`a^(p−2) ≡ a⁻¹ mod p`). The square-and-multiply correctness is a genuine structural induction (`fieldInvAccum_eq` in AgreesEC, no `native_decide`, no `Lean.ofReduceBool`). |
-
-Key substrate landed in the campaign and reusable: the `TrackerSim`
-simulation invariant, the structural `findDepth` refactor (output-preserving,
-verified byte-exact across the P256/P384/BabyBear codegen blast radius
-because `Ec.Tracker` is shared), the depth-general field-op runtime sims, the
-`reverse32` byte-reversal lemma, the `Rebasable` ops-list rebasing
-meta-substrate, and the 24-step affineAdd assembly via local-irreducible loop
-attributes + chunked composition.
-
----
-
-## 3. What's *not* proven — the explicit boundaries
-
-These are intentional scope decisions, not gaps that further proof effort
-will close on this codebase:
-
-1. **Front end unverified.** Parsing the 9 source formats
-   (`.runar.{ts,sol,move,go,rs,py,zig,rb,java}`), validation, typechecking,
-   and ANF lowering are *not* in the proof. The capstone starts from a
-   well-formed `ANFProgram`.
-2. **Accept/reject only, not output equivalence.** `successAgrees` compares
-   the success bit (`isSome`); it does not compare output bytes or
-   continuation state. For a Bitcoin locking script, accept/reject *is* the
-   consensus-observable behavior; for richer notions of correctness (e.g.
-   stateful-continuation byte identity) this is a separate strengthening.
-3. **The Lean Script VM is a model.** `runOps`
-   (`RunarVerification/Stack/Eval.lean`) is a hand-written Lean model of
-   Bitcoin Script execution, *trusted* to be faithful to BSV consensus
-   (validated by differential testing in `tests/Differential.lean`, not by
-   proof — no consensus spec exists to prove against).
-4. **The Lean compiler is a model.** `compileSafe`
-   (`Pipeline.lean:161`) is a Lean re-implementation of the compiler back
-   half. Its agreement with the **7 real-tier compilers** (TypeScript, Go,
-   Rust, Python, Zig, Ruby, Java) is checked **per conformance fixture**:
-   `tests/PipelineGolden.lean` in `RUNAR_VERIFICATION_FULL=1` mode
-   byte-compares the Lean `compileSafe` output to `expected-script.hex`,
-   which the 7 real compilers must also match (enforced by
-   `conformance/runner.ts`). This is empirically strong — the live-compile
-   run includes p256/p384/babybear/sphincs and is byte-exact — but it is
-   per-fixture validation, not a universal proof.
-5. **Coverage is fragment-shaped.** Even within each "proven" family above,
-   the classifier delineates an explicit subset. Bodies outside the classified
-   fragments fall through to the sound `crypto_call` cascade (an axiom — see §4),
-   so they are *covered* but their soundness rests on that axiom.
+* **Front-end Pass 4 (AST → ANF lowering, `Frontend/{AST,Eval,Lower,LowerProof}.lean`):**
+  Direct big-step AST operational semantics (with lexical block scoping via
+  `ASTState.restoreScope`) agree with ANF evaluation of `lowerContract` across
+  expressions, locals/params/properties, `varDecl`/`assign`, `assert`,
+  `if`/`else` with automatic `__merge$0 / __merge$1` multi-result tails,
+  bounded `for` loops, ternaries, array literals, and arbitrary-depth private
+  helper calls. Verified concretely 3-way (`AST == ANF == Script[Off] == Script[On]`)
+  in `tests/FrontendVerify.lean` (31/31 checks).
+* **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
+  Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
+  straight-line, control flow, arbitrary-depth nested helpers, and stateful
+  methods (`102/103` certified in `tests/FoldParity.lean` and
+  `runarVerify --self-test`).
+* **Complex control flow & arbitrary-depth private helper chains
+  (`Stack/CompSim/{ControlFlow,Dispatch,StatefulBody,StatefulDispatch,ControlFlowSuite}.lean`):**
+  Proves nested `if`/`else`, `if`-without-`else`, multi-result local merges,
+  sequential `if`s, loops containing `if`, `if` containing loops, nested loops,
+  and arbitrary-depth (`≤ 8`) private helper chains (`A → B → C`) across
+  stateless, dispatch, stateful, and stateful-dispatch contracts (Fold-OFF and
+  Fold-ON). Backed by 37 kernel `#guard`s, 142 concrete differential checks
+  (`tests/ControlFlowVerify.lean`), and 14/14 TS-compiler-to-Lean certified
+  contracts (`scripts/verify-control-flow-suite.sh`).
+* **Stateful `OP_PUSH_TX` contracts (`Stack/CompSim/{PushTxProof,Stateful*}.lean`):**
+  Proves the 422-byte low-S `OP_PUSH_TX` preimage-binding blob directly
+  (`pushTxBindingSound_lowS`), `OP_CODESEPARATOR` codePart authentication,
+  state deserialization, conditional change outputs, `addOutput` /
+  `addRawOutput` / `addDataOutput`, and stateful multi-method dispatch without
+  any codegen-to-runtime binding axiom.
+* **All 13 cryptographic primitive families (zero codegen axioms):**
+  - SHA-256 single-block compress & finalize (`CompSim/Sha256Proof.lean`)
+  - BLAKE3 compress & hash (`CompSim/Blake3Proof.lean`)
+  - `sha256`, `ripemd160`, `hash160`, `hash256` (`Stack/HashOps.lean`)
+  - secp256k1 10/10 builtins including full 257-iter Jacobian `ecMul`/`ecMulGen`
+    and 254-iter Fermat `fieldInv` (`CompSim/EcProof.lean`)
+  - NIST P-256 & P-384 14/14 builtins (`CompSim/NistEcProof.lean`)
+  - BabyBear & BabyBear ext4 (`CompSim/BabyBearProof.lean`)
+  - Legacy WOTS+ (`CompSim/WotsProof.lean`) and RFC 8391 WOTS+ (`Stack/WotsPlusCompile.lean`,
+    validated against 5 RFC 8391 KAT vectors in `tests/WotsPlusSpecKat.lean`)
+  - FIPS 205 SHA-2 SLH-DSA all 6 parameter sets (`CompSim/SlhDsa{,Top}Proof.lean`)
+  - Merkle root verification, `checkSig` / `checkMultiSig` (incl. `OP_CHECKMULTISIGVERIFY`
+    peephole fusion), and Rabin signatures (`CompSim/MerkleMultisig.lean`, `Stack/Rabin.lean`).
+* **Peephole optimization, script emission, and script parsing
+  (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse}.lean`, `Script/EmitCorrect.lean`):**
+  Proves peephole passes preserve `runOps`, `parseScript (emitOpsFast ops) = .ok ops`,
+  and canonical-opcode equivalence.
 
 ---
 
-## 4. The trusted base (70 axioms)
+## 3. Real Compiler Bugs & Drifts Discovered
 
-Categorized by the `scripts/check-tcb-drift.sh` invariants
-(`opaques = 0`, `opaque stubs = 0`, `partial defs = 0`):
+The Lean verification campaign caught genuine bugs in the compiler stack:
 
-### 4.1 Standard Lean kernel axioms
-`propext`, `Classical.choice`, `Quot.sound`. These are kernel axioms; every
-serious Lean development uses them.
-
-### 4.2 Irreducible cryptographic primitives
-By design these are never discharged — they are the foundational crypto
-assumptions:
-
-* **Backends:** `Crypto.authBackend` (`ANF/Eval.lean:1189`),
-  `Crypto.hashBackend` (`ANF/Eval.lean:1213`),
-  `Crypto.preimageBackend` (independent of the above).
-* **secp256k1:** group-law axioms in `Crypto/Spec.lean`, e.g.
-  `ecAdd_comm`/`ecAdd_assoc`/etc.
-* **EUF-CMA-style signature verification** axioms for the deployed
-  signature primitives.
-* **Hash compositions** (e.g. `sha256` finalization composition,
-  `Crypto/Spec.lean §SHA-256`).
-
-### 4.3 Scoped-out by policy
-
-Documented in `PATH2_PLAN.md §11.6` and the `TRUST_MANIFEST.md` trajectory.
-Each is sound by its own external standard but not verified in this codebase
-by project decision:
-
-* **BIP-143 `OP_PUSH_TX`** — the bridge `OP_CHECKSIGVERIFY(_opPushTxSig, G)
-  ⟺ checkPreimage(preimage)` is the foundation of every stateful BSV
-  contract; treating it as a named crypto axiom (rather than formalizing
-  ECDSA + the BIP-143 sighash) is the principled trust-footprint choice.
-  The two binding axioms are stated over the default 422-byte low-S blob
-  only. The opt-in `@bindingVariant all` blob (376 bytes, #187) is modelled
-  byte-exact (`Stack.Lower.checkPreimageBindingAllBytes`; whole-fixture parity
-  with the TS compiler in `Stack/BindingVariantGuard.lean`), and its lowering
-  and parse round-trip are proved (`AgreesStateful.lowerMethod_ops_statefulPrologueAll`,
-  `parseScript_emitOpsFast_statefulPrologueAll`). Its runtime acceptance is
-  NOT proved and has no axiom: on chain it is spendable only when the
-  spending tx has nVersion > 1, and the model has no nVersion, so the lowS
-  statement would be false for it. Both stateful classifiers reject an `all`
-  body, so such programs land on the `crypto_call` fallback axiom, whose
-  acceptance claim for them presumes nVersion > 1.
-* **SLH-DSA** (6 FIPS-205 parameter sets) — post-quantum signature codegen
-  spans hundreds of kilobytes of Script; out of project scope.
-* **BabyBear / KoalaBear / Poseidon2 / BN254 / FRI** — proof-system
-  primitives that are Go-only by project policy (see `CLAUDE.md`); not
-  cross-tier conformance targets.
-* **`ecMul` / `ecMulGen`** — the secp256k1 codegen uses Jacobian coords with
-  257 iterations and a `k + 3n` scalar adjustment while the spec is affine
-  with 256 iterations; proving them equal is a Jacobian≡affine group-law
-  equivalence in Script semantics over ~60k ops, research-grade. Documented
-  as a known structural mismatch in `Crypto/Spec.lean §7`.
-
-### 4.4 The remaining composition-path structural axiom
-
-The `dispatch`, `loop`, and `stateful` sub-omnibus axioms have all been
-**retired**. The composition layer is now proven down to exactly **one**
-structural codegen-soundness axiom (plus the BIP-143 bridge from §4.3, which
-the canonical stateful gated-prologue relies on). It is documented with its
-precise blocker in `PATH2_PLAN.md §11.6` and `TRUST_MANIFEST.md`:
-
-* **`crypto_call`** — the *residual universal fallback*. Hypothesis `True`;
-  every body not matching a discharged classifier (including all
-  crypto-builtin calls outside the discharged hash/EC peel-offs, the scoped
-  families above, and any non-fragment shape of an already-retired family)
-  lands here. By definition, this axiom only disappears when nothing falls
-  through. It is the safety net — narrowable but provably never zero.
-
-Together with the BIP-143 `exists_checkSig_witness` bridge (§4.3), these are
-the **two structural composition-path axioms** the manifest's "v1 Trust
-Boundary" calls out; everything else in the 70-axiom base is primitive-level
-(crypto semantics + per-primitive codegen→runtime bridges).
+1. **`Int.tdiv` / `Int.tmod` truncation semantics** (Wave 6): Caught Euclidean
+   vs truncating-toward-zero division mismatch during constant-folding proofs.
+2. **`F-001` (`shift-ops` / `bitwise-ops`)** (Waves 2b–5a): Surfaced and fixed
+   `OP_BIN2NUM` minimality normalization and shift-range edge cases.
+3. **Bug A (`05-stack-lower.ts` `deep-nested-if` crash)** (Wave 8): Deeply
+   nested `if`/`else` blocks reassigning multiple outer locals can crash TS
+   stack lowering.
+4. **Bug B (`05-stack-lower.ts` `nested-if-no-else` silent miscompilation)** (Wave 8):
+   A nested `if`-without-`else` reassigning an outer local compiles in TS to
+   malformed Bitcoin Script where ANF and Script disagree (`target=30: ANF=true
+   != Script=false`, `target=19: ANF=false != Script=true`). Lean's `CompSim`
+   validator **automatically rejected** the miscompilation (`cert=false`), and
+   permanent negative anti-regression guards live in `ControlFlowSuite.lean`,
+   `tests/ControlFlowVerify.lean`, and `scripts/verify-control-flow-suite.sh`.
 
 ---
 
-## 5. The model-reality bridge
+## 4. Trusted Base (40 Pure Crypto/VM Axioms — 0 Compiler Axioms)
 
-Three independent layers of evidence connect the Lean proofs to the deployed
-multi-compiler system:
-
-1. **`compileSafe` Lean ↔ goldens (per fixture):**
-   `tests/PipelineGolden.lean` in `RUNAR_VERIFICATION_FULL=1` mode
-   live-compiles each conformance fixture through the Lean `compileSafe` and
-   byte-compares to `expected-script.hex`. Confirmed byte-exact for the
-   full P256/P384/BabyBear/SPHINCS/EC family at wave 77.
-2. **Goldens ↔ 7 real-tier compilers:** `conformance/runner.ts` enforces
-   that all 7 compilers produce byte-identical output matching
-   `expected-script.hex` for each fixture (the cross-tier parity gate of
-   the project).
-3. **`runOps` Lean ↔ BSV consensus:** validated by differential testing in
-   `tests/Differential.lean` against the real BSV interpreter (Go-SDK
-   wrapper). This is empirical, not proof; no consensus spec exists to
-   prove against.
-
-Transitively, on the conformance corpus, the Lean compiler model equals the
-7 real compilers' output, and the Lean Script VM matches real BSV semantics
-within the differential test's coverage.
+* **Standard Lean 4 kernel axioms:** `propext`, `Classical.choice`, `Quot.sound`.
+* **External VM/crypto backends (`RunarVerification/ANF/Eval/Defs.lean`, 4 axioms):**
+  `hashBackend`, `authBackend`, `preimageBackend`, `sha256_compose`.
+* **Cryptographic algebraic & EUF-CMA specs (`RunarVerification/Crypto/Spec.lean`, 36 axioms):**
+  10 secp256k1 group laws, 5 P-256 group laws, 5 P-384 group laws, 5
+  key-derivation symbols, and 11 EUF-CMA signature verification companions.
 
 ---
 
-## 6. Reading the proofs
+## 5. Explicit Boundaries (What Is *Not* Proven)
 
-* The omnibus: `RunarVerification/Pipeline.lean`,
-  `compileSafe_observational_correct_modulo_codegen_axioms`.
-* Per-family consume theorems: search for
-  `compileSafe_observational_correct_*_consume` in `Pipeline.lean`.
-* Stage-C agreement substrates: `RunarVerification/Stack/AgreesA{3..8}.lean`,
-  `AgreesD{1,2}.lean`, `AgreesCrypto.lean`, `AgreesEC.lean`.
-* Crypto primitive specs + axioms: `RunarVerification/Crypto/Spec.lean`,
-  `Crypto/Secp256k1.lean`, `Crypto/NistEC.lean`, `Crypto/HashBackend.lean`.
-* Trust manifest + axiom trajectory: `TRUST_MANIFEST.md`.
-* Detailed wave-by-wave status + retirement notes: `PATH2_PLAN.md §11.6`.
-
----
-
-## 7. Summary
-
-| Question | Answer |
-|---|---|
-| What's the property? | Accept/reject agreement between the ANF reference interpreter and the compiled Bitcoin Script. |
-| What pipeline is covered? | ANF IR → Stack IR → peephole → emit → bytes → parse → execute (the back half). |
-| For which programs is it proven *unconditionally* (no codegen axiom)? | Single-public methods whose bodies lie in arith / if_val / math_byte / update_prop / method_call fragments, plus the dispatch selection fact and the 8 in-scope secp256k1 EC ops. |
-| What's the trusted base? | 70 axioms: 3 standard Lean + irreducible crypto primitives + 4 explicit scope-outs (BIP-143, SLH-DSA, Go-only proof-system families, ecMul/ecMulGen) + 1 remaining composition-path sub-omnibus codegen axiom (`crypto_call`; the `dispatch`, `loop`, and `stateful` sub-omnibuses were all retired) with its precise blocker documented. The two structural composition-path axioms are `crypto_call` + the BIP-143 bridge. |
-| How does it connect to the real compilers? | Per-fixture byte-equality between Lean `compileSafe` and `expected-script.hex`, plus `conformance/runner.ts` enforcing real compilers match the goldens. |
-| What's not covered? | Source-format parsing/typechecking; output/state equivalence (beyond accept/reject); proof of the Script VM model against BSV consensus (differential-tested instead); the scoped-out families above. |
-
-This is a strong, defensible result for a production compiler: a
-kernel-checked accept/reject correctness theorem for the compiler back-half
-on an explicitly-bounded set of contract shapes, with a clearly-inventoried
-70-axiom trusted base and per-fixture validation against the 7 real-tier
-compilers.
+1. **9 surface parsers & typecheckers:** `.runar.{ts,sol,move,go,rs,py,zig,rb,java}`
+   front-end parsing and typechecking are validated by cross-tier conformance
+   tests; Lean formal proofs start at Core AST (`Frontend/AST.lean`) or ANF IR.
+2. **Accept/reject observational equivalence:** The theorems prove Bitcoin
+   consensus accept/reject equivalence (not byte-level output equivalence beyond
+   what the contract asserts).
+3. **Script VM model vs BSV consensus:** `Stack/Eval.lean` is a trusted model
+   validated empirically by differential testing against the Go BSV interpreter
+   (`tests/Differential.lean`).
+4. **Model vs 7 real-tier compilers:** Linked empirically per-fixture via
+   102/102 live byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
+   cross-compiler parity (`conformance/runner.ts`), and on-demand translation
+   validation (`runarVerify` / `scripts/verify-with-lean.sh` /
+   `scripts/fuzz-verify-lean.sh`).
+5. **Go-only `bn254-pairing` (1/103 fixtures) and `@bindingVariant all` runtime
+   acceptance:** Explicitly out of Lean scope (lowering & parse round-trip of
+   `.all` are proved; runtime requires `nVersion > 1`).

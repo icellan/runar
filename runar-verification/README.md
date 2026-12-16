@@ -1,191 +1,87 @@
 # Runar Lean 4 Verification
 
-Lean 4 verification package for the Runar ANF -> Stack -> Bitcoin Script
-pipeline. The package is useful in two roles:
+Lean 4 formal verification package for the Rúnar compiler pipeline:
+`AST → ANF → [ConstantFold + Prune] → Stack IR → Peephole → Emit → Bitcoin Script`.
 
-1. regression checking that the Lean compiler port matches conformance
-   script hex; and
-2. formal proof development for the lowering, peephole, emit, parser,
-   and VM layers.
+The package serves three roles:
+
+1. **Zero-compiler-axiom formal proofs** (`native_decide in TCB: false`, 0 `sorry`)
+   proving accept/reject equivalence from Core AST (Pass 4) and ANF IR through
+   constant folding, stack lowering, peephole optimization, script emission,
+   script parsing, and Bitcoin Script VM execution;
+2. **Byte-exact regression checking** (`pipelineGolden`, 102/102 in-scope
+   conformance fixtures byte-exact against `expected-script.hex`, 22
+   live-regenerated crypto anchors, 0 inherited, 0 inert); and
+3. **On-demand translation validation & differential fuzzing** (`runarVerify`,
+   `scripts/verify-with-lean.sh`, `scripts/fuzz-verify-lean.sh`,
+   `scripts/verify-control-flow-suite.sh`) certifying real compiler outputs in
+   both Fold-OFF and Fold-ON modes.
 
 ## Current Status
 
 | Area | Status |
 |---|---:|
-| Conformance fixtures discovered (Lean-recognised) | 103/103 (dynamic readDir) |
-| ANF parse + well-formedness | 103/103 |
-| ANF JSON round-trip | 103/103 |
-| Default byte-exact gate (`pipelineGolden`) | 83/103 byte-exact (80 baseline + 3 live-regenerated crypto anchors; see note) |
-| Formal-evidence gate (`pipelineConformance`) | **0/103 VERIFIED-direct**, **102/103 VERIFIED-modulo-codegen-axioms** (37 crypto-call + 18 dispatch + 47 stateful), **1/103 DEFERRED-compile-safe-error** (`bn254-pairing`: Go-only BN254 pairing, no Lean lowering — see `leanLoweringMissing`) (Phase D harness omnibus tier; soundness conditional on the codegen-soundness axioms documented in `TRUST_MANIFEST.md`) |
-| Crypto-heavy fixtures | 22 `cryptoAxiomPending` (3 byte-exact via live-regenerated anchors; 19 inert) |
-| Full/sharded byte-exact target | live `cryptoAxiomPending` bucket regeneration |
-| Tracked Lean modules | all build via `scripts/lean-verify.sh` |
-| Project axioms | 70 (current; was 125 at the start of Path 2 — see `TRUST_MANIFEST.md` for per-axiom breakdown and trajectory) |
-| Opaque executable defaults | 0 |
-| `partial def` in `RunarVerification/` | 0 |
-| `sorry` / `admit` | 0 |
-| End-to-end capstone — structural-const fragment | `Pipeline.compileSafe_single_public_observational_correct_unconditional` (M5) |
-| End-to-end capstone — ref-loads fragment (single-method) | `Pipeline.compileSafe_single_public_observational_correct_unconditional_ref` (A15) |
-| End-to-end capstone — multi-method dispatch | `Pipeline.compileSafe_multi_public_observational_correct` (Phase D) |
-| Crypto codegen-to-spec links | 13 primitive families (SHA-256 / RIPEMD-160 / hash160 / hash256 / BLAKE3 / secp256k1 / P-256 / P-384 / ECDSA / BabyBear / Merkle / WOTS+ / SLH-DSA × 6 / Rabin) |
-
-Default `pipelineGolden` is the fast gate and currently reports 83/103
-fixtures byte-exact (80 baseline + 3 live-regenerated crypto anchors).
-`lowerDivergencePending` is empty (`tests/PipelineGolden.lean:1150`): `shift-ops`,
-`bitwise-ops` and `oversize-bigint-shift` are in `baselineMatches` (listed at
-lines 869, 903, 916) and are byte-exact. They were once tracked as a
-minimality-normalisation (OP_BIN2NUM) divergence; that is historical.
-The crypto-heavy fixtures are counted only through stored
-Lean-produced constants, not by comparing `expected-script.hex` to
-itself. They remain visible as the `cryptoAxiomPending` bucket because
-their semantic proof obligations still depend on the crypto assumptions
-listed in `TRUST_MANIFEST.md`.
-
-**Issue #116 (2026-07):** the stateful change-output epilogue now wraps
-the change output in a runtime `if (_changeAmount !== 0)` guard so the
-hashed output set matches the SDK when change == 0. All 7 real compilers
-emit the numeric `!==` guard as `[OP_NUMEQUAL, OP_NOT]` (per the TS
-`BINOP_OPCODES['!==']` table). The Lean model's numeric-`!==` lowering
-was migrated to the same 2-opcode pair (`Stack/Lower.binopOpcode` +
-`lowerValueP`), with the semantic bridge
-`Stack.Sim.runOps_numEqualNot_eq_numNotEqual` and the dependent
-operational proofs (`Stack/Agrees` `stageC_simpleStep_binOp_NUMNOTEQUAL_*`,
-`Stack/AgreesA3` `singletonBinNeq_*` + `build_consume_binOp_witness_*`,
-`Stack/AgreesA5`) all discharged — no new `sorry`, no new axioms. The 18
-stateful change-output fixtures are byte-exact again and `state-covenant`'s
-stored constant was regenerated from the model's genuine output.
-
-Unlike the discovery-driven gates below, `pipelineGolden` carries a
-**hand-curated fixture inventory** (the `baselineMatches` /
-`cryptoAxiomPending` / `lowerDivergencePending` bucket lists in
-`tests/PipelineGolden.lean`). All 103 discovered fixtures are bucketed
-(80 baseline + 1 Go-only + 22 crypto-pending + 0 lower-divergence — the last
-divergence, `multisig`, closed on 2026-08-16); the gate byte-checks the
-82 the Lean model reproduces exactly. The discovered
-counts in the status table come from the dynamic `readDir` gates
-(`goldenLoad` / `roundtrip` / `pipelineConformance`), which auto-track
-the corpus.
-
-**Finding #24 (2026-07-28)** removed the drift room in that inventory.
-`expectedFixtureTotal` (which had gone stale at `49` as a *lower bound*
-while 64 fixtures existed, so it could never fire) and
-`expectedByteExact` are now pinned by compile-time `example`s to
-`trackedFixtures.length` and to
-`baselineMatches.length + (cryptoAxiomPending.length -
-cryptoAnchorGaps.length)` respectively, and `main` enforces both with
-`=` against what the run actually observed — a count that disagrees with
-the buckets is a build error, and a count that disagrees with the run is
-a gate failure (in *either* direction; a fixture silently becoming
-byte-exact used to be a non-fatal NOTICE).
-
-The same finding gave the stored crypto byte anchors **provenance**.
-Every `cryptoAxiomPendingExpected` constant now carries an
-`AnchorProvenance` record (`cryptoAxiomPendingProvenance`) naming the
-Lean model it was established under, and each run digests the model on
-disk — `RunarVerification.lean`, every `RunarVerification/**/*.lean`, and
-`lean-toolchain`, with `tests/**` excluded — into the
-`MODEL FINGERPRINT:` line. A live anchor whose recorded fingerprint is
-not the fingerprint on disk FAILS the gate: it was derived under a
-different model, so byte-matching the golden no longer proves anything
-about the current pipeline. The two legitimate responses (re-derive via
-`RUNAR_VERIFICATION_REGEN=1`, which stamps origin `.regenLive`; or a
-reviewed re-attest that bumps `modelFingerprintAdopted` and stays
-`.inherited`) are documented in the file header.
-
-All **8 live anchors are `.regenLive`** — sharded live regens on
-2026-07-28 re-derived `babybear`, `babybear-ext4`, `merkle-proof`,
-`p256-primitives`, `p256-wallet`, `p384-primitives`, `p384-wallet` and
-`state-covenant` at the recorded fingerprint, and each came back
-`[fresh]` with its live hex byte-exact against `expected-script.hex`
-(slowest: 650 ms — the header's "multi-hour regen" warning applies to
-the SLH-DSA / EC fixtures, not these). No live anchor rests on an
-`.inherited` re-attest, so the run prints `8 regen-live, 0 inherited,
-12 inert`.
-
-`p256-wallet` and `p384-wallet` reached that tier only after a fix.
-Until 2026-07-28 live `compileHex` ABORTED THE PROCESS on both (SIGABRT,
-exit 134, "Stack overflow detected"), which meant the anti-paste regen
-backstop died on exactly the two anchors a paste could hide behind.
-`Stack/Peephole.lean`'s Phase 7.1 `applyPushOneAdd` / `applyPushOneSub`
-rules, plus the `postFoldList` and `applyRollPickFold` traversals, never
-got the tail-recursive runtime twins the other 19 peephole rules carry,
-so `peepholePostFold` recursed once per op. Both wallets are
-single-public-method contracts whose entire ~1.9 MB / ~3.9 MB script
-lives in ONE op list, which overran the 8 MB main-thread stack; the
-`*-primitives` fixtures emit the same total volume split across three
-method bodies and stayed under it. The recursion was deep-but-finite
-rather than wrong — at `ulimit -s 65520` both already compiled in under
-a second to byte-identical output — so the fix was the missing `.tr`
-twins, not a larger stack. The re-derived bytes matched the stored
-constants exactly: the constants had been honest all along.
-
-`pipelineConformance` is the formal-evidence gate. It reports
-**0/103 VERIFIED-direct** and **102/103 VERIFIED-modulo-codegen-axioms**
-(+ 1/103 DEFERRED-compile-safe-error, `bn254-pairing`) today. The two-tier classification means:
-
-- **VERIFIED-direct** — the fixture lies inside the structural-ref
-  fragment for which the A15 capstone is an unconditional Lean
-  theorem (no codegen-soundness axioms). To reach this tier a fixture
-  must be well-formed, have `compileSafe = .ok _`, expose a single
-  public method, have no auto-injected `checkPreimage` / `codePart` /
-  `deserializeState` / terminal assert, satisfy `structuralRefBody`
-  on every binding, and satisfy `noIfOp` on the lowered body. Every
-  real conformance fixture uses at least one constructor outside
-  this fragment (`binOp`, `call`, `assert`, `update_prop`, `if_val`,
-  `loop`, `method_call`, crypto intrinsics, output construction), so
-  we expect 0 fixtures at this tier until Path 2's Stage C wrapper
-  widening + Phase D wrapper soundness + omnibus split (milestone O1)
-  land. The harness discovers fixtures dynamically via `readDir`, so
-  this numerator/denominator auto-tracks the corpus (currently 103).
-
-- **VERIFIED-modulo-codegen-axioms** — the fixture passes the
-  permissive premises of the Phase D harness omnibus axiom
-  `compileSafe_observational_correct_modulo_codegen_axioms`:
-  well-formed, `compileSafe = .ok`, at least one public method.
-  Soundness for fixtures at this tier is conditional on the
-  codegen-soundness axioms in `TRUST_MANIFEST.md` (Phase B
-  per-primitive codegen-to-spec assumptions + the Phase D harness
-  omnibus, which collapses the runtime-side Stage C composition for
-  non-structural-const ANF constructors into one trust footprint).
-  102 of the 103 fixtures land here today (`bn254-pairing` is DEFERRED).
-
-This is an accurate, honest measurement — not a test failure. The
-0/103 → N/103 visible flip requires either the omnibus to be split
-into per-family sub-omnibuses (Tier 1 milestone **O1** in
-`PATH2_PLAN.md` §5.23) or the harness's structural classifier to
-be widened to `SupportedANFBody`. Wrapper widening alone in
-`Stack/AgreesA<k>.lean` does not flip fixtures because the harness
-checks `structuralRefBodyBool`. See `PATH2_PLAN.md` and `TODO.md`
-for the tiered execution plan.
-
-`conformance/tests/` contains 103 fixtures, all of which `goldenLoad`
-and `roundtrip` recognise — both walk the tree with `readDir` and have
-no hardcoded allowlist, so the count is discovered dynamically and
-auto-tracks new fixtures (the `goldenLoad` binary prints `found N
-expected-ir.json files` and asserts all N parse + satisfy WF; the
-`asm-raw-script` fixture parses cleanly after the `raw_script` ANF kind
-landed; only its codegen-to-Stack-IR simulation discharge is deferred).
-`pipelineGolden` reports 83/103 byte-exact across its tracked
-inventory (see the note above); the crypto stored-constant fixtures whose
-emit hex is regenerated rather than compared live in the
-`cryptoAxiomPending` bucket.
+| Conformance fixtures discovered (dynamic `readDir`) | 103/103 |
+| ANF parse + well-formedness (`goldenLoad`) | 103/103 |
+| ANF JSON round-trip (`roundtrip`) | 103/103 |
+| Byte-exact golden parity (`pipelineGolden`) | **102/103 byte-exact** (80 baseline + 22 live-regenerated crypto anchors, 0 inherited, 0 inert; 1 Go-only `bn254-pairing` deferred) |
+| Formal-evidence gate (`pipelineConformance`) | **102/103 VERIFIED** (0 codegen axioms, 0 `native_decide` in TCB), 1/103 DEFERRED (`bn254-pairing`, Go-only) |
+| Fold-ON verification (`foldParity`, `runarVerify --self-test`) | **102/103 certified** in both Fold-OFF and Fold-ON (`ConstantFoldEndToEnd.lean`) |
+| Complex control flow & chained private helpers (`controlFlowVerify`, `verify-control-flow-suite.sh`) | **142 concrete runs + 14/14 TS-to-Lean certified** + Bug B negative anti-regression guards |
+| Front-end Pass 4 AST → ANF lowering (`Frontend/LowerProof.lean`, `frontendVerify`) | **4 `#audit_axioms`-gated `AST → Script` theorems** (`native_decide in TCB: false`), 36 kernel `#guard`s, 31/31 concrete 3-way checks |
+| Project axioms (`scripts/check-tcb-drift.sh`) | **40** (was 125; **0 compiler/codegen axioms** — 4 VM/crypto backends + 36 pure crypto specs in `Crypto/Spec.lean`) |
+| Opaque executable defaults / `partial def` / `sorry` / `admit` | **0 / 0 / 0 / 0** |
+| `native_decide` in headline `CompSim` / `ConstantFold` / `Frontend` theorems | **0 (`native_decide in TCB: false`)** |
+| Crypto codegen-to-spec proofs (0 axioms, 0 `native_decide`) | **13 primitive families** (SHA-256 compress/finalize, RIPEMD-160, hash160, hash256, BLAKE3, secp256k1 10/10 incl. `ecMul`/`ecMulGen`, P-256 & P-384 14/14, ECDSA, BabyBear + ext4, Merkle, WOTS+ & RFC 8391 WOTS+, SLH-DSA 6/6, Rabin) |
 
 ## Commands
 
 ```bash
 cd runar-verification
+
+# Build all tracked Lean modules (including standalone tests)
 ./scripts/lean-verify.sh
+
+# Run all core formal & conformance verification binaries
 lake env ./.lake/build/bin/goldenLoad
 lake env ./.lake/build/bin/roundtrip
 lake env ./.lake/build/bin/pipelineGolden
+./scripts/run-pipeline-conformance.sh
+lake env ./.lake/build/bin/foldParity
+lake env ./.lake/build/bin/runarVerify --self-test
+lake env ./.lake/build/bin/controlFlowVerify
+lake env ./.lake/build/bin/frontendVerify
+lake env ./.lake/build/bin/wotsPlusKat
+lake env ./.lake/build/bin/omnibusInstantiation
+
+# TS-compiler-to-Lean control-flow & function verification suite (Fold-OFF & Fold-ON)
+./scripts/verify-control-flow-suite.sh
+
+# Machine-enforced trust-base & ratchet drift check
 ./scripts/check-tcb-drift.sh
+
+# Translation-validate any .runar.ts contract on demand
+./scripts/verify-with-lean.sh path/to/Contract.runar.ts
 ```
 
-`scripts/lean-verify.sh` builds every tracked Lean module, including
-standalone test modules that are outside the default root import closure.
-`pipelineGolden` is the default fast byte-exact gate (83/103).
+For full verification details, axiom inventory, trust boundaries, and real
+compiler bugs caught by the Lean validator, see
+[`TRUST_MANIFEST.md`](./TRUST_MANIFEST.md) and
+[`CORRECTNESS.md`](./CORRECTNESS.md).
 
-Full and scheduled checks:
+## Historical Notes (2026-07 Archive)
+
+* **Issue #116 (2026-07):** the stateful change-output epilogue wraps change
+  outputs in a runtime `if (_changeAmount !== 0)` guard emitted as
+  `[OP_NUMEQUAL, OP_NOT]`. Both the Lean lowering model and `CompSim` stateful
+  proofs cover this path byte-exactly.
+* **Finding #24 (2026-07-28):** `tests/PipelineGolden.lean` pins
+  `expectedFixtureTotal` and `expectedByteExact` at compile time and stamps
+  every stored crypto anchor with a `MODEL FINGERPRINT` over all 27 executable
+  model modules (`mfExecutableModelFiles`, drift-gated in
+  `scripts/check-tcb-drift.sh`). All 22 crypto anchors are `.regenLive` (0
+  inherited, 0 inert).
+* **Full / scheduled / differential scripts:**
 
 ```bash
 ./scripts/full-verification.sh
@@ -193,30 +89,8 @@ Full and scheduled checks:
 RUNAR_VERIFICATION_REGEN=1 lake env ./.lake/build/bin/pipelineGolden
 RUNAR_VERIFICATION_FULL=1 lake env ./.lake/build/bin/pipelineGolden
 ./scripts/differential.sh --reference python --strict
+./scripts/fuzz-verify-lean.sh
 ```
-
-`scripts/full-verification.sh` builds the fixture executables, runs
-`goldenLoad` and `roundtrip`, then runs either full `pipelineGolden` or
-one shard of the `cryptoAxiomPending` bucket. It writes logs, summaries,
-and differential reports under `RUNAR_VERIFICATION_ARTIFACT_DIR` or a
-timestamped temp artifact directory, and refuses artifact paths inside
-tracked fixture/test trees.
-
-Regen mode writes crypto-pending live hex files plus a
-`cryptoAxiomPendingExpected.generated.lean` snippet under
-`RUNAR_VERIFICATION_REGEN_DIR` or `/tmp/runar-verification-regen`.
-
-`scripts/differential.sh` compares the Lean Stack VM report with an
-external Bitcoin Script reference when one is available. It writes
-Lean/external JSON reports under `--report-dir`,
-`RUNAR_DIFFERENTIAL_DIR`, or `/tmp/runar-verification-differential/`, and
-honors `RUNAR_DIFFERENTIAL_LEAN_OUT` /
-`RUNAR_DIFFERENTIAL_EXT_OUT` for explicit report paths. Without
-`--strict`, missing external references are reported as an intentional
-skip. For BSV-backed checks, `--reference bsv-command` runs
-`RUNAR_BSV_REFERENCE_CMD` with the external JSON path as its only
-argument, and `--reference bsv-json` copies `RUNAR_BSV_REFERENCE_JSON`
-into place.
 
 ### Differential Validation
 
@@ -267,37 +141,21 @@ a proof.
 
 ## Proof Status
 
-Two end-to-end capstones are complete for single-public-method
-`compileSafe` programs. Neither covers a real Rúnar conformance
-fixture from the 103-fixture corpus today — that gap is the primary
-active work item. The capstones compose:
+All **102/102** in-scope conformance fixtures (`bn254-pairing` is Go-only and
+deferred) are directly `VERIFIED` by zero-compiler-axiom, zero-`native_decide`
+compositional simulation theorems in `Stack/CompSim/EndToEnd.lean`,
+`ANF/ConstantFoldEndToEnd.lean` (Fold-ON), and `Frontend/LowerProof.lean`
+(Pass 4 AST → ANF lowering):
 
-* **M5** (`Pipeline.compileSafe_single_public_observational_correct_unconditional`)
-  — `successAgrees` proved for bodies where every binding is a literal
-  load (`Agrees.structuralConstBody`). Fragment: literal-load-only
-  methods. Hypotheses: genuine domain and structural predicates only.
-* **A15** (`Pipeline.compileSafe_single_public_observational_correct_unconditional_ref`)
-  — widens M5 to `Agrees.structuralRefBody`: literal loads plus
-  copied-mode and consume-mode reference loads (`loadParam`,
-  stack-backed `loadProp`, `loadConst .refAlias`). This is the current
-  outer capstone. Hypotheses remain genuine domain/structural
-  predicates; none restate the conclusion.
+* **Full-stack `AST → ANF → [Fold] → Script` (`Frontend/LowerProof.lean`):**
+  `ast_to_script_{,_foldOn}_{cf,dispatch}_acceptAgrees` (`native_decide in TCB: false`).
+* **Back-half `ANF → [Fold] → Script` (`Stack/CompSim/EndToEnd.lean`, `ANF/ConstantFoldEndToEnd.lean`):**
+  `compileSafe_{,_foldOn_}compSim_{straightLine,cf,cf_nestedCall,dispatch,dispatch_nestedCall,wotsTail,stateful,stateful_nestedCall,statefulDispatch,statefulDispatch_nestedCall,rawScript}_acceptAgrees`
+  (`native_decide in TCB: false`).
+* **Legacy compatibility capstones (`Pipeline.lean`, `tests/OmnibusInstantiation.lean`):**
+  Retained for backwards compatibility (0 compiler axioms since Wave 5b).
 
-No real Rúnar contract in the 103-fixture corpus satisfies
-`structuralRefBody`. Every fixture body contains at least one
-`binOp`, `call`, `assert`, `update_prop`, `if_val`, `loop`, or
-`method_call` binding. The `tests/PipelineConformance.lean` harness
-measures this with a two-tier classification:
-**0/103 VERIFIED-direct** + **102/103 VERIFIED-modulo-codegen-axioms**
-(+ 1/103 DEFERRED-compile-safe-error, `bn254-pairing`).
-102 of the 103 fixtures pass the permissive premises of the Phase D harness
-omnibus (well-formed, `compileSafe = .ok`, at least one public
-method) and are sound conditional on the codegen-soundness axioms
-documented in `TRUST_MANIFEST.md`. The 0/103 VERIFIED-direct number
-is correct and honest, not a defect in the harness — it reflects
-the structural-ref fragment's intentional narrowness.
-
-Building block sub-theorems that feed both capstones:
+Historical M2–M5 / A15 building-block sub-theorems (still retained for the legacy omnibus):
 
 * **M2** (`Pipeline.lower_observational_correct`) — `successAgrees` for
   `structuralConstBody`, both `.isSome` directions proved.
