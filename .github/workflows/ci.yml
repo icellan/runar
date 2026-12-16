@@ -1378,8 +1378,9 @@ jobs:
     # sometimes pre-existing) failures.
     runs-on: ubuntu-latest
     # A cold Lake build (cache miss, or a change to a root module such as
-    # Stack/Eval.lean) already took 13-14 min of the old 15-min budget.
-    timeout-minutes: 30
+    # Stack/Eval.lean or Stack/Lower.lean) with the full Wave 4-5 proof suite
+    # can exceed 45 min on 4-vCPU runners.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Install elan
