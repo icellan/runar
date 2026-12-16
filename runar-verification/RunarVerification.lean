@@ -89,6 +89,11 @@ import RunarVerification.Stack.CompSim.StatefulEndToEnd
 import RunarVerification.Stack.CompSim.PushTxProof
 import RunarVerification.Stack.CompSim.StatefulDispatch
 import RunarVerification.Stack.CompSim.EndToEnd
+import RunarVerification.ANF.ConstantFold
+import RunarVerification.ANF.ConstantFoldProof
+import RunarVerification.ANF.ConstantFoldPrune
+import RunarVerification.ANF.ConstantFoldPruneInst
+import RunarVerification.ANF.ConstantFoldEndToEnd
 import RunarVerification.AxiomAuditCmd
 
 /-!

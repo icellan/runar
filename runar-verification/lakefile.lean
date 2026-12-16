@@ -42,3 +42,7 @@ lean_exe omnibusInstantiation where
 lean_exe wotsPlusKat where
   root := `tests.WotsPlusSpecKat
   supportInterpreter := true
+
+lean_exe foldParity where
+  root := `tests.FoldParity
+  supportInterpreter := true
