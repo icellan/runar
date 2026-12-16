@@ -1407,7 +1407,7 @@ jobs:
         working-directory: runar-verification
         run: |
           ./scripts/lean-verify.sh
-          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat
+          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat foldParity runarVerify controlFlowVerify frontendVerify
       - name: Check TCB drift
         working-directory: runar-verification
         run: ./scripts/check-tcb-drift.sh
@@ -1491,6 +1491,21 @@ jobs:
           line=$(grep -E '^PIPELINE GOLDEN:' /tmp/pgolden.out | tail -n1)
           count=${line#PIPELINE GOLDEN: }
           echo "byte_exact=${count}" >> "$GITHUB_OUTPUT"
+      - name: Verify RFC 8391 WOTS+ KATs
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/wotsPlusKat
+      - name: Verify Fold-ON parity & certification
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/foldParity
+      - name: Verify translation validator self-test (Fold-OFF & Fold-ON)
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/runarVerify --self-test
+      - name: Verify complex control-flow & Bug B anti-regression suite
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/controlFlowVerify
+      - name: Verify Pass 4 AST -> ANF -> Script 3-way parity
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/frontendVerify
       - name: Emit verification step summary
         if: always()
         env:
