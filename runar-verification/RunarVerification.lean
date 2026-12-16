@@ -74,6 +74,9 @@ import RunarVerification.Frontend.AST
 import RunarVerification.Frontend.Eval
 import RunarVerification.Frontend.Lower
 import RunarVerification.Frontend.LowerProof
+import RunarVerification.Frontend.Stateful
+import RunarVerification.Frontend.Json
+import RunarVerification.Frontend.StatefulProof
 import RunarVerification.AxiomAuditCmd
 
 /-!

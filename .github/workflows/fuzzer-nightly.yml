@@ -1054,12 +1054,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: cd conformance && npm ci
-      - name: Build Lean runarVerify & vmOracle binaries
+      - name: Build Lean runarVerify, vmOracle & frontendVerify binaries
         working-directory: runar-verification
-        run: lake build runarVerify vmOracle
+        run: lake build runarVerify vmOracle frontendVerify
       - name: Run adversarial Stack/Eval.lean vs @bsv/sdk Spend differential oracle
         working-directory: runar-verification
         run: ./scripts/verify-vm-differential.sh
+      - name: Run real TS Pass-3 AST -> Lean verified Pass 4-6 bridge (stateless + stateful)
+        working-directory: runar-verification
+        run: ./scripts/verify-frontend-ast.sh
       - name: Run TS-to-Lean complex control-flow & Bug B suite (Fold-OFF & Fold-ON)
         working-directory: runar-verification
         run: ./scripts/verify-control-flow-suite.sh

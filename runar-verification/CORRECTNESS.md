@@ -37,9 +37,13 @@ for multi-method dispatch, plus invalid-selector rejection).
 
 ### 1.2 Full-stack `Core AST → ANF → [ConstantFold] → Stack → Peephole → Emit → Parse → Execute`
 
-In `RunarVerification/Frontend/LowerProof.lean`, four `#audit_axioms`-gated
-theorems (`ast_to_script_{,_foldOn}_{cf,dispatch}_acceptAgrees`) extend the
-proof into the front end (Pass 4: AST → ANF lowering):
+In `RunarVerification/Frontend/LowerProof.lean` (stateless) and
+`RunarVerification/Frontend/StatefulProof.lean` (stateful `OP_PUSH_TX`), eight
+`#audit_axioms`-gated theorems
+(`ast_to_script_{,_foldOn}_{cf,dispatch}_acceptAgrees` and
+`ast_to_script_{,_foldOn}_{stateful,statefulDispatch}_acceptAgrees_lowS`) extend
+the proof into the front end (Pass 4: AST → ANF lowering, including automatic
+stateful prologue/epilogue expansion):
 
 ```lean
 acceptAgrees
@@ -47,23 +51,35 @@ acceptAgrees
   (Pipeline.Soundness.runParsedBytes bytes initialStack)
 ```
 
+(and `Frontend.evalStatefulMethodAST` for `StatefulSmartContract` under
+`PushTxOracleConsistent` with low-S `OP_PUSH_TX` binding).
+
 **In words:** for every well-formed input, direct AST evaluation and ANF
 evaluation accept **if and only if** parsed-byte execution of the emitted
-Bitcoin Script accepts — in both Fold-OFF and Fold-ON modes — with **zero
-compiler axioms** and **`native_decide in TCB: false`**.
+Bitcoin Script accepts — across both stateless and stateful contracts, in both
+Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
+**`native_decide in TCB: false`**.
 
 ---
 
 ## 2. What Is Proven (Zero Compiler Axioms, Zero `sorry`, Zero `native_decide` in TCB)
 
-* **Front-end Pass 4 (AST → ANF lowering, `Frontend/{AST,Eval,Lower,LowerProof}.lean`):**
+* **Front-end Pass 4 — stateless & stateful (AST → ANF lowering, `Frontend/{AST,Eval,Lower,LowerProof,Stateful,StatefulProof,Json}.lean`):**
   Direct big-step AST operational semantics (with lexical block scoping via
-  `ASTState.restoreScope`) agree with ANF evaluation of `lowerContract` across
-  expressions, locals/params/properties, `varDecl`/`assign`, `assert`,
-  `if`/`else` with automatic `__merge$0 / __merge$1` multi-result tails,
-  bounded `for` loops, ternaries, array literals, and arbitrary-depth private
-  helper calls. Verified concretely 3-way (`AST == ANF == Script[Off] == Script[On]`)
-  in `tests/FrontendVerify.lean` (31/31 checks).
+  `ASTState.restoreScope` and stateful property mutation / continuation
+  management via `SASTState.setProp` + Pass-4 prologue/epilogue expansion)
+  agree with ANF evaluation of `lowerContract` / `lowerStatefulContract` across
+  expressions, locals/params/properties, `varDecl`/`assign`/`assignProp`,
+  `assert`, `if`/`else` with automatic `__merge$0 / __merge$1` multi-result
+  tails, bounded `for` loops, ternaries, array literals, arbitrary-depth private
+  helper calls, single-output and change-output stateful continuations,
+  `addOutput`/`addRawOutput`/`addDataOutput`, and multi-method stateful
+  dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks)
+  and end-to-end against real TypeScript Pass 1–3 AST JSON via
+  `scripts/verify-frontend-ast.sh` (22/22 checks across 11 `.runar.ts`
+  contracts, including byte-exact TS-vs-Lean script parity on stateless
+  contracts and full zero-axiom stateful certification in both Fold-OFF and
+  Fold-ON).
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
   Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
   straight-line, control flow, arbitrary-depth nested helpers, and stateful
