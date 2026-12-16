@@ -2434,7 +2434,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [pv, qv] =>
           match pv.asBytes?, qv.asBytes? with
           | some p, some q =>
-              if p.size ≥ 64 ∧ q.size ≥ 64 then
+              if RunarVerification.Crypto.Secp256k1.ecAddValid p q then
                 return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecAddDirect p q))
               else .error .assertFailed
           | _, _ => return none
@@ -2444,7 +2444,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [pv, .vBigint k] =>
           match pv.asBytes? with
           | some p =>
-              if p.size ≥ 64 then
+              if RunarVerification.Crypto.Secp256k1.ecMulValid p then
                 return some (.vBytes (Crypto.ecMul p k))
               else .error .assertFailed
           | none => return none
@@ -2458,7 +2458,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size ≥ 64 then
+              if p.size = 64 ∧ RunarVerification.Crypto.Secp256k1.pointX p < RunarVerification.Crypto.Secp256k1.FIELD_P ∧
+                 RunarVerification.Crypto.Secp256k1.pointY p < RunarVerification.Crypto.Secp256k1.FIELD_P then
                 return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecNegateRaw p))
               else .error .assertFailed
           | none => return none
@@ -2467,10 +2468,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p =>
-              if p.size ≥ 64 then
-                return some (.vBool (Crypto.ecOnCurve p))
-              else .error .assertFailed
+          | some p => return some (.vBool (Crypto.ecOnCurve p))
           | none => return none
       | _ => return none
   | "ecModReduce" =>
@@ -2484,7 +2482,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size ≥ 33 then
+              if p.size = 64 then
                 return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecEncodeCompressedRaw p))
               else .error .assertFailed
           | none => return none
@@ -2492,7 +2490,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
   | "ecMakePoint" =>
       match args with
       | [.vBigint x, .vBigint y] =>
-          if x.natAbs < 2 ^ 263 ∧ y.natAbs < 2 ^ 263 then
+          if (0 ≤ x ∧ x < RunarVerification.Crypto.Secp256k1.FIELD_P) ∧
+             (0 ≤ y ∧ y < RunarVerification.Crypto.Secp256k1.FIELD_P) then
             return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecMakePointRaw x y))
           else .error .assertFailed
       | _ => return none
@@ -2501,7 +2500,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size ≥ 32 then return some (.vBigint (Crypto.ecPointX p))
+              if p.size = 64 then return some (.vBigint (Crypto.ecPointX p))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2510,7 +2509,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size ≥ 64 then return some (.vBigint (Crypto.ecPointY p))
+              if p.size = 64 then return some (.vBigint (Crypto.ecPointY p))
               else .error .assertFailed
           | none => return none
       | _ => return none

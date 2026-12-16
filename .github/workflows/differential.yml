@@ -78,9 +78,9 @@ jobs:
         working-directory: runar-verification
         run: bash scripts/check-tcb-drift.sh
 
-      - name: Build Lean library + differential exe
+      - name: Build differential exe (lake build differential)
         working-directory: runar-verification
-        run: lake build && lake build differential
+        run: lake build differential
 
       - name: Run differential
         working-directory: runar-verification
