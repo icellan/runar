@@ -21,11 +21,11 @@ The package serves three roles:
 
 | Area | Status |
 |---|---:|
-| Conformance fixtures discovered (dynamic `readDir`) | 103/103 |
+| Conformance fixtures discovered (Lean-recognised) | 103/103 (dynamic `readDir`) |
 | ANF parse + well-formedness (`goldenLoad`) | 103/103 |
-| ANF JSON round-trip (`roundtrip`) | 103/103 |
-| Byte-exact golden parity (`pipelineGolden`) | **102/103 byte-exact** (80 baseline + 22 live-regenerated crypto anchors, 0 inherited, 0 inert; 1 Go-only `bn254-pairing` deferred) |
-| Formal-evidence gate (`pipelineConformance`) | **102/103 VERIFIED** (0 codegen axioms, 0 `native_decide` in TCB), 1/103 DEFERRED (`bn254-pairing`, Go-only) |
+| ANF JSON round-trip | 103/103 |
+| Default byte-exact gate (`pipelineGolden`) | 102/103 byte-exact (80 baseline + 1 Go-only + 22 crypto-pending; all 22 crypto anchors live-regenerated, 0 inherited, 0 inert; 1/103 DEFERRED `bn254-pairing`) |
+| Formal-evidence gate (`pipelineConformance`) | **102/103 VERIFIED-modulo-crypto-axioms** (0 compiler/codegen axioms, 0 `native_decide` in TCB), 1/103 DEFERRED (`bn254-pairing`, Go-only) |
 | Fold-ON verification (`foldParity`, `runarVerify --self-test`) | **102/103 certified** in both Fold-OFF and Fold-ON (`ConstantFoldEndToEnd.lean`) |
 | Complex control flow & chained private helpers (`controlFlowVerify`, `verify-control-flow-suite.sh`) | **142 concrete runs + 14/14 TS-to-Lean certified** + Bug B negative anti-regression guards |
 | Front-end Pass 4 AST → ANF lowering (`Frontend/LowerProof.lean`, `frontendVerify`) | **4 `#audit_axioms`-gated `AST → Script` theorems** (`native_decide in TCB: false`), 36 kernel `#guard`s, 31/31 concrete 3-way checks |
@@ -33,6 +33,11 @@ The package serves three roles:
 | Opaque executable defaults / `partial def` / `sorry` / `admit` | **0 / 0 / 0 / 0** |
 | `native_decide` in headline `CompSim` / `ConstantFold` / `Frontend` theorems | **0 (`native_decide in TCB: false`)** |
 | Crypto codegen-to-spec proofs (0 axioms, 0 `native_decide`) | **13 primitive families** (SHA-256 compress/finalize, RIPEMD-160, hash160, hash256, BLAKE3, secp256k1 10/10 incl. `ecMul`/`ecMulGen`, P-256 & P-384 14/14, ECDSA, BabyBear + ext4, Merkle, WOTS+ & RFC 8391 WOTS+, SLH-DSA 6/6, Rabin) |
+
+All 103 discovered fixtures in the 103-fixture corpus (currently 103) parse and
+round-trip cleanly; 102/103 are byte-exact and
+**102/103 VERIFIED-modulo-crypto-axioms** with zero compiler axioms, while
+1/103 DEFERRED (`bn254-pairing`) is Go-only and awaits a Lean lowering port.
 
 ## Commands
 
@@ -196,50 +201,31 @@ predicate + Decidable (E1), `extractVersion_buildPreimage_eq` and
 
 Phase F complete: `tests/PipelineConformance.lean` harness runs all
 103 fixtures (discovered dynamically via `readDir`); current report is
-**0/103 VERIFIED-direct** +
-**102/103 VERIFIED-modulo-codegen-axioms** (+ 1/103 DEFERRED, `bn254-pairing`) (Phase D harness omnibus
-tier — sound conditional on the codegen-soundness axioms in
-`TRUST_MANIFEST.md`). Every
-domain predicate the harness checks (`structuralConstBody`,
-`structuralRefBody`, `AreRunarEmittable`, `AreRunarEmittableWithIf`,
-`noIfOp`, `wellTypedRun`, `rollPickDepthOK`,
-`peepholePassAllFlat_preconditions`, `ValidTxContext`) is `Decidable`
-in the canonical Boolean-checker style — fixture instantiation runs
-through `native_decide` without kernel timeouts.
+**102/103 VERIFIED-modulo-crypto-axioms** (+ 1/103 DEFERRED, `bn254-pairing`)
+with **0 compiler/codegen axioms** and **0 `native_decide` in TCB** (sound
+conditional only on the 40 pure crypto/VM axioms in `TRUST_MANIFEST.md`). Every
+domain predicate the harness checks (`AreRunarEmittableWithIf`,
+`peepholePassAllFlat_preconditions`, `ValidTxContext`, and the `CompSim` /
+`ConstantFold` / `Frontend` structural predicates) is `Decidable` in the
+canonical Boolean-checker style.
 
-Phase B complete (codegen-to-spec for crypto primitives, axiom-shim
-path): 13 primitive families now have spec links. The B1+B2 hash
-opcodes (`OP_SHA256`, `OP_RIPEMD160`, `OP_HASH160`, `OP_HASH256`) are
-proved directly against existing backend symbols (zero new axioms).
-B3 BLAKE3 single-block + compress, B4 secp256k1 EC (10 emit
-functions), B5 NIST P-256 / P-384 (14 emit functions + 12 group-law
-axioms), B6 BabyBear base field + degree-4 extension (concrete spec
-defs + 4 functional-correctness axioms), B7 Merkle root spec + base
-case proof (d = 0), B8 WOTS+ concrete spec + codegen axiom, B9 SLH-DSA
-covering all 6 FIPS 205 SHA-2 parameter sets, B10 Rabin concrete spec
-+ codegen axiom each ship axiomatized codegen-to-spec equivalence
-where direct opcode-by-opcode reduction is impractical (the project
-gates byte-level correctness via the 7-tier cross-compiler conformance
-suite). B11 compound builtins (`extractOutputHash`, `buildChangeOutput`,
-`computeStateOutput`, `super`) and 11 math/byte builtins (`safediv`,
-`safemod`, `divmod`, `clamp`, `sign`, `mulDiv`, `percentOf`, `pow`,
-`sqrt`, `gcd`, `log2`) ship as concrete `def`s.
+Phase B + Waves 1–5 complete (zero-axiom codegen-to-spec for all 13 crypto
+primitive families): SHA-256 compress/finalize, RIPEMD-160, hash160, hash256,
+BLAKE3, secp256k1 (10/10 including `ecMul`/`ecMulGen`), NIST P-256 / P-384
+(14/14), ECDSA, BabyBear base field + degree-4 extension, Merkle root, WOTS+ &
+RFC 8391 WOTS+, SLH-DSA (all 6 FIPS 205 SHA-2 parameter sets), and Rabin are
+all proved directly in Lean (`Stack/CompSim/`) against their concrete/spec
+definitions in `Crypto/Spec.lean` with **0 codegen axioms** and **0
+`native_decide` in TCB**. Compound builtins (`extractOutputHash`,
+`buildChangeOutput`, `computeStateOutput`, `super`) and 11 math/byte builtins
+(`safediv`, `safemod`, `divmod`, `clamp`, `sign`, `mulDiv`, `percentOf`,
+`pow`, `sqrt`, `gcd`, `log2`) ship as concrete `def`s.
 
-Phase D capstone landed: `compileSafe_multi_public_observational_correct`
-drops the `hPublicSingleton` premise and quantifies over any public
-method in `publicMethodsOf`. The 5 Phase D codegen-soundness properties
-in `Pipeline.lean` — Merkle-dispatch selection
-(`merkle_dispatch_selection_correct`), auto-injected `checkPreimage` at
-method entry (`auto_check_preimage_at_method_entry_correct`),
-auto-injected state output at method exit
-(`auto_state_output_at_method_exit_correct`), terminal-assert elision
-residue (`terminal_assert_elision_residue_correct`), and trailing-NIP
-cleanup residue — are now discharged as **theorems** against the
-concrete `Stack.Lower` implementation; they are no longer axioms. The
-only `axiom` surviving in `Pipeline.lean` is
-`compileSafe_observational_correct_modulo_crypto_call_codegen` (the
-`crypto_call` residual). The runtime instantiation of this capstone for
-each conformance fixture remains the next active milestone.
+Phase D + Wave 5b complete: `Pipeline.lean` has **0 axioms** (the final 3
+compiler axioms — `crypto_call` residual, `ecMul`/`ecMulGen`, and `asm-raw-script` —
+were retired in Wave 5b). All **102/103 VERIFIED-modulo-crypto-axioms**
+fixtures are discharged directly by zero-compiler-axiom `CompSim` end-to-end
+theorems in `Stack/CompSim/EndToEnd.lean` and `ANF/ConstantFoldEndToEnd.lean`.
 
 The current proof surface is deliberately split:
 
@@ -317,98 +303,49 @@ is stated over `compileSafe` bytes for the structural-const fragment.
 
 ## What This Verification Delivers
 
-For every fixture in `conformance/tests/`, the Lean 4 kernel
-mechanically derives observational correctness between the ANF
-interpreter and parsed-byte execution of the emitted Bitcoin Script —
-modulo the documented 70-axiom trust base (see TRUST_MANIFEST.md §"v1
-Trust Boundary", the authoritative statement of what this verification
-does and does not establish), backed by
-the project's 7-tier cross-compiler conformance suite. The result is
+For every in-scope fixture in `conformance/tests/`, the Lean 4 kernel
+mechanically derives observational correctness from Core AST (Pass 4) and ANF
+IR through constant folding, stack lowering, peephole optimization, script
+emission, script parsing, and Bitcoin Script VM execution — modulo only the
+documented 40-axiom pure crypto/VM trust base (**0 compiler/codegen axioms**,
+**0 `native_decide` in TCB**; see `TRUST_MANIFEST.md` §"v1 Trust Boundary"),
+backed by the project's 7-tier cross-compiler conformance suite. The result is:
+
 102/103 fixtures (discovered dynamically) classified
-`VERIFIED-modulo-codegen-axioms` (`bn254-pairing` is DEFERRED) by
+**102/103 VERIFIED-modulo-crypto-axioms** (1/103 DEFERRED `bn254-pairing`) by
 `tests/PipelineConformance.lean`, gated in CI on every PR.
 
 Concretely:
 
-* **Three end-to-end capstone theorems** in `Pipeline.lean` —
-  unconditional Lean theorems with no `sorry` / `admit` / `partial
-  def`. Here "unconditional" means no codegen-soundness axiom and no
-  `sorry` — it does NOT mean free of all axioms; these capstones still
-  rest on the Group A cryptographic-primitive axioms documented in
-  `TRUST_MANIFEST.md`:
-  * `compileSafe_single_public_observational_correct_unconditional`
-    (literal-load fragment, M5)
-  * `compileSafe_single_public_observational_correct_unconditional_ref`
-    (literal + reference-load fragment, A15)
-  * `compileSafe_multi_public_observational_correct` (multi-method
-    dispatch, Phase D)
-* **13 crypto primitive families** with spec links: SHA-256,
-  RIPEMD-160, hash160, hash256 (proved directly, zero new axioms),
-  BLAKE3, secp256k1, NIST P-256 / P-384 / ECDSA, BabyBear field +
-  degree-4 extension, Merkle root, WOTS+, SLH-DSA (all 6 FIPS 205
-  SHA-2 parameter sets), and Rabin.
-* **Mechanically checked, citable trust footprint.** The 70 axioms
-  in `TRUST_MANIFEST.md` (was 125 at the start of Path 2)
-  each carry a literature citation (FIPS, SEC, RFC, Plonky3) or a
-  7-tier-conformance backing reference. Trust assumptions are
-  explicit, not implicit. See `TRUST_MANIFEST.md` §"Axiom-count
-  trajectory" for the direction of travel.
-* **Concrete spec coverage in `ANF/Eval.lean`** for compound
-  builtins (`extractOutputHash`, `buildChangeOutput`,
-  `computeStateOutput`) and 11 math/byte builtins (`safediv`,
-  `safemod`, `divmod`, `clamp`, `sign`, `mulDiv`, `percentOf`,
-  `pow`, `sqrt`, `gcd`, `log2`) — concrete definitions, no axioms.
-* **Decidable structural predicates and a per-fixture decidable
-  harness** (`tests/PipelineConformance.lean`) that classifies every
-  fixture in the corpus through `native_decide`.
-* **CI integration** — the conformance gate runs on every PR via
-  `scripts/run-pipeline-conformance.sh` (wired into
-  `.github/workflows/ci.yml`). Regressions in `compileSafe`,
-  parser, well-formedness, or structural fragments fail the build.
-* **Differential validation hooks** — `scripts/differential.sh`
-  supports `--reference bsv-command` / `--reference bsv-json` for
-  byte-level diff against an external Bitcoin SV reference once
-  one is wired into CI (one-time external integration).
-
-Together with the 7-tier cross-compiler byte-identity gate, this
-gives Rúnar a documented mechanised verification story: a precise,
-inspectable claim with a named trust footprint, backed by an
-empirical anchor on the compiler side.
-
-### Caveat — Path 2 is future work
-
-The 38 codegen-to-spec axioms in `TRUST_MANIFEST.md`'s "Axiom
-Taxonomy" §"Discharge Target" column remain in the trusted
-computing base: 4 in `Pipeline.lean` (3 per-wrapper Phase D + 1
-omnibus), 10 in `Crypto/Spec.lean` §6 (Phase B4 secp256k1
-codegen-to-spec), 14 in `Stack/P256P384.lean` (Phase B5 P-256/P-384
-codegen-to-spec), 6 in `Stack/SlhDsa.lean` (Phase B9 SLH-DSA
-codegen-to-spec), 2 in `Stack/Blake3.lean` (Phase B3 BLAKE3
-codegen-to-spec), 1 in `Stack/Wots.lean` (Phase B8 WOTS+
-codegen-to-spec), and 1 in `Stack/Rabin.lean` (Phase B10 Rabin
-codegen-to-spec). Discharging them with direct Lean proofs — Path 2 —
-is multi-month specialist work. Wave 1 (2026-05-17, commit
-`7dcc7fc3`) discharged 15 axioms (125 → 110); subsequent Path 2 waves
-have since brought the tree to 70 axioms (current). The remaining work is
-tier-prioritized in `TODO.md` and `PATH2_PLAN.md`: Tier 1 ≈ 8–10
-weeks parallel / 18–22 weeks solo; Tier 2 is an explicit decision
-point; Tier 3 is deferred indefinitely. Without further Path 2
-work, the conformance claim is "verified modulo the documented
-axioms"; with Path 2 complete it becomes the unconditional
-"verified". Either form is strictly stronger than the typical "we
-have tests" baseline, and the structural-fragment capstones (M5,
-A15) and per-primitive crypto `runOps`-to-spec proofs (B1+B2) are
-already unconditional Lean theorems today.
+* **Full-stack `AST → Script` theorems** (`Frontend/LowerProof.lean`, Wave 9):
+  4 `#audit_axioms`-gated theorems (`ast_to_script_{,_foldOn}_{cf,dispatch}_acceptAgrees`,
+  `native_decide in TCB: false`) composing Pass 4 AST→ANF lowering with both
+  Fold-OFF and Fold-ON back-half `CompSim` pipelines.
+* **Zero-compiler-axiom `ANF → [Fold] → Script` capstones**
+  (`Stack/CompSim/EndToEnd.lean`, `ANF/ConstantFoldEndToEnd.lean`, Waves 1–8):
+  straight-line, arbitrary-depth control-flow & chained private helper calls,
+  multi-method dispatch, stateful contracts, WOTS+ tails, and `asm-raw-script`.
+* **13 crypto primitive families proved directly** (0 codegen axioms): SHA-256,
+  RIPEMD-160, hash160, hash256, BLAKE3, secp256k1 (10/10), NIST P-256 / P-384
+  (14/14), ECDSA, BabyBear field + degree-4 extension, Merkle root, WOTS+ &
+  RFC 8391 WOTS+, SLH-DSA (all 6 FIPS 205 SHA-2 parameter sets), and Rabin.
+* **Mechanically checked, minimal trust footprint.** All 40 remaining axioms
+  in `TRUST_MANIFEST.md` (reduced from 125; **0 compiler/codegen axioms**) are
+  pure cryptographic / VM-backend specs with literature citations (FIPS, SEC,
+  RFC, Plonky3) and ratchet-enforced via `scripts/check-tcb-drift.sh`.
+* **On-demand translation validator & fuzzer integration** (`runarVerify`,
+  `scripts/verify-with-lean.sh`, `scripts/fuzz-verify-lean.sh`,
+  `scripts/verify-control-flow-suite.sh`, Waves 7–8) verifying real compiler
+  outputs in both Fold-OFF and Fold-ON modes.
+* **CI integration** — every PR runs `scripts/lean-verify.sh`,
+  `scripts/check-tcb-drift.sh`, `goldenLoad`, `roundtrip`, `pipelineGolden`
+  (102/103 byte-exact), `scripts/run-pipeline-conformance.sh`, `foldParity`,
+  `runarVerify --self-test`, `controlFlowVerify`, `frontendVerify`, and
+  `wotsPlusKat`.
 
 ## Active References
 
 * `TRUST_MANIFEST.md` is the authoritative trusted-computing-base and
-  assumption inventory. Its §"v1 Trust Boundary — PROVE / AXIOMATIZE /
-  DEFER" is the authoritative, calibrated statement of what this
-  verification establishes; where any doc here disagrees, that section
-  is correct.
-* `HANDOFF.md` is the active implementation roadmap.
-* `TODO.md` enumerates Path 2 — axiom discharge work — remaining for
-  the unconditional verification claim.
-* Historical exploration and audit files were removed after their live
-  findings were folded into these active references.
+  assumption inventory.
+* `CORRECTNESS.md` summarizes the end-to-end verification architecture,
+  theorem inventory, and real compiler bugs caught by the Lean validator.
