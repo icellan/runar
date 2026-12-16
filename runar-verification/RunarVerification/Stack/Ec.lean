@@ -370,7 +370,47 @@ def fieldInv (t : Tracker) (aName resultName : String) : Tracker :=
   let t := t.toTop "_inv_r"
   t.rename resultName
 
-/-! ## Point decompose / compose (mirror `ec-codegen.ts:267-339`) -/
+/-- Reduce scalar `kName` modulo `curveN` into `[0, curveN - 1]`.
+Mirrors `ec-codegen.ts` `emitScalarReduce` (R-157 / scalar-reduce). -/
+def emitScalarReduce (t : Tracker) (_kName resultName : String) : Tracker :=
+  let t := t.pushInt "_n_red" curveN
+  t.rawBlock 2 (some resultName) fieldModOps
+
+/-! ## Point length / coordinate canonicity gates (CL-BUG-095, R-117) -/
+
+/-- CL-BUG-095: verify TOS byte string has length `want` (aborting form). -/
+def emitPointLenVerify (want : Nat) : List StackOp :=
+  [ .opcode "OP_SIZE"
+  , .push (.bigint (Int.ofNat want))
+  , .opcode "OP_NUMEQUALVERIFY" ]
+
+/-- CL-BUG-095: clamping length gate for predicates (`ecOnCurve`).
+Replaces `name` with `[flagName, name]` where `name` is clamped to `want` bytes. -/
+def emitPointLengthGate (t : Tracker) (name : String) (want : Nat) (flagName : String) : Tracker :=
+  let t := t.toTop name
+  let t := t.rawBlock 1 none
+    [ .opcode "OP_SIZE"
+    , .push (.bigint (Int.ofNat want))
+    , .opcode "OP_NUMEQUAL"
+    , .swap
+    , .push (.bytes (ByteArray.mk (Array.replicate want 0)))
+    , .opcode "OP_CAT"
+    , .push (.bigint (Int.ofNat want))
+    , .opcode "OP_SPLIT"
+    , .drop ]
+  { t with nm := (t.nm.push (some flagName)).push (some name) }
+
+/-- R-117: verify both decomposed unsigned coordinates are `< fieldP` (aborting form). -/
+def emitCoordCanonVerify (t : Tracker) (xName yName : String) : Tracker :=
+  let t := t.copyToTop xName "_cc_x"
+  let t := pushFieldP t "_cc_px"
+  let t := t.rawBlock 2 (some "_cc_xok") [.opcode "OP_LESSTHAN"]
+  let t := t.copyToTop yName "_cc_y"
+  let t := pushFieldP t "_cc_py"
+  let t := t.rawBlock 2 (some "_cc_yok") [.opcode "OP_LESSTHAN"]
+  t.rawBlock 2 none [.opcode "OP_BOOLAND", .opcode "OP_VERIFY"]
+
+/-! ## Point decompose / compose (mirror `ec-codegen.ts:452-552`) -/
 
 /-- Inline 32-byte reversal on TOS. 6 setup ops + 32 × 9 ops + 1 drop = 295 ops.
 Mirrors TS `emitReverse32`. -/
@@ -397,8 +437,8 @@ def emitReverse32Ops : List StackOp :=
 Consumes `pointName`, produces `xName` and `yName`. -/
 def decomposePoint (t : Tracker) (pointName xName yName : String) : Tracker :=
   let t := t.toTop pointName
-  -- OP_SPLIT at 32 produces x_bytes (bottom) and y_bytes (top)
-  let t := t.rawBlock 1 none [.push (.bigint 32), .opcode "OP_SPLIT"]
+  -- CL-BUG-095: gate width at 64 bytes before splitting at 32
+  let t := t.rawBlock 1 none (emitPointLenVerify 64 ++ [.push (.bigint 32), .opcode "OP_SPLIT"])
   -- Manually push the two new items
   let t : Tracker := { t with nm := (t.nm.push (some "_dp_xb")).push (some "_dp_yb") }
   -- Convert y_bytes (TOS) → num
@@ -447,19 +487,119 @@ def composePoint (t : Tracker) (xName yName resultName : String) : Tracker :=
   let t := t.toTop "_cp_yb"
   t.rawBlock 2 (some resultName) [.opcode "OP_CAT"]
 
-/-! ## Affine point addition (mirror `ec-codegen.ts:378-414`) -/
+/-! ## Affine point addition (mirror `ec-codegen.ts:562-849`) -/
+
+/-- CL-BUG-096: branch-free infinity-operand & `P == -Q` selector.
+Consumes `px`, `py`, `qx`, `qy`, `_notinf`, and computed `rx`, `ry`; leaves selected `rx`, `ry`. -/
+def emitAffineInfinitySelect (t : Tracker) : Tracker :=
+  -- pinf = (px == 0) AND (py == 0)
+  let t := t.copyToTop "px" "_px_z"
+  let t := t.pushInt "_zero_px" 0
+  let t := t.rawBlock 2 (some "_pxz") [.opcode "OP_NUMEQUAL"]
+  let t := t.copyToTop "py" "_py_z"
+  let t := t.pushInt "_zero_py" 0
+  let t := t.rawBlock 2 (some "_pyz") [.opcode "OP_NUMEQUAL"]
+  let t := t.rawBlock 2 (some "_pinf") [.opcode "OP_BOOLAND"]
+  -- qinf = (qx == 0) AND (qy == 0)
+  let t := t.copyToTop "qx" "_qx_z"
+  let t := t.pushInt "_zero_qx" 0
+  let t := t.rawBlock 2 (some "_qxz") [.opcode "OP_NUMEQUAL"]
+  let t := t.copyToTop "qy" "_qy_z"
+  let t := t.pushInt "_zero_qy" 0
+  let t := t.rawBlock 2 (some "_qyz") [.opcode "OP_NUMEQUAL"]
+  let t := t.rawBlock 2 (some "_qinf") [.opcode "OP_BOOLAND"]
+  -- usep = qinf AND NOT pinf
+  let t := t.copyToTop "_qinf" "_usep_q"
+  let t := t.copyToTop "_pinf" "_usep_p"
+  let t := t.rawBlock 2 (some "_usep") [.opcode "OP_NOT", .opcode "OP_BOOLAND"]
+  -- useq = pinf
+  let t := t.copyToTop "_pinf" "_useq"
+  -- user = notinf AND NOT(pinf OR qinf)
+  let t := t.toTop "_pinf"
+  let t := t.toTop "_qinf"
+  let t := t.rawBlock 2 (some "_anyinf") [.opcode "OP_BOOLOR"]
+  let t := t.toTop "_notinf"
+  let t := t.toTop "_anyinf"
+  let t := t.rawBlock 2 (some "_user") [.opcode "OP_NOT", .opcode "OP_BOOLAND"]
+  -- rx = px*usep + qx*useq + rx*user
+  let t := t.toTop "px"
+  let t := t.copyToTop "_usep" "_usep_x"
+  let t := t.rawBlock 2 (some "_selx_p") [.opcode "OP_MUL"]
+  let t := t.toTop "qx"
+  let t := t.copyToTop "_useq" "_useq_x"
+  let t := t.rawBlock 2 (some "_selx_q") [.opcode "OP_MUL"]
+  let t := t.toTop "rx"
+  let t := t.copyToTop "_user" "_user_x"
+  let t := t.rawBlock 2 (some "_selx_r") [.opcode "OP_MUL"]
+  let t := t.rawBlock 2 (some "_selx_qr") [.opcode "OP_ADD"]
+  let t := t.rawBlock 2 (some "rx") [.opcode "OP_ADD"]
+  -- ry = py*usep + qy*useq + ry*user
+  let t := t.toTop "py"
+  let t := t.toTop "_usep"
+  let t := t.rawBlock 2 (some "_sely_p") [.opcode "OP_MUL"]
+  let t := t.toTop "qy"
+  let t := t.toTop "_useq"
+  let t := t.rawBlock 2 (some "_sely_q") [.opcode "OP_MUL"]
+  let t := t.toTop "ry"
+  let t := t.toTop "_user"
+  let t := t.rawBlock 2 (some "_sely_r") [.opcode "OP_MUL"]
+  let t := t.rawBlock 2 (some "_sely_qr") [.opcode "OP_ADD"]
+  t.rawBlock 2 (some "ry") [.opcode "OP_ADD"]
 
 /-- Affine addition: expects `px, py, qx, qy` on tracker (qy=TOS).
-Produces `rx, ry`; consumes all four inputs. -/
+Handles doubling (tangent), `P == -Q` (O mask), N-110 vertical-tangent abort,
+and infinity operands (`CL-BUG-096`). Produces `rx, ry`; consumes all four inputs. -/
 def affineAdd (t : Tracker) : Tracker :=
-  -- s_num = qy - py
+  -- cond = (px == qx) AND (py == qy), notinf = NOT(xeq - cond)
+  let t := t.copyToTop "px" "_px_eq"
+  let t := t.copyToTop "qx" "_qx_eq"
+  let t := t.rawBlock 2 (some "_xeq") [.opcode "OP_NUMEQUAL"]
+  let t := t.copyToTop "py" "_py_eq"
+  let t := t.copyToTop "qy" "_qy_eq"
+  let t := t.rawBlock 2 (some "_yeq") [.opcode "OP_NUMEQUAL"]
+  let t := t.copyToTop "_xeq" "_xeq_c"
+  let t := t.toTop "_yeq"
+  let t := t.rawBlock 2 (some "_cond") [.opcode "OP_BOOLAND"]
+  let t := t.toTop "_xeq"
+  let t := t.copyToTop "_cond" "_cond_c"
+  let t := t.rawBlock 2 (some "_notinf") [.opcode "OP_SUB", .opcode "OP_NOT"]
+  -- N-110: abort on vertical tangent (cond AND px != 0 AND py == 0)
+  let t := t.copyToTop "px" "_px_g"
+  let t := t.copyToTop "py" "_py_g"
+  let t := t.copyToTop "_cond" "_cond_g"
+  let t := t.rawBlock 3 none
+    [ .opcode "OP_SWAP"
+    , .opcode "OP_NOT"
+    , .opcode "OP_BOOLAND"
+    , .opcode "OP_BOOLAND"
+    , .opcode "OP_NOT"
+    , .opcode "OP_VERIFY" ]
+  -- chord numerator / denominator
   let t := t.copyToTop "qy" "_qy1"
   let t := t.copyToTop "py" "_py1"
-  let t := fieldSub t "_qy1" "_py1" "_s_num"
-  -- s_den = qx - px
+  let t := fieldSub t "_qy1" "_py1" "_num_chord"
   let t := t.copyToTop "qx" "_qx1"
   let t := t.copyToTop "px" "_px1"
-  let t := fieldSub t "_qx1" "_px1" "_s_den"
+  let t := fieldSub t "_qx1" "_px1" "_den_chord"
+  -- tangent numerator / denominator: 3*px^2 and 2*py
+  let t := t.copyToTop "px" "_px_t"
+  let t := fieldSqr t "_px_t" "_px_sq"
+  let t := fieldMulConst t "_px_sq" 3 "_num_tan"
+  let t := t.copyToTop "py" "_py_t"
+  let t := fieldMulConst t "_py_t" 2 "_den_tan"
+  -- num = num_chord + cond*(num_tan - num_chord)
+  let t := t.copyToTop "_num_chord" "_num_chord_c"
+  let t := fieldSub t "_num_tan" "_num_chord_c" "_num_diff"
+  let t := t.copyToTop "_cond" "_cond_n"
+  let t := fieldMul t "_num_diff" "_cond_n" "_num_sel"
+  let t := fieldAdd t "_num_chord" "_num_sel" "_s_num"
+  -- den = den_chord + cond*(den_tan - den_chord)
+  let t := t.copyToTop "_den_chord" "_den_chord_c"
+  let t := fieldSub t "_den_tan" "_den_chord_c" "_den_diff"
+  let t := t.toTop "_cond"
+  let t := t.rename "_cond_d"
+  let t := fieldMul t "_den_diff" "_cond_d" "_den_sel"
+  let t := fieldAdd t "_den_chord" "_den_sel" "_s_den"
   -- s = s_num / s_den mod p
   let t := fieldInv t "_s_den" "_s_den_inv"
   let t := fieldMul t "_s_num" "_s_den_inv" "_s"
@@ -477,14 +617,10 @@ def affineAdd (t : Tracker) : Tracker :=
   let t := fieldMul t "_s_keep" "_px_rx" "_s_px_rx"
   let t := t.copyToTop "py" "_py2"
   let t := fieldSub t "_s_px_rx" "_py2" "ry"
-  -- Clean up original points
-  let t := t.toTop "px" |>.drop
-  let t := t.toTop "py" |>.drop
-  let t := t.toTop "qx" |>.drop
-  let t := t.toTop "qy" |>.drop
-  t
+  -- CL-BUG-096: infinity & P == -Q select (consumes px, py, qx, qy, _notinf)
+  emitAffineInfinitySelect t
 
-/-! ## Jacobian point doubling (mirror `ec-codegen.ts:424-473`) -/
+/-! ## Jacobian point doubling (mirror `ec-codegen.ts:859-908`) -/
 
 def jacobianDouble (t : Tracker) : Tracker :=
   -- Save copies of jx, jy, jz
@@ -529,7 +665,7 @@ def jacobianDouble (t : Tracker) : Tracker :=
   let t := t.toTop "_nz" |>.rename "jz"
   t
 
-/-! ## Jacobian → Affine (mirror `ec-codegen.ts:479-487`) -/
+/-! ## Jacobian → Affine (mirror `ec-codegen.ts:914-922`) -/
 
 def jacobianToAffine (t : Tracker) (rxName ryName : String) : Tracker :=
   let t := fieldInv t "jz" "_zinv"
@@ -540,14 +676,11 @@ def jacobianToAffine (t : Tracker) (rxName ryName : String) : Tracker :=
   let t := fieldMul t "jx" "_zinv2_keep" rxName
   fieldMul t "jy" "_zinv3" ryName
 
-/-! ## Jacobian mixed addition body (mirror `ec-codegen.ts:500-572`) -/
+/-! ## Jacobian mixed addition & last-step add-or-double (mirror `ec-codegen.ts:948-1139`) -/
 
-/-- Build the body of `IF` block for Jacobian mixed-add. Operates on a
-fresh `Tracker` whose `nm` is cloned from the surrounding tracker (only
-ops are returned; the surrounding tracker tracks its own state). -/
-def buildJacobianAddAffineBody (initNm : Array (Option String)) :
-    List StackOp :=
-  let it : Tracker := { nm := initNm, ops := #[] }
+/-- Core Jacobian mixed-add emitting through `it`. When `keepHR = true`,
+additionally retains `_H_keep` and `_R_keep` on the tracker stack. -/
+def jacobianAddAffineBody (it : Tracker) (keepHR : Bool) : Tracker :=
   -- Save copies of values that get consumed but are needed later
   let it := it.copyToTop "jz" "_jz_for_z1cu"
   let it := it.copyToTop "jz" "_jz_for_z3"
@@ -568,6 +701,12 @@ def buildJacobianAddAffineBody (initNm : Array (Option String)) :
   let it := fieldSub it "_U2" "jx" "_H"
   -- R = S2 - jy
   let it := fieldSub it "_S2" "jy" "_R"
+  let it :=
+    if keepHR then
+      let it := it.copyToTop "_H" "_H_keep"
+      it.copyToTop "_R" "_R_keep"
+    else
+      it
   -- Save copies of H
   let it := it.copyToTop "_H" "_H_for_h3"
   let it := it.copyToTop "_H" "_H_for_z3"
@@ -598,22 +737,118 @@ def buildJacobianAddAffineBody (initNm : Array (Option String)) :
   -- Rename
   let it := it.toTop "_X3" |>.rename "jx"
   let it := it.toTop "_Y3" |>.rename "jy"
-  let it := it.toTop "_Z3" |>.rename "jz"
+  it.toTop "_Z3" |>.rename "jz"
+
+/-- Build the body of `IF` block for Jacobian mixed-add (bits 256..1). -/
+def buildJacobianAddAffineBody (initNm : Array (Option String)) :
+    List StackOp :=
+  (jacobianAddAffineBody { nm := initNm, ops := #[] } false).ops.toList
+
+/-- Branchless select of one Jacobian coordinate: `add + cond*(dbl - add)`. -/
+def selectCoord (t : Tracker) (addName dblName condName resultName : String) : Tracker :=
+  let t := t.copyToTop addName "_sel_add_c"
+  let t := fieldSub t dblName "_sel_add_c" "_sel_diff"
+  let t := fieldMul t "_sel_diff" condName "_sel_scaled"
+  fieldAdd t addName "_sel_scaled" resultName
+
+/-- Build the body of `IF` block for the ladder's final step (`bit = 0`):
+computes both mixed-add and doubling and selects doubling iff `H == 0 ∧ R == 0`. -/
+def buildJacobianAddOrDoubleBody (initNm : Array (Option String)) :
+    List StackOp :=
+  let it : Tracker := { nm := initNm, ops := #[] }
+  let it := it.copyToTop "jx" "_sx"
+  let it := it.copyToTop "jy" "_sy"
+  let it := it.copyToTop "jz" "_sz"
+  let it := jacobianAddAffineBody it true
+  -- cond = (H == 0) AND (R == 0)
+  let it := it.toTop "_H_keep"
+  let it := it.pushInt "_zero_h" 0
+  let it := it.rawBlock 2 (some "_h_is0") [.opcode "OP_NUMEQUAL"]
+  let it := it.toTop "_R_keep"
+  let it := it.pushInt "_zero_r" 0
+  let it := it.rawBlock 2 (some "_r_is0") [.opcode "OP_NUMEQUAL"]
+  let it := it.toTop "_h_is0"
+  let it := it.toTop "_r_is0"
+  let it := it.rawBlock 2 (some "_cond") [.opcode "OP_BOOLAND"]
+  -- Move add result aside, restore saved accumulator, double it
+  let it := it.toTop "jx" |>.rename "_add_x"
+  let it := it.toTop "jy" |>.rename "_add_y"
+  let it := it.toTop "jz" |>.rename "_add_z"
+  let it := it.toTop "_sx" |>.rename "jx"
+  let it := it.toTop "_sy" |>.rename "jy"
+  let it := it.toTop "_sz" |>.rename "jz"
+  let it := jacobianDouble it
+  let it := it.toTop "jx" |>.rename "_dbl_x"
+  let it := it.toTop "jy" |>.rename "_dbl_y"
+  let it := it.toTop "jz" |>.rename "_dbl_z"
+  let it := it.copyToTop "_cond" "_cond_x"
+  let it := selectCoord it "_add_x" "_dbl_x" "_cond_x" "jx"
+  let it := it.copyToTop "_cond" "_cond_y"
+  let it := selectCoord it "_add_y" "_dbl_y" "_cond_y" "jy"
+  let it := it.toTop "_cond" |>.rename "_cond_z"
+  let it := selectCoord it "_add_z" "_dbl_z" "_cond_z" "jz"
   it.ops.toList
 
-/-! ## Public entry points (mirror `ec-codegen.ts:583-835`) -/
+/-! ## Public entry points (mirror `ec-codegen.ts:1150-1591`) -/
+
+/-- `ecOnCurve`: check `pt.size == 64 ∧ x < p ∧ y < p ∧ y² ≡ x³ + 7 mod p` (total). -/
+def emitEcOnCurve : List StackOp :=
+  let t : Tracker := Tracker.init [some "_pt"]
+  let t := emitPointLengthGate t "_pt" 64 "_len_ok"
+  let t := decomposePoint t "_pt" "_x" "_y"
+  -- GAP-301: coordinate canonicity (x < p AND y < p)
+  let t := t.copyToTop "_x" "_x_lt"
+  let t := pushFieldP t "_p_for_x"
+  let t := t.rawBlock 2 (some "_x_canon") [.opcode "OP_LESSTHAN"]
+  let t := t.copyToTop "_y" "_y_lt"
+  let t := pushFieldP t "_p_for_y"
+  let t := t.rawBlock 2 (some "_y_canon") [.opcode "OP_LESSTHAN"]
+  let t := t.toTop "_x_canon"
+  let t := t.toTop "_y_canon"
+  let t := t.rawBlock 2 (some "_canon") [.opcode "OP_BOOLAND"]
+  -- lhs = y²
+  let t := fieldSqr t "_y" "_y2"
+  -- rhs = x³ + 7
+  let t := t.copyToTop "_x" "_x_copy"
+  let t := fieldSqr t "_x" "_x2"
+  let t := fieldMul t "_x2" "_x_copy" "_x3"
+  let t := t.pushInt "_seven" 7
+  let t := fieldAdd t "_x3" "_seven" "_rhs"
+  -- Compare curve equation
+  let t := t.toTop "_y2"
+  let t := t.toTop "_rhs"
+  let t := t.rawBlock 2 (some "_curve_eq") [.opcode "OP_EQUAL"]
+  -- on-curve = right width AND canonical AND curve-equation
+  let t := t.toTop "_canon"
+  let t := t.toTop "_curve_eq"
+  let t := t.rawBlock 2 (some "_eq_ok") [.opcode "OP_BOOLAND"]
+  let t := t.toTop "_len_ok"
+  let t := t.toTop "_eq_ok"
+  let t := t.rawBlock 2 (some "_result") [.opcode "OP_BOOLAND"]
+  t.ops.toList
+
+/-- R-157: gate a `Point` operand of the scalar ladder (must be `O` or on curve). -/
+def emitPointGate (emitOnCurve : List StackOp) (coordBytes : Nat) : List StackOp :=
+  [ .over
+  , .push (.bytes (ByteArray.mk (Array.replicate (coordBytes * 2) 0)))
+  , .opcode "OP_EQUAL"
+  , .pickStruct 2 ]
+  ++ emitOnCurve
+  ++ [ .opcode "OP_BOOLOR"
+     , .opcode "OP_VERIFY" ]
 
 /-- `ecAdd`: stack in `[point_a, point_b]` → out `[result_point]`. -/
 def emitEcAdd : List StackOp :=
   let t : Tracker := Tracker.init [some "_pa", some "_pb"]
   let t := decomposePoint t "_pa" "px" "py"
   let t := decomposePoint t "_pb" "qx" "qy"
+  let t := emitCoordCanonVerify t "px" "py"
+  let t := emitCoordCanonVerify t "qx" "qy"
   let t := affineAdd t
   let t := composePoint t "rx" "ry" "_result"
   t.ops.toList
 
-/-- One iteration of the scalar-mul loop. Mirrors the loop body
-`ec-codegen.ts:630-662`. -/
+/-- One iteration of the scalar-mul loop. Mirrors `ec-codegen.ts:1285-1320`. -/
 def ecMulIter (t : Tracker) (bit : Nat) : Tracker :=
   let t := jacobianDouble t
   -- Extract bit: (k >> bit) & 1
@@ -632,8 +867,10 @@ def ecMulIter (t : Tracker) (bit : Nat) : Tracker :=
   -- Move _bit to TOS and remove from tracker BEFORE generating add ops
   let t := t.toTop "_bit"
   let nmAfterPop := t.nm.pop
-  -- Build add body with the post-pop nm
-  let addOps := buildJacobianAddAffineBody nmAfterPop
+  -- Build add body with the post-pop nm (bit = 0 uses add-or-double)
+  let addOps :=
+    if bit = 0 then buildJacobianAddOrDoubleBody nmAfterPop
+    else buildJacobianAddAffineBody nmAfterPop
   let ifOp : StackOp := .ifOp addOps (some [])
   -- Emit the ifOp; nm is consumed (popped) but no result pushed
   { nm := nmAfterPop, ops := t.ops.push ifOp }
@@ -648,34 +885,36 @@ def ecMulAllBits (t : Tracker) : Tracker :=
   ecMulIterLoop 256 t
 
 /-- `ecMul`: stack in `[point, scalar]` → out `[result_point]`.
-Uses 257-iter MSB-first double-and-add with k+3n adjustment. -/
+R-157 point gate + scalar reduction mod `n` + 257-iter double-and-add with `k_r + 3n`. -/
 def emitEcMul : List StackOp :=
-  let t : Tracker := Tracker.init [some "_pt", some "_k"]
-  let t := decomposePoint t "_pt" "ax" "ay"
-  -- k' = k + 3n
-  let t := t.toTop "_k"
-  let t := t.pushInt "_n" curveN
-  let t := t.rawBlock 2 (some "_kn") [.opcode "OP_ADD"]
-  let t := t.pushInt "_n2" curveN
-  let t := t.rawBlock 2 (some "_kn2") [.opcode "OP_ADD"]
-  let t := t.pushInt "_n3" curveN
-  let t := t.rawBlock 2 (some "_kn3") [.opcode "OP_ADD"]
-  let t := t.rename "_k"
-  -- Init accumulator = P (bit 257 of k+3n is always 1)
-  let t := t.copyToTop "ax" "jx"
-  let t := t.copyToTop "ay" "jy"
-  let t := t.pushInt "jz" 1
-  -- 257 iterations
-  let t := ecMulAllBits t
-  -- Final affine conversion
-  let t := jacobianToAffine t "_rx" "_ry"
-  -- Cleanup
-  let t := t.toTop "ax" |>.drop
-  let t := t.toTop "ay" |>.drop
-  let t := t.toTop "_k" |>.drop
-  -- Compose result
-  let t := composePoint t "_rx" "_ry" "_result"
-  t.ops.toList
+  emitPointGate emitEcOnCurve 32 ++
+  (let t : Tracker := Tracker.init [some "_pt", some "_k"]
+   let t := decomposePoint t "_pt" "ax" "ay"
+   -- k' = (k mod n) + 3n
+   let t := t.toTop "_k"
+   let t := emitScalarReduce t "_k" "_kr"
+   let t := t.pushInt "_n" curveN
+   let t := t.rawBlock 2 (some "_kn") [.opcode "OP_ADD"]
+   let t := t.pushInt "_n2" curveN
+   let t := t.rawBlock 2 (some "_kn2") [.opcode "OP_ADD"]
+   let t := t.pushInt "_n3" curveN
+   let t := t.rawBlock 2 (some "_kn3") [.opcode "OP_ADD"]
+   let t := t.rename "_k"
+   -- Init accumulator = P (bit 257 of k_r + 3n is always 1)
+   let t := t.copyToTop "ax" "jx"
+   let t := t.copyToTop "ay" "jy"
+   let t := t.pushInt "jz" 1
+   -- 257 iterations
+   let t := ecMulAllBits t
+   -- Final affine conversion
+   let t := jacobianToAffine t "_rx" "_ry"
+   -- Cleanup
+   let t := t.toTop "ax" |>.drop
+   let t := t.toTop "ay" |>.drop
+   let t := t.toTop "_k" |>.drop
+   -- Compose result
+   let t := composePoint t "_rx" "_ry" "_result"
+   t.ops.toList)
 
 /-- Generator point as 64 bytes: `bigintToBytes32(GEN_X) || bigintToBytes32(GEN_Y)`. -/
 def genPointBytes : ByteArray :=
@@ -688,31 +927,14 @@ def emitEcMulGen : List StackOp :=
   , .swap ]
   ++ emitEcMul
 
-/-- `ecNegate`: negate a point `(x, y) → (x, p - y)`. -/
+/-- `ecNegate`: negate a point `(x, y) → (x, p - y)` (R-117 canonical coordinates). -/
 def emitEcNegate : List StackOp :=
   let t : Tracker := Tracker.init [some "_pt"]
   let t := decomposePoint t "_pt" "_nx" "_ny"
+  let t := emitCoordCanonVerify t "_nx" "_ny"
   let t := pushFieldP t "_fp"
   let t := fieldSub t "_fp" "_ny" "_neg_y"
   let t := composePoint t "_nx" "_neg_y" "_result"
-  t.ops.toList
-
-/-- `ecOnCurve`: check `y² ≡ x³ + 7 mod p`. -/
-def emitEcOnCurve : List StackOp :=
-  let t : Tracker := Tracker.init [some "_pt"]
-  let t := decomposePoint t "_pt" "_x" "_y"
-  -- lhs = y²
-  let t := fieldSqr t "_y" "_y2"
-  -- rhs = x³ + 7
-  let t := t.copyToTop "_x" "_x_copy"
-  let t := fieldSqr t "_x" "_x2"
-  let t := fieldMul t "_x2" "_x_copy" "_x3"
-  let t := t.pushInt "_seven" 7
-  let t := fieldAdd t "_x3" "_seven" "_rhs"
-  -- Compare
-  let t := t.toTop "_y2"
-  let t := t.toTop "_rhs"
-  let t := t.rawBlock 2 (some "_result") [.opcode "OP_EQUAL"]
   t.ops.toList
 
 /-- `ecModReduce`: `((value % mod) + mod) % mod`. Stack `[value, mod]` → `[result]`.
@@ -727,22 +949,19 @@ def emitEcModReduce : List StackOp :=
   , .swap
   , .opcode "OP_MOD" ]
 
-/-- `ecEncodeCompressed`: 64-byte point → 33-byte compressed pubkey. -/
+/-- `ecEncodeCompressed`: 64-byte point → 33-byte compressed pubkey (CL-BUG-095). -/
 def emitEcEncodeCompressed : List StackOp :=
+  emitPointLenVerify 64 ++
   [ .push (.bigint 32)
   , .opcode "OP_SPLIT"
   -- Stack: [x_bytes, y_bytes]
-  , .opcode "OP_SIZE"
-  , .push (.bigint 1)
-  , .opcode "OP_SUB"
+  , .push (.bigint 31)
   , .opcode "OP_SPLIT"
-  -- Stack: [x_bytes, y_prefix, last_byte]
+  , .opcode "OP_NIP"
+  -- Stack: [x_bytes, last_byte]
   , .opcode "OP_BIN2NUM"
   , .push (.bigint 2)
   , .opcode "OP_MOD"
-  -- Stack: [x_bytes, y_prefix, parity]
-  , .swap
-  , .drop
   -- Stack: [x_bytes, parity]
   , .ifOp [.push (.bytes (ByteArray.mk #[0x03]))]
           (some [.push (.bytes (ByteArray.mk #[0x02]))])
@@ -750,19 +969,29 @@ def emitEcEncodeCompressed : List StackOp :=
   , .swap
   , .opcode "OP_CAT" ]
 
-/-- `ecMakePoint`: `(x: Int, y: Int) → Point`. Stack `[x, y]` → `[point_bytes]`. -/
+/-- R-156: verify TOS is a canonical field element (`0 <= v < fieldP`). -/
+def emitFieldElementVerify : List StackOp :=
+  [ .dup
+  , .push (.bigint 0)
+  , .push (.bigint fieldP)
+  , .opcode "OP_WITHIN"
+  , .opcode "OP_VERIFY" ]
+
+/-- `ecMakePoint`: `(x: Int, y: Int) → Point`. Stack `[x, y]` → `[point_bytes]` (R-156). -/
 def emitEcMakePoint : List StackOp :=
+  emitFieldElementVerify
   -- Convert y → 32-byte BE
-  [ .push (.bigint 33)
-  , .opcode "OP_NUM2BIN"
-  , .push (.bigint 32)
-  , .opcode "OP_SPLIT"
-  , .drop ]
+  ++ [ .push (.bigint 33)
+     , .opcode "OP_NUM2BIN"
+     , .push (.bigint 32)
+     , .opcode "OP_SPLIT"
+     , .drop ]
   ++ emitReverse32Ops
   -- Stack: [x_num, y_be]
-  ++ [ .swap
+  ++ [ .swap ]
   -- Stack: [y_be, x_num]
-     , .push (.bigint 33)
+  ++ emitFieldElementVerify
+  ++ [ .push (.bigint 33)
      , .opcode "OP_NUM2BIN"
      , .push (.bigint 32)
      , .opcode "OP_SPLIT"
@@ -772,22 +1001,24 @@ def emitEcMakePoint : List StackOp :=
   ++ [ .swap
      , .opcode "OP_CAT" ]
 
-/-- `ecPointX`: extract x-coordinate (Int) from Point. -/
+/-- `ecPointX`: extract x-coordinate (Int) from Point (CL-BUG-095). -/
 def emitEcPointX : List StackOp :=
-  [ .push (.bigint 32)
-  , .opcode "OP_SPLIT"
-  , .drop ]
+  emitPointLenVerify 64
+  ++ [ .push (.bigint 32)
+     , .opcode "OP_SPLIT"
+     , .drop ]
   ++ emitReverse32Ops
   ++ [ .push (.bytes (ByteArray.mk #[0x00]))
      , .opcode "OP_CAT"
      , .opcode "OP_BIN2NUM" ]
 
-/-- `ecPointY`: extract y-coordinate (Int) from Point. -/
+/-- `ecPointY`: extract y-coordinate (Int) from Point (CL-BUG-095). -/
 def emitEcPointY : List StackOp :=
-  [ .push (.bigint 32)
-  , .opcode "OP_SPLIT"
-  , .swap
-  , .drop ]
+  emitPointLenVerify 64
+  ++ [ .push (.bigint 32)
+     , .opcode "OP_SPLIT"
+     , .swap
+     , .drop ]
   ++ emitReverse32Ops
   ++ [ .push (.bytes (ByteArray.mk #[0x00]))
      , .opcode "OP_CAT"

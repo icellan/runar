@@ -164,51 +164,10 @@ sub-omnibus tiers, matching the priority order of
    for the crypto-call family).
 -/
 def classifyByFamily (p : ANFProgram) (anfM : ANFMethod) : Outcome :=
-  let lastUses     := Lower.computeLastUses anfM.body
-  let localBindings := anfM.body.map (·.name)
-  let constInts    := Lower.collectConstInts anfM.body
-  let initialSm : Lower.StackMap :=
-    List.reverse (anfM.params.map (·.name))
   if Lower.bindingsUseCheckPreimage anfM.body then
     Outcome.verifiedModuloStatefulCodegen
   else if (p.methods.filter (·.isPublic)).length ≥ 2 then
     Outcome.verifiedModuloDispatchCodegen
-  else if Agrees.structuralArithBodyBool
-            p.methods p.properties
-            Lower.defaultInlineBudget
-            lastUses [] localBindings constInts
-            anfM.body initialSm 0 then
-    Outcome.verifiedModuloArithCodegen
-  else if Agrees.structuralCallBodyBool
-            p.methods p.properties
-            Lower.defaultInlineBudget
-            lastUses [] localBindings constInts
-            anfM.body initialSm 0 then
-    Outcome.verifiedModuloMathByteCallCodegen
-  else if Agrees.structuralUpdatePropBodyBool
-            p.methods p.properties
-            Lower.defaultInlineBudget
-            lastUses [] localBindings constInts
-            anfM.body initialSm 0 then
-    Outcome.verifiedModuloUpdatePropCodegen
-  else if Agrees.structuralIfValBodyBool
-            p.methods p.properties
-            Lower.defaultInlineBudget
-            lastUses [] localBindings constInts
-            anfM.body initialSm 0 then
-    Outcome.verifiedModuloIfValCodegen
-  else if Agrees.structuralLoopBodyBool
-            p.methods p.properties
-            Lower.defaultInlineBudget
-            lastUses [] localBindings constInts
-            anfM.body initialSm 0 then
-    Outcome.verifiedModuloLoopCodegen
-  else if Agrees.structuralMethodCallBodyBool
-            p.methods p.properties
-            Lower.defaultInlineBudget
-            lastUses [] localBindings constInts
-            anfM.body initialSm 0 then
-    Outcome.verifiedModuloMethodCallCodegen
   else
     Outcome.verifiedModuloCryptoCallCodegen
 
@@ -255,42 +214,13 @@ def checkFixture (irJson : String) : Outcome :=
                 || CompSim.compSimWotsTailVerifiedB q
                 || CompSim.compSimStatefulLowSVerifiedB q
                 || CompSim.compSimStatefulVerifiedB q
+                || CompSim.compSimRawScriptVerifiedB q
               let pDeployed := CompSim.bindCanonicalCtorProps p
               if isDirect p
                  || (isDirect pDeployed && (compileSafe pDeployed).isOk) then
                 Outcome.verified
               else
-              -- Legacy structural-ref direct VERIFIED tier (A15).
-              if Lower.bindingsUseCheckPreimage anfM.body
-                 || Lower.bindingsUseCodePart anfM.body
-                 || Lower.bodyEndsInAssert anfM.body
-                 || Lower.bindingsUseDeserializeState anfM.body then
                 classifyByFamily p anfM
-              else
-                let lastUses     := Lower.computeLastUses anfM.body
-                let localBindings := anfM.body.map (·.name)
-                let constInts    := Lower.collectConstInts anfM.body
-                let initialSm : Lower.StackMap :=
-                  List.reverse (anfM.params.map (·.name))
-                if !(Agrees.structuralRefBodyBool
-                        p.methods p.properties
-                        Lower.defaultInlineBudget
-                        lastUses [] localBindings constInts
-                        anfM.body initialSm 0) then
-                  classifyByFamily p anfM
-                else
-                  let loweredBody := (Lower.lower p).bodyOf anfM.name
-                  if !(Peephole.noIfOpBool loweredBody) then
-                    classifyByFamily p anfM
-                  else
-                    -- All A15 static premises discharged. The remaining
-                    -- runtime-witness premises (agreesTagged, wellTypedRun,
-                    -- rollPickDepthOK, peepholePassAllFlat_preconditions,
-                    -- AreRunarEmittable, structural shape, domain witnesses)
-                    -- are not checked here — they're externally supplied at
-                    -- proof time. The fixture qualifies for direct VERIFIED
-                    -- because every binding is a structural-ref load.
-                    Outcome.verified
           | anfM :: _ :: _ =>
               -- Wave 2a + Wave 3b direct multi-method dispatch VERIFIED tier
               -- (`CompSim.compileSafe_compSim_dispatch_acceptAgrees`,
@@ -404,8 +334,9 @@ def main : IO Unit := do
   IO.println "`CompSim.compileSafe_compSim_cf_acceptAgrees`,"
   IO.println "`CompSim.compileSafe_compSim_dispatch_acceptAgrees`,"
   IO.println "`CompSim.compileSafe_compSim_wotsTail_acceptAgrees`,"
-  IO.println "`CompSim.compileSafe_compSim_stateful_acceptAgrees_lowS`, or"
-  IO.println "`CompSim.compileSafe_compSim_statefulDispatch_acceptAgrees_lowS`"
+  IO.println "`CompSim.compileSafe_compSim_stateful_acceptAgrees_lowS`,"
+  IO.println "`CompSim.compileSafe_compSim_statefulDispatch_acceptAgrees_lowS`, or"
+  IO.println "`CompSim.compileSafe_compSim_rawScript_acceptAgrees`"
   IO.println "— zero codegen axioms, zero `native_decide`, zero `sorry`,"
   IO.println "`#audit_axioms`-gated, with the 422-byte low-S `OP_PUSH_TX`"
   IO.println "binding blob verified directly by `PushTxProof.pushTxBindingSound_lowS`"

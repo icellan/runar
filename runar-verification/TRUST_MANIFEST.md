@@ -9,7 +9,7 @@ counts:
 
 | Item | Count | Meaning |
 |---|---:|---|
-| Project axioms | 43 | Named assumptions in Lean code |
+| Project axioms | 40 | Named assumptions in Lean code (**0 compiler/codegen axioms**; 100% pure crypto/VM primitive axioms) |
 | Opaque executable defaults | 0 | No executable bodies hidden from proofs |
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` |
@@ -23,180 +23,194 @@ document disagrees with this section, **this section is correct**.
 
 ### Headline
 
-The verified pipeline is the **back half** of the compiler: ANF IR → Stack IR →
-peephole → emit → bytes → parse → execute. The front end (the 9 source-format
-parsers, validation, typecheck, ANF lowering) is **out of scope**. The property
-proved is **observational (accept/reject) agreement** between the ANF reference
-evaluator and parsed-byte execution of the emitted Bitcoin Script — *not* output
-equivalence. The capstone is
-`compileSafe_observational_correct_modulo_codegen_axioms` (`Pipeline.lean`), with
-a loop-widened wrapper `..._with_loop` (`OmnibusLoop.lean`).
+The verified pipeline covers the **front-end ANF lowering pass (Pass 4: core
+post-typecheck AST → ANF)** composed end-to-end with the **full back half**
+(ANF IR → `[ConstantFold + Prune]` → Stack IR → peephole → emit → bytes →
+parse → execute) in **both Fold-OFF and Fold-ON** modes. The 9 surface-syntax
+parsers and static typecheckers remain outside the Lean kernel (covered by
+cross-tier conformance tests). The property proved is **observational
+(accept/reject) agreement** between the reference operational semantics
+(`Frontend.evalMethodAST` / `ANF.Eval.evalBindingsPFuel` /
+`ANF.Eval.evalBindingsPSFuel`) and parsed-byte execution of the emitted Bitcoin
+Script (`Pipeline.Soundness.runParsedBytes`).
 
-The trust base is **43 axioms** (drift-gated, `scripts/check-tcb-drift.sh`).
-Of those, the large majority are **primitive-level**: textbook cryptographic
-semantics and per-primitive codegen→runtime bridges. The **composition layer
-itself is proven down to exactly three structural axioms** — the `crypto_call`
-residue fallback and the two opaque OP_PUSH_TX preimage-binding
-codegen→runtime shims (BUG-100) — plus the three opaque crypto backends that
-anchor the model to a real crypto implementation.
+The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
 
-**BUG-100 update (2026-07-06).** The pre-BUG-100 BIP-143 signature-witness
-bridge axiom (`exists_checkSig_witness_under_validTxContext`) was RETIRED. The
-compiler-injected `checkPreimage` now emits a fixed 760-byte on-chain
-OP_PUSH_TX blob that DERIVES the ECDSA signature from `hash256(preimage)` and
-runs `OP_CHECKSIGVERIFY` against `G`, so the preimage↔transaction binding is
-ENFORCED BY CODEGEN rather than assumed of a spender-supplied witness. The
-deployed blob is real executable script but is emitted as an opaque `.rawBytes`
-op (modelled as a data push by the Stack evaluator), so its runtime abort
-behaviour is characterised by two opaque codegen→runtime shims — peers of
-`Blake3.runOps_b3HashOps_eq`: `AgreesStateful.runOps_checkPreimageBindingRaw_eq`
-(gated prologue) and `runOps_statefulFullParsedOps_scriptAccepts` (widened
-prologue+epilogue). Net axiom change: **−1 (retired witness) +2 (binding
-shims) = +1 (70 → 71)**.
+* **Full-stack `AST → Script` (Wave 9, `Frontend/LowerProof.lean`):**
+  `ast_to_script_cf_acceptAgrees`, `ast_to_script_foldOn_cf_acceptAgrees`,
+  `ast_to_script_dispatch_acceptAgrees`, and
+  `ast_to_script_foldOn_dispatch_acceptAgrees` (`native_decide in TCB: false`).
+* **Back-half `ANF → [Fold] → Script` (Waves 1–8, `Stack/CompSim/EndToEnd.lean`
+  & `ANF/ConstantFoldEndToEnd.lean`):**
+  `compileSafe_compSim_{straightLine,cf,cf_nestedCall,dispatch,dispatch_nestedCall,wotsTail,stateful,stateful_nestedCall,statefulDispatch,statefulDispatch_nestedCall,rawScript}_acceptAgrees`
+  and their Fold-ON counterparts `compileSafe_foldOn_compSim_*_acceptAgrees`
+  (all `#audit_axioms`-gated with `native_decide in TCB: false`).
+* **Legacy compatibility omnibus (`Pipeline.lean`):**
+  `compileSafe_observational_correct_modulo_codegen_axioms` (retained for
+  `tests/OmnibusInstantiation.lean`; zero compiler axioms since Wave 5b).
 
-**`@bindingVariant all` (#187, 2026-11-12) — no axiom change (71 → 71).**
-`check_preimage` now carries a `BindingVariant` (`.lowS` default, `.all`
-opt-in). `.all` lowers to the 376-byte `Stack.Lower.checkPreimageBindingAllBytes`
-(no mod-n, no low-S), byte-identical to TS `CHECK_PREIMAGE_BINDING_ALL_HEX`
-and checked by whole-fixture `#guard`s in `Stack/BindingVariantGuard.lean`.
-Proved for `all`: the lowering reduction (`AgreesStateful.lowerMethod_ops_statefulPrologueV`
-/ `lowerMethod_ops_statefulPrologueAll`), the deployed bytes
-(`emitOpsFast_statefulPrologueAll`) and their parse round-trip
-(`parseScript_emitOpsFast_statefulPrologueAll`). NOT proved: runtime
-acceptance. The two binding shims above stay stated over the lowS blob, and
-no `all` peer was added. It could not be stated faithfully anyway: the `all`
-blob aborts on every genuine spend at nVersion = 1 (high-S or non-minimal `z`,
-decided by one digest bit), and the model has no nVersion. Note that the
-`crypto_call` fallback axiom does cover `all` programs (any body using
-`check_preimage` is in its residue), so its acceptance claim for them holds
-only under the nVersion > 1 assumption the contract author owns. Both stateful classifiers
-reject `all` bodies (`smoke_classifier_rejects_all`,
-`smoke_full_classifier_rejects_all`), so `all` programs reach only the
-`crypto_call` fallback.
+The trust base is **40 axioms** (drift-gated, `scripts/check-tcb-drift.sh`) —
+**ZERO compiler/codegen axioms** across the entire repository. Every remaining
+axiom is a pure cryptographic or VM primitive assumption: 4 in
+`ANF/Eval/Defs.lean` (`hashBackend`, `authBackend`, `preimageBackend`,
+`sha256_compose`) and 36 in `Crypto/Spec.lean` (textbook EC group laws,
+key-derivation symbols, and EUF-CMA verification correctness). All **102/102**
+in-scope conformance fixtures (103 total; only Go-only `bn254-pairing` is
+deferred) are `VERIFIED` directly by zero-axiom, zero-`native_decide`
+compositional simulation theorems in `Stack/CompSim/EndToEnd.lean` (in both
+Fold-OFF and Fold-ON), and all **102/102** are byte-exact in
+`tests/PipelineGolden.lean` (22 live-regenerated crypto anchors, 0 inherited,
+0 inert). All former codegen and OP_PUSH_TX compiler axioms were retired across
+Waves 4c–5b and removed from `AxiomAuditCmd.allowedSubstrings`.
+
+**`@bindingVariant all` (#187, 2026-11-12).**
+`check_preimage` carries a `BindingVariant` (`.lowS` default, `.all` opt-in).
+`.lowS` (422-byte blob) is verified end-to-end without any binding axiom by
+`Stack/CompSim/PushTxProof.lean` (`pushTxBindingSound_lowS` under
+`PushTxOracleConsistent`). `.all` (376-byte blob, no mod-n, no low-S) has
+byte-exact lowering and parse round-trip proved (`Stack/BindingVariantGuard.lean`,
+`AgreesStateful.lowerMethod_ops_statefulPrologueAll`,
+`parseScript_emitOpsFast_statefulPrologueAll`); its runtime acceptance is
+intentionally not claimed because `.all` requires `nVersion > 1` on chain and
+the VM model does not track `nVersion`.
 
 This boundary is **machine-checked**, not asserted: `#audit_axioms`
-(`RunarVerification/AxiomAuditCmd.lean`) fails the build if any of the nine
-omnibus-fragment instantiations or the with-loop capstone depends on `sorryAx`
-or on an axiom outside the documented base. There are **zero** `sorry`/`admit`
-in the tree.
+(`RunarVerification/AxiomAuditCmd.lean`) fails the build if any audited theorem
+depends on `sorryAx` or on an axiom outside the documented 40-axiom base. There
+are **zero** `sorry`/`admit` in the tree.
 
-### PROVE — discharged for v1 (zero `sorry`)
+### PROVE — discharged (zero `sorry`, zero compiler axioms, `native_decide in TCB: false`)
 
-* **The composition layer.** Every public-method body is dispatched through a
-  decidable fragment cascade, each fragment discharged by a *proven* consume
-  theorem: arith, if_val, math_byte, update_prop, method_call, cat, hash-call
-  (`{sha256, hash160, hash256}`), hash-assert, hash-chain, the multi-public
-  Merkle-dispatch selection (`merkle_dispatch_selection_correct`), the canonical
-  stateful gated-prologue, and 8/10 secp256k1 EC ops. Bodies outside every
-  fragment land on the sound `crypto_call` fallback (an axiom — see AXIOMATIZE).
-* **PROVE-001 — machine-enforced axiom audit** (this manifest's enforcement
-  arm). `#audit_axioms` gates all nine fragment instantiations + the with-loop
-  capstone; wired into `scripts/full-verification.sh`. Each is recorded as
-  carrying `native_decide` in its TCB (disclosed below).
-* **PROVE-002 — `crypto_call` residue narrowed.** `hash256` single-hash-call
-  bodies were peeled out of the fallback into the proven `hashCall_consume_hash256`
-  (via `HashOps.runOps_hash256Ops_eq`), shrinking the fallback's live domain with
-  zero new axioms.
-* **CHALLENGE-001 — BIP-143 bridge re-audited (2026-06-21).** The
-  `exists_checkSig_witness_under_validTxContext` axiom was re-examined and found
-  **sound** (consistent with the opaque backends; the real-ECDSA witness reading
-  is valid; constrains nothing off the witness), **non-vacuous** (it is a
-  proof-term dependency of the `statefulFull` omnibus instantiation —
-  load-bearing for concrete stateful spends), and **not usefully tightenable**
-  without de-opaquing ECDSA. It stayed axiomatized at the time. Refinement:
-  the *universal* omnibus depends on `{crypto_call, 3 backends}`; a *concrete
-  stateful* instantiation **additionally** depended on this witness.
-  **SUPERSEDED 2026-07-06 (BUG-100):** the axiom is RETIRED — a concrete
-  stateful instantiation now additionally depends on the two OP_PUSH_TX
-  binding shims instead (AXIOMATIZE Group C).
+* **Compositional back-half simulation (`Stack/CompSim/*`, Waves 1–8).**
+  Covers straight-line, branching `if`/`else` (including multi-result merge
+  tails and nested `if` blocks), bounded & nested `for` loops, arbitrary-depth
+  (`≤ 8`) chained private helpers (`A → B → C`), multi-method dispatch
+  (including invalid-selector rejection), stateful contracts with full
+  `OP_PUSH_TX` low-S prologue + codePart authentication + output construction
+  + stateful multi-method dispatch, verbatim `raw_script`, and **all 13
+  cryptographic primitive families** (SHA-256 compress/finalize, RIPEMD-160,
+  hash160, hash256, BLAKE3, secp256k1 10/10 including Jacobian `ecMul`/`ecMulGen`,
+  NIST P-256 & P-384 14/14, ECDSA, BabyBear + ext4, Merkle, legacy WOTS+ and
+  RFC 8391 WOTS+, SLH-DSA 6/6 FIPS 205 SHA-2 parameter sets, Rabin).
+* **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`, Waves 6 & 8).**
+  Proves Fold-ON (`foldConstantsAndPrune`) preserves ANF evaluation semantics
+  (including arbitrary-depth nested helpers and stateful methods) and composes
+  end-to-end with `CompSim` (`ConstantFoldEndToEnd.lean`, 102/103 certified).
+* **Front-end Pass 4 AST → ANF lowering (`Frontend/{AST,Eval,Lower,LowerProof}.lean`, Wave 9).**
+  Proves direct big-step AST operational semantics (with lexical block scoping)
+  agree with ANF evaluation of `lowerContract` across expressions, locals,
+  assignments, `if`/`else` with multi-result merge tails, bounded `for` loops,
+  ternaries, and arbitrary-depth private helper chains, composing end-to-end
+  with `ConstantFoldEndToEnd` and `CompSim/EndToEnd` (`native_decide in TCB: false`).
+* **Translation validator CLI & fuzzer oracle (`tests/RunarVerify.lean`,
+  `scripts/verify-with-lean.sh`, `scripts/fuzz-verify-lean.sh`, Wave 7) and
+  permanent control-flow / frontend verification suites (`ControlFlowSuite.lean`,
+  `tests/ControlFlowVerify.lean`, `scripts/verify-control-flow-suite.sh`,
+  `tests/FrontendVerify.lean`, Waves 8–9).**
+  Validates real TypeScript-compiler outputs byte-for-byte against the verified
+  Lean pipeline and runs concrete 3-way `AST == ANF == Script[Off] == Script[On]`
+  differential checks.
+* **Machine-enforced axiom & TCB drift gates (`AxiomAuditCmd.lean`,
+  `scripts/check-tcb-drift.sh`).**
+  Enforces `axioms = 40`, `opaques = 0`, `partial defs = 0`, per-file inventory
+  sums, zero new `native_decide` files (ceilings tightened in Wave 10 to `≤ 231`
+  lib / `≤ 121` tests after pruning 10 superseded legacy loop/`AgreesCrypto`
+  modules totaling 9,356 LOC), `maxHeartbeats > 400000 ≤ 53`, and full
+  `mfExecutableModelFiles` executable closure coverage.
 
-### AXIOMATIZE — standard assumptions (the 70-axiom trust base)
+### AXIOMATIZE — permanent pure crypto/VM primitive assumptions (40 axioms)
 
-Axiomatizing cryptographic primitives is correct and sufficient — the same trust
-class as CompCert assuming properties of its host logic. Three groups:
+Every surviving axiom in `RunarVerification/` is a pure cryptographic or VM
+primitive assumption (0 compiler/codegen axioms):
 
-* **Group A — cryptographic primitive semantics (~43).** secp256k1 / NIST P-256
-  / P-384 group laws; ECDSA / WOTS+ / SLH-DSA / Rabin verification correctness
-  (EUF-CMA / FIPS-205); key-derivation opacity; SHA-256 composition; and the
-  three opaque backends (`hashBackend`, `authBackend`, `preimageBackend`) that
-  bind the model to a real crypto implementation. A Lean proof would re-derive
-  textbook results.
-* **Group B — per-primitive codegen→runtime bridges (~26).** `emitEcMul/MulGen`,
-  `emitP256*/P384*`, `runOps_b3*Ops_eq`, `runOps_emitVerifySLHDSABody_*`,
-  `runOps_wotsBodyOps_eq`, `runOps_rabinBodyOps_eq` — each asserts "the opcodes
-  the compiler emits for primitive X compute X's spec." Backed empirically by
-  per-fixture byte-parity + the 7-tier conformance gate. Some primitives
-  (BabyBear, Poseidon2, BN254, FRI) are **Go-only by project policy** and out of
-  Lean scope.
-* **Group C — composition-path structural axioms (3).** `crypto_call` (the
-  decidable residue fallback, keyed on `cryptoCallResidueB` — narrowable but
-  provably never zero) and the two BUG-100 OP_PUSH_TX preimage-binding
-  codegen→runtime shims in `Stack/AgreesStateful.lean`
-  (`runOps_checkPreimageBindingRaw_eq`,
-  `runOps_statefulFullParsedOps_scriptAccepts`), which replaced the retired
-  BIP-143 `exists_checkSig_witness` bridge.
+* **External VM/crypto backends (`ANF/Eval/Defs.lean`, 4 axioms):**
+  `hashBackend` (SHA-256 / RIPEMD-160), `authBackend` (ECDSA `checkSig` /
+  `checkMultiSig`), `preimageBackend` (BIP-143 sighash preimage oracle), and
+  `sha256_compose` (partial-SHA-256 composition law).
+* **Cryptographic algebraic & EUF-CMA specifications (`Crypto/Spec.lean`, 36 axioms):**
+  10 secp256k1 group laws, 5 NIST P-256 group laws, 5 NIST P-384 group laws,
+  5 key-derivation symbols (`derivePubKey`, `deriveWOTSPub`, `signWOTS`,
+  `deriveSlhDsaPub`, `deriveRabinPub`), and 11 EUF-CMA signature verification
+  correctness companions (ECDSA, P-256, P-384, WOTS+, 6 SLH-DSA sets, Rabin).
 
-### DEFER — out of scope for v1 (each a non-guarantee, not a covered case)
+### DEFER / OUT OF SCOPE (explicit boundaries)
 
-* **Loop count-generic widening (PROVE-003).** The canonical accumulator loop is
-  already proven end-to-end and wired into the with-loop capstone; generalizing
-  it to symbolic iteration count `n` drops no axiom and is blocked on a 23-rule
-  peephole replay. Deferred. Future home: a post-v1 loop-generalization wave.
-* **`ripemd160` hash-call peel.** Blocked: `OP_RIPEMD160 ∉ isAllowedOpcodeName`
-  (the parse allowlist), so its M4 round-trip is unsatisfiable. Adding it to the
-  allowlist (+ round-trip lemmas) is the prerequisite. The RAW+M2 substrate is
-  proven; the exclusion is machine-witnessed (`smoke_classifier_skips_ripemd160`).
-* **Per-primitive opcode-level discharge of the Group-B bridges.** Future
-  per-primitive proof waves (the 8/10 EC ops show it is possible; the rest, and
-  the Go-only families, are deferred).
-* **Universal model↔real-emitted-bytes equivalence.** Today the link is
-  per-fixture (goldens + 7-tier + differential), not a universal proof.
-* **Front-end verification** (9 parsers, validate, typecheck, ANF-lower).
-* **fold-ON model proof.** The model is aligned to the fold-OFF goldens (below).
+* **Surface-syntax parsers and static typecheckers** for the 9 source formats
+  (`.runar.{ts,sol,move,go,rs,py,zig,rb,java}`) — covered empirically by
+  cross-tier frontend parity tests; Lean verification begins at the core
+  post-typecheck AST (`Frontend/AST.lean`) or ANF IR (`ANF/Syntax.lean`).
+* **Go-only BN254 pairing (`bn254-pairing`)** — Go-only by project policy;
+  excluded from Lean lowering (`DEFERRED-compile-safe-error`, 1/103 fixtures).
+* **`@bindingVariant all` runtime acceptance** — requires `nVersion > 1` on
+  chain; lowering and parse round-trip are proved, runtime acceptance is out of
+  scope.
+* **Script VM model (`Stack/Eval.lean`) vs BSV consensus** — no formal BSV
+  consensus spec exists to prove against; validated empirically via
+  differential testing against the Go BSV interpreter (`tests/Differential.lean`).
+* **Universal model↔real-compiler equivalence** — the Lean proofs target the
+  Lean executable compiler model (`Frontend/Lower.lean`, `ANF/ConstantFold.lean`,
+  `Pipeline/Defs.lean`), linked to the 7 real-tier compilers by per-fixture
+  102/102 byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
+  conformance (`conformance/runner.ts`), and on-demand translation validation
+  (`runarVerify` / `verify-with-lean.sh` / `verify-control-flow-suite.sh`).
+
+### Real Compiler Bugs & Drifts Discovered by the Verification Campaign
+
+1. **`Int.tdiv` vs `Int.ediv` truncation-toward-zero semantics** (Wave 6):
+   Lean's `Int.div` uses Euclidean division whereas Bitcoin Script `OP_DIV` /
+   `OP_MOD` and TypeScript `BigInt` truncate toward zero (`Int.tdiv` / `Int.tmod`).
+   Caught while proving constant-folding soundness; both `ANF/ConstantFold.lean`
+   and `Stack/Eval.lean` were aligned to `Int.tdiv`/`Int.tmod`.
+2. **`F-001` (`shift-ops` / `bitwise-ops` / `oversize-bigint-shift`)** (Waves 2b–5a):
+   Minimality normalization and shift-range behavior surfaced during byte-exact
+   parity and differential checking; fixed and locked as byte-exact baseline
+   fixtures.
+3. **Bug A (`05-stack-lower.ts` `deep-nested-if` crash)** (Wave 8):
+   Deeply nested `if`/`else` blocks reassigning multiple outer locals can
+   trigger an unhandled stack-lowering failure in the TS compiler. Documented
+   and covered by `deep-nested-if-safe` in `scripts/control-flow-suite.cts`.
+4. **Bug B (`05-stack-lower.ts` `nested-if-no-else` silent miscompilation)** (Wave 8):
+   A nested `if`-without-`else` reassigning an outer local emits malformed
+   Bitcoin Script in the TS compiler where ANF and Script execution diverge
+   (`target=30: ANF=true != Script=false`, `target=19: ANF=false != Script=true`).
+   Lean's `CompSim` validator **automatically caught and rejected** the
+   miscompiled contract (`cert=false`). Permanent negative anti-regression
+   guards live in `Stack/CompSim/ControlFlowSuite.lean`,
+   `tests/ControlFlowVerify.lean`, and `scripts/verify-control-flow-suite.sh`.
 
 ### Disclosures a skeptical reader must know
 
-* **`native_decide` puts the Lean compiler in the TCB.** Fixture-level discharges
-  use `native_decide` (and `Lean.ofReduceBool`), which trusts the Lean compiler +
-  native code generator in addition to the kernel. This is **disclosed and
-  machine-tracked**: every audited capstone reports `native_decide in TCB: true`.
-  It is **not gratuitous**: in each omnibus instantiation the `native_decide` is
-  confined to the irreducible *whole-program oracle* checks — `hSafe`
-  (`compileSafeProducesBool p bytes`: compile the entire program and byte-compare
-  the result) and `hValueTruthy` (`scriptAccepts`: run the emitted script). These
-  cannot be discharged by the kernel's plain `decide` — empirically verified
-  (2026-06-21: `decide` fails on `compileSafeProducesBool omniArithProg
-  omniArithBytes` because the `Decidable` instance does not reduce; the kernel
-  cannot evaluate a full compilation). `decide`/`decide +kernel` is already used
-  wherever feasible (e.g. the classifier smokes). So a capstone cannot be made
-  `native_decide`-free without the kernel reducing a whole compilation/execution,
-  which is infeasible; the compiler-in-TCB is an accepted, bounded, *minimal*
-  part of the trust base, anchored to the compile/run oracle, not hidden.
-* **The proofs target a re-modeled pipeline, linked to the real compiler
-  per-fixture, not universally.** `compileSafe` is a Lean model of the back half.
-  Its agreement with the seven real-tier compilers is checked per conformance
-  fixture (`tests/PipelineGolden.lean` byte-compares to `expected-script.hex`,
-  which all 7 tiers must also match), and the Lean Script-VM model (`runOps`) is
-  validated against the real BSV interpreter by differential testing
-  (`tests/Differential.lean`) — **empirically, not by proof** (no consensus spec
-  exists to prove against). The universal theorems are about the *model*.
-* **fold-OFF vs fold-ON.** The checked-in goldens (hence the byte-parity layer)
-  are stamped under constant-folding **OFF**. The real compilers ship folding
-  **ON** by default. The Lean model is aligned to the fold-OFF goldens; proving
-  the deployed fold-ON compiler correct is a DEFER item.
+* **`native_decide` is NOT in the TCB of any Wave 1–9 headline theorem.**
+  Every `CompSim`, `ConstantFoldEndToEnd`, `WotsPlusCompile`, and
+  `Frontend/LowerProof` headline theorem is audited with `#audit_axioms` and
+  reports **`native_decide in TCB: false`**. Legacy `native_decide` occurrences
+  survive only in historical `Agrees*` / `Pipeline` / `OmnibusInstantiation`
+  modules (strictly allowlisted and ratcheted down to `≤ 231` lib / `≤ 121`
+  tests in `scripts/check-tcb-drift.sh` with 0 new files permitted).
+* **Model-vs-implementation link is per-contract translation validation /
+  byte-exact golden parity, not a proof about the TypeScript/Go/Rust/Python/
+  Zig/Ruby/Java source code directly.** Any contract compiled by a real
+  compiler can be independently certified on-demand via `runarVerify` (which
+  re-compiles its ANF in the verified Lean pipeline, verifies byte-exact match
+  against the real compiler's output hex, and checks the decidable zero-axiom
+  `CompSim` verifier predicate in both Fold-OFF and Fold-ON).
 
 ### What this verification does and does not guarantee
 
-**Does:** for the modeled ANF→Script back half, on the conformance corpus and
-within the fragment cascade, the emitted-and-parsed Bitcoin Script accepts/rejects
-exactly when the ANF reference evaluator does — kernel-checked modulo the 70
-documented axioms, with the axiom set machine-enforced and `sorry`-free.
+**Does:** for any well-formed contract accepted by the decidable Lean checkers,
+direct AST execution (Pass 4) and ANF execution (in both Fold-OFF and Fold-ON)
+accept/reject **if and only if** parsed-byte execution of the emitted Bitcoin
+Script accepts/rejects — kernel-checked with **0 `sorry`, 0 compiler axioms,
+and `native_decide in TCB: false`**, modulo only the 40 pure crypto/VM
+primitive axioms. Across the conformance corpus, all **102/102** in-scope
+fixtures are both zero-axiom `VERIFIED` and live byte-exact.
 
-**Does not:** prove the front end; prove output-byte equivalence (only accept/
-reject); prove the fold-ON deployed compiler; prove crypto primitives from first
-principles (they are axiomatized); or universally prove the model equals the real
-compilers (that link is per-fixture empirical). Loop programs are covered for the
-canonical accumulator fixture; symbolic-`n` loops are deferred.
+**Does not:** prove the 9 surface parsers/typecheckers; prove output-byte
+equivalence beyond consensus accept/reject; prove `bn254-pairing` (Go-only) or
+`@bindingVariant all` runtime acceptance; prove crypto primitives from first
+principles (40 pure axioms); or universally prove the 7 real-tier compiler
+codebases equal the Lean model without per-contract byte comparison (`runarVerify`
+/ `pipelineGolden`).
 
 ---
 
@@ -518,11 +532,10 @@ permanent axiom inflation.
 | `RunarVerification/Stack/SlhDsa.lean` | 0 | **DISCHARGED (Wave 4e-3, 2026-12-12, 6 → 0) — row retained deliberately.** All 6 Phase B9 FIPS 205 SHA-2 SLH-DSA codegen-to-spec linking axioms (`runOps_emitVerifySLHDSABody_SHA2_{128s,128f,192s,192f,256s,256f}_eq`) have been retired and replaced by zero-axiom, kernel-checked parametric theorems in `RunarVerification/Stack/CompSim/SlhDsaProof.lean` and `RunarVerification/Stack/CompSim/SlhDsaTopProof.lean` covering all 6 parameter sets (`SHA2_128s`, `SHA2_128f`, `SHA2_192s`, `SHA2_192f`, `SHA2_256s`, `SHA2_256f`) end-to-end (exact signature-length guard BUG-011, FIPS 205 §11.2.1 `Hmsg` MGF1 multi-block digest, FORS 3-byte index extraction + authentication paths, WOTS+ 15-step hash chains + checksum + `SLH_WOTS_PK` keypair4, Merkle authentication climb, and parametric `d`-layer hypertree), wired into `CryptoDispatch`; `Stack/SlhDsa.lean` declares zero axioms. |
 | `RunarVerification/Stack/Wots.lean` | 0 | **DISCHARGED (Wave 4c, 2026-12-12, 1 → 0) — row retained deliberately.** The Phase B8 codegen-to-spec axiom `runOps_wotsBodyOps_eq` has been retired and replaced by the zero-axiom, kernel-checked theorems `CompSim.WotsProof.runOps_wotsBodyOps_eq`, `runOps_wotsBodyOps_valid`, `runOps_wotsBodyOps_abort`, and `verifyWOTS_eq_spec` in `RunarVerification/Stack/CompSim/WotsProof.lean`; `Stack/Wots.lean` declares zero axioms. |
 | `RunarVerification/Stack/Rabin.lean` | 0 | **DISCHARGED — row retained deliberately.** The Phase B10 codegen-to-spec axiom `runOps_rabinBodyOps_eq` was converted to a `theorem` in the 2026-05-17 verifier-axiom-delegation wave and now sits at `Stack/Rabin.lean:405`; the file declares zero axioms. The row is kept (rather than deleted) so an auditor can see the entry was discharged, not silently dropped. **Count corrected 2026-08-17 (1 → 0).** |
-| `RunarVerification/Stack/AgreesStateful.lean` | 2 | **BUG-100 (2026-07-06) — the two OP_PUSH_TX codegen→runtime binding shims**, peers of `Blake3.runOps_b3HashOps_eq`: `runOps_checkPreimageBindingRaw_eq` (`:134`, the gated prologue — running the decoded 760-byte binding blob on a preimage-topped stack is net-zero when `Crypto.checkPreimage` holds and aborts otherwise) and `runOps_statefulFullParsedOps_scriptAccepts` (`:660`, the widened prologue+epilogue). These REPLACED the retired `StatefulBridge` witness-existence axiom: the preimage↔transaction binding is now ENFORCED BY CODEGEN, so the correspondence is a codegen bridge rather than a per-deployment witness assumption. Both are stated over the default lowS blob only; the `@bindingVariant all` blob (#187) has no runtime axiom and is excluded from the classifiers that use them. **Row added 2026-08-17** — the file carried 2 axioms since BUG-100 but had no inventory row at all. |
 | `RunarVerification/Stack/TxContext.lean` | 0 | Concrete BIP-143 context/preimage model; no companion assumptions |
-| `RunarVerification/Stack/StatefulBridge.lean` | 0 | **RETIRED BY BUG-100 (2026-07-06) — row retained deliberately.** The file now declares zero axioms: it ships only `stG` and the ANF-side `gatedStatefulPrologue_isSome_eq` theorem. The retired entry was the BIP-143 witness-existence axiom `exists_checkSig_witness_under_validTxContext`; its Stack-side role is now carried by the two `AgreesStateful` binding shims in the row above. **Count corrected 2026-08-17 (1 → 0).** History of the retired axiom, kept for audit: it was a preserved CRYPTO assumption (sibling of `authBackend` / `preimageBackend`), NOT codegen-soundness. For every valid BIP-143 context it asserts ∃ sig with `authBackend.checkSig sig stG = Crypto.checkPreimage (buildPreimage ctx)` (the synthetic key `G` = `StatefulBridge.stG`). The PREVIOUS shape (`checkPreimage_iff_checkSig_under_validTxContext`) stated that equality for UNIVERSALLY quantified `sig pk`, which forced `authBackend.checkSig` to be a CONSTANT function — false under the real-ECDSA reading; it was tightened 2026-06-10 (count-neutral), and RETIRED outright on 2026-07-06. Under the pre-BUG-100 shape the per-deployment agreement for the spender's specific `_opPushTxSig` witness was the `hSig` HYPOTHESIS of `statefulPrologue_successAgrees_under_validTxContext` (that correspondence theorem is also GONE) and of the keyed `hStatefulFrag` omnibus premise (harness-discharged), and the existence axiom's role was anti-vacuity — it supplied the `Classical.choose` witness the smokes fired on. BUG-100 removed the spender witness entirely, so neither the axiom nor that hypothesis is load-bearing today. See "BIP-143 Preimage⟷Signature Bridge" above |
-| `RunarVerification/Pipeline.lean` | 0 | **MOVED TO `Pipeline/Counterexamples.lean` (Wave 0 sharding) — row retained deliberately.** The single surviving `crypto_call` sub-omnibus axiom moved verbatim into `RunarVerification/Pipeline/Counterexamples.lean` and is re-exported by the `Pipeline.lean` umbrella. Zero axioms added or retired. |
-| `RunarVerification/Pipeline/Counterexamples.lean` | 1 | 1 O1 per-family sub-omnibus axiom (crypto-call, relocated verbatim from `Pipeline.lean` in the Wave 0 shard split). **(2026-06-13, count-neutral) RE-KEYED the surviving crypto_call axiom on a named decidable residual domain guard** `_hResidue : cryptoCallResidueB p anfM = true` (was an unguarded catch-all over any single-public body). The guard documents the fallback's domain as an inspectable predicate (the disjunction of the multi-public / stateful / constructor / if_val / loop / no-fragment site-classes) and is DISCHARGED internally at every one of the 14 omnibus dispatch sites from local context — the omnibus's external signature is UNCHANGED, so `lake exe omnibusInstantiation` stays green with no test edits; anti-vacuity pinned by `cryptoCallResidueB_{true_on_fallback,false_on_discharged}`. **(2026-06-13) retired the loop sub-omnibus** `compileSafe_observational_correct_modulo_loop_codegen` (2 → 1 sub-omnibuses): its omnibus dispatch arm is discharged by the theorem `compileSafe_observational_correct_loop_consume`. The omnibus's top-level `hNoLoop : programUsesLoopB p = false` confines the loop arm to loop-FREE bodies (a `structuralLoopBodyBool`-accepted body containing a real `.loop` refutes `hNoLoop` via `bindingsUseLoopB_false_of_program`), so the non-vacuous residue is exactly the loop-free shapes the sound `crypto_call` fallback already covers (the `crypto_call` sub-omnibus dropped its own `_hNoLoop` guard in the 2026-06-11 truthy-top repair); net −1. The deferred growing-per-iteration-depth real-loop codegen proof (A7 Tier 3b/3d) only becomes load-bearing once `hNoLoop` is lifted from the omnibus. **(2026-06-08) retired the dispatch sub-omnibus** `compileSafe_observational_correct_modulo_dispatch_codegen` (3 → 2 sub-omnibuses): its branch is discharged by the theorem `compileSafe_observational_correct_dispatch_consume` for the canonical multi-public passthrough fragment (`dispatchConsumeShapeBool`, 2–17 public single-param passthrough methods, each lowering to the EMPTY op list), composing the wave-69 D1 selection theorem `merkle_dispatch_selection_correct` with the new multi-public shape lemma `peepholeProgram_multi_public_shape`; residual multi-public programs fall to the sound crypto_call fallback; net −1. **(2026-06-08) retired the stateful sub-omnibus** `compileSafe_observational_correct_modulo_stateful_codegen` (4 → 3 sub-omnibuses): its branch is discharged by the theorem `compileSafe_observational_correct_stateful_consume` for the single-public canonical gated-prologue fragment (`AgreesStateful.statefulConsumeShapeBool`), composing the constant-lowering reduction, the runtime walk, the M3 peephole-identity, the M4 concrete parse round-trip, and the keyed `hStatefulFrag` sig-provenance hypothesis (TIGHTENED 2026-06-10 — formerly the universal BIP-143 bridge axiom, which forced `checkSig` constant; the witness-existence successor that then powered the smoke was itself RETIRED by BUG-100 on 2026-07-06, and `StatefulBridge` now declares zero axioms); residual stateful bodies fall to the sound crypto_call fallback; net −1. The harness omnibus `compileSafe_observational_correct_modulo_codegen_axioms` is a `theorem` (not an axiom) that dispatches into these. **WS0a/T8 (2026-05-30) retired the D2.b state-output axiom** `auto_state_output_at_method_exit_correct` — it was UNSOUND as stated (ANF `.addOutput` appends to `State.outputs`; Stack `runOps` leaves `StackState.outputs` empty), now a `theorem` restated via `OutputTrace.applyTrace` and proved from `AgreesD2.statefulEpilogue_outputs_agree`; it had no proof-term consumers, so net −1. **Wave 69 (2026-05-24) retired the D1 dispatch-selection axiom** `merkle_dispatch_selection_correct` — now a `theorem` proved from the wave-69a substrate (`parseScript_emitDispatch_eq_dispatchReconL` + `dispatchReconOps_select_branch`); it had no proof-term consumers, so net −1. **Wave 39 (2026-05-23) retired the arith sub-omnibus** `compileSafe_observational_correct_modulo_arith_codegen` (9 → 8 sub-omnibuses): its branch is discharged by the theorem `compileSafe_observational_correct_arith_consume`. **Wave 45 (2026-05-23) retired the if_val sub-omnibus** `compileSafe_observational_correct_modulo_if_val_codegen` (8 → 7 sub-omnibuses): its branch is discharged by the theorem `compileSafe_observational_correct_ifval_consume`. **Wave 51 (2026-05-23) retired the math_byte sub-omnibus** `compileSafe_observational_correct_modulo_math_byte_call_codegen` (7 → 6 sub-omnibuses): its branch is discharged by the theorem `compileSafe_observational_correct_mathByte_consume` for the NO-LEN single-arg math_byte fragment; residual `len`/`OP_NIP`, 2-arg, and consume-mode bodies fall to the sound crypto_call fallback; net −1. **Wave 64 (2026-05-23) retired the update_prop sub-omnibus** `compileSafe_observational_correct_modulo_update_prop_codegen` (6 → 5 sub-omnibuses): its branch is discharged by the theorem `compileSafe_observational_correct_updateProp_consume` for the canonical `prop ± small-const ; update_prop` consume fragment; net −1. **Wave 66 (2026-05-24) retired the method_call sub-omnibus** `compileSafe_observational_correct_modulo_method_call_codegen` (5 → 4 sub-omnibuses): its branch is discharged by the theorem `compileSafe_observational_correct_methodCall_consume` for the param-passthrough method_call fragment; residual non-passthrough method_call bodies fall to the sound crypto_call fallback; net −1 |
+| `RunarVerification/Pipeline.lean` | 0 | **DISCHARGED & PRUNED (Waves 5b–11, 1 → 0) — row retained deliberately.** The legacy sub-omnibus axiom (`compileSafe_observational_correct_modulo_crypto_call_codegen`, moved to `Pipeline/Counterexamples.lean` in Wave 0 and discharged in Wave 5b) and all 34 superseded legacy `Agrees*` / `StatefulBridge` / `Pipeline.{Foundation,Consume*,Counterexamples,Omnibus}` / `OmnibusInstantiation` modules (81,831 LOC; previously carrying 0 axioms after Wave 5b) were retired in Wave 11; `Pipeline.lean` now re-exports only `Pipeline.Defs` and `Pipeline.Soundness` (0 axioms). |
+
+> **Retired & pruned legacy Count-0 files (Wave 11, 2026-12-16):** `Stack/AgreesStateful.lean` (2 → 0 in Wave 5b), `Stack/StatefulBridge.lean` (1 → 0 in BUG-100), and `Pipeline/Counterexamples.lean` (1 → 0 in Wave 5b) were already at Count 0 and superseded by `Stack/CompSim/EndToEnd.lean`; their files were pruned in Wave 11 (their full discharge history remains in the trajectory table above).
 
 **This table is MACHINE-CHECKED.** `scripts/check-tcb-drift.sh` parses the
 rows above and verifies, per file, that the Count column equals the real

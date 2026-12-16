@@ -1,0 +1,291 @@
+#!/usr/bin/env tsx
+/**
+ * Adversarial Stack/Eval.lean vs. Real @bsv/sdk Spend Differential Oracle (Wave 13)
+ *
+ * Executes 60+ adversarial Bitcoin Script vectors covering BSV-specific opcodes
+ * and subtle consensus edge cases against BOTH:
+ *   1. Lean 4's trusted `Stack/Eval.lean` VM (`vmOracle --batch`)
+ *   2. Production `@bsv/sdk` `Spend` consensus interpreter
+ *
+ * Hard-fails on any unexpected acceptance discrepancy between Lean and @bsv/sdk.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { LockingScript, Spend, UnlockingScript } from '@bsv/sdk';
+
+const VERIF_DIR = path.resolve(__dirname, '..');
+const BIN_PATH = path.join(VERIF_DIR, '.lake/build/bin/vmOracle');
+
+interface Vector {
+  name: string;
+  unlockHex: string;
+  lockHex: string;
+  /** Optional expected acceptance (sanity check that vector isn't vacuous). */
+  expectAccept?: boolean;
+  /** Documented known model-drift boundary (if any). */
+  knownDrift?: string;
+}
+
+/** Run one (unlockHex, lockHex) pair through real @bsv/sdk Spend. */
+function runBsvSpend(unlockHex: string, lockHex: string): { accepted: boolean; error?: string } {
+  try {
+    const spend = new Spend({
+      sourceTXID: '00'.repeat(32),
+      sourceOutputIndex: 0,
+      sourceSatoshis: 100000,
+      lockingScript: LockingScript.fromHex(lockHex),
+      transactionVersion: 2,
+      otherInputs: [],
+      outputs: [],
+      inputIndex: 0,
+      unlockingScript: UnlockingScript.fromHex(unlockHex),
+      inputSequence: 0xffffffff,
+      lockTime: 0,
+    });
+    const ok = spend.validate();
+    return { accepted: ok };
+  } catch (err) {
+    return { accepted: false, error: (err as Error).message };
+  }
+}
+
+const VECTORS: Vector[] = [
+  // --- 1. Stack acceptance & truthiness (zero / negative zero / non-minimal zero) ---
+  { name: 'empty-stack-rejects', unlockHex: '', lockHex: '', expectAccept: false },
+  { name: 'push-0-rejects', unlockHex: '', lockHex: '00', expectAccept: false },
+  {
+    name: 'push-neg0-0x80-rejects',
+    unlockHex: '',
+    lockHex: '0180',
+    expectAccept: false,
+    knownDrift: 'Lean Stack/Eval/Defs.lean asBool? (.vBytes b) checks b.size > 0 instead of BSV CastToBool (0x80 = -0 is falsy)',
+  },
+  {
+    name: 'push-0000-rejects',
+    unlockHex: '',
+    lockHex: '020000',
+    expectAccept: false,
+    knownDrift: 'Lean Stack/Eval/Defs.lean asBool? (.vBytes b) checks b.size > 0 instead of BSV CastToBool (0x0000 is falsy)',
+  },
+  {
+    name: 'push-0080-rejects',
+    unlockHex: '',
+    lockHex: '020080',
+    expectAccept: false,
+    knownDrift: 'Lean Stack/Eval/Defs.lean asBool? (.vBytes b) checks b.size > 0 instead of BSV CastToBool (0x0080 = -0 is falsy)',
+  },
+  { name: 'push-1-accepts', unlockHex: '', lockHex: '51', expectAccept: true },
+  { name: 'push-neg1-accepts', unlockHex: '', lockHex: '4f', expectAccept: true },
+  { name: 'push-0001-accepts', unlockHex: '', lockHex: '020001', expectAccept: true },
+  { name: 'push-0180-accepts', unlockHex: '', lockHex: '020180', expectAccept: true },
+  { name: 'dirty-stack-truthy-top', unlockHex: '00', lockHex: '51', expectAccept: true },
+  { name: 'dirty-stack-falsy-top', unlockHex: '51', lockHex: '00', expectAccept: false },
+  { name: 'equal-empty-vs-00-false', unlockHex: '000100', lockHex: '87', expectAccept: false },
+  { name: 'equal-00-vs-80-false', unlockHex: '01000180', lockHex: '87', expectAccept: false },
+  { name: 'numequal-0-vs-neg0-true', unlockHex: '000180', lockHex: '9c', expectAccept: true },
+
+  // --- 2. OP_BIN2NUM & OP_NUM2BIN (BSV script-number encoding & sign-bit carry) ---
+  { name: 'bin2num-0x80-is-0', unlockHex: '0180', lockHex: '81009c', expectAccept: true },
+  { name: 'bin2num-0x0080-is-0', unlockHex: '020080', lockHex: '81009c', expectAccept: true },
+  { name: 'bin2num-0x0100-is-1', unlockHex: '020100', lockHex: '81519c', expectAccept: true },
+  { name: 'bin2num-0x0180-is-neg1', unlockHex: '020180', lockHex: '814f9c', expectAccept: true },
+  { name: 'bin2num-0x8000-is-128', unlockHex: '028000', lockHex: '810280009c', expectAccept: true },
+  { name: 'bin2num-0xff00-is-255', unlockHex: '02ff00', lockHex: '8102ff009c', expectAccept: true },
+  { name: 'bin2num-0xffff00-is-65535', unlockHex: '03ffff00', lockHex: '8103ffff009c', expectAccept: true },
+  { name: 'num2bin-0-to-0b', unlockHex: '00', lockHex: '00800087', expectAccept: true },
+  { name: 'num2bin-0-to-4b', unlockHex: '00', lockHex: '5480040000000087', expectAccept: true },
+  { name: 'num2bin-1-to-4b', unlockHex: '51', lockHex: '5480040100000087', expectAccept: true },
+  { name: 'num2bin-neg1-to-4b', unlockHex: '4f', lockHex: '5480040100008087', expectAccept: true },
+  { name: 'num2bin-127-to-1b', unlockHex: '017f', lockHex: '5180017f87', expectAccept: true },
+  { name: 'num2bin-neg127-to-1b', unlockHex: '01ff', lockHex: '518001ff87', expectAccept: true },
+  { name: 'num2bin-128-to-2b', unlockHex: '028000', lockHex: '528002800087', expectAccept: true },
+  { name: 'num2bin-neg128-to-2b', unlockHex: '028080', lockHex: '528002808087', expectAccept: true },
+  { name: 'num2bin-128-to-1b-overflow', unlockHex: '028000', lockHex: '5180', expectAccept: false },
+  { name: 'num2bin-neg-width-rejects', unlockHex: '51', lockHex: '4f80', expectAccept: false },
+
+  // --- 3. Arithmetic, BigInt (>64b / >256b), truncation-toward-zero OP_DIV / OP_MOD ---
+  { name: 'add-sub-neg-abs', unlockHex: '5558', lockHex: '948f90539c', expectAccept: true }, // abs(-(5-8)) == 3
+  { name: 'mul-neg-neg', unlockHex: '01830185', lockHex: '955f9c', expectAccept: true }, // (-3)*(-5) == 15
+  { name: 'div-pos-pos', unlockHex: '5752', lockHex: '96539c', expectAccept: true }, // 7 / 2 == 3
+  { name: 'mod-pos-pos', unlockHex: '5752', lockHex: '97519c', expectAccept: true }, // 7 % 2 == 1
+  {
+    name: 'div-neg-pos-trunc',
+    unlockHex: '018752',
+    lockHex: '9601839c', // -7 / 2 == -3 (truncating toward zero)
+    expectAccept: true,
+    knownDrift: 'Lean Stack/Eval/Defs.lean OP_DIV uses Int.ediv (-4) vs BSV truncating tdiv (-3)',
+  },
+  {
+    name: 'mod-neg-pos-trunc',
+    unlockHex: '018752',
+    lockHex: '974f9c', // -7 % 2 == -1 (truncating toward zero)
+    expectAccept: true,
+    knownDrift: 'Lean Stack/Eval/Defs.lean OP_MOD uses Int.emod (+1) vs BSV truncating tmod (-1)',
+  },
+  { name: 'div-by-zero-rejects', unlockHex: '5500', lockHex: '96', expectAccept: false },
+  { name: 'mod-by-zero-rejects', unlockHex: '5500', lockHex: '97', expectAccept: false },
+  // 2^64 * 2^64 == 2^128 (arbitrary-precision BigInt)
+  {
+    name: 'bigint-128bit-mul',
+    unlockHex: '0900000000000000000109000000000000000001',
+    lockHex: '951100000000000000000000000000000000019c',
+    expectAccept: true,
+  },
+  { name: 'min-max-chain', unlockHex: '5357', lockHex: '6e6e935a9c69a3539c69a4579c', expectAccept: true },
+  { name: '1add-1sub-not-0notequal', unlockHex: '55', lockHex: '8b8c559c69009169559191695592', expectAccept: true },
+  { name: 'comparisons-lt-gt-le-ge', unlockHex: '5357', lockHex: '6e9f696ea1696e7ca0697ca2', expectAccept: true },
+  { name: 'numnotequal-true-false', unlockHex: '5357', lockHex: '9e6955559e91', expectAccept: true },
+  { name: 'booland-boolor', unlockHex: '5500', lockHex: '6e9a91699b', expectAccept: true },
+  { name: 'within-bounds-in', unlockHex: '555358', lockHex: 'a5', expectAccept: true }, // 3 <= 5 < 8
+  { name: 'within-bounds-upper-excl', unlockHex: '585358', lockHex: 'a5', expectAccept: false }, // 3 <= 8 < 8 false
+  { name: 'within-bounds-lower-incl', unlockHex: '535358', lockHex: 'a5', expectAccept: true }, // 3 <= 3 < 8
+
+  // --- 4. BSV Bitwise & Shift Opcodes (OP_INVERT, OP_AND, OP_OR, OP_XOR, OP_LSHIFT, OP_RSHIFT) ---
+  { name: 'invert-2bytes', unlockHex: '02a50f', lockHex: '83025af087', expectAccept: true },
+  { name: 'and-2bytes', unlockHex: '02ff0f020ff0', lockHex: '84020f0087', expectAccept: true },
+  { name: 'or-2bytes', unlockHex: '02a005020a50', lockHex: '8502aa5587', expectAccept: true },
+  { name: 'xor-2bytes', unlockHex: '02aa5502ffff', lockHex: '860255aa87', expectAccept: true },
+  { name: 'and-len-mismatch-rejects', unlockHex: '01ff02ffff', lockHex: '84', expectAccept: false },
+  { name: 'or-len-mismatch-rejects', unlockHex: '01ff02ffff', lockHex: '85', expectAccept: false },
+  { name: 'xor-len-mismatch-rejects', unlockHex: '01ff02ffff', lockHex: '86', expectAccept: false },
+  { name: 'lshift-by-0', unlockHex: '021234', lockHex: '009802123487', expectAccept: true },
+  { name: 'lshift-by-1', unlockHex: '020001', lockHex: '519802000287', expectAccept: true },
+  { name: 'lshift-by-4', unlockHex: '021234', lockHex: '549802234087', expectAccept: true },
+  { name: 'lshift-by-8', unlockHex: '021234', lockHex: '589802340087', expectAccept: true },
+  { name: 'lshift-by-9-cross-byte', unlockHex: '020180', lockHex: '599802000087', expectAccept: true },
+  { name: 'lshift-by-16-zeroes', unlockHex: '02ffff', lockHex: '609802000087', expectAccept: true },
+  {
+    name: 'lshift-neg-rejects',
+    unlockHex: '01ff',
+    lockHex: '4f98',
+    expectAccept: false,
+    knownDrift: 'Lean Stack/Eval/Defs.lean OP_LSHIFT coerces negative shift via bi.toNat instead of aborting',
+  },
+  { name: 'rshift-by-0', unlockHex: '021234', lockHex: '009902123487', expectAccept: true },
+  { name: 'rshift-by-1', unlockHex: '020002', lockHex: '519902000187', expectAccept: true },
+  { name: 'rshift-by-4', unlockHex: '021234', lockHex: '549902012387', expectAccept: true },
+  { name: 'rshift-by-8', unlockHex: '021234', lockHex: '589902001287', expectAccept: true },
+  { name: 'rshift-by-16-zeroes', unlockHex: '02ffff', lockHex: '609902000087', expectAccept: true },
+  {
+    name: 'rshift-neg-rejects',
+    unlockHex: '01ff',
+    lockHex: '4f99',
+    expectAccept: false,
+    knownDrift: 'Lean Stack/Eval/Defs.lean OP_RSHIFT coerces negative shift via bi.toNat instead of aborting',
+  },
+
+  // --- 5. OP_CAT, OP_SPLIT, OP_SIZE ---
+  { name: 'cat-empty-empty', unlockHex: '0000', lockHex: '7e0087', expectAccept: true },
+  { name: 'cat-two-chunks', unlockHex: '02dead02beef', lockHex: '7e04deadbeef87', expectAccept: true },
+  { name: 'split-at-0', unlockHex: '03aabbcc', lockHex: '007f03aabbcc880087', expectAccept: true },
+  { name: 'split-at-len', unlockHex: '03aabbcc', lockHex: '537f008803aabbcc87', expectAccept: true },
+  { name: 'split-middle', unlockHex: '04deadbeef', lockHex: '527f02beef8802dead87', expectAccept: true },
+  { name: 'split-oob-rejects', unlockHex: '02aabb', lockHex: '537f', expectAccept: false },
+  { name: 'split-neg-rejects', unlockHex: '02aabb', lockHex: '4f7f', expectAccept: false },
+  { name: 'size-preserves-operand', unlockHex: '03aabbcc', lockHex: '82539c6903aabbcc87', expectAccept: true },
+
+  // --- 6. Control Flow (OP_IF / OP_NOTIF / OP_ELSE / OP_ENDIF / OP_VERIFY / OP_RETURN) ---
+  {
+    name: 'if-neg0-takes-else',
+    unlockHex: '0180',
+    lockHex: '6300675168',
+    expectAccept: true,
+    knownDrift: 'Lean Stack/Eval/Defs.lean asBool? (.vBytes b) treats 0x80 (-0) as truthy',
+  },
+  {
+    name: 'notif-0080-takes-then',
+    unlockHex: '020080',
+    lockHex: '6451670068',
+    expectAccept: true,
+    knownDrift: 'Lean Script/Parse.lean does not parse OP_NOTIF (0x64) as a structured if/else frame',
+  },
+  { name: 'untaken-if-skips-div0', unlockHex: '00', lockHex: '63510096675168', expectAccept: true },
+  { name: 'untaken-if-skips-op-return', unlockHex: '00', lockHex: '636a675168', expectAccept: true },
+  { name: 'taken-op-return-rejects', unlockHex: '51', lockHex: '636a675168', expectAccept: false },
+  { name: 'nested-if-inside-untaken', unlockHex: '00', lockHex: '6351636a68675168', expectAccept: true },
+  { name: 'unbalanced-if-rejects', unlockHex: '51', lockHex: '6351', expectAccept: false },
+  { name: 'verify-false-rejects', unlockHex: '00', lockHex: '6951', expectAccept: false },
+  { name: 'verify-true-continues', unlockHex: '51', lockHex: '6951', expectAccept: true },
+
+  // --- 7. Stack / Altstack / PICK / ROLL / DEPTH / TUCK / 2OVER / 2DROP / 3DUP ---
+  { name: 'pick-depth-2', unlockHex: '515253', lockHex: '5279519c6975757551', expectAccept: true },
+  { name: 'roll-depth-2', unlockHex: '515253', lockHex: '527a519c69757551', expectAccept: true },
+  { name: 'pick-oob-rejects', unlockHex: '5152', lockHex: '5279', expectAccept: false },
+  { name: 'roll-neg-rejects', unlockHex: '5152', lockHex: '4f7a', expectAccept: false },
+  { name: 'depth-op', unlockHex: '515253', lockHex: '74539c6975757551', expectAccept: true },
+  { name: 'altstack-roundtrip', unlockHex: '59', lockHex: '6b6c599c', expectAccept: true },
+  { name: 'altstack-cleared-between-unlock-and-lock', unlockHex: '516b', lockHex: '6c', expectAccept: false },
+  { name: 'altstack-underflow-rejects', unlockHex: '', lockHex: '6c', expectAccept: false },
+  { name: '2swap-2rot-tuck', unlockHex: '51525354', lockHex: '72529c69519c69549c69539c', expectAccept: true },
+  { name: 'tuck-basic', unlockHex: '5152', lockHex: '7d529c69519c69529c', expectAccept: true },
+  { name: '2dup-2drop-check', unlockHex: '5152', lockHex: '6e529c69519c696d51', expectAccept: true },
+  { name: 'nip-over-rot-swap', unlockHex: '515253', lockHex: '77787b7c519c69519c69539c', expectAccept: true },
+
+  // --- 8. OP_CODESEPARATOR (note: OP_SHA256/RIPEMD160/HASH160/HASH256 route
+  // through the opaque `hashBackend` axiom in ANF/Eval/Defs.lean and are
+  // verified against FIPS/RFC KATs via Crypto/HashBackend + WotsPlusSpecKat) ---
+  { name: 'codeseparator-noop', unlockHex: '51', lockHex: 'ab', expectAccept: true },
+  { name: 'codeseparator-mid-arith', unlockHex: '5354', lockHex: 'ab93ab579c', expectAccept: true },
+];
+
+// Write batch manifest and invoke Lean vmOracle once.
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-diff-'));
+const manifestPath = path.join(tmpDir, 'vectors.tsv');
+try {
+  const tsv = VECTORS.map((v) => `${v.name}\t${v.unlockHex}\t${v.lockHex}`).join('\n') + '\n';
+  fs.writeFileSync(manifestPath, tsv, 'utf-8');
+  const leanOut = execFileSync(BIN_PATH, ['--batch', manifestPath], {
+    encoding: 'utf-8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const leanMap = new Map<string, { accepted: boolean; topHex: string | null; error: string | null }>();
+  for (const line of leanOut.trim().split('\n')) {
+    if (!line.trim()) continue;
+    const obj = JSON.parse(line);
+    leanMap.set(obj.name, obj);
+  }
+
+  let matched = 0;
+  let knownDrifts = 0;
+  let failures = 0;
+
+  for (const v of VECTORS) {
+    const bsv = runBsvSpend(v.unlockHex, v.lockHex);
+    const lean = leanMap.get(v.name);
+    if (!lean) {
+      console.error(`FAIL [${v.name}]: missing Lean vmOracle output`);
+      failures++;
+      continue;
+    }
+    if (v.expectAccept !== undefined && bsv.accepted !== v.expectAccept) {
+      console.error(
+        `FAIL [${v.name}]: BSV oracle sanity mismatch (expected=${v.expectAccept}, bsv=${bsv.accepted}, err=${bsv.error ?? 'none'})`,
+      );
+      failures++;
+      continue;
+    }
+    if (lean.accepted === bsv.accepted) {
+      matched++;
+    } else if (v.knownDrift) {
+      knownDrifts++;
+      console.log(
+        `KNOWN-DRIFT [${v.name}]: bsv=${bsv.accepted} vs lean=${lean.accepted} (${v.knownDrift})`,
+      );
+    } else {
+      failures++;
+      console.error(
+        `FAIL [${v.name}]: DIVERGENCE! bsv=${bsv.accepted} (err=${bsv.error ?? 'none'}) vs lean=${lean.accepted} (err=${lean.error ?? 'none'}, top=${lean.topHex})`,
+      );
+    }
+  }
+
+  console.log(
+    `\nAdversarial VM Differential (Stack/Eval.lean vs @bsv/sdk Spend): ${matched}/${VECTORS.length} exact matches, ${knownDrifts} documented drifts, ${failures} unexpected failures`,
+  );
+  process.exit(failures === 0 ? 0 : 1);
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}

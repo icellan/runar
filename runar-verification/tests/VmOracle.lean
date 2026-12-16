@@ -1,0 +1,192 @@
+import RunarVerification.ANF.Json
+import RunarVerification.Script.Parse
+import RunarVerification.Stack.Eval
+import RunarVerification.Stack.Accept
+import RunarVerification.Stack.NumEncoding
+
+/-!
+# Adversarial Bitcoin Script VM Oracle (`vmOracle`)
+
+Wave 13 differential oracle exposing Lean's trusted `Stack/Eval.lean` VM
+(`Script.Parse.parseScript` + `Stack.Eval.runOps` + `Stack.Eval.scriptAccepts`)
+for adversarial opcode-by-opcode differential testing against the production
+BSV consensus engine (`@bsv/sdk` `Spend`) in `scripts/vm-differential-bsv.cts`.
+
+## Usage
+```
+vmOracle --batch <manifest.tsv>   # lines: <name>\t<unlockHex>\t<lockHex>
+vmOracle --self-test              # built-in adversarial VM sanity checks
+```
+
+Zero axioms, zero `native_decide`, zero `sorry`.
+-/
+
+open RunarVerification.ANF (parseHex?)
+open RunarVerification.ANF.Eval (Value EvalError)
+open RunarVerification.Script.Parse (parseScript)
+open RunarVerification.Stack (StackOp encodeMinimalLE)
+open RunarVerification.Stack.Eval (StackState runOps scriptAccepts)
+
+namespace RunarVerification.VmOracle
+
+private def byteToHex (b : UInt8) : String :=
+  let n := b.toNat
+  let hi := n / 16
+  let lo := n % 16
+  let digit (k : Nat) : Char :=
+    if k < 10 then Char.ofNat ('0'.toNat + k)
+    else Char.ofNat ('a'.toNat + (k - 10))
+  String.ofList [digit hi, digit lo]
+
+private def renderBytes (b : ByteArray) : String := Id.run do
+  let mut s := ""
+  for byte in b.toList do
+    s := s ++ byteToHex byte
+  return s
+
+private def valueToHex : Value → String
+  | .vBigint i  => renderBytes (encodeMinimalLE i)
+  | .vBool true => "01"
+  | .vBool false => ""
+  | .vBytes b   => renderBytes b
+  | .vOpaque b  => renderBytes b
+  | .vThis      => "<this>"
+
+private def jsonEscape (s : String) : String :=
+  String.ofList (s.toList.flatMap fun c =>
+    if c == '"' then ['\\', '"']
+    else if c == '\\' then ['\\', '\\']
+    else if c == '\n' then ['\\', 'n']
+    else if c == '\r' then ['\\', 'r']
+    else if c == '\t' then ['\\', 't']
+    else [c])
+
+private def errorToString : EvalError → String
+  | .unboundName n     => s!"unboundName:{n}"
+  | .unboundProperty n => s!"unboundProperty:{n}"
+  | .typeError msg     => s!"typeError:{msg}"
+  | .assertFailed      => "assertFailed"
+  | .unsupported msg   => s!"unsupported:{msg}"
+  | .divByZero         => "divByZero"
+
+structure VmResult where
+  name     : String
+  accepted : Bool
+  stackLen : Nat
+  topHex   : Option String
+  error    : Option String
+  deriving Repr
+
+def evalPair (name unlockHex lockHex : String) : VmResult :=
+  let uTrim := unlockHex.trimAscii.toString
+  let lTrim := lockHex.trimAscii.toString
+  match (if uTrim.isEmpty then some ByteArray.empty else parseHex? uTrim),
+        (if lTrim.isEmpty then some ByteArray.empty else parseHex? lTrim) with
+  | none, _ =>
+      { name, accepted := false, stackLen := 0, topHex := none, error := some "hexDecode:unlock" }
+  | _, none =>
+      { name, accepted := false, stackLen := 0, topHex := none, error := some "hexDecode:lock" }
+  | some uBytes, some lBytes =>
+      match parseScript uBytes, parseScript lBytes with
+      | .error e, _ =>
+          { name, accepted := false, stackLen := 0, topHex := none,
+            error := some s!"parseError:unlock:{repr e}" }
+      | _, .error e =>
+          { name, accepted := false, stackLen := 0, topHex := none,
+            error := some s!"parseError:lock:{repr e}" }
+      | .ok uOps, .ok lOps =>
+          let initState : StackState := {}
+          match runOps uOps initState with
+          | .error e =>
+              { name, accepted := false, stackLen := 0, topHex := none,
+                error := some s!"unlock:{errorToString e}" }
+          | .ok afterUnlock =>
+              -- Bitcoin Script clears altstack between scriptSig and scriptPubKey.
+              let lockInit : StackState := { afterUnlock with altstack := [] }
+              let res := runOps lOps lockInit
+              match res with
+              | .error e =>
+                  { name, accepted := false, stackLen := 0, topHex := none,
+                    error := some s!"lock:{errorToString e}" }
+              | .ok finalState =>
+                  let acc := scriptAccepts (.ok finalState)
+                  let top := finalState.stack.head?.map valueToHex
+                  { name, accepted := acc, stackLen := finalState.stack.length,
+                    topHex := top, error := none }
+
+def VmResult.toJson (r : VmResult) : String :=
+  let topJson := match r.topHex with | some h => s!"\"{jsonEscape h}\"" | none => "null"
+  let errJson := match r.error with | some e => s!"\"{jsonEscape e}\"" | none => "null"
+  s!"\{\"name\":\"{jsonEscape r.name}\",\"accepted\":{r.accepted},\"stackLen\":{r.stackLen},\"topHex\":{topJson},\"error\":{errJson}}"
+
+/-- Built-in self-test verifying key BSV VM edge cases directly inside Lean. -/
+def runSelfTest : IO UInt32 := do
+  -- (name, unlockHex, lockHex, expectedAccepted)
+  let cases : List (String × String × String × Bool) :=
+    [ ("empty-stack-rejects",       "",     "",               false)
+    , ("push-0-rejects",            "",     "00",             false)
+    , ("push-1-accepts",            "",     "51",             true)
+    , ("push-neg1-accepts",         "",     "4f",             true)
+    , ("bin2num-80-is-0",           "0180", "81009c",         true)    -- BIN2NUM(0x80) == 0
+    , ("bin2num-0080-is-0",         "020080","81009c",        true)    -- BIN2NUM(0x0080) == 0
+    , ("bin2num-ff00-is-255",       "02ff00","8102ff009c",    true)    -- BIN2NUM(0xff00) == 255
+    , ("num2bin-neg1-4b",           "4f",   "5480040100008087", true)  -- NUM2BIN(-1, 4) == 01000080
+    , ("num2bin-128-2b",            "028000","528002800087",  true)    -- NUM2BIN(128, 2) == 8000
+    , ("num2bin-overflow-rejects",  "028000","5180",          false)   -- NUM2BIN(128, 1) overflows!
+    , ("num2bin-neg-width-rejects", "51",   "4f80",           false)   -- negative width aborts
+    , ("div-by-zero-rejects",       "5500", "96",             false)   -- 5 / 0 aborts
+    , ("mod-by-zero-rejects",       "5500", "97",             false)   -- 5 % 0 aborts
+    , ("split-oob-rejects",         "02aabb","537f",          false)   -- SPLIT(aabb, 3) aborts
+    , ("split-neg-rejects",         "02aabb","4f7f",          false)   -- SPLIT(aabb, -1) aborts
+    , ("lshift-basic",              "020001","519802000287",  true)    -- LSHIFT(0001, 1) == 0002
+    , ("rshift-basic",              "020002","519902000187",  true)    -- RSHIFT(0002, 1) == 0001
+    , ("lshift-cross-byte",         "020180","599802000087",  true)    -- LSHIFT(0180, 9) == 0000
+    , ("and-len-mismatch-rejects",  "01ff02ffff","84",        false)   -- OP_AND len mismatch aborts
+    , ("untaken-if-skips-divzero",  "00",   "63510096675168", true)    -- 0 IF 1 0 DIV ELSE 1 ENDIF
+    , ("untaken-if-skips-return",   "00",   "636a675168",     true)    -- 0 IF RETURN ELSE 1 ENDIF
+    , ("taken-return-rejects",      "51",   "636a675168",     false)   -- 1 IF RETURN ELSE 1 ENDIF
+    , ("altstack-roundtrip",        "57",   "6b6c579c",       true)    -- 7 TOALT FROMALT 7 NUMEQUAL
+    , ("altstack-cleared-boundary", "516b", "6c",             false)   -- altstack cleared between unlock & lock
+    , ("altstack-underflow-rejects","",     "6c",             false)   -- FROMALT on empty aborts
+    , ("codesep-noop",              "51",   "ab",             true)    -- 1 CODESEPARATOR accepts
+    ]
+  let mut passed := 0
+  let mut failed := 0
+  for (name, uHex, lHex, exp) in cases do
+    let r := evalPair name uHex lHex
+    if r.accepted == exp then
+      passed := passed + 1
+    else
+      failed := failed + 1
+      IO.println s!"FAIL [{name}]: expected accepted={exp}, got accepted={r.accepted} err={r.error}"
+  IO.println s!"vmOracle --self-test: {passed}/{cases.length} passed, {failed} failed"
+  return if failed == 0 then 0 else 1
+
+def runBatch (manifestPath : String) : IO UInt32 := do
+  let content ← IO.FS.readFile manifestPath
+  for rawLine in content.splitOn "\n" do
+    let line := if rawLine.endsWith "\r" then (rawLine.dropEnd 1).toString else rawLine
+    if line.trimAscii.toString.isEmpty || line.startsWith "#" then
+      continue
+    let parts := line.splitOn "\t"
+    match parts with
+    | [name, uHex, lHex] =>
+        let r := evalPair name uHex lHex
+        IO.println r.toJson
+    | [name, uHex] =>
+        let r := evalPair name uHex ""
+        IO.println r.toJson
+    | _ =>
+        IO.eprintln s!"vmOracle: malformed TSV line: {line}"
+        return 2
+  return 0
+
+end RunarVerification.VmOracle
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | ["--self-test"] => RunarVerification.VmOracle.runSelfTest
+  | ["--batch", path] => RunarVerification.VmOracle.runBatch path
+  | _ =>
+      IO.eprintln "Usage: vmOracle --self-test | vmOracle --batch <manifest.tsv>"
+      return 2

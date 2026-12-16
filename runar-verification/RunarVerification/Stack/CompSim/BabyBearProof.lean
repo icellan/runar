@@ -362,6 +362,81 @@ theorem ops_append_emitCanonVerify (t : Tracker) (p : Int) : ∀ (ns : List Stri
       exact ops_append_trans (ops_append_copyToTop t n "_cv") <|
         ops_append_trans (ops_append_rawBlock _ _ _ _) (ops_append_emitCanonVerify _ p rest)
 
+theorem ops_append_pushInt (t : Tracker) (n : String) (v : Int) :
+    ∃ suf, (t.pushInt n v).ops.toList = t.ops.toList ++ suf :=
+  ⟨[.push (.bigint v)], by simp [Tracker.pushInt, Tracker.emit]⟩
+
+theorem ops_append_fieldMulConst (t : Tracker) (a : String) (c : Int) (res : String) :
+    ∃ suf, (fieldMulConst t a c res).ops.toList = t.ops.toList ++ suf := by
+  unfold fieldMulConst
+  exact ops_append_trans (ops_append_toTop t a) <|
+    ops_append_trans (ops_append_rawBlock _ _ _ _) <|
+    ops_append_trans (ops_append_toTop _ _) (ops_append_rawBlock _ _ _ _)
+
+theorem ops_append_dropNames : ∀ (ns : List String) (t : Tracker),
+    ∃ suf, (dropNames t ns).ops.toList = t.ops.toList ++ suf
+  | [], _ => ⟨[], by simp [dropNames]⟩
+  | n :: rest, t => by
+      simp only [dropNames, List.foldl_cons]
+      exact ops_append_trans (ops_append_toTop t n) <|
+        ops_append_trans (ops_append_drop _) (ops_append_dropNames rest _)
+
+theorem ops_append_ext4MulEpilogue (t : Tracker) :
+    ∃ suf, (ext4MulEpilogue t).ops.toList = t.ops.toList ++ suf := by
+  unfold ext4MulEpilogue
+  dsimp only
+  rw [ops_append_rename]
+  exact ops_append_trans (ops_append_dropNames _ t) (ops_append_toTop _ "_r")
+
+theorem ops_append_ext4InvEpilogue (t : Tracker) :
+    ∃ suf, (ext4InvEpilogue t).ops.toList = t.ops.toList ++ suf := by
+  unfold ext4InvEpilogue
+  dsimp only
+  rw [ops_append_rename]
+  exact ops_append_trans (ops_append_dropNames _ t) (ops_append_toTop _ "_r")
+
+theorem ops_append_ext4InvPrologue (t : Tracker) :
+    ∃ suf, (ext4InvPrologue t).ops.toList = t.ops.toList ++ suf := by
+  unfold ext4InvPrologue
+  dsimp only
+  exact ops_append_trans (ops_append_copyToTop t "a0" "_a0c") <|
+    ops_append_trans (ops_append_fieldSqr _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_fieldSqr _ _ _) <|
+    ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+    ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+    ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+    ops_append_trans (ops_append_fieldSub _ _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+    ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_fieldSqr _ _ _) <|
+    ops_append_trans (ops_append_fieldSub _ _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_fieldSqr _ _ _) <|
+    ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+    ops_append_trans (ops_append_fieldSub _ _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_fieldSqr _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_fieldSqr _ _ _) <|
+    ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+    ops_append_trans (ops_append_fieldSub _ _ _ _) <|
+    ops_append_trans (ops_append_fieldInv _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+    ops_append_trans (ops_append_copyToTop _ _ _) <|
+    ops_append_trans (ops_append_pushInt _ _ _) <|
+    ops_append_trans (ops_append_toTop _ _) <|
+    ops_append_trans (ops_append_rawBlock _ _ _ _) <|
+    ops_append_trans (ops_append_fieldMod _ _ _) <|
+    ops_append_fieldMul _ _ _ _
+
 /-! ## 3. Raw Micro-Block Execution Lemmas -/
 
 private theorem runOps_push_mod (s0 : StackState) (x : Int) (rest : List Value) :
@@ -756,6 +831,41 @@ theorem runOps_emitCanonVerify_err_head {t : Tracker} {s0 : StackState} {vals re
   simp only [List.cons_append]
   rw [runOps_canonCheck_err s0 v p (vals ++ rest) hOut]
 
+theorem runOps_emitCanonVerify_err (p : Int) :
+    ∀ (names : List String) (t : Tracker) (s0 : StackState) (vals rest : List Value),
+      TrackerRun t s0 vals rest →
+      (∀ n ∈ names, ∃ v : Int, lookupSlot t.nm.toList.reverse vals n = some (.vBigint v)) →
+      ¬ (∀ n ∈ names, ∃ v : Int, lookupSlot t.nm.toList.reverse vals n = some (.vBigint v) ∧ 0 ≤ v ∧ v < p) →
+      runOps (emitCanonVerify t p names).ops.toList s0 = .error .assertFailed
+  | [], _, _, _, _, _, _, hNotAll =>
+      False.elim (hNotAll (fun _ h => nomatch h))
+  | n :: ns, t, s0, vals, rest, hRun, hPres, hNotAll => by
+      obtain ⟨v, hLk⟩ := hPres n List.mem_cons_self
+      by_cases hIn : 0 ≤ v ∧ v < p
+      · unfold emitCanonVerify
+        obtain ⟨hCopyRun, hCopyNm⟩ := trackerRun_copyToTop (name := n) (newName := "_cv") hRun hLk
+        have hBlkRun : TrackerRun
+            ((t.copyToTop n "_cv").rawBlock 1 none
+              [.push (.bigint 0), .push (.bigint p), .opcode "OP_WITHIN", .opcode "OP_VERIFY"])
+            s0 vals rest := by
+          apply trackerRun_rawBlock hCopyRun
+          · have := hCopyRun.1; simp at this ⊢; omega
+          · exact runOps_canonCheck_ok s0 v p (vals ++ rest) hIn
+        have hBlkNm :
+            ((t.copyToTop n "_cv").rawBlock 1 none
+              [.push (.bigint 0), .push (.bigint p), .opcode "OP_WITHIN", .opcode "OP_VERIFY"]).nm.toList.reverse =
+            t.nm.toList.reverse := by
+          rw [rawBlock_nm_reverse, hCopyNm]; rfl
+        apply runOps_emitCanonVerify_err p ns _ s0 vals rest hBlkRun
+        · intro m hm; rw [hBlkNm]; exact hPres m (List.mem_cons_of_mem n hm)
+        · intro hRest
+          apply hNotAll
+          intro m hm
+          rcases List.mem_cons.mp hm with rfl | hm'
+          · exact ⟨v, hLk, hIn⟩
+          · rw [← hBlkNm]; exact hRest m hm'
+      · exact runOps_emitCanonVerify_err_head hRun hLk hIn
+
 /-! ## 6. `dropNames`, `ext4MulEpilogue`, `ext4InvPrologue`, `ext4InvEpilogue` -/
 
 theorem trackerRun_dropOne (n : String) {t : Tracker} {s0 : StackState}
@@ -856,9 +966,9 @@ private theorem trackerRun_rawSub_nm {t : Tracker} {s0 : StackState} {a b : Int}
   · have := hRun.1; simp at this ⊢; omega
   · exact runOps_sub_raw s0 a b (vs ++ rest)
 
-theorem trackerRun_ext4InvPrologue (s0 : StackState) (a0 a1 a2 a3 : Int) (rest : List Value)
-    (hStk : s0.stack = [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
-    let t0 := Tracker.init [some "a0", some "a1", some "a2", some "a3"]
+theorem trackerRun_ext4InvPrologue {t0 : Tracker} (s0 : StackState) (a0 a1 a2 a3 : Int) (rest : List Value)
+    (h0 : TrackerRun t0 s0 [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest)
+    (hN0 : t0.nm.toList.reverse = [some "a3", some "a2", some "a1", some "a0"]) :
     let (invN0, invN1) := bbExt4InvNorms a0 a1 a2 a3
     ∃ norm1 : Int,
       TrackerRun (ext4InvPrologue t0) s0
@@ -869,11 +979,6 @@ theorem trackerRun_ext4InvPrologue (s0 : StackState) (a0 a1 a2 a3 : Int) (rest :
          some "a3", some "a2", some "a1", some "a0"] := by
   dsimp only
   unfold ext4InvPrologue bbExt4InvNorms
-  have h0 : TrackerRun (Tracker.init [some "a0", some "a1", some "a2", some "a3"]) s0
-      [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest :=
-    trackerRun_init _ s0 _ rest rfl hStk
-  have hN0 : (Tracker.init [some "a0", some "a1", some "a2", some "a3"]).nm.toList.reverse =
-      [some "a3", some "a2", some "a1", some "a0"] := rfl
   -- Step 1: norm0 = a0² + W*a2² - 2*W*a1*a3
   obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_a0c") h0 (by rw [hN0]; rfl)
   rw [hN0] at hN1
@@ -1155,13 +1260,31 @@ theorem runOps_emitBBFieldInv (s0 : StackState) (a : Int) (rest : List Value)
     obtain ⟨suf, hSuf⟩ := ops_append_fieldInv _ "a" "result"
     rw [hSuf, Stack.Eval.runOps_append, hErrA]
 
-theorem runOps_emitBBExt4Mul0 (s0 : StackState) (a0 a1 a2 a3 b0 b1 b2 b3 : Int) (rest : List Value)
+private theorem runOps_err_of_append {l1 l2 : List StackOp} {s0 : StackState} {e : EvalError}
+    (hApp : ∃ suf, l2 = l1 ++ suf) (hErr : runOps l1 s0 = .error e) :
+    runOps l2 s0 = .error e := by
+  obtain ⟨suf, rfl⟩ := hApp
+  rw [Stack.Eval.runOps_append, hErr]
+
+private theorem trackerRun_ext4MulCanon_ok (s0 : StackState) (a0 a1 a2 a3 b0 b1 b2 b3 : Int)
+    (rest : List Value)
     (hStk : s0.stack =
       [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
-       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
-    runOps emitBBExt4Mul0 s0 =
-      .ok { s0 with stack := .vBigint (bbExt4Mul0 a0 a1 a2 a3 b0 b1 b2 b3) :: rest } := by
-  unfold emitBBExt4Mul0 bbExt4Mul0
+       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest)
+    (hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+          0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+          0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+          0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime) :
+    let t0 := Tracker.init [some "a0", some "a1", some "a2", some "a3",
+                            some "b0", some "b1", some "b2", some "b3"]
+    let t1 := emitCanonVerify t0 BabyBear.fieldP ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"]
+    TrackerRun t1 s0
+      [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
+       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest ∧
+    t1.nm.toList.reverse =
+      [some "b3", some "b2", some "b1", some "b0",
+       some "a3", some "a2", some "a1", some "a0"] := by
+  dsimp only
   have h0 : TrackerRun (Tracker.init [some "a0", some "a1", some "a2", some "a3",
       some "b0", some "b1", some "b2", some "b3"]) s0
       [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
@@ -1171,249 +1294,561 @@ theorem runOps_emitBBExt4Mul0 (s0 : StackState) (a0 a1 a2 a3 b0 b1 b2 b3 : Int) 
       some "b0", some "b1", some "b2", some "b3"]).nm.toList.reverse =
       [some "b3", some "b2", some "b1", some "b0",
        some "a3", some "a2", some "a1", some "a0"] := rfl
-  obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_a0") h0 (by rw [hN0]; rfl); rw [hN0] at hN1
-  obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "b0") (newName := "_b0") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
-  obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_a0" "_b0" "_t0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
-  rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
-  obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a1") (newName := "_a1") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
-  obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "b3") (newName := "_b3") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
-  obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_a1" "_b3" "_t1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
-  rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
-  obtain ⟨h7, hN7⟩ := trackerRun_copyToTop (name := "a2") (newName := "_a2") h6 (by rw [hN6]; rfl); rw [hN6] at hN7
-  obtain ⟨h8, hN8⟩ := trackerRun_copyToTop (name := "b2") (newName := "_b2") h7 (by rw [hN7]; rfl); rw [hN7] at hN8
-  obtain ⟨h9, hN9⟩ := trackerRun_fieldMul "_a2" "_b2" "_t2" (by decide) h8 (by rw [hN8]; rfl) (by rfl) (by rw [hN8]; rfl) (by rfl)
-  rw [hN8] at hN9; dsimp only [List.eraseIdx] at h9 hN9
-  obtain ⟨h10, hN10⟩ := trackerRun_fieldAdd "_t1" "_t2" "_t12" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
-  rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
-  obtain ⟨h11, hN11⟩ := trackerRun_copyToTop (name := "a3") (newName := "_a3") h10 (by rw [hN10]; rfl); rw [hN10] at hN11
-  obtain ⟨h12, hN12⟩ := trackerRun_copyToTop (name := "b1") (newName := "_b1") h11 (by rw [hN11]; rfl); rw [hN11] at hN12
-  obtain ⟨h13, hN13⟩ := trackerRun_fieldMul "_a3" "_b1" "_t3" (by decide) h12 (by rw [hN12]; rfl) (by rfl) (by rw [hN12]; rfl) (by rfl)
-  rw [hN12] at hN13; dsimp only [List.eraseIdx] at h13 hN13
-  obtain ⟨h14, hN14⟩ := trackerRun_fieldAdd "_t12" "_t3" "_cross" (by decide) h13 (by rw [hN13]; rfl) (by rfl) (by rw [hN13]; rfl) (by rfl)
-  rw [hN13] at hN14; dsimp only [List.eraseIdx] at h14 hN14
-  obtain ⟨h15, hN15⟩ := trackerRun_fieldMulConst "_cross" BabyBear.fieldW "_wcross" h14 (by rw [hN14]; rfl) (by rfl)
-  rw [hN14] at hN15; dsimp only [List.eraseIdx] at h15 hN15
-  obtain ⟨h16, hN16⟩ := trackerRun_fieldAdd "_t0" "_wcross" "_r" (by decide) h15 (by rw [hN15]; rfl) (by rfl) (by rw [hN15]; rfl) (by rfl)
-  rw [hN15] at hN16; dsimp only [List.eraseIdx] at h16 hN16
-  have hFinal := trackerRun_ext4MulEpilogue h16 hN16
-  rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
-  exact hFinal.2
+  obtain ⟨hCv, hNCv⟩ := trackerRun_emitCanonVerify_ok BabyBear.fieldP
+    ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"] _ s0 _ rest h0
+    (by
+      intro n hn
+      rw [fieldP_eq]
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      · exact ⟨a0, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨a1, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨a2, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨a3, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨b0, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨b1, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨b2, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨b3, by rw [hN0]; rfl, by omega⟩)
+  rw [hN0] at hNCv
+  exact ⟨hCv, hNCv⟩
+
+private theorem runOps_ext4MulCanon_err (s0 : StackState) (a0 a1 a2 a3 b0 b1 b2 b3 : Int)
+    (rest : List Value)
+    (hStk : s0.stack =
+      [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
+       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest)
+    (hNC : ¬ (0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+              0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+              0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+              0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime)) :
+    let t0 := Tracker.init [some "a0", some "a1", some "a2", some "a3",
+                            some "b0", some "b1", some "b2", some "b3"]
+    runOps (emitCanonVerify t0 BabyBear.fieldP ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"]).ops.toList s0 =
+      .error .assertFailed := by
+  dsimp only
+  have h0 : TrackerRun (Tracker.init [some "a0", some "a1", some "a2", some "a3",
+      some "b0", some "b1", some "b2", some "b3"]) s0
+      [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
+       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest :=
+    trackerRun_init _ s0 _ rest rfl hStk
+  have hN0 : (Tracker.init [some "a0", some "a1", some "a2", some "a3",
+      some "b0", some "b1", some "b2", some "b3"]).nm.toList.reverse =
+      [some "b3", some "b2", some "b1", some "b0",
+       some "a3", some "a2", some "a1", some "a0"] := rfl
+  apply runOps_emitCanonVerify_err BabyBear.fieldP
+    ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"] _ s0 _ rest h0
+  · intro n hn
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · exact ⟨a0, by rw [hN0]; rfl⟩
+    · exact ⟨a1, by rw [hN0]; rfl⟩
+    · exact ⟨a2, by rw [hN0]; rfl⟩
+    · exact ⟨a3, by rw [hN0]; rfl⟩
+    · exact ⟨b0, by rw [hN0]; rfl⟩
+    · exact ⟨b1, by rw [hN0]; rfl⟩
+    · exact ⟨b2, by rw [hN0]; rfl⟩
+    · exact ⟨b3, by rw [hN0]; rfl⟩
+  · intro hAll
+    apply hNC
+    have ha0 := hAll "a0" (by simp); rw [hN0] at ha0; obtain ⟨v, hv, hr⟩ := ha0; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have ha1 := hAll "a1" (by simp); rw [hN0] at ha1; obtain ⟨v, hv, hr1⟩ := ha1; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have ha2 := hAll "a2" (by simp); rw [hN0] at ha2; obtain ⟨v, hv, hr2⟩ := ha2; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have ha3 := hAll "a3" (by simp); rw [hN0] at ha3; obtain ⟨v, hv, hr3⟩ := ha3; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have hb0 := hAll "b0" (by simp); rw [hN0] at hb0; obtain ⟨v, hv, hr4⟩ := hb0; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have hb1 := hAll "b1" (by simp); rw [hN0] at hb1; obtain ⟨v, hv, hr5⟩ := hb1; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have hb2 := hAll "b2" (by simp); rw [hN0] at hb2; obtain ⟨v, hv, hr6⟩ := hb2; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have hb3 := hAll "b3" (by simp); rw [hN0] at hb3; obtain ⟨v, hv, hr7⟩ := hb3; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    exact ⟨hr.1, hr.2, hr1.1, hr1.2, hr2.1, hr2.2, hr3.1, hr3.2,
+           hr4.1, hr4.2, hr5.1, hr5.2, hr6.1, hr6.2, hr7.1, hr7.2⟩
+
+private theorem trackerRun_ext4InvCanon_ok (s0 : StackState) (a0 a1 a2 a3 : Int)
+    (rest : List Value)
+    (hStk : s0.stack = [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest)
+    (hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+          0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime) :
+    let t0 := Tracker.init [some "a0", some "a1", some "a2", some "a3"]
+    let t1 := emitCanonVerify t0 BabyBear.fieldP ["a0", "a1", "a2", "a3"]
+    TrackerRun t1 s0 [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest ∧
+    t1.nm.toList.reverse = [some "a3", some "a2", some "a1", some "a0"] := by
+  dsimp only
+  have h0 : TrackerRun (Tracker.init [some "a0", some "a1", some "a2", some "a3"]) s0
+      [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest :=
+    trackerRun_init _ s0 _ rest rfl hStk
+  have hN0 : (Tracker.init [some "a0", some "a1", some "a2", some "a3"]).nm.toList.reverse =
+      [some "a3", some "a2", some "a1", some "a0"] := rfl
+  obtain ⟨hCv, hNCv⟩ := trackerRun_emitCanonVerify_ok BabyBear.fieldP
+    ["a0", "a1", "a2", "a3"] _ s0 _ rest h0
+    (by
+      intro n hn
+      rw [fieldP_eq]
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl | rfl | rfl
+      · exact ⟨a0, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨a1, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨a2, by rw [hN0]; rfl, by omega⟩
+      · exact ⟨a3, by rw [hN0]; rfl, by omega⟩)
+  rw [hN0] at hNCv
+  exact ⟨hCv, hNCv⟩
+
+private theorem runOps_ext4InvCanon_err (s0 : StackState) (a0 a1 a2 a3 : Int)
+    (rest : List Value)
+    (hStk : s0.stack = [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest)
+    (hNC : ¬ (0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+              0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime)) :
+    let t0 := Tracker.init [some "a0", some "a1", some "a2", some "a3"]
+    runOps (emitCanonVerify t0 BabyBear.fieldP ["a0", "a1", "a2", "a3"]).ops.toList s0 =
+      .error .assertFailed := by
+  dsimp only
+  have h0 : TrackerRun (Tracker.init [some "a0", some "a1", some "a2", some "a3"]) s0
+      [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest :=
+    trackerRun_init _ s0 _ rest rfl hStk
+  have hN0 : (Tracker.init [some "a0", some "a1", some "a2", some "a3"]).nm.toList.reverse =
+      [some "a3", some "a2", some "a1", some "a0"] := rfl
+  apply runOps_emitCanonVerify_err BabyBear.fieldP
+    ["a0", "a1", "a2", "a3"] _ s0 _ rest h0
+  · intro n hn
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl | rfl | rfl | rfl
+    · exact ⟨a0, by rw [hN0]; rfl⟩
+    · exact ⟨a1, by rw [hN0]; rfl⟩
+    · exact ⟨a2, by rw [hN0]; rfl⟩
+    · exact ⟨a3, by rw [hN0]; rfl⟩
+  · intro hAll
+    apply hNC
+    have ha0 := hAll "a0" (by simp); rw [hN0] at ha0; obtain ⟨v, hv, hr⟩ := ha0; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have ha1 := hAll "a1" (by simp); rw [hN0] at ha1; obtain ⟨v, hv, hr1⟩ := ha1; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have ha2 := hAll "a2" (by simp); rw [hN0] at ha2; obtain ⟨v, hv, hr2⟩ := ha2; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    have ha3 := hAll "a3" (by simp); rw [hN0] at ha3; obtain ⟨v, hv, hr3⟩ := ha3; simp [lookupSlot, Tracker.findDepthAux] at hv; subst hv
+    exact ⟨hr.1, hr.2, hr1.1, hr1.2, hr2.1, hr2.2, hr3.1, hr3.2⟩
+
+theorem runOps_emitBBExt4Mul0 (s0 : StackState) (a0 a1 a2 a3 b0 b1 b2 b3 : Int) (rest : List Value)
+    (hStk : s0.stack =
+      [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
+       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
+    runOps emitBBExt4Mul0 s0 =
+      if 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+         0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+         0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+         0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime then
+        .ok { s0 with stack := .vBigint (bbExt4Mul0 a0 a1 a2 a3 b0 b1 b2 b3) :: rest }
+      else
+        .error .assertFailed := by
+  unfold emitBBExt4Mul0 bbExt4Mul0
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+                0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+                0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime
+  · rw [if_pos hC]
+    obtain ⟨h0, hN0⟩ := trackerRun_ext4MulCanon_ok s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk hC
+    obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_a0") h0 (by rw [hN0]; rfl); rw [hN0] at hN1
+    obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "b0") (newName := "_b0") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
+    obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_a0" "_b0" "_t0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
+    rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
+    obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a1") (newName := "_a1") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
+    obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "b3") (newName := "_b3") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
+    obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_a1" "_b3" "_t1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
+    rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
+    obtain ⟨h7, hN7⟩ := trackerRun_copyToTop (name := "a2") (newName := "_a2") h6 (by rw [hN6]; rfl); rw [hN6] at hN7
+    obtain ⟨h8, hN8⟩ := trackerRun_copyToTop (name := "b2") (newName := "_b2") h7 (by rw [hN7]; rfl); rw [hN7] at hN8
+    obtain ⟨h9, hN9⟩ := trackerRun_fieldMul "_a2" "_b2" "_t2" (by decide) h8 (by rw [hN8]; rfl) (by rfl) (by rw [hN8]; rfl) (by rfl)
+    rw [hN8] at hN9; dsimp only [List.eraseIdx] at h9 hN9
+    obtain ⟨h10, hN10⟩ := trackerRun_fieldAdd "_t1" "_t2" "_t12" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
+    rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
+    obtain ⟨h11, hN11⟩ := trackerRun_copyToTop (name := "a3") (newName := "_a3") h10 (by rw [hN10]; rfl); rw [hN10] at hN11
+    obtain ⟨h12, hN12⟩ := trackerRun_copyToTop (name := "b1") (newName := "_b1") h11 (by rw [hN11]; rfl); rw [hN11] at hN12
+    obtain ⟨h13, hN13⟩ := trackerRun_fieldMul "_a3" "_b1" "_t3" (by decide) h12 (by rw [hN12]; rfl) (by rfl) (by rw [hN12]; rfl) (by rfl)
+    rw [hN12] at hN13; dsimp only [List.eraseIdx] at h13 hN13
+    obtain ⟨h14, hN14⟩ := trackerRun_fieldAdd "_t12" "_t3" "_cross" (by decide) h13 (by rw [hN13]; rfl) (by rfl) (by rw [hN13]; rfl) (by rfl)
+    rw [hN13] at hN14; dsimp only [List.eraseIdx] at h14 hN14
+    obtain ⟨h15, hN15⟩ := trackerRun_fieldMulConst "_cross" BabyBear.fieldW "_wcross" h14 (by rw [hN14]; rfl) (by rfl)
+    rw [hN14] at hN15; dsimp only [List.eraseIdx] at h15 hN15
+    obtain ⟨h16, hN16⟩ := trackerRun_fieldAdd "_t0" "_wcross" "_r" (by decide) h15 (by rw [hN15]; rfl) (by rfl) (by rw [hN15]; rfl) (by rfl)
+    rw [hN15] at hN16; dsimp only [List.eraseIdx] at h16 hN16
+    have hFinal := trackerRun_ext4MulEpilogue h16 hN16
+    rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
+    exact hFinal.2
+  · rw [if_neg hC]
+    apply runOps_err_of_append _ (runOps_ext4MulCanon_err s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk hC)
+    exact ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_ext4MulEpilogue _
 
 theorem runOps_emitBBExt4Mul1 (s0 : StackState) (a0 a1 a2 a3 b0 b1 b2 b3 : Int) (rest : List Value)
     (hStk : s0.stack =
       [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
        .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
     runOps emitBBExt4Mul1 s0 =
-      .ok { s0 with stack := .vBigint (bbExt4Mul1 a0 a1 a2 a3 b0 b1 b2 b3) :: rest } := by
+      if 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+         0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+         0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+         0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime then
+        .ok { s0 with stack := .vBigint (bbExt4Mul1 a0 a1 a2 a3 b0 b1 b2 b3) :: rest }
+      else
+        .error .assertFailed := by
   unfold emitBBExt4Mul1 bbExt4Mul1
-  have h0 : TrackerRun (Tracker.init [some "a0", some "a1", some "a2", some "a3",
-      some "b0", some "b1", some "b2", some "b3"]) s0
-      [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
-       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest :=
-    trackerRun_init _ s0 _ rest rfl hStk
-  have hN0 : (Tracker.init [some "a0", some "a1", some "a2", some "a3",
-      some "b0", some "b1", some "b2", some "b3"]).nm.toList.reverse =
-      [some "b3", some "b2", some "b1", some "b0",
-       some "a3", some "a2", some "a1", some "a0"] := rfl
-  obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_a0") h0 (by rw [hN0]; rfl); rw [hN0] at hN1
-  obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "b1") (newName := "_b1") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
-  obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_a0" "_b1" "_t0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
-  rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
-  obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a1") (newName := "_a1") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
-  obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "b0") (newName := "_b0") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
-  obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_a1" "_b0" "_t1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
-  rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
-  obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_t0" "_t1" "_direct" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
-  rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
-  obtain ⟨h8, hN8⟩ := trackerRun_copyToTop (name := "a2") (newName := "_a2") h7 (by rw [hN7]; rfl); rw [hN7] at hN8
-  obtain ⟨h9, hN9⟩ := trackerRun_copyToTop (name := "b3") (newName := "_b3") h8 (by rw [hN8]; rfl); rw [hN8] at hN9
-  obtain ⟨h10, hN10⟩ := trackerRun_fieldMul "_a2" "_b3" "_t2" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
-  rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
-  obtain ⟨h11, hN11⟩ := trackerRun_copyToTop (name := "a3") (newName := "_a3") h10 (by rw [hN10]; rfl); rw [hN10] at hN11
-  obtain ⟨h12, hN12⟩ := trackerRun_copyToTop (name := "b2") (newName := "_b2") h11 (by rw [hN11]; rfl); rw [hN11] at hN12
-  obtain ⟨h13, hN13⟩ := trackerRun_fieldMul "_a3" "_b2" "_t3" (by decide) h12 (by rw [hN12]; rfl) (by rfl) (by rw [hN12]; rfl) (by rfl)
-  rw [hN12] at hN13; dsimp only [List.eraseIdx] at h13 hN13
-  obtain ⟨h14, hN14⟩ := trackerRun_fieldAdd "_t2" "_t3" "_cross" (by decide) h13 (by rw [hN13]; rfl) (by rfl) (by rw [hN13]; rfl) (by rfl)
-  rw [hN13] at hN14; dsimp only [List.eraseIdx] at h14 hN14
-  obtain ⟨h15, hN15⟩ := trackerRun_fieldMulConst "_cross" BabyBear.fieldW "_wcross" h14 (by rw [hN14]; rfl) (by rfl)
-  rw [hN14] at hN15; dsimp only [List.eraseIdx] at h15 hN15
-  obtain ⟨h16, hN16⟩ := trackerRun_fieldAdd "_direct" "_wcross" "_r" (by decide) h15 (by rw [hN15]; rfl) (by rfl) (by rw [hN15]; rfl) (by rfl)
-  rw [hN15] at hN16; dsimp only [List.eraseIdx] at h16 hN16
-  have hFinal := trackerRun_ext4MulEpilogue h16 hN16
-  rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
-  exact hFinal.2
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+                0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+                0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime
+  · rw [if_pos hC]
+    obtain ⟨h0, hN0⟩ := trackerRun_ext4MulCanon_ok s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk hC
+    obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_a0") h0 (by rw [hN0]; rfl); rw [hN0] at hN1
+    obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "b1") (newName := "_b1") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
+    obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_a0" "_b1" "_t0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
+    rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
+    obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a1") (newName := "_a1") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
+    obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "b0") (newName := "_b0") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
+    obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_a1" "_b0" "_t1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
+    rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
+    obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_t0" "_t1" "_direct" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
+    rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
+    obtain ⟨h8, hN8⟩ := trackerRun_copyToTop (name := "a2") (newName := "_a2") h7 (by rw [hN7]; rfl); rw [hN7] at hN8
+    obtain ⟨h9, hN9⟩ := trackerRun_copyToTop (name := "b3") (newName := "_b3") h8 (by rw [hN8]; rfl); rw [hN8] at hN9
+    obtain ⟨h10, hN10⟩ := trackerRun_fieldMul "_a2" "_b3" "_t2" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
+    rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
+    obtain ⟨h11, hN11⟩ := trackerRun_copyToTop (name := "a3") (newName := "_a3") h10 (by rw [hN10]; rfl); rw [hN10] at hN11
+    obtain ⟨h12, hN12⟩ := trackerRun_copyToTop (name := "b2") (newName := "_b2") h11 (by rw [hN11]; rfl); rw [hN11] at hN12
+    obtain ⟨h13, hN13⟩ := trackerRun_fieldMul "_a3" "_b2" "_t3" (by decide) h12 (by rw [hN12]; rfl) (by rfl) (by rw [hN12]; rfl) (by rfl)
+    rw [hN12] at hN13; dsimp only [List.eraseIdx] at h13 hN13
+    obtain ⟨h14, hN14⟩ := trackerRun_fieldAdd "_t2" "_t3" "_cross" (by decide) h13 (by rw [hN13]; rfl) (by rfl) (by rw [hN13]; rfl) (by rfl)
+    rw [hN13] at hN14; dsimp only [List.eraseIdx] at h14 hN14
+    obtain ⟨h15, hN15⟩ := trackerRun_fieldMulConst "_cross" BabyBear.fieldW "_wcross" h14 (by rw [hN14]; rfl) (by rfl)
+    rw [hN14] at hN15; dsimp only [List.eraseIdx] at h15 hN15
+    obtain ⟨h16, hN16⟩ := trackerRun_fieldAdd "_direct" "_wcross" "_r" (by decide) h15 (by rw [hN15]; rfl) (by rfl) (by rw [hN15]; rfl) (by rfl)
+    rw [hN15] at hN16; dsimp only [List.eraseIdx] at h16 hN16
+    have hFinal := trackerRun_ext4MulEpilogue h16 hN16
+    rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
+    exact hFinal.2
+  · rw [if_neg hC]
+    apply runOps_err_of_append _ (runOps_ext4MulCanon_err s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk hC)
+    exact ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_ext4MulEpilogue _
 
 theorem runOps_emitBBExt4Mul2 (s0 : StackState) (a0 a1 a2 a3 b0 b1 b2 b3 : Int) (rest : List Value)
     (hStk : s0.stack =
       [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
        .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
     runOps emitBBExt4Mul2 s0 =
-      .ok { s0 with stack := .vBigint (bbExt4Mul2 a0 a1 a2 a3 b0 b1 b2 b3) :: rest } := by
+      if 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+         0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+         0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+         0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime then
+        .ok { s0 with stack := .vBigint (bbExt4Mul2 a0 a1 a2 a3 b0 b1 b2 b3) :: rest }
+      else
+        .error .assertFailed := by
   unfold emitBBExt4Mul2 bbExt4Mul2
-  have h0 : TrackerRun (Tracker.init [some "a0", some "a1", some "a2", some "a3",
-      some "b0", some "b1", some "b2", some "b3"]) s0
-      [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
-       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest :=
-    trackerRun_init _ s0 _ rest rfl hStk
-  have hN0 : (Tracker.init [some "a0", some "a1", some "a2", some "a3",
-      some "b0", some "b1", some "b2", some "b3"]).nm.toList.reverse =
-      [some "b3", some "b2", some "b1", some "b0",
-       some "a3", some "a2", some "a1", some "a0"] := rfl
-  obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_a0") h0 (by rw [hN0]; rfl); rw [hN0] at hN1
-  obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "b2") (newName := "_b2") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
-  obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_a0" "_b2" "_t0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
-  rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
-  obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a1") (newName := "_a1") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
-  obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "b1") (newName := "_b1") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
-  obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_a1" "_b1" "_t1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
-  rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
-  obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_t0" "_t1" "_sum01" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
-  rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
-  obtain ⟨h8, hN8⟩ := trackerRun_copyToTop (name := "a2") (newName := "_a2") h7 (by rw [hN7]; rfl); rw [hN7] at hN8
-  obtain ⟨h9, hN9⟩ := trackerRun_copyToTop (name := "b0") (newName := "_b0") h8 (by rw [hN8]; rfl); rw [hN8] at hN9
-  obtain ⟨h10, hN10⟩ := trackerRun_fieldMul "_a2" "_b0" "_t2" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
-  rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
-  obtain ⟨h11, hN11⟩ := trackerRun_fieldAdd "_sum01" "_t2" "_direct" (by decide) h10 (by rw [hN10]; rfl) (by rfl) (by rw [hN10]; rfl) (by rfl)
-  rw [hN10] at hN11; dsimp only [List.eraseIdx] at h11 hN11
-  obtain ⟨h12, hN12⟩ := trackerRun_copyToTop (name := "a3") (newName := "_a3") h11 (by rw [hN11]; rfl); rw [hN11] at hN12
-  obtain ⟨h13, hN13⟩ := trackerRun_copyToTop (name := "b3") (newName := "_b3") h12 (by rw [hN12]; rfl); rw [hN12] at hN13
-  obtain ⟨h14, hN14⟩ := trackerRun_fieldMul "_a3" "_b3" "_t3" (by decide) h13 (by rw [hN13]; rfl) (by rfl) (by rw [hN13]; rfl) (by rfl)
-  rw [hN13] at hN14; dsimp only [List.eraseIdx] at h14 hN14
-  obtain ⟨h15, hN15⟩ := trackerRun_fieldMulConst "_t3" BabyBear.fieldW "_wcross" h14 (by rw [hN14]; rfl) (by rfl)
-  rw [hN14] at hN15; dsimp only [List.eraseIdx] at h15 hN15
-  obtain ⟨h16, hN16⟩ := trackerRun_fieldAdd "_direct" "_wcross" "_r" (by decide) h15 (by rw [hN15]; rfl) (by rfl) (by rw [hN15]; rfl) (by rfl)
-  rw [hN15] at hN16; dsimp only [List.eraseIdx] at h16 hN16
-  have hFinal := trackerRun_ext4MulEpilogue h16 hN16
-  rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
-  exact hFinal.2
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+                0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+                0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime
+  · rw [if_pos hC]
+    obtain ⟨h0, hN0⟩ := trackerRun_ext4MulCanon_ok s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk hC
+    obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_a0") h0 (by rw [hN0]; rfl); rw [hN0] at hN1
+    obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "b2") (newName := "_b2") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
+    obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_a0" "_b2" "_t0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
+    rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
+    obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a1") (newName := "_a1") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
+    obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "b1") (newName := "_b1") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
+    obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_a1" "_b1" "_t1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
+    rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
+    obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_t0" "_t1" "_sum01" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
+    rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
+    obtain ⟨h8, hN8⟩ := trackerRun_copyToTop (name := "a2") (newName := "_a2") h7 (by rw [hN7]; rfl); rw [hN7] at hN8
+    obtain ⟨h9, hN9⟩ := trackerRun_copyToTop (name := "b0") (newName := "_b0") h8 (by rw [hN8]; rfl); rw [hN8] at hN9
+    obtain ⟨h10, hN10⟩ := trackerRun_fieldMul "_a2" "_b0" "_t2" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
+    rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
+    obtain ⟨h11, hN11⟩ := trackerRun_fieldAdd "_sum01" "_t2" "_direct" (by decide) h10 (by rw [hN10]; rfl) (by rfl) (by rw [hN10]; rfl) (by rfl)
+    rw [hN10] at hN11; dsimp only [List.eraseIdx] at h11 hN11
+    obtain ⟨h12, hN12⟩ := trackerRun_copyToTop (name := "a3") (newName := "_a3") h11 (by rw [hN11]; rfl); rw [hN11] at hN12
+    obtain ⟨h13, hN13⟩ := trackerRun_copyToTop (name := "b3") (newName := "_b3") h12 (by rw [hN12]; rfl); rw [hN12] at hN13
+    obtain ⟨h14, hN14⟩ := trackerRun_fieldMul "_a3" "_b3" "_t3" (by decide) h13 (by rw [hN13]; rfl) (by rfl) (by rw [hN13]; rfl) (by rfl)
+    rw [hN13] at hN14; dsimp only [List.eraseIdx] at h14 hN14
+    obtain ⟨h15, hN15⟩ := trackerRun_fieldMulConst "_t3" BabyBear.fieldW "_wcross" h14 (by rw [hN14]; rfl) (by rfl)
+    rw [hN14] at hN15; dsimp only [List.eraseIdx] at h15 hN15
+    obtain ⟨h16, hN16⟩ := trackerRun_fieldAdd "_direct" "_wcross" "_r" (by decide) h15 (by rw [hN15]; rfl) (by rfl) (by rw [hN15]; rfl) (by rfl)
+    rw [hN15] at hN16; dsimp only [List.eraseIdx] at h16 hN16
+    have hFinal := trackerRun_ext4MulEpilogue h16 hN16
+    rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
+    exact hFinal.2
+  · rw [if_neg hC]
+    apply runOps_err_of_append _ (runOps_ext4MulCanon_err s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk hC)
+    exact ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_ext4MulEpilogue _
 
 theorem runOps_emitBBExt4Mul3 (s0 : StackState) (a0 a1 a2 a3 b0 b1 b2 b3 : Int) (rest : List Value)
     (hStk : s0.stack =
       [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
        .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
     runOps emitBBExt4Mul3 s0 =
-      .ok { s0 with stack := .vBigint (bbExt4Mul3 a0 a1 a2 a3 b0 b1 b2 b3) :: rest } := by
+      if 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+         0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+         0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+         0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime then
+        .ok { s0 with stack := .vBigint (bbExt4Mul3 a0 a1 a2 a3 b0 b1 b2 b3) :: rest }
+      else
+        .error .assertFailed := by
   unfold emitBBExt4Mul3 bbExt4Mul3
-  have h0 : TrackerRun (Tracker.init [some "a0", some "a1", some "a2", some "a3",
-      some "b0", some "b1", some "b2", some "b3"]) s0
-      [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
-       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest :=
-    trackerRun_init _ s0 _ rest rfl hStk
-  have hN0 : (Tracker.init [some "a0", some "a1", some "a2", some "a3",
-      some "b0", some "b1", some "b2", some "b3"]).nm.toList.reverse =
-      [some "b3", some "b2", some "b1", some "b0",
-       some "a3", some "a2", some "a1", some "a0"] := rfl
-  obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_a0") h0 (by rw [hN0]; rfl); rw [hN0] at hN1
-  obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "b3") (newName := "_b3") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
-  obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_a0" "_b3" "_t0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
-  rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
-  obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a1") (newName := "_a1") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
-  obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "b2") (newName := "_b2") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
-  obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_a1" "_b2" "_t1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
-  rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
-  obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_t0" "_t1" "_sum01" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
-  rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
-  obtain ⟨h8, hN8⟩ := trackerRun_copyToTop (name := "a2") (newName := "_a2") h7 (by rw [hN7]; rfl); rw [hN7] at hN8
-  obtain ⟨h9, hN9⟩ := trackerRun_copyToTop (name := "b1") (newName := "_b1") h8 (by rw [hN8]; rfl); rw [hN8] at hN9
-  obtain ⟨h10, hN10⟩ := trackerRun_fieldMul "_a2" "_b1" "_t2" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
-  rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
-  obtain ⟨h11, hN11⟩ := trackerRun_fieldAdd "_sum01" "_t2" "_sum012" (by decide) h10 (by rw [hN10]; rfl) (by rfl) (by rw [hN10]; rfl) (by rfl)
-  rw [hN10] at hN11; dsimp only [List.eraseIdx] at h11 hN11
-  obtain ⟨h12, hN12⟩ := trackerRun_copyToTop (name := "a3") (newName := "_a3") h11 (by rw [hN11]; rfl); rw [hN11] at hN12
-  obtain ⟨h13, hN13⟩ := trackerRun_copyToTop (name := "b0") (newName := "_b0") h12 (by rw [hN12]; rfl); rw [hN12] at hN13
-  obtain ⟨h14, hN14⟩ := trackerRun_fieldMul "_a3" "_b0" "_t3" (by decide) h13 (by rw [hN13]; rfl) (by rfl) (by rw [hN13]; rfl) (by rfl)
-  rw [hN13] at hN14; dsimp only [List.eraseIdx] at h14 hN14
-  obtain ⟨h15, hN15⟩ := trackerRun_fieldAdd "_sum012" "_t3" "_r" (by decide) h14 (by rw [hN14]; rfl) (by rfl) (by rw [hN14]; rfl) (by rfl)
-  rw [hN14] at hN15; dsimp only [List.eraseIdx] at h15 hN15
-  exact (trackerRun_ext4MulEpilogue h15 hN15).2
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+                0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+                0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime
+  · rw [if_pos hC]
+    obtain ⟨h0, hN0⟩ := trackerRun_ext4MulCanon_ok s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk hC
+    obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_a0") h0 (by rw [hN0]; rfl); rw [hN0] at hN1
+    obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "b3") (newName := "_b3") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
+    obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_a0" "_b3" "_t0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
+    rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
+    obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a1") (newName := "_a1") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
+    obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "b2") (newName := "_b2") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
+    obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_a1" "_b2" "_t1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
+    rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
+    obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_t0" "_t1" "_sum01" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
+    rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
+    obtain ⟨h8, hN8⟩ := trackerRun_copyToTop (name := "a2") (newName := "_a2") h7 (by rw [hN7]; rfl); rw [hN7] at hN8
+    obtain ⟨h9, hN9⟩ := trackerRun_copyToTop (name := "b1") (newName := "_b1") h8 (by rw [hN8]; rfl); rw [hN8] at hN9
+    obtain ⟨h10, hN10⟩ := trackerRun_fieldMul "_a2" "_b1" "_t2" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
+    rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
+    obtain ⟨h11, hN11⟩ := trackerRun_fieldAdd "_sum01" "_t2" "_sum012" (by decide) h10 (by rw [hN10]; rfl) (by rfl) (by rw [hN10]; rfl) (by rfl)
+    rw [hN10] at hN11; dsimp only [List.eraseIdx] at h11 hN11
+    obtain ⟨h12, hN12⟩ := trackerRun_copyToTop (name := "a3") (newName := "_a3") h11 (by rw [hN11]; rfl); rw [hN11] at hN12
+    obtain ⟨h13, hN13⟩ := trackerRun_copyToTop (name := "b0") (newName := "_b0") h12 (by rw [hN12]; rfl); rw [hN12] at hN13
+    obtain ⟨h14, hN14⟩ := trackerRun_fieldMul "_a3" "_b0" "_t3" (by decide) h13 (by rw [hN13]; rfl) (by rfl) (by rw [hN13]; rfl) (by rfl)
+    rw [hN13] at hN14; dsimp only [List.eraseIdx] at h14 hN14
+    obtain ⟨h15, hN15⟩ := trackerRun_fieldAdd "_sum012" "_t3" "_r" (by decide) h14 (by rw [hN14]; rfl) (by rfl) (by rw [hN14]; rfl) (by rfl)
+    rw [hN14] at hN15; dsimp only [List.eraseIdx] at h15 hN15
+    exact (trackerRun_ext4MulEpilogue h15 hN15).2
+  · rw [if_neg hC]
+    apply runOps_err_of_append _ (runOps_ext4MulCanon_err s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk hC)
+    exact ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_ext4MulEpilogue _
 
 theorem runOps_emitBBExt4Inv0 (s0 : StackState) (a0 a1 a2 a3 : Int) (rest : List Value)
     (hStk : s0.stack = [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
     runOps emitBBExt4Inv0 s0 =
-      .ok { s0 with stack := .vBigint (bbExt4Inv0 a0 a1 a2 a3) :: rest } := by
+      if 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+         0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime then
+        .ok { s0 with stack := .vBigint (bbExt4Inv0 a0 a1 a2 a3) :: rest }
+      else
+        .error .assertFailed := by
   unfold emitBBExt4Inv0 bbExt4Inv0
-  obtain ⟨norm1, hP, hNP⟩ := trackerRun_ext4InvPrologue s0 a0 a1 a2 a3 rest hStk
-  obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_ea0") hP (by rw [hNP]; rfl); rw [hNP] at hN1
-  obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "_inv_n0") (newName := "_ein0") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
-  obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_ea0" "_ein0" "_ep0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
-  rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
-  obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a2") (newName := "_ea2") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
-  obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "_inv_n1") (newName := "_ein1") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
-  obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_ea2" "_ein1" "_ep1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
-  rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
-  obtain ⟨h7, hN7⟩ := trackerRun_fieldMulConst "_ep1" BabyBear.fieldW "_wep1" h6 (by rw [hN6]; rfl) (by rfl)
-  rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
-  obtain ⟨h8, hN8⟩ := trackerRun_fieldAdd "_ep0" "_wep1" "_r" (by decide) h7 (by rw [hN7]; rfl) (by rfl) (by rw [hN7]; rfl) (by rfl)
-  rw [hN7] at hN8; dsimp only [List.eraseIdx] at h8 hN8
-  have hFinal := trackerRun_ext4InvEpilogue h8 hN8
-  rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
-  exact hFinal.2
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime
+  · rw [if_pos hC]
+    obtain ⟨hCv, hNCv⟩ := trackerRun_ext4InvCanon_ok s0 a0 a1 a2 a3 rest hStk hC
+    obtain ⟨norm1, hP, hNP⟩ := trackerRun_ext4InvPrologue s0 a0 a1 a2 a3 rest hCv hNCv
+    obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_ea0") hP (by rw [hNP]; rfl); rw [hNP] at hN1
+    obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "_inv_n0") (newName := "_ein0") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
+    obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_ea0" "_ein0" "_ep0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
+    rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
+    obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a2") (newName := "_ea2") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
+    obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "_inv_n1") (newName := "_ein1") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
+    obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_ea2" "_ein1" "_ep1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
+    rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
+    obtain ⟨h7, hN7⟩ := trackerRun_fieldMulConst "_ep1" BabyBear.fieldW "_wep1" h6 (by rw [hN6]; rfl) (by rfl)
+    rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
+    obtain ⟨h8, hN8⟩ := trackerRun_fieldAdd "_ep0" "_wep1" "_r" (by decide) h7 (by rw [hN7]; rfl) (by rfl) (by rw [hN7]; rfl) (by rfl)
+    rw [hN7] at hN8; dsimp only [List.eraseIdx] at h8 hN8
+    have hFinal := trackerRun_ext4InvEpilogue h8 hN8
+    rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
+    exact hFinal.2
+  · rw [if_neg hC]
+    apply runOps_err_of_append _ (runOps_ext4InvCanon_err s0 a0 a1 a2 a3 rest hStk hC)
+    exact ops_append_trans (ops_append_ext4InvPrologue _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_ext4InvEpilogue _
 
 theorem runOps_emitBBExt4Inv1 (s0 : StackState) (a0 a1 a2 a3 : Int) (rest : List Value)
     (hStk : s0.stack = [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
     runOps emitBBExt4Inv1 s0 =
-      .ok { s0 with stack := .vBigint (bbExt4Inv1 a0 a1 a2 a3) :: rest } := by
+      if 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+         0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime then
+        .ok { s0 with stack := .vBigint (bbExt4Inv1 a0 a1 a2 a3) :: rest }
+      else
+        .error .assertFailed := by
   unfold emitBBExt4Inv1 bbExt4Inv1
-  obtain ⟨norm1, hP, hNP⟩ := trackerRun_ext4InvPrologue s0 a0 a1 a2 a3 rest hStk
-  obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a1") (newName := "_oa1") hP (by rw [hNP]; rfl); rw [hNP] at hN1
-  obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "_inv_n0") (newName := "_oin0") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
-  obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_oa1" "_oin0" "_op0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
-  rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
-  obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a3") (newName := "_oa3") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
-  obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "_inv_n1") (newName := "_oin1") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
-  obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_oa3" "_oin1" "_op1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
-  rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
-  obtain ⟨h7, hN7⟩ := trackerRun_fieldMulConst "_op1" BabyBear.fieldW "_wop1" h6 (by rw [hN6]; rfl) (by rfl)
-  rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
-  obtain ⟨h8, hN8⟩ := trackerRun_fieldAdd "_op0" "_wop1" "_odd0" (by decide) h7 (by rw [hN7]; rfl) (by rfl) (by rw [hN7]; rfl) (by rfl)
-  rw [hN7] at hN8; dsimp only [List.eraseIdx] at h8 hN8
-  obtain ⟨h9, hN9⟩ := trackerRun_pushInt_nm "_zero1" 0 h8
-  rw [hN8] at hN9
-  obtain ⟨h10, hN10⟩ := trackerRun_fieldSub "_zero1" "_odd0" "_r" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
-  rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
-  have hFinal := trackerRun_ext4InvEpilogue h10 hN10
-  rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
-  exact hFinal.2
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime
+  · rw [if_pos hC]
+    obtain ⟨hCv, hNCv⟩ := trackerRun_ext4InvCanon_ok s0 a0 a1 a2 a3 rest hStk hC
+    obtain ⟨norm1, hP, hNP⟩ := trackerRun_ext4InvPrologue s0 a0 a1 a2 a3 rest hCv hNCv
+    obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a1") (newName := "_oa1") hP (by rw [hNP]; rfl); rw [hNP] at hN1
+    obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "_inv_n0") (newName := "_oin0") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
+    obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_oa1" "_oin0" "_op0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
+    rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
+    obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a3") (newName := "_oa3") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
+    obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "_inv_n1") (newName := "_oin1") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
+    obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_oa3" "_oin1" "_op1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
+    rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
+    obtain ⟨h7, hN7⟩ := trackerRun_fieldMulConst "_op1" BabyBear.fieldW "_wop1" h6 (by rw [hN6]; rfl) (by rfl)
+    rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
+    obtain ⟨h8, hN8⟩ := trackerRun_fieldAdd "_op0" "_wop1" "_odd0" (by decide) h7 (by rw [hN7]; rfl) (by rfl) (by rw [hN7]; rfl) (by rfl)
+    rw [hN7] at hN8; dsimp only [List.eraseIdx] at h8 hN8
+    obtain ⟨h9, hN9⟩ := trackerRun_pushInt_nm "_zero1" 0 h8
+    rw [hN8] at hN9
+    obtain ⟨h10, hN10⟩ := trackerRun_fieldSub "_zero1" "_odd0" "_r" (by decide) h9 (by rw [hN9]; rfl) (by rfl) (by rw [hN9]; rfl) (by rfl)
+    rw [hN9] at hN10; dsimp only [List.eraseIdx] at h10 hN10
+    have hFinal := trackerRun_ext4InvEpilogue h10 hN10
+    rw [fieldW_eq, bbFieldMul_comm _ bbFieldW] at hFinal
+    exact hFinal.2
+  · rw [if_neg hC]
+    apply runOps_err_of_append _ (runOps_ext4InvCanon_err s0 a0 a1 a2 a3 rest hStk hC)
+    exact ops_append_trans (ops_append_ext4InvPrologue _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldMulConst _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_pushInt _ _ _) <|
+      ops_append_trans (ops_append_fieldSub _ _ _ _) <|
+      ops_append_ext4InvEpilogue _
 
 theorem runOps_emitBBExt4Inv2 (s0 : StackState) (a0 a1 a2 a3 : Int) (rest : List Value)
     (hStk : s0.stack = [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
     runOps emitBBExt4Inv2 s0 =
-      .ok { s0 with stack := .vBigint (bbExt4Inv2 a0 a1 a2 a3) :: rest } := by
+      if 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+         0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime then
+        .ok { s0 with stack := .vBigint (bbExt4Inv2 a0 a1 a2 a3) :: rest }
+      else
+        .error .assertFailed := by
   unfold emitBBExt4Inv2 bbExt4Inv2
-  obtain ⟨norm1, hP, hNP⟩ := trackerRun_ext4InvPrologue s0 a0 a1 a2 a3 rest hStk
-  obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_ea0") hP (by rw [hNP]; rfl); rw [hNP] at hN1
-  obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "_inv_n1") (newName := "_ein1") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
-  obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_ea0" "_ein1" "_ep0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
-  rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
-  obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a2") (newName := "_ea2") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
-  obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "_inv_n0") (newName := "_ein0") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
-  obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_ea2" "_ein0" "_ep1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
-  rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
-  obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_ep0" "_ep1" "_r" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
-  rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
-  exact (trackerRun_ext4InvEpilogue h7 hN7).2
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime
+  · rw [if_pos hC]
+    obtain ⟨hCv, hNCv⟩ := trackerRun_ext4InvCanon_ok s0 a0 a1 a2 a3 rest hStk hC
+    obtain ⟨norm1, hP, hNP⟩ := trackerRun_ext4InvPrologue s0 a0 a1 a2 a3 rest hCv hNCv
+    obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a0") (newName := "_ea0") hP (by rw [hNP]; rfl); rw [hNP] at hN1
+    obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "_inv_n1") (newName := "_ein1") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
+    obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_ea0" "_ein1" "_ep0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
+    rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
+    obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a2") (newName := "_ea2") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
+    obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "_inv_n0") (newName := "_ein0") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
+    obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_ea2" "_ein0" "_ep1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
+    rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
+    obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_ep0" "_ep1" "_r" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
+    rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
+    exact (trackerRun_ext4InvEpilogue h7 hN7).2
+  · rw [if_neg hC]
+    apply runOps_err_of_append _ (runOps_ext4InvCanon_err s0 a0 a1 a2 a3 rest hStk hC)
+    exact ops_append_trans (ops_append_ext4InvPrologue _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_ext4InvEpilogue _
 
 theorem runOps_emitBBExt4Inv3 (s0 : StackState) (a0 a1 a2 a3 : Int) (rest : List Value)
     (hStk : s0.stack = [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
     runOps emitBBExt4Inv3 s0 =
-      .ok { s0 with stack := .vBigint (bbExt4Inv3 a0 a1 a2 a3) :: rest } := by
+      if 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+         0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime then
+        .ok { s0 with stack := .vBigint (bbExt4Inv3 a0 a1 a2 a3) :: rest }
+      else
+        .error .assertFailed := by
   unfold emitBBExt4Inv3 bbExt4Inv3
-  obtain ⟨norm1, hP, hNP⟩ := trackerRun_ext4InvPrologue s0 a0 a1 a2 a3 rest hStk
-  obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a1") (newName := "_oa1") hP (by rw [hNP]; rfl); rw [hNP] at hN1
-  obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "_inv_n1") (newName := "_oin1") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
-  obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_oa1" "_oin1" "_op0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
-  rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
-  obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a3") (newName := "_oa3") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
-  obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "_inv_n0") (newName := "_oin0") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
-  obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_oa3" "_oin0" "_op1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
-  rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
-  obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_op0" "_op1" "_odd1" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
-  rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
-  obtain ⟨h8, hN8⟩ := trackerRun_pushInt_nm "_zero3" 0 h7
-  rw [hN7] at hN8
-  obtain ⟨h9, hN9⟩ := trackerRun_fieldSub "_zero3" "_odd1" "_r" (by decide) h8 (by rw [hN8]; rfl) (by rfl) (by rw [hN8]; rfl) (by rfl)
-  rw [hN8] at hN9; dsimp only [List.eraseIdx] at h9 hN9
-  exact (trackerRun_ext4InvEpilogue h9 hN9).2
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime
+  · rw [if_pos hC]
+    obtain ⟨hCv, hNCv⟩ := trackerRun_ext4InvCanon_ok s0 a0 a1 a2 a3 rest hStk hC
+    obtain ⟨norm1, hP, hNP⟩ := trackerRun_ext4InvPrologue s0 a0 a1 a2 a3 rest hCv hNCv
+    obtain ⟨h1, hN1⟩ := trackerRun_copyToTop (name := "a1") (newName := "_oa1") hP (by rw [hNP]; rfl); rw [hNP] at hN1
+    obtain ⟨h2, hN2⟩ := trackerRun_copyToTop (name := "_inv_n1") (newName := "_oin1") h1 (by rw [hN1]; rfl); rw [hN1] at hN2
+    obtain ⟨h3, hN3⟩ := trackerRun_fieldMul "_oa1" "_oin1" "_op0" (by decide) h2 (by rw [hN2]; rfl) (by rfl) (by rw [hN2]; rfl) (by rfl)
+    rw [hN2] at hN3; dsimp only [List.eraseIdx] at h3 hN3
+    obtain ⟨h4, hN4⟩ := trackerRun_copyToTop (name := "a3") (newName := "_oa3") h3 (by rw [hN3]; rfl); rw [hN3] at hN4
+    obtain ⟨h5, hN5⟩ := trackerRun_copyToTop (name := "_inv_n0") (newName := "_oin0") h4 (by rw [hN4]; rfl); rw [hN4] at hN5
+    obtain ⟨h6, hN6⟩ := trackerRun_fieldMul "_oa3" "_oin0" "_op1" (by decide) h5 (by rw [hN5]; rfl) (by rfl) (by rw [hN5]; rfl) (by rfl)
+    rw [hN5] at hN6; dsimp only [List.eraseIdx] at h6 hN6
+    obtain ⟨h7, hN7⟩ := trackerRun_fieldAdd "_op0" "_op1" "_odd1" (by decide) h6 (by rw [hN6]; rfl) (by rfl) (by rw [hN6]; rfl) (by rfl)
+    rw [hN6] at hN7; dsimp only [List.eraseIdx] at h7 hN7
+    obtain ⟨h8, hN8⟩ := trackerRun_pushInt_nm "_zero3" 0 h7
+    rw [hN7] at hN8
+    obtain ⟨h9, hN9⟩ := trackerRun_fieldSub "_zero3" "_odd1" "_r" (by decide) h8 (by rw [hN8]; rfl) (by rfl) (by rw [hN8]; rfl) (by rfl)
+    rw [hN8] at hN9; dsimp only [List.eraseIdx] at h9 hN9
+    exact (trackerRun_ext4InvEpilogue h9 hN9).2
+  · rw [if_neg hC]
+    apply runOps_err_of_append _ (runOps_ext4InvCanon_err s0 a0 a1 a2 a3 rest hStk hC)
+    exact ops_append_trans (ops_append_ext4InvPrologue _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_copyToTop _ _ _) <|
+      ops_append_trans (ops_append_fieldMul _ _ _ _) <|
+      ops_append_trans (ops_append_fieldAdd _ _ _ _) <|
+      ops_append_trans (ops_append_pushInt _ _ _) <|
+      ops_append_trans (ops_append_fieldSub _ _ _ _) <|
+      ops_append_ext4InvEpilogue _
 
 /-! ## 8. `noFlatIfTokens` for All 12 BabyBear Builtins -/
 
@@ -1586,6 +2021,7 @@ theorem noFlatIfTokens_emitBBExt4Mul0 : noFlatIfTokens emitBBExt4Mul0 = true := 
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
     noFlatIfTokens_fieldMul _ _ _ <|
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
+    noFlatIfTokens_emitCanonVerify _ _ _ <|
     noFlatIfTokens_init _
 
 theorem noFlatIfTokens_emitBBExt4Mul1 : noFlatIfTokens emitBBExt4Mul1 = true := by
@@ -1603,6 +2039,7 @@ theorem noFlatIfTokens_emitBBExt4Mul1 : noFlatIfTokens emitBBExt4Mul1 = true := 
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
     noFlatIfTokens_fieldMul _ _ _ <|
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
+    noFlatIfTokens_emitCanonVerify _ _ _ <|
     noFlatIfTokens_init _
 
 theorem noFlatIfTokens_emitBBExt4Mul2 : noFlatIfTokens emitBBExt4Mul2 = true := by
@@ -1620,6 +2057,7 @@ theorem noFlatIfTokens_emitBBExt4Mul2 : noFlatIfTokens emitBBExt4Mul2 = true := 
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
     noFlatIfTokens_fieldMul _ _ _ <|
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
+    noFlatIfTokens_emitCanonVerify _ _ _ <|
     noFlatIfTokens_init _
 
 theorem noFlatIfTokens_emitBBExt4Mul3 : noFlatIfTokens emitBBExt4Mul3 = true := by
@@ -1636,6 +2074,7 @@ theorem noFlatIfTokens_emitBBExt4Mul3 : noFlatIfTokens emitBBExt4Mul3 = true := 
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
     noFlatIfTokens_fieldMul _ _ _ <|
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
+    noFlatIfTokens_emitCanonVerify _ _ _ <|
     noFlatIfTokens_init _
 
 theorem noFlatIfTokens_emitBBExt4Inv0 : noFlatIfTokens emitBBExt4Inv0 = true := by
@@ -1647,7 +2086,7 @@ theorem noFlatIfTokens_emitBBExt4Inv0 : noFlatIfTokens emitBBExt4Inv0 = true := 
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
     noFlatIfTokens_fieldMul _ _ _ <|
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
-    noFlatIfTokens_ext4InvPrologue <| noFlatIfTokens_init _
+    noFlatIfTokens_ext4InvPrologue <| noFlatIfTokens_emitCanonVerify _ _ _ <| noFlatIfTokens_init _
 
 theorem noFlatIfTokens_emitBBExt4Inv1 : noFlatIfTokens emitBBExt4Inv1 = true := by
   unfold emitBBExt4Inv1
@@ -1660,7 +2099,7 @@ theorem noFlatIfTokens_emitBBExt4Inv1 : noFlatIfTokens emitBBExt4Inv1 = true := 
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
     noFlatIfTokens_fieldMul _ _ _ <|
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
-    noFlatIfTokens_ext4InvPrologue <| noFlatIfTokens_init _
+    noFlatIfTokens_ext4InvPrologue <| noFlatIfTokens_emitCanonVerify _ _ _ <| noFlatIfTokens_init _
 
 theorem noFlatIfTokens_emitBBExt4Inv2 : noFlatIfTokens emitBBExt4Inv2 = true := by
   unfold emitBBExt4Inv2
@@ -1670,7 +2109,7 @@ theorem noFlatIfTokens_emitBBExt4Inv2 : noFlatIfTokens emitBBExt4Inv2 = true := 
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
     noFlatIfTokens_fieldMul _ _ _ <|
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
-    noFlatIfTokens_ext4InvPrologue <| noFlatIfTokens_init _
+    noFlatIfTokens_ext4InvPrologue <| noFlatIfTokens_emitCanonVerify _ _ _ <| noFlatIfTokens_init _
 
 theorem noFlatIfTokens_emitBBExt4Inv3 : noFlatIfTokens emitBBExt4Inv3 = true := by
   unfold emitBBExt4Inv3
@@ -1682,7 +2121,7 @@ theorem noFlatIfTokens_emitBBExt4Inv3 : noFlatIfTokens emitBBExt4Inv3 = true := 
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
     noFlatIfTokens_fieldMul _ _ _ <|
     noFlatIfTokens_copyToTop _ _ <| noFlatIfTokens_copyToTop _ _ <|
-    noFlatIfTokens_ext4InvPrologue <| noFlatIfTokens_init _
+    noFlatIfTokens_ext4InvPrologue <| noFlatIfTokens_emitCanonVerify _ _ _ <| noFlatIfTokens_init _
 
 /-! ## 9. Unified BabyBear Builtin Dispatch Helper (for `MethodExt` & `StatefulCrypto`) -/
 
@@ -1831,6 +2270,74 @@ theorem isStatefulBuiltinOverride_false_of_babyBear {func : String} {k : Nat}
           rcases hc with ((rfl | rfl) | rfl) | rfl <;> decide +kernel
         · cases h
 
+private theorem runOps_babyBearBody_sim_ext4Mul {func : String} {a0 a1 a2 a3 b0 b1 b2 b3 : Int}
+    {rest : List Value} {s0 : StackState}
+    (hc : func = "bbExt4Mul0" ∨ func = "bbExt4Mul1" ∨ func = "bbExt4Mul2" ∨ func = "bbExt4Mul3")
+    (hStk' : s0.stack =
+      [.vBigint b3, .vBigint b2, .vBigint b1, .vBigint b0,
+       .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
+    (∃ vRes, ANF.Eval.callBuiltin? func
+               [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
+                .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] = .ok (some vRes) ∧
+             runOps (babyBearBody func) s0 = .ok { s0 with stack := vRes :: rest } ∧
+             valMatchesType vRes .tInt) ∨
+    (∃ e1 e2, ANF.Eval.callBuiltin? func
+                [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
+                 .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] = .error e1 ∧
+              runOps (babyBearBody func) s0 = .error e2) := by
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime ∧
+                0 ≤ b0 ∧ b0 < bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < bbFieldPrime ∧
+                0 ≤ b2 ∧ b2 < bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < bbFieldPrime
+  · rcases hc with rfl | rfl | rfl | rfl
+    · left; refine ⟨.vBigint (bbExt4Mul0 a0 a1 a2 a3 b0 b1 b2 b3), by simp only [ANF.Eval.callBuiltin?, Pure.pure, Except.pure]; rw [if_pos hC], ?_, trivial⟩
+      have hR := runOps_emitBBExt4Mul0 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk'; rw [if_pos hC] at hR; exact hR
+    · left; refine ⟨.vBigint (bbExt4Mul1 a0 a1 a2 a3 b0 b1 b2 b3), by simp only [ANF.Eval.callBuiltin?, Pure.pure, Except.pure]; rw [if_pos hC], ?_, trivial⟩
+      have hR := runOps_emitBBExt4Mul1 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk'; rw [if_pos hC] at hR; exact hR
+    · left; refine ⟨.vBigint (bbExt4Mul2 a0 a1 a2 a3 b0 b1 b2 b3), by simp only [ANF.Eval.callBuiltin?, Pure.pure, Except.pure]; rw [if_pos hC], ?_, trivial⟩
+      have hR := runOps_emitBBExt4Mul2 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk'; rw [if_pos hC] at hR; exact hR
+    · left; refine ⟨.vBigint (bbExt4Mul3 a0 a1 a2 a3 b0 b1 b2 b3), by simp only [ANF.Eval.callBuiltin?, Pure.pure, Except.pure]; rw [if_pos hC], ?_, trivial⟩
+      have hR := runOps_emitBBExt4Mul3 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk'; rw [if_pos hC] at hR; exact hR
+  · rcases hc with rfl | rfl | rfl | rfl
+    · right; refine ⟨.assertFailed, .assertFailed, by simp only [ANF.Eval.callBuiltin?]; rw [if_neg hC], ?_⟩
+      have hR := runOps_emitBBExt4Mul0 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk'; rw [if_neg hC] at hR; exact hR
+    · right; refine ⟨.assertFailed, .assertFailed, by simp only [ANF.Eval.callBuiltin?]; rw [if_neg hC], ?_⟩
+      have hR := runOps_emitBBExt4Mul1 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk'; rw [if_neg hC] at hR; exact hR
+    · right; refine ⟨.assertFailed, .assertFailed, by simp only [ANF.Eval.callBuiltin?]; rw [if_neg hC], ?_⟩
+      have hR := runOps_emitBBExt4Mul2 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk'; rw [if_neg hC] at hR; exact hR
+    · right; refine ⟨.assertFailed, .assertFailed, by simp only [ANF.Eval.callBuiltin?]; rw [if_neg hC], ?_⟩
+      have hR := runOps_emitBBExt4Mul3 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk'; rw [if_neg hC] at hR; exact hR
+
+private theorem runOps_babyBearBody_sim_ext4Inv {func : String} {a0 a1 a2 a3 : Int}
+    {rest : List Value} {s0 : StackState}
+    (hc : func = "bbExt4Inv0" ∨ func = "bbExt4Inv1" ∨ func = "bbExt4Inv2" ∨ func = "bbExt4Inv3")
+    (hStk' : s0.stack = [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest) :
+    (∃ vRes, ANF.Eval.callBuiltin? func [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] = .ok (some vRes) ∧
+             runOps (babyBearBody func) s0 = .ok { s0 with stack := vRes :: rest } ∧
+             valMatchesType vRes .tInt) ∨
+    (∃ e1 e2, ANF.Eval.callBuiltin? func [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] = .error e1 ∧
+              runOps (babyBearBody func) s0 = .error e2) := by
+  by_cases hC : 0 ≤ a0 ∧ a0 < bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < bbFieldPrime ∧
+                0 ≤ a2 ∧ a2 < bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < bbFieldPrime
+  · rcases hc with rfl | rfl | rfl | rfl
+    · left; refine ⟨.vBigint (bbExt4Inv0 a0 a1 a2 a3), by simp only [ANF.Eval.callBuiltin?, Pure.pure, Except.pure]; rw [if_pos hC], ?_, trivial⟩
+      have hR := runOps_emitBBExt4Inv0 s0 a0 a1 a2 a3 rest hStk'; rw [if_pos hC] at hR; exact hR
+    · left; refine ⟨.vBigint (bbExt4Inv1 a0 a1 a2 a3), by simp only [ANF.Eval.callBuiltin?, Pure.pure, Except.pure]; rw [if_pos hC], ?_, trivial⟩
+      have hR := runOps_emitBBExt4Inv1 s0 a0 a1 a2 a3 rest hStk'; rw [if_pos hC] at hR; exact hR
+    · left; refine ⟨.vBigint (bbExt4Inv2 a0 a1 a2 a3), by simp only [ANF.Eval.callBuiltin?, Pure.pure, Except.pure]; rw [if_pos hC], ?_, trivial⟩
+      have hR := runOps_emitBBExt4Inv2 s0 a0 a1 a2 a3 rest hStk'; rw [if_pos hC] at hR; exact hR
+    · left; refine ⟨.vBigint (bbExt4Inv3 a0 a1 a2 a3), by simp only [ANF.Eval.callBuiltin?, Pure.pure, Except.pure]; rw [if_pos hC], ?_, trivial⟩
+      have hR := runOps_emitBBExt4Inv3 s0 a0 a1 a2 a3 rest hStk'; rw [if_pos hC] at hR; exact hR
+  · rcases hc with rfl | rfl | rfl | rfl
+    · right; refine ⟨.assertFailed, .assertFailed, by simp only [ANF.Eval.callBuiltin?]; rw [if_neg hC], ?_⟩
+      have hR := runOps_emitBBExt4Inv0 s0 a0 a1 a2 a3 rest hStk'; rw [if_neg hC] at hR; exact hR
+    · right; refine ⟨.assertFailed, .assertFailed, by simp only [ANF.Eval.callBuiltin?]; rw [if_neg hC], ?_⟩
+      have hR := runOps_emitBBExt4Inv1 s0 a0 a1 a2 a3 rest hStk'; rw [if_neg hC] at hR; exact hR
+    · right; refine ⟨.assertFailed, .assertFailed, by simp only [ANF.Eval.callBuiltin?]; rw [if_neg hC], ?_⟩
+      have hR := runOps_emitBBExt4Inv2 s0 a0 a1 a2 a3 rest hStk'; rw [if_neg hC] at hR; exact hR
+    · right; refine ⟨.assertFailed, .assertFailed, by simp only [ANF.Eval.callBuiltin?]; rw [if_neg hC], ?_⟩
+      have hR := runOps_emitBBExt4Inv3 s0 a0 a1 a2 a3 rest hStk'; rw [if_neg hC] at hR; exact hR
+
 theorem runOps_babyBearBody_sim {func : String} {k : Nat} {argVals rest : List Value}
     {s0 : StackState}
     (hAr : babyBearArity func = some k)
@@ -1925,11 +2432,7 @@ theorem runOps_babyBearBody_sim {func : String} {k : Nat} {argVals rest : List V
              .vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest := by
           simpa using hStk
         simp only [Bool.or_eq_true, beq_iff_eq] at hc
-        rcases hc with ((rfl | rfl) | rfl) | rfl
-        · left; exact ⟨_, by simp [ANF.Eval.callBuiltin?, Pure.pure, Except.pure], runOps_emitBBExt4Mul0 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk', trivial⟩
-        · left; exact ⟨_, by simp [ANF.Eval.callBuiltin?, Pure.pure, Except.pure], runOps_emitBBExt4Mul1 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk', trivial⟩
-        · left; exact ⟨_, by simp [ANF.Eval.callBuiltin?, Pure.pure, Except.pure], runOps_emitBBExt4Mul2 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk', trivial⟩
-        · left; exact ⟨_, by simp [ANF.Eval.callBuiltin?, Pure.pure, Except.pure], runOps_emitBBExt4Mul3 s0 a0 a1 a2 a3 b0 b1 b2 b3 rest hStk', trivial⟩
+        exact runOps_babyBearBody_sim_ext4Mul (by rcases hc with ((h | h) | h) | h <;> simp [h]) hStk'
       · split at hAr
         · rename_i hc
           injection hAr with hk; subst hk
@@ -1941,11 +2444,7 @@ theorem runOps_babyBearBody_sim {func : String} {k : Nat} {argVals rest : List V
           have hStk' : s0.stack = [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] ++ rest := by
             simpa using hStk
           simp only [Bool.or_eq_true, beq_iff_eq] at hc
-          rcases hc with ((rfl | rfl) | rfl) | rfl
-          · left; exact ⟨_, by simp [ANF.Eval.callBuiltin?, Pure.pure, Except.pure], runOps_emitBBExt4Inv0 s0 a0 a1 a2 a3 rest hStk', trivial⟩
-          · left; exact ⟨_, by simp [ANF.Eval.callBuiltin?, Pure.pure, Except.pure], runOps_emitBBExt4Inv1 s0 a0 a1 a2 a3 rest hStk', trivial⟩
-          · left; exact ⟨_, by simp [ANF.Eval.callBuiltin?, Pure.pure, Except.pure], runOps_emitBBExt4Inv2 s0 a0 a1 a2 a3 rest hStk', trivial⟩
-          · left; exact ⟨_, by simp [ANF.Eval.callBuiltin?, Pure.pure, Except.pure], runOps_emitBBExt4Inv3 s0 a0 a1 a2 a3 rest hStk', trivial⟩
+          exact runOps_babyBearBody_sim_ext4Inv (by rcases hc with ((h | h) | h) | h <;> simp [h]) hStk'
         · cases hAr
 
 end BabyBearProof

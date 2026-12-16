@@ -1378,8 +1378,9 @@ jobs:
     # sometimes pre-existing) failures.
     runs-on: ubuntu-latest
     # A cold Lake build (cache miss, or a change to a root module such as
-    # Stack/Eval.lean) with the full Wave 4 crypto proof suite can exceed 30 min.
-    timeout-minutes: 45
+    # Stack/Eval.lean or Stack/Lower.lean) with the full Wave 4-5 proof suite
+    # can exceed 45 min on 4-vCPU runners.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Install elan
@@ -1395,14 +1396,18 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runar-verification/.lake/build
-          key: lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
+          # Use a workflow-distinct `lake-full-` prefix so partial Lean builds
+          # (e.g. `differential.yml`'s 70 MB `lake build differential` cache)
+          # cannot poison this primary key and prevent saving the full proof
+          # build.
+          key: lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
           restore-keys: |
-            lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
+            lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
       - name: Build (lean lib + test exes)
         working-directory: runar-verification
         run: |
           ./scripts/lean-verify.sh
-          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat
+          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat foldParity runarVerify controlFlowVerify frontendVerify vmOracle
       - name: Check TCB drift
         working-directory: runar-verification
         run: ./scripts/check-tcb-drift.sh
@@ -1486,6 +1491,24 @@ jobs:
           line=$(grep -E '^PIPELINE GOLDEN:' /tmp/pgolden.out | tail -n1)
           count=${line#PIPELINE GOLDEN: }
           echo "byte_exact=${count}" >> "$GITHUB_OUTPUT"
+      - name: Verify RFC 8391 WOTS+ KATs
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/wotsPlusKat
+      - name: Verify Fold-ON parity & certification
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/foldParity
+      - name: Verify translation validator self-test (Fold-OFF & Fold-ON)
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/runarVerify --self-test
+      - name: Verify complex control-flow & Bug B anti-regression suite
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/controlFlowVerify
+      - name: Verify Pass 4 AST -> ANF -> Script 3-way parity
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/frontendVerify
+      - name: Verify adversarial Stack/Eval VM oracle self-test
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/vmOracle --self-test
       - name: Emit verification step summary
         if: always()
         env:

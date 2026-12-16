@@ -436,7 +436,66 @@ def cEmitCoordCanonVerify (t : Tracker) (xName yName : String)
   let t := t.toTop "_cc_yok"
   t.rawBlock 2 none [.opcode "OP_BOOLAND", .opcode "OP_VERIFY"]
 
-def cAffineAdd (t : Tracker) (c : CurveParams) : Tracker :=
+/-- CL-BUG-096: branch-free infinity-operand select at the end of `cAffineAdd`.
+Consumes `px`, `py`, `qx`, `qy`, `_notinf`, and the field-computed `rx`, `ry`;
+leaves the selected `rx`, `ry` in their place.
+Mirrors TS `emitAffineInfinitySelect` (`ec-codegen.ts:749-849`). -/
+def cEmitAffineInfinitySelect (t : Tracker) : Tracker :=
+  -- pinf = (px == 0) AND (py == 0)
+  let t := t.copyToTop "px" "_px_z"
+  let t := t.pushInt "_zero_px" 0
+  let t := t.rawBlock 2 (some "_pxz") [.opcode "OP_NUMEQUAL"]
+  let t := t.copyToTop "py" "_py_z"
+  let t := t.pushInt "_zero_py" 0
+  let t := t.rawBlock 2 (some "_pyz") [.opcode "OP_NUMEQUAL"]
+  let t := t.rawBlock 2 (some "_pinf") [.opcode "OP_BOOLAND"]
+  -- qinf = (qx == 0) AND (qy == 0)
+  let t := t.copyToTop "qx" "_qx_z"
+  let t := t.pushInt "_zero_qx" 0
+  let t := t.rawBlock 2 (some "_qxz") [.opcode "OP_NUMEQUAL"]
+  let t := t.copyToTop "qy" "_qy_z"
+  let t := t.pushInt "_zero_qy" 0
+  let t := t.rawBlock 2 (some "_qyz") [.opcode "OP_NUMEQUAL"]
+  let t := t.rawBlock 2 (some "_qinf") [.opcode "OP_BOOLAND"]
+  -- usep = qinf AND NOT pinf
+  let t := t.copyToTop "_qinf" "_usep_q"
+  let t := t.copyToTop "_pinf" "_usep_p"
+  let t := t.rawBlock 2 (some "_usep") [.opcode "OP_NOT", .opcode "OP_BOOLAND"]
+  -- useq = pinf
+  let t := t.copyToTop "_pinf" "_useq"
+  -- user = notinf AND NOT(pinf OR qinf)
+  let t := t.toTop "_pinf"
+  let t := t.toTop "_qinf"
+  let t := t.rawBlock 2 (some "_anyinf") [.opcode "OP_BOOLOR"]
+  let t := t.toTop "_notinf"
+  let t := t.toTop "_anyinf"
+  let t := t.rawBlock 2 (some "_user") [.opcode "OP_NOT", .opcode "OP_BOOLAND"]
+  -- rx = px*usep + qx*useq + rx*user
+  let t := t.toTop "px"
+  let t := t.copyToTop "_usep" "_usep_x"
+  let t := t.rawBlock 2 (some "_selx_p") [.opcode "OP_MUL"]
+  let t := t.toTop "qx"
+  let t := t.copyToTop "_useq" "_useq_x"
+  let t := t.rawBlock 2 (some "_selx_q") [.opcode "OP_MUL"]
+  let t := t.toTop "rx"
+  let t := t.copyToTop "_user" "_user_x"
+  let t := t.rawBlock 2 (some "_selx_r") [.opcode "OP_MUL"]
+  let t := t.rawBlock 2 (some "_selx_qr") [.opcode "OP_ADD"]
+  let t := t.rawBlock 2 (some "rx") [.opcode "OP_ADD"]
+  -- ry = py*usep + qy*useq + ry*user
+  let t := t.toTop "py"
+  let t := t.toTop "_usep"
+  let t := t.rawBlock 2 (some "_sely_p") [.opcode "OP_MUL"]
+  let t := t.toTop "qy"
+  let t := t.toTop "_useq"
+  let t := t.rawBlock 2 (some "_sely_q") [.opcode "OP_MUL"]
+  let t := t.toTop "ry"
+  let t := t.toTop "_user"
+  let t := t.rawBlock 2 (some "_sely_r") [.opcode "OP_MUL"]
+  let t := t.rawBlock 2 (some "_sely_qr") [.opcode "OP_ADD"]
+  t.rawBlock 2 (some "ry") [.opcode "OP_ADD"]
+
+def cAffineAdd (t : Tracker) (c : CurveParams) (abortOnY0Tangent : Bool := false) : Tracker :=
   -- The chord slope `s = (qy - py) / (qx - px)` is UNDEFINED when P == Q: the
   -- denominator is zero and the correct slope is the TANGENT,
   -- `(3px² + a) / (2py)` — and `a = -3` on both NIST curves. Without the
@@ -457,7 +516,7 @@ def cAffineAdd (t : Tracker) (c : CurveParams) : Tracker :=
   -- is the point at infinity, represented here as the ALL-ZERO blob (what
   -- `pNNNMul(P, 0n)` returns), so mask the result with
   -- `notinf = NOT(xeq - cond)`. Mirrors TS `cAffineAdd`
-  -- (`p256-p384-codegen.ts:422-552`).
+  -- (`p256-p384-codegen.ts:460-601`).
   let t := t.copyToTop "px" "_px_eq"
   let t := t.copyToTop "qx" "_qx_eq"
   let t := t.rawBlock 2 (some "_xeq") [.opcode "OP_NUMEQUAL"]
@@ -472,6 +531,20 @@ def cAffineAdd (t : Tracker) (c : CurveParams) : Tracker :=
   let t := t.copyToTop "_cond" "_cond_c"
   let t := t.rawBlock 2 (some "_notinf")
               [.opcode "OP_SUB", .opcode "OP_NOT"]
+  -- N-252: abort on vertical tangent (cond AND px != 0 AND py == 0).
+  let t :=
+    if abortOnY0Tangent then
+      let t := t.copyToTop "px" "_px_g"
+      let t := t.copyToTop "py" "_py_g"
+      let t := t.copyToTop "_cond" "_cond_g"
+      t.rawBlock 3 none
+        [ .swap
+        , .opcode "OP_NOT"
+        , .opcode "OP_BOOLAND"
+        , .opcode "OP_BOOLAND"
+        , .opcode "OP_NOT"
+        , .opcode "OP_VERIFY" ]
+    else t
   -- chord numerator / denominator
   let t := t.copyToTop "qy" "_qy1"
   let t := t.copyToTop "py" "_py1"
@@ -517,20 +590,8 @@ def cAffineAdd (t : Tracker) (c : CurveParams) : Tracker :=
   let t := cFieldMul t "_s_keep" "_px_rx" "_s_px_rx" c
   let t := t.copyToTop "py" "_py2"
   let t := cFieldSub t "_s_px_rx" "_py2" "ry" c
-  -- Cleanup
-  let t := t.toTop "px" |>.drop
-  let t := t.toTop "py" |>.drop
-  let t := t.toTop "qx" |>.drop
-  let t := t.toTop "qy" |>.drop
-  -- P == -Q → force the all-zero point (see the header comment). A bare
-  -- OP_MUL with no reduction: rx, ry are already in [0, p) and notinf is
-  -- 0 or 1, so the product is canonical either way.
-  let t := t.toTop "rx"
-  let t := t.copyToTop "_notinf" "_notinf_x"
-  let t := t.rawBlock 2 (some "rx") [.opcode "OP_MUL"]
-  let t := t.toTop "ry"
-  let t := t.toTop "_notinf"
-  t.rawBlock 2 (some "ry") [.opcode "OP_MUL"]
+  -- CL-BUG-096: branch-free infinity-operand select (also subsumes `notinf` mask).
+  cEmitAffineInfinitySelect t
 
 /-! ## Jacobian doubling (a = -3 optimization). Mirrors TS
 `cJacobianDouble` (`p256-p384-codegen.ts:414-473`). -/
@@ -1173,20 +1234,61 @@ def cEmitVerifyECDSAOps (c : CurveParams) (g : GroupParams)
   let t := t.rawBlock 2 (some "_result") [.opcode "OP_BOOLAND"]
   t.ops.toList
 
-/-! ## P-256 public API (mirroring `p256-p384-codegen.ts:986-1106`). -/
+/-! ## P-256 public API (mirroring `p256-p384-codegen.ts:1545-1718`). -/
+
+/-- R-157 point gate for `p256Mul` / `p384Mul`: abort unless the point operand
+is the all-zero infinity blob or passes `emitOnCurve`.
+Mirrors TS `cEmitPointGate` (`p256-p384-codegen.ts:1561-1574`). -/
+def cEmitPointGate (emitOnCurve : List StackOp) (c : CurveParams) : List StackOp :=
+  [ .over
+  , .push (.bytes (ByteArray.mk (Array.replicate (c.coordBytes * 2) (0 : UInt8))))
+  , .opcode "OP_EQUAL"
+  , .pickStruct 2 ]
+  ++ emitOnCurve
+  ++ [ .opcode "OP_BOOLOR"
+     , .opcode "OP_VERIFY" ]
+
+/-- P-256 on-curve check: `y² == x³ - 3x + b mod p`. -/
+def emitP256OnCurve : List StackOp :=
+  let t : Tracker := Tracker.init [some "_pt"]
+  let t := cEmitLengthGate t "_pt" (p256Params.coordBytes * 2) "_len_ok"
+  let t := cDecomposePoint t "_pt" "_x" "_y" p256Params
+  let t := cEmitCanonicityGuard t "_x" "_y" p256Params
+  let t := cFieldSqr t "_y" "_y2" p256Params
+  let t := t.copyToTop "_x" "_x_copy"
+  let t := t.copyToTop "_x" "_x_copy2"
+  let t := cFieldSqr t "_x" "_x2" p256Params
+  let t := cFieldMul t "_x2" "_x_copy" "_x3" p256Params
+  let t := cFieldMulConst t "_x_copy2" 3 "_3x" p256Params
+  let t := cFieldSub t "_x3" "_3x" "_x3m3x" p256Params
+  let t := t.pushInt "_b" p256B
+  let t := cFieldAdd t "_x3m3x" "_b" "_rhs" p256Params
+  let t := t.toTop "_y2"
+  let t := t.toTop "_rhs"
+  let t := t.rawBlock 2 (some "_curve_eq") [.opcode "OP_EQUAL"]
+  -- on-curve = right width AND canonical AND curve-equation
+  let t := t.toTop "_canon"
+  let t := t.toTop "_curve_eq"
+  let t := t.rawBlock 2 (some "_eq_ok") [.opcode "OP_BOOLAND"]
+  let t := t.toTop "_len_ok"
+  let t := t.toTop "_eq_ok"
+  let t := t.rawBlock 2 (some "_result") [.opcode "OP_BOOLAND"]
+  t.ops.toList
 
 /-- P-256 point addition: stack `[Point, Point]` → `[Point]`. -/
 def emitP256Add : List StackOp :=
   let t : Tracker := Tracker.init [some "_pa", some "_pb"]
   let t := cDecomposePoint t "_pa" "px" "py" p256Params
   let t := cDecomposePoint t "_pb" "qx" "qy" p256Params
-  let t := cAffineAdd t p256Params
+  let t := cEmitCoordCanonVerify t "px" "py" p256Params
+  let t := cEmitCoordCanonVerify t "qx" "qy" p256Params
+  let t := cAffineAdd t p256Params true
   let t := cComposePoint t "rx" "ry" "_result" p256Params
   t.ops.toList
 
 /-- P-256 scalar multiplication: stack `[Point, scalar]` → `[Point]`. -/
 def emitP256Mul : List StackOp :=
-  cEmitMulOps p256Params p256Group
+  cEmitPointGate emitP256OnCurve p256Params ++ cEmitMulOps p256Params p256Group
 
 /-- P-256 generator multiplication: stack `[scalar]` → `[Point]`. Pushes
 G as 64-byte blob, swaps, delegates to `emitP256Mul`. -/
@@ -1204,29 +1306,6 @@ def emitP256Negate : List StackOp :=
   let t := cPushFieldP t "_fp" p256Params
   let t := cFieldSub t "_fp" "_ny" "_neg_y" p256Params
   let t := cComposePoint t "_nx" "_neg_y" "_result" p256Params
-  t.ops.toList
-
-/-- P-256 on-curve check: `y² == x³ - 3x + b mod p`. -/
-def emitP256OnCurve : List StackOp :=
-  let t : Tracker := Tracker.init [some "_pt"]
-  let t := cDecomposePoint t "_pt" "_x" "_y" p256Params
-  let t := cEmitCanonicityGuard t "_x" "_y" p256Params
-  let t := cFieldSqr t "_y" "_y2" p256Params
-  let t := t.copyToTop "_x" "_x_copy"
-  let t := t.copyToTop "_x" "_x_copy2"
-  let t := cFieldSqr t "_x" "_x2" p256Params
-  let t := cFieldMul t "_x2" "_x_copy" "_x3" p256Params
-  let t := cFieldMulConst t "_x_copy2" 3 "_3x" p256Params
-  let t := cFieldSub t "_x3" "_3x" "_x3m3x" p256Params
-  let t := t.pushInt "_b" p256B
-  let t := cFieldAdd t "_x3m3x" "_b" "_rhs" p256Params
-  let t := t.toTop "_y2"
-  let t := t.toTop "_rhs"
-  let t := t.rawBlock 2 (some "_curve_eq") [.opcode "OP_EQUAL"]
-  -- on-curve = canonical AND curve-equation
-  let t := t.toTop "_canon"
-  let t := t.toTop "_curve_eq"
-  let t := t.rawBlock 2 (some "_result") [.opcode "OP_BOOLAND"]
   t.ops.toList
 
 /-- P-256 compressed encoding: 64-byte point → 33-byte compressed pubkey. -/
@@ -1249,20 +1328,49 @@ def emitP256EncodeCompressed : List StackOp :=
 def emitVerifyECDSA_P256 : List StackOp :=
   cEmitVerifyECDSAOps p256Params p256Group p256B p256SqrtExp p256GX p256GY
 
-/-! ## P-384 public API (mirroring `p256-p384-codegen.ts:1112-1229`). -/
+/-! ## P-384 public API (mirroring `p256-p384-codegen.ts:1720-1864`). -/
+
+/-- P-384 on-curve check. -/
+def emitP384OnCurve : List StackOp :=
+  let t : Tracker := Tracker.init [some "_pt"]
+  let t := cEmitLengthGate t "_pt" (p384Params.coordBytes * 2) "_len_ok"
+  let t := cDecomposePoint t "_pt" "_x" "_y" p384Params
+  let t := cEmitCanonicityGuard t "_x" "_y" p384Params
+  let t := cFieldSqr t "_y" "_y2" p384Params
+  let t := t.copyToTop "_x" "_x_copy"
+  let t := t.copyToTop "_x" "_x_copy2"
+  let t := cFieldSqr t "_x" "_x2" p384Params
+  let t := cFieldMul t "_x2" "_x_copy" "_x3" p384Params
+  let t := cFieldMulConst t "_x_copy2" 3 "_3x" p384Params
+  let t := cFieldSub t "_x3" "_3x" "_x3m3x" p384Params
+  let t := t.pushInt "_b" p384B
+  let t := cFieldAdd t "_x3m3x" "_b" "_rhs" p384Params
+  let t := t.toTop "_y2"
+  let t := t.toTop "_rhs"
+  let t := t.rawBlock 2 (some "_curve_eq") [.opcode "OP_EQUAL"]
+  -- on-curve = right width AND canonical AND curve-equation
+  let t := t.toTop "_canon"
+  let t := t.toTop "_curve_eq"
+  let t := t.rawBlock 2 (some "_eq_ok") [.opcode "OP_BOOLAND"]
+  let t := t.toTop "_len_ok"
+  let t := t.toTop "_eq_ok"
+  let t := t.rawBlock 2 (some "_result") [.opcode "OP_BOOLAND"]
+  t.ops.toList
 
 /-- P-384 point addition. -/
 def emitP384Add : List StackOp :=
   let t : Tracker := Tracker.init [some "_pa", some "_pb"]
   let t := cDecomposePoint t "_pa" "px" "py" p384Params
   let t := cDecomposePoint t "_pb" "qx" "qy" p384Params
-  let t := cAffineAdd t p384Params
+  let t := cEmitCoordCanonVerify t "px" "py" p384Params
+  let t := cEmitCoordCanonVerify t "qx" "qy" p384Params
+  let t := cAffineAdd t p384Params true
   let t := cComposePoint t "rx" "ry" "_result" p384Params
   t.ops.toList
 
 /-- P-384 scalar multiplication. -/
 def emitP384Mul : List StackOp :=
-  cEmitMulOps p384Params p384Group
+  cEmitPointGate emitP384OnCurve p384Params ++ cEmitMulOps p384Params p384Group
 
 /-- P-384 generator multiplication. -/
 def emitP384MulGen : List StackOp :=
@@ -1279,29 +1387,6 @@ def emitP384Negate : List StackOp :=
   let t := cPushFieldP t "_fp" p384Params
   let t := cFieldSub t "_fp" "_ny" "_neg_y" p384Params
   let t := cComposePoint t "_nx" "_neg_y" "_result" p384Params
-  t.ops.toList
-
-/-- P-384 on-curve check. -/
-def emitP384OnCurve : List StackOp :=
-  let t : Tracker := Tracker.init [some "_pt"]
-  let t := cDecomposePoint t "_pt" "_x" "_y" p384Params
-  let t := cEmitCanonicityGuard t "_x" "_y" p384Params
-  let t := cFieldSqr t "_y" "_y2" p384Params
-  let t := t.copyToTop "_x" "_x_copy"
-  let t := t.copyToTop "_x" "_x_copy2"
-  let t := cFieldSqr t "_x" "_x2" p384Params
-  let t := cFieldMul t "_x2" "_x_copy" "_x3" p384Params
-  let t := cFieldMulConst t "_x_copy2" 3 "_3x" p384Params
-  let t := cFieldSub t "_x3" "_3x" "_x3m3x" p384Params
-  let t := t.pushInt "_b" p384B
-  let t := cFieldAdd t "_x3m3x" "_b" "_rhs" p384Params
-  let t := t.toTop "_y2"
-  let t := t.toTop "_rhs"
-  let t := t.rawBlock 2 (some "_curve_eq") [.opcode "OP_EQUAL"]
-  -- on-curve = canonical AND curve-equation
-  let t := t.toTop "_canon"
-  let t := t.toTop "_curve_eq"
-  let t := t.rawBlock 2 (some "_result") [.opcode "OP_BOOLAND"]
   t.ops.toList
 
 /-- P-384 compressed encoding: 96-byte point → 49-byte compressed pubkey. -/
