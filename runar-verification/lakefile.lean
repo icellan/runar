@@ -54,3 +54,7 @@ lean_exe controlFlowVerify where
 lean_exe frontendVerify where
   root := `tests.FrontendVerify
   supportInterpreter := true
+
+lean_exe vmOracle where
+  root := `tests.VmOracle
+  supportInterpreter := true

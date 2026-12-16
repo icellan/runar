@@ -26,7 +26,7 @@ cd runar-verification
 # Same as ci.yml's runar-verification "Build" step: runar-verification's own
 # lean-verify.sh builds every tracked module in one `lake build`.
 ./scripts/lean-verify.sh
-lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat foldParity runarVerify controlFlowVerify frontendVerify
+lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat foldParity runarVerify controlFlowVerify frontendVerify vmOracle
 ./scripts/check-tcb-drift.sh
 
 GOLDENLOAD_OUT="$(mktemp -t goldenload.XXXXXX)"
@@ -57,3 +57,4 @@ lake env ./.lake/build/bin/foldParity
 lake env ./.lake/build/bin/runarVerify --self-test
 lake env ./.lake/build/bin/controlFlowVerify
 lake env ./.lake/build/bin/frontendVerify
+lake env ./.lake/build/bin/vmOracle --self-test
