@@ -5,6 +5,7 @@ import RunarVerification.ANF.Typed
 import RunarVerification.ANF.TypeCheck
 import RunarVerification.ANF.Eval
 import RunarVerification.ANF.Eval.Stateful
+import RunarVerification.ANF.Eval.NestedCall
 import RunarVerification.Crypto.Secp256k1
 import RunarVerification.Crypto.NistEC
 import RunarVerification.Crypto.WotsPlusSpec
@@ -93,7 +94,9 @@ import RunarVerification.ANF.ConstantFold
 import RunarVerification.ANF.ConstantFoldProof
 import RunarVerification.ANF.ConstantFoldPrune
 import RunarVerification.ANF.ConstantFoldPruneInst
+import RunarVerification.ANF.ConstantFoldNested
 import RunarVerification.ANF.ConstantFoldEndToEnd
+import RunarVerification.Stack.CompSim.ControlFlowSuite
 import RunarVerification.AxiomAuditCmd
 
 /-!

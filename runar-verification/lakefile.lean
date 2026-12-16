@@ -50,3 +50,7 @@ lean_exe foldParity where
 lean_exe runarVerify where
   root := `tests.RunarVerify
   supportInterpreter := true
+
+lean_exe controlFlowVerify where
+  root := `tests.ControlFlowVerify
+  supportInterpreter := true

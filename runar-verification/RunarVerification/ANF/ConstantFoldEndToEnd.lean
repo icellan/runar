@@ -1,4 +1,5 @@
 import RunarVerification.ANF.ConstantFoldPruneInst
+import RunarVerification.ANF.ConstantFoldNested
 import RunarVerification.Stack.CompSim.EndToEnd
 import RunarVerification.AxiomAuditCmd
 
@@ -436,6 +437,145 @@ theorem compileSafe_foldOn_compSim_rawScript_acceptAgrees
 #audit_axioms compileSafe_foldOn_compSim_stateful_acceptAgrees_lowS
 #audit_axioms compileSafe_foldOn_compSim_statefulDispatch_acceptAgrees_lowS
 #audit_axioms compileSafe_foldOn_compSim_rawScript_acceptAgrees
+
+/-! ## Wave 8 Fold-ON Nested-Call End-to-End Compiler Soundness Theorems -/
+
+/-- **9. Fold-ON Complex Control-Flow & Chained Private Helpers (`evalBindingsPFuel`).** -/
+theorem compileSafe_foldOn_compSim_cf_nestedCall_acceptAgrees
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType)) (bytes : ByteArray)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hPrune : checkFoldPruneSafeB p = true)
+    (hVer : compSimCFFuelVerifiedB (foldConstantsAndPrune p) = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe (foldConstantsAndPrune p) = .ok bytes)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  obtain ⟨mFold, hPubF, _, hParamsEq, _, hMFold⟩ :=
+    foldConstantsAndPrune_single_public p m hPrune hPub
+  have hBase := compileSafe_compSim_cf_nestedCall_acceptAgrees
+    (foldConstantsAndPrune p) mFold Γ0 bytes initialAnf initialStack
+    hVer hPubF (by rw [hParamsEq]; exact hΓ0) hComp
+    (by rw [hParamsEq]; exact hInv) hAlt0 hT hProps (by rw [hParamsEq]; exact hParams)
+  exact acceptAgrees_of_isSome_eq
+    (evalBindingsPFuel_foldConstantsAndPrune_isSome_eq Lower.defaultInlineBudget p m mFold initialAnf hPrune hMFold) hBase
+
+/-- **10. Fold-ON Multi-Method Dispatch with Chained Private Helpers (`evalBindingsPFuel`).** -/
+theorem compileSafe_foldOn_compSim_dispatch_nestedCall_acceptAgrees
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hPrune : checkFoldPruneSafeB p = true)
+    (hVer : compSimDispatchFuelVerifiedB (foldConstantsAndPrune p) = true)
+    (hComp : Pipeline.compileSafe (foldConstantsAndPrune p) = .ok bytes)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hInv : StackInv (((p.methods.filter (·.isPublic))[sel]'hSel).params.map (fun q => some q.name)).reverse
+              initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (((p.methods.filter (·.isPublic))[sel]'hSel).params.map (·.name)) initialAnf) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf
+        ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  have hSelF : sel < ((foldConstantsAndPrune p).methods.filter (·.isPublic)).length := by
+    rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel
+  obtain ⟨_, hParamsEq, _, hMFold⟩ := foldConstantsAndPrune_public_getElem p hPrune sel hSel
+  have hBase := compileSafe_compSim_dispatch_nestedCall_acceptAgrees
+    (foldConstantsAndPrune p) bytes sel hSelF Γ0 initialAnf initialStack
+    hVer hComp (by rw [hParamsEq]; exact hΓ0)
+    (by rw [hParamsEq]; exact hInv) hAlt0 hT hProps (by rw [hParamsEq]; exact hParams)
+  exact acceptAgrees_of_isSome_eq
+    (evalBindingsPFuel_foldConstantsAndPrune_isSome_eq Lower.defaultInlineBudget p _ _ initialAnf hPrune hMFold) hBase
+
+/-- **11. Fold-ON Single-Method Stateful (Low-S) with Chained Private Helpers (`evalBindingsPSFuel`).** -/
+theorem compileSafe_foldOn_compSim_stateful_nestedCall_acceptAgrees_lowS
+    (p : ANFProgram) (m mFold : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart bytes : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hPrune : checkFoldPruneSafeB p = true)
+    (hVer : compSimStatefulLowSFuelVerifiedB (foldConstantsAndPrune p) = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hPubF : (foldConstantsAndPrune p).methods.filter (·.isPublic) = [mFold])
+    (hSplit : splitStatefulBody mFold.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe (foldConstantsAndPrune p) = .ok bytes)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (foldConstantsAndPrune p) mFold
+      (methodUsesCodePart (foldConstantsAndPrune p).methods p.properties mFold)
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPSFuel p.properties
+        (methodUsesCodePart (foldConstantsAndPrune p).methods p.properties mFold)
+        codePart Lower.defaultInlineBudget p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  obtain ⟨mFold', hPubF', _, hParamsEq', _, hMFold'⟩ :=
+    foldConstantsAndPrune_single_public p m hPrune hPub
+  rw [hPubF] at hPubF'
+  injection hPubF' with hEqM
+  subst hEqM
+  have hBase := compileSafe_compSim_stateful_nestedCall_acceptAgrees_lowS
+    (foldConstantsAndPrune p) mFold Γ0 codePart bytes sp initialAnf initialStack
+    hVer hPubF hSplit (by rw [hParamsEq']; exact hΓ0) hComp hOracle hEntry
+  exact acceptAgrees_of_isSome_eq
+    (evalBindingsPSFuel_foldConstantsAndPrune_isSome_eq p.properties
+      (methodUsesCodePart (foldConstantsAndPrune p).methods p.properties mFold)
+      codePart Lower.defaultInlineBudget p m mFold initialAnf hPrune hMFold') hBase
+
+/-- **12. Fold-ON Stateful Multi-Method Dispatch (Low-S) with Chained Private Helpers (`evalBindingsPSFuel`).** -/
+theorem compileSafe_foldOn_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hPrune : checkFoldPruneSafeB p = true)
+    (hVer : compSimStatefulDispatchFuelVerifiedB (foldConstantsAndPrune p) = true)
+    (hComp : Pipeline.compileSafe (foldConstantsAndPrune p) = .ok bytes)
+    (hSplit : splitStatefulBody
+      (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'(by
+        rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel)).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (foldConstantsAndPrune p)
+      (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'(by
+        rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel))
+      (methodUsesCodePart (foldConstantsAndPrune p).methods p.properties
+        (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'(by
+          rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel)))
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPSFuel p.properties
+        (methodUsesCodePart (foldConstantsAndPrune p).methods p.properties
+          (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'(by
+            rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel)))
+        codePart Lower.defaultInlineBudget p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  have hSelF : sel < ((foldConstantsAndPrune p).methods.filter (·.isPublic)).length := by
+    rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel
+  obtain ⟨_, hParamsEq, _, hMFold⟩ := foldConstantsAndPrune_public_getElem p hPrune sel hSel
+  have hBase := compileSafe_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
+    (foldConstantsAndPrune p) bytes sel hSelF Γ0 codePart sp initialAnf initialStack
+    hVer hComp hSplit (by rw [hParamsEq]; exact hΓ0) hOracle hEntry
+  exact acceptAgrees_of_isSome_eq
+    (evalBindingsPSFuel_foldConstantsAndPrune_isSome_eq p.properties _ codePart
+      Lower.defaultInlineBudget p _ _ initialAnf hPrune hMFold) hBase
+
+#audit_axioms compileSafe_foldOn_compSim_cf_nestedCall_acceptAgrees
+#audit_axioms compileSafe_foldOn_compSim_dispatch_nestedCall_acceptAgrees
+#audit_axioms compileSafe_foldOn_compSim_stateful_nestedCall_acceptAgrees_lowS
+#audit_axioms compileSafe_foldOn_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
 
 /-! ## Anti-Vacuity Guards Exercising Actual Constant Folding + Orphan Pruning -/
 

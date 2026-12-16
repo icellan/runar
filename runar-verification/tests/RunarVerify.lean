@@ -55,12 +55,18 @@ def matchDirectTheorem (fold : Bool) (q : ANFProgram) : Option String :=
         some s!"{pref}straightLine_acceptAgrees"
       else if CompSim.compSimCFVerifiedB q then
         some s!"{pref}cf_acceptAgrees"
+      else if CompSim.compSimCFFuelVerifiedB q then
+        some s!"{pref}cf_nestedCall_acceptAgrees"
       else if CompSim.compSimWotsTailVerifiedB q then
         some s!"{pref}wotsTail_acceptAgrees"
       else if CompSim.compSimStatefulLowSVerifiedB q then
         some s!"{pref}stateful_acceptAgrees_lowS"
+      else if CompSim.compSimStatefulLowSFuelVerifiedB q then
+        some s!"{pref}stateful_nestedCall_acceptAgrees_lowS"
       else if CompSim.compSimStatefulVerifiedB q then
         some "RunarVerification.Stack.CompSim.compileSafe_compSim_stateful_acceptAgrees"
+      else if CompSim.compSimStatefulFuelVerifiedB q then
+        some "RunarVerification.Stack.CompSim.compileSafe_compSim_stateful_nestedCall_acceptAgrees"
       else if CompSim.compSimRawScriptVerifiedB q then
         some s!"{pref}rawScript_acceptAgrees"
       else
@@ -68,8 +74,12 @@ def matchDirectTheorem (fold : Bool) (q : ANFProgram) : Option String :=
   | _ :: _ :: _ =>
       if CompSim.compSimDispatchVerifiedB q then
         some s!"{pref}dispatch_acceptAgrees"
+      else if CompSim.compSimDispatchFuelVerifiedB q then
+        some s!"{pref}dispatch_nestedCall_acceptAgrees"
       else if CompSim.compSimStatefulDispatchVerifiedB q then
         some s!"{pref}statefulDispatch_acceptAgrees_lowS"
+      else if CompSim.compSimStatefulDispatchFuelVerifiedB q then
+        some s!"{pref}statefulDispatch_nestedCall_acceptAgrees_lowS"
       else
         none
   | [] => none
