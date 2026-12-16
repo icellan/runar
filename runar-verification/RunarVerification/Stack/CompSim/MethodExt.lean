@@ -931,6 +931,26 @@ private theorem evalValueP_pure_state_eq (progMethods : List ANFMethod) (anf : A
   | rawScript bytes _ _ =>
       unfold ANF.Eval.evalValueP at hEv; simp at hEv; exact hEv.2.symm
 
+private theorem evalValuePFuel_pure_state_eq (fuel : Nat) (progMethods : List ANFMethod) (anf : ANF.Eval.State)
+    (v : ANFValue) (val : Value) (s' : ANF.Eval.State)
+    (hNotCF : ∀ c t e r, v ≠ .ifVal c t e r)
+    (hNotLoop : ∀ c b iv st sp, v ≠ .loop c b iv st sp)
+    (hNotMC : ∀ o m a, v ≠ .methodCall o m a)
+    (hNotUpd : ∀ n r, v ≠ .updateProp n r)
+    (hNotCP : ∀ p f b, v ≠ .checkPreimage p f b)
+    (hNotAO : ∀ sat sv pre, v ≠ .addOutput sat sv pre)
+    (hNotARO : ∀ sat scr, v ≠ .addRawOutput sat scr)
+    (hNotADO : ∀ sat scr, v ≠ .addDataOutput sat scr)
+    (hEv : ANF.Eval.evalValuePFuel fuel progMethods anf v = .ok (val, s')) :
+    s' = anf := by
+  cases v with
+  | ifVal c t e r => exact absurd rfl (hNotCF c t e r)
+  | loop c b iv st sp => exact absurd rfl (hNotLoop c b iv st sp)
+  | methodCall o m a => exact absurd rfl (hNotMC o m a)
+  | _ =>
+      rw [evalValuePFuel_eq_evalValueP_leaf fuel progMethods anf _ trivial] at hEv
+      exact evalValueP_pure_state_eq progMethods anf _ val s' hNotCF hNotLoop hNotMC hNotUpd hNotCP hNotAO hNotARO hNotADO hEv
+
 private theorem popN_append_left_ext (xs ys : StackMap) :
     (xs ++ ys).popN xs.length = ys := by
   rw [stackMap_popN_eq_drop]; simp
@@ -960,7 +980,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
     res.2.1 = st1.sm ∧
     res.2.2 = st1.lb ∧
     ((∃ anf' stk',
-        (do let (val, s') ← ANF.Eval.evalValueP progMethods anf v; return s'.addBinding bn val) = .ok anf' ∧
+        (do let (val, s') ← ANF.Eval.evalValuePFuel budget progMethods anf v; return s'.addBinding bn val) = .ok anf' ∧
         runOps res.1 stk = .ok stk' ∧
         StackInvLive st1.sm st1.tags anf' stk' ∧
         TypedEnv st1.Γ anf' ∧
@@ -974,25 +994,25 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
         stk'.outputs = stk.outputs ∧
         stk'.preimage = stk.preimage) ∨
      (∃ e1 e2,
-        (do let (val, s') ← ANF.Eval.evalValueP progMethods anf v; return s'.addBinding bn val) = .error e1 ∧
+        (do let (val, s') ← ANF.Eval.evalValuePFuel budget progMethods anf v; return s'.addBinding bn val) = .error e1 ∧
         runOps res.1 stk = .error e2)) := by
   -- Helper for delegating to `ControlFlow.sim_valueCF`
   have hDelegate : ∀ (hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
       localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bn v = some st1),
-      (∀ anf', (do let (val, s') ← ANF.Eval.evalValueP progMethods anf v; return s'.addBinding bn val) = .ok anf' →
+      (∀ anf', (do let (val, s') ← ANF.Eval.evalValuePFuel budget progMethods anf v; return s'.addBinding bn val) = .ok anf' →
         ConstEnvAll cEnv1 anf' ∧ ArrayEnvAll aEnv1 anf') →
       let res := Lower.lowerValueP progMethods props budget idx lastUses outerProtected
                    localBindings constInts sm bn v rawSlots insideBranch arrayElems
       res.2.1 = st1.sm ∧ res.2.2 = st1.lb ∧
       ((∃ anf' stk',
-          (do let (val, s') ← ANF.Eval.evalValueP progMethods anf v; return s'.addBinding bn val) = .ok anf' ∧
+          (do let (val, s') ← ANF.Eval.evalValuePFuel budget progMethods anf v; return s'.addBinding bn val) = .ok anf' ∧
           runOps res.1 stk = .ok stk' ∧
           StackInvLive st1.sm st1.tags anf' stk' ∧
           TypedEnv st1.Γ anf' ∧ TypedParams st1.ΓP anf' ∧ PropsMatch props anf' ∧ ParamsBound paramNames anf' ∧
           ConstEnvAll cEnv1 anf' ∧ ArrayEnvAll aEnv1 anf' ∧
           stk'.altstack = stk.altstack ∧ stk'.props = stk.props ∧ stk'.outputs = stk.outputs ∧ stk'.preimage = stk.preimage) ∨
        (∃ e1 e2,
-          (do let (val, s') ← ANF.Eval.evalValueP progMethods anf v; return s'.addBinding bn val) = .error e1 ∧
+          (do let (val, s') ← ANF.Eval.evalValuePFuel budget progMethods anf v; return s'.addBinding bn val) = .error e1 ∧
           runOps res.1 stk = .error e2)) := by
     intro hCF hMeta
     obtain ⟨hSm, hLb, hOut⟩ := sim_valueCF progMethods props paramNames budget idx lastUses outerProtected
@@ -1003,13 +1023,13 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
     · obtain ⟨hC', hA'⟩ := hMeta anf' hA
       exact Or.inl ⟨anf', stk', hA, hS, hI', hT', hP', hPr', hPar', hC', hA', hAlt, hPrs, hOut', hPre⟩
     · exact Or.inr hErr
-  have hPureMeta : ∀ (hNoState : ∀ val s', ANF.Eval.evalValueP progMethods anf v = .ok (val, s') → s' = anf)
+  have hPureMeta : ∀ (hNoState : ∀ val s', ANF.Eval.evalValuePFuel budget progMethods anf v = .ok (val, s') → s' = anf)
       (hC1 : cEnv1 = constEnv.filter (fun p => p.1 != bn))
       (hA1 : aEnv1 = arrayEnv.filter (fun p => p.1 != bn && !p.2.contains bn)),
-      ∀ anf', (do let (val, s') ← ANF.Eval.evalValueP progMethods anf v; return s'.addBinding bn val) = .ok anf' →
+      ∀ anf', (do let (val, s') ← ANF.Eval.evalValuePFuel budget progMethods anf v; return s'.addBinding bn val) = .ok anf' →
         ConstEnvAll cEnv1 anf' ∧ ArrayEnvAll aEnv1 anf' := by
     intro hNoState hC1 hA1 anf' hOk
-    cases hEv : ANF.Eval.evalValueP progMethods anf v with
+    cases hEv : ANF.Eval.evalValuePFuel budget progMethods anf v with
     | error e => simp [hEv, Bind.bind, Except.bind] at hOk
     | ok pv =>
         rcases pv with ⟨val, s'⟩
@@ -1019,6 +1039,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
         exact ⟨constEnvAll_addBinding_filter hCEnv bn val, arrayEnvAll_addBinding_filter hAEnv bn val⟩
   cases v with
   | arrayLiteral elems =>
+      rw [evalValuePFuel_eq_evalValueP_leaf budget progMethods anf _ trivial]
       unfold checkStepExt at hChk
       dsimp only at hChk
       cases hCond : (!(paramNames.contains bn) && !(elems.contains bn) && checkAllBytesTypes Γ elems) with
@@ -1222,7 +1243,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                                   .vBigint (Int.ofNat sigBs.length) ::
                                                     (sigBs.reverse.map Value.vBytes ++ .vBigint 0 :: outerVals2)) }
                                           outerVals2 rfl
-                                        rw [evalValueP_call]
+                                        rw [evalValuePFuel_eq_evalValueP_leaf budget progMethods anf _ trivial, evalValueP_call]
                                         rcases hBody with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                                         · left
                                           refine ⟨anf.addBinding bn vRes, { stk with stack := vRes :: outerVals2 },
@@ -1407,7 +1428,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                 dsimp only at hOps
                                 rw [← List.append_assoc, hOps]
                                 simpa using hRunA
-                              rw [evalValueP_call]
+                              rw [evalValuePFuel_eq_evalValueP_leaf budget progMethods anf _ trivial, evalValueP_call]
                               rcases hBody with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                               · left
                                 refine ⟨anf.addBinding bn vRes, { stkD with stack := vRes :: outerValsA },
@@ -1542,7 +1563,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                     dsimp only at hOps ⊢
                                     rw [hOps]
                                     simpa using hRunA
-                                  rw [evalValueP_call]
+                                  rw [evalValuePFuel_eq_evalValueP_leaf budget progMethods anf _ trivial, evalValueP_call]
                                   rcases hBody with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                                   · left
                                     refine ⟨anf.addBinding bn vRes, { stk with stack := vRes :: outerValsA },
@@ -1670,7 +1691,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                             ((args.zip argTys).map (fun q => some q.1)).reverse smOA
                           rw [hPLen] at hPop
                           exact congrArg (·.push bn) hPop
-                        · rw [evalValueP_call]
+                        · rw [evalValuePFuel_eq_evalValueP_leaf budget progMethods anf _ trivial, evalValueP_call]
                           have hBody := CryptoDispatch.runOps_cryptoBuiltinBody_sim hCD hLenVals hTysIdx
                             (s0 := { stk with stack := argVals.reverse ++ outerValsA }) (rest := outerValsA) rfl
                           rcases hBody with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
@@ -1711,7 +1732,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                     simp only [hCF, Option.some.injEq, Prod.mk.injEq] at hChk
                     obtain ⟨rfl, rfl, rfl⟩ := hChk
                     exact hDelegate hCF (hPureMeta
-                      (fun val s' hEv => evalValueP_pure_state_eq progMethods anf _ val s'
+                      (fun val s' hEv => evalValuePFuel_pure_state_eq budget progMethods anf _ val s'
                         (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h)
                         (by intro _ _ _ h; cases h) (by intro _ _ h; cases h)
                         (by intro _ _ _ h; cases h) (by intro _ _ _ h; cases h)
@@ -1729,8 +1750,8 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
               simp only [Option.some.injEq, Prod.mk.injEq] at hChk
               obtain ⟨rfl, rfl, rfl⟩ := hChk
               refine hDelegate hCF (fun anf' hOk => ?_)
-              have hEv : ANF.Eval.evalValueP progMethods anf (.loadConst (.int di)) = .ok (.vBigint di, anf) := by
-                unfold ANF.Eval.evalValueP; rfl
+              have hEv : ANF.Eval.evalValuePFuel budget progMethods anf (.loadConst (.int di)) = .ok (.vBigint di, anf) := by
+                unfold ANF.Eval.evalValuePFuel ANF.Eval.evalValue; rfl
               simp only [hEv, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq] at hOk
               subst hOk
               refine ⟨?_, arrayEnvAll_addBinding_filter hAEnv bn _⟩
@@ -1743,7 +1764,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
               simp only [Option.some.injEq, Prod.mk.injEq] at hChk
               obtain ⟨rfl, rfl, rfl⟩ := hChk
               exact hDelegate hCF (hPureMeta
-                (fun val s' hEv => evalValueP_pure_state_eq progMethods anf _ val s'
+                (fun val s' hEv => evalValuePFuel_pure_state_eq budget progMethods anf _ val s'
                   (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h)
                   (by intro _ _ _ h; cases h) (by intro _ _ h; cases h)
                   (by intro _ _ _ h; cases h) (by intro _ _ _ h; cases h)
@@ -1785,7 +1806,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
           rw [hCF] at hChk; simp only [Option.some.injEq, Prod.mk.injEq] at hChk
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact hDelegate hCF (hPureMeta
-            (fun val s' hEv => evalValueP_pure_state_eq progMethods anf _ val s'
+            (fun val s' hEv => evalValuePFuel_pure_state_eq budget progMethods anf _ val s'
               (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ _ h; cases h)
@@ -1799,7 +1820,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
           rw [hCF] at hChk; simp only [Option.some.injEq, Prod.mk.injEq] at hChk
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact hDelegate hCF (hPureMeta
-            (fun val s' hEv => evalValueP_pure_state_eq progMethods anf _ val s'
+            (fun val s' hEv => evalValuePFuel_pure_state_eq budget progMethods anf _ val s'
               (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ _ h; cases h)
@@ -1813,7 +1834,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
           rw [hCF] at hChk; simp only [Option.some.injEq, Prod.mk.injEq] at hChk
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact hDelegate hCF (hPureMeta
-            (fun val s' hEv => evalValueP_pure_state_eq progMethods anf _ val s'
+            (fun val s' hEv => evalValuePFuel_pure_state_eq budget progMethods anf _ val s'
               (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ _ h; cases h)
@@ -1827,7 +1848,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
           rw [hCF] at hChk; simp only [Option.some.injEq, Prod.mk.injEq] at hChk
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact hDelegate hCF (hPureMeta
-            (fun val s' hEv => evalValueP_pure_state_eq progMethods anf _ val s'
+            (fun val s' hEv => evalValuePFuel_pure_state_eq budget progMethods anf _ val s'
               (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ _ h; cases h)
@@ -1841,7 +1862,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
           rw [hCF] at hChk; simp only [Option.some.injEq, Prod.mk.injEq] at hChk
           obtain ⟨rfl, rfl, rfl⟩ := hChk
           exact hDelegate hCF (hPureMeta
-            (fun val s' hEv => evalValueP_pure_state_eq progMethods anf _ val s'
+            (fun val s' hEv => evalValuePFuel_pure_state_eq budget progMethods anf _ val s'
               (by intro _ _ _ _ h; cases h) (by intro _ _ _ _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ h; cases h)
               (by intro _ _ _ h; cases h) (by intro _ _ _ h; cases h)
@@ -2297,12 +2318,12 @@ theorem sim_bindingsExt (progMethods : List ANFMethod) (props : List ANFProperty
                    localBindings constInts sm bs rawSlots insideBranch arrayElems
       res.2 = stOut.sm ∧
       SimOutcomeCF props paramNames stOut stk
-        (ANF.Eval.evalBindingsP progMethods anf bs)
+        (ANF.Eval.evalBindingsPFuel budget progMethods anf bs)
         (runOps res.1 stk)
   | [], idx, localBindings, sm, tags, Γ, ΓP, cEnv, aEnv, stOut, anf, stk,
       hInv, hT, hP, hProps, hParams, _, _, hChk => by
       simp only [checkBindingsExt, Option.some.injEq] at hChk; subst hChk
-      rw [Lower.lowerBindingsP.eq_1, ANF.Eval.evalBindingsP.eq_1]
+      rw [Lower.lowerBindingsP.eq_1, ANF.Eval.evalBindingsPFuel.eq_1]
       exact ⟨rfl, Or.inl ⟨anf, stk, rfl, Stack.Eval.runOps_nil stk, hInv, hT, hP, hProps, hParams,
         rfl, rfl, rfl, rfl⟩⟩
   | (.mk bn v loc) :: rest, idx, localBindings, sm, tags, Γ, ΓP, cEnv, aEnv, stOut, anf, stk,
@@ -2319,7 +2340,7 @@ theorem sim_bindingsExt (progMethods : List ANFMethod) (props : List ANFProperty
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
             sm tags Γ ΓP cEnv aEnv bn v st1 cEnv1 aEnv1 anf stk
             hInv hT hP hProps hParams hCEnv hAEnv h1
-          rw [Lower.lowerBindingsP.eq_2, ANF.Eval.evalBindingsP.eq_2]
+          rw [Lower.lowerBindingsP.eq_2, ANF.Eval.evalBindingsPFuel.eq_2]
           dsimp only
           have hRestSm :
               (Lower.lowerBindingsP progMethods props budget (idx + 1) lastUses outerProtected
@@ -2339,10 +2360,10 @@ theorem sim_bindingsExt (progMethods : List ANFMethod) (props : List ANFProperty
               rest (idx + 1) st1.lb st1.sm st1.tags st1.Γ st1.ΓP cEnv1 aEnv1 stOut anf1 stk1
               hInv1 hT1 hP1 hPr1 hPar1 hC1 hA1 hChk
             have hAnfEq :
-                (do let (val, s') ← ANF.Eval.evalValueP progMethods anf v
-                    ANF.Eval.evalBindingsP progMethods (s'.addBinding bn val) rest) =
-                ANF.Eval.evalBindingsP progMethods anf1 rest := by
-              cases hEv : ANF.Eval.evalValueP progMethods anf v with
+                (do let (val, s') ← ANF.Eval.evalValuePFuel budget progMethods anf v
+                    ANF.Eval.evalBindingsPFuel budget progMethods (s'.addBinding bn val) rest) =
+                ANF.Eval.evalBindingsPFuel budget progMethods anf1 rest := by
+              cases hEv : ANF.Eval.evalValuePFuel budget progMethods anf v with
               | error e => simp [hEv, Bind.bind, Except.bind] at hAnf1
               | ok pv =>
                   rcases pv with ⟨val, s'⟩
@@ -2357,7 +2378,7 @@ theorem sim_bindingsExt (progMethods : List ANFMethod) (props : List ANFProperty
             · exact Or.inr hErr2
           · right
             refine ⟨e1, e2, ?_, ?_⟩
-            · cases hEv : ANF.Eval.evalValueP progMethods anf v with
+            · cases hEv : ANF.Eval.evalValuePFuel budget progMethods anf v with
               | error e =>
                   simp only [hEv, Bind.bind, Except.bind, Except.error.injEq] at hAnfErr
                   subst hAnfErr; simp [Bind.bind, Except.bind]
@@ -2526,7 +2547,7 @@ private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : Li
       smBranch [] true arrayElems arm
     armRes.2 = smArm ∧
     acceptAgrees
-      (ANF.Eval.evalBindingsP progMethods anfBranch arm)
+      (ANF.Eval.evalBindingsPFuel budget progMethods anfBranch arm)
       (runOps (armRes.1 ++ List.replicate (armRes.2.length - 1) StackOp.nip) stkBranch) := by
   unfold checkTerminalAssertArm at hArm
   cases hRev : arm.reverse with
@@ -2602,11 +2623,11 @@ private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : Li
                               rw [hResEq']
                               refine ⟨hArm, ?_⟩
                               have hBodyEval :
-                                  ANF.Eval.evalBindingsP progMethods anfBranch arm =
-                                  (do let s1 ← ANF.Eval.evalBindingsP progMethods anfBranch armPref
-                                      ANF.Eval.evalBindingsP progMethods s1 [⟨bn, .assert ref, loc⟩]) := by
+                                  ANF.Eval.evalBindingsPFuel budget progMethods anfBranch arm =
+                                  (do let s1 ← ANF.Eval.evalBindingsPFuel budget progMethods anfBranch armPref
+                                      ANF.Eval.evalBindingsPFuel budget progMethods s1 [⟨bn, .assert ref, loc⟩]) := by
                                 conv => lhs; rw [hArmEq]
-                                exact evalBindingsP_append progMethods armPref [⟨bn, .assert ref, loc⟩] anfBranch
+                                exact ANF.Eval.evalBindingsPFuel_append budget progMethods armPref [⟨bn, .assert ref, loc⟩] anfBranch
                               rw [hBodyEval]
                               rcases hSimRes with ⟨anf1, stk1, hAnf1, hStk1, hInv1, hT1, _, _, _, _, _, _, _⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                               · rw [hAnf1]
@@ -2635,16 +2656,16 @@ private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : Li
                                     rw [hAcc]
                                     have hAnfLast :
                                         (do let s1 ← Except.ok anf1
-                                            ANF.Eval.evalBindingsP progMethods s1 [⟨bn, .assert ref, loc⟩]) =
+                                            ANF.Eval.evalBindingsPFuel budget progMethods s1 [⟨bn, .assert ref, loc⟩]) =
                                         (if bv then .ok (anf1.addBinding bn (.vBool true)) else .error .assertFailed) := by
                                       simp only [Bind.bind, Except.bind]
-                                      rw [ANF.Eval.evalBindingsP.eq_2, evalValueP_assert]
+                                      rw [ANF.Eval.evalBindingsPFuel.eq_2, evalValuePFuel_eq_evalValueP_leaf _ _ _ _ trivial, evalValueP_assert]
                                       simp only [ANF.Eval.lookupRef, hResR,
                                         Bind.bind, Except.bind, Pure.pure, Except.pure]
                                       cases bv with
                                       | true =>
                                           simp only [↓reduceIte]
-                                          rw [ANF.Eval.evalBindingsP.eq_1]
+                                          rw [ANF.Eval.evalBindingsPFuel.eq_1]
                                       | false => simp
                                     rw [hAnfLast]
                                     cases bv <;> simp [Except.toOption]
@@ -2658,8 +2679,9 @@ private theorem sim_terminalAssertArm (progMethods : List ANFMethod) (props : Li
 
 /-- Extended method-level gate covering all `checkCFMethod` contracts PLUS
 `.arrayLiteral`, `checkMultiSig`, `merkleRootSha256`, `merkleRootHash256`,
-`verifyRabinSig`, and F-148 terminal `if/else` (whose arms both end in `assert`). -/
-def checkExtMethod (progMethods : List ANFMethod) (props : List ANFProperty) (m : ANFMethod) : Bool :=
+`verifyRabinSig`, F-148 terminal `if/else`, and arbitrary-depth (`≤ defaultInlineBudget`)
+private helper chains. -/
+def checkExtMethodFuel (progMethods : List ANFMethod) (props : List ANFProperty) (m : ANFMethod) : Bool :=
   if !m.isPublic then false
   else if m.params.any (fun q => Lower.shadowsMutableProp props q.name) then false
   else if Lower.bindingsUseCheckPreimage m.body then false
@@ -2733,6 +2755,11 @@ def checkExtMethod (progMethods : List ANFMethod) (props : List ANFProperty) (m 
                   | _, _ => false
           | _ => false
 
+/-- Depth-1 wrapper of `checkExtMethodFuel` compatible with the 1-level `ANF.Eval.evalBindingsP`
+semantics. -/
+def checkExtMethod (progMethods : List ANFMethod) (props : List ANFProperty) (m : ANFMethod) : Bool :=
+  ANF.Eval.callDepth1Bindings progMethods m.body && checkExtMethodFuel progMethods props m
+
 private theorem initialParamTypes?_mem_ext {params : List ANFParam} {Γ : List (String × ValType)}
     (h : initialParamTypes? params = some Γ) :
     ∀ kv ∈ Γ, kv.1 ∈ params.map (·.name) := by
@@ -2755,20 +2782,20 @@ private theorem initialParamTypes?_mem_ext {params : List ANFParam} {Γ : List (
               · exact Or.inl rfl
               · exact Or.inr (ih hRest kv hIn)
 
-/-- **Method-level compositional simulation theorem for `checkExtMethod`.** -/
-theorem sim_lowerMethod_ext (p : ANFProgram) (m : ANFMethod)
+/-- **Method-level compositional simulation theorem for `checkExtMethodFuel` (arbitrary call depth ≤ `defaultInlineBudget`).** -/
+theorem sim_lowerMethod_ext_fuel (p : ANFProgram) (m : ANFMethod)
     (initialAnf : ANF.Eval.State) (initialStack : StackState)
     (Γ0 : List (String × ValType))
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hChk : checkExtMethod p.methods p.properties m = true)
+    (hChk : checkExtMethodFuel p.methods p.properties m = true)
     (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
     (hT : TypedEnv Γ0 initialAnf)
     (hProps : PropsMatch p.properties initialAnf)
     (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
     acceptAgrees
-      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body)
       (runOps (Lower.lowerMethod p.methods p.properties m).ops initialStack) := by
-  unfold checkExtMethod at hChk
+  unfold checkExtMethodFuel at hChk
   cases hPub : m.isPublic with
   | false => simp [hPub] at hChk
   | true =>
@@ -2974,11 +3001,11 @@ theorem sim_lowerMethod_ext (p : ANFProgram) (m : ANFMethod)
                                                   dsimp only
                                                   simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
                                                   have hBodyEval :
-                                                      ANF.Eval.evalBindingsP p.methods initialAnf m.body =
-                                                      (do let s1 ← ANF.Eval.evalBindingsP p.methods initialAnf prefixBs
-                                                          ANF.Eval.evalBindingsP p.methods s1 [⟨bn, .ifVal cond thn els [], loc⟩]) := by
+                                                      ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body =
+                                                      (do let s1 ← ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf prefixBs
+                                                          ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods s1 [⟨bn, .ifVal cond thn els [], loc⟩]) := by
                                                     conv => lhs; rw [hBodyEq]
-                                                    exact evalBindingsP_append p.methods prefixBs [⟨bn, .ifVal cond thn els [], loc⟩] initialAnf
+                                                    exact ANF.Eval.evalBindingsPFuel_append Lower.defaultInlineBudget p.methods prefixBs [⟨bn, .ifVal cond thn els [], loc⟩] initialAnf
                                                   rw [hBodyEval]
                                                   rcases hSimPref with ⟨anf1, stk1, hAnf1, hStk1, hInv1, hT1, hP1, hPr1, hPar1, _, _, _, _⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                                                   · rw [hAnf1]
@@ -3048,30 +3075,30 @@ theorem sim_lowerMethod_ext (p : ANFProgram) (m : ANFMethod)
                                                           unfold ANF.Eval.lookupRef; rw [hResC]
                                                         have hAnfIsSome :
                                                             (do let s1 ← Except.ok anf1
-                                                                ANF.Eval.evalBindingsP p.methods s1 [⟨bn, .ifVal cond thn els [], loc⟩]).toOption.isSome =
-                                                            (ANF.Eval.evalBindingsP p.methods anf1 (if bC then thn else els)).toOption.isSome := by
+                                                                ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods s1 [⟨bn, .ifVal cond thn els [], loc⟩]).toOption.isSome =
+                                                            (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods anf1 (if bC then thn else els)).toOption.isSome := by
                                                           simp only [Bind.bind, Except.bind]
-                                                          rw [ANF.Eval.evalBindingsP.eq_2, evalValueP_ifVal]
+                                                          rw [ANF.Eval.evalBindingsPFuel.eq_2, evalValuePFuel_ifVal]
                                                           simp only [hLkC, Bind.bind, Except.bind]
                                                           cases bC with
                                                           | true =>
-                                                              cases hET : ANF.Eval.evalBindingsP p.methods anf1 thn with
+                                                              cases hET : ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods anf1 thn with
                                                               | error e => simp [hET, Except.toOption]
                                                               | ok s' =>
                                                                   cases thn.getLast? with
-                                                                  | none => simp [hET, ANF.Eval.evalBindingsP.eq_1, Except.toOption]
+                                                                  | none => simp [hET, ANF.Eval.evalBindingsPFuel.eq_1, Except.toOption]
                                                                   | some b0 =>
                                                                       cases hB : s'.lookupBinding b0.name <;>
-                                                                        simp [hET, hB, Pure.pure, Except.pure, ANF.Eval.evalBindingsP.eq_1, Except.toOption]
+                                                                        simp [hET, hB, Pure.pure, Except.pure, ANF.Eval.evalBindingsPFuel.eq_1, Except.toOption]
                                                           | false =>
-                                                              cases hEE : ANF.Eval.evalBindingsP p.methods anf1 els with
+                                                              cases hEE : ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods anf1 els with
                                                               | error e => simp [hEE, Except.toOption]
                                                               | ok s' =>
                                                                   cases els.getLast? with
-                                                                  | none => simp [hEE, ANF.Eval.evalBindingsP.eq_1, Except.toOption]
+                                                                  | none => simp [hEE, ANF.Eval.evalBindingsPFuel.eq_1, Except.toOption]
                                                                   | some b0 =>
                                                                       cases hB : s'.lookupBinding b0.name <;>
-                                                                        simp [hEE, hB, Pure.pure, Except.pure, ANF.Eval.evalBindingsP.eq_1, Except.toOption]
+                                                                        simp [hEE, hB, Pure.pure, Except.pure, ANF.Eval.evalBindingsPFuel.eq_1, Except.toOption]
                                                         rw [hAnfIsSome]
                                                         cases bC with
                                                         | true => exact hAccThn
@@ -3220,11 +3247,11 @@ theorem sim_lowerMethod_ext (p : ANFProgram) (m : ANFMethod)
                                   rw [hLastOp, hDropLast]
                                   simp only [↓reduceIte, hNipCount]
                                   have hBodyEval :
-                                      ANF.Eval.evalBindingsP p.methods initialAnf m.body =
-                                      (do let s1 ← ANF.Eval.evalBindingsP p.methods initialAnf prefixBs
-                                          ANF.Eval.evalBindingsP p.methods s1 [⟨bn, .assert ref, loc⟩]) := by
+                                      ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body =
+                                      (do let s1 ← ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf prefixBs
+                                          ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods s1 [⟨bn, .assert ref, loc⟩]) := by
                                     conv => lhs; rw [hBodyEq]
-                                    exact evalBindingsP_append p.methods prefixBs [⟨bn, .assert ref, loc⟩] initialAnf
+                                    exact ANF.Eval.evalBindingsPFuel_append Lower.defaultInlineBudget p.methods prefixBs [⟨bn, .assert ref, loc⟩] initialAnf
                                   rw [hBodyEval]
                                   rcases hSimRes with ⟨anf1, stk1, hAnf1, hStk1, hInv1, hT1, _, _, _, _, _, _, _⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                                   · rw [hAnf1]
@@ -3255,16 +3282,16 @@ theorem sim_lowerMethod_ext (p : ANFProgram) (m : ANFMethod)
                                         rw [hAcc]
                                         have hAnfLast :
                                             (do let s1 ← Except.ok anf1
-                                                ANF.Eval.evalBindingsP p.methods s1 [⟨bn, .assert ref, loc⟩]) =
+                                                ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods s1 [⟨bn, .assert ref, loc⟩]) =
                                             (if bv then .ok (anf1.addBinding bn (.vBool true)) else .error .assertFailed) := by
                                           simp only [Bind.bind, Except.bind]
-                                          rw [ANF.Eval.evalBindingsP.eq_2, evalValueP_assert]
+                                          rw [ANF.Eval.evalBindingsPFuel.eq_2, evalValuePFuel_eq_evalValueP_leaf _ _ _ _ trivial, evalValueP_assert]
                                           simp only [ANF.Eval.lookupRef, hResR,
                                             Bind.bind, Except.bind, Pure.pure, Except.pure]
                                           cases bv with
                                           | true =>
                                               simp only [↓reduceIte]
-                                              rw [ANF.Eval.evalBindingsP.eq_1]
+                                              rw [ANF.Eval.evalBindingsPFuel.eq_1]
                                           | false => simp
                                         rw [hAnfLast]
                                         cases bv <;> simp [Except.toOption]
@@ -3279,6 +3306,27 @@ theorem sim_lowerMethod_ext (p : ANFProgram) (m : ANFMethod)
                 | updateProp _ _ | getStateScript | checkPreimage _ _ _ | deserializeState _
                 | addOutput _ _ _ | addRawOutput _ _ | addDataOutput _ _ | arrayLiteral _
                 | rawScript _ _ _ => simp [hRev] at hChk
+
+/-- **Method-level compositional simulation theorem for `checkExtMethod` (depth-1 `evalBindingsP`).** -/
+theorem sim_lowerMethod_ext (p : ANFProgram) (m : ANFMethod)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (Γ0 : List (String × ValType))
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hChk : checkExtMethod p.methods p.properties m = true)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+      (runOps (Lower.lowerMethod p.methods p.properties m).ops initialStack) := by
+  unfold checkExtMethod at hChk
+  rw [Bool.and_eq_true] at hChk
+  have hSim := sim_lowerMethod_ext_fuel p m initialAnf initialStack Γ0 hΓ0 hChk.2 hInv hT hProps hParams
+  have hEq : ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body =
+      ANF.Eval.evalBindingsP p.methods initialAnf m.body :=
+    ANF.Eval.evalBindingsPFuel_eq_evalBindingsP (Lower.defaultInlineBudget - 1) p.methods initialAnf m.body hChk.1
+  rwa [hEq] at hSim
 
 end CompSim
 end RunarVerification.Stack

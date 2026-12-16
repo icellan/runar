@@ -1245,5 +1245,202 @@ theorem runOps_ifWithoutElseCopyPad (smThn : StackMap) :
                             (tagsEls.getD (vd2 + 2) .dead :: tagsEls)
                             (stk.push v) hCopyRun rfl rfl rfl rfl hInvCopy
 
+/-! ## `restoreInheritedLayout` Tag-Tracking & Simulation (Stateless `StackInvLive`) -/
+
+def restoreRollsTagsGo (target : List Nat) :
+    List Nat → List Nat → StackMap → List SlotTag → Option (StackMap × List SlotTag)
+  | [], _, sm, tags => some (sm, tags)
+  | i :: is, order, sm, tags =>
+      match target[i]? with
+      | none => restoreRollsTagsGo target is order sm tags
+      | some slot =>
+          match order.findIdx? (· == slot) with
+          | none | some 0 => restoreRollsTagsGo target is order sm tags
+          | some (d + 1) =>
+              if d + 1 < sm.length then
+                restoreRollsTagsGo target is (slot :: order.eraseIdx (d + 1))
+                  (Lower.rollToTop sm (d + 1)) (liftTagFromDepth tags (d + 1))
+              else none
+
+def restoreInheritedLayoutTags (parentMap : StackMap) (stillHeld : List String)
+    (armSm : StackMap) (armTags : List SlotTag) : Option (StackMap × List SlotTag) :=
+  let want : StackMap :=
+    parentMap.filter fun p =>
+      match p with
+      | none => true
+      | some n => Lower.listContains stillHeld n
+  let armDepth := armSm.length
+  if armDepth < want.length then some (armSm, armTags)
+  else
+    let k := armDepth - want.length
+    match Lower.regionOf (armSm.drop k) with
+    | none => some (armSm, armTags)
+    | some region =>
+        match Lower.restoreTargetGo k region want [] (List.range k) with
+        | none => some (armSm, armTags)
+        | some target =>
+            match Lower.deepestMismatch target with
+            | none => some (armSm, armTags)
+            | some m =>
+                restoreRollsTagsGo target ((List.range (m + 1)).reverse)
+                  (List.range armDepth) armSm armTags
+
+private theorem rollToTop_eq_liftFromDepth_cf (sm : StackMap) (d : Nat) (hd : d < sm.length) :
+    Lower.rollToTop sm d = sm.liftFromDepth d := by
+  unfold Lower.rollToTop Lower.StackMap.liftFromDepth
+  rw [List.getElem?_eq_getElem hd]
+
+private theorem runOps_roll_single_cf {d : Nat} {stk : StackState} (hd : d < stk.stack.length) :
+    runOps [.roll d] stk = .ok { stk with stack := stk.stack[d]! :: stk.stack.eraseIdx d } := by
+  have hNotGe : ¬(d ≥ stk.stack.length) := by omega
+  rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
+  simp [stepNonIf, Stack.Eval.applyRoll, Stack.Eval.runOps_nil, hNotGe]
+
+private theorem runOps_restoreRollsTagsGo (target : List Nat) :
+    ∀ (is order : List Nat) (ops0 : List StackOp) (sm : StackMap) (tags : List SlotTag)
+      (anf : ANF.Eval.State) (stk : StackState) (smF : StackMap) (tagsF : List SlotTag),
+      StackInvLive sm tags anf stk →
+      restoreRollsTagsGo target is order sm tags = some (smF, tagsF) →
+      let res := Lower.restoreRollsGo target is (order, ops0, sm)
+      res.2.2 = smF ∧
+      ∃ (tailOps : List StackOp) (stkF : StackState),
+        res.2.1 = ops0 ++ tailOps ∧
+        runOps tailOps stk = .ok stkF ∧
+        stkF.altstack = stk.altstack ∧
+        stkF.props = stk.props ∧
+        stkF.outputs = stk.outputs ∧
+        stkF.preimage = stk.preimage ∧
+        StackInvLive smF tagsF anf stkF
+  | [], _, ops0, sm, tags, anf, stk, smF, tagsF, hInv, hChk => by
+      simp only [restoreRollsTagsGo, Option.some.injEq, Prod.mk.injEq] at hChk
+      obtain ⟨rfl, rfl⟩ := hChk
+      exact ⟨rfl, [], stk, by simp [Lower.restoreRollsGo], Stack.Eval.runOps_nil stk,
+        rfl, rfl, rfl, rfl, hInv⟩
+  | i :: is, order, ops0, sm, tags, anf, stk, smF, tagsF, hInv, hChk => by
+      unfold restoreRollsTagsGo at hChk
+      unfold Lower.restoreRollsGo
+      dsimp only
+      cases hTi : target[i]? with
+      | none =>
+          simp only [hTi] at hChk ⊢
+          exact runOps_restoreRollsTagsGo target is order ops0 sm tags anf stk smF tagsF hInv hChk
+      | some slot =>
+          simp only [hTi] at hChk ⊢
+          cases hIdx : order.findIdx? (· == slot) with
+          | none =>
+              simp only [hIdx] at hChk ⊢
+              exact runOps_restoreRollsTagsGo target is order ops0 sm tags anf stk smF tagsF hInv hChk
+          | some d =>
+              cases d with
+              | zero =>
+                  simp only [hIdx] at hChk ⊢
+                  exact runOps_restoreRollsTagsGo target is order ops0 sm tags anf stk smF tagsF hInv hChk
+              | succ d' =>
+                  simp only [hIdx] at hChk ⊢
+                  by_cases hd : d' + 1 < sm.length
+                  · simp only [hd, ↓reduceIte] at hChk
+                    have hdS : d' + 1 < stk.stack.length := by rw [hInv.lenEq]; exact hd
+                    have hRoll := runOps_roll_single_cf hdS
+                    have hInv1 := stackInvLive_liftFromDepth hInv hd
+                    rw [← rollToTop_eq_liftFromDepth_cf sm (d' + 1) hd] at hInv1
+                    have ⟨hSmF, tailOps, stkF, hOpsEq, hRunTail, hAlt, hProps, hOut, hPre, hInvF⟩ :=
+                      runOps_restoreRollsTagsGo target is (slot :: order.eraseIdx (d' + 1))
+                        (ops0 ++ [.roll (d' + 1)]) (Lower.rollToTop sm (d' + 1))
+                        (liftTagFromDepth tags (d' + 1)) anf
+                        { stk with stack := stk.stack[d' + 1]! :: stk.stack.eraseIdx (d' + 1) }
+                        smF tagsF hInv1 hChk
+                    refine ⟨hSmF, [.roll (d' + 1)] ++ tailOps, stkF,
+                      by rw [hOpsEq, List.append_assoc], ?_, hAlt, hProps, hOut, hPre, hInvF⟩
+                    rw [Stack.Eval.runOps_append, hRoll]
+                    exact hRunTail
+                  · simp [hd] at hChk
+
+theorem runOps_restoreInheritedLayout {parentMap armSm smF : StackMap}
+    {stillHeld : List String} {armTags tagsF : List SlotTag}
+    {anf : ANF.Eval.State} {stk : StackState}
+    (hInv : StackInvLive armSm armTags anf stk)
+    (hChk : restoreInheritedLayoutTags parentMap stillHeld armSm armTags = some (smF, tagsF)) :
+    let res := Lower.restoreInheritedLayout parentMap stillHeld armSm
+    res.2 = smF ∧
+    ∃ stkF,
+      runOps res.1 stk = .ok stkF ∧
+      stkF.altstack = stk.altstack ∧
+      stkF.props = stk.props ∧
+      stkF.outputs = stk.outputs ∧
+      stkF.preimage = stk.preimage ∧
+      StackInvLive smF tagsF anf stkF := by
+  let want : StackMap :=
+    parentMap.filter fun p =>
+      match p with | none => true | some n => Lower.listContains stillHeld n
+  let k := armSm.length - want.length
+  unfold restoreInheritedLayoutTags at hChk
+  unfold Lower.restoreInheritedLayout
+  dsimp only at hChk ⊢
+  change (if armSm.length < want.length then some (armSm, armTags)
+    else match Lower.regionOf (armSm.drop k) with
+    | none => some (armSm, armTags)
+    | some region =>
+        match Lower.restoreTargetGo k region want [] (List.range k) with
+        | none => some (armSm, armTags)
+        | some target =>
+            match Lower.deepestMismatch target with
+            | none => some (armSm, armTags)
+            | some m => restoreRollsTagsGo target ((List.range (m + 1)).reverse) (List.range armSm.length) armSm armTags) = some (smF, tagsF) at hChk
+  change (let res := if armSm.length < want.length then ([], armSm)
+    else match Lower.regionOf (armSm.drop k) with
+    | none => ([], armSm)
+    | some region =>
+        match Lower.restoreTargetGo k region want [] (List.range k) with
+        | none => ([], armSm)
+        | some target =>
+            match Lower.deepestMismatch target with
+            | none => ([], armSm)
+            | some m =>
+                let (_, ops, smF') := Lower.restoreRollsGo target ((List.range (m + 1)).reverse) (List.range armSm.length, [], armSm)
+                (ops, smF')
+    res.2 = smF ∧ ∃ stkF, runOps res.1 stk = .ok stkF ∧
+      stkF.altstack = stk.altstack ∧ stkF.props = stk.props ∧
+      stkF.outputs = stk.outputs ∧ stkF.preimage = stk.preimage ∧
+      StackInvLive smF tagsF anf stkF)
+  by_cases hLt : armSm.length < want.length
+  · rw [if_pos hLt] at hChk
+    simp only [hLt, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk ⊢
+    obtain ⟨rfl, rfl⟩ := hChk
+    exact ⟨rfl, stk, Stack.Eval.runOps_nil stk, rfl, rfl, rfl, rfl, hInv⟩
+  · rw [if_neg hLt] at hChk
+    simp only [hLt, ↓reduceIte]
+    cases hReg : Lower.regionOf (armSm.drop k) with
+    | none =>
+        rw [hReg] at hChk
+        simp only [Option.some.injEq, Prod.mk.injEq] at hChk
+        obtain ⟨rfl, rfl⟩ := hChk
+        exact ⟨rfl, stk, Stack.Eval.runOps_nil stk, rfl, rfl, rfl, rfl, hInv⟩
+    | some region =>
+        rw [hReg] at hChk
+        dsimp only at hChk ⊢
+        cases hTgt : Lower.restoreTargetGo k region want [] (List.range k) with
+        | none =>
+            rw [hTgt] at hChk
+            simp only [Option.some.injEq, Prod.mk.injEq] at hChk
+            obtain ⟨rfl, rfl⟩ := hChk
+            exact ⟨rfl, stk, Stack.Eval.runOps_nil stk, rfl, rfl, rfl, rfl, hInv⟩
+        | some target =>
+            rw [hTgt] at hChk
+            dsimp only at hChk ⊢
+            cases hMis : Lower.deepestMismatch target with
+            | none =>
+                rw [hMis] at hChk
+                simp only [Option.some.injEq, Prod.mk.injEq] at hChk
+                obtain ⟨rfl, rfl⟩ := hChk
+                exact ⟨rfl, stk, Stack.Eval.runOps_nil stk, rfl, rfl, rfl, rfl, hInv⟩
+            | some m =>
+                rw [hMis] at hChk
+                dsimp only at hChk ⊢
+                have ⟨hSmF, tailOps, stkF, hOpsEq, hRunTail, hAlt, hProps, hOut, hPre, hInvF⟩ :=
+                  runOps_restoreRollsTagsGo target ((List.range (m + 1)).reverse)
+                    (List.range armSm.length) [] armSm armTags anf stk smF tagsF hInv hChk
+                simp only [List.nil_append] at hOpsEq
+                exact ⟨hSmF, stkF, by rw [hOpsEq]; exact hRunTail, hAlt, hProps, hOut, hPre, hInvF⟩
+
 end CompSim
 end RunarVerification.Stack

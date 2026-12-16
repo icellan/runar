@@ -54,6 +54,16 @@ theorem validPushTxFlagByte_of_B {b : UInt8} (h : validPushTxFlagByteB b = true)
   exact h
 
 /-- Decidable check that a public method `m` is a valid low-S `OP_PUSH_TX` stateful
+method passing `checkStatefulMethodFullFuel` (arbitrary-depth chained private helpers). -/
+def checkStatefulMethodLowSFuel (p : ANFProgram) (m : ANFMethod) : Bool :=
+  match splitStatefulBody m.body with
+  | none => false
+  | some sp =>
+      (sp.bv == .lowS) &&
+      validPushTxFlagByteB (pushTxFlagByte sp.flag) &&
+      checkStatefulMethodFullFuel p m
+
+/-- Decidable check that a public method `m` is a valid low-S `OP_PUSH_TX` stateful
 method passing `checkStatefulMethodFull` with a valid 1-byte sighash flag push. -/
 def checkStatefulMethodLowS (p : ANFProgram) (m : ANFMethod) : Bool :=
   match splitStatefulBody m.body with
@@ -63,6 +73,18 @@ def checkStatefulMethodLowS (p : ANFProgram) (m : ANFMethod) : Bool :=
       validPushTxFlagByteB (pushTxFlagByte sp.flag) &&
       checkStatefulMethodFull p m
 
+private theorem checkStatefulMethodLowS_to_fuel {p : ANFProgram} {m : ANFMethod}
+    (h : checkStatefulMethodLowS p m = true) : checkStatefulMethodLowSFuel p m = true := by
+  unfold checkStatefulMethodLowS at h
+  unfold checkStatefulMethodLowSFuel
+  cases hSp : splitStatefulBody m.body with
+  | none => simp [hSp] at h
+  | some sp =>
+      simp only [hSp, Bool.and_eq_true] at h ⊢
+      unfold checkStatefulMethodFull at h
+      simp only [Bool.and_eq_true] at h
+      exact ⟨h.1, h.2.2⟩
+
 /-- Decidable gate for single-method stateful contracts using the 422-byte low-S
 `OP_PUSH_TX` binding blob. -/
 def compSimStatefulLowSVerifiedB (p : ANFProgram) : Bool :=
@@ -70,6 +92,53 @@ def compSimStatefulLowSVerifiedB (p : ANFProgram) : Bool :=
   match p.methods.filter (·.isPublic) with
   | [m] => checkStatefulMethodLowS p m
   | _ => false
+
+/-- Decidable gate for single-method stateful contracts with arbitrary-depth chained
+private helpers using the 422-byte low-S `OP_PUSH_TX` binding blob. -/
+def compSimStatefulLowSFuelVerifiedB (p : ANFProgram) : Bool :=
+  if !(WF.programIsWF p) then false else
+  match p.methods.filter (·.isPublic) with
+  | [m] => checkStatefulMethodLowSFuel p m
+  | _ => false
+
+/-- **Wave 8 Single-Method Stateful Nested-Call Headline Theorem (`compileSafe_compSim_stateful_nestedCall_acceptAgrees_lowS`).** -/
+theorem compileSafe_compSim_stateful_nestedCall_acceptAgrees_lowS
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart bytes : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hVer : compSimStatefulLowSFuelVerifiedB p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe p = .ok bytes)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPSFuel p.properties (methodUsesCodePart p.methods p.properties m)
+        codePart Lower.defaultInlineBudget p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  unfold compSimStatefulLowSFuelVerifiedB at hVer
+  cases hWF : WF.programIsWF p with
+  | false => simp [hWF] at hVer
+  | true =>
+      simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub] at hVer
+      unfold checkStatefulMethodLowSFuel at hVer
+      simp only [hSplit, Bool.and_eq_true] at hVer
+      obtain ⟨⟨hBvB, hFlagB⟩, hFull⟩ := hVer
+      have hBv : sp.bv = .lowS := bindingVariant_eq_lowS_of_beq hBvB
+      have hVerBase : compSimStatefulFuelVerifiedB p = true := by
+        unfold compSimStatefulFuelVerifiedB
+        simp [hWF, hPub, hFull]
+      have hPushTx : PushTxBindingSound
+          (Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
+          (pushTxLowSOps (pushTxFlagByte sp.flag)) := by
+        rw [hBv]
+        exact pushTxBindingSound_lowS sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
+      exact compileSafe_compSim_stateful_nestedCall_acceptAgrees p m Γ0 codePart bytes sp
+        (pushTxLowSOps (pushTxFlagByte sp.flag)) initialAnf initialStack
+        hVerBase hPub hSplit hΓ0 hComp hPushTx hEntry
 
 /-- **Wave 3b Single-Method Headline Theorem (`compileSafe_compSim_stateful_acceptAgrees_lowS`).**
 
@@ -149,14 +218,14 @@ def expandDispatchArmOps (p : ANFProgram) (m : ANFMethod) : List StackOp :=
       | none => foldPushRollPick finalOps
   | none => foldPushRollPick finalOps
 
-private theorem checkStatefulMethodLowS_expand_emit (p : ANFProgram) (m : ANFMethod)
-    (hLowS : checkStatefulMethodLowS p m = true) :
+private theorem checkStatefulMethodLowSFuel_expand_emit (p : ANFProgram) (m : ANFMethod)
+    (hLowS : checkStatefulMethodLowSFuel p m = true) :
     let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
     Emit.emitOps (expandDispatchArmOps p m) = Emit.emitOps finalOps ∧
     compEmittableOpsExt (expandDispatchArmOps p m) = true ∧
     Parse.parseScript (Emit.emitOpsFast finalOps) = .ok (canonOpsExt (expandDispatchArmOps p m)) := by
   dsimp only
-  unfold checkStatefulMethodLowS at hLowS
+  unfold checkStatefulMethodLowSFuel at hLowS
   cases hSplit : splitStatefulBody m.body with
   | none => simp [hSplit] at hLowS
   | some sp =>
@@ -164,7 +233,7 @@ private theorem checkStatefulMethodLowS_expand_emit (p : ANFProgram) (m : ANFMet
       obtain ⟨⟨hBvB, hFlagB⟩, hFull⟩ := hLowS
       have hBv : sp.bv = .lowS := bindingVariant_eq_lowS_of_beq hBvB
       have hFlag := validPushTxFlagByte_of_B hFlagB
-      unfold checkStatefulMethodFull checkStatefulMethodFullOps at hFull
+      unfold checkStatefulMethodFullFuel checkStatefulMethodFullOps at hFull
       cases hChkM : checkStatefulMethod p m with
       | none => simp [hChkM] at hFull
       | some quint =>
@@ -251,6 +320,45 @@ private theorem checkStatefulMethodLowS_expand_emit (p : ANFProgram) (m : ANFMet
                                               ← Emit.EmitFastProof.emitOps_eq_emitOpsFast, hEmitEq]
                                           rw [hFastEq]
                                           exact parseScript_emitOpsFast_of_compEmittableExt _ hAllEmit
+
+private theorem checkStatefulMethodLowS_expand_emit (p : ANFProgram) (m : ANFMethod)
+    (hLowS : checkStatefulMethodLowS p m = true) :
+    let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+    Emit.emitOps (expandDispatchArmOps p m) = Emit.emitOps finalOps ∧
+    compEmittableOpsExt (expandDispatchArmOps p m) = true ∧
+    Parse.parseScript (Emit.emitOpsFast finalOps) = .ok (canonOpsExt (expandDispatchArmOps p m)) :=
+  checkStatefulMethodLowSFuel_expand_emit p m (checkStatefulMethodLowS_to_fuel hLowS)
+
+private theorem checkDispatchPublicMethodFuel_expand_emit (p : ANFProgram) (m : ANFMethod)
+    (hStateless : checkDispatchPublicMethodFuel p.methods p.properties m = true)
+    (hNoSplit : splitStatefulBody m.body = none) :
+    let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+    Emit.emitOps (expandDispatchArmOps p m) = Emit.emitOps finalOps ∧
+    compEmittableOpsExt (expandDispatchArmOps p m) = true := by
+  dsimp only
+  have hExpEq : expandDispatchArmOps p m =
+      foldPushRollPick (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops) := by
+    unfold expandDispatchArmOps; simp [hNoSplit]
+  rw [hExpEq]
+  refine ⟨emitOps_foldPushRollPick _, ?_⟩
+  unfold checkDispatchPublicMethodFuel at hStateless
+  cases hc : (m.name == "constructor") with
+  | true => simp [hc] at hStateless
+  | false =>
+      simp only [hc, Bool.false_eq_true, ↓reduceIte] at hStateless
+      cases hd : dispatchDistinctNames (m.params.map (·.name)) with
+      | false => simp [hd] at hStateless
+      | true =>
+          simp only [hd, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hStateless
+          cases he : checkExtMethodFuel p.methods p.properties m with
+          | false => simp [he] at hStateless
+          | true =>
+              simp only [he, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hStateless
+              cases hg : initialParamTypes? m.params with
+              | none => simp [hg] at hStateless
+              | some _ =>
+                  simp only [hg, Bool.and_eq_true] at hStateless
+                  exact hStateless.1.2
 
 private theorem checkDispatchPublicMethod_expand_emit (p : ANFProgram) (m : ANFMethod)
     (hStateless : checkDispatchPublicMethod p.methods p.properties m = true)
@@ -826,6 +934,346 @@ theorem compileSafe_compSim_statefulDispatch_invalid_selector_rejects
       { initialStack with stack := .vBigint sel :: initialStack.stack }) = false := by
   let pubAnf := p.methods.filter (·.isPublic)
   obtain ⟨hGe2, _, hParse⟩ := parseScript_compileSafe_statefulDispatch p bytes hVer hComp
+  let expandedMs := pubAnf.map (fun x =>
+    { Lower.lowerMethod p.methods p.properties x with ops := expandDispatchArmOps p x })
+  let canonMs := expandedMs.map (fun x => { x with ops := canonOpsExt x.ops })
+  have hNe : canonMs ≠ [] := by
+    intro hNil
+    have hL := congrArg List.length hNil
+    simp only [canonMs, expandedMs, List.length_map, List.length_nil] at hL
+    have hGe2' : 2 ≤ pubAnf.length := hGe2
+    omega
+  have hOut' : sel < Int.ofNat 0 ∨ sel ≥ Int.ofNat (0 + canonMs.length) := by
+    simp only [canonMs, expandedMs, List.length_map, Nat.zero_add]
+    exact hOut
+  unfold Pipeline.Soundness.runParsedBytes
+  rw [hParse]; dsimp only
+  change scriptAccepts (runOps (dispatchOps 0 canonMs)
+    { initialStack with stack := .vBigint sel :: initialStack.stack }) = false
+  rw [runOps_dispatchOps_invalid canonMs 0 hNe sel hOut' initialStack.stack initialStack]
+  rfl
+
+/-! ## 5. Wave 8 Nested-Call Multi-Method Stateful Dispatch Gate & Theorems -/
+
+def checkStatefulDispatchArmFuel (p : ANFProgram) (m : ANFMethod) : Bool :=
+  match splitStatefulBody m.body with
+  | some _ => checkStatefulMethodLowSFuel p m
+  | none => checkDispatchPublicMethodFuel p.methods p.properties m
+
+def compSimStatefulDispatchFuelVerifiedB (p : ANFProgram) : Bool :=
+  if !(WF.programIsWF p) then false else
+  let pubMethods := p.methods.filter (·.isPublic)
+  if pubMethods.length < 2 || pubMethods.length > 17 then false
+  else
+    pubMethods.any (checkStatefulMethodLowSFuel p) &&
+    pubMethods.all (checkStatefulDispatchArmFuel p)
+
+private theorem parseScript_compileSafe_statefulDispatch_fuel
+    (p : ANFProgram) (bytes : ByteArray)
+    (hVer : compSimStatefulDispatchFuelVerifiedB p = true)
+    (hComp : Pipeline.compileSafe p = .ok bytes) :
+    let pubAnf := p.methods.filter (·.isPublic)
+    let expandedMs := pubAnf.map (fun m =>
+      { Lower.lowerMethod p.methods p.properties m with ops := expandDispatchArmOps p m })
+    2 ≤ pubAnf.length ∧ pubAnf.length ≤ 17 ∧
+    parseScript bytes =
+      .ok (dispatchOps 0 (expandedMs.map (fun m => { m with ops := canonOpsExt m.ops }))) := by
+  dsimp only
+  let pubAnf := p.methods.filter (·.isPublic)
+  let expandedMs := pubAnf.map (fun m =>
+    { Lower.lowerMethod p.methods p.properties m with ops := expandDispatchArmOps p m })
+  unfold compSimStatefulDispatchFuelVerifiedB at hVer
+  cases hWF : WF.programIsWF p with
+  | false => simp [hWF] at hVer
+  | true =>
+      simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hVer
+      cases hRng : (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) with
+      | true =>
+          change (if (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = true then false else _) = true at hVer
+          rw [hRng] at hVer; cases hVer
+      | false =>
+          change (if (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = true then false else _) = true at hVer
+          rw [hRng] at hVer
+          simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, List.all_eq_true] at hVer
+          obtain ⟨_, hAllArm⟩ := hVer
+          have hBounds : 2 ≤ pubAnf.length ∧ pubAnf.length ≤ 17 := by
+            simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not] at hRng
+            omega
+          have hNoCtor : ∀ x ∈ pubAnf, x.name ≠ "constructor" := by
+            intro x hx
+            have hArm := hAllArm x hx
+            unfold checkStatefulDispatchArmFuel at hArm
+            cases hSp : splitStatefulBody x.body with
+            | some sp =>
+                simp only [hSp] at hArm
+                unfold checkStatefulMethodLowSFuel at hArm
+                simp only [hSp, Bool.and_eq_true] at hArm
+                exact checkStatefulMethodFullFuel_name_ne_constructor hArm.2
+            | none =>
+                simp only [hSp] at hArm
+                intro heq; unfold checkDispatchPublicMethodFuel at hArm; simp [heq] at hArm
+          have hBytesEq : bytes = Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) := by
+            unfold Pipeline.compileSafe at hComp
+            cases hVal : Pipeline.validateStackProgram (Pipeline.peepholeProgram (Lower.lower p)) with
+            | error e => simp [hVal, Bind.bind, Except.bind] at hComp
+            | ok _ => simp [hVal, Bind.bind, Except.bind] at hComp; exact hComp.symm
+          let pubStack := pubAnf.map (fun x =>
+            let sm := Lower.lowerMethod p.methods p.properties x
+            { sm with ops := Pipeline.peepholeMethodOps sm.ops })
+          have hPubStackEq : Emit.publicMethodsOf (Pipeline.peepholeProgram (Lower.lower p)) = pubStack :=
+            peepholeProgram_publicMethodsOf_eq p hNoCtor
+          have hPerArm : ∀ x ∈ pubAnf,
+              Emit.emitOps (expandDispatchArmOps p x) =
+                Emit.emitOps (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties x).ops) ∧
+              compEmittableOpsExt (expandDispatchArmOps p x) = true := by
+            intro x hx
+            have hArm := hAllArm x hx
+            unfold checkStatefulDispatchArmFuel at hArm
+            cases hSp : splitStatefulBody x.body with
+            | some sp =>
+                simp only [hSp] at hArm
+                have hE := checkStatefulMethodLowSFuel_expand_emit p x hArm
+                exact ⟨hE.1, hE.2.1⟩
+            | none =>
+                simp only [hSp] at hArm
+                exact checkDispatchPublicMethodFuel_expand_emit p x hArm hSp
+          have hEmitEq : bytes = Emit.emitOpsFast (dispatchOps 0 expandedMs) := by
+            rw [hBytesEq, ← Emit.emit_eq_emitFast]
+            unfold Emit.emit
+            rw [hPubStackEq]
+            have hNePub : pubStack ≠ [] := by
+              intro hNil
+              have hL := congrArg List.length hNil
+              simp only [pubStack, List.length_map, List.length_nil] at hL
+              omega
+            cases hPS : pubStack with
+            | nil => exact absurd hPS hNePub
+            | cons m0 r0 =>
+                cases r0 with
+                | nil =>
+                    have hLen1 := congrArg List.length hPS
+                    simp only [pubStack, List.length_map, List.length_cons, List.length_nil] at hLen1
+                    omega
+                | cons m1 rest =>
+                    dsimp only
+                    rw [← hPS, ← emitOps_dispatchOps_eq_emitDispatch pubStack hNePub]
+                    have hCongr : Emit.emitOps (dispatchOps 0 expandedMs) = Emit.emitOps (dispatchOps 0 pubStack) := by
+                      apply emitOps_dispatchOps_congr expandedMs pubStack 0 (by simp [expandedMs, pubStack])
+                      intro k hk1 hk2
+                      have hk : k < pubAnf.length := by simp [expandedMs] at hk1; exact hk1
+                      have hMem : pubAnf[k] ∈ pubAnf := List.getElem_mem hk
+                      simpa [expandedMs, pubStack] using (hPerArm pubAnf[k] hMem).1
+                    rw [← hCongr]
+                    exact Emit.EmitFastProof.emitOps_eq_emitOpsFast _
+          have hAllEmit : ∀ sm ∈ expandedMs, compEmittableOpsExt sm.ops = true := by
+            intro sm hsm
+            obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hsm
+            exact (hPerArm x hx).2
+          have hCompDisp := compEmittableOpsExt_dispatchOps expandedMs 0
+            (by simp [expandedMs]; omega) hAllEmit
+          refine ⟨hBounds.1, hBounds.2, ?_⟩
+          rw [hEmitEq, parseScript_emitOpsFast_of_compEmittableExt _ hCompDisp]
+          rw [canonOpsExt_dispatchOps expandedMs 0 (by simp [expandedMs]; omega)]
+
+/-- **Wave 8 Headline Theorem: Multi-Method Stateful Dispatch Soundness with Chained Private Helpers.** -/
+theorem compileSafe_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hVer : compSimStatefulDispatchFuelVerifiedB p = true)
+    (hComp : Pipeline.compileSafe p = .ok bytes)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPSFuel p.properties
+        (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+        codePart Lower.defaultInlineBudget p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  let pubAnf := p.methods.filter (·.isPublic)
+  let m := pubAnf[sel]'hSel
+  obtain ⟨_, _, hParse⟩ := parseScript_compileSafe_statefulDispatch_fuel p bytes hVer hComp
+  have hLowS : checkStatefulMethodLowSFuel p m = true := by
+    unfold compSimStatefulDispatchFuelVerifiedB at hVer
+    cases hWF : WF.programIsWF p with
+    | false => simp [hWF] at hVer
+    | true =>
+        simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hVer
+        cases hRng : (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) with
+        | true =>
+            change (if (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = true then false else _) = true at hVer
+            rw [hRng] at hVer; cases hVer
+        | false =>
+            change (if (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = true then false else _) = true at hVer
+            rw [hRng] at hVer
+            simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, List.all_eq_true] at hVer
+            have hArm := hVer.2 m (List.getElem_mem hSel)
+            unfold checkStatefulDispatchArmFuel at hArm
+            have hSplitM : splitStatefulBody m.body = some sp := hSplit
+            rw [hSplitM] at hArm
+            exact hArm
+  have ⟨_, _, hParseArm⟩ := checkStatefulMethodLowSFuel_expand_emit p m hLowS
+  let expandedMs := pubAnf.map (fun x =>
+    { Lower.lowerMethod p.methods p.properties x with ops := expandDispatchArmOps p x })
+  let canonMs := expandedMs.map (fun x => { x with ops := canonOpsExt x.ops })
+  have hSelCanon : sel < canonMs.length := by simp [canonMs, expandedMs]; exact hSel
+  have hRoute :
+      Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } =
+      Pipeline.Soundness.runParsedBytes
+        (Emit.emitOpsFast (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops))
+        initialStack := by
+    unfold Pipeline.Soundness.runParsedBytes
+    rw [hParse, hParseArm]; dsimp only
+    change runOps (dispatchOps 0 canonMs)
+      { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = _
+    have hR := runOps_dispatchOps_valid canonMs 0 sel hSelCanon initialStack.stack initialStack
+    simp only [Nat.zero_add] at hR
+    rw [hR]
+    have hOpsAt : canonMs[sel].ops = canonOpsExt (expandDispatchArmOps p m) := by
+      simp [canonMs, expandedMs, m]
+    rw [hOpsAt]
+  rw [hRoute]
+  have hLowS' := hLowS
+  unfold checkStatefulMethodLowSFuel at hLowS'
+  have hSplitM : splitStatefulBody m.body = some sp := hSplit
+  rw [hSplitM] at hLowS'
+  simp only [Bool.and_eq_true] at hLowS'
+  obtain ⟨⟨hBvB, hFlagB⟩, hFull⟩ := hLowS'
+  have hBv : sp.bv = .lowS := bindingVariant_eq_lowS_of_beq hBvB
+  have hPushTx : PushTxBindingSound
+      (Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
+      (pushTxLowSOps (pushTxFlagByte sp.flag)) := by
+    rw [hBv]
+    exact pushTxBindingSound_lowS sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
+  exact statefulMethod_core_acceptAgrees_fuel p m Γ0 codePart sp
+    (pushTxLowSOps (pushTxFlagByte sp.flag)) initialAnf initialStack
+    hFull hSplit hΓ0 hPushTx hEntry
+
+/-- **Wave 8 Stateless-Arm Multi-Method Dispatch Theorem (Chained Private Helpers).** -/
+theorem compileSafe_compSim_statefulDispatch_nestedCall_statelessArm_acceptAgrees
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hVer : compSimStatefulDispatchFuelVerifiedB p = true)
+    (hComp : Pipeline.compileSafe p = .ok bytes)
+    (hNoSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = none)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hInv : StackInv (((p.methods.filter (·.isPublic))[sel]'hSel).params.map (fun q => some q.name)).reverse
+              initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (((p.methods.filter (·.isPublic))[sel]'hSel).params.map (·.name)) initialAnf) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf
+        ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  let pubAnf := p.methods.filter (·.isPublic)
+  let m := pubAnf[sel]'hSel
+  obtain ⟨_, _, hParse⟩ := parseScript_compileSafe_statefulDispatch_fuel p bytes hVer hComp
+  have hStateless : checkDispatchPublicMethodFuel p.methods p.properties m = true := by
+    unfold compSimStatefulDispatchFuelVerifiedB at hVer
+    cases hWF : WF.programIsWF p with
+    | false => simp [hWF] at hVer
+    | true =>
+        simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hVer
+        cases hRng : (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) with
+        | true =>
+            change (if (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = true then false else _) = true at hVer
+            rw [hRng] at hVer; cases hVer
+        | false =>
+            change (if (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = true then false else _) = true at hVer
+            rw [hRng] at hVer
+            simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, List.all_eq_true] at hVer
+            have hArm := hVer.2 m (List.getElem_mem hSel)
+            unfold checkStatefulDispatchArmFuel at hArm
+            have hNoSplitM : splitStatefulBody m.body = none := hNoSplit
+            rw [hNoSplitM] at hArm
+            exact hArm
+  let expandedMs := pubAnf.map (fun x =>
+    { Lower.lowerMethod p.methods p.properties x with ops := expandDispatchArmOps p x })
+  let canonMs := expandedMs.map (fun x => { x with ops := canonOpsExt x.ops })
+  have hSelCanon : sel < canonMs.length := by simp [canonMs, expandedMs]; exact hSel
+  let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+  let foldedOps := foldPushRollPick finalOps
+  have hExpM : expandDispatchArmOps p m = foldedOps := by
+    unfold expandDispatchArmOps
+    have hNoSplitM : splitStatefulBody m.body = none := hNoSplit
+    simp [hNoSplitM, foldedOps, finalOps]
+  have hRoute :
+      Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } =
+      runOps (canonOpsExt foldedOps) initialStack := by
+    unfold Pipeline.Soundness.runParsedBytes
+    rw [hParse]; dsimp only
+    change runOps (dispatchOps 0 canonMs)
+      { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = _
+    have hR := runOps_dispatchOps_valid canonMs 0 sel hSelCanon initialStack.stack initialStack
+    simp only [Nat.zero_add] at hR
+    rw [hR]
+    have hOpsAt : canonMs[sel].ops = canonOpsExt foldedOps := by
+      simp [canonMs, expandedMs, m, hExpM]
+    rw [hOpsAt]
+  unfold checkDispatchPublicMethodFuel at hStateless
+  cases hCtor : (m.name == "constructor") with
+  | true => simp [hCtor] at hStateless
+  | false =>
+      simp only [hCtor, Bool.false_eq_true, ↓reduceIte] at hStateless
+      cases hDist : dispatchDistinctNames (m.params.map (·.name)) with
+      | false => simp [hDist] at hStateless
+      | true =>
+          simp only [hDist, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hStateless
+          cases hExt : checkExtMethodFuel p.methods p.properties m with
+          | false => simp [hExt] at hStateless
+          | true =>
+              simp only [hExt, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hStateless
+              have hΓ0' : initialParamTypes? m.params = some Γ0 := hΓ0
+              rw [hΓ0'] at hStateless
+              simp only [Bool.and_eq_true] at hStateless
+              obtain ⟨⟨hPeepOK, _⟩, hCanonOK⟩ := hStateless
+              have hLen0 : initialStack.stack.length = m.params.length := by
+                rw [hInv.lenEq]; simp [m, pubAnf]
+              have hCanonAcc :
+                  scriptAccepts (runOps (canonOpsExt foldedOps) initialStack) =
+                  scriptAccepts (runOps foldedOps initialStack) :=
+                scriptAccepts_canonOpsExt_eq_of_checkCanonMethod_sd foldedOps m.params.length hCanonOK initialStack hLen0 hAlt0
+              have hFoldRun : runOps foldedOps initialStack = runOps finalOps initialStack :=
+                runOps_foldPushRollPick finalOps initialStack
+              have hMatch0 := stackMatchesTypes_of_entry_sd m.params Γ0 initialAnf initialStack
+                hΓ0' hDist hInv hT
+              have hPeepEq :
+                  runOps finalOps initialStack =
+                  runOps (Lower.lowerMethod p.methods p.properties m).ops initialStack :=
+                peepholeMethodOps_runOps_eq_of_ifTypesOK
+                  (Lower.lowerMethod p.methods p.properties m).ops (Γ0.map Prod.snd).reverse
+                  initialStack hMatch0 hAlt0 hPeepOK
+              have hSim := sim_lowerMethod_ext_fuel p m initialAnf initialStack Γ0
+                hΓ0' hExt hInv hT hProps hParams
+              unfold acceptAgrees at hSim ⊢
+              rw [hRoute, hCanonAcc, hFoldRun, hPeepEq]
+              exact hSim
+
+/-- **Wave 8 Invalid-Selector Rejection Theorem for Nested-Call Stateful Dispatch.** -/
+theorem compileSafe_compSim_statefulDispatch_nestedCall_invalid_selector_rejects
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Int)
+    (hOut : sel < 0 ∨ sel ≥ Int.ofNat (p.methods.filter (·.isPublic)).length)
+    (initialStack : StackState)
+    (hVer : compSimStatefulDispatchFuelVerifiedB p = true)
+    (hComp : Pipeline.compileSafe p = .ok bytes) :
+    scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
+      { initialStack with stack := .vBigint sel :: initialStack.stack }) = false := by
+  let pubAnf := p.methods.filter (·.isPublic)
+  obtain ⟨hGe2, _, hParse⟩ := parseScript_compileSafe_statefulDispatch_fuel p bytes hVer hComp
   let expandedMs := pubAnf.map (fun x =>
     { Lower.lowerMethod p.methods p.properties x with ops := expandDispatchArmOps p x })
   let canonMs := expandedMs.map (fun x => { x with ops := canonOpsExt x.ops })

@@ -1770,6 +1770,130 @@ theorem compileSafe_compSim_rawScript_acceptAgrees
 
 #audit_axioms compileSafe_compSim_rawScript_acceptAgrees
 
+/-! ## Wave 8 Nested-Call Control-Flow End-to-End Gate, Theorem & Audits -/
+
+/-- **Decidable Wave 8 static verification gate (control flow + arbitrary-depth
+`≤ defaultInlineBudget` chained private helpers + void/assert helpers +
+`restoreInheritedLayout` + `checkMultiSig` + `merkleRoot*`).** -/
+def compSimCFFuelVerifiedB (p : ANFProgram) : Bool :=
+  if !(WF.programIsWF p) then false else
+  match p.methods.filter (·.isPublic) with
+  | [m] =>
+      if m.name == "constructor" then false
+      else if !(distinctNames (m.params.map (·.name))) then false
+      else if !(checkExtMethodFuel p.methods p.properties m) then false
+      else
+        match initialParamTypes? m.params with
+        | none => false
+        | some Γ0 =>
+            let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
+            let ts0 := (Γ0.map Prod.snd).reverse
+            let finalOps := Pipeline.peepholeMethodOps loweredOps
+            let foldedOps := foldPushRollPick finalOps
+            let peepOK := stackOpsEq finalOps loweredOps || peepholeIfTypesOK loweredOps ts0
+            let canonOK := checkCanonMethod foldedOps m.params.length
+            peepOK && compEmittableOpsExt foldedOps && canonOK
+  | _ => false
+
+/-- **Wave 8 Headline Theorem: End-to-End Compiler Soundness for Complex Control Flow
+& Arbitrary-Depth Chained Private Helpers (`evalBindingsPFuel Lower.defaultInlineBudget`).**
+
+Zero `sorry`, zero `native_decide`, zero codegen axioms. -/
+theorem compileSafe_compSim_cf_nestedCall_acceptAgrees
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType)) (bytes : ByteArray)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hVer : compSimCFFuelVerifiedB p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe p = .ok bytes)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
+    acceptAgrees
+      (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  unfold compSimCFFuelVerifiedB at hVer
+  cases hWF : WF.programIsWF p with
+  | false => simp [hWF] at hVer
+  | true =>
+      simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub] at hVer
+      cases hCtor : (m.name == "constructor") with
+      | true => simp [hCtor] at hVer
+      | false =>
+          have hNameNe : m.name ≠ "constructor" := by
+            intro heq; rw [heq] at hCtor; cases hCtor
+          simp only [hCtor, Bool.false_eq_true, ↓reduceIte] at hVer
+          cases hDist : distinctNames (m.params.map (·.name)) with
+          | false => simp [hDist] at hVer
+          | true =>
+              simp only [hDist, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hVer
+              cases hExt : checkExtMethodFuel p.methods p.properties m with
+              | false => simp [hExt] at hVer
+              | true =>
+                  simp only [hExt, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hΓ0,
+                    Bool.and_eq_true, Bool.or_eq_true] at hVer
+                  obtain ⟨⟨hPeepOK, hEmitOK⟩, hCanonOK⟩ := hVer
+                  have hBytesEq : bytes = Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) := by
+                    unfold Pipeline.compileSafe at hComp
+                    cases hVal : Pipeline.validateStackProgram (Pipeline.peepholeProgram (Lower.lower p)) with
+                    | error e => simp [hVal, Bind.bind, Except.bind] at hComp
+                    | ok _ => simp [hVal, Bind.bind, Except.bind] at hComp; exact hComp.symm
+                  have ⟨hPubShape, _⟩ :=
+                    Pipeline.Soundness.peepholeProgram_single_public_shape p m hPub hNameNe
+                  let loweredOps := (Lower.lowerMethod p.methods p.properties m).ops
+                  let finalOps := Pipeline.peepholeMethodOps loweredOps
+                  have hEmitSingle : bytes = Emit.emitOpsFast finalOps := by
+                    rw [hBytesEq]; unfold Emit.emitFast; rw [hPubShape]; rfl
+                  let foldedOps := foldPushRollPick finalOps
+                  have hLen0 : initialStack.stack.length = m.params.length := by
+                    rw [hInv.lenEq]; simp
+                  have hScriptAccEq :
+                      scriptAccepts (Pipeline.Soundness.runParsedBytes bytes initialStack) =
+                      scriptAccepts (runOps finalOps initialStack) := by
+                    rw [hEmitSingle, ← emitOpsFast_foldPushRollPick finalOps]
+                    unfold Pipeline.Soundness.runParsedBytes
+                    rw [parseScript_emitOpsFast_of_compEmittableExt foldedOps hEmitOK]
+                    have hFoldRun : runOps foldedOps initialStack = runOps finalOps initialStack :=
+                      runOps_foldPushRollPick finalOps initialStack
+                    rw [← hFoldRun]
+                    unfold checkCanonMethod at hCanonOK
+                    rw [Bool.or_eq_true] at hCanonOK
+                    rcases hCanonOK with hCanonSome | hFixed
+                    · rw [Option.isSome_iff_exists] at hCanonSome
+                      obtain ⟨⟨tags', altTags'⟩, hCanon⟩ := hCanonSome
+                      have hCanonRel :=
+                        runParsedBytes_emitOpsFast_canonResultRel_of_compEmittableExt
+                          foldedOps m.params.length tags' altTags' hEmitOK hCanon initialStack hLen0 hAlt0
+                      rw [parseScript_emitOpsFast_of_compEmittableExt foldedOps hEmitOK] at hCanonRel
+                      cases hP : runOps (canonOpsExt foldedOps) initialStack <;>
+                      cases hO : runOps foldedOps initialStack <;>
+                      simp only [hP, hO, CanonResultRel, scriptAccepts] at hCanonRel ⊢
+                      exact topTruthy_eq_of_canonStateRel hCanonRel
+                    · rw [canonOpsExt_eq_self_of_fixed foldedOps hFixed]
+                  have hPeepEq : runOps finalOps initialStack = runOps loweredOps initialStack := by
+                    rcases hPeepOK with hNoop | hTyOK
+                    · rw [stackOpsEq_sound_aux finalOps loweredOps hNoop]
+                    · have hMatch0 := stackMatchesTypes_of_entry m.params Γ0 initialAnf initialStack
+                        hΓ0 hDist hInv hT
+                      exact peepholeMethodOps_runOps_eq_of_ifTypesOK loweredOps (Γ0.map Prod.snd).reverse
+                        initialStack hMatch0 hAlt0 hTyOK
+                  have hSim := sim_lowerMethod_ext_fuel p m initialAnf initialStack Γ0
+                    hΓ0 hExt hInv hT hProps hParams
+                  unfold acceptAgrees at hSim ⊢
+                  rw [hScriptAccEq, hPeepEq]
+                  exact hSim
+
+#audit_axioms compileSafe_compSim_cf_nestedCall_acceptAgrees
+#audit_axioms compileSafe_compSim_dispatch_nestedCall_acceptAgrees
+#audit_axioms compileSafe_compSim_dispatch_nestedCall_invalid_selector_rejects
+#audit_axioms compileSafe_compSim_stateful_nestedCall_acceptAgrees
+#audit_axioms compileSafe_compSim_stateful_nestedCall_acceptAgrees_lowS
+#audit_axioms compileSafe_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
+#audit_axioms compileSafe_compSim_statefulDispatch_nestedCall_statelessArm_acceptAgrees
+#audit_axioms compileSafe_compSim_statefulDispatch_nestedCall_invalid_selector_rejects
+
 /-- Wave 5b anti-vacuity guard: `asm-raw-script` (`OP_1` = `0x51`) passes
 `compSimRawScriptVerifiedB`. -/
 private def asmRawScriptGuardProg : ANFProgram :=
