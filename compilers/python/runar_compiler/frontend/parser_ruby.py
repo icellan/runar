@@ -741,6 +741,32 @@ class _RbParser:
         self._declared: list[tuple[str, str]] = []
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
         self._nest = NestingCounter()
+        # X-0029: while a command-form assert argument is parsed, the index
+        # of its first token (else None), and the first keyword `or` / `and`
+        # met at parenthesis/bracket depth 0 of it. Ruby binds those looser
+        # than a command call (`assert x or y` is `(assert x) or y`), so they
+        # never belong to the argument; the keyword is refused after it.
+        self._cmd_assert_arg_start: int | None = None
+        self._cmd_assert_keyword: Token | None = None
+        # Bracket depth of tokens [start, _cmd_assert_scanned): each token is
+        # scanned once, so the check stays linear.
+        self._cmd_assert_scanned = 0
+        self._cmd_assert_depth = 0
+
+    def _note_cmd_assert_keyword(self) -> None:
+        """X-0029: record the keyword ``or`` / ``and`` at the current token
+        when it sits at depth 0 of a command-form assert argument."""
+        if self._cmd_assert_arg_start is None or self._cmd_assert_keyword is not None:
+            return
+        while self._cmd_assert_scanned < self._pos and self._cmd_assert_scanned < len(self._tokens):
+            kind = self._tokens[self._cmd_assert_scanned].kind
+            if kind in (TOK_LPAREN, TOK_LBRACKET):
+                self._cmd_assert_depth += 1
+            elif kind in (TOK_RPAREN, TOK_RBRACKET):
+                self._cmd_assert_depth -= 1
+            self._cmd_assert_scanned += 1
+        if self._cmd_assert_depth == 0:
+            self._cmd_assert_keyword = self._peek()
 
     def _declare(self, raw: str) -> str:
         """Convert a DECLARED identifier and record it for the F-017
@@ -1388,13 +1414,25 @@ class _RbParser:
             expr = self._parse_expression()
             self._expect(TOK_RPAREN, ")")
         else:
-            expr = self._parse_expression()
+            # X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+            # argument is noted while parsing (_note_cmd_assert_keyword) and
+            # refused below at that keyword.
+            self._cmd_assert_arg_start = self._pos
+            self._cmd_assert_scanned = self._pos
+            self._cmd_assert_depth = 0
+            self._cmd_assert_keyword = None
+            try:
+                expr = self._parse_expression()
+            finally:
+                self._cmd_assert_arg_start = None
+        keyword = self._cmd_assert_keyword
+        self._cmd_assert_keyword = None
         # Nothing may follow the argument on the same line except a block
         # closer (`end` / `else` / `elsif`): a trailing operator, modifier or
         # statement would otherwise apply to assert's result (or be
         # mis-parsed as a block `if`), never to the condition.
-        nxt = self._peek()
-        if nxt.kind not in (TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF):
+        nxt = keyword if keyword is not None else self._peek()
+        if keyword is not None or nxt.kind not in (TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF):
             self._errors.append(
                 f"{self._file}:{nxt.line}:{nxt.col}: "
                 f"{unsupported_statement_message(nxt.value)}"
@@ -1731,6 +1769,8 @@ class _RbParser:
         start = self._loc()
         left = self._parse_and()
         while self._peek().kind in (TOK_OR, TOK_PIPEPIPE):
+            if self._peek().kind == TOK_OR:
+                self._note_cmd_assert_keyword()
             self._advance()
             right = self._parse_and()
             left = BinaryExpr(op="||", left=left, right=right, source_location=start)
@@ -1740,6 +1780,8 @@ class _RbParser:
         start = self._loc()
         left = self._parse_not()
         while self._peek().kind in (TOK_AND, TOK_AMPAMP):
+            if self._peek().kind == TOK_AND:
+                self._note_cmd_assert_keyword()
             self._advance()
             right = self._parse_not()
             left = BinaryExpr(op="&&", left=left, right=right, source_location=start)

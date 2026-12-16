@@ -133,4 +133,30 @@ class TestN004RubyStrayTokens < Minitest::Test
       refute_nil r.contract, body
     end
   end
+
+  # X-0029: Ruby binds `or` / `and` looser than a command call, so
+  # `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+  # `and` at depth 0 of a command-form assert argument is refused at the
+  # keyword (it compiled as assert((a == k) || b), weaker than native).
+  # Inside parentheses, and in the adjacent call form, it keeps its
+  # whole-expression meaning. Cross-tier gate:
+  # conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+  def test_x0029_keyword_or_and_in_command_assert_is_refused
+    [
+      ['assert a == @k or b', 19, 'or'],
+      ['assert a == @k and b', 19, 'and'],
+      ['assert (a == @k) or b', 21, 'or'],
+      ['assert b or a == @k', 13, 'or'],
+      ['assert a == @k || b or b', 24, 'or'],
+    ].each do |body, at, tok|
+      msgs = RunarCompiler::Frontend.parse_ruby(f0186_src(body), 'AParOr.runar.rb').errors.map(&:message)
+      want = "AParOr.runar.rb:13:#{at}: Unsupported statement starting with '#{tok}'"
+      assert_equal want, msgs.first, "#{body}: #{msgs.inspect}"
+    end
+    ['assert (a == @k or b)', 'assert(a == @k or b)', 'assert a == @k || (b and b)'].each do |body|
+      r = RunarCompiler::Frontend.parse_ruby(f0186_src(body), 'AParOr.runar.rb')
+      assert_empty r.errors.map(&:message), body
+      refute_nil r.contract, body
+    end
+  end
 end

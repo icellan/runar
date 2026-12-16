@@ -155,6 +155,20 @@ type rbParser struct {
 
 	// nest is F-213 measure (A): parse nesting.
 	nest nestingCounter
+
+	// X-0029: while a command-form assert argument is parsed, the index of
+	// its first token (inCmdAssertArg set), and the first keyword `or` /
+	// `and` met at parenthesis/bracket depth 0 of it. Ruby binds those looser
+	// than a command call (`assert x or y` is `(assert x) or y`), so they
+	// never belong to the argument; the keyword is refused after the
+	// argument.
+	inCmdAssertArg    bool
+	cmdAssertArgStart int
+	cmdAssertKeyword  *rbToken
+	// Bracket depth of tokens [cmdAssertArgStart, cmdAssertScanned): each
+	// token is scanned once, so the check stays linear.
+	cmdAssertScanned int
+	cmdAssertDepth   int
 }
 
 func (p *rbParser) addError(msg string) {
@@ -1453,17 +1467,35 @@ func (p *rbParser) parseAssertStatement(loc SourceLocation) Statement {
 		expr = p.parseExpression()
 		p.expect(rbTokRParen)
 	} else {
+		// X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+		// argument is noted while parsing (see noteCmdAssertKeyword) and
+		// refused below at that keyword.
+		p.inCmdAssertArg = true
+		p.cmdAssertArgStart = p.pos
+		p.cmdAssertScanned = p.pos
+		p.cmdAssertDepth = 0
+		p.cmdAssertKeyword = nil
 		expr = p.parseExpression()
+		p.inCmdAssertArg = false
 	}
+	keyword := p.cmdAssertKeyword
+	p.cmdAssertKeyword = nil
 
 	// Nothing may follow the argument on the same line except a block closer
 	// (`end` / `else` / `elsif`): a trailing operator, modifier or statement
 	// would otherwise apply to assert's result (or be mis-parsed as a block
 	// `if`), never to the asserted condition.
-	switch p.peek().kind {
+	nextKind := p.peek().kind
+	if keyword != nil {
+		nextKind = keyword.kind
+	}
+	switch nextKind {
 	case rbTokNewline, rbTokEOF, rbTokEnd, rbTokElse, rbTokElsif:
 	default:
 		next := p.peek()
+		if keyword != nil {
+			next = *keyword
+		}
 		p.errors = append(p.errors, lexDiag(UnsupportedStatementMsg(next.value), p.fileName, next.line, next.col))
 		for p.peek().kind != rbTokNewline && p.peek().kind != rbTokEOF {
 			p.advance()
@@ -1862,17 +1894,49 @@ func (p *rbParser) parseTernary() Expression {
 func (p *rbParser) parseOr() Expression {
 	start := p.loc()
 	left := p.parseAnd()
-	for p.match(rbTokOr) || p.match(rbTokPipePipe) {
+	for {
+		if p.check(rbTokOr) {
+			p.noteCmdAssertKeyword()
+		}
+		if !p.match(rbTokOr) && !p.match(rbTokPipePipe) {
+			break
+		}
 		right := p.parseAnd()
 		left = BinaryExpr{Op: "||", Left: left, Right: right, SourceLocation: start}
 	}
 	return left
 }
 
+// noteCmdAssertKeyword records (X-0029) the keyword `or` / `and` at the
+// current token when it sits at depth 0 of a command-form assert argument.
+func (p *rbParser) noteCmdAssertKeyword() {
+	if !p.inCmdAssertArg || p.cmdAssertKeyword != nil {
+		return
+	}
+	for ; p.cmdAssertScanned < p.pos && p.cmdAssertScanned < len(p.tokens); p.cmdAssertScanned++ {
+		switch p.tokens[p.cmdAssertScanned].kind {
+		case rbTokLParen, rbTokLBracket:
+			p.cmdAssertDepth++
+		case rbTokRParen, rbTokRBracket:
+			p.cmdAssertDepth--
+		}
+	}
+	if p.cmdAssertDepth == 0 {
+		tok := p.peek()
+		p.cmdAssertKeyword = &tok
+	}
+}
+
 func (p *rbParser) parseAnd() Expression {
 	start := p.loc()
 	left := p.parseNot()
-	for p.match(rbTokAnd) || p.match(rbTokAmpAmp) {
+	for {
+		if p.check(rbTokAnd) {
+			p.noteCmdAssertKeyword()
+		}
+		if !p.match(rbTokAnd) && !p.match(rbTokAmpAmp) {
+			break
+		}
 		right := p.parseNot()
 		left = BinaryExpr{Op: "&&", Left: left, Right: right, SourceLocation: start}
 	}

@@ -130,3 +130,30 @@ def test_f0186_token_after_assert_argument_is_refused(body, at, tok):
 def test_f0186_plain_assert_shapes_still_parse(body):
     r = parse_source(_f0186_src(body), "AParOr.runar.rb")
     assert not r.errors and r.contract is not None, f"{body}: {[e.message for e in r.errors]}"
+
+
+# X-0029: Ruby binds `or` / `and` looser than a command call, so
+# `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+# `and` at depth 0 of a command-form assert argument is refused at the
+# keyword (it compiled as assert((a == k) || b), weaker than native).
+# Inside parentheses, and in the adjacent call form, it keeps its
+# whole-expression meaning. Cross-tier gate:
+# conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+@pytest.mark.parametrize("body,at,tok", [
+    ("assert a == @k or b", 19, "or"),
+    ("assert a == @k and b", 19, "and"),
+    ("assert (a == @k) or b", 21, "or"),
+    ("assert b or a == @k", 13, "or"),
+    ("assert a == @k || b or b", 24, "or"),
+])
+def test_x0029_keyword_or_and_in_command_assert_is_refused(body, at, tok):
+    r = parse_source(_f0186_src(body), "AParOr.runar.rb")
+    msgs = [e.message for e in r.errors]
+    want = f"AParOr.runar.rb:13:{at}: Unsupported statement starting with '{tok}'"
+    assert msgs and msgs[0] == want, f"{body}: {msgs}"
+
+
+@pytest.mark.parametrize("body", ["assert (a == @k or b)", "assert(a == @k or b)", "assert a == @k || (b and b)"])
+def test_x0029_keyword_or_and_inside_parentheses_still_parse(body):
+    r = parse_source(_f0186_src(body), "AParOr.runar.rb")
+    assert not r.errors and r.contract is not None, f"{body}: {[e.message for e in r.errors]}"

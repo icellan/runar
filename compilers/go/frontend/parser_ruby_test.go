@@ -582,3 +582,40 @@ func TestF0186_RubyAssertTrailingTokenRefused(t *testing.T) {
 		}
 	}
 }
+
+// X-0029: Ruby binds `or` / `and` looser than a command call, so
+// `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+// `and` at depth 0 of a command-form assert argument is refused at the
+// keyword (it compiled as assert((a == k) || b), weaker than native).
+// Inside parentheses, and in the adjacent call form, it keeps its
+// whole-expression meaning. Cross-tier gate:
+// conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+func TestX0029_RubyAssertKeywordOrAndRefused(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		col  int
+		tok  string
+	}{
+		{"assert a == @k or b", 19, "or"},
+		{"assert a == @k and b", 19, "and"},
+		{"assert (a == @k) or b", 21, "or"},
+		{"assert b or a == @k", 13, "or"},
+		{"assert a == @k || b or b", 24, "or"},
+	} {
+		res := ParseRuby([]byte(f0186Src(c.body)), "AParOr.runar.rb")
+		if len(res.Errors) == 0 {
+			t.Errorf("%s: parsed with no errors", c.body)
+			continue
+		}
+		e := res.Errors[0]
+		want := "Unsupported statement starting with '" + c.tok + "'"
+		if e.Message != want || e.Loc == nil || e.Loc.Line != 13 || e.Loc.Column != c.col {
+			t.Errorf("%s: first error %q at %+v, want %q at 13:%d", c.body, e.Message, e.Loc, want, c.col)
+		}
+	}
+	for _, body := range []string{"assert (a == @k or b)", "assert(a == @k or b)", "assert a == @k || (b and b)"} {
+		if res := ParseRuby([]byte(f0186Src(body)), "AParOr.runar.rb"); len(res.Errors) != 0 {
+			t.Errorf("%s: unexpected errors %v", body, res.Errors)
+		}
+	}
+}

@@ -140,3 +140,30 @@ fn f0186_token_after_assert_argument_is_refused() {
         assert!(r.errors.is_empty() && r.contract.is_some(), "{}: {:?}", body, r.errors);
     }
 }
+
+// X-0029: Ruby binds `or` / `and` looser than a command call, so
+// `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+// `and` at depth 0 of a command-form assert argument is refused at the
+// keyword (it compiled as assert((a == k) || b), weaker than native).
+// Inside parentheses, and in the adjacent call form, it keeps its
+// whole-expression meaning. Cross-tier gate:
+// conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+#[test]
+fn x0029_keyword_or_and_in_command_assert_is_refused() {
+    for (body, at, tok) in [
+        ("assert a == @k or b", 19, "or"),
+        ("assert a == @k and b", 19, "and"),
+        ("assert (a == @k) or b", 21, "or"),
+        ("assert b or a == @k", 13, "or"),
+        ("assert a == @k || b or b", 24, "or"),
+    ] {
+        let r = parse_source(&f0186_src(body), Some("AParOr.runar.rb"));
+        let want = format!("AParOr.runar.rb:13:{}: Unsupported statement starting with '{}'", at, tok);
+        let first = r.errors.first().map(|e| e.message.clone());
+        assert_eq!(first.as_deref(), Some(want.as_str()), "{}: errors {:?}", body, r.errors);
+    }
+    for body in ["assert (a == @k or b)", "assert(a == @k or b)", "assert a == @k || (b and b)"] {
+        let r = parse_source(&f0186_src(body), Some("AParOr.runar.rb"));
+        assert!(r.errors.is_empty() && r.contract.is_some(), "{}: {:?}", body, r.errors);
+    }
+}

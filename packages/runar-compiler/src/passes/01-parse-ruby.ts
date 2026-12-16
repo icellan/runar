@@ -619,6 +619,30 @@ class RbParser {
   /** F-0035: statement-list nesting; 1 is the method body itself. */
   private blockDepth = 0;
 
+  /**
+   * X-0029: while a command-form assert argument is parsed, the index of its
+   * first token (else -1), and the first keyword `or` / `and` met at
+   * parenthesis/bracket depth 0 of it. Ruby binds those looser than a
+   * command call (`assert x or y` is `(assert x) or y`), so they never
+   * belong to the argument; the keyword is refused after the argument.
+   */
+  private cmdAssertArgStart = -1;
+  private cmdAssertKeyword: Token | null = null;
+  /** Bracket depth of tokens [cmdAssertArgStart, cmdAssertScanned): scanned once, so the check stays linear. */
+  private cmdAssertScanned = 0;
+  private cmdAssertDepth = 0;
+
+  /** X-0029: record a keyword `or` / `and` at depth 0 of a command-form assert argument. */
+  private noteCmdAssertKeyword(): void {
+    if (this.cmdAssertArgStart < 0 || this.cmdAssertKeyword !== null) return;
+    for (; this.cmdAssertScanned < this.pos; this.cmdAssertScanned++) {
+      const t = this.tokens[this.cmdAssertScanned]!.type;
+      if (t === '(' || t === '[') this.cmdAssertDepth++;
+      else if (t === ')' || t === ']') this.cmdAssertDepth--;
+    }
+    if (this.cmdAssertDepth === 0) this.cmdAssertKeyword = this.peek();
+  }
+
   /** F-0035: refuse a block-local declaration that shadows a parameter. */
   private refuseParameterRebindInBlock(name: string, rawName: string, loc: SourceLocation): void {
     if (this.blockDepth > 1 && this.methodParams.has(name) && !this.declaredLocals.has(name)) {
@@ -1366,14 +1390,27 @@ class RbParser {
       expr = this.parseExpression();
       this.expect(')');
     } else {
-      expr = this.parseExpression();
+      // X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+      // argument is noted while parsing (see noteCmdAssertKeyword) and
+      // refused below at that keyword.
+      this.cmdAssertArgStart = this.pos;
+      this.cmdAssertScanned = this.pos;
+      this.cmdAssertDepth = 0;
+      this.cmdAssertKeyword = null;
+      try {
+        expr = this.parseExpression();
+      } finally {
+        this.cmdAssertArgStart = -1;
+      }
     }
     // Nothing may follow the argument on the same line except a block
     // closer (`end` / `else` / `elsif`): a trailing operator, modifier or
     // statement would otherwise apply to assert's result (or be mis-parsed as
     // a block `if`), never to the asserted condition.
-    const next = this.peek();
-    if (!['NEWLINE', 'eof', 'end', 'else', 'elsif'].includes(next.type)) {
+    const keyword = this.cmdAssertKeyword;
+    this.cmdAssertKeyword = null;
+    const next = keyword ?? this.peek();
+    if (keyword !== null || !['NEWLINE', 'eof', 'end', 'else', 'elsif'].includes(next.type)) {
       this.errors.push(makeDiagnostic(
         unsupportedStatementMessage(next.value || next.type),
         'error',
@@ -1774,6 +1811,7 @@ class RbParser {
     const start = this.loc();
     let left = this.parseAnd();
     while (this.peek().type === 'or' || this.peek().type === '||') {
+      if (this.peek().type === 'or') this.noteCmdAssertKeyword();
       this.advance();
       const right = this.parseAnd();
       left = { kind: 'binary_expr', op: '||', left, right, sourceLocation: start };
@@ -1786,6 +1824,7 @@ class RbParser {
     const start = this.loc();
     let left = this.parseNot();
     while (this.peek().type === 'and' || this.peek().type === '&&') {
+      if (this.peek().type === 'and') this.noteCmdAssertKeyword();
       this.advance();
       const right = this.parseNot();
       left = { kind: 'binary_expr', op: '&&', left, right, sourceLocation: start };

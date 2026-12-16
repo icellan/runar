@@ -739,6 +739,32 @@ module RunarCompiler
         @block_depth = 0
         # F-017: (source spelling, Rúnar name) of every declared identifier.
         @declared = []
+        # X-0029: while a command-form assert argument is parsed, the index
+        # of its first token (else nil), and the first keyword `or` / `and`
+        # met at parenthesis/bracket depth 0 of it. Ruby binds those looser
+        # than a command call (`assert x or y` is `(assert x) or y`), so they
+        # never belong to the argument; the keyword is refused after it.
+        @cmd_assert_arg_start = nil
+        @cmd_assert_keyword = nil
+        # Bracket depth of tokens [start, @cmd_assert_scanned): each token is
+        # scanned once, so the check stays linear.
+        @cmd_assert_scanned = 0
+        @cmd_assert_depth = 0
+      end
+
+      # X-0029: record the keyword `or` / `and` at the current token when it
+      # sits at depth 0 of a command-form assert argument.
+      def note_cmd_assert_keyword
+        return if @cmd_assert_arg_start.nil? || !@cmd_assert_keyword.nil?
+
+        while @cmd_assert_scanned < @pos && @cmd_assert_scanned < @tokens.length
+          case @tokens[@cmd_assert_scanned].kind
+          when TOK_LPAREN, TOK_LBRACKET then @cmd_assert_depth += 1
+          when TOK_RPAREN, TOK_RBRACKET then @cmd_assert_depth -= 1
+          end
+          @cmd_assert_scanned += 1
+        end
+        @cmd_assert_keyword = peek if @cmd_assert_depth.zero?
       end
 
       # -------------------------------------------------------------------
@@ -1384,14 +1410,27 @@ module RunarCompiler
           expr = parse_expression
           expect(TOK_RPAREN, ")")
         else
-          expr = parse_expression
+          # X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+          # argument is noted while parsing (note_cmd_assert_keyword) and
+          # refused below at that keyword.
+          @cmd_assert_arg_start = @pos
+          @cmd_assert_scanned = @pos
+          @cmd_assert_depth = 0
+          @cmd_assert_keyword = nil
+          begin
+            expr = parse_expression
+          ensure
+            @cmd_assert_arg_start = nil
+          end
         end
+        keyword = @cmd_assert_keyword
+        @cmd_assert_keyword = nil
         # Nothing may follow the argument on the same line except a block
         # closer (`end` / `else` / `elsif`): a trailing operator, modifier or
         # statement would otherwise apply to assert's result (or be
         # mis-parsed as a block `if`), never to the condition.
-        nxt = peek
-        unless [TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF].include?(nxt.kind)
+        nxt = keyword || peek
+        if keyword || ![TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF].include?(nxt.kind)
           @errors << "#{@file}:#{nxt.line}:#{nxt.col}: #{Frontend.unsupported_statement_message(nxt.value)}"
           advance until peek.kind == TOK_NEWLINE || peek.kind == TOK_EOF
         end
@@ -1770,6 +1809,7 @@ module RunarCompiler
         start = loc
         left = parse_and
         while peek.kind == TOK_OR || peek.kind == TOK_PIPEPIPE
+          note_cmd_assert_keyword if peek.kind == TOK_OR
           advance
           right = parse_and
           left = BinaryExpr.new(op: "||", left: left, right: right, source_location: start)
@@ -1781,6 +1821,7 @@ module RunarCompiler
         start = loc
         left = parse_not
         while peek.kind == TOK_AND || peek.kind == TOK_AMPAMP
+          note_cmd_assert_keyword if peek.kind == TOK_AND
           advance
           right = parse_not
           left = BinaryExpr.new(op: "&&", left: left, right: right, source_location: start)

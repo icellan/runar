@@ -133,4 +133,30 @@ class N004RubyStrayTokensTest {
             assertDoesNotThrow(() -> ParserDispatch.parse(f0186Src(body), "AParOr.runar.rb"), body);
         }
     }
+
+    // X-0029: Ruby binds `or` / `and` looser than a command call, so
+    // `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+    // `and` at depth 0 of a command-form assert argument is refused at the
+    // keyword (it compiled as assert((a == k) || b), weaker than native).
+    // Inside parentheses, and in the adjacent call form, it keeps its
+    // whole-expression meaning. Cross-tier gate:
+    // conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+    @Test
+    void x0029KeywordOrAndInCommandAssertIsRefused() {
+        String[][] cases = {
+            {"assert a == @k or b", "19", "or"},
+            {"assert a == @k and b", "19", "and"},
+            {"assert (a == @k) or b", "21", "or"},
+            {"assert b or a == @k", "13", "or"},
+            {"assert a == @k || b or b", "24", "or"},
+        };
+        for (String[] c : cases) {
+            Exception e = assertThrows(Exception.class, () -> ParserDispatch.parse(f0186Src(c[0]), "AParOr.runar.rb"), c[0]);
+            String want = "AParOr.runar.rb:13:" + c[1] + ": Unsupported statement starting with '" + c[2] + "'";
+            assertTrue(e.getMessage().startsWith(want), c[0] + ": " + e.getMessage());
+        }
+        for (String body : List.of("assert (a == @k or b)", "assert(a == @k or b)", "assert a == @k || (b and b)")) {
+            assertDoesNotThrow(() -> ParserDispatch.parse(f0186Src(body), "AParOr.runar.rb"), body);
+        }
+    }
 }

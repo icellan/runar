@@ -939,6 +939,17 @@ struct RbParser<'a> {
     idents: super::identifier_collision::DeclaredIdents,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
+    /// X-0029: while a command-form assert argument is parsed, the index of
+    /// its first token, and the index of the first keyword `or` / `and` met
+    /// at parenthesis/bracket depth 0 of it. Ruby binds those looser than a
+    /// command call (`assert x or y` is `(assert x) or y`), so they never
+    /// belong to the argument; the keyword is refused after the argument.
+    cmd_assert_arg_start: Option<usize>,
+    cmd_assert_keyword: Option<usize>,
+    /// Bracket depth of tokens [cmd_assert_arg_start, cmd_assert_scanned):
+    /// each token is scanned once, so the check stays linear.
+    cmd_assert_scanned: usize,
+    cmd_assert_depth: i64,
 }
 
 impl<'a> RbParser<'a> {
@@ -959,6 +970,29 @@ impl<'a> RbParser<'a> {
             block_depth: 0,
             idents: Default::default(),
             nest: NestingCounter::new(),
+            cmd_assert_arg_start: None,
+            cmd_assert_keyword: None,
+            cmd_assert_scanned: 0,
+            cmd_assert_depth: 0,
+        }
+    }
+
+    /// X-0029: record the keyword `or` / `and` at the current token when it
+    /// sits at depth 0 of a command-form assert argument.
+    fn note_cmd_assert_keyword(&mut self) {
+        if self.cmd_assert_arg_start.is_none() || self.cmd_assert_keyword.is_some() {
+            return;
+        }
+        while self.cmd_assert_scanned < self.pos && self.cmd_assert_scanned < self.tokens.len() {
+            match self.tokens[self.cmd_assert_scanned] {
+                Token::LParen | Token::LBracket => self.cmd_assert_depth += 1,
+                Token::RParen | Token::RBracket => self.cmd_assert_depth -= 1,
+                _ => {}
+            }
+            self.cmd_assert_scanned += 1;
+        }
+        if self.cmd_assert_depth == 0 {
+            self.cmd_assert_keyword = Some(self.pos);
         }
     }
 
@@ -1744,15 +1778,28 @@ impl<'a> RbParser<'a> {
             self.expect(&Token::RParen);
             e
         } else {
-            self.parse_expression()
+            // X-0029: a command call. A keyword `or` / `and` at depth 0 of
+            // its argument is noted while parsing (note_cmd_assert_keyword)
+            // and refused below at that keyword.
+            self.cmd_assert_arg_start = Some(self.pos);
+            self.cmd_assert_scanned = self.pos;
+            self.cmd_assert_depth = 0;
+            self.cmd_assert_keyword = None;
+            let e = self.parse_expression();
+            self.cmd_assert_arg_start = None;
+            e
         };
+        let keyword = self.cmd_assert_keyword.take();
         // Nothing may follow the argument on the same line except a block
         // closer (`end` / `else` / `elsif`): a trailing operator, modifier or
         // statement would otherwise apply to assert's result (or be
         // mis-parsed as a block `if`), never to the condition.
-        if !matches!(self.peek(), Token::Newline | Token::Eof | Token::End | Token::Else | Token::Elsif) {
-            let (line, col) = self.pos_at(self.pos);
-            let text = rb_token_text(self.peek());
+        if keyword.is_some()
+            || !matches!(self.peek(), Token::Newline | Token::Eof | Token::End | Token::Else | Token::Elsif)
+        {
+            let at = keyword.unwrap_or(self.pos);
+            let (line, col) = self.pos_at(at);
+            let text = rb_token_text(self.tokens.get(at).unwrap_or(&Token::Eof));
             self.errors.push(format!(
                 "{}:{}:{}: {}",
                 self.file,
@@ -2239,6 +2286,9 @@ impl<'a> RbParser<'a> {
         let mut left = self.parse_and();
         let mut dt = DepthTracker::new();
         while *self.peek() == Token::Or || *self.peek() == Token::OrOr {
+            if *self.peek() == Token::Or {
+                self.note_cmd_assert_keyword();
+            }
             self.advance();
             let right = self.parse_and();
             if !self.grow(&mut dt, &left, &[&right]) { break; }
@@ -2258,6 +2308,9 @@ impl<'a> RbParser<'a> {
         let mut left = self.parse_not();
         let mut dt = DepthTracker::new();
         while *self.peek() == Token::And || *self.peek() == Token::AndAnd {
+            if *self.peek() == Token::And {
+                self.note_cmd_assert_keyword();
+            }
             self.advance();
             let right = self.parse_not();
             if !self.grow(&mut dt, &left, &[&right]) { break; }

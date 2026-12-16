@@ -802,6 +802,31 @@ const Parser = struct {
     block_depth: u32 = 0,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: identifier_collision.DeclaredIdents = .{},
+    /// X-0029: while a command-form assert argument is parsed, the index of
+    /// its first token, and the first keyword `or` / `and` met at
+    /// parenthesis/bracket depth 0 of it. Ruby binds those looser than a
+    /// command call (`assert x or y` is `(assert x) or y`), so they never
+    /// belong to the argument; the keyword is refused after the argument.
+    cmd_assert_arg_start: ?usize = null,
+    cmd_assert_keyword: ?Token = null,
+    /// Bracket depth of tokens [cmd_assert_arg_start, cmd_assert_scanned):
+    /// each token is scanned once, so the check stays linear.
+    cmd_assert_scanned: usize = 0,
+    cmd_assert_depth: i64 = 0,
+
+    /// X-0029: record the keyword `or` / `and` at the current token when it
+    /// sits at depth 0 of a command-form assert argument.
+    fn noteCmdAssertKeyword(self: *Parser) void {
+        if (self.cmd_assert_arg_start == null or self.cmd_assert_keyword != null) return;
+        while (self.cmd_assert_scanned < self.pos and self.cmd_assert_scanned < self.tokens.len) : (self.cmd_assert_scanned += 1) {
+            switch (self.tokens[self.cmd_assert_scanned].kind) {
+                .lparen, .lbracket => self.cmd_assert_depth += 1,
+                .rparen, .rbracket => self.cmd_assert_depth -= 1,
+                else => {},
+            }
+        }
+        if (self.cmd_assert_depth == 0) self.cmd_assert_keyword = self.peek();
+    }
 
     /// Convert a DECLARED identifier and record it for the F-017 collision
     /// rule (see identifier_collision.zig).
@@ -1733,15 +1758,33 @@ const Parser = struct {
             cond = self.parseExpression();
             _ = self.expect(.rparen);
         } else {
+            // X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+            // argument is noted while parsing (noteCmdAssertKeyword) and
+            // refused below at that keyword.
+            self.cmd_assert_arg_start = self.pos;
+            self.cmd_assert_scanned = self.pos;
+            self.cmd_assert_depth = 0;
+            self.cmd_assert_keyword = null;
             cond = self.parseExpression();
+            self.cmd_assert_arg_start = null;
         }
+        const keyword = self.cmd_assert_keyword;
+        self.cmd_assert_keyword = null;
 
         // F-0186: nothing may follow the argument on the same line except a
         // block closer (`end` / `else` / `elsif`). A trailing operator,
         // modifier or statement would otherwise apply to assert's result (or
         // be mis-parsed as a block `if`), never to the asserted condition.
         // Same sentence and position in all seven tiers.
-        if (!self.check(.newline) and !self.check(.eof) and !self.check(.kw_end) and
+        if (keyword) |kw| {
+            const msg = std.fmt.allocPrint(self.allocator, lex_diag.UNSUPPORTED_STATEMENT_FMT, .{kw.text}) catch null;
+            if (msg) |m| {
+                const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, kw.line, lex_diag.diagCol(kw.col), m }) catch null;
+                self.allocator.free(m);
+                if (f) |full| self.errors.append(self.allocator, full) catch {};
+            }
+            while (!self.check(.newline) and !self.check(.eof)) _ = self.bump();
+        } else if (!self.check(.newline) and !self.check(.eof) and !self.check(.kw_end) and
             !self.check(.kw_else) and !self.check(.kw_elsif))
         {
             self.addErrorFmt(lex_diag.UNSUPPORTED_STATEMENT_FMT, .{self.peek().text});
@@ -2228,6 +2271,7 @@ const Parser = struct {
         var left = self.parseLogicalAnd() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
         while (self.check(.pipe_pipe) or self.check(.kw_or)) {
+            if (self.check(.kw_or)) self.noteCmdAssertKeyword();
             _ = self.bump();
             const right_start = self.peek();
             const right = self.parseLogicalAnd() orelse return null;
@@ -2243,6 +2287,7 @@ const Parser = struct {
         var left = self.parseLogicalNot() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
         while (self.check(.amp_amp) or self.check(.kw_and)) {
+            if (self.check(.kw_and)) self.noteCmdAssertKeyword();
             _ = self.bump();
             const right_start = self.peek();
             const right = self.parseLogicalNot() orelse return null;
@@ -3239,6 +3284,35 @@ test "F-0186 rb token after an assert argument is refused at that token" {
         try std.testing.expectEqualStrings(c[1], r.errors[0]);
     }
     inline for (.{ "assert(a == @k)", "assert a == @k || b", "assert(a == @k) # || b" }) |body| {
+        const r = parseRuby(arena.allocator(), f0186Source(body), "AParOr.runar.rb");
+        for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    }
+}
+
+// X-0029: Ruby binds `or` / `and` looser than a command call, so
+// `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+// `and` at depth 0 of a command-form assert argument is refused at the
+// keyword (it compiled as assert((a == k) || b), weaker than native).
+// Inside parentheses, and in the call form, it keeps its whole-expression
+// meaning. Cross-tier gate:
+// conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+test "X-0029 rb keyword or/and in a command-form assert argument is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = .{
+        .{ "assert a == @k or b", "AParOr.runar.rb:13:19: Unsupported statement starting with 'or'" },
+        .{ "assert a == @k and b", "AParOr.runar.rb:13:19: Unsupported statement starting with 'and'" },
+        .{ "assert (a == @k) or b", "AParOr.runar.rb:13:21: Unsupported statement starting with 'or'" },
+        .{ "assert b or a == @k", "AParOr.runar.rb:13:13: Unsupported statement starting with 'or'" },
+        .{ "assert a == @k || b or b", "AParOr.runar.rb:13:24: Unsupported statement starting with 'or'" },
+    };
+    inline for (cases) |c| {
+        const r = parseRuby(arena.allocator(), f0186Source(c[0]), "AParOr.runar.rb");
+        try std.testing.expect(r.errors.len > 0);
+        try std.testing.expectEqualStrings(c[1], r.errors[0]);
+    }
+    inline for (.{ "assert (a == @k or b)", "assert(a == @k or b)", "assert a == @k || (b and b)" }) |body| {
         const r = parseRuby(arena.allocator(), f0186Source(body), "AParOr.runar.rb");
         for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
         try std.testing.expectEqual(@as(usize, 0), r.errors.len);

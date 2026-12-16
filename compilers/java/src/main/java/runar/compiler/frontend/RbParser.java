@@ -686,6 +686,30 @@ public final class RbParser {
         int blockDepth = 0;
         /** F-017: declared (spelling, Rúnar name) pairs. */
         final IdentifierCollision.Declared idents = new IdentifierCollision.Declared();
+        /**
+         * X-0029: while a command-form assert argument is parsed, the index
+         * of its first token (else -1), and the first keyword {@code or} /
+         * {@code and} met at parenthesis/bracket depth 0 of it. Ruby binds
+         * those looser than a command call ({@code assert x or y} is
+         * {@code (assert x) or y}), so they never belong to the argument; the
+         * keyword is refused after the argument.
+         */
+        int cmdAssertArgStart = -1;
+        Token cmdAssertKeyword = null;
+        /** Bracket depth of tokens [cmdAssertArgStart, cmdAssertScanned): each token is scanned once, so the check stays linear. */
+        int cmdAssertScanned = 0;
+        int cmdAssertDepth = 0;
+
+        /** X-0029: record the keyword or/and at the current token when it sits at depth 0 of a command-form assert argument. */
+        void noteCmdAssertKeyword() {
+            if (cmdAssertArgStart < 0 || cmdAssertKeyword != null) return;
+            for (; cmdAssertScanned < pos && cmdAssertScanned < tokens.size(); cmdAssertScanned++) {
+                TK k = tokens.get(cmdAssertScanned).kind;
+                if (k == TK.LPAREN || k == TK.LBRACKET) cmdAssertDepth++;
+                else if (k == TK.RPAREN || k == TK.RBRACKET) cmdAssertDepth--;
+            }
+            if (cmdAssertDepth == 0) cmdAssertKeyword = peek();
+        }
 
         Parser(List<Token> tokens, String file) {
             this.tokens = tokens;
@@ -1281,15 +1305,28 @@ public final class RbParser {
                 e = parseExpression();
                 expect(TK.RPAREN, ")");
             } else {
-                e = parseExpression();
+                // X-0029: a command call. A keyword `or` / `and` at depth 0
+                // of its argument is noted while parsing
+                // (noteCmdAssertKeyword) and refused below at that keyword.
+                cmdAssertArgStart = pos;
+                cmdAssertScanned = pos;
+                cmdAssertDepth = 0;
+                cmdAssertKeyword = null;
+                try {
+                    e = parseExpression();
+                } finally {
+                    cmdAssertArgStart = -1;
+                }
             }
+            Token keyword = cmdAssertKeyword;
+            cmdAssertKeyword = null;
             // Nothing may follow the argument on the same line except a
             // block closer (`end` / `else` / `elsif`): a trailing operator,
             // modifier or statement would otherwise apply to assert's result
             // (or be mis-parsed as a block `if`), never to the condition.
-            Token next = peek();
-            if (next.kind != TK.NEWLINE && next.kind != TK.EOF
-                    && next.kind != TK.END && next.kind != TK.ELSE && next.kind != TK.ELSIF) {
+            Token next = keyword != null ? keyword : peek();
+            if (keyword != null || (next.kind != TK.NEWLINE && next.kind != TK.EOF
+                    && next.kind != TK.END && next.kind != TK.ELSE && next.kind != TK.ELSIF)) {
                 errors.add(file + ":" + next.line + ":" + next.col + ": " + LexDiag.unsupportedStatement(next.value));
                 while (peek().kind != TK.NEWLINE && peek().kind != TK.EOF) advance();
             }
@@ -1589,6 +1626,7 @@ public final class RbParser {
             SourceLocation start = loc();
             Expression left = parseAnd();
             while (peek().kind == TK.OR || peek().kind == TK.PIPEPIPE) {
+                if (peek().kind == TK.OR) noteCmdAssertKeyword();
                 advance();
                 Expression right = parseAnd();
                 left = new BinaryExpr(Expression.BinaryOp.OR, left, right, start);
@@ -1600,6 +1638,7 @@ public final class RbParser {
             SourceLocation start = loc();
             Expression left = parseNot();
             while (peek().kind == TK.AND || peek().kind == TK.AMPAMP) {
+                if (peek().kind == TK.AND) noteCmdAssertKeyword();
                 advance();
                 Expression right = parseNot();
                 left = new BinaryExpr(Expression.BinaryOp.AND, left, right, start);

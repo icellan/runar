@@ -1386,7 +1386,14 @@ class TestRubyExpressions:
 
     def test_and_maps_to_double_ampersand(self):
         """Ruby 'and' keyword → '&&' in AST."""
-        source = _rb_simple_contract("assert @x > 0 and @x < 10")
+        # X-0029: at depth 0 of a command-form assert argument the keyword is
+        # refused (natively `assert @x > 0 and @x < 10` asserts only `@x > 0`).
+        bare = parse_source(_rb_simple_contract("assert @x > 0 and @x < 10"), "Foo.runar.rb")
+        assert [e.message for e in bare.errors][:1] == [
+            "Foo.runar.rb:11:18: Unsupported statement starting with 'and'"
+        ], [e.message for e in bare.errors]
+        # Inside parentheses it keeps its whole-expression meaning: '&&'.
+        source = _rb_simple_contract("assert (@x > 0 and @x < 10)")
         result = parse_source(source, "Foo.runar.rb")
         assert result.contract is not None
         bar = next(m for m in result.contract.methods if m.name == "bar")
@@ -1400,7 +1407,15 @@ class TestRubyExpressions:
 
     def test_or_maps_to_double_pipe(self):
         """Ruby 'or' keyword → '||' in AST."""
-        source = _rb_simple_contract("assert @x == 0 or @x == 1")
+        # X-0029: at depth 0 of a command-form assert argument the keyword is
+        # refused (natively `assert @x == 0 or @x == 1` asserts only
+        # `@x == 0`; compiling the disjunction was weaker than native).
+        bare = parse_source(_rb_simple_contract("assert @x == 0 or @x == 1"), "Foo.runar.rb")
+        assert [e.message for e in bare.errors][:1] == [
+            "Foo.runar.rb:11:19: Unsupported statement starting with 'or'"
+        ], [e.message for e in bare.errors]
+        # Inside parentheses it keeps its whole-expression meaning: '||'.
+        source = _rb_simple_contract("assert (@x == 0 or @x == 1)")
         result = parse_source(source, "Foo.runar.rb")
         assert result.contract is not None
         bar = next(m for m in result.contract.methods if m.name == "bar")

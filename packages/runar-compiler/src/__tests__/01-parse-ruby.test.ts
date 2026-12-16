@@ -419,7 +419,15 @@ class Foo < Runar::SmartContract
   end
 end
 `;
-      const result = parseRubySource(rb, 'Foo.runar.rb');
+      // X-0029: at depth 0 of a command-form assert argument the keyword is
+      // refused (natively the statement asserts only `@x > 0`).
+      const bare = parseRubySource(rb, 'Foo.runar.rb').errors.filter(e => e.severity === 'error');
+      expect(bare.map(e => [e.message, e.loc?.line, e.loc?.column])).toEqual([
+        ["Unsupported statement starting with 'and'", 10, 18],
+      ]);
+      // Inside parentheses it keeps its whole-expression meaning: '&&'.
+      const result = parseRubySource(rb.replace('assert @x > 0 and @x < 10', 'assert (@x > 0 and @x < 10)'), 'Foo.runar.rb');
+      expect(result.errors.filter(e => e.severity === 'error')).toEqual([]);
       const bar = result.contract!.methods.find(m => m.name === 'bar')!;
       const assertStmt = bar.body[0] as ExpressionStatement;
       const assertCall = assertStmt.expression as CallExpr;
@@ -1576,6 +1584,57 @@ end
       expect(unlock.body.length).toBe(1);
       const arg = ((unlock.body[0] as ExpressionStatement).expression as CallExpr).args[0] as BinaryExpr;
       expect(arg.op).toBe(body.includes('||') ? '||' : '===');
+    }
+  });
+});
+
+// X-0029: Ruby binds `or` / `and` looser than a command call, so
+// `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+// `and` at depth 0 of a command-form assert argument is refused at the
+// keyword (it compiled as assert((a == k) || b), weaker than native).
+// Inside parentheses, and in the adjacent call form, it keeps its
+// whole-expression meaning. Cross-tier gate:
+// conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+describe('X-0029: keyword or/and never continues a command-form assert argument', () => {
+  const src = (body: string) => `require 'runar'
+
+class AParOr < Runar::SmartContract
+  prop :k, Bigint
+
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+
+  runar_public a: Bigint, b: Boolean
+  def unlock(a, b)
+    ${body}
+  end
+end
+`;
+
+  for (const [body, col, tok] of [
+    ['assert a == @k or b', 19, 'or'],
+    ['assert a == @k and b', 19, 'and'],
+    ['assert (a == @k) or b', 21, 'or'],
+    ['assert b or a == @k', 13, 'or'],
+    ['assert a == @k || b or b', 24, 'or'],
+  ] as const) {
+    it(`refuses \`${body}\` at the \`${tok}\``, () => {
+      const errors = parseRubySource(src(body), 'AParOr.runar.rb').errors.filter(e => e.severity === 'error');
+      expect(errors.map(e => [e.message, e.loc?.line, e.loc?.column])[0]).toEqual([
+        `Unsupported statement starting with '${tok}'`, 13, col,
+      ]);
+    });
+  }
+
+  it('keeps the keywords inside parentheses and in the adjacent call form', () => {
+    for (const body of ['assert (a == @k or b)', 'assert(a == @k or b)', 'assert a == @k || (b and b)']) {
+      const result = parseRubySource(src(body), 'AParOr.runar.rb');
+      expect(result.errors.filter(e => e.severity === 'error'), body).toEqual([]);
+      const unlock = result.contract!.methods.find(m => m.name === 'unlock')!;
+      const arg = ((unlock.body[0] as ExpressionStatement).expression as CallExpr).args[0] as BinaryExpr;
+      expect(arg.op, body).toBe('||');
     }
   });
 });
