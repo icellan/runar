@@ -898,37 +898,38 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- confirmed `babybear-ext4` compiles byte-exact (2ms) and all 11 remaining
 -- live anchors `[fresh]`, promoting `babybear-ext4` from `.inert` to `.regenLive`
 -- (91 → 92/103 byte-exact).
-  ⟨"babybear",           .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+-- Wave 5a-2 (2026-12-12): ported CL-BUG-096 (`cEmitAffineInfinitySelect`),
+-- N-252 (`abortOnY0Tangent`), R-117 (`cEmitCoordCanonVerify` on `pNNNAdd`),
+-- CL-BUG-095 (`cEmitLengthGate` on `pNNNOnCurve`), and R-157 (`cEmitPointGate`
+-- on `pNNNMul`) into `Stack/P256P384.lean`, matching specs in `Crypto/NistEC.lean`
+-- and `ANF/Eval/Defs.lean`, and proofs in `Stack/CompSim/NistEcProof.lean`,
+-- moving the executable model fingerprint to v2:28f:1134246b:b210fe7bcf978727.
+-- Full live `RUNAR_VERIFICATION_REGEN=1` confirmed all 5 NIST EC fixtures
+-- (`p256-primitives`, `p256-wallet`, `p384-primitives`, `p384-wallet`,
+-- `r1-k1-wallet`) compile byte-exact (190–459ms) and all 12 prior live anchors
+-- `[fresh]`, promoting all 5 from `.inert` to `.regenLive` (92 → 97/103).
+  ⟨"babybear",           .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
   ⟨"convergence-proof",  .inert,     modelFingerprintAdopted⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
   ⟨"ec-demo",            .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-primitives",      .inert,     modelFingerprintAdopted⟩,
   ⟨"ec-unit",            .inert,     modelFingerprintAdopted⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
-  -- p256/p384: `.regenLive` from 2026-07-28 (promoted from `.inherited` once
-  -- the Peephole tail-recursion fix let live `compileHex` finish at the stock
-  -- 8 MB stack). Demoted to `.inert` on 2026-08-11: the stored constants no
-  -- longer agree with `expected-script.hex`, so they gate nothing. This gate
-  -- had never run on them before — `main` exits at the fixture-count check
-  -- (71 vs 65) first — and the divergence is byte-identical on unmodified
-  -- `main`, so it predates the multi-result/loop-liveness work here. See
-  -- `cryptoAnchorGaps` for the measured deltas and for why a regen would not
-  -- clear it (regen stores MODEL hex; this gate compares against the GOLDEN).
-  ⟨"p256-primitives",                 .inert,     modelFingerprintAdopted⟩,
-  ⟨"p256-wallet",                 .inert,     modelFingerprintAdopted⟩,
-  ⟨"p384-primitives",                 .inert,     modelFingerprintAdopted⟩,
-  ⟨"p384-wallet",                 .inert,     modelFingerprintAdopted⟩,
-  ⟨"r1-k1-wallet",             .inert,     modelFingerprintAdopted⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
   ⟨"schnorr-zkp",              .inert,     modelFingerprintAdopted⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1128470b:5bae403a4e511025"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1134246b:b210fe7bcf978727"⟩,
 ]
 
 /--
@@ -1102,7 +1103,10 @@ number. It is pinned from both sides:
 -- verifyWOTSPlus via Stack/WotsPlus.lean): 83 = baselineMatches (80) + (22 - 19).
 -- 2026-12-12 (Wave 5a-1): `babybear-ext4` (byte-exact after porting R-119
 -- `emitCanonVerify` to the 8 ext4 entry points): 92 = baselineMatches (80) + (22 - 10).
-def expectedByteExact : Nat := 92
+-- 2026-12-12 (Wave 5a-2): 5 NIST EC fixtures (`p256-primitives`, `p256-wallet`,
+-- `p384-primitives`, `p384-wallet`, `r1-k1-wallet`) live-matched byte-exact:
+-- 97 = baselineMatches (80) + (22 - 5).
+def expectedByteExact : Nat := 97
 
 /--
 Number of fixtures the run must DISCOVER under `conformance/tests`.
@@ -1362,34 +1366,19 @@ Count: 19 (cryptoAxiomPending minus the three 2026-09 live anchors
 matches the goldens after the R-119 / R-120 / R-095 ports).
 -/
 def cryptoAnchorGaps : List String := [
-  -- 2026-12-12 (Wave 5a-1): `babybear-ext4` live-matched after porting R-119
-  -- to the 8 ext4 entry points and left this list (11 → 10).
-  -- Do NOT paste the golden.
-  "p256-primitives",
-  "p256-wallet",
-  "p384-primitives",
-  "p384-wallet",
-  -- stale: stored constant present but disagrees with expected-script.hex
+  -- 2026-12-12 (Wave 5a-2): all 5 NIST EC fixtures (`p256-primitives`,
+  -- `p256-wallet`, `p384-primitives`, `p384-wallet`, `r1-k1-wallet`)
+  -- live-matched byte-exact and left this list (10 → 5).
+  -- Only the 5 secp256k1 fixtures remain (Wave 5a-3). Do NOT paste goldens.
   "convergence-proof",
   "ec-demo",
   "ec-primitives",
   "ec-unit",
-  "schnorr-zkp",
-  -- (p256-primitives / p256-wallet / p384-primitives / p384-wallet were
-  -- listed here until 2026-08-16. Issue #151: the model's P-256/P-384 pass
-  -- predated the reference's ECDSA hardening — the length gates, the r/s
-  -- range gate, `_dk_valid`, the scalar reduce, the last-step add-or-double
-  -- select, the affine tangent select and the canonicity guard. With those
-  -- ported, a live `RUNAR_VERIFICATION_REGEN=1` reproduces all four goldens
-  -- byte-for-byte, so their anchors are live again.)
-  --
-  -- unpopulated: new mixed P-256/K1 wallet; a live Lean compile is deferred
-  -- with the other synthesized crypto fixtures and must never be replaced by
-  -- pasting the TypeScript golden into the stored-constant table.
-  "r1-k1-wallet"
+  "schnorr-zkp"
   -- (ec-chained-rewrite promoted to .regenLive in Wave 0: live-matched byte-exact in 0ms)
-  -- (all 7 SLH-DSA fixtures — post-quantum-slhdsa, -128f, -192f, -192s, -256f, -256s,
-  -- sphincs-wallet — promoted to .regenLive in Wave 4e-3: live-matched byte-exact in 50-218ms)
+  -- (all 7 SLH-DSA fixtures promoted to .regenLive in Wave 4e-3)
+  -- (babybear-ext4 promoted to .regenLive in Wave 5a-1)
+  -- (all 5 NIST P-256/P-384 fixtures promoted to .regenLive in Wave 5a-2)
 ]
 
 /--

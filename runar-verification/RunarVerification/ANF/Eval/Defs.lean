@@ -2519,7 +2519,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [av, bv] =>
           match av.asBytes?, bv.asBytes? with
           | some a, some b =>
-              if a.size = 64 ∧ b.size = 64 then return some (.vBytes (Crypto.p256Add a b))
+              if RunarVerification.Crypto.NistEC.cAddValid RunarVerification.Crypto.NistEC.p256Params a b then
+                return some (.vBytes (Crypto.p256Add a b))
               else .error .assertFailed
           | _, _ => return none
       | _ => return none
@@ -2528,7 +2529,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [pv, .vBigint k] =>
           match pv.asBytes? with
           | some p =>
-              if p.size = 64 then return some (.vBytes (Crypto.p256Mul p k))
+              if RunarVerification.Crypto.NistEC.cMulValid RunarVerification.Crypto.NistEC.p256Params p then
+                return some (.vBytes (Crypto.p256Mul p k))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2554,9 +2556,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       match args with
       | [pv] =>
           match pv.asBytes? with
-          | some p =>
-              if p.size = 64 then return some (.vBool (Crypto.p256OnCurve p))
-              else .error .assertFailed
+          | some p => return some (.vBool (Crypto.p256OnCurve p))
           | none => return none
       | _ => return none
   | "p256EncodeCompressed" =>
@@ -2583,7 +2583,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [av, bv] =>
           match av.asBytes?, bv.asBytes? with
           | some a, some b =>
-              if a.size = 96 ∧ b.size = 96 then return some (.vBytes (Crypto.p384Add a b))
+              if RunarVerification.Crypto.NistEC.cAddValid RunarVerification.Crypto.NistEC.p384Params a b then
+                return some (.vBytes (Crypto.p384Add a b))
               else .error .assertFailed
           | _, _ => return none
       | _ => return none
@@ -2592,7 +2593,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [pv, .vBigint k] =>
           match pv.asBytes? with
           | some p =>
-              if p.size = 96 then return some (.vBytes (Crypto.p384Mul p k))
+              if RunarVerification.Crypto.NistEC.cMulValid RunarVerification.Crypto.NistEC.p384Params p then
+                return some (.vBytes (Crypto.p384Mul p k))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2618,9 +2620,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       match args with
       | [pv] =>
           match pv.asBytes? with
-          | some p =>
-              if p.size = 96 then return some (.vBool (Crypto.p384OnCurve p))
-              else .error .assertFailed
+          | some p => return some (.vBool (Crypto.p384OnCurve p))
           | none => return none
       | _ => return none
   | "p384EncodeCompressed" =>
