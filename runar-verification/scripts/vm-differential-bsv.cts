@@ -179,11 +179,19 @@ const VECTORS: Vector[] = [
   { name: '2dup-2drop-check', unlockHex: '5152', lockHex: '6e529c69519c696d51', expectAccept: true },
   { name: 'nip-over-rot-swap', unlockHex: '515253', lockHex: '77787b7c519c69519c69539c', expectAccept: true },
 
-  // --- 8. OP_CODESEPARATOR (note: OP_SHA256/RIPEMD160/HASH160/HASH256 route
-  // through the opaque `hashBackend` axiom in ANF/Eval/Defs.lean and are
-  // verified against FIPS/RFC KATs via Crypto/HashBackend + WotsPlusSpecKat) ---
+  // --- 8. OP_CODESEPARATOR & Live Hash Opcodes (OP_SHA256 / RIPEMD160 / HASH160 / HASH256) ---
   { name: 'codeseparator-noop', unlockHex: '51', lockHex: 'ab', expectAccept: true },
   { name: 'codeseparator-mid-arith', unlockHex: '5354', lockHex: 'ab93ab579c', expectAccept: true },
+  { name: 'op-sha256-empty', unlockHex: '00', lockHex: 'a820e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85587', expectAccept: true },
+  { name: 'op-sha256-abc', unlockHex: '03616263', lockHex: 'a820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad87', expectAccept: true },
+  { name: 'op-sha256-mismatch', unlockHex: '03616264', lockHex: 'a820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad87', expectAccept: false },
+  { name: 'op-ripemd160-empty', unlockHex: '00', lockHex: 'a6149c1185a5c5e9fc54612808977ee8f548b2258d3187', expectAccept: true },
+  { name: 'op-ripemd160-abc', unlockHex: '03616263', lockHex: 'a6148eb208f7e05d987a9b044a8e98c6b087f15a0bfc87', expectAccept: true },
+  { name: 'op-hash160-empty', unlockHex: '00', lockHex: 'a914b472a266d0bd89c13706a4132ccfb16f7c3b9fcb87', expectAccept: true },
+  { name: 'op-hash160-abc', unlockHex: '03616263', lockHex: 'a914bb1be98c142444d7a56aa3981c3942a978e4dc3387', expectAccept: true },
+  { name: 'op-hash256-empty', unlockHex: '00', lockHex: 'aa205df6e0e2761359d30a8275058e299fcc0381534545f55cf43e41983f5d4c945687', expectAccept: true },
+  { name: 'op-hash256-abc', unlockHex: '03616263', lockHex: 'aa204f8b42c22dd3729b519ba6f68d2da7cc5b2d606d05daed5ad5128cc03e6c635887', expectAccept: true },
+  { name: 'op-hash256-mismatch', unlockHex: '03616264', lockHex: 'aa204f8b42c22dd3729b519ba6f68d2da7cc5b2d606d05daed5ad5128cc03e6c635887', expectAccept: false },
 ];
 
 // Write batch manifest and invoke Lean vmOracle once.

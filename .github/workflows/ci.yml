@@ -1407,7 +1407,7 @@ jobs:
         working-directory: runar-verification
         run: |
           ./scripts/lean-verify.sh
-          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat foldParity runarVerify controlFlowVerify frontendVerify vmOracle
+          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat cryptoSpecKat foldParity runarVerify controlFlowVerify frontendVerify vmOracle
       - name: Check TCB drift
         working-directory: runar-verification
         run: ./scripts/check-tcb-drift.sh
@@ -1494,6 +1494,9 @@ jobs:
       - name: Verify RFC 8391 WOTS+ KATs
         working-directory: runar-verification
         run: lake env ./.lake/build/bin/wotsPlusKat
+      - name: Verify external crypto spec KATs (FIPS 180-4 / BLAKE3 / Plonky3 / SEC 2 / RFC 6979 / NIST ACVP FIPS 205)
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/cryptoSpecKat
       - name: Verify Fold-ON parity & certification
         working-directory: runar-verification
         run: lake env ./.lake/build/bin/foldParity

@@ -291,12 +291,9 @@ structure HashBackend where
   sha256 : ByteArray → ByteArray
   ripemd160 : ByteArray → ByteArray
 
-private def missingHashBackend (name : String) (_ : ByteArray) : ByteArray :=
-  panic! s!"external {name} hash backend required for Lean execution"
-
 private def executableHashBackend : HashBackend where
-  sha256 := missingHashBackend "sha256"
-  ripemd160 := missingHashBackend "ripemd160"
+  sha256 := RunarVerification.Crypto.HashBackend.Sha256.sha256
+  ripemd160 := RunarVerification.Crypto.HashBackend.Ripemd160.ripemd160
 
 @[implemented_by executableHashBackend]
 axiom hashBackend : HashBackend

@@ -100,12 +100,13 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   state deserialization, conditional change outputs, `addOutput` /
   `addRawOutput` / `addDataOutput`, and stateful multi-method dispatch without
   any codegen-to-runtime binding axiom.
-* **All 13 cryptographic primitive families (zero codegen axioms):**
+* **All 13 cryptographic primitive families (zero codegen axioms + 1,408 external KATs):**
   - SHA-256 single-block compress & finalize (`CompSim/Sha256Proof.lean`)
   - BLAKE3 compress & hash (`CompSim/Blake3Proof.lean`)
   - `sha256`, `ripemd160`, `hash160`, `hash256` (`Stack/HashOps.lean`)
   - secp256k1 10/10 builtins including full 257-iter Jacobian `ecMul`/`ecMulGen`
-    and 254-iter Fermat `fieldInv` (`CompSim/EcProof.lean`)
+    and 254-iter Fermat `fieldInv` (`CompSim/EcProof.lean`, executable via
+    kernel-proved `@[csimp] fieldInv_eq_fieldInvFast`)
   - NIST P-256 & P-384 14/14 builtins (`CompSim/NistEcProof.lean`)
   - BabyBear & BabyBear ext4 (`CompSim/BabyBearProof.lean`)
   - Legacy WOTS+ (`CompSim/WotsProof.lean`) and RFC 8391 WOTS+ (`Stack/WotsPlusCompile.lean`,
@@ -113,6 +114,14 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   - FIPS 205 SHA-2 SLH-DSA all 6 parameter sets (`CompSim/SlhDsa{,Top}Proof.lean`)
   - Merkle root verification, `checkSig` / `checkMultiSig` (incl. `OP_CHECKMULTISIGVERIFY`
     peephole fusion), and Rabin signatures (`CompSim/MerkleMultisig.lean`, `Stack/Rabin.lean`).
+  - **External Crypto Spec KAT Suite (`tests/CryptoSpecKat.lean`, Wave 16):**
+    Validates Lean's executable crypto specs directly against 1,408 authoritative
+    external test vectors (FIPS 180-4 SHA-256, ISO 10118-3 RIPEMD-160, official
+    BLAKE3-team `test_vectors.json`, 1,124 Plonky3 BabyBear/Ext4 vectors, 111
+    Merkle vectors, SEC 2 v2 / `@bsv/sdk` secp256k1, RFC 6979 P-256 & P-384,
+    official NIST ACVP FIPS 205 `SLH-DSA-SHA2-128s`, cross-tier 192s/192f/256s +
+    SHA-512 rejection, third-party PyPI `slh-dsa 0.2.5` `256f`, Rabin, and
+    legacy WOTS+), closing the shared spec-vs-compiler bug blind spot.
 * **Peephole optimization, script emission, and script parsing
   (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse}.lean`, `Script/EmitCorrect.lean`):**
   Proves peephole passes preserve `runOps`, `parseScript (emitOpsFast ops) = .ok ops`,
@@ -163,13 +172,14 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 3. **Script VM model vs BSV consensus:** `Stack/Eval.lean` is a trusted model
    validated empirically by differential testing against both the legacy Python
    reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
-   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 110
-   adversarial vectors: **110/110 exact consensus matches, 0 drifts** — Wave 15
+   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 120
+   adversarial vectors: **120/120 exact consensus matches, 0 drifts** — Wave 15
    closed all 9 drifts originally identified in Wave 13: `CastToBool` on
    negative/padded zero `0x80`/`0x0000`/`0x0080`, truncating-toward-zero
    `OP_DIV`/`OP_MOD` (`Int.tdiv`/`Int.tmod`), negative shift count rejection in
    `OP_LSHIFT`/`OP_RSHIFT`, and structured `OP_NOTIF` (`0x64`) parsing in
-   `Script/Parse.lean`).
+   `Script/Parse.lean`; Wave 16 added live `OP_SHA256`, `OP_RIPEMD160`,
+   `OP_HASH160`, and `OP_HASH256` differential checks).
 4. **Model vs 7 real-tier compilers:** Linked empirically per-fixture via
    102/102 live byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation

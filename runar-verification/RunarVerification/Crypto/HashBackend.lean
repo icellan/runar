@@ -375,6 +375,147 @@ def sha256Finalize (state remaining : ByteArray) (msgBitLen : Int) : ByteArray :
     let block2 := twoBlocks.extract 64 twoBlocks.size
     sha256Compress (sha256Compress state block1) block2
 
+/-- FIPS 180-4 SHA-256 initial 32-byte big-endian chaining state. -/
+def IV_BE : ByteArray :=
+  u32ToBE 0x6a09e667 ++ u32ToBE 0xbb67ae85 ++
+  u32ToBE 0x3c6ef372 ++ u32ToBE 0xa54ff53a ++
+  u32ToBE 0x510e527f ++ u32ToBE 0x9b05688c ++
+  u32ToBE 0x1f83d9ab ++ u32ToBE 0x5be0cd19
+
+/-- Compress `count` full 64-byte blocks starting at byte offset `off`. -/
+def compressFullBlocks (msg : ByteArray) : Nat → Nat → ByteArray → ByteArray
+  | _, 0, state => state
+  | off, k + 1, state =>
+      compressFullBlocks msg (off + 64) k (sha256Compress state (msg.extract off (off + 64)))
+
+/-- Complete FIPS 180-4 SHA-256 hash over an arbitrary-length `ByteArray`,
+built directly from `sha256Compress` and `sha256Finalize`. -/
+def sha256 (msg : ByteArray) : ByteArray :=
+  let fullBlocks := msg.size / 64
+  let midState := compressFullBlocks msg 0 fullBlocks IV_BE
+  let rem := msg.extract (fullBlocks * 64) msg.size
+  sha256Finalize midState rem (Int.ofNat (msg.size * 8))
+
 end Sha256
+
+/-! ## RIPEMD-160 (ISO/IEC 10118-3) -/
+
+namespace Ripemd160
+
+/-- 32-bit left rotation. `n` is taken `mod 32`. -/
+@[inline] def rotl32 (x : UInt32) (n : Nat) : UInt32 :=
+  let nMod : Nat := n % 32
+  if nMod = 0 then x
+  else
+    let nL : UInt32 := nMod.toUInt32
+    let nR : UInt32 := (32 - nMod).toUInt32
+    (x <<< nL) ||| (x >>> nR)
+
+private def fRound (j : Nat) (x y z : UInt32) : UInt32 :=
+  if j < 16 then x ^^^ y ^^^ z
+  else if j < 32 then (x &&& y) ||| ((~~~ x) &&& z)
+  else if j < 48 then (x ||| (~~~ y)) ^^^ z
+  else if j < 64 then (x &&& z) ||| (y &&& (~~~ z))
+  else x ^^^ (y ||| (~~~ z))
+
+private def kLeft (j : Nat) : UInt32 :=
+  if j < 16 then 0x00000000
+  else if j < 32 then 0x5a827999
+  else if j < 48 then 0x6ed9eba1
+  else if j < 64 then 0x8f1bbcdc
+  else 0xa953fd4e
+
+private def kRight (j : Nat) : UInt32 :=
+  if j < 16 then 0x50a28be6
+  else if j < 32 then 0x5c4dd124
+  else if j < 48 then 0x6d703ef3
+  else if j < 64 then 0x7a6d76e9
+  else 0x00000000
+
+private def rLeft : Array Nat :=
+  #[ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+   , 7, 4, 13, 1, 10, 6, 15, 3, 12, 0, 9, 5, 2, 14, 11, 8
+   , 3, 10, 14, 4, 9, 15, 8, 1, 2, 7, 0, 6, 13, 11, 5, 12
+   , 1, 9, 11, 10, 0, 8, 12, 4, 13, 3, 7, 15, 14, 5, 6, 2
+   , 4, 0, 5, 9, 7, 12, 2, 10, 14, 1, 3, 8, 11, 6, 15, 13 ]
+
+private def rRight : Array Nat :=
+  #[ 5, 14, 7, 0, 9, 2, 11, 4, 13, 6, 15, 8, 1, 10, 3, 12
+   , 6, 11, 3, 7, 0, 13, 5, 10, 14, 15, 8, 12, 4, 9, 1, 2
+   , 15, 5, 1, 3, 7, 14, 6, 9, 11, 8, 12, 2, 10, 0, 4, 13
+   , 8, 6, 4, 1, 3, 11, 15, 0, 5, 12, 2, 13, 9, 7, 10, 14
+   , 12, 15, 10, 4, 1, 5, 8, 7, 6, 2, 13, 14, 0, 3, 9, 11 ]
+
+private def sLeft : Array Nat :=
+  #[ 11, 14, 15, 12, 5, 8, 7, 9, 11, 13, 14, 15, 6, 7, 9, 8
+   , 7, 6, 8, 13, 11, 9, 7, 15, 7, 12, 15, 9, 11, 7, 13, 12
+   , 11, 13, 6, 7, 14, 9, 13, 15, 14, 8, 13, 6, 5, 12, 7, 5
+   , 11, 12, 14, 15, 14, 15, 9, 8, 9, 14, 5, 6, 8, 6, 5, 12
+   , 9, 15, 5, 11, 6, 8, 13, 12, 5, 12, 13, 14, 11, 8, 5, 6 ]
+
+private def sRight : Array Nat :=
+  #[ 8, 9, 9, 11, 13, 15, 15, 5, 7, 7, 8, 11, 14, 14, 12, 6
+   , 9, 13, 15, 7, 12, 8, 9, 11, 7, 7, 12, 7, 6, 15, 13, 11
+   , 9, 7, 15, 11, 8, 6, 6, 14, 12, 13, 5, 14, 13, 13, 7, 5
+   , 15, 5, 8, 11, 14, 14, 6, 14, 6, 9, 12, 9, 12, 5, 15, 8
+   , 8, 5, 12, 9, 12, 5, 14, 6, 8, 13, 6, 5, 15, 13, 11, 11 ]
+
+private structure RState where
+  h0 : UInt32
+  h1 : UInt32
+  h2 : UInt32
+  h3 : UInt32
+  h4 : UInt32
+
+private def compressBlock (st : RState) (blk : ByteArray) (off : Nat) : RState :=
+  let x : Array UInt32 := Array.ofFn (n := 16) (fun i => leU32At blk (off + 4 * i.val))
+  let rec go (j : Nat) (al bl cl dl el ar br cr dr er : UInt32) : RState :=
+    if h : j ≥ 80 then
+      let t := st.h1 + cl + dr
+      { h0 := t
+        h1 := st.h2 + dl + er
+        h2 := st.h3 + el + ar
+        h3 := st.h4 + al + br
+        h4 := st.h0 + bl + cr }
+    else
+      let tl := rotl32 (al + fRound j bl cl dl + x.getD (rLeft.getD j 0) 0 + kLeft j) (sLeft.getD j 0) + el
+      let al' := el
+      let el' := dl
+      let dl' := rotl32 cl 10
+      let cl' := bl
+      let bl' := tl
+      let tr := rotl32 (ar + fRound (79 - j) br cr dr + x.getD (rRight.getD j 0) 0 + kRight j) (sRight.getD j 0) + er
+      let ar' := er
+      let er' := dr
+      let dr' := rotl32 cr 10
+      let cr' := br
+      let br' := tr
+      go (j + 1) al' bl' cl' dl' el' ar' br' cr' dr' er'
+  termination_by 80 - j
+  decreasing_by simp_wf; omega
+  go 0 st.h0 st.h1 st.h2 st.h3 st.h4 st.h0 st.h1 st.h2 st.h3 st.h4
+
+private def u64ToLE (n : Nat) : ByteArray :=
+  let lo : UInt32 := UInt32.ofNat n
+  let hi : UInt32 := UInt32.ofNat (n / 2 ^ 32)
+  u32ToLE lo ++ u32ToLE hi
+
+private def compressAll (padded : ByteArray) : Nat → Nat → RState → RState
+  | _, 0, st => st
+  | off, k + 1, st => compressAll padded (off + 64) k (compressBlock st padded off)
+
+/-- Complete ISO/IEC 10118-3 RIPEMD-160 hash over an arbitrary-length `ByteArray`. -/
+def ripemd160 (msg : ByteArray) : ByteArray :=
+  let bitLen := msg.size * 8
+  let rem := (msg.size + 1) % 64
+  let zeroPad := if rem ≤ 56 then 56 - rem else 120 - rem
+  let padded := msg ++ ByteArray.mk #[0x80] ++ ByteArray.mk (Array.replicate zeroPad (0 : UInt8)) ++ u64ToLE bitLen
+  let blocks := padded.size / 64
+  let iv : RState :=
+    { h0 := 0x67452301, h1 := 0xefcdab89, h2 := 0x98badcfe, h3 := 0x10325476, h4 := 0xc3d2e1f0 }
+  let fin := compressAll padded 0 blocks iv
+  u32ToLE fin.h0 ++ u32ToLE fin.h1 ++ u32ToLE fin.h2 ++ u32ToLE fin.h3 ++ u32ToLE fin.h4
+
+end Ripemd160
 
 end RunarVerification.Crypto.HashBackend
