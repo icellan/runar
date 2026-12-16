@@ -884,86 +884,99 @@ def StackMap.liftFromDepth (sm : StackMap) (d : Nat) : StackMap :=
   | none   => sm
   | some x => x :: sm.removeAtDepth d
 
-/-! ### `sinkBelow` — issue #149's arm-layout repair
+/-! ### `restoreInPlace` — issue #260 / #282 in-place post-`OP_ENDIF` layout restore
 
-An arm may have ROTATED the region it inherited from the enclosing `if`: the
-ROLL+DROP scan in phase 1 above reaches PAST the declared-result block to find
-a stale slot, and the copy does not reorder the slots it crossed. The results
-come back with the same names at the same depth in a DIFFERENT ORDER — invisible
-to the reconcile (which compares name multisets) and to Layer C (which compares
-depths). Everything after `OP_ENDIF` is generated against one assumed layout, so
-the other path runs to the end and fails `OP_VERIFY`: funds locked.
+Replaces the #149 `sinkResultBlock` repair (`05-stack-lower.ts`, "Restore the
+inherited layout (#149, #260)").
 
-The reference repairs it by sinking the whole result block back under the
-`sinkBelow` slots it crossed, rolling the deepest item of the
-`(nDeclared + sinkBelow)` window to the top, `sinkBelow` times
-(`05-stack-lower.ts:2559-2569`). That lifts the crossed slots back above the
-results while preserving their own relative order, so BOTH paths of the
-enclosing `if` leave the same slot order.
+Slot identities are mirrored alongside the stack map, top-to-bottom (matching
+Lean's `StackMap` orientation, i.e. the reverse of TS's bottom-to-top `slotIds`):
+parent slot `j` (bottom-to-top, `0 ≤ j < preIfDepth`) keeps id `j`, and declared
+result `i` (`0 ≤ i < n`, `results[0]` deepest) gets id `preIfDepth + i`.
+Phase 1 rolls and drops each shadowed parent slot, recording
+`resultOfStale[staleId] = preIfDepth + i`.
+Phase 2 builds the target bottom-to-top id order (parent's layout with each
+removed stale slot replaced in place by its result, followed by any new results
+not shadowing a parent slot) and rolls each out-of-position target id to the top
+starting at the first mismatch index `firstOff`. Emits nothing when the order
+already matches. -/
+def liftNatFromDepth (ids : List Nat) (d : Nat) : List Nat :=
+  match ids[d]? with
+  | none   => ids
+  | some x => x :: ids.eraseIdx d
 
-Applied UNCONDITIONALLY, not gated on this `if`'s own else: the asymmetry that
-makes #149 unspendable belongs to the ENCLOSING `if`, and `lowerIf` has no view
-of its parent here. Gating on an empty else was measured and is wrong — the
-#149 inner `if` has a real else, so the gate would disable the repair exactly
-where it is needed.
+def commonPrefixLen : List Nat → List Nat → Nat
+  | a :: as, b :: bs => if a == b then 1 + commonPrefixLen as bs else 0
+  | _, _ => 0
 
-No anonymous-slot bail-out is required. The phase-1 scan matches on a NAME
-(`findFrom?`), and an anonymous slot never name-matches, so a `none` slot is
-simply never selected as the stale one; there is no case in which the model
-would re-sort where the reference does nothing. -/
-def sinkResultBlock (n : Nat) (sinkBelow : Nat) (sm : StackMap) :
+def restoreTargetIds (preIfDepth n : Nat) (ids : List Nat)
+    (resultOfStale : List (Nat × Nat)) : List Nat :=
+  let baseTargets :=
+    (List.range preIfDepth).filterMap fun j =>
+      match resultOfStale.lookup j with
+      | some r => some r
+      | none => if ids.contains j then some j else none
+  let extraTargets :=
+    (List.range n).filterMap fun i =>
+      let rid := preIfDepth + i
+      if baseTargets.contains rid then none else some rid
+  baseTargets ++ extraTargets
+
+def restoreInPlaceStep (acc : List StackOp × StackMap × List Nat) (tid : Nat) :
+    List StackOp × StackMap × List Nat :=
+  let (ops, m, ids) := acc
+  match ids.findIdx? (· == tid) with
+  | none => (ops, m, ids)
+  | some d =>
+      if d == 0 then (ops, m, ids)
+      else (ops ++ reconcileRoll d, m.liftFromDepth d, liftNatFromDepth ids d)
+
+def restoreInPlace (preIfDepth n : Nat) (ids : List Nat)
+    (resultOfStale : List (Nat × Nat)) (sm : StackMap) :
     List StackOp × StackMap :=
-  if sinkBelow == 0 then ([], sm)
-  else
-    let w := n + sinkBelow
-    (List.range sinkBelow).foldl
-      (init := (([] : List StackOp), sm))
-      fun (ops, m) _ =>
-        (ops ++ reconcileRoll (w - 1),
-         m.liftFromDepth (w - 1))
+  let targetIds := restoreTargetIds preIfDepth n ids resultOfStale
+  let firstOff := commonPrefixLen ids.reverse targetIds
+  let toMove := targetIds.drop firstOff
+  let (ops, mF, _) := toMove.foldl restoreInPlaceStep ([], sm, ids)
+  (ops, mF)
 
-/-- `sinkBelow = 0` is the common case — no result crossed an inherited slot —
-and must emit nothing, so an `if` that needs no repair keeps its old bytes. -/
-theorem sinkResultBlock_zero (n : Nat) (sm : StackMap) :
-    sinkResultBlock n 0 sm = ([], sm) := by
-  unfold sinkResultBlock; simp
+def adoptPhase1Step (preIfDepth n : Nat)
+    (acc : List StackOp × StackMap × List Nat × List (Nat × Nat))
+    (entry : String × Nat) :
+    List StackOp × StackMap × List Nat × List (Nat × Nat) :=
+  let (ops, m, ids, ros) := acc
+  let (name, i) := entry
+  match m.findFrom? n name with
+  | some d =>
+      let staleId := ids.getD d 0
+      (ops ++ reconcileRoll d ++ [.drop],
+       m.removeAtDepth d,
+       ids.eraseIdx d,
+       (staleId, preIfDepth + i) :: ros)
+  | none => (ops, m, ids, ros)
 
 /--
-Adopt a multi-result `if`'s DECLARED result slots into the stack map.
+Adopt a multi-result `if`'s DECLARED result slots into the stack map, roll+drop
+shadowed stale parent slots, and restore the inherited pre-`if` layout in place.
 
-Mirrors TS `lowerIf` (`05-stack-lower.ts:2481-2495`): the parent adopts
-the declared results — `results[0]` deepest — instead of naming a single
-`bindingName`.
-
-Map-only, deliberately. TS pairs the adoption with a `push d / OP_ROLL /
-drop` that rolls each shadowed parent slot out from under the results. In
-this model that removal has ALREADY happened by the time we get here: the
-arms consume the shadowed parent slots themselves and
-`removeConsumedAtDepths` / `smParentReconciled` reconcile them (visible in
-the lowered bytes as the `push 9, OP_ROLL, drop` inside the ELSE arm of
-`loop-if-merged-locals`). Emitting the removal again dropped each slot
-twice, drifting the depth by one per iteration and making the NEXT loop
-iteration fail to resolve a merged local.
+Mirrors TS `lowerIf` (`05-stack-lower.ts`, `#149`, `#260`, `#282`):
+1. Push `results` in declared order (`results[0]` deepest, id `preIfDepth + i`).
+2. Phase 1 (`adoptPhase1Step`): for `i = n-1` down to `0`, roll+drop the nearest
+   parent slot named `results[i]` at depth `d ≥ n` and map its stale id to `preIfDepth + i`.
+3. Phase 2 (`restoreInPlace`): restore the parent's layout in place by rolling
+   each mismatched target id to the top from `firstOff` onward.
 -/
 def adoptDeclaredResults (sm : StackMap) (results : List String) :
     List StackOp × StackMap :=
+  let preIfDepth := sm.length
   let n := results.length
   let smWith := results.foldl StackMap.push sm
-  -- Phase 1: ROLL+DROP each stale parent slot the results shadow, tracking how
-  -- far below the result block the scan reached (`sinkBelow`).
-  let (ops, m, sinkBelow) :=
-    results.reverse.foldl
-      (init := (([] : List StackOp), smWith, 0))
-      fun (ops, m, sink) name =>
-        match m.findFrom? n name with
-        | some d =>
-            (ops ++ reconcileRoll d ++ [.drop],
-             m.removeAtDepth d,
-             max sink (d - n))
-        | none   => (ops, m, sink)
-  -- Phase 2: restore the inherited layout (issue #149).
-  let (sinkOps, mF) := sinkResultBlock n sinkBelow m
-  (ops ++ sinkOps, mF)
+  let idsWith := (List.range (preIfDepth + n)).reverse
+  let indexedRev := (results.zip (List.range n)).reverse
+  let (ops, m1, ids1, ros) :=
+    indexedRev.foldl (adoptPhase1Step preIfDepth n) ([], smWith, idsWith, [])
+  let (restoreOps, mF) := restoreInPlace preIfDepth n ids1 ros m1
+  (ops ++ restoreOps, mF)
 
 /--
 Issue #150 — the if-WITHOUT-else "then-arm rebound a parent-held name"
@@ -5315,11 +5328,10 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
           --
           -- `stillHeld` is TS's `postBranchNames` (`:2927`): the names the THEN
           -- arm still holds after phase 1/2 and the pad.
-          -- The reference repairs #149 in the PARENT, after `OP_ENDIF`, by
-          -- sinking the adopted result block back under the inherited slots it
-          -- crossed (`sinkResultBlock`, called from `adoptDeclaredResults`).
-          -- Nothing is emitted inside either arm, so both arms contribute an
-          -- empty op list here.
+          -- The reference repairs #149/#260 in the PARENT, after `OP_ENDIF`, by
+          -- restoring the pre-`if` layout in place (`restoreInPlace`, called
+          -- from `adoptDeclaredResults`). Nothing is emitted inside either arm,
+          -- so both arms contribute an empty op list here.
           let thnRestoreOps : List StackOp := []
           let elsRestoreOps : List StackOp := []
           -- Determine the post-IF stack.
@@ -5382,7 +5394,7 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
                   let elsCopyOps := elsOps ++ elsCleanupOps ++ padOps
                   -- The else arm's post-phase-3 map is the COPY pad, not the
                   -- generic `smElsPad`, so its restore is computed against it.
-                  -- Repaired in the parent by `sinkResultBlock`; the arm
+                  -- Repaired in the parent by `restoreInPlace`; the arm
                   -- emits nothing (see the declared-results site above).
                   let elsCopyRestoreOps : List StackOp := []
                   -- Post-ENDIF: adopt all N, then ROLL+DROP the N stale parent
@@ -5419,7 +5431,7 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
                   let elsCopyOps := elsOps ++ elsCleanupOps ++ copyOps
                   -- The else arm's post-phase-3 map is the COPY pad, not the
                   -- generic `smElsPad`, so its restore is computed against it.
-                  -- Repaired in the parent by `sinkResultBlock`; the arm
+                  -- Repaired in the parent by `restoreInPlace`; the arm
                   -- emits nothing (see the declared-results site above).
                   let elsCopyRestoreOps : List StackOp := []
                   let smPostIf : StackMap :=

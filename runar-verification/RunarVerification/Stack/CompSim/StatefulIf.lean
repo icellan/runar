@@ -327,40 +327,42 @@ theorem noFlatIfTokens_restoreInheritedLayout (parentMap : StackMap) (stillHeld 
         · simp [noFlatIfTokens]
         · exact noFlatIfTokens_restoreRollsGo _ _ _ [] armSm (by simp [noFlatIfTokens])
 
-private theorem noFlatIfTokens_sinkResultBlock_fold (w : Nat) :
-    ∀ (xs : List Nat) (ops0 : List StackOp) (m0 : StackMap),
+private theorem noFlatIfTokens_restoreInPlace_fold :
+    ∀ (xs : List Nat) (ops0 : List StackOp) (m0 : StackMap) (ids0 : List Nat),
       noFlatIfTokens ops0 = true →
-      noFlatIfTokens (xs.foldl (init := (ops0, m0)) fun (ops, m) _ =>
-        (ops ++ Lower.reconcileRoll (w - 1), m.liftFromDepth (w - 1))).1 = true
-  | [], _, _, hOps => hOps
-  | _ :: xs, ops0, m0, hOps => by
-      simp only [List.foldl_cons]
-      exact noFlatIfTokens_sinkResultBlock_fold w xs _ _ (by
-        rw [noFlatIfTokens_append, hOps, noFlatIfTokens_reconcileRoll]; rfl)
-
-theorem noFlatIfTokens_sinkResultBlock (n sinkBelow : Nat) (sm : StackMap) :
-    noFlatIfTokens (Lower.sinkResultBlock n sinkBelow sm).1 = true := by
-  unfold Lower.sinkResultBlock
-  dsimp only
-  by_cases hZ : (sinkBelow == 0) = true
-  · simp [hZ, noFlatIfTokens]
-  · simp only [hZ, Bool.false_eq_true, ↓reduceIte]
-    exact noFlatIfTokens_sinkResultBlock_fold (n + sinkBelow) _ [] sm (by simp [noFlatIfTokens])
-
-private theorem noFlatIfTokens_adoptPhase1_fold (n : Nat) :
-    ∀ (names : List String) (ops0 : List StackOp) (m0 : StackMap) (sink0 : Nat),
-      noFlatIfTokens ops0 = true →
-      noFlatIfTokens (names.foldl (init := (ops0, m0, sink0)) fun (ops, m, sink) name =>
-        match m.findFrom? n name with
-        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - n))
-        | none   => (ops, m, sink)).1 = true
+      noFlatIfTokens (xs.foldl Lower.restoreInPlaceStep (ops0, m0, ids0)).1 = true
   | [], _, _, _, hOps => hOps
-  | nm :: nms, ops0, m0, sink0, hOps => by
-      simp only [List.foldl_cons]
-      cases m0.findFrom? n nm with
-      | none => exact noFlatIfTokens_adoptPhase1_fold n nms ops0 m0 sink0 hOps
+  | tid :: xs, ops0, m0, ids0, hOps => by
+      simp only [List.foldl_cons, Lower.restoreInPlaceStep]
+      cases ids0.findIdx? (· == tid) with
+      | none => exact noFlatIfTokens_restoreInPlace_fold xs ops0 m0 ids0 hOps
       | some d =>
-          exact noFlatIfTokens_adoptPhase1_fold n nms _ _ _ (by
+          by_cases hZero : (d == 0) = true
+          · simp only [hZero, ↓reduceIte]
+            exact noFlatIfTokens_restoreInPlace_fold xs ops0 m0 ids0 hOps
+          · simp only [hZero, Bool.false_eq_true, ↓reduceIte]
+            exact noFlatIfTokens_restoreInPlace_fold xs _ _ _ (by
+              rw [noFlatIfTokens_append, hOps, noFlatIfTokens_reconcileRoll]; rfl)
+
+theorem noFlatIfTokens_restoreInPlace (preIfDepth n : Nat) (ids : List Nat)
+    (resultOfStale : List (Nat × Nat)) (sm : StackMap) :
+    noFlatIfTokens (Lower.restoreInPlace preIfDepth n ids resultOfStale sm).1 = true := by
+  unfold Lower.restoreInPlace
+  dsimp only
+  exact noFlatIfTokens_restoreInPlace_fold _ [] sm ids (by simp [noFlatIfTokens])
+
+private theorem noFlatIfTokens_adoptPhase1_fold (preIfDepth n : Nat) :
+    ∀ (entries : List (String × Nat)) (ops0 : List StackOp) (m0 : StackMap)
+      (ids0 : List Nat) (ros0 : List (Nat × Nat)),
+      noFlatIfTokens ops0 = true →
+      noFlatIfTokens (entries.foldl (Lower.adoptPhase1Step preIfDepth n) (ops0, m0, ids0, ros0)).1 = true
+  | [], _, _, _, _, hOps => hOps
+  | (nm, idx) :: rest, ops0, m0, ids0, ros0, hOps => by
+      simp only [List.foldl_cons, Lower.adoptPhase1Step]
+      cases m0.findFrom? n nm with
+      | none => exact noFlatIfTokens_adoptPhase1_fold preIfDepth n rest ops0 m0 ids0 ros0 hOps
+      | some d =>
+          exact noFlatIfTokens_adoptPhase1_fold preIfDepth n rest _ _ _ _ (by
             rw [noFlatIfTokens_append, noFlatIfTokens_append, hOps, noFlatIfTokens_reconcileRoll]
             simp [noFlatIfTokens])
 
@@ -371,9 +373,11 @@ theorem noFlatIfTokens_adoptDeclaredResults (smParent : StackMap) (results : Lis
   rw [noFlatIfTokens_append]
   have hAnd : ∀ a b : Bool, a = true → b = true → (a && b) = true := by decide
   exact hAnd _ _
-    (noFlatIfTokens_adoptPhase1_fold results.length results.reverse []
-      (results.foldl StackMap.push smParent) 0 (by simp [noFlatIfTokens]))
-    (noFlatIfTokens_sinkResultBlock _ _ _)
+    (noFlatIfTokens_adoptPhase1_fold smParent.length results.length
+      (results.zip (List.range results.length)).reverse []
+      (results.foldl StackMap.push smParent)
+      (List.range (smParent.length + results.length)).reverse [] (by simp [noFlatIfTokens]))
+    (noFlatIfTokens_restoreInPlace _ _ _ _ _)
 
 theorem noFlatIfTokens_ifWithoutElseCopyPad (smThn : StackMap) :
     ∀ (deficit : Nat) (smEls : StackMap),
@@ -1299,179 +1303,187 @@ theorem runOps_restoreInheritedLayoutS {cp : ByteArray} {parentMap armSm smF : S
                 simp only [List.nil_append] at hOpsEq
                 exact ⟨hSmF, stkF, by rw [hOpsEq]; exact hRunTail, hAlt, hInvF⟩
 
-/-! ### `sinkResultBlock` and `adoptDeclaredResults` for `STag` -/
+/-! ### `restoreInPlace` and `adoptDeclaredResults` for `STag` -/
 
-def sinkResultSTags (n sinkBelow : Nat) (sm : StackMap) (tags : List STag) :
+def restoreInPlaceSTagsStep (acc : Option (StackMap × List STag × List Nat)) (tid : Nat) :
+    Option (StackMap × List STag × List Nat) :=
+  match acc with
+  | none => none
+  | some (m, ts, ids) =>
+      match ids.findIdx? (· == tid) with
+      | none => some (m, ts, ids)
+      | some d =>
+          if d == 0 then some (m, ts, ids)
+          else if d < m.length then
+            some (m.liftFromDepth d, liftSTagFromDepth ts d, Lower.liftNatFromDepth ids d)
+          else none
+
+private theorem foldl_restoreInPlaceSTagsStep_none :
+    ∀ (ys : List Nat), ys.foldl restoreInPlaceSTagsStep none = none
+  | [] => rfl
+  | _ :: ys => foldl_restoreInPlaceSTagsStep_none ys
+
+def restoreInPlaceSTags (preIfDepth n : Nat) (ids : List Nat)
+    (resultOfStale : List (Nat × Nat)) (sm : StackMap) (tags : List STag) :
     Option (StackMap × List STag) :=
-  if sinkBelow == 0 then some (sm, tags)
-  else
-    let w := n + sinkBelow
-    (List.range sinkBelow).foldl
-      (init := some (sm, tags))
-      fun acc _ =>
-        match acc with
-        | none => none
-        | some (m, ts) =>
-            if w - 1 < m.length then some (m.liftFromDepth (w - 1), liftSTagFromDepth ts (w - 1))
-            else none
+  let targetIds := Lower.restoreTargetIds preIfDepth n ids resultOfStale
+  let firstOff := Lower.commonPrefixLen ids.reverse targetIds
+  let toMove := targetIds.drop firstOff
+  match toMove.foldl restoreInPlaceSTagsStep (some (sm, tags, ids)) with
+  | none => none
+  | some (mF, tsF, _) => some (mF, tsF)
 
-private theorem sinkResultSTags_fold_sm_eq (w : Nat) :
-    ∀ (xs : List Nat) (ops0 : List StackOp) (m0 mF : StackMap) (t0 tF : List STag),
-      (xs.foldl (init := some (m0, t0)) fun acc _ =>
-        match acc with
-        | none => none
-        | some (m, ts) =>
-            if w - 1 < m.length then some (m.liftFromDepth (w - 1), liftSTagFromDepth ts (w - 1))
-            else none) = some (mF, tF) →
-      (xs.foldl (init := (ops0, m0)) fun (ops, m) _ =>
-        (ops ++ Lower.reconcileRoll (w - 1), m.liftFromDepth (w - 1))).2 = mF
-  | [], _, _, _, _, _, h => by
+private theorem restoreInPlaceSTags_fold_sm_eq :
+    ∀ (xs : List Nat) (ops0 : List StackOp) (m0 mF : StackMap) (t0 tF : List STag)
+      (ids0 idsF : List Nat),
+      xs.foldl restoreInPlaceSTagsStep (some (m0, t0, ids0)) = some (mF, tF, idsF) →
+      (xs.foldl Lower.restoreInPlaceStep (ops0, m0, ids0)).2.1 = mF
+  | [], _, _, _, _, _, _, _, h => by
       simp only [List.foldl_nil, Option.some.injEq, Prod.mk.injEq] at h; exact h.1
-  | _ :: xs, ops0, m0, mF, t0, tF, h => by
-      simp only [List.foldl_cons] at h ⊢
-      by_cases hw : w - 1 < m0.length
-      · simp only [hw, ↓reduceIte] at h
-        exact sinkResultSTags_fold_sm_eq w xs _ _ mF _ tF h
-      · simp only [hw, ↓reduceIte] at h
-        have hNone : ∀ (ys : List Nat), (ys.foldl (init := (none : Option (StackMap × List STag))) fun acc (_ : Nat) =>
-            match acc with
-            | none => none
-            | some (m, ts) =>
-                if w - 1 < m.length then some (m.liftFromDepth (w - 1), liftSTagFromDepth ts (w - 1))
-                else none) = none := by
-          intro ys; induction ys with | nil => rfl | cons _ ys ih => exact ih
-        rw [hNone xs] at h; cases h
+  | tid :: xs, ops0, m0, mF, t0, tF, ids0, idsF, h => by
+      simp only [List.foldl_cons, restoreInPlaceSTagsStep, Lower.restoreInPlaceStep] at h ⊢
+      cases hFind : ids0.findIdx? (· == tid) with
+      | none =>
+          simp only [hFind] at h ⊢
+          exact restoreInPlaceSTags_fold_sm_eq xs ops0 m0 mF t0 tF ids0 idsF h
+      | some d =>
+          simp only [hFind] at h ⊢
+          by_cases hZero : (d == 0) = true
+          · simp only [hZero, ↓reduceIte] at h ⊢
+            exact restoreInPlaceSTags_fold_sm_eq xs ops0 m0 mF t0 tF ids0 idsF h
+          · simp only [hZero, Bool.false_eq_true, ↓reduceIte] at h ⊢
+            by_cases hd : d < m0.length
+            · simp only [hd, ↓reduceIte] at h
+              exact restoreInPlaceSTags_fold_sm_eq xs _ _ mF _ tF _ idsF h
+            · simp only [hd, ↓reduceIte] at h
+              rw [foldl_restoreInPlaceSTagsStep_none] at h; cases h
 
-private theorem runOps_sinkResultBlockS_fold {cp : ByteArray} (w : Nat) :
-    ∀ (xs : List Nat) (ops0 : List StackOp) (m0 : StackMap) (t0 : List STag)
-      (anf : ANF.Eval.State) (stk0 : StackState) (mF : StackMap) (tF : List STag),
+private theorem runOps_restoreInPlaceS_fold {cp : ByteArray} :
+    ∀ (xs : List Nat) (ops0 : List StackOp) (m0 : StackMap) (t0 : List STag) (ids0 : List Nat)
+      (anf : ANF.Eval.State) (stk0 : StackState) (mF : StackMap) (tF : List STag) (idsF : List Nat),
       StatefulInv cp m0 t0 anf stk0 →
-      (xs.foldl (init := some (m0, t0)) fun acc _ =>
-        match acc with
-        | none => none
-        | some (m, ts) =>
-            if w - 1 < m.length then some (m.liftFromDepth (w - 1), liftSTagFromDepth ts (w - 1))
-            else none) = some (mF, tF) →
-      let res := xs.foldl (init := (ops0, m0)) fun (ops, m) _ =>
-        (ops ++ Lower.reconcileRoll (w - 1), m.liftFromDepth (w - 1))
-      res.2 = mF ∧
+      xs.foldl restoreInPlaceSTagsStep (some (m0, t0, ids0)) = some (mF, tF, idsF) →
+      let res := xs.foldl Lower.restoreInPlaceStep (ops0, m0, ids0)
+      res.2.1 = mF ∧ res.2.2 = idsF ∧
       ∃ (tailOps : List StackOp) (stkF : StackState),
         res.1 = ops0 ++ tailOps ∧
         runOps tailOps stk0 = .ok stkF ∧
         stkF.altstack = stk0.altstack ∧
         StatefulInv cp mF tF anf stkF
-  | [], ops0, m0, t0, anf, stk0, mF, tF, hInv, hChk => by
+  | [], ops0, m0, t0, ids0, anf, stk0, mF, tF, idsF, hInv, hChk => by
       simp only [List.foldl_nil, Option.some.injEq, Prod.mk.injEq] at hChk
-      obtain ⟨rfl, rfl⟩ := hChk
-      exact ⟨rfl, [], stk0, by simp, Stack.Eval.runOps_nil stk0, rfl, hInv⟩
-  | _ :: xs, ops0, m0, t0, anf, stk0, mF, tF, hInv, hChk => by
-      simp only [List.foldl_cons] at hChk ⊢
-      by_cases hw : w - 1 < m0.length
-      · simp only [hw, ↓reduceIte] at hChk
-        have hwS : w - 1 < stk0.stack.length := by rw [hInv.lenEq]; exact hw
-        have hRoll := runOps_reconcileRoll hwS
-        have hInv1 := statefulInv_liftFromDepth hInv hw
-        have ⟨hSmF, tailOps, stkF, hOpsEq, hRunTail, hAlt, hInvF⟩ :=
-          runOps_sinkResultBlockS_fold w xs (ops0 ++ Lower.reconcileRoll (w - 1))
-            (m0.liftFromDepth (w - 1)) (liftSTagFromDepth t0 (w - 1))
-            anf { stk0 with stack := stk0.stack[w - 1]! :: stk0.stack.eraseIdx (w - 1) } mF tF hInv1 hChk
-        refine ⟨hSmF, Lower.reconcileRoll (w - 1) ++ tailOps, stkF,
-          by rw [hOpsEq, List.append_assoc], ?_, hAlt, hInvF⟩
-        rw [Stack.Eval.runOps_append, hRoll]
-        exact hRunTail
-      · simp only [hw, ↓reduceIte] at hChk
-        have hNone : ∀ (ys : List Nat), (ys.foldl (init := (none : Option (StackMap × List STag))) fun acc (_ : Nat) =>
-            match acc with
-            | none => none
-            | some (m, ts) =>
-                if w - 1 < m.length then some (m.liftFromDepth (w - 1), liftSTagFromDepth ts (w - 1))
-                else none) = none := by
-          intro ys; induction ys with | nil => rfl | cons _ ys ih => exact ih
-        rw [hNone xs] at hChk; cases hChk
+      obtain ⟨rfl, rfl, rfl⟩ := hChk
+      exact ⟨rfl, rfl, [], stk0, by simp, Stack.Eval.runOps_nil stk0, rfl, hInv⟩
+  | tid :: xs, ops0, m0, t0, ids0, anf, stk0, mF, tF, idsF, hInv, hChk => by
+      simp only [List.foldl_cons, restoreInPlaceSTagsStep, Lower.restoreInPlaceStep] at hChk ⊢
+      cases hFind : ids0.findIdx? (· == tid) with
+      | none =>
+          simp only [hFind] at hChk ⊢
+          exact runOps_restoreInPlaceS_fold xs ops0 m0 t0 ids0 anf stk0 mF tF idsF hInv hChk
+      | some d =>
+          simp only [hFind] at hChk ⊢
+          by_cases hZero : (d == 0) = true
+          · simp only [hZero, ↓reduceIte] at hChk ⊢
+            exact runOps_restoreInPlaceS_fold xs ops0 m0 t0 ids0 anf stk0 mF tF idsF hInv hChk
+          · simp only [hZero, Bool.false_eq_true, ↓reduceIte] at hChk ⊢
+            by_cases hd : d < m0.length
+            · simp only [hd, ↓reduceIte] at hChk
+              have hdS : d < stk0.stack.length := by rw [hInv.lenEq]; exact hd
+              have hRoll := runOps_reconcileRoll hdS
+              have hInv1 := statefulInv_liftFromDepth hInv hd
+              have ⟨hSmF, hIdsF, tailOps, stkF, hOpsEq, hRunTail, hAlt, hInvF⟩ :=
+                runOps_restoreInPlaceS_fold xs (ops0 ++ Lower.reconcileRoll d)
+                  (m0.liftFromDepth d) (liftSTagFromDepth t0 d) (Lower.liftNatFromDepth ids0 d)
+                  anf { stk0 with stack := stk0.stack[d]! :: stk0.stack.eraseIdx d } mF tF idsF hInv1 hChk
+              refine ⟨hSmF, hIdsF, Lower.reconcileRoll d ++ tailOps, stkF,
+                by rw [hOpsEq, List.append_assoc], ?_, hAlt, hInvF⟩
+              rw [Stack.Eval.runOps_append, hRoll]
+              exact hRunTail
+            · simp only [hd, ↓reduceIte] at hChk
+              rw [foldl_restoreInPlaceSTagsStep_none] at hChk; cases hChk
 
-theorem runOps_sinkResultBlockS {cp : ByteArray} {n sinkBelow : Nat} {sm : StackMap}
+theorem runOps_restoreInPlaceS {cp : ByteArray} {preIfDepth n : Nat} {ids : List Nat}
+    {resultOfStale : List (Nat × Nat)} {sm : StackMap}
     {tags : List STag} {anf : ANF.Eval.State} {stk : StackState} {smF : StackMap} {tagsF : List STag}
     (hInv : StatefulInv cp sm tags anf stk)
-    (hChk : sinkResultSTags n sinkBelow sm tags = some (smF, tagsF)) :
-    let res := Lower.sinkResultBlock n sinkBelow sm
+    (hChk : restoreInPlaceSTags preIfDepth n ids resultOfStale sm tags = some (smF, tagsF)) :
+    let res := Lower.restoreInPlace preIfDepth n ids resultOfStale sm
     res.2 = smF ∧
     ∃ stkF,
       runOps res.1 stk = .ok stkF ∧
       stkF.altstack = stk.altstack ∧
       StatefulInv cp smF tagsF anf stkF := by
-  unfold sinkResultSTags at hChk
-  unfold Lower.sinkResultBlock
-  by_cases hZero : (sinkBelow == 0) = true
-  · simp only [hZero, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk ⊢
-    obtain ⟨rfl, rfl⟩ := hChk
-    exact ⟨rfl, stk, Stack.Eval.runOps_nil stk, rfl, hInv⟩
-  · simp only [hZero, Bool.false_eq_true, ↓reduceIte] at hChk ⊢
-    have ⟨hSmF, tailOps, stkF, hOpsEq, hRunTail, hAlt, hInvF⟩ :=
-      runOps_sinkResultBlockS_fold (n + sinkBelow) (List.range sinkBelow) [] sm tags anf stk smF tagsF hInv hChk
-    simp only [List.nil_append] at hOpsEq
-    exact ⟨hSmF, stkF, by rw [hOpsEq]; exact hRunTail, hAlt, hInvF⟩
+  unfold restoreInPlaceSTags at hChk
+  unfold Lower.restoreInPlace
+  dsimp only at hChk ⊢
+  cases hFold : ((Lower.restoreTargetIds preIfDepth n ids resultOfStale).drop
+      (Lower.commonPrefixLen ids.reverse (Lower.restoreTargetIds preIfDepth n ids resultOfStale))).foldl
+      restoreInPlaceSTagsStep (some (sm, tags, ids)) with
+  | none => simp [hFold] at hChk
+  | some triple =>
+      rcases triple with ⟨mF', tsF', idsF'⟩
+      simp only [hFold, Option.some.injEq, Prod.mk.injEq] at hChk
+      obtain ⟨rfl, rfl⟩ := hChk
+      have ⟨hSmF, _, tailOps, stkF, hOpsEq, hRunTail, hAlt, hInvF⟩ :=
+        runOps_restoreInPlaceS_fold _ [] sm tags ids anf stk mF' tsF' idsF' hInv hFold
+      simp only [List.nil_append] at hOpsEq
+      exact ⟨hSmF, stkF, by rw [hOpsEq]; exact hRunTail, hAlt, hInvF⟩
+
+def adoptPhase1STagsStep (preIfDepth n : Nat)
+    (acc : Option (StackMap × List STag × List Nat × List (Nat × Nat)))
+    (entry : String × Nat) :
+    Option (StackMap × List STag × List Nat × List (Nat × Nat)) :=
+  match acc with
+  | none => none
+  | some (m, ts, ids, ros) =>
+      let (name, i) := entry
+      match m.findFrom? n name with
+      | some d =>
+          if d < m.length then
+            let staleId := ids.getD d 0
+            some (m.removeAtDepth d, ts.eraseIdx d, ids.eraseIdx d, (staleId, preIfDepth + i) :: ros)
+          else none
+      | none => some (m, ts, ids, ros)
+
+private theorem foldl_adoptPhase1STagsStep_none (preIfDepth n : Nat) :
+    ∀ (ys : List (String × Nat)), ys.foldl (adoptPhase1STagsStep preIfDepth n) none = none
+  | [] => rfl
+  | _ :: ys => foldl_adoptPhase1STagsStep_none preIfDepth n ys
 
 def adoptDeclaredSTags (smParent : StackMap) (tagsWith : List STag) (results : List String) :
     Option (StackMap × List STag) :=
+  let preIfDepth := smParent.length
   let n := results.length
   let smWith := results.foldl StackMap.push smParent
-  let st1 :=
-    results.reverse.foldl
-      (init := some (smWith, tagsWith, 0))
-      fun acc name =>
-        match acc with
-        | none => none
-        | some (m, ts, sink) =>
-            match m.findFrom? n name with
-            | some d =>
-                if d < m.length then
-                  some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n))
-                else none
-            | none => some (m, ts, sink)
-  match st1 with
+  let idsWith := (List.range (preIfDepth + n)).reverse
+  let indexedRev := (results.zip (List.range n)).reverse
+  match indexedRev.foldl (adoptPhase1STagsStep preIfDepth n) (some (smWith, tagsWith, idsWith, [])) with
   | none => none
-  | some (m1, ts1, sinkBelow) => sinkResultSTags n sinkBelow m1 ts1
+  | some (m1, ts1, ids1, ros) => restoreInPlaceSTags preIfDepth n ids1 ros m1 ts1
 
-private theorem adoptPhase1STags_fold_sm_eq (n : Nat) :
-    ∀ (names : List String) (ops0 : List StackOp) (m0 m1 : StackMap) (t0 t1 : List STag) (sink0 sink1 : Nat),
-      (names.foldl (init := some (m0, t0, sink0)) fun acc name =>
-        match acc with
-        | none => none
-        | some (m, ts, sink) =>
-            match m.findFrom? n name with
-            | some d =>
-                if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n))
-                else none
-            | none => some (m, ts, sink)) = some (m1, t1, sink1) →
-      let res := names.foldl (init := (ops0, m0, sink0)) fun (ops, m, sink) name =>
-        match m.findFrom? n name with
-        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - n))
-        | none   => (ops, m, sink)
-      res.2.1 = m1 ∧ res.2.2 = sink1
-  | [], _, _, _, _, _, _, _, h => by
+private theorem adoptPhase1STags_fold_sm_eq (preIfDepth n : Nat) :
+    ∀ (entries : List (String × Nat)) (ops0 : List StackOp) (m0 m1 : StackMap)
+      (t0 t1 : List STag) (ids0 ids1 : List Nat) (ros0 ros1 : List (Nat × Nat)),
+      entries.foldl (adoptPhase1STagsStep preIfDepth n) (some (m0, t0, ids0, ros0)) =
+        some (m1, t1, ids1, ros1) →
+      let res := entries.foldl (Lower.adoptPhase1Step preIfDepth n) (ops0, m0, ids0, ros0)
+      res.2.1 = m1 ∧ res.2.2.1 = ids1 ∧ res.2.2.2 = ros1
+  | [], _, _, _, _, _, _, _, _, _, h => by
       simp only [List.foldl_nil, Option.some.injEq, Prod.mk.injEq] at h
-      exact ⟨h.1, h.2.2⟩
-  | nm :: nms, ops0, m0, m1, t0, t1, sink0, sink1, h => by
-      simp only [List.foldl_cons] at h ⊢
+      exact ⟨h.1, h.2.2.1, h.2.2.2⟩
+  | (nm, idx) :: rest, ops0, m0, m1, t0, t1, ids0, ids1, ros0, ros1, h => by
+      simp only [List.foldl_cons, adoptPhase1STagsStep, Lower.adoptPhase1Step] at h ⊢
       cases hFind : m0.findFrom? n nm with
       | none =>
           simp only [hFind] at h ⊢
-          exact adoptPhase1STags_fold_sm_eq n nms ops0 m0 m1 t0 t1 sink0 sink1 h
+          exact adoptPhase1STags_fold_sm_eq preIfDepth n rest ops0 m0 m1 t0 t1 ids0 ids1 ros0 ros1 h
       | some d =>
           simp only [hFind] at h ⊢
           by_cases hd : d < m0.length
           · simp only [hd, ↓reduceIte] at h
-            exact adoptPhase1STags_fold_sm_eq n nms _ _ m1 _ t1 _ sink1 h
+            exact adoptPhase1STags_fold_sm_eq preIfDepth n rest _ _ m1 _ t1 _ ids1 _ ros1 h
           · simp only [hd, ↓reduceIte] at h
-            have hNone : ∀ (ys : List String), (ys.foldl (init := (none : Option (StackMap × List STag × Nat))) fun acc name =>
-                match acc with
-                | none => none
-                | some (m, ts, sink) =>
-                    match m.findFrom? n name with
-                    | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n)) else none
-                    | none => some (m, ts, sink)) = none := by
-              intro ys; induction ys with | nil => rfl | cons _ ys ih => exact ih
-            rw [hNone nms] at h; cases h
+            rw [foldl_adoptPhase1STagsStep_none] at h; cases h
 
 theorem adoptDeclaredSTags_sm_eq {smParent smF : StackMap} {tagsWith tagsF : List STag}
     {results : List String}
@@ -1480,69 +1492,60 @@ theorem adoptDeclaredSTags_sm_eq {smParent smF : StackMap} {tagsWith tagsF : Lis
   unfold adoptDeclaredSTags at h
   unfold Lower.adoptDeclaredResults
   dsimp only at h ⊢
-  cases hP1 : (results.reverse.foldl (init := some (results.foldl StackMap.push smParent, tagsWith, 0)) fun acc name =>
-      match acc with
-      | none => none
-      | some (m, ts, sink) =>
-          match m.findFrom? results.length name with
-          | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - results.length)) else none
-          | none => some (m, ts, sink)) with
+  cases hP1 : ((results.zip (List.range results.length)).reverse).foldl
+      (adoptPhase1STagsStep smParent.length results.length)
+      (some (results.foldl StackMap.push smParent, tagsWith, (List.range (smParent.length + results.length)).reverse, [])) with
   | none => simp [hP1] at h
   | some p1 =>
-      rcases p1 with ⟨m1, ts1, sinkBelow⟩
+      rcases p1 with ⟨m1, ts1, ids1, ros⟩
       simp only [hP1] at h
-      have ⟨hM1, hS1⟩ := adoptPhase1STags_fold_sm_eq results.length results.reverse []
-        (results.foldl StackMap.push smParent) m1 tagsWith ts1 0 sinkBelow hP1
-      change (Lower.sinkResultBlock results.length
-        (results.reverse.foldl (init := ([], results.foldl StackMap.push smParent, 0)) fun (ops, m, sink) name =>
-          match m.findFrom? results.length name with
-          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - results.length))
-          | none   => (ops, m, sink)).2.2
-        (results.reverse.foldl (init := ([], results.foldl StackMap.push smParent, 0)) fun (ops, m, sink) name =>
-          match m.findFrom? results.length name with
-          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - results.length))
-          | none   => (ops, m, sink)).2.1).2 = smF
-      rw [hM1, hS1]
-      unfold sinkResultSTags at h
-      unfold Lower.sinkResultBlock
-      by_cases hZero : (sinkBelow == 0) = true
-      · simp only [hZero, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h ⊢; exact h.1
-      · simp only [hZero, Bool.false_eq_true, ↓reduceIte] at h ⊢
-        exact sinkResultSTags_fold_sm_eq (results.length + sinkBelow) _ [] m1 smF ts1 tagsF h
+      have ⟨hM1, hIds1, hRos⟩ := adoptPhase1STags_fold_sm_eq smParent.length results.length _ []
+        (results.foldl StackMap.push smParent) m1 tagsWith ts1
+        (List.range (smParent.length + results.length)).reverse ids1 [] ros hP1
+      generalize hLP1 : ((results.zip (List.range results.length)).reverse).foldl
+        (Lower.adoptPhase1Step smParent.length results.length)
+        ([], results.foldl StackMap.push smParent, (List.range (smParent.length + results.length)).reverse, []) = lp1 at hM1 hIds1 hRos ⊢
+      rcases lp1 with ⟨ops1, m1', ids1', ros'⟩
+      dsimp only at hM1 hIds1 hRos ⊢
+      rw [hM1, hIds1, hRos]
+      unfold restoreInPlaceSTags at h
+      unfold Lower.restoreInPlace
+      dsimp only at h ⊢
+      cases hFold : ((Lower.restoreTargetIds smParent.length results.length ids1 ros).drop
+          (Lower.commonPrefixLen ids1.reverse (Lower.restoreTargetIds smParent.length results.length ids1 ros))).foldl
+          restoreInPlaceSTagsStep (some (m1, ts1, ids1)) with
+      | none => simp [hFold] at h
+      | some triple =>
+          rcases triple with ⟨mF', tsF', idsF'⟩
+          simp only [hFold, Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact restoreInPlaceSTags_fold_sm_eq _ [] m1 mF' ts1 tsF' ids1 idsF' hFold
 
-private theorem runOps_adoptPhase1S_fold {cp : ByteArray} (n : Nat) :
-    ∀ (names : List String) (ops0 : List StackOp) (m0 : StackMap) (t0 : List STag) (sink0 : Nat)
-      (anf : ANF.Eval.State) (stk0 : StackState) (m1 : StackMap) (t1 : List STag) (sink1 : Nat),
+private theorem runOps_adoptPhase1S_fold {cp : ByteArray} (preIfDepth n : Nat) :
+    ∀ (entries : List (String × Nat)) (ops0 : List StackOp) (m0 : StackMap) (t0 : List STag)
+      (ids0 : List Nat) (ros0 : List (Nat × Nat))
+      (anf : ANF.Eval.State) (stk0 : StackState)
+      (m1 : StackMap) (t1 : List STag) (ids1 : List Nat) (ros1 : List (Nat × Nat)),
       StatefulInv cp m0 t0 anf stk0 →
-      (names.foldl (init := some (m0, t0, sink0)) fun acc name =>
-        match acc with
-        | none => none
-        | some (m, ts, sink) =>
-            match m.findFrom? n name with
-            | some d =>
-                if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n))
-                else none
-            | none => some (m, ts, sink)) = some (m1, t1, sink1) →
-      let res := names.foldl (init := (ops0, m0, sink0)) fun (ops, m, sink) name =>
-        match m.findFrom? n name with
-        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - n))
-        | none   => (ops, m, sink)
-      res.2.1 = m1 ∧ res.2.2 = sink1 ∧
+      entries.foldl (adoptPhase1STagsStep preIfDepth n) (some (m0, t0, ids0, ros0)) =
+        some (m1, t1, ids1, ros1) →
+      let res := entries.foldl (Lower.adoptPhase1Step preIfDepth n) (ops0, m0, ids0, ros0)
+      res.2.1 = m1 ∧ res.2.2.1 = ids1 ∧ res.2.2.2 = ros1 ∧
       ∃ (tailOps : List StackOp) (stk1 : StackState),
         res.1 = ops0 ++ tailOps ∧
         runOps tailOps stk0 = .ok stk1 ∧
         stk1.altstack = stk0.altstack ∧
         StatefulInv cp m1 t1 anf stk1
-  | [], ops0, m0, t0, sink0, anf, stk0, m1, t1, sink1, hInv, hChk => by
+  | [], ops0, m0, t0, ids0, ros0, anf, stk0, m1, t1, ids1, ros1, hInv, hChk => by
       simp only [List.foldl_nil, Option.some.injEq, Prod.mk.injEq] at hChk
-      obtain ⟨rfl, rfl, rfl⟩ := hChk
-      exact ⟨rfl, rfl, [], stk0, by simp, Stack.Eval.runOps_nil stk0, rfl, hInv⟩
-  | nm :: nms, ops0, m0, t0, sink0, anf, stk0, m1, t1, sink1, hInv, hChk => by
-      simp only [List.foldl_cons] at hChk ⊢
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := hChk
+      exact ⟨rfl, rfl, rfl, [], stk0, by simp, Stack.Eval.runOps_nil stk0, rfl, hInv⟩
+  | (nm, idx) :: rest, ops0, m0, t0, ids0, ros0, anf, stk0, m1, t1, ids1, ros1, hInv, hChk => by
+      simp only [List.foldl_cons, adoptPhase1STagsStep, Lower.adoptPhase1Step] at hChk ⊢
       cases hFind : m0.findFrom? n nm with
       | none =>
           simp only [hFind] at hChk ⊢
-          exact runOps_adoptPhase1S_fold n nms ops0 m0 t0 sink0 anf stk0 m1 t1 sink1 hInv hChk
+          exact runOps_adoptPhase1S_fold preIfDepth n rest ops0 m0 t0 ids0 ros0 anf stk0 m1 t1 ids1 ros1 hInv hChk
       | some d =>
           simp only [hFind] at hChk ⊢
           by_cases hd : d < m0.length
@@ -1550,24 +1553,17 @@ private theorem runOps_adoptPhase1S_fold {cp : ByteArray} (n : Nat) :
             have hdS : d < stk0.stack.length := by rw [hInv.lenEq]; exact hd
             have hDrop := runOps_reconcileRoll_dropS hdS
             have hInvNext := statefulInv_removeAtDepth hInv d
-            have ⟨hM1, hS1, tailOps, stk1, hOpsEq, hRunTail, hAlt, hInv1⟩ :=
-              runOps_adoptPhase1S_fold n nms (ops0 ++ Lower.reconcileRoll d ++ [.drop])
-                (m0.removeAtDepth d) (t0.eraseIdx d) (max sink0 (d - n))
-                anf { stk0 with stack := stk0.stack.eraseIdx d } m1 t1 sink1 hInvNext hChk
-            refine ⟨hM1, hS1, (Lower.reconcileRoll d ++ [.drop]) ++ tailOps, stk1,
+            have ⟨hM1, hIds1, hRos1, tailOps, stk1, hOpsEq, hRunTail, hAlt, hInv1⟩ :=
+              runOps_adoptPhase1S_fold preIfDepth n rest (ops0 ++ Lower.reconcileRoll d ++ [.drop])
+                (m0.removeAtDepth d) (t0.eraseIdx d) (ids0.eraseIdx d)
+                ((ids0.getD d 0, preIfDepth + idx) :: ros0)
+                anf { stk0 with stack := stk0.stack.eraseIdx d } m1 t1 ids1 ros1 hInvNext hChk
+            refine ⟨hM1, hIds1, hRos1, (Lower.reconcileRoll d ++ [.drop]) ++ tailOps, stk1,
               by rw [hOpsEq]; simp [List.append_assoc], ?_, hAlt, hInv1⟩
             rw [Stack.Eval.runOps_append, hDrop]
             exact hRunTail
           · simp only [hd, ↓reduceIte] at hChk
-            have hNone : ∀ (ys : List String), (ys.foldl (init := (none : Option (StackMap × List STag × Nat))) fun acc name =>
-                match acc with
-                | none => none
-                | some (m, ts, sink) =>
-                    match m.findFrom? n name with
-                    | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n)) else none
-                    | none => some (m, ts, sink)) = none := by
-              intro ys; induction ys with | nil => rfl | cons _ ys ih => exact ih
-            rw [hNone nms] at hChk; cases hChk
+            rw [foldl_adoptPhase1STagsStep_none] at hChk; cases hChk
 
 theorem runOps_adoptDeclaredResultsS {cp : ByteArray} {smParent : StackMap}
     {tagsWith : List STag} {results : List String} {anf : ANF.Eval.State}
@@ -1583,34 +1579,27 @@ theorem runOps_adoptDeclaredResultsS {cp : ByteArray} {smParent : StackMap}
   unfold adoptDeclaredSTags at hChk
   unfold Lower.adoptDeclaredResults
   dsimp only at hChk ⊢
-  cases hP1 : (results.reverse.foldl (init := some (results.foldl StackMap.push smParent, tagsWith, 0)) fun acc name =>
-      match acc with
-      | none => none
-      | some (m, ts, sink) =>
-          match m.findFrom? results.length name with
-          | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - results.length)) else none
-          | none => some (m, ts, sink)) with
+  cases hP1 : ((results.zip (List.range results.length)).reverse).foldl
+      (adoptPhase1STagsStep smParent.length results.length)
+      (some (results.foldl StackMap.push smParent, tagsWith, (List.range (smParent.length + results.length)).reverse, [])) with
   | none => simp [hP1] at hChk
   | some p1 =>
-      rcases p1 with ⟨m1, ts1, sinkBelow⟩
+      rcases p1 with ⟨m1, ts1, ids1, ros⟩
       simp only [hP1] at hChk
-      have ⟨hM1, hS1, p1Ops, stk1, hP1Ops, hRun1, hAlt1, hInv1⟩ :=
-        runOps_adoptPhase1S_fold results.length results.reverse []
-          (results.foldl StackMap.push smParent) tagsWith 0 anf stkWith m1 ts1 sinkBelow hInv hP1
+      have ⟨hM1, hIds1, hRos, p1Ops, stk1, hP1Ops, hRun1, hAlt1, hInv1⟩ :=
+        runOps_adoptPhase1S_fold smParent.length results.length _ []
+          (results.foldl StackMap.push smParent) tagsWith
+          (List.range (smParent.length + results.length)).reverse []
+          anf stkWith m1 ts1 ids1 ros hInv hP1
       simp only [List.nil_append] at hP1Ops
-      let stP1 := results.reverse.foldl (init := (([] : List StackOp), results.foldl StackMap.push smParent, 0))
-        fun (ops, m, sink) name =>
-          match m.findFrom? results.length name with
-          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - results.length))
-          | none   => (ops, m, sink)
-      change (Lower.sinkResultBlock results.length stP1.2.2 stP1.2.1).2 = smF ∧
-        ∃ stkF, runOps (stP1.1 ++ (Lower.sinkResultBlock results.length stP1.2.2 stP1.2.1).1) stkWith = .ok stkF ∧
-          stkF.altstack = stkWith.altstack ∧ StatefulInv cp smF tagsF anf stkF
-      change stP1.1 = p1Ops at hP1Ops
-      change stP1.2.1 = m1 at hM1
-      change stP1.2.2 = sinkBelow at hS1
-      rw [hP1Ops, hM1, hS1]
-      have ⟨hSmF, stkF, hRun2, hAlt2, hInvF⟩ := runOps_sinkResultBlockS hInv1 hChk
+      have hQuad : ((results.zip (List.range results.length)).reverse).foldl
+          (Lower.adoptPhase1Step smParent.length results.length)
+          ([], results.foldl StackMap.push smParent, (List.range (smParent.length + results.length)).reverse, []) =
+          (p1Ops, m1, ids1, ros) :=
+        Prod.ext hP1Ops (Prod.ext hM1 (Prod.ext hIds1 hRos))
+      rw [hQuad]
+      dsimp only
+      have ⟨hSmF, stkF, hRun2, hAlt2, hInvF⟩ := runOps_restoreInPlaceS hInv1 hChk
       refine ⟨hSmF, stkF, ?_, by rw [hAlt2, hAlt1], hInvF⟩
       rw [Stack.Eval.runOps_append, hRun1]
       exact hRun2

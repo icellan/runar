@@ -2,17 +2,15 @@
 /**
  * Control-Flow & Private-Function Translation-Validation Suite (Wave 8)
  *
- * Compiles 14 realistic `.runar.ts` contracts exercising complex control flow
+ * Compiles 15 realistic `.runar.ts` contracts exercising complex control flow
  * and multi-level private helper functions through the REAL TypeScript compiler
  * in BOTH fold-OFF and fold-ON modes, and validates every compiled script via
  * Lean 4's zero-axiom `runarVerify --batch`:
  *   - 100% byte-for-byte parity between TS and Lean's verified compiler model
  *   - 100% zero-axiom `CompSim` / `ConstantFoldEndToEnd` certification
  *
- * Also runs 1 negative anti-regression check (`bug-b-nested-if-no-else`) that
- * asserts Lean's `CompSim` gate REFUSES to certify the known `05-stack-lower.ts`
- * silent miscompilation where `sinkResultBlock` rolls a stale outer-protected
- * slot above live branch results.
+ * Includes `bug-b-nested-if-no-else`, originally caught as a silent miscompilation
+ * under `sinkResultBlock` and now fixed & certified under #260 / #282 `restoreInPlace`.
  */
 
 import fs from 'node:fs';
@@ -454,11 +452,12 @@ export class StatefulDispatchHelperChain extends StatefulSmartContract {
 }
 `,
   },
-  // Negative anti-regression guard: Bug B silent miscompilation in 05-stack-lower.ts / Lower.lean.
-  // Lean's zero-axiom CompSim MUST refuse to certify this contract (certified: false)!
+  // Positive anti-regression guard: Bug B / #260 / #282 (`nested-if-no-else`).
+  // Originally caught by CompSim as a silent miscompilation under `sinkResultBlock`;
+  // now fixed by in-place post-ENDIF restore and certified in both Fold-OFF & Fold-ON.
   {
     name: 'bug-b-nested-if-no-else',
-    expectCertified: false,
+    expectCertified: true,
     src: `
 import { SmartContract, assert } from 'runar-lang';
 export class NestedIfNoElse extends SmartContract {
@@ -550,4 +549,4 @@ if (failures > 0) {
   console.error(`\nControl-Flow Suite FAILED with ${failures} unexpected result(s).`);
   process.exit(1);
 }
-console.log('\nControl-Flow & Function Suite: ALL checks passed (14 certified + 1 Bug B negative guard, both FOLD-OFF and FOLD-ON)!');
+console.log('\nControl-Flow & Function Suite: ALL checks passed (15/15 certified incl. Bug B / #260 fix, both FOLD-OFF and FOLD-ON)!');

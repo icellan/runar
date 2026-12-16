@@ -131,13 +131,17 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 3. **Bug A (`05-stack-lower.ts` `deep-nested-if` crash)** (Wave 8): Deeply
    nested `if`/`else` blocks reassigning multiple outer locals can crash TS
    stack lowering.
-4. **Bug B (`05-stack-lower.ts` `nested-if-no-else` silent miscompilation)** (Wave 8):
-   A nested `if`-without-`else` reassigning an outer local compiles in TS to
-   malformed Bitcoin Script where ANF and Script disagree (`target=30: ANF=true
-   != Script=false`, `target=19: ANF=false != Script=true`). Lean's `CompSim`
-   validator **automatically rejected** the miscompilation (`cert=false`), and
-   permanent negative anti-regression guards live in `ControlFlowSuite.lean`,
-   `tests/ControlFlowVerify.lean`, and `scripts/verify-control-flow-suite.sh`.
+4. **Bug B (`05-stack-lower.ts` `nested-if-no-else` silent miscompilation, #260 / #282)** (Wave 8, fixed in PR #296):
+   A nested `if`-without-`else` reassigning an outer local previously compiled
+   under `sinkResultBlock` to malformed Bitcoin Script where ANF and Script
+   disagreed (`target=30: ANF=true != Script=false`, `target=19: ANF=false !=
+   Script=true`). Lean's `CompSim` validator **automatically rejected** the
+   miscompilation (`cert=false`). PR #296 replaced `sinkResultBlock` with
+   in-place post-`OP_ENDIF` layout restore (`restoreInPlace`) across all 7
+   compiler tiers and the Lean model (#282); `bugBNestedIfNoElseProg` is now
+   a permanent **positive certified regression guard** in `ControlFlowSuite.lean`,
+   `tests/ControlFlowVerify.lean`, and `scripts/verify-control-flow-suite.sh`
+   (15/15 TS-to-Lean certified contracts).
 
 ---
 

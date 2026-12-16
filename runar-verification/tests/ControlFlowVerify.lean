@@ -241,11 +241,13 @@ def main : IO UInt32 := do
     , ("invalid sel=-1 reject",  -1, [.vBigint 4, .vBool true], false)
     , ("invalid sel=3 reject",    3, [.vBigint 4, .vBool true], false) ])
 
-  -- 12. Concrete reproduction of Bug B (nested-if-no-else silent miscompilation) + CompSim rejection!
-  for (tgt, expAnf, expScript) in [(30, true, false), (19, false, true)] do
+  -- 12. Positive anti-regression guard for Bug B / #260 / #282 (nested-if-no-else):
+  -- fixed by `restoreInPlace` so CompSim certifies it and ANF == Script on all branches!
+  for (tgt, expAcc) in [(30, true), (19, false)] do
     let pBug := bugBNestedIfNoElseProg tgt
-    if compSimCFVerifiedB pBug || compSimCFFuelVerifiedB pBug then
-      IO.println s!"FAIL [bugB/target={tgt}]: CompSim unexpectedly certified miscompiled Bug B!"
+    if !(compSimCFVerifiedB pBug && compSimCFFuelVerifiedB pBug && checkFoldPruneSafeB pBug
+         && compSimCFVerifiedB (foldConstantsAndPrune pBug)) then
+      IO.println s!"FAIL [bugB/target={tgt}]: CompSim failed to certify fixed Bug B!"
       errs := errs + 1
     match Pipeline.compileSafe pBug with
     | .error e =>
@@ -257,14 +259,14 @@ def main : IO UInt32 := do
             IO.println s!"FAIL [bugB/target={tgt}]: {e}"
             errs := errs + 1
         | .ok (anfAcc, scrAcc) =>
-            if anfAcc != expAnf || scrAcc != expScript then
-              IO.println s!"FAIL [bugB/target={tgt}]: expected anf={expAnf}/script={expScript}, got anf={anfAcc}/script={scrAcc}"
+            if anfAcc != expAcc || scrAcc != expAcc then
+              IO.println s!"FAIL [bugB/target={tgt}]: expected anf={expAcc}/script={expAcc}, got anf={anfAcc}/script={scrAcc}"
               errs := errs + 1
             else
-              IO.println s!"PASS bugB-anti-regression (target={tgt}: ANF={anfAcc} != Script={scrAcc}, CompSim rejected!)"
+              IO.println s!"PASS bugB-fixed-regression (target={tgt}: ANF={anfAcc} == Script={scrAcc}, CompSim certified!)"
 
   if errs == 0 then
-    IO.println "ControlFlowVerify: ALL concrete differential + certification + Bug B anti-regression tests PASSED!"
+    IO.println "ControlFlowVerify: ALL concrete differential + certification + Bug B fixed regression tests PASSED!"
     return 0
   else
     IO.println s!"ControlFlowVerify: FAILED with {errs} error(s)."
