@@ -42,7 +42,7 @@ jobs:
   differential:
     name: Differential vs external Bitcoin Script reference
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -51,14 +51,19 @@ jobs:
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | bash -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Cache elan and Lake build
+      - name: Cache elan toolchain
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.elan
-            runar-verification/.lake/build
-          key: differential-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain') }}
+
+      - name: Cache Lake build
+        uses: actions/cache@v4
+        with:
+          path: runar-verification/.lake/build
+          key: lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
           restore-keys: |
+            lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
             differential-${{ runner.os }}-
 
       - name: Set up Python
@@ -73,9 +78,9 @@ jobs:
         working-directory: runar-verification
         run: bash scripts/check-tcb-drift.sh
 
-      - name: Build Lean library + differential exe
+      - name: Build differential exe (lake build differential)
         working-directory: runar-verification
-        run: lake build && lake build differential
+        run: lake build differential
 
       - name: Run differential
         working-directory: runar-verification
