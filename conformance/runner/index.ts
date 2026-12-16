@@ -74,9 +74,20 @@ function parseArgs(argv: string[]): CLIOptions {
       case '--tests-dir':
         opts.testsDir = resolve(argv[++i] ?? opts.testsDir);
         break;
-      case '--filter':
-        opts.filter = argv[++i];
+      case '--filter': {
+        // F-0267: a missing/empty/flag-like value used to leave the filter
+        // falsy, which discovery reads as "everything" — so a malformed
+        // `--update-golden --filter` restamped the whole corpus.
+        const value = argv[++i];
+        if (value === undefined || value.trim() === '' || value.startsWith('-')) {
+          console.error(
+            `--filter requires a fixture-name substring (got ${value === undefined ? 'nothing' : JSON.stringify(value)}).`,
+          );
+          process.exit(1);
+        }
+        opts.filter = value;
         break;
+      }
       case '--format':
         opts.format = (argv[++i] as CLIOptions['format']) ?? 'console';
         break;
