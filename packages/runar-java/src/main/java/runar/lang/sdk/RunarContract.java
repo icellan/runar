@@ -93,17 +93,68 @@ public final class RunarContract {
         checkPqPubkeyCtorArgs(artifact, constructorArgs);
         this.constructorArgs = List.copyOf(constructorArgs);
         this.state = new HashMap<>();
+        // F-0182: a field with initialValue takes its compile-time default; any
+        // other field is seeded from constructorArgs[ctorParamIndex], the
+        // compiler-declared argument position. Neither index (a declaration
+        // position that counts initialized properties) nor a name match (the
+        // constructor parameter may be named differently, or cross another
+        // property) identifies the argument, so a field carrying neither is
+        // refused rather than guessed. The restore path (fromUtxo / fromTxId)
+        // uses the private constructor below and never reaches this seeding:
+        // it replaces the whole state with what it decodes from the chain.
         if (artifact.isStateful()) {
             for (StateField f : artifact.stateFields()) {
-                if (f.initialValue() != null) {
+                // "Both" is checked before the FixedArray branch so the rule
+                // is the same for every field shape (and in every tier).
+                if (f.initialValue() != null && f.ctorParamIndex() != null) {
+                    throw new InvalidConstructorArgException(
+                        "RunarContract: state field '" + f.name() + "' of " + artifact.contractName()
+                            + " carries both initialValue and ctorParamIndex; the artifact is malformed");
+                }
+                if (f.fixedArray() != null) {
+                    if (f.initialValue() == null) {
+                        // A constructor parameter can never be a FixedArray,
+                        // so no constructor argument can seed one.
+                        throw new InvalidConstructorArgException(
+                            "RunarContract: FixedArray state field '" + f.name() + "' of "
+                                + artifact.contractName() + " has no array initialValue; a constructor "
+                                + "parameter cannot be a FixedArray, so no constructor argument can seed it");
+                    }
                     state.put(f.name(), f.initialValue());
                     continue;
                 }
-                if (f.index() < constructorArgs.size()) {
-                    state.put(f.name(), constructorArgs.get(f.index()));
-                }
+                int argIdx = stateFieldSeedIndex(artifact, f, constructorArgs.size());
+                state.put(f.name(), argIdx < 0 ? f.initialValue() : constructorArgs.get(argIdx));
             }
         }
+    }
+
+    /**
+     * F-0182: where a scalar state field's deploy-time value comes from: -1
+     * for its initialValue, otherwise its ctorParamIndex constructor argument.
+     * A field carrying both, neither, or an index that is not an argument
+     * position is malformed and refused.
+     */
+    private static int stateFieldSeedIndex(RunarArtifact artifact, StateField f, int argCount) {
+        String prefix = "RunarContract: state field '" + f.name() + "' of " + artifact.contractName() + " ";
+        boolean hasInit = f.initialValue() != null;
+        Integer cpi = f.ctorParamIndex();
+        if (hasInit && cpi != null) {
+            throw new InvalidConstructorArgException(
+                prefix + "carries both initialValue and ctorParamIndex; the artifact is malformed");
+        }
+        if (hasInit) return -1;
+        if (cpi == null) {
+            throw new InvalidConstructorArgException(
+                prefix + "has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it "
+                    + "is unknown (artifact predates ctorParamIndex: recompile the contract)");
+        }
+        if (cpi < 0 || cpi >= argCount) {
+            throw new InvalidConstructorArgException(
+                prefix + "has ctorParamIndex " + cpi + ", which is not a constructor argument position (0.."
+                    + (argCount - 1) + ")");
+        }
+        return cpi;
     }
 
     /**

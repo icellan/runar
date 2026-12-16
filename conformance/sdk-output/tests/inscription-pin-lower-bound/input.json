@@ -86,6 +86,7 @@
         "name": "stateRoot",
         "type": "ByteString",
         "index": 0,
+        "ctorParamIndex": 0,
         "encoding": "pushdata",
         "byteOffset": 0
       },
@@ -93,6 +94,7 @@
         "name": "blockNumber",
         "type": "bigint",
         "index": 1,
+        "ctorParamIndex": 1,
         "encoding": "num2bin-le8",
         "byteLength": 8,
         "tailOffset": -8

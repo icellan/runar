@@ -64,7 +64,8 @@
     {
       "name": "s",
       "type": "ByteString",
-      "index": 0
+      "index": 0,
+      "ctorParamIndex": 0
     }
   ],
   "codeSepIndexSlots": [

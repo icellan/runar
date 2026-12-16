@@ -84,6 +84,25 @@ export async function verifyCommand(
     return;
   }
 
+  // F-0182: an artifact that predates `stateFields[].ctorParamIndex` does not
+  // say which constructor argument seeds a state field, and the SDK refuses to
+  // build it. Nothing can be compared, so the verdict is neither MATCH nor
+  // MISMATCH: say so, and ask for a recompile.
+  const undeclared = (artifact.stateFields ?? []).filter((f) => {
+    const init = (f as { initialValue?: unknown }).initialValue;
+    return (init === undefined || init === null) && (f as { ctorParamIndex?: unknown }).ctorParamIndex === undefined;
+  });
+  if (undeclared.length > 0) {
+    console.log('Verification result: ARTIFACT OUTDATED');
+    console.log(
+      `  State field(s) ${undeclared.map((f) => `'${escapeForTerminal(f.name, 200, false)}'`).join(', ')} ` +
+        'carry neither initialValue nor ctorParamIndex: the artifact predates ctorParamIndex.',
+    );
+    console.log('  Recompile the contract and retry. Nothing was compared.');
+    process.exitCode = 1;
+    return;
+  }
+
   // F-0157: the artifact's `script` is the compiled TEMPLATE: every
   // constructor slot (and codeSepIndex slot) is a 1-byte OP_0 placeholder, and
   // a stateful contract's state section is not part of it. Comparing the
@@ -235,14 +254,15 @@ function rebuildLockingScript(artifact: RunarArtifact, decoded: DecodedScript): 
     if (Object.prototype.hasOwnProperty.call(decoded.extractedArgs, p.name)) return decoded.extractedArgs[p.name];
     // F-0157 R2: an unslotted param that seeds a state field takes that
     // field's on-chain value, matched the way the SDK constructor seeds state
-    // from args (same name, else the field whose index is this param's index
-    // when no param carries the field's name). The constructor validates such
-    // a value (a post-quantum key must have its scheme's length), so a type
-    // placeholder is not enough; setState below still overwrites it.
+    // from args: the field whose `ctorParamIndex` is this param's position
+    // (F-0182; neither the name nor `index` identifies it). The constructor
+    // validates such a value (a post-quantum key must have its scheme's
+    // length), so a type placeholder is not enough; setState below still
+    // overwrites it.
     const state = decoded.extractedState;
     if (state) {
       const seeded = (artifact.stateFields ?? []).find(
-        (f) => f.name === p.name || (f.index === i && !params.some((q) => q.name === f.name)),
+        (f) => (f as { ctorParamIndex?: number }).ctorParamIndex === i,
       );
       if (seeded && Object.prototype.hasOwnProperty.call(state, seeded.name)) return state[seeded.name];
     }

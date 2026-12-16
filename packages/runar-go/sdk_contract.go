@@ -186,39 +186,80 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 	}
 
 	// Initialize state from constructor args for stateful contracts.
-	// Properties with InitialValue use their default; others are matched
-	// to constructor args by their declaration index. For grouped
-	// FixedArray state fields, regroup the flat scalar slots back into
-	// a nested slice for the user-facing `state[field.Name]`.
+	// F-0182: a field with InitialValue takes its compile-time default; any
+	// other field is seeded from constructorArgs[CtorParamIndex], the
+	// compiler-declared argument position. Neither Index (a declaration
+	// position that counts initialized properties) nor a name match (the
+	// constructor parameter may be named differently, or cross another
+	// property) identifies the argument, so a field carrying neither is
+	// refused rather than guessed. A restore (checkByteStringArgs == false:
+	// FromUtxo / FromTxId) replaces the whole state with what it decodes from
+	// the chain, so it seeds what it can and refuses nothing.
+	restoring := !checkByteStringArgs
 	if len(artifact.StateFields) > 0 {
 		for _, field := range artifact.StateFields {
-			if field.InitialValue != nil {
-				c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+			// "Both" is checked before the FixedArray branch so the rule is the
+			// same for every field shape (and in every tier).
+			if field.InitialValue != nil && field.CtorParamIndex != nil {
+				if !restoring {
+					panic(fmt.Sprintf("RunarContract: state field '%s' of %s carries both initialValue and "+
+						"ctorParamIndex; the artifact is malformed", field.Name, artifact.ContractName))
+				}
 				continue
 			}
 			if field.FixedArray != nil {
-				names := field.FixedArray.SyntheticNames
-				flat := make([]interface{}, len(names))
-				// syntheticNames is a flat declaration-order list. The
-				// first leaf's flat constructor arg index is
-				// `field.Index` (same invariant as scalar state
-				// fields), and the remaining leaves follow
-				// contiguously in declaration order.
-				for i := range names {
-					idx := field.Index + i
-					if idx < len(flatArgs) {
-						flat[i] = flatArgs[idx]
-					}
+				if field.InitialValue != nil {
+					c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+				} else if !restoring {
+					// A constructor parameter can never be a FixedArray, so no
+					// constructor argument can seed one.
+					panic(fmt.Sprintf(
+						"RunarContract: FixedArray state field '%s' of %s has no array initialValue; "+
+							"a constructor parameter cannot be a FixedArray, so no constructor argument can seed it",
+						field.Name, artifact.ContractName))
 				}
-				dims := parseFixedArrayDims(field.Type)
-				c.state[field.Name] = regroupNestedValue(flat, dims)
-			} else if field.Index < len(flatArgs) {
-				c.state[field.Name] = flatArgs[field.Index]
+				continue
+			}
+			argIdx, problem := stateFieldSeedIndex(field, len(constructorArgs))
+			switch {
+			case problem != "":
+				if !restoring {
+					panic(fmt.Sprintf("RunarContract: state field '%s' of %s %s",
+						field.Name, artifact.ContractName, problem))
+				}
+			case argIdx < 0:
+				c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+			default:
+				c.state[field.Name] = constructorArgs[argIdx]
 			}
 		}
 	}
 
 	return c
+}
+
+// stateFieldSeedIndex (F-0182) says where a scalar state field's deploy-time
+// value comes from: -1 for its InitialValue, otherwise the CtorParamIndex
+// constructor argument. A field carrying both, neither, or an index that is
+// not an argument position is malformed, and problem says why.
+func stateFieldSeedIndex(field StateField, argCount int) (int, string) {
+	hasInit := field.InitialValue != nil
+	if hasInit && field.CtorParamIndex != nil {
+		return 0, "carries both initialValue and ctorParamIndex; the artifact is malformed"
+	}
+	if hasInit {
+		return -1, ""
+	}
+	if field.CtorParamIndex == nil {
+		return 0, "has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it " +
+			"is unknown (artifact predates ctorParamIndex: recompile the contract)"
+	}
+	cpi := *field.CtorParamIndex
+	if cpi < 0 || cpi >= argCount {
+		return 0, fmt.Sprintf("has ctorParamIndex %d, which is not a constructor argument position (0..%d)",
+			cpi, argCount-1)
+	}
+	return cpi, ""
 }
 
 // byteStringCtorTypes are the constructor param types whose arg is spliced

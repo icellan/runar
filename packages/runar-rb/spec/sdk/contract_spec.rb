@@ -62,7 +62,7 @@ RSpec.describe Runar::SDK::RunarContract do
     # Placeholder script — content is not interpreted by contract.rb unit tests.
     script:          'aabbcc',
     asm:             '',
-    stateFields:     [{ name: 'count', type: 'bigint', index: 0 }],
+    stateFields:     [{ name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 }],
     constructorSlots: [],
     codeSeparatorIndex: 0
   ).freeze
@@ -86,7 +86,7 @@ RSpec.describe Runar::SDK::RunarContract do
     },
     script:             'aabbcc',
     asm:                '',
-    stateFields:        [{ name: 'count', type: 'bigint', index: 0 }],
+    stateFields:        [{ name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 }],
     constructorSlots:   [],
     codeSeparatorIndex: 0,
     anf:                {
@@ -771,7 +771,7 @@ RSpec.describe Runar::SDK::RunarContract do
         },
         script:             'aabbcc',
         asm:                '',
-        stateFields:        [{ name: 'counter', type: 'bigint', index: 0 }],
+        stateFields:        [{ name: 'counter', type: 'bigint', index: 0, ctorParamIndex: 0 }],
         constructorSlots:   [],
         codeSeparatorIndex: 0,
         anf:                {

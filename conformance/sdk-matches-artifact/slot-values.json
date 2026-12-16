@@ -186,7 +186,8 @@
         {
           "name": "balance",
           "type": "bigint",
-          "index": 0
+          "index": 0,
+          "ctorParamIndex": 0
         }
       ]
     },
@@ -220,7 +221,8 @@
         {
           "name": "balance",
           "type": "bigint",
-          "index": 0
+          "index": 0,
+          "ctorParamIndex": 0
         }
       ]
     }

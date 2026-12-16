@@ -52,6 +52,7 @@ fn make_artifact(byte_string_param_name: &str) -> RunarArtifact {
             name: "count".into(),
             field_type: "bigint".into(),
             index: 0,
+            ctor_param_index: Some(0),
             initial_value: None,
             fixed_array: None,
         }]),

@@ -46,7 +46,7 @@ RSpec.describe 'N-043 code-part length pin vs an inscription' do
                                                                       isPublic: true }]
                                                     },
                                                     script:          script,
-                                                    stateFields:     [{ name: 'memo', type: 'ByteString', index: 0,
+                                                    stateFields:     [{ name: 'memo', type: 'ByteString', index: 0, ctorParamIndex: 0,
                                                                         encoding: 'pushdata', byteOffset: 0 }]
                                                   ))
     Runar::SDK::RunarContract.new(artifact, ['48656c6c6f'])

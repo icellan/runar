@@ -321,6 +321,7 @@ test {
     _ = @import("sdk_n320_hostile_state_paths_test.zig");
     _ = @import("sdk_n329_nonhex_ctor_arg_test.zig");
     _ = @import("sdk_n330_nonstring_ctor_arg_test.zig");
+    _ = @import("sdk_f0182_state_ctor_param_index_test.zig");
     _ = @import("sdk_f0162_typed_numeric_args_test.zig");
     _ = @import("sdk_n073_ctor_arg_width_test.zig");
     _ = @import("sdk_satcounter_continuation_test.zig");

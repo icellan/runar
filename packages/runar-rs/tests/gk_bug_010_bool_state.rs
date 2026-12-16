@@ -20,7 +20,7 @@ use runar_lang::sdk::SdkValue;
 const TYPES: &[&str] = &["bool", "boolean"];
 
 fn field(t: &str) -> Vec<StateField> {
-    vec![StateField { name: "flag".into(), field_type: t.into(), index: 0, initial_value: None, fixed_array: None }]
+    vec![StateField { name: "flag".into(), field_type: t.into(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None }]
 }
 
 fn run(t: &str, v: SdkValue) -> Result<String, String> {

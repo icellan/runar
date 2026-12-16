@@ -54,7 +54,7 @@ def _root_artifact() -> RunarArtifact:
             ])],
         ),
         script='51',
-        state_fields=[StateField(name='root', type='Sha256', index=0)],
+        state_fields=[StateField(name='root', type='Sha256', index=0, ctor_param_index=0)],
         code_separator_index=0,
     )
 

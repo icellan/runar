@@ -2,7 +2,7 @@
 // runar-sdk/contract.ts — Main contract runtime wrapper
 // ---------------------------------------------------------------------------
 
-import type { RunarArtifact, ABIMethod } from 'runar-ir-schema';
+import type { RunarArtifact, ABIMethod, StateField } from 'runar-ir-schema';
 import { InputLimits, pqPubKeyParams, pqPubKeyParamError } from 'runar-ir-schema';
 import { assertScriptHexUnderLimit, InvalidConstructorArgError, MalformedScriptError, WitnessValueMissingError } from './errors.js';
 import type { Provider } from './providers/provider.js';
@@ -518,11 +518,31 @@ export class RunarContract {
     }
 
     // Initialize state from constructor args for stateful contracts.
-    // Properties with initialValue use their default; others are matched
-    // to constructor args by name lookup in the ABI constructor params.
+    // F-0182: a field with `initialValue` takes its compile-time default; any
+    // other field is seeded from `constructorArgs[ctorParamIndex]`, the
+    // compiler-declared argument position. Neither `index` (a declaration
+    // position that counts initialized properties) nor a name match (the
+    // constructor parameter may be named differently, or even cross another
+    // property) identifies the argument, so a field that carries neither is
+    // refused rather than guessed.
     if (artifact.stateFields && artifact.stateFields.length > 0) {
       for (const field of artifact.stateFields) {
         const fa = (field as { fixedArray?: { elementType: string; length: number; syntheticNames: string[] } }).fixedArray;
+        const rawInit = (field as { initialValue?: unknown }).initialValue;
+        // `initialValue: null` is the same as absent (as in every other tier).
+        const hasInit = rawInit !== undefined && rawInit !== null;
+        const hasCpi = (field as { ctorParamIndex?: unknown }).ctorParamIndex !== undefined;
+        if (hasInit && hasCpi) {
+          // Checked before the FixedArray branch so the rule is the same for
+          // every field shape (and in every tier).
+          if (!restoringFromUtxo) {
+            throw new Error(
+              `RunarContract: state field '${field.name}' of ${artifact.contractName} ` +
+                `carries both initialValue and ctorParamIndex; the artifact is malformed`,
+            );
+          }
+          continue;
+        }
         if (fa) {
           // FixedArray state field. The assembler stores `initialValue`
           // (when every element has a compile-time default) as a real
@@ -532,38 +552,33 @@ export class RunarContract {
           // still be bigint-as-string when the artifact was loaded
           // via a plain JSON import without the custom reviver, so
           // walk the tree and revive each leaf.
-          const rawInit = (field as { initialValue?: unknown }).initialValue;
           if (Array.isArray(rawInit)) {
             this._state[field.name] = reviveNestedValue(rawInit, field.type);
-          } else if (rawInit !== undefined) {
-            // Defensive: we shouldn't hit this path anymore, but if a
-            // third-party producer emits a scalar where we expect an
-            // array, keep the value as-is instead of crashing.
-            this._state[field.name] = rawInit;
-          } else {
-            const paramIdx = artifact.abi.constructor.params.findIndex(p => p.name === field.name);
-            if (paramIdx >= 0 && paramIdx < constructorArgs.length) {
-              this._state[field.name] = constructorArgs[paramIdx];
-            } else if (field.index < constructorArgs.length) {
-              this._state[field.name] = constructorArgs[field.index];
-            }
+            continue;
+          }
+          // A constructor parameter can never be a FixedArray, so no
+          // constructor argument can seed one.
+          if (!restoringFromUtxo) {
+            throw new Error(
+              `RunarContract: FixedArray state field '${field.name}' of ${artifact.contractName} ` +
+                `has no array initialValue; a constructor parameter cannot be a FixedArray, ` +
+                `so no constructor argument can seed it`,
+            );
           }
           continue;
         }
-        if ((field as { initialValue?: unknown }).initialValue !== undefined) {
+        const seed = stateFieldSeedIndex(field, constructorArgs.length);
+        if (seed.kind === 'init') {
           // Property has a compile-time default value.
           // Revive BigInt strings ("0n") that occur when artifacts are loaded
           // via plain JSON import (without the bigintReviver).
-          this._state[field.name] = reviveJsonValue((field as { initialValue: unknown }).initialValue, field.type);
-        } else {
-          // Match by name to constructor params
-          const paramIdx = artifact.abi.constructor.params.findIndex(p => p.name === field.name);
-          if (paramIdx >= 0 && paramIdx < constructorArgs.length) {
-            this._state[field.name] = constructorArgs[paramIdx];
-          } else if (field.index < constructorArgs.length) {
-            // Fallback: use declaration index for backward compatibility
-            this._state[field.name] = constructorArgs[field.index];
-          }
+          this._state[field.name] = reviveJsonValue(rawInit, field.type);
+        } else if (seed.kind === 'arg') {
+          this._state[field.name] = constructorArgs[seed.index];
+        } else if (!restoringFromUtxo) {
+          // fromUtxo replaces the whole state with what it decodes from the
+          // chain, so only a fresh contract needs the seed.
+          throw new Error(`RunarContract: state field '${field.name}' of ${artifact.contractName} ${seed.problem}`);
         }
       }
     }
@@ -3468,6 +3483,41 @@ function regroupFixedArrayState(
 }
 
 /** N-330: set only around the internal construction in `fromUtxo`. */
+/**
+ * F-0182: where a scalar state field's deploy-time value comes from. A field
+ * with `initialValue` uses it; otherwise `ctorParamIndex` must name an
+ * existing constructor argument. A field carrying both, neither, or an index
+ * that is not a valid argument position is malformed: the result says why.
+ */
+function stateFieldSeedIndex(
+  field: StateField,
+  argCount: number,
+): { kind: 'init' } | { kind: 'arg'; index: number } | { kind: 'bad'; problem: string } {
+  // `initialValue: null` is the same as absent (as in every other tier).
+  const init = (field as { initialValue?: unknown }).initialValue;
+  const hasInit = init !== undefined && init !== null;
+  const cpi = (field as { ctorParamIndex?: unknown }).ctorParamIndex;
+  if (hasInit && cpi !== undefined) {
+    return { kind: 'bad', problem: 'carries both initialValue and ctorParamIndex; the artifact is malformed' };
+  }
+  if (hasInit) return { kind: 'init' };
+  if (cpi === undefined) {
+    return {
+      kind: 'bad',
+      problem:
+        'has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it ' +
+        'is unknown (artifact predates ctorParamIndex: recompile the contract)',
+    };
+  }
+  if (typeof cpi !== 'number' || !Number.isSafeInteger(cpi) || cpi < 0 || cpi >= argCount) {
+    return {
+      kind: 'bad',
+      problem: `has ctorParamIndex ${String(cpi)}, which is not a constructor argument position (0..${argCount - 1})`,
+    };
+  }
+  return { kind: 'arg', index: cpi };
+}
+
 let restoringFromUtxo = false;
 
 /**

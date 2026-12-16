@@ -326,7 +326,17 @@ pub struct StateField {
     pub name: String,
     #[serde(rename = "type")]
     pub field_type: String,
+    /// Declaration position among ALL (expanded) properties, initialized
+    /// ones included. Ordering only: it is not a constructor-argument
+    /// position (F-0182).
     pub index: usize,
+    /// F-0182: position in `abi.constructor.params` of the argument that
+    /// seeds this field at deploy. The compiler sets it exactly when
+    /// `initial_value` is absent. Signed so an out-of-range negative value
+    /// reaches the seeding check and is refused there; a non-integer JSON
+    /// value (`1.5`, `"0"`) is refused at load by serde.
+    #[serde(default)]
+    pub ctor_param_index: Option<i64>,
     /// Compile-time default value for properties with initializers.
     /// When artifacts are loaded via plain JSON.parse (without a BigInt
     /// reviver), BigInt values appear as strings with an "n" suffix

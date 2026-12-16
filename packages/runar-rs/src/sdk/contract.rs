@@ -433,6 +433,34 @@ pub(crate) fn is_sdk_supplied_param(p: &AbiParam, is_stateful: bool) -> bool {
             || p.name == "_newAmount")
 }
 
+/// F-0182: where a scalar state field's deploy-time value comes from:
+/// `Ok(None)` for its `initial_value`, `Ok(Some(i))` for constructor argument
+/// `i` (its `ctor_param_index`). A field carrying both, neither, or an index
+/// that is not an argument position is malformed, and the error says why.
+fn state_field_seed(field: &StateField, arg_count: usize) -> Result<Option<usize>, String> {
+    let has_init = field.initial_value.is_some();
+    match (has_init, field.ctor_param_index) {
+        (true, Some(_)) => Err("carries both initialValue and ctorParamIndex; the artifact is malformed".to_string()),
+        (true, None) => Ok(None),
+        (false, None) => Err(
+            "has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it \
+             is unknown (artifact predates ctorParamIndex: recompile the contract)"
+                .to_string(),
+        ),
+        (false, Some(cpi)) => {
+            if cpi < 0 || (cpi as u64) >= arg_count as u64 {
+                Err(format!(
+                    "has ctorParamIndex {}, which is not a constructor argument position (0..{})",
+                    cpi,
+                    arg_count as i64 - 1
+                ))
+            } else {
+                Ok(Some(cpi as usize))
+            }
+        }
+    }
+}
+
 impl RunarContract {
     /// Create a new RunarContract from an artifact and constructor arguments.
     pub fn new(artifact: RunarArtifact, constructor_args: Vec<SdkValue>) -> Self {
@@ -442,7 +470,9 @@ impl RunarContract {
     /// `new` with the ByteString-family arg check switchable. `from_utxo`
     /// passes `false`: `restore_constructor_args` fills params that have no
     /// constructor slot with an `Int(0)` placeholder, which is an internal
-    /// value, not user input (N-330).
+    /// value, not user input (N-330). `false` also marks a restore for the
+    /// F-0182 state seeding: unseedable state fields are skipped, not
+    /// refused, because `from_utxo` overwrites the state from the chain.
     fn new_inner(artifact: RunarArtifact, constructor_args: Vec<SdkValue>, validate_byte_strings: bool) -> Self {
         let expected = artifact.abi.constructor.params.len();
         if constructor_args.len() != expected {
@@ -467,21 +497,64 @@ impl RunarContract {
         }
 
         // Initialize state from constructor args for stateful contracts.
-        // Properties with initial_value use their compile-time default;
-        // others are matched to constructor args by their declaration
-        // index, not by name, since the constructor param name may differ
-        // from the state field name (e.g., "initialHash" → "rollingHash").
+        // F-0182: a field with initial_value takes its compile-time default;
+        // any other field is seeded from constructor_args[ctor_param_index],
+        // the compiler-declared argument position. Neither `index` (a
+        // declaration position that counts initialized properties) nor a name
+        // match (the constructor parameter may be named differently, e.g.
+        // "initialHash" -> "rollingHash", or cross another property)
+        // identifies the argument, so a field carrying neither is refused
+        // rather than guessed. A restore (validate_byte_strings == false:
+        // from_utxo / from_txid) replaces the whole state with what it decodes
+        // from the chain, so it seeds what it can and refuses nothing.
+        let restoring = !validate_byte_strings;
         let mut state = HashMap::new();
         if let Some(ref state_fields) = artifact.state_fields {
-            if !state_fields.is_empty() {
-                for field in state_fields {
+            for field in state_fields {
+                // "Both" is checked before the FixedArray branch so the rule
+                // is the same for every field shape (and in every tier).
+                if field.initial_value.is_some() && field.ctor_param_index.is_some() {
+                    if !restoring {
+                        panic!(
+                            "RunarContract: state field '{}' of {} carries both initialValue and \
+                             ctorParamIndex; the artifact is malformed",
+                            field.name, artifact.contract_name
+                        );
+                    }
+                    continue;
+                }
+                if field.fixed_array.is_some() {
                     if let Some(ref init_val) = field.initial_value {
+                        state.insert(field.name.clone(), revive_json_value(init_val, &field.field_type));
+                    } else if !restoring {
+                        // A constructor parameter can never be a FixedArray, so
+                        // no constructor argument can seed one.
+                        panic!(
+                            "RunarContract: FixedArray state field '{}' of {} has no array initialValue; \
+                             a constructor parameter cannot be a FixedArray, so no constructor argument can seed it",
+                            field.name, artifact.contract_name
+                        );
+                    }
+                    continue;
+                }
+                match state_field_seed(field, constructor_args.len()) {
+                    Ok(None) => {
                         // Property has a compile-time default value.
                         // Revive BigInt strings ("0n") that occur when artifacts
                         // are loaded via plain JSON import (without a BigInt reviver).
+                        let init_val = field.initial_value.as_ref().expect("seed: initial_value present");
                         state.insert(field.name.clone(), revive_json_value(init_val, &field.field_type));
-                    } else if field.index < constructor_args.len() {
-                        state.insert(field.name.clone(), constructor_args[field.index].clone());
+                    }
+                    Ok(Some(arg_idx)) => {
+                        state.insert(field.name.clone(), constructor_args[arg_idx].clone());
+                    }
+                    Err(problem) => {
+                        if !restoring {
+                            panic!(
+                                "RunarContract: state field '{}' of {} {}",
+                                field.name, artifact.contract_name, problem
+                            );
+                        }
                     }
                 }
             }
@@ -4614,11 +4687,15 @@ mod tests {
                 sig_hash_type: None,
             }]),
         );
+        // F-0182: the ABI has no constructor params, so `count` cannot be
+        // seeded from an argument; it carries an initial value instead (a
+        // field with neither is refused at construction).
         artifact.state_fields = Some(vec![StateField {
             name: "count".to_string(),
             field_type: "bigint".to_string(),
             index: 0,
-            initial_value: None,
+            ctor_param_index: None,
+            initial_value: Some(serde_json::json!(0)),
             fixed_array: None,
         }]);
         artifact.anf = Some(anf_interpreter::ANFProgram {
@@ -5010,8 +5087,8 @@ mod tests {
     #[test]
     fn from_txid_stateful_extracts_state() {
         let state_fields = vec![
-            StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, initial_value: None, fixed_array: None },
-            StateField { name: "active".to_string(), field_type: "bool".to_string(), index: 1, initial_value: None, fixed_array: None },
+            StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None },
+            StateField { name: "active".to_string(), field_type: "bool".to_string(), index: 1, ctor_param_index: Some(1), initial_value: None, fixed_array: None },
         ];
 
         let code_hex = "76a988ac";
@@ -5128,7 +5205,7 @@ mod tests {
             },
             script: "51".to_string(),
             asm: None,
-            state_fields: Some(vec![StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, initial_value: None, fixed_array: None }]),
+            state_fields: Some(vec![StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None }]),
             constructor_slots: None,
             code_sep_index_slots: None,
             code_part_len_slots: None,
@@ -5153,8 +5230,9 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn initializes_state_by_index_not_name() {
-        // Constructor param "initialHash" maps to state field "rollingHash" by index
+    fn initializes_state_by_ctor_param_index_not_name() {
+        // Constructor param "initialHash" maps to state field "rollingHash" by
+        // ctor_param_index (F-0182: the compiler-declared argument position)
         let artifact = RunarArtifact {
             version: "runar-v0.1.0".to_string(),
             contract_name: "Test".to_string(),
@@ -5172,9 +5250,9 @@ mod tests {
             script: "51".to_string(),
             asm: None,
             state_fields: Some(vec![
-                StateField { name: "genesisOutpoint".to_string(), field_type: "ByteString".to_string(), index: 0, initial_value: None, fixed_array: None },
-                StateField { name: "rollingHash".to_string(), field_type: "ByteString".to_string(), index: 1, initial_value: None, fixed_array: None },
-                StateField { name: "metadata".to_string(), field_type: "ByteString".to_string(), index: 2, initial_value: None, fixed_array: None },
+                StateField { name: "genesisOutpoint".to_string(), field_type: "ByteString".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None },
+                StateField { name: "rollingHash".to_string(), field_type: "ByteString".to_string(), index: 1, ctor_param_index: Some(1), initial_value: None, fixed_array: None },
+                StateField { name: "metadata".to_string(), field_type: "ByteString".to_string(), index: 2, ctor_param_index: Some(2), initial_value: None, fixed_array: None },
             ]),
             constructor_slots: None,
             code_sep_index_slots: None,
@@ -5408,6 +5486,7 @@ mod tests {
                 name: "count".to_string(),
                 field_type: "bigint".to_string(),
                 index: 0,
+                ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("0n".to_string())), fixed_array: None ,
             }]),
             constructor_slots: None,
@@ -5440,6 +5519,7 @@ mod tests {
                 name: "amount".to_string(),
                 field_type: "bigint".to_string(),
                 index: 0,
+                ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("1000n".to_string())), fixed_array: None ,
             }]),
             constructor_slots: None,
@@ -5472,6 +5552,7 @@ mod tests {
                 name: "offset".to_string(),
                 field_type: "bigint".to_string(),
                 index: 0,
+                ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("-42n".to_string())), fixed_array: None ,
             }]),
             constructor_slots: None,
@@ -5504,6 +5585,7 @@ mod tests {
                 name: "count".to_string(),
                 field_type: "bigint".to_string(),
                 index: 0,
+                ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("0n".to_string())), fixed_array: None ,
             }]),
             constructor_slots: None,
@@ -5561,6 +5643,7 @@ mod tests {
             asm: None,
             state_fields: Some(vec![StateField {
                 name: "count".to_string(), field_type: "bigint".to_string(), index: 0,
+                ctor_param_index: Some(0),
                 initial_value: None, fixed_array: None,
             }]),
             constructor_slots: None,

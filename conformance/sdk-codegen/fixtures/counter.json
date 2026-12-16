@@ -34,7 +34,7 @@
   "asm": "OP_DUP OP_0 OP_NUMEQUAL OP_IF",
   "buildTimestamp": "2026-04-26T00:00:00Z",
   "stateFields": [
-    { "name": "count", "type": "bigint", "index": 0 }
+    { "name": "count", "type": "bigint", "index": 0, "ctorParamIndex": 0 }
   ],
   "constructorSlots": [],
   "codeSeparatorIndex": 4

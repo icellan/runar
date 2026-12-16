@@ -293,6 +293,9 @@ func compileToSDKArtifactWithOptions(absPath, groth16WAVKey string) (*runar.Runa
 				Name:  p.Name,
 				Type:  typeName,
 				Index: i, // property position
+				// F-0182: the constructor argument that seeds the field, by
+				// the compiler's own assembler rule.
+				CtorParamIndex: compiler.CtorParamIndexFor(program, p.Name),
 			}
 			// Include initialValue from ANF property if present
 			for _, anfProp := range program.Properties {
@@ -475,6 +478,9 @@ func CompileSourceStringToSDKArtifact(source, fileName string, constructorArgs m
 				Name:  p.Name,
 				Type:  typeName,
 				Index: i,
+				// F-0182: the constructor argument that seeds the field, by
+				// the compiler's own assembler rule.
+				CtorParamIndex: compiler.CtorParamIndexFor(program, p.Name),
 			}
 			for _, anfProp := range program.Properties {
 				if anfProp.Name == p.Name && anfProp.InitialValue != nil {
@@ -560,7 +566,8 @@ func appendHiddenStateFields(fields []runar.StateField, program *ir.ANFProgram) 
 		if p.Readonly || have[p.Name] || p.Name != frontend.TwinBindingField {
 			continue
 		}
-		fields = append(fields, runar.StateField{Name: p.Name, Type: p.Type, Index: i, InitialValue: p.InitialValue})
+		fields = append(fields, runar.StateField{Name: p.Name, Type: p.Type, Index: i, InitialValue: p.InitialValue,
+			CtorParamIndex: compiler.CtorParamIndexFor(program, p.Name)})
 	}
 	return fields
 }

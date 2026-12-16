@@ -71,6 +71,7 @@
           "name": "log",
           "type": "ByteString",
           "index": 1,
+          "ctorParamIndex": 1,
           "encoding": "pushdata",
           "byteOffset": 0
         }

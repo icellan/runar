@@ -371,6 +371,33 @@ def _compute_bip143_sighash(preimage_hex: str) -> str:
 _TWIN_BINDING_FIELD = '_spentOutpointHash'
 
 
+def _state_field_seed_index(field, arg_count: int):
+    """F-0182: where a scalar state field's deploy-time value comes from.
+
+    Returns ``(-1, None)`` for its initial_value, ``(i, None)`` for
+    constructor argument ``i``, or ``(0, problem)`` when the field carries
+    both, neither, or a ctorParamIndex that is not an argument position.
+    """
+    has_init = field.initial_value is not None
+    cpi = getattr(field, 'ctor_param_index', None)
+    if has_init and cpi is not None:
+        return 0, 'carries both initialValue and ctorParamIndex; the artifact is malformed'
+    if has_init:
+        return -1, None
+    if cpi is None:
+        return 0, (
+            'has neither initialValue nor ctorParamIndex, so the constructor argument '
+            'that seeds it is unknown (artifact predates ctorParamIndex: recompile the contract)'
+        )
+    # bool is an int subclass in Python; a JSON true/false is not an index.
+    if type(cpi) is not int or cpi < 0 or cpi >= arg_count:
+        return 0, (
+            f'has ctorParamIndex {cpi!r}, which is not a constructor argument '
+            f'position (0..{arg_count - 1})'
+        )
+    return cpi, None
+
+
 class RunarContract:
     """Runtime wrapper for a compiled Runar contract.
 
@@ -416,36 +443,59 @@ class RunarContract:
         self._serialised_outputs: str | None = None
 
         # Initialize state from constructor args for stateful contracts.
-        # Properties with initial_value use their default; others are matched
-        # to constructor args by name lookup in the ABI constructor params.
+        # F-0182: a field with initial_value takes its compile-time default;
+        # any other field is seeded from constructor_args[ctor_param_index],
+        # the compiler-declared argument position. Neither ``index`` (a
+        # declaration position that counts initialized properties) nor a name
+        # match (the constructor parameter may be named differently, or cross
+        # another property) identifies the argument, so a field carrying
+        # neither is refused rather than guessed. A restore (from_utxo /
+        # from_txid) replaces the whole state with what it decodes from the
+        # chain, so it seeds what it can and refuses nothing.
         if artifact.state_fields:
             for field in artifact.state_fields:
-                if field.initial_value is not None:
-                    # Property has a compile-time default value.
-                    # Revive BigInt strings ("0n") that occur when artifacts
-                    # are loaded via plain JSON import (without a reviver).
-                    fa = getattr(field, 'fixed_array', None)
-                    if fa:
+                # "Both" is checked before the FixedArray branch so the rule
+                # is the same for every field shape (and in every tier).
+                if field.initial_value is not None and getattr(field, 'ctor_param_index', None) is not None:
+                    if not _restoring:
+                        raise ValueError(
+                            f"RunarContract: state field '{field.name}' of "
+                            f"{artifact.contract_name} carries both initialValue and "
+                            f"ctorParamIndex; the artifact is malformed"
+                        )
+                    continue
+                fa = getattr(field, 'fixed_array', None)
+                if fa:
+                    if field.initial_value is not None:
+                        # Revive BigInt strings ("0n") that occur when artifacts
+                        # are loaded via plain JSON import (without a reviver).
                         leaf_type = _unwrap_fixed_array_leaf_type(field.type)
                         self._state[field.name] = _deep_revive(
                             field.initial_value, leaf_type,
                         )
-                    else:
-                        self._state[field.name] = _revive_json_value(
-                            field.initial_value, field.type,
+                    elif not _restoring:
+                        # A constructor parameter can never be a FixedArray,
+                        # so no constructor argument can seed one.
+                        raise ValueError(
+                            f"RunarContract: FixedArray state field '{field.name}' of "
+                            f"{artifact.contract_name} has no array initialValue; a "
+                            f"constructor parameter cannot be a FixedArray, so no "
+                            f"constructor argument can seed it"
                         )
-                else:
-                    # Match by name to constructor params
-                    param_idx = next(
-                        (i for i, p in enumerate(artifact.abi.constructor_params)
-                         if p.name == field.name),
-                        -1,
+                    continue
+                arg_idx, problem = _state_field_seed_index(field, len(constructor_args))
+                if problem is not None:
+                    if not _restoring:
+                        raise ValueError(
+                            f"RunarContract: state field '{field.name}' of "
+                            f"{artifact.contract_name} {problem}"
+                        )
+                elif arg_idx < 0:
+                    self._state[field.name] = _revive_json_value(
+                        field.initial_value, field.type,
                     )
-                    if 0 <= param_idx < len(constructor_args):
-                        self._state[field.name] = constructor_args[param_idx]
-                    elif field.index < len(constructor_args):
-                        # Fallback: use declaration index for backward compat
-                        self._state[field.name] = constructor_args[field.index]
+                else:
+                    self._state[field.name] = constructor_args[arg_idx]
 
     def get_utxo(self):
         """Returns the current UTXO tracked by this contract, if any."""

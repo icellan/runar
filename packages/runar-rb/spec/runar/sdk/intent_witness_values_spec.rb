@@ -39,7 +39,7 @@ RSpec.describe 'R-6 — intent-intrinsic witness values' do
         'constructor' => { 'params' => [{ 'name' => 'count', 'type' => 'bigint' }] },
         'methods' => [{ 'name' => 'move', 'params' => params, 'isPublic' => true }],
       },
-      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0 }],
+      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0, 'ctorParamIndex' => 0 }],
       'codeSeparatorIndex' => 0,
       'buildTimestamp' => '2026-05-18T00:00:00.000Z',
     )

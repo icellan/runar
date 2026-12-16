@@ -85,6 +85,7 @@
       "name": "data",
       "type": "ByteString",
       "index": 1,
+      "ctorParamIndex": 0,
       "encoding": "pushdata"
     }
   ],

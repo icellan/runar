@@ -38,7 +38,7 @@ RSpec.describe 'F-245 — generated Ruby wrapper excludes intent witness params'
         'constructor' => { 'params' => [{ 'name' => 'count', 'type' => 'bigint' }] },
         'methods' => [{ 'name' => 'advance', 'params' => params, 'isPublic' => true }],
       },
-      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0 }],
+      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0, 'ctorParamIndex' => 0 }],
       'codeSeparatorIndex' => 0,
       'buildTimestamp' => '2026-05-18T00:00:00.000Z',
     )

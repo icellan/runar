@@ -689,7 +689,13 @@ fn flattenInitialArray(
 pub const StateField = struct {
     name: []const u8 = &.{},
     type_name: []const u8 = &.{},
+    /// Declaration position among ALL (expanded) properties, initialized ones
+    /// included. Ordering only: not a constructor-argument position (F-0182).
     index: i32 = 0,
+    /// F-0182: position in `abi.constructor.params` of the argument that
+    /// seeds this field at deploy. The compiler sets it exactly when the
+    /// field has no initial value. A non-integer JSON value is refused at load.
+    ctor_param_index: ?i64 = null,
     initial_value: ?[]const u8 = null, // stored as string representation
     /// A FixedArray field's compile-time default, flattened depth-first into
     /// one string literal per LEAF element. `initial_value` cannot carry it:
@@ -727,6 +733,11 @@ pub const StateField = struct {
         }
         if (obj.get("index")) |v| {
             if (v == .integer) field.index = @intCast(v.integer);
+        }
+        if (obj.get("ctorParamIndex")) |v| {
+            // F-0182: never coerce a non-integer (1.5, "0", true) into an index.
+            if (v != .integer) return error.InvalidArtifact;
+            field.ctor_param_index = v.integer;
         }
         if (obj.get("initialValue")) |v| {
             switch (v) {

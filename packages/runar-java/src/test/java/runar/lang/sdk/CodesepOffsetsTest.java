@@ -72,7 +72,11 @@ class CodesepOffsetsTest {
                     new RunarArtifact.ABIMethod("second", List.of(), true, false, null)));
         return new RunarArtifact(
             "1", "test", "Synthetic", abi, CODE_PART, "", "",
-            List.of(new RunarArtifact.StateField("v", stateFieldType, 0, null, null)),
+            // F-0182: no constructor params, so `v` cannot be seeded from an
+            // argument; it carries a (type-shaped, unused) initial value
+            // instead, since a field with neither is refused at construction.
+            List.of(new RunarArtifact.StateField("v", stateFieldType, 0,
+                "bigint".equals(stateFieldType) ? "0n" : "02" + "00".repeat(32), null)),
             List.of(), List.of(), codeSepIndex, codeSepIndices);
     }
 

@@ -345,11 +345,18 @@ type ABIParam struct {
 
 // StateField describes a state field in a stateful contract.
 type StateField struct {
-	Name         string         `json:"name"`
-	Type         string         `json:"type"`
-	Index        int            `json:"index"`
-	InitialValue interface{}    `json:"initialValue,omitempty"`
-	FixedArray   *ABIFixedArray `json:"fixedArray,omitempty"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+	// Index is the declaration position among ALL (expanded) properties,
+	// initialized ones included. Ordering only: it is not a
+	// constructor-argument position (F-0182).
+	Index int `json:"index"`
+	// CtorParamIndex (F-0182) is the position in ABI.Constructor.Params of
+	// the argument that seeds this field at deploy. The compiler sets it
+	// exactly when InitialValue is absent.
+	CtorParamIndex *int           `json:"ctorParamIndex,omitempty"`
+	InitialValue   interface{}    `json:"initialValue,omitempty"`
+	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
 }
 
 // ConstructorSlot describes where a constructor parameter placeholder

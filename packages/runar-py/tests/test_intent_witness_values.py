@@ -41,7 +41,7 @@ def _make_intent_artifact(prev_out_inputs: list[int], serialised: bool) -> Runar
             methods=[AbiMethod(name='move', params=params, is_public=True)],
         ),
         script='51',
-        state_fields=[StateField(name='count', type='bigint', index=0)],
+        state_fields=[StateField(name='count', type='bigint', index=0, ctor_param_index=0)],
         # Stateful with codeSeparatorIndex=0 keeps the stateful branch active.
         code_separator_index=0,
     )

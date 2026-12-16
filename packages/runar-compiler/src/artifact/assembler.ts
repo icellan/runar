@@ -91,8 +91,25 @@ export type StateFieldInitialValue =
 export interface StateField {
   name: string;
   type: string;
+  /**
+   * Declaration position of this field among ALL contract properties after
+   * FixedArray expansion — initialized and readonly properties included.
+   * Use it only to ORDER state fields (monotonic, not 0-based-contiguous).
+   * It is NOT a constructor-argument position: see `ctorParamIndex`.
+   */
   index: number;
   initialValue?: StateFieldInitialValue;
+  /**
+   * F-0182: position in `abi.constructor.params` (equivalently in the
+   * constructor-argument list) of the argument that seeds this field at
+   * deploy. Counts only deploy-time properties (those with no
+   * `initialValue`), the expanded leaves of one FixedArray counted once
+   * (for source-compiled contracts, the list `constructorSlots[].paramIndex`
+   * indexes).
+   * Present exactly when `initialValue` is absent. SDKs seed the field from
+   * `constructorArgs[ctorParamIndex]` and refuse a field that has neither.
+   */
+  ctorParamIndex?: number;
   /**
    * For state fields representing an expanded FixedArray<T, N>:
    * - `type` is the user-facing type string (e.g. `FixedArray<bigint, 9>`)
@@ -725,7 +742,11 @@ function extractStateFields(properties: PropertyNode[], anfProgram?: ANFProgram)
       name: prop.name,
       type: typeToString(prop.type),
       chain: prop.__syntheticArrayChain ? [...prop.__syntheticArrayChain] : [],
-      index: i, // property position = constructor arg index
+      // Declaration position among ALL (expanded) properties, initialized
+      // ones included. Ordering only: it is NOT the constructor-argument
+      // position once an initialized property precedes the field (F-0182);
+      // that is `ctorParamIndex`, computed below.
+      index: i,
     };
 
     if (anfProgram) {
@@ -745,6 +766,40 @@ function extractStateFields(properties: PropertyNode[], anfProgram?: ANFProgram)
   // `FixedArray<...,N>` string and whose `syntheticNames` list is the
   // flat leaf list.
   const regrouped = regroupSyntheticRuns(flat);
+
+  // F-0182: a property is deploy-time (a constructor argument seeds it) when
+  // it has no compile-time `initialValue`. The ANF is the authority: it drops
+  // the initializer of a property the constructor assigns a parameter to.
+  // This is the same list stack lowering uses for `placeholder.paramIndex`
+  // (`properties.filter(p => p.initialValue === undefined)`), so a state
+  // field's `ctorParamIndex` and a readonly property's constructor slot
+  // index the same constructor-argument list.
+  const isDeployTime = (i: number): boolean => {
+    const prop = properties[i]!;
+    if (anfProgram) {
+      const anfProp = anfProgram.properties.find(p => p.name === prop.name);
+      return anfProp?.initialValue === undefined;
+    }
+    return prop.initializer === undefined;
+  };
+  // Count in `abi.constructor.params` space: the expanded leaves of one
+  // FixedArray (consecutive properties whose outermost chain level names the
+  // same base) are ONE grouped constructor parameter. No source frontend can
+  // make a FixedArray deploy-time (a constructor parameter cannot be one), so
+  // this only matters for a hand-built IR, where counting leaves would point
+  // a later field at the wrong argument.
+  const arrayBase = (j: number): string | undefined => properties[j]!.__syntheticArrayChain?.[0]?.base;
+  const ctorParamIndexOf = (index: number): number => {
+    let n = 0;
+    for (let j = 0; j < index; j++) {
+      if (!isDeployTime(j)) continue;
+      const base = arrayBase(j);
+      if (base !== undefined && j > 0 && isDeployTime(j - 1) && arrayBase(j - 1) === base) continue;
+      n++;
+    }
+    return n;
+  };
+
   const out: StateField[] = [];
   for (const e of regrouped) {
     const field: StateField = {
@@ -752,6 +807,9 @@ function extractStateFields(properties: PropertyNode[], anfProgram?: ANFProgram)
       type: e.type,
       index: e.index ?? 0,
     };
+    if (e.initialValue === undefined) {
+      field.ctorParamIndex = ctorParamIndexOf(e.index ?? 0);
+    }
     if (e.initialValue !== undefined) {
       field.initialValue = e.initialValue;
     }

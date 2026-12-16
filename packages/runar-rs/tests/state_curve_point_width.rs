@@ -26,6 +26,7 @@ fn field(name: &str, field_type: &str, index: usize) -> StateField {
         name: name.to_string(),
         field_type: field_type.to_string(),
         index,
+        ctor_param_index: None,
         initial_value: None,
         fixed_array: None,
     }

@@ -50,7 +50,9 @@ final class StateFieldRegroup {
      * Regroup the mutable (non-readonly) properties of {@code properties}
      * into their published {@code stateFields} shape. {@code index} on each
      * output is the ORIGINAL property's position in the full properties
-     * list (constructor arg order), matching every other tier.
+     * list (initialized properties included), matching every other tier. It
+     * orders fields; it is not a constructor-argument position (F-0182: see
+     * {@code ctorParamIndex} in {@code Cli#writeArtifact}).
      */
     static List<Grouped> run(List<AnfProperty> properties) {
         return regroup(properties, AnfProperty::readonly, true);

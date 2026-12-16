@@ -46,7 +46,7 @@ function makeArtifactWithIntentWitness(
   extraWitnessParams: { prevOutInputs: number[]; serialised: boolean },
 ): RunarArtifact {
   const stateFields: StateField[] = [
-    { name: 'count', type: 'bigint', index: 0 },
+    { name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 },
   ];
 
   const witnessParams = [

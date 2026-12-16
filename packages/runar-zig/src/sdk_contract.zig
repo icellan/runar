@@ -218,6 +218,12 @@ fn decodeExactCodePartLenPins(
 
 pub const ContractError = error{
     NotDeployed,
+    /// F-0182: a state field's deploy-time value has no declared source: it
+    /// carries neither an initial value nor `ctorParamIndex` (an artifact that
+    /// predates the field: recompile), carries both, names a
+    /// `ctorParamIndex` outside the constructor args, or is a FixedArray
+    /// with no initial value (a constructor parameter cannot be a FixedArray).
+    UnseedableStateField,
     MethodNotFound,
     ArgCountMismatch,
     /// N-329: a ByteString-family constructor arg is not an even-length hex
@@ -609,11 +615,31 @@ pub const RunarContract = struct {
             args[i] = try arg.clone(allocator);
         }
 
-        // Initialize state from constructor args for stateful contracts
+        errdefer {
+            for (args) |*a| a.deinit(allocator);
+            if (args.len > 0) allocator.free(args);
+        }
+
+        // Initialize state from constructor args for stateful contracts.
+        // F-0182: a field with an initial value takes its compile-time
+        // default; any other field is seeded from
+        // constructor_args[ctor_param_index], the compiler-declared argument
+        // position. Neither `index` (a declaration position that counts
+        // initialized properties) nor a name match identifies the argument,
+        // so a field carrying neither is refused, as is an initial value that
+        // does not parse (it used to deploy as 0). fromUtxo builds its state
+        // from the chain without this path, so a restore is unaffected.
         var state_vals: []types.StateValue = &.{};
+        var filled: usize = 0;
+        errdefer {
+            for (state_vals[0..filled]) |*v| v.deinit(allocator);
+            if (state_vals.len > 0) allocator.free(state_vals);
+        }
         if (artifact.state_fields.len > 0) {
             state_vals = try allocator.alloc(types.StateValue, artifact.state_fields.len);
             for (artifact.state_fields, 0..) |field, i| {
+                const has_init = field.initial_array != null or field.initial_value != null;
+                if (has_init and field.ctor_param_index != null) return ContractError.UnseedableStateField;
                 if (field.initial_array) |leaves| {
                     // A FixedArray field's compile-time default. Parse each
                     // leaf against the array's LEAF type and regroup into the
@@ -622,15 +648,22 @@ pub const RunarContract = struct {
                     // the array was dropped on parse — and the field fell
                     // through to `.int = 0`, deploying N zero words whatever
                     // the source said.
-                    state_vals[i] = buildInitialArrayValue(allocator, field, leaves) catch .{ .int = 0 };
+                    state_vals[i] = try buildInitialArrayValue(allocator, field, leaves);
+                } else if (field.fixed_array != null) {
+                    // A constructor parameter can never be a FixedArray, so no
+                    // constructor argument can seed one.
+                    return ContractError.UnseedableStateField;
                 } else if (field.initial_value) |init_val| {
                     // Parse initial value string based on type
-                    state_vals[i] = parseInitialValue(allocator, init_val, field.type_name) catch .{ .int = 0 };
-                } else if (field.index >= 0 and @as(usize, @intCast(field.index)) < constructor_args.len) {
-                    state_vals[i] = try constructor_args[@intCast(field.index)].clone(allocator);
+                    state_vals[i] = try parseInitialValue(allocator, init_val, field.type_name);
+                } else if (field.ctor_param_index) |cpi| {
+                    if (cpi < 0 or cpi >= constructor_args.len) return ContractError.UnseedableStateField;
+                    state_vals[i] = try constructor_args[@intCast(cpi)].clone(allocator);
                 } else {
-                    state_vals[i] = .{ .int = 0 };
+                    // Legacy artifact: no initial value and no ctorParamIndex.
+                    return ContractError.UnseedableStateField;
                 }
+                filled = i + 1;
             }
         }
 
@@ -5118,7 +5151,7 @@ test "getCodeSepIndex byte-walks the real code script, independent of placeholde
     const json =
         \\{"contractName":"Cov","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"spend","params":[],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[],"codeSeparatorIndex":5,"buildTimestamp":"2024-01-01"}
     ;
     var artifact = try types.RunarArtifact.fromJson(allocator, json);
@@ -5146,7 +5179,7 @@ test "RunarContract.init and getLockingScript for stateful contract" {
     const json =
         \\{"contractName":"Counter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":2,"buildTimestamp":"2024-01-01"}
     ;
@@ -5233,7 +5266,7 @@ test "RunarContract.withInscription on stateful contract injects between code an
     const json =
         \\{"contractName":"Counter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":2,"buildTimestamp":"2024-01-01"}
     ;
@@ -5285,7 +5318,7 @@ fn pinFixtureArtifactJson(comptime script: []const u8) []const u8 {
         "\"parentClass\":\"StatefulSmartContract\",\"script\":\"" ++ script ++ "\",\"asm\":\"\"," ++
         "\"abi\":{\"constructor\":{\"params\":[{\"name\":\"memo\",\"type\":\"ByteString\"}]}," ++
         "\"methods\":[{\"name\":\"post\",\"params\":[{\"name\":\"newMemo\",\"type\":\"ByteString\"}],\"isPublic\":true}]}," ++
-        "\"stateFields\":[{\"name\":\"memo\",\"type\":\"ByteString\",\"index\":0}],\"constructorSlots\":[]," ++
+        "\"stateFields\":[{\"name\":\"memo\",\"type\":\"ByteString\",\"index\":0,\"ctorParamIndex\":0}],\"constructorSlots\":[]," ++
         "\"buildTimestamp\":\"2024-01-01\"}";
 }
 
@@ -5306,7 +5339,7 @@ const pin_fixture_deploy_time_json =
     "\"parentClass\":\"StatefulSmartContract\",\"script\":\"0076040a000000819c69\",\"asm\":\"\"," ++
     "\"abi\":{\"constructor\":{\"params\":[{\"name\":\"memo\",\"type\":\"ByteString\"},{\"name\":\"tag\",\"type\":\"ByteString\"}]}," ++
     "\"methods\":[{\"name\":\"post\",\"params\":[{\"name\":\"newMemo\",\"type\":\"ByteString\"}],\"isPublic\":true}]}," ++
-    "\"stateFields\":[{\"name\":\"memo\",\"type\":\"ByteString\",\"index\":0}]," ++
+    "\"stateFields\":[{\"name\":\"memo\",\"type\":\"ByteString\",\"index\":0,\"ctorParamIndex\":0}]," ++
     "\"constructorSlots\":[{\"paramIndex\":1,\"byteOffset\":0}],\"codePartLenSlots\":[{\"byteOffset\":3}]," ++
     "\"buildTimestamp\":\"2024-01-01\"}";
 /// No pin at all (a bare P2PKH template). Accept.
@@ -5458,7 +5491,7 @@ test "prepareCall handles stateful contract with Sig param (full OP_PUSH_TX conv
     const json =
         \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -5506,7 +5539,7 @@ test "prepareCall → finalizeCall round-trip on stateful Sig-bearing contract" 
     const json =
         \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -5584,7 +5617,7 @@ test "PreparedCall has no op_push_tx_sig field (N-213)" {
     const json =
         \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -6094,7 +6127,7 @@ test "prepareCallStateful with additional_contract_inputs spends them, never dro
     const json =
         \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -6142,7 +6175,7 @@ test "prepareCallStateful refuses additional_contract_input_args (N-286)" {
     const json =
         \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -6304,7 +6337,7 @@ test "fromUtxo recovers real constructor args from the deployed script (#119)" {
     const json =
         \\{"contractName":"Vault","version":"1","compilerVersion":"1.0","script":"0087","asm":"OP_0 OP_EQUAL",
         \\"abi":{"constructor":{"params":[{"name":"owner","type":"int"}]},"methods":[{"name":"spend","params":[],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],"buildTimestamp":"2024-01-01"}
     ;
     var artifact = try types.RunarArtifact.fromJson(allocator, json);
@@ -6541,7 +6574,7 @@ fn makeIntentWitnessArtifact(
     ;
     const tail =
         \\],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;

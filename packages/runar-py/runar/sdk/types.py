@@ -84,11 +84,17 @@ class StateField:
     """A state field in a stateful contract."""
     name: str
     type: str
+    # Declaration position among ALL (expanded) properties, initialized ones
+    # included. Ordering only: not a constructor-argument position (F-0182).
     index: int
     initial_value: object = None  # compile-time default (may be "0n" string from JSON)
     # Present for grouped FixedArray state fields. Shape:
     # ``{"elementType": str, "length": int, "syntheticNames": list[str]}``.
     fixed_array: dict | None = None
+    # F-0182: position in ``abi.constructor_params`` of the argument that
+    # seeds this field at deploy. The compiler sets it exactly when
+    # ``initial_value`` is absent.
+    ctor_param_index: object = None
 
 
 @dataclass
@@ -189,6 +195,7 @@ class RunarArtifact:
                 name=sf['name'], type=sf['type'], index=sf['index'],
                 initial_value=sf.get('initialValue'),
                 fixed_array=sf.get('fixedArray'),
+                ctor_param_index=sf.get('ctorParamIndex'),
             )
             for sf in d.get('stateFields', [])
         ]

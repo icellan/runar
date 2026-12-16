@@ -306,7 +306,7 @@ RSpec.describe 'RunarContract with inscription' do
       # Fake minimal script -- just enough to test envelope splicing
       'script'               => 'aabbccdd',
       'asm'                  => '',
-      'stateFields'          => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0 }],
+      'stateFields'          => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0, 'ctorParamIndex' => 0 }],
       'constructorSlots'     => [],
       'buildTimestamp'       => '2026-01-01T00:00:00.000Z'
     }

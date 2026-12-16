@@ -21,7 +21,7 @@ RSpec.describe 'G6 — nil ByteString call arg is rejected unless it is allPrevo
       'version' => 'runar-v0.1.0',
       'contractName' => 'NullByteStringArgTest',
       'script' => '51',
-      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0 }],
+      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0, 'ctorParamIndex' => 0 }],
       'codeSeparatorIndex' => 0,
       'abi' => {
         'constructor' => { 'params' => [{ 'name' => 'count', 'type' => 'bigint' }] },

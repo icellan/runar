@@ -31,7 +31,7 @@ ARTIFACT_DICT = {
     },
     'script': 'aabbcc',
     'asm': '',
-    'stateFields': [{'name': 'count', 'type': 'bigint', 'index': 0}],
+    'stateFields': [{'name': 'count', 'type': 'bigint', 'index': 0, 'ctorParamIndex': 0}],
     'constructorSlots': [],
     'codeSeparatorIndex': 0,
 }

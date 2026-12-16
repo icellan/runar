@@ -1976,7 +1976,11 @@ public record ABIConstructor(List<ABIParam> params) {}
 public record ABIMethod(String name, List<ABIParam> params, boolean isPublic, Boolean isTerminal) {}
 public record ABIParam(String name, String type, FixedArrayMeta fixedArray) {}
 public record FixedArrayMeta(String elementType, int length, List<String> syntheticNames) {}
-public record StateField(String name, String type, int index, Object initialValue, FixedArrayMeta fixedArray) {}
+// index: declaration position (ordering only). ctorParamIndex: the
+// constructor argument that seeds the field; set exactly when initialValue
+// is absent, and a field with neither is refused (F-0182).
+public record StateField(String name, String type, int index, Integer ctorParamIndex,
+                         Object initialValue, FixedArrayMeta fixedArray) {}
 public record ConstructorSlot(int paramIndex, int byteOffset) {}
 public record CodeSepIndexSlot(int byteOffset, int codeSepIndex) {}
 ```

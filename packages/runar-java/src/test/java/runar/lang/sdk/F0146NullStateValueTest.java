@@ -41,22 +41,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * (recipe: {@code compile(src, {fileName: 'F0146TagData.runar.ts'})} from
  * {@code packages/runar-compiler/dist}, bigints written as {@code "<n>n"}).
  * Its {@code stateFields[1]} ({@code data}) has {@code index: 1} while the
- * constructor has one param, so the Java SDK's index-based ctor-arg lookup
- * (F-0182, NOT fixed here) leaves {@code data} absent and
- * {@code lockingScript()} rendered {@code ...6a 0100 02null}.
+ * constructor has one param, so the Java SDK's former index-based ctor-arg
+ * lookup left {@code data} absent and {@code lockingScript()} rendered
+ * {@code ...6a 0100 02null}. Since F-0182 the artifact carries
+ * {@code ctorParamIndex: 0} for {@code data} and the SDK seeds it from
+ * constructor argument 0, so the real artifact now deploys
+ * {@code ...6a 0100 02cafe}, the bytes TS deploys.
  *
  * <p>Proves: a null / absent value for every state field type, scalar or a
  * FixedArray leaf, is refused with an {@link IllegalArgumentException} naming
- * the field BEFORE any state bytes are returned; the real artifact above is
- * now refused by {@code lockingScript()} and {@link RunarContract#deploy} with
- * that message instead of emitting {@code 02null} / a raw NumberFormatException
- * ({@link TransactionBuilder#buildDeployTransaction} was already refused at
- * HEAD by F-0145's own guard, "has no initial value"; kept as a lock); non-null
+ * the field BEFORE any state bytes are returned (the synthetic tests); the
+ * real artifact above, with {@code data} seeded through {@code ctorParamIndex}
+ * (F-0182), renders the state tail {@code 6a 0100 02cafe} from
+ * {@code lockingScript()}, deploys it through {@link RunarContract#deploy}, and
+ * is built by {@link TransactionBuilder#buildDeployTransaction} — never
+ * {@code 02null} or a raw NumberFormatException; non-null
  * variable-length values (including the legitimate empty ByteString, OP_0)
  * still serialize to the same bytes.
  *
- * <p>Does not prove: that the tag/data contract deploys correctly (that needs
- * the F-0182 stateFields index fix; TS deploys it as {@code ...6a 0100 02cafe});
+ * <p>Does not prove: that the tag/data contract spends correctly on a node;
  * anything about non-null, non-hex values in the variable-length arm (a
  * non-hex String or a non-String is still stringified, a separate gap); the
  * other AG-BUG-049 parts.
@@ -147,44 +150,48 @@ class F0146NullStateValueTest {
             StateSerializer.serialize(fields, values));
     }
 
+    /** F-0182: {@code data} is seeded from argument 0, so the state tail is {@code 6a 0100 02cafe}, never {@code 02null}. */
     @Test
-    void realArtifactLockingScriptRefusesInsteadOfEmitting02null() throws IOException {
+    void realArtifactLockingScriptRendersSeededStateTail() throws IOException {
         RunarArtifact artifact = RunarArtifact.fromJson(resource("f0146-tag-data.runar.json"));
         RunarContract c = new RunarContract(artifact, List.of("cafe"));
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, c::lockingScript,
-            "lockingScript() must refuse, not render ...6a 0100 02null");
-        assertRefusesMissing(e, "data");
+        String script = c.lockingScript();
+        assertTrue(script.endsWith("6a" + "0100" + "02cafe"),
+            "lockingScript() must end with the state tail 6a 0100 02cafe: ..." + script.substring(Math.max(0, script.length() - 20)));
+        assertFalse(script.contains("null"), "lockingScript() must not contain 02null");
     }
 
+    /** F-0182: {@link RunarContract#deploy} puts the seeded tail {@code 6a 0100 02cafe} on the deployed output. */
     @Test
-    void realArtifactRunarContractDeployRefusesInsteadOfEmitting02null() throws IOException {
+    void realArtifactRunarContractDeployCarriesSeededStateTail() throws IOException {
         RunarArtifact artifact = RunarArtifact.fromJson(resource("f0146-tag-data.runar.json"));
         LocalSigner signer = new LocalSigner(PRIV);
         MockProvider provider = new MockProvider();
         provider.addUtxo(signer.address(), new UTXO("ab".repeat(32), 0, 1_000_000L,
             ScriptUtils.buildP2PKHScript(signer.address())));
         RunarContract c = new RunarContract(artifact, List.of("cafe"));
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-            () -> c.deploy(provider, signer, 10_000L, null));
-        assertRefusesMissing(e, "data");
+        RunarContract.DeployOutcome out = c.deploy(provider, signer, 10_000L, null);
+        assertTrue(out.deployedUtxo().scriptHex().endsWith("6a" + "0100" + "02cafe"),
+            "deployed output must carry the state tail 6a 0100 02cafe");
+        assertTrue(out.rawTxHex().contains("6a" + "0100" + "02cafe"), "broadcast tx must carry the seeded state");
     }
 
     /**
-     * Already green at HEAD: F-0145's deploy-builder guard refuses an
-     * underivable state field ("has no initial value") before rendering.
-     * Kept as a regression lock that the deploy path stays a named refusal,
-     * never 02null or a raw NumberFormatException.
+     * F-0182: the deploy builder (whose F-0145 guard used to refuse this
+     * artifact, "has no initial value") now derives {@code data} from
+     * {@code ctorParamIndex} and builds the deploy with the seeded tail.
      */
     @Test
-    void realArtifactDeployRefusesNamingTheField() throws IOException {
+    void realArtifactDeployBuilderSucceedsWithSeededState() throws IOException {
         RunarArtifact artifact = RunarArtifact.fromJson(resource("f0146-tag-data.runar.json"));
         LocalSigner signer = new LocalSigner(PRIV);
         MockProvider provider = new MockProvider();
         provider.addUtxo(signer.address(), new UTXO("ab".repeat(32), 0, 1_000_000L,
             ScriptUtils.buildP2PKHScript(signer.address())));
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-            () -> TransactionBuilder.buildDeployTransaction(
-                artifact, List.of("cafe"), provider, signer, 10_000L, null));
-        assertRefusesMissing(e, "data");
+        TransactionBuilder.DeployResult r = TransactionBuilder.buildDeployTransaction(
+            artifact, List.of("cafe"), provider, signer, 10_000L, null);
+        assertTrue(r.lockingScriptHex().endsWith("6a" + "0100" + "02cafe"),
+            "deploy builder must render the state tail 6a 0100 02cafe");
+        assertTrue(r.txHex().contains(r.lockingScriptHex()), "the built tx must carry that locking script");
     }
 }

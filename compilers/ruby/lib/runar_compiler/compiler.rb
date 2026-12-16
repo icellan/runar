@@ -54,8 +54,15 @@ module RunarCompiler
   #   fixed_array[:element_type]     — element type string (may itself be "FixedArray<...>")
   #   fixed_array[:length]           — N (outer dimension)
   #   fixed_array[:synthetic_names]  — flat leaf names in declaration order
-  StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, keyword_init: true) do
-    def initialize(name: "", type: "", index: 0, initial_value: nil, fixed_array: nil)
+  #
+  # +index+ is the declaration position among ALL (expanded) properties,
+  # initialized ones included: ordering only, not a constructor-argument
+  # position. +ctor_param_index+ (F-0182) is the position in
+  # abi.constructor.params of the argument that seeds the field at deploy (its
+  # position among the deploy-time properties, those with no initial value);
+  # set exactly when +initial_value+ is nil.
+  StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, :ctor_param_index, keyword_init: true) do
+    def initialize(name: "", type: "", index: 0, initial_value: nil, fixed_array: nil, ctor_param_index: nil)
       super
     end
   end
@@ -1039,6 +1046,32 @@ module RunarCompiler
   end
   private_class_method :_normalise_chain
 
+  # F-0182: the abi.constructor.params position of the argument that seeds
+  # the property at +index+: the deploy-time properties (no initial value)
+  # declared before it, counting the expanded leaves of one FixedArray
+  # (consecutive properties whose outermost chain level names the same base)
+  # as ONE grouped parameter. No source frontend makes a FixedArray
+  # deploy-time, so the grouping only matters for a hand-built IR.
+  def self._ctor_param_index_of(props, index)
+    base = lambda do |j|
+      first = _normalise_chain(props[j].synthetic_array_chain).first
+      next nil if first.nil?
+
+      first.is_a?(Hash) ? first[:base] : first.base
+    end
+    n = 0
+    [index, props.length].min.times do |j|
+      next unless props[j].initial_value.nil?
+
+      b = base.call(j)
+      next if !b.nil? && j.positive? && props[j - 1].initial_value.nil? && base.call(j - 1) == b
+
+      n += 1
+    end
+    n
+  end
+  private_class_method :_ctor_param_index_of
+
   # -------------------------------------------------------------------------
   # Artifact assembly
   # -------------------------------------------------------------------------
@@ -1142,7 +1175,9 @@ module RunarCompiler
     end
 
     # Build state fields for stateful contracts
-    # index = position in constructor args (not sequential among state fields)
+    # index = declaration position among ALL (expanded) properties, initialized
+    # ones included (ordering only); the constructor-argument position is
+    # ctor_param_index (F-0182), set below.
     state_entries = []
     program.properties.each_with_index do |prop, i|
       next if prop.readonly
@@ -1159,7 +1194,11 @@ module RunarCompiler
     regrouped_state = _regroup_synthetic_runs(state_entries)
     state_fields = regrouped_state.map do |e|
       sf = StateField.new(name: e[:name], type: e[:type], index: e[:index] || 0)
-      sf.initial_value = e[:initial_value] unless e[:initial_value].nil?
+      if e[:initial_value].nil?
+        sf.ctor_param_index = _ctor_param_index_of(program.properties, sf.index)
+      else
+        sf.initial_value = e[:initial_value]
+      end
       if e[:fixed_array]
         sf.fixed_array = {
           element_type: e[:fixed_array][:element_type],
@@ -1362,6 +1401,7 @@ module RunarCompiler
     if artifact.state_fields && !artifact.state_fields.empty?
       d["stateFields"] = artifact.state_fields.map do |sf|
         sfd = { "name" => sf.name, "type" => sf.type, "index" => sf.index }
+        sfd["ctorParamIndex"] = sf.ctor_param_index unless sf.ctor_param_index.nil?
         sfd["initialValue"] = sf.initial_value unless sf.initial_value.nil?
         if sf.respond_to?(:fixed_array) && !sf.fixed_array.nil?
           sfd["fixedArray"] = {

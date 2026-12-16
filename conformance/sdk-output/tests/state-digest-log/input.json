@@ -46,6 +46,7 @@
         "name": "digest",
         "type": "Ripemd160",
         "index": 0,
+        "ctorParamIndex": 0,
         "encoding": "raw",
         "byteLength": 20,
         "byteOffset": 0,

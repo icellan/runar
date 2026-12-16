@@ -66,14 +66,43 @@ class ABI:
     methods: list[ABIMethod] = field(default_factory=list)
 
 
+def _ctor_param_index_of(props, index: int) -> int:
+    """F-0182: the ``abi.constructor.params`` position of the argument that
+    seeds the property at ``index``: the deploy-time properties (no
+    ``initial_value``) declared before it, counting the expanded leaves of one
+    FixedArray (consecutive properties whose outermost chain level names the
+    same base) as ONE grouped parameter. No source frontend makes a FixedArray
+    deploy-time, so the grouping only matters for a hand-built IR.
+    """
+    def base(j):
+        chain = getattr(props[j], "synthetic_array_chain", None) or []
+        return chain[0].get("base") if chain else None
+
+    n = 0
+    for j in range(min(index, len(props))):
+        if props[j].initial_value is not None:
+            continue
+        b = base(j)
+        if b is not None and j > 0 and props[j - 1].initial_value is None and base(j - 1) == b:
+            continue
+        n += 1
+    return n
+
+
 @dataclass
 class StateField:
     """A stateful contract field."""
 
     name: str = ""
     type: str = ""
+    # Declaration position among ALL (expanded) properties, initialized ones
+    # included. Ordering only: not a constructor-argument position (F-0182).
     index: int = 0
     initial_value: Any = None
+    # F-0182: position in abi.constructor.params of the argument that seeds
+    # this field at deploy (its position among the deploy-time properties,
+    # those with no initial_value). Set exactly when initial_value is absent.
+    ctor_param_index: int | None = None
     # Present for grouped FixedArray state fields. Holds
     # ``{"elementType", "length", "syntheticNames"}`` so the SDK can
     # flatten/unflatten array values on state read/write.
@@ -1082,6 +1111,8 @@ def _assemble_artifact(
         )
         if "initial_value" in e and e["initial_value"] is not None:
             sf.initial_value = e["initial_value"]
+        else:
+            sf.ctor_param_index = _ctor_param_index_of(program.properties, sf.index)
         if e.get("fixed_array"):
             sf.fixed_array = {
                 "elementType": e["fixed_array"]["elementType"],
@@ -1279,6 +1310,8 @@ def artifact_to_json(artifact: Artifact) -> str:
             sf_dict: dict[str, Any] = {
                 "name": sf.name, "type": sf.type, "index": sf.index,
             }
+            if sf.ctor_param_index is not None:
+                sf_dict["ctorParamIndex"] = sf.ctor_param_index
             if sf.initial_value is not None:
                 sf_dict["initialValue"] = sf.initial_value
             if sf.fixed_array:

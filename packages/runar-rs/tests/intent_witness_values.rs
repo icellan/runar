@@ -67,6 +67,7 @@ fn make_intent_artifact(prev_out_inputs: &[usize], serialised: bool) -> RunarArt
             name: "count".into(),
             field_type: "bigint".into(),
             index: 0,
+            ctor_param_index: Some(0),
             initial_value: None,
             fixed_array: None,
         }]),

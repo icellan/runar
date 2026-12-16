@@ -253,7 +253,16 @@
       "properties": {
         "name": { "type": "string", "minLength": 1 },
         "type": { "type": "string", "minLength": 1 },
-        "index": { "type": "integer", "minimum": 0 },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Declaration position among ALL (FixedArray-expanded) properties, initialized ones included. Ordering only: not a constructor-argument position"
+        },
+        "ctorParamIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Position in abi.constructor.params of the argument that seeds this field at deploy (its position among the properties with no initialValue, the leaves of one FixedArray counted once). Present exactly when initialValue is absent; SDKs refuse a field with neither"
+        },
         "initialValue": { "$ref": "#/$defs/StateFieldInitialValue" },
         "fixedArray": { "$ref": "#/$defs/FixedArrayInfo" },
         "encoding": {

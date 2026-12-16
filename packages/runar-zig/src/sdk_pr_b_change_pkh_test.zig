@@ -50,7 +50,7 @@ const ROOT_ARTIFACT_JSON =
     \\   {"name":"nextRoot","type":"Sha256"},{"name":"_changePKH","type":"Ripemd160"},
     \\   {"name":"_changeAmount","type":"bigint"},{"name":"txPreimage","type":"SigHashPreimage"}]}]},
     \\ "script":"51","codeSeparatorIndex":0,
-    \\ "stateFields":[{"name":"root","type":"Sha256","index":0}]}
+    \\ "stateFields":[{"name":"root","type":"Sha256","index":0,"ctorParamIndex":0}]}
 ;
 
 const FUND_SCRIPT = "76a914" ++ "00" ** 20 ++ "88ac";

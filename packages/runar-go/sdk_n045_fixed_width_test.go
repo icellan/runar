@@ -79,7 +79,7 @@ func n045RootArtifact() *RunarArtifact {
 	}
 	return makeArtifact("51", abi, func(a *RunarArtifact) {
 		a.ContractName = "N045Root"
-		a.StateFields = []StateField{{Name: "root", Type: "Sha256", Index: 0}}
+		a.StateFields = []StateField{{Name: "root", Type: "Sha256", Index: 0, CtorParamIndex: intPtr(0)}}
 		csi := 0
 		a.CodeSeparatorIndex = &csi
 		a.CodeSeparatorIndices = []int{0}

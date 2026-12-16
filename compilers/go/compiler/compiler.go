@@ -77,11 +77,18 @@ type ABI struct {
 
 // StateField describes a stateful contract field.
 type StateField struct {
-	Name         string         `json:"name"`
-	Type         string         `json:"type"`
-	Index        int            `json:"index"`
-	InitialValue interface{}    `json:"initialValue,omitempty"`
-	FixedArray   *ABIFixedArray `json:"fixedArray,omitempty"`
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	Index int    `json:"index"`
+	// CtorParamIndex (F-0182) is the position in abi.constructor.params of the
+	// argument that seeds this field at deploy: its position among the
+	// deploy-time properties (no InitialValue), the leaves of one FixedArray
+	// counted once (see ctorParamIndexOf). Present exactly when InitialValue is absent.
+	// Index is a declaration position that counts initialized properties, so
+	// it is not a constructor-argument position.
+	CtorParamIndex *int           `json:"ctorParamIndex,omitempty"`
+	InitialValue   interface{}    `json:"initialValue,omitempty"`
+	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
 }
 
 // ConstructorSlot records a constructor parameter placeholder in the compiled script.
@@ -471,7 +478,9 @@ func assembleArtifact(program *ir.ANFProgram, scriptHex, scriptAsm string, const
 	}
 
 	// Build state fields for stateful contracts.
-	// Index = property position (matching constructor arg order), not sequential mutable index.
+	// Index = declaration position among ALL (expanded) properties, initialized
+	// ones included; ordering only. The constructor-argument position is
+	// CtorParamIndex (F-0182), set below.
 	var stateEntries []regroupEntry
 	for i, prop := range program.Properties {
 		if prop.Readonly {
@@ -498,6 +507,9 @@ func assembleArtifact(program *ir.ANFProgram, scriptHex, scriptAsm string, const
 		}
 		if e.initialValue != nil {
 			sf.InitialValue = e.initialValue
+		} else {
+			cpi := ctorParamIndexOf(program.Properties, e.index)
+			sf.CtorParamIndex = &cpi
 		}
 		if e.fixedArray != nil {
 			sf.FixedArray = e.fixedArray
@@ -1188,4 +1200,50 @@ func BuildABIMethods(program *ir.ANFProgram, stackMethods []codegen.StackMethod,
 		methods = append(methods, m)
 	}
 	return methods
+}
+
+// ctorParamIndexOf (F-0182) is the abi.constructor.params position of the
+// argument that seeds the property at index: the deploy-time properties
+// (no InitialValue) declared before it, counting the expanded leaves of one
+// FixedArray (consecutive properties whose outermost chain level names the
+// same base) as ONE grouped parameter. No source frontend makes a FixedArray
+// deploy-time, so the grouping only matters for a hand-built IR.
+func ctorParamIndexOf(props []ir.ANFProperty, index int) int {
+	base := func(j int) string {
+		if len(props[j].SyntheticArrayChain) == 0 {
+			return ""
+		}
+		return props[j].SyntheticArrayChain[0].Base
+	}
+	n := 0
+	for j := 0; j < index; j++ {
+		if props[j].InitialValue != nil {
+			continue
+		}
+		if b := base(j); b != "" && j > 0 && props[j-1].InitialValue == nil && base(j-1) == b {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// CtorParamIndexFor (F-0182) returns the ctorParamIndex the artifact
+// assembler gives the state field for the ANF property named name: nil when
+// the property has an InitialValue (or does not exist), otherwise its
+// abi.constructor.params position. Exported so tools that assemble an SDK
+// artifact by hand (integration/go/helpers) reuse the assembler's rule
+// instead of re-deriving it.
+func CtorParamIndexFor(program *ir.ANFProgram, name string) *int {
+	for i, p := range program.Properties {
+		if p.Name != name {
+			continue
+		}
+		if p.InitialValue != nil {
+			return nil
+		}
+		cpi := ctorParamIndexOf(program.Properties, i)
+		return &cpi
+	}
+	return nil
 }

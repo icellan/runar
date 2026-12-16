@@ -163,6 +163,7 @@
     "name": "data",
     "type": "ByteString",
     "index": 0,
+    "ctorParamIndex": 0,
     "encoding": "pushdata",
     "byteOffset": 0
    }

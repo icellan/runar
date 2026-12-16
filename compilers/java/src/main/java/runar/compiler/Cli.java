@@ -494,8 +494,12 @@ public final class Cli {
             // every other tier's assembler does — see StateFieldRegroup#runCtor.
             List<StateFieldRegroup.Grouped> ctorProps = StateFieldRegroup.runCtor(anf.properties());
             // State fields: the mutable properties. `index` is the property's
-            // position in declaration order (matching constructor arg order),
-            // NOT a sequential mutable counter — the SDK relies on that.
+            // declaration position among ALL (expanded) properties, initialized
+            // ones included — ordering only, NOT a constructor-argument
+            // position. The constructor-argument position is `ctorParamIndex`
+            // (F-0182), emitted right after `index` exactly when the field has
+            // no initialValue: the number of earlier properties without an
+            // initialValue, the leaves of one FixedArray counted once (ctorParamIndexOf).
             // N-086: a FixedArray property's expanded scalar leaves (pass 3b)
             // are regrouped back into one `fixedArray`-tagged entry here, the
             // way every other tier's assembler does — see StateFieldRegroup.
@@ -505,6 +509,9 @@ public final class Cli {
                 sb.append("{\"name\": ").append(jsonString(sf.name()))
                     .append(", \"type\": ").append(jsonString(sf.type()))
                     .append(", \"index\": ").append(sf.index());
+                if (sf.initialValue() == null) {
+                    sb.append(", \"ctorParamIndex\": ").append(ctorParamIndexOf(anf.properties(), sf.index()));
+                }
                 if (sf.initialValue() != null) {
                     sb.append(", \"initialValue\": ").append(Jcs.stringify(sf.initialValue()));
                 }
@@ -1196,5 +1203,31 @@ public final class Cli {
         CliError(String msg) {
             super(msg);
         }
+    }
+
+    /**
+     * F-0182: the {@code abi.constructor.params} position of the argument that
+     * seeds the property at {@code index}: the deploy-time properties (no
+     * initialValue) declared before it, counting the expanded leaves of one
+     * FixedArray (consecutive properties whose outermost chain level names the
+     * same base) as ONE grouped parameter. No source frontend makes a
+     * FixedArray deploy-time, so the grouping only matters for a hand-built IR.
+     */
+    static int ctorParamIndexOf(java.util.List<runar.compiler.ir.anf.AnfProperty> props, int index) {
+        int n = 0;
+        for (int j = 0; j < Math.min(index, props.size()); j++) {
+            if (props.get(j).initialValue() != null) continue;
+            String b = chainBase(props.get(j));
+            if (b != null && j > 0 && props.get(j - 1).initialValue() == null && b.equals(chainBase(props.get(j - 1)))) {
+                continue;
+            }
+            n++;
+        }
+        return n;
+    }
+
+    private static String chainBase(runar.compiler.ir.anf.AnfProperty p) {
+        var chain = p.syntheticArrayChain();
+        return chain == null || chain.isEmpty() ? null : chain.get(0).base();
     }
 }

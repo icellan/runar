@@ -116,7 +116,7 @@ module Runar
         @prev_out_scripts   = {}
         @serialised_outputs = nil
 
-        init_state_from_constructor_args
+        init_state_from_constructor_args(restoring)
       end
 
       # Supply the prev-output locking-script witness for input +input_index+.
@@ -1645,18 +1645,74 @@ module Runar
       # ---------------------------------------------------------------------------
 
       # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-      def init_state_from_constructor_args
+      # F-0182: a field with initial_value takes its compile-time default; any
+      # other field is seeded from constructor_args[ctor_param_index], the
+      # compiler-declared argument position. Neither +index+ (a declaration
+      # position that counts initialized properties) nor a name match (the
+      # constructor parameter may be named differently, or cross another
+      # property) identifies the argument, so a field carrying neither is
+      # refused rather than guessed. A restore (from_utxo / from_txid) replaces
+      # the whole state with what it decodes from the chain, so it seeds what
+      # it can and refuses nothing.
+      def init_state_from_constructor_args(restoring)
         return if @artifact.state_fields.empty?
 
         @artifact.state_fields.each do |field|
-          if !field.initial_value.nil?
+          # "Both" is checked before the FixedArray branch so the rule is the
+          # same for every field shape (and in every tier).
+          cpi = field.respond_to?(:ctor_param_index) ? field.ctor_param_index : nil
+          if !field.initial_value.nil? && !cpi.nil?
+            next if restoring
+
+            raise ArgumentError,
+                  "RunarContract: state field '#{field.name}' of #{@artifact.contract_name} " \
+                  'carries both initialValue and ctorParamIndex; the artifact is malformed'
+          end
+          if field.respond_to?(:fixed_array) && field.fixed_array
+            if !field.initial_value.nil?
+              @state[field.name] = revive_state_value(field.initial_value, field)
+            elsif !restoring
+              # A constructor parameter can never be a FixedArray, so no
+              # constructor argument can seed one.
+              raise ArgumentError,
+                    "RunarContract: FixedArray state field '#{field.name}' of #{@artifact.contract_name} " \
+                    'has no array initialValue; a constructor parameter cannot be a FixedArray, ' \
+                    'so no constructor argument can seed it'
+            end
+            next
+          end
+          arg_idx, problem = state_field_seed_index(field, @constructor_args.length)
+          if problem
+            next if restoring
+
+            raise ArgumentError, "RunarContract: state field '#{field.name}' of #{@artifact.contract_name} #{problem}"
+          elsif arg_idx.negative?
             @state[field.name] = revive_state_value(field.initial_value, field)
           else
-            param_idx = @artifact.abi.constructor_params.index { |p| p.name == field.name }
-            param_idx = field.index if param_idx.nil? && field.index < @constructor_args.length
-            @state[field.name] = @constructor_args[param_idx] if param_idx && param_idx < @constructor_args.length
+            @state[field.name] = @constructor_args[arg_idx]
           end
         end
+      end
+
+      # F-0182: [-1, nil] for the field's initial_value, [i, nil] for
+      # constructor argument i, or [0, problem] when the field carries both,
+      # neither, or a ctor_param_index that is not an argument position.
+      def state_field_seed_index(field, arg_count)
+        has_init = !field.initial_value.nil?
+        cpi = field.respond_to?(:ctor_param_index) ? field.ctor_param_index : nil
+        return [0, 'carries both initialValue and ctorParamIndex; the artifact is malformed'] if has_init && !cpi.nil?
+        return [-1, nil] if has_init
+
+        if cpi.nil?
+          return [0, 'has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it ' \
+                     'is unknown (artifact predates ctorParamIndex: recompile the contract)']
+        end
+        unless cpi.is_a?(Integer) && cpi >= 0 && cpi < arg_count
+          return [0, "has ctorParamIndex #{cpi.inspect}, which is not a constructor argument position " \
+                     "(0..#{arg_count - 1})"]
+        end
+
+        [cpi, nil]
       end
       # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
 

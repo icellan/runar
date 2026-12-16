@@ -433,19 +433,63 @@ public record RunarArtifact(
         }
     }
 
-    public record StateField(String name, String type, int index, Object initialValue, FixedArrayMeta fixedArray) {
+    /**
+     * A mutable state field. {@code index} is the declaration position among
+     * ALL (expanded) properties, initialized ones included: it orders fields
+     * and is NOT a constructor-argument position. {@code ctorParamIndex}
+     * (F-0182, nullable) is the position in {@code abi.constructor.params} of
+     * the argument that seeds the field at deploy; the compiler emits it
+     * exactly when {@code initialValue} is absent.
+     */
+    public record StateField(String name, String type, int index, Integer ctorParamIndex,
+                             Object initialValue, FixedArrayMeta fixedArray) {
+        /** A field with no {@code ctorParamIndex} (pre-F-0182 shape). */
+        public StateField(String name, String type, int index, Object initialValue, FixedArrayMeta fixedArray) {
+            this(name, type, index, null, initialValue, fixedArray);
+        }
+
         static StateField fromMap(Map<String, Object> m) {
             FixedArrayMeta fa = null;
             if (m.get("fixedArray") instanceof Map) {
                 fa = FixedArrayMeta.fromMap(Json.asObject(m.get("fixedArray")));
             }
+            String name = Json.asString(m.get("name"));
             return new StateField(
-                Json.asString(m.get("name")),
+                name,
                 Json.asString(m.get("type")),
                 Json.asInt(m.get("index")),
+                ctorParamIndexOf(name, m),
                 m.get("initialValue"),
                 fa
             );
+        }
+
+        /**
+         * F-0182: {@code ctorParamIndex} must be a JSON integer that fits an
+         * int. A fraction ({@code 1.5}, {@code 1.0}), a string ({@code "0"})
+         * or any other value is refused here, never coerced: it names the
+         * constructor argument that seeds on-chain state. Range is checked
+         * at seeding, where the argument count is known.
+         */
+        private static Integer ctorParamIndexOf(String name, Map<String, Object> m) {
+            if (!m.containsKey("ctorParamIndex")) return null;
+            Object v = m.get("ctorParamIndex");
+            long n;
+            if (v instanceof Long l) {
+                n = l;
+            } else if (v instanceof Integer i) {
+                n = i;
+            } else {
+                throw new IllegalArgumentException(
+                    "RunarArtifact: state field '" + name + "' has ctorParamIndex " + v
+                        + ", which is not a JSON integer");
+            }
+            if (n < Integer.MIN_VALUE || n > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(
+                    "RunarArtifact: state field '" + name + "' has ctorParamIndex " + v
+                        + ", which is out of int range");
+            }
+            return (int) n;
         }
     }
 

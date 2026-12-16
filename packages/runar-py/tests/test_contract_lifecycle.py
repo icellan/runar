@@ -443,7 +443,7 @@ class TestAnfDataOutputExtraction:
                 ], is_public=True)],
             ),
             script='aabbcc',
-            state_fields=[StateField(name='counter', type='bigint', index=0)],
+            state_fields=[StateField(name='counter', type='bigint', index=0, ctor_param_index=0)],
             code_separator_index=0,
             anf={
                 'properties': [{'name': 'counter', 'type': 'bigint', 'readonly': False}],

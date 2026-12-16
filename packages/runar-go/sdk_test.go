@@ -250,7 +250,7 @@ func TestNewRunarContract_InitializesState(t *testing.T) {
 		},
 		Methods: []ABIMethod{},
 	}, func(a *RunarArtifact) {
-		a.StateFields = []StateField{{Name: "count", Type: "bigint", Index: 0}}
+		a.StateFields = []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}}
 	})
 
 	c := NewRunarContract(artifact, []interface{}{int64(42)})
@@ -261,7 +261,8 @@ func TestNewRunarContract_InitializesState(t *testing.T) {
 }
 
 func TestNewRunarContract_InitializesState_MismatchedNames(t *testing.T) {
-	// Constructor param "initialHash" maps to state field "rollingHash" by index
+	// Constructor param "initialHash" maps to state field "rollingHash" by
+	// CtorParamIndex (F-0182: the compiler-declared argument position)
 	artifact := makeArtifact("51", ABI{
 		Constructor: ABIConstructor{
 			Params: []ABIParam{
@@ -273,9 +274,9 @@ func TestNewRunarContract_InitializesState_MismatchedNames(t *testing.T) {
 		Methods: []ABIMethod{},
 	}, func(a *RunarArtifact) {
 		a.StateFields = []StateField{
-			{Name: "genesisOutpoint", Type: "ByteString", Index: 0},
-			{Name: "rollingHash", Type: "ByteString", Index: 1},
-			{Name: "metadata", Type: "ByteString", Index: 2},
+			{Name: "genesisOutpoint", Type: "ByteString", Index: 0, CtorParamIndex: intPtr(0)},
+			{Name: "rollingHash", Type: "ByteString", Index: 1, CtorParamIndex: intPtr(1)},
+			{Name: "metadata", Type: "ByteString", Index: 2, CtorParamIndex: intPtr(2)},
 		}
 	})
 
@@ -2152,7 +2153,7 @@ func TestCallThrowsWrongArgCount(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestStatefulDeployCallLifecycle(t *testing.T) {
-	stateFields := []StateField{{Name: "count", Type: "bigint", Index: 0}}
+	stateFields := []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}}
 	artifact := makeArtifact("51", ABI{
 		Constructor: ABIConstructor{
 			Params: []ABIParam{{Name: "count", Type: "bigint"}},
@@ -2213,7 +2214,7 @@ func TestStatefulDeployCallLifecycle(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func makeCounterArtifactForFunding() *RunarArtifact {
-	stateFields := []StateField{{Name: "count", Type: "bigint", Index: 0}}
+	stateFields := []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}}
 	return makeArtifact("51", ABI{
 		Constructor: ABIConstructor{Params: []ABIParam{{Name: "count", Type: "bigint"}}},
 		Methods:     []ABIMethod{{Name: "increment", Params: nil, IsPublic: true}},
@@ -2376,7 +2377,7 @@ func TestSetState(t *testing.T) {
 		},
 		Methods: nil,
 	}, func(a *RunarArtifact) {
-		a.StateFields = []StateField{{Name: "count", Type: "bigint", Index: 0}}
+		a.StateFields = []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}}
 	})
 
 	c := NewRunarContract(artifact, []interface{}{int64(0)})

@@ -58,6 +58,7 @@ fn c9_state_bytestring_minimaldata_roundtrip() {
         name: "b".to_string(),
         field_type: "ByteString".to_string(),
         index: 0,
+        ctor_param_index: Some(0),
         initial_value: None,
         fixed_array: None,
     }];

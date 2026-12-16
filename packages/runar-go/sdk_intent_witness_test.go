@@ -21,7 +21,7 @@ import (
 )
 
 func makeArtifactWithIntentWitness(prevOutInputs []int, serialised bool) *RunarArtifact {
-	stateFields := []StateField{{Name: "count", Type: "bigint", Index: 0}}
+	stateFields := []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}}
 
 	params := []ABIParam{
 		// One ordinary user param
