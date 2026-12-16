@@ -100,8 +100,13 @@ jobs:
           path: |
             ~/.elan
             runar-verification/.lake/build
-          key: cross-compiler-bytewise-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}
+          # Keyed on the Lean sources (not just the toolchain/lakefile) so a
+          # run whose sources changed SAVES a fresh entry instead of hitting the
+          # stale key and skipping the save; restore-keys still seeds the
+          # build from the most recent entry so only changed modules rebuild.
+          key: cross-compiler-bytewise-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
           restore-keys: |
+            cross-compiler-bytewise-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
             cross-compiler-bytewise-${{ runner.os }}-
 
       # ----- build all 7 compilers (parser + emit-hex via --source/--hex) -----
@@ -136,7 +141,13 @@ jobs:
         run: cd compilers/java && ./gradlew jar --no-daemon
       - name: Build Lean verifier (lake build pipelineGolden)
         working-directory: runar-verification
-        run: lake build && lake build pipelineGolden
+        # Only the `pipelineGolden` exe is consumed by the diff script. Its
+        # import closure is `Pipeline.Defs` + `ANF.Json` (the executable model),
+        # so building it alone skips the ~200 proof modules of the default
+        # `RunarVerification` target. Proof checking is the job of ci.yml's
+        # Runar Verification job; building it here as well pushed this job past
+        # its 60-minute budget on every Lean-touching PR with a cold cache.
+        run: lake build pipelineGolden
 
       # ----- the diff itself -----
       - name: Run cross-compiler bytewise diff
