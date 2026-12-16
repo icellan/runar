@@ -1,18 +1,31 @@
 /-
   tests/FrontendVerify.lean
 
-  Wave 9: Concrete 3-Way End-to-End Frontend Verification Harness:
-    `AST.evalMethodAST` == `ANF.evalBindingsPFuel` == `Script.runParsedBytes`
-  in BOTH Fold-OFF and Fold-ON across realistic Rúnar AST contracts:
-    1. `astP2PKH` (symbolic AST WF + Fold-OFF/ON zero-axiom cert + compile)
-    2. `astArithmetic` (locals, arithmetic, property threshold)
-    3. `astMultiResultIf` (2-result `if`/`else` with automatic `__merge$0 / __merge$1`)
-    4. `astBoundedForLoop` (bounded `for` loop with `iterVar`)
-    5. `astChainedHelpers` (3-level private helper chain `top → mid → leaf` + `ternary`)
-    6. `astDispatch3` (3-method multi-method dispatch + shared helper + loop + invalid selectors)
+  Wave 9 + Wave 14: End-to-End Frontend Verification Harness & Pass-3 AST CLI.
+
+  Modes:
+    1. Default (no args):
+       - Runs Wave 9 concrete 3-way stateless verification:
+         `AST.evalMethodAST` == `ANF.evalBindingsPFuel` == `Script.runParsedBytes`
+         in BOTH Fold-OFF and Fold-ON across 6 realistic Rúnar AST contracts.
+       - Runs Wave 14 stateful AST certification & compilation verification:
+         `checkSContractASTWF`, `compSimStatefulLowSVerifiedB` /
+         `compSimStatefulDispatchVerifiedB`, `checkFoldPruneSafeB`, and
+         `Pipeline.compileSafe` in BOTH Fold-OFF and Fold-ON across 4 realistic
+         `StatefulSmartContract` ASTs.
+    2. `--ast-json <path> [--stateful] [--fold] [--hex <expectedHex>]`:
+       - Decodes a real post-Pass-3 TypeScript compiler AST JSON file (produced
+         by `scripts/frontend-ast-bridge.cts`), verifies AST well-formedness,
+         lowers via Lean's verified Pass 4 (`lowerContract` / `lowerStatefulContract`),
+         optionally runs Pass 4.25 (`foldConstantsAndPrune`), certifies under
+         zero-axiom `ast_to_script_*` / `ast_to_script_stateful*` gates, compiles
+         to Bitcoin Script bytes, and optionally asserts byte-exact equality with
+         `--hex`.
 -/
 
 import RunarVerification.Frontend.LowerProof
+import RunarVerification.Frontend.StatefulProof
+import RunarVerification.Frontend.Json
 
 open RunarVerification
 open RunarVerification.ANF
@@ -22,6 +35,7 @@ open RunarVerification.Stack
 open RunarVerification.Stack.Eval
 open RunarVerification.Stack.CompSim
 open RunarVerification.Frontend
+open RunarVerification.Frontend.Json
 
 private def initPropsOf (c : ContractAST) : List (String × Value) :=
   c.properties.filterMap fun prop =>
@@ -108,8 +122,150 @@ private def compilePair (c : ContractAST) (isDispatch : Bool) : IO (Option (Byte
       IO.println s!"FAIL [{c.contractName}]: compileSafe(on) failed: {repr e}"
       return none
 
-def main : IO UInt32 := do
-  IO.println "=== Wave 9 Frontend AST -> ANF -> [Fold] -> Script Verification Suite ==="
+private def compileStatefulPair (c : SContractAST) (isDispatch : Bool) : IO Bool := do
+  if !checkSContractASTWF c then
+    IO.println s!"FAIL [{c.contractName}]: checkSContractASTWF = false"
+    return false
+  let anf := lowerStatefulContract c
+  let anfFold := foldConstantsAndPrune anf
+  let certOff := if isDispatch then compSimStatefulDispatchVerifiedB anf else compSimStatefulLowSVerifiedB anf
+  let certOn  := if isDispatch then compSimStatefulDispatchVerifiedB anfFold else compSimStatefulLowSVerifiedB anfFold
+  let pruneOk := checkFoldPruneSafeB anf
+  if !certOff || !pruneOk || !certOn then
+    IO.println s!"FAIL [{c.contractName}]: certOff={certOff} pruneOk={pruneOk} certOn={certOn}"
+    return false
+  match Pipeline.compileSafe anf, Pipeline.compileSafe anfFold with
+  | .ok bOff, .ok bOn =>
+      IO.println s!"  [CERT-STATEFUL] {c.contractName}: WF=true certOff=true pruneSafe=true certOn=true ({bOff.size}B / {bOn.size}B)"
+      return true
+  | .error e, _ =>
+      IO.println s!"FAIL [{c.contractName}]: compileSafe(off) failed: {repr e}"
+      return false
+  | _, .error e =>
+      IO.println s!"FAIL [{c.contractName}]: compileSafe(on) failed: {repr e}"
+      return false
+
+private def byteToHex2 (b : UInt8) : String :=
+  let digits := "0123456789abcdef".toList
+  let hi := digits[(b.toNat / 16)]!
+  let lo := digits[(b.toNat % 16)]!
+  String.ofList [hi, lo]
+
+private def bytesToHexLower (bs : ByteArray) : String :=
+  bs.data.foldl (fun acc b => acc ++ byteToHex2 b) ""
+
+private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedHex? : Option String) : IO UInt32 := do
+  let raw ← IO.FS.readFile jsonPath
+  if stateful then
+    match SContractAST.fromJsonString raw with
+    | .error err =>
+        IO.eprintln s!"ERROR decoding stateful AST JSON: {err}"
+        return 1
+    | .ok c =>
+        if !checkSContractASTWF c then
+          IO.eprintln s!"FAIL [{c.contractName}]: checkSContractASTWF = false"
+          return 1
+        let anf := lowerStatefulContract c
+        if fold && !checkFoldPruneSafeB anf then
+          IO.eprintln s!"FAIL [{c.contractName}]: checkFoldPruneSafeB = false"
+          return 1
+        let target := if fold then foldConstantsAndPrune anf else anf
+        let pubCount := (target.methods.filter (·.isPublic)).length
+        let isDispatch : Bool := decide (pubCount ≥ 2)
+        let cert := if isDispatch then compSimStatefulDispatchVerifiedB target else compSimStatefulLowSVerifiedB target
+        if !cert then
+          IO.eprintln s!"FAIL [{c.contractName}]: stateful CompSim certification = false (pubCount={pubCount})"
+          return 1
+        match Pipeline.compileSafe target with
+        | .error err =>
+            IO.eprintln s!"FAIL [{c.contractName}]: compileSafe failed: {repr err}"
+            return 1
+        | .ok bs =>
+            let gotHex := bytesToHexLower bs
+            let theoremName :=
+              match fold, isDispatch with
+              | false, false => "ast_to_script_stateful_acceptAgrees_lowS"
+              | true,  false => "ast_to_script_foldOn_stateful_acceptAgrees_lowS"
+              | false, true  => "ast_to_script_statefulDispatch_acceptAgrees_lowS"
+              | true,  true  => "ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS"
+            match expectedHex? with
+            | some expHex =>
+                if gotHex.toLower != expHex.toLower then
+                  IO.eprintln s!"FAIL [{c.contractName}]: byte mismatch (lean={bs.size}B, ts={expHex.length / 2}B)"
+                  return 1
+                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true ({theoremName}) {bs.size}B [byte-exact]"
+                return 0
+            | none =>
+                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true ({theoremName}) {bs.size}B"
+                return 0
+  else
+    match ContractAST.fromJsonString raw with
+    | .error err =>
+        IO.eprintln s!"ERROR decoding stateless AST JSON: {err}"
+        return 1
+    | .ok c =>
+        if !checkContractASTWF c then
+          IO.eprintln s!"FAIL [{c.contractName}]: checkContractASTWF = false"
+          return 1
+        let anf := lowerContract c
+        if fold && !checkFoldPruneSafeB anf then
+          IO.eprintln s!"FAIL [{c.contractName}]: checkFoldPruneSafeB = false"
+          return 1
+        let target := if fold then foldConstantsAndPrune anf else anf
+        let pubCount := (target.methods.filter (·.isPublic)).length
+        let isDispatch : Bool := decide (pubCount ≥ 2)
+        let cert := if isDispatch then compSimDispatchFuelVerifiedB target else compSimCFFuelVerifiedB target
+        if !cert then
+          IO.eprintln s!"FAIL [{c.contractName}]: stateless CompSim certification = false (pubCount={pubCount})"
+          return 1
+        match Pipeline.compileSafe target with
+        | .error err =>
+            IO.eprintln s!"FAIL [{c.contractName}]: compileSafe failed: {repr err}"
+            return 1
+        | .ok bs =>
+            let gotHex := bytesToHexLower bs
+            let theoremName :=
+              match fold, isDispatch with
+              | false, false => "ast_to_script_cf_acceptAgrees"
+              | true,  false => "ast_to_script_foldOn_cf_acceptAgrees"
+              | false, true  => "ast_to_script_dispatch_acceptAgrees"
+              | true,  true  => "ast_to_script_foldOn_dispatch_acceptAgrees"
+            match expectedHex? with
+            | some expHex =>
+                if gotHex.toLower != expHex.toLower then
+                  IO.eprintln s!"FAIL [{c.contractName}]: byte mismatch (lean={bs.size}B, ts={expHex.length / 2}B)"
+                  IO.eprintln s!"  lean={gotHex}"
+                  IO.eprintln s!"  ts  ={expHex.toLower}"
+                  return 1
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true ({theoremName}) {bs.size}B [byte-exact]"
+                return 0
+            | none =>
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true ({theoremName}) {bs.size}B"
+                return 0
+
+private def parseCliArgs : List String → Option String × Bool × Bool × Option String
+  | [] => (none, false, false, none)
+  | "--ast-json" :: p :: rest =>
+      let (_, st, fl, hx) := parseCliArgs rest
+      (some p, st, fl, hx)
+  | "--stateful" :: rest =>
+      let (p, _, fl, hx) := parseCliArgs rest
+      (p, true, fl, hx)
+  | "--fold" :: rest =>
+      let (p, st, _, hx) := parseCliArgs rest
+      (p, st, true, hx)
+  | "--hex" :: h :: rest =>
+      let (p, st, fl, _) := parseCliArgs rest
+      (p, st, fl, some h)
+  | _ :: rest => parseCliArgs rest
+
+def main (args : List String) : IO UInt32 := do
+  let (astJson?, stateful, fold, hex?) := parseCliArgs args
+  match astJson? with
+  | some p => return ← runAstJsonMode p stateful fold hex?
+  | none => pure ()
+
+  IO.println "=== Wave 9 + Wave 14 Frontend AST -> ANF -> [Fold] -> Script Verification Suite ==="
   let mut passed : Nat := 0
   let mut failed : Nat := 0
 
@@ -188,27 +344,32 @@ def main : IO UInt32 := do
   | none => failed := failed + 1
   | some (bOff, bOn) =>
       have hLen : (astDispatch3.methods.filter (·.isPublic)).length = 3 := by decide
-      -- sel 0: checkSum: (3*a + 1) + b == expected
       let ok0a ← checkDispatchWitness "disp_sum_accept" astDispatch3 0 (by omega) bOff bOn
         [("a", .vBigint 5), ("b", .vBigint 4), ("expected", .vBigint 20)] true
       let ok0b ← checkDispatchWitness "disp_sum_reject" astDispatch3 0 (by omega) bOff bOn
         [("a", .vBigint 5), ("b", .vBigint 4), ("expected", .vBigint 19)] false
-      -- sel 1: checkDiff: a - (3*b + 1) == expected
       let ok1a ← checkDispatchWitness "disp_diff_accept" astDispatch3 1 (by omega) bOff bOn
         [("a", .vBigint 20), ("b", .vBigint 4), ("expected", .vBigint 7)] true
       let ok1b ← checkDispatchWitness "disp_diff_reject" astDispatch3 1 (by omega) bOff bOn
         [("a", .vBigint 20), ("b", .vBigint 4), ("expected", .vBigint 8)] false
-      -- sel 2: checkLoop: (3*base + 1) + (1 + 2 + 3) == expected
       let ok2a ← checkDispatchWitness "disp_loop_accept" astDispatch3 2 (by omega) bOff bOn
         [("base", .vBigint 3), ("expected", .vBigint 16)] true
       let ok2b ← checkDispatchWitness "disp_loop_reject" astDispatch3 2 (by omega) bOff bOn
         [("base", .vBigint 3), ("expected", .vBigint 15)] false
-      -- invalid selectors: -1, 3, 99
       let okInv1 ← checkInvalidSelector "disp_inv_neg1" bOff bOn (-1)
       let okInv2 ← checkInvalidSelector "disp_inv_3" bOff bOn 3
       let okInv3 ← checkInvalidSelector "disp_inv_99" bOff bOn 99
       for ok in [ok0a, ok0b, ok1a, ok1b, ok2a, ok2b, okInv1, okInv2, okInv3] do
         if ok then passed := passed + 1 else failed := failed + 1
 
-  IO.println s!"=== FrontendVerify Summary: {passed} passed, {failed} failed (each witness checked AST == ANF == Script[Off] == Script[On]) ==="
+  -- 7–10. Wave 14 StatefulSmartContract ASTs (Fold-OFF & Fold-ON low-S certification + compile)
+  for (sc, isDisp) in
+      [ (astStatefulCounterSingle, false)
+      , (astStatefulCounterWithChange, false)
+      , (astStatefulCounterIf, false)
+      , (astStatefulCounterDispatch2, true) ] do
+    let ok ← compileStatefulPair sc isDisp
+    if ok then passed := passed + 1 else failed := failed + 1
+
+  IO.println s!"=== FrontendVerify Summary: {passed} passed, {failed} failed ==="
   return if failed == 0 then 0 else 1

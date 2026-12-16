@@ -1020,7 +1020,7 @@ jobs:
   lean-verify-fuzz:
     name: Lean translation-validator suite & differential fuzz
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -1037,29 +1037,29 @@ jobs:
         with:
           path: ~/.elan
           key: elan-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain') }}
-      - name: Restore full Lake cache (read-only; never poisons lake-full-)
-        uses: actions/cache/restore@v4
-        with:
-          path: runar-verification/.lake/build
-          key: lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
-          restore-keys: |
-            lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
-      - name: Cache lean-verify-fuzz Lake build (isolated fallback)
+      - name: Cache lean-verify-fuzz Lake build (reads lake-full- first, saves under isolated lake-runarverify-)
         uses: actions/cache@v4
         with:
           path: runar-verification/.lake/build
-          key: lake-runarverify-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/RunarVerify.lean') }}
+          key: lake-runarverify-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/RunarVerify.lean', 'runar-verification/tests/VmOracle.lean', 'runar-verification/tests/FrontendVerify.lean') }}
           restore-keys: |
+            lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
+            lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
             lake-runarverify-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
+            lake-full-${{ runner.os }}-
+            lake-runarverify-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: cd conformance && npm ci
-      - name: Build Lean runarVerify & vmOracle binaries
+      - name: Build Lean runarVerify, vmOracle & frontendVerify binaries
         working-directory: runar-verification
-        run: lake build runarVerify vmOracle
+        run: lake build runarVerify vmOracle frontendVerify
       - name: Run adversarial Stack/Eval.lean vs @bsv/sdk Spend differential oracle
         working-directory: runar-verification
         run: ./scripts/verify-vm-differential.sh
+      - name: Run real TS Pass-3 AST -> Lean verified Pass 4-6 bridge (stateless + stateful)
+        working-directory: runar-verification
+        run: ./scripts/verify-frontend-ast.sh
       - name: Run TS-to-Lean complex control-flow & Bug B suite (Fold-OFF & Fold-ON)
         working-directory: runar-verification
         run: ./scripts/verify-control-flow-suite.sh
