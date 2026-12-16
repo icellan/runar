@@ -34,6 +34,7 @@ import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { identifierCollisionMessage } from './snake-to-camel.js';
+import { builtinLookalikeKey, isBuiltinLookalikeName } from '../ir/builtin-arity.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash, unknownGoDirectiveMessage } from './sighash-directive.js';
@@ -513,6 +514,14 @@ function mapGoBuiltin(name: string): string {
 // Parser
 // ---------------------------------------------------------------------------
 
+/**
+ * F-0187: the refusal for a contract function spelled like a `runar.`-qualified
+ * call. The same sentence in all seven tiers.
+ */
+export function runarQualifiedCaptureMessage(fn: string, member: string): string {
+  return `Contract function '${fn}' is spelled like 'runar.${member}' (ignoring case and underscores); a runar.-qualified call always names the runar package, never a contract function, so the call is ambiguous; rename the function.`;
+}
+
 class GoParser extends ParserCore<GoToken> {
   /**
    * The self-names set used by parsePostfixChain. Contains the current
@@ -535,6 +544,9 @@ class GoParser extends ParserCore<GoToken> {
     this.declared.push([raw, name]);
     return name;
   }
+
+  /** F-0187: every `runar.<member>` expression reference, in source order. */
+  private runarRefs: Array<{ member: string; loc: SourceLocation }> = [];
 
   /** N-093: every `//runar:` directive in the file, in source order. */
   directives: GoDirective[] = [];
@@ -683,12 +695,39 @@ class GoParser extends ParserCore<GoToken> {
       sourceFile: this.file,
     };
 
+    this.checkRunarQualifiedCapture(funcs.map((f) => f.goName));
+
     const collision = identifierCollisionMessage(this.declared);
     if (collision !== null) {
       this.errors.push(makeDiagnostic(collision, 'error'));
     }
 
     return { contract, errors: this.errors };
+  }
+
+  /**
+   * F-0187: a `runar.`-qualified call never binds a contract function. In Go,
+   * `runar.X` can only be the runar package's `X`, but the parsers drop the
+   * qualifier, so a contract function spelled `X` captured the call in some
+   * tiers (`runar.PubKey(a)` next to `func PubKey`, `runar.Bn254FieldNegP`
+   * next to `func Bn254FieldNegP`) and not in others. Refuse every such pair,
+   * comparing names ignoring case and underscores. A name spelled like a
+   * built-in is left to F-0033's validator rule, which already refuses it.
+   */
+  private checkRunarQualifiedCapture(funcNames: string[]): void {
+    const funcs = new Map<string, string>();
+    for (const name of funcNames) {
+      const key = builtinLookalikeKey(name);
+      if (!funcs.has(key)) funcs.set(key, name);
+    }
+    const reported = new Set<string>();
+    for (const ref of this.runarRefs) {
+      const key = builtinLookalikeKey(ref.member);
+      const fn = funcs.get(key);
+      if (fn === undefined || reported.has(key) || isBuiltinLookalikeName(ref.member)) continue;
+      reported.add(key);
+      this.errors.push(makeDiagnostic(runarQualifiedCaptureMessage(fn, ref.member), 'error', ref.loc));
+    }
   }
 
   // -----------------------------------------------------------------------
@@ -1523,6 +1562,7 @@ class GoParser extends ParserCore<GoToken> {
       if (t.value === 'runar' && this.current().type === '.') {
         this.advance(); // skip '.'
         const memberName = this.expect('ident').value;
+        this.runarRefs.push({ member: memberName, loc: { file: this.file, line: t.line, column: t.column } });
 
         // Special-case: runar.ByteString("literal") — hex-encode the raw bytes
         // of the string literal and emit a ByteString literal node directly.

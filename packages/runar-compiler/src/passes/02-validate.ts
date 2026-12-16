@@ -22,7 +22,7 @@ import { InputLimits } from 'runar-ir-schema';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { releaseTrapWarning } from './continuation-rules.js';
 import { findLoopVariableWrites } from './loop-var-write.js';
-import { builtinLookalikeKey, isBuiltinLookalikeName } from '../ir/builtin-arity.js';
+import { isSurfaceBuiltinLookalikeName, surfaceBuiltinLookalikeKey } from '../ir/builtin-arity.js';
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -241,6 +241,11 @@ function checkDuplicatePropertiesAndParams(ctx: ValidationContext): void {
  *     a receiver call before this pass, so the call cannot be told apart
  *     here. Refuse the private method at its declaration.
  *
+ * F-0187: on the call-site formats a surface's builtin alias spellings
+ * (`reverse_byte_string`, `bool_cast`, `int_to_str`, ...) are folded onto
+ * their built-in before comparing (see `surfaceBuiltinLookalikeKey`), so a
+ * helper spelled like an alias is refused the same way in every tier.
+ *
  * `.runar.ts` is not covered: a private method named exactly like a built-in
  * there is F-0029.
  */
@@ -253,8 +258,8 @@ function checkBuiltinCapturedByPrivateMethod(ctx: ValidationContext): void {
 
   const lookalikes = new Map<string, MethodNode>();
   for (const method of ctx.contract.methods) {
-    if (method.visibility !== 'private' || !isBuiltinLookalikeName(method.name)) continue;
-    const key = builtinLookalikeKey(method.name);
+    if (method.visibility !== 'private' || !isSurfaceBuiltinLookalikeName(method.name, format)) continue;
+    const key = surfaceBuiltinLookalikeKey(method.name, format);
     if (!lookalikes.has(key)) lookalikes.set(key, method);
     if (atDeclaration) {
       ctx.errors.push(makeDiagnostic(
@@ -270,7 +275,7 @@ function checkBuiltinCapturedByPrivateMethod(ctx: ValidationContext): void {
   for (const method of ctx.contract.methods) {
     walkExpressionsInBodyDeep(method.body, (expr) => {
       if (expr.kind !== 'call_expr' || expr.callee.kind !== 'identifier') return;
-      const key = builtinLookalikeKey(expr.callee.name);
+      const key = surfaceBuiltinLookalikeKey(expr.callee.name, format);
       const shadow = lookalikes.get(key);
       if (!shadow || reported.has(key)) return;
       reported.add(key);

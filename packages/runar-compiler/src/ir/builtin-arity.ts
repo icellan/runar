@@ -193,3 +193,36 @@ const BUILTIN_LOOKALIKE_KEYS: ReadonlySet<string> = new Set(
 export function isBuiltinLookalikeName(name: string): boolean {
   return BUILTIN_LOOKALIKE_KEYS.has(builtinLookalikeKey(name));
 }
+
+/**
+ * F-0187: builtin aliases that a surface parser resolves at a call site but
+ * that `builtinLookalikeKey` does not fold onto their built-in, keyed by
+ * source format and then by lookalike key. A helper declared with one of
+ * these spellings (`fun reverse_byte_string`) is declared under the generic
+ * snake->camel name (`reverseByteString`) in some tiers while a bare call of
+ * it resolves to the built-in (`reverseBytes`) in others. Only the call-site
+ * formats carry entries: on `.runar.rb` / `.zig` / `.sol` / `.java` these
+ * spellings are not aliases and every tier compiles the helper.
+ */
+const SURFACE_BUILTIN_ALIAS_KEYS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  py: { inttostr: 'int2str' },
+  rs: { reversebytestring: 'reversebytes', boolcast: 'bool', bin2numbig: 'bin2num', num2binbig: 'num2bin' },
+  move: { reversebytestring: 'reversebytes', boolcast: 'bool' },
+};
+
+/**
+ * F-0033 / F-0187: the lookalike key of `name` on a `.runar.<format>` source,
+ * with that format's alias spellings folded onto their built-in.
+ */
+export function surfaceBuiltinLookalikeKey(name: string, format: string): string {
+  const key = builtinLookalikeKey(name);
+  return SURFACE_BUILTIN_ALIAS_KEYS[format]?.[key] ?? key;
+}
+
+/**
+ * F-0033 / F-0187: whether `name` is spelled like a built-in, or like one of
+ * the built-in aliases of the `.runar.<format>` surface.
+ */
+export function isSurfaceBuiltinLookalikeName(name: string, format: string): boolean {
+  return isBuiltinLookalikeName(name) || SURFACE_BUILTIN_ALIAS_KEYS[format]?.[builtinLookalikeKey(name)] !== undefined;
+}

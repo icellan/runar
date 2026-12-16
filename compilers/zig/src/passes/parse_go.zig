@@ -30,6 +30,7 @@ const types = @import("../ir/types.zig");
 const operand_loc = @import("operand_loc.zig");
 const loop_condition = @import("loop_condition.zig");
 const identifier_collision = @import("identifier_collision.zig");
+const builtin_arity = @import("../ir/builtin_arity.zig");
 
 const Allocator = std.mem.Allocator;
 const input_limits = @import("../frontend/input_limits.zig");
@@ -82,6 +83,10 @@ const go_foreign_receiver_fmt = "method '{s}' has receiver type '{s}', not the c
 
 /// A parsed `func`: the method, the Go spelling of its name, and its receiver
 /// type (`*` stripped), or null for a free function.
+/// F-0187: the refusal for a contract function spelled like a
+/// `runar.`-qualified call. The same sentence in all seven tiers.
+const runar_qualified_capture_fmt = "Contract function '{s}' is spelled like 'runar.{s}' (ignoring case and underscores); a runar.-qualified call always names the runar package, never a contract function, so the call is ambiguous; rename the function.";
+
 const FuncDecl = struct {
     method: MethodNode,
     go_name: []const u8,
@@ -943,6 +948,8 @@ const Parser = struct {
     /// ladder, so the N-056 refusal is anchored where the TS reference anchors
     /// it (the ambiguous expression's leftmost operand).
     go_starts: std.AutoHashMapUnmanaged(*BinaryOp, Token) = .empty,
+    /// F-0187: every `runar.<member>` expression reference, in source order.
+    runar_refs: std.ArrayListUnmanaged(Token) = .empty,
 
     /// N-093: the flag specs of the `//runar:sighash` directives attached to
     /// the declaration whose first token is at `line`/`col` (null for a
@@ -959,6 +966,37 @@ const Parser = struct {
             specs.append(self.allocator, if (ok) d.args else null) catch {};
         }
         return specs.items;
+    }
+
+    /// F-0187: a `runar.`-qualified call never binds a contract function. In
+    /// Go, `runar.X` can only be the runar package's `X`, but the parsers drop
+    /// the qualifier, so a contract function spelled `X` captured the call in
+    /// some tiers (`runar.PubKey(a)` next to `func PubKey`,
+    /// `runar.Bn254FieldNegP` next to `func Bn254FieldNegP`) and not in
+    /// others. Refuse every such pair, comparing names ignoring case and
+    /// underscores. A name spelled like a built-in is left to F-0033's
+    /// validator rule, which already refuses it.
+    fn checkRunarQualifiedCapture(self: *Parser, funcs: []const FuncDecl) void {
+        const refs = self.runar_refs.items;
+        for (refs, 0..) |ref, i| {
+            if (builtin_arity.isBuiltinLookalikeName(ref.text)) continue;
+            var func_name: ?[]const u8 = null;
+            for (funcs) |f| {
+                if (builtin_arity.lookalike(f.go_name, ref.text)) {
+                    func_name = f.go_name;
+                    break;
+                }
+            }
+            const name = func_name orelse continue;
+            // One diagnostic per spelling.
+            var repeat = false;
+            for (refs[0..i]) |prev| {
+                if (builtin_arity.lookalike(prev.text, ref.text)) repeat = true;
+            }
+            if (repeat) continue;
+            const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: " ++ runar_qualified_capture_fmt, .{ self.file_name, ref.line, lex_diag.diagCol(ref.col), name, ref.text }) catch continue;
+            self.errors.append(self.allocator, f) catch {};
+        }
     }
 
     /// N-093: refuse every directive that is unknown or attached to no func.
@@ -1159,6 +1197,7 @@ const Parser = struct {
             }
         }
         self.reportStrayDirectives();
+        self.checkRunarQualifiedCapture(funcs.items);
 
         if (!found_struct) {
             self.addError(go_no_contract_message);
@@ -2518,6 +2557,9 @@ const Parser = struct {
                 }
                 const member_tok = self.bump();
                 const member = member_tok.text;
+                if (expr == .identifier and std.mem.eql(u8, expr.identifier, "runar")) {
+                    self.runar_refs.append(self.allocator, member_tok) catch {};
+                }
 
                 // N-437: runar.ByteString() -- a raw string is its text
                 // verbatim as UTF-8, carriage returns discarded (Go spec).

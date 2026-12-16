@@ -119,6 +119,7 @@ func parseGoContractSurface(source []byte, fileName string) *ParseResult {
 	p.collectGoDirectives(source)
 
 	contract := p.extractContract()
+	p.checkRunarQualifiedCapture()
 	p.reportStrayGoDirectives()
 	if contract == nil && len(p.errors) == 0 {
 		p.addError(goNoContractMessage)
@@ -223,6 +224,15 @@ type goContractParser struct {
 	// directives were resolved (consumed).
 	directives []goDirective
 	consumed   map[int]bool
+
+	// F-0187: every `runar.<member>` expression reference, in source order.
+	runarRefs []runarRef
+}
+
+// runarRef (F-0187) is one `runar.<member>` reference in an expression.
+type runarRef struct {
+	member string
+	loc    SourceLocation
 }
 
 // goDirective (N-093) is a Go DSL directive comment `//runar:<name> <args>`
@@ -1029,6 +1039,7 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		// runar.FuncName -> function call identifier
 		if ident, ok := e.X.(*ast.Ident); ok {
 			if ident.Name == "runar" {
+				p.recordRunarRef(e)
 				return Identifier{Name: mapGoBuiltin(e.Sel.Name)}
 			}
 			// receiver.Field -> property access (e.g. c.Count, m.Value).
@@ -1055,6 +1066,7 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		// Handle type conversions: runar.Int(0), runar.Bigint(x), runar.BigintBig(x) -> inner value
 		if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
 			if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "runar" {
+				p.recordRunarRef(sel)
 				typeName := sel.Sel.Name
 				if (typeName == "Int" || typeName == "Bigint" || typeName == "BigintBig" || typeName == "Bool") && len(e.Args) == 1 {
 					return p.convertExpression(e.Args[0])
@@ -1554,4 +1566,48 @@ func goParseNestingViolation(file *ast.File) ast.Node {
 		work = append(work, goNestChildren(it)...)
 	}
 	return nil
+}
+
+// recordRunarRef (F-0187) records one `runar.<member>` expression reference.
+func (p *goContractParser) recordRunarRef(sel *ast.SelectorExpr) {
+	p.runarRefs = append(p.runarRefs, runarRef{member: sel.Sel.Name, loc: p.locAt(p.fset.Position(sel.Pos()))})
+}
+
+// runarQualifiedCaptureMessage is F-0187's refusal for a contract function
+// spelled like a `runar.`-qualified call. The same sentence in all seven tiers.
+func runarQualifiedCaptureMessage(fn, member string) string {
+	return fmt.Sprintf("Contract function '%s' is spelled like 'runar.%s' (ignoring case and underscores); a runar.-qualified call always names the runar package, never a contract function, so the call is ambiguous; rename the function.", fn, member)
+}
+
+// checkRunarQualifiedCapture is F-0187: a `runar.`-qualified call never binds
+// a contract function. In Go, runar.X can only be the runar package's X, but
+// the parsers drop the qualifier, so a contract function spelled X captured
+// the call in some tiers (runar.PubKey(a) next to func PubKey,
+// runar.Bn254FieldNegP next to func Bn254FieldNegP) and not in others. Refuse
+// every such pair, comparing names ignoring case and underscores. A name
+// spelled like a built-in is left to F-0033's validator rule, which already
+// refuses it.
+func (p *goContractParser) checkRunarQualifiedCapture() {
+	funcs := map[string]string{}
+	for _, decl := range p.file.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		key := builtinLookalikeKey(fd.Name.Name)
+		if _, seen := funcs[key]; !seen {
+			funcs[key] = fd.Name.Name
+		}
+	}
+	reported := map[string]bool{}
+	for _, ref := range p.runarRefs {
+		key := builtinLookalikeKey(ref.member)
+		fn, ok := funcs[key]
+		if !ok || reported[key] || isBuiltinLookalikeName(ref.member) {
+			continue
+		}
+		reported[key] = true
+		loc := ref.loc
+		p.errors = append(p.errors, MakeDiagnostic(runarQualifiedCaptureMessage(fn, ref.member), SeverityError, &loc))
+	}
 }

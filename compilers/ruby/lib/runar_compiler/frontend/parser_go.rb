@@ -648,6 +648,7 @@ module RunarCompiler
         # expression's leftmost operand).
         @go_starts = {}.compare_by_identity
         @bare_literal_ok = Set.new # N-448: token indexes of legal bare literals
+        @runar_refs = [] # F-0187: every `runar.<member>` expression reference
       end
 
       attr_accessor :tokens, :pos, :errors
@@ -720,6 +721,39 @@ module RunarCompiler
         @errors << Diagnostic.new(message: msg, severity: Severity::ERROR)
       end
 
+      # F-0187: the refusal for a contract function spelled like a
+      # runar.-qualified call. The same sentence in all seven tiers.
+      def self.runar_qualified_capture_message(func, member)
+        "Contract function '#{func}' is spelled like 'runar.#{member}' (ignoring case and underscores); " \
+          "a runar.-qualified call always names the runar package, never a contract function, " \
+          "so the call is ambiguous; rename the function."
+      end
+
+      # F-0187: a runar.-qualified call never binds a contract function. In
+      # Go, runar.X can only be the runar package's X, but the parsers drop
+      # the qualifier, so a contract function spelled X captured the call in
+      # some tiers (runar.PubKey(a) next to func PubKey, runar.Bn254FieldNegP
+      # next to func Bn254FieldNegP) and not in others. Refuse every such
+      # pair, comparing names ignoring case and underscores. A name spelled
+      # like a built-in is left to F-0033's validator rule, which already
+      # refuses it.
+      def check_runar_qualified_capture(func_names)
+        require_relative "validator"
+        key = ->(name) { name.to_s.delete("_").downcase }
+        builtin_keys = Frontend.builtin_lookalike_keys
+        funcs = {}
+        func_names.compact.each { |n| funcs[key.call(n)] ||= n }
+        reported = Set.new
+        @runar_refs.each do |member, loc|
+          k = key.call(member)
+          next unless funcs.key?(k) && !reported.include?(k) && !builtin_keys.include?(k)
+
+          reported << k
+          @errors << Diagnostic.new(message: self.class.runar_qualified_capture_message(funcs[k], member),
+                                    severity: Severity::ERROR, loc: loc)
+        end
+      end
+
       # -- Top-level parsing -----------------------------------------------
 
       def parse_contract
@@ -746,6 +780,7 @@ module RunarCompiler
           end
         end
         report_stray_directives
+        check_runar_qualified_capture(funcs.map { |f| f[:go_name] })
 
         # F-010: the contract is THE struct embedding a Rúnar base class --
         # never "the last struct in the file". Any other struct is ignored,
@@ -1768,6 +1803,7 @@ module RunarCompiler
           if tok.value == "runar" && check(TOK_DOT)
             advance # skip '.'
             member_name = expect(TOK_IDENT).value
+            @runar_refs << [member_name, SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)]
 
             # Special-case runar.ByteString("literal") -> ByteStringLiteral
             # with hex-encoded raw bytes. Any other arg form (e.g. a variable)

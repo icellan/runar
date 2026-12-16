@@ -275,6 +275,11 @@ fn checkDuplicateParams(
 ///     it into a receiver call before this pass, so the call cannot be told
 ///     apart there. Refuse the private method at its declaration.
 ///
+/// F-0187: on the call-site formats a surface's builtin alias spellings
+/// (`reverse_byte_string`, `bool_cast`, `int_to_str`, ...) are folded onto
+/// their built-in before comparing (see `builtin_arity.surfaceLookalike`), so
+/// a helper spelled like an alias is refused the same way in every tier.
+///
 /// `.runar.ts` is not covered: a private method named exactly like a built-in
 /// there is F-0029.
 fn checkBuiltinCapturedByPrivateMethod(
@@ -289,7 +294,7 @@ fn checkBuiltinCapturedByPrivateMethod(
     if (!at_call and !at_declaration) return;
 
     for (contract.methods, 0..) |m, idx| {
-        if (m.is_public or !builtin_arity.isBuiltinLookalikeName(m.name)) continue;
+        if (m.is_public or !builtin_arity.isSurfaceBuiltinLookalikeName(m.name, format)) continue;
         if (at_declaration) {
             const msg = try std.fmt.allocPrint(allocator, "Private method '{s}' is named like a built-in function (ignoring case and underscores), which a .runar.{s} source cannot tell apart from the built-in; rename the method.", .{ m.name, format });
             try errors.append(allocator, .{ .message = msg, .location = m.source_loc, .severity = .@"error", .owned_message = true });
@@ -298,11 +303,11 @@ fn checkBuiltinCapturedByPrivateMethod(
         // One diagnostic per spelling: skip a later method spelled like an earlier one.
         var repeat = false;
         for (contract.methods[0..idx]) |prev| {
-            if (!prev.is_public and builtin_arity.lookalike(prev.name, m.name)) repeat = true;
+            if (!prev.is_public and builtin_arity.surfaceLookalike(prev.name, m.name, format)) repeat = true;
         }
         if (repeat) continue;
         for (contract.methods) |caller| {
-            var hit: BareCallHit = .{ .location = caller.source_loc };
+            var hit: BareCallHit = .{ .location = caller.source_loc, .format = format };
             if (!findBareCallSpelledLike(caller.body, m.name, &hit)) continue;
             const msg = try std.fmt.allocPrint(allocator, "Private method '{s}' is named like a built-in function (ignoring case and underscores), so the call to '{s}' is ambiguous; rename the method.", .{ m.name, hit.callee });
             try errors.append(allocator, .{ .message = msg, .location = hit.location, .severity = .@"error", .owned_message = true });
@@ -311,10 +316,11 @@ fn checkBuiltinCapturedByPrivateMethod(
     }
 }
 
-const BareCallHit = struct { callee: []const u8 = "", location: ?SourceLocation = null };
+const BareCallHit = struct { callee: []const u8 = "", location: ?SourceLocation = null, format: []const u8 = "" };
 
 /// The first bare call (`f(...)`, not `x.f(...)`) in `stmts` whose callee is
-/// spelled like `name`, ignoring case and underscores.
+/// spelled like `name`, ignoring case and underscores (and, F-0187, the
+/// `hit.format` surface's builtin alias spellings).
 fn findBareCallSpelledLike(stmts: []const Statement, name: []const u8, hit: *BareCallHit) bool {
     for (stmts) |stmt| {
         switch (stmt) {
@@ -368,7 +374,7 @@ fn findBareCallSpelledLike(stmts: []const Statement, name: []const u8, hit: *Bar
 fn exprHasBareCallSpelledLike(expr: Expression, name: []const u8, hit: *BareCallHit) bool {
     switch (expr) {
         .call => |c| {
-            if (builtin_arity.lookalike(c.callee, name)) {
+            if (builtin_arity.surfaceLookalike(c.callee, name, hit.format)) {
                 hit.callee = c.callee;
                 return true;
             }

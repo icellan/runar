@@ -10,6 +10,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import runar.compiler.passes.BuiltinArity;
 import runar.compiler.ir.ast.ArrayLiteralExpr;
 import runar.compiler.ir.ast.AssignmentStatement;
 import runar.compiler.ir.ast.BigIntLiteral;
@@ -131,6 +133,16 @@ public final class GoParser {
     static String goForeignReceiverMessage(String method, String receiverType, String contract) {
         return "method '" + method + "' has receiver type '" + receiverType + "', not the contract type '"
             + contract + "'; methods on other types are not allowed";
+    }
+
+    /**
+     * F-0187: the refusal for a contract function spelled like a
+     * {@code runar.}-qualified call. The same sentence in all seven tiers.
+     */
+    static String runarQualifiedCaptureMessage(String func, String member) {
+        return "Contract function '" + func + "' is spelled like 'runar." + member + "' (ignoring case and underscores); "
+            + "a runar.-qualified call always names the runar package, never a contract function, "
+            + "so the call is ambiguous; rename the function.";
     }
 
     /** A parsed {@code func}: the method, its Go name, and its receiver type or null. */
@@ -968,6 +980,7 @@ public final class GoParser {
                 }
             }
             reportStrayDirectives();
+            checkRunarQualifiedCapture(funcs);
 
             if (!structFound) return null;
 
@@ -1349,6 +1362,32 @@ public final class GoParser {
         }
 
         /** N-093: refuse every directive that is unknown or attached to no func. */
+        /** F-0187: every {@code runar.<member>} expression reference, in source order. */
+        final List<Token> runarRefs = new ArrayList<>();
+
+        /**
+         * F-0187: a {@code runar.}-qualified call never binds a contract
+         * function. In Go, {@code runar.X} can only be the runar package's
+         * {@code X}, but the parsers drop the qualifier, so a contract function
+         * spelled {@code X} captured the call in some tiers
+         * ({@code runar.PubKey(a)} next to {@code func PubKey},
+         * {@code runar.Bn254FieldNegP} next to {@code func Bn254FieldNegP}) and
+         * not in others. Refuse every such pair, comparing names ignoring case
+         * and underscores. A name spelled like a built-in is left to F-0033's
+         * validator rule, which already refuses it.
+         */
+        void checkRunarQualifiedCapture(List<FuncDecl> funcs) {
+            Map<String, String> byKey = new HashMap<>();
+            for (FuncDecl f : funcs) byKey.putIfAbsent(BuiltinArity.lookalikeKey(f.goName()), f.goName());
+            Set<String> reported = new java.util.HashSet<>();
+            for (Token ref : runarRefs) {
+                String key = BuiltinArity.lookalikeKey(ref.value);
+                String fn = byKey.get(key);
+                if (fn == null || BuiltinArity.isBuiltinLookalikeName(ref.value) || !reported.add(key)) continue;
+                addError(fileName + ":" + ref.line + ":" + ref.col + ": " + runarQualifiedCaptureMessage(fn, ref.value));
+            }
+        }
+
         void reportStrayDirectives() {
             for (GoDirective d : directives) {
                 if (consumedDirectives.contains(d)) continue;
@@ -2036,6 +2075,7 @@ public final class GoParser {
                     advance();
                     Token selTok = expect(Tok.IDENT);
                     String selName = selTok.value;
+                    runarRefs.add(selTok);
 
                     if (("Int".equals(selName) || "Bigint".equals(selName)
                         || "BigintBig".equals(selName) || "Bool".equals(selName))

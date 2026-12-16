@@ -190,6 +190,53 @@ pub fn isBuiltinLookalikeName(name: []const u8) bool {
     return false;
 }
 
+/// F-0187: builtin aliases that a surface parser resolves at a call site but
+/// that `lookalike` does not fold onto their built-in, as (alias, built-in)
+/// pairs per source format. A helper declared with one of these spellings
+/// (`fun reverse_byte_string`) is declared under the generic snake->camel
+/// name (`reverseByteString`) in some tiers while a bare call of it resolves
+/// to the built-in (`reverseBytes`) in others. Only the call-site formats
+/// carry entries: on `.runar.rb` / `.zig` / `.sol` / `.java` these spellings
+/// are not aliases and every tier compiles the helper.
+const AliasPair = struct { []const u8, []const u8 };
+
+fn surfaceAliasPairs(format: []const u8) []const AliasPair {
+    if (std.mem.eql(u8, format, "py")) return &.{.{ "intToStr", "int2str" }};
+    if (std.mem.eql(u8, format, "rs")) return &.{
+        .{ "reverseByteString", "reverseBytes" },
+        .{ "boolCast", "bool" },
+        .{ "bin2numBig", "bin2num" },
+        .{ "num2binBig", "num2bin" },
+    };
+    if (std.mem.eql(u8, format, "move")) return &.{
+        .{ "reverseByteString", "reverseBytes" },
+        .{ "boolCast", "bool" },
+    };
+    return &.{};
+}
+
+/// `name` with the `.runar.<format>` surface's alias spellings folded onto
+/// their built-in (F-0187).
+fn surfaceFold(name: []const u8, format: []const u8) []const u8 {
+    for (surfaceAliasPairs(format)) |pair| {
+        if (lookalike(name, pair[0])) return pair[1];
+    }
+    return name;
+}
+
+/// F-0033 / F-0187: whether `a` and `b` are the same name ignoring ASCII case
+/// and underscores, after folding the `.runar.<format>` surface's alias
+/// spellings onto their built-in.
+pub fn surfaceLookalike(a: []const u8, b: []const u8, format: []const u8) bool {
+    return lookalike(surfaceFold(a, format), surfaceFold(b, format));
+}
+
+/// F-0033 / F-0187: whether `name` is spelled like a built-in, or like one of
+/// the built-in aliases of the `.runar.<format>` surface.
+pub fn isSurfaceBuiltinLookalikeName(name: []const u8, format: []const u8) bool {
+    return isBuiltinLookalikeName(surfaceFold(name, format));
+}
+
 /// Refuse the first builtin call in `m` -- nested `if` arms and `loop` bodies
 /// included -- whose argument count its builtin does not take. The message
 /// travels on required_fields' diagnostic channel.

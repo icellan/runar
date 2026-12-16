@@ -235,6 +235,43 @@ func isBuiltinLookalikeName(name string) bool {
 	return false
 }
 
+// surfaceBuiltinAliasKeys is F-0187: builtin aliases that a surface parser
+// resolves at a call site but that builtinLookalikeKey does not fold onto
+// their built-in, keyed by source format and then by lookalike key. A helper
+// declared with one of these spellings (`fun reverse_byte_string`) is
+// declared under the generic snake->camel name (reverseByteString) in some
+// tiers while a bare call of it resolves to the built-in (reverseBytes) in
+// others. Only the call-site formats carry entries: on .runar.rb / .zig /
+// .sol / .java these spellings are not aliases and every tier compiles the
+// helper.
+var surfaceBuiltinAliasKeys = map[string]map[string]string{
+	"py":   {"inttostr": "int2str"},
+	"rs":   {"reversebytestring": "reversebytes", "boolcast": "bool", "bin2numbig": "bin2num", "num2binbig": "num2bin"},
+	"move": {"reversebytestring": "reversebytes", "boolcast": "bool"},
+}
+
+// surfaceBuiltinLookalikeKey is the lookalike key of name on a
+// .runar.<format> source, with that format's alias spellings folded onto
+// their built-in (F-0187).
+func surfaceBuiltinLookalikeKey(name, format string) string {
+	key := builtinLookalikeKey(name)
+	if b, ok := surfaceBuiltinAliasKeys[format][key]; ok {
+		return b
+	}
+	return key
+}
+
+// isSurfaceBuiltinLookalikeName reports whether name is spelled like a
+// built-in, or like one of the built-in aliases of the .runar.<format>
+// surface (F-0187).
+func isSurfaceBuiltinLookalikeName(name, format string) bool {
+	if isBuiltinLookalikeName(name) {
+		return true
+	}
+	_, ok := surfaceBuiltinAliasKeys[format][builtinLookalikeKey(name)]
+	return ok
+}
+
 // checkBuiltinCapturedByPrivateMethod is F-0033: a private method cannot
 // capture a call the source spells as a built-in. The type checker resolves a
 // bare call f(...) to the builtin; ANF lowering resolves the same name to a
@@ -253,6 +290,11 @@ func isBuiltinLookalikeName(name string) bool {
 //     receiver call before this pass, so the call cannot be told apart here.
 //     Refuse the private method at its declaration.
 //
+// F-0187: on the call-site formats a surface's builtin alias spellings
+// (reverse_byte_string, bool_cast, int_to_str, ...) are folded onto their
+// built-in before comparing (see surfaceBuiltinLookalikeKey), so a helper
+// spelled like an alias is refused the same way in every tier.
+//
 // .runar.ts is not covered: a private method named exactly like a built-in
 // there is F-0029.
 func (ctx *validationContext) checkBuiltinCapturedByPrivateMethod() {
@@ -270,10 +312,10 @@ func (ctx *validationContext) checkBuiltinCapturedByPrivateMethod() {
 
 	lookalikes := make(map[string]string)
 	for _, m := range ctx.contract.Methods {
-		if m.Visibility != "private" || !isBuiltinLookalikeName(m.Name) {
+		if m.Visibility != "private" || !isSurfaceBuiltinLookalikeName(m.Name, format) {
 			continue
 		}
-		key := builtinLookalikeKey(m.Name)
+		key := surfaceBuiltinLookalikeKey(m.Name, format)
 		if _, ok := lookalikes[key]; !ok {
 			lookalikes[key] = m.Name
 		}
@@ -297,7 +339,7 @@ func (ctx *validationContext) checkBuiltinCapturedByPrivateMethod() {
 			if !ok {
 				return
 			}
-			key := builtinLookalikeKey(callee.Name)
+			key := surfaceBuiltinLookalikeKey(callee.Name, format)
 			shadow, ok := lookalikes[key]
 			if !ok || reported[key] {
 				return

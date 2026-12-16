@@ -2199,6 +2199,11 @@ public final class Validate {
          *       before this pass, so the call cannot be told apart here.
          *       Refuse the private method at its declaration.</li>
          * </ul>
+         * F-0187: on the call-site formats a surface's builtin alias
+         * spellings ({@code reverse_byte_string}, {@code bool_cast},
+         * {@code int_to_str}, ...) are folded onto their built-in before
+         * comparing (see {@link BuiltinArity#surfaceLookalikeKey}), so a
+         * helper spelled like an alias is refused the same way in every tier.
          * {@code .runar.ts} is not covered: a private method named exactly
          * like a built-in there is F-0029.
          */
@@ -2213,8 +2218,8 @@ public final class Validate {
 
             Map<String, String> lookalikes = new HashMap<>();
             for (MethodNode m : contract.methods()) {
-                if (m.visibility() != Visibility.PRIVATE || !BuiltinArity.isBuiltinLookalikeName(m.name())) continue;
-                lookalikes.putIfAbsent(BuiltinArity.lookalikeKey(m.name()), m.name());
+                if (m.visibility() != Visibility.PRIVATE || !BuiltinArity.isSurfaceBuiltinLookalikeName(m.name(), format)) continue;
+                lookalikes.putIfAbsent(BuiltinArity.surfaceLookalikeKey(m.name(), format), m.name());
                 if (atDeclaration) {
                     error("Private method '" + m.name() + "' is named like a built-in function "
                         + "(ignoring case and underscores), which a .runar." + format + " source cannot "
@@ -2228,7 +2233,7 @@ public final class Validate {
             for (MethodNode m : contract.methods()) {
                 walkExpressionsInBody(m.body(), expr -> {
                     if (!(expr instanceof CallExpr c) || !(c.callee() instanceof Identifier id)) return;
-                    String key = BuiltinArity.lookalikeKey(id.name());
+                    String key = BuiltinArity.surfaceLookalikeKey(id.name(), format);
                     String shadow = lookalikes.get(key);
                     if (shadow == null || !reported.add(key)) return;
                     error("Private method '" + shadow + "' is named like a built-in function "

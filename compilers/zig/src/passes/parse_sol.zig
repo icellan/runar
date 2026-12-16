@@ -13,7 +13,6 @@
 //!   - `function name(Type name, ...) [private] { ... }` are private methods
 //!   - `require(cond)` maps to `assert(cond)`
 //!   - `==` maps to `===`, `!=` maps to `!==`
-//!   - `keccak256(...)` is an alias for `sha256(...)`
 //!   - Types before names: `int`/`uint`/`int256`/`uint256` -> bigint, `bool` -> boolean,
 //!     `bytes`/`bytes32` -> ByteString, `address` -> Addr
 //!   - `immutable` keyword instead of `readonly`
@@ -2229,8 +2228,11 @@ const Parser = struct {
                 if (std.mem.eql(u8, name, "false")) break :blk Expression{ .literal_bool = false };
                 if (std.mem.eql(u8, name, "this")) break :blk Expression{ .identifier = "this" };
 
-                // keccak256 is an alias for sha256
-                const callee_name = if (std.mem.eql(u8, name, "keccak256")) "sha256" else name;
+                // F-0187: `keccak256` is not renamed to `sha256` (no other
+                // tier does, keccak256 is not SHA-256, and the rename ran
+                // before own-method lookup, so a private `keccak256` helper
+                // was replaced by the builtin). It is an ordinary name.
+                const callee_name = name;
 
                 // Function call: name(...)
                 if (self.current.kind == .lparen) {

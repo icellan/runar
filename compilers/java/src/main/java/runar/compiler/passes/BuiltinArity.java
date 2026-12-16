@@ -205,6 +205,44 @@ public final class BuiltinArity {
     }
 
     /**
+     * F-0187: builtin aliases that a surface parser resolves at a call site
+     * but that {@link #lookalikeKey} does not fold onto their built-in, keyed
+     * by source format and then by lookalike key. A helper declared with one
+     * of these spellings ({@code fun reverse_byte_string}) is declared under
+     * the generic snake-to-camel name ({@code reverseByteString}) in some
+     * tiers while a bare call of it resolves to the built-in
+     * ({@code reverseBytes}) in others. Only the call-site formats carry
+     * entries: on {@code .runar.rb} / {@code .zig} / {@code .sol} /
+     * {@code .java} these spellings are not aliases and every tier compiles
+     * the helper.
+     */
+    private static final Map<String, Map<String, String>> SURFACE_ALIAS_KEYS = Map.of(
+        "py", Map.of("inttostr", "int2str"),
+        "rs", Map.of("reversebytestring", "reversebytes", "boolcast", "bool",
+                     "bin2numbig", "bin2num", "num2binbig", "num2bin"),
+        "move", Map.of("reversebytestring", "reversebytes", "boolcast", "bool")
+    );
+
+    /**
+     * F-0033 / F-0187: the lookalike key of {@code name} on a
+     * {@code .runar.<format>} source, with that format's alias spellings
+     * folded onto their built-in.
+     */
+    public static String surfaceLookalikeKey(String name, String format) {
+        String key = lookalikeKey(name);
+        return SURFACE_ALIAS_KEYS.getOrDefault(format, Map.of()).getOrDefault(key, key);
+    }
+
+    /**
+     * F-0033 / F-0187: whether {@code name} is spelled like a built-in, or
+     * like one of the built-in aliases of the {@code .runar.<format>} surface.
+     */
+    public static boolean isSurfaceBuiltinLookalikeName(String name, String format) {
+        if (isBuiltinLookalikeName(name)) return true;
+        return name != null && SURFACE_ALIAS_KEYS.getOrDefault(format, Map.of()).containsKey(lookalikeKey(name));
+    }
+
+    /**
      * Returns a diagnostic when {@code func} is a known builtin called with an
      * argument count it does not accept, or {@code null} when the call is fine
      * (or the name is not a builtin this table knows).

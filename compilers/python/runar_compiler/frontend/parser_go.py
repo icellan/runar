@@ -647,7 +647,46 @@ def _decode_go_string(s: str) -> tuple[str, str, str | None]:
 # Parser
 # ---------------------------------------------------------------------------
 
+def runar_qualified_capture_message(func: str, member: str) -> str:
+    """F-0187: the refusal for a contract function spelled like a
+    ``runar.``-qualified call. The same sentence in all seven tiers."""
+    return (
+        f"Contract function '{func}' is spelled like 'runar.{member}' (ignoring case and underscores); "
+        "a runar.-qualified call always names the runar package, never a contract function, "
+        "so the call is ambiguous; rename the function."
+    )
+
+
 class _GoParser:
+    def _check_runar_qualified_capture(self, func_names: list[str]) -> None:
+        """F-0187: a ``runar.``-qualified call never binds a contract function.
+        In Go, ``runar.X`` can only be the runar package's ``X``, but the
+        parsers drop the qualifier, so a contract function spelled ``X``
+        captured the call in some tiers (``runar.PubKey(a)`` next to
+        ``func PubKey``, ``runar.Bn254FieldNegP`` next to
+        ``func Bn254FieldNegP``) and not in others. Refuse every such pair,
+        comparing names ignoring case and underscores. A name spelled like a
+        built-in is left to F-0033's validator rule, which already refuses it.
+        """
+        from runar_compiler.frontend.validator import builtin_lookalike_keys
+
+        def key(name: str) -> str:
+            return name.replace("_", "").lower()
+
+        builtin_keys = builtin_lookalike_keys()
+        funcs: dict[str, str] = {}
+        for name in func_names:
+            funcs.setdefault(key(name), name)
+        reported: set[str] = set()
+        for member, loc in self.runar_refs:
+            k = key(member)
+            if k not in funcs or k in reported or k in builtin_keys:
+                continue
+            reported.add(k)
+            self.errors.append(Diagnostic(
+                message=runar_qualified_capture_message(funcs[k], member),
+                severity=Severity.ERROR, loc=loc))
+
     def __init__(self, file_name: str):
         self.file_name = file_name
         self.tokens: list[Token] = []
@@ -656,6 +695,8 @@ class _GoParser:
         # N-448: token indexes of string literals whose bare use is legal (the
         # opcode body of runar.Asm).
         self.bare_literal_ok: set[int] = set()
+        # F-0187: every `runar.<member>` expression reference, in source order.
+        self.runar_refs: list[tuple[str, SourceLocation]] = []
         self.receiver_name: str = ""
         # F-017: (source spelling, Rúnar name) of every declared identifier.
         self.declared: list[tuple[str, str]] = []
@@ -867,6 +908,7 @@ class _GoParser:
                 # Skip unknown top-level declarations
                 self.advance()
         self._report_stray_directives()
+        self._check_runar_qualified_capture([go_name for _, go_name, _ in funcs])
 
         if not struct_found:
             return None
@@ -1979,6 +2021,7 @@ class _GoParser:
                 self.advance()  # skip dot
                 sel_tok = self.expect(TOK_IDENT)
                 sel_name = sel_tok.value
+                self.runar_refs.append((sel_name, SourceLocation(file=self.file_name, line=tok.line, column=tok.col)))
 
                 # Type conversion: runar.Int(0), runar.Bigint(x), runar.BigintBig(x), runar.Bool(x)
                 if sel_name in ("Int", "Bigint", "BigintBig", "Bool") and self.check(TOK_LPAREN):

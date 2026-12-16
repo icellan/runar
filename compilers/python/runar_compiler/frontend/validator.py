@@ -78,6 +78,31 @@ def _holds_sig_hash_preimage(t: TypeNode) -> bool:
     return isinstance(t, PrimitiveType) and t.name == "SigHashPreimage"
 
 
+# F-0187: builtin aliases that a surface parser resolves at a call site but
+# that the F-0033 lookalike key (case and underscores ignored) does not fold
+# onto their built-in, keyed by source format and then by lookalike key. A
+# helper declared with one of these spellings (``fun reverse_byte_string``)
+# is declared under the generic snake->camel name (reverseByteString) in some
+# tiers while a bare call of it resolves to the built-in (reverseBytes) in
+# others. Only the call-site formats carry entries: on .runar.rb / .zig /
+# .sol / .java these spellings are not aliases and every tier compiles the
+# helper.
+_SURFACE_BUILTIN_ALIAS_KEYS: dict[str, dict[str, str]] = {
+    "py": {"inttostr": "int2str"},
+    "rs": {"reversebytestring": "reversebytes", "boolcast": "bool", "bin2numbig": "bin2num", "num2binbig": "num2bin"},
+    "move": {"reversebytestring": "reversebytes", "boolcast": "bool"},
+}
+
+
+
+def builtin_lookalike_keys() -> set[str]:
+    """F-0033's built-in name set as case- and underscore-insensitive keys
+    (the two typecheck tables plus ``int_to_str``). F-0187's ``.runar.go``
+    ``runar.``-qualified rule leaves these names to F-0033."""
+    from runar_compiler.frontend.typecheck import BUILTIN_FUNCTIONS, GO_ONLY_BUILTINS
+
+    return {b.replace("_", "").lower() for b in (*BUILTIN_FUNCTIONS, *GO_ONLY_BUILTINS)} | {"inttostr"}
+
 @dataclass
 class ValidationResult:
     """Output of the validation pass."""
@@ -392,8 +417,15 @@ class _ValidationContext:
         # one all seven tiers share (here, the two typecheck tables).
         from runar_compiler.frontend.typecheck import BUILTIN_FUNCTIONS, GO_ONLY_BUILTINS
 
+        # F-0187: on the call-site formats a surface's builtin alias
+        # spellings (reverse_byte_string, bool_cast, int_to_str, ...) are
+        # folded onto their built-in before comparing, so a helper spelled
+        # like an alias is refused the same way in every tier.
+        aliases = _SURFACE_BUILTIN_ALIAS_KEYS.get(fmt, {})
+
         def key(name: str) -> str:
-            return name.replace("_", "").lower()
+            k = name.replace("_", "").lower()
+            return aliases.get(k, k)
 
         builtin_keys = {key(b) for b in (*BUILTIN_FUNCTIONS, *GO_ONLY_BUILTINS)} | {"inttostr"}
         lookalikes: dict[str, str] = {}

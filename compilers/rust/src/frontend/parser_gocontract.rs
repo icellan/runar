@@ -830,6 +830,15 @@ fn go_ambiguous_precedence_message(first: &BinaryOp, second: &BinaryOp) -> Strin
     )
 }
 
+/// F-0187: the refusal for a contract function spelled like a
+/// `runar.`-qualified call. The same sentence in all seven tiers.
+fn runar_qualified_capture_message(func: &str, member: &str) -> String {
+    format!(
+        "Contract function '{}' is spelled like 'runar.{}' (ignoring case and underscores); a runar.-qualified call always names the runar package, never a contract function, so the call is ambiguous; rename the function.",
+        func, member
+    )
+}
+
 struct GoParser<'a> {
     tokens: Vec<Token>,
     pos: usize,
@@ -855,6 +864,8 @@ struct GoParser<'a> {
     /// N-448: token indexes of string literals whose bare use is legal (the
     /// opcode body of `runar.Asm`).
     bare_literal_ok: std::collections::HashSet<usize>,
+    /// F-0187: every `runar.<member>` expression reference, in source order.
+    runar_refs: Vec<(String, SourceLocation)>,
 }
 
 impl<'a> GoParser<'a> {
@@ -872,6 +883,7 @@ impl<'a> GoParser<'a> {
             consumed: Vec::new(),
             composite_miss: None,
             bare_literal_ok: std::collections::HashSet::new(),
+            runar_refs: Vec::new(),
         }
     }
 
@@ -1047,6 +1059,33 @@ impl<'a> GoParser<'a> {
     // Top-level parse
     // ---------------------------------------------------------------------------
 
+    /// F-0187: a `runar.`-qualified call never binds a contract function. In
+    /// Go, `runar.X` can only be the runar package's `X`, but the parsers drop
+    /// the qualifier, so a contract function spelled `X` captured the call in
+    /// some tiers (`runar.PubKey(a)` next to `func PubKey`,
+    /// `runar.Bn254FieldNegP` next to `func Bn254FieldNegP`) and not in
+    /// others. Refuse every such pair, comparing names ignoring case and
+    /// underscores. A name spelled like a built-in is left to F-0033's
+    /// validator rule, which already refuses it.
+    fn check_runar_qualified_capture(&mut self, func_names: &[String]) {
+        let key = super::validator::builtin_lookalike_key;
+        let builtin_keys = super::validator::builtin_lookalike_keys();
+        let mut funcs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for name in func_names {
+            funcs.entry(key(name)).or_insert_with(|| name.clone());
+        }
+        let mut reported: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let refs = std::mem::take(&mut self.runar_refs);
+        for (member, loc) in refs {
+            let k = key(&member);
+            let Some(func) = funcs.get(&k) else { continue };
+            if builtin_keys.contains(&k) || !reported.insert(k) {
+                continue;
+            }
+            self.errors.push(Diagnostic::error(runar_qualified_capture_message(func, &member), Some(loc)));
+        }
+    }
+
     fn parse(&mut self) -> Option<ContractNode> {
         // Skip `package <name>`
         if matches!(self.current().typ, TokenType::Package) {
@@ -1138,6 +1177,8 @@ impl<'a> GoParser<'a> {
         }
 
         self.report_stray_directives();
+        let func_names: Vec<String> = funcs.iter().map(|(_, go_name, _)| go_name.clone()).collect();
+        self.check_runar_qualified_capture(&func_names);
 
         if contract_name.is_empty() {
             self.errors.push(Diagnostic::error(GO_NO_CONTRACT_MESSAGE, None));
@@ -2612,6 +2653,7 @@ impl<'a> GoParser<'a> {
                 if name == "runar" && matches!(self.current().typ, TokenType::Dot) {
                     self.advance(); // consume '.'
                     let member_raw = self.expect_ident();
+                    self.runar_refs.push((member_raw.clone(), ident_loc.clone()));
 
                     // Type conversion: runar.Int(x), runar.Bigint(x), runar.BigintBig(x), runar.Bool(x)
                     if matches!(member_raw.as_str(), "Int" | "Bigint" | "BigintBig" | "Bool") {

@@ -612,7 +612,17 @@ reads `Private method '<name>' is named like a built-in function`:
   a built-in (`check_sig(...)`, `runar.CheckSig(...)`, `runar::check_sig(...)`)
   is refused when the contract has such a private method or free function. The
   method stays legal while it is only called through its receiver
-  (`self.check_sig(...)`, `c.checkSig(...)`).
+  (`self.check_sig(...)`, `c.checkSig(...)`). On these formats the surface's
+  built-in alias spellings also count as the built-in they alias:
+  `int_to_str` as `int2str` on `.runar.py`; `reverse_byte_string` as
+  `reverseBytes` and `bool_cast` as `bool` on `.runar.rs` and `.runar.move`;
+  `bin2num_big` / `num2bin_big` as `bin2num` / `num2bin` on `.runar.rs`.
+- `.runar.go`, in addition: a `runar.`-qualified reference (`runar.PubKey(a)`,
+  `runar.Bn254FieldNegP(a)`) always means the runar package, never a contract
+  function. When the contract declares a function or method spelled the same
+  way (ignoring case and underscores), the reference is refused with
+  `Contract function '<name>' is spelled like 'runar.<X>'`. A name spelled like
+  a built-in is refused by the rule above instead.
 - `.runar.zig`, `.runar.rb`, `.runar.sol`, `.runar.java`: such a private method
   is refused where it is declared.
 

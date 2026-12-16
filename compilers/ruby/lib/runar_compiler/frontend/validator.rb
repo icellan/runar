@@ -33,6 +33,13 @@ module RunarCompiler
         expr.args[0].is_a?(ByteStringLiteral)
     end
 
+    # F-0033's built-in name set as case- and underscore-insensitive keys.
+    # F-0187's .runar.go runar.-qualified rule leaves these names to F-0033.
+    def self.builtin_lookalike_keys
+      (BUILTIN_FUNCTIONS.keys - COMPILER_INTERNAL_BUILTINS + ValidationContext::GO_ONLY_BUILTIN_NAMES + ["intToStr"])
+        .map { |b| b.to_s.delete("_").downcase }.to_set
+    end
+
     # The diagnostic every tier shares (R3-GK010-GAPS, generalised by D9).
     def self.preimage_property_message(name)
       "property '#{name}' cannot hold a SigHashPreimage: a preimage stored in a property was fixed before " \
@@ -815,10 +822,31 @@ module RunarCompiler
       # what makes the seven verdicts agree. int_to_str is the one spelling of
       # a builtin (int2str) the key does not fold.
       #
+      # F-0187: on the call-site formats a surface's builtin alias spellings
+      # (reverse_byte_string, bool_cast, int_to_str, ...) are folded onto
+      # their built-in before comparing (SURFACE_BUILTIN_ALIAS_KEYS), so a
+      # helper spelled like an alias is refused the same way in every tier.
+      #
       # The builtin set is the one all seven tiers share. This tier's
       # signature table also carries computeStateOutput, which the compiler
       # emits and no source can call (COMPILER_INTERNAL_BUILTINS); no other
       # tier's set has it, so it is left out here.
+      # F-0187: builtin aliases that a surface parser resolves at a call site
+      # but that the lookalike key does not fold onto their built-in, keyed by
+      # source format and then by lookalike key. A helper declared with one of
+      # these spellings (+fun reverse_byte_string+) is declared under the
+      # generic snake->camel name (reverseByteString) in some tiers while a
+      # bare call of it resolves to the built-in (reverseBytes) in others.
+      # Only the call-site formats carry entries: on .runar.rb / .zig / .sol /
+      # .java these spellings are not aliases and every tier compiles the
+      # helper.
+      SURFACE_BUILTIN_ALIAS_KEYS = {
+        "py" => { "inttostr" => "int2str" },
+        "rs" => { "reversebytestring" => "reversebytes", "boolcast" => "bool",
+                  "bin2numbig" => "bin2num", "num2binbig" => "num2bin" },
+        "move" => { "reversebytestring" => "reversebytes", "boolcast" => "bool" }
+      }.freeze
+
       def check_builtin_captured_by_private_method
         # The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
         source_file = @contract.source_file.to_s.downcase
@@ -828,7 +856,11 @@ module RunarCompiler
         at_declaration = %w[zig rb sol java].include?(format)
         return unless at_call || at_declaration
 
-        key = ->(name) { name.to_s.delete("_").downcase }
+        aliases = SURFACE_BUILTIN_ALIAS_KEYS.fetch(format, {})
+        key = lambda do |name|
+          k = name.to_s.delete("_").downcase
+          aliases.fetch(k, k)
+        end
         builtin_keys = {}
         (BUILTIN_FUNCTIONS.keys - COMPILER_INTERNAL_BUILTINS + GO_ONLY_BUILTIN_NAMES + ["intToStr"]).each { |b| builtin_keys[key.call(b)] = true }
         lookalikes = {}

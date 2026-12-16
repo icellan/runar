@@ -145,7 +145,7 @@ fn check_duplicate_properties_and_params(contract: &ContractNode, errors: &mut V
 }
 
 /// A name's case- and underscore-insensitive spelling.
-fn builtin_lookalike_key(name: &str) -> String {
+pub(crate) fn builtin_lookalike_key(name: &str) -> String {
     name.chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase()
 }
 
@@ -157,13 +157,47 @@ fn builtin_lookalike_key(name: &str) -> String {
 /// `safeDiv` in others); folding both onto one key is what makes the seven
 /// verdicts agree. `int_to_str` is the one spelling of a builtin (`int2str`)
 /// the key does not fold.
-fn builtin_lookalike_keys() -> HashSet<String> {
+pub(crate) fn builtin_lookalike_keys() -> HashSet<String> {
     let mut keys: HashSet<String> = super::typecheck::builtin_function_names()
         .iter()
         .map(|b| builtin_lookalike_key(b))
         .collect();
     keys.insert("inttostr".to_string());
     keys
+}
+
+/// F-0187: builtin aliases that a surface parser resolves at a call site but
+/// that `builtin_lookalike_key` does not fold onto their built-in, as
+/// (lookalike key, built-in key) pairs per source format. A helper declared
+/// with one of these spellings (`fun reverse_byte_string`) is declared under
+/// the generic snake->camel name (`reverseByteString`) in some tiers while a
+/// bare call of it resolves to the built-in (`reverseBytes`) in others. Only
+/// the call-site formats carry entries: on `.runar.rb` / `.zig` / `.sol` /
+/// `.java` these spellings are not aliases and every tier compiles the helper.
+fn surface_builtin_alias_keys(format: &str) -> &'static [(&'static str, &'static str)] {
+    match format {
+        "py" => &[("inttostr", "int2str")],
+        "rs" => &[
+            ("reversebytestring", "reversebytes"),
+            ("boolcast", "bool"),
+            ("bin2numbig", "bin2num"),
+            ("num2binbig", "num2bin"),
+        ],
+        "move" => &[("reversebytestring", "reversebytes"), ("boolcast", "bool")],
+        _ => &[],
+    }
+}
+
+/// F-0187: the lookalike key of `name` on a `.runar.<format>` source, with
+/// that format's alias spellings folded onto their built-in.
+fn surface_builtin_lookalike_key(name: &str, format: &str) -> String {
+    let key = builtin_lookalike_key(name);
+    for (alias, builtin) in surface_builtin_alias_keys(format) {
+        if key == *alias {
+            return builtin.to_string();
+        }
+    }
+    key
 }
 
 /// F-0033: a private method cannot capture a call the source spells as a
@@ -182,6 +216,11 @@ fn builtin_lookalike_keys() -> HashSet<String> {
 ///     there can also call an own method, and several parsers rewrite it into
 ///     a receiver call before this pass, so the call cannot be told apart
 ///     here. Refuse the private method at its declaration.
+///
+/// F-0187: on the call-site formats a surface's builtin alias spellings
+/// (`reverse_byte_string`, `bool_cast`, `int_to_str`, ...) are folded onto
+/// their built-in before comparing (see `surface_builtin_lookalike_key`), so a
+/// helper spelled like an alias is refused the same way in every tier.
 ///
 /// `.runar.ts` is not covered: a private method named exactly like a built-in
 /// there is F-0029.
@@ -204,7 +243,7 @@ fn check_builtin_captured_by_private_method(contract: &ContractNode, errors: &mu
     let keys = builtin_lookalike_keys();
     let mut lookalikes: HashMap<String, String> = HashMap::new();
     for m in &contract.methods {
-        let key = builtin_lookalike_key(&m.name);
+        let key = surface_builtin_lookalike_key(&m.name, format);
         if m.visibility != Visibility::Private || !keys.contains(&key) {
             continue;
         }
@@ -228,7 +267,7 @@ fn check_builtin_captured_by_private_method(contract: &ContractNode, errors: &mu
         walk_expressions_in_body(&m.body, &mut |expr: &Expression| {
             let Expression::CallExpr { callee, .. } = expr else { return };
             let Expression::Identifier { name, source_location } = callee.as_ref() else { return };
-            let key = builtin_lookalike_key(name);
+            let key = surface_builtin_lookalike_key(name, format);
             let Some(shadow) = lookalikes.get(&key) else { return };
             if !reported.insert(key) {
                 return;
