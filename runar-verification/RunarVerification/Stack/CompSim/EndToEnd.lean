@@ -12,8 +12,7 @@ import RunarVerification.Stack.CompSim.StatefulEndToEnd
 import RunarVerification.Stack.CompSim.PushTxProof
 import RunarVerification.Stack.CompSim.StatefulDispatch
 import RunarVerification.Pipeline.Defs
-import RunarVerification.Pipeline.Foundation
-import RunarVerification.Pipeline.ConsumeArithUpdate
+import RunarVerification.Pipeline.Soundness
 import RunarVerification.ANF.WF
 import RunarVerification.AxiomAuditCmd
 

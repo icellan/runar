@@ -2,8 +2,7 @@ import RunarVerification.Stack.CompSim.StatefulBody
 import RunarVerification.Stack.CompSim.PeepholeIf
 import RunarVerification.Stack.CompSim.StatefulEmit
 import RunarVerification.Pipeline.Defs
-import RunarVerification.Pipeline.Foundation
-import RunarVerification.Pipeline.ConsumeArithUpdate
+import RunarVerification.Pipeline.Soundness
 import RunarVerification.ANF.WF
 
 /-!

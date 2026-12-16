@@ -1176,31 +1176,17 @@ def strip_comments_and_strings(src):
 drift = 0
 
 # --- Ratchet 1: native_decide ---
-MAX_ND_LIB = 231
-MAX_ND_TESTS = 121
+MAX_ND_LIB = 121
+MAX_ND_TESTS = 0
 ND_ALLOWLIST = {
-    "RunarVerification/ANF/EntryDischarge.lean",
     "RunarVerification/ANF/Eval.lean",
     "RunarVerification/ANF/TypeCheck.lean",
-    "RunarVerification/ANF/WellTyped.lean",
-    "RunarVerification/Pipeline/ConsumeArithUpdate.lean",
-    "RunarVerification/Pipeline/ConsumeCryptoStateful.lean",
-    "RunarVerification/Pipeline/Counterexamples.lean",
-    "RunarVerification/Pipeline/Omnibus.lean",
     "RunarVerification/Script/Emit.lean",
     "RunarVerification/Script/Parse.lean",
-    "RunarVerification/Stack/Agrees/RefFragments.lean",
-    "RunarVerification/Stack/AgreesA4.lean",
-    "RunarVerification/Stack/AgreesA5.lean",
-    "RunarVerification/Stack/AgreesA8.lean",
-    "RunarVerification/Stack/AgreesCat.lean",
-    "RunarVerification/Stack/AgreesD2.lean",
-    "RunarVerification/Stack/AgreesStateful.lean",
     "RunarVerification/Stack/Eval.lean",
     "RunarVerification/Stack/Eval/Defs.lean",
     "RunarVerification/Stack/NumEncoding.lean",
     "RunarVerification/Stack/TxContext.lean",
-    "tests/OmnibusInstantiation.lean",
 }
 
 nd_lib, nd_tests = 0, 0
@@ -1237,10 +1223,8 @@ else:
     print("OK   : native_decide allowlist (0 new files)")
 
 # --- Ratchet 2: maxHeartbeats > 400000 + file-wide guard ---
-MAX_HB_OVERRIDES = 53
-FILEWIDE_HB_ALLOWLIST = {
-    "RunarVerification/Stack/Agrees/RefFragments.lean",
-}
+MAX_HB_OVERRIDES = 0
+FILEWIDE_HB_ALLOWLIST: set[str] = set()
 
 hb_gt_400k = 0
 hb_filewide_unexpected = []
@@ -1266,7 +1250,7 @@ if hb_filewide_unexpected:
         print(f"DRIFT: file-wide set_option maxHeartbeats {v} in {p} (use scoped `set_option ... in` or refactor)", file=sys.stderr)
     drift = 1
 else:
-    print("OK   : file-wide maxHeartbeats allowlist (1 legacy file)")
+    print("OK   : file-wide maxHeartbeats allowlist (0 legacy files)")
 
 # --- Ratchet 3: mfExecutableModelFiles transitive import closure guard ---
 roots = ["RunarVerification/Pipeline/Defs.lean", "RunarVerification/ANF/Json.lean"]

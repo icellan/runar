@@ -61,9 +61,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runar-verification/.lake/build
-          key: lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
+          # Distinct `lake-diff-` prefix so this small partial build (`lake build
+          # differential`) never collides with `ci.yml`'s `lake-full-` proof cache.
+          key: lake-diff-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
           restore-keys: |
-            lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
+            lake-diff-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
             differential-${{ runner.os }}-
 
       - name: Set up Python
