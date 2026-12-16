@@ -1215,8 +1215,9 @@ theorem runOps_shrBE (s : StackState) (w : UInt32) (n : Nat) (hn1 : 0 < n) (hn2 
     runOps (shaShrBE n) s = .ok { s with stack := .vBytes (u32ToBE (w >>> n.toUInt32)) :: rest } := by
   cases s; simp only at hStk; subst hStk
   have hToNat : (Int.ofNat n).toNat = n := rfl
+  have hNonNeg : ¬(Int.ofNat n < 0) := by omega
   simp only [shaShrBE, shaPushI, shaOpc, runOps, stepNonIf, runOpcode, popN, StackState.pop?,
-    StackState.push, asBytesNum?, asBytes?, asNum?, asInt?, hToNat,
+    StackState.push, asBytesNum?, asBytes?, asNum?, asInt?, hToNat, hNonNeg, ↓reduceIte,
     rshiftBytes_u32ToBE w n hn1 hn2]
 
 theorem runOps_rotrBE (s : StackState) (w : UInt32) (n : Nat) (hn1 : 0 < n) (hn2 : n < 32)
@@ -1225,9 +1226,11 @@ theorem runOps_rotrBE (s : StackState) (w : UInt32) (n : Nat) (hn1 : 0 < n) (hn2
   cases s; simp only at hStk; subst hStk
   have hToNat1 : (Int.ofNat n).toNat = n := rfl
   have hToNat2 : (Int.ofNat (32 - n)).toNat = 32 - n := rfl
+  have hNonNeg1 : ¬(Int.ofNat n < 0) := by omega
+  have hNonNeg2 : ¬(Int.ofNat (32 - n) < 0) := by omega
   simp only [b3RotrBE, b3PushI, b3Opc, runOps, stepNonIf, runOpcode, popN, StackState.pop?,
     StackState.push, asBytesNum?, asBytes?, asNum?, asInt?, applyDup, applySwap,
-    hToNat1, hToNat2, liftBytesNumBinChecked, bitwiseBytes,
+    hToNat1, hToNat2, hNonNeg1, hNonNeg2, ↓reduceIte, liftBytesNumBinChecked, bitwiseBytes,
     rshiftBytes_u32ToBE w n hn1 hn2,
     lshiftBytes_u32ToBE w (32 - n) (by omega) (by omega),
     zipBytesWith?_or_u32BE]

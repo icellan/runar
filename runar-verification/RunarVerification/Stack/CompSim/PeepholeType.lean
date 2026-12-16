@@ -403,7 +403,10 @@ private theorem sound_OP_LSHIFT : OpcodeEntrySound "OP_LSHIFT" .shift := by
     refine ⟨trivial, trivial, fun s' h => ?_⟩
     simp only [stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?_vBigint, asNum?_vBigint,
       StackState.push] at h
-    injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+    by_cases hNeg : b < 0
+    · simp only [hNeg, ↓reduceIte] at h; cases h
+    · simp only [hNeg, ↓reduceIte] at h
+      injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
   · subst hSig; cases s with | mk st alt o p pre =>
     rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
     rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
@@ -411,7 +414,10 @@ private theorem sound_OP_LSHIFT : OpcodeEntrySound "OP_LSHIFT" .shift := by
     refine ⟨trivial, trivial, fun s' h => ?_⟩
     simp only [stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?, asBytes?, asNum?_vBigint,
       StackState.push] at h
-    injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+    by_cases hNeg : b < 0
+    · simp only [hNeg, ↓reduceIte] at h; cases h
+    · simp only [hNeg, ↓reduceIte] at h
+      injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
 
 private theorem sound_OP_RSHIFT : OpcodeEntrySound "OP_RSHIFT" .shift := by
   intro ts ts' s hMatch hSig
@@ -423,7 +429,10 @@ private theorem sound_OP_RSHIFT : OpcodeEntrySound "OP_RSHIFT" .shift := by
     refine ⟨trivial, trivial, fun s' h => ?_⟩
     simp only [stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?_vBigint, asNum?_vBigint,
       StackState.push] at h
-    injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+    by_cases hNeg : b < 0
+    · simp only [hNeg, ↓reduceIte] at h; cases h
+    · simp only [hNeg, ↓reduceIte] at h
+      injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
   · subst hSig; cases s with | mk st alt o p pre =>
     rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
     rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
@@ -431,7 +440,10 @@ private theorem sound_OP_RSHIFT : OpcodeEntrySound "OP_RSHIFT" .shift := by
     refine ⟨trivial, trivial, fun s' h => ?_⟩
     simp only [stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?, asBytes?, asNum?_vBigint,
       StackState.push] at h
-    injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+    by_cases hNeg : b < 0
+    · simp only [hNeg, ↓reduceIte] at h; cases h
+    · simp only [hNeg, ↓reduceIte] at h
+      injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
 
 private theorem opcodeSigTable_all_sound :
     ∀ e ∈ opcodeSigTable, OpcodeEntrySound e.1 e.2 := by

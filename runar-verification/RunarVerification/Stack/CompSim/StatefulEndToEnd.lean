@@ -538,9 +538,9 @@ theorem evalValuePS_checkPreimage (props : List ANFProperty) (uc : Bool) (cp : B
             .ok (.vBool false, s)
           else if uc then do
             ANF.Eval.authCodePartChecked props bytes cp
-            .ok (.vBool (decide (bytes.size > 0)), s)
+            .ok (.vBool (Stack.Eval.castToBoolBytes bytes), s)
           else
-            .ok (.vBool (decide (bytes.size > 0)), s)
+            .ok (.vBool (Stack.Eval.castToBoolBytes bytes), s)
       | none => .error (.typeError "checkPreimage expects bytes")) := by
   unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
 
@@ -634,13 +634,13 @@ theorem sim_checkPreimage_assert
           have hFinish :
               SimResultS props cp γP st2
                 (ANF.Eval.evalBindingsPSFuel props usesCode cp fuel progMethods
-                  (anf1.addBinding bnCP (.vBool (decide (preBs.size > 0))))
+                  (anf1.addBinding bnCP (.vBool (Stack.Eval.castToBoolBytes preBs)))
                   [⟨bnAsCP, .assert bnCP, locAsCP⟩])
                 (runOps [.opcode "OP_VERIFY"] stk2) := by
             rw [ANF.Eval.evalBindingsPSFuel.eq_2, evalValuePS_assert_s]
-            have hLCP := lookupBinding_addBinding_self_s anf1 bnCP (.vBool (decide (preBs.size > 0)))
+            have hLCP := lookupBinding_addBinding_self_s anf1 bnCP (.vBool (Stack.Eval.castToBoolBytes preBs))
             simp only [lookupRef_of_lookupBinding hLCP, Bind.bind, Except.bind]
-            cases hPos : decide (preBs.size > 0) with
+            cases hPos : Stack.Eval.castToBoolBytes preBs with
             | false =>
                 right
                 refine ⟨.assertFailed, .assertFailed, rfl, ?_⟩

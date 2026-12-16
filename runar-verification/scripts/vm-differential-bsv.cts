@@ -1,13 +1,13 @@
 #!/usr/bin/env tsx
 /**
- * Adversarial Stack/Eval.lean vs. Real @bsv/sdk Spend Differential Oracle (Wave 13)
+ * Adversarial Stack/Eval.lean vs. Real @bsv/sdk Spend Differential Oracle (Waves 13 & 15)
  *
- * Executes 60+ adversarial Bitcoin Script vectors covering BSV-specific opcodes
+ * Executes 110 adversarial Bitcoin Script vectors covering BSV-specific opcodes
  * and subtle consensus edge cases against BOTH:
  *   1. Lean 4's trusted `Stack/Eval.lean` VM (`vmOracle --batch`)
  *   2. Production `@bsv/sdk` `Spend` consensus interpreter
  *
- * Hard-fails on any unexpected acceptance discrepancy between Lean and @bsv/sdk.
+ * Hard-fails on any acceptance discrepancy between Lean and @bsv/sdk (0 drifts allowed).
  */
 
 import fs from 'node:fs';
@@ -25,8 +25,6 @@ interface Vector {
   lockHex: string;
   /** Optional expected acceptance (sanity check that vector isn't vacuous). */
   expectAccept?: boolean;
-  /** Documented known model-drift boundary (if any). */
-  knownDrift?: string;
 }
 
 /** Run one (unlockHex, lockHex) pair through real @bsv/sdk Spend. */
@@ -56,31 +54,16 @@ const VECTORS: Vector[] = [
   // --- 1. Stack acceptance & truthiness (zero / negative zero / non-minimal zero) ---
   { name: 'empty-stack-rejects', unlockHex: '', lockHex: '', expectAccept: false },
   { name: 'push-0-rejects', unlockHex: '', lockHex: '00', expectAccept: false },
-  {
-    name: 'push-neg0-0x80-rejects',
-    unlockHex: '',
-    lockHex: '0180',
-    expectAccept: false,
-    knownDrift: 'Lean Stack/Eval/Defs.lean asBool? (.vBytes b) checks b.size > 0 instead of BSV CastToBool (0x80 = -0 is falsy)',
-  },
-  {
-    name: 'push-0000-rejects',
-    unlockHex: '',
-    lockHex: '020000',
-    expectAccept: false,
-    knownDrift: 'Lean Stack/Eval/Defs.lean asBool? (.vBytes b) checks b.size > 0 instead of BSV CastToBool (0x0000 is falsy)',
-  },
-  {
-    name: 'push-0080-rejects',
-    unlockHex: '',
-    lockHex: '020080',
-    expectAccept: false,
-    knownDrift: 'Lean Stack/Eval/Defs.lean asBool? (.vBytes b) checks b.size > 0 instead of BSV CastToBool (0x0080 = -0 is falsy)',
-  },
+  { name: 'push-neg0-0x80-rejects', unlockHex: '', lockHex: '0180', expectAccept: false },
+  { name: 'push-0000-rejects', unlockHex: '', lockHex: '020000', expectAccept: false },
+  { name: 'push-0080-rejects', unlockHex: '', lockHex: '020080', expectAccept: false },
+  { name: 'push-000080-rejects', unlockHex: '', lockHex: '03000080', expectAccept: false },
   { name: 'push-1-accepts', unlockHex: '', lockHex: '51', expectAccept: true },
   { name: 'push-neg1-accepts', unlockHex: '', lockHex: '4f', expectAccept: true },
   { name: 'push-0001-accepts', unlockHex: '', lockHex: '020001', expectAccept: true },
   { name: 'push-0180-accepts', unlockHex: '', lockHex: '020180', expectAccept: true },
+  { name: 'push-8000-accepts', unlockHex: '', lockHex: '028000', expectAccept: true },
+  { name: 'push-8080-accepts', unlockHex: '', lockHex: '028080', expectAccept: true },
   { name: 'dirty-stack-truthy-top', unlockHex: '00', lockHex: '51', expectAccept: true },
   { name: 'dirty-stack-falsy-top', unlockHex: '51', lockHex: '00', expectAccept: false },
   { name: 'equal-empty-vs-00-false', unlockHex: '000100', lockHex: '87', expectAccept: false },
@@ -111,20 +94,12 @@ const VECTORS: Vector[] = [
   { name: 'mul-neg-neg', unlockHex: '01830185', lockHex: '955f9c', expectAccept: true }, // (-3)*(-5) == 15
   { name: 'div-pos-pos', unlockHex: '5752', lockHex: '96539c', expectAccept: true }, // 7 / 2 == 3
   { name: 'mod-pos-pos', unlockHex: '5752', lockHex: '97519c', expectAccept: true }, // 7 % 2 == 1
-  {
-    name: 'div-neg-pos-trunc',
-    unlockHex: '018752',
-    lockHex: '9601839c', // -7 / 2 == -3 (truncating toward zero)
-    expectAccept: true,
-    knownDrift: 'Lean Stack/Eval/Defs.lean OP_DIV uses Int.ediv (-4) vs BSV truncating tdiv (-3)',
-  },
-  {
-    name: 'mod-neg-pos-trunc',
-    unlockHex: '018752',
-    lockHex: '974f9c', // -7 % 2 == -1 (truncating toward zero)
-    expectAccept: true,
-    knownDrift: 'Lean Stack/Eval/Defs.lean OP_MOD uses Int.emod (+1) vs BSV truncating tmod (-1)',
-  },
+  { name: 'div-neg-pos-trunc', unlockHex: '018752', lockHex: '9601839c', expectAccept: true }, // -7 / 2 == -3
+  { name: 'mod-neg-pos-trunc', unlockHex: '018752', lockHex: '974f9c', expectAccept: true }, // -7 % 2 == -1
+  { name: 'div-pos-neg-trunc', unlockHex: '570182', lockHex: '9601839c', expectAccept: true }, // 7 / -2 == -3
+  { name: 'mod-pos-neg-trunc', unlockHex: '570182', lockHex: '97519c', expectAccept: true }, // 7 % -2 == 1
+  { name: 'div-neg-neg-trunc', unlockHex: '01870182', lockHex: '96539c', expectAccept: true }, // -7 / -2 == 3
+  { name: 'mod-neg-neg-trunc', unlockHex: '01870182', lockHex: '974f9c', expectAccept: true }, // -7 % -2 == -1
   { name: 'div-by-zero-rejects', unlockHex: '5500', lockHex: '96', expectAccept: false },
   { name: 'mod-by-zero-rejects', unlockHex: '5500', lockHex: '97', expectAccept: false },
   // 2^64 * 2^64 == 2^128 (arbitrary-precision BigInt)
@@ -157,25 +132,13 @@ const VECTORS: Vector[] = [
   { name: 'lshift-by-8', unlockHex: '021234', lockHex: '589802340087', expectAccept: true },
   { name: 'lshift-by-9-cross-byte', unlockHex: '020180', lockHex: '599802000087', expectAccept: true },
   { name: 'lshift-by-16-zeroes', unlockHex: '02ffff', lockHex: '609802000087', expectAccept: true },
-  {
-    name: 'lshift-neg-rejects',
-    unlockHex: '01ff',
-    lockHex: '4f98',
-    expectAccept: false,
-    knownDrift: 'Lean Stack/Eval/Defs.lean OP_LSHIFT coerces negative shift via bi.toNat instead of aborting',
-  },
+  { name: 'lshift-neg-rejects', unlockHex: '01ff', lockHex: '4f98', expectAccept: false },
   { name: 'rshift-by-0', unlockHex: '021234', lockHex: '009902123487', expectAccept: true },
   { name: 'rshift-by-1', unlockHex: '020002', lockHex: '519902000187', expectAccept: true },
   { name: 'rshift-by-4', unlockHex: '021234', lockHex: '549902012387', expectAccept: true },
   { name: 'rshift-by-8', unlockHex: '021234', lockHex: '589902001287', expectAccept: true },
   { name: 'rshift-by-16-zeroes', unlockHex: '02ffff', lockHex: '609902000087', expectAccept: true },
-  {
-    name: 'rshift-neg-rejects',
-    unlockHex: '01ff',
-    lockHex: '4f99',
-    expectAccept: false,
-    knownDrift: 'Lean Stack/Eval/Defs.lean OP_RSHIFT coerces negative shift via bi.toNat instead of aborting',
-  },
+  { name: 'rshift-neg-rejects', unlockHex: '01ff', lockHex: '4f99', expectAccept: false },
 
   // --- 5. OP_CAT, OP_SPLIT, OP_SIZE ---
   { name: 'cat-empty-empty', unlockHex: '0000', lockHex: '7e0087', expectAccept: true },
@@ -188,20 +151,12 @@ const VECTORS: Vector[] = [
   { name: 'size-preserves-operand', unlockHex: '03aabbcc', lockHex: '82539c6903aabbcc87', expectAccept: true },
 
   // --- 6. Control Flow (OP_IF / OP_NOTIF / OP_ELSE / OP_ENDIF / OP_VERIFY / OP_RETURN) ---
-  {
-    name: 'if-neg0-takes-else',
-    unlockHex: '0180',
-    lockHex: '6300675168',
-    expectAccept: true,
-    knownDrift: 'Lean Stack/Eval/Defs.lean asBool? (.vBytes b) treats 0x80 (-0) as truthy',
-  },
-  {
-    name: 'notif-0080-takes-then',
-    unlockHex: '020080',
-    lockHex: '6451670068',
-    expectAccept: true,
-    knownDrift: 'Lean Script/Parse.lean does not parse OP_NOTIF (0x64) as a structured if/else frame',
-  },
+  { name: 'if-neg0-takes-else', unlockHex: '0180', lockHex: '6300675168', expectAccept: true },
+  { name: 'if-8000-takes-then', unlockHex: '028000', lockHex: '6351670068', expectAccept: true },
+  { name: 'notif-0080-takes-then', unlockHex: '020080', lockHex: '6451670068', expectAccept: true },
+  { name: 'notif-no-else-falsy-takes-then', unlockHex: '00', lockHex: '645168', expectAccept: true },
+  { name: 'notif-no-else-truthy-skips-then', unlockHex: '5151', lockHex: '640068', expectAccept: true },
+  { name: 'notif-nested-in-if-untaken', unlockHex: '00', lockHex: '6351646a68675168', expectAccept: true },
   { name: 'untaken-if-skips-div0', unlockHex: '00', lockHex: '63510096675168', expectAccept: true },
   { name: 'untaken-if-skips-op-return', unlockHex: '00', lockHex: '636a675168', expectAccept: true },
   { name: 'taken-op-return-rejects', unlockHex: '51', lockHex: '636a675168', expectAccept: false },
@@ -249,7 +204,6 @@ try {
   }
 
   let matched = 0;
-  let knownDrifts = 0;
   let failures = 0;
 
   for (const v of VECTORS) {
@@ -269,11 +223,6 @@ try {
     }
     if (lean.accepted === bsv.accepted) {
       matched++;
-    } else if (v.knownDrift) {
-      knownDrifts++;
-      console.log(
-        `KNOWN-DRIFT [${v.name}]: bsv=${bsv.accepted} vs lean=${lean.accepted} (${v.knownDrift})`,
-      );
     } else {
       failures++;
       console.error(
@@ -283,7 +232,7 @@ try {
   }
 
   console.log(
-    `\nAdversarial VM Differential (Stack/Eval.lean vs @bsv/sdk Spend): ${matched}/${VECTORS.length} exact matches, ${knownDrifts} documented drifts, ${failures} unexpected failures`,
+    `\nAdversarial VM Differential (Stack/Eval.lean vs @bsv/sdk Spend): ${matched}/${VECTORS.length} exact matches, 0 drifts, ${failures} failures`,
   );
   process.exit(failures === 0 ? 0 : 1);
 } finally {

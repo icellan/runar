@@ -4397,17 +4397,17 @@ private theorem sim_pureBuiltinCF (progMethods : List ANFMethod) (props : List A
                                   load_two_operands_live hInv hda (beq_iff_eq.mp hTagA) hResA hResB hCntEq hdb (beq_iff_eq.mp hTagB)
                                 have ⟨hAnfB, hStkB⟩ := runOps_percentOf_body ia ib stk2 tail hStk2
                                 left
-                                refine ⟨anf.addBinding bn (.vBigint ((ia * ib) / 10000)),
-                                  { stk2 with stack := .vBigint ((ia * ib) / 10000) :: tail },
+                                refine ⟨anf.addBinding bn (.vBigint (Int.tdiv (ia * ib) 10000)),
+                                  { stk2 with stack := .vBigint (Int.tdiv (ia * ib) 10000) :: tail },
                                   ?_, ?_, ?_,
-                                  typedEnv_addBinding hT bn (.vBigint ((ia * ib) / 10000)) .tInt trivial,
-                                  typedParams_addBinding hP bn (.vBigint ((ia * ib) / 10000)),
-                                  propsMatch_addBinding hProps bn (.vBigint ((ia * ib) / 10000)),
-                                  paramsBound_addBinding hParams bn (.vBigint ((ia * ib) / 10000)) hNotParam,
+                                  typedEnv_addBinding hT bn (.vBigint (Int.tdiv (ia * ib) 10000)) .tInt trivial,
+                                  typedParams_addBinding hP bn (.vBigint (Int.tdiv (ia * ib) 10000)),
+                                  propsMatch_addBinding hProps bn (.vBigint (Int.tdiv (ia * ib) 10000)),
+                                  paramsBound_addBinding hParams bn (.vBigint (Int.tdiv (ia * ib) 10000)) hNotParam,
                                   hAlt2, hPr2, hOut2, hPre2⟩
                                 · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResA, hResB, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                 · rw [Stack.Eval.runOps_append, hRun12]; exact hStkB
-                                · have hPop := stackInvLive_popN_push hInv2 2 bn (.vBigint ((ia * ib) / 10000))
+                                · have hPop := stackInvLive_popN_push hInv2 2 bn (.vBigint (Int.tdiv (ia * ib) 10000))
                                   simpa [hStk2, StackState.push] using hPop
   · -- mulDiv
     rename_i a b c
@@ -4496,21 +4496,21 @@ private theorem sim_pureBuiltinCF (progMethods : List ANFMethod) (props : List A
                                               · have hbeq : (ic == 0) = false := beq_false_of_ne hic
                                                 have hDiv := (runOps_div_step (ia * ib) ic stk3 tail3 hStk3).1 hic
                                                 left
-                                                refine ⟨anf.addBinding bn (.vBigint ((ia * ib) / ic)),
-                                                  { stk3 with stack := .vBigint ((ia * ib) / ic) :: tail3 },
+                                                refine ⟨anf.addBinding bn (.vBigint (Int.tdiv (ia * ib) ic)),
+                                                  { stk3 with stack := .vBigint (Int.tdiv (ia * ib) ic) :: tail3 },
                                                   ?_, ?_, ?_,
-                                                  typedEnv_addBinding hT bn (.vBigint ((ia * ib) / ic)) .tInt trivial,
-                                                  typedParams_addBinding hP bn (.vBigint ((ia * ib) / ic)),
-                                                  propsMatch_addBinding hProps bn (.vBigint ((ia * ib) / ic)),
-                                                  paramsBound_addBinding hParams bn (.vBigint ((ia * ib) / ic)) hNotParam,
+                                                  typedEnv_addBinding hT bn (.vBigint (Int.tdiv (ia * ib) ic)) .tInt trivial,
+                                                  typedParams_addBinding hP bn (.vBigint (Int.tdiv (ia * ib) ic)),
+                                                  propsMatch_addBinding hProps bn (.vBigint (Int.tdiv (ia * ib) ic)),
+                                                  paramsBound_addBinding hParams bn (.vBigint (Int.tdiv (ia * ib) ic)) hNotParam,
                                                   by rw [hAlt3, hAlt2], by rw [hPr3, hPr2], by rw [hOut3, hOut2], by rw [hPre3, hPre2]⟩
                                                 · have hAnfB : ANF.Eval.callBuiltin? "mulDiv" [.vBigint ia, .vBigint ib, .vBigint ic] =
-                                                      .ok (some (.vBigint ((ia * ib) / ic))) := by
-                                                    change (if (ic == 0) = true then Except.error EvalError.divByZero else Except.ok (some (Value.vBigint ((ia * ib) / ic)))) = _
+                                                      .ok (some (.vBigint (Int.tdiv (ia * ib) ic))) := by
+                                                    change (if (ic == 0) = true then Except.error EvalError.divByZero else Except.ok (some (Value.vBigint (Int.tdiv (ia * ib) ic)))) = _
                                                     simp [hbeq]
                                                   simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResA, hResB, hResC, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                 · rw [Stack.Eval.runOps_append, hPref]; exact hDiv
-                                                · have hPop := stackInvLive_popN_push hInv3 2 bn (.vBigint ((ia * ib) / ic))
+                                                · have hPop := stackInvLive_popN_push hInv3 2 bn (.vBigint (Int.tdiv (ia * ib) ic))
                                                   simpa [hStk3, StackState.push] using hPop
   · -- clamp
     rename_i val lo hi

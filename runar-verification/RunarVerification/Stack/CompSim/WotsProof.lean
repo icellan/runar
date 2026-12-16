@@ -311,6 +311,19 @@ private theorem runOps_wOneChain (s0 : StackState) (chainIndex : Nat)
 
 /-! ## 4. Byte-to-Nibbles & Message Bytes Loop -/
 
+private theorem decodeMinimalLE_append_zero_nonneg (b : ByteArray) :
+    0 ≤ decodeMinimalLE (b ++ ByteArray.mk #[0]) := by
+  unfold decodeMinimalLE
+  have hZero : (ByteArray.mk #[0]).toList = [0] := by
+    rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]
+  rw [RunarVerification.Crypto.WotsPlusSpec.toList_append, hZero]
+  dsimp only
+  rw [List.reverse_append]
+  simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append]
+  have hSign : decide ((0 : UInt8) &&& 128 ≠ 0) = false := by decide
+  simp only [hSign, Bool.false_eq_true, ↓reduceIte]
+  exact Int.natCast_nonneg _
+
 private theorem runOps_wByteToNibbles (s0 : StackState) (b : ByteArray) (tail alt : List Value)
     (hS : s0.stack = .vBytes b :: tail) (hA : s0.altstack = alt) :
     runOps wByteToNibbles s0 =
@@ -319,11 +332,13 @@ private theorem runOps_wByteToNibbles (s0 : StackState) (b : ByteArray) (tail al
   cases s0 with | mk stk alts outs props pre =>
   simp only at hS hA; subst hS; subst alts
   unfold wByteToNibbles wotsByteNibbles wOpc wPushI
+  have hNN := decodeMinimalLE_append_zero_nonneg b
   simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applyDup, applySwap,
     popN, asNum?, asInt?, asBytes?, asBytesNum?, liftBytesBin,
     show ¬ ((1 : Int) < 0) by decide, ↓reduceIte,
     show Int.toNat 1 = 1 from rfl, num2bin_zero_one,
-    show ((16 : Int) == 0) = false by decide, Bool.false_eq_true]
+    show ((16 : Int) == 0) = false by decide, Bool.false_eq_true,
+    Int.tdiv_eq_ediv_of_nonneg hNN, Int.tmod_eq_emod_of_nonneg hNN]
 
 private theorem runOps_wOneByte_lt (s0 : StackState) (byteIdx : Nat) (hLt : byteIdx < 31)
     (hashRem : ByteArray) (endptVal : Value) (endptAcc sigRest pubSeed : ByteArray)
@@ -736,9 +751,9 @@ theorem runOps_wotsBodyOps_valid (s0 : StackState) (msg sig pk : ByteArray) (tai
       .ok { stack := .vBytes (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.2 ::
                      .vBytes (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).1 ::
                      .vBytes (pk.extract 0 32) :: tail
-            altstack := .vBigint (((wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 / 256) % 16) ::
-                        .vBigint (((wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 / 16) % 16) ::
-                        .vBigint ((wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 % 16) ::
+            altstack := .vBigint (Int.tmod (Int.tdiv (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 256) 16) ::
+                        .vBigint (Int.tmod (Int.tdiv (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 16) 16) ::
+                        .vBigint (Int.tmod (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 16) ::
                         .vBytes (pk.extract 32 pk.size) :: alt
             outputs := outs, props := props, preimage := pre } := by
     unfold wOpc wPushI
@@ -752,7 +767,7 @@ theorem runOps_wotsBodyOps_valid (s0 : StackState) (msg sig pk : ByteArray) (tai
       (wotsOneChainState (pk.extract 0 32) (64 + 0)
         (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).1 0
         (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.2
-        (((wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 / 256) % 16)).1.size = 64 := by
+        (Int.tmod (Int.tdiv (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 256) 16)).1.size = 64 := by
     unfold wotsOneChainState; dsimp only
     rw [ba_size_extract_tail _ 32 (by omega)]; omega
   rw [runOps_wChecksumChain _ 1 _ _ (pk.extract 0 32) _ tail _ rfl rfl (by omega)]
@@ -762,17 +777,17 @@ theorem runOps_wotsBodyOps_valid (s0 : StackState) (msg sig pk : ByteArray) (tai
         (wotsOneChainState (pk.extract 0 32) (64 + 0)
           (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).1 0
           (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.2
-          (((wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 / 256) % 16)).1
+          (Int.tmod (Int.tdiv (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 256) 16)).1
         0
         (wotsOneChainState (pk.extract 0 32) (64 + 0)
           (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).1 0
           (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.2
-          (((wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 / 256) % 16)).2.2
-        (((wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 / 16) % 16)).1.size = 32 := by
+          (Int.tmod (Int.tdiv (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 256) 16)).2.2
+        (Int.tmod (Int.tdiv (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 16) 16)).1.size = 32 := by
     let s2 := (wotsOneChainState (pk.extract 0 32) (64 + 0)
       (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).1 0
       (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.2
-      (((wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 / 256) % 16)).1
+      (Int.tmod (Int.tdiv (wotsMsgBytesGo (pk.extract 0 32) 0 sig 0 ByteArray.empty (sha256 msg)).2.1 256) 16)).1
     have hS2 : s2.size = 64 := hSig2Size
     change (s2.extract 32 s2.size).size = 32
     rw [ba_size_extract_tail s2 32 (by omega), hS2]
@@ -1227,24 +1242,22 @@ theorem verifyWOTS_eq_spec (msg sig pk : ByteArray)
     rw [hEmptyL] at h0
     exact h0
   have hDivMod : ∀ (n a b : Nat),
-      (Int.ofNat n / Int.ofNat a) % Int.ofNat b = Int.ofNat (n / a % b) := by
-    intro n a b
-    simp only [Int.ofNat_eq_natCast, ← Int.natCast_ediv, ← Int.natCast_emod]
+      Int.tmod (Int.tdiv (Int.ofNat n) (Int.ofNat a)) (Int.ofNat b) = Int.ofNat (n / a % b) := by
+    intro n a b; rfl
   have hMod : ∀ (n b : Nat),
-      Int.ofNat n % Int.ofNat b = Int.ofNat (n % b) := by
-    intro n b
-    simp only [Int.ofNat_eq_natCast, ← Int.natCast_emod]
-  have hd64 : (Int.ofNat (Crypto.Spec.WotsImpl.csumOfMsg.go (sha256 msg) 0 0) / 256) % 16 =
+      Int.tmod (Int.ofNat n) (Int.ofNat b) = Int.ofNat (n % b) := by
+    intro n b; rfl
+  have hd64 : Int.tmod (Int.tdiv (Int.ofNat (Crypto.Spec.WotsImpl.csumOfMsg.go (sha256 msg) 0 0)) 256) 16 =
       Int.ofNat (Crypto.Spec.WotsImpl.digitAt (sha256 msg) 64) := by
     unfold Crypto.Spec.WotsImpl.digitAt Crypto.Spec.WotsImpl.csumOfMsg
     simp only [show ¬ (64 < 64) by decide, ↓reduceIte]
     exact hDivMod _ 256 16
-  have hd65 : (Int.ofNat (Crypto.Spec.WotsImpl.csumOfMsg.go (sha256 msg) 0 0) / 16) % 16 =
+  have hd65 : Int.tmod (Int.tdiv (Int.ofNat (Crypto.Spec.WotsImpl.csumOfMsg.go (sha256 msg) 0 0)) 16) 16 =
       Int.ofNat (Crypto.Spec.WotsImpl.digitAt (sha256 msg) 65) := by
     unfold Crypto.Spec.WotsImpl.digitAt Crypto.Spec.WotsImpl.csumOfMsg
     simp only [show ¬ (65 < 64) by decide, ↓reduceIte]
     exact hDivMod _ 16 16
-  have hd66 : Int.ofNat (Crypto.Spec.WotsImpl.csumOfMsg.go (sha256 msg) 0 0) % 16 =
+  have hd66 : Int.tmod (Int.ofNat (Crypto.Spec.WotsImpl.csumOfMsg.go (sha256 msg) 0 0)) 16 =
       Int.ofNat (Crypto.Spec.WotsImpl.digitAt (sha256 msg) 66) := by
     unfold Crypto.Spec.WotsImpl.digitAt Crypto.Spec.WotsImpl.csumOfMsg
     simp only [show ¬ (66 < 64) by decide, ↓reduceIte]

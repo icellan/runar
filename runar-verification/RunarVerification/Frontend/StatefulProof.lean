@@ -1371,7 +1371,7 @@ theorem evalSExpr_lowerSExpr_eq
                 cases uc with
                 | false =>
                     simp only [Bool.false_eq_true, ↓reduceIte]
-                    refine ⟨anf1.addBinding (tempName (lowerSExpr ctx p).2.nextTemp) (.vBool (decide (bytes.size > 0))), ?_, ?_, hP1, hPr1, hOut1, ?_, ?_, ?_⟩
+                    refine ⟨anf1.addBinding (tempName (lowerSExpr ctx p).2.nextTemp) (.vBool (Stack.Eval.castToBoolBytes bytes)), ?_, ?_, hP1, hPr1, hOut1, ?_, ?_, ?_⟩
                     · simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1,
                         evalBindingsPS, evalValuePS, hLkP, hAs, hCPt]
                     · exact lookupRef_of_lookupBinding_s (lookupBinding_addBinding_self_s anf1 _ _)
@@ -1390,7 +1390,7 @@ theorem evalSExpr_lowerSExpr_eq
                           evalBindingsPS, evalValuePS, hLkP, hAs, hCPt, hAuth]
                     | ok u =>
                         simp only [Bind.bind, Except.bind]
-                        refine ⟨anf1.addBinding (tempName (lowerSExpr ctx p).2.nextTemp) (.vBool (decide (bytes.size > 0))), ?_, ?_, hP1, hPr1, hOut1, ?_, ?_, ?_⟩
+                        refine ⟨anf1.addBinding (tempName (lowerSExpr ctx p).2.nextTemp) (.vBool (Stack.Eval.castToBoolBytes bytes)), ?_, ?_, hP1, hPr1, hOut1, ?_, ?_, ?_⟩
                         · simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1,
                             evalBindingsPS, evalValuePS, hLkP, hAs, hCPt, hAuth]
                         · exact lookupRef_of_lookupBinding_s (lookupBinding_addBinding_self_s anf1 _ _)

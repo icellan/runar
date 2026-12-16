@@ -394,13 +394,13 @@ private theorem mlevel_stepNonIf_split
   rfl
 
 /-- `OP_MOD` on two bigints: pops top (modulus) and below, pushes
-`below % top`. Requires top ≠ 0 to avoid div-by-zero. -/
+`Int.tmod below top` (Bitcoin Script truncating remainder). Requires top ≠ 0. -/
 private theorem mlevel_stepNonIf_mod
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest)
     (hNonZero : b ≠ 0) :
     stepNonIf (.opcode "OP_MOD") s
-    = Except.ok { s with stack := .vBigint (a % b) :: rest } := by
+    = Except.ok { s with stack := .vBigint (Int.tmod a b) :: rest } := by
   show runOpcode "OP_MOD" s = _
   unfold runOpcode
   show (match popN s 2 with
@@ -410,12 +410,12 @@ private theorem mlevel_stepNonIf_mod
             | [b', a'] =>
                 match asNum? a', asNum? b' with
                 | some ai, some bi =>
-                    if bi == 0 then Except.error .divByZero else Except.ok (s'.push (.vBigint (ai % bi)))
+                    if bi == 0 then Except.error .divByZero else Except.ok (s'.push (.vBigint (Int.tmod ai bi)))
                 | _, _ => Except.error (ANF.Eval.EvalError.typeError "OP_MOD expects ints")
             | _ => Except.error (ANF.Eval.EvalError.unsupported "OP_MOD popN bug")) = _
   rw [popN_two_cons s (.vBigint b) (.vBigint a) rest hStk]
   show (if (b == 0) = true then Except.error ANF.Eval.EvalError.divByZero
-        else Except.ok ((({ s with stack := rest } : StackState).push (.vBigint (a % b))))) = _
+        else Except.ok ((({ s with stack := rest } : StackState).push (.vBigint (Int.tmod a b))))) = _
   rw [if_neg (by simp [hNonZero])]
   unfold StackState.push
   rfl
@@ -744,19 +744,20 @@ private theorem runOps_mLevel_state_eq
                   :: .vBytes (proof.extract 0 32)
                   :: .vBytes current :: rest,
         altstack := .vBytes (proof.extract 32 proof.size) :: s.altstack }
+  let dirT : Int := Int.tmod (index / (2 ^ i)) 2
   let s9 : StackState := { s with
-        stack := .vBigint (mDir index i)
+        stack := .vBigint dirT
                   :: .vBigint index
                   :: .vBytes (proof.extract 0 32)
                   :: .vBytes current :: rest,
         altstack := .vBytes (proof.extract 32 proof.size) :: s.altstack }
   let s10 : StackState := { s with
-        stack := .vBigint index :: .vBigint (mDir index i)
+        stack := .vBigint index :: .vBigint dirT
                   :: .vBytes (proof.extract 0 32)
                   :: .vBytes current :: rest,
         altstack := .vBytes (proof.extract 32 proof.size) :: s.altstack }
   let s11 : StackState := { s with
-        stack := .vBigint (mDir index i)
+        stack := .vBigint dirT
                   :: .vBytes (proof.extract 0 32)
                   :: .vBytes current :: rest,
         altstack := .vBigint index
@@ -829,19 +830,19 @@ private theorem runOps_mLevel_state_eq
   -- Step 10: swap.
   rw [mlevel_cons_step .swap _ s9 s10
         (fun _ _ h => StackOp.noConfusion h)
-        (mlevel_stepNonIf_swap s9 (.vBigint (mDir index i))
+        (mlevel_stepNonIf_swap s9 (.vBigint dirT)
           (.vBigint index)
           (.vBytes (proof.extract 0 32) :: .vBytes current :: rest) rfl)]
   -- Step 11: OP_TOALTSTACK.
   rw [mlevel_cons_step (mOpc "OP_TOALTSTACK") _ s10 s11
         (fun _ _ h => StackOp.noConfusion h)
         (mlevel_stepNonIf_toaltstack s10 (.vBigint index)
-          (.vBigint (mDir index i) :: .vBytes (proof.extract 0 32)
+          (.vBigint dirT :: .vBytes (proof.extract 0 32)
             :: .vBytes current :: rest) rfl)]
-  -- Now ifOp on dir.  s11 has dir on top.
+  -- Now ifOp on dirT.  s11 has dirT on top.
   rw [runOps.eq_2 s11 [.swap] none _]
-  -- s11.pop? = some (vBigint dir, popped).  Reduce explicitly.
-  have hPop : s11.pop? = some (.vBigint (mDir index i),
+  -- s11.pop? = some (vBigint dirT, popped).  Reduce explicitly.
+  have hPop : s11.pop? = some (.vBigint dirT,
         ({ s11 with stack := .vBytes (proof.extract 0 32) :: .vBytes current
                       :: rest } : StackState)) := by
     show (match s11.stack with
@@ -850,18 +851,31 @@ private theorem runOps_mLevel_state_eq
     rfl
   rw [hPop]
   -- Reduce asBool? on vBigint.
-  show (match asBool? (.vBigint (mDir index i)) with
+  show (match asBool? (.vBigint dirT) with
         | some true => _
         | some false => _
         | none => _) = _
-  show (match (some (decide (mDir index i ≠ 0)) : Option Bool) with
+  show (match (some (decide (dirT ≠ 0)) : Option Bool) with
         | some true => _
         | some false => _
         | none => _) = _
+  have hDirTZero : dirT = 0 ↔ mDir index i = 0 := by
+    dsimp [dirT, mDir]
+    generalize index / 2 ^ i = q
+    cases q with
+    | ofNat n =>
+        change Int.ofNat (n % 2) = 0 ↔ Int.ofNat (n % 2) = 0
+        rfl
+    | negSucc n =>
+        change -(Int.ofNat ((n + 1) % 2)) = 0 ↔ Int.negSucc n % 2 = 0
+        rw [Int.negSucc_eq]
+        simp only [Int.ofNat_eq_natCast]
+        omega
   -- Case-split on the direction bit.
   by_cases hDir : mDir index i = 0
   · -- dir = 0: skip swap; OP_CAT yields current ++ sibling.
-    have hBool : decide (mDir index i ≠ 0) = false := by simp [hDir]
+    have hDirT : dirT = 0 := hDirTZero.mpr hDir
+    have hBool : decide (dirT ≠ 0) = false := by simp [hDirT]
     rw [hBool]
     let post_pop : StackState := { s11 with
           stack := .vBytes (proof.extract 0 32) :: .vBytes current :: rest }
@@ -973,7 +987,8 @@ private theorem runOps_mLevel_state_eq
       show (Except.ok s_final : Except _ _) = Except.ok _
       rfl
   · -- dir ≠ 0: do the swap; OP_CAT yields sibling ++ current.
-    have hBool : decide (mDir index i ≠ 0) = true := by simp [hDir]
+    have hDirT : dirT ≠ 0 := fun h => hDir (hDirTZero.mp h)
+    have hBool : decide (dirT ≠ 0) = true := by simp [hDirT]
     rw [hBool]
     let post_pop : StackState := { s11 with
           stack := .vBytes (proof.extract 0 32) :: .vBytes current :: rest }

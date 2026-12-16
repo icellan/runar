@@ -102,6 +102,18 @@ of `reverseBytes h ++ #[0x00]`. -/
 def beUnsignedInt (h : ByteArray) : Int :=
   decodeMinimalLE (reverseBytes h ++ ByteArray.mk #[0])
 
+private theorem beUnsignedInt_nonneg (h : ByteArray) : 0 ≤ beUnsignedInt h := by
+  unfold beUnsignedInt decodeMinimalLE
+  have hZero : (ByteArray.mk #[0]).toList = [0] := by
+    rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]
+  rw [RunarVerification.Crypto.WotsPlusSpec.toList_append, hZero]
+  dsimp only
+  rw [List.reverse_append]
+  simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append]
+  have hSign : decide ((0 : UInt8) &&& 128 ≠ 0) = false := by decide
+  simp only [hSign, Bool.false_eq_true, ↓reduceIte]
+  exact Int.natCast_nonneg _
+
 /-- Low-S canonicalization modulo `Secp256k1.CURVE_N`. -/
 def anySLowS (s0 : Int) : Int :=
   if Secp256k1.CURVE_N / 2 < s0 then Secp256k1.CURVE_N - s0 else s0
@@ -763,7 +775,7 @@ private theorem runOps_pushTxToZPlus1 (h : ByteArray) (rest : List Value) (s : S
     asBytesNum?, asBytes?, asInt?]
 
 /-- Stage 4: branchless `(x % CURVE_N)` and low-S reduction. -/
-private theorem runOps_pushTxLowSReduce (x : Int) (rest : List Value) (s : StackState)
+private theorem runOps_pushTxLowSReduce (x : Int) (hx : 0 ≤ x) (rest : List Value) (s : StackState)
     (hStk : s.stack = .vBigint x :: rest) :
     runOps pushTxLowSReduceOps s =
       .ok { s with stack := .vBigint (anySLowS (x % Secp256k1.CURVE_N)) :: rest } := by
@@ -771,11 +783,14 @@ private theorem runOps_pushTxLowSReduce (x : Int) (rest : List Value) (s : Stack
   have hN : decodeMinimalLE secp256k1NBytes = Secp256k1.CURVE_N := decodeMinimalLE_secp256k1NBytes
   have hNNe : (Secp256k1.CURVE_N == 0) = false := by decide
   have hTwoNe : ((2 : Int) == 0) = false := by decide
+  have hNDiv : Int.tdiv Secp256k1.CURVE_N 2 = Secp256k1.CURVE_N / 2 := by decide
+  have hXMod : Int.tmod x Secp256k1.CURVE_N = x % Secp256k1.CURVE_N :=
+    Int.tmod_eq_emod_of_nonneg hx
   have hPick3 : ¬ (2 ≥ rest.length + 1 + 1 + 1) := by omega
   have hPick4 : ¬ (2 ≥ rest.length + 1 + 1 + 1 + 1) := by omega
   simp only [pushTxLowSReduceOps, runOps, stepNonIf, applyTuck, applyOver, applyPick, applyNip,
     runOpcode, liftIntBinNum, liftIntUnary, popN, StackState.pop?, StackState.push,
-    asNum?, asInt?, hN, hNNe, hTwoNe, hPick3, hPick4, Bool.false_eq_true, ↓reduceIte,
+    asNum?, asInt?, hN, hNNe, hTwoNe, hNDiv, hXMod, hPick3, hPick4, Bool.false_eq_true, ↓reduceIte,
     List.length_cons, List.getElem!_eq_getElem?_getD,
     List.getElem?_cons_succ, List.getElem?_cons_zero, Option.getD_some]
   unfold anySLowS
@@ -1142,7 +1157,9 @@ theorem runOps_pushTxLowSOps_eq (flag : UInt8) (pre : ByteArray) (rest : List Va
   dsimp only
   rw [Stack.Eval.runOps_append, runOps_pushTxToZPlus1 (Crypto.hash256 pre) (.vBytes pre :: rest) _ rfl]
   dsimp only
-  rw [Stack.Eval.runOps_append, runOps_pushTxLowSReduce (beUnsignedInt (Crypto.hash256 pre) + 1) (.vBytes pre :: rest) _ rfl]
+  rw [Stack.Eval.runOps_append,
+    runOps_pushTxLowSReduce (beUnsignedInt (Crypto.hash256 pre) + 1)
+      (by have := beUnsignedInt_nonneg (Crypto.hash256 pre); omega) (.vBytes pre :: rest) _ rfl]
   dsimp only
   rw [← List.append_assoc (pushTxMinSplitOps 31) (pushTxSwapCatOps 31),
     Stack.Eval.runOps_append,

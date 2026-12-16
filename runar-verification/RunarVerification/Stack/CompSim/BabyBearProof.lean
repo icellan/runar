@@ -439,11 +439,95 @@ theorem ops_append_ext4InvPrologue (t : Tracker) :
 
 /-! ## 3. Raw Micro-Block Execution Lemmas -/
 
-private theorem runOps_push_mod (s0 : StackState) (x : Int) (rest : List Value) :
+private theorem bb_tmod_add_tmod_eq_emod (a m : Int) (hm : 0 < m) :
+    Int.tmod (Int.tmod a m + m) m = a % m := by
+  by_cases ha : 0 ≤ a
+  · rw [Int.tmod_eq_emod_of_nonneg ha]
+    have hGe : 0 ≤ a % m := Int.emod_nonneg a (by omega)
+    rw [Int.tmod_eq_emod_of_nonneg (by omega), Int.add_emod_right, Int.emod_emod]
+  · have hNeg : 0 ≤ -a := by omega
+    have hT : a.tmod m = -((-a) % m) := by
+      have := Int.neg_tmod (-a) m
+      rw [Int.neg_neg] at this
+      rw [this, Int.tmod_eq_emod_of_nonneg hNeg]
+    rw [hT]
+    have hLt : (-a) % m < m := Int.emod_lt_of_pos (-a) hm
+    have hGe : 0 ≤ (-a) % m := Int.emod_nonneg (-a) (by omega)
+    rw [Int.tmod_eq_emod_of_nonneg (by omega), Int.add_emod_right]
+    have h1 := Int.emod_add_mul_ediv (-a) m
+    by_cases hZ : (-a) % m = 0
+    · rw [hZ] at h1 ⊢
+      have hDiv : a % m = 0 := by
+        have hEq : a = m * -((-a) / m) := by rw [Int.mul_neg]; omega
+        rw [hEq, Int.mul_emod_right]
+      simp [hDiv]
+    · have hLhs : (-((-a) % m)) % m = m - (-a) % m := by
+        rw [← Int.add_emod_right, show -((-a) % m) + m = m - (-a) % m by omega,
+            Int.emod_eq_of_lt (by omega) (by omega)]
+      have hRhs : a % m = m - (-a) % m := by
+        have hEq : a = m * (-((-a) / m) - 1) + (m - (-a) % m) := by
+          rw [Int.mul_sub, Int.mul_neg, Int.mul_one]; omega
+        calc a % m = (m * (-((-a) / m) - 1) + (m - (-a) % m)) % m := congrArg (· % m) hEq
+          _ = (m - (-a) % m) % m := Int.mul_add_emod_self_left _ _ _
+          _ = m - (-a) % m := Int.emod_eq_of_lt (by omega) (by omega)
+      rw [hLhs, hRhs]
+
+private theorem int_mul_self_nonneg (a : Int) : 0 ≤ a * a := by
+  by_cases h : 0 ≤ a
+  · exact Int.mul_nonneg h h
+  · have hN : 0 ≤ -a := by omega
+    simpa [Int.neg_mul_neg] using Int.mul_nonneg hN hN
+
+private theorem bbFieldMod_nonneg (x : Int) : 0 ≤ bbFieldMod x := by
+  unfold bbFieldMod; exact Int.emod_nonneg _ (by decide)
+
+private theorem bbFieldAdd_nonneg (a b : Int) : 0 ≤ bbFieldAdd a b := bbFieldMod_nonneg _
+private theorem bbFieldSub_nonneg (a b : Int) : 0 ≤ bbFieldSub a b := bbFieldMod_nonneg _
+private theorem bbFieldMul_nonneg (a b : Int) : 0 ≤ bbFieldMul a b := bbFieldMod_nonneg _
+
+private theorem invLoopSpec_nonneg : ∀ (k : Nat) (acc a : Int),
+    0 ≤ acc → 0 ≤ invLoopSpec k acc a
+  | 0, _, _, h => h
+  | k + 1, acc, a, _ => by
+      unfold invLoopSpec; dsimp only
+      split
+      · exact invLoopSpec_nonneg k _ a (bbFieldMul_nonneg _ _)
+      · exact invLoopSpec_nonneg k _ a (bbFieldMul_nonneg _ _)
+
+private theorem bbFieldInvFast_nonneg (a : Int) : 0 ≤ bbFieldInvFast a := by
+  rw [← invLoopSpec_30_eq]
+  unfold invLoopSpec; dsimp only
+  split
+  · exact invLoopSpec_nonneg 29 _ a (bbFieldMul_nonneg _ _)
+  · exact invLoopSpec_nonneg 29 _ a (bbFieldMul_nonneg _ _)
+
+private theorem bbExt4InvNorms_fst_nonneg (a0 a1 a2 a3 : Int) :
+    0 ≤ (bbExt4InvNorms a0 a1 a2 a3).1 := by
+  unfold bbExt4InvNorms; exact bbFieldMul_nonneg _ _
+
+private theorem bbExt4InvNorms_snd_nonneg (a0 a1 a2 a3 : Int) :
+    0 ≤ (bbExt4InvNorms a0 a1 a2 a3).2 := by
+  unfold bbExt4InvNorms; exact bbFieldMul_nonneg _ _
+
+macro "bb_nn" : tactic =>
+  `(tactic| first
+    | omega
+    | decide
+    | apply bbFieldMod_nonneg
+    | apply bbFieldAdd_nonneg
+    | apply bbFieldSub_nonneg
+    | apply bbFieldMul_nonneg
+    | apply bbFieldInvFast_nonneg
+    | apply bbExt4InvNorms_fst_nonneg
+    | apply bbExt4InvNorms_snd_nonneg)
+
+private theorem runOps_push_mod (s0 : StackState) (x : Int) (rest : List Value)
+    (hx : 0 ≤ x) :
     runOps [.push (.bigint BabyBear.fieldP), .opcode "OP_MOD"]
       { s0 with stack := .vBigint x :: rest } =
     .ok { s0 with stack := .vBigint (x % BabyBear.fieldP) :: rest } := by
-  simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?, fieldP_ne_zero]
+  simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?,
+        fieldP_ne_zero, Int.tmod_eq_emod_of_nonneg hx]
 
 private theorem runOps_fieldMod_raw (s0 : StackState) (x : Int) (rest : List Value) :
     runOps
@@ -452,9 +536,11 @@ private theorem runOps_fieldMod_raw (s0 : StackState) (x : Int) (rest : List Val
       , .push (.bigint BabyBear.fieldP), .opcode "OP_MOD" ]
       { s0 with stack := .vBigint x :: rest } =
     .ok { s0 with stack := .vBigint (bbFieldMod x) :: rest } := by
+  have hPPos : 0 < bbFieldPrime := by decide
   have hP : bbFieldPrime ≠ 0 := by decide
   simp [runOps, stepNonIf, runOpcode, Stack.Eval.liftIntBinNum, popN,
-    StackState.pop?, StackState.push, asNum?, asInt?, hP, bbFieldMod, fieldP_eq]
+    StackState.pop?, StackState.push, asNum?, asInt?, hP, bbFieldMod, fieldP_eq,
+    bb_tmod_add_tmod_eq_emod x bbFieldPrime hPPos]
 
 private theorem runOps_add_raw (s0 : StackState) (a b : Int) (rest : List Value) :
     runOps [.opcode "OP_ADD"]
@@ -527,7 +613,8 @@ theorem trackerRun_fieldAdd (aName bName res : String) {t : Tracker} {s0 : Stack
     (hFa : Tracker.findDepthAux aName t.nm.toList.reverse = some da)
     (hGa : vals[da]? = some (.vBigint a))
     (hFb : Tracker.findDepthAux bName (t.nm.toList.reverse.eraseIdx da) = some db)
-    (hGb : (vals.eraseIdx da)[db]? = some (.vBigint b)) :
+    (hGb : (vals.eraseIdx da)[db]? = some (.vBigint b))
+    (hSum : 0 ≤ a + b := by apply Int.add_nonneg <;> bb_nn) :
     TrackerRun (fieldAdd t aName bName res) s0
       (.vBigint (bbFieldAdd a b) :: (vals.eraseIdx da).eraseIdx db) rest ∧
     (fieldAdd t aName bName res).nm.toList.reverse =
@@ -559,7 +646,7 @@ theorem trackerRun_fieldAdd (aName bName res : String) {t : Tracker} {s0 : Stack
   · apply trackerRun_rawBlock hTopAdd
     · have := hTopAdd.1; simp at this ⊢; omega
     · rw [bbFieldAdd_eq_emod]
-      exact runOps_push_mod s0 (a + b) ((vals.eraseIdx da).eraseIdx db ++ rest)
+      exact runOps_push_mod s0 (a + b) ((vals.eraseIdx da).eraseIdx db ++ rest) hSum
   · rw [rawBlock_nm_reverse, hNmAdd]; rfl
 
 theorem trackerRun_fieldSub (aName bName res : String) {t : Tracker} {s0 : StackState}
@@ -606,7 +693,8 @@ theorem trackerRun_fieldMul (aName bName res : String) {t : Tracker} {s0 : Stack
     (hFa : Tracker.findDepthAux aName t.nm.toList.reverse = some da)
     (hGa : vals[da]? = some (.vBigint a))
     (hFb : Tracker.findDepthAux bName (t.nm.toList.reverse.eraseIdx da) = some db)
-    (hGb : (vals.eraseIdx da)[db]? = some (.vBigint b)) :
+    (hGb : (vals.eraseIdx da)[db]? = some (.vBigint b))
+    (hProd : 0 ≤ a * b := by apply Int.mul_nonneg <;> bb_nn) :
     TrackerRun (fieldMul t aName bName res) s0
       (.vBigint (bbFieldMul a b) :: (vals.eraseIdx da).eraseIdx db) rest ∧
     (fieldMul t aName bName res).nm.toList.reverse =
@@ -638,7 +726,7 @@ theorem trackerRun_fieldMul (aName bName res : String) {t : Tracker} {s0 : Stack
   · apply trackerRun_rawBlock hTopMul
     · have := hTopMul.1; simp at this ⊢; omega
     · rw [bbFieldMul_eq_emod]
-      exact runOps_push_mod s0 (a * b) ((vals.eraseIdx da).eraseIdx db ++ rest)
+      exact runOps_push_mod s0 (a * b) ((vals.eraseIdx da).eraseIdx db ++ rest) hProd
   · rw [rawBlock_nm_reverse, hNmMul]; rfl
 
 theorem trackerRun_fieldSqr (aName res : String) {t : Tracker} {s0 : StackState}
@@ -663,6 +751,7 @@ theorem trackerRun_fieldSqr (aName res : String) {t : Tracker} {s0 : StackState}
     rw [hNmCopy, List.eraseIdx_cons_succ, findDepthAux_cons_eq]
   have hGb' : ((.vBigint a :: vals).eraseIdx (da + 1))[0]? = some (.vBigint a) := by simp
   obtain ⟨hMul, hNmMul⟩ := trackerRun_fieldMul aName "_bb_sqr_copy" res hNe hCopy hFa' hGa' hFb' hGb'
+    (int_mul_self_nonneg a)
   rw [hNmCopy] at hNmMul
   simpa only [List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons] using And.intro hMul hNmMul
 
@@ -670,7 +759,8 @@ theorem trackerRun_fieldMulConst (aName : String) (c : Int) (res : String) {t : 
     {s0 : StackState} {vals rest : List Value} {da : Nat} {a : Int}
     (hRun : TrackerRun t s0 vals rest)
     (hFa : Tracker.findDepthAux aName t.nm.toList.reverse = some da)
-    (hGa : vals[da]? = some (.vBigint a)) :
+    (hGa : vals[da]? = some (.vBigint a))
+    (hProd : 0 ≤ a * c := by apply Int.mul_nonneg <;> bb_nn) :
     TrackerRun (fieldMulConst t aName c res) s0
       (.vBigint (bbFieldMul a c) :: vals.eraseIdx da) rest ∧
     (fieldMulConst t aName c res).nm.toList.reverse =
@@ -695,7 +785,7 @@ theorem trackerRun_fieldMulConst (aName : String) (c : Int) (res : String) {t : 
   · apply trackerRun_rawBlock hTopMc
     · have := hTopMc.1; simp at this ⊢; omega
     · rw [bbFieldMul_eq_emod]
-      exact runOps_push_mod s0 (a * c) (vals.eraseIdx da ++ rest)
+      exact runOps_push_mod s0 (a * c) (vals.eraseIdx da ++ rest) hProd
   · rw [rawBlock_nm_reverse, hNmMc]; rfl
 
 theorem tracker_nm_rename_cons {t : Tracker} {x : Option String} {xs : List (Option String)}
@@ -709,14 +799,15 @@ theorem tracker_nm_rename_cons {t : Tracker} {x : Option String} {xs : List (Opt
 theorem trackerRun_fieldInvLoop :
     ∀ (steps : Nat) (t : Tracker) (s0 : StackState) (acc a : Int)
       (vs rest : List Value) (nms : List (Option String)) (aName : String),
+      0 ≤ a →
       aName ≠ "_inv_r" →
       TrackerRun t s0 (.vBigint acc :: vs) rest →
       t.nm.toList.reverse = some "_inv_r" :: nms →
       lookupSlot nms vs aName = some (.vBigint a) →
       TrackerRun (fieldInvLoop steps t aName) s0 (.vBigint (invLoopSpec steps acc a) :: vs) rest ∧
       (fieldInvLoop steps t aName).nm.toList.reverse = some "_inv_r" :: nms
-  | 0, t, _, _, _, _, _, _, _, _, hRun, hNm, _ => ⟨hRun, hNm⟩
-  | k + 1, t, s0, acc, a, vs, rest, nms, aName, hNeR, hRun, hNm, hLkA => by
+  | 0, t, _, _, _, _, _, _, _, _, _, hRun, hNm, _ => ⟨hRun, hNm⟩
+  | k + 1, t, s0, acc, a, vs, rest, nms, aName, ha, hNeR, hRun, hNm, hLkA => by
       unfold fieldInvLoop invLoopSpec
       obtain ⟨hSqrRun, hSqrNm⟩ := trackerRun_fieldSqr "_inv_r" "_inv_r2"
         (by decide) hRun (by rw [hNm, findDepthAux_cons_eq]) (by rfl)
@@ -742,16 +833,17 @@ theorem trackerRun_fieldInvLoop :
         have hRen2Run := trackerRun_rename "_inv_r" hMulRun
         have hRen2Nm := tracker_nm_rename_cons hMulNm "_inv_r"
         exact trackerRun_fieldInvLoop k _ s0 (bbFieldMul (bbFieldMul acc acc) a) a vs rest nms aName
-          hNeR hRen2Run hRen2Nm hLkA
+          ha hNeR hRen2Run hRen2Nm hLkA
       · exact trackerRun_fieldInvLoop k _ s0 (bbFieldMul acc acc) a vs rest nms aName
-          hNeR hRen1Run hRen1Nm hLkA
+          ha hNeR hRen1Run hRen1Nm hLkA
 
 theorem trackerRun_fieldInv (aName res : String) {t : Tracker} {s0 : StackState}
     {vals rest : List Value} {da : Nat} {a : Int}
     (hNeR : aName ≠ "_inv_r")
     (hRun : TrackerRun t s0 vals rest)
     (hFa : Tracker.findDepthAux aName t.nm.toList.reverse = some da)
-    (hGa : vals[da]? = some (.vBigint a)) :
+    (hGa : vals[da]? = some (.vBigint a))
+    (ha : 0 ≤ a := by bb_nn) :
     TrackerRun (fieldInv t aName res) s0
       (.vBigint (bbFieldInvFast a) :: vals.eraseIdx da) rest ∧
     (fieldInv t aName res).nm.toList.reverse =
@@ -761,7 +853,7 @@ theorem trackerRun_fieldInv (aName res : String) {t : Tracker} {s0 : StackState}
     simp [lookupSlot, hFa, hGa]
   obtain ⟨hCopyRun, hCopyNm⟩ := trackerRun_copyToTop (name := aName) (newName := "_inv_r") hRun hLkA
   obtain ⟨hLoopRun, hLoopNm⟩ :=
-    trackerRun_fieldInvLoop 30 _ s0 a a vals rest t.nm.toList.reverse aName hNeR hCopyRun hCopyNm hLkA
+    trackerRun_fieldInvLoop 30 _ s0 a a vals rest t.nm.toList.reverse aName ha hNeR hCopyRun hCopyNm hLkA
   rw [invLoopSpec_30_eq] at hLoopRun
   have hFa' : Tracker.findDepthAux aName
       (fieldInvLoop 30 (t.copyToTop aName "_inv_r") aName).nm.toList.reverse = some (da + 1) := by
@@ -968,7 +1060,9 @@ private theorem trackerRun_rawSub_nm {t : Tracker} {s0 : StackState} {a b : Int}
 
 theorem trackerRun_ext4InvPrologue {t0 : Tracker} (s0 : StackState) (a0 a1 a2 a3 : Int) (rest : List Value)
     (h0 : TrackerRun t0 s0 [.vBigint a3, .vBigint a2, .vBigint a1, .vBigint a0] rest)
-    (hN0 : t0.nm.toList.reverse = [some "a3", some "a2", some "a1", some "a0"]) :
+    (hN0 : t0.nm.toList.reverse = [some "a3", some "a2", some "a1", some "a0"])
+    (ha0 : 0 ≤ a0 := by bb_nn) (ha1 : 0 ≤ a1 := by bb_nn)
+    (ha2 : 0 ≤ a2 := by bb_nn) (ha3 : 0 ≤ a3 := by bb_nn) :
     let (invN0, invN1) := bbExt4InvNorms a0 a1 a2 a3
     ∃ norm1 : Int,
       TrackerRun (ext4InvPrologue t0) s0

@@ -350,7 +350,7 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
   · change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1 with
       | some ai, some bi =>
           if bi == 0 then Except.error EvalError.divByZero
-          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (ai / bi)))
+          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (Int.tdiv ai bi)))
       | _, _ => Except.error _) = .ok s' at hRun
     cases ha : Stack.Eval.asNum? v0 with
     | none => simp [ha] at hRun
@@ -364,7 +364,7 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
   · change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1 with
       | some ai, some bi =>
           if bi == 0 then Except.error EvalError.divByZero
-          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (ai % bi)))
+          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (Int.tmod ai bi)))
       | _, _ => Except.error _) = .ok s' at hRun
     cases ha : Stack.Eval.asNum? v0 with
     | none => simp [ha] at hRun
@@ -377,22 +377,30 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
           · simp only [h0, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
   · change (match Stack.Eval.asBytesNum? v0, Stack.Eval.asNum? v1 with
       | some ab, some bi =>
-          Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBytes (lshiftBytes ab bi.toNat)))
+          if bi < 0 then Except.error _
+          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBytes (lshiftBytes ab bi.toNat)))
       | _, _ => Except.error _) = .ok s' at hRun
     cases ha : Stack.Eval.asBytesNum? v0 with
     | none => simp [ha] at hRun
     | some ab => cases hb : Stack.Eval.asNum? v1 with
       | none => simp [ha, hb] at hRun
-      | some bi => simp only [ha, hb, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
+      | some bi =>
+          by_cases hNeg : bi < 0
+          · simp [ha, hb, hNeg] at hRun
+          · simp only [ha, hb, hNeg, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
   · change (match Stack.Eval.asBytesNum? v0, Stack.Eval.asNum? v1 with
       | some ab, some bi =>
-          Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBytes (rshiftBytes ab bi.toNat)))
+          if bi < 0 then Except.error _
+          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBytes (rshiftBytes ab bi.toNat)))
       | _, _ => Except.error _) = .ok s' at hRun
     cases ha : Stack.Eval.asBytesNum? v0 with
     | none => simp [ha] at hRun
     | some ab => cases hb : Stack.Eval.asNum? v1 with
       | none => simp [ha, hb] at hRun
-      | some bi => simp only [ha, hb, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
+      | some bi =>
+          by_cases hNeg : bi < 0
+          · simp [ha, hb, hNeg] at hRun
+          · simp only [ha, hb, hNeg, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun

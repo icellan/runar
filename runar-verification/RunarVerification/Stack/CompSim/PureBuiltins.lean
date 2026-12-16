@@ -285,8 +285,8 @@ theorem runOps_safediv_body (a b : Int) (stk : StackState) (rest : List Value)
   · have hbeq : (b == 0) = false := beq_false_of_ne hb
     have hne : decide (b ≠ 0) = true := decide_eq_true hb
     left
-    refine ⟨.vBigint (a / b), ?_, ?_, trivial⟩
-    · change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok (some (Value.vBigint (a / b)))) = _
+    refine ⟨.vBigint (Int.tdiv a b), ?_, ?_, trivial⟩
+    · change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok (some (Value.vBigint (Int.tdiv a b)))) = _
       simp [hbeq]
     · rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
       dsimp only [StackState.push]
@@ -299,8 +299,8 @@ theorem runOps_safediv_body (a b : Int) (stk : StackState) (rest : List Value)
       rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
       have hDiv : stepNonIf (.opcode "OP_DIV")
           { stack := .vBigint b :: .vBigint a :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } =
-          .ok { stack := .vBigint (a / b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
-        change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (a / b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
+          .ok { stack := .vBigint (Int.tdiv a b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
+        change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (Int.tdiv a b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
         simp [hbeq]
       rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) hDiv]
       exact Stack.Eval.runOps_nil _
@@ -327,8 +327,8 @@ theorem runOps_safemod_body (a b : Int) (stk : StackState) (rest : List Value)
   · have hbeq : (b == 0) = false := beq_false_of_ne hb
     have hne : decide (b ≠ 0) = true := decide_eq_true hb
     left
-    refine ⟨.vBigint (a % b), ?_, ?_, trivial⟩
-    · change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok (some (Value.vBigint (a % b)))) = _
+    refine ⟨.vBigint (Int.tmod a b), ?_, ?_, trivial⟩
+    · change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok (some (Value.vBigint (Int.tmod a b)))) = _
       simp [hbeq]
     · rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
       dsimp only [StackState.push]
@@ -341,8 +341,8 @@ theorem runOps_safemod_body (a b : Int) (stk : StackState) (rest : List Value)
       rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
       have hMod : stepNonIf (.opcode "OP_MOD")
           { stack := .vBigint b :: .vBigint a :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } =
-          .ok { stack := .vBigint (a % b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
-        change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (a % b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
+          .ok { stack := .vBigint (Int.tmod a b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
+        change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (Int.tmod a b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
         simp [hbeq]
       rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) hMod]
       exact Stack.Eval.runOps_nil _
@@ -367,22 +367,22 @@ theorem runOps_divmod_body (a b : Int) (stk : StackState) (rest : List Value)
     rfl
   · have hbeq : (b == 0) = false := beq_false_of_ne hb
     left
-    refine ⟨.vBigint (a / b), ?_, ?_, trivial⟩
-    · change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok (some (Value.vBigint (a / b)))) = _
+    refine ⟨.vBigint (Int.tdiv a b), ?_, ?_, trivial⟩
+    · change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok (some (Value.vBigint (Int.tdiv a b)))) = _
       simp [hbeq]
     · rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
       have hDiv : stepNonIf (.opcode "OP_DIV")
           { stack := .vBigint b :: .vBigint a :: .vBigint b :: .vBigint a :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } =
-          .ok { stack := .vBigint (a / b) :: .vBigint b :: .vBigint a :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
-        change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (a / b) :: .vBigint b :: .vBigint a :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
+          .ok { stack := .vBigint (Int.tdiv a b) :: .vBigint b :: .vBigint a :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
+        change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (Int.tdiv a b) :: .vBigint b :: .vBigint a :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
         simp [hbeq]
       rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) hDiv]
       rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
       rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
       have hMod : stepNonIf (.opcode "OP_MOD")
-          { stack := .vBigint b :: .vBigint a :: .vBigint (a / b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } =
-          .ok { stack := .vBigint (a % b) :: .vBigint (a / b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
-        change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (a % b) :: .vBigint (a / b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
+          { stack := .vBigint b :: .vBigint a :: .vBigint (Int.tdiv a b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } =
+          .ok { stack := .vBigint (Int.tmod a b) :: .vBigint (Int.tdiv a b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
+        change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (Int.tmod a b) :: .vBigint (Int.tdiv a b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
         simp [hbeq]
       rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) hMod]
       rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
@@ -390,9 +390,9 @@ theorem runOps_divmod_body (a b : Int) (stk : StackState) (rest : List Value)
 
 theorem runOps_percentOf_body (amount bps : Int) (stk : StackState) (rest : List Value)
     (hStk : stk.stack = .vBigint bps :: .vBigint amount :: rest) :
-    ANF.Eval.callBuiltin? "percentOf" [.vBigint amount, .vBigint bps] = .ok (some (.vBigint ((amount * bps) / 10000))) ∧
+    ANF.Eval.callBuiltin? "percentOf" [.vBigint amount, .vBigint bps] = .ok (some (.vBigint (Int.tdiv (amount * bps) 10000))) ∧
     runOps [.opcode "OP_MUL", .push (.bigint 10000), .opcode "OP_DIV"] stk =
-      .ok { stk with stack := .vBigint ((amount * bps) / 10000) :: rest } := by
+      .ok { stk with stack := .vBigint (Int.tdiv (amount * bps) 10000) :: rest } := by
   cases stk with | mk st alt out pr pre =>
   simp only at hStk; subst hStk
   refine ⟨rfl, ?_⟩
@@ -411,7 +411,7 @@ theorem runOps_mul_step (a b : Int) (stk : StackState) (rest : List Value)
 
 theorem runOps_div_step (a b : Int) (stk : StackState) (rest : List Value)
     (hStk : stk.stack = .vBigint b :: .vBigint a :: rest) :
-    (b ≠ 0 → runOps [.opcode "OP_DIV"] stk = .ok { stk with stack := .vBigint (a / b) :: rest }) ∧
+    (b ≠ 0 → runOps [.opcode "OP_DIV"] stk = .ok { stk with stack := .vBigint (Int.tdiv a b) :: rest }) ∧
     (b = 0 → runOps [.opcode "OP_DIV"] stk = .error .divByZero) := by
   cases stk with | mk st alt out pr pre =>
   simp only at hStk; subst hStk
@@ -420,8 +420,8 @@ theorem runOps_div_step (a b : Int) (stk : StackState) (rest : List Value)
     have hbeq : (b == 0) = false := beq_false_of_ne hb
     have hDiv : stepNonIf (.opcode "OP_DIV")
         { stack := .vBigint b :: .vBigint a :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } =
-        .ok { stack := .vBigint (a / b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
-      change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (a / b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
+        .ok { stack := .vBigint (Int.tdiv a b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
+      change (if (b == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (Int.tdiv a b) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
       simp [hbeq]
     rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) hDiv]
     exact Stack.Eval.runOps_nil _
@@ -445,18 +445,20 @@ theorem runOps_min_step (a b : Int) (stk : StackState) (rest : List Value)
   rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
   exact Stack.Eval.runOps_nil _
 
-private theorem natAbs_div_self (i : Int) (hi : i ≠ 0) :
-    (i.natAbs : Int) / i = if i > 0 then 1 else -1 := by
+private theorem natAbs_tdiv_self (i : Int) (hi : i ≠ 0) :
+    Int.tdiv (i.natAbs : Int) i = if i > 0 then 1 else -1 := by
   by_cases hPos : i > 0
   · simp only [hPos, ↓reduceIte]
     have hAbs : (i.natAbs : Int) = i := by omega
-    rw [hAbs]
+    rw [hAbs, Int.tdiv_eq_ediv_of_nonneg (by omega)]
     exact Int.ediv_self hi
   · simp only [hPos, ↓reduceIte]
+    have hNeg : i < 0 := by omega
     have hAbs : (i.natAbs : Int) = -i := by omega
-    have hMul : -i = i * (-1) := by omega
-    rw [hAbs, hMul]
-    exact Int.mul_ediv_cancel_left (-1) hi
+    have hEq : i = -(-i) := by omega
+    rw [hAbs]
+    conv => lhs; rhs; rw [hEq]
+    rw [Int.tdiv_neg, Int.tdiv_eq_ediv_of_nonneg (by omega), Int.ediv_self (by omega)]
 
 theorem runOps_sign_body (i : Int) (stk : StackState) (rest : List Value)
     (hStk : stk.stack = .vBigint i :: rest) :
@@ -486,13 +488,13 @@ theorem runOps_sign_body (i : Int) (stk : StackState) (rest : List Value)
     rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) rfl]
     have hDiv : stepNonIf (.opcode "OP_DIV")
         { stack := .vBigint i :: .vBigint i.natAbs :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } =
-        .ok { stack := .vBigint ((i.natAbs : Int) / i) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
-      change (if (i == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint ((i.natAbs : Int) / i) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
+        .ok { stack := .vBigint (Int.tdiv (i.natAbs : Int) i) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } := by
+      change (if (i == 0) = true then Except.error EvalError.divByZero else Except.ok ({ stack := .vBigint (Int.tdiv (i.natAbs : Int) i) :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } : StackState)) = _
       simp [hbeq]
     rw [runOps_nonIf_step _ _ _ _ (by intro _ _ h; cases h) hDiv]
     rw [Stack.Eval.runOps_nil]
     dsimp only
-    rw [Stack.Eval.runOps_nil, natAbs_div_self i hi]
+    rw [Stack.Eval.runOps_nil, natAbs_tdiv_self i hi]
 
 /-! ## `split`, `substr`, and `reverseBytes` Step Execution Lemmas -/
 

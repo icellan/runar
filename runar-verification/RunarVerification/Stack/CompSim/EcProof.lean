@@ -938,16 +938,69 @@ theorem fieldPowNat_one (a : Int) :
 
 /-! ## 3. Field Arithmetic Operations over `TrackerSim` -/
 
-theorem runOps_fieldModOps (s : StackState) (a m : Int) (rest : List Value)
+private theorem tmod_add_tmod_eq_emod (a m : Int) (hm : 0 < m) :
+    Int.tmod (Int.tmod a m + m) m = a % m := by
+  by_cases ha : 0 ≤ a
+  · rw [Int.tmod_eq_emod_of_nonneg ha]
+    have hGe : 0 ≤ a % m := Int.emod_nonneg a (by omega)
+    rw [Int.tmod_eq_emod_of_nonneg (by omega), Int.add_emod_right, Int.emod_emod]
+  · have hNeg : 0 ≤ -a := by omega
+    have hT : a.tmod m = -((-a) % m) := by
+      have := Int.neg_tmod (-a) m
+      rw [Int.neg_neg] at this
+      rw [this, Int.tmod_eq_emod_of_nonneg hNeg]
+    rw [hT]
+    have hLt : (-a) % m < m := Int.emod_lt_of_pos (-a) hm
+    have hGe : 0 ≤ (-a) % m := Int.emod_nonneg (-a) (by omega)
+    rw [Int.tmod_eq_emod_of_nonneg (by omega), Int.add_emod_right]
+    have h1 := Int.emod_add_mul_ediv (-a) m
+    by_cases hZ : (-a) % m = 0
+    · rw [hZ] at h1 ⊢
+      have hDiv : a % m = 0 := by
+        have hEq : a = m * -((-a) / m) := by rw [Int.mul_neg]; omega
+        rw [hEq, Int.mul_emod_right]
+      simp [hDiv]
+    · have hLhs : (-((-a) % m)) % m = m - (-a) % m := by
+        rw [← Int.add_emod_right, show -((-a) % m) + m = m - (-a) % m by omega,
+            Int.emod_eq_of_lt (by omega) (by omega)]
+      have hRhs : a % m = m - (-a) % m := by
+        have hEq : a = m * (-((-a) / m) - 1) + (m - (-a) % m) := by
+          rw [Int.mul_sub, Int.mul_neg, Int.mul_one]; omega
+        calc a % m = (m * (-((-a) / m) - 1) + (m - (-a) % m)) % m := congrArg (· % m) hEq
+          _ = (m - (-a) % m) % m := Int.mul_add_emod_self_left _ _ _
+          _ = m - (-a) % m := Int.emod_eq_of_lt (by omega) (by omega)
+      rw [hLhs, hRhs]
+
+private theorem tmod2_ne_zero_iff_emod2_ne_zero (q : Int) :
+    Int.tmod q 2 ≠ 0 ↔ q % 2 ≠ 0 := by
+  cases q with
+  | ofNat n =>
+      simp only [Int.ofNat_eq_natCast, Int.tmod_eq_emod_of_nonneg (Int.natCast_nonneg n)]
+  | negSucc n =>
+      rw [Int.negSucc_eq]
+      have hT : Int.tmod (-((n : Int) + 1)) 2 = -(((n : Int) + 1) % 2) := by
+        rw [Int.neg_tmod, Int.tmod_eq_emod_of_nonneg (by omega)]
+      rw [hT]
+      omega
+
+theorem runOps_fieldModOps_raw (s : StackState) (a m : Int) (rest : List Value)
     (hm : m ≠ 0)
     (hStk : s.stack = .vBigint m :: .vBigint a :: rest) :
     runOps fieldModOps s =
-      .ok { s with stack := .vBigint (((a % m) + m) % m) :: rest } := by
+      .ok { s with stack := .vBigint (Int.tmod (Int.tmod a m + m) m) :: rest } := by
   cases s with | mk stk alt o p pre =>
   simp only at hStk; subst hStk
   have hmB : (m == 0) = false := beq_false_of_ne hm
   simp [fieldModOps, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
     applyOver, applyRot, applyDrop, applySwap, liftIntBinNum, asNum?, asInt?, hmB]
+
+theorem runOps_fieldModOps (s : StackState) (a m : Int) (rest : List Value)
+    (hm : 0 < m)
+    (hStk : s.stack = .vBigint m :: .vBigint a :: rest) :
+    runOps fieldModOps s =
+      .ok { s with stack := .vBigint (((a % m) + m) % m) :: rest } := by
+  rw [runOps_fieldModOps_raw s a m rest (by omega) hStk, tmod_add_tmod_eq_emod a m hm,
+      Int.add_emod_right, Int.emod_emod]
 
 theorem runOps_fieldModOps_zero (s : StackState) (a : Int) (rest : List Value)
     (hStk : s.stack = .vBigint 0 :: .vBigint a :: rest) :
@@ -985,11 +1038,11 @@ theorem trackerRun_fieldMod {t : Tracker} {s0 : StackState} {vals rest : List Va
     rw [List.length_eraseIdx_of_lt hLtRev, hRevLen] at hL
     have : t.nm.size ≥ 1 := by rw [← hRun.1]; omega
     omega
-  have hPNe : Ec.fieldP ≠ 0 := by decide
+  have hPPos : 0 < Ec.fieldP := by decide
   refine ⟨?_, ?_⟩
   · unfold Ec.fieldMod Ec.pushFieldP
     apply trackerRun_rawBlock hPush (by simp [hLenEr, hSzPush]; omega)
-    exact runOps_fieldModOps _ a Ec.fieldP (vals.eraseIdx d ++ rest) hPNe rfl
+    exact runOps_fieldModOps _ a Ec.fieldP (vals.eraseIdx d ++ rest) hPPos rfl
   · unfold Ec.fieldMod Ec.pushFieldP
     rw [rawBlock_nm_reverse, hNmPush]; rfl
 
@@ -1693,11 +1746,11 @@ theorem trackerRun_emitScalarReduce {t : Tracker} {s0 : StackState} {vals rest :
   unfold Ec.emitScalarReduce
   have hP := trackerRun_pushInt "_n_red" Ec.curveN hRun
   have hNmP := tracker_nm_pushInt "_n_red" Ec.curveN hNm
-  have hNNe : Ec.curveN ≠ 0 := by decide
+  have hNPos : 0 < Ec.curveN := by decide
   refine ⟨?_, ?_⟩
   · apply trackerRun_rawBlock hP (by have hL := hP.1; simp at hL ⊢; omega)
     simp only [List.cons_append]
-    rw [runOps_fieldModOps _ k Ec.curveN (vals ++ rest) hNNe rfl, curveN_eq]
+    rw [runOps_fieldModOps _ k Ec.curveN (vals ++ rest) hNPos rfl, curveN_eq]
   · rw [rawBlock_nm_reverse, hNmP]; rfl
 
 theorem trackerRun_decomposePoint {t : Tracker} {s0 : StackState} {vals rest : List Value}
@@ -2706,11 +2759,11 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
           Int.pow_zero, Int.ediv_one]
         exact ⟨trackerRun_rename "_shifted" hCk, tracker_nm_rename "_shifted" hNmCk⟩
   obtain ⟨hS, hNmS⟩ := hShift
-  -- push 2, OP_MOD → _bit = (k' / 2^bit) % 2
+  -- push 2, OP_MOD → _bit = (k' / 2^bit).tmod 2
   have hP2 := trackerRun_pushInt "_two" 2 hS
   have hNmP2 := tracker_nm_pushInt "_two" 2 hNmS
   have hMod : TrackerRun ((tS.pushInt "_two" 2).rawBlock 2 (some "_bit") [.opcode "OP_MOD"]) s0
-      [.vBigint ((k' / (2 ^ bit : Int)) % 2), .vBigint dz, .vBigint dy, .vBigint dx, .vBigint k', .vBigint ay, .vBigint ax] rest := by
+      [.vBigint ((k' / (2 ^ bit : Int)).tmod 2), .vBigint dz, .vBigint dy, .vBigint dx, .vBigint k', .vBigint ay, .vBigint ax] rest := by
     apply trackerRun_rawBlock hP2 (by have hL := hP2.1; simp at hL ⊢; omega)
     simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?]
   have hNmMod : ((tS.pushInt "_two" 2).rawBlock 2 (some "_bit") [.opcode "OP_MOD"]).nm.toList.reverse =
@@ -2738,19 +2791,21 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
   refine ⟨⟨by simp, ?_⟩, rfl⟩
   rw [Array.toList_push, Stack.Eval.runOps_append, hTopB.2]
   simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  have hBitIff := tmod2_ne_zero_iff_emod2_ne_zero (k' / (2 ^ bit : Int))
   by_cases hBit : (k' / (2 ^ bit : Int)) % 2 ≠ 0
-  · rw [if_pos hBit]
+  · have hBitT : (k' / (2 ^ bit : Int)).tmod 2 ≠ 0 := hBitIff.mpr hBit
+    rw [if_pos hBit]
     by_cases hB0 : bit = 0
     · rw [if_pos hB0, if_pos hB0]
       have hIf :
           runOps [.ifOp (Ec.buildJacobianAddOrDoubleBody #[some "ax", some "ay", some "_k", some "jx", some "jy", some "jz"]) (some [])]
-            { s0 with stack := .vBigint ((k' / (2 ^ bit : Int)) % 2) :: .vBigint dz :: .vBigint dy ::
+            { s0 with stack := .vBigint ((k' / (2 ^ bit : Int)).tmod 2) :: .vBigint dz :: .vBigint dy ::
                                .vBigint dx :: .vBigint k' :: .vBigint ay :: .vBigint ax :: rest } =
           runOps (Ec.buildJacobianAddOrDoubleBody #[some "ax", some "ay", some "_k", some "jx", some "jy", some "jz"])
             { s0 with stack := .vBigint dz :: .vBigint dy :: .vBigint dx ::
                                .vBigint k' :: .vBigint ay :: .vBigint ax :: rest } := by
         rw [runOps]
-        simp only [StackState.pop?, asBool?, decide_eq_true hBit, ↓reduceIte]
+        simp only [StackState.pop?, asBool?, decide_eq_true hBitT, ↓reduceIte]
         cases hR : runOps (Ec.buildJacobianAddOrDoubleBody #[some "ax", some "ay", some "_k", some "jx", some "jy", some "jz"]) _ <;>
           simp [runOps]
       rw [hIf]
@@ -2758,20 +2813,21 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
     · rw [if_neg hB0, if_neg hB0]
       have hIf :
           runOps [.ifOp (Ec.buildJacobianAddAffineBody #[some "ax", some "ay", some "_k", some "jx", some "jy", some "jz"]) (some [])]
-            { s0 with stack := .vBigint ((k' / (2 ^ bit : Int)) % 2) :: .vBigint dz :: .vBigint dy ::
+            { s0 with stack := .vBigint ((k' / (2 ^ bit : Int)).tmod 2) :: .vBigint dz :: .vBigint dy ::
                                .vBigint dx :: .vBigint k' :: .vBigint ay :: .vBigint ax :: rest } =
           runOps (Ec.buildJacobianAddAffineBody #[some "ax", some "ay", some "_k", some "jx", some "jy", some "jz"])
             { s0 with stack := .vBigint dz :: .vBigint dy :: .vBigint dx ::
                                .vBigint k' :: .vBigint ay :: .vBigint ax :: rest } := by
         rw [runOps]
-        simp only [StackState.pop?, asBool?, decide_eq_true hBit, ↓reduceIte]
+        simp only [StackState.pop?, asBool?, decide_eq_true hBitT, ↓reduceIte]
         cases hR : runOps (Ec.buildJacobianAddAffineBody #[some "ax", some "ay", some "_k", some "jx", some "jy", some "jz"]) _ <;>
           simp [runOps]
       rw [hIf]
       exact runOps_buildJacobianAddAffineBody _ rest dx dy dz k' ay ax rfl
-  · rw [if_neg hBit]
+  · have hBitF : ¬ ((k' / (2 ^ bit : Int)).tmod 2 ≠ 0) := fun h => hBit (hBitIff.mp h)
+    rw [if_neg hBit]
     rw [runOps]
-    simp only [StackState.pop?, asBool?, decide_eq_false hBit, Bool.false_eq_true, ↓reduceIte, runOps,
+    simp only [StackState.pop?, asBool?, decide_eq_false hBitF, Bool.false_eq_true, ↓reduceIte, runOps,
       Bind.bind, Except.bind]
 
 theorem trackerRun_ecMulIterLoop :
@@ -2808,10 +2864,10 @@ theorem runOps_emitEcModReduce_sim (s : StackState) (a m : Int) (rest : List Val
   · left
     refine ⟨.vBigint (ANF.Eval.Crypto.ecModReduce a m), ?_, ?_, trivial⟩
     · simp [ANF.Eval.callBuiltin?, hm]; rfl
-    · have hEq : ANF.Eval.Crypto.ecModReduce a m = ((a % m) + m) % m := by
+    · have hEq : ANF.Eval.Crypto.ecModReduce a m = Int.tmod (Int.tmod a m + m) m := by
         simp [ANF.Eval.Crypto.ecModReduce, Secp256k1.ecModReduce, hm]
       rw [hEq]
-      exact runOps_fieldModOps s a m rest hm hStk
+      exact runOps_fieldModOps_raw s a m rest hm hStk
   · right
     have hm0 : m = 0 := by omega
     subst hm0
@@ -3006,7 +3062,7 @@ theorem runOps_emitEcEncodeCompressed_sim (s : StackState) (pt : ByteArray) (res
                    .opcode "OP_SPLIT", .opcode "OP_NIP", .opcode "OP_BIN2NUM", .push (.bigint 2),
                    .opcode "OP_MOD" ]
             { stack := .vBytes pt :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
-          .ok { stack := .vBigint (decodeMinimalLE (ByteArray.mk #[pt.get! 63]) % 2) ::
+          .ok { stack := .vBigint (Int.tmod (decodeMinimalLE (ByteArray.mk #[pt.get! 63])) 2) ::
                          .vBytes (pt.extract 0 32) :: rest,
                 altstack := alt, outputs := o, props := p, preimage := pre } := by
         simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, applyNip,
@@ -3015,14 +3071,18 @@ theorem runOps_emitEcEncodeCompressed_sim (s : StackState) (pt : ByteArray) (res
       rw [hPre]; simp only [Bind.bind, Except.bind]
       have hIf :
           runOps [.ifOp [.push (.bytes (ByteArray.mk #[0x03]))] (some [.push (.bytes (ByteArray.mk #[0x02]))])]
-            { stack := .vBigint (decodeMinimalLE (ByteArray.mk #[pt.get! 63]) % 2) ::
+            { stack := .vBigint (Int.tmod (decodeMinimalLE (ByteArray.mk #[pt.get! 63])) 2) ::
                        .vBytes (pt.extract 0 32) :: rest,
               altstack := alt, outputs := o, props := p, preimage := pre } =
           .ok { stack := .vBytes (ByteArray.mk #[if (pt.get! 63).toNat % 2 = 0 then 0x02 else 0x03]) ::
                          .vBytes (pt.extract 0 32) :: rest,
                 altstack := alt, outputs := o, props := p, preimage := pre } := by
         rw [runOps]
-        simp only [StackState.pop?, asBool?, decodeMinimalLE_single_mod2]
+        have hPar : decide (Int.tmod (decodeMinimalLE (ByteArray.mk #[pt.get! 63])) 2 ≠ 0) =
+            decide ((pt.get! 63).toNat % 2 ≠ 0) := by
+          rw [← decodeMinimalLE_single_mod2]
+          exact decide_eq_decide.mpr (tmod2_ne_zero_iff_emod2_ne_zero _)
+        simp only [StackState.pop?, asBool?, hPar]
         by_cases hEv : (pt.get! 63).toNat % 2 = 0
         · simp [hEv, runOps, stepNonIf, StackState.push]
         · simp [hEv, runOps, stepNonIf, StackState.push]

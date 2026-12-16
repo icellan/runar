@@ -334,14 +334,14 @@ theorem step_0notequal (a : Int) (rest : List Value) (s : StackState)
 
 theorem step_div (a b : Int) (rest : List Value) (s : StackState)
     (h : s.stack = .vBigint b :: .vBigint a :: rest) (hb : b ≠ 0) :
-    stepNonIf (.opcode "OP_DIV") s = .ok { s with stack := .vBigint (a / b) :: rest } := by
+    stepNonIf (.opcode "OP_DIV") s = .ok { s with stack := .vBigint (Int.tdiv a b) :: rest } := by
   cases s; simp only at h; subst h
   have hBeq : (b == 0) = false := beq_false_of_ne hb
   simp [stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, hBeq]
 
 theorem step_mod (a b : Int) (rest : List Value) (s : StackState)
     (h : s.stack = .vBigint b :: .vBigint a :: rest) (hb : b ≠ 0) :
-    stepNonIf (.opcode "OP_MOD") s = .ok { s with stack := .vBigint (a % b) :: rest } := by
+    stepNonIf (.opcode "OP_MOD") s = .ok { s with stack := .vBigint (Int.tmod a b) :: rest } := by
   cases s; simp only at h; subst h
   have hBeq : (b == 0) = false := beq_false_of_ne hb
   simp [stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, hBeq]
@@ -1180,16 +1180,16 @@ theorem runOps_emitWotsByteBlock (n layer byteIdx : Nat)
       dsimp only
       rw [Stack.Eval.runOps_append]
       have hC1 := runOps_emitSLHOneChain n layer (byteIdx * 2) psp ta8 kp4 sig csum
-        (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0]) / 16)
+        (Int.tdiv (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0])) 16)
         endptVal endptAcc rest
         { s with
-          stack := .vBigint (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0]) / 16) ::
+          stack := .vBigint (Int.tdiv (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0])) 16) ::
             endptVal :: .vBigint csum :: .vBytes sig :: .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest,
           altstack := .vBytes (msgRem.extract 1 msgRem.size) ::
-            .vBigint (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0]) % 16) :: s.altstack }
+            .vBigint (Int.tmod (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0])) 16) :: s.altstack }
         rfl hEndpt
       cases h1 : evalOneChain? psp ta8 kp4 n layer (byteIdx * 2) sig csum endptAcc
-          (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0]) / 16) with
+          (Int.tdiv (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0])) 16) with
       | none =>
           simp only [h1, RunOptMatch] at hC1 ⊢
           obtain ⟨e, he⟩ := hC1; rw [he]; exact ⟨e, rfl⟩
@@ -1203,16 +1203,16 @@ theorem runOps_emitWotsByteBlock (n layer byteIdx : Nat)
           rw [runOps_cons_step (fun _ _ h => by cases h) (step_toAlt _ _ _ rfl)]
           rw [Stack.Eval.runOps_append]
           have hC2 := runOps_emitSLHOneChain n layer (byteIdx * 2 + 1) psp ta8 kp4 sig1 csum1
-            (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0]) % 16)
+            (Int.tmod (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0])) 16)
             (.vBytes acc1) acc1 rest
             { s with
-              stack := .vBigint (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0]) % 16) ::
+              stack := .vBigint (Int.tmod (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0])) 16) ::
                 .vBytes acc1 :: .vBigint csum1 :: .vBytes sig1 ::
                 .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest,
               altstack := .vBytes (msgRem.extract 1 msgRem.size) :: s.altstack }
             rfl rfl
           cases h2 : evalOneChain? psp ta8 kp4 n layer (byteIdx * 2 + 1) sig1 csum1 acc1
-              (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0]) % 16) with
+              (Int.tmod (decodeMinimalLE (msgRem.extract 0 1 ++ ByteArray.mk #[0])) 16) with
           | none =>
               simp only [h2, RunOptMatch] at hC2 ⊢
               obtain ⟨e, he⟩ := hC2; rw [he]; exact ⟨e, rfl⟩
@@ -1254,15 +1254,15 @@ theorem runOps_emitWotsByteBlock (n layer byteIdx : Nat)
     dsimp only
     rw [Stack.Eval.runOps_append]
     have hC1 := runOps_emitSLHOneChain n layer (byteIdx * 2) psp ta8 kp4 sig csum
-      (decodeMinimalLE (msgRem ++ ByteArray.mk #[0]) / 16)
+      (Int.tdiv (decodeMinimalLE (msgRem ++ ByteArray.mk #[0])) 16)
       endptVal endptAcc rest
       { s with
-        stack := .vBigint (decodeMinimalLE (msgRem ++ ByteArray.mk #[0]) / 16) ::
+        stack := .vBigint (Int.tdiv (decodeMinimalLE (msgRem ++ ByteArray.mk #[0])) 16) ::
           endptVal :: .vBigint csum :: .vBytes sig :: .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest,
-        altstack := .vBigint (decodeMinimalLE (msgRem ++ ByteArray.mk #[0]) % 16) :: s.altstack }
+        altstack := .vBigint (Int.tmod (decodeMinimalLE (msgRem ++ ByteArray.mk #[0])) 16) :: s.altstack }
       rfl hEndpt
     cases h1 : evalOneChain? psp ta8 kp4 n layer (byteIdx * 2) sig csum endptAcc
-        (decodeMinimalLE (msgRem ++ ByteArray.mk #[0]) / 16) with
+        (Int.tdiv (decodeMinimalLE (msgRem ++ ByteArray.mk #[0])) 16) with
     | none =>
         simp only [h1, RunOptMatch] at hC1 ⊢
         obtain ⟨e, he⟩ := hC1; rw [he]; exact ⟨e, rfl⟩
@@ -1272,15 +1272,15 @@ theorem runOps_emitWotsByteBlock (n layer byteIdx : Nat)
         rw [hC1]; dsimp only
         rw [runOps_cons_step (fun _ _ h => by cases h) (step_fromAlt _ _ _ rfl)]
         have hC2 := runOps_emitSLHOneChain n layer (byteIdx * 2 + 1) psp ta8 kp4 sig1 csum1
-          (decodeMinimalLE (msgRem ++ ByteArray.mk #[0]) % 16)
+          (Int.tmod (decodeMinimalLE (msgRem ++ ByteArray.mk #[0])) 16)
           (.vBytes acc1) acc1 rest
           { s with
-            stack := .vBigint (decodeMinimalLE (msgRem ++ ByteArray.mk #[0]) % 16) ::
+            stack := .vBigint (Int.tmod (decodeMinimalLE (msgRem ++ ByteArray.mk #[0])) 16) ::
               .vBytes acc1 :: .vBigint csum1 :: .vBytes sig1 ::
               .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest }
           rfl rfl
         cases h2 : evalOneChain? psp ta8 kp4 n layer (byteIdx * 2 + 1) sig1 csum1 acc1
-            (decodeMinimalLE (msgRem ++ ByteArray.mk #[0]) % 16) with
+            (Int.tmod (decodeMinimalLE (msgRem ++ ByteArray.mk #[0])) 16) with
         | none =>
             simp only [h2, RunOptMatch, List.append_nil] at hC2 ⊢
             obtain ⟨e, he⟩ := hC2; rw [he]; exact ⟨e, rfl⟩
@@ -1490,9 +1490,9 @@ theorem runOps_emitSLHWotsAll (p : Stack.SlhDsa.Params) (pA : SlhDsaParams) (lay
       -- csChains
       rw [Stack.Eval.runOps_append]
       unfold emitWotsChecksumChains
-      let d0 : Int := (totalCsum / 256) % 16
-      let d1 : Int := (totalCsum / 16) % 16
-      let d2 : Int := totalCsum % 16
+      let d0 : Int := Int.tmod (Int.tdiv totalCsum 256) 16
+      let d1 : Int := Int.tmod (Int.tdiv totalCsum 16) 16
+      let d2 : Int := Int.tmod totalCsum 16
       have hCs := runOps_emitWotsChecksumChains_go p.n layer p.len1 p.len2 psp ta8 kp4 rest s.altstack
         3 0 (by omega) sigRest endptAcc [d0, d1, d2]
         { s with
@@ -1533,7 +1533,7 @@ theorem runOps_merkleAuthHashOps (n layer j : Nat)
               .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest)
     (hAlt : s.altstack = .vBigint leafIdx :: altRest) :
     RunOptMatch (runOps (merkleAuthHashOps n layer j) s)
-      ((num2binBE? (leafIdx / (1 <<< (j + 1))) 4).bind (fun h4 =>
+      ((num2binBE? (Int.tdiv leafIdx (1 <<< (j + 1))) 4).bind (fun h4 =>
         tHash? psp (buildAdrsBytes layer ta8 adrsTree (natToBE 0 4) (j + 1) h4) children n))
       (fun node' => { s with stack := .vBytes node' :: .vBytes authRest ::
                         .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest }) := by
@@ -1546,16 +1546,16 @@ theorem runOps_merkleAuthHashOps (n layer j : Nat)
   rw [runOps_cons_step (fun _ _ h => by cases h) (step_div _ _ _ _ rfl (pow2_int_ne_zero (j + 1)))]
   dsimp only
   have hRestS : ({ s with
-      stack := .vBigint (leafIdx / ((1 <<< (j + 1) : Nat) : Int)) :: s.stack,
+      stack := .vBigint (Int.tdiv leafIdx ((1 <<< (j + 1) : Nat) : Int)) :: s.stack,
       altstack := .vBigint leafIdx :: altRest } : StackState) =
-      { s with stack := .vBigint (leafIdx / ((1 <<< (j + 1) : Nat) : Int)) :: s.stack } := by
+      { s with stack := .vBigint (Int.tdiv leafIdx ((1 <<< (j + 1) : Nat) : Int)) :: s.stack } := by
     cases s; simp only at hAlt; subst hAlt; rfl
   rw [hRestS]
   rw [show ∀ (xs : List StackOp),
       StackOp.push (.bigint 4) :: StackOp.opcode "OP_NUM2BIN" :: (emitReverseN 4 ++ xs) =
       ([StackOp.push (.bigint 4), StackOp.opcode "OP_NUM2BIN"] ++ emitReverseN 4) ++ xs from fun _ => rfl]
-  have hBE4 := runOps_toBE 4 (by omega) (leafIdx / ((1 <<< (j + 1) : Nat) : Int)) s.stack
-    { s with stack := .vBigint (leafIdx / ((1 <<< (j + 1) : Nat) : Int)) :: s.stack } rfl
+  have hBE4 := runOps_toBE 4 (by omega) (Int.tdiv leafIdx ((1 <<< (j + 1) : Nat) : Int)) s.stack
+    { s with stack := .vBigint (Int.tdiv leafIdx ((1 <<< (j + 1) : Nat) : Int)) :: s.stack } rfl
   refine runOps_append_optMatch hBE4 (fun h4 _ => ?_)
   dsimp only
   rw [Stack.Eval.runOps_append]
@@ -1596,7 +1596,7 @@ theorem runOps_merkleStep (n layer j : Nat)
         hAlt)]
     rw [runOps_cons_step (fun _ _ h => by cases h) (step_op_dup _ _ _ rfl)]
     rw [runOps_cons_step (fun _ _ h => by cases h) (step_toAlt _ _ _ rfl)]
-    let bit := (if j > 0 then leafIdx / ((1 <<< j : Nat) : Int) else leafIdx) % 2
+    let bit := Int.tmod (if j > 0 then Int.tdiv leafIdx ((1 <<< j : Nat) : Int) else leafIdx) 2
     have hBitOps :
         runOps ((if j > 0 then [.push (.bigint ((1 <<< j : Nat) : Int)), .opcode "OP_DIV"] else []) ++
                 [.push (.bigint 2), .opcode "OP_MOD"])
@@ -1636,7 +1636,7 @@ theorem runOps_merkleStep (n layer j : Nat)
       cases s; simp only at hAlt; subst hAlt; rfl
     rw [hRestAlt]
     by_cases hBit : bit = 0
-    · have hBit' : (if j > 0 then leafIdx / ((1 <<< j : Nat) : Int) else leafIdx) % 2 = 0 := hBit
+    · have hBit' : Int.tmod (if j > 0 then Int.tdiv leafIdx ((1 <<< j : Nat) : Int) else leafIdx) 2 = 0 := hBit
       simp only [hBit, hBit', ne_eq, not_true_eq_false, ↓reduceIte, List.append_nil]
       rw [runOps_cons_step (fun _ _ h => by cases h) (step_swap _ _ _ _ rfl)]
       rw [runOps_cons_step (fun _ _ h => by cases h) (step_cat _ _ _ _ rfl)]
@@ -1645,7 +1645,7 @@ theorem runOps_merkleStep (n layer j : Nat)
         { s with stack := .vBytes (node ++ authPath.extract 0 n) :: .vBytes (authPath.extract n authPath.size) ::
             .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest }
         rfl hAlt
-      cases hBE : num2binBE? (leafIdx / (1 <<< (j + 1))) 4 with
+      cases hBE : num2binBE? (Int.tdiv leafIdx (1 <<< (j + 1))) 4 with
       | none =>
           simp only [hBE, Option.bind_none, RunOptMatch] at hHash ⊢
           exact hHash
@@ -1657,7 +1657,7 @@ theorem runOps_merkleStep (n layer j : Nat)
               simp only [hT, RunOptMatch] at hHash ⊢; exact hHash
           | some node' =>
               simp only [hT, RunOptMatch] at hHash ⊢; exact hHash
-    · have hBit' : (if j > 0 then leafIdx / ((1 <<< j : Nat) : Int) else leafIdx) % 2 ≠ 0 := hBit
+    · have hBit' : Int.tmod (if j > 0 then Int.tdiv leafIdx ((1 <<< j : Nat) : Int) else leafIdx) 2 ≠ 0 := hBit
       simp only [hBit, hBit', ne_eq, not_false_eq_true, ↓reduceIte, List.append_nil]
       rw [runOps_cons_step (fun _ _ h => by cases h) (step_cat _ _ _ _ rfl)]
       have hHash := runOps_merkleAuthHashOps n layer j psp ta8 kp4 (authPath.extract n authPath.size)
@@ -1665,7 +1665,7 @@ theorem runOps_merkleStep (n layer j : Nat)
         { s with stack := .vBytes (authPath.extract 0 n ++ node) :: .vBytes (authPath.extract n authPath.size) ::
             .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest }
         rfl hAlt
-      cases hBE : num2binBE? (leafIdx / (1 <<< (j + 1))) 4 with
+      cases hBE : num2binBE? (Int.tdiv leafIdx (1 <<< (j + 1))) 4 with
       | none =>
           simp only [hBE, Option.bind_none, RunOptMatch] at hHash ⊢
           exact hHash
@@ -1850,7 +1850,7 @@ theorem runOps_forsExtractIdx (a i : Nat) (md : ByteArray) (rest : List Value) (
         have hShift :
             runOps (if rightShift > 0 then [.push (.bigint ((1 <<< rightShift.toNat : Nat) : Int)), .opcode "OP_DIV"] else [])
               { s with stack := .vBigint raw :: rest } =
-            .ok { s with stack := .vBigint (if rightShift > 0 then raw / ((1 <<< rightShift.toNat : Nat) : Int) else raw) :: rest } := by
+            .ok { s with stack := .vBigint (if rightShift > 0 then Int.tdiv raw ((1 <<< rightShift.toNat : Nat) : Int) else raw) :: rest } := by
           by_cases hRs : rightShift > 0
           · simp only [hRs, ↓reduceIte]
             rw [runOps_cons_step (fun _ _ h => by cases h) (step_push_bigint ((1 <<< rightShift.toNat : Nat) : Int) _)]
@@ -1924,7 +1924,7 @@ theorem runOps_forsAuthHashOps (n a i j : Nat)
     (hAlt : s.altstack = .vBigint idx :: altRest) :
     RunOptMatch (runOps (forsAuthHashOps n a i j) s)
       (let base := i * (1 <<< (a - j - 1))
-       let hv := idx / (1 <<< (j + 1))
+       let hv := Int.tdiv idx (1 <<< (j + 1))
        let hv2 := if base > 0 then hv + Int.ofNat base else hv
        (num2binBE? hv2 4).bind (fun h4 =>
          tHash? psp (buildAdrsBytes 0 ta8 adrsForsTree kp4 (j + 1) h4) children n))
@@ -1939,13 +1939,13 @@ theorem runOps_forsAuthHashOps (n a i j : Nat)
   rw [runOps_cons_step (fun _ _ h => by cases h) (step_div _ _ _ _ rfl (pow2_int_ne_zero (j + 1)))]
   dsimp only
   have hRestAlt : ({ s with
-      stack := .vBigint (idx / ((1 <<< (j + 1) : Nat) : Int)) :: s.stack,
+      stack := .vBigint (Int.tdiv idx ((1 <<< (j + 1) : Nat) : Int)) :: s.stack,
       altstack := .vBigint idx :: altRest } : StackState) =
-      { s with stack := .vBigint (idx / ((1 <<< (j + 1) : Nat) : Int)) :: s.stack } := by
+      { s with stack := .vBigint (Int.tdiv idx ((1 <<< (j + 1) : Nat) : Int)) :: s.stack } := by
     cases s; simp only at hAlt; subst hAlt; rfl
   rw [hRestAlt]
   let base := i * (1 <<< (a - j - 1))
-  let hv := idx / ((1 <<< (j + 1) : Nat) : Int)
+  let hv := Int.tdiv idx ((1 <<< (j + 1) : Nat) : Int)
   have hAdd :
       runOps (if base > 0 then [.push (.bigint (Int.ofNat base)), .opcode "OP_ADD"] else [])
         { s with stack := .vBigint hv :: s.stack } =
@@ -2002,7 +2002,7 @@ theorem runOps_forsAuthStep (n a i j : Nat)
         hAlt)]
     rw [runOps_cons_step (fun _ _ h => by cases h) (step_op_dup _ _ _ rfl)]
     rw [runOps_cons_step (fun _ _ h => by cases h) (step_toAlt _ _ _ rfl)]
-    let bit := (if j > 0 then idx / ((1 <<< j : Nat) : Int) else idx) % 2
+    let bit := Int.tmod (if j > 0 then Int.tdiv idx ((1 <<< j : Nat) : Int) else idx) 2
     have hBitOps :
         runOps ((if j > 0 then [.push (.bigint ((1 <<< j : Nat) : Int)), .opcode "OP_DIV"] else []) ++
                 [.push (.bigint 2), .opcode "OP_MOD"])
@@ -2042,7 +2042,7 @@ theorem runOps_forsAuthStep (n a i j : Nat)
       cases s; simp only at hAlt; subst hAlt; rfl
     rw [hRestAlt]
     by_cases hBit : bit = 0
-    · have hBit' : (if j > 0 then idx / ((1 <<< j : Nat) : Int) else idx) % 2 = 0 := hBit
+    · have hBit' : Int.tmod (if j > 0 then Int.tdiv idx ((1 <<< j : Nat) : Int) else idx) 2 = 0 := hBit
       simp only [hBit, hBit', ne_eq, not_true_eq_false, ↓reduceIte, List.append_nil]
       rw [runOps_cons_step (fun _ _ h => by cases h) (step_swap _ _ _ _ rfl)]
       rw [runOps_cons_step (fun _ _ h => by cases h) (step_cat _ _ _ _ rfl)]
@@ -2052,7 +2052,7 @@ theorem runOps_forsAuthStep (n a i j : Nat)
             .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest }
         rfl hAlt
       dsimp only at hHash ⊢
-      cases hBE : num2binBE? (if i * (1 <<< (a - j - 1)) > 0 then idx / (1 <<< (j + 1)) + Int.ofNat (i * (1 <<< (a - j - 1))) else idx / (1 <<< (j + 1))) 4 with
+      cases hBE : num2binBE? (if i * (1 <<< (a - j - 1)) > 0 then Int.tdiv idx (1 <<< (j + 1)) + Int.ofNat (i * (1 <<< (a - j - 1))) else Int.tdiv idx (1 <<< (j + 1))) 4 with
       | none =>
           simp only [hBE, Option.bind_none, RunOptMatch] at hHash ⊢; exact hHash
       | some h4 =>
@@ -2061,7 +2061,7 @@ theorem runOps_forsAuthStep (n a i j : Nat)
               (node ++ sigRem.extract 0 n) n with
           | none => simp only [hT, RunOptMatch] at hHash ⊢; exact hHash
           | some node' => simp only [hT, RunOptMatch] at hHash ⊢; exact hHash
-    · have hBit' : (if j > 0 then idx / ((1 <<< j : Nat) : Int) else idx) % 2 ≠ 0 := hBit
+    · have hBit' : Int.tmod (if j > 0 then Int.tdiv idx ((1 <<< j : Nat) : Int) else idx) 2 ≠ 0 := hBit
       simp only [hBit, hBit', ne_eq, not_false_eq_true, ↓reduceIte, List.append_nil]
       rw [runOps_cons_step (fun _ _ h => by cases h) (step_cat _ _ _ _ rfl)]
       have hHash := runOps_forsAuthHashOps n a i j psp ta8 kp4 (sigRem.extract n sigRem.size)
@@ -2070,7 +2070,7 @@ theorem runOps_forsAuthStep (n a i j : Nat)
             .vBytes kp4 :: .vBytes ta8 :: .vBytes psp :: rest }
         rfl hAlt
       dsimp only at hHash ⊢
-      cases hBE : num2binBE? (if i * (1 <<< (a - j - 1)) > 0 then idx / (1 <<< (j + 1)) + Int.ofNat (i * (1 <<< (a - j - 1))) else idx / (1 <<< (j + 1))) 4 with
+      cases hBE : num2binBE? (if i * (1 <<< (a - j - 1)) > 0 then Int.tdiv idx (1 <<< (j + 1)) + Int.ofNat (i * (1 <<< (a - j - 1))) else Int.tdiv idx (1 <<< (j + 1))) 4 with
       | none =>
           simp only [hBE, Option.bind_none, RunOptMatch] at hHash ⊢; exact hHash
       | some h4 =>

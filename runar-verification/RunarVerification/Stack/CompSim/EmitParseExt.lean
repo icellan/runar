@@ -406,7 +406,7 @@ private theorem head_byte_properties_opcode_ext (name : String)
     | some b =>
         simp only [hBy, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_false_iff,
           Bool.and_eq_false_iff, bne_iff_ne, beq_iff_eq, decide_eq_false_iff_not] at hEm
-        obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPush, h63⟩, h67⟩, h68⟩, h79⟩, h7a⟩, h76⟩, h7c⟩, h77⟩, h78⟩, h7b⟩, h7d⟩, h75⟩, hRev⟩ := hEm
+        obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPush, h63⟩, h64⟩, h67⟩, h68⟩, h79⟩, h7a⟩, h76⟩, h7c⟩, h77⟩, h78⟩, h7b⟩, h7d⟩, h75⟩, hRev⟩ := hEm
         obtain ⟨⟨⟨hNe0, hNe4f⟩, hNot5160⟩, hNot14e⟩ := hPush
         have hNe0' : b.toNat ≠ 0 := by simpa using hNe0
         have hNe4f' : b.toNat ≠ 0x4f := by simpa using hNe4f
@@ -441,10 +441,10 @@ private theorem head_byte_properties_opcode_ext (name : String)
             · exact absurd rfl h7b
             · exact absurd rfl h7d
             · exact absurd rfl h75
-            · simp [hRev, h63, h67, h68, h79, h7a]
+            · simp [hRev, h63, h64, h67, h68, h79, h7a]
           rw [hCanonSelf]
           unfold parseStackOpFuel
-          simp only [hNoPush, h63, ↓reduceIte, hParse1]
+          simp only [hNoPush, h63, h64, ↓reduceIte, hParse1]
   · refine ⟨0x76, by decide, by have h : opcodeByName? "OP_DUP" = some 0x76 := (by decide); simp [Emit.emitStackOp, h, ByteArray.toList_mk_singleton], by decide, by decide, by decide, by decide, fun fuel rest _ => by simp [canonOpExt, parseStackOpFuel, parsePushVal?, parseStackOp1?]⟩
   · refine ⟨0x7c, by decide, by have h : opcodeByName? "OP_SWAP" = some 0x7c := (by decide); simp [Emit.emitStackOp, h, ByteArray.toList_mk_singleton], by decide, by decide, by decide, by decide, fun fuel rest _ => by simp [canonOpExt, parseStackOpFuel, parsePushVal?, parseStackOp1?]⟩
   · refine ⟨0x77, by decide, by have h : opcodeByName? "OP_NIP" = some 0x77 := (by decide); simp [Emit.emitStackOp, h, ByteArray.toList_mk_singleton], by decide, by decide, by decide, by decide, fun fuel rest _ => by simp [canonOpExt, parseStackOpFuel, parsePushVal?, parseStackOp1?]⟩
@@ -1085,7 +1085,34 @@ private theorem parseFuel_mono_both :
                             · have hne1 : c ≠ 103 := hc67
                               have hne2 : c ≠ 104 := hc68
                               simp [hne1, hne2] at hOk
-                · simp only [hIf, ↓reduceIte] at hOk ⊢; exact hOk
+                · simp only [hIf, ↓reduceIte] at hOk ⊢
+                  by_cases hNotIf : b = 0x64
+                  · simp only [hNotIf, ↓reduceIte] at hOk ⊢
+                    cases hThn : parseOpsFuel f1' rest true with
+                    | error e => simp [hThn] at hOk
+                    | ok pThn =>
+                        rw [ihOps rest true pThn hThn]
+                        rcases pThn with ⟨thn, afterThn⟩
+                        simp only [hThn] at hOk
+                        dsimp only at hOk ⊢
+                        cases afterThn with
+                        | nil => simp at hOk
+                        | cons c cs =>
+                            by_cases hc67 : c = 0x67
+                            · subst hc67
+                              simp only at hOk ⊢
+                              cases hEls : parseOpsFuel f1' cs true with
+                              | error e => simp [hEls] at hOk
+                              | ok pEls =>
+                                  rw [ihOps cs true pEls hEls]
+                                  simp only [hEls] at hOk
+                                  exact hOk
+                            · by_cases hc68 : c = 0x68
+                              · subst hc68; exact hOk
+                              · have hne1 : c ≠ 103 := hc67
+                                have hne2 : c ≠ 104 := hc68
+                                simp [hne1, hne2] at hOk
+                  · simp only [hNotIf, ↓reduceIte] at hOk ⊢; exact hOk
       · intro bs stop res hOk
         cases bs with
         | nil => exact hOk
@@ -1325,6 +1352,76 @@ private theorem canonListRel_cons_elim {t : CanonTag} {ts : List CanonTag}
 
 /-! ## Coercion Agreement Lemmas for `CanonValRel` -/
 
+private theorem uint8_bne_eq_decide_toNat (x y : UInt8) :
+    (x != y) = decide (x.toNat ≠ y.toNat) := by
+  cases h : (x == y) with
+  | true =>
+      have hEq : x = y := beq_iff_eq.mp h
+      subst hEq
+      simp [bne, h]
+  | false =>
+      have hNe : x ≠ y := fun hEq => by subst hEq; simp at h
+      have hNat : x.toNat ≠ y.toNat := fun hNat => hNe (UInt8.toNat_inj.mp hNat)
+      simp [bne, h, hNat]
+
+private theorem castToBoolList_singleton_eq_and7f (last : UInt8) :
+    (last != 0 && last != 0x80) = decide ((last &&& 0x7f).toNat ≠ 0) := by
+  have hMod : (last &&& 0x7f).toNat = last.toNat % 128 := by
+    rw [UInt8.toNat_and]
+    change last.toNat &&& (2 ^ 7 - 1) = last.toNat % 2 ^ 7
+    exact Nat.and_two_pow_sub_one_eq_mod last.toNat 7
+  have hLt : last.toNat < 256 := last.toNat_lt
+  rw [hMod, uint8_bne_eq_decide_toNat last 0, uint8_bne_eq_decide_toNat last 0x80]
+  change (decide (last.toNat ≠ 0) && decide (last.toNat ≠ 128)) = decide (last.toNat % 128 ≠ 0)
+  by_cases h0 : last.toNat = 0
+  · simp [h0]
+  · by_cases h128 : last.toNat = 128
+    · simp [h128]
+    · have hRem : last.toNat % 128 ≠ 0 := by omega
+      simp [h0, h128, hRem]
+
+private theorem castToBoolList_append_singleton :
+    ∀ (body : List UInt8) (last : UInt8),
+      castToBoolList (body ++ [last]) = decide (decodeMagnitudeLE (body ++ [last &&& 0x7f]) ≠ 0)
+  | [], last => by
+      simp only [List.nil_append, castToBoolList, decodeMagnitudeLE, Nat.mul_zero, Nat.add_zero]
+      exact castToBoolList_singleton_eq_and7f last
+  | b :: rest, last => by
+      have hB : (b != 0) = decide (b.toNat ≠ 0) := by
+        simpa using uint8_bne_eq_decide_toNat b 0
+      cases rest with
+      | nil =>
+          simp only [List.cons_append, List.nil_append, castToBoolList, decodeMagnitudeLE, Nat.mul_zero, Nat.add_zero]
+          rw [castToBoolList_singleton_eq_and7f last, hB]
+          by_cases hb : b.toNat = 0 <;> by_cases hl : (last &&& 0x7f).toNat = 0 <;> simp [hb, hl] <;> omega
+      | cons r rs =>
+          simp only [List.cons_append, castToBoolList]
+          have ih := castToBoolList_append_singleton (r :: rs) last
+          simp only [List.cons_append] at ih
+          rw [ih, hB]
+          change ((decide (b.toNat ≠ 0)) || decide (decodeMagnitudeLE (r :: (rs ++ [last &&& 0x7f])) ≠ 0)) =
+            decide (b.toNat + 256 * decodeMagnitudeLE (r :: (rs ++ [last &&& 0x7f])) ≠ 0)
+          by_cases hb : b.toNat = 0 <;> by_cases hm : decodeMagnitudeLE (r :: (rs ++ [last &&& 0x7f])) = 0 <;>
+            simp [hb, hm] <;> omega
+
+private theorem castToBoolBytes_eq_decide_decodeMinimalLE (bs : ByteArray) :
+    castToBoolBytes bs = decide (decodeMinimalLE bs ≠ 0) := by
+  unfold castToBoolBytes decodeMinimalLE
+  cases hRev : bs.toList.reverse with
+  | nil =>
+      have hNil : bs.toList = [] := List.reverse_eq_nil_iff.mp hRev
+      simp [hNil, castToBoolList]
+  | cons last rest =>
+      have hOrig : bs.toList = rest.reverse ++ [last] := by
+        have h := congrArg List.reverse hRev
+        simp only [List.reverse_reverse, List.reverse_cons] at h
+        exact h
+      rw [hOrig, castToBoolList_append_singleton]
+      dsimp only
+      by_cases hSign : (last &&& 0x80) ≠ 0
+      · simp [hSign, Int.neg_eq_zero]
+      · simp [hSign]
+
 theorem asBool?_eq_of_canonValRel {t : CanonTag} {vP vO : ANF.Eval.Value}
     (h : CanonValRel t vP vO) : asBool? vP = asBool? vO := by
   cases t with
@@ -1334,23 +1431,17 @@ theorem asBool?_eq_of_canonValRel {t : CanonTag} {vP vO : ANF.Eval.Value}
       · rfl
       · cases b <;> rfl
   | intAsBytes =>
-      rcases h with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
+      rcases h with rfl | ⟨i, bs, rfl, rfl, hDec, _, _, _⟩
       · rfl
-      · simp only [asBool?]
-        by_cases hi : i = 0
-        · simp [hi, hZero hi]
-        · simp [hi, hPos hi]
+      · simp only [asBool?, castToBoolBytes_eq_decide_decodeMinimalLE, hDec]
   | bytes0AsInt =>
       rcases h with rfl | ⟨rfl, rfl⟩
       · rfl
-      · simp [asBool?, ByteArray.size_empty]
+      · simp [asBool?, castToBoolBytes, ByteArray.toList_empty, castToBoolList]
   | bytes1AsInt =>
-      rcases h with rfl | ⟨i, bs, rfl, rfl, _, hPos, hZero, _⟩
+      rcases h with rfl | ⟨i, bs, rfl, rfl, hDec, _, _, _⟩
       · rfl
-      · simp only [asBool?]
-        by_cases hi : i = 0
-        · simp [hi, hZero hi]
-        · simp [hi, hPos hi]
+      · simp only [asBool?, castToBoolBytes_eq_decide_decodeMinimalLE, hDec]
 
 private theorem asNum?_eq_of_canonValRel {t : CanonTag} {vP vO : ANF.Eval.Value}
     (h : CanonValRel t vP vO) : asNum? vP = asNum? vO := by
@@ -2122,7 +2213,7 @@ private theorem runOpcode_div_two (s : StackState) (a b : ANF.Eval.Value) (r : L
     runOpcode "OP_DIV" s =
       match asNum? a, asNum? b with
       | some ai, some bi =>
-          if bi == 0 then .error .divByZero else .ok ({ s with stack := r }.push (.vBigint (ai / bi)))
+          if bi == 0 then .error .divByZero else .ok ({ s with stack := r }.push (.vBigint (Int.tdiv ai bi)))
       | _, _ => .error (.typeError "OP_DIV expects ints") := by
   cases s; simp only at h; subst h; rfl
 
@@ -2143,7 +2234,7 @@ private theorem runOpcode_mod_two (s : StackState) (a b : ANF.Eval.Value) (r : L
     runOpcode "OP_MOD" s =
       match asNum? a, asNum? b with
       | some ai, some bi =>
-          if bi == 0 then .error .divByZero else .ok ({ s with stack := r }.push (.vBigint (ai % bi)))
+          if bi == 0 then .error .divByZero else .ok ({ s with stack := r }.push (.vBigint (Int.tmod ai bi)))
       | _, _ => .error (.typeError "OP_MOD expects ints") := by
   cases s; simp only at h; subst h; rfl
 
@@ -2205,7 +2296,9 @@ private theorem runOpcode_lshift_two (s : StackState) (a b : ANF.Eval.Value) (r 
     (h : s.stack = b :: a :: r) :
     runOpcode "OP_LSHIFT" s =
       match asBytesNum? a, asNum? b with
-      | some ab, some bi => .ok ({ s with stack := r }.push (.vBytes (lshiftBytes ab bi.toNat)))
+      | some ab, some bi =>
+          if bi < 0 then .error (.typeError "OP_LSHIFT negative shift")
+          else .ok ({ s with stack := r }.push (.vBytes (lshiftBytes ab bi.toNat)))
       | _, _ => .error (.typeError "OP_LSHIFT expects bytes/int and int") := by
   cases s; simp only at h; subst h; rfl
 
@@ -2213,7 +2306,9 @@ private theorem runOpcode_rshift_two (s : StackState) (a b : ANF.Eval.Value) (r 
     (h : s.stack = b :: a :: r) :
     runOpcode "OP_RSHIFT" s =
       match asBytesNum? a, asNum? b with
-      | some ab, some bi => .ok ({ s with stack := r }.push (.vBytes (rshiftBytes ab bi.toNat)))
+      | some ab, some bi =>
+          if bi < 0 then .error (.typeError "OP_RSHIFT negative shift")
+          else .ok ({ s with stack := r }.push (.vBytes (rshiftBytes ab bi.toNat)))
       | _, _ => .error (.typeError "OP_RSHIFT expects bytes/int and int") := by
   cases s; simp only at h; subst h; rfl
 
@@ -2850,7 +2945,10 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                       | none => trivial
                                       | some _ => cases asNum? voB with
                                         | none => trivial
-                                        | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                                        | some bi =>
+                                            by_cases hNeg : bi < 0
+                                            · simp only [hNeg, ↓reduceIte]; trivial
+                                            · simp only [hNeg, ↓reduceIte]; exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
                               · -- OP_RSHIFT
                                 rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
                                 · cases hStep
@@ -2871,7 +2969,10 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                       | none => trivial
                                       | some _ => cases asNum? voB with
                                         | none => trivial
-                                        | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                                        | some bi =>
+                                            by_cases hNeg : bi < 0
+                                            · simp only [hNeg, ↓reduceIte]; trivial
+                                            · simp only [hNeg, ↓reduceIte]; exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
                               · cases hStep
 
 private theorem encodeMinimalLE_small_pos (n : Nat) (h : 1 ≤ n ∧ n ≤ 16) :

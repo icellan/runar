@@ -4561,9 +4561,11 @@ private theorem stepScalarDepth_preserves (op : StackOp) (d d' : Nat) (s s' : St
                   cases h2 : asNum? v0 with
                   | none => simp [h1, h2] at hRun
                   | some bi =>
-                      simp only [h1, h2] at hRun; injection hRun with hEq; subst hEq
-                      exact ⟨by simp [StackState.push, hs] at hLen ⊢; omega,
-                             allScalar_cons (t := .tBytes) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
+                      by_cases hNeg : bi < 0
+                      · simp only [h1, h2, hNeg, ↓reduceIte] at hRun; cases hRun
+                      · simp only [h1, h2, hNeg, ↓reduceIte] at hRun; injection hRun with hEq; subst hEq
+                        exact ⟨by simp [StackState.push, hs] at hLen ⊢; omega,
+                               allScalar_cons (t := .tBytes) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
         cases hs : s.stack with
@@ -4578,9 +4580,11 @@ private theorem stepScalarDepth_preserves (op : StackOp) (d d' : Nat) (s s' : St
                   cases h2 : asNum? v0 with
                   | none => simp [h1, h2] at hRun
                   | some bi =>
-                      simp only [h1, h2] at hRun; injection hRun with hEq; subst hEq
-                      exact ⟨by simp [StackState.push, hs] at hLen ⊢; omega,
-                             allScalar_cons (t := .tBytes) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
+                      by_cases hNeg : bi < 0
+                      · simp only [h1, h2, hNeg, ↓reduceIte] at hRun; cases hRun
+                      · simp only [h1, h2, hNeg, ↓reduceIte] at hRun; injection hRun with hEq; subst hEq
+                        exact ⟨by simp [StackState.push, hs] at hLen ⊢; omega,
+                               allScalar_cons (t := .tBytes) trivial (fun x hx => hSc x (by simp [hs, hx]))⟩
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
         exact scalar_liftIntBinNum (t := .tBool) hGe hLen hSc hRun (fun _ _ => trivial)

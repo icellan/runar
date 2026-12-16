@@ -393,8 +393,10 @@ private theorem parsesChunk_op1 (b : UInt8) (op : StackOp)
   cases k with
   | zero => omega
   | succ k' =>
+      have hNotNotIf : b ≠ 0x64 := by
+        intro h; subst h; simp [Parse.parseStackOp1?, opcodeName?] at h1
       simp only [List.cons_append, List.nil_append, Parse.parseStackOpFuel, hNotPush tail,
-        hNotIf, ↓reduceIte, h1]
+        hNotIf, hNotNotIf, ↓reduceIte, h1]
 
 /-- Small-int push byte (`OP_0` or `OP_1..OP_16`) not followed by `0x79`/`0x7a`. -/
 private theorem parsesChunk_pushSmall (b : UInt8) (v : Int)
@@ -1583,13 +1585,13 @@ private theorem oe_push_div (bs : ByteArray) (n : Int)
           change (match (match asNum? x, asNum? (.vBytes bs) with
                          | some ai, some bi =>
                              if bi == 0 then Except.error EvalError.divByZero
-                             else Except.ok ({ stack := .vBigint (ai / bi) :: xs, altstack := alt, outputs := outs, props := props, preimage := pre } : StackState)
+                             else Except.ok ({ stack := .vBigint (Int.tdiv ai bi) :: xs, altstack := alt, outputs := outs, props := props, preimage := pre } : StackState)
                          | _, _ => Except.error (EvalError.typeError "OP_DIV expects ints")) with
                   | Except.error e => Except.error e | Except.ok s' => runOps [] s') =
                  (match (match asNum? x, asNum? (.vBigint n) with
                          | some ai, some bi =>
                              if bi == 0 then Except.error EvalError.divByZero
-                             else Except.ok ({ stack := .vBigint (ai / bi) :: xs, altstack := alt, outputs := outs, props := props, preimage := pre } : StackState)
+                             else Except.ok ({ stack := .vBigint (Int.tdiv ai bi) :: xs, altstack := alt, outputs := outs, props := props, preimage := pre } : StackState)
                          | _, _ => Except.error (EvalError.typeError "OP_DIV expects ints")) with
                   | Except.error e => Except.error e | Except.ok s' => runOps [] s')
           rw [ha, hb]

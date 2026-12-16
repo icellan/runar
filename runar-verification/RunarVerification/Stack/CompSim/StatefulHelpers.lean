@@ -693,9 +693,9 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
                 ((bringToTopSTags t1 db (Lower.operandConsume lu outerProt b [a, b] idx)).drop 2)
                 st.untouched st.γB anf { stk2 with stack := tail } :=
               ⟨hInvPop, by simp [hAlt2, hInv.altEmpty], hInv.propsInv, hInv.tBind, hInv.tParam, hInv.tProp⟩
-            have hInvF := sStateInv_push_bind_helper hSInvPop bn (.vBigint ((ia * ib) / 10000)) .tInt trivial
-            refine ⟨anf.addBinding bn (.vBigint ((ia * ib) / 10000)),
-              { stk2 with stack := .vBigint ((ia * ib) / 10000) :: tail },
+            have hInvF := sStateInv_push_bind_helper hSInvPop bn (.vBigint ((ia * ib).tdiv 10000)) .tInt trivial
+            refine ⟨anf.addBinding bn (.vBigint ((ia * ib).tdiv 10000)),
+              { stk2 with stack := .vBigint ((ia * ib).tdiv 10000) :: tail },
               by rw [evalValuePS_call_helper]; simp [lookupRef_of_lookupBinding_h hLa, lookupRef_of_lookupBinding_h hLb, hCBS, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure],
               hStkB, by simpa [StackState.push, p1, c1, t1] using hInvF⟩
           · simp [t1, c1, hTgb] at hChk
@@ -782,7 +782,7 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
                       hCBS, ANF.Eval.callBuiltin?, Bind.bind, Except.bind, Pure.pure, Except.pure]
                   · left
                     have hAnfOk : ANF.Eval.callBuiltin? "mulDiv" [.vBigint ia, .vBigint ib, .vBigint ic] =
-                        .ok (some (.vBigint ((ia * ib) / ic))) := by
+                        .ok (some (.vBigint ((ia * ib).tdiv ic))) := by
                       simp [ANF.Eval.callBuiltin?, beq_false_of_ne hIc0, Pure.pure, Except.pure]
                     have hPop3 := statefulInv_popN hL3.2.2 2
                     have hPop3' : StatefulInv cp
@@ -793,9 +793,9 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
                         ((Lower.loadRefOperand smPostMul c [a, b, c] idx lu outerProt).2.popN 2)
                         ((bringToTopSTags tPostMul dc c3).drop 2) st.untouched st.γB anf { stk3 with stack := tail3 } :=
                       ⟨hPop3', by simp [stk3, stkMul, hAlt2, hInv.altEmpty], hInv.propsInv, hInv.tBind, hInv.tParam, hInv.tProp⟩
-                    have hInvF := sStateInv_push_bind_helper hInvPop bn (.vBigint ((ia * ib) / ic)) .tInt trivial
-                    refine ⟨anf.addBinding bn (.vBigint ((ia * ib) / ic)),
-                      { stk3 with stack := .vBigint ((ia * ib) / ic) :: tail3 },
+                    have hInvF := sStateInv_push_bind_helper hInvPop bn (.vBigint ((ia * ib).tdiv ic)) .tInt trivial
+                    refine ⟨anf.addBinding bn (.vBigint ((ia * ib).tdiv ic)),
+                      { stk3 with stack := .vBigint ((ia * ib).tdiv ic) :: tail3 },
                       by rw [evalValuePS_call_helper]; simp [lookupRef_of_lookupBinding_h hLa, lookupRef_of_lookupBinding_h hLb, lookupRef_of_lookupBinding_h hLc, hCBS, hAnfOk, Bind.bind, Except.bind, Pure.pure, Except.pure],
                       hDiv.1 hIc0, by simpa [StackState.push, p1, p2, smPostMul, tPostMul, c1, c2, c3, t1, t2] using hInvF⟩
                 · simp [tPostMul, t2, c2, t1, c1, hTgc] at hChk
