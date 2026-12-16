@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -9,6 +9,7 @@ import {
 } from '../../packages/runar-sdk/src/index.js';
 import type { ANFProgram } from '../../packages/runar-ir-schema/src/index.js';
 import { enforceDriverGate } from './driver-gate.js';
+import { loadOrPinGolden } from './golden-bootstrap.js';
 
 // Real-crypto counterpart to cross-interpreter.test.ts and
 // cross-interpreter-strict.test.ts.
@@ -186,11 +187,7 @@ describe('ANF real-crypto parity (TS SDK)', () => {
       }
 
       const expectedPath = join(EXPECTED_DIR, inputFile);
-      if (!existsSync(expectedPath)) {
-        // Bootstrap mode: first run pins the golden. Subsequent runs assert.
-        writeFileSync(expectedPath, JSON.stringify(actual, null, 2) + '\n');
-      }
-      const expected = JSON.parse(readFileSync(expectedPath, 'utf8')) as CaseOutput;
+      const expected = loadOrPinGolden<CaseOutput>(expectedPath, actual as CaseOutput);
       expect(actual).toEqual(expected);
     });
   }
