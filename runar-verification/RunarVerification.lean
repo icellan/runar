@@ -15,25 +15,8 @@ import RunarVerification.Stack.Eval
 import RunarVerification.Stack.Accept
 import RunarVerification.Stack.Lower
 import RunarVerification.Stack.Sim
-import RunarVerification.Stack.Agrees
-import RunarVerification.ANF.WellTyped
-import RunarVerification.ANF.EntryModel
-import RunarVerification.ANF.EntryDischarge
-import RunarVerification.Stack.AgreesA3
-import RunarVerification.Stack.AgreesA4
-import RunarVerification.Stack.AgreesA5
-import RunarVerification.Stack.AgreesA6
-import RunarVerification.Stack.AgreesA8
-import RunarVerification.Stack.AgreesD1
-import RunarVerification.Stack.AgreesD2
-import RunarVerification.Stack.AgreesHashCall
-import RunarVerification.Stack.AgreesCat
-import RunarVerification.Stack.AgreesStateful
-import RunarVerification.Stack.AgreesEC
-import RunarVerification.Stack.OutputTrace
 import RunarVerification.Stack.Peephole
 import RunarVerification.Stack.TxContext
-import RunarVerification.Stack.StatefulBridge
 import RunarVerification.Stack.NumEncoding
 import RunarVerification.Stack.BabyBear
 import RunarVerification.Stack.Blake3
@@ -97,8 +80,5 @@ import RunarVerification.AxiomAuditCmd
 # RunarVerification
 
 Public surface of the `runar-verification` package. Re-exports every
-ANF, Stack, Script, and Pipeline module so consumers can `import
-RunarVerification` and get the full surface: syntax, well-formedness,
-typing, evaluation, lowering, peephole, emission, and end-to-end
-pipeline.
+ANF, Stack, Script, Pipeline, CompSim, ConstantFold, and Frontend module.
 -/

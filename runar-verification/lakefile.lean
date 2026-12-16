@@ -35,10 +35,6 @@ lean_exe typecheckSweep where
   root := `tests.TypeCheckSweep
   supportInterpreter := true
 
-lean_exe omnibusInstantiation where
-  root := `tests.OmnibusInstantiation
-  supportInterpreter := true
-
 lean_exe wotsPlusKat where
   root := `tests.WotsPlusSpecKat
   supportInterpreter := true

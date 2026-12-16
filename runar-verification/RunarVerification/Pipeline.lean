@@ -1,13 +1,11 @@
 import RunarVerification.Pipeline.Defs
-import RunarVerification.Pipeline.Foundation
-import RunarVerification.Pipeline.Counterexamples
-import RunarVerification.Pipeline.ConsumeArithUpdate
-import RunarVerification.Pipeline.ConsumeCryptoStateful
-import RunarVerification.Pipeline.Omnibus
+import RunarVerification.Pipeline.Soundness
 
 /-!
-# RunarVerification/Pipeline.lean (Umbrella Re-Export)
+# Pipeline Umbrella Module
 
-Sharded into parallelizable sub-modules under `RunarVerification/Pipeline/` for multi-core Lake
-builds. Re-exports all shards so existing callers see the identical surface.
+Re-exports the executable compiler pipeline (`Pipeline.Defs`) and the minimal
+parsed-byte soundness definitions (`Pipeline.Soundness`). Full end-to-end
+verification theorems live in `Stack/CompSim/EndToEnd.lean`,
+`ANF/ConstantFoldEndToEnd.lean`, and `Frontend/LowerProof.lean`.
 -/

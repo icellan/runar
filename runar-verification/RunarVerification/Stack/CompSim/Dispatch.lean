@@ -3,7 +3,7 @@ import RunarVerification.Stack.CompSim.MethodExt
 import RunarVerification.Stack.CompSim.PeepholeIf
 import RunarVerification.Stack.CompSim.EmitParseExt
 import RunarVerification.Pipeline.Defs
-import RunarVerification.Pipeline.Foundation
+import RunarVerification.Pipeline.Soundness
 import RunarVerification.ANF.WF
 
 /-!

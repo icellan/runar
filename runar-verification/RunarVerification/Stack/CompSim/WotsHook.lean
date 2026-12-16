@@ -4,8 +4,7 @@ import RunarVerification.Stack.CompSim.EmitParseExt
 import RunarVerification.Stack.WotsPlusCompile
 import RunarVerification.Stack.WotsPlusEndToEnd
 import RunarVerification.Pipeline.Defs
-import RunarVerification.Pipeline.Foundation
-import RunarVerification.Pipeline.ConsumeArithUpdate
+import RunarVerification.Pipeline.Soundness
 import RunarVerification.ANF.WF
 
 /-!

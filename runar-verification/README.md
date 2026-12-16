@@ -57,7 +57,6 @@ lake env ./.lake/build/bin/runarVerify --self-test
 lake env ./.lake/build/bin/controlFlowVerify
 lake env ./.lake/build/bin/frontendVerify
 lake env ./.lake/build/bin/wotsPlusKat
-lake env ./.lake/build/bin/omnibusInstantiation
 
 # TS-compiler-to-Lean control-flow & function verification suite (Fold-OFF & Fold-ON)
 ./scripts/verify-control-flow-suite.sh

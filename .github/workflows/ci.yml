@@ -1396,9 +1396,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runar-verification/.lake/build
-          key: lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
+          # Use a workflow-distinct `lake-full-` prefix so partial Lean builds
+          # (e.g. `differential.yml`'s 70 MB `lake build differential` cache)
+          # cannot poison this primary key and prevent saving the full proof
+          # build.
+          key: lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
           restore-keys: |
-            lake-build-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
+            lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
       - name: Build (lean lib + test exes)
         working-directory: runar-verification
         run: |
