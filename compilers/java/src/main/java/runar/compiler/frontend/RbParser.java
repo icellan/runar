@@ -1268,8 +1268,31 @@ public final class RbParser {
         }
 
         Statement parseAssertStatement(SourceLocation l) {
-            advance(); // 'assert'
-            Expression e = parseExpression();
+            Token kw = advance(); // 'assert'
+            // F-0186: `assert(` with no space is a call -- its argument is
+            // the parenthesised expression alone, as in Ruby, where
+            // `assert(x) || y` asserts only x. `assert (x) || y` and
+            // `assert x || y` are command calls whose argument is the whole
+            // expression.
+            Token open = peek();
+            Expression e;
+            if (open.kind == TK.LPAREN && open.line == kw.line && open.col == kw.col + "assert".length()) {
+                advance();
+                e = parseExpression();
+                expect(TK.RPAREN, ")");
+            } else {
+                e = parseExpression();
+            }
+            // Nothing may follow the argument on the same line except a
+            // block closer (`end` / `else` / `elsif`): a trailing operator,
+            // modifier or statement would otherwise apply to assert's result
+            // (or be mis-parsed as a block `if`), never to the condition.
+            Token next = peek();
+            if (next.kind != TK.NEWLINE && next.kind != TK.EOF
+                    && next.kind != TK.END && next.kind != TK.ELSE && next.kind != TK.ELSIF) {
+                errors.add(file + ":" + next.line + ":" + next.col + ": " + LexDiag.unsupportedStatement(next.value));
+                while (peek().kind != TK.NEWLINE && peek().kind != TK.EOF) advance();
+            }
             return new ExpressionStatement(
                 new CallExpr(new Identifier("assert"), List.of(e)),
                 l

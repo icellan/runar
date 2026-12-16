@@ -1534,3 +1534,48 @@ end
     expect((e.operand as BinaryExpr).op).toBe('===');
   });
 });
+
+// F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+// argument of an assert statement is refused, never folded into the
+// condition. Cross-tier gate: conformance/negatives/f0186-*.test.ts.
+describe('F-0186: nothing may follow an assert argument on the same line', () => {
+  const src = (body: string) => `require 'runar'
+
+class AParOr < Runar::SmartContract
+  prop :k, Bigint
+
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+
+  runar_public a: Bigint, b: Boolean
+  def unlock(a, b)
+    ${body}
+  end
+end
+`;
+
+  it('refuses `assert(a == @k) || b` at the `||` (audit probe AParOr)', () => {
+    const errors = parseRubySource(src('assert(a == @k) || b'), 'AParOr.runar.rb').errors.filter(e => e.severity === 'error');
+    expect(errors.map(e => [e.message, e.loc?.line, e.loc?.column])).toEqual([
+      ["Unsupported statement starting with '||'", 13, 20],
+    ]);
+  });
+
+  it('refuses a modifier `if` after assert(...)', () => {
+    const errors = parseRubySource(src('assert(a == @k) if b'), 'AParOr.runar.rb').errors.filter(e => e.severity === 'error');
+    expect(errors.map(e => e.message)).toEqual(["Unsupported statement starting with 'if'"]);
+  });
+
+  it('keeps `assert(a == @k)` and the command form `assert a == @k || b`', () => {
+    for (const body of ['assert(a == @k)', 'assert a == @k || b']) {
+      const result = parseRubySource(src(body), 'AParOr.runar.rb');
+      expect(result.errors.filter(e => e.severity === 'error')).toEqual([]);
+      const unlock = result.contract!.methods.find(m => m.name === 'unlock')!;
+      expect(unlock.body.length).toBe(1);
+      const arg = ((unlock.body[0] as ExpressionStatement).expression as CallExpr).args[0] as BinaryExpr;
+      expect(arg.op).toBe(body.includes('||') ? '||' : '===');
+    }
+  });
+});

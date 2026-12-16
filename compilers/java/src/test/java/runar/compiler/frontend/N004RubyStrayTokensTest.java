@@ -103,4 +103,34 @@ class N004RubyStrayTokensTest {
         assertDoesNotThrow(() -> ParserDispatch.parse(p2pkh("\n  private\n\n  public\n", ""), FILE));
         assertDoesNotThrow(() -> ParserDispatch.parse(p2pkh("", "\n# trailing note\n\n"), FILE));
     }
+
+    // F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+    // argument of an assert statement is refused at that token, never folded
+    // into the condition (`assert(a == @k) || b` used to compile here as
+    // assert((a == k) || b)). Cross-tier gate:
+    // conformance/negatives/f0186-rb-assert-trailing-operator-parity.test.ts.
+    private static String f0186Src(String body) {
+        return "require 'runar'\n\nclass AParOr < Runar::SmartContract\n  prop :k, Bigint\n\n"
+            + "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n"
+            + "  runar_public a: Bigint, b: Boolean, c: Bigint\n  def unlock(a, b, c)\n    "
+            + body + "\n  end\nend\n";
+    }
+
+    @Test
+    void f0186TokenAfterAssertArgumentIsRefused() {
+        String[][] cases = {
+            {"assert(a == @k) || b", "20", "||"},
+            {"assert(a == @k) - c", "20", "-"},
+            {"assert(a == @k) if b", "20", "if"},
+            {"assert a == @k if b", "19", "if"},
+        };
+        for (String[] c : cases) {
+            Exception e = assertThrows(Exception.class, () -> ParserDispatch.parse(f0186Src(c[0]), "AParOr.runar.rb"), c[0]);
+            String want = "AParOr.runar.rb:13:" + c[1] + ": Unsupported statement starting with '" + c[2] + "'";
+            assertTrue(e.getMessage().startsWith(want), c[0] + ": " + e.getMessage());
+        }
+        for (String body : List.of("assert(a == @k)", "assert a == @k || b", "assert(a == @k) # || b")) {
+            assertDoesNotThrow(() -> ParserDispatch.parse(f0186Src(body), "AParOr.runar.rb"), body);
+        }
+    }
 }

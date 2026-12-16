@@ -1354,8 +1354,33 @@ class RbParser {
   }
 
   private parseAssertStatement(loc: SourceLocation): Statement {
-    this.advance(); // 'assert'
-    const expr = this.parseExpression();
+    const kw = this.advance(); // 'assert'
+    // F-0186: `assert(` with no space is a call — its argument is the
+    // parenthesised expression alone, as in Ruby, where `assert(x) || y`
+    // asserts only x. `assert (x) || y` and `assert x || y` are command
+    // calls whose argument is the whole expression.
+    const open = this.peek();
+    let expr: Expression;
+    if (open.type === '(' && open.line === kw.line && open.column === kw.column + 'assert'.length) {
+      this.advance();
+      expr = this.parseExpression();
+      this.expect(')');
+    } else {
+      expr = this.parseExpression();
+    }
+    // Nothing may follow the argument on the same line except a block
+    // closer (`end` / `else` / `elsif`): a trailing operator, modifier or
+    // statement would otherwise apply to assert's result (or be mis-parsed as
+    // a block `if`), never to the asserted condition.
+    const next = this.peek();
+    if (!['NEWLINE', 'eof', 'end', 'else', 'elsif'].includes(next.type)) {
+      this.errors.push(makeDiagnostic(
+        unsupportedStatementMessage(next.value || next.type),
+        'error',
+        { file: this.file, line: next.line, column: next.column },
+      ));
+      while (this.peek().type !== 'NEWLINE' && this.peek().type !== 'eof') this.advance();
+    }
     return {
       kind: 'expression_statement',
       expression: {

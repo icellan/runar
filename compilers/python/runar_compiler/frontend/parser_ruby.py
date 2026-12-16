@@ -1373,8 +1373,34 @@ class _RbParser:
         return None
 
     def _parse_assert_statement(self, loc: SourceLocation) -> Statement:
-        self._advance()  # 'assert'
-        expr = self._parse_expression()
+        kw = self._advance()  # 'assert'
+        # F-0186: `assert(` with no space is a call -- its argument is the
+        # parenthesised expression alone, as in Ruby, where `assert(x) || y`
+        # asserts only x. `assert (x) || y` and `assert x || y` are command
+        # calls whose argument is the whole expression.
+        open_tok = self._peek()
+        if (
+            open_tok.kind == TOK_LPAREN
+            and open_tok.line == kw.line
+            and open_tok.col == kw.col + len("assert")
+        ):
+            self._advance()
+            expr = self._parse_expression()
+            self._expect(TOK_RPAREN, ")")
+        else:
+            expr = self._parse_expression()
+        # Nothing may follow the argument on the same line except a block
+        # closer (`end` / `else` / `elsif`): a trailing operator, modifier or
+        # statement would otherwise apply to assert's result (or be
+        # mis-parsed as a block `if`), never to the condition.
+        nxt = self._peek()
+        if nxt.kind not in (TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF):
+            self._errors.append(
+                f"{self._file}:{nxt.line}:{nxt.col}: "
+                f"{unsupported_statement_message(nxt.value)}"
+            )
+            while self._peek().kind not in (TOK_NEWLINE, TOK_EOF):
+                self._advance()
         return ExpressionStmt(
             expr=CallExpr(
                 callee=Identifier(name="assert"),

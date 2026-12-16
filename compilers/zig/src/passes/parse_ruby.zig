@@ -1736,6 +1736,18 @@ const Parser = struct {
             cond = self.parseExpression();
         }
 
+        // F-0186: nothing may follow the argument on the same line except a
+        // block closer (`end` / `else` / `elsif`). A trailing operator,
+        // modifier or statement would otherwise apply to assert's result (or
+        // be mis-parsed as a block `if`), never to the asserted condition.
+        // Same sentence and position in all seven tiers.
+        if (!self.check(.newline) and !self.check(.eof) and !self.check(.kw_end) and
+            !self.check(.kw_else) and !self.check(.kw_elsif))
+        {
+            self.addErrorFmt(lex_diag.UNSUPPORTED_STATEMENT_FMT, .{self.peek().text});
+            while (!self.check(.newline) and !self.check(.eof)) _ = self.bump();
+        }
+
         if (cond) |c| {
             return .{ .assert_stmt = .{ .condition = c, .source_loc = loc } };
         }
@@ -3198,4 +3210,37 @@ test "F-0133 rb `not a == b` still parses as `!(a == b)`" {
     try std.testing.expectEqual(types.UnaryOperator.not, e.unary_op.op);
     try std.testing.expect(e.unary_op.operand == .binary_op);
     try std.testing.expectEqual(types.BinOperator.eq, e.unary_op.operand.binary_op.op);
+}
+
+// F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+// argument of an assert statement is refused at that token, never parsed as
+// a new statement (`assert(a == @k) - c` used to compile as assert(a == k)
+// plus a discarded `-c`, and a modifier `if` as a block `if`). Cross-tier
+// gate: conformance/negatives/f0186-rb-assert-trailing-operator-parity.test.ts.
+fn f0186Source(comptime body: []const u8) []const u8 {
+    return "require 'runar'\n\nclass AParOr < Runar::SmartContract\n  prop :k, Bigint\n\n" ++
+        "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n" ++
+        "  runar_public a: Bigint, b: Boolean, c: Bigint\n  def unlock(a, b, c)\n    " ++
+        body ++ "\n  end\nend\n";
+}
+
+test "F-0186 rb token after an assert argument is refused at that token" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = .{
+        .{ "assert(a == @k) || b", "AParOr.runar.rb:13:20: Unsupported statement starting with '||'" },
+        .{ "assert(a == @k) - c", "AParOr.runar.rb:13:20: Unsupported statement starting with '-'" },
+        .{ "assert(a == @k) if b", "AParOr.runar.rb:13:20: Unsupported statement starting with 'if'" },
+        .{ "assert a == @k if b", "AParOr.runar.rb:13:19: Unsupported statement starting with 'if'" },
+    };
+    inline for (cases) |c| {
+        const r = parseRuby(arena.allocator(), f0186Source(c[0]), "AParOr.runar.rb");
+        try std.testing.expect(r.errors.len > 0);
+        try std.testing.expectEqualStrings(c[1], r.errors[0]);
+    }
+    inline for (.{ "assert(a == @k)", "assert a == @k || b", "assert(a == @k) # || b" }) |body| {
+        const r = parseRuby(arena.allocator(), f0186Source(body), "AParOr.runar.rb");
+        for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    }
 }

@@ -1440,18 +1440,36 @@ func (p *rbParser) parseStatementInner() Statement {
 func (p *rbParser) parseAssertStatement(loc SourceLocation) Statement {
 	p.advance() // 'assert'
 
-	// Support both `assert expr` and `assert(expr)`
+	// Support both `assert expr` and `assert(expr)`. A `(` right after
+	// `assert` is read as the call's parentheses even when a space separates
+	// them, so `assert (x) || y` is refused below. (TS, Rust, Python, Ruby and
+	// Java read the spaced form as a Ruby command call over the whole
+	// expression; that divergence is recorded under F-0186 and deliberately
+	// not closed here: adopting it would make this tier accept
+	// `assert (x) or y`, which natively asserts only x.)
+	var expr Expression
 	if p.check(rbTokLParen) {
 		p.advance()
-		expr := p.parseExpression()
+		expr = p.parseExpression()
 		p.expect(rbTokRParen)
-		return ExpressionStmt{
-			Expr:           CallExpr{Callee: Identifier{Name: "assert"}, Args: []Expression{expr}},
-			SourceLocation: loc,
+	} else {
+		expr = p.parseExpression()
+	}
+
+	// Nothing may follow the argument on the same line except a block closer
+	// (`end` / `else` / `elsif`): a trailing operator, modifier or statement
+	// would otherwise apply to assert's result (or be mis-parsed as a block
+	// `if`), never to the asserted condition.
+	switch p.peek().kind {
+	case rbTokNewline, rbTokEOF, rbTokEnd, rbTokElse, rbTokElsif:
+	default:
+		next := p.peek()
+		p.errors = append(p.errors, lexDiag(UnsupportedStatementMsg(next.value), p.fileName, next.line, next.col))
+		for p.peek().kind != rbTokNewline && p.peek().kind != rbTokEOF {
+			p.advance()
 		}
 	}
 
-	expr := p.parseExpression()
 	return ExpressionStmt{
 		Expr:           CallExpr{Callee: Identifier{Name: "assert"}, Args: []Expression{expr}},
 		SourceLocation: loc,

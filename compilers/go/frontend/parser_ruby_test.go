@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -542,5 +543,42 @@ func TestParseRuby_NotKeywordStaysLow_F0133(t *testing.T) {
 	}
 	if inner, ok := e.Operand.(BinaryExpr); !ok || inner.Op != "===" {
 		t.Fatalf("`not a == b`: want !(a === b), got %#v", e.Operand)
+	}
+}
+
+// F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+// argument of an assert statement is refused at that token, never folded
+// into the condition or parsed as a new statement (`assert(x) - c` used to
+// compile here as assert(x) plus a discarded `-c`, and a modifier `if` as a
+// block `if`). Cross-tier gate: conformance/negatives/f0186-*.test.ts.
+func f0186Src(body string) string {
+	return "require 'runar'\n\nclass AParOr < Runar::SmartContract\n  prop :k, Bigint\n\n" +
+		"  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n" +
+		"  runar_public a: Bigint, b: Boolean, c: Bigint\n  def unlock(a, b, c)\n    " + body + "\n  end\nend\n"
+}
+
+func TestF0186_RubyAssertTrailingTokenRefused(t *testing.T) {
+	for body, tok := range map[string]string{
+		"assert(a == @k) || b": "||",
+		"assert(a == @k) - c":  "-",
+		"assert(a == @k) if b": "if",
+		"assert a == @k if b":  "if",
+	} {
+		res := ParseRuby([]byte(f0186Src(body)), "AParOr.runar.rb")
+		if len(res.Errors) == 0 {
+			t.Errorf("%s: parsed with no errors", body)
+			continue
+		}
+		e := res.Errors[0]
+		want := "Unsupported statement starting with '" + tok + "'"
+		col := strings.Index(body, " "+tok+" ") + 1 + 4
+		if e.Message != want || e.Loc == nil || e.Loc.Line != 13 || e.Loc.Column != col {
+			t.Errorf("%s: first error %q at %+v, want %q at 13:%d", body, e.Message, e.Loc, want, col)
+		}
+	}
+	for _, body := range []string{"assert(a == @k)", "assert a == @k || b", "assert(a == @k) # || b"} {
+		if res := ParseRuby([]byte(f0186Src(body)), "AParOr.runar.rb"); len(res.Errors) != 0 {
+			t.Errorf("%s: unexpected errors %v", body, res.Errors)
+		}
 	}
 }

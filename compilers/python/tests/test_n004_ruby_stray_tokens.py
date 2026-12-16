@@ -97,3 +97,36 @@ def test_n004_stray_class_level_tokens_are_refused(name, src, want):
 def test_n004_visibility_markers_and_trailing_blanks_are_accepted(name, src):
     r = parse_source(src, FILE)
     assert not r.errors and r.contract is not None, f"{name}: {[e.message for e in r.errors]}"
+
+
+# F-0186: in Ruby, ``assert(x) || y`` asserts only x. A token after the
+# argument of an assert statement is refused at that token (located in the
+# message), never folded into the condition (``assert(a == @k) || b`` used to
+# compile here as assert((a == k) || b)). Cross-tier gate:
+# conformance/negatives/f0186-rb-assert-trailing-operator-parity.test.ts.
+def _f0186_src(body: str) -> str:
+    return (
+        "require 'runar'\n\nclass AParOr < Runar::SmartContract\n  prop :k, Bigint\n\n"
+        "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n"
+        "  runar_public a: Bigint, b: Boolean, c: Bigint\n  def unlock(a, b, c)\n    "
+        + body + "\n  end\nend\n"
+    )
+
+
+@pytest.mark.parametrize("body,at,tok", [
+    ("assert(a == @k) || b", 20, "||"),
+    ("assert(a == @k) - c", 20, "-"),
+    ("assert(a == @k) if b", 20, "if"),
+    ("assert a == @k if b", 19, "if"),
+])
+def test_f0186_token_after_assert_argument_is_refused(body, at, tok):
+    r = parse_source(_f0186_src(body), "AParOr.runar.rb")
+    msgs = [e.message for e in r.errors]
+    want = f"AParOr.runar.rb:13:{at}: Unsupported statement starting with '{tok}'"
+    assert msgs and msgs[0] == want, f"{body}: {msgs}"
+
+
+@pytest.mark.parametrize("body", ["assert(a == @k)", "assert a == @k || b", "assert(a == @k) # || b"])
+def test_f0186_plain_assert_shapes_still_parse(body):
+    r = parse_source(_f0186_src(body), "AParOr.runar.rb")
+    assert not r.errors and r.contract is not None, f"{body}: {[e.message for e in r.errors]}"

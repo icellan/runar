@@ -104,4 +104,33 @@ class TestN004RubyStrayTokens < Minitest::Test
       refute_nil r.contract, name
     end
   end
+
+  # F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+  # argument of an assert statement is refused at that token, never folded
+  # into the condition (`assert(a == @k) || b` used to compile here as
+  # assert((a == k) || b)). Cross-tier gate:
+  # conformance/negatives/f0186-rb-assert-trailing-operator-parity.test.ts.
+  def f0186_src(body)
+    "require 'runar'\n\nclass AParOr < Runar::SmartContract\n  prop :k, Bigint\n\n" \
+      "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n" \
+      "  runar_public a: Bigint, b: Boolean, c: Bigint\n  def unlock(a, b, c)\n    #{body}\n  end\nend\n"
+  end
+
+  def test_f0186_token_after_assert_argument_is_refused
+    [
+      ['assert(a == @k) || b', 20, '||'],
+      ['assert(a == @k) - c', 20, '-'],
+      ['assert(a == @k) if b', 20, 'if'],
+      ['assert a == @k if b', 19, 'if'],
+    ].each do |body, at, tok|
+      msgs = RunarCompiler::Frontend.parse_ruby(f0186_src(body), 'AParOr.runar.rb').errors.map(&:message)
+      want = "AParOr.runar.rb:13:#{at}: Unsupported statement starting with '#{tok}'"
+      assert_equal want, msgs.first, "#{body}: #{msgs.inspect}"
+    end
+    ['assert(a == @k)', 'assert a == @k || b', 'assert(a == @k) # || b'].each do |body|
+      r = RunarCompiler::Frontend.parse_ruby(f0186_src(body), 'AParOr.runar.rb')
+      assert_empty r.errors.map(&:message), body
+      refute_nil r.contract, body
+    end
+  end
 end

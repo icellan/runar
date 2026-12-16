@@ -104,3 +104,39 @@ fn n004_visibility_markers_and_trailing_blanks_are_accepted() {
         assert!(r.errors.is_empty() && r.contract.is_some(), "{}: {:?}", name, r.errors);
     }
 }
+
+// F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+// argument of an assert statement is refused at that token (located in the
+// message, `<file>:<line>:<col>: `), never folded into the condition
+// (`assert(a == @k) || b` used to compile here as assert((a == k) || b)).
+// Cross-tier gate: conformance/negatives/f0186-*.test.ts.
+fn f0186_src(body: &str) -> String {
+    format!(
+        "require 'runar'\n\nclass AParOr < Runar::SmartContract\n  prop :k, Bigint\n\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n  runar_public a: Bigint, b: Boolean, c: Bigint\n  def unlock(a, b, c)\n    {}\n  end\nend\n",
+        body
+    )
+}
+
+#[test]
+fn f0186_token_after_assert_argument_is_refused() {
+    for (body, at, tok) in [
+        ("assert(a == @k) || b", 20, "||"),
+        ("assert(a == @k) - c", 20, "-"),
+        ("assert(a == @k) if b", 20, "if"),
+        ("assert a == @k if b", 19, "if"),
+        // The token's source text, as the other six tiers print it: an
+        // instance variable without `@`, a string literal without quotes.
+        ("assert(a == @k) @k", 20, "k"),
+        ("assert(a == @k) \"abcd\"", 20, "abcd"),
+        ("assert(a == @k) 'ab'", 20, "ab"),
+    ] {
+        let r = parse_source(&f0186_src(body), Some("AParOr.runar.rb"));
+        let want = format!("AParOr.runar.rb:13:{}: Unsupported statement starting with '{}'", at, tok);
+        let first = r.errors.first().map(|e| e.message.clone());
+        assert_eq!(first.as_deref(), Some(want.as_str()), "{}: errors {:?}", body, r.errors);
+    }
+    for body in ["assert(a == @k)", "assert a == @k || b", "assert(a == @k) # || b"] {
+        let r = parse_source(&f0186_src(body), Some("AParOr.runar.rb"));
+        assert!(r.errors.is_empty() && r.contract.is_some(), "{}: {:?}", body, r.errors);
+    }
+}

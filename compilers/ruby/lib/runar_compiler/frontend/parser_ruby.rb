@@ -1373,8 +1373,28 @@ module RunarCompiler
       end
 
       def parse_assert_statement(current_loc)
-        advance # 'assert'
-        expr = parse_expression
+        kw = advance # 'assert'
+        # F-0186: `assert(` with no space is a call -- its argument is the
+        # parenthesised expression alone, as in Ruby, where `assert(x) || y`
+        # asserts only x. `assert (x) || y` and `assert x || y` are command
+        # calls whose argument is the whole expression.
+        open_tok = peek
+        if open_tok.kind == TOK_LPAREN && open_tok.line == kw.line && open_tok.col == kw.col + "assert".length
+          advance
+          expr = parse_expression
+          expect(TOK_RPAREN, ")")
+        else
+          expr = parse_expression
+        end
+        # Nothing may follow the argument on the same line except a block
+        # closer (`end` / `else` / `elsif`): a trailing operator, modifier or
+        # statement would otherwise apply to assert's result (or be
+        # mis-parsed as a block `if`), never to the condition.
+        nxt = peek
+        unless [TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF].include?(nxt.kind)
+          @errors << "#{@file}:#{nxt.line}:#{nxt.col}: #{Frontend.unsupported_statement_message(nxt.value)}"
+          advance until peek.kind == TOK_NEWLINE || peek.kind == TOK_EOF
+        end
         ExpressionStmt.new(
           expr: CallExpr.new(
             callee: Identifier.new(name: "assert"),

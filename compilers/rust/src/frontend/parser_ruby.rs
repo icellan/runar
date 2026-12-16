@@ -419,6 +419,22 @@ fn rb_token_text(tok: &Token) -> String {
         Token::Colon => ":".into(),
         Token::Comma => ",".into(),
         Token::Dot => ".".into(),
+        // F-0186: tokens that can begin an expression reach here too, when
+        // they trail an assert's argument on the same line.
+        Token::Minus => "-".into(),
+        Token::Bang => "!".into(),
+        Token::Tilde => "~".into(),
+        Token::Not => "not".into(),
+        Token::NilLit => "nil".into(),
+        Token::Assert => "assert".into(),
+        Token::Super => "super".into(),
+        Token::LParen => "(".into(),
+        Token::LBracket => "[".into(),
+        // An instance variable without its `@`, a string literal without
+        // its quotes: the text the other six tiers print.
+        Token::Ivar(name) => name.clone(),
+        Token::StringLit(v) => v.clone(),
+        Token::HexStringLit(v) => v.clone(),
         other => format!("{:?}", other),
     }
 }
@@ -1709,9 +1725,45 @@ impl<'a> RbParser<'a> {
         }
     }
 
+    /// Where token `idx` starts: (1-based line, 1-based column).
+    fn pos_at(&self, idx: usize) -> (usize, usize) {
+        self.positions.get(idx).or_else(|| self.positions.last()).copied().unwrap_or((1, 1))
+    }
+
     fn parse_assert_statement(&mut self) -> Statement {
+        let kw = self.pos_at(self.pos);
         self.advance(); // consume 'assert'
-        let expr = self.parse_expression();
+        // F-0186: `assert(` with no space is a call — its argument is the
+        // parenthesised expression alone, as in Ruby, where `assert(x) || y`
+        // asserts only x. `assert (x) || y` and `assert x || y` are command
+        // calls whose argument is the whole expression.
+        let open = self.pos_at(self.pos);
+        let expr = if *self.peek() == Token::LParen && open.0 == kw.0 && open.1 == kw.1 + "assert".len() {
+            self.advance();
+            let e = self.parse_expression();
+            self.expect(&Token::RParen);
+            e
+        } else {
+            self.parse_expression()
+        };
+        // Nothing may follow the argument on the same line except a block
+        // closer (`end` / `else` / `elsif`): a trailing operator, modifier or
+        // statement would otherwise apply to assert's result (or be
+        // mis-parsed as a block `if`), never to the condition.
+        if !matches!(self.peek(), Token::Newline | Token::Eof | Token::End | Token::Else | Token::Elsif) {
+            let (line, col) = self.pos_at(self.pos);
+            let text = rb_token_text(self.peek());
+            self.errors.push(format!(
+                "{}:{}:{}: {}",
+                self.file,
+                line,
+                col - 1,
+                unsupported_statement_message(&text)
+            ));
+            while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
+                self.advance();
+            }
+        }
         Statement::ExpressionStatement {
             expression: Expression::CallExpr {
                 callee: Box::new(Expression::Identifier {
