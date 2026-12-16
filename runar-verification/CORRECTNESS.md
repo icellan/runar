@@ -145,8 +145,14 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    consensus accept/reject equivalence (not byte-level output equivalence beyond
    what the contract asserts).
 3. **Script VM model vs BSV consensus:** `Stack/Eval.lean` is a trusted model
-   validated empirically by differential testing against the Go BSV interpreter
-   (`tests/Differential.lean`).
+   validated empirically by differential testing against both the legacy Python
+   reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
+   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 99
+   adversarial vectors: 90/99 exact consensus matches + 9 documented model-drift
+   boundaries: `asBool?` on negative/padded zero `0x80`/`0x0000`/`0x0080`,
+   `OP_DIV`/`OP_MOD` Euclidean vs truncating division on negative dividends,
+   `OP_LSHIFT`/`OP_RSHIFT` negative shift count coercion, and `OP_NOTIF`
+   frame parsing in `Script/Parse.lean`).
 4. **Model vs 7 real-tier compilers:** Linked empirically per-fixture via
    102/102 live byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation

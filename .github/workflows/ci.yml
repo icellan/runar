@@ -1407,7 +1407,7 @@ jobs:
         working-directory: runar-verification
         run: |
           ./scripts/lean-verify.sh
-          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat foldParity runarVerify controlFlowVerify frontendVerify
+          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat foldParity runarVerify controlFlowVerify frontendVerify vmOracle
       - name: Check TCB drift
         working-directory: runar-verification
         run: ./scripts/check-tcb-drift.sh
@@ -1506,6 +1506,9 @@ jobs:
       - name: Verify Pass 4 AST -> ANF -> Script 3-way parity
         working-directory: runar-verification
         run: lake env ./.lake/build/bin/frontendVerify
+      - name: Verify adversarial Stack/Eval VM oracle self-test
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/vmOracle --self-test
       - name: Emit verification step summary
         if: always()
         env:
