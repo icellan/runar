@@ -97,6 +97,10 @@ import RunarVerification.ANF.ConstantFoldPruneInst
 import RunarVerification.ANF.ConstantFoldNested
 import RunarVerification.ANF.ConstantFoldEndToEnd
 import RunarVerification.Stack.CompSim.ControlFlowSuite
+import RunarVerification.Frontend.AST
+import RunarVerification.Frontend.Eval
+import RunarVerification.Frontend.Lower
+import RunarVerification.Frontend.LowerProof
 import RunarVerification.AxiomAuditCmd
 
 /-!

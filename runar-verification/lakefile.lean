@@ -54,3 +54,7 @@ lean_exe runarVerify where
 lean_exe controlFlowVerify where
   root := `tests.ControlFlowVerify
   supportInterpreter := true
+
+lean_exe frontendVerify where
+  root := `tests.FrontendVerify
+  supportInterpreter := true
