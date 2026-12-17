@@ -204,6 +204,7 @@ test {
     _ = @import("tests/f0188_zig_stray_dot.zig");
     _ = @import("tests/f0189_loop_endpoint_overflow.zig");
     _ = @import("tests/f0190_java_biginteger_radix.zig");
+    _ = @import("tests/f0195_readonly_nested_index_write.zig");
     _ = @import("tests/f0257_loop_eq_condition.zig");
     _ = @import("compiler_api.zig");
     _ = @import("passes/helpers/koalabear_emitters.zig");

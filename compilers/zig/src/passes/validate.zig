@@ -1358,7 +1358,25 @@ fn walkReadonlyWrites(
     for (stmts) |stmt| {
         switch (stmt) {
             .assign => |a| {
-                if (a.target_is_property and isReadonlyPropertyName(contract, a.target)) {
+                // F-0195: the parsers set `target` to the base property only
+                // for a single index (`this.arr[i] = v`); for a nested one
+                // (`this.grid[0][1] = v`) it is "unknown", so a write to a
+                // readonly grid passed this check. Resolve the root of the
+                // index chain instead.
+                //
+                // F-0195 round 2: a Solidity element write is bare
+                // (`grid[0][1] = v`). Its parser rewrites the root of
+                // `index_target` to `this.grid` but leaves
+                // `target_is_property` false (the flag follows `target`,
+                // "unknown" here), so the rule keys off a property root too.
+                // A local array shadowing the property keeps an identifier
+                // root and is not matched.
+                const root_prop: ?[]const u8 = if (a.index_target) |ia|
+                    mutatedPropertyName(.{ .index_access = ia })
+                else
+                    null;
+                const written: []const u8 = root_prop orelse a.target;
+                if ((a.target_is_property or root_prop != null) and isReadonlyPropertyName(contract, written)) {
                     // Name the offending property, as the other six tiers do
                     // ("cannot assign to readonly property 'x' ..."). A generic
                     // message is correct but makes a developer hunt for which
@@ -1369,7 +1387,7 @@ fn walkReadonlyWrites(
                         allocator,
                         "cannot assign to readonly property '{s}' outside the constructor; " ++
                             "readonly properties may only be assigned in the constructor",
-                        .{a.target},
+                        .{written},
                     );
                     try errors.append(allocator, .{
                         .message = msg,
