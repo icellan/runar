@@ -2188,10 +2188,12 @@ module RunarCompiler
               # max and to reject obvious nonsense (e.g. negative or
               # astronomically large).
               idx = idx_lit.value
-              if idx < 0
+              # F-0533: the same int64 bound TS / Go / Java apply.
+              if idx < -(1 << 63) || idx >= (1 << 63)
+                add_error("#{func_name}() argument 1 (index) must fit in int64; got #{idx}")
+              elsif idx < 0
                 add_error("#{func_name}() argument 1 (index) must be >= 0; got #{idx}")
-              end
-              if func_name == "requireOutputP2PKH" && idx > 0
+              elsif func_name == "requireOutputP2PKH" && idx > 0
                 add_error(
                   "requireOutputP2PKH() argument 1 (outputIndex) must be 0 in v1; got #{idx}. The emitted Stack-IR reads output i at byte offset i*34, but Bitcoin outputs are variable length, so for i > 0 that offset is not an output boundary: an attacker sizes output 0 freely and places the expected 34 P2PKH bytes inside its OP_RETURN payload, leaving the transaction's real output i to pay whoever they like. Offset 0 IS a boundary, so index 0 is sound; other indexes need a CompactSize walk the v1 codegen does not emit"
                 )

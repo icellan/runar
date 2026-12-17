@@ -2261,8 +2261,12 @@ terminal (no state mutation)",
                 // rather than the misleading "must be an integer literal"
                 // message.
                 use num_traits::ToPrimitive;
-                let idx_lit: Option<i128> = match &args[0] {
-                    Expression::BigIntLiteral { value } => value.to_i128(),
+                // F-0533: kept as the full literal (not narrowed to i128) so
+                // an index outside int64 gets the shared range diagnostic
+                // below instead of "must be an integer literal", and is
+                // refused as TS / Go / Java refuse it.
+                let idx_lit: Option<num_bigint::BigInt> = match &args[0] {
+                    Expression::BigIntLiteral { value } => Some(value.clone()),
                     Expression::UnaryExpr { op: UnaryOp::Neg, operand, .. } => {
                         if let Expression::BigIntLiteral { value } = operand.as_ref() {
                             // R-068: this arm exists ONLY to reach the
@@ -2275,7 +2279,7 @@ terminal (no state mutation)",
                             // and the covenant the intrinsic was supposed
                             // to install is silently absent. Report it as a
                             // non-literal index instead.
-                            (-value).to_i128().filter(|v| *v < 0)
+                            Some(-value).filter(|v| v.sign() == num_bigint::Sign::Minus)
                         } else {
                             None
                         }
@@ -2287,13 +2291,19 @@ terminal (no state mutation)",
                         "{}() argument 1 (index) must be an integer literal",
                         func_name
                     ));
-                } else if let Some(idx) = idx_lit {
+                } else if let Some(big_idx) = idx_lit {
                     // R-2: bound the index literal. For requireOutputP2PKH,
                     // the emitted Stack-IR computes byte-offset = idx * 34;
                     // require 0 <= idx <= 1000 to keep the offset well
                     // under script-int max and to reject obvious nonsense
                     // (e.g. negative or astronomically large).
-                    if idx < 0 {
+                    let idx = big_idx.to_i64().unwrap_or(0);
+                    if big_idx.to_i64().is_none() {
+                        self.add_error(format!(
+                            "{}() argument 1 (index) must fit in int64; got {}",
+                            func_name, big_idx
+                        ));
+                    } else if idx < 0 {
                         self.add_error(format!(
                             "{}() argument 1 (index) must be >= 0; got {}",
                             func_name, idx
