@@ -121,15 +121,17 @@ fn duplicateMessages(
     messages: []const []const u8,
 ) ![]const []const u8 {
     var out = try allocator.alloc([]const u8, messages.len);
+    // F-0640: `out` is uninitialised until each slot is assigned, so the
+    // cleanup frees only the slots filled before a failed dupe.
+    var filled: usize = 0;
     errdefer {
-        for (out[0..messages.len]) |message| {
-            if (message.len != 0) allocator.free(message);
-        }
+        for (out[0..filled]) |message| allocator.free(message);
         allocator.free(out);
     }
 
-    for (messages, 0..) |message, index| {
-        out[index] = try allocator.dupe(u8, message);
+    for (messages) |message| {
+        out[filled] = try allocator.dupe(u8, message);
+        filled += 1;
     }
     return out;
 }
@@ -139,17 +141,48 @@ fn duplicateDiagnostics(
     diagnostics: anytype,
 ) ![]const []const u8 {
     var out = try allocator.alloc([]const u8, diagnostics.len);
+    // F-0640: `out` is uninitialised until each slot is assigned, so the
+    // cleanup frees only the slots filled before a failed dupe.
+    var filled: usize = 0;
     errdefer {
-        for (out[0..diagnostics.len]) |message| {
-            if (message.len != 0) allocator.free(message);
-        }
+        for (out[0..filled]) |message| allocator.free(message);
         allocator.free(out);
     }
 
-    for (diagnostics, 0..) |diagnostic, index| {
-        out[index] = try allocator.dupe(u8, diagnostic.message);
+    for (diagnostics) |diagnostic| {
+        out[filled] = try allocator.dupe(u8, diagnostic.message);
+        filled += 1;
     }
     return out;
+}
+
+// F-0640: duplicateMessages / duplicateDiagnostics walked every slot of a
+// freshly allocated (undefined) `out` in their errdefer, so a dupe failing
+// part-way freed slots that were never assigned (0xaa.. in Debug: a wild
+// pointer). Proves: with the allocator failing on the 2nd dupe (allocation
+// index 2: `out`, dupe #1, dupe #2), each helper returns OutOfMemory and frees
+// everything it allocated (std.testing.allocator reports any leak). Does not
+// prove: the same property for every allocation index inside
+// compileCheckSource (the frontend's own allocations run through the same
+// allocator via the arena and are not swept here).
+test "F-0640: duplicateMessages frees only filled slots when a dupe fails" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 2 });
+    try std.testing.expectError(
+        error.OutOfMemory,
+        duplicateMessages(failing.allocator(), &.{ "first", "second", "third" }),
+    );
+    try std.testing.expect(failing.has_induced_failure);
+}
+
+test "F-0640: duplicateDiagnostics frees only filled slots when a dupe fails" {
+    const Diagnostic = struct { message: []const u8 };
+    const diagnostics = [_]Diagnostic{ .{ .message = "first" }, .{ .message = "second" }, .{ .message = "third" } };
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 2 });
+    try std.testing.expectError(
+        error.OutOfMemory,
+        duplicateDiagnostics(failing.allocator(), &diagnostics),
+    );
+    try std.testing.expect(failing.has_induced_failure);
 }
 
 test "compileCheckSource accepts a valid contract" {
