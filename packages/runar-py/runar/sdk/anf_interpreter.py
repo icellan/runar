@@ -127,6 +127,103 @@ class OnChainCryptoContext:
         self.sighash: bytes = b
 
 
+class OnChainUnverifiableError(AssertionFailureError):
+    """Raised by :func:`execute_on_chain_authoritative` when a check the
+    compiled script performs cannot be reproduced off-chain, or the
+    reproduction disagrees with the preimage. A refusal, like an
+    :class:`AssertionFailureError`."""
+
+    def __init__(self, method_name: str, binding_name: str, reason: str) -> None:
+        super().__init__(method_name, binding_name)
+        self.reason = reason
+
+    def __str__(self) -> str:
+        return (
+            f"on-chain check refused in {self.method_name} at binding "
+            f"'{self.binding_name}': {self.reason}"
+        )
+
+
+# F-0227 round 2: (offset, length) of each BIP-143 preimage field the compiled
+# extractors split out. A non-negative offset counts from the start, a negative
+# one from the end. ``None`` length = variable (scriptCode: offset 104 up to 52
+# bytes from the end). ``kind``: 'u' = zero-padded OP_BIN2NUM (unsigned),
+# 's' = plain OP_BIN2NUM (script number), 'b' = bytes.
+_PREIMAGE_EXTRACTORS = {
+    'extractVersion': (0, 4, 'u'),
+    'extractHashPrevouts': (4, 32, 'b'),
+    'extractHashSequence': (36, 32, 'b'),
+    'extractOutpoint': (68, 36, 'b'),
+    'extractInputIndex': (100, 4, 's'),
+    'extractScriptCode': (104, None, 'b'),
+    'extractAmount': (-52, 8, 's'),
+    'extractSequence': (-44, 4, 'u'),
+    'extractOutputHash': (-40, 32, 'b'),
+    'extractOutputs': (-40, 32, 'b'),
+    'extractLocktime': (-8, 4, 'u'),
+    'extractSigHashType': (-4, 4, 'u'),
+}
+
+
+def _preimage_slice(func: str, pre: bytes) -> bytes:
+    """The bytes ``func`` splits out of ``pre``; ValueError (the module's
+    opcode-abort signal) where the script's OP_SPLIT would be out of range."""
+    off, length, _ = _PREIMAGE_EXTRACTORS[func]
+    if length is None:
+        if len(pre) < off + 52:
+            raise ValueError(f'{func}: preimage of {len(pre)} bytes is too short; OP_SPLIT aborts')
+        return pre[off:len(pre) - 52]
+    start = off if off >= 0 else len(pre) + off
+    if start < 0 or start + length > len(pre):
+        raise ValueError(f'{func}: preimage of {len(pre)} bytes is too short; OP_SPLIT aborts')
+    return pre[start:start + length]
+
+
+def _extract_from_preimage(func: str, preimage_val: Any) -> Any:
+    pre = _to_byte_array(preimage_val)
+    if pre is None:
+        raise ValueError(
+            f'{func}: on-chain mode needs the preimage as hex or bytes; '
+            f'got {type(preimage_val).__name__}'
+        )
+    field = _preimage_slice(func, pre)
+    kind = _PREIMAGE_EXTRACTORS[func][2]
+    if kind == 'u':
+        return int.from_bytes(field, 'little')
+    if kind == 's':
+        return _bin2num_int(field.hex())
+    return field.hex()
+
+
+def _check_preimage_state(preimage_val: Any, anf: dict, env: Dict[str, Any],
+                          strict: '_StrictCtx', binding_name: str) -> None:
+    """Refuse unless the preimage's scriptCode ends with the serialization of
+    the mutable properties the interpreter is running with."""
+    from runar.sdk.state import serialize_state
+    from runar.sdk.types import StateField
+
+    pre = _to_byte_array(preimage_val)
+    if pre is None:
+        raise ValueError('deserialize_state: on-chain mode needs the preimage as hex or bytes')
+    script_code = _preimage_slice('extractScriptCode', pre)
+    fields = [
+        StateField(name=p['name'], type=p['type'], index=i)
+        for i, p in enumerate(anf.get('properties', []))
+        if not p.get('readonly', False)
+    ]
+    try:
+        tail = bytes.fromhex(serialize_state(fields, {f.name: env.get(f.name) for f in fields}))
+    except (ValueError, TypeError) as exc:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name, f'the current state cannot be serialized: {exc}',
+        ) from exc
+    if not script_code.endswith(tail):
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name,
+            "the preimage's scriptCode does not carry the state the call runs with",
+        )
+
+
 class _StrictCtx:
     """Per-evaluation strict-mode handle. ``None`` (in callers) = lenient.
 
@@ -680,9 +777,18 @@ def _run_method(
         # knows the spent UTXO's satoshis passes them as an INTEGER
         # ``txPreimage`` (a real preimage is bytes / hex), which
         # ``extractAmount`` then returns.
+        # F-0227: in on-chain mode a real preimage (hex / bytes) is bound too,
+        # so ``checkPreimage(txPreimage)`` verifies the caller's bytes against
+        # the sighash instead of seeing ``None`` and refusing every call.
         caller_bound = pname in args and (
             pname == '_newAmount'
             or (pname == 'txPreimage' and isinstance(args[pname], int) and not isinstance(args[pname], bool))
+            or (
+                pname == 'txPreimage'
+                and strict is not None
+                and strict.real_crypto is not None
+                and isinstance(args[pname], (str, bytes, bytearray))
+            )
         )
         if pname in implicit_params and not caller_bound:
             continue
@@ -1081,6 +1187,17 @@ def _eval_value(
         # them. Skip only on the marker.
         if strict is not None:
             if value.get('isAutoInjectedStateCheck') is True:
+                # F-0227 round 2: on-chain mode cannot build the continuation
+                # outputs' script bytes (``get_state_script`` has none), so it
+                # cannot check ``hash256(outputs) == hashOutputs``. Skipping
+                # the check let a preimage committing to any outputs pass;
+                # refuse instead.
+                if strict.real_crypto is not None:
+                    raise OnChainUnverifiableError(
+                        strict.method_name, binding_name,
+                        'the continuation outputs cannot be rebuilt off-chain, so their '
+                        'hash cannot be checked against the preimage hashOutputs',
+                    )
                 return None
             # F-164 (round 2): the auto-injected prologue's checkPreimage
             # assert and sighash-type assert (detected structurally -- see
@@ -1178,6 +1295,12 @@ def _eval_value(
             return True
         pre_ref = value.get('preimage', '')
         return _verify_preimage(env.get(pre_ref), real_crypto.sighash)
+    if kind == 'deserialize_state' and strict is not None and strict.real_crypto is not None:
+        # F-0227 round 2: the script reads the contract's state from the
+        # preimage's scriptCode; the interpreter reads it from current_state.
+        # Refuse unless the two agree byte for byte.
+        _check_preimage_state(env.get(value.get('preimage', '')), anf, env, strict, binding_name)
+        return None
     if kind in ('deserialize_state', 'get_state_script'):
         return None
     # N-259: the element values, in order. Its only consumer is
@@ -1580,6 +1703,11 @@ def _eval_call(
         return _abort_div(_to_int(args[0]) * _to_int(args[1]), _to_int(args[2]), 'mulDiv')
     if func == 'percentOf':
         return _truncate_div(_to_int(args[0]) * _to_int(args[1]), 10000)
+
+    # F-0227 round 2: in on-chain mode every extractor reads the preimage
+    # bytes at the offsets the compiled script splits, never a mock value.
+    if real_crypto is not None and func in _PREIMAGE_EXTRACTORS:
+        return _extract_from_preimage(func, args[0] if args else None)
 
     # Preimage intrinsics -- routed through the intent-bridge mock-preimage
     # dicts when present (used by `currentBlockHeight` desugar -> extractLocktime,
