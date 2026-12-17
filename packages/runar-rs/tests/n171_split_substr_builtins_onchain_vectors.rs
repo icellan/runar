@@ -35,6 +35,9 @@ use runar_lang::prelude::{split, substr};
 use runar_lang::sdk::anf_interpreter::{compute_new_state, ANFProgram};
 use runar_lang::sdk::SdkValue;
 
+#[path = "common/quiet_panics.rs"]
+mod quiet_panics;
+
 fn from_hex(s: &str) -> Vec<u8> {
     (0..s.len())
         .step_by(2)
@@ -164,27 +167,26 @@ fn n171_anf_interpreter_split_substr_matches_onchain_vectors() {
 fn n171_prelude_split_substr_matches_onchain_vectors() {
     let cases = load_cases();
     assert!(!cases.is_empty());
-    let prev = panic::take_hook();
-    panic::set_hook(Box::new(|_| {}));
     let mut failures = Vec::new();
-    for (func, data_hex, a, b, want) in &cases {
-        let data = from_hex(data_hex);
-        let got = panic::catch_unwind(|| {
-            if func == "split" {
-                split(&data, *a)
-            } else {
-                substr(&data, *a, *b)
+    quiet_panics::quiet(|| {
+        for (func, data_hex, a, b, want) in &cases {
+            let data = from_hex(data_hex);
+            let got = panic::catch_unwind(|| {
+                if func == "split" {
+                    split(&data, *a)
+                } else {
+                    substr(&data, *a, *b)
+                }
+            })
+            .ok()
+            .map(|v| to_hex(&v));
+            if got != *want {
+                failures.push(format!(
+                    "{}({}, {}, {}): script {:?}, prelude {:?}",
+                    func, data_hex, a, b, want, got
+                ));
             }
-        })
-        .ok()
-        .map(|v| to_hex(&v));
-        if got != *want {
-            failures.push(format!(
-                "{}({}, {}, {}): script {:?}, prelude {:?}",
-                func, data_hex, a, b, want, got
-            ));
         }
-    }
-    panic::set_hook(prev);
+    });
     assert!(failures.is_empty(), "prelude diverges from the script:\n{}", failures.join("\n"));
 }

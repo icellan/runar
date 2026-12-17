@@ -30,6 +30,9 @@ use runar_lang::prelude::{
 use runar_lang::sdk::anf_interpreter::{compute_new_state, ANFProgram};
 use runar_lang::sdk::SdkValue;
 
+#[path = "common/quiet_panics.rs"]
+mod quiet_panics;
+
 /// Script result: an integer (booleans as 0/1), or `None` when the script aborts.
 type Want = Option<i64>;
 
@@ -148,16 +151,15 @@ fn n030_anf_interpreter_math_matches_onchain_vectors() {
 fn n030_prelude_math_matches_onchain_vectors() {
     let cases = load_cases();
     assert!(!cases.is_empty());
-    let prev = panic::take_hook();
-    panic::set_hook(Box::new(|_| {}));
     let mut failures = Vec::new();
-    for (func, args, want) in &cases {
-        let got = panic::catch_unwind(|| run_native(func, args)).ok();
-        if got != *want {
-            failures.push(format!("{}{:?}: script {:?}, prelude {:?}", func, args, want, got));
+    quiet_panics::quiet(|| {
+        for (func, args, want) in &cases {
+            let got = panic::catch_unwind(|| run_native(func, args)).ok();
+            if got != *want {
+                failures.push(format!("{}{:?}: script {:?}, prelude {:?}", func, args, want, got));
+            }
         }
-    }
-    panic::set_hook(prev);
+    });
     assert!(failures.is_empty(), "prelude diverges from the script:\n{}", failures.join("\n"));
 }
 
