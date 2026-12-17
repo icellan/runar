@@ -582,6 +582,12 @@ module RunarCompiler
         "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract"
     end
 
+    # F-0272 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_receiver_shadow_message(name, receiver)
+      "'#{name}' shadows the method receiver '#{receiver}' (names are compared after camelCase conversion); " \
+        "shadowing the receiver is not supported in .runar.go source, rename it"
+    end
+
     def self.go_foreign_receiver_message(method, receiver_type, contract)
       "method '#{method}' has receiver type '#{receiver_type}', not the contract type '#{contract}'; " \
         "methods on other types are not allowed"
@@ -719,6 +725,23 @@ module RunarCompiler
 
       def add_error(msg)
         @errors << Diagnostic.new(message: msg, severity: Severity::ERROR)
+      end
+
+      # F-0272: declare a parameter or local of the current method. A binding
+      # whose camelCase name equals the receiver's is refused at the binding:
+      # the receiver set has no lexical scope, so a selector on that binding
+      # would otherwise be read as a contract property.
+      def declare_local(tok)
+        recv = @receiver_name.to_s
+        if !recv.empty? && recv != "_" && tok.value != "_" &&
+           Frontend.go_to_camel(tok.value) == Frontend.go_to_camel(recv)
+          @errors << Diagnostic.new(
+            message: Frontend.go_receiver_shadow_message(tok.value, recv),
+            severity: Severity::ERROR,
+            loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+          )
+        end
+        declare(tok.value)
       end
 
       # F-0187: the refusal for a contract function spelled like a
@@ -1090,6 +1113,7 @@ module RunarCompiler
 
         # Set receiver name for this method
         @self_names = has_receiver ? Set.new([recv_name]) : Set.new
+        @receiver_name = recv_name
 
         # Parameters
         expect(TOK_LPAREN)
@@ -1097,7 +1121,7 @@ module RunarCompiler
         while !check(TOK_RPAREN) && !check(TOK_EOF)
           # Handle grouped params: x, y runar.Bigint
           param_names = []
-          param_names << expect(TOK_IDENT).value
+          param_names << expect(TOK_IDENT)
 
           while check(TOK_COMMA)
             saved_pos = @pos
@@ -1113,9 +1137,9 @@ module RunarCompiler
               # Check what follows: if it's a comma or ), it's another name
               next_tok_kind = peek_next.kind
               if next_tok_kind == TOK_COMMA || next_tok_kind == TOK_RPAREN
-                param_names << expect(TOK_IDENT).value
+                param_names << expect(TOK_IDENT)
               else
-                param_names << expect(TOK_IDENT).value
+                param_names << expect(TOK_IDENT)
               end
             else
               @pos = saved_pos
@@ -1126,8 +1150,8 @@ module RunarCompiler
           # Parse type
           p_type = parse_go_type
 
-          param_names.each do |p_name|
-            params << ParamNode.new(name: declare(p_name), type: p_type)
+          param_names.each do |p_tok|
+            params << ParamNode.new(name: declare_local(p_tok), type: p_type)
           end
 
           match_tok(TOK_COMMA)
@@ -1255,7 +1279,7 @@ module RunarCompiler
         # var declaration: var name Type = expr
         if check_ident("var")
           advance
-          var_name = declare(expect(TOK_IDENT).value)
+          var_name = declare_local(expect(TOK_IDENT))
           var_type = parse_go_type
           expect(TOK_ASSIGN)
           init = parse_expression
@@ -1270,7 +1294,7 @@ module RunarCompiler
 
         # Short variable declaration: name := expr
         if check(TOK_IDENT) && peek_next.kind == TOK_COLONEQ
-          var_name = declare(advance.value)
+          var_name = declare_local(advance)
           advance # skip ':='
           init = parse_expression
           return VariableDeclStmt.new(
@@ -1377,7 +1401,7 @@ module RunarCompiler
           init_stmt = parse_statement
         else
           # Short variable declaration: name := expr
-          init_name = declare(expect(TOK_IDENT).value)
+          init_name = declare_local(expect(TOK_IDENT))
           expect(TOK_COLONEQ)
           init_value = parse_expression
           init_stmt = VariableDeclStmt.new(

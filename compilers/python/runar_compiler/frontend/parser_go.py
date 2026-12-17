@@ -750,6 +750,19 @@ class _GoParser:
     def add_error(self, msg: str) -> None:
         self.errors.append(Diagnostic(message=msg, severity=Severity.ERROR))
 
+    def _check_receiver_shadow(self, tok: Token) -> None:
+        """F-0272: refuse, at the binding, a parameter or local whose camelCase
+        name equals the receiver's. Selector resolution compares against one
+        method-wide receiver name, so a selector on such a binding would
+        otherwise be read as a contract property."""
+        recv = self.receiver_name
+        if not recv or recv == "_" or tok.value == "_":
+            return
+        if _go_field_to_camel(tok.value) == _go_field_to_camel(recv):
+            self.errors.append(Diagnostic(
+                message=go_receiver_shadow_message(tok.value, recv), severity=Severity.ERROR,
+                loc=SourceLocation(file=self.file_name, line=tok.line, column=tok.col)))
+
     # -- Token helpers -------------------------------------------------------
 
     def peek(self) -> Token:
@@ -1293,6 +1306,7 @@ class _GoParser:
             # Collect parameter names (Go allows: a, b Type)
             param_names: list[str] = []
             name_tok = self.expect(TOK_IDENT)
+            self._check_receiver_shadow(name_tok)
             param_names.append(name_tok.value)
 
             while self.match(TOK_COMMA):
@@ -1300,6 +1314,7 @@ class _GoParser:
                 # This handles both "a, b Type" and "a Type, b Type"
                 if self._is_param_name_before_type():
                     nt = self.expect(TOK_IDENT)
+                    self._check_receiver_shadow(nt)
                     param_names.append(nt.value)
                 else:
                     # This comma separates complete param declarations
@@ -1629,6 +1644,7 @@ class _GoParser:
     def _parse_var_decl(self, loc: SourceLocation) -> Statement:
         self.expect_ident("var")
         name_tok = self.expect(TOK_IDENT)
+        self._check_receiver_shadow(name_tok)
         var_name = self.declare(name_tok.value)
 
         type_node: TypeNode | None = None
@@ -1660,6 +1676,7 @@ class _GoParser:
     def _parse_const_decl(self, loc: SourceLocation) -> Statement:
         self.expect_ident("const")
         name_tok = self.expect(TOK_IDENT)
+        self._check_receiver_shadow(name_tok)
         var_name = self.declare(name_tok.value)
 
         type_node: TypeNode | None = None
@@ -1697,6 +1714,7 @@ class _GoParser:
             if isinstance(expr, Identifier):
                 name = expr.name
                 if target_tok.kind == TOK_IDENT:
+                    self._check_receiver_shadow(target_tok)
                     self.declared.append((target_tok.value, name))
             if consume_semicolons:
                 self.match(TOK_SEMICOLON)
@@ -2255,6 +2273,14 @@ def go_multiple_contracts_message(first: str, second: str) -> str:
         f"multiple Rúnar contract structs found in Go source: '{first}' and '{second}'; "
         "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract "
         "or runar.UnsafeSmartContract"
+    )
+
+
+def go_receiver_shadow_message(name: str, receiver: str) -> str:
+    """F-0272 -- every tier's .runar.go parser emits this verbatim."""
+    return (
+        f"'{name}' shadows the method receiver '{receiver}' (names are compared after "
+        "camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it"
     )
 
 

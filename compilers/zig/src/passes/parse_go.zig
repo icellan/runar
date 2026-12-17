@@ -79,6 +79,8 @@ pub const ParseResult = struct {
 // goForeignReceiverMessage in packages/runar-compiler/src/passes/01-parse-go.ts).
 const go_no_contract_message = "no Rúnar contract struct found in Go source";
 const go_multiple_contracts_fmt = "multiple Rúnar contract structs found in Go source: '{s}' and '{s}'; exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+/// F-0272 -- every tier's .runar.go parser emits this verbatim.
+const go_receiver_shadow_fmt = "'{s}' shadows the method receiver '{s}' (names are compared after camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it";
 const go_foreign_receiver_fmt = "method '{s}' has receiver type '{s}', not the contract type '{s}'; methods on other types are not allowed";
 
 /// A parsed `func`: the method, the Go spelling of its name, and its receiver
@@ -1018,6 +1020,19 @@ const Parser = struct {
         return self.idents.declare(self.allocator, raw, goToCamelCase(self.allocator, raw));
     }
 
+    /// F-0272: refuse, at the binding, a parameter or local whose camelCase
+    /// name equals the receiver's. Selector resolution compares against one
+    /// method-wide receiver name, so a selector on such a binding would
+    /// otherwise be read as a contract property.
+    fn checkReceiverShadow(self: *Parser, tok: Token) void {
+        const recv = self.receiver_name;
+        if (recv.len == 0 or std.mem.eql(u8, recv, "_") or std.mem.eql(u8, tok.text, "_")) return;
+        if (!std.mem.eql(u8, goToCamelCase(self.allocator, tok.text), goToCamelCase(self.allocator, recv))) return;
+        const msg = std.fmt.allocPrint(self.allocator, go_receiver_shadow_fmt, .{ tok.text, recv }) catch return;
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, tok.line, lex_diag.diagCol(tok.col), msg }) catch return;
+        self.errors.append(self.allocator, f) catch {};
+    }
+
     fn init(allocator: Allocator, source: []const u8, file_name: []const u8) Parser {
         var tokenizer = Tokenizer.init(source);
         const first = tokenizer.next();
@@ -1602,6 +1617,10 @@ const Parser = struct {
         // Check for receiver: (c *Type)
         var has_receiver = false;
         var receiver_type: ?[]const u8 = null;
+        // F-0272: no receiver until one is read. The name used to carry over
+        // from the previous func (initially "c"), so a free function's
+        // parameter or local could be taken for the receiver.
+        self.receiver_name = "";
         if (self.current.kind == .lparen) {
             // This is a method with a receiver
             _ = self.bump(); // consume '('
@@ -1685,6 +1704,7 @@ const Parser = struct {
 
             while (self.current.kind == .ident) {
                 const name_tok = self.bump();
+                self.checkReceiverShadow(name_tok);
                 names.append(self.allocator, name_tok.text) catch {};
 
                 if (self.current.kind == .comma) {
@@ -1880,6 +1900,7 @@ const Parser = struct {
             return null;
         }
         const name_tok = self.bump();
+        self.checkReceiverShadow(name_tok);
         const var_name = self.declare(name_tok.text);
 
         // Type annotation (optional if initializer present)
@@ -1989,6 +2010,7 @@ const Parser = struct {
             if (self.current.kind == .colon_assign) {
                 // for i := expr; ...
                 three_part = true;
+                self.checkReceiverShadow(name_tok);
                 var_name = self.declare(name_tok.text);
                 _ = self.bump(); // consume ':='
 
@@ -2194,7 +2216,10 @@ const Parser = struct {
             // Extract the variable name from the LHS identifier
             switch (expr) {
                 .identifier => |id| {
-                    if (target_tok.kind == .ident) _ = self.idents.declare(self.allocator, target_tok.text, id);
+                    if (target_tok.kind == .ident) {
+                        self.checkReceiverShadow(target_tok);
+                        _ = self.idents.declare(self.allocator, target_tok.text, id);
+                    }
                     return .{ .let_decl = .{ .name = id, .type_info = null, .value = rhs, .source_loc = loc } };
                 },
                 else => {
@@ -3535,4 +3560,54 @@ test "N-018: unnamed receiver's parameter named c is not self" {
     };
     try std.testing.expectEqualStrings("c", pa.object);
     try std.testing.expectEqualStrings("pubKey", pa.property);
+}
+
+// F-0272 (CX-BUG-039): a parameter or local whose camelCase name equals the
+// method receiver's is refused at the binding. Selector resolution compares
+// against one method-wide receiver name, so `c := a + 1; c.K` inside a branch
+// compiled as a read of the contract property K. The receiver name is also
+// reset at every `func`, so a free function never inherits the previous
+// method's receiver (it used to start as "c").
+// Proves: each binding form is refused with the shared sentence, and a free
+// function's parameter spelled like an earlier receiver is not.
+// Does NOT prove: the other tiers (conformance/negatives/
+// f0272-go-receiver-shadow-parity.test.ts).
+const f0272_head = "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n" ++
+    "type Shadow struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n";
+
+fn f0272Src(comptime sig: []const u8, comptime body: []const u8) []const u8 {
+    return f0272_head ++ "func (c *Shadow) Unlock(" ++ sig ++ ") {\n" ++ body ++ "\n\trunar.Assert(c.K == a)\n}\n";
+}
+
+fn f0272Msg(comptime name: []const u8) []const u8 {
+    return "'" ++ name ++ "' shadows the method receiver 'c' (names are compared after camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it";
+}
+
+fn f0272ExpectError(source: []const u8, want: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = parseGo(arena.allocator(), source, "Shadow.runar.go");
+    for (r.errors) |err| {
+        if (std.mem.endsWith(u8, err, want)) return;
+    }
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    return error.TestExpectedShadowDiagnostic;
+}
+
+test "F-0272: a binding that shadows the receiver is refused" {
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint", "\tif a > 0 {\n\t\tc := a + 1\n\t\trunar.Assert(c.K == 2)\n\t}"), comptime f0272Msg("c"));
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint", "\tif a > 0 {\n\t\tC := a + 1\n\t\trunar.Assert(C == 2)\n\t}"), comptime f0272Msg("C"));
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint", "\tif a > 0 {\n\t\tvar c runar.Bigint = a\n\t\trunar.Assert(c == 2)\n\t}"), comptime f0272Msg("c"));
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint", "\tfor c := 0; c < 2; c++ {\n\t\trunar.Assert(a == a)\n\t}"), comptime f0272Msg("c"));
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint, C runar.Bigint", "\trunar.Assert(C == 2)"), comptime f0272Msg("C"));
+}
+
+test "F-0272: a renamed binding and a free function's c are accepted" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const source = comptime f0272Src("a runar.Bigint", "\tif a > 0 {\n\t\tx := a + 1\n\t\trunar.Assert(x == helper(x))\n\t}") ++
+        "\nfunc helper(c runar.Bigint) runar.Bigint {\n\treturn c\n}\n";
+    const r = parseGo(arena.allocator(), source, "Shadow.runar.go");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
 }

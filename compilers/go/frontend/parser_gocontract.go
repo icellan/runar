@@ -354,6 +354,76 @@ func goForeignReceiverMessage(method, receiverType, contract string) string {
 		"methods on other types are not allowed", method, receiverType, contract)
 }
 
+// goReceiverShadowMessage — F-0272: emitted verbatim by every tier's .runar.go
+// parser (TS reference: goReceiverShadowMessage in 01-parse-go.ts).
+func goReceiverShadowMessage(name, receiver string) string {
+	return fmt.Sprintf("'%s' shadows the method receiver '%s' (names are compared after camelCase conversion); "+
+		"shadowing the receiver is not supported in .runar.go source, rename it", name, receiver)
+}
+
+// checkReceiverShadow — F-0272: refuse, at the binding, every parameter or
+// local of a method whose camelCase name equals the receiver's. Selector
+// resolution compares against one method-wide receiver name, so a
+// selector on such a binding would otherwise be read as a contract
+// property.
+func (p *goContractParser) checkReceiverShadow(fn *ast.FuncDecl) {
+	if p.receiverName == "" || p.receiverName == "_" {
+		return
+	}
+	recv := goFieldToCamel(p.receiverName)
+	check := func(id *ast.Ident) {
+		if id == nil || id.Name == "_" || goFieldToCamel(id.Name) != recv {
+			return
+		}
+		loc := p.locAt(p.fset.Position(id.Pos()))
+		p.errors = append(p.errors, Diagnostic{Message: goReceiverShadowMessage(id.Name, p.receiverName), Severity: SeverityError, Loc: &loc})
+	}
+	if fn.Type.Params != nil {
+		for _, f := range fn.Type.Params.List {
+			for _, n := range f.Names {
+				check(n)
+			}
+		}
+	}
+	if fn.Body == nil {
+		return
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch s := n.(type) {
+		case *ast.AssignStmt:
+			if s.Tok == token.DEFINE {
+				for _, l := range s.Lhs {
+					if id, ok := l.(*ast.Ident); ok {
+						check(id)
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range s.Names {
+				check(id)
+			}
+		case *ast.RangeStmt:
+			if s.Tok == token.DEFINE {
+				if id, ok := s.Key.(*ast.Ident); ok {
+					check(id)
+				}
+				if id, ok := s.Value.(*ast.Ident); ok {
+					check(id)
+				}
+			}
+		case *ast.FuncLit:
+			if s.Type.Params != nil {
+				for _, f := range s.Type.Params.List {
+					for _, id := range f.Names {
+						check(id)
+					}
+				}
+			}
+		}
+		return true
+	})
+}
+
 func (p *goContractParser) addError(msg string) {
 	p.errors = append(p.errors, Diagnostic{Message: msg, Severity: SeverityError})
 }
@@ -533,6 +603,7 @@ func (p *goContractParser) extractContract() *ContractNode {
 		} else {
 			p.receiverName = ""
 		}
+		p.checkReceiverShadow(funcDecl)
 
 		params := p.extractParams(funcDecl.Type.Params)
 		returnType := p.checkReturnTypes(funcDecl, methodName, visibility == "public")

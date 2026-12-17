@@ -104,6 +104,16 @@ fn parse_go_contract_on_parse_stack(source: &str, file_name: Option<&str>) -> Pa
 /// Convert a Go exported identifier to camelCase.
 /// e.g., "PubKeyHash" -> "pubKeyHash", "Unlock" -> "unlock"
 /// Lowercase identifiers pass through unchanged.
+/// F-0272 — every tier's .runar.go parser emits this verbatim (TS reference:
+/// goReceiverShadowMessage in 01-parse-go.ts).
+pub(crate) fn go_receiver_shadow_message(name: &str, receiver: &str) -> String {
+    format!(
+        "'{}' shadows the method receiver '{}' (names are compared after camelCase conversion); \
+         shadowing the receiver is not supported in .runar.go source, rename it",
+        name, receiver
+    )
+}
+
 fn go_to_camel(name: &str) -> String {
     if name.is_empty() {
         return name.to_string();
@@ -1613,6 +1623,20 @@ impl<'a> GoParser<'a> {
     }
 
     /// Parse parameter list: `(a runar.Type, b runar.Type, ...)`
+    /// F-0272: refuse, at the binding, a parameter or local whose camelCase
+    /// name equals the receiver's. Selector resolution compares against one
+    /// method-wide receiver name, so a selector on such a binding would
+    /// otherwise be read as a contract property.
+    fn check_receiver_shadow(&mut self, raw: &str, loc: SourceLocation) {
+        if self.receiver_name.is_empty() || self.receiver_name == "_" || raw == "_" {
+            return;
+        }
+        if go_to_camel(raw) == go_to_camel(&self.receiver_name) {
+            let msg = go_receiver_shadow_message(raw, &self.receiver_name);
+            self.errors.push(Diagnostic::error(msg, Some(loc)));
+        }
+    }
+
     fn parse_params(&mut self) -> Vec<ParamNode> {
         self.expect_tok(&TokenType::LParen);
         let mut params = Vec::new();
@@ -1629,12 +1653,14 @@ impl<'a> GoParser<'a> {
             // have type `runar.Bigint`.
             let mut param_names: Vec<String> = Vec::new();
 
+            let first_loc = self.loc();
             let first = if let TokenType::Ident(n) = self.current().typ.clone() {
                 self.advance();
                 n
             } else {
                 break;
             };
+            self.check_receiver_shadow(&first, first_loc);
             param_names.push(first);
 
             // While the next tokens look like another grouped name followed
@@ -1666,8 +1692,10 @@ impl<'a> GoParser<'a> {
                 // Otherwise, the ident is another grouped name. Consume the
                 // comma and the ident, then loop to check for more.
                 self.advance(); // `,`
+                let name_loc = self.loc();
                 if let TokenType::Ident(n) = self.current().typ.clone() {
                     self.advance();
+                    self.check_receiver_shadow(&n, name_loc);
                     param_names.push(n);
                 } else {
                     break;
@@ -1871,7 +1899,9 @@ impl<'a> GoParser<'a> {
                 // var/const Name Type = Expr
                 let is_var = matches!(self.current().typ, TokenType::Var);
                 self.advance();
+                let name_loc = self.loc();
                 let name_raw = self.expect_ident();
+                self.check_receiver_shadow(&name_raw, name_loc);
                 let name = self.idents.declare(&name_raw, go_to_camel(&name_raw));
 
                 // Optional type
@@ -1948,6 +1978,7 @@ impl<'a> GoParser<'a> {
                 let rhs = self.parse_expr()?;
                 let name = if let Expression::Identifier { name, .. } = &lhs {
                     if let TokenType::Ident(raw) = &lhs_tok {
+                        self.check_receiver_shadow(raw, loc.clone());
                         self.idents.declare(raw, name.clone());
                     }
                     name.clone()
@@ -2138,6 +2169,7 @@ impl<'a> GoParser<'a> {
             self.advance();
             if matches!(self.current().typ, TokenType::ColonEq) {
                 self.advance();
+                self.check_receiver_shadow(&name_raw, loc.clone());
                 let name = self.idents.declare(&name_raw, name);
                 let init = self.parse_expr()?;
                 return Some(Statement::VariableDecl {

@@ -130,6 +130,12 @@ public final class GoParser {
             + "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
     }
 
+    /** F-0272 -- every tier's .runar.go parser emits this verbatim. */
+    static String goReceiverShadowMessage(String name, String receiver) {
+        return "'" + name + "' shadows the method receiver '" + receiver + "' (names are compared after camelCase conversion); "
+            + "shadowing the receiver is not supported in .runar.go source, rename it";
+    }
+
     static String goForeignReceiverMessage(String method, String receiverType, String contract) {
         return "method '" + method + "' has receiver type '" + receiverType + "', not the contract type '"
             + contract + "'; methods on other types are not allowed";
@@ -923,6 +929,19 @@ public final class GoParser {
             errors.add(msg);
         }
 
+        /**
+         * F-0272: refuse, at the binding, a parameter or local whose camelCase
+         * name equals the receiver's. Selector resolution compares against one
+         * method-wide receiver name, so a selector on such a binding would
+         * otherwise be read as a contract property.
+         */
+        void checkReceiverShadow(Token tok) {
+            if (receiverName.isEmpty() || receiverName.equals("_") || tok.value.equals("_")) return;
+            if (goFieldToCamel(tok.value).equals(goFieldToCamel(receiverName))) {
+                addError(LexDiag.at(fileName, tok.line, tok.col, goReceiverShadowMessage(tok.value, receiverName)));
+            }
+        }
+
         SourceLocation loc() {
             Token t = peek();
             return new SourceLocation(fileName, t.line, t.col);
@@ -1443,11 +1462,13 @@ public final class GoParser {
             while (!check(Tok.RPAREN) && !check(Tok.EOF)) {
                 List<String> names = new ArrayList<>();
                 Token nameTok = expect(Tok.IDENT);
+                checkReceiverShadow(nameTok);
                 names.add(nameTok.value);
 
                 while (match(Tok.COMMA)) {
                     if (isParamNameBeforeType()) {
                         Token nt = expect(Tok.IDENT);
+                        checkReceiverShadow(nt);
                         names.add(nt.value);
                     } else {
                         break;
@@ -1695,6 +1716,7 @@ public final class GoParser {
         Statement parseVarDecl(SourceLocation loc) {
             expectIdent("var");
             Token nameTok = expect(Tok.IDENT);
+            checkReceiverShadow(nameTok);
             String varName = idents.declare(nameTok.value, goFieldToCamel(nameTok.value));
 
             TypeNode typeNode = null;
@@ -1717,6 +1739,7 @@ public final class GoParser {
         Statement parseConstDecl(SourceLocation loc) {
             expectIdent("const");
             Token nameTok = expect(Tok.IDENT);
+            checkReceiverShadow(nameTok);
             String varName = idents.declare(nameTok.value, goFieldToCamel(nameTok.value));
 
             TypeNode typeNode = null;
@@ -1744,7 +1767,10 @@ public final class GoParser {
                 String name = "";
                 if (expr instanceof Identifier id) {
                     name = id.name();
-                    if (targetTok.kind == Tok.IDENT) idents.declare(targetTok.value, name);
+                    if (targetTok.kind == Tok.IDENT) {
+                        checkReceiverShadow(targetTok);
+                        idents.declare(targetTok.value, name);
+                    }
                 }
                 if (consumeSemis) match(Tok.SEMICOLON);
                 return new VariableDeclStatement(name, null, init, loc);

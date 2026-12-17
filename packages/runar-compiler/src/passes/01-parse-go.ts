@@ -545,6 +545,23 @@ class GoParser extends ParserCore<GoToken> {
     return name;
   }
 
+  /** F-0272: source spelling of the current method's receiver ('' if none). */
+  private receiverName = '';
+
+  /**
+   * F-0272: declare a parameter or local of the current method. A binding
+   * whose Rúnar name equals the receiver's is refused at the binding: the
+   * receiver set has no lexical scope, so a selector on that binding would
+   * otherwise be read as a contract property.
+   */
+  private declareLocal(tok: GoToken): string {
+    if (this.receiverName !== '' && tok.value !== '_' && goToCamel(tok.value) === goToCamel(this.receiverName)) {
+      this.errors.push(makeDiagnostic(goReceiverShadowMessage(tok.value, this.receiverName), 'error',
+        { file: this.file, line: tok.line, column: tok.column }));
+    }
+    return this.declare(tok.value);
+  }
+
   /** F-0187: every `runar.<member>` expression reference, in source order. */
   private runarRefs: Array<{ member: string; loc: SourceLocation }> = [];
 
@@ -928,14 +945,15 @@ class GoParser extends ParserCore<GoToken> {
     } else {
       this.selfNames = new Set();
     }
+    this.receiverName = recvName;
 
     // Parameters
     this.expect('(');
     const params: ParamNode[] = [];
     while (this.current().type !== ')' && this.current().type !== 'eof') {
       // Handle grouped params: x, y runar.Bigint
-      const paramNames: string[] = [];
-      paramNames.push(this.expect('ident').value);
+      const paramNames: GoToken[] = [];
+      paramNames.push(this.expect('ident'));
 
       while (this.current().type === ',') {
         // Peek ahead: is this another param name followed by a type, or a new param group?
@@ -957,16 +975,16 @@ class GoParser extends ParserCore<GoToken> {
               break;
             }
             // Otherwise it's another param name
-            paramNames.push(this.expect('ident').value);
+            paramNames.push(this.expect('ident'));
           } else if (lookahead1 && (lookahead1.type === ',' || lookahead1.type === ')')) {
             // identifier followed by comma or ) — could be more names without type yet
             // but in Go, this means it's another name in the same group
-            paramNames.push(this.expect('ident').value);
+            paramNames.push(this.expect('ident'));
           } else {
             // identifier followed by something else — could be a name with a following type
             // Check if after this ident, the next token is runar/type-ish or comma
             // Since we're looking at simple patterns, assume it's another name if followed by a known Go keyword type
-            paramNames.push(this.expect('ident').value);
+            paramNames.push(this.expect('ident'));
           }
         } else {
           // Not an ident after comma — restore and break
@@ -978,8 +996,8 @@ class GoParser extends ParserCore<GoToken> {
       // Parse type
       const pType = this.parseGoType();
 
-      for (const pName of paramNames) {
-        params.push({ kind: 'param', name: this.declare(pName), type: pType });
+      for (const pTok of paramNames) {
+        params.push({ kind: 'param', name: this.declareLocal(pTok), type: pType });
       }
 
       if (this.current().type === ',') this.advance();
@@ -1111,7 +1129,7 @@ class GoParser extends ParserCore<GoToken> {
     // var declaration: var name Type = expr
     if (this.current().type === 'var') {
       this.advance();
-      const varName = this.declare(this.expect('ident').value);
+      const varName = this.declareLocal(this.expect('ident'));
       const varType = this.parseGoType();
       this.expect('=');
       const init = this.parseExpression();
@@ -1128,7 +1146,7 @@ class GoParser extends ParserCore<GoToken> {
     // Short variable declaration: name := expr
     // We need to distinguish: ident := expr  vs  expr (which starts with ident)
     if (this.current().type === 'ident' && this.tokens[this.pos + 1]?.type === ':=') {
-      const varName = this.declare(this.advance().value);
+      const varName = this.declareLocal(this.advance());
       this.advance(); // skip ':='
       const init = this.parseExpression();
       return {
@@ -1267,7 +1285,7 @@ class GoParser extends ParserCore<GoToken> {
       initStmt = this.parseStatement();
     } else {
       // Short variable declaration: name := expr
-      const initName = this.declare(this.expect('ident').value);
+      const initName = this.declareLocal(this.expect('ident'));
       this.expect(':=');
       const initValue = this.parseExpression();
       initStmt = {
@@ -1683,6 +1701,12 @@ class GoParser extends ParserCore<GoToken> {
 // ---------------------------------------------------------------------------
 // F-010 diagnostics — every tier's .runar.go parser emits these verbatim.
 // ---------------------------------------------------------------------------
+
+/** F-0272 — every tier's .runar.go parser emits this verbatim. */
+export function goReceiverShadowMessage(name: string, receiver: string): string {
+  return `'${name}' shadows the method receiver '${receiver}' (names are compared after camelCase conversion); ` +
+    'shadowing the receiver is not supported in .runar.go source, rename it';
+}
 
 /** N-448 — every tier's .runar.go parser emits this verbatim. */
 export function goBareStringLiteralMessage(lit: string): string {
