@@ -1,11 +1,9 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"math/big"
-	"os"
-	"path/filepath"
-	"runtime"
 
 	gocompiler "github.com/icellan/runar/compilers/go/compiler"
 	"github.com/icellan/runar/compilers/go/frontend"
@@ -73,25 +71,16 @@ func compileBlackjackBet(playerPubKeyHex, housePubKeyHex string, oraclePubKey *b
 	return artifact.Script, artifact.ASM, nil
 }
 
+// contractSource is the contract this demo compiles. It is embedded because
+// the packaged binary runs from an image that holds nothing but the executable
+// (F-0224); looking for the file on disk found it only in a source checkout.
+//
+//go:embed BlackjackBet.runar.ts
+var contractSource []byte
+
 func readContractSource() ([]byte, error) {
-	_, thisFile, _, _ := runtime.Caller(0)
-	dir := filepath.Dir(thisFile)
-
-	exe, _ := os.Executable()
-	exeDir := filepath.Dir(exe)
-
-	candidates := []string{
-		filepath.Join(dir, "BlackjackBet.runar.ts"),
-		filepath.Join(exeDir, "BlackjackBet.runar.ts"),
-		"BlackjackBet.runar.ts",
+	if len(contractSource) == 0 {
+		return nil, fmt.Errorf("embedded BlackjackBet.runar.ts is empty")
 	}
-
-	for _, path := range candidates {
-		data, err := os.ReadFile(path)
-		if err == nil {
-			return data, nil
-		}
-	}
-
-	return nil, fmt.Errorf("BlackjackBet.runar.ts not found (tried %v)", candidates)
+	return contractSource, nil
 }
