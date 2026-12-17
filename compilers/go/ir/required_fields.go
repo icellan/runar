@@ -190,6 +190,9 @@ func irCheckValue(v irObj, path string) error {
 		if err := irCheckBindings(v, "body", path); err != nil {
 			return err
 		}
+		if err := irCheckLoopCountStep(v, path); err != nil {
+			return err
+		}
 		return irReqString(v, "iterVar", path)
 	case "assert":
 		return irCheckStrings(v, path, "value")
@@ -210,6 +213,40 @@ func irCheckValue(v irObj, path string) error {
 	// load_const, get_state_script, raw_script: value-level rules check their
 	// fields. Unknown kinds are refused by ValidateIR.
 	return nil
+}
+
+// F-0415: a loop's `count` is required and a present `step` must be 1 or -1.
+//
+// encoding/json turned a missing `count` into 0, so the loop unrolled zero
+// laps and its body, asserts included, was silently dropped. And it turned
+// `"step": 0` into the same zero value as an absent step, which the loader
+// then defaults to 1, while every other tier unrolled a literal step of 0; any
+// other step (2, -2) compiled although no frontend can produce one (every
+// surface accepts only a unit step). The rule is the same in all seven
+// tiers: count present and numeric (its range is checked by ValidateIR),
+// step absent, null, 1 or -1.
+func irCheckLoopCountStep(v irObj, path string) error {
+	c, err := irReq(v, "count", path)
+	if err != nil {
+		return err
+	}
+	if _, ok := c.(float64); !ok {
+		return irMalformed(irFieldPath(path, "count"), "an integer", c)
+	}
+	if s, ok := v["step"]; ok && s != nil {
+		f, isNum := s.(float64)
+		if !isNum || (f != 1 && f != -1) {
+			return fmt.Errorf("IR validation: %s must be 1 or -1, got %s", irFieldPath(path, "step"), irLoopStepText(s))
+		}
+	}
+	return nil
+}
+
+func irLoopStepText(s any) string {
+	if f, ok := s.(float64); ok {
+		return strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return irJSONType(s)
 }
 
 // F-038 / F-065: the two OPTIONAL keys the artifact copies into the fields the

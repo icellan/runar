@@ -49,6 +49,23 @@ module RunarCompiler
         v
       end
 
+      # F-0415: a loop's `count` is required and a present `step` must be 1
+      # or -1. A missing count used to read as 0 (`count || 0`), so the loop
+      # unrolled zero laps and its body, asserts included, was dropped. Any
+      # integer step compiled although no frontend can produce a non-unit
+      # step. Same rule in all seven tiers: count present and numeric (its
+      # range is checked by the loader), step absent, null, 1 or -1.
+      def check_loop_count_step(v, path)
+        c = req(v, "count", path)
+        raise malformed(field_path(path, "count"), "an integer", c) unless c.is_a?(Numeric)
+
+        s = v["step"]
+        return if s.nil? || (s.is_a?(Integer) && (s == 1 || s == -1))
+
+        shown = s.is_a?(Numeric) ? s.to_s : json_type(s)
+        raise ArgumentError, "IR validation: #{field_path(path, "step")} must be 1 or -1, got #{shown}"
+      end
+
       def req_str(obj, path, *keys)
         keys.each do |key|
           v = req(obj, key, path)
@@ -134,6 +151,7 @@ module RunarCompiler
           req_str_list(v, "results", path) if v.key?("results")
         when "loop"
           check_bindings(v, "body", path)
+          check_loop_count_step(v, path)
           req_str(v, path, "iterVar")
         when "assert"
           req_str(v, path, "value")

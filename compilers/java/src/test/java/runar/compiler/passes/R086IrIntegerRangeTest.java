@@ -97,10 +97,15 @@ class R086IrIntegerRangeTest {
 
     @Test
     void controlInRangeLoopCountAndStepStillEmitTheSameBytes() {
-        // 0 + 1 + 2 == 3, and 0 + 2 + 4 == 6. Both checked against the Go
-        // tier's `runar-go -ir ... -hex -disable-constant-folding`.
+        // 0 + 1 + 2 == 3. Checked against the Go tier's
+        // `runar-go -ir ... -hex -disable-constant-folding`.
         assertEquals("53009c", hexFromIr(LOOP_IR.formatted("3", "1")));
-        assertEquals("56009c", hexFromIr(LOOP_IR.formatted("3", "2")));
+        // F-0415 (user-approved edit): a step other than 1 or -1 is refused by
+        // every tier's loader, so the in-range step of 2 that used to compile
+        // to 56009c (0 + 2 + 4) is now a refusal with the one-rule sentence.
+        RuntimeException ex = assertThrows(RuntimeException.class,
+            () -> AnfLoader.parse(LOOP_IR.formatted("3", "2")));
+        assertTrue(ex.getMessage().contains("loop step must be 1 or -1, got 2"), ex.getMessage());
     }
 
     @Test
@@ -128,15 +133,16 @@ class R086IrIntegerRangeTest {
         // swept up by the range check. N-059 moved the vehicle: this used to be
         // check_preimage.sighashFlag, which now has a semantic bound (the six
         // @sighash modes) far inside the machine one, the same move N-115 made
-        // for loop.count below. loop.step is range-checked by the same helper
-        // and has no narrower rule.
-        Loop p = (Loop) AnfLoader.parse(LOOP_IR.formatted("3", "-2147483648"))
+        // for loop.count below. F-0415 (user-approved edit) gave loop.step a
+        // narrower rule too (1 or -1), so the int boundaries are no longer
+        // loadable step values; this control now pins the two steps that are.
+        Loop p = (Loop) AnfLoader.parse(LOOP_IR.formatted("3", "-1"))
             .methods().get(0).body().get(2).value();
-        assertEquals(Integer.MIN_VALUE, p.step());
+        assertEquals(-1, p.step());
 
-        Loop q = (Loop) AnfLoader.parse(LOOP_IR.formatted("3", "2147483647"))
+        Loop q = (Loop) AnfLoader.parse(LOOP_IR.formatted("3", "1"))
             .methods().get(0).body().get(2).value();
-        assertEquals(Integer.MAX_VALUE, q.step());
+        assertEquals(1, q.step());
     }
 
     /**

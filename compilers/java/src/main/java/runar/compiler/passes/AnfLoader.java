@@ -951,6 +951,21 @@ public final class AnfLoader {
         return count;
     }
 
+    /**
+     * F-0415: a present {@code step} must be 1 or -1. Every other integer
+     * used to compile (0 to a constant iterator, 2 to a stride) although no
+     * frontend can produce a non-unit step, and Go and Zig compiled a
+     * different script from the same input. Same rule in all seven tiers. A
+     * JSON null keeps its existing refusal (by {@code asInt}).
+     */
+    private static int loopStep(Object v) {
+        int step = asInt(v, "loop step");
+        if (step != 1 && step != -1) {
+            throw new RuntimeException("loop step must be 1 or -1, got " + step);
+        }
+        return step;
+    }
+
     private static AnfMethod toMethod(Map<?, ?> obj, String path) {
         String name = reqString(obj, "name", path);
         boolean isPublic = reqBool(obj, "isPublic", path);
@@ -1185,7 +1200,7 @@ public final class AnfLoader {
                 // Iterator start / step (issue #121). Older payloads without
                 // these describe zero-start counting-up loops.
                 obj.containsKey("start") ? loopStart(obj.get("start")) : BigInteger.ZERO,
-                obj.containsKey("step") ? asInt(obj.get("step"), "loop step") : 1
+                obj.containsKey("step") ? loopStep(obj.get("step")) : 1
             );
             // N-208: a non-boolean `isAutoInjectedStateCheck` (e.g. the
             // string "true") used to satisfy neither branch of

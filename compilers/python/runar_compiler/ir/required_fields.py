@@ -51,6 +51,26 @@ def _req(obj: dict, key: str, path: str) -> Any:
     return v
 
 
+def _check_loop_count_step(v: dict, path: str) -> None:
+    """F-0415: a loop's ``count`` is required and a present ``step`` must be
+    1 or -1.
+
+    A missing count reached stack lowering as None and crashed there; any
+    integer step compiled although no frontend can produce a non-unit step,
+    and a numeric string step was coerced. Same rule in all seven tiers:
+    count present and numeric (its range is checked by the loader), step
+    absent, null, 1 or -1.
+    """
+    c = _req(v, "count", path)
+    if isinstance(c, bool) or not isinstance(c, (int, float)):
+        raise _malformed(_path(path, "count"), "an integer", c)
+    s = v.get("step")
+    if s is None or (type(s) is int and s in (1, -1)):
+        return
+    shown = str(s) if isinstance(s, (int, float)) and not isinstance(s, bool) else _json_type(s)
+    raise ValueError(f"IR validation: {_path(path, 'step')} must be 1 or -1, got {shown}")
+
+
 def _req_str(obj: dict, key: str, path: str) -> None:
     v = _req(obj, key, path)
     if not isinstance(v, str):
@@ -146,6 +166,7 @@ def _check_value(v: dict, path: str) -> None:
             _req_str_list(v, "results", path)
     elif kind == "loop":
         _check_bindings(v, "body", path)
+        _check_loop_count_step(v, path)
         _req_str(v, "iterVar", path)
     elif kind == "assert":
         _req_strs(v, path, "value")

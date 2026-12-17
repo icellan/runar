@@ -69,6 +69,11 @@ const ParseError = error{
     // because Zig's IR loader carries no message payload, so the name is the
     // whole diagnostic.
     InvalidLoopStart,
+    // F-0415: a `loop.step` other than 1 or -1. This tier used to coerce any
+    // integer to its sign (0 to 1, 2 to 1, -2 to -1), compiling a different
+    // script from the one its peers compiled for the same input; no frontend
+    // can produce a non-unit step.
+    InvalidLoopStep,
     // N-071: a public method whose body does not END with an assert (or an if
     // whose arms both do, or a terminal raw_script with out_arity 1). The
     // shared message is in required_fields.lastDiagnostic().
@@ -1417,9 +1422,12 @@ fn parseLoop(allocator: std.mem.Allocator, obj: std.json.ObjectMap, depth: u32, 
     // `null` still means "absent", matching Go (a JSON null into a
     // non-pointer `int` field leaves it at the zero value, which this
     // tier's own post-unmarshal default then turns into 1).
+    // F-0415: only 1 and -1 are steps. Any other integer (and the float arm,
+    // which can only see 1.0 / -1.0 if anything) is refused rather than
+    // reduced to its sign.
     const step: i8 = if (obj.get("step")) |v| switch (v) {
-        .integer => |i| if (i < 0) @as(i8, -1) else 1,
-        .float => |f| if (f < 0) @as(i8, -1) else 1,
+        .integer => |i| if (i == 1) @as(i8, 1) else if (i == -1) @as(i8, -1) else return ParseError.InvalidLoopStep,
+        .float => |f| if (f == 1) @as(i8, 1) else if (f == -1) @as(i8, -1) else return ParseError.InvalidLoopStep,
         .null => 1,
         else => return ParseError.UnexpectedValueType,
     } else 1;

@@ -48,6 +48,23 @@ function req(obj: Obj, key: string, path: string): unknown {
   return v;
 }
 
+/**
+ * F-0415: a loop's `count` is required and a present `step` must be 1 or -1.
+ * Any other step compiled (0 to a constant iterator, 2 to a stride) although
+ * no frontend can produce one, and two tiers read a missing count as 0 and
+ * dropped the loop body with its asserts. Same rule in all seven tiers: count
+ * present and numeric (its range is checked by `assertLoopCountWithinBounds`),
+ * step absent, null, 1 or -1.
+ */
+function checkLoopCountStep(v: Obj, path: string): void {
+  const c = req(v, 'count', path);
+  if (typeof c !== 'number') throw malformed(fieldPath(path, 'count'), 'an integer', c);
+  const s = v.step;
+  if (s === undefined || s === null || s === 1 || s === -1) return;
+  const shown = typeof s === 'number' || typeof s === 'bigint' ? String(s) : jsonType(s);
+  throw new Error(`IR validation: ${fieldPath(path, 'step')} must be 1 or -1, got ${shown}`);
+}
+
 function reqString(obj: Obj, key: string, path: string): void {
   const v = req(obj, key, path);
   if (typeof v !== 'string') throw malformed(fieldPath(path, key), 'a string', v);
@@ -142,6 +159,7 @@ function checkValue(v: Obj, path: string): void {
       break;
     case 'loop':
       checkBindings(v, 'body', path);
+      checkLoopCountStep(v, path);
       reqString(v, 'iterVar', path);
       break;
     case 'assert':
