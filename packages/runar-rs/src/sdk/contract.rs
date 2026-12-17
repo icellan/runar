@@ -525,7 +525,9 @@ impl RunarContract {
                 }
                 if field.fixed_array.is_some() {
                     if let Some(ref init_val) = field.initial_value {
-                        state.insert(field.name.clone(), revive_json_value(init_val, &field.field_type));
+                        if let Some(v) = revive_initial_value(&artifact, field, init_val, restoring) {
+                            state.insert(field.name.clone(), v);
+                        }
                     } else if !restoring {
                         // A constructor parameter can never be a FixedArray, so
                         // no constructor argument can seed one.
@@ -543,7 +545,9 @@ impl RunarContract {
                         // Revive BigInt strings ("0n") that occur when artifacts
                         // are loaded via plain JSON import (without a BigInt reviver).
                         let init_val = field.initial_value.as_ref().expect("seed: initial_value present");
-                        state.insert(field.name.clone(), revive_json_value(init_val, &field.field_type));
+                        if let Some(v) = revive_initial_value(&artifact, field, init_val, restoring) {
+                            state.insert(field.name.clone(), v);
+                        }
                     }
                     Ok(Some(arg_idx)) => {
                         state.insert(field.name.clone(), constructor_args[arg_idx].clone());
@@ -4016,23 +4020,95 @@ fn read_varint_hex(hex: &str, pos: usize) -> (u64, usize) {
     }
 }
 
-/// Revive a JSON value that may have been serialized as a BigInt string
-/// ("0n", "1000n", "-42n") when the artifact JSON was loaded without a
-/// BigInt reviver (e.g. via standard `serde_json::from_str`).
-fn revive_json_value(value: &serde_json::Value, field_type: &str) -> SdkValue {
+/// Revive a state field's compile-time `initialValue` for `RunarContract::new`.
+/// A value that does not fit the declared type is refused (the artifact is
+/// malformed); a restore (`from_utxo` / `from_tx_id`) replaces the state from
+/// the chain, so there it is skipped rather than refused.
+fn revive_initial_value(
+    artifact: &RunarArtifact,
+    field: &StateField,
+    value: &serde_json::Value,
+    restoring: bool,
+) -> Option<SdkValue> {
+    match revive_json_value(value, &field.field_type) {
+        Ok(v) => Some(v),
+        Err(_) if restoring => None,
+        Err(problem) => panic!(
+            "RunarContract: state field '{}' of {} has an initialValue that does not fit its type {}: {}",
+            field.name, artifact.contract_name, field.field_type, problem
+        ),
+    }
+}
+
+/// Split `FixedArray<Elem, N>` into `(Elem, N)`; `None` for any other type.
+fn split_fixed_array_type(t: &str) -> Option<(&str, usize)> {
+    let inner = t.trim().strip_prefix("FixedArray<")?.strip_suffix('>')?;
+    let mut depth = 0i32;
+    for (i, ch) in inner.char_indices().rev() {
+        match ch {
+            '>' => depth += 1,
+            '<' => depth -= 1,
+            ',' if depth == 0 => {
+                let n = inner[i + 1..].trim().parse::<usize>().ok()?;
+                return Some((inner[..i].trim(), n));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Revive a JSON `initialValue` against its declared type. Integers may be
+/// JSON numbers or BigInt strings ("0n", "-42n") as the TS compiler writes
+/// them; booleans are JSON booleans; byte-string types are hex strings; a
+/// FixedArray is a JSON array of exactly its length, revived element-wise
+/// (F-0208). Anything else is an error, never a silent 0.
+fn revive_json_value(value: &serde_json::Value, field_type: &str) -> Result<SdkValue, String> {
+    if field_type.trim_start().starts_with("FixedArray<") {
+        let (elem, len) = split_fixed_array_type(field_type)
+            .ok_or_else(|| format!("cannot parse the FixedArray type {field_type:?}"))?;
+        let items = value
+            .as_array()
+            .ok_or_else(|| format!("expected an array of {len} elements, got {value}"))?;
+        if items.len() != len {
+            return Err(format!("expected an array of {len} elements, got {} in {value}", items.len()));
+        }
+        return items
+            .iter()
+            .map(|v| revive_json_value(v, elem))
+            .collect::<Result<Vec<_>, _>>()
+            .map(SdkValue::Array);
+    }
     match (field_type, value) {
-        ("int" | "bigint", serde_json::Value::String(s)) => {
-            let num_str = if s.ends_with('n') { &s[..s.len() - 1] } else { s.as_str() };
-            let n: i64 = num_str.parse().unwrap_or(0);
-            SdkValue::Int(n)
+        ("int" | "bigint" | "RabinSig" | "RabinPubKey", serde_json::Value::String(s)) => {
+            let num_str = s.strip_suffix('n').unwrap_or(s);
+            let digits = num_str.strip_prefix('-').unwrap_or(num_str);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("{value} is not an integer"));
+            }
+            match num_str.parse::<i64>() {
+                Ok(n) => Ok(SdkValue::Int(n)),
+                Err(_) => num_str
+                    .parse::<num_bigint::BigInt>()
+                    .map(SdkValue::BigInt)
+                    .map_err(|_| format!("{value} is not an integer")),
+            }
         }
-        ("int" | "bigint", serde_json::Value::Number(n)) => {
-            SdkValue::Int(n.as_i64().unwrap_or(0))
+        ("int" | "bigint" | "RabinSig" | "RabinPubKey", serde_json::Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                Ok(SdkValue::Int(i))
+            } else if let Some(u) = n.as_u64() {
+                Ok(SdkValue::BigInt(num_bigint::BigInt::from(u)))
+            } else {
+                Err(format!("{value} is not an integer"))
+            }
         }
-        ("bool", serde_json::Value::Bool(b)) => SdkValue::Bool(*b),
-        ("bool", serde_json::Value::String(s)) => SdkValue::Bool(s == "true"),
-        (_, serde_json::Value::String(s)) => SdkValue::Bytes(s.clone()),
-        _ => SdkValue::Int(0),
+        ("bool" | "boolean", serde_json::Value::Bool(b)) => Ok(SdkValue::Bool(*b)),
+        ("int" | "bigint" | "RabinSig" | "RabinPubKey" | "bool" | "boolean", _) => {
+            Err(format!("{value} is not a {field_type}"))
+        }
+        (_, serde_json::Value::String(s)) => Ok(SdkValue::Bytes(s.clone())),
+        _ => Err(format!("{value} is not a hex string")),
     }
 }
 
