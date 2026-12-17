@@ -196,12 +196,33 @@ def test_check_preimage_carries_camelcase_sighash_flag(tmp_path: Path) -> None:
 
 
 def test_no_method_carries_a_stray_sighash_type(tmp_path: Path) -> None:
+    """The method's mode is wire data under exactly ``sigHashType`` (F-038).
+
+    The declared method carries ``sigHashType == 0x43`` and NO other key whose
+    name matches ``sighash`` case-insensitively -- not the in-memory
+    ``sighash_type`` carrier, not ``sighashType``, not any other spelling. Every
+    other method (the constructor) carries no sighash key at all.
+    """
     _, _, anf = _round_trip(tmp_path, SIGHASH_SRC)
+    by_name = {m["name"]: m for m in anf["methods"]}
+    assert "m" in by_name, f"expected method m in the emitted ANF, got {sorted(by_name)}"
+
+    assert by_name["m"].get("sigHashType") == SIGHASH_SINGLE_FORKID, (
+        f"method m lost its declared @sighash mode: {by_name['m']!r}"
+    )
+
     for method in anf["methods"]:
-        for key in ("sighash_type", "sighashType"):
-            assert key not in method, (
-                f"method {method['name']} leaks the in-memory sighash_type carrier "
-                "into the ANF wire format"
+        stray = sorted(
+            key for key in method
+            if "sighash" in key.lower() and key != "sigHashType"
+        )
+        assert stray == [], (
+            f"method {method['name']} carries sighash key(s) {stray} besides the wire "
+            "spelling sigHashType"
+        )
+        if method["name"] != "m":
+            assert not any("sighash" in key.lower() for key in method), (
+                f"method {method['name']} declares no @sighash but carries a sighash key"
             )
 
 
