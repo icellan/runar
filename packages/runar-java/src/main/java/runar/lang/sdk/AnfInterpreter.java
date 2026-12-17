@@ -958,6 +958,13 @@ public final class AnfInterpreter {
             case "call": {
                 String func = (String) value.get("func");
                 List<String> argNames = stringList(value.get("args"));
+                // X-0044: verifyRabinSig reads each operand's STACK BYTES (the
+                // script appends 0x00 and applies OP_BIN2NUM, F-144), so it
+                // takes the threaded bytes and skips the minimal-operand gate
+                // below: OP_CAT does not require a minimal encoding.
+                if ("verifyRabinSig".equals(func)) {
+                    return verifyRabinSig(argNames, env, scriptBytes);
+                }
                 // The single funnel every numeric builtin (`abs`, `min`, `max`,
                 // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
                 // operands through. Only a NUMERIC byte-op result ever carries
@@ -1446,6 +1453,55 @@ public final class AnfInterpreter {
      * path: the interpreter reports a VALID spend for a script that aborts on
      * chain, leaving the UTXO permanently unspendable.
      */
+    /**
+     * X-0044: the exact stack bytes of a {@code verifyRabinSig} operand. A
+     * numeric value is its threaded byte-op bytes when it has them, else its
+     * minimal Script-number encoding; a ByteString is its raw bytes (a
+     * digit-only hex padding such as {@code "10"} is bytes, never decimal).
+     */
+    private static byte[] rabinOperandBytes(String ref, Map<String, Object> env, Map<String, byte[]> scriptBytes) {
+        byte[] raw = scriptBytes.get(ref);
+        if (raw != null) return raw;
+        Object v = env.get(ref);
+        if (v == null) {
+            throw new InterpreterException("verifyRabinSig: operand '" + ref + "' is not bound");
+        }
+        if (v instanceof String s && !BIGINT_LITERAL.matcher(s).matches()) {
+            try {
+                return HexFormat.of().parseHex(s);
+            } catch (IllegalArgumentException e) {
+                throw new InterpreterException("verifyRabinSig: operand \"" + s + "\" is not hex-encoded bytes");
+            }
+        }
+        if (v instanceof byte[] b) return b;
+        return MockCrypto.encodeScriptNumber(toBigInt(v));
+    }
+
+    /**
+     * X-0044: {@code verifyRabinSig} as the compiled script computes it:
+     * {@code (sig^2 + padding) mod n == SHA256(msg) mod n}, with sig, padding
+     * and n read as unsigned little-endian integers of their stack bytes
+     * (F-144). Where the script aborts (padding >= 65536, sig >= n, n = 0)
+     * this answers false, as the TS reference interpreter does.
+     */
+    private static boolean verifyRabinSig(List<String> refs, Map<String, Object> env, Map<String, byte[]> scriptBytes) {
+        if (refs.size() != 4) {
+            throw new InterpreterException("verifyRabinSig: expected 4 operands, got " + refs.size());
+        }
+        byte[] msg = rabinOperandBytes(refs.get(0), env, scriptBytes);
+        BigInteger sig = unsignedLE(rabinOperandBytes(refs.get(1), env, scriptBytes));
+        byte[] padding = rabinOperandBytes(refs.get(2), env, scriptBytes);
+        BigInteger n = unsignedLE(rabinOperandBytes(refs.get(3), env, scriptBytes));
+        return MockCrypto.verifyRabinSig(
+            new runar.lang.types.ByteString(msg), sig, new runar.lang.types.ByteString(padding), n);
+    }
+
+    private static BigInteger unsignedLE(byte[] le) {
+        byte[] be = new byte[le.length];
+        for (int i = 0; i < le.length; i++) be[le.length - 1 - i] = le[i];
+        return new BigInteger(1, be);
+    }
+
     private static void assertMinimalNumericOperand(
         Map<String, byte[]> scriptBytes, String ref, Object val
     ) {
