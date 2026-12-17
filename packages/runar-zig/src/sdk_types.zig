@@ -685,6 +685,33 @@ fn flattenInitialArray(
     }
 }
 
+/// F-0473: whether a state field's (leaf) type is boolean, spelled
+/// `boolean` (every compiler) or `bool` (alias), scalar or as the innermost
+/// element of a (nested) `FixedArray<..., N>`.
+fn isBooleanLeafType(type_name: []const u8) bool {
+    var leaf = std.mem.trim(u8, type_name, " ");
+    if (std.mem.lastIndexOf(u8, leaf, "FixedArray<")) |i| {
+        leaf = leaf[i + "FixedArray<".len ..];
+        if (std.mem.indexOfScalar(u8, leaf, ',')) |c| leaf = leaf[0..c];
+        leaf = std.mem.trim(u8, leaf, " ");
+    }
+    return std.mem.eql(u8, leaf, "boolean") or std.mem.eql(u8, leaf, "bool");
+}
+
+/// F-0473: a JSON boolean, or an array (any depth) whose leaves all are.
+fn allJsonBools(v: std.json.Value) bool {
+    return switch (v) {
+        .bool => true,
+        .array => |items| blk: {
+            for (items.items) |item| {
+                if (!allJsonBools(item)) break :blk false;
+            }
+            break :blk true;
+        },
+        else => false,
+    };
+}
+
 /// StateField describes a state field in a stateful contract.
 pub const StateField = struct {
     name: []const u8 = &.{},
@@ -740,6 +767,13 @@ pub const StateField = struct {
             field.ctor_param_index = v.integer;
         }
         if (obj.get("initialValue")) |v| {
+            // F-0473 (review): a boolean field's initial value must be a JSON
+            // boolean (per leaf for a FixedArray). Both `"true"` and `true`
+            // are stored as the same text below, so the JSON kind is checked
+            // here, where it is still known; the peer SDKs refuse a string.
+            if (v != .null and isBooleanLeafType(field.type_name) and !allJsonBools(v)) {
+                return error.InvalidArtifact;
+            }
             switch (v) {
                 .string => |s| field.initial_value = try allocator.dupe(u8, s),
                 .integer => |n| {

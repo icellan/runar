@@ -397,6 +397,14 @@ const TEST_SPECS: TestSpec[] = [
       { type: 'boolean', value: 'false' },
     ],
   },
+  // F-0473: mutable `boolean` state fields seeded by INITIALIZERS (true and
+  // false in one contract, a constructor-seeded bigint between them). The
+  // Zig SDK refused this shape (it matched only the spelling `bool`).
+  {
+    name: 'state-boolean-initializer',
+    source: 'conformance/sdk-output/contracts/StatefulFlagInitializer.runar.ts',
+    constructorArgs: [{ type: 'bigint', value: '7' }],
+  },
   // F-0182: a constructor-seeded state field must be seeded from the argument
   // at `stateFields[].ctorParamIndex`, never from `index` (a declaration
   // position that counts initialized properties) nor by name (the parameter

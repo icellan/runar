@@ -4816,7 +4816,8 @@ fn buildInitialArrayValue(
         allocator.free(flat);
     }
     for (leaves) |leaf| {
-        flat[filled] = parseInitialValue(allocator, leaf, leaf_type) catch types.StateValue{ .int = 0 };
+        // F-0473: a leaf that does not parse is refused, not seeded as 0.
+        flat[filled] = try parseInitialValue(allocator, leaf, leaf_type);
         filled += 1;
     }
 
@@ -4842,8 +4843,15 @@ fn parseInitialValue(allocator: std.mem.Allocator, init_str: []const u8, type_na
             // Value exceeds i64 range; store as big_int decimal string
             return .{ .big_int = try allocator.dupe(u8, s) };
         }
-    } else if (std.mem.eql(u8, type_name, "bool")) {
-        return .{ .boolean = std.mem.eql(u8, init_str, "true") };
+    } else if (std.mem.eql(u8, type_name, "boolean") or std.mem.eql(u8, type_name, "bool")) {
+        // F-0473: the compiler spells the type `boolean`; matching only the
+        // `bool` alias seeded `flag: boolean = true` as `.bytes = "true"`,
+        // which the state encoder refuses (NotABoolean), so no such contract
+        // could deploy. A value that is neither literal is a malformed
+        // artifact: refused, never read as false.
+        if (std.mem.eql(u8, init_str, "true")) return .{ .boolean = true };
+        if (std.mem.eql(u8, init_str, "false")) return .{ .boolean = false };
+        return error.InvalidArtifact;
     } else {
         return .{ .bytes = try allocator.dupe(u8, init_str) };
     }
