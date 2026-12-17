@@ -565,6 +565,41 @@ const Parser = struct {
         return null;
     }
 
+    /// F-0360: consume a declaration-header type list (`implements` /
+    /// `throws`): one or more comma-separated, optionally dot-qualified type
+    /// names, with balanced `<...>` type arguments when `generics` is set.
+    fn skipTypeNameList(self: *Parser, generics: bool) void {
+        while (true) {
+            if (self.current.kind != .ident) {
+                self.addErrorFmt("expected a type name, got '{s}'", .{self.current.text});
+                return;
+            }
+            _ = self.bump();
+            while (self.current.kind == .dot) {
+                _ = self.bump();
+                if (self.current.kind != .ident) {
+                    self.addErrorFmt("expected a type name, got '{s}'", .{self.current.text});
+                    return;
+                }
+                _ = self.bump();
+            }
+            if (generics and self.current.kind == .lt) {
+                var depth: i32 = 0;
+                while (true) {
+                    switch (self.current.kind) {
+                        .lt => depth += 1,
+                        .gt => depth -= 1,
+                        .rshift => depth -= 2,
+                        else => {},
+                    }
+                    _ = self.bump();
+                    if (depth <= 0 or self.current.kind == .eof) break;
+                }
+            }
+            if (!self.match(.comma)) return;
+        }
+    }
+
     fn checkIdent(self: *const Parser, text: []const u8) bool {
         return self.current.kind == .ident and std.mem.eql(u8, self.current.text, text);
     }
@@ -639,12 +674,12 @@ const Parser = struct {
                     return .{ .contract = null, .errors = self.errors.items };
                 }
 
-                // Optional `implements ...` — ignored
+                // Optional `implements T, U` — ignored. F-0360: the list is
+                // parsed, not skipped to the next `{`, so stray tokens are
+                // refused.
                 if (self.checkIdent("implements")) {
                     _ = self.bump();
-                    while (self.current.kind != .lbrace and self.current.kind != .eof) {
-                        _ = self.bump();
-                    }
+                    self.skipTypeNameList(true);
                 }
 
                 if (self.expect(.lbrace) == null) return .{ .contract = null, .errors = self.errors.items };
@@ -1191,12 +1226,11 @@ const Parser = struct {
         }
         _ = self.expect(.rparen);
 
-        // Optional `throws ...` — not used in the Runar subset, but tolerated.
+        // Optional `throws X, Y` — not used in the Runar subset, but
+        // tolerated. F-0360: parsed as a type-name list, not skipped.
         if (self.checkIdent("throws")) {
             _ = self.bump();
-            while (self.current.kind != .lbrace and self.current.kind != .semicolon and self.current.kind != .eof) {
-                _ = self.bump();
-            }
+            self.skipTypeNameList(false);
         }
 
         // Abstract / interface methods: `Type name(params);` with no body

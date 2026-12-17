@@ -619,11 +619,11 @@ class _JavaParser:
                 "StatefulSmartContract, or UnsafeSmartContract"
             )
 
-        # Ignore implements clause entirely.
+        # Ignore the `implements T, U` clause. F-0360: the list is parsed,
+        # not skipped to the next `{`, so stray tokens are refused.
         if self.check(TOK_IMPLEMENTS):
             self.advance()
-            while not self.check(TOK_LBRACE) and not self.check(TOK_EOF):
-                self.advance()
+            self._skip_type_name_list(generics=True)
 
         self.expect(TOK_LBRACE, "'{'")
 
@@ -940,10 +940,45 @@ class _JavaParser:
             source_location=loc,
         )
 
+    def _skip_type_name_list(self, generics: bool) -> None:
+        """F-0360: consume a declaration-header type list (``implements`` /
+        ``throws``): one or more comma-separated, optionally dot-qualified
+        type names, with balanced ``<...>`` type arguments when ``generics``
+        is set."""
+        while True:
+            self.expect(TOK_IDENT, "a type name")
+            while self.check(TOK_DOT) and self.peek(1).kind == TOK_IDENT:
+                self.advance()
+                self.advance()
+            if generics and self.check(TOK_LT):
+                depth = 0
+                while True:
+                    k = self.peek().kind
+                    if k == TOK_LT:
+                        depth += 1
+                    elif k == TOK_GT:
+                        depth -= 1
+                    elif k == TOK_RSHIFT:
+                        depth -= 2
+                    self.advance()
+                    if depth <= 0 or self.check(TOK_EOF):
+                        break
+            if not self.match_tok(TOK_COMMA):
+                return
+
+    def _parse_throws_clause(self) -> None:
+        """F-0360: an optional ``throws X, Y`` clause (javac accepts it; this
+        tier used to refuse every ``throws``)."""
+        tok = self.peek()
+        if tok.kind == TOK_IDENT and tok.value == "throws":
+            self.advance()
+            self._skip_type_name_list(generics=False)
+
     def _parse_constructor(self, class_name: str, loc: SourceLocation) -> MethodNode:
         # Consume class name token.
         self.advance()
         params = self._parse_params()
+        self._parse_throws_clause()
         body = self._parse_block()
         return MethodNode(
             name="constructor",
@@ -961,6 +996,7 @@ class _JavaParser:
         loc: SourceLocation,
     ) -> MethodNode:
         params = self._parse_params()
+        self._parse_throws_clause()
         visibility = "public" if is_public_ann else "private"
         body = self._parse_block()
         # N-331 refuses an unknown return type name; D12 FE-F4 keeps the

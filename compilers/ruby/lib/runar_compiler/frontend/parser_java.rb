@@ -936,12 +936,14 @@ module RunarCompiler
         end
         expect(TOK_RPAREN, "')'")
 
-        # Optional 'throws' clause -- consume identifiers until body/semicolon.
+        # Optional 'throws X, Y' clause. F-0360: a comma-separated list of
+        # (optionally qualified) type names; it used to consume any run of
+        # identifiers, so `throws Foo bar` and an empty `throws` passed.
         if check(TOK_IDENT) && peek.value == "throws"
           advance
-          while check(TOK_IDENT)
-            advance
-            match_tok(TOK_COMMA)
+          expect_type_simple_name
+          while match_tok(TOK_COMMA)
+            expect_type_simple_name
           end
         end
 

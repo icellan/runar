@@ -361,6 +361,39 @@ class JavaParser {
     const t = this.current();
     return { file: this.file, line: t.line, column: t.column };
   }
+  /**
+   * F-0360: consume a declaration-header type list (`implements` / `throws`):
+   * one or more comma-separated, optionally dot-qualified type names, with
+   * balanced `<...>` type arguments when `generics` is set. Anything else is
+   * reported at the offending token; the caller then expects the body.
+   */
+  private skipTypeNameList(generics: boolean): void {
+    for (;;) {
+      const t = this.current();
+      if (t.type !== 'ident') {
+        this.errorAt(t, `expected a type name, got '${t.value || t.type}'`);
+        return;
+      }
+      this.advance();
+      while (this.current().type === '.' && this.lookahead(1).type === 'ident') {
+        this.advance();
+        this.advance();
+      }
+      if (generics && this.current().type === '<') {
+        let depth = 0;
+        do {
+          const k = this.current().type;
+          if (k === '<') depth++;
+          else if (k === '>') depth--;
+          else if (k === '>>') depth -= 2;
+          else if (k === '>>>') depth -= 3;
+          this.advance();
+        } while (depth > 0 && this.current().type !== 'eof');
+      }
+      if (!this.match(',')) return;
+    }
+  }
+
   private errorAt(tok: Token, msg: string): void {
     this.errors.push(makeDiagnostic(msg, 'error', { file: this.file, line: tok.line, column: tok.column }));
   }
@@ -416,11 +449,11 @@ class JavaParser {
       return { contract: null, errors: this.errors };
     }
 
-    // Optional `implements ...` (consume, ignore)
+    // Optional `implements T, U` (consume, ignore). F-0360: the list is
+    // parsed, not skipped to the next `{`, so stray tokens are refused.
     if (this.current().type === 'implements') {
       this.advance();
-      // eat comma-separated type list up to '{'
-      while (this.current().type !== '{' && this.current().type !== 'eof') this.advance();
+      this.skipTypeNameList(true);
     }
 
     this.expect('{');
@@ -650,10 +683,11 @@ class JavaParser {
   private parseConstructor(className: string, loc: SourceLocation): MethodNode {
     this.expect('ident'); // class name as constructor
     const params = this.parseParamList();
-    // optional `throws ...` clause (consume)
+    // optional `throws X, Y` clause (consume). F-0360: parsed as a type-name
+    // list, not skipped to the next `{`.
     if (this.current().type === 'ident' && this.current().value === 'throws') {
       this.advance();
-      while (this.current().type !== '{' && this.current().type !== 'eof') this.advance();
+      this.skipTypeNameList(false);
     }
     this.expect('{');
     const body: Statement[] = [];
@@ -683,12 +717,11 @@ class JavaParser {
     checkReturnType(returnType, name, loc, this.errors, isPublic);
     const declared = declaredReturnType(returnType);
     const params = this.parseParamList();
-    // optional throws clause
+    // optional `throws X, Y` clause. F-0360: parsed as a type-name list, not
+    // skipped to the next `{`.
     if (this.current().type === 'ident' && this.current().value === 'throws') {
       this.advance();
-      while (this.current().type !== '{' && this.current().type !== ';' && this.current().type !== 'eof') {
-        this.advance();
-      }
+      this.skipTypeNameList(false);
     }
     const body: Statement[] = [];
     if (this.current().type === ';') {

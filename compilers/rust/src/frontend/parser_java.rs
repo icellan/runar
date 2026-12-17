@@ -641,6 +641,65 @@ impl<'a> JavaParser<'a> {
         self.errors.push(Diagnostic::error(message, Some(loc)));
     }
 
+    /// F-0360: consume a declaration-header type list (`implements` /
+    /// `throws`): one or more comma-separated, optionally dot-qualified type
+    /// names, with balanced `<...>` type arguments when `generics` is set.
+    fn skip_type_name_list(&mut self, generics: bool) {
+        loop {
+            if !matches!(self.current().typ, TokenType::Ident(_)) {
+                let got = self.current().typ.clone();
+                self.error(format!("expected a type name, got {:?}", got));
+                return;
+            }
+            self.advance();
+            while matches!(self.current().typ, TokenType::Dot)
+                && matches!(self.peek_at(1).typ, TokenType::Ident(_))
+            {
+                self.advance();
+                self.advance();
+            }
+            if generics && matches!(self.current().typ, TokenType::Lt) {
+                let mut depth: i32 = 0;
+                loop {
+                    match self.current().typ {
+                        TokenType::Lt => depth += 1,
+                        TokenType::Gt => depth -= 1,
+                        TokenType::Shr => depth -= 2,
+                        _ => {}
+                    }
+                    self.advance();
+                    if depth <= 0 || matches!(self.current().typ, TokenType::Eof) {
+                        break;
+                    }
+                }
+            }
+            if !self.match_tok(&TokenType::Comma) {
+                return;
+            }
+        }
+    }
+
+    /// F-0360: an optional `throws X, Y` clause.
+    fn parse_throws_clause(&mut self) {
+        if matches!(&self.current().typ, TokenType::Ident(s) if s == "throws") {
+            self.advance();
+            self.skip_type_name_list(false);
+        }
+    }
+
+    /// F-0360: any token between a declaration header and its `{` is
+    /// reported (it used to be skipped silently), then skipped to recover.
+    fn expect_body_open(&mut self, what: &str) {
+        if matches!(self.current().typ, TokenType::LBrace) {
+            return;
+        }
+        let got = self.current().typ.clone();
+        self.error(format!("unexpected token {:?} in the {} header; expected 'throws' or '{{'", got, what));
+        while !matches!(self.current().typ, TokenType::LBrace | TokenType::Eof) {
+            self.advance();
+        }
+    }
+
     fn expect_ident(&mut self) -> String {
         if let TokenType::Ident(name) = self.current().typ.clone() {
             self.advance();
@@ -754,12 +813,11 @@ impl<'a> JavaParser<'a> {
             return None;
         };
 
-        // Optional `implements ...` — skip.
+        // Optional `implements T, U` — ignored. F-0360: the list is parsed,
+        // not skipped to the next `{`, so stray tokens are refused.
         if matches!(self.current().typ, TokenType::Implements) {
             self.advance();
-            while !matches!(self.current().typ, TokenType::LBrace | TokenType::Eof) {
-                self.advance();
-            }
+            self.skip_type_name_list(true);
         }
 
         // Class body
@@ -949,10 +1007,9 @@ impl<'a> JavaParser<'a> {
                 // Constructor
                 self.advance(); // consume class name
                 let params = self.parse_param_list();
-                // Skip throws clause (rejected later) if any: `throws X, Y {`
-                while !matches!(self.current().typ, TokenType::LBrace | TokenType::Eof) {
-                    self.advance();
-                }
+                // Optional `throws X, Y` (F-0360: parsed, not skipped).
+                self.parse_throws_clause();
+                self.expect_body_open("constructor");
                 let body = self.parse_block();
                 if constructor.is_some() {
                     self.error(format!("{} has more than one constructor", class_name));
@@ -1016,9 +1073,9 @@ impl<'a> JavaParser<'a> {
                 self.errors.push(Diagnostic::error(JAVA_METHOD_NAMED_CONSTRUCTOR.to_string(), Some(member_loc.clone())));
             }
             let params = self.parse_param_list();
-            while !matches!(self.current().typ, TokenType::LBrace | TokenType::Eof) {
-                self.advance();
-            }
+            // Optional `throws X, Y` (F-0360: parsed, not skipped).
+            self.parse_throws_clause();
+            self.expect_body_open(&format!("method '{}'", member_name));
             let body = if matches!(self.current().typ, TokenType::LBrace) {
                 self.parse_block()
             } else {

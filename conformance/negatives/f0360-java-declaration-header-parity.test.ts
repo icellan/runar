@@ -1,0 +1,146 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.js';
+
+// F-0360 (CX-BUG-143) — tokens in a .runar.java declaration header are
+// parsed, not skipped.
+//
+// The defect. Several tiers skipped tokens in a declaration header up to the
+// next `{` instead of parsing them. Measured at HEAD 7c1b229b1 (javac, i.e.
+// the Java tier, refuses every BAD row):
+//   - `void unlock(Sig sig) foo {` / `Probe(PubKey pk) junk {`: Go and Rust
+//     accepted (`7c00ac77`), the other five refused;
+//   - `throws {`, `throws Foo bar {`, `throws Foo, {`: TS, Go, Rust, Zig and
+//     Ruby accepted; Python refused (it refused every `throws`);
+//   - `implements {`, `implements Foo bar {`, `implements Foo, {`: TS, Go,
+//     Rust, Python and Zig accepted; Ruby refused.
+//
+// The rule, following javac: after a method's or constructor's parameter list
+// only an optional `throws T, U` (comma-separated, optionally dot-qualified
+// type names) may precede the body; `implements` takes a non-empty
+// comma-separated list of (optionally qualified, optionally generic) type
+// names. Anything else is refused. Each tier keeps its own syntax-error
+// wording, so only the verdict is pinned here (the Go tier's sentence is
+// pinned by compilers/go/frontend/f0360_java_header_tokens_test.go).
+//
+// As part of the same rule, Python now ACCEPTS a well-formed `throws` clause
+// (javac does, and so did the six other tiers) and Ruby accepts dot-qualified
+// names in it, so the `throws` controls below compile in all seven tiers.
+//
+// What this proves, per tier, fold ON and fold OFF: every BAD row is refused,
+// and the controls (no clause; `throws Exception` on a method and on the
+// constructor; `throws Foo, java.lang.Bar`; `implements Foo`;
+// `implements Foo, Bar`; `implements java.io.Serializable`) compile to one hex
+// in all seven tiers.
+// What it does NOT prove: generic `implements Foo<Bar>` (Ruby refuses it, the
+// other six accept it; not pinned); anything on chain.
+//
+// Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is
+// rebuilt from this source (CI pins Zig 0.16.0).
+
+const foldOff = (t: Tier): Tier => ({ ...t, argsFor: (s) => [...t.argsFor(s), '--disable-constant-folding'] });
+const TIERS = buildSourceTiers();
+
+let dir = '';
+let n = 0;
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'f0360-'));
+});
+afterAll(() => {
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+function write(text: string): string {
+  const sub = mkdtempSync(join(dir, `c${n++}-`));
+  const path = join(sub, 'Probe.runar.java');
+  writeFileSync(path, text);
+  return path;
+}
+
+/** `impl` follows `extends SmartContract`, `ctor` / `method` follow the parameter lists. */
+const java = (impl: string, ctor: string, method: string) => `import runar.lang.SmartContract;
+import runar.lang.annotations.Public;
+import runar.lang.annotations.Readonly;
+import runar.lang.types.PubKey;
+import runar.lang.types.Sig;
+import static runar.lang.Builtins.assertThat;
+import static runar.lang.Builtins.checkSig;
+
+class Probe extends SmartContract ${impl}{
+    @Readonly PubKey pk;
+
+    Probe(PubKey pk) ${ctor}{
+        super(pk);
+        this.pk = pk;
+    }
+
+    @Public
+    void unlock(Sig sig) ${method}{
+        assertThat(checkSig(sig, pk));
+    }
+}
+`;
+
+const BAD: { name: string; text: string }[] = [
+  { name: 'stray identifier after method params: ) foo {', text: java('', '', 'foo ') },
+  { name: 'stray identifier after constructor params: ) junk {', text: java('', 'junk ', '') },
+  { name: 'empty throws: throws {', text: java('', '', 'throws ') },
+  { name: 'throws Foo bar {', text: java('', '', 'throws Foo bar ') },
+  { name: 'throws Foo, {', text: java('', '', 'throws Foo, ') },
+  { name: 'constructor throws Foo bar {', text: java('', 'throws Foo bar ', '') },
+  { name: 'empty implements: implements {', text: java('implements ', '', '') },
+  { name: 'implements Foo bar {', text: java('implements Foo bar ', '', '') },
+  { name: 'implements Foo, {', text: java('implements Foo, ', '', '') },
+];
+
+describe('F-0360: malformed .runar.java declaration headers are refused by every tier', () => {
+  it('has all seven tiers', () => {
+    expect(TIERS.filter((t) => t.cmd === null).map((t) => t.id)).toEqual([]);
+  });
+
+  for (const c of BAD) {
+    it(`refused: ${c.name}`, () => {
+      const path = write(c.text);
+      const got: Record<string, string> = {};
+      const expected: Record<string, string> = {};
+      for (const tier of TIERS) {
+        for (const off of [false, true]) {
+          const key = `${tier.id} fold ${off ? 'off' : 'on'}`;
+          expected[key] = 'rejected';
+          const t = off ? foldOff(tier) : tier;
+          got[key] = judge(t, path).verdict === 'rejected' ? 'rejected' : `ACCEPTED: ${compileHex(t, path)}`;
+        }
+      }
+      expect(got).toEqual(expected);
+    }, 900_000);
+  }
+
+  const CONTROLS: { name: string; text: string }[] = [
+    { name: 'no clauses', text: java('', '', '') },
+    { name: 'method throws Exception', text: java('', '', 'throws Exception ') },
+    { name: 'constructor and method throws Exception', text: java('', 'throws Exception ', 'throws Exception ') },
+    { name: 'throws Foo, java.lang.Bar', text: java('', '', 'throws Foo, java.lang.Bar ') },
+    { name: 'implements Foo', text: java('implements Foo ', '', '') },
+    { name: 'implements Foo, Bar', text: java('implements Foo, Bar ', '', '') },
+    { name: 'implements java.io.Serializable', text: java('implements java.io.Serializable ', '', '') },
+  ];
+  for (const c of CONTROLS) {
+    it(`control compiles to one hex in all seven tiers: ${c.name}`, () => {
+      const path = write(c.text);
+      for (const off of [false, true]) {
+        const got: Record<string, string> = {};
+        let want = '';
+        for (const tier of TIERS) {
+          const t = off ? foldOff(tier) : tier;
+          const hex = compileHex(t, path);
+          if (want === '') want = hex;
+          got[tier.id] = hex === want ? 'same' : `differs: ${hex}`;
+        }
+        expect(want, `fold ${off ? 'off' : 'on'}`).toBe('00ac');
+        expect(got, `fold ${off ? 'off' : 'on'}`).toEqual(Object.fromEntries(TIERS.map((t) => [t.id, 'same'])));
+      }
+    }, 900_000);
+  }
+});

@@ -650,13 +650,12 @@ func (p *javaParser) parseClass() *ContractNode {
 		return nil
 	}
 
-	// Optional implements clause — ignore its contents.
+	// Optional `implements T, U` clause — ignore its contents. F-0360: the
+	// list is parsed, not skipped to the next `{`, so stray tokens (or an
+	// empty list) are refused.
 	if p.current().kind == javaTokImplements {
 		p.advance()
-		// consume until {
-		for p.current().kind != javaTokLBrace && p.current().kind != javaTokEOF {
-			p.advance()
-		}
+		p.skipTypeNameList(true)
 	}
 
 	p.expect(javaTokLBrace)
@@ -1086,6 +1085,66 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 	}
 }
 
+// skipTypeNameList consumes a declaration-header type list (`implements` /
+// `throws`): one or more comma-separated, optionally dot-qualified type
+// names, with balanced `<...>` type arguments when generics is set (F-0360).
+func (p *javaParser) skipTypeNameList(generics bool) {
+	for {
+		if p.current().kind != javaTokIdent {
+			p.addError(fmt.Sprintf("expected a type name, got %q", p.current().value))
+			return
+		}
+		p.advance()
+		for p.current().kind == javaTokDot && p.peekAt(1).kind == javaTokIdent {
+			p.advance()
+			p.advance()
+		}
+		if generics && p.current().kind == javaTokLt {
+			depth := 0
+			for {
+				switch p.current().kind {
+				case javaTokLt:
+					depth++
+				case javaTokGt:
+					depth--
+				case javaTokShr:
+					depth -= 2
+				}
+				p.advance()
+				if depth <= 0 || p.current().kind == javaTokEOF {
+					break
+				}
+			}
+		}
+		if !p.match(javaTokComma) {
+			return
+		}
+	}
+}
+
+// parseThrowsClause consumes an optional `throws X, Y` clause (F-0360).
+func (p *javaParser) parseThrowsClause() {
+	if p.current().kind == javaTokIdent && p.current().value == "throws" {
+		p.advance()
+		p.skipTypeNameList(false)
+	}
+}
+
+// expectBodyOpen reports any token between a declaration header and its body
+// (F-0360: such tokens used to be skipped silently), then recovers to the
+// body. A method may also end in `;` (no body).
+func (p *javaParser) expectBodyOpen(what string, allowSemi bool) {
+	k := p.current().kind
+	if k == javaTokLBrace || (allowSemi && k == javaTokSemi) {
+		return
+	}
+	p.addError(fmt.Sprintf("unexpected token %q in the %s header; expected 'throws' or '{'", p.current().value, what))
+	for p.current().kind != javaTokLBrace && p.current().kind != javaTokEOF &&
+		!(allowSemi && p.current().kind == javaTokSemi) {
+		p.advance()
+	}
+}
+
 // parseConstructor parses `ClassName(params) { body }`. The class-name
 // identifier is still the current token on entry.
 func (p *javaParser) parseConstructor(className string) *MethodNode {
@@ -1098,10 +1157,9 @@ func (p *javaParser) parseConstructor(className string) *MethodNode {
 
 	params := p.parseParamList()
 
-	// Optional throws clause — consume until the opening brace.
-	for p.current().kind != javaTokLBrace && p.current().kind != javaTokEOF {
-		p.advance()
-	}
+	// Optional `throws X, Y` clause (F-0360: parsed, not skipped).
+	p.parseThrowsClause()
+	p.expectBodyOpen("constructor", false)
 
 	body := p.parseBlock()
 
@@ -1119,11 +1177,9 @@ func (p *javaParser) parseConstructor(className string) *MethodNode {
 func (p *javaParser) parseMethod(name string, returnType TypeNode, annotations map[string]bool, loc SourceLocation) *MethodNode {
 	params := p.parseParamList()
 
-	// Optional throws clause — consume until the opening brace.
-	for p.current().kind != javaTokLBrace && p.current().kind != javaTokEOF &&
-		p.current().kind != javaTokSemi {
-		p.advance()
-	}
+	// Optional `throws X, Y` clause (F-0360: parsed, not skipped).
+	p.parseThrowsClause()
+	p.expectBodyOpen("method '"+name+"'", true)
 
 	var body []Statement
 	if p.match(javaTokSemi) {
