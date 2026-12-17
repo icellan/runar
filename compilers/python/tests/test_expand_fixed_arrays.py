@@ -189,9 +189,20 @@ class Bad(StatefulSmartContract):
     def m(self):
         assert_(True)
 '''
-        result = _expand(src)
-        # Either parser error or expand error.
-        assert result.errors or True  # placeholder; parser may already fail
+        # The parser accepts FixedArray[void, 3] (the _parse precondition inside
+        # _expand), and expansion alone does not refuse it. The refusal is the
+        # validator's, so assert it through a full compile (F-0604). Proves no
+        # artifact results and the diagnostic names the bad property type; does
+        # not prove which pass refuses it beyond that message.
+        _expand(src)
+        from runar_compiler.compiler import compile_from_source_str_with_result
+
+        compiled = compile_from_source_str_with_result(src, "Bad.runar.py")
+        assert compiled.success is False
+        assert any(
+            "property type 'void' is not valid" in d.message
+            for d in compiled.diagnostics
+        )
 
     def test_expands_nested_fixed_array(self):
         result = _expand(NESTED_ARRAY)
