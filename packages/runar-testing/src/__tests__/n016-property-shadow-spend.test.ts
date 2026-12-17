@@ -306,12 +306,18 @@ function nativeOut(tier: string, extra: string[], disableFold: boolean): string 
   return run(cmd, [...pre, '--source', writeTmp(FIXTURE_FILE, FIXTURE_SRC), ...extra, ...fold], cwd).trim();
 }
 
-/** Sorted keys, no `sourceLoc`, integers as plain numbers — the conformance
- *  runner's canonical form, so tiers that spell a small integer as a JSON
+/** Sorted keys, no `sourceLoc`, integers as decimal strings (lossless, unlike the
+ *  runner's small-int-as-number form), so tiers that spell a small integer as a JSON
  *  number and tiers that spell it `"5n"` compare equal. */
 function canonical(value: unknown): unknown {
-  if (typeof value === 'bigint') return Number(value);
-  if (typeof value === 'string' && /^-?\d+n$/.test(value)) return Number(value.slice(0, -1));
+  // F-0380: integers are compared as the tagged decimal form "<digits>n" (the
+  // conformance runner's oversize form). Number() silently rounds anything above
+  // 2^53, which made distinct large integers compare equal; and the `n` tag keeps
+  // an integer 10 distinct from a hex ByteString constant "10", which a bare
+  // decimal string would not.
+  if (typeof value === 'bigint') return `${value}n`;
+  if (typeof value === 'string' && /^-?\d+n$/.test(value)) return `${BigInt(value.slice(0, -1))}n`;
+  if (typeof value === 'number' && Number.isInteger(value)) return `${BigInt(value)}n`;
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
@@ -323,6 +329,40 @@ function canonical(value: unknown): unknown {
   }
   return value;
 }
+
+// F-0380: `canonical` used to map integers through Number(), so any two
+// integers that differ only above 2^53 compared equal and the seven-tier ANF
+// parity check below could not tell them apart. It does not need any native
+// compiler, so it is a plain `it`, not a describeNative.
+it('canonical() keeps distinct integers above 2^53 distinct (F-0380)', () => {
+  const a = 9007199254740992n; // 2^53
+  const b = 9007199254740993n; // 2^53 + 1, not representable as a Number
+  expect(canonical(a)).not.toEqual(canonical(b));
+  expect(canonical(`${a}n`)).not.toEqual(canonical(`${b}n`));
+  expect(canonical({ value: a })).not.toEqual(canonical({ value: b }));
+  expect(canonical(-b)).not.toEqual(canonical(-a));
+  // The three spellings of one integer still agree: a JS bigint, the "<digits>n"
+  // string some tiers emit, and a plain JSON number.
+  expect(canonical(5n)).toEqual(canonical('5n'));
+  expect(canonical(5n)).toEqual(canonical(5));
+  expect(canonical(a)).toEqual(canonical(`${a}n`));
+  // An integer is not a hex ByteString that happens to be all digits: the
+  // ANF-parity check must still tell `load_const 10` from `load_const "10"`.
+  expect(canonical(10)).not.toEqual(canonical('10'));
+  expect(canonical(10n)).not.toEqual(canonical('10'));
+  expect(canonical({ kind: 'load_const', value: 10 })).not.toEqual(
+    canonical({ kind: 'load_const', value: '10' }),
+  );
+  // Zero, negative and large cases.
+  expect(canonical(0)).toEqual(canonical(0n));
+  expect(canonical(0)).toEqual(canonical('0n'));
+  expect(canonical(0)).not.toEqual(canonical('0'));
+  expect(canonical(-7)).toEqual(canonical(-7n));
+  expect(canonical(-7)).toEqual(canonical('-7n'));
+  expect(canonical(-7)).not.toEqual(canonical(7));
+  expect(canonical(-7)).not.toEqual(canonical('-7'));
+  expect(canonical(b)).toEqual(canonical(`${b}n`));
+});
 
 describeNative(ALL_NATIVE, 'N-016 would-be fixture `property-shadow` — seven-tier parity', () => {
   const tierNames = ['ts', ...Object.keys(NATIVE)];
