@@ -1063,6 +1063,19 @@ jobs:
       - name: Run TS-to-Lean complex control-flow & Bug B suite (Fold-OFF & Fold-ON)
         working-directory: runar-verification
         run: ./scripts/verify-control-flow-suite.sh
+      - name: Run Lean Pass-3 AST -> Pass-6 differential fuzzer (PR gate — fixed seed, 25 contracts)
+        if: github.event_name == 'pull_request'
+        working-directory: runar-verification
+        run: ./scripts/fuzz-ast-lean.sh --num 25 --seed 171717
+      - name: Run Lean Pass-3 AST -> Pass-6 differential fuzzer (push / nightly — 50 contracts)
+        if: github.event_name != 'pull_request'
+        working-directory: runar-verification
+        env:
+          INPUT_SEED: ${{ github.event.inputs.seed }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          SEED="${INPUT_SEED:-$RUN_ID}"
+          ./scripts/fuzz-ast-lean.sh --num 50 --seed "$SEED"
       - name: Run Lean differential fuzzer (PR gate — fixed seed, 40 programs)
         if: github.event_name == 'pull_request'
         working-directory: runar-verification

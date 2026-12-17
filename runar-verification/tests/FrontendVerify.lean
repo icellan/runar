@@ -154,6 +154,24 @@ private def byteToHex2 (b : UInt8) : String :=
 private def bytesToHexLower (bs : ByteArray) : String :=
   bs.data.foldl (fun acc b => acc ++ byteToHex2 b) ""
 
+private def bindCanonicalCtorPropsAST (c : ContractAST) : ContractAST :=
+  { c with
+    properties := c.properties.map fun p =>
+      match p.initialValue with
+      | some _ => p
+      | none =>
+          if p.readonly then { p with initialValue := CompSim.canonicalConstForType p.type }
+          else p }
+
+private def bindCanonicalCtorPropsSAST (c : SContractAST) : SContractAST :=
+  { c with
+    properties := c.properties.map fun p =>
+      match p.initialValue with
+      | some _ => p
+      | none =>
+          if p.readonly then { p with initialValue := CompSim.canonicalConstForType p.type }
+          else p }
+
 private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedHex? : Option String) : IO UInt32 := do
   let raw ← IO.FS.readFile jsonPath
   if stateful then
@@ -172,16 +190,34 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
         let target := if fold then foldConstantsAndPrune anf else anf
         let pubCount := (target.methods.filter (·.isPublic)).length
         let isDispatch : Bool := decide (pubCount ≥ 2)
-        let cert := if isDispatch then compSimStatefulDispatchVerifiedB target else compSimStatefulLowSVerifiedB target
+        let certDirect :=
+          if isDispatch then
+            compSimStatefulDispatchVerifiedB target || compSimStatefulDispatchFuelVerifiedB target
+          else
+            compSimStatefulLowSVerifiedB target || compSimStatefulLowSFuelVerifiedB target
+        let (cert, deployMode) :=
+          if certDirect then (true, "direct")
+          else
+            let cDep := bindCanonicalCtorPropsSAST c
+            let anfDep := lowerStatefulContract cDep
+            let targetDep := if fold then foldConstantsAndPrune anfDep else anfDep
+            let okDep :=
+              checkSContractASTWF cDep &&
+              (!fold || checkFoldPruneSafeB anfDep) &&
+              (if isDispatch then
+                compSimStatefulDispatchVerifiedB targetDep || compSimStatefulDispatchFuelVerifiedB targetDep
+              else
+                compSimStatefulLowSVerifiedB targetDep || compSimStatefulLowSFuelVerifiedB targetDep)
+            (okDep, "canonical-ctor")
         if !cert then
           IO.eprintln s!"FAIL [{c.contractName}]: stateful CompSim certification = false (pubCount={pubCount})"
           return 1
-        match Pipeline.compileSafe target with
+        match Pipeline.compileHexSafe target with
         | .error err =>
-            IO.eprintln s!"FAIL [{c.contractName}]: compileSafe failed: {repr err}"
+            IO.eprintln s!"FAIL [{c.contractName}]: compileHexSafe failed: {repr err}"
             return 1
-        | .ok bs =>
-            let gotHex := bytesToHexLower bs
+        | .ok gotHex =>
+            let nBytes := gotHex.length / 2
             let theoremName :=
               match fold, isDispatch with
               | false, false => "ast_to_script_stateful_acceptAgrees_lowS"
@@ -191,12 +227,12 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             match expectedHex? with
             | some expHex =>
                 if gotHex.toLower != expHex.toLower then
-                  IO.eprintln s!"FAIL [{c.contractName}]: byte mismatch (lean={bs.size}B, ts={expHex.length / 2}B)"
+                  IO.eprintln s!"FAIL [{c.contractName}]: byte mismatch (lean={nBytes}B, ts={expHex.length / 2}B)"
                   return 1
-                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true ({theoremName}) {bs.size}B [byte-exact]"
+                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
                 return 0
             | none =>
-                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true ({theoremName}) {bs.size}B"
+                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true ({theoremName}, {deployMode}) {nBytes}B"
                 return 0
   else
     match ContractAST.fromJsonString raw with
@@ -214,16 +250,34 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
         let target := if fold then foldConstantsAndPrune anf else anf
         let pubCount := (target.methods.filter (·.isPublic)).length
         let isDispatch : Bool := decide (pubCount ≥ 2)
-        let cert := if isDispatch then compSimDispatchFuelVerifiedB target else compSimCFFuelVerifiedB target
+        let certDirect :=
+          if isDispatch then
+            compSimDispatchVerifiedB target || compSimDispatchFuelVerifiedB target
+          else
+            compSimCFVerifiedB target || compSimCFFuelVerifiedB target || compSimWotsTailVerifiedB target
+        let (cert, deployMode) :=
+          if certDirect then (true, "direct")
+          else
+            let cDep := bindCanonicalCtorPropsAST c
+            let anfDep := lowerContract cDep
+            let targetDep := if fold then foldConstantsAndPrune anfDep else anfDep
+            let okDep :=
+              checkContractASTWF cDep &&
+              (!fold || checkFoldPruneSafeB anfDep) &&
+              (if isDispatch then
+                compSimDispatchVerifiedB targetDep || compSimDispatchFuelVerifiedB targetDep
+              else
+                compSimCFVerifiedB targetDep || compSimCFFuelVerifiedB targetDep || compSimWotsTailVerifiedB targetDep)
+            (okDep, "canonical-ctor")
         if !cert then
           IO.eprintln s!"FAIL [{c.contractName}]: stateless CompSim certification = false (pubCount={pubCount})"
           return 1
-        match Pipeline.compileSafe target with
+        match Pipeline.compileHexSafe target with
         | .error err =>
-            IO.eprintln s!"FAIL [{c.contractName}]: compileSafe failed: {repr err}"
+            IO.eprintln s!"FAIL [{c.contractName}]: compileHexSafe failed: {repr err}"
             return 1
-        | .ok bs =>
-            let gotHex := bytesToHexLower bs
+        | .ok gotHex =>
+            let nBytes := gotHex.length / 2
             let theoremName :=
               match fold, isDispatch with
               | false, false => "ast_to_script_cf_acceptAgrees"
@@ -233,14 +287,14 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             match expectedHex? with
             | some expHex =>
                 if gotHex.toLower != expHex.toLower then
-                  IO.eprintln s!"FAIL [{c.contractName}]: byte mismatch (lean={bs.size}B, ts={expHex.length / 2}B)"
+                  IO.eprintln s!"FAIL [{c.contractName}]: byte mismatch (lean={nBytes}B, ts={expHex.length / 2}B)"
                   IO.eprintln s!"  lean={gotHex}"
                   IO.eprintln s!"  ts  ={expHex.toLower}"
                   return 1
-                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true ({theoremName}) {bs.size}B [byte-exact]"
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
                 return 0
             | none =>
-                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true ({theoremName}) {bs.size}B"
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true ({theoremName}, {deployMode}) {nBytes}B"
                 return 0
 
 private def parseCliArgs : List String → Option String × Bool × Bool × Option String

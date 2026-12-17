@@ -286,6 +286,9 @@ private def decodeContinuationMode (j : Json) : ContinuationMode :=
   match getOptStr j "continuation" with
   | some "autoWithChange" => .autoWithChange
   | some "autoSingleForkId" => .autoSingleForkId
+  | some "autoTerminal" => .autoTerminal
+  | some "autoTerminalSingle" => .autoTerminalSingle
+  | some "autoTerminalNoState" => .autoTerminalNoState
   | _ => .manual
 
 def decodeSMethodAST (j : Json) : Except String SMethodAST := do

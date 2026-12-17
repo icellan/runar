@@ -74,6 +74,12 @@ inductive ContinuationMode where
   | autoWithChange : ContinuationMode
   /-- Single-output continuation without change output (`SINGLE|FORKID`, `0x43`). -/
   | autoSingleForkId : ContinuationMode
+  /-- Terminal method (no state mutation/output) with mutable state (`ALL|FORKID`, `0x41`). -/
+  | autoTerminal : ContinuationMode
+  /-- Terminal method with mutable state (`SINGLE|FORKID`, `0x43`). -/
+  | autoTerminalSingle : ContinuationMode
+  /-- Terminal method on an all-readonly `StatefulSmartContract` (no `deserializeState`). -/
+  | autoTerminalNoState : ContinuationMode
   deriving Inhabited, BEq, DecidableEq
 
 /-- A method in a `StatefulContractAST`. -/
@@ -105,45 +111,55 @@ def implicitStatefulParams : ContinuationMode → List ANFParam
   | .autoSingleForkId =>
       [ { name := "_newAmount", type := .bigint }
       , { name := "txPreimage", type := .sigHashPreimage } ]
+  | .autoTerminal | .autoTerminalSingle | .autoTerminalNoState =>
+      [ { name := "txPreimage", type := .sigHashPreimage } ]
 
 /-- Effective parameter list of a stateful method after Pass-4 parameter injection. -/
 def effectiveStatefulParams (m : SMethodAST) : List ANFParam :=
   if m.isPublic then m.params ++ implicitStatefulParams m.continuation else m.params
 
 /-- Pass-4 auto-injected stateful prologue (`checkPreimage`, `extractSigHashType`,
-`deserializeState`) expressed directly in `SStmt`. -/
-def statefulPrologueStmts (sighashFlag : Option Nat) (flagVal : Int) : List SStmt :=
+optional `deserializeState`) expressed directly in `SStmt`. -/
+def statefulPrologueStmts (sighashFlag : Option Nat) (flagVal : Int) (hasMutable : Bool := true) : List SStmt :=
   [ .assert (.checkPreimage (.var "txPreimage") sighashFlag)
-  , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit flagVal))
-  , .deserializeState (.var "txPreimage") ]
+  , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit flagVal)) ] ++
+  (if hasMutable then [.deserializeState (.var "txPreimage")] else [])
 
-/-- Pass-4 auto-injected continuation epilogue expressed directly in `SStmt`. -/
+/-- Pass-4 auto-injected continuation epilogue expressed directly in `SStmt`,
+matching `packages/runar-compiler/src/passes/stateful-scaffold.ts` exact
+evaluation order (`extractAmount` before `_newAmount`, hoisted `_changePKH` /
+`_changeAmount` before change `if`, `getStateScript` before `txPreimage`). -/
 def statefulEpilogueStmts : ContinuationMode → List SStmt
-  | .manual => []
+  | .manual | .autoTerminal | .autoTerminalSingle | .autoTerminalNoState => []
   | .autoWithChange =>
-      let amtCheck : SStmt :=
-        .assert (.binOp ">=" (.var "_newAmount") (.call "extractAmount" [.var "txPreimage"]))
-      let changeExpr : SExpr :=
-        .ternary
-          (.binOp "!==" (.var "_changeAmount") (.intLit 0))
-          (.call "buildChangeOutput" [.var "_changePKH", .var "_changeAmount"])
-          (.bytesLit ByteArray.empty)
-      let stateOutExpr : SExpr :=
-        .call "computeStateOutput" [.var "txPreimage", .getStateScript, .var "_newAmount"]
-      let allOutHash : SExpr :=
-        .call "hash256" [.call "cat" [stateOutExpr, changeExpr]]
-      let outCheck : SStmt :=
-        .assert (.binOp "===" allOutHash (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes"))
-      [amtCheck, outCheck]
+      [ .varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])
+      , .assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt"))
+      , .varDecl "___ep_chgPKH" (.var "_changePKH")
+      , .varDecl "___ep_chgAmt" (.var "_changeAmount")
+      , .varDecl "___ep_chgOut"
+          (.ternary
+            (.binOp "!==" (.var "___ep_chgAmt") (.intLit 0))
+            (.call "buildChangeOutput" [.var "___ep_chgPKH", .var "___ep_chgAmt"])
+            (.bytesLit ByteArray.empty))
+      , .varDecl "___ep_stScr" .getStateScript
+      , .varDecl "___ep_stOut"
+          (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])
+      , .assert
+          (.binOp "==="
+            (.call "hash256" [.call "cat" [.var "___ep_stOut", .var "___ep_chgOut"]])
+            (.call "extractOutputHash" [.var "txPreimage"])
+            (some "bytes")) ]
   | .autoSingleForkId =>
-      let amtCheck : SStmt :=
-        .assert (.binOp ">=" (.var "_newAmount") (.call "extractAmount" [.var "txPreimage"]))
-      let stateOutExpr : SExpr :=
-        .call "computeStateOutput" [.var "txPreimage", .getStateScript, .var "_newAmount"]
-      let outHash : SExpr := .call "hash256" [stateOutExpr]
-      let outCheck : SStmt :=
-        .assert (.binOp "===" outHash (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes"))
-      [amtCheck, outCheck]
+      [ .varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])
+      , .assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt"))
+      , .varDecl "___ep_stScr" .getStateScript
+      , .varDecl "___ep_stOut"
+          (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])
+      , .assert
+          (.binOp "==="
+            (.call "hash256" [.var "___ep_stOut"])
+            (.call "extractOutputHash" [.var "txPreimage"])
+            (some "bytes")) ]
 
 /-- Full statement list of a stateful method after Pass-4 prologue/epilogue expansion. -/
 def expandStatefulBody (m : SMethodAST) : List SStmt :=
@@ -151,9 +167,15 @@ def expandStatefulBody (m : SMethodAST) : List SStmt :=
   else match m.continuation with
   | .manual => m.body
   | .autoWithChange =>
-      statefulPrologueStmts none 65 ++ m.body ++ statefulEpilogueStmts .autoWithChange
+      statefulPrologueStmts none 65 true ++ m.body ++ statefulEpilogueStmts .autoWithChange
   | .autoSingleForkId =>
-      statefulPrologueStmts (some 67) 67 ++ m.body ++ statefulEpilogueStmts .autoSingleForkId
+      statefulPrologueStmts (some 67) 67 true ++ m.body ++ statefulEpilogueStmts .autoSingleForkId
+  | .autoTerminal =>
+      statefulPrologueStmts none 65 true ++ m.body
+  | .autoTerminalSingle =>
+      statefulPrologueStmts (some 67) 67 true ++ m.body
+  | .autoTerminalNoState =>
+      statefulPrologueStmts none 65 false ++ m.body
 
 /-! ## Static Hygiene & Well-Formedness Checker -/
 

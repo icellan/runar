@@ -74,12 +74,16 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   tails, bounded `for` loops, ternaries, array literals, arbitrary-depth private
   helper calls, single-output and change-output stateful continuations,
   `addOutput`/`addRawOutput`/`addDataOutput`, and multi-method stateful
-  dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks)
-  and end-to-end against real TypeScript Pass 1–3 AST JSON via
-  `scripts/verify-frontend-ast.sh` (22/22 checks across 11 `.runar.ts`
-  contracts, including byte-exact TS-vs-Lean script parity on stateless
-  contracts and full zero-axiom stateful certification in both Fold-OFF and
-  Fold-ON).
+  dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks),
+  end-to-end against real TypeScript Pass 1–3 AST JSON via
+  `scripts/verify-frontend-ast.sh` (**134/134 checks**: 11 inline contracts +
+  56 real conformance `.runar.ts` fixtures — 36 stateless + 20 stateful — across
+  both Fold-OFF and Fold-ON, with **128/134 byte-exact** TS-vs-Lean
+  `compileHexSafe` script parity including all 20 stateful fixtures and
+  20KB+ contracts like `stateful-wots-gate` and `math-demo`), and under
+  randomized Pass-3 AST differential fuzzing via `scripts/fuzz-ast-lean.sh`
+  (`conformance/fuzzer/lean-ast-fuzz.ts`, 5 stateless+stateful contract shapes,
+  byte-exact + zero-axiom certified in both Fold-OFF and Fold-ON).
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
   Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
   straight-line, control flow, arbitrary-depth nested helpers, and stateful
