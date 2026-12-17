@@ -48,3 +48,22 @@ export async function readPrice(
     onInvalid(`Invalid input. Enter a whole number between ${MIN_PRICE} and ${MAX_PRICE}, or ${CANCEL_PRICE}.`);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Confirmation assertion
+// ---------------------------------------------------------------------------
+
+/**
+ * Refuse to carry on unless `getrawtransaction` reported at least one
+ * confirmation. Returns the count. The demos print "confirmed" only after
+ * this passes.
+ */
+export function requireConfirmed(what: string, txid: string, confirmations: number | undefined | null): number {
+  if (typeof confirmations !== 'number' || !Number.isInteger(confirmations) || confirmations < 1) {
+    throw new Error(
+      `${what} ${txid} is not confirmed after mining (confirmations: ${String(confirmations)}); ` +
+        'the node did not include it in a block',
+    );
+  }
+  return confirmations;
+}

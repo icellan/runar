@@ -1,6 +1,7 @@
 /**
  * Offline tests for the pure helpers the two regtest demos share
- * (regtest-demo-helpers.ts): the price prompt (F-0343).
+ * (regtest-demo-helpers.ts): the price prompt (F-0343) and the confirmation
+ * assertion (F-0344).
  *
  * What this proves: the helpers' behaviour against fixtures (a scripted
  * prompt, a scripted RPC). What it does not prove: that the demo scripts wire
@@ -12,6 +13,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parsePriceAnswer,
   readPrice,
+  requireConfirmed,
 } from './regtest-demo-helpers.js';
 
 describe('F-0343: price prompt', () => {
@@ -71,5 +73,25 @@ describe('F-0343: price prompt', () => {
     );
     expect(price).toBe(-1n);
     expect(calls).toBe(1);
+  });
+});
+
+describe('F-0344: confirmation assertion', () => {
+  it('refuses zero, missing and non-integer confirmation counts', () => {
+    for (const c of [0, -1, undefined, null, NaN, 1.5, '1' as unknown as number]) {
+      expect(() => requireConfirmed('Funding TX', 'ab'.repeat(32), c as number | undefined), String(c)).toThrow(
+        /Funding TX .* not confirmed/,
+      );
+    }
+  });
+
+  it('names the transaction in the refusal', () => {
+    const txid = 'cd'.repeat(32);
+    expect(() => requireConfirmed('Cancel TX', txid, 0)).toThrow(txid);
+  });
+
+  it('returns the count when at least one block confirms the transaction', () => {
+    expect(requireConfirmed('Funding TX', 'ab'.repeat(32), 1)).toBe(1);
+    expect(requireConfirmed('Funding TX', 'ab'.repeat(32), 7)).toBe(7);
   });
 });

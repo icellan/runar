@@ -32,7 +32,7 @@ import { randomBytes, createHash, generatePrimeSync } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { compile } from 'runar-compiler';
 import { LocalSigner } from 'runar-sdk';
-import { readPrice } from './regtest-demo-helpers.js';
+import { readPrice, requireConfirmed } from './regtest-demo-helpers.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Configuration
@@ -703,11 +703,13 @@ async function main(): Promise<void> {
   ok(`Funding TX accepted: ${contractTxid}`);
 
   await mine(1);
-  ok('Block mined — contract UTXO confirmed');
 
   const contractTxInfo = await rpc('getrawtransaction', [contractTxid, true]) as {
     confirmations: number;
   };
+  // F-0344: say "confirmed" only once the node reports a confirmation.
+  requireConfirmed('Funding TX', contractTxid, contractTxInfo.confirmations);
+  ok('Block mined — contract UTXO confirmed');
   label('Confirmations', String(contractTxInfo.confirmations));
   label('Contract UTXO', `${contractTxid}:0  ${CONTRACT_SATS} sats`);
 
@@ -894,11 +896,13 @@ async function main(): Promise<void> {
 
   await mine(1);
   const winnerLabel = isCancelPath ? 'Refund' : (aliceWins ? 'Alice payout' : 'Bob payout');
-  ok(`Block mined — ${winnerLabel} confirmed`);
 
   const spendTxInfo = await rpc('getrawtransaction', [spendTxid, true]) as {
     confirmations: number;
   };
+  // F-0344: say "confirmed" only once the node reports a confirmation.
+  requireConfirmed(isCancelPath ? 'Cancel TX' : 'Settle TX', spendTxid, spendTxInfo.confirmations);
+  ok(`Block mined — ${winnerLabel} confirmed`);
   label('Confirmations', String(spendTxInfo.confirmations));
 
   await pause();

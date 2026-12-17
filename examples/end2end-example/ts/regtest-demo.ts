@@ -27,6 +27,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { compile } from 'runar-compiler';
 import { LocalSigner } from 'runar-sdk';
+import { requireConfirmed } from './regtest-demo-helpers.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Configuration
@@ -566,11 +567,13 @@ async function main(): Promise<void> {
   ok(`Funding TX accepted: ${contractTxid}`);
 
   await mine(1);
-  ok('Block mined — contract UTXO confirmed');
 
   const contractTxInfo = await rpc('getrawtransaction', [contractTxid, true]) as {
     confirmations: number; size: number;
   };
+  // F-0344: say "confirmed" only once the node reports a confirmation.
+  requireConfirmed('Funding TX', contractTxid, contractTxInfo.confirmations);
+  ok('Block mined — contract UTXO confirmed');
   label('Confirmations', String(contractTxInfo.confirmations));
   label('Contract UTXO', `${contractTxid}:0  ${CONTRACT_SATS} sats`);
 
@@ -650,11 +653,13 @@ async function main(): Promise<void> {
   ok(`Cancel TX accepted: ${cancelTxid}`);
 
   await mine(1);
-  ok('Block mined — refunds confirmed');
 
   const cancelTxInfo = await rpc('getrawtransaction', [cancelTxid, true]) as {
     confirmations: number; size: number;
   };
+  // F-0344: say "confirmed" only once the node reports a confirmation.
+  requireConfirmed('Cancel TX', cancelTxid, cancelTxInfo.confirmations);
+  ok('Block mined — refunds confirmed');
   label('Confirmations', String(cancelTxInfo.confirmations));
 
   await pause();
