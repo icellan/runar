@@ -108,6 +108,18 @@ public final class Cli {
         }
 
         if (parsed.ir != null) {
+            // F-0590: these flags only act on a source compile. They used to be
+            // accepted on --ir and ignored (--parse-only printed the IR, exit 0;
+            // --emit-ir-to wrote nothing). Same sentences as the Go, Rust,
+            // Python and Ruby CLIs.
+            if (parsed.parseOnly) {
+                err.println("--parse-only requires --source");
+                return 2;
+            }
+            if (parsed.emitIrTo != null) {
+                err.println("--emit-ir-to requires --source");
+                return 2;
+            }
             return compileIr(parsed);
         }
 
@@ -237,6 +249,17 @@ public final class Cli {
             return 70;
         }
 
+        // --emit-ir-to writes the SAME bytes --emit-ir prints to a file and
+        // then CONTINUES (like --emit-source-map below), so `--source X --hex
+        // --emit-ir-to Y` yields both artefacts from one process. The
+        // conformance runner uses this to halve its compiler spawns. F-0590: it
+        // runs before the --emit-artifact and --emit-ir early returns, which
+        // used to skip it.
+        if (parsed.emitIrTo != null) {
+            int rc = writeIrTo(anf, parsed.emitIrTo);
+            if (rc != 0) return rc;
+        }
+
         // GAP-002: --emit-source-map writes {"mappings":[...]} to the path.
         // Runs INDEPENDENTLY of --emit-ir / --hex so a single invocation
         // can produce both artefacts (e.g. `--hex --emit-source-map=...`).
@@ -258,15 +281,6 @@ public final class Cli {
         if (parsed.emitIr) {
             out.println(Jcs.stringify(anf));
             return 0;
-        }
-
-        // --emit-ir-to writes the SAME bytes --emit-ir prints to a file and
-        // then CONTINUES (like --emit-source-map above), so `--source X --hex
-        // --emit-ir-to Y` yields both artefacts from one process. The
-        // conformance runner uses this to halve its compiler spawns.
-        if (parsed.emitIrTo != null) {
-            int rc = writeIrTo(anf, parsed.emitIrTo);
-            if (rc != 0) return rc;
         }
 
         if (parsed.hex) {
