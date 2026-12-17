@@ -1030,8 +1030,17 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 				// IfStmt nested directly in the Else field (no
 				// enclosing block). Treat the nested IfStmt as a
 				// single statement in the else block.
+				// F-0275: a failed conversion must not erase the branch --
+				// a nil else block is also how an absent else is spelled.
+				// Report it unless the recursive call already did.
+				before := len(p.errors)
 				if inner := p.convertStatement(e); inner != nil {
 					elseBlock = []Statement{inner}
+				} else if len(p.errors) == before {
+					elsePos := p.fset.Position(e.Pos())
+					p.addError(fmt.Sprintf(
+						"unsupported Go statement at %s:%d:%d — not valid in Rúnar contract",
+						p.fileName, elsePos.Line, p.locAt(elsePos).Column))
 				}
 			}
 		}
