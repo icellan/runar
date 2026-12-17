@@ -3558,7 +3558,18 @@ public final class RunarContract {
                 "codeSeparatorIndex " + codeSepIdx + " is past the end of the subscript ("
                     + (scriptHex.length() / 2) + " bytes)");
         }
-        return scriptHex.substring(trimPos);
+        String scriptCode = scriptHex.substring(trimPos);
+        // X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+        // script at a place the node never does, so the preimage commits to a
+        // scriptCode the node never computes. The index must be one of the
+        // separators the opcode walk finds (a 0xab inside push data is data).
+        // An empty trim is left to OpPushTx.preimage, which refuses it with the
+        // pinned N-155 empty-subscript message, as the other tiers do first.
+        if (!scriptCode.isEmpty() && !findCodesepOffsets(scriptHex).contains(codeSepIdx)) {
+            throw new IllegalArgumentException(
+                "codeSeparatorIndex " + codeSepIdx + " is not an OP_CODESEPARATOR in the subscript");
+        }
+        return scriptCode;
     }
 
 }

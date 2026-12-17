@@ -13,9 +13,8 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * <p>Proves: both are refused with IllegalArgumentException naming
  * codeSeparatorIndex; an in-range index still trims. Does not prove: that the
- * byte at an in-range index is OP_CODESEPARATOR (0xab). That check is NOT
- * added: other tiers pin preimages built at in-range non-0xab offsets, so it
- * needs a user decision.
+ * byte at an in-range index is OP_CODESEPARATOR (0xab). X-0043 added that
+ * check; X0043CodeSepIsSeparatorTest proves it.
  */
 class F0322CodeSepIndexRangeTest {
 
