@@ -2680,6 +2680,18 @@ const TypeChecker = struct {
             if (std.mem.eql(u8, mc.method, "addDataOutput")) {
                 return self.checkOutputIntrinsicArgs("addDataOutput", mc.args, mc.arg_locs, env);
             }
+            // F-0637: a StatefulContext handle exposes only the intrinsics
+            // above (and `txPreimage`, a property access). `ctx.<method>()`
+            // on anything else, a contract method included, is refused as
+            // the six other tiers refuse it ("unknown function
+            // 'ctx.bump'"); it used to type-check as a contract call that
+            // lowering cannot handle (SilentOpZeroRefused) and that the
+            // recursion check never saw.
+            if (!is_this) {
+                self.addError("unknown function '{s}.{s}' -- only Runar built-in functions and contract methods are allowed", .{ mc.object, mc.method });
+                for (mc.args) |arg| _ = self.inferExprType(arg, env);
+                return .unknown;
+            }
             if (self.methodSig(mc.method)) |method_sig| {
                 if (is_this) {
                     var arg_locs: []const ?types.SourceLocation = &.{};
