@@ -485,7 +485,25 @@ func broadcastTx(txHex string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var txid string
-	json.Unmarshal(result, &txid)
-	return txid, nil
+	// F-0223: the acknowledgment is data, not a formality. A null, empty,
+	// non-string or mismatching result used to come back as ("", nil), and the
+	// caller recorded a deployment with no txid, which the unsettled-contract
+	// guard cannot see. The transaction id is also computable locally, so a
+	// bad acknowledgment is reconciled against the node: if it holds the
+	// transaction the local id is returned, otherwise the broadcast fails.
+	tx, err := transaction.NewTransactionFromHex(txHex)
+	if err != nil {
+		return "", fmt.Errorf("broadcast: cannot parse the transaction being sent: %w", err)
+	}
+	localTxid := tx.TxID().String()
+
+	var acked string
+	if err := json.Unmarshal(result, &acked); err == nil && acked == localTxid {
+		return localTxid, nil
+	}
+
+	if _, lookupErr := rpcCall("getrawtransaction", localTxid, true); lookupErr != nil {
+		return "", fmt.Errorf("sendrawtransaction returned an unusable acknowledgment %s and the node does not report tx %s: %w", string(result), localTxid, lookupErr)
+	}
+	return localTxid, nil
 }
