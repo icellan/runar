@@ -2495,14 +2495,36 @@ func anfRabinOperandBytes(name string, env map[string]interface{}, scriptBytes m
 	if !present || v == nil {
 		panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("operand %q is not bound", name)})
 	}
-	if s, ok := v.(string); ok && !anfBigintStringRe.MatchString(s) {
+	// B2 (X-0044 round 2): the operand forms the Go SDK itself accepts as a
+	// method argument (sdk_contract.go encodeArg): raw []byte, a hex string or
+	// a named string type such as ByteString, a bool, and any Go integer kind
+	// or *big.Int (nativeInteger). Anything else used to read as 0 through
+	// anfToBigInt; it is refused instead.
+	switch x := v.(type) {
+	case []byte:
+		return x
+	case bool:
+		if x {
+			return []byte{0x01}
+		}
+		return []byte{}
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.String {
+		s := rv.String()
+		if anfBigintStringRe.MatchString(s) {
+			return anfScriptNumEncode(anfToBigInt(s))
+		}
 		b, err := hex.DecodeString(s)
 		if err != nil {
 			panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("operand %q is not hex-encoded bytes", s)})
 		}
 		return b
 	}
-	return anfScriptNumEncode(anfToBigInt(v))
+	if n, ok := nativeInteger(v); ok {
+		return anfScriptNumEncode(n)
+	}
+	panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("unsupported operand of type %T", v)})
 }
 
 var anfBigintStringRe = regexp.MustCompile(`^-?[0-9]+n$`)
