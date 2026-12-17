@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -169,8 +170,12 @@ func (p *WalletProvider) GetFeeRate() (int64, error) {
 }
 
 // GetUtxos returns spendable P2PKH UTXOs from the wallet that match the
-// signer's public key. The address parameter is used to filter outputs
-// whose locking script corresponds to the signer's pubkey hash.
+// signer's public key. The address parameter is ignored (as in the TypeScript
+// reference): outputs are filtered by the signer's own pubkey hash. A signer
+// that cannot produce its public key, and an outpoint the wallet reports in a
+// malformed form, are errors rather than a silent loss of the filter or a
+// funding input at vout 0 (F-0582). A provider built without a signer returns
+// every spendable output.
 func (p *WalletProvider) GetUtxos(address string) ([]UTXO, error) {
 	tags := []string{p.fundingTag}
 	outputs, err := p.wallet.ListOutputs(p.basket, tags, 100)
@@ -182,12 +187,14 @@ func (p *WalletProvider) GetUtxos(address string) ([]UTXO, error) {
 	var expectedScript string
 	if p.signer != nil {
 		pubKeyHex, err := p.signer.GetPublicKey()
-		if err == nil {
-			pubKeyBytes, err := hex.DecodeString(pubKeyHex)
-			if err == nil {
-				expectedScript = "76a914" + walletHash160Hex(pubKeyBytes) + "88ac"
-			}
+		if err != nil {
+			return nil, fmt.Errorf("WalletProvider.GetUtxos: signer public key: %w", err)
 		}
+		pubKeyBytes, err := hex.DecodeString(pubKeyHex)
+		if err != nil {
+			return nil, fmt.Errorf("WalletProvider.GetUtxos: signer public key is not hex: %w", err)
+		}
+		expectedScript = "76a914" + walletHash160Hex(pubKeyBytes) + "88ac"
 	}
 
 	var utxos []UTXO
@@ -204,7 +211,10 @@ func (p *WalletProvider) GetUtxos(address string) ([]UTXO, error) {
 		if expectedScript != "" && out.LockingScript != expectedScript {
 			continue
 		}
-		txid, vout := parseOutpoint(out.Outpoint)
+		txid, vout, err := parseOutpointStrict(out.Outpoint)
+		if err != nil {
+			return nil, fmt.Errorf("WalletProvider.GetUtxos: %w", err)
+		}
 		utxos = append(utxos, UTXO{
 			Txid:        txid,
 			OutputIndex: vout,
@@ -698,4 +708,24 @@ func parseOutpoint(outpoint string) (txid string, vout int) {
 	var idx int
 	fmt.Sscanf(parts[1], "%d", &idx)
 	return parts[0], idx
+}
+
+// parseOutpointStrict parses "txid.vout" and refuses anything else: the txid
+// must be 64 hex characters and the vout a plain decimal that fits in 32 bits.
+// parseOutpoint (above) keeps its lenient historical behaviour for its
+// existing tests; GetUtxos uses this one so a malformed wallet listing is an
+// error instead of a funding input at vout 0 (F-0582).
+func parseOutpointStrict(outpoint string) (string, int, error) {
+	parts := strings.Split(outpoint, ".")
+	if len(parts) != 2 {
+		return "", 0, fmt.Errorf("malformed outpoint %q: want \"<txid>.<vout>\"", outpoint)
+	}
+	if len(parts[0]) != 64 || !isHex(parts[0]) {
+		return "", 0, fmt.Errorf("malformed outpoint %q: txid must be 64 hex characters", outpoint)
+	}
+	idx, err := strconv.ParseUint(parts[1], 10, 32)
+	if err != nil {
+		return "", 0, fmt.Errorf("malformed outpoint %q: vout is not a 32-bit decimal: %w", outpoint, err)
+	}
+	return parts[0], int(idx), nil
 }
