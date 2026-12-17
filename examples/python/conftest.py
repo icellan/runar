@@ -14,8 +14,10 @@ import pytest
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _COMPILER_PATH = os.path.join(_REPO_ROOT, "compilers", "python")
 
-if _COMPILER_PATH not in sys.path:
-    sys.path.insert(0, _COMPILER_PATH)
+# Always put the checkout first: an entry that is already on sys.path but behind
+# another `runar_compiler` candidate would otherwise keep its losing position.
+sys.path[:] = [p for p in sys.path if p != _COMPILER_PATH]
+sys.path.insert(0, _COMPILER_PATH)
 
 
 def pytest_configure(config):
