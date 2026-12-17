@@ -305,6 +305,7 @@ test {
     _ = @import("sdk_anf_interpreter_f274_test.zig");
     _ = @import("sdk_anf_interpreter_n171_test.zig");
     _ = @import("sdk_anf_parse_failclosed_test.zig");
+    _ = @import("sdk_f0470_intent_witness_call_test.zig");
     _ = @import("sdk_g1_raw_outputs_test.zig");
     _ = @import("sdk_null_bytestring_arg_test.zig");
     _ = @import("sdk_n045_fixed_width_test.zig");

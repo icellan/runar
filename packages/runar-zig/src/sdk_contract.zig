@@ -760,6 +760,36 @@ pub const RunarContract = struct {
         return out.toOwnedSlice(self.allocator);
     }
 
+    /// F-0470: bind the intent witnesses stored on this contract
+    /// (`setPrevOutScript` / `setSerialisedOutputs`) into the MockEnv the
+    /// off-chain state derivation runs under, so `load_param
+    /// _prevOutScript_<i>` / `_serialisedOutputs` read the bytes the
+    /// unlocking script will carry. Before this the call path built a MockEnv
+    /// with no witnesses, the interpreter returned `error.MissingWitness`, and
+    /// both callers mapped that to `unreachable`. An ABI witness param the
+    /// caller never set is refused here with the same diagnostic
+    /// `buildIntentWitnessHex` records. The MockEnv borrows the bytes, which
+    /// `self` owns and outlives it.
+    fn bindIntentWitnesses(self: *const RunarContract, mock_env: *anf_interp.MockEnv, method_name: []const u8) !void {
+        const method = self.findMethod(method_name) orelse return;
+        for (method.params) |p| {
+            if (std.mem.startsWith(u8, p.name, "_prevOutScript_")) {
+                const idx = std.fmt.parseInt(usize, p.name["_prevOutScript_".len..], 10) catch {
+                    return error.WitnessValueMissing;
+                };
+                const val = self.prev_out_scripts.get(idx) orelse {
+                    return errors_mod.raiseWitnessValueMissing(p.name, method.name, self.artifact.contract_name);
+                };
+                try mock_env.setPrevOutScript(@intCast(idx), val);
+            } else if (std.mem.eql(u8, p.name, "_serialisedOutputs")) {
+                const val = self.serialised_outputs orelse {
+                    return errors_mod.raiseWitnessValueMissing(p.name, method.name, self.artifact.contract_name);
+                };
+                try mock_env.setSerialisedOutputs(val);
+            }
+        }
+    }
+
     /// Connect stores a provider and signer on this contract.
     pub fn connect(self: *RunarContract, provider: provider_mod.Provider, signer_val: signer_mod.Signer) void {
         self.provider = provider;
@@ -4038,6 +4068,8 @@ pub const RunarContract = struct {
         mock_env.locktime = continuation.locktime;
         mock_env.sequence = call_mod.resolveInputSequence(continuation.locktime, continuation.sequence);
         mock_env.outpoint_hex = try outpointHex(work, self.current_utxo.?);
+        // F-0470: the intent witnesses the unlocking script will carry.
+        try self.bindIntentWitnesses(&mock_env, method_name);
 
         // Convert constructor_args to ANFValue slice for the interpreter
         var ctor_anf_args = try work.alloc(anf_interp.ANFValue, self.constructor_args.len);
@@ -4070,11 +4102,15 @@ pub const RunarContract = struct {
             self.allocator, &anf_program, method_name, current_state, named_args, ctor_anf_args, &mock_env,
         ) catch |err| switch (err) {
             // Lenient mode (strict=false, passed internally by
-            // computeNewStateWithMockEnv) never reports AssertionFailure or
-            // MissingWitness -- mirrors computeNewStateAndDataOutputs's own
-            // coercion.
+            // computeNewStateWithMockEnv) never reports AssertionFailure.
             error.AssertionFailure => unreachable,
-            error.MissingWitness => unreachable,
+            // F-0470: it DOES report MissingWitness whenever the method loads
+            // an intent witness the MockEnv lacks. `bindIntentWitnesses` has
+            // already refused every ABI witness param the contract was not
+            // given, so this is an ANF that loads a witness its ABI does not
+            // declare: a typed error, never `unreachable` (a panic, or
+            // undefined behaviour in ReleaseFast).
+            error.MissingWitness => return error.WitnessValueMissing,
             else => |e| return e,
         };
         var state_map = result.state;
@@ -4224,13 +4260,16 @@ pub const RunarContract = struct {
         // `_spentOutpointHash = sha256(extractOutpoint(txPreimage))` state
         // value is the one the covenant computes (36 zero bytes otherwise).
         mock_env.outpoint_hex = try outpointHex(work, self.current_utxo.?);
+        // F-0470: see autoComputeState.
+        try self.bindIntentWitnesses(&mock_env, method_name);
 
         // FAIL CLOSED (NEW-006) — see the matching note in autoComputeState.
         const result = anf_interp.computeNewStateWithMockEnv(
             self.allocator, &anf_program, method_name, current_state, named_args, ctor_anf_args, &mock_env,
         ) catch |err| switch (err) {
             error.AssertionFailure => unreachable,
-            error.MissingWitness => unreachable,
+            // F-0470: a typed error, see autoComputeState.
+            error.MissingWitness => return error.WitnessValueMissing,
             else => |e| return e,
         };
         var state_map = result.state;
