@@ -1571,6 +1571,9 @@ const Parser = struct {
         // F-025: see `ForStmt.bound_is_const`.
         var bound_is_const: bool = false;
         var bound_ident: ?[]const u8 = null;
+        // F-0189: the literal endpoints, for the oversize refusal.
+        var start_ep: ?loop_condition.Endpoint = null;
+        var bound_ep: ?loop_condition.Endpoint = null;
 
         // Initializer: Type varname = expr OR let/const varname = expr
         if (self.current.kind == .ident and self.isTypeStart()) {
@@ -1587,7 +1590,11 @@ const Parser = struct {
                 if (self.current.kind == .assign) {
                     _ = self.bump();
                     if (self.current.kind == .number) {
-                        init_value = std.fmt.parseInt(i64, self.bump().text, 0) catch 0;
+                        // F-0189: a start that does not fit in an i64 is
+                        // refused below; it used to be read as 0.
+                        const ep = loop_condition.readEndpoint(self.bump().text, 0, false);
+                        start_ep = ep;
+                        init_value = ep.value orelse 0;
                     } else if (self.parseExpression()) |e| {
                         // N-138: keep a negated literal instead of discarding it.
                         if (loopStartLiteral(e)) |v| init_value = v else {
@@ -1609,7 +1616,11 @@ const Parser = struct {
                 if (self.current.kind == .assign) {
                     _ = self.bump();
                     if (self.current.kind == .number) {
-                        init_value = std.fmt.parseInt(i64, self.bump().text, 0) catch 0;
+                        // F-0189: a start that does not fit in an i64 is
+                        // refused below; it used to be read as 0.
+                        const ep = loop_condition.readEndpoint(self.bump().text, 0, false);
+                        start_ep = ep;
+                        init_value = ep.value orelse 0;
                     } else if (self.parseExpression()) |e| {
                         // N-138: keep a negated literal instead of discarding it.
                         if (loopStartLiteral(e)) |v| init_value = v else {
@@ -1646,6 +1657,7 @@ const Parser = struct {
                         // and compile a loop that runs zero times.
                         if (loopStartLiteral(bop.right)) |v| {
                             bound = v;
+                            bound_ep = loop_condition.Endpoint.of(v);
                             bound_is_const = true;
                         } else if (bop.right == .identifier) {
                             bound_ident = bop.right.identifier;
@@ -1669,6 +1681,9 @@ const Parser = struct {
             self.addError("Unexpected token in expression: ')'");
         }
         if (self.expect(.rparen) == null) return null;
+        if (loop_condition.oversizeRefusal(self.allocator, start_ep, bound_ep, descending, inclusive)) |m| {
+            self.addErrorAtLoc(loc, m);
+        }
 
         const body = self.parseBlockOrStatement();
 

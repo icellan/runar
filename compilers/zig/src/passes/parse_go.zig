@@ -1964,6 +1964,9 @@ const Parser = struct {
         var bound_is_const: bool = false;
         var bound_ident: ?[]const u8 = null;
         var update: ?*const Statement = null;
+        // F-0189: the literal endpoints, for the oversize refusal.
+        var start_ep: ?loop_condition.Endpoint = null;
+        var bound_ep: ?loop_condition.Endpoint = null;
         // R-065: did we actually parse a C-style three-part header? Everything
         // below depends on it — `bound` comes from the condition and `update`
         // from the post clause, and neither has a meaningful default. The flag
@@ -2005,7 +2008,11 @@ const Parser = struct {
                 // literal, so the fix is to look at what it returned instead of
                 // throwing it away.
                 if (self.current.kind == .number) {
-                    init_value = std.fmt.parseInt(i64, self.bump().text, 0) catch 0;
+                    // F-0189: a start that does not fit in an i64 is refused
+                    // below; it used to be read as 0.
+                    const ep = loop_condition.readEndpoint(self.bump().text, 0, false);
+                    start_ep = ep;
+                    init_value = ep.value orelse 0;
                 } else {
                     const init_expr = self.parseExpression();
                     if (init_expr) |e| {
@@ -2043,6 +2050,7 @@ const Parser = struct {
                                 // that runs zero times.
                                 if (loopStartLiteral(bop.right)) |v| {
                                     bound = v;
+                                    bound_ep = loop_condition.Endpoint.of(v);
                                     bound_is_const = true;
                                 } else if (bop.right == .identifier) {
                                     bound_ident = bop.right.identifier;
@@ -2145,6 +2153,11 @@ const Parser = struct {
             }
             _ = self.parseBlock();
             return null;
+        }
+
+        if (loop_condition.oversizeRefusal(self.allocator, start_ep, bound_ep, descending, inclusive)) |m| {
+            const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, loc.line, lex_diag.diagCol(loc.column), m }) catch m;
+            self.errors.append(self.allocator, f) catch {};
         }
 
         const body = self.parseBlock();

@@ -1949,6 +1949,9 @@ const Parser = struct {
         var cond_tests_iter: bool = true;
         // N-342: a `const` initializer cannot be advanced by the loop's `i++`.
         var init_is_const_decl: bool = false;
+        // F-0189: the literal endpoints, for the oversize refusal.
+        var start_ep: ?loop_condition.Endpoint = null;
+        var bound_ep: ?loop_condition.Endpoint = null;
 
         // Initializer: let/const varname = expr
         if (self.checkIdent("let") or self.checkIdent("const") or self.checkIdent("var")) {
@@ -1978,13 +1981,19 @@ const Parser = struct {
                     if (self.current.kind == .minus) {
                         _ = self.bump();
                         if (self.current.kind == .number) {
-                            init_value = -(std.fmt.parseInt(i64, self.bump().text, 10) catch 0);
+                            // F-0189: a start that does not fit in an i64 is
+                            // refused below; it used to be read as 0.
+                            const ep = loop_condition.readEndpoint(self.bump().text, 10, true);
+                            start_ep = ep;
+                            init_value = ep.value orelse 0;
                         } else {
                             _ = self.parseExpression();
                             init_is_const = false;
                         }
                     } else if (self.current.kind == .number) {
-                        init_value = std.fmt.parseInt(i64, self.bump().text, 10) catch 0;
+                        const ep = loop_condition.readEndpoint(self.bump().text, 10, false);
+                        start_ep = ep;
+                        init_value = ep.value orelse 0;
                     } else {
                         _ = self.parseExpression();
                         init_is_const = false;
@@ -2037,6 +2046,7 @@ const Parser = struct {
                         // sentence rather than the runtime-bound one.
                         if (loopBoundLiteral(bop.right)) |v| {
                             bound = v;
+                            bound_ep = loop_condition.Endpoint.of(v);
                             bound_is_const = true;
                         } else if (bop.right == .identifier) {
                             bound_ident = bop.right.identifier;
@@ -2076,6 +2086,9 @@ const Parser = struct {
             self.addErrorAt(for_tok, "For loop must have an update expression");
         }
         if (self.expect(.rparen) == null) return null;
+        if (loop_condition.oversizeRefusal(self.allocator, start_ep, bound_ep, descending, inclusive)) |m| {
+            self.addErrorAt(for_tok, m);
+        }
 
         const body = self.parseBlockOrStatement();
 

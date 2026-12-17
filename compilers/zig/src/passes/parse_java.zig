@@ -1521,7 +1521,21 @@ const Parser = struct {
                     // the wrong iterations. `parseExpression` already folds
                     // `Bigint.of(<literal>)` to a literal; use what it returns.
                     if (self.current.kind == .number) {
-                        init_value = parseNumberLiteral(self.bump().text);
+                        // F-0189: through `numberLiteral`, as every other
+                        // integer literal on this surface. `parseNumberLiteral`
+                        // ends in `catch 0`, and the negative-only literal
+                        // `9223372036854775808L` reached it without its minus,
+                        // so the loop started at 0, unrolled zero times and
+                        // lost its asserts. `numberLiteral` refuses that
+                        // literal with the six tiers' sentence ("invalid Java
+                        // integer literal '...'") and keeps every other value.
+                        if (self.numberLiteral(self.bump())) |e| {
+                            if (loopStartLiteral(e)) |v| init_value = v else {
+                                init_is_const = false;
+                            }
+                        } else {
+                            init_is_const = false;
+                        }
                     } else {
                         const init_expr = self.parseExpression();
                         if (init_expr) |e| {
@@ -2625,20 +2639,6 @@ const Parser = struct {
 // Helpers
 // ============================================================================
 
-
-fn parseNumberLiteral(text: []const u8) i64 {
-    var buf: [64]u8 = undefined;
-    var len: usize = 0;
-    for (text) |ch| {
-        // Drop Java long-suffix and digit separators
-        if (ch == 'L' or ch == 'l') break;
-        if (ch != '_' and len < buf.len) {
-            buf[len] = ch;
-            len += 1;
-        }
-    }
-    return std.fmt.parseInt(i64, buf[0..len], 0) catch 0;
-}
 
 fn parseFixedArrayLen(text: []const u8) u32 {
     var buf: [64]u8 = undefined;

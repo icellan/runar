@@ -26,6 +26,7 @@ const lex_diag = @import("lex_diag.zig");
 const int_literal = @import("int_literal.zig");
 const const_reassign = @import("const_reassign.zig");
 const types = @import("../ir/types.zig");
+const loop_condition = @import("loop_condition.zig");
 const operand_loc = @import("operand_loc.zig");
 const identifier_collision = @import("identifier_collision.zig");
 
@@ -1454,12 +1455,22 @@ const Parser = struct {
         var range_start_is_const = true;
         // F-025: the identifier's name, when a non-literal endpoint was one.
         var range_start_ident: ?[]const u8 = null;
+        // F-0189: the literal endpoints, for the oversize refusal below.
+        // `parseNumberLiteral` reads a literal that does not fit in an i64 as
+        // 0, so `0..10000000000000000000u64` used to unroll zero times.
+        var start_ep: ?loop_condition.Endpoint = null;
+        var end_ep: ?loop_condition.Endpoint = null;
         if (self.current.kind == .number) {
             const start_tok = self.bump();
-            range_start = parseNumberLiteral(start_tok.text);
+            const ep = loop_condition.readEndpoint(stripLoopLiteral(self.allocator, start_tok.text), 0, false);
+            start_ep = ep;
+            range_start = ep.value orelse 0;
         } else if (self.parseExpression()) |e| {
             // N-138: keep a negated literal instead of discarding it.
-            if (loopStartLiteral(e)) |v| range_start = v else {
+            if (loopStartLiteral(e)) |v| {
+                range_start = v;
+                start_ep = loop_condition.Endpoint.of(v);
+            } else {
                 range_start_is_const = false;
                 if (e == .identifier) range_start_ident = e.identifier;
             }
@@ -1491,12 +1502,17 @@ const Parser = struct {
         };
         if (number_ends_range) {
             const end_tok = self.bump();
-            range_end = parseNumberLiteral(end_tok.text);
+            const ep = loop_condition.readEndpoint(stripLoopLiteral(self.allocator, end_tok.text), 0, false);
+            end_ep = ep;
+            range_end = ep.value orelse 0;
         } else {
             // Non-literal bound — parse as expression
             const bound_expr = self.parseExpression();
             if (bound_expr) |expr| {
-                if (loopStartLiteral(expr)) |v| range_end = v else {
+                if (loopStartLiteral(expr)) |v| {
+                    range_end = v;
+                    end_ep = loop_condition.Endpoint.of(v);
+                } else {
                     range_end_is_const = false;
                     if (expr == .identifier) range_end_ident = expr.identifier;
                 }
@@ -1518,6 +1534,11 @@ const Parser = struct {
             _ = self.expect(.lparen);
             _ = self.expect(.rparen);
             descending = true;
+        }
+
+        // `a..b` and `(a..b).rev()` both run `b - a` times.
+        if (loop_condition.oversizeRefusal(self.allocator, start_ep, end_ep, false, false)) |m| {
+            self.addErrorAtLoc(loc, m);
         }
 
         if (descending) {
@@ -2174,6 +2195,21 @@ const Parser = struct {
 
 };
 
+
+/// F-0189: the digits of a loop-endpoint literal, with underscores and the
+/// type suffix removed exactly as `parseNumberLiteral` removes them, but with
+/// nothing cut at a fixed buffer, so a long literal reaches
+/// `loop_condition.readEndpoint` whole and is refused there rather than read
+/// as a shorter number. On allocation failure the text is returned as
+/// written, which `readEndpoint` refuses.
+fn stripLoopLiteral(allocator: std.mem.Allocator, text: []const u8) []const u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    for (text) |ch| {
+        if ((ch == 'i' or ch == 'u') and out.items.len > 0) break;
+        if (ch != '_') out.append(allocator, ch) catch return text;
+    }
+    return out.items;
+}
 
 /// Parse a number literal, stripping underscores and type suffixes.
 fn parseNumberLiteral(text: []const u8) i64 {
