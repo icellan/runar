@@ -233,8 +233,8 @@ try {
 // ---------------------------------------------------------------------------
 // Java: invoke `java -jar compilers/java/build/libs/runar-java*.jar`.
 // Mirrors the binary-discovery pattern from conformance/runner/runner.ts
-// (findJavaBinary). If the jar is missing we attempt to build it via gradle
-// once; if gradle is unavailable or the build fails we skip with a warning.
+// (findJavaBinary). If the jar is missing we attempt to build it via the gradle wrapper
+// once; if the wrapper is unavailable or the build fails we skip with a warning.
 // ---------------------------------------------------------------------------
 const JAVA_COMPILER_DIR = join(__dirname, '..', '..', '..', '..', 'compilers', 'java');
 
@@ -266,8 +266,11 @@ try {
     // Attempt a one-shot gradle build. Capture stderr so CI can surface
     // it instead of silently swallowing setup failures.
     try {
-      execSync('gradle --version', { stdio: 'pipe' });
-      execSync('gradle jar --no-daemon', {
+      // F-0382: the pinned wrapper (Gradle 8.5), never whatever `gradle` is
+      // on PATH. CI builds the jar in a setup step (`./gradlew jar`) before this
+      // suite runs, so this fallback only fires for a local run without it.
+      execSync('./gradlew --version', { cwd: JAVA_COMPILER_DIR, stdio: 'pipe' });
+      execSync('./gradlew jar --no-daemon', {
         cwd: JAVA_COMPILER_DIR,
         timeout: 600_000,
         stdio: 'pipe',
@@ -288,7 +291,7 @@ if (!rubyScriptPath) reportMissingCompiler('ruby', 'https://www.ruby-lang.org/en
 if (!javaJarPath) {
   reportMissingCompiler(
     'java',
-    'https://adoptium.net + gradle 8.5+ then `cd compilers/java && gradle jar`',
+    'https://adoptium.net + then `cd compilers/java && ./gradlew jar`',
     javaProbeFailure || undefined,
   );
 }
