@@ -11,13 +11,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import struct
 from abc import ABC, abstractmethod
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from runar._ripemd160 import ripemd160_digest
-from runar.sdk.oppushtx import _bip143_preimage
+from runar.sdk.oppushtx import _bip143_preimage, _parse_raw_tx
 from runar.sdk.provider import Provider
 from runar.sdk.signer import Signer
 from runar.sdk.types import TransactionData, TxInput, TxOutput, Utxo
@@ -495,65 +494,9 @@ def _sha256d(data: bytes) -> bytes:
     return hashlib.sha256(hashlib.sha256(data).digest()).digest()
 
 
-def _parse_raw_tx(data: bytes) -> dict:
-    """Minimal raw transaction parser."""
-    offset = 0
-
-    def read(n: int) -> bytes:
-        nonlocal offset
-        result = data[offset:offset + n]
-        offset += n
-        return result
-
-    def read_u32() -> int:
-        return struct.unpack('<I', read(4))[0]
-
-    def read_u64() -> int:
-        return struct.unpack('<Q', read(8))[0]
-
-    def read_varint() -> int:
-        first = read(1)[0]
-        if first < 0xfd:
-            return first
-        elif first == 0xfd:
-            return struct.unpack('<H', read(2))[0]
-        elif first == 0xfe:
-            return struct.unpack('<I', read(4))[0]
-        else:
-            return struct.unpack('<Q', read(8))[0]
-
-    version = read_u32()
-
-    input_count = read_varint()
-    inputs = []
-    for _ in range(input_count):
-        prev_txid = read(32)
-        prev_out_idx = read_u32()
-        script_len = read_varint()
-        _ = read(script_len)
-        sequence = read_u32()
-        inputs.append({
-            'prev_txid_bytes': prev_txid,
-            'prev_output_index': prev_out_idx,
-            'sequence': sequence,
-        })
-
-    output_count = read_varint()
-    outputs = []
-    for _ in range(output_count):
-        sats = read_u64()
-        script_len = read_varint()
-        script = read(script_len)
-        outputs.append({'satoshis': sats, 'script': script})
-
-    locktime = read_u32()
-
-    return {
-        'version': version,
-        'inputs': inputs,
-        'outputs': outputs,
-        'locktime': locktime,
-    }
+# F-0332: _parse_raw_tx is the shared, bounds-checked parser imported from
+# oppushtx. This module used to carry an unchecked copy that read short slices
+# and accepted trailing bytes.
 
 
 def _parse_raw_tx_to_data(txid: str, raw_hex: str) -> TransactionData:

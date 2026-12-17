@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 
 from runar._ripemd160 import ripemd160_digest
-from runar.sdk.oppushtx import _bip143_preimage
+from runar.sdk.oppushtx import _bip143_preimage, _parse_raw_tx
 from runar.sdk.signer import Signer
 
 try:
@@ -301,72 +301,9 @@ def _extract_first_push(script_hex: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _parse_raw_tx(data: bytes) -> dict:
-    """Parse a raw Bitcoin transaction into its component parts.
-
-    Returns a dict with keys: version, inputs, outputs, locktime.
-    Each input is a dict with prev_txid_bytes (32 bytes), prev_output_index
-    (int), sequence (int) -- the shape :func:`runar.sdk.oppushtx._bip143_preimage`
-    consumes. Each output has satoshis (int) and script (bytes).
-    """
-    pos = 0
-
-    def _read(n: int) -> bytes:
-        nonlocal pos
-        if pos + n > len(data):
-            raise ValueError('LocalSigner: transaction hex too short')
-        chunk = data[pos:pos + n]
-        pos += n
-        return chunk
-
-    def _read_u32_le() -> int:
-        return int.from_bytes(_read(4), 'little')
-
-    def _read_u64_le() -> int:
-        return int.from_bytes(_read(8), 'little')
-
-    def _read_var_int() -> int:
-        first = _read(1)[0]
-        if first < 0xfd:
-            return first
-        if first == 0xfd:
-            return int.from_bytes(_read(2), 'little')
-        if first == 0xfe:
-            return int.from_bytes(_read(4), 'little')
-        return int.from_bytes(_read(8), 'little')
-
-    version = _read_u32_le()
-
-    inputs = []
-    in_count = _read_var_int()
-    for _ in range(in_count):
-        prev_txid = _read(32)
-        prev_idx = _read_u32_le()
-        script_len = _read_var_int()
-        _read(script_len)  # skip scriptSig
-        sequence = _read_u32_le()
-        inputs.append({
-            'prev_txid_bytes': prev_txid,
-            'prev_output_index': prev_idx,
-            'sequence': sequence,
-        })
-
-    outputs = []
-    out_count = _read_var_int()
-    for _ in range(out_count):
-        sats = _read_u64_le()
-        script_len = _read_var_int()
-        script = _read(script_len)
-        outputs.append({'satoshis': sats, 'script': bytes(script)})
-
-    locktime = _read_u32_le()
-
-    return {
-        'version': version,
-        'inputs': inputs,
-        'outputs': outputs,
-        'locktime': locktime,
-    }
+# F-0332: _parse_raw_tx is the shared, bounds-checked parser imported from
+# oppushtx (it now also refuses trailing bytes). This module used to carry its
+# own copy.
 
 
 def _sha256d(data: bytes) -> bytes:

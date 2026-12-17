@@ -327,10 +327,23 @@ def _bip143_preimage(
 # ---------------------------------------------------------------------------
 
 def _parse_raw_tx(data: bytes) -> dict:
+    """The SDK's one raw-transaction parser (F-0332).
+
+    Used by the OP_PUSH_TX builder, MockProvider's structural broadcast check,
+    LocalSigner's fallback backend and the wallet module. Every read is
+    bounds-checked and every byte must be consumed: a short read raises
+    "transaction hex too short", and bytes after the locktime raise "trailing".
+    The wallet and local_signer modules used to carry their own copies; the
+    wallet one (like this one) sliced without checking and so read a SHORT
+    script when the declared length ran past the end, and all three accepted
+    trailing bytes.
+    """
     offset = 0
 
     def read(n: int) -> bytes:
         nonlocal offset
+        if n > len(data) - offset:
+            raise ValueError('raw transaction: transaction hex too short')
         result = data[offset:offset + n]
         offset += n
         return result
@@ -377,6 +390,10 @@ def _parse_raw_tx(data: bytes) -> dict:
         outputs.append({'satoshis': sats, 'script': script})
 
     locktime = read_u32()
+    if offset != len(data):
+        raise ValueError(
+            f'raw transaction: {len(data) - offset} trailing byte(s) after the locktime'
+        )
 
     return {
         'version': version,
