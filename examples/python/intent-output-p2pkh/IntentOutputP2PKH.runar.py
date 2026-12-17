@@ -1,5 +1,6 @@
 from runar import (
     StatefulSmartContract, ByteString, Bigint, Readonly, public,
+    require_output_p2pkh as requireOutputP2PKH,
 )
 
 
