@@ -266,6 +266,7 @@ test "root exports compile helpers and fixtures" {
 test {
     _ = @import("base.zig");
     _ = @import("builtins.zig");
+    _ = @import("sdk_der.zig"); // F-0668: run sdk_der.zig's own tests
     _ = @import("builtins_n111_ec_gates_test.zig");
     _ = @import("builtins_n183_ec_make_point_test.zig");
     _ = @import("builtins_n375_native_gaps_test.zig");
