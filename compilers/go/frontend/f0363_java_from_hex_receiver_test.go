@@ -61,3 +61,24 @@ func TestF0363_FromHexOnByteStringTypesStillFolds(t *testing.T) {
 		}
 	}
 }
+
+// F-0363 round 2: a parenthesised receiver is not legal Java (javac:
+// "illegal parenthesized expression"); the parentheses used to be dropped
+// before the receiver check, so `(ByteString).fromHex("02aa")` folded.
+func TestF0363_ParenthesisedFromHexReceiverRefused(t *testing.T) {
+	for _, call := range []string{`(ByteString).fromHex("02aa")`, `((ByteString)).fromHex("02aa")`, `(runar.lang.types.ByteString).fromHex("02aa")`} {
+		res := ParseSource([]byte(f0363Src(call)), "Probe.runar.java")
+		found := false
+		for _, e := range res.Errors {
+			if strings.Contains(e.Message, JavaFromHexReceiverMsg) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: want %q, got %v", call, JavaFromHexReceiverMsg, res.Errors)
+		}
+	}
+	if res := ParseSource([]byte(f0363Src(`(ByteString.fromHex("02aa"))`)), "Probe.runar.java"); len(res.Errors) != 0 {
+		t.Errorf("parenthesised whole call refused: %v", res.Errors)
+	}
+}

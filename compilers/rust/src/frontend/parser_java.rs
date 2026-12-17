@@ -2227,6 +2227,14 @@ impl<'a> JavaParser<'a> {
                 self.advance();
                 let expr = self.parse_expr()?;
                 self.expect_tok(&TokenType::RParen);
+                // F-0363 (round 2): `(T).fromHex(...)` is not legal Java
+                // (javac: "illegal parenthesized expression"); the
+                // parentheses used to be dropped before the receiver check.
+                if matches!(self.current().typ, TokenType::Dot)
+                    && matches!(&self.peek_at(1).typ, TokenType::Ident(n) if n == "fromHex")
+                {
+                    self.error(JAVA_FROM_HEX_RECEIVER);
+                }
                 Some(expr)
             }
             TokenType::This => {

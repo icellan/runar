@@ -2386,6 +2386,12 @@ func (p *javaParser) parsePrimary() Expression {
 		// expression.
 		expr := p.parseExpression()
 		p.expect(javaTokRParen)
+		// F-0363 (round 2): `(T).fromHex(...)` is not legal Java (javac:
+		// "illegal parenthesized expression"); the parentheses used to be
+		// dropped before the receiver check.
+		if p.current().kind == javaTokDot && p.peekAt(1).kind == javaTokIdent && p.peekAt(1).value == "fromHex" {
+			p.addError(JavaFromHexReceiverMsg)
+		}
 		return expr
 
 	case javaTokNew:

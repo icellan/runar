@@ -26,6 +26,10 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // refused with that sentence, and the controls (`ByteString`, `PubKey`,
 // `Sha256`, `runar.lang.types.ByteString`) still fold to the same hex in all
 // seven tiers.
+// Round 2: a parenthesised receiver (`(ByteString).fromHex("..")`) is refused
+// with the same sentence in every tier (javac: "illegal parenthesized
+// expression").
+//
 // What it does NOT prove: that the type named by the receiver matches its use
 // (the fold still yields an untyped byte-string literal, as before); a
 // non-literal `T.fromHex(x)` (refused by every tier as an unknown function,
@@ -76,7 +80,19 @@ class Probe extends SmartContract {
 
 const MSG = 'fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")';
 
-const BAD = ['Foo.fromHex("02aa")', 'pk.fromHex("02aa")', 'this.pk.fromHex("02aa")', 'com.example.ByteString.fromHex("02aa")'];
+const BAD = [
+  'Foo.fromHex("02aa")',
+  'pk.fromHex("02aa")',
+  'this.pk.fromHex("02aa")',
+  'com.example.ByteString.fromHex("02aa")',
+  // Round 2 (review): a parenthesised receiver. javac refuses
+  // `(ByteString).fromHex("..")` ("illegal parenthesized expression"); after
+  // round 1 the Java tier refused it while TS, Go, Rust, Python and Ruby
+  // dropped the parentheses and folded it.
+  '(ByteString).fromHex("02aa")',
+  '(runar.lang.types.ByteString).fromHex("02aa")',
+  '((ByteString)).fromHex("02aa")',
+];
 const CONTROLS = [
   'ByteString.fromHex("02aa")',
   'PubKey.fromHex("02aa")',

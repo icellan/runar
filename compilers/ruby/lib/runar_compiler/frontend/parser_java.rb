@@ -1864,6 +1864,13 @@ module RunarCompiler
           advance
           expr = parse_expression
           expect(TOK_RPAREN, "')'")
+          # F-0363 (round 2): `(T).fromHex(...)` is not legal Java (javac:
+          # "illegal parenthesized expression"); the parentheses used to be
+          # dropped before the receiver check.
+          if check(TOK_DOT) && peek_next.kind == TOK_IDENT && peek_next.value == "fromHex"
+            @errors << Diagnostic.new(message: Frontend::JAVA_FROM_HEX_RECEIVER,
+                                      severity: Severity::ERROR, loc: loc)
+          end
           return expr
         end
 

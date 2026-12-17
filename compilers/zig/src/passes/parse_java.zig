@@ -2448,6 +2448,22 @@ const Parser = struct {
                 // refused `(((value)))` and compiled `(a) - b` as `-b`.
                 const inner = self.parseExpression() orelse break :blk null;
                 if (self.expect(.rparen)) |close| self.operand_locs.recordParen(self.allocator, open, inner_first, close);
+                // F-0363 (round 2): `(T).fromHex(...)` is not legal Java
+                // (javac: "illegal parenthesized expression"); the
+                // parentheses used to be dropped before the receiver check.
+                if (self.current.kind == .dot) {
+                    const save_pos = self.tokenizer.pos;
+                    const save_line = self.tokenizer.line;
+                    const save_col = self.tokenizer.col;
+                    const save_current = self.current;
+                    _ = self.bump();
+                    const is_from_hex = self.current.kind == .ident and std.mem.eql(u8, self.current.text, "fromHex");
+                    self.tokenizer.pos = save_pos;
+                    self.tokenizer.line = save_line;
+                    self.tokenizer.col = save_col;
+                    self.current = save_current;
+                    if (is_from_hex) self.addErrorFmt("{s}", .{lex_diag.JAVA_FROM_HEX_RECEIVER});
+                }
                 break :blk inner;
             },
             .ident => blk: {

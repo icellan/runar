@@ -1493,6 +1493,13 @@ class JavaParser {
         this.advance();
         const expr = this.parseExpression();
         this.expect(')');
+        // F-0363 (round 2): `(T).fromHex(...)` is not legal Java (javac:
+        // "illegal parenthesized expression"); the parentheses used to be
+        // dropped before the receiver check.
+        if (this.current().type === '.' && this.lookahead(1).type === 'ident'
+            && this.lookahead(1).value === 'fromHex') {
+          this.errorAt(this.current(), JAVA_FROM_HEX_RECEIVER);
+        }
         return expr;
       }
       case 'new':

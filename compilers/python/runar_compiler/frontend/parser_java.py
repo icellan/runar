@@ -1793,6 +1793,14 @@ class _JavaParser:
             # Cast expressions (T)x are not supported — but `(expr)` is fine.
             inner = self._parse_expression()
             self.expect(TOK_RPAREN, "')'")
+            # F-0363 (round 2): `(T).fromHex(...)` is not legal Java (javac:
+            # "illegal parenthesized expression"); the parentheses used to be
+            # dropped before the receiver check.
+            if self.check(TOK_DOT) and self.peek(1).kind == TOK_IDENT and self.peek(1).value == "fromHex":
+                dot = self.peek()
+                self.errors.append(Diagnostic(
+                    message=JAVA_FROM_HEX_RECEIVER, severity=Severity.ERROR,
+                    loc=SourceLocation(file=self.file_name, line=dot.line, column=dot.col)))
             return inner
 
         if tok.kind == TOK_NEW:
