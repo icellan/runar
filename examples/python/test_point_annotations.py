@@ -36,6 +36,8 @@ HERE = Path(__file__).parent
 POINT_FIXTURES = [
     ("p256-encode-negate", "P256EncodeNegate.runar.py", "P256EncodeNegate", "P256Point"),
     ("p256-primitives", "P256Primitives.runar.py", "P256Primitives", "P256Point"),
+    ("p384-encode-negate", "P384EncodeNegate.runar.py", "P384EncodeNegate", "P384Point"),
+    ("p384-primitives", "P384Primitives.runar.py", "P384Primitives", "P384Point"),
 ]
 
 

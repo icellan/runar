@@ -1,4 +1,4 @@
-from runar import SmartContract, ByteString, Bigint, public, assert_, p384_mul, p384_add, p384_mul_gen, p384_on_curve
+from runar import SmartContract, ByteString, Bigint, P384Point, public, assert_, p384_mul, p384_add, p384_mul_gen, p384_on_curve
 
 class P384Primitives(SmartContract):
     expected_point: P384Point
