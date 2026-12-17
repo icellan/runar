@@ -1058,7 +1058,6 @@ fn run_method(
         effective_strict,
         &mut script_bytes,
         script_code,
-        true,
     )?;
 
     // Merge delta into current_state
@@ -1084,28 +1083,8 @@ fn eval_bindings(
     strict: Option<&StrictCtx>,
     script_bytes: &mut HashMap<String, Vec<u8>>,
     script_code: Option<&TxFields>,
-    // F-0161 (B1): true for a method's own body (public or private), false for
-    // an `if` arm or a `loop` body.
-    method_body: bool,
 ) -> Result<(), AssertionFailureError> {
-    for (idx, binding) in bindings.iter().enumerate() {
-        // F-0161 (B1): `verifyRabinSig` is not modelled. It is answered (with
-        // `Undefined`) only where that answer cannot reach anything but an
-        // on-chain assert: see `rabin_result_is_assert_only`. Everywhere else
-        // it is refused like any other unmodelled builtin.
-        if binding.value.get("kind").and_then(|k| k.as_str()) == Some("call")
-            && binding.value.get("func").and_then(|f| f.as_str()) == Some("verifyRabinSig")
-            && !(method_body && rabin_result_is_assert_only(bindings, idx))
-        {
-            return Err(not_modelled(
-                strict,
-                &binding.name,
-                "the builtin 'verifyRabinSig'. Its result cannot be computed off-chain, so any state \
-                 field, output or branch derived from it would be silently wrong; it is answered only \
-                 when its result feeds nothing but an assert"
-                    .to_string(),
-            ));
-        }
+    for binding in bindings.iter() {
         let val = eval_value(
             &binding.value,
             env,
@@ -1133,41 +1112,6 @@ fn eval_bindings(
         env.insert(binding.name.clone(), val);
     }
     Ok(())
-}
-
-/// F-0161 (B1): true when the `verifyRabinSig` call at `bindings[idx]` has no
-/// consumer other than `assert` nodes whose predicate IS that binding. Any
-/// other reference anywhere in the method body (an `update_prop`, an `if`
-/// condition, `&&`, `!`, an `@ref:` alias, an output, nested bodies, a later
-/// binding of the same name) or being the body's last binding (its value is
-/// the method's result) makes it false, so the call is refused.
-fn rabin_result_is_assert_only(bindings: &[ANFBinding], idx: usize) -> bool {
-    if idx + 1 == bindings.len() {
-        return false;
-    }
-    let name = bindings[idx].name.as_str();
-    bindings.iter().enumerate().all(|(i, b)| {
-        if i == idx {
-            return true;
-        }
-        let direct_assert = b.value.get("kind").and_then(|k| k.as_str()) == Some("assert")
-            && b.value.get("value").and_then(|v| v.as_str()) == Some(name);
-        if direct_assert {
-            return b.name != name;
-        }
-        b.name != name && !json_mentions(&b.value, name)
-    })
-}
-
-/// Any string in `v` (other than a `kind` tag) equal to `name` or to
-/// `@ref:<name>`, at any depth.
-fn json_mentions(v: &serde_json::Value, name: &str) -> bool {
-    match v {
-        serde_json::Value::String(s) => s == name || s.strip_prefix("@ref:") == Some(name),
-        serde_json::Value::Array(items) => items.iter().any(|x| json_mentions(x, name)),
-        serde_json::Value::Object(map) => map.iter().any(|(k, x)| k != "kind" && json_mentions(x, name)),
-        _ => false,
-    }
 }
 
 fn eval_value(
@@ -1385,6 +1329,16 @@ fn eval_value(
             if func != "verifyRabinSig" && func != "sha256Finalize" && args.iter().any(Val::is_wide) {
                 return Err(wide_refusal(strict, binding_name));
             }
+            // X-0044: `verifyRabinSig` reads each operand's STACK BYTES (the
+            // script appends 0x00 and applies OP_BIN2NUM, F-144), so it takes
+            // the threaded bytes and skips the minimal-operand gate below:
+            // OP_CAT does not require a minimal encoding.
+            if func == "verifyRabinSig" {
+                return verify_rabin_sig_val(&arg_names, &args, script_bytes).map_err(|msg| AssertionFailureError {
+                    method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
+                    binding_name: format!("{} ({})", binding_name, msg),
+                });
+            }
             // The single funnel every numeric builtin (`abs`, `min`, `max`,
             // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
             // operands through. Only a NUMERIC byte-op result ever carries
@@ -1559,7 +1513,7 @@ fn eval_value(
                 // byte-array-op results get a fresh side map (mirrors the TS
                 // reference, which calls evalBindings with a default `{}`).
                 let mut child_script_bytes: HashMap<String, Vec<u8>> = HashMap::new();
-                eval_bindings(&method.body, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, &mut child_script_bytes, script_code, true)?;
+                eval_bindings(&method.body, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, &mut child_script_bytes, script_code)?;
                 // Copy property updates back to caller env
                 for prop in &anf.properties {
                     if let Some(v) = child_env.get(&prop.name) {
@@ -1596,7 +1550,7 @@ fn eval_value(
                     .collect();
                 // Create child env for the branch
                 let mut child_env = env.clone();
-                eval_bindings(&bindings, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, script_bytes, script_code, false)?;
+                eval_bindings(&bindings, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, script_bytes, script_code)?;
                 // Copy new bindings back
                 for (k, v) in &child_env {
                     env.insert(k.clone(), v.clone());
@@ -1631,7 +1585,7 @@ fn eval_value(
                 for i in 0..count {
                     env.insert(iter_var.clone(), Val::Int(start + i * step));
                     let mut loop_env = env.clone();
-                    eval_bindings(&bindings, &mut loop_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, script_bytes, script_code, false)?;
+                    eval_bindings(&bindings, &mut loop_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, script_bytes, script_code)?;
                     // Copy loop bindings back
                     for (k, v) in &loop_env {
                         env.insert(k.clone(), v.clone());
@@ -1903,10 +1857,8 @@ fn builtin_is_modelled(func: &str) -> bool {
             | "extractSequence" | "extractSigHashType" | "extractOutputHash" | "extractOutputs"
             | "extractHashPrevouts" | "extractHashSequence" | "extractOutpoint"
             | "computeStateOutput" | "buildChangeOutput" | "super"
-            // NOT modelled (TS refuses it, A-3). `eval_bindings` refuses it
-            // unless its result feeds nothing but an assert (F-0161 B1), the
-            // shape N-163 pins (tests/n163_wide_bigint_fail_closed.rs,
-            // BlackjackBet); only then does it reach here and answer `Undefined`.
+            // X-0044: computed in `eval_value`'s `call` arm (it needs the
+            // threaded stack bytes), so it never reaches `eval_call`.
             | "verifyRabinSig"
     )
 }
@@ -1925,6 +1877,56 @@ fn builtin_is_modelled(func: &str) -> bool {
 
 /// Encode an `i64` as minimal little-endian sign-magnitude script-number bytes.
 /// `0` -> empty vector.
+/// X-0044: the exact stack bytes of a `verifyRabinSig` operand. A numeric
+/// value is its threaded byte-op bytes when it has them, else its minimal
+/// Script-number encoding (a `Wide` value included); a ByteString is its raw
+/// bytes (a digit-only hex padding such as "10" is bytes, never decimal).
+fn rabin_operand_bytes(name: &str, v: &Val, script_bytes: &HashMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+    if let Some(raw) = script_bytes.get(name) {
+        return Ok(raw.clone());
+    }
+    match v {
+        Val::Int(n) => Ok(encode_script_num(*n)),
+        Val::Bool(b) => Ok(encode_script_num(i64::from(*b))),
+        Val::Wide(n) => Ok(encode_script_num_big(n)),
+        Val::Bytes(s) => hex_to_bytes_strict(s)
+            .ok_or_else(|| format!("verifyRabinSig: operand {:?} is not hex-encoded bytes", s)),
+        Val::Array(_) | Val::Undefined => Err(format!("verifyRabinSig: operand '{}' is not a value", name)),
+    }
+}
+
+/// X-0044: `verifyRabinSig` as the compiled script computes it:
+/// `(sig^2 + padding) mod n == SHA256(msg) mod n`, with sig, padding and n
+/// read as unsigned little-endian integers of their stack bytes (F-144).
+/// Where the script aborts (padding >= 65536, sig >= n, n = 0) this answers
+/// false, as the TS reference interpreter does.
+fn verify_rabin_sig_val(names: &[String], args: &[Val], script_bytes: &HashMap<String, Vec<u8>>) -> Result<Val, String> {
+    if names.len() != 4 || args.len() != 4 {
+        return Err(format!("verifyRabinSig: expected 4 operands, got {}", names.len()));
+    }
+    let mut ops = Vec::with_capacity(4);
+    for (name, v) in names.iter().zip(args.iter()) {
+        ops.push(rabin_operand_bytes(name, v, script_bytes)?);
+    }
+    Ok(Val::Bool(crate::rabin::rabin_verify(&ops[0], &ops[1], &ops[2], &ops[3])))
+}
+
+/// Minimal Script-number encoding of an arbitrary-width integer.
+fn encode_script_num_big(n: &num_bigint::BigInt) -> Vec<u8> {
+    let mut out = n.magnitude().to_bytes_le();
+    if out == [0u8] || out.is_empty() {
+        return Vec::new();
+    }
+    let negative = n.sign() == num_bigint::Sign::Minus;
+    let last = *out.last().unwrap();
+    if last & 0x80 != 0 {
+        out.push(if negative { 0x80 } else { 0x00 });
+    } else if negative {
+        *out.last_mut().unwrap() |= 0x80;
+    }
+    out
+}
+
 fn encode_script_num(n: i64) -> Vec<u8> {
     if n == 0 {
         return Vec::new();

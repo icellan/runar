@@ -61,8 +61,8 @@ fn f0161_ec_add_feeding_state_is_refused() {
 #[test]
 fn f0161_unmodelled_builtins_are_refused() {
     for func in [
-        // `verifyRabinSig` is deliberately absent: N-163 pins that it still
-        // answers (see `builtin_is_modelled`), which F-0161 leaves open.
+        // `verifyRabinSig` is absent: it is computed (X-0044), see the B1
+        // tests below.
         "verifyWOTS", "blake3Hash", "blake3Compress", "verifySLHDSA_SHA2_128s",
         "p256Add", "p384Mul", "verifyECDSA_P256", "merkleRootHash256", "ecMulGen",
     ] {
@@ -229,51 +229,50 @@ fn rabin_then(consumer: serde_json::Value) -> serde_json::Value {
     serde_json::Value::Array(body)
 }
 
-/// B1: a `verifyRabinSig` result written to state is refused (was: p = 0).
+/// B1 (X-0044): a `verifyRabinSig` result written to state is COMPUTED (was:
+/// refused under F-0161, p = 0 before it). With n = 0 the script aborts in
+/// OP_MOD; the TS reference interpreter answers false there, and so does this.
 #[test]
-fn f0161_verify_rabin_sig_feeding_update_prop_is_refused() {
-    expect_refused(
-        rabin_then(serde_json::json!([
-            {"name": "u", "value": {"kind": "update_prop", "name": "p", "value": "v"}}
-        ])),
-        "does not model the builtin 'verifyRabinSig'",
-    );
+fn f0161_verify_rabin_sig_feeding_update_prop_is_computed() {
+    let s = run(rabin_then(serde_json::json!([
+        {"name": "u", "value": {"kind": "update_prop", "name": "p", "value": "v"}}
+    ])))
+    .expect("verifyRabinSig is computed");
+    assert!(matches!(s["p"], SdkValue::Bool(false)), "p: {:?}", s["p"]);
 }
 
-/// B1: a `verifyRabinSig` result used as an `if` condition is refused (was:
-/// silently took the else arm).
+/// B1 (X-0044): a `verifyRabinSig` result used as an `if` condition takes the
+/// arm its computed value selects (was: refused; before that, silently the
+/// else arm).
 #[test]
-fn f0161_verify_rabin_sig_feeding_if_is_refused() {
-    expect_refused(
-        rabin_then(serde_json::json!([
-            {"name": "c", "value": {"kind": "if", "cond": "v",
-                "then": [{"name": "o", "value": {"kind": "load_const", "value": 1}},
-                         {"name": "u1", "value": {"kind": "update_prop", "name": "p", "value": "o"}}],
-                "else": [{"name": "t", "value": {"kind": "load_const", "value": 2}},
-                         {"name": "u2", "value": {"kind": "update_prop", "name": "p", "value": "t"}}]}}
-        ])),
-        "does not model the builtin 'verifyRabinSig'",
-    );
+fn f0161_verify_rabin_sig_feeding_if_is_computed() {
+    let s = run(rabin_then(serde_json::json!([
+        {"name": "c", "value": {"kind": "if", "cond": "v",
+            "then": [{"name": "o", "value": {"kind": "load_const", "value": 1}},
+                     {"name": "u1", "value": {"kind": "update_prop", "name": "p", "value": "o"}}],
+            "else": [{"name": "t", "value": {"kind": "load_const", "value": 2}},
+                     {"name": "u2", "value": {"kind": "update_prop", "name": "p", "value": "t"}}]}}
+    ])))
+    .expect("verifyRabinSig is computed");
+    assert_eq!(s["p"], SdkValue::Int(2));
 }
 
-/// B1: a `verifyRabinSig` reached through `!` or an `@ref:` alias before the
-/// assert is a value flowing through the interpreter, and is refused.
+/// B1 (X-0044): a `verifyRabinSig` reached through `!` or an `@ref:` alias is
+/// a computed value flowing through the interpreter (was: refused).
 #[test]
-fn f0161_verify_rabin_sig_through_not_or_alias_is_refused() {
-    expect_refused(
-        rabin_then(serde_json::json!([
-            {"name": "n", "value": {"kind": "unary_op", "op": "!", "operand": "v"}},
-            {"name": "x", "value": {"kind": "assert", "value": "n"}}
-        ])),
-        "does not model the builtin 'verifyRabinSig'",
-    );
-    expect_refused(
-        rabin_then(serde_json::json!([
-            {"name": "w", "value": {"kind": "load_const", "value": "@ref:v"}},
-            {"name": "x", "value": {"kind": "assert", "value": "w"}}
-        ])),
-        "does not model the builtin 'verifyRabinSig'",
-    );
+fn f0161_verify_rabin_sig_through_not_or_alias_is_computed() {
+    let s = run(rabin_then(serde_json::json!([
+        {"name": "n", "value": {"kind": "unary_op", "op": "!", "operand": "v"}},
+        {"name": "u", "value": {"kind": "update_prop", "name": "p", "value": "n"}}
+    ])))
+    .expect("verifyRabinSig is computed");
+    assert!(matches!(s["p"], SdkValue::Bool(true)), "p: {:?}", s["p"]);
+    let s = run(rabin_then(serde_json::json!([
+        {"name": "w", "value": {"kind": "load_const", "value": "@ref:v"}},
+        {"name": "u", "value": {"kind": "update_prop", "name": "p", "value": "w"}}
+    ])))
+    .expect("verifyRabinSig is computed");
+    assert!(matches!(s["p"], SdkValue::Bool(false)), "p: {:?}", s["p"]);
 }
 
 /// B1 CONTROL: the assert-only shape (BlackjackBet) still derives state.
