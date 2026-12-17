@@ -63,6 +63,10 @@ describe('artifact ABI carries the auto-injected witness params', () => {
 
   it('appends the witness param AFTER txPreimage', () => {
     const names = abiParamNames(artifact, 'payBond');
+    // F-0377: indexOf returns -1 for an absent name, so with only the ordering
+    // check a missing txPreimage passed whenever _serialisedOutputs was present.
+    expect(names).toContain('txPreimage');
+    expect(names).toContain('_serialisedOutputs');
     expect(names.indexOf('_serialisedOutputs')).toBeGreaterThan(names.indexOf('txPreimage'));
   });
 

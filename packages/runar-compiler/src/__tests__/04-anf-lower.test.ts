@@ -252,6 +252,16 @@ describe('Pass 4: ANF Lower', () => {
       for (const arg of callValue.args) {
         expect(typeof arg).toBe('string');
       }
+      // F-0377: ... and it must be the RIGHT binding: checkSig(sig, this.pk)
+      // takes the load_param of `sig` and then the load_prop of `pk`, each bound
+      // earlier in the method body.
+      const byName = new Map(unlock.body.map(b => [b.name, b] as const));
+      const [sigRef, pkRef] = callValue.args;
+      expect(byName.get(sigRef!)?.value).toMatchObject({ kind: 'load_param', name: 'sig' });
+      expect(byName.get(pkRef!)?.value).toMatchObject({ kind: 'load_prop', name: 'pk' });
+      const idx = (n: string) => unlock.body.findIndex(b => b.name === n);
+      expect(idx(sigRef!)).toBeLessThan(idx(checkSigCall!.name));
+      expect(idx(pkRef!)).toBeLessThan(idx(checkSigCall!.name));
     });
 
     it('assert binding references the checkSig result temp', () => {
@@ -272,6 +282,9 @@ describe('Pass 4: ANF Lower', () => {
       const assertVal = asserts[0]!.value as { kind: 'assert'; value: string };
       // The assert value should reference the call result
       expect(typeof assertVal.value).toBe('string');
+      // F-0377: ... namely the checkSig call binding itself.
+      const refd = unlock.body.find(b => b.name === assertVal.value);
+      expect(refd?.value).toMatchObject({ kind: 'call', func: 'checkSig' });
     });
   });
 
@@ -337,6 +350,15 @@ describe('Pass 4: ANF Lower', () => {
       expect(typeof ifVal.cond).toBe('string');
       expect(ifVal.then.length).toBeGreaterThan(0);
       expect(ifVal.else.length).toBeGreaterThan(0);
+      // F-0377: cond is the `a > 0n` comparison binding, and each branch asserts
+      // its own literal (true in then, false in else).
+      expect(method.body.find(b => b.name === ifVal.cond)?.value).toMatchObject({ kind: 'bin_op', op: '>' });
+      const branchLiteral = (branch: ANFBinding[]) => {
+        const a = branch.find(b => b.value.kind === 'assert')!.value as { value: string };
+        return (branch.find(b => b.name === a.value)!.value as { value: unknown }).value;
+      };
+      expect(branchLiteral(ifVal.then)).toBe(true);
+      expect(branchLiteral(ifVal.else)).toBe(false);
     });
   });
 
@@ -387,6 +409,11 @@ describe('Pass 4: ANF Lower', () => {
       const assertNode = asserts[0]!.value as { kind: 'assert'; value: string };
       expect(assertNode.kind).toBe('assert');
       expect(typeof assertNode.value).toBe('string');
+      // F-0377: the operand is the binding holding the literal `true`.
+      expect(method.body.find(b => b.name === assertNode.value)?.value).toMatchObject({
+        kind: 'load_const',
+        value: true,
+      });
     });
   });
 
@@ -434,6 +461,8 @@ describe('Pass 4: ANF Lower', () => {
         b => typeof (b.value as { value: unknown }).value === 'boolean'
       );
       expect(boolConsts.length).toBeGreaterThanOrEqual(1);
+      // F-0377: the literal that was lowered is `true` (not just some boolean).
+      expect(boolConsts.map(b => (b.value as { value: boolean }).value)).toContain(true);
     });
   });
 

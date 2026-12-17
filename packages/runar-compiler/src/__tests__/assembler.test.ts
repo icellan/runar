@@ -315,14 +315,25 @@ describe('Assembler', () => {
     });
 
     it('deserializes "42n" back to BigInt', () => {
+      // F-0377: this used to run a reviver copied into the test, which proved
+      // nothing about the product. It now goes through the production
+      // deserializeArtifact (its bigintReviver).
       const json = '{"value": "42n"}';
-      const parsed = JSON.parse(json, (_key, value) => {
-        if (typeof value === 'string' && /^-?\d+n$/.test(value)) {
-          return BigInt(value.slice(0, -1));
-        }
-        return value;
-      });
+      const parsed = deserializeArtifact(json) as unknown as { value: unknown };
       expect(parsed.value).toBe(42n);
+    });
+
+    it('deserializeArtifact revives only well-formed "<int>n" strings', () => {
+      const parsed = deserializeArtifact(
+        '{"neg": "-1n", "big": "123456789012345678901234567890n", "plain": "42", "word": "n", "mixed": "4n2", "hex": "0x2an"}',
+      ) as unknown as Record<string, unknown>;
+      expect(parsed.neg).toBe(-1n);
+      expect(parsed.big).toBe(123456789012345678901234567890n);
+      // Not an "<int>n" string: left untouched.
+      expect(parsed.plain).toBe('42');
+      expect(parsed.word).toBe('n');
+      expect(parsed.mixed).toBe('4n2');
+      expect(parsed.hex).toBe('0x2an');
     });
   });
 
