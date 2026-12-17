@@ -281,7 +281,9 @@ witnesses on every spend is entirely practical.
   this holds in practice, but proofs produced by other gnark users that
   carry commitments will be rejected by the parser.
 - **No compressed-point support.** The raw proof parser accepts only the
-  uncompressed G1/G2 encoding. SP1 emits uncompressed, so this is a
+  uncompressed G1/G2 encoding. A point whose gnark compression flag bits
+  (the top two bits of the first limb) are non-zero, or whose coordinate is
+  >= p, is refused. SP1 emits uncompressed, so this is a
   non-issue for SP1, but downstream users of gnark who write out
   compressed proofs will need to decompress before calling `ParseSP1RawProof`.
 - **Witness size.** For SP1 v6 proofs the witness adds ~470 Fp values to
