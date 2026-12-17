@@ -32,6 +32,7 @@ import { randomBytes, createHash, generatePrimeSync } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { compile } from 'runar-compiler';
 import { LocalSigner } from 'runar-sdk';
+import { readPrice } from './regtest-demo-helpers.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Configuration
@@ -95,23 +96,14 @@ function pause(prompt = 'Press Enter to continue...'): Promise<void> {
 }
 
 function askForPrice(): Promise<bigint> {
-  return new Promise(resolve => {
-    const ask = (): void => {
-      rl.question(
-        `\n  ${C.yellow}Enter the price between 0 and 100000, or -1 to cancel the bet: ${C.reset}`,
-        (answer) => {
-          const n = Number(answer.trim());
-          if (!Number.isInteger(n) || n < -1 || n > 100000) {
-            console.log(`  ${C.red}Invalid input. Enter a whole number between 0 and 100000, or -1.${C.reset}`);
-            ask();
-            return;
-          }
-          resolve(BigInt(n));
-        },
-      );
-    };
-    ask();
-  });
+  // F-0343: blank input and 0 are refused (the contract requires a positive
+  // price); see parsePriceAnswer in regtest-demo-helpers.ts.
+  return readPrice(
+    (question) => new Promise<string>(resolve => {
+      rl.question(`\n  ${C.yellow}${question}${C.reset}`, resolve);
+    }),
+    (message) => console.log(`  ${C.red}${message}${C.reset}`),
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
