@@ -163,12 +163,13 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 3. **Script VM model vs BSV consensus:** `Stack/Eval.lean` is a trusted model
    validated empirically by differential testing against both the legacy Python
    reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
-   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 99
-   adversarial vectors: 90/99 exact consensus matches + 9 documented model-drift
-   boundaries: `asBool?` on negative/padded zero `0x80`/`0x0000`/`0x0080`,
-   `OP_DIV`/`OP_MOD` Euclidean vs truncating division on negative dividends,
-   `OP_LSHIFT`/`OP_RSHIFT` negative shift count coercion, and `OP_NOTIF`
-   frame parsing in `Script/Parse.lean`).
+   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 110
+   adversarial vectors: **110/110 exact consensus matches, 0 drifts** — Wave 15
+   closed all 9 drifts originally identified in Wave 13: `CastToBool` on
+   negative/padded zero `0x80`/`0x0000`/`0x0080`, truncating-toward-zero
+   `OP_DIV`/`OP_MOD` (`Int.tdiv`/`Int.tmod`), negative shift count rejection in
+   `OP_LSHIFT`/`OP_RSHIFT`, and structured `OP_NOTIF` (`0x64`) parsing in
+   `Script/Parse.lean`).
 4. **Model vs 7 real-tier compilers:** Linked empirically per-fixture via
    102/102 live byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation

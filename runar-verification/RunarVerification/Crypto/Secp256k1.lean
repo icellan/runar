@@ -194,7 +194,7 @@ def ecPointY (p : ByteArray) : Int := pointY p
 modular reduction. Mirrors `emitEcModReduce`. Returns `0` when
 `m = 0` (the modulus stays a user input — codegen does not check). -/
 def ecModReduce (a m : Int) : Int :=
-  if m = 0 then 0 else ((a % m) + m) % m
+  if m = 0 then 0 else Int.tmod (Int.tmod a m + m) m
 
 /-- Clamp a byte blob to exactly 64 bytes by right-padding with 64 zero bytes and
 taking the 64-byte prefix. Mirrors `emitPointLengthGate` (CL-BUG-095). -/

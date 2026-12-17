@@ -125,6 +125,10 @@ def runSelfTest : IO UInt32 := do
   let cases : List (String × String × String × Bool) :=
     [ ("empty-stack-rejects",       "",     "",               false)
     , ("push-0-rejects",            "",     "00",             false)
+    , ("push-neg0-80-rejects",      "",     "0180",           false)   -- CastToBool(-0) is false
+    , ("push-0000-rejects",         "",     "020000",         false)   -- CastToBool(0x0000) is false
+    , ("push-0080-rejects",         "",     "020080",         false)   -- CastToBool(0x0080) is false
+    , ("push-8000-accepts",         "",     "028000",         true)    -- CastToBool(+128) is true
     , ("push-1-accepts",            "",     "51",             true)
     , ("push-neg1-accepts",         "",     "4f",             true)
     , ("bin2num-80-is-0",           "0180", "81009c",         true)    -- BIN2NUM(0x80) == 0
@@ -134,6 +138,10 @@ def runSelfTest : IO UInt32 := do
     , ("num2bin-128-2b",            "028000","528002800087",  true)    -- NUM2BIN(128, 2) == 8000
     , ("num2bin-overflow-rejects",  "028000","5180",          false)   -- NUM2BIN(128, 1) overflows!
     , ("num2bin-neg-width-rejects", "51",   "4f80",           false)   -- negative width aborts
+    , ("div-neg-pos-trunc",         "018752","9601839c",      true)    -- -7 / 2 == -3 (trunc)
+    , ("mod-neg-pos-trunc",         "018752","974f9c",        true)    -- -7 % 2 == -1 (trunc)
+    , ("div-neg-neg-trunc",         "01870182","96539c",      true)    -- -7 / -2 == 3 (trunc)
+    , ("mod-neg-neg-trunc",         "01870182","974f9c",      true)    -- -7 % -2 == -1 (trunc)
     , ("div-by-zero-rejects",       "5500", "96",             false)   -- 5 / 0 aborts
     , ("mod-by-zero-rejects",       "5500", "97",             false)   -- 5 % 0 aborts
     , ("split-oob-rejects",         "02aabb","537f",          false)   -- SPLIT(aabb, 3) aborts
@@ -141,7 +149,12 @@ def runSelfTest : IO UInt32 := do
     , ("lshift-basic",              "020001","519802000287",  true)    -- LSHIFT(0001, 1) == 0002
     , ("rshift-basic",              "020002","519902000187",  true)    -- RSHIFT(0002, 1) == 0001
     , ("lshift-cross-byte",         "020180","599802000087",  true)    -- LSHIFT(0180, 9) == 0000
+    , ("lshift-neg-rejects",        "01ff", "4f98",           false)   -- negative LSHIFT aborts
+    , ("rshift-neg-rejects",        "01ff", "4f99",           false)   -- negative RSHIFT aborts
     , ("and-len-mismatch-rejects",  "01ff02ffff","84",        false)   -- OP_AND len mismatch aborts
+    , ("if-neg0-takes-else",        "0180", "6300675168",     true)    -- -0 IF 0 ELSE 1 ENDIF
+    , ("notif-0080-takes-then",     "020080","6451670068",    true)    -- 0x0080 NOTIF 1 ELSE 0 ENDIF
+    , ("notif-no-else-falsy",       "00",   "645168",         true)    -- 0 NOTIF 1 ENDIF
     , ("untaken-if-skips-divzero",  "00",   "63510096675168", true)    -- 0 IF 1 0 DIV ELSE 1 ENDIF
     , ("untaken-if-skips-return",   "00",   "636a675168",     true)    -- 0 IF RETURN ELSE 1 ENDIF
     , ("taken-return-rejects",      "51",   "636a675168",     false)   -- 1 IF RETURN ELSE 1 ENDIF

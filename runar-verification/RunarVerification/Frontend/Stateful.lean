@@ -333,9 +333,9 @@ def evalSExpr (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
             .ok (.vBool false)
           else if usesCodePart then do
             authCodePartChecked props bytes codePart
-            .ok (.vBool (decide (bytes.size > 0)))
+            .ok (.vBool (Stack.Eval.castToBoolBytes bytes))
           else
-            .ok (.vBool (decide (bytes.size > 0)))
+            .ok (.vBool (Stack.Eval.castToBoolBytes bytes))
       | none => .error (.typeError "checkPreimage expects bytes")
   | .getStateScript => do
       let stateBytes ← serializeStatePropsChecked props s.toPropsOnlyAnf

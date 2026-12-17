@@ -696,6 +696,18 @@ theorem beToInt_append_right (a b : ByteArray) (k : Nat) (hA : a.size = k) (hB :
   rw [hExt]
 
 /-- Single-byte `decodeMinimalLE` mod 2 equals `b.toNat % 2` for every byte `b : UInt8`. -/
+private theorem nist_tmod2_ne_zero_iff (q : Int) :
+    Int.tmod q 2 ≠ 0 ↔ q % 2 ≠ 0 := by
+  cases q with
+  | ofNat n =>
+      simp only [Int.ofNat_eq_natCast, Int.tmod_eq_emod_of_nonneg (Int.natCast_nonneg n)]
+  | negSucc n =>
+      rw [Int.negSucc_eq]
+      have hT : Int.tmod (-((n : Int) + 1)) 2 = -(((n : Int) + 1) % 2) := by
+        rw [Int.neg_tmod, Int.tmod_eq_emod_of_nonneg (by omega)]
+      rw [hT]
+      omega
+
 theorem decodeMinimalLE_byte_mod2 (b : UInt8) :
     decodeMinimalLE (ByteArray.mk #[b]) % 2 = Int.ofNat (b.toNat % 2) := by
   unfold decodeMinimalLE
@@ -932,7 +944,7 @@ theorem groupModOpsP_eq : P256P384.groupModOpsP = Ec.fieldModOps := rfl
 
 theorem trackerRunS_cFieldMod {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName resultName : String} {c : P256P384.CurveParams} {d : Nat} {a : Int}
-    (hP : c.fieldP ≠ 0)
+    (hP : 0 < c.fieldP)
     (hRun : TrackerRunS t s0 vals rest alt)
     (hF : Tracker.findDepthAux aName t.nm.toList.reverse = some d)
     (hGet : vals[d]? = some (.vBigint a)) :
@@ -967,7 +979,7 @@ theorem trackerRunS_cFieldMod {t : Tracker} {s0 : StackState} {vals rest alt : L
 theorem trackerRunS_cFieldBinOp {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName bName resultName tmpName op : String} {c : P256P384.CurveParams}
     {da db : Nat} {va vb : Value} {a b : Int} {f : Int → Int → Int}
-    (hP : c.fieldP ≠ 0)
+    (hP : 0 < c.fieldP)
     (hOp : ∀ (s : StackState) (r : List Value),
         s.stack = vb :: va :: r →
         runOps [.opcode op] s = .ok { s with stack := .vBigint (f a b) :: r })
@@ -1039,7 +1051,7 @@ theorem trackerRunS_cFieldBinOp {t : Tracker} {s0 : StackState} {vals rest alt :
 theorem trackerRunS_cFieldAdd {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName bName resultName : String} {c : P256P384.CurveParams}
     {da db : Nat} {a b : Int}
-    (hP : c.fieldP ≠ 0)
+    (hP : 0 < c.fieldP)
     (hRun : TrackerRunS t s0 vals rest alt)
     (hFa : Tracker.findDepthAux aName t.nm.toList.reverse = some da)
     (hGa : vals[da]? = some (.vBigint a))
@@ -1059,7 +1071,7 @@ theorem trackerRunS_cFieldAdd {t : Tracker} {s0 : StackState} {vals rest alt : L
 theorem trackerRunS_cFieldSub {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName bName resultName : String} {c : P256P384.CurveParams}
     {da db : Nat} {a b : Int}
-    (hP : c.fieldP ≠ 0)
+    (hP : 0 < c.fieldP)
     (hRun : TrackerRunS t s0 vals rest alt)
     (hFa : Tracker.findDepthAux aName t.nm.toList.reverse = some da)
     (hGa : vals[da]? = some (.vBigint a))
@@ -1079,7 +1091,7 @@ theorem trackerRunS_cFieldSub {t : Tracker} {s0 : StackState} {vals rest alt : L
 theorem trackerRunS_cFieldMul {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName bName resultName : String} {c : P256P384.CurveParams}
     {da db : Nat} {va vb : Value} {a b : Int}
-    (hP : c.fieldP ≠ 0)
+    (hP : 0 < c.fieldP)
     (hNa : asNum? va = some a) (hNb : asNum? vb = some b)
     (hRun : TrackerRunS t s0 vals rest alt)
     (hFa : Tracker.findDepthAux aName t.nm.toList.reverse = some da)
@@ -1097,7 +1109,7 @@ theorem trackerRunS_cFieldMul {t : Tracker} {s0 : StackState} {vals rest alt : L
 
 theorem trackerRunS_cFieldMulConst2 {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName resultName : String} {c : P256P384.CurveParams} {d : Nat} {a : Int}
-    (hP : c.fieldP ≠ 0)
+    (hP : 0 < c.fieldP)
     (hRun : TrackerRunS t s0 vals rest alt)
     (hF : Tracker.findDepthAux aName t.nm.toList.reverse = some d)
     (hGet : vals[d]? = some (.vBigint a)) :
@@ -1131,7 +1143,7 @@ theorem trackerRunS_cFieldMulConst2 {t : Tracker} {s0 : StackState} {vals rest a
 
 theorem trackerRunS_cFieldMulConstNe2 {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName resultName : String} {cv : Int} {c : P256P384.CurveParams} {d : Nat} {a : Int}
-    (hP : c.fieldP ≠ 0) (hNe2 : cv ≠ 2)
+    (hP : 0 < c.fieldP) (hNe2 : cv ≠ 2)
     (hRun : TrackerRunS t s0 vals rest alt)
     (hF : Tracker.findDepthAux aName t.nm.toList.reverse = some d)
     (hGet : vals[d]? = some (.vBigint a)) :
@@ -1165,7 +1177,7 @@ theorem trackerRunS_cFieldMulConstNe2 {t : Tracker} {s0 : StackState} {vals rest
 
 theorem trackerRunS_cFieldSqr {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName resultName : String} {c : P256P384.CurveParams} {d : Nat} {a : Int}
-    (hP : c.fieldP ≠ 0)
+    (hP : 0 < c.fieldP)
     (hRun : TrackerRunS t s0 vals rest alt)
     (hF : Tracker.findDepthAux aName t.nm.toList.reverse = some d)
     (hGet : vals[d]? = some (.vBigint a))
@@ -1191,7 +1203,7 @@ theorem trackerRunS_cFieldSqr {t : Tracker} {s0 : StackState} {vals rest alt : L
 
 theorem trackerRunS_cGroupMod {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName resultName : String} {g : P256P384.GroupParams} {d : Nat} {a : Int}
-    (hN : g.n ≠ 0)
+    (hN : 0 < g.n)
     (hRun : TrackerRunS t s0 vals rest alt)
     (hF : Tracker.findDepthAux aName t.nm.toList.reverse = some d)
     (hGet : vals[d]? = some (.vBigint a)) :
@@ -1224,7 +1236,7 @@ theorem trackerRunS_cGroupMod {t : Tracker} {s0 : StackState} {vals rest alt : L
 theorem trackerRunS_cEmitScalarReduce {t : Tracker} {s0 : StackState} {vs rest alt : List Value}
     {x : Option String} {xs : List (Option String)}
     {resultName : String} {g : P256P384.GroupParams} {a : Int}
-    (hN : g.n ≠ 0)
+    (hN : 0 < g.n)
     (hRun : TrackerRunS t s0 (.vBigint a :: vs) rest alt)
     (hNm : t.nm.toList.reverse = x :: xs) :
     TrackerRunS (cEmitScalarReduce t resultName g) s0
@@ -1252,7 +1264,7 @@ theorem trackerRunS_cEmitScalarReduce {t : Tracker} {s0 : StackState} {vs rest a
 theorem trackerRunS_cGroupMul {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
     {aName bName resultName : String} {g : P256P384.GroupParams}
     {da db : Nat} {a b : Int}
-    (hN : g.n ≠ 0)
+    (hN : 0 < g.n)
     (hRun : TrackerRunS t s0 vals rest alt)
     (hFa : Tracker.findDepthAux aName t.nm.toList.reverse = some da)
     (hGa : vals[da]? = some (.vBigint a))
@@ -1317,7 +1329,7 @@ theorem bitAt_eq (exp : Int) (i : Nat) : P256P384.bitAt exp i = NistEC.bitAt exp
 theorem trackerRunS_cFieldInvLoop :
     ∀ (k : Nat) (exp : Int) (t : Tracker) (s0 : StackState) (rest alt tailVals : List Value)
       (tailNm : List (Option String)) (aName : String) (c : P256P384.CurveParams) (a acc : Int),
-      c.fieldP ≠ 0 →
+      0 < c.fieldP →
       aName ≠ "_inv_r" →
       lookupSlot tailNm tailVals aName = some (.vBigint a) →
       TrackerRunS t s0 (.vBigint acc :: tailVals) rest alt →
@@ -1376,7 +1388,7 @@ theorem trackerRunS_cFieldInv {t : Tracker} {s0 : StackState} {vals rest alt : L
   dsimp only
   have hIter := hB.invIter_eq
   generalize (if bitLengthInt c.fieldPMinus2 ≥ 2 then bitLengthInt c.fieldPMinus2 - 1 else 0) = iterCount at hIter ⊢
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   have ⟨hCopy, hNmCopy⟩ := trackerRunS_copyToTop_at (newName := "_inv_r") hRun hF hGet
   have hLk : lookupSlot t.nm.toList.reverse vals aName = some (.vBigint a) := by
     unfold lookupSlot; rw [hF]; exact hGet
@@ -1405,7 +1417,7 @@ theorem trackerRunS_cFieldInv {t : Tracker} {s0 : StackState} {vals rest alt : L
 theorem trackerRunS_cFieldPowLoop :
     ∀ (k : Nat) (exp : Int) (t : Tracker) (s0 : StackState) (rest alt tailVals : List Value)
       (tailNm : List (Option String)) (baseName : String) (c : P256P384.CurveParams) (base acc : Int),
-      c.fieldP ≠ 0 →
+      0 < c.fieldP →
       baseName ≠ "_pow_r" →
       lookupSlot tailNm tailVals baseName = some (.vBigint base) →
       TrackerRunS t s0 (.vBigint acc :: tailVals) rest alt →
@@ -1464,7 +1476,7 @@ theorem trackerRunS_cFieldPowSqrt {t : Tracker} {s0 : StackState} {vals rest alt
   dsimp only
   have hIter := hB.sqrtIter_eq
   generalize (if bitLengthInt nc.sqrtExp ≥ 2 then bitLengthInt nc.sqrtExp - 1 else 0) = iterCount at hIter ⊢
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   have ⟨hCopy, hNmCopy⟩ := trackerRunS_copyToTop_at (newName := "_pow_r") hRun hF hGet
   have hLk : lookupSlot t.nm.toList.reverse vals baseName = some (.vBigint base) := by
     unfold lookupSlot; rw [hF]; exact hGet
@@ -1493,7 +1505,7 @@ theorem trackerRunS_cFieldPowSqrt {t : Tracker} {s0 : StackState} {vals rest alt
 theorem trackerRunS_cGroupInvLoop :
     ∀ (k : Nat) (exp : Int) (t : Tracker) (s0 : StackState) (rest alt tailVals : List Value)
       (tailNm : List (Option String)) (aName : String) (g : P256P384.GroupParams) (a acc : Int),
-      g.n ≠ 0 →
+      0 < g.n →
       aName ≠ "_ginv_r" →
       lookupSlot tailNm tailVals aName = some (.vBigint a) →
       TrackerRunS t s0 (.vBigint acc :: tailVals) rest alt →
@@ -1562,7 +1574,7 @@ theorem trackerRunS_cGroupInv {t : Tracker} {s0 : StackState} {vals rest alt : L
   dsimp only
   have hIter := hB.groupInvIter_eq
   generalize (if bitLengthInt g.nMinus2 ≥ 2 then bitLengthInt g.nMinus2 - 1 else 0) = iterCount at hIter ⊢
-  have hN : g.n ≠ 0 := by rw [hB.groupN_eq]; have := hB.groupN_pos; omega
+  have hN : 0 < g.n := by rw [hB.groupN_eq]; have := hB.groupN_pos; omega
   have ⟨hCopy, hNmCopy⟩ := trackerRunS_copyToTop_at (newName := "_ginv_r") hRun hF hGet
   have hLk : lookupSlot t.nm.toList.reverse vals aName = some (.vBigint a) := by
     unfold lookupSlot; rw [hF]; exact hGet
@@ -2416,7 +2428,7 @@ theorem trackerRunS_cAffineAdd {t : Tracker} {s0 : StackState} {rest alt : List 
     (cAffineAdd t c abortOnY0).nm.toList.reverse = [some "ry", some "rx"] := by
   unfold cAffineAdd NistEC.affineAddDirect NistEC.fAdd NistEC.fSub NistEC.fMul NistEC.fMod
   dsimp only
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   have hPEq : c.fieldP = nc.p := hB.fieldP_eq
   -- 1. xeq = (px == qx)
   have ⟨h1, n1⟩ := trackerRunS_copyToTop_at (name := "px") (newName := "_px_eq") (d := 3) hRun (by rw [hNm]; rfl) rfl
@@ -2608,7 +2620,7 @@ theorem trackerRunS_cJacobianDouble {t : Tracker} {s0 : StackState} {tailVals re
     (cJacobianDouble t c).nm.toList.reverse = some "jz" :: some "jy" :: some "jx" :: tailNm := by
   unfold cJacobianDouble NistEC.jacobianDouble NistEC.fAdd NistEC.fSub NistEC.fMul NistEC.fMod
   dsimp only
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   have hPEq : c.fieldP = nc.p := hB.fieldP_eq
   -- Z2 = jz^2
   have ⟨h1, n1⟩ := trackerRunS_copyToTop_at (name := "jz") (newName := "_jz_sq_tmp") (d := 0) hRun (by rw [hNm]; rfl) rfl
@@ -2737,7 +2749,7 @@ theorem trackerRunS_cJacobianToAffine {t : Tracker} {s0 : StackState} {tailVals 
     (cJacobianToAffine t rxName ryName c).nm.toList.reverse = some ryName :: some rxName :: tailNm := by
   unfold cJacobianToAffine NistEC.jacobianToAffine NistEC.fMul
   dsimp only
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   have hPEq : c.fieldP = nc.p := hB.fieldP_eq
   have ⟨h1, n1⟩ := trackerRunS_cFieldInv (aName := "jz") (resultName := "_zinv") (d := 0) hB (by decide) hRun (by rw [hNm]; rfl) rfl
   rw [hNm] at n1; dsimp only [List.eraseIdx] at h1 n1
@@ -2789,7 +2801,7 @@ theorem trackerRunS_cSelectCoord {t : Tracker} {s0 : StackState} {vals rest alt 
     (cSelectCoord t addName dblName condName resultName c).nm.toList.reverse =
       some resultName :: ((t.nm.toList.reverse.eraseIdx dDbl).eraseIdx dCond).eraseIdx dAdd2 := by
   unfold cSelectCoord NistEC.selectCoord NistEC.fAdd NistEC.fSub NistEC.fMul
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   have ⟨h1, n1⟩ := trackerRunS_copyToTop_at (newName := "_sel_add_c") hRun hFAdd hGAdd
   have hFb1 : Tracker.findDepthAux "_sel_add_c"
       (some dblName :: (t.copyToTop addName "_sel_add_c").nm.toList.reverse.eraseIdx (dDbl + 1)) = some 1 := by
@@ -2832,7 +2844,7 @@ theorem trackerRunS_jacobianAddAffineOn_false {t : Tracker} {s0 : StackState} {r
       [some "jz", some "jy", some "jx", some "_k", some "ay", some "ax"] := by
   unfold jacobianAddAffineOn NistEC.jacobianAddAffineHR NistEC.fSub NistEC.fMul NistEC.fMod
   simp only [Bool.false_eq_true, ↓reduceIte]
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   rw [← hB.fieldP_eq]
   generalize hEqZ1sq : NistEC.mulP c.fieldP jz jz = vZ1sq
   generalize hEqZ1cu : NistEC.mulP c.fieldP jz vZ1sq = vZ1cu
@@ -2976,7 +2988,7 @@ theorem trackerRunS_jacobianAddAffineOn_true {t : Tracker} {s0 : StackState} {re
        some "_sz", some "_sy", some "_sx", some "_k", some "ay", some "ax"] := by
   unfold jacobianAddAffineOn NistEC.jacobianAddAffineHR NistEC.fSub NistEC.fMul NistEC.fMod
   simp only [↓reduceIte]
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   rw [← hB.fieldP_eq]
   generalize hEqZ1sq : NistEC.mulP c.fieldP jz jz = vZ1sq
   generalize hEqZ1cu : NistEC.mulP c.fieldP jz vZ1sq = vZ1cu
@@ -3225,7 +3237,7 @@ theorem trackerRunS_cMulIter {t : Tracker} {s0 : StackState} {rest alt : List Va
   have hTwo := trackerRunS_pushInt "_two" 2 hShift.1
   have nTwo := tracker_nm_pushInt "_two" 2 hShift.2
   have ⟨hMod, nMod⟩ := trackerRunS_rawBlock_bin (prod := "_bit") (extras := [.opcode "OP_MOD"])
-    (vOut := .vBigint (shifted % 2)) hTwo nTwo
+    (vOut := .vBigint (Int.tmod shifted 2)) hTwo nTwo
     (by simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   have ⟨hTopBit, nTopBit⟩ := trackerRunS_toTop (name := "_bit") (d := 0) hMod (by rw [nMod]; rfl) rfl
   rw [nMod] at nTopBit; dsimp only [List.eraseIdx] at hTopBit nTopBit
@@ -3242,9 +3254,10 @@ theorem trackerRunS_cMulIter {t : Tracker} {s0 : StackState} {rest alt : List Va
     dsimp only
     rw [Stack.Eval.runOps.eq_2]
     simp only [StackState.pop?, asBool?, List.cons_append]
+    have hBitIff := nist_tmod2_ne_zero_iff shifted
     by_cases hBit : shifted % 2 ≠ 0
     · have hBit' : (if bit = 1 then kVal / 2 else if bit > 1 then kVal / 2 ^ bit else kVal) % 2 ≠ 0 := hBit
-      have hDecT : decide (shifted % 2 ≠ 0) = true := decide_eq_true hBit
+      have hDecT : decide (Int.tmod shifted 2 ≠ 0) = true := decide_eq_true (hBitIff.mpr hBit)
       rw [hDecT]
       dsimp only
       by_cases hb0 : bit = 0
@@ -3260,7 +3273,7 @@ theorem trackerRunS_cMulIter {t : Tracker} {s0 : StackState} {rest alt : List Va
         rw [Stack.Eval.runOps_nil]
         simp only [if_pos hBit', dbl, List.nil_append, NistEC.jacobianAddAffineHR]
     · have hBit' : ¬ ((if bit = 1 then kVal / 2 else if bit > 1 then kVal / 2 ^ bit else kVal) % 2 ≠ 0) := hBit
-      have hDecF : decide (shifted % 2 ≠ 0) = false := decide_eq_false hBit
+      have hDecF : decide (Int.tmod shifted 2 ≠ 0) = false := decide_eq_false (fun h => hBit (hBitIff.mp h))
       rw [hDecF]
       simp only [hBit', ↓reduceIte, dbl, Stack.Eval.runOps_nil]
 
@@ -3292,7 +3305,7 @@ theorem runOps_cEmitMulOps_valid {c : P256P384.CurveParams} {g : P256P384.GroupP
     runOps (cEmitMulOps c g) s = .ok { s with stack := .vBytes (NistEC.cMul nc pt k) :: rest } := by
   unfold cEmitMulOps NistEC.cMul NistEC.cMulCoords
   dsimp only
-  have hN : g.n ≠ 0 := by rw [hB.groupN_eq]; have := hB.groupN_pos; omega
+  have hN : 0 < g.n := by rw [hB.groupN_eq]; have := hB.groupN_pos; omega
   have hInit := trackerRunS_init [some "_pt", some "_k"] s [.vBigint k, .vBytes pt] rest rfl hStk
   have nInit : (Tracker.init [some "_pt", some "_k"]).nm.toList.reverse = [some "_k", some "_pt"] := rfl
   have ⟨h1, n1⟩ := trackerRunS_cDecomposePoint_valid (pointName := "_pt") (xName := "ax") (yName := "ay") (d := 1)
@@ -3561,6 +3574,24 @@ private theorem trackerRunS_rename4_affine {t : Tracker} {s0 : StackState} {vals
   dsimp only
   omega
 
+private theorem tmod2_decode_2_or_3 (b : UInt8) (h : b.toNat = 2 ∨ b.toNat = 3) :
+    Int.tmod (decodeMinimalLE (ByteArray.mk #[b])) 2 = Int.ofNat (b.toNat % 2) := by
+  have hNN : 0 ≤ decodeMinimalLE (ByteArray.mk #[b]) := by
+    unfold decodeMinimalLE
+    have hRev : (ByteArray.mk #[b]).toList.reverse = [b] := by
+      rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]; rfl
+    dsimp only
+    rw [hRev]
+    dsimp only
+    have hSign : decide (b &&& 128 ≠ 0) = false := by
+      rcases h with h2 | h3
+      · have hb : b = 2 := UInt8.toNat_inj.mp h2; subst hb; decide
+      · have hb : b = 3 := UInt8.toNat_inj.mp h3; subst hb; decide
+    simp only [hSign, Bool.false_eq_true, ↓reduceIte]
+    exact Int.natCast_nonneg _
+  rw [Int.tmod_eq_emod_of_nonneg hNN]
+  exact decodeMinimalLE_byte_mod2 b
+
 set_option maxHeartbeats 400000 in
 theorem trackerRunS_decompressPubKey {t : Tracker} {s0 : StackState} {rest alt : List Value}
     {c : P256P384.CurveParams} {g : P256P384.GroupParams} {nc : NistEC.Params}
@@ -3570,14 +3601,20 @@ theorem trackerRunS_decompressPubKey {t : Tracker} {s0 : StackState} {rest alt :
     (hRun : TrackerRunS t s0 [vRange, vS, vR, vE, vLen, .vBytes clampedPk] rest alt)
     (hNm : t.nm.toList.reverse =
       [some "_range_ok", some "_s", some "_r", some "_e", some "_len_ok", some "_pk"]) :
-    let (qx, qy, dkValid) := NistEC.decompressPubKeySpec nc clampedPk
-    TrackerRunS (decompressPubKey t "_pk" "_qx" "_qy" c nc.b nc.sqrtExp) s0
-      [.vBool dkValid, .vBigint qy, .vBigint qx, vRange, vS, vR, vE, vLen] rest alt ∧
-    (decompressPubKey t "_pk" "_qx" "_qy" c nc.b nc.sqrtExp).nm.toList.reverse =
-      [some "_dk_valid", some "_qy", some "_qx", some "_range_ok", some "_s", some "_r", some "_e", some "_len_ok"] := by
+    ∃ qy' : Int,
+      (0 ≤ qy' ∧ qy' < (2 : Int) ^ (8 * nc.coordBytes)) ∧
+      ((NistEC.decompressPubKeySpec nc clampedPk).2.2 = true →
+        qy' = (NistEC.decompressPubKeySpec nc clampedPk).2.1) ∧
+      TrackerRunS (decompressPubKey t "_pk" "_qx" "_qy" c nc.b nc.sqrtExp) s0
+        [.vBool (NistEC.decompressPubKeySpec nc clampedPk).2.2,
+         .vBigint qy',
+         .vBigint (NistEC.decompressPubKeySpec nc clampedPk).1,
+         vRange, vS, vR, vE, vLen] rest alt ∧
+      (decompressPubKey t "_pk" "_qx" "_qy" c nc.b nc.sqrtExp).nm.toList.reverse =
+        [some "_dk_valid", some "_qy", some "_qx", some "_range_ok", some "_s", some "_r", some "_e", some "_len_ok"] := by
   unfold decompressPubKey cPushFieldP NistEC.decompressPubKeySpec
   dsimp only
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; exact hB.fieldP_pos
   have h0Lt : 0 < clampedPk.size := by omega
   let b0 : UInt8 := clampedPk.get 0 h0Lt
   have hRead0 : NistEC.readByte clampedPk 0 = b0.toNat := readByte_eq_of_lt clampedPk 0 h0Lt
@@ -3608,11 +3645,10 @@ theorem trackerRunS_decompressPubKey {t : Tracker} {s0 : StackState} {rest alt :
   rw [n3] at n4; simp only [List.eraseIdx] at h4 n4
   have ⟨h5, n5⟩ := trackerRunS_rawBlock_un (prod := "_dk_parity")
     (extras := [.opcode "OP_BIN2NUM", .push (.bigint 2), .opcode "OP_MOD"])
-    (vOut := .vBigint (Int.ofNat (b0.toNat % 2))) h4 n4
+    (vOut := .vBigint (Int.tmod (decodeMinimalLE (ByteArray.mk #[b0])) 2)) h4 n4
     (by
-      have hMod := decodeMinimalLE_byte_mod2 b0
       simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-        asBytes?, asNum?, asInt?, hMod])
+        asBytes?, asNum?, asInt?])
   have ⟨h6, n6⟩ := trackerRunS_toTop (name := "_dk_parity") (d := 0) h5 (by rw [n5]; rfl) rfl
   rw [n5] at n6; simp only [List.eraseIdx] at h6 n6
   have h7 := trackerRunS_toAlt h6; have n7 := tracker_nm_toAlt n6
@@ -3674,6 +3710,25 @@ theorem trackerRunS_decompressPubKey {t : Tracker} {s0 : StackState} {rest alt :
   have ⟨h21, n21⟩ := trackerRunS_copyToTop_at (name := "_dk_y_cand") (newName := "_dk_y_check") (d := 0)
     h20 (by rw [n20]; rfl) rfl
   rw [n20] at n21
+  have hSqrtBounds := powBitsLoop_bounds hB.fieldP_pos
+    (NistEC.addP c.fieldP
+      (NistEC.subP c.fieldP
+        (NistEC.mulP c.fieldP (NistEC.mulP c.fieldP (NistEC.beToInt clampedPk 1 nc.coordBytes) (NistEC.beToInt clampedPk 1 nc.coordBytes)) (NistEC.beToInt clampedPk 1 nc.coordBytes))
+        (NistEC.mulP c.fieldP (NistEC.beToInt clampedPk 1 nc.coordBytes) 3))
+      nc.b)
+    nc.sqrtExp nc.sqrtIterCount
+    (NistEC.addP c.fieldP
+      (NistEC.subP c.fieldP
+        (NistEC.mulP c.fieldP (NistEC.mulP c.fieldP (NistEC.beToInt clampedPk 1 nc.coordBytes) (NistEC.beToInt clampedPk 1 nc.coordBytes)) (NistEC.beToInt clampedPk 1 nc.coordBytes))
+        (NistEC.mulP c.fieldP (NistEC.beToInt clampedPk 1 nc.coordBytes) 3))
+      nc.b)
+    hB.sqrtIter_pos
+  have hSqrtNN : 0 ≤ NistEC.fSqrt nc
+      (NistEC.addP c.fieldP
+        (NistEC.subP c.fieldP
+          (NistEC.mulP c.fieldP (NistEC.mulP c.fieldP (NistEC.beToInt clampedPk 1 nc.coordBytes) (NistEC.beToInt clampedPk 1 nc.coordBytes)) (NistEC.beToInt clampedPk 1 nc.coordBytes))
+          (NistEC.mulP c.fieldP (NistEC.beToInt clampedPk 1 nc.coordBytes) 3))
+        nc.b) := hSqrtBounds.1
   have ⟨h22, n22⟩ := trackerRunS_rawBlock_un (prod := "_dk_y_par")
     (extras := [.push (.bigint 2), .opcode "OP_MOD"])
     (vOut := .vBigint (NistEC.fSqrt nc
@@ -3682,7 +3737,8 @@ theorem trackerRunS_decompressPubKey {t : Tracker} {s0 : StackState} {rest alt :
           (NistEC.mulP c.fieldP (NistEC.mulP c.fieldP (NistEC.beToInt clampedPk 1 nc.coordBytes) (NistEC.beToInt clampedPk 1 nc.coordBytes)) (NistEC.beToInt clampedPk 1 nc.coordBytes))
           (NistEC.mulP c.fieldP (NistEC.beToInt clampedPk 1 nc.coordBytes) 3))
         nc.b) % 2)) h21 n21
-    (by simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?])
+    (by simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?,
+              Int.tmod_eq_emod_of_nonneg hSqrtNN])
   have h23 := trackerRunS_fromAlt "_dk_parity" h22; have n23 := tracker_nm_fromAlt "_dk_parity" n22
   -- 10. toTop "_dk_y_par" (d = 1), toTop "_dk_parity" (d = 1), OP_EQUAL → _dk_match
   have ⟨h24, n24⟩ := trackerRunS_toTop (name := "_dk_y_par") (d := 1) h23 (by rw [n23]; rfl) rfl
@@ -3732,10 +3788,25 @@ theorem trackerRunS_decompressPubKey {t : Tracker} {s0 : StackState} {rest alt :
   have ⟨h43, n43⟩ := trackerRunS_toTop (name := "_dk_pfx_ok") (d := 3) h42 (by rw [n42]; rfl) rfl
   rw [n42] at n43; simp only [List.eraseIdx] at h43 n43
   have ⟨h44, n44⟩ := trackerRunS_rawBlock_bin (prod := "_dk_valid") h43 n43 (op_booland_ok _ _ _ _ rfl)
-  refine ⟨⟨h44.1, ?_⟩, n44⟩
-  rw [h44.2]
-  simp only [NistEC.fAdd, NistEC.fSub, NistEC.fMul, NistEC.fMod,
-    addP, subP, mulP, hB.fieldP_eq, hRead0]
+  refine ⟨_, ?_, ?_, ⟨h44.1, ?_⟩, n44⟩
+  · have hSL := hSqrtBounds.1
+    have hSU := hSqrtBounds.2
+    have hPLt := hB.fieldP_lt
+    have hPEq := hB.fieldP_eq
+    dsimp only [NistEC.fSqrt] at hSL hSU ⊢
+    split
+    · exact ⟨hSL, Int.lt_trans hSU hPLt⟩
+    · exact ⟨by omega, by omega⟩
+  · intro hVal
+    simp only [hRead0, Bool.and_eq_true, decide_eq_true_eq] at hVal
+    have hPar := tmod2_decode_2_or_3 b0 hVal.2
+    simp only [NistEC.fAdd, NistEC.fSub, NistEC.fMul, addP, subP, mulP, hB.fieldP_eq, hRead0, hPar]
+  · rw [h44.2]
+    simp only [NistEC.fAdd, NistEC.fSub, NistEC.fMul, addP, subP, mulP, hB.fieldP_eq, hRead0]
+    by_cases hPfx : b0.toNat = 2 ∨ b0.toNat = 3
+    · have hPar := tmod2_decode_2_or_3 b0 hPfx
+      simp only [hPfx, decide_true, Bool.and_true, hPar]
+    · simp only [hPfx, decide_false, Bool.and_false]
 
 set_option maxHeartbeats 400000 in
 /-- Operational simulation of `cEmitVerifyECDSAOps` when `(ANF.Eval.Crypto.sha256 msg).size ≥ 32`. -/
@@ -3748,7 +3819,7 @@ theorem runOps_cEmitVerifyECDSAOps_valid {c : P256P384.CurveParams} {g : P256P38
       .ok { s with stack := .vBool (NistEC.cVerifyECDSA nc ANF.Eval.Crypto.sha256 sig pk msg) :: rest } := by
   unfold cEmitVerifyECDSAOps NistEC.cVerifyECDSA
   dsimp only
-  have hN : g.n ≠ 0 := by rw [hB.groupN_eq]; have := hB.groupN_pos; omega
+  have hN : 0 < g.n := by rw [hB.groupN_eq]; have := hB.groupN_pos; omega
   have hInit := trackerRunS_init [some "_msg", some "_sig", some "_pk"] s
     [.vBytes pk, .vBytes sig, .vBytes msg] rest rfl hStk
   have nInit : (Tracker.init [some "_msg", some "_sig", some "_pk"]).nm.toList.reverse =
@@ -3849,7 +3920,7 @@ theorem runOps_cEmitVerifyECDSAOps_valid {c : P256P384.CurveParams} {g : P256P38
   -- Step 3: decompressPubKey
   have hPkClampedSz : (NistEC.clampBytes pk (c.coordBytes + 1)).size = nc.coordBytes + 1 := by
     rw [clampBytes_size, hB.coordBytes_eq]
-  have ⟨h14, n14⟩ := trackerRunS_decompressPubKey hB hPkClampedSz h13 n13
+  have ⟨qy', ⟨hQyLo', hQyHi'⟩, hQyEq, h14, n14⟩ := trackerRunS_decompressPubKey hB hPkClampedSz h13 n13
   -- Collapse _len_ok, _range_ok, _dk_valid into _input_ok
   have ⟨h15, n15⟩ := trackerRunS_toTop (name := "_len_ok") (d := 7) h14 (by rw [n14]; rfl) rfl
   rw [n14] at n15; simp only [List.eraseIdx] at h15 n15
@@ -3921,31 +3992,31 @@ theorem runOps_cEmitVerifyECDSAOps_valid {c : P256P384.CurveParams} {g : P256P38
   have ⟨h41, n41⟩ := trackerRunS_toTop (name := "_R1_point") (d := 3) h40 (by rw [n40]; rfl) rfl
   rw [n40] at n41; simp only [List.eraseIdx] at h41 n41
   have h42 := trackerRunS_toAlt h41; have n42 := tracker_nm_toAlt n41
-  -- Compose Q = (qx, qy)
-  have ⟨⟨hQxLo, hQxHi⟩, ⟨hQyLo, hQyHi⟩⟩ :=
+  -- Compose Q = (qx, qy')
+  have ⟨⟨hQxLo, hQxHi⟩, _⟩ :=
     decompressPubKeySpec_bounds hB.fieldP_pos hB.fieldP_lt hB.sqrtIter_pos (NistEC.clampBytes pk (c.coordBytes + 1))
   have ⟨h43, n43⟩ := trackerRunS_cComposePoint (xName := "_qx") (yName := "_qy") (resultName := "_Q_point")
-    (dx := 2) (dy := 2) hB hQxLo hQxHi hQyLo hQyHi
+    (dx := 2) (dy := 2) hB hQxLo hQxHi hQyLo' hQyHi'
     h42 (by rw [n42]; rfl) rfl (by rw [n42]; rfl) rfl (by omega)
   rw [n42] at n43; simp only [List.eraseIdx, Nat.reduceSub] at h43 n43
   have ⟨h44, n44⟩ := trackerRunS_toTop (name := "_u2") (d := 1) h43 (by rw [n43]; rfl) rfl
   rw [n43] at n44; simp only [List.eraseIdx] at h44 n44
   -- Splice mul2Ops on [u2, Q_point]
   let dkRes := NistEC.decompressPubKeySpec nc (NistEC.clampBytes pk (c.coordBytes + 1))
-  let qPt : ByteArray := NistEC.intToBE dkRes.1 nc.coordBytes ++ NistEC.intToBE dkRes.2.1 nc.coordBytes
+  let qPt : ByteArray := NistEC.intToBE dkRes.1 nc.coordBytes ++ NistEC.intToBE qy' nc.coordBytes
   have hQPtSz : qPt.size = 2 * nc.coordBytes := by
     rw [ByteArray.size_append, intToBE_size, intToBE_size]; omega
   have ⟨h45, n45⟩ := trackerRunS_splice_mul (resName := "_R2_point") hB hQPtSz h44 n44
   have hMul2Eq : NistEC.cMul nc qPt (NistEC.mulP g.n (NistEC.beToInt clampedSig 0 nc.coordBytes) (NistEC.gInv nc (NistEC.beToInt clampedSig nc.coordBytes nc.coordBytes))) =
-      let (r2x, r2y) := NistEC.cMulCoords nc dkRes.1 dkRes.2.1 (NistEC.mulP nc.n (NistEC.beToInt clampedSig 0 nc.coordBytes) (NistEC.gInv nc (NistEC.beToInt clampedSig nc.coordBytes nc.coordBytes)))
+      let (r2x, r2y) := NistEC.cMulCoords nc dkRes.1 qy' (NistEC.mulP nc.n (NistEC.beToInt clampedSig 0 nc.coordBytes) (NistEC.gInv nc (NistEC.beToInt clampedSig nc.coordBytes nc.coordBytes)))
       NistEC.intToBE r2x nc.coordBytes ++ NistEC.intToBE r2y nc.coordBytes := by
     unfold NistEC.cMul
     have hQx : NistEC.beToInt qPt 0 nc.coordBytes = dkRes.1 := by
       rw [beToInt_append_left _ _ nc.coordBytes (intToBE_size _ _)]
       exact beToInt_intToBE_of_lt nc.coordBytes dkRes.1 hQxLo hQxHi
-    have hQy : NistEC.beToInt qPt nc.coordBytes nc.coordBytes = dkRes.2.1 := by
+    have hQy : NistEC.beToInt qPt nc.coordBytes nc.coordBytes = qy' := by
       rw [beToInt_append_right _ _ nc.coordBytes (intToBE_size _ _) (intToBE_size _ _)]
-      exact beToInt_intToBE_of_lt nc.coordBytes dkRes.2.1 hQyLo hQyHi
+      exact beToInt_intToBE_of_lt nc.coordBytes qy' hQyLo' hQyHi'
     rw [hQx, hQy, hB.groupN_eq]
   rw [hMul2Eq] at h45
   -- Restore R1, swap, decompose both, rename to (px, py, qx, qy)
@@ -3953,7 +4024,7 @@ theorem runOps_cEmitVerifyECDSAOps_valid {c : P256P384.CurveParams} {g : P256P38
   have h47 := trackerRunS_swap h46; have n47 := tracker_nm_swap n46
   let r1Coords := NistEC.cMulCoords nc nc.gx nc.gy (NistEC.mulP nc.n (NistEC.beToInt (ANF.Eval.Crypto.sha256 msg) 0 32) (NistEC.gInv nc (NistEC.beToInt clampedSig nc.coordBytes nc.coordBytes)))
   let r1Pt : ByteArray := NistEC.intToBE r1Coords.1 nc.coordBytes ++ NistEC.intToBE r1Coords.2 nc.coordBytes
-  let r2Coords := NistEC.cMulCoords nc dkRes.1 dkRes.2.1 (NistEC.mulP nc.n (NistEC.beToInt clampedSig 0 nc.coordBytes) (NistEC.gInv nc (NistEC.beToInt clampedSig nc.coordBytes nc.coordBytes)))
+  let r2Coords := NistEC.cMulCoords nc dkRes.1 qy' (NistEC.mulP nc.n (NistEC.beToInt clampedSig 0 nc.coordBytes) (NistEC.gInv nc (NistEC.beToInt clampedSig nc.coordBytes nc.coordBytes)))
   let r2Pt : ByteArray := NistEC.intToBE r2Coords.1 nc.coordBytes ++ NistEC.intToBE r2Coords.2 nc.coordBytes
   have hR1Sz : r1Pt.size = 2 * nc.coordBytes := by
     rw [ByteArray.size_append, intToBE_size, intToBE_size]; omega
@@ -3978,7 +4049,7 @@ theorem runOps_cEmitVerifyECDSAOps_valid {c : P256P384.CurveParams} {g : P256P38
   have ⟨⟨hR1xLo, hR1xHi⟩, ⟨hR1yLo, hR1yHi⟩⟩ :=
     hMulCoordBounds nc.gx nc.gy (NistEC.mulP nc.n (NistEC.beToInt (ANF.Eval.Crypto.sha256 msg) 0 32) (NistEC.gInv nc (NistEC.beToInt clampedSig nc.coordBytes nc.coordBytes)))
   have ⟨⟨hR2xLo, hR2xHi⟩, ⟨hR2yLo, hR2yHi⟩⟩ :=
-    hMulCoordBounds dkRes.1 dkRes.2.1 (NistEC.mulP nc.n (NistEC.beToInt clampedSig 0 nc.coordBytes) (NistEC.gInv nc (NistEC.beToInt clampedSig nc.coordBytes nc.coordBytes)))
+    hMulCoordBounds dkRes.1 qy' (NistEC.mulP nc.n (NistEC.beToInt clampedSig 0 nc.coordBytes) (NistEC.gInv nc (NistEC.beToInt clampedSig nc.coordBytes nc.coordBytes)))
   have hR1x : NistEC.beToInt r1Pt 0 nc.coordBytes = r1Coords.1 := by
     rw [beToInt_append_left _ _ nc.coordBytes (intToBE_size _ _)]
     exact beToInt_intToBE_of_lt nc.coordBytes r1Coords.1 hR1xLo hR1xHi
@@ -4018,7 +4089,15 @@ theorem runOps_cEmitVerifyECDSAOps_valid {c : P256P384.CurveParams} {g : P256P38
   rw [h61.2]
   simp only [List.cons_append, List.nil_append, clampedSig, dkRes, r1Coords, r2Coords,
     hB.coordBytes_eq, hTwoK, hB.groupN_eq, NistEC.mulP]
-  rfl
+  rcases hSpec : NistEC.decompressPubKeySpec nc (NistEC.clampBytes pk (nc.coordBytes + 1)) with ⟨qxS, qyS, dkS⟩
+  dsimp only
+  cases dkS
+  · simp only [Bool.and_false, Bool.false_and]
+  · have hEqQy : qy' = qyS := by
+      rw [hB.coordBytes_eq, hSpec] at hQyEq
+      exact hQyEq rfl
+    rw [hEqQy]
+    rfl
 
 /-! ## Section 6: Monotonicity (`OpsPrefix`), Aborts, `noFlatIfTokens`, & All 14 Public Theorems -/
 
@@ -4626,7 +4705,7 @@ private theorem runOps_cNegateOps_valid {c : P256P384.CurveParams} {g : P256P384
     runOps (cNegateOps c) s = .ok { s with stack := .vBytes (NistEC.cNegate nc pt) :: rest } := by
   unfold cNegateOps cPushFieldP NistEC.cNegate NistEC.fSub
   dsimp only
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   have hInit := trackerRunS_init [some "_pt"] s [.vBytes pt] rest rfl hStk
   have nInit : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
   have ⟨h1, n1⟩ := trackerRunS_cDecomposePoint_valid (pointName := "_pt") (xName := "_nx") (yName := "_ny")
@@ -4713,7 +4792,7 @@ private theorem runOps_cOnCurveOps_total {c : P256P384.CurveParams} {g : P256P38
     runOps (cOnCurveOps c nc.b) s = .ok { s with stack := .vBool (NistEC.cOnCurve nc pt) :: rest } := by
   unfold cOnCurveOps NistEC.cOnCurve NistEC.fAdd NistEC.fSub NistEC.fMul
   dsimp only
-  have hP : c.fieldP ≠ 0 := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
+  have hP : 0 < c.fieldP := by rw [hB.fieldP_eq]; have := hB.fieldP_pos; omega
   have hW : c.coordBytes * 2 = 2 * nc.coordBytes := by rw [hB.coordBytes_eq]; omega
   have hInit := trackerRunS_init [some "_pt"] s [.vBytes pt] rest rfl hStk
   have nInit : (Tracker.init [some "_pt"]).nm.toList.reverse = [some "_pt"] := rfl
@@ -4953,7 +5032,7 @@ private theorem runOps_cEncodeCompressedOps_valid {nc : NistEC.Params}
       runOps [ .push (.bigint (Int.ofNat k)), .opcode "OP_SPLIT"
              , .push (.bigint (Int.ofNat (k - 1))), .opcode "OP_SPLIT"
              , .nip, .opcode "OP_BIN2NUM", .push (.bigint 2), .opcode "OP_MOD" ] s =
-        .ok { s with stack := .vBigint (Int.ofNat ((pt.get (2 * k - 1) hLastLt).toNat % 2)) ::
+        .ok { s with stack := .vBigint (Int.tmod (decodeMinimalLE (ByteArray.mk #[pt.get (2 * k - 1) hLastLt])) 2) ::
                               .vBytes (pt.extract 0 k) :: rest } := by
     have hNN1 : ¬ ((k : Int) < 0) := by omega
     have hNN2 : ¬ (((k - 1 : Nat) : Int) < 0) := by omega
@@ -4962,12 +5041,10 @@ private theorem runOps_cEncodeCompressedOps_valid {nc : NistEC.Params}
     have hYEq : pt.size - k = yBytes.size := by omega
     simp [runOps, stepNonIf, runOpcode, applyNip, popN, StackState.pop?, StackState.push,
       asBytes?, asBytesNum?, asNonNegativeNatNum?, asNum?, asInt?, hStk, hNN1, hNN2, hNotLt1, hNotLt2]
-    show decodeMinimalLE ((pt.extract k pt.size).extract (k - 1) (pt.size - k)) % 2 = _
+    show Int.tmod (decodeMinimalLE ((pt.extract k pt.size).extract (k - 1) (pt.size - k))) 2 = _
     rw [hYEq]
-    change decodeMinimalLE (yBytes.extract (k - 1) yBytes.size) % 2 = _
-    rw [hLastEq, hMod]
-    change ((pt.get (2 * k - 1) hLastLt).toNat % 2 : Int) = _
-    omega
+    change Int.tmod (decodeMinimalLE (yBytes.extract (k - 1) yBytes.size)) 2 = _
+    rw [hLastEq]
   have hSplitList :
       ([ .push (.bigint (Int.ofNat k)), .opcode "OP_SPLIT"
        , .push (.bigint (Int.ofNat (k - 1))), .opcode "OP_SPLIT"
@@ -4985,14 +5062,18 @@ private theorem runOps_cEncodeCompressedOps_valid {nc : NistEC.Params}
   simp only [StackState.pop?, asBool?]
   dsimp only [k] at hReadLast
   rw [hReadLast]
+  have hParIff : Int.tmod (decodeMinimalLE (ByteArray.mk #[pt.get (2 * k - 1) hLastLt])) 2 ≠ 0 ↔
+      (pt.get (2 * k - 1) hLastLt).toNat % 2 = 1 := by
+    rw [nist_tmod2_ne_zero_iff, hMod]
+    simp only [Int.ofNat_eq_natCast]
+    omega
   by_cases hOdd : (pt.get (2 * k - 1) hLastLt).toNat % 2 = 1
-  · have hNe0 : decide (Int.ofNat ((pt.get (2 * k - 1) hLastLt).toNat % 2) ≠ 0) = true := by
-      rw [hOdd]; decide
+  · have hNe0 : decide (Int.tmod (decodeMinimalLE (ByteArray.mk #[pt.get (2 * k - 1) hLastLt])) 2 ≠ 0) = true :=
+      decide_eq_true (hParIff.mpr hOdd)
     rw [hNe0, if_pos hOdd]
     simp [runOps, stepNonIf, runOpcode, applySwap, liftBytesBin, popN, StackState.pop?, StackState.push, asBytes?, asBytesNum?, k]
-  · have hEq0 : (pt.get (2 * k - 1) hLastLt).toNat % 2 = 0 := by omega
-    have hNe0F : decide (Int.ofNat ((pt.get (2 * k - 1) hLastLt).toNat % 2) ≠ 0) = false := by
-      rw [hEq0]; decide
+  · have hNe0F : decide (Int.tmod (decodeMinimalLE (ByteArray.mk #[pt.get (2 * k - 1) hLastLt])) 2 ≠ 0) = false :=
+      decide_eq_false (fun h => hOdd (hParIff.mp h))
     rw [hNe0F, if_neg hOdd]
     simp [runOps, stepNonIf, runOpcode, applySwap, liftBytesBin, popN, StackState.pop?, StackState.push, asBytes?, asBytesNum?, k]
 

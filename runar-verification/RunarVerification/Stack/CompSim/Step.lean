@@ -877,7 +877,7 @@ theorem step_binOp_exec (op : String) (rt : Option String)
     · subst hb; right; refine ⟨.divByZero, .divByZero, rfl, ?_⟩
       change runOps [.opcode "OP_DIV"] _ = _; rw [runOps_singleton_opcode]; rfl
     · have hbeq : (b == 0) = false := beq_false_of_ne hb
-      left; refine ⟨.vBigint (a / b), by show (if (b == 0) then _ else _) = _; simp [hbeq]; rfl, ?_, trivial⟩
+      left; refine ⟨.vBigint (Int.tdiv a b), by show (if (b == 0) then _ else _) = _; simp [hbeq]; rfl, ?_, trivial⟩
       change runOps [.opcode "OP_DIV"] _ = _; rw [runOps_singleton_opcode]
       change (if (b == 0) then _ else _) = _; simp [hbeq]; rfl
   · -- "%"
@@ -888,7 +888,7 @@ theorem step_binOp_exec (op : String) (rt : Option String)
     · subst hb; right; refine ⟨.divByZero, .divByZero, rfl, ?_⟩
       change runOps [.opcode "OP_MOD"] _ = _; rw [runOps_singleton_opcode]; rfl
     · have hbeq : (b == 0) = false := beq_false_of_ne hb
-      left; refine ⟨.vBigint (a % b), by show (if (b == 0) then _ else _) = _; simp [hbeq]; rfl, ?_, trivial⟩
+      left; refine ⟨.vBigint (Int.tmod a b), by show (if (b == 0) then _ else _) = _; simp [hbeq]; rfl, ?_, trivial⟩
       change runOps [.opcode "OP_MOD"] _ = _; rw [runOps_singleton_opcode]
       change (if (b == 0) then _ else _) = _; simp [hbeq]; rfl
   · -- "<<"
@@ -896,29 +896,53 @@ theorem step_binOp_exec (op : String) (rt : Option String)
     rcases rv with b | _ | _ | _ | _ <;> try exact False.elim hR
     rcases hTL with rfl | rfl
     · rcases lv with _ | _ | ba | _ | _ <;> try exact False.elim hL
-      left; refine ⟨.vBytes (Stack.lshiftBytes ba b.toNat), rfl, ?_, trivial⟩
-      change runOps [.opcode "OP_LSHIFT"] _ = _; rw [runOps_singleton_opcode]
-      simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
-        Stack.Eval.asBytesNum?, Stack.Eval.asBytes?, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push]
+      by_cases hb : b < 0
+      · right; refine ⟨.typeError "bin_op << negative shift", .typeError "OP_LSHIFT negative shift", ?_, ?_⟩
+        · change (if b < 0 then _ else _) = _; simp [hb]; rfl
+        · change runOps [.opcode "OP_LSHIFT"] _ = _; rw [runOps_singleton_opcode]
+          simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+            Stack.Eval.asBytesNum?, Stack.Eval.asBytes?, Stack.Eval.asNum?, Stack.Eval.asInt?, hb]
+      · left; refine ⟨.vBytes (Stack.lshiftBytes ba b.toNat), by change (if b < 0 then _ else _) = _; simp [hb]; rfl, ?_, trivial⟩
+        change runOps [.opcode "OP_LSHIFT"] _ = _; rw [runOps_singleton_opcode]
+        simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+          Stack.Eval.asBytesNum?, Stack.Eval.asBytes?, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push, hb]
     · rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
-      left; refine ⟨.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat), rfl, ?_, trivial⟩
-      change runOps [.opcode "OP_LSHIFT"] _ = _; rw [runOps_singleton_opcode]
-      simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
-        Stack.Eval.asBytesNum?_vBigint, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push]
+      by_cases hb : b < 0
+      · right; refine ⟨.typeError "bin_op << negative shift", .typeError "OP_LSHIFT negative shift", ?_, ?_⟩
+        · change (if b < 0 then _ else _) = _; simp [hb]; rfl
+        · change runOps [.opcode "OP_LSHIFT"] _ = _; rw [runOps_singleton_opcode]
+          simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+            Stack.Eval.asBytesNum?_vBigint, Stack.Eval.asNum?, Stack.Eval.asInt?, hb]
+      · left; refine ⟨.vBytes (Stack.lshiftBytes (Stack.encodeMinimalLE a) b.toNat), by change (if b < 0 then _ else _) = _; simp [hb]; rfl, ?_, trivial⟩
+        change runOps [.opcode "OP_LSHIFT"] _ = _; rw [runOps_singleton_opcode]
+        simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+          Stack.Eval.asBytesNum?_vBigint, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push, hb]
   · -- ">>"
     simp [binOpResultType?] at hTy; obtain ⟨⟨hTL, rfl⟩, rfl⟩ := hTy
     rcases rv with b | _ | _ | _ | _ <;> try exact False.elim hR
     rcases hTL with rfl | rfl
     · rcases lv with _ | _ | ba | _ | _ <;> try exact False.elim hL
-      left; refine ⟨.vBytes (Stack.rshiftBytes ba b.toNat), rfl, ?_, trivial⟩
-      change runOps [.opcode "OP_RSHIFT"] _ = _; rw [runOps_singleton_opcode]
-      simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
-        Stack.Eval.asBytesNum?, Stack.Eval.asBytes?, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push]
+      by_cases hb : b < 0
+      · right; refine ⟨.typeError "bin_op >> negative shift", .typeError "OP_RSHIFT negative shift", ?_, ?_⟩
+        · change (if b < 0 then _ else _) = _; simp [hb]; rfl
+        · change runOps [.opcode "OP_RSHIFT"] _ = _; rw [runOps_singleton_opcode]
+          simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+            Stack.Eval.asBytesNum?, Stack.Eval.asBytes?, Stack.Eval.asNum?, Stack.Eval.asInt?, hb]
+      · left; refine ⟨.vBytes (Stack.rshiftBytes ba b.toNat), by change (if b < 0 then _ else _) = _; simp [hb]; rfl, ?_, trivial⟩
+        change runOps [.opcode "OP_RSHIFT"] _ = _; rw [runOps_singleton_opcode]
+        simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+          Stack.Eval.asBytesNum?, Stack.Eval.asBytes?, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push, hb]
     · rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
-      left; refine ⟨.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat), rfl, ?_, trivial⟩
-      change runOps [.opcode "OP_RSHIFT"] _ = _; rw [runOps_singleton_opcode]
-      simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
-        Stack.Eval.asBytesNum?_vBigint, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push]
+      by_cases hb : b < 0
+      · right; refine ⟨.typeError "bin_op >> negative shift", .typeError "OP_RSHIFT negative shift", ?_, ?_⟩
+        · change (if b < 0 then _ else _) = _; simp [hb]; rfl
+        · change runOps [.opcode "OP_RSHIFT"] _ = _; rw [runOps_singleton_opcode]
+          simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+            Stack.Eval.asBytesNum?_vBigint, Stack.Eval.asNum?, Stack.Eval.asInt?, hb]
+      · left; refine ⟨.vBytes (Stack.rshiftBytes (Stack.encodeMinimalLE a) b.toNat), by change (if b < 0 then _ else _) = _; simp [hb]; rfl, ?_, trivial⟩
+        change runOps [.opcode "OP_RSHIFT"] _ = _; rw [runOps_singleton_opcode]
+        simp [Stack.Eval.runOpcode, Stack.Eval.popN, StackState.pop?,
+          Stack.Eval.asBytesNum?_vBigint, Stack.Eval.asNum?, Stack.Eval.asInt?, StackState.push, hb]
   · -- "<"
     simp [binOpResultType?] at hTy; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hTy
     rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL

@@ -515,26 +515,28 @@ private theorem step_sub (a b : Int) (stk alt : List Value) (ops : List StackOp)
   rw [runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
   rfl
 
-private theorem step_div (a b : Int) (hb : b ≠ 0) (stk alt : List Value) (ops : List StackOp) :
-    runOps (.opcode "OP_DIV" :: ops) { stack := .vBigint b :: .vBigint a :: stk, altstack := alt } =
-      runOps ops { stack := .vBigint (a / b) :: stk, altstack := alt } := by
+private theorem step_div (a : Nat) (b : Int) (hb : 0 < b) (stk alt : List Value) (ops : List StackOp) :
+    runOps (.opcode "OP_DIV" :: ops) { stack := .vBigint b :: .vBigint (a : Int) :: stk, altstack := alt } =
+      runOps ops { stack := .vBigint ((a : Int) / b) :: stk, altstack := alt } := by
   rw [runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-  have h : stepNonIf (.opcode "OP_DIV") { stack := .vBigint b :: .vBigint a :: stk, altstack := alt } =
-      .ok { stack := .vBigint (a / b) :: stk, altstack := alt } := by
+  have hb0 : b ≠ 0 := by omega
+  have h : stepNonIf (.opcode "OP_DIV") { stack := .vBigint b :: .vBigint (a : Int) :: stk, altstack := alt } =
+      .ok { stack := .vBigint ((a : Int) / b) :: stk, altstack := alt } := by
     change (if (b == 0) = true then Except.error EvalError.divByZero
-            else Except.ok ({ stack := .vBigint (a / b) :: stk, altstack := alt } : StackState)) = _
-    simp [hb]
+            else Except.ok ({ stack := .vBigint (Int.tdiv (a : Int) b) :: stk, altstack := alt } : StackState)) = _
+    simp [hb0, Int.tdiv_eq_ediv_of_nonneg (Int.natCast_nonneg a)]
   rw [h]
 
-private theorem step_mod (a b : Int) (hb : b ≠ 0) (stk alt : List Value) (ops : List StackOp) :
-    runOps (.opcode "OP_MOD" :: ops) { stack := .vBigint b :: .vBigint a :: stk, altstack := alt } =
-      runOps ops { stack := .vBigint (a % b) :: stk, altstack := alt } := by
+private theorem step_mod (a : Nat) (b : Int) (hb : 0 < b) (stk alt : List Value) (ops : List StackOp) :
+    runOps (.opcode "OP_MOD" :: ops) { stack := .vBigint b :: .vBigint (a : Int) :: stk, altstack := alt } =
+      runOps ops { stack := .vBigint ((a : Int) % b) :: stk, altstack := alt } := by
   rw [runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
-  have h : stepNonIf (.opcode "OP_MOD") { stack := .vBigint b :: .vBigint a :: stk, altstack := alt } =
-      .ok { stack := .vBigint (a % b) :: stk, altstack := alt } := by
+  have hb0 : b ≠ 0 := by omega
+  have h : stepNonIf (.opcode "OP_MOD") { stack := .vBigint b :: .vBigint (a : Int) :: stk, altstack := alt } =
+      .ok { stack := .vBigint ((a : Int) % b) :: stk, altstack := alt } := by
     change (if (b == 0) = true then Except.error EvalError.divByZero
-            else Except.ok ({ stack := .vBigint (a % b) :: stk, altstack := alt } : StackState)) = _
-    simp [hb]
+            else Except.ok ({ stack := .vBigint (Int.tmod (a : Int) b) :: stk, altstack := alt } : StackState)) = _
+    simp [hb0, Int.tmod_eq_emod_of_nonneg (Int.natCast_nonneg a)]
   rw [h]
 
 private theorem step_equal_bytes (a b : ByteArray) (stk alt : List Value) (ops : List StackOp) :

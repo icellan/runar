@@ -1247,8 +1247,8 @@ private theorem runOps_updateLayer (hp : Nat)
               .vBigint treeIdx :: .vBytes R :: .vBytes psp ::
               .vBytes pkRoot :: .vBytes pkSeed :: .vBytes msg :: rest) :
     RunOptMatch (runOps (updateLayerOps hp) s)
-      (let leafIdx' := treeIdx % ((1 : Int) <<< hp)
-       let treeIdx' := treeIdx / ((1 : Int) <<< hp)
+      (let leafIdx' := Int.tmod treeIdx ((1 : Int) <<< hp)
+       let treeIdx' := Int.tdiv treeIdx ((1 : Int) <<< hp)
        match num2binBE? treeIdx' 8 with
        | none => none
        | some ta8' =>
@@ -1256,7 +1256,7 @@ private theorem runOps_updateLayer (hp : Nat)
            | none => none
            | some kp4' => some (ta8', kp4'))
       (fun r => { s with stack := .vBytes r.2 :: .vBytes r.1 ::
-                  .vBigint (treeIdx / ((1 : Int) <<< hp)) :: .vBigint (treeIdx % ((1 : Int) <<< hp)) ::
+                  .vBigint (Int.tdiv treeIdx ((1 : Int) <<< hp)) :: .vBigint (Int.tmod treeIdx ((1 : Int) <<< hp)) ::
                   .vBytes root :: .vBytes htNext :: .vBytes R :: .vBytes psp ::
                   .vBytes pkRoot :: .vBytes pkSeed :: .vBytes msg :: rest }) := by
   unfold updateLayerOps
@@ -1280,16 +1280,16 @@ private theorem runOps_updateLayer (hp : Nat)
   rw [show ∀ (xs : List StackOp),
       StackOp.push (.bigint 8) :: StackOp.opcode "OP_NUM2BIN" :: (emitReverseN 8 ++ xs) =
       ([StackOp.push (.bigint (Int.ofNat 8)), StackOp.opcode "OP_NUM2BIN"] ++ emitReverseN 8) ++ xs from fun _ => rfl]
-  have hBE8 := runOps_toBE 8 (by omega) (treeIdx / ((1 <<< hp : Nat) : Int))
-    (.vBigint (treeIdx / ((1 <<< hp : Nat) : Int)) :: .vBigint (treeIdx % ((1 <<< hp : Nat) : Int)) ::
+  have hBE8 := runOps_toBE 8 (by omega) (Int.tdiv treeIdx ((1 <<< hp : Nat) : Int))
+    (.vBigint (Int.tdiv treeIdx ((1 <<< hp : Nat) : Int)) :: .vBigint (Int.tmod treeIdx ((1 <<< hp : Nat) : Int)) ::
       .vBytes root :: .vBytes htNext :: .vBytes kp4 :: .vBytes R :: .vBytes psp ::
       .vBytes pkRoot :: .vBytes pkSeed :: .vBytes msg :: rest)
-    { s with stack := .vBigint (treeIdx / ((1 <<< hp : Nat) : Int)) ::
-        .vBigint (treeIdx / ((1 <<< hp : Nat) : Int)) :: .vBigint (treeIdx % ((1 <<< hp : Nat) : Int)) ::
+    { s with stack := .vBigint (Int.tdiv treeIdx ((1 <<< hp : Nat) : Int)) ::
+        .vBigint (Int.tdiv treeIdx ((1 <<< hp : Nat) : Int)) :: .vBigint (Int.tmod treeIdx ((1 <<< hp : Nat) : Int)) ::
         .vBytes root :: .vBytes htNext :: .vBytes kp4 :: .vBytes R :: .vBytes psp ::
         .vBytes pkRoot :: .vBytes pkSeed :: .vBytes msg :: rest }
     rfl
-  cases h8 : num2binBE? (treeIdx / ((1 <<< hp : Nat) : Int)) 8 with
+  cases h8 : num2binBE? (Int.tdiv treeIdx ((1 <<< hp : Nat) : Int)) 8 with
   | none =>
       simp only [h8, RunOptMatch] at hBE8 ⊢
       rw [Stack.Eval.runOps_append]
@@ -1301,20 +1301,20 @@ private theorem runOps_updateLayer (hp : Nat)
       dsimp only [List.eraseIdx]
       rw [runOps_cons_step (fun _ _ h => by cases h) (step_drop _ _ _ rfl)]
       rw [runOps_cons_step (fun _ _ h => by cases h)
-        (step_pickStruct 2 (.vBigint (treeIdx % ((1 <<< hp : Nat) : Int))) _ rfl)]
+        (step_pickStruct 2 (.vBigint (Int.tmod treeIdx ((1 <<< hp : Nat) : Int))) _ rfl)]
       dsimp only
       rw [show (StackOp.push (.bigint 4) :: StackOp.opcode "OP_NUM2BIN" :: emitReverseN 4) =
           ([StackOp.push (.bigint (Int.ofNat 4)), StackOp.opcode "OP_NUM2BIN"] ++ emitReverseN 4) from rfl]
-      have hBE4 := runOps_toBE 4 (by omega) (treeIdx % ((1 <<< hp : Nat) : Int))
-        (.vBytes ta8' :: .vBigint (treeIdx / ((1 <<< hp : Nat) : Int)) ::
-          .vBigint (treeIdx % ((1 <<< hp : Nat) : Int)) :: .vBytes root :: .vBytes htNext ::
+      have hBE4 := runOps_toBE 4 (by omega) (Int.tmod treeIdx ((1 <<< hp : Nat) : Int))
+        (.vBytes ta8' :: .vBigint (Int.tdiv treeIdx ((1 <<< hp : Nat) : Int)) ::
+          .vBigint (Int.tmod treeIdx ((1 <<< hp : Nat) : Int)) :: .vBytes root :: .vBytes htNext ::
           .vBytes R :: .vBytes psp :: .vBytes pkRoot :: .vBytes pkSeed :: .vBytes msg :: rest)
-        { s with stack := .vBigint (treeIdx % ((1 <<< hp : Nat) : Int)) ::
-            .vBytes ta8' :: .vBigint (treeIdx / ((1 <<< hp : Nat) : Int)) ::
-            .vBigint (treeIdx % ((1 <<< hp : Nat) : Int)) :: .vBytes root :: .vBytes htNext ::
+        { s with stack := .vBigint (Int.tmod treeIdx ((1 <<< hp : Nat) : Int)) ::
+            .vBytes ta8' :: .vBigint (Int.tdiv treeIdx ((1 <<< hp : Nat) : Int)) ::
+            .vBigint (Int.tmod treeIdx ((1 <<< hp : Nat) : Int)) :: .vBytes root :: .vBytes htNext ::
             .vBytes R :: .vBytes psp :: .vBytes pkRoot :: .vBytes pkSeed :: .vBytes msg :: rest }
         rfl
-      cases h4 : num2binBE? (treeIdx % ((1 <<< hp : Nat) : Int)) 4 with
+      cases h4 : num2binBE? (Int.tmod treeIdx ((1 <<< hp : Nat) : Int)) 4 with
       | none =>
           simp only [h4, RunOptMatch] at hBE4 ⊢; exact hBE4
       | some kp4' =>
@@ -1521,13 +1521,13 @@ private theorem runOps_hyperLoop_epilogue (p : Stack.SlhDsa.Params) (pA : SlhDsa
                   rw [show ((1 : Int) <<< p.hp) = ((1 <<< pA.hp : Nat) : Int) by
                       rw [int_shiftLeft_one_eq_nat, hhp]] at hUpd
                   dsimp only at hUpd
-                  cases hTa : num2binBE? (treeIdx / ((1 <<< pA.hp : Nat) : Int)) 8 with
+                  cases hTa : num2binBE? (Int.tdiv treeIdx ((1 <<< pA.hp : Nat) : Int)) 8 with
                   | none =>
                       simp only [hTa, Option.map_none, RunOptMatch] at hUpd ⊢
                       obtain ⟨e, he⟩ := hUpd; rw [he]; exact ⟨e, rfl⟩
                   | some ta8' =>
                       simp only [hTa] at hUpd ⊢
-                      cases hKp : num2binBE? (treeIdx % ((1 <<< pA.hp : Nat) : Int)) 4 with
+                      cases hKp : num2binBE? (Int.tmod treeIdx ((1 <<< pA.hp : Nat) : Int)) 4 with
                       | none =>
                           simp only [hKp, Option.map_none, RunOptMatch] at hUpd ⊢
                           obtain ⟨e, he⟩ := hUpd; rw [he]; exact ⟨e, rfl⟩
@@ -1536,11 +1536,11 @@ private theorem runOps_hyperLoop_epilogue (p : Stack.SlhDsa.Params) (pA : SlhDsa
                           rw [hUpd]; dsimp only
                           have hRec := runOps_hyperLoop_epilogue p pA hn hl1 hl2 hlen hhp hd hnPos hl2Eq
                             msg pkSeed pkRoot psp R rest (k + 1) (layer + 1) (by omega) (by omega)
-                            (treeIdx / ((1 <<< pA.hp : Nat) : Int)) (treeIdx % ((1 <<< pA.hp : Nat) : Int))
+                            (Int.tdiv treeIdx ((1 <<< pA.hp : Nat) : Int)) (Int.tmod treeIdx ((1 <<< pA.hp : Nat) : Int))
                             ta8' kp4' root htNext
                             { s with stack := .vBytes kp4' :: .vBytes ta8' ::
-                                .vBigint (treeIdx / ((1 <<< pA.hp : Nat) : Int)) ::
-                                .vBigint (treeIdx % ((1 <<< pA.hp : Nat) : Int)) ::
+                                .vBigint (Int.tdiv treeIdx ((1 <<< pA.hp : Nat) : Int)) ::
+                                .vBigint (Int.tmod treeIdx ((1 <<< pA.hp : Nat) : Int)) ::
                                 .vBytes root :: .vBytes htNext :: .vBytes R :: .vBytes psp ::
                                 .vBytes pkRoot :: .vBytes pkSeed :: .vBytes msg :: rest }
                             (by simp)
@@ -1731,7 +1731,7 @@ theorem runOps_emitVerifySLHDSABody_of_params (paramKey : String)
                 rw [runOps_cons_step (fun _ _ h => by cases h) (step_push_bigint ((1 <<< (p.h - p.hp) : Nat) : Int) _)]
                 rw [runOps_cons_step (fun _ _ h => by cases h) (step_mod _ _ _ _ rfl (pow2_int_ne_zero_top (p.h - p.hp)))]
                 dsimp only
-                generalize decodeMinimalLE (treeRev ++ ByteArray.mk #[0]) % ((1 <<< (p.h - p.hp) : Nat) : Int) = treeIdx0
+                generalize Int.tmod (decodeMinimalLE (treeRev ++ ByteArray.mk #[0])) ((1 <<< (p.h - p.hp) : Nat) : Int) = treeIdx0
                 -- parseLeafIdx
                 rw [runOps_cons_step (fun _ _ h => by cases h) (step_swap _ _ _ _ rfl)]
                 dsimp only
@@ -1759,7 +1759,7 @@ theorem runOps_emitVerifySLHDSABody_of_params (paramKey : String)
                     rw [runOps_cons_step (fun _ _ h => by cases h) (step_push_bigint ((1 <<< p.hp : Nat) : Int) _)]
                     rw [runOps_cons_step (fun _ _ h => by cases h) (step_mod _ _ _ _ rfl (pow2_int_ne_zero_top p.hp))]
                     dsimp only
-                    generalize decodeMinimalLE (leafRev ++ ByteArray.mk #[0]) % ((1 <<< p.hp : Nat) : Int) = leafIdx0
+                    generalize Int.tmod (decodeMinimalLE (leafRev ++ ByteArray.mk #[0])) ((1 <<< p.hp : Nat) : Int) = leafIdx0
                     -- §4b. treeAddr8
                     rw [runOps_cons_step (fun _ _ h => by cases h) (step_over _ _ _ _ rfl)]
                     dsimp only

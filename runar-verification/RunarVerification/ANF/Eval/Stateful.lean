@@ -1,4 +1,5 @@
 import RunarVerification.ANF.Eval
+import RunarVerification.Stack.Eval.Defs
 
 /-!
 # Stateful ANF Evaluator (`ANF.Eval.Stateful`)
@@ -679,9 +680,9 @@ def evalValuePSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart
             .ok (.vBool false, s)
           else if usesCodePart then do
             authCodePartChecked props bytes codePart
-            .ok (.vBool (decide (bytes.size > 0)), s)
+            .ok (.vBool (Stack.Eval.castToBoolBytes bytes), s)
           else
-            .ok (.vBool (decide (bytes.size > 0)), s)
+            .ok (.vBool (Stack.Eval.castToBoolBytes bytes), s)
       | none => .error (.typeError "checkPreimage expects bytes")
   | .deserializeState preimage => do
       let pv ← lookupRef s preimage
@@ -862,9 +863,9 @@ def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : Byt
             .ok (.vBool false, s)
           else if usesCodePart then do
             authCodePartChecked props bytes codePart
-            .ok (.vBool (decide (bytes.size > 0)), s)
+            .ok (.vBool (Stack.Eval.castToBoolBytes bytes), s)
           else
-            .ok (.vBool (decide (bytes.size > 0)), s)
+            .ok (.vBool (Stack.Eval.castToBoolBytes bytes), s)
       | none => .error (.typeError "checkPreimage expects bytes")
   | .deserializeState preimage => do
       let pv ← lookupRef s preimage
