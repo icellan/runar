@@ -158,6 +158,15 @@ func StaticMethodMsg(name string) string {
 	return "static methods are not allowed in Rúnar contracts; method '" + name + "' is declared static"
 }
 
+// StaticFieldMsg is F-0340 / F-0359's refusal of a `static` field on
+// .runar.java. A static field lives on the class, not the instance, so it is
+// not a contract property; it used to become an ordinary property (a
+// synthesized constructor parameter, or mutable state when stateful). `name`
+// is the field name as written in the source.
+func StaticFieldMsg(name string) string {
+	return "static fields are not allowed in Rúnar contracts; field '" + name + "' is declared static"
+}
+
 // MissingInitializerMsg is F-0260's refusal of a local declaration with no
 // initializer (`let fee: bigint;`, Move `let fee;`, Solidity `int fee;`,
 // Python `fee: Bigint`). spec/grammar.md's VariableDeclaration production

@@ -889,6 +889,12 @@ module RunarCompiler
                                     severity: Severity::ERROR, loc: sighash_loc)
         end
 
+        # F-0359: a static field is not a contract property.
+        if is_static
+          @errors << Diagnostic.new(message: Frontend.static_field_message(name),
+                                    severity: Severity::ERROR, loc: member_loc)
+        end
+
         # Field: optional initializer, terminated by ';'
         initializer = nil
         if match_tok(TOK_EQ)

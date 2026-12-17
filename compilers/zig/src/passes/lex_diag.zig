@@ -63,6 +63,12 @@ pub const JAVA_CHAR_LITERAL = "char literals are unsupported in Rúnar Java cont
 /// method name as written in the source.
 pub const STATIC_METHOD_FMT = "static methods are not allowed in Rúnar contracts; method '{s}' is declared static";
 
+/// F-0340 / F-0359: a `static` field on .runar.java. A static field lives on
+/// the class, not the instance, so it is not a contract property; it used to
+/// become an ordinary property (a synthesized constructor parameter, or
+/// mutable state when stateful). The argument is the field name as written.
+pub const STATIC_FIELD_FMT = "static fields are not allowed in Rúnar contracts; field '{s}' is declared static";
+
 /// F-0255: a `public` get/set accessor on .runar.ts (the TS reference's
 /// publicAccessorMessage). An accessor is never a contract method; a `public`
 /// one reads as a spending path that would not exist.

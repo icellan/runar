@@ -48,7 +48,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_method_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, static_method_message
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
 
@@ -900,6 +900,12 @@ class _JavaParser:
         if sighash_loc is not None:
             self.errors.append(Diagnostic(
                 message=lost_directive_message("@sighash"), severity=Severity.ERROR, loc=sighash_loc))
+
+        # F-0359: a static field is not a contract property.
+        if is_static:
+            self.errors.append(Diagnostic(
+                message=static_field_message(member_name),
+                severity=Severity.ERROR, loc=loc))
 
         # Field declaration: optional `= initializer`, then `;`.
         init_expr: Expression | None = None

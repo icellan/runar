@@ -171,6 +171,15 @@ module RunarCompiler
       "static methods are not allowed in Rúnar contracts; method '#{name}' is declared static"
     end
 
+    # F-0340 / F-0359: a `static` field on .runar.java. A static field lives
+    # on the class, not the instance, so it is not a contract property; it
+    # used to become an ordinary property (a synthesized constructor
+    # parameter, or mutable state when stateful). `name` is the field name as
+    # written in the source.
+    def self.static_field_message(name)
+      "static fields are not allowed in Rúnar contracts; field '#{name}' is declared static"
+    end
+
     # F-0255's refusal of a `public` get/set accessor on .runar.ts (the TS
     # reference's publicAccessorMessage). An accessor is never a contract
     # method; a `public` one reads as a spending path that would not exist.

@@ -1087,6 +1087,9 @@ const Parser = struct {
         }
         if (sighash_loc) |l| self.addErrorAtLoc(l, sighash_directive.LOST_SIGHASH_ERROR);
 
+        // F-0359: a static field is not a contract property.
+        if (is_static) self.addErrorFmtAt(name_tok, lex_diag.STATIC_FIELD_FMT, .{member_name});
+
         // Field: `Type name [= init] ;`  (support `=` initializer and comma-separated declarators, though the latter is rare)
         var initializer: ?Expression = null;
         if (self.current.kind == .assign) {

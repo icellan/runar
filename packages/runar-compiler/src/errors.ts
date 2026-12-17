@@ -150,6 +150,17 @@ export function staticMethodMessage(name: string): string {
 }
 
 /**
+ * F-0340 / F-0359: a `static` field on .runar.java. A static field lives on
+ * the class, not the instance, so it is not a contract property; it used to
+ * become an ordinary property (a synthesized constructor parameter, or
+ * mutable state when stateful). `name` is the field name as written in the
+ * source. (.runar.ts drops a static property instead, F-0176.)
+ */
+export function staticFieldMessage(name: string): string {
+  return `static fields are not allowed in Rúnar contracts; field '${name}' is declared static`;
+}
+
+/**
  * F-0176: a .runar.ts property whose name is not an identifier (a quoted,
  * numeric or computed name). The TS and Go tiers used to take `'count'` for a
  * second state field (TS) or drop it (Go); the other five refused it, each in

@@ -47,6 +47,7 @@ import {
   checkReturnType,
   declaredReturnType,
   makeDiagnostic,
+  staticFieldMessage,
   staticMethodMessage,
   UNTERMINATED_STRING_LITERAL,
 } from '../errors.js';
@@ -612,6 +613,11 @@ class JavaParser {
       return { kind: 'method', method, isConstructor: false };
     }
     if (sighashLoc) this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', sighashLoc));
+
+    // F-0359: a static field is not a contract property.
+    if (isStatic) {
+      this.errors.push(makeDiagnostic(staticFieldMessage(memberName), 'error', loc));
+    }
 
     // Field declaration
     let initializer: Expression | undefined;

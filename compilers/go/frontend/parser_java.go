@@ -1047,6 +1047,13 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 		p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: sighashLoc})
 	}
 
+	// F-0359: a static field is not a contract property (it used to become
+	// an instance property, and so a synthesized constructor parameter or a
+	// state field).
+	if isStatic {
+		p.errors = append(p.errors, Diagnostic{Message: StaticFieldMsg(name), Severity: SeverityError, Loc: &loc})
+	}
+
 	// Field: `= init;` or `;`
 	var init Expression
 	if p.match(javaTokAssign) {

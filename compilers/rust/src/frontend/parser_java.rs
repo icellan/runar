@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -1060,6 +1060,11 @@ impl<'a> JavaParser<'a> {
         }
         if let Some(loc) = sighash_loc {
             self.errors.push(Diagnostic::error(lost_directive_message("@sighash"), Some(loc)));
+        }
+
+        // F-0359: a static field is not a contract property.
+        if is_static {
+            self.errors.push(Diagnostic::error(static_field_message(&member_name), Some(member_loc.clone())));
         }
 
         // Field declaration: optional `= initializer`, then `;`.
