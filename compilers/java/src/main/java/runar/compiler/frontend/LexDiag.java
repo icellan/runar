@@ -140,6 +140,16 @@ final class LexDiag {
     }
 
     /**
+     * F-0340 / F-0359: a {@code static} field on .runar.java. A static field
+     * lives on the class, not the instance, so it is not a contract property
+     * (it used to become a synthesized constructor parameter or state field).
+     * {@code name} is the field name as written in the source.
+     */
+    static String staticField(String name) {
+        return "static fields are not allowed in Rúnar contracts; field '" + name + "' is declared static";
+    }
+
+    /**
      * F-0255: a {@code public} get/set accessor on .runar.ts (the TS
      * reference's publicAccessorMessage). An accessor is never a contract
      * method; a {@code public} one reads as a spending path that would not

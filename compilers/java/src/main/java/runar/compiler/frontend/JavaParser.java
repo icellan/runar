@@ -277,6 +277,12 @@ public final class JavaParser {
 
         for (Tree member : cls.getMembers()) {
             if (member instanceof VariableTree v) {
+                // F-0340: a static field lives on the class, not the instance;
+                // it used to become an ordinary property (a synthesized
+                // constructor parameter, or mutable state when stateful).
+                if (v.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.STATIC)) {
+                    throw new ParseException(LexDiag.staticField(v.getName().toString()));
+                }
                 properties.add(convertField(v, filename, cu));
             } else if (member instanceof MethodTree m) {
                 if (m.getName().contentEquals("<init>") || m.getName().contentEquals(className)) {
