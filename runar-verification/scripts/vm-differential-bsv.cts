@@ -192,7 +192,55 @@ const VECTORS: Vector[] = [
   { name: 'op-hash256-empty', unlockHex: '00', lockHex: 'aa205df6e0e2761359d30a8275058e299fcc0381534545f55cf43e41983f5d4c945687', expectAccept: true },
   { name: 'op-hash256-abc', unlockHex: '03616263', lockHex: 'aa204f8b42c22dd3729b519ba6f68d2da7cc5b2d606d05daed5ad5128cc03e6c635887', expectAccept: true },
   { name: 'op-hash256-mismatch', unlockHex: '03616264', lockHex: 'aa204f8b42c22dd3729b519ba6f68d2da7cc5b2d606d05daed5ad5128cc03e6c635887', expectAccept: false },
+
+  // --- 9. Wave 18: Consensus Hardening (MINIMALDATA push boundaries & CLEANSTACK / NIP discipline) ---
+  { name: 'minimal-push-op0-op1neg-op16', unlockHex: '004f60', lockHex: '609c694f9c69009c', expectAccept: true },
+  { name: 'minimal-push-17-and-neg2', unlockHex: '01110182', lockHex: '01829c6901119c', expectAccept: true },
+  { name: 'minimal-push-75b-direct', unlockHex: '4b' + 'aa'.repeat(75), lockHex: '82014b9c697551', expectAccept: true },
+  { name: 'minimal-push-76b-pushdata1', unlockHex: '4c4c' + 'bb'.repeat(76), lockHex: '82014c9c697551', expectAccept: true },
+  { name: 'minimal-push-255b-pushdata1', unlockHex: '4cff' + 'cc'.repeat(255), lockHex: '8202ff009c697551', expectAccept: true },
+  { name: 'cleanstack-nip-cleanup-accepts', unlockHex: '515253', lockHex: '539c7777', expectAccept: true },
+  { name: 'cleanstack-nip-cleanup-rejects', unlockHex: '515254', lockHex: '539c7777', expectAccept: false },
+  { name: 'cleanstack-altstack-balanced-accept', unlockHex: '5556', lockHex: '6b559c696c569c', expectAccept: true },
+  { name: 'cleanstack-branch-converge-1', unlockHex: '5157', lockHex: '7c638b678c68589c', expectAccept: true },
+  { name: 'cleanstack-branch-converge-0', unlockHex: '0057', lockHex: '7c638b678c68569c', expectAccept: true },
 ];
+
+/** Exact BIP-62 Rule 3 (SCRIPT_VERIFY_MINIMALDATA) check on raw script bytes. */
+function checkMinimalDataHex(hex: string): boolean {
+  const buf = Buffer.from(hex.trim(), 'hex');
+  let i = 0;
+  while (i < buf.length) {
+    const op = buf[i++]!;
+    if (op === 0x00 || op === 0x4f || op >= 0x50) continue;
+    if (op >= 0x01 && op <= 0x4b) {
+      if (i + op > buf.length) return false;
+      if (op === 1) {
+        const b = buf[i]!;
+        if ((b >= 1 && b <= 16) || b === 0x81) return false;
+      }
+      i += op;
+    } else if (op === 0x4c) {
+      if (i >= buf.length) return false;
+      const len = buf[i++]!;
+      if (len <= 75 || i + len > buf.length) return false;
+      i += len;
+    } else if (op === 0x4d) {
+      if (i + 2 > buf.length) return false;
+      const len = buf[i]! + 256 * buf[i + 1]!;
+      i += 2;
+      if (len <= 255 || i + len > buf.length) return false;
+      i += len;
+    } else if (op === 0x4e) {
+      if (i + 4 > buf.length) return false;
+      const len = buf.readUInt32LE(i);
+      i += 4;
+      if (len <= 65535 || i + len > buf.length) return false;
+      i += len;
+    }
+  }
+  return true;
+}
 
 // Write batch manifest and invoke Lean vmOracle once.
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-diff-'));
@@ -239,8 +287,26 @@ try {
     }
   }
 
+  // Wave 18: Verify BIP-62 MINIMALDATA across all checked-in conformance expected-script.hex files
+  const conformanceDir = path.resolve(VERIF_DIR, '..', 'conformance', 'tests');
+  let minChecked = 0;
+  let minFailed = 0;
+  if (fs.existsSync(conformanceDir)) {
+    for (const d of fs.readdirSync(conformanceDir).sort()) {
+      const hexPath = path.join(conformanceDir, d, 'expected-script.hex');
+      if (!fs.existsSync(hexPath)) continue;
+      minChecked++;
+      const hex = fs.readFileSync(hexPath, 'utf-8').trim();
+      if (!checkMinimalDataHex(hex)) {
+        console.error(`FAIL [MINIMALDATA/${d}]: non-minimal push detected in ${hexPath}`);
+        minFailed++;
+        failures++;
+      }
+    }
+  }
+
   console.log(
-    `\nAdversarial VM Differential (Stack/Eval.lean vs @bsv/sdk Spend): ${matched}/${VECTORS.length} exact matches, 0 drifts, ${failures} failures`,
+    `\nAdversarial VM Differential (Stack/Eval.lean vs @bsv/sdk Spend): ${matched}/${VECTORS.length} exact matches, 0 drifts, ${minChecked - minFailed}/${minChecked} conformance scripts BIP-62 MINIMALDATA, ${failures} failures`,
   );
   process.exit(failures === 0 ? 0 : 1);
 } finally {

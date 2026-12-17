@@ -126,10 +126,23 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
     official NIST ACVP FIPS 205 `SLH-DSA-SHA2-128s`, cross-tier 192s/192f/256s +
     SHA-512 rejection, third-party PyPI `slh-dsa 0.2.5` `256f`, Rabin, and
     legacy WOTS+), closing the shared spec-vs-compiler bug blind spot.
-* **Peephole optimization, script emission, and script parsing
-  (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse}.lean`, `Script/EmitCorrect.lean`):**
+* **Peephole optimization, script emission, script parsing, and BIP-62 consensus
+  hardening (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse,ConsensusHardening}.lean`,
+  `Script/EmitCorrect.lean`):**
   Proves peephole passes preserve `runOps`, `parseScript (emitOpsFast ops) = .ok ops`,
-  and canonical-opcode equivalence.
+  and canonical-opcode equivalence. Wave 18 adds 12 `#audit_axioms`-gated
+  (`native_decide in TCB: false`) consensus-hardening theorems in
+  `Stack/CompSim/ConsensusHardening.lean`:
+  - **BIP-62 `MINIMALDATA` (`SCRIPT_VERIFY_MINIMALDATA`):** `encodePushBool_minimalData`,
+    `encodePushBytes_minimalData`, `encodePushBigInt_minimalData`, `emitOpsFast_minimalData`,
+    `emitFast_minimalData`, and `compileSafe_minimalData` (single-method + multi-method
+    dispatch), plus kernel `#guard`s on both 422-byte low-S `OP_PUSH_TX` blobs (`0x41`/`0x43`)
+    and 103/103 checked-in conformance `expected-script.hex` scripts.
+  - **BIP-62 `CLEANSTACK` (`SCRIPT_VERIFY_CLEANSTACK`):** `compileSafe_compSim_cf_cleanStack_acceptAgrees`,
+    `compileSafe_compSim_cf_fuel_cleanStack_acceptAgrees`, `compileSafe_compSim_dispatch_cleanStack_acceptAgrees`,
+    `compileSafe_compSim_dispatch_invalid_selector_cleanRejects`, `ast_to_script_{,_foldOn}_cf_cleanStack_acceptAgrees`,
+    and the combined `compileSafe_compSim_cf_consensusHardened` theorem proving exact
+    `sFinal.stack.length = 1 ∧ sFinal.altstack = []` on every accepting path.
 
 ---
 
@@ -176,14 +189,16 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 3. **Script VM model vs BSV consensus:** `Stack/Eval.lean` is a trusted model
    validated empirically by differential testing against both the legacy Python
    reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
-   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 120
-   adversarial vectors: **120/120 exact consensus matches, 0 drifts** — Wave 15
-   closed all 9 drifts originally identified in Wave 13: `CastToBool` on
-   negative/padded zero `0x80`/`0x0000`/`0x0080`, truncating-toward-zero
-   `OP_DIV`/`OP_MOD` (`Int.tdiv`/`Int.tmod`), negative shift count rejection in
+   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 130
+   adversarial vectors: **130/130 exact consensus matches, 0 drifts**, plus
+   **103/103 conformance scripts BIP-62 `MINIMALDATA`** — Wave 15 closed all 9
+   drifts originally identified in Wave 13: `CastToBool` on negative/padded zero
+   `0x80`/`0x0000`/`0x0080`, truncating-toward-zero `OP_DIV`/`OP_MOD`
+   (`Int.tdiv`/`Int.tmod`), negative shift count rejection in
    `OP_LSHIFT`/`OP_RSHIFT`, and structured `OP_NOTIF` (`0x64`) parsing in
    `Script/Parse.lean`; Wave 16 added live `OP_SHA256`, `OP_RIPEMD160`,
-   `OP_HASH160`, and `OP_HASH256` differential checks).
+   `OP_HASH160`, and `OP_HASH256` differential checks; Wave 18 added BIP-62
+   `MINIMALDATA` push-boundary & `CLEANSTACK` discipline vectors).
 4. **Model vs 7 real-tier compilers:** Linked empirically per-fixture via
    102/102 live byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation

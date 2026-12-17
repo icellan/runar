@@ -26,6 +26,7 @@
 import RunarVerification.Frontend.LowerProof
 import RunarVerification.Frontend.StatefulProof
 import RunarVerification.Frontend.Json
+import RunarVerification.Stack.CompSim.ConsensusHardening
 
 open RunarVerification
 open RunarVerification.ANF
@@ -217,6 +218,13 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             IO.eprintln s!"FAIL [{c.contractName}]: compileHexSafe failed: {repr err}"
             return 1
         | .ok gotHex =>
+            let minOk :=
+              match ANF.parseHex? gotHex with
+              | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
+              | none => false
+            if !minOk then
+              IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
+              return 1
             let nBytes := gotHex.length / 2
             let theoremName :=
               match fold, isDispatch with
@@ -229,10 +237,10 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                 if gotHex.toLower != expHex.toLower then
                   IO.eprintln s!"FAIL [{c.contractName}]: byte mismatch (lean={nBytes}B, ts={expHex.length / 2}B)"
                   return 1
-                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
+                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
                 return 0
             | none =>
-                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true ({theoremName}, {deployMode}) {nBytes}B"
+                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
                 return 0
   else
     match ContractAST.fromJsonString raw with
@@ -277,6 +285,13 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             IO.eprintln s!"FAIL [{c.contractName}]: compileHexSafe failed: {repr err}"
             return 1
         | .ok gotHex =>
+            let minOk :=
+              match ANF.parseHex? gotHex with
+              | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
+              | none => false
+            if !minOk then
+              IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
+              return 1
             let nBytes := gotHex.length / 2
             let theoremName :=
               match fold, isDispatch with
@@ -291,10 +306,10 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                   IO.eprintln s!"  lean={gotHex}"
                   IO.eprintln s!"  ts  ={expHex.toLower}"
                   return 1
-                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
                 return 0
             | none =>
-                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true ({theoremName}, {deployMode}) {nBytes}B"
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
                 return 0
 
 private def parseCliArgs : List String → Option String × Bool × Bool × Option String
