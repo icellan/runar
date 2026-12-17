@@ -3,7 +3,7 @@ p256_encode_compressed, neither of which appeared in any fixture.
 See the `.runar.ts` port for the full rationale.
 """
 
-from runar import SmartContract, ByteString, public, assert_, p256_negate, p256_encode_compressed
+from runar import SmartContract, ByteString, P256Point, public, assert_, p256_negate, p256_encode_compressed
 
 
 class P256EncodeNegate(SmartContract):
