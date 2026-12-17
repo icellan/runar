@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"golang.org/x/crypto/ripemd160"
@@ -863,6 +864,13 @@ func anfEvalValue(
 		argVals := make([]interface{}, len(argNames))
 		for i, name := range argNames {
 			argVals[i] = env[name]
+		}
+		// X-0044: verifyRabinSig reads each operand's STACK BYTES (the script
+		// appends 0x00 and applies OP_BIN2NUM, F-144), so it takes the
+		// threaded bytes and skips the minimal-operand gate below: OP_CAT
+		// does not require a minimal encoding.
+		if funcName == "verifyRabinSig" {
+			return anfVerifyRabinSig(argNames, env, scriptBytes)
 		}
 		// The single funnel every numeric builtin (`abs`, `min`, `max`,
 		// `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
@@ -2473,6 +2481,46 @@ func anfAssertMinimalNumericOperand(
 			hex.EncodeToString(minimal),
 		),
 	})
+}
+
+// anfRabinOperandBytes returns the exact stack bytes of a verifyRabinSig
+// operand (X-0044): a numeric value's threaded byte-op bytes when it has them,
+// else its minimal Script-number encoding; a ByteString's raw bytes (a
+// digit-only hex padding such as "10" is bytes, never decimal).
+func anfRabinOperandBytes(name string, env map[string]interface{}, scriptBytes map[string][]byte) []byte {
+	if raw, ok := scriptBytes[name]; ok {
+		return raw
+	}
+	v, present := env[name]
+	if !present || v == nil {
+		panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("operand %q is not bound", name)})
+	}
+	if s, ok := v.(string); ok && !anfBigintStringRe.MatchString(s) {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("operand %q is not hex-encoded bytes", s)})
+		}
+		return b
+	}
+	return anfScriptNumEncode(anfToBigInt(v))
+}
+
+var anfBigintStringRe = regexp.MustCompile(`^-?[0-9]+n$`)
+
+// anfVerifyRabinSig computes verifyRabinSig as the compiled script does
+// (X-0044): (sig^2 + padding) mod n == SHA256(msg) mod n, with sig, padding
+// and n read as unsigned little-endian integers of their stack bytes (F-144).
+// Where the script aborts (padding >= 65536, sig >= n, n = 0) it answers
+// false, as the TS reference interpreter does.
+func anfVerifyRabinSig(argNames []string, env map[string]interface{}, scriptBytes map[string][]byte) bool {
+	if len(argNames) != 4 {
+		panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("expected 4 operands, got %d", len(argNames))})
+	}
+	ops := make([][]byte, 4)
+	for i, name := range argNames {
+		ops[i] = anfRabinOperandBytes(name, env, scriptBytes)
+	}
+	return rabinVerifyImpl(ops[0], ops[1], ops[2], ops[3])
 }
 
 // anfIsNumericByteOp reports whether a `bin_op` should evaluate through the
