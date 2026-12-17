@@ -442,35 +442,49 @@ class PyParserTest {
             class C(Frobulator):
                 pass
             """;
-        assertThrows(PyParser.ParseException.class,
+        PyParser.ParseException e = assertThrows(PyParser.ParseException.class,
             () -> PyParser.parse(src, "C.runar.py"));
+        // F-0370: pin the reason, not just "some ParseException".
+        assertTrue(e.getMessage().contains("unknown parent class: 'Frobulator'"),
+            "expected the unknown-parent-class diagnostic; got: " + e.getMessage());
     }
 
     @Test
     void rejectsMissingClassKeyword() {
         String src = "x = 1\n";
-        assertThrows(PyParser.ParseException.class,
+        PyParser.ParseException e = assertThrows(PyParser.ParseException.class,
             () -> PyParser.parse(src, "C.runar.py"));
+        assertTrue(e.getMessage().contains("expected 'class' keyword"),
+            "expected the missing-class-keyword diagnostic; got: " + e.getMessage());
     }
 
     @Test
     void rejectsBreakAndContinueInsideMethod() {
-        String src = """
-            from runar import SmartContract, public, Bigint
+        // F-0370: the name promises both statements; the test used to cover only
+        // `break` and accepted any ParseException. Each is pinned to the
+        // early-exit diagnostic naming that statement.
+        for (String stmt : new String[] {"break", "continue"}) {
+            String src = """
+                from runar import SmartContract, public, Bigint
 
-            class C(SmartContract):
-                v: Bigint
+                class C(SmartContract):
+                    v: Bigint
 
-                def __init__(self, v: Bigint):
-                    super().__init__(v)
-                    self.v = v
+                    def __init__(self, v: Bigint):
+                        super().__init__(v)
+                        self.v = v
 
-                @public
-                def loop(self):
-                    for i in range(10):
-                        break
-            """;
-        assertThrows(PyParser.ParseException.class,
-            () -> PyParser.parse(src, "C.runar.py"));
+                    @public
+                    def loop(self):
+                        for i in range(10):
+                            STMT
+                """.replace("STMT", stmt);
+            PyParser.ParseException e = assertThrows(PyParser.ParseException.class,
+                () -> PyParser.parse(src, "C.runar.py"), stmt);
+            assertTrue(
+                e.getMessage().contains("Unsupported statement kind: " + stmt)
+                    && e.getMessage().contains("does not support loop early-exit"),
+                "expected the loop early-exit diagnostic for `" + stmt + "`; got: " + e.getMessage());
+        }
     }
 }
