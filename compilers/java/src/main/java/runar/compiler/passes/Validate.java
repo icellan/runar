@@ -724,7 +724,7 @@ public final class Validate {
                     warn(
                         "StatefulSmartContract has no mutable properties; "
                             + "consider using SmartContract instead",
-                        contract.constructor().sourceLocation()
+                        contract.constructor() == null ? null : contract.constructor().sourceLocation()
                     );
                 }
             }
