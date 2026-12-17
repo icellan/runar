@@ -38,9 +38,12 @@ import { isCiEnv } from '../../env.js';
 //
 // Known open divergences in OTHER tiers, excluded from the strict assertions
 // below and NOT fixed by F-0135 (reported to the dispatcher):
-//   - zig: `new BigInteger(s, radix)` ignores radix ("100",16 compiles as 100)
-//     and refuses hex digits (F-0190); zig refuses a signed decimal string
-//     beyond i64 ("invalid integer", "ParseFailed") -- a refusal, allowed below.
+//   - zig: `new BigInteger(s, radix)` used to ignore radix ("100",16 compiled
+//     as 100) and refuse hex digits; F-0190 fixed that, so the zig rows of the
+//     radix cases now run like every other tier's (locally they fail until
+//     compilers/zig/zig-out/bin/runar-zig is rebuilt; CI pins Zig 0.16.0);
+//     zig refuses a signed decimal string beyond i64 ("invalid integer",
+//     "ParseFailed") -- a refusal, allowed below.
 //   - ts: refuses a signed string with a non-10 radix ("Cannot convert 0x-ff",
 //     "0x+ff"),
 //     allowed below as a refusal; ts compiles new BigInteger("") as 0 and
@@ -183,7 +186,6 @@ describe('F-0135: new BigInteger("<signed string>" [, radix]) keeps its value (a
   for (const [name, arg, value] of CASES) {
     const path = write(javaSource(arg, 'assert'));
     for (const tier of available) {
-      if (tier.id === 'zig' && RADIX_CASES.has(name)) continue; // F-0190, see header
       it(`${tier.id}: new BigInteger(${arg.length > 30 ? arg.slice(0, 12) + '...' : arg}) is ${name}`, () => {
         if (refusalTolerated(tier.id, name)) {
           const { verdict } = judge(tier, path);
