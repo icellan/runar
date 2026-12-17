@@ -134,14 +134,43 @@ public final class RPCProvider implements Provider {
         }
         Map<String, Object> raw = Json.asObject(result);
         Object voutArr = raw.get("vout");
-        if (!(voutArr instanceof List<?> outputs)) return null;
+        // F-0596: a reply with no vout array is malformed, not "no such output".
+        if (!(voutArr instanceof List<?> outputs)) {
+            throw new ProviderException("getrawtransaction " + txid + ": expected a vout array, got "
+                + typeName(voutArr));
+        }
         if (vout < 0 || vout >= outputs.size()) return null;
+        // F-0596: the reply must describe the transaction that was asked about.
+        if (!txid.equals(raw.get("txid"))) {
+            throw new ProviderException("getrawtransaction " + txid + ": reply names txid "
+                + raw.get("txid"));
+        }
         Map<String, Object> out = Json.asObject(outputs.get(vout));
+        // F-0596: a reply with no value or no scriptPubKey.hex is malformed, not
+        // an output worth 0 sats locked by an empty script.
+        if (out.get("value") == null) {
+            throw new ProviderException("getrawtransaction " + txid + ": output " + vout + " carries no value");
+        }
         long sats = btcToSatoshis(out.get("value"));
-        String script = "";
+        String script = null;
         if (out.get("scriptPubKey") instanceof Map<?, ?> sp) {
             Object hex = ((Map<?, ?>) sp).get("hex");
             if (hex instanceof String s) script = s;
+        }
+        if (script == null) {
+            throw new ProviderException(
+                "getrawtransaction " + txid + ": output " + vout + " carries no scriptPubKey.hex");
+        }
+        // F-0596: getrawtransaction describes every output of the transaction,
+        // spent ones included. gettxout (mempool included) answers null for an
+        // outpoint that is spent or not in the UTXO set.
+        Object unspent = rpcCall("gettxout", List.of(txid, (long) vout, Boolean.TRUE));
+        if (unspent == null) {
+            return null;
+        }
+        if (!(unspent instanceof Map<?, ?>)) {
+            throw new ProviderException("gettxout " + txid + ":" + vout + ": expected JSON object or null, got "
+                + typeName(unspent));
         }
         if (!script.isEmpty()) {
             ScriptSizeExceededError.assertScriptHexUnderLimit(
