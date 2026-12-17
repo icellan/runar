@@ -355,6 +355,7 @@ def find_utxo(txid, expected_script)
   tx['vout'].each do |v|
     next unless v['scriptPubKey']['hex'] == expected_script
 
+    require_confirmed!("Funding transaction #{txid}", tx)
     return {
       txid:     txid,
       vout:     v['n'],
@@ -363,6 +364,31 @@ def find_utxo(txid, expected_script)
     }
   end
   raise "No output matching expected script in TX #{txid}"
+end
+
+# The demo says "confirmed" only after the node says so: a mining call that did
+# not confirm the transaction (or a node that never saw it) must stop the run.
+def require_confirmed!(what, tx_info)
+  confirmations = tx_info['confirmations'].to_i
+  if confirmations < 1
+    raise "#{what} has #{confirmations} confirmations after mining; expected at least 1. " \
+          'Not announcing it as confirmed.'
+  end
+
+  confirmations
+end
+
+# The demo says "complete" only when the transaction pays exactly what it was
+# built to pay: same number of outputs, in order, each with the expected script
+# and satoshi amount. An unknown recipient or a different amount is an error.
+def verify_outputs!(tx_info, expected_outputs)
+  actual = tx_info['vout'].map do |v|
+    { satoshis: (v['value'] * 1e8).round, script: v['scriptPubKey']['hex'] }
+  end
+  expected = expected_outputs.map { |o| { satoshis: o[:satoshis], script: o[:script] } }
+  return if actual == expected
+
+  raise "On-chain outputs do not match the expected spend.\n  expected: #{expected.inspect}\n  actual:   #{actual.inspect}"
 end
 
 # =============================================================================
@@ -621,10 +647,10 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
     computed        = (oracle_sig[:sig] * oracle_sig[:sig] + oracle_sig[:padding]) % oracle_keys[:n]
     label('num2bin(price, 8)', bytes_to_hex(price_msg_bytes))
     label('SHA256(msg)', bytes_to_hex(price_hash))
+    rabin_matches = computed == hash_int % oracle_keys[:n]
     label('(sig² + pad) mod n',
-          computed == hash_int % oracle_keys[:n] \
-            ? "#{C[:green]}matches hash#{C[:reset]}" \
-            : "#{C[:red]}MISMATCH#{C[:reset]}")
+          rabin_matches ? "#{C[:green]}matches hash#{C[:reset]}" : "#{C[:red]}MISMATCH#{C[:reset]}")
+    raise "Rabin signature for price #{price} does not verify offline; not deploying anything." unless rabin_matches
   else
     ok('Cancel path selected — no oracle signature needed')
   end
@@ -712,9 +738,11 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   ok("Funding TX accepted: #{contract_txid}")
 
   mine(1)
-  ok('Block mined — contract UTXO confirmed')
+  ok('Block mined')
 
   contract_tx_info = rpc('getrawtransaction', contract_txid, true)
+  require_confirmed!('Funding TX', contract_tx_info)
+  ok('Contract UTXO confirmed')
   label('Confirmations', contract_tx_info['confirmations'].to_s)
   label('Contract UTXO', "#{contract_txid}:0  #{CONTRACT_SATS} sats")
 
@@ -818,14 +846,14 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   label('Unlocking script', "#{unlock_script.length / 2} bytes")
 
   if is_cancel_path
-    heading('Script execution trace (cancel path)')
+    heading('Script execution trace (cancel path) — illustrative, hard-coded, not an execution result')
     puts '    Stack after scriptSig:       [ aliceSig, bobSig, 1 ]'
     puts '    OP_DUP OP_1 OP_NUMEQUAL:     [ ..., true ]  (1 == 1)'
     puts '    OP_IF (cancel):               enters cancel branch'
     puts "    checkSig(aliceSig, alicePK):  ECDSA verify  #{C[:green]}✓#{C[:reset]}"
     puts "    checkSig(bobSig, bobPK):      ECDSA verify  #{C[:green]}✓#{C[:reset]}"
   else
-    heading('Script execution trace (settle path)')
+    heading('Script execution trace (settle path) — illustrative, hard-coded, not an execution result')
     puts '    Stack after scriptSig:       [ price, rabinSig, padding, aliceSig, bobSig, 0 ]'
     puts '    OP_DUP OP_0 OP_NUMEQUAL:     [ ..., true ]  (0 == 0)'
     puts '    OP_IF (settle):               enters settle branch'
@@ -854,10 +882,12 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   ok("#{is_cancel_path ? 'Cancel' : 'Settle'} TX accepted: #{spend_txid}")
 
   mine(1)
-  winner_label = is_cancel_path ? 'Refund' : (alice_wins ? 'Alice payout' : 'Bob payout')
-  ok("Block mined — #{winner_label} confirmed")
+  ok('Block mined')
 
   spend_tx_info = rpc('getrawtransaction', spend_txid, true)
+  require_confirmed!("#{is_cancel_path ? 'Cancel' : 'Settle'} TX", spend_tx_info)
+  winner_label = is_cancel_path ? 'Refund' : (alice_wins ? 'Alice payout' : 'Bob payout')
+  ok("#{winner_label} confirmed")
   label('Confirmations', spend_tx_info['confirmations'].to_s)
 
   pause unless non_interactive
@@ -890,6 +920,7 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   puts "      txid: #{spend_txid}"
 
   verify_tx = rpc('getrawtransaction', spend_txid, true)
+  verify_outputs!(verify_tx, spend_outputs)
   verify_tx['vout'].each do |v|
     script_hex = v['scriptPubKey']['hex']
     who = if script_hex == alice_p2pkh

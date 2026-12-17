@@ -449,4 +449,192 @@ RSpec.describe 'regtest demo ordering' do
 
     expect(prompted_before_transfer).to be(true)
   end
+
+  # F-0508 -----------------------------------------------------------------
+  # The demo announced "confirmed" after a mining call without looking at the
+  # node's answer, and printed "Demo complete!" after listing the spend's
+  # outputs without comparing them with what it meant to pay. FakeNode below is
+  # a coherent in-memory node (it decodes the raw transactions the demo
+  # broadcasts and serves them back) whose confirmations and recorded outputs
+  # the examples can corrupt.
+  def node_rpc(node)
+    allow(RegtestDemo).to receive(:rpc) { |method, *params| node.call(method, *params) }
+  end
+
+  it 'completes against a coherent node (guard for the failure cases below)' do
+    node = RegtestDemoSpec::FakeNode.new
+    node_rpc(node)
+
+    RegtestDemo.main(['60000'])
+
+    expect($stdout.string).to include('Demo complete!')
+  end
+
+  it 'completes the cancel path, checking both refund outputs' do
+    node = RegtestDemoSpec::FakeNode.new
+    node_rpc(node)
+
+    RegtestDemo.main(['-1'])
+
+    expect($stdout.string).to include('Demo complete!')
+  end
+
+  it 'cannot print Demo complete when the spend has zero confirmations' do
+    node = RegtestDemoSpec::FakeNode.new(spend_confirmations: 0)
+    node_rpc(node)
+
+    expect { RegtestDemo.main(['60000']) }.to raise_error(RuntimeError, /confirmation/i)
+
+    expect($stdout.string).not_to include('Demo complete')
+  end
+
+  it 'refuses to continue when the funding transaction has zero confirmations' do
+    node = RegtestDemoSpec::FakeNode.new(funding_confirmations: 0)
+    node_rpc(node)
+
+    expect { RegtestDemo.main(['60000']) }.to raise_error(RuntimeError, /confirmation/i)
+
+    expect(node.calls.count('sendrawtransaction')).to eq(1), 'the spend must not be broadcast'
+    expect($stdout.string).not_to include('Demo complete')
+  end
+
+  it 'cannot print Demo complete when the spend pays a different amount than intended' do
+    node = RegtestDemoSpec::FakeNode.new(spend_sats_delta: -1)
+    node_rpc(node)
+
+    expect { RegtestDemo.main(['60000']) }.to raise_error(RuntimeError, /outputs/i)
+
+    expect($stdout.string).not_to include('Demo complete')
+  end
+
+  it 'cannot print Demo complete when the spend pays an unknown recipient' do
+    node = RegtestDemoSpec::FakeNode.new(spend_script_override: "76a914#{'ab' * 20}88ac")
+    node_rpc(node)
+
+    expect { RegtestDemo.main(['60000']) }.to raise_error(RuntimeError, /outputs/i)
+
+    expect($stdout.string).not_to include('Demo complete')
+  end
+
+  it 'stops before any transfer when the offline Rabin check does not match' do
+    allow(RegtestDemo).to receive(:rabin_sign).and_return(sig: 1, padding: 0)
+
+    expect { RegtestDemo.main(['60000']) }.to raise_error(RuntimeError, /Rabin/)
+
+    expect(rpc_calls).to eq(['getblockchaininfo'])
+  end
+end
+
+module RegtestDemoSpec
+  # Minimal in-memory regtest node for driving RegtestDemo.main.
+  class FakeNode
+    BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+
+    attr_reader :calls
+
+    def initialize(funding_confirmations: 1, spend_confirmations: 1, spend_sats_delta: 0, spend_script_override: nil)
+      @funding_confirmations = funding_confirmations
+      @spend_confirmations = spend_confirmations
+      @spend_sats_delta = spend_sats_delta
+      @spend_script_override = spend_script_override
+      @calls = []
+      @txs = {}
+      @broadcast = []
+      @counter = 0
+    end
+
+    def call(method, *params)
+      @calls << method
+      case method
+      when 'getblockchaininfo' then { 'chain' => 'regtest', 'blocks' => 1 }
+      when 'sendtoaddress' then wallet_transfer(*params)
+      when 'sendrawtransaction' then broadcast(params[0])
+      when 'generate' then mine
+      when 'getrawtransaction' then fetch(params[0])
+      else raise "unexpected RPC #{method} #{params.inspect}"
+      end
+    end
+
+    private
+
+    def next_txid
+      @counter += 1
+      format('%064x', @counter)
+    end
+
+    def vout(index, sats, script)
+      { 'n' => index, 'value' => sats / 1e8, 'scriptPubKey' => { 'hex' => script } }
+    end
+
+    def wallet_transfer(address, amount)
+      txid = next_txid
+      @txs[txid] = { 'confirmations' => 0, 'vout' => [vout(0, (amount * 1e8).round, p2pkh_for(address))] }
+      txid
+    end
+
+    def p2pkh_for(address)
+      n = address.each_char.inject(0) { |acc, ch| acc * 58 + BASE58.index(ch) }
+      bytes = [format('%050x', n)].pack('H*') # version + 20-byte hash + 4-byte checksum
+      "76a914#{bytes[1, 20].unpack1('H*')}88ac"
+    end
+
+    def broadcast(raw_hex)
+      txid = next_txid
+      @broadcast << txid
+      @txs[txid] = { 'confirmations' => 0, 'vout' => decode_outputs(raw_hex) }
+      txid
+    end
+
+    def mine
+      @txs.each do |txid, tx|
+        tx['confirmations'] =
+          case @broadcast.index(txid)
+          when 0 then @funding_confirmations
+          when 1 then @spend_confirmations
+          else 1
+          end
+      end
+      []
+    end
+
+    def fetch(txid)
+      tx = Marshal.load(Marshal.dump(@txs.fetch(txid)))
+      if txid == @broadcast[1]
+        tx['vout'].each do |v|
+          v['value'] = ((v['value'] * 1e8).round + @spend_sats_delta) / 1e8
+          v['scriptPubKey']['hex'] = @spend_script_override if @spend_script_override
+        end
+      end
+      tx
+    end
+
+    # Outputs of a transaction in the demo's own wire format (see build_raw_tx).
+    def decode_outputs(raw_hex)
+      b = [raw_hex].pack('H*')
+      pos = 4
+      read_varint = lambda do
+        first = b.getbyte(pos)
+        pos += 1
+        next first if first < 0xFD
+
+        width = { 0xFD => 2, 0xFE => 4, 0xFF => 8 }.fetch(first)
+        value = b[pos, width].unpack1({ 2 => 'v', 4 => 'V', 8 => 'Q<' }.fetch(width))
+        pos += width
+        value
+      end
+      read_varint.call.times do
+        pos += 36
+        script_len = read_varint.call
+        pos += script_len + 4
+      end
+      read_varint.call.times.map do |i|
+        sats = b[pos, 8].unpack1('Q<')
+        pos += 8
+        len = read_varint.call
+        script = b[pos, len].unpack1('H*')
+        pos += len
+        vout(i, sats, script)
+      end
+    end
+  end
 end
