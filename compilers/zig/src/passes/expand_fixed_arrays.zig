@@ -158,7 +158,15 @@ fn familyOfElementType(t: RunarType) ?[]const u8 {
 fn familyOfLiteral(expr: Expression) ?[]const u8 {
     if (validate.isToByteStringLiteral(expr)) return "ByteString";
     return switch (expr) {
-        .literal_int => "bigint",
+        // F-0405: an integer past i64 parses as `.literal_bigint`, and
+        // `-<integer literal>` is a literal initializer too (validate.zig's
+        // `isLiteralExpression`); without these arms neither had a family and
+        // such an element in a boolean or ByteString slot was never judged.
+        .literal_int, .literal_bigint => "bigint",
+        .unary_op => |u| if (u.op == .negate) switch (u.operand) {
+            .literal_int, .literal_bigint => "bigint",
+            else => null,
+        } else null,
         .literal_bool => "boolean",
         .literal_bytes => "ByteString",
         else => null,

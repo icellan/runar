@@ -326,6 +326,11 @@ module RunarCompiler
       def family_of_literal(expr)
         return "ByteString" if Frontend.to_byte_string_literal?(expr)
         return "bigint" if expr.is_a?(BigIntLiteral)
+        # F-0405: `-<bigint literal>` is a literal initializer too
+        # (validator.rb's `literal_expression?`); without this it had no
+        # family and a negated element in a boolean or ByteString slot was
+        # never judged.
+        return "bigint" if expr.is_a?(UnaryExpr) && expr.op == "-" && expr.operand.is_a?(BigIntLiteral)
         return "boolean" if expr.is_a?(BoolLiteral)
         return "ByteString" if expr.is_a?(ByteStringLiteral)
 

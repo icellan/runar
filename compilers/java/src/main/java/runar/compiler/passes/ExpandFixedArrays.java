@@ -383,6 +383,13 @@ public final class ExpandFixedArrays {
         private static String familyOfLiteral(Expression expr) {
             if (Validate.isToByteStringLiteral(expr)) return "ByteString";
             if (expr instanceof BigIntLiteral) return "bigint";
+            // F-0405: `-<bigint literal>` is a literal initializer too
+            // (Validate.isLiteralExpression); without this it had no family
+            // and a negated element in a boolean or ByteString slot was never
+            // judged.
+            if (expr instanceof UnaryExpr u
+                && u.op() == Expression.UnaryOp.NEG
+                && u.operand() instanceof BigIntLiteral) return "bigint";
             if (expr instanceof BoolLiteral) return "boolean";
             if (expr instanceof ByteStringLiteral) return "ByteString";
             return null;

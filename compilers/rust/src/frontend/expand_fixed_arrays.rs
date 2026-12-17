@@ -148,6 +148,15 @@ fn family_of_literal(expr: &Expression) -> Option<&'static str> {
     }
     match expr {
         Expression::BigIntLiteral { .. } => Some("bigint"),
+        // F-0405: `-<bigint literal>` is a literal initializer too
+        // (validator.rs's `is_literal_expression`); without this arm it had no
+        // family and a negated element in a boolean or ByteString slot was
+        // never judged.
+        Expression::UnaryExpr { op: UnaryOp::Neg, operand, .. }
+            if matches!(operand.as_ref(), Expression::BigIntLiteral { .. }) =>
+        {
+            Some("bigint")
+        }
         Expression::BoolLiteral { .. } => Some("boolean"),
         Expression::ByteStringLiteral { .. } => Some("ByteString"),
         _ => None,

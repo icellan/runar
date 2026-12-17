@@ -142,6 +142,15 @@ def _family_of_literal(expr: Expression) -> Optional[str]:
         return "ByteString"
     if isinstance(expr, BigIntLiteral):
         return "bigint"
+    # F-0405: ``-<bigint literal>`` is a literal initializer too (validator's
+    # ``_is_literal_expression``); without this it had no family and a negated
+    # element in a boolean or ByteString slot was never judged.
+    if (
+        isinstance(expr, UnaryExpr)
+        and expr.op == "-"
+        and isinstance(expr.operand, BigIntLiteral)
+    ):
+        return "bigint"
     if isinstance(expr, BoolLiteral):
         return "boolean"
     if isinstance(expr, ByteStringLiteral):

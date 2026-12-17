@@ -184,6 +184,10 @@ function familyOfLiteral(expr: Expression): LiteralFamily | null {
   // ByteString element (`FixedArray<bigint, 2> = [toByteString('ab'), 0n]`)
   // slip past this family check on every tier.
   if (isToByteStringLiteral(expr)) return 'ByteString';
+  // F-0405: `-<bigint literal>` is a literal initializer too (02-validate's
+  // `isLiteralExpression`); without this arm it had no family and a negated
+  // element in a boolean or ByteString slot was never judged.
+  if (expr.kind === 'unary_expr' && expr.op === '-' && expr.operand.kind === 'bigint_literal') return 'bigint';
   switch (expr.kind) {
     case 'bigint_literal': return 'bigint';
     case 'bool_literal': return 'boolean';

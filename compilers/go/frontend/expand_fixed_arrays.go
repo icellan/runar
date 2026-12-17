@@ -312,7 +312,15 @@ func familyOfLiteral(expr Expression) string {
 	if call, ok := expr.(CallExpr); ok && isToByteStringLiteral(call) {
 		return "ByteString"
 	}
-	switch expr.(type) {
+	switch e := expr.(type) {
+	case UnaryExpr:
+		// F-0405: `-<bigint literal>` is a literal initializer too
+		// (validator.go's isLiteralExpression); without this arm it had no
+		// family and a negated element in a boolean or ByteString slot was
+		// never judged.
+		if _, ok := e.Operand.(BigIntLiteral); ok && e.Op == "-" {
+			return "bigint"
+		}
 	case BigIntLiteral:
 		return "bigint"
 	case BoolLiteral:
