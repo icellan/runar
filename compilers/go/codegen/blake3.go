@@ -16,7 +16,10 @@
 //	v15 at TOS (depth 0), v0 at depth 15, m15 at depth 16, m0 at depth 31.
 package codegen
 
-import "math/big"
+import (
+	"math/big"
+	"sync"
+)
 
 // =========================================================================
 // BLAKE3 constants
@@ -589,13 +592,17 @@ func generateBlake3CompressOps(blockLenFromAlt bool, guardOperands bool) []Stack
 	return em.ops
 }
 
-// Cache the ops since they're identical every time
-var blake3CompressOpsCache []StackOp
+// Cache the ops since they're identical every time. The once guard makes the
+// first fill safe when several compilations run concurrently (F-0326).
+var (
+	blake3CompressOpsCache []StackOp
+	blake3CompressOpsOnce  sync.Once
+)
 
 func getBlake3CompressOps() []StackOp {
-	if blake3CompressOpsCache == nil {
+	blake3CompressOpsOnce.Do(func() {
 		blake3CompressOpsCache = generateBlake3CompressOps(false, true)
-	}
+	})
 	return blake3CompressOpsCache
 }
 

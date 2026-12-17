@@ -134,19 +134,26 @@ func runDebug() error {
 	}
 
 	stepN := 0
+	// F-0326: the source map's opcodeIndex counts LOCKING-script opcodes
+	// only, but the VM also steps the unlocking script. lockingIdx is the
+	// number of locking opcodes stepped so far, mirroring the TS
+	// debugger's lockingIndex (packages/runar-cli/src/commands/debug.ts).
+	lockingIdx := 0
 	for step := vm.Step(); step != nil; step = vm.Step() {
 		stepN++
 		line := fmt.Sprintf("step=%d  ctx=%s  offset=%d  op=%s  stack=%s",
 			stepN, step.Context, step.Offset, step.Opcode,
 			formatStack(step.MainStack, *maxStackBytes))
-		// Source location: resolve against the opcode's sequential step
-		// index (0-based), matching the TS debugger's
-		// `resolver.resolve(opcodeCounter - 1)` where opcodeCounter counts
-		// every stepped opcode starting at 1 (packages/runar-cli/src/commands/debug.ts).
-		if resolver != nil {
-			if loc, ok := resolver.resolve(stepN - 1); ok {
-				line += fmt.Sprintf("  src=%s:%d:%d", loc.SourceFile, loc.Line, loc.Column)
+		// Source location: resolve only locking-script steps, against the
+		// 0-based count of locking opcodes stepped so far. Unlocking-script
+		// steps have no source mapping and are not counted.
+		if step.Context == "locking" {
+			if resolver != nil {
+				if loc, ok := resolver.resolve(lockingIdx); ok {
+					line += fmt.Sprintf("  src=%s:%d:%d", loc.SourceFile, loc.Line, loc.Column)
+				}
 			}
+			lockingIdx++
 		}
 		fmt.Println(line)
 		if step.Error != "" {
