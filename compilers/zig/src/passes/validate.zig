@@ -2504,11 +2504,17 @@ fn validateStatement(
             // `iterVar = start + i*step` on each unrolled iteration).
             if (!f.bound_is_const) {
                 try errors.append(allocator, .{
-                    .message = if (f.bound_ident != null)
+                    // F-0638: a literal bound too wide for an i64 is a
+                    // constant; its refusal names the loop count or the
+                    // range (`ForStmt.bound_oversize`), not this rule.
+                    .message = if (f.bound_oversize) |m|
+                        m
+                    else if (f.bound_ident != null)
                         loop_bound_ident_diagnostic
                     else
                         "For loop bound must be a compile-time constant (literal or const variable)",
                     .severity = .@"error",
+                    .location = if (f.bound_oversize != null) f.source_loc else null,
                 });
             }
             // N-137: the START, same rule and the same reason. The unrolled

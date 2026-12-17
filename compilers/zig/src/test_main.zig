@@ -217,6 +217,7 @@ test {
     _ = @import("tests/f0635_untyped_ctor_param_super.zig");
     _ = @import("tests/f0636_method_named_assert.zig");
     _ = @import("tests/f0637_stateful_context_method_call.zig");
+    _ = @import("tests/f0638_loop_bound_past_i64.zig");
     _ = @import("compiler_api.zig");
     _ = @import("passes/helpers/koalabear_emitters.zig");
     _ = @import("passes/helpers/poseidon2_koalabear.zig");

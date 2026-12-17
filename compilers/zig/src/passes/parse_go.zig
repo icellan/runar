@@ -2104,6 +2104,9 @@ const Parser = struct {
         // F-0189: the literal endpoints, for the oversize refusal.
         var start_ep: ?loop_condition.Endpoint = null;
         var bound_ep: ?loop_condition.Endpoint = null;
+        // F-0638: a literal bound too wide for an i64 (see `ForStmt.bound_oversize`).
+        var big_bound_ep: ?loop_condition.Endpoint = null;
+        var bound_oversize: ?[]const u8 = null;
         // R-065: did we actually parse a C-style three-part header? Everything
         // below depends on it — `bound` comes from the condition and `update`
         // from the post clause, and neither has a meaningful default. The flag
@@ -2190,6 +2193,8 @@ const Parser = struct {
                                     bound = v;
                                     bound_ep = loop_condition.Endpoint.of(v);
                                     bound_is_const = true;
+                                } else if (loop_condition.oversizeLiteralEndpoint(bop.right)) |ep| {
+                                    big_bound_ep = ep;
                                 } else if (bop.right == .identifier) {
                                     bound_ident = bop.right.identifier;
                                 }
@@ -2297,9 +2302,12 @@ const Parser = struct {
             const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, loc.line, lex_diag.diagCol(loc.column), m }) catch m;
             self.errors.append(self.allocator, f) catch {};
         }
+        if (big_bound_ep) |bep| {
+            bound_oversize = loop_condition.oversizeRefusal(self.allocator, start_ep, bep, descending, inclusive);
+        }
 
         const body = self.parseBlock();
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .header_requires_update = true, .cond_op = cond_op } };
+        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .header_requires_update = true, .cond_op = cond_op } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {

@@ -141,6 +141,30 @@ pub fn oversizeRefusal(allocator: std.mem.Allocator, start: ?Endpoint, bound: ?E
     ) catch OVERSIZE_FALLBACK;
 }
 
+/// F-0638: a loop bound that is an integer literal too wide for an i64.
+/// The surface parsers route such a literal to a `.literal_bigint` node
+/// (canonical decimal text, optional leading `-`), possibly under a unary
+/// minus. Returns its endpoint (with `value == null`), or null when `expr` is
+/// not such a literal. The caller hands it to `oversizeRefusal` and stores the
+/// sentence in `ForStmt.bound_oversize`, so the validator refuses the loop for
+/// its range instead of calling a literal bound "not a compile-time constant".
+pub fn oversizeLiteralEndpoint(expr: types.Expression) ?Endpoint {
+    return switch (expr) {
+        .literal_bigint => |t| if (t.len > 0 and t[0] == '-')
+            readEndpoint(t[1..], 10, true)
+        else
+            readEndpoint(t, 10, false),
+        .unary_op => |u| switch (u.op) {
+            .negate => switch (u.operand) {
+                .literal_bigint => |t| if (t.len > 0 and t[0] != '-') readEndpoint(t, 10, true) else null,
+                else => null,
+            },
+            else => null,
+        },
+        else => null,
+    };
+}
+
 /// Returned when the diagnostic cannot be allocated, so the loop is still
 /// refused.
 const OVERSIZE_FALLBACK = "For loop endpoint does not fit in a 64-bit signed integer";

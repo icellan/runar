@@ -656,7 +656,12 @@ pub const MAX_LOOP_COUNT: i64 = 10_000;
 /// used to read as an ascending exclusive loop and unroll zero times; the
 /// validator refuses it. Null on every other surface (and for synthesized loops),
 /// which keeps the old behaviour there.
-pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null };
+/// `bound_oversize` (F-0638): set by the .runar.ts / .sol / .go parsers when
+/// the bound is an integer literal too wide for an i64 (`bound_is_const` stays
+/// false, since this tier's `bound` is an i64): the refusal the validator
+/// prints instead of the compile-time-constant sentence, naming the loop
+/// count or the endpoint's range.
+pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null, bound_oversize: ?[]const u8 = null };
 pub const AssertStmt = struct { condition: Expression, message: ?[]const u8 = null, source_loc: ?SourceLocation = null };
 
 pub const Expression = union(enum) {
