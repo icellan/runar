@@ -1400,6 +1400,18 @@ class P2PKH extends SmartContract {
         "final assert in a single-method contract must NOT end with OP_VERIFY; asm: {}",
         artifact.asm
     );
+
+    // F-0374: the `!ends_with("OP_VERIFY")` check above is vacuous for the
+    // regression it names: a non-terminal final assert is lowered as
+    // `OP_CHECKSIG OP_VERIFY`, which the peephole pass fuses into
+    // `OP_CHECKSIGVERIFY`, and "OP_CHECKSIGVERIFY" does not end with
+    // "OP_VERIFY". Pin the exact last opcode instead.
+    assert_eq!(
+        artifact.asm.split_whitespace().last(),
+        Some("OP_CHECKSIG"),
+        "the terminal assert(checkSig(..)) must leave a bare OP_CHECKSIG as the last opcode; asm: {}",
+        artifact.asm
+    );
 }
 
 // ---------------------------------------------------------------------------
