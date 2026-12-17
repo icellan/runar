@@ -380,6 +380,9 @@ export class RunarInterpreter {
     this._witnessBytes['_serialisedOutputs'] = bytes;
   }
   setWitnessBytes(overrides: Record<string, Uint8Array>): void { Object.assign(this._witnessBytes, overrides); }
+  /** Copy of the witness map, for a caller that wants to restore it after a one-shot override. */
+  snapshotWitnessBytes(): Record<string, Uint8Array> { return { ...this._witnessBytes }; }
+  restoreWitnessBytes(snapshot: Record<string, Uint8Array>): void { this._witnessBytes = { ...snapshot }; }
   resetOutputs(): void { this._outputs = []; }
   getOutputs(): { satoshis: RunarValue; stateValues: Record<string, RunarValue> }[] { return [...this._outputs]; }
   getState(): Record<string, RunarValue> {

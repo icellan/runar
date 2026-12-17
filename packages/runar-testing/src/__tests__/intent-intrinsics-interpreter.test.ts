@@ -268,3 +268,51 @@ describe('intent-intrinsics interpreter — branched-readonly-len', () => {
     expect(r.outputs).toHaveLength(1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// F-0657 (CL-BUG-462): `call(..., { witness })` is documented as a one-shot
+// bag, but setWitnessBytes merged it into a map that was never reset, so the
+// witness leaked into every later call on the same TestContract.
+//
+// Proves: a witness passed through opts.witness satisfies that call only; the
+// next call without it fails with "requires witness bytes"; a witness set
+// through setPrevOutScript() (the persistent channel) is NOT discarded by an
+// intervening opts.witness call.
+// Does not prove: anything about the other witness channels' semantics.
+// ---------------------------------------------------------------------------
+describe('TestContract.call opts.witness is one-shot (F-0657)', () => {
+  const prevOutScript = fromHex('76a91400112233445566778899aabbccddeeff0011223388ac');
+  const expectedHash = hash256(prevOutScript);
+  const make = () => TestContract.fromSource(SRC_PREV, { expectedHash: hex(expectedHash), count: 0n });
+
+  it('a witness passed via opts does not persist into the next call', () => {
+    const c = make();
+    const first = c.call('bind', {}, { witness: { _prevOutScript_0: prevOutScript } });
+    expect(first.success, first.error).toBe(true);
+
+    const second = c.call('bind', {});
+    expect(second.success).toBe(false);
+    expect(second.error).toMatch(/requires witness bytes/);
+  });
+
+  it('a witness is restored even when the call itself fails', () => {
+    const c = make();
+    const bad = c.call('bind', {}, { witness: { _prevOutScript_0: fromHex('deadbeef') } });
+    expect(bad.success).toBe(false);
+    expect(bad.error).toMatch(/extractPrevOutputScript.*hash256/);
+
+    const next = c.call('bind', {});
+    expect(next.success).toBe(false);
+    expect(next.error).toMatch(/requires witness bytes/);
+  });
+
+  it('a persistent setPrevOutScript witness survives an opts.witness call', () => {
+    const c = make();
+    c.setPrevOutScript(0n, prevOutScript);
+    const overridden = c.call('bind', {}, { witness: { _prevOutScript_0: fromHex('deadbeef') } });
+    expect(overridden.success).toBe(false);
+
+    const after = c.call('bind', {});
+    expect(after.success, after.error).toBe(true);
+  });
+});
