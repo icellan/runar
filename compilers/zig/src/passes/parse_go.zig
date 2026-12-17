@@ -3660,3 +3660,36 @@ test "F-0274: a parameter named True is an ordinary name" {
     for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
     try std.testing.expectEqual(@as(usize, 0), r.errors.len);
 }
+
+// F-0279 (CX-BUG-054): the unnamed POINTER receiver `(*T)` binds no name
+// either. This tier used to keep the previous func's receiver name (or the
+// initial "c") for that shape, so `c.PubKey` was read as the contract's own
+// property. The reset at the top of every func (F-0272) fixes it.
+// Proves: under `(*Guarded)`, a parameter named c is not self.
+// Does NOT prove: the other six tiers.
+test "F-0279: unnamed pointer receiver's parameter named c is not self" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const source = f010_prelude ++ f010_guarded ++
+        "\nfunc (*Guarded) CheckC(c runar.PubKey) {\n\trunar.Assert(c.PubKey)\n}\n";
+    const r = parseGo(arena.allocator(), source, "Guarded.runar.go");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    var method: ?MethodNode = null;
+    for (r.contract.?.methods) |m| {
+        if (std.mem.eql(u8, m.name, "checkC")) method = m;
+    }
+    try std.testing.expect(method != null);
+    const call = switch (method.?.body[0]) {
+        .expr_stmt => |es| switch (es.expr) {
+            .call => |call| call,
+            else => return error.TestExpectedCall,
+        },
+        else => return error.TestExpectedExprStmt,
+    };
+    const pa = switch (call.args[0]) {
+        .property_access => |pa| pa,
+        else => return error.TestExpectedPropertyAccess,
+    };
+    try std.testing.expectEqualStrings("c", pa.object);
+}

@@ -1529,12 +1529,16 @@ impl<'a> GoParser<'a> {
         // (recv *Type)
         self.expect_tok(&TokenType::LParen);
 
+        // F-0279: an unnamed pointer receiver `(*Type)` binds no name, like
+        // the unnamed value receiver below. This used to default to "c", so
+        // `c.Field` in such a method -- `c` being undefined in Go -- was read
+        // as a contract property.
         let mut recv_name = if let TokenType::Ident(n) = self.current().typ.clone() {
             let n_clone = n.clone();
             self.advance();
             n_clone
         } else {
-            "c".to_string()
+            String::new()
         };
 
         // *Type or Type
