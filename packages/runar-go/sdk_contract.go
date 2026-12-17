@@ -1888,7 +1888,10 @@ func (c *RunarContract) prepareCallInner(
 				}
 			}
 			if len(prevoutsIndices) > 0 {
-				allPrevoutsHex := extractAllPrevouts(tx)
+				allPrevoutsHex, prevErr := extractAllPrevouts(tx)
+				if prevErr != nil {
+					return "", "", fmt.Errorf("allPrevouts for input %d: %w", inputIdx, prevErr)
+				}
 				for _, idx := range prevoutsIndices {
 					inputArgs[idx] = allPrevoutsHex
 				}
@@ -2024,7 +2027,10 @@ func (c *RunarContract) prepareCallInner(
 		// Update resolvedArgs with real prevouts so FinalizeCall can
 		// rebuild the primary unlock with correct allPrevouts values.
 		if len(prevoutsIndices) > 0 {
-			allPrevoutsHex := extractAllPrevouts(signedTx)
+			allPrevoutsHex, prevErr := extractAllPrevouts(signedTx)
+			if prevErr != nil {
+				return nil, fmt.Errorf("RunarContract.PrepareCall: allPrevouts: %w", prevErr)
+			}
 			for _, idx := range prevoutsIndices {
 				resolvedArgs[idx] = allPrevoutsHex
 			}
@@ -3561,45 +3567,79 @@ func (c *RunarContract) prepareCallTerminal(
 // ---------------------------------------------------------------------------
 // extractAllPrevouts extracts all input outpoints from a raw tx hex as a
 // concatenated hex string. Each outpoint is txid (32 bytes LE) + vout (4 bytes LE).
-func extractAllPrevouts(txHex string) string {
-	bytes, _ := hex.DecodeString(txHex)
+// It returns an error for non-hex or truncated transactions instead of
+// returning a short blob: the result feeds hashPrevouts, and a silently
+// truncated value only surfaces later as a rejected spend (F-0540).
+func extractAllPrevouts(txHex string) (string, error) {
+	bytes, err := hex.DecodeString(txHex)
+	if err != nil {
+		return "", fmt.Errorf("extractAllPrevouts: invalid transaction hex: %w", err)
+	}
 	if len(bytes) < 5 {
-		return ""
+		return "", fmt.Errorf("extractAllPrevouts: transaction too short (%d bytes)", len(bytes))
 	}
 	offset := 4 // skip version
-	inputCount, viLen := readVarintBytes(bytes, offset)
+	inputCount, viLen, err := readVarintBytes(bytes, offset)
+	if err != nil {
+		return "", fmt.Errorf("extractAllPrevouts: input count: %w", err)
+	}
 	offset += viLen
 
 	var prevouts strings.Builder
-	for i := 0; i < int(inputCount); i++ {
+	for i := uint64(0); i < inputCount; i++ {
 		// outpoint = 32 bytes txid + 4 bytes vout = 36 bytes
 		if offset+36 > len(bytes) {
-			break
+			return "", fmt.Errorf("extractAllPrevouts: input %d outpoint truncated", i)
 		}
 		prevouts.WriteString(hex.EncodeToString(bytes[offset : offset+36]))
 		offset += 36
 		// skip script
-		scriptLen, svLen := readVarintBytes(bytes, offset)
-		offset += svLen + int(scriptLen)
-		offset += 4 // skip sequence
+		scriptLen, svLen, err := readVarintBytes(bytes, offset)
+		if err != nil {
+			return "", fmt.Errorf("extractAllPrevouts: input %d scriptSig length: %w", i, err)
+		}
+		offset += svLen
+		if scriptLen > uint64(len(bytes)-offset) {
+			return "", fmt.Errorf("extractAllPrevouts: input %d scriptSig truncated", i)
+		}
+		offset += int(scriptLen)
+		// skip sequence
+		if offset+4 > len(bytes) {
+			return "", fmt.Errorf("extractAllPrevouts: input %d sequence truncated", i)
+		}
+		offset += 4
 	}
-	return prevouts.String()
+	return prevouts.String(), nil
 }
 
-func readVarintBytes(data []byte, offset int) (uint64, int) {
-	if offset >= len(data) {
-		return 0, 1
+// readVarintBytes reads a Bitcoin varint from data at offset and returns the
+// value and the number of bytes consumed. It is the byte-slice twin of
+// readVarIntHex and decodes every width (0xff reads all 8 bytes); a varint
+// that does not fit in the buffer is an error, never a silent (0, 9).
+func readVarintBytes(data []byte, offset int) (uint64, int, error) {
+	if offset < 0 || offset >= len(data) {
+		return 0, 0, fmt.Errorf("varint offset %d out of range (len %d)", offset, len(data))
 	}
 	first := data[offset]
-	if first < 0xfd {
-		return uint64(first), 1
-	} else if first == 0xfd && offset+2 < len(data) {
-		return uint64(data[offset+1]) | uint64(data[offset+2])<<8, 3
-	} else if first == 0xfe && offset+4 < len(data) {
-		return uint64(data[offset+1]) | uint64(data[offset+2])<<8 |
-			uint64(data[offset+3])<<16 | uint64(data[offset+4])<<24, 5
+	width := 0
+	switch {
+	case first < 0xfd:
+		return uint64(first), 1, nil
+	case first == 0xfd:
+		width = 2
+	case first == 0xfe:
+		width = 4
+	default:
+		width = 8
 	}
-	return 0, 9
+	if offset+1+width > len(data) {
+		return 0, 0, fmt.Errorf("varint 0x%02x at offset %d truncated (len %d)", first, offset, len(data))
+	}
+	var v uint64
+	for i := width - 1; i >= 0; i-- {
+		v = v<<8 | uint64(data[offset+1+i])
+	}
+	return v, 1 + width, nil
 }
 
 // Argument encoding
