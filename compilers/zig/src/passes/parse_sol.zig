@@ -1561,6 +1561,7 @@ const Parser = struct {
         // N-137: a start that is not a compile-time literal cannot be unrolled.
         var init_is_const: bool = true;
         var bound: i64 = 0;
+        var cond_op: ?types.BinOperator = null;
         var descending: bool = false;
         var inclusive: bool = false;
         // W4: whether the condition's left-hand side is the iterator itself.
@@ -1631,6 +1632,8 @@ const Parser = struct {
                 loop_condition.normalize(expr, var_name);
                 switch (expr) {
                     .binary_op => |bop| {
+                        // F-0257: the operator itself, for the validator.
+                        cond_op = bop.op;
                         descending = bop.op == .gt or bop.op == .gte;
                         // Issue #121: record inclusivity (`<=`/`>=`).
                         inclusive = bop.op == .lte or bop.op == .gte;
@@ -1669,7 +1672,7 @@ const Parser = struct {
 
         const body = self.parseBlockOrStatement();
 
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc } };
+        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {

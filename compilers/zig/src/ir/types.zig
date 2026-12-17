@@ -583,7 +583,13 @@ pub const MAX_LOOP_COUNT: i64 = 10_000;
 /// `var_name` becomes the reference's `__while_no_init` placeholder when no
 /// adjacent declaration folds in, and the reference's update rule still lets
 /// the update advance the variable the condition tests.
-pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null };
+/// `cond_op` (F-0257): the operator of a C-style header's condition, set by the
+/// .runar.ts / .sol / .go / .java parsers. `descending` / `inclusive` are derived
+/// from it, so an operator that is not `<`, `<=`, `>` or `>=` (`i == 0`, `i != 3`)
+/// used to read as an ascending exclusive loop and unroll zero times; the
+/// validator refuses it. Null on every other surface (and for synthesized loops),
+/// which keeps the old behaviour there.
+pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null };
 pub const AssertStmt = struct { condition: Expression, message: ?[]const u8 = null, source_loc: ?SourceLocation = null };
 
 pub const Expression = union(enum) {

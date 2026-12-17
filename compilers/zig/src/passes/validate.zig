@@ -2535,7 +2535,34 @@ fn validateStatement(
             // the locking script with no diagnostic -- the same silent
             // zero-iteration collapse the Move countdown fold was fixed for.
             // The message is the other six tiers' sentence, word for word.
-            if (loopUpdateAscends(f)) |ascends| {
+            // F-0257: a C-style header whose condition operator is not a
+            // direction comparison (`i == 0n`, `i != 3n`) carries no bound the
+            // unrolled loop can count to. `descending` / `inclusive` are
+            // derived from the operator, so it read as `i < bound` and unrolled
+            // zero times, dropping every assert in the body; the other six
+            // tiers refuse it with the direction sentence below. Reported
+            // instead of the direction check, whose `got` would name an
+            // operator the source does not contain.
+            const bad_cond_op: ?types.BinOperator = if (f.cond_op) |op| switch (op) {
+                .lt, .lte, .gt, .gte => null,
+                else => op,
+            } else null;
+            if (bad_cond_op) |op| {
+                const ascends = loopUpdateAscends(f) orelse true;
+                try errors.append(allocator, .{
+                    .message = try std.fmt.allocPrint(
+                        allocator,
+                        "For loop counting {s} must use {s} (got '{s}').",
+                        .{
+                            if (ascends) "up (i++)" else "down (i--)",
+                            if (ascends) "'<' or '<='" else "'>' or '>='",
+                            op.toTsString(),
+                        },
+                    ),
+                    .severity = .@"error",
+                    .location = f.source_loc,
+                });
+            } else if (loopUpdateAscends(f)) |ascends| {
                 if (ascends and f.descending) {
                     try errors.append(allocator, .{
                         .message = try std.fmt.allocPrint(
