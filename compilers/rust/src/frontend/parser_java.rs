@@ -647,18 +647,20 @@ impl<'a> JavaParser<'a> {
 
     /// F-0363: `promote_literal_calls`, reporting a `fromHex("...")` whose
     /// receiver is not a Rúnar byte-string type (the fold used to erase any
-    /// receiver; it now leaves such a call unfolded).
-    fn promote_checked(&mut self, expr: Expression) -> Expression {
+    /// receiver; it now leaves such a call unfolded). Round 3: `name_chain`
+    /// says whether the callee was written with identifiers and dots alone;
+    /// a receiver with a parenthesis anywhere in it does not fold.
+    fn promote_checked(&mut self, expr: Expression, name_chain: bool) -> Expression {
         if let Expression::CallExpr { callee, args, .. } = &expr {
             if args.len() == 1
                 && matches!(&args[0], Expression::ByteStringLiteral { .. })
                 && matches!(callee.as_ref(), Expression::MemberExpr { property, .. } if property == "fromHex")
-                && !is_from_hex_callee_with_factory_receiver(callee)
+                && !(name_chain && is_from_hex_callee_with_factory_receiver(callee))
             {
                 self.error(JAVA_FROM_HEX_RECEIVER);
             }
         }
-        promote_literal_calls(expr)
+        promote_literal_calls(expr, name_chain)
     }
 
     /// F-0361: require the `;` that terminates a statement or declaration.
@@ -2083,6 +2085,11 @@ impl<'a> JavaParser<'a> {
     }
 
     fn parse_postfix(&mut self) -> Option<Expression> {
+        // F-0363 (round 3): true while the expression so far is written with
+        // identifiers and dots alone (no parentheses, call or index anywhere).
+        let mut name_chain = matches!(self.current().typ, TokenType::Ident(_));
+        // Whether this loop built (and so already checked) a call.
+        let mut built_call = false;
         let mut expr = self.parse_primary()?;
         let mut dt = DepthTracker::new();
 
@@ -2100,14 +2107,20 @@ impl<'a> JavaParser<'a> {
                         if !self.grow(&mut dt, &expr, &arg_refs) { break; }
                         // A promoted literal is a leaf: re-measure from it.
                         dt = DepthTracker::new();
-                        expr = self.promote_checked(Expression::CallExpr {
-                            callee: Box::new(Expression::MemberExpr {
-                                object: Box::new(expr),
-                                property: prop,
-                            }),
-                            args,
-                            asm_return_type: None,
-                        });
+                        let chain = name_chain;
+                        name_chain = false;
+                        built_call = true;
+                        expr = self.promote_checked(
+                            Expression::CallExpr {
+                                callee: Box::new(Expression::MemberExpr {
+                                    object: Box::new(expr),
+                                    property: prop,
+                                }),
+                                args,
+                                asm_return_type: None,
+                            },
+                            chain,
+                        );
                     } else if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
                         // F-0039: `(this).foo`. A parenthesised `this` reaches
                         // the postfix loop as Identifier("this"); it is the
@@ -2122,6 +2135,7 @@ impl<'a> JavaParser<'a> {
                     }
                 }
                 TokenType::LBracket => {
+                    name_chain = false;
                     self.advance();
                     let index = self.parse_expr()?;
                     self.expect_tok(&TokenType::RBracket);
@@ -2137,13 +2151,19 @@ impl<'a> JavaParser<'a> {
                     if !self.grow(&mut dt, &expr, &arg_refs) { break; }
                     // A promoted literal is a leaf: re-measure from it.
                     dt = DepthTracker::new();
-                    expr = self.promote_checked(Expression::CallExpr {
-                        callee: Box::new(expr),
-                        args,
-                        asm_return_type: None,
-                    });
+                    name_chain = false;
+                    built_call = true;
+                    expr = self.promote_checked(
+                        Expression::CallExpr {
+                            callee: Box::new(expr),
+                            args,
+                            asm_return_type: None,
+                        },
+                        false,
+                    );
                 }
                 TokenType::PlusPlus => {
+                    name_chain = false;
                     self.advance();
                     if !self.grow(&mut dt, &expr, &[]) { break; }
                     expr = Expression::IncrementExpr {
@@ -2152,6 +2172,7 @@ impl<'a> JavaParser<'a> {
                     };
                 }
                 TokenType::MinusMinus => {
+                    name_chain = false;
                     self.advance();
                     if !self.grow(&mut dt, &expr, &[]) { break; }
                     expr = Expression::DecrementExpr {
@@ -2166,8 +2187,15 @@ impl<'a> JavaParser<'a> {
         // Special-case recognition now that we've built the call expression:
         // promote `<Type>.fromHex("hex")` and `BigInteger.valueOf(<int>)` to
         // literal AST nodes — mirroring the Java reference parser's
-        // `convertCall` helper.
-        expr = self.promote_checked(expr);
+        // `convertCall` helper. A call the loop built already went through
+        // `promote_checked`, which reported any `fromHex` receiver; this pass
+        // must neither report it again nor fold it (F-0363 round 3). A call
+        // the primary built (`this.m(...)`) is checked here, never folded.
+        expr = if built_call {
+            promote_literal_calls(expr, false)
+        } else {
+            self.promote_checked(expr, false)
+        };
         Some(expr)
     }
 
@@ -2227,14 +2255,6 @@ impl<'a> JavaParser<'a> {
                 self.advance();
                 let expr = self.parse_expr()?;
                 self.expect_tok(&TokenType::RParen);
-                // F-0363 (round 2): `(T).fromHex(...)` is not legal Java
-                // (javac: "illegal parenthesized expression"); the
-                // parentheses used to be dropped before the receiver check.
-                if matches!(self.current().typ, TokenType::Dot)
-                    && matches!(&self.peek_at(1).typ, TokenType::Ident(n) if n == "fromHex")
-                {
-                    self.error(JAVA_FROM_HEX_RECEIVER);
-                }
                 Some(expr)
             }
             TokenType::This => {
@@ -2507,7 +2527,7 @@ fn parse_radix_to_bigint(s: &str, radix: u32) -> Option<BigInt> {
 
 ///
 /// This is the Rust analogue of the Java parser's `convertCall` helper.
-fn promote_literal_calls(expr: Expression) -> Expression {
+fn promote_literal_calls(expr: Expression, fold_from_hex: bool) -> Expression {
     if let Expression::CallExpr { callee, args, .. } = &expr {
         // X.fromHex("hex") → ByteStringLiteral(hex)
         if args.len() == 1 {
@@ -2516,7 +2536,7 @@ fn promote_literal_calls(expr: Expression) -> Expression {
                     if let Expression::ByteStringLiteral { value, source_location } = &args[0] {
                         // F-0363: only a byte-string type receiver folds; any
                         // other receiver is reported by `promote_checked`.
-                        if !is_from_hex_callee_with_factory_receiver(callee) {
+                        if !fold_from_hex || !is_from_hex_callee_with_factory_receiver(callee) {
                             return expr;
                         }
                         return Expression::ByteStringLiteral { value: value.clone(), source_location: source_location.clone() };

@@ -1610,10 +1610,16 @@ module RunarCompiler
         if match_tok(TOK_MINUSMINUS)
           return DecrementExpr.new(operand: nested { parse_unary }, prefix: true)
         end
-        parse_postfix(parse_primary)
+        # F-0363 (round 3): whether the primary is a bare identifier, i.e.
+        # the expression starts as a chain of identifiers and dots.
+        name_chain = check(TOK_IDENT)
+        parse_postfix(parse_primary, name_chain)
       end
 
-      def parse_postfix(expr)
+      # F-0363 (round 3): +name_chain+ stays true while the expression is
+      # written with identifiers and dots alone (no parentheses, call or index
+      # anywhere); the +fromHex+ literal fold is decided on it.
+      def parse_postfix(expr, name_chain = false)
         loop do
           if match_tok(TOK_DOT)
             prop_tok = expect(TOK_IDENT, "member name")
@@ -1622,6 +1628,8 @@ module RunarCompiler
               args = parse_call_args
               # Special-case BigInteger.valueOf(<int>) -> BigIntLiteral,
               # and xxx.fromHex("hex") -> ByteStringLiteral.
+              @callee_is_name_chain = name_chain
+              name_chain = false
               lit = try_lower_special_call(expr, prop, args)
               if lit
                 expr = lit
@@ -1659,6 +1667,7 @@ module RunarCompiler
               expr = MemberExpr.new(object: expr, property: prop)
             end
           elsif check(TOK_LPAREN) && callable?(expr)
+            name_chain = false
             args = parse_call_args
             # Static-imported `assertThat(cond)` is a builtin alias for
             # `assert` in the canonical Java BuiltinRegistry. Peer
@@ -1669,12 +1678,15 @@ module RunarCompiler
               expr = CallExpr.new(callee: expr, args: args)
             end
           elsif match_tok(TOK_LBRACKET)
+            name_chain = false
             index = parse_expression
             expect(TOK_RBRACKET, "']'")
             expr = IndexAccessExpr.new(object: expr, index: index)
           elsif match_tok(TOK_PLUSPLUS)
+            name_chain = false
             expr = IncrementExpr.new(operand: expr, prefix: false)
           elsif match_tok(TOK_MINUSMINUS)
+            name_chain = false
             expr = DecrementExpr.new(operand: expr, prefix: false)
           else
             break
@@ -1736,7 +1748,9 @@ module RunarCompiler
           if arg.is_a?(ByteStringLiteral)
             # F-0363: only a Rúnar byte-string type may be the receiver; the
             # fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
-            unless java_bytestring_factory_receiver?(object)
+            # Round 3: the receiver must also be written with identifiers and
+            # dots alone, so a parenthesis anywhere in it is not dropped.
+            unless @callee_is_name_chain && java_bytestring_factory_receiver?(object)
               @errors << Diagnostic.new(message: Frontend::JAVA_FROM_HEX_RECEIVER,
                                         severity: Severity::ERROR, loc: arg.source_location)
               return nil
@@ -1864,13 +1878,6 @@ module RunarCompiler
           advance
           expr = parse_expression
           expect(TOK_RPAREN, "')'")
-          # F-0363 (round 2): `(T).fromHex(...)` is not legal Java (javac:
-          # "illegal parenthesized expression"); the parentheses used to be
-          # dropped before the receiver check.
-          if check(TOK_DOT) && peek_next.kind == TOK_IDENT && peek_next.value == "fromHex"
-            @errors << Diagnostic.new(message: Frontend::JAVA_FROM_HEX_RECEIVER,
-                                      severity: Severity::ERROR, loc: loc)
-          end
           return expr
         end
 

@@ -2166,6 +2166,9 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        // F-0363 (round 3): true while the expression so far is written with
+        // identifiers and dots alone (no parentheses, call or index anywhere).
+        var name_chain = self.current.kind == .ident;
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -2178,6 +2181,8 @@ const Parser = struct {
                 const member = member_tok.text;
 
                 if (self.current.kind == .lparen) {
+                    const callee_is_name_chain = name_chain;
+                    name_chain = false;
                     _ = self.bump();
                     const args = self.parseArgList();
                     const arg_locs = self.last_arg_locs;
@@ -2189,7 +2194,10 @@ const Parser = struct {
                                 // F-0363: only a Rúnar byte-string type may be
                                 // the receiver; the fold used to erase any
                                 // receiver (`pk.fromHex`, `Foo.fromHex`).
-                                if (!isByteStringFactoryReceiver(expr)) {
+                                // Round 3: the receiver must also be written
+                                // with identifiers and dots alone, so a
+                                // parenthesis anywhere in it is not dropped.
+                                if (!callee_is_name_chain or !isByteStringFactoryReceiver(expr)) {
                                     self.addErrorFmtAt(member_tok, "{s}", .{lex_diag.JAVA_FROM_HEX_RECEIVER});
                                 }
                                 expr = .{ .literal_bytes = raw };
@@ -2381,6 +2389,7 @@ const Parser = struct {
                     }
                 }
             } else if (self.current.kind == .lbracket) {
+                name_chain = false;
                 _ = self.bump();
                 const idx = self.parseExpression() orelse return null;
                 _ = self.expect(.rbracket);
@@ -2388,6 +2397,7 @@ const Parser = struct {
                 ia.* = .{ .object = expr, .index = idx };
                 expr = .{ .index_access = ia };
             } else if (self.current.kind == .lparen) {
+                name_chain = false;
                 // Direct call: f(args)
                 switch (expr) {
                     .identifier => |id| {
@@ -2411,11 +2421,13 @@ const Parser = struct {
                     else => break,
                 }
             } else if (self.current.kind == .plus_plus) {
+                name_chain = false;
                 _ = self.bump();
                 const inc = self.allocator.create(IncrementExpr) catch return null;
                 inc.* = .{ .operand = expr, .prefix = false };
                 expr = .{ .increment = inc };
             } else if (self.current.kind == .minus_minus) {
+                name_chain = false;
                 _ = self.bump();
                 const dec = self.allocator.create(DecrementExpr) catch return null;
                 dec.* = .{ .operand = expr, .prefix = false };
@@ -2448,22 +2460,6 @@ const Parser = struct {
                 // refused `(((value)))` and compiled `(a) - b` as `-b`.
                 const inner = self.parseExpression() orelse break :blk null;
                 if (self.expect(.rparen)) |close| self.operand_locs.recordParen(self.allocator, open, inner_first, close);
-                // F-0363 (round 2): `(T).fromHex(...)` is not legal Java
-                // (javac: "illegal parenthesized expression"); the
-                // parentheses used to be dropped before the receiver check.
-                if (self.current.kind == .dot) {
-                    const save_pos = self.tokenizer.pos;
-                    const save_line = self.tokenizer.line;
-                    const save_col = self.tokenizer.col;
-                    const save_current = self.current;
-                    _ = self.bump();
-                    const is_from_hex = self.current.kind == .ident and std.mem.eql(u8, self.current.text, "fromHex");
-                    self.tokenizer.pos = save_pos;
-                    self.tokenizer.line = save_line;
-                    self.tokenizer.col = save_col;
-                    self.current = save_current;
-                    if (is_from_hex) self.addErrorFmt("{s}", .{lex_diag.JAVA_FROM_HEX_RECEIVER});
-                }
                 break :blk inner;
             },
             .ident => blk: {

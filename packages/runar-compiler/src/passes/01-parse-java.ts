@@ -395,6 +395,13 @@ class JavaParser {
   private pendingTypeArgClosers = 0;
 
   /**
+   * F-0363 (round 3): whether the callee of the call `buildCallExpr` is
+   * building was written with identifiers and dots alone. Set by
+   * `parsePostfix` immediately before each call it builds.
+   */
+  private calleeIsNameChain = false;
+
+  /**
    * F-0360 (round 2): one header type, `Name(.Name)*` with an optional
    * type-argument list and, inside type arguments, `[]` suffixes. Returns
    * false after reporting when the type is malformed.
@@ -1289,6 +1296,10 @@ class JavaParser {
   }
 
   private parsePostfix(): Expression {
+    // F-0363 (round 3): true while the expression so far is written with
+    // identifiers and dots alone (no parentheses, call or index anywhere).
+    // The `fromHex` literal fold is decided on this, with the parsed receiver.
+    let nameChain = this.current().type === 'ident';
     let expr = this.parsePrimary();
     while (true) {
       const t = this.current().type;
@@ -1302,6 +1313,8 @@ class JavaParser {
           else break;
         }
         this.expect(')');
+        this.calleeIsNameChain = nameChain;
+        nameChain = false;
         expr = this.buildCallExpr(expr, args);
       } else if (t === '.') {
         this.advance();
@@ -1325,14 +1338,17 @@ class JavaParser {
           expr = { kind: 'member_expr', object: expr, property: propName };
         }
       } else if (t === '[') {
+        nameChain = false;
         this.advance();
         const index = this.parseExpression();
         this.expect(']');
         expr = { kind: 'index_access', object: expr, index };
       } else if (t === '++') {
+        nameChain = false;
         this.advance();
         expr = { kind: 'increment_expr', operand: expr, prefix: false };
       } else if (t === '--') {
+        nameChain = false;
         this.advance();
         expr = { kind: 'decrement_expr', operand: expr, prefix: false };
       } else {
@@ -1363,8 +1379,11 @@ class JavaParser {
         && args.length === 1
         && args[0]!.kind === 'bytestring_literal') {
       // F-0363: only a Rúnar byte-string type may be the receiver; the fold
-      // used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
-      if (!isByteStringFactoryReceiver(callee.object)) {
+      // used to erase any receiver (`pk.fromHex`, `Foo.fromHex`). Round 3: the
+      // receiver must also be written with identifiers and dots alone, so a
+      // parenthesis anywhere in it (`(runar.lang.types).ByteString`) is not
+      // dropped.
+      if (!this.calleeIsNameChain || !isByteStringFactoryReceiver(callee.object)) {
         this.errors.push(makeDiagnostic(JAVA_FROM_HEX_RECEIVER, 'error', args[0]!.sourceLocation));
         return { kind: 'call_expr', callee, args };
       }
@@ -1493,13 +1512,6 @@ class JavaParser {
         this.advance();
         const expr = this.parseExpression();
         this.expect(')');
-        // F-0363 (round 2): `(T).fromHex(...)` is not legal Java (javac:
-        // "illegal parenthesized expression"); the parentheses used to be
-        // dropped before the receiver check.
-        if (this.current().type === '.' && this.lookahead(1).type === 'ident'
-            && this.lookahead(1).value === 'fromHex') {
-          this.errorAt(this.current(), JAVA_FROM_HEX_RECEIVER);
-        }
         return expr;
       }
       case 'new':

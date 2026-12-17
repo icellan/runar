@@ -518,6 +518,10 @@ type javaParser struct {
 	// pendingTypeArgClosers is F-0360 round 2: `>` tokens still owed by a
 	// `>>` that closed two header type-argument lists.
 	pendingTypeArgClosers int
+	// calleeIsNameChain is F-0363 round 3: whether the callee of the call
+	// recogniseLiteralCall is folding was written with identifiers and dots
+	// alone. Set by parsePostfix immediately before each call.
+	calleeIsNameChain bool
 	fileName string
 	errors   []Diagnostic
 
@@ -2046,6 +2050,10 @@ func (p *javaParser) parseUnary() Expression {
 }
 
 func (p *javaParser) parsePostfix() Expression {
+	// F-0363 (round 3): true while the expression so far is written with
+	// identifiers and dots alone (no parentheses, call or index anywhere).
+	// The `fromHex` literal fold is decided on this, with the parsed receiver.
+	nameChain := p.current().kind == javaTokIdent
 	expr := p.parsePrimary()
 	for {
 		switch p.current().kind {
@@ -2075,19 +2083,24 @@ func (p *javaParser) parsePostfix() Expression {
 				}
 			}
 			p.expect(javaTokRParen)
+			p.calleeIsNameChain = nameChain
+			nameChain = false
 			expr = p.recogniseLiteralCall(expr, args)
 
 		case javaTokLBracket:
+			nameChain = false
 			p.advance()
 			idx := p.parseExpression()
 			p.expect(javaTokRBracket)
 			expr = IndexAccessExpr{Object: expr, Index: idx}
 
 		case javaTokPlusPlus:
+			nameChain = false
 			p.advance()
 			expr = IncrementExpr{Operand: expr, Prefix: false}
 
 		case javaTokMinusMinus:
+			nameChain = false
 			p.advance()
 			expr = DecrementExpr{Operand: expr, Prefix: false}
 
@@ -2115,7 +2128,10 @@ func (p *javaParser) recogniseLiteralCall(callee Expression, args []Expression) 
 		if bs, ok := args[0].(ByteStringLiteral); ok {
 			// F-0363: only a Rúnar byte-string type may be the receiver;
 			// the fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
-			if !isJavaByteStringFactoryReceiver(me.Object) {
+			// Round 3: the receiver must also be written with identifiers
+			// and dots alone, so a parenthesis anywhere in it
+			// (`(runar.lang.types).ByteString`) is not dropped.
+			if !p.calleeIsNameChain || !isJavaByteStringFactoryReceiver(me.Object) {
 				p.addError(JavaFromHexReceiverMsg)
 				return CallExpr{Callee: callee, Args: args}
 			}
@@ -2386,12 +2402,6 @@ func (p *javaParser) parsePrimary() Expression {
 		// expression.
 		expr := p.parseExpression()
 		p.expect(javaTokRParen)
-		// F-0363 (round 2): `(T).fromHex(...)` is not legal Java (javac:
-		// "illegal parenthesized expression"); the parentheses used to be
-		// dropped before the receiver check.
-		if p.current().kind == javaTokDot && p.peekAt(1).kind == javaTokIdent && p.peekAt(1).value == "fromHex" {
-			p.addError(JavaFromHexReceiverMsg)
-		}
 		return expr
 
 	case javaTokNew:

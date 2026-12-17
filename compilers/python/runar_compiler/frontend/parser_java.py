@@ -1614,6 +1614,9 @@ class _JavaParser:
         return self._parse_postfix()
 
     def _parse_postfix(self) -> Expression:
+        # F-0363 (round 3): True while the expression so far is written with
+        # identifiers and dots alone (no parentheses, call or index anywhere).
+        name_chain = self.check(TOK_IDENT)
         expr = self._parse_primary()
         while True:
             if self.check(TOK_DOT):
@@ -1625,23 +1628,27 @@ class _JavaParser:
                 else:
                     expr = MemberExpr(object=expr, property=name_tok.value)
             elif self.check(TOK_LPAREN):
-                expr = self._parse_call(expr)
+                expr = self._parse_call(expr, name_chain)
+                name_chain = False
             elif self.check(TOK_LBRACKET):
+                name_chain = False
                 self.advance()
                 index = self._parse_expression()
                 self.expect(TOK_RBRACKET, "']'")
                 expr = IndexAccessExpr(object=expr, index=index)
             elif self.check(TOK_PLUSPLUS):
+                name_chain = False
                 self.advance()
                 expr = IncrementExpr(operand=expr, prefix=False)
             elif self.check(TOK_MINUSMINUS):
+                name_chain = False
                 self.advance()
                 expr = DecrementExpr(operand=expr, prefix=False)
             else:
                 break
         return expr
 
-    def _parse_call(self, callee: Expression) -> Expression:
+    def _parse_call(self, callee: Expression, name_chain: bool = False) -> Expression:
         # Special-case `<expr>.fromHex("...")` — the string literal is only
         # legal in this position, so we intercept it before the generic
         # expression parser rejects bare strings.
@@ -1655,7 +1662,9 @@ class _JavaParser:
             lit = ByteStringLiteral(value=hex_tok.value, source_location=SourceLocation(file=self.file_name, line=hex_tok.line, column=hex_tok.col))
             # F-0363: only a Rúnar byte-string type may be the receiver; the
             # fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
-            if not _is_bytestring_factory_receiver(callee.object):
+            # Round 3: the receiver must also be written with identifiers and
+            # dots alone, so a parenthesis anywhere in it is not dropped.
+            if not name_chain or not _is_bytestring_factory_receiver(callee.object):
                 self.errors.append(Diagnostic(
                     message=JAVA_FROM_HEX_RECEIVER, severity=Severity.ERROR,
                     loc=lit.source_location))
@@ -1793,14 +1802,6 @@ class _JavaParser:
             # Cast expressions (T)x are not supported — but `(expr)` is fine.
             inner = self._parse_expression()
             self.expect(TOK_RPAREN, "')'")
-            # F-0363 (round 2): `(T).fromHex(...)` is not legal Java (javac:
-            # "illegal parenthesized expression"); the parentheses used to be
-            # dropped before the receiver check.
-            if self.check(TOK_DOT) and self.peek(1).kind == TOK_IDENT and self.peek(1).value == "fromHex":
-                dot = self.peek()
-                self.errors.append(Diagnostic(
-                    message=JAVA_FROM_HEX_RECEIVER, severity=Severity.ERROR,
-                    loc=SourceLocation(file=self.file_name, line=dot.line, column=dot.col)))
             return inner
 
         if tok.kind == TOK_NEW:

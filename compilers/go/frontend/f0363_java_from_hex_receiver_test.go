@@ -82,3 +82,50 @@ func TestF0363_ParenthesisedFromHexReceiverRefused(t *testing.T) {
 		t.Errorf("parenthesised whole call refused: %v", res.Errors)
 	}
 }
+
+// F-0363 round 3: the fold is decided on the parsed receiver, not on the
+// token before `.fromHex`. A parenthesis anywhere in the receiver blocks the
+// fold (round 2 only caught one directly before `.fromHex`), and a `fromHex`
+// call whose argument is not a string literal is left to the normal call
+// path, so a private helper named `fromHex` works through `(this)` (round 2
+// refused it).
+func TestF0363_ReceiverParenthesisAnywhereAndHelperNamedFromHex(t *testing.T) {
+	for _, call := range []string{
+		`(runar.lang.types).ByteString.fromHex("02aa")`,
+		`(runar.lang).types.ByteString.fromHex("02aa")`,
+		`(runar).lang.types.ByteString.fromHex("02aa")`,
+	} {
+		res := ParseSource([]byte(f0363Src(call)), "Probe.runar.java")
+		found := false
+		for _, e := range res.Errors {
+			if strings.Contains(e.Message, JavaFromHexReceiverMsg) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: want %q, got %v", call, JavaFromHexReceiverMsg, res.Errors)
+		}
+	}
+	helper := `import runar.lang.SmartContract;
+import runar.lang.annotations.Public;
+import java.math.BigInteger;
+import static runar.lang.Builtins.assertThat;
+
+class Probe extends SmartContract {
+    @Public
+    void unlock(BigInteger a) {
+        assertThat(CALL > 0);
+    }
+
+    private BigInteger fromHex(BigInteger x) {
+        return x + 1;
+    }
+}
+`
+	for _, call := range []string{"this.fromHex(a)", "(this).fromHex(a)", "((this)).fromHex(a)"} {
+		res := ParseSource([]byte(strings.Replace(helper, "CALL", call, 1)), "Probe.runar.java")
+		if len(res.Errors) != 0 {
+			t.Errorf("%s: helper call refused: %v", call, res.Errors)
+		}
+	}
+}

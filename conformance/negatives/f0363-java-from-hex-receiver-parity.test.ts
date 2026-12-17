@@ -26,6 +26,15 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // refused with that sentence, and the controls (`ByteString`, `PubKey`,
 // `Sha256`, `runar.lang.types.ByteString`) still fold to the same hex in all
 // seven tiers.
+// Round 3 (review): the decision is made on the parsed receiver, not on the
+// token before `.fromHex`: the literal fold applies only when the receiver is
+// `T` or `runar.lang.types.T` written with identifiers and dots alone
+// (unparenthesised anywhere). A `fromHex` call with a string-literal argument
+// whose receiver fails that test is refused with the F-0363 sentence (only
+// the byte-string factories take a string); any other `fromHex` call is left
+// to the normal method-call path, so a user helper named `fromHex` works,
+// `(this).fromHex(a)` included.
+//
 // Round 2: a parenthesised receiver (`(ByteString).fromHex("..")`) is refused
 // with the same sentence in every tier (javac: "illegal parenthesized
 // expression").
@@ -92,6 +101,14 @@ const BAD = [
   '(ByteString).fromHex("02aa")',
   '(runar.lang.types.ByteString).fromHex("02aa")',
   '((ByteString)).fromHex("02aa")',
+  // Round 3 (review): parentheses further left in the receiver. Round 2's
+  // `) . fromHex` lookahead missed these (A A A A A R).
+  '(runar.lang.types).ByteString.fromHex("02aa")',
+  '(runar.lang).types.ByteString.fromHex("02aa")',
+  '(runar).lang.types.ByteString.fromHex("02aa")',
+  '(PubKey).fromHex("02aa")',
+  '(pk).fromHex("02aa")',
+  '(this.pk).fromHex("02aa")',
 ];
 const CONTROLS = [
   'ByteString.fromHex("02aa")',
@@ -100,7 +117,51 @@ const CONTROLS = [
   'runar.lang.types.ByteString.fromHex("02aa")',
 ];
 
+/**
+ * Round 3 (review): a contract with a private helper named `fromHex`. Valid
+ * Java; round 2's `) . fromHex` lookahead refused `(this).fromHex(a)` in the
+ * five hand-written tiers (R R R R R A) while `(this).helper(a)` compiled.
+ */
+const withHelper = (call: string) => `import runar.lang.SmartContract;
+import runar.lang.annotations.Public;
+import java.math.BigInteger;
+import static runar.lang.Builtins.assertThat;
+
+class Probe extends SmartContract {
+    @Public
+    void unlock(BigInteger a) {
+        assertThat(${call} > 0);
+    }
+
+    private BigInteger fromHex(BigInteger x) {
+        return x + 1;
+    }
+
+    private BigInteger helper(BigInteger x) {
+        return x + 1;
+    }
+}
+`;
+
 describe('F-0363: fromHex on a non-byte-string receiver is refused by every tier', () => {
+  for (const call of ['this.fromHex(a)', '(this).fromHex(a)', '((this)).fromHex(a)', '(this).helper(a)']) {
+    it(`round 3 control: a private helper call compiles to one hex in all seven tiers: ${call}`, () => {
+      const path = write(withHelper(call));
+      for (const off of [false, true]) {
+        const got: Record<string, string> = {};
+        let want = '';
+        for (const tier of TIERS) {
+          const t = off ? foldOff(tier) : tier;
+          const hex = compileHex(t, path);
+          if (want === '') want = hex;
+          got[tier.id] = hex === want ? 'same' : `differs: ${hex}`;
+        }
+        expect(want.length, `fold ${off ? 'off' : 'on'}`).toBeGreaterThan(0);
+        expect(got, `fold ${off ? 'off' : 'on'}`).toEqual(Object.fromEntries(TIERS.map((t) => [t.id, 'same'])));
+      }
+    }, 900_000);
+  }
+
   it('has all seven tiers', () => {
     expect(TIERS.filter((t) => t.cmd === null).map((t) => t.id)).toEqual([]);
   });
