@@ -292,6 +292,80 @@ end
 	if len(result.Contract.Methods[0].Body) < 2 {
 		t.Fatal("expected at least 2 statements in method body (variable decl + for loop)")
 	}
+	// F-0368: pin the lowering. `0...n` is EXCLUSIVE, so the loop condition is
+	// `i < n` (a `<=` would run one extra iteration), and the parse is clean.
+	if len(result.Errors) != 0 {
+		t.Fatalf("expected no parse errors, got %v", result.Errors)
+	}
+	f, ok := result.Contract.Methods[0].Body[1].(ForStmt)
+	if !ok {
+		t.Fatalf("Body[1] is %T, want ForStmt", result.Contract.Methods[0].Body[1])
+	}
+	assertRubyForBound(t, f, "i", "<", "n")
+}
+
+// F-0368: `for j in 0..3` is INCLUSIVE, so the condition is `j <= 3`, one more
+// iteration than `0...3`. The two spellings must not be confused.
+func TestParseRuby_ForLoop_InclusiveRange(t *testing.T) {
+	source := []byte(`require 'runar'
+
+class LoopTest < Runar::SmartContract
+  prop :value, Bigint
+
+  runar_public n: Bigint
+  def compute(n)
+    total = 0
+    for j in 0..3 do
+      total += j
+    end
+    assert total == @value
+  end
+end
+`)
+	result := ParseSource(source, "LoopTest.runar.rb")
+	if result.Contract == nil {
+		t.Fatalf("expected contract, got nil (errors: %v)", result.Errors)
+	}
+	if len(result.Errors) != 0 {
+		t.Fatalf("expected no parse errors, got %v", result.Errors)
+	}
+	f, ok := result.Contract.Methods[0].Body[1].(ForStmt)
+	if !ok {
+		t.Fatalf("Body[1] is %T, want ForStmt", result.Contract.Methods[0].Body[1])
+	}
+	assertRubyForBound(t, f, "j", "<=", "3")
+}
+
+// assertRubyForBound checks `for <v> ...` lowered to a counting loop from the
+// declared start, with condition `<v> <op> <bound>` where bound is either an
+// identifier name or an integer literal.
+func assertRubyForBound(t *testing.T, f ForStmt, v, op, bound string) {
+	t.Helper()
+	if f.Init.Name != v {
+		t.Errorf("loop variable = %q, want %q", f.Init.Name, v)
+	}
+	cond, ok := f.Condition.(BinaryExpr)
+	if !ok {
+		t.Fatalf("loop condition is %T, want BinaryExpr", f.Condition)
+	}
+	if cond.Op != op {
+		t.Errorf("loop condition operator = %q, want %q", cond.Op, op)
+	}
+	if left, ok := cond.Left.(Identifier); !ok || left.Name != v {
+		t.Errorf("loop condition left = %#v, want identifier %q", cond.Left, v)
+	}
+	switch r := cond.Right.(type) {
+	case Identifier:
+		if r.Name != bound {
+			t.Errorf("loop bound = %q, want %q", r.Name, bound)
+		}
+	case BigIntLiteral:
+		if r.Value.String() != bound {
+			t.Errorf("loop bound = %s, want %s", r.Value, bound)
+		}
+	default:
+		t.Errorf("loop bound is %T, want identifier or integer literal", cond.Right)
+	}
 }
 
 func TestParseRuby_ReadonlyProp(t *testing.T) {
@@ -418,6 +492,29 @@ end
 	}
 	if len(result.Contract.Methods[0].Body) == 0 {
 		t.Error("expected non-empty method body for unless statement")
+	}
+	// F-0368: `unless c` is `if !c`. Dropping the negation would run the body
+	// exactly when it must not, and a non-empty body cannot tell.
+	if len(result.Errors) != 0 {
+		t.Fatalf("expected no parse errors, got %v", result.Errors)
+	}
+	ifs, ok := result.Contract.Methods[0].Body[0].(IfStmt)
+	if !ok {
+		t.Fatalf("Body[0] is %T, want IfStmt", result.Contract.Methods[0].Body[0])
+	}
+	neg, ok := ifs.Condition.(UnaryExpr)
+	if !ok || neg.Op != "!" {
+		t.Fatalf("unless condition = %#v, want UnaryExpr{Op: \"!\"}", ifs.Condition)
+	}
+	cmp, ok := neg.Operand.(BinaryExpr)
+	if !ok || cmp.Op != "===" {
+		t.Fatalf("negated operand = %#v, want BinaryExpr{Op: \"===\"}", neg.Operand)
+	}
+	if len(ifs.Then) != 1 {
+		t.Errorf("unless body has %d statements, want 1", len(ifs.Then))
+	}
+	if len(ifs.Else) != 0 {
+		t.Errorf("unless has %d else statements, want none", len(ifs.Else))
 	}
 }
 
