@@ -585,6 +585,14 @@ module Runar
           end
 
         when 'call'
+          # X-0044: verifyRabinSig reads each operand's STACK BYTES (the
+          # script appends 0x00 and applies OP_BIN2NUM, F-144), so it takes
+          # the threaded bytes and skips the minimal-operand gate below:
+          # OP_CAT does not require a minimal encoding.
+          if value['func'] == 'verifyRabinSig'
+            return verify_rabin_sig(Array(value['args']), env, Thread.current[:runar_script_bytes] || {})
+          end
+
           # The single funnel every numeric builtin (+abs+, +min+, +max+,
           # +within+, +safediv+, +clamp+, +sign+, +bool+, ...) reads its
           # operands through. Only a NUMERIC byte-op result ever carries
@@ -1875,6 +1883,40 @@ module Runar
         raise "#{opcode}: non-minimally encoded script number " \
               "(operand bytes #{hexify_scriptnum_bytes(raw)} decode to #{decoded}, " \
               "minimal encoding is #{hexify_scriptnum_bytes(minimal)})"
+      end
+
+      # X-0044: the exact stack bytes of a verifyRabinSig operand, as hex. A
+      # numeric value is its threaded byte-op bytes when it has them, else its
+      # minimal Script-number encoding; a ByteString is its raw bytes (a
+      # digit-only hex padding such as "10" is bytes, never decimal).
+      #
+      # @param ref    [String] binding name of the operand
+      # @param env    [Hash] binding environment
+      # @param sbytes [Hash{String=>Array<Integer>}] raw-stack-byte side-map
+      # @return [String] hex
+      def rabin_operand_hex(ref, env, sbytes)
+        return hexify_scriptnum_bytes(sbytes[ref]) if sbytes[ref]
+        raise "verifyRabinSig: operand '#{ref}' is not bound" unless env.key?(ref) && !env[ref].nil?
+
+        v = env[ref]
+        if v.is_a?(String) && !v.match?(/\A-?\d+n\z/)
+          raise "verifyRabinSig: operand #{v.inspect} is not hex-encoded bytes" unless v.match?(/\A(?:[0-9a-fA-F]{2})*\z/)
+
+          return v
+        end
+        hexify_scriptnum_bytes(encode_scriptnum_bytes(to_int(v)))
+      end
+
+      # X-0044: verifyRabinSig as the compiled script computes it:
+      # (sig^2 + padding) mod n == SHA256(msg) mod n, with sig, padding and n
+      # read as unsigned little-endian integers of their stack bytes (F-144).
+      # Where the script aborts (padding >= 65536, sig >= n, n = 0) this
+      # answers false, as the TS reference interpreter does.
+      def verify_rabin_sig(refs, env, sbytes)
+        raise "verifyRabinSig: expected 4 operands, got #{refs.length}" unless refs.length == 4
+
+        msg, sig, padding, n = refs.map { |r| rabin_operand_hex(r, env, sbytes) }
+        Runar::RabinSig.rabin_verify(msg, sig, padding, n)
       end
 
       # Render raw stack bytes as a hex string for abort messages.

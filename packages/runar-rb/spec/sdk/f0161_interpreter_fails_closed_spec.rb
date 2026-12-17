@@ -56,7 +56,7 @@ RSpec.describe 'F-0161: the SDK ANF interpreter refuses what it does not model' 
     expect { run(body) }.to raise_error(/does not model the builtin 'ecAdd'/)
   end
 
-  %w[verifyRabinSig verifyWOTS blake3Hash blake3Compress verifySLHDSA_SHA2_128s
+  %w[verifyWOTS blake3Hash blake3Compress verifySLHDSA_SHA2_128s
      p256Add p384Mul verifyECDSA_P256 merkleRootHash256 ecMulGen].each do |func|
     it "refuses the unmodelled builtin #{func}" do
       body = [const('a', '01'), b('r', { 'kind' => 'call', 'func' => func, 'args' => %w[a] }), update('r')]
