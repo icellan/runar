@@ -394,6 +394,24 @@ func (ctx *expandContext) expandArrayMeta(
 			// `FixedArray<bigint, 2> = [1n, true]` and emitted a DIFFERENT
 			// program (the boolean became the number 1, a hex literal became a
 			// byte string under OP_ADD).
+			// F-0406: an array literal has no literal family, so the check
+			// below never judged one in a scalar slot; the slot kept it as an
+			// initializer ANF lowering cannot read, and silently became a
+			// constructor parameter.
+			if _, ok := slotInit.(ArrayLiteralExpr); ok {
+				declared := "FixedArray"
+				if prim, ok := meta.elementType.(PrimitiveType); ok {
+					declared = prim.Name
+				}
+				ctx.pushError(
+					fmt.Sprintf(
+						"Property '%s' initializer element %d is an array literal, but the FixedArray element type is '%s'",
+						meta.rootName, i, declared,
+					),
+					loc,
+				)
+				continue
+			}
 			if slotInit != nil {
 				want := familyOfElementType(meta.elementType)
 				got := familyOfLiteral(slotInit)

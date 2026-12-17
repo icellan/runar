@@ -460,6 +460,24 @@ impl<'a> ExpandContext<'a> {
                 // `FixedArray<bigint, 2> = [1n, true]` and emitted a DIFFERENT
                 // program (the boolean became the number 1, a hex literal
                 // became a byte string under OP_ADD).
+                // F-0406: an array literal has no literal family, so the check
+                // below never judged one in a scalar slot; the slot kept it as
+                // an initializer ANF lowering cannot read, and silently became
+                // a constructor parameter.
+                if let Some(Expression::ArrayLiteral { .. }) = slot_init.as_ref() {
+                    let declared = match &meta.element_type {
+                        TypeNode::Primitive(p) => p.as_str(),
+                        _ => "FixedArray",
+                    };
+                    self.errors.push(Diagnostic::error(
+                        format!(
+                            "Property '{}' initializer element {} is an array literal, but the FixedArray element type is '{}'",
+                            meta.root_name, i, declared
+                        ),
+                        Some(loc.clone()),
+                    ));
+                    continue;
+                }
                 if let Some(init) = slot_init.as_ref() {
                     if let (Some(want), Some(got)) =
                         (family_of_element_type(&meta.element_type), family_of_literal(init))

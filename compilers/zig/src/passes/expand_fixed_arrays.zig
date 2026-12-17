@@ -403,6 +403,18 @@ const Ctx = struct {
                 // `FixedArray<bigint, 2> = [1n, true]` and emitted a DIFFERENT
                 // program (the boolean became the number 1, a hex literal
                 // became a byte string under OP_ADD).
+                // F-0406: an array literal has no literal family, so the check
+                // below never judged one in a scalar slot; the slot kept it as
+                // an initializer ANF lowering cannot read, and silently became
+                // a constructor parameter. (No `continue`: `chain` above is
+                // owned by the property appended below, as on the nested
+                // error path.)
+                if (slot_init) |si| if (si == .array_literal) {
+                    try self.pushErrorFmt(
+                        "Property '{s}' initializer element {d} is an array literal, but the FixedArray element type is '{s}'",
+                        .{ meta.root_name, i, typeDisplayName(meta.element) },
+                    );
+                };
                 if (slot_init) |si| {
                     const want = familyOfElementType(meta.element);
                     const got = familyOfLiteral(si);

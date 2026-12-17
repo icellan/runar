@@ -494,6 +494,20 @@ class ExpandContext {
         // this every tier accepted `FixedArray<bigint, 2> = [1n, true]` and
         // emitted a DIFFERENT program (the boolean became the number 1, a hex
         // literal became a byte string under OP_ADD).
+        // F-0406: an array literal has no literal family, so the check below
+        // never judged one in a scalar slot; the slot kept it as an
+        // initializer ANF lowering cannot read, and silently became a
+        // constructor parameter.
+        if (slotInit !== undefined && slotInit.kind === 'array_literal') {
+          const declared = meta.elementType.kind === 'primitive_type' ? meta.elementType.name : 'FixedArray';
+          this.errors.push(makeDiagnostic(
+            `Property '${meta.rootName}' initializer element ${i} is an array literal, ` +
+            `but the FixedArray element type is '${declared}'`,
+            'error',
+            loc,
+          ));
+          continue;
+        }
         if (slotInit !== undefined) {
           const want = familyOfElementType(meta.elementType);
           const got = familyOfLiteral(slotInit);

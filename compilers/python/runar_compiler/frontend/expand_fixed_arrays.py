@@ -421,6 +421,22 @@ class _ExpandContext:
                 # `FixedArray<bigint, 2> = [1n, true]` and emitted a DIFFERENT
                 # program (the boolean became the number 1, a hex literal
                 # became a byte string under OP_ADD).
+                # F-0406: an array literal has no literal family, so the check
+                # below never judged one in a scalar slot; the slot kept it as
+                # an initializer ANF lowering cannot read, and silently became
+                # a constructor parameter.
+                if isinstance(slot_init, ArrayLiteralExpr):
+                    declared = (
+                        meta.element_type.name
+                        if isinstance(meta.element_type, PrimitiveType)
+                        else "FixedArray"
+                    )
+                    self._add_error(
+                        f"Property '{meta.root_name}' initializer element {i} is an "
+                        f"array literal, but the FixedArray element type is '{declared}'",
+                        loc,
+                    )
+                    continue
                 if slot_init is not None:
                     want = _family_of_element_type(meta.element_type)
                     got = _family_of_literal(slot_init)
