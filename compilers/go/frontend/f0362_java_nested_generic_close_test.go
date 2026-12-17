@@ -82,3 +82,38 @@ func TestF0362_WellFormedNestedFixedArrayAndShiftStillParse(t *testing.T) {
 		t.Fatalf("well-formed nested FixedArray refused: %q", msgs)
 	}
 }
+
+// F-0362 round 2: generic array creation (`new T<...>[]{...}`) is not legal
+// Java; every tier now refuses it in both spellings of a nested closer. In Go
+// the adjacent spelling used to compile after round 1 (the spaced one already
+// did at the parent), with the type arguments ignored.
+func TestF0362_GenericArrayCreationRefusedInBothSpellings(t *testing.T) {
+	for _, newSig := range []string{
+		"new Sig<Foo<Bar>>[]", "new Sig<Foo<Bar> >[]", "new Sig<Bar>[]",
+		"new FixedArray<FixedArray<Sig,2>>[]", "new FixedArray<FixedArray<Sig,2> >[]",
+	} {
+		src := `import runar.lang.SmartContract;
+import runar.lang.annotations.Public;
+import runar.lang.types.Sig;
+import static runar.lang.Builtins.assertThat;
+import static runar.lang.Builtins.checkMultiSig;
+
+class Gen extends SmartContract {
+    @Public
+    void unlock(Sig sig1, Sig sig2) {
+        assertThat(checkMultiSig(` + newSig + `{sig1, sig2}, new Sig[]{sig1}));
+    }
+}
+`
+		res := ParseSource([]byte(src), "Gen.runar.java")
+		found := false
+		for _, e := range res.Errors {
+			if strings.Contains(e.Message, JavaGenericNewMsg) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: want %q, got %v", newSig, JavaGenericNewMsg, res.Errors)
+		}
+	}
+}

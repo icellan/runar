@@ -49,7 +49,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_FROM_HEX_RECEIVER, static_method_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
 
@@ -1835,7 +1835,12 @@ class _JavaParser:
                 self.advance()
                 seg = self.expect(TOK_IDENT, "qualified type segment")
                 final_name = seg.value
-            # generic parameters
+            # F-0362 (round 2): `new T<...>` is generic array creation, which
+            # javac refuses; the arguments used to be skipped, so the verdict
+            # depended on the spelling of a nested `>>` closer.
+            if self.check(TOK_LT):
+                lt = self.peek()
+                raise _JavaParseError(f"line {lt.line}:{lt.col}: {JAVA_GENERIC_NEW}")
             if self.check(TOK_LT):
                 self.advance()
                 depth = 1

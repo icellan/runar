@@ -1930,7 +1930,10 @@ module RunarCompiler
             advance # ident
             final_name = seg.value
           end
-          # Optional generic <...>
+          # F-0362 (round 2): `new T<...>` is generic array creation, which
+          # javac refuses; the arguments used to be skipped, so the verdict
+          # depended on the spelling of a nested `>>` closer.
+          fatal("#{Frontend::JAVA_GENERIC_NEW} in #{@file_name}") if check(TOK_LT)
           if match_tok(TOK_LT)
             depth = 1
             while depth > 0 && !check(TOK_EOF)

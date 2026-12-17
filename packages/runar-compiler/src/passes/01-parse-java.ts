@@ -50,6 +50,7 @@ import {
   staticFieldMessage,
   JAVA_METHOD_NAMED_CONSTRUCTOR,
   JAVA_FROM_HEX_RECEIVER,
+  JAVA_GENERIC_NEW,
   staticMethodMessage,
   UNTERMINATED_BLOCK_COMMENT,
   UNTERMINATED_STRING_LITERAL,
@@ -1522,7 +1523,13 @@ class JavaParser {
       this.advance();
       finalType = this.advance().value;
     }
-    if (this.current().type === '<') this.skipBalanced('<', '>');
+    if (this.current().type === '<') {
+      // F-0362 (round 2): `new T<...>` is generic array creation (javac
+      // refuses it); the arguments used to be skipped, so the verdict
+      // depended on whether `>>` was spelled adjacent or spaced.
+      this.errorAt(this.current(), JAVA_GENERIC_NEW);
+      this.skipBalanced('<', '>');
+    }
 
     if (this.current().type === '[' && this.lookahead(1).type === ']') {
       this.advance(); this.advance();

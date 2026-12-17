@@ -63,6 +63,11 @@ pub const JAVA_CHAR_LITERAL = "char literals are unsupported in Rúnar Java cont
 /// method name as written in the source.
 pub const STATIC_METHOD_FMT = "static methods are not allowed in Rúnar contracts; method '{s}' is declared static";
 
+/// F-0362 (round 2): type arguments after `new` in .runar.java. Generic array
+/// creation is not legal Java (javac: "generic array creation"), and the
+/// arguments used to be skipped.
+pub const JAVA_GENERIC_NEW = "type arguments are not supported after 'new' (generic array creation is not legal Java)";
+
 /// F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
 /// byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
 /// erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")` compiled

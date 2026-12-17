@@ -176,6 +176,12 @@ module RunarCompiler
     # was installed as the constructor (Go, Python) or dropped from the method
     # list (TS, Rust, Ruby, Java) while Zig kept it. The constructor is
     # declared with the class name.
+    # F-0362 (round 2): type arguments after `new` in .runar.java. Generic
+    # array creation is not legal Java (javac: "generic array creation"), and
+    # the arguments used to be skipped.
+    JAVA_GENERIC_NEW =
+      "type arguments are not supported after 'new' (generic array creation is not legal Java)"
+
     # F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
     # byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
     # erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")`

@@ -157,6 +157,14 @@ final class LexDiag {
      * Rúnar byte-string type ({@code T} or {@code runar.lang.types.T}). The
      * literal fold used to erase any receiver.
      */
+    /**
+     * F-0362 (round 2): type arguments after {@code new} in .runar.java.
+     * Generic array creation is not legal Java (javac: "generic array
+     * creation"), and the arguments used to be skipped.
+     */
+    static final String JAVA_GENERIC_NEW =
+        "type arguments are not supported after 'new' (generic array creation is not legal Java)";
+
     static final String JAVA_FROM_HEX_RECEIVER =
         "fromHex(\"...\") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex(\"...\")";
 

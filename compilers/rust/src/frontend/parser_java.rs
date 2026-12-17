@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_FROM_HEX_RECEIVER, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -2279,6 +2279,22 @@ impl<'a> JavaParser<'a> {
                 // Support `new T[]{...}` / `new T[N]{...}` array literals AND
                 // `new BigInteger("decimal" [, radix])` (oversize-bigint
                 // escape hatch — see parser_java.go for the rationale).
+                // F-0362 (round 2): `new T<...>` is generic array creation,
+                // which javac refuses; parse_type used to accept the
+                // arguments, so the verdict depended on the `>>` spelling.
+                {
+                    let mut k = 1;
+                    while matches!(self.peek_at(k).typ, TokenType::Dot)
+                        && matches!(self.peek_at(k + 1).typ, TokenType::Ident(_))
+                    {
+                        k += 2;
+                    }
+                    if matches!(self.current().typ, TokenType::Ident(_))
+                        && matches!(self.peek_at(k).typ, TokenType::Lt)
+                    {
+                        self.error(JAVA_GENERIC_NEW);
+                    }
+                }
                 let elem_type = self.parse_type();
                 // Detect `new BigInteger("...")`.
                 if matches!(elem_type, TypeNode::Primitive(PrimitiveTypeName::Bigint))

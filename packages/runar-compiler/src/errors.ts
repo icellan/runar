@@ -169,6 +169,15 @@ export function staticMethodMessage(name: string): string {
  * erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")` compiled as
  * the bare literal.
  */
+/**
+ * F-0362 (round 2): type arguments after `new` in .runar.java. Generic array
+ * creation is not legal Java (javac: "generic array creation"), and the
+ * arguments used to be skipped, so the verdict depended on whether a nested
+ * `>>` closer was spelled adjacent or spaced.
+ */
+export const JAVA_GENERIC_NEW =
+  "type arguments are not supported after 'new' (generic array creation is not legal Java)";
+
 export const JAVA_FROM_HEX_RECEIVER =
   'fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")';
 

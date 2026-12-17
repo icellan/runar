@@ -2455,8 +2455,12 @@ func (p *javaParser) parseNewExpression() Expression {
 		finalType = p.current().value
 		p.advance() // consume ident
 	}
-	// Optional generic args on the element type
+	// F-0362 (round 2): `new T<...>` is generic array creation, which javac
+	// refuses; the arguments used to be skipped, so the verdict depended on
+	// the spelling of a nested `>>` closer in the other tiers. Refused here
+	// (the skip below is recovery only).
 	if p.current().kind == javaTokLt {
+		p.addError(JavaGenericNewMsg)
 		depth := 1
 		p.advance()
 		for depth > 0 && p.current().kind != javaTokEOF {

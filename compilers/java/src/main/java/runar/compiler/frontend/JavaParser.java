@@ -846,6 +846,12 @@ public final class JavaParser {
             );
         }
         if (e instanceof NewArrayTree na) {
+            // F-0362 (round 2): generic array creation (javac's attribution
+            // refuses it; this parse-only tier used to accept and ignore the
+            // type arguments).
+            if (na.getType() instanceof com.sun.source.tree.ParameterizedTypeTree) {
+                throw new ParseException(LexDiag.JAVA_GENERIC_NEW);
+            }
             if (na.getInitializers() == null) {
                 throw new ParseException("new-array expressions must have an initializer list in " + filename);
             }
@@ -854,6 +860,12 @@ public final class JavaParser {
                 elements.add(convertExpression(el, filename, cu));
             }
             return new ArrayLiteralExpr(elements);
+        }
+        if (e instanceof NewClassTree nc
+            && nc.getIdentifier() instanceof com.sun.source.tree.ParameterizedTypeTree) {
+            // F-0362 (round 2): the hand-written tiers refuse any type
+            // arguments after `new`; keep the same verdict here.
+            throw new ParseException(LexDiag.JAVA_GENERIC_NEW);
         }
         if (e instanceof NewClassTree nc) {
             // `new BigInteger("decimalstring")` / `new BigInteger("hex", 16)` —

@@ -2496,8 +2496,14 @@ const Parser = struct {
                 _ = self.bump();
             } else break;
         }
-        // Optional generic args on the element type: `Foo<...>`
-        if (self.current.kind == .lt) self.skipTypeArgs();
+        // F-0362 (round 2): `new T<...>` is generic array creation, which
+        // javac refuses; the arguments used to be skipped, so the verdict
+        // depended on the spelling of a nested `>>` closer. Refused here (the
+        // skip is recovery only).
+        if (self.current.kind == .lt) {
+            self.addErrorFmt("{s}", .{lex_diag.JAVA_GENERIC_NEW});
+            self.skipTypeArgs();
+        }
 
         // `new BigInteger("decimal" [, radix])` — fold to a literal whose
         // precision matches the source text. Small values keep `literal_int`
