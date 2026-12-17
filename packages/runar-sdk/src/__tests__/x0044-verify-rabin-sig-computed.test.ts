@@ -17,12 +17,17 @@
  * tampered signature and an out-of-range padding are rejected; the result
  * flows through `if`, `!` and an `@ref:` alias; strict mode passes the assert
  * with the real signature and fails it with the wrong message.
+ *
+ * Round 2 (review B1): where the compiled script ABORTS -- padding >= 65536
+ * (the BUG-010 OP_WITHIN/OP_VERIFY gate) or sig >= n (the F-368
+ * OP_LESSTHAN/OP_VERIFY gate, which n = 0 always trips) -- the interpreter
+ * now throws in every mode instead of answering false, so `!verifyRabinSig`
+ * and the any-of-N `||` pattern can no longer report a spend the chain
+ * rejects. The abort conditions were measured on the real Spend engine
+ * (conformance/anf-interpreter/rabin-verdict-abort.test.ts).
  * Does not prove: that the compiled script agrees (the cross-tier vector
- * `conformance/anf-interpreter/inputs/rabin-verdict-probe.json` carries a
- * `scriptOracle` block that spends the compiled contract on the real @bsv/sdk
- * Spend and compares both verdicts). It also does not model the script's
- * ABORT for padding >= 65536, sig >= n or n = 0: like the runar-testing
- * reference interpreter it answers false there, where the script aborts.
+ * `conformance/anf-interpreter/inputs/rabin-verdict-probe.json` and the
+ * abort test above spend the compiled contract on the real @bsv/sdk Spend).
  */
 import { describe, it, expect } from 'vitest';
 import type { ANFProgram } from 'runar-ir-schema';
@@ -87,6 +92,9 @@ function run(tail: unknown[], args: { msg: string; sig: bigint; padding: string 
 }
 
 const GOOD = { msg: MSG.toString('hex'), sig: SIG, padding: leHex(PAD) };
+/** The shared abort diagnostics (every message-carrying tier uses them). */
+const PAD_ABORT = 'verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)';
+const SIG_ABORT = 'verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)';
 
 describe('X-0044: SDK ANF interpreter computes verifyRabinSig', () => {
   it('the vector is in range (a wrong answer here is not an abort)', () => {
@@ -102,16 +110,48 @@ describe('X-0044: SDK ANF interpreter computes verifyRabinSig', () => {
     expect(run(TO_STATE, { ...GOOD, msg: BAD_MSG.toString('hex') }).ok).toBe(false);
   });
 
-  it('a tampered signature and an out-of-range padding are rejected', () => {
+  it('a tampered signature is rejected (in range: false, not an abort)', () => {
     expect(run(TO_STATE, { ...GOOD, sig: SIG + 1n }).ok).toBe(false);
-    expect(run(TO_STATE, { ...GOOD, padding: leHex(PAD + 65536n) }).ok).toBe(false);
+  });
+
+  it('padding >= 65536 aborts, as the BUG-010 OP_VERIFY gate does', () => {
+    expect(() => run(TO_STATE, { ...GOOD, padding: leHex(PAD + 65536n) })).toThrow(PAD_ABORT);
+    expect(() => run(TO_STATE, { ...GOOD, padding: '000001' })).toThrow(PAD_ABORT);
+    // 65535 is in range: an answer, not an abort.
+    expect(run(TO_STATE, { ...GOOD, padding: 'ffff' }).ok).toBe(false);
+  });
+
+  it('sig >= n aborts, as the F-368 OP_VERIFY gate does; n = 0 always trips it', () => {
+    expect(() => run(TO_STATE, { ...GOOD, sig: RABIN_TEST_KEY.n })).toThrow(SIG_ABORT);
+    expect(() => run(TO_STATE, { ...GOOD, sig: SIG + RABIN_TEST_KEY.n })).toThrow(SIG_ABORT);
+    expect(() =>
+      computeNewStateAndDataOutputs(program(TO_STATE), 'm', { ok: false, count: 0n }, { ...GOOD, sig: 0n, padding: '' }, [
+        0n,
+        false,
+        0n,
+      ]),
+    ).toThrow(SIG_ABORT);
   });
 
   it('a negative sig is read as its Script-number bytes, not as its magnitude', () => {
     // -SIG pushes the bytes of SIG with the sign bit set; read unsigned that
-    // is a different number, so the honest root no longer verifies.
-    expect(run(TO_STATE, { ...GOOD, sig: -SIG }).ok).toBe(false);
+    // is SIG + 2^263 > n, so the script aborts at the sig < n gate.
+    expect(() => run(TO_STATE, { ...GOOD, sig: -SIG })).toThrow(SIG_ABORT);
   });
+
+  it('strict mode: `assert(!verifyRabinSig(..))` with an aborting operand is refused, not accepted', () => {
+    const tail = [
+      { name: 'n', value: { kind: 'unary_op', op: '!', operand: 'v' } },
+      { name: 'a', value: { kind: 'assert', value: 'n' } },
+    ];
+    const strict = (args: typeof GOOD) =>
+      executeStrict(program(tail), 'm', { ok: false, count: 0n }, args, [RABIN_TEST_KEY.n, false, 0n]);
+    // Control: an in-range wrong signature is a real false, so the assert passes.
+    expect(() => strict({ ...GOOD, sig: SIG + 1n })).not.toThrow();
+    expect(() => strict({ ...GOOD, sig: RABIN_TEST_KEY.n })).toThrow(SIG_ABORT);
+    expect(() => strict({ ...GOOD, padding: '000001' })).toThrow(PAD_ABORT);
+  });
+
 
   it('the result flows through if, ! and an @ref alias', () => {
     const viaIf = [

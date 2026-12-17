@@ -1463,6 +1463,12 @@ public final class AnfInterpreter {
             }
         }
         if (v instanceof byte[] b) return b;
+        // X-0044 round 2: anything but a number, a boolean, bytes or a string
+        // (a List, a Map, ...) used to read as 0 through toBigInt. Refuse it.
+        if (!(v instanceof BigInteger || v instanceof Long || v instanceof Integer
+                || v instanceof Boolean || v instanceof String)) {
+            throw new InterpreterException("verifyRabinSig: unsupported operand of type " + v.getClass().getName());
+        }
         return MockCrypto.encodeScriptNumber(toBigInt(v));
     }
 
@@ -1470,8 +1476,14 @@ public final class AnfInterpreter {
      * X-0044: {@code verifyRabinSig} as the compiled script computes it:
      * {@code (sig^2 + padding) mod n == SHA256(msg) mod n}, with sig, padding
      * and n read as unsigned little-endian integers of their stack bytes
-     * (F-144). Where the script aborts (padding >= 65536, sig >= n, n = 0)
-     * this answers false, as the TS reference interpreter does.
+     * (F-144).
+     *
+     * <p>Round 2 (review B1): where the compiled script ABORTS this throws, in
+     * every mode, instead of answering false. The script aborts at exactly two
+     * OP_VERIFY gates, in this order (measured on the real Spend engine):
+     * padding &gt;= 65536 (BUG-010) and sig &gt;= n (F-368; n = 0 always trips
+     * it). Answering false let {@code !verifyRabinSig(..)} and the any-of-N
+     * {@code ||} pattern report a spend valid that the chain rejects.
      */
     private static boolean verifyRabinSig(List<String> refs, Map<String, Object> env, Map<String, byte[]> scriptBytes) {
         if (refs.size() != 4) {
@@ -1481,6 +1493,12 @@ public final class AnfInterpreter {
         BigInteger sig = unsignedLE(rabinOperandBytes(refs.get(1), env, scriptBytes));
         byte[] padding = rabinOperandBytes(refs.get(2), env, scriptBytes);
         BigInteger n = unsignedLE(rabinOperandBytes(refs.get(3), env, scriptBytes));
+        if (unsignedLE(padding).compareTo(BigInteger.valueOf(65536)) >= 0) {
+            throw new InterpreterException("verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)");
+        }
+        if (sig.compareTo(n) >= 0) {
+            throw new InterpreterException("verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)");
+        }
         return MockCrypto.verifyRabinSig(
             new runar.lang.types.ByteString(msg), sig, new runar.lang.types.ByteString(padding), n);
     }

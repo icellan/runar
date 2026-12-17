@@ -1053,6 +1053,14 @@ fn evalNode(
                 for (c.args, 0..) |arg_ref, i| {
                     ops[i] = try rabinOperandBytes(allocator, eval_ctx, arg_ref, env.get(arg_ref) orelse anf_none);
                 }
+                // Round 2 (review B1): where the compiled script ABORTS this
+                // aborts too (error.ScriptNumberError, the abort channel), in
+                // every mode, instead of answering false. The script aborts
+                // at exactly two OP_VERIFY gates, in this order (measured on
+                // the real Spend engine): padding >= 65536 (BUG-010) and
+                // sig >= n (F-368; n = 0 always trips it).
+                if (leTrimmed(ops[2]).len > 2) return error.ScriptNumberError;
+                if (leUnsignedOrder(ops[1], ops[3]) != .lt) return error.ScriptNumberError;
                 return .{ .boolean = runar_builtins.verifyRabinSig(ops[0], ops[1], ops[2], ops[3]) };
             }
             // The single funnel every numeric builtin (`abs`, `min`, `max`,
@@ -1506,6 +1514,27 @@ fn rabinOperandBytes(allocator: std.mem.Allocator, eval_ctx: EvalCtx, ref: []con
         },
         .array, .none => return error.NotModelled,
     }
+}
+
+/// `b` without its most-significant zero bytes: the same unsigned
+/// little-endian value (X-0044).
+fn leTrimmed(b: []const u8) []const u8 {
+    var len = b.len;
+    while (len > 0 and b[len - 1] == 0) len -= 1;
+    return b[0..len];
+}
+
+/// Unsigned little-endian order of two stack-byte operands (X-0044).
+fn leUnsignedOrder(a: []const u8, b: []const u8) std.math.Order {
+    const at = leTrimmed(a);
+    const bt = leTrimmed(b);
+    if (at.len != bt.len) return std.math.order(at.len, bt.len);
+    var i = at.len;
+    while (i > 0) {
+        i -= 1;
+        if (at[i] != bt[i]) return std.math.order(at[i], bt[i]);
+    }
+    return .eq;
 }
 
 /// Minimal Script-number bytes of a decimal integer of any width (X-0044:

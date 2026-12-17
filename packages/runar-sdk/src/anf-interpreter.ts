@@ -1699,9 +1699,15 @@ function rabinOperandBytes(v: unknown, threaded: number[] | undefined): number[]
  * X-0044: real Rabin verification, as the compiled script computes it
  * (`rabin-codegen.ts`) and as the runar-testing reference interpreter answers:
  * `(sig^2 + padding) mod n == SHA256(msg) mod n`, with sig, padding and n read
- * as UNSIGNED little-endian integers of their stack bytes (F-144). Where the
- * script ABORTS (padding >= 65536, sig >= n, n = 0) this answers false, as the
- * reference does.
+ * as UNSIGNED little-endian integers of their stack bytes (F-144).
+ *
+ * Round 2 (review B1): where the compiled script ABORTS this throws, in every
+ * mode, instead of answering false. Measured on the real Spend engine, the
+ * script aborts at exactly two OP_VERIFY gates, in this order: padding >=
+ * 65536 (BUG-010) and sig >= n (F-368; n = 0 always trips it, so OP_MOD never
+ * sees a zero modulus). Answering false let `!verifyRabinSig(..)` and the
+ * any-of-N `verifyRabinSig(k1) || verifyRabinSig(k2)` report a spend valid that
+ * the chain rejects.
  */
 function verifyRabinSigFn(operands: number[][]): boolean {
   if (operands.length !== 4) throw new Error(`verifyRabinSig: expected 4 operands, got ${operands.length}`);
@@ -1712,11 +1718,14 @@ function verifyRabinSigFn(operands: number[][]): boolean {
     return r;
   };
   const n = unsignedLE(nBytes);
-  if (n <= 0n) return false;
   const padding = unsignedLE(padBytes);
-  if (padding >= 65536n) return false; // on-chain OP_WITHIN bound (BUG-010)
+  if (padding >= 65536n) {
+    throw new Error('verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)');
+  }
   const sig = unsignedLE(sigBytes);
-  if (sig >= n) return false; // on-chain sig < n gate (F-368)
+  if (sig >= n) {
+    throw new Error('verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)');
+  }
   const digest = unsignedLE(Hash.sha256(msg));
   return (sig * sig + padding) % n === digest % n;
 }

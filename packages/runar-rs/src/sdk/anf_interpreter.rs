@@ -1896,8 +1896,13 @@ fn rabin_operand_bytes(name: &str, v: &Val, script_bytes: &HashMap<String, Vec<u
 /// X-0044: `verifyRabinSig` as the compiled script computes it:
 /// `(sig^2 + padding) mod n == SHA256(msg) mod n`, with sig, padding and n
 /// read as unsigned little-endian integers of their stack bytes (F-144).
-/// Where the script aborts (padding >= 65536, sig >= n, n = 0) this answers
-/// false, as the TS reference interpreter does.
+///
+/// Round 2 (review B1): where the compiled script ABORTS this returns `Err`
+/// (the abort channel), in every mode, instead of answering false. The script
+/// aborts at exactly two OP_VERIFY gates, in this order (measured on the real
+/// Spend engine): padding >= 65536 (BUG-010) and sig >= n (F-368; n = 0
+/// always trips it). Answering false let `!verifyRabinSig(..)` and the
+/// any-of-N `||` pattern report a spend valid that the chain rejects.
 fn verify_rabin_sig_val(names: &[String], args: &[Val], script_bytes: &HashMap<String, Vec<u8>>) -> Result<Val, String> {
     if names.len() != 4 || args.len() != 4 {
         return Err(format!("verifyRabinSig: expected 4 operands, got {}", names.len()));
@@ -1905,6 +1910,13 @@ fn verify_rabin_sig_val(names: &[String], args: &[Val], script_bytes: &HashMap<S
     let mut ops = Vec::with_capacity(4);
     for (name, v) in names.iter().zip(args.iter()) {
         ops.push(rabin_operand_bytes(name, v, script_bytes)?);
+    }
+    let unsigned = |b: &[u8]| num_bigint::BigUint::from_bytes_le(b);
+    if unsigned(&ops[2]) >= num_bigint::BigUint::from(65536u32) {
+        return Err("verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)".to_string());
+    }
+    if unsigned(&ops[1]) >= unsigned(&ops[3]) {
+        return Err("verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)".to_string());
     }
     Ok(Val::Bool(crate::rabin::rabin_verify(&ops[0], &ops[1], &ops[2], &ops[3])))
 }

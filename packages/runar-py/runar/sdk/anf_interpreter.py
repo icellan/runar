@@ -2066,7 +2066,13 @@ def _rabin_operand_bytes(ref: str, env: Dict[str, Any], script_bytes: Dict[str, 
             raise ValueError(f'verifyRabinSig: operand {v!r} is not hex-encoded bytes') from None
     if isinstance(v, (bytes, bytearray)):
         return bytes(v)
-    return _snum_encode(_to_int(v))
+    if isinstance(v, str):
+        return _snum_encode(_to_int(v))
+    # X-0044 round 2: anything but an int, a bool, bytes or a string (a list,
+    # a float, ...) used to read as 0 through _to_int. Refuse it.
+    if not isinstance(v, int):
+        raise ValueError(f'verifyRabinSig: unsupported operand of type {type(v).__name__}')
+    return _snum_encode(int(v))
 
 
 def _verify_rabin_sig(refs: List[str], env: Dict[str, Any], script_bytes: Dict[str, bytes]) -> bool:
@@ -2074,13 +2080,22 @@ def _verify_rabin_sig(refs: List[str], env: Dict[str, Any], script_bytes: Dict[s
 
     ``(sig^2 + padding) mod n == SHA256(msg) mod n`` with sig, padding and n
     read as unsigned little-endian integers of their stack bytes (F-144).
-    Where the script aborts (padding >= 65536, sig >= n, n = 0) this answers
-    False, as the TS reference interpreter does.
+
+    Round 2 (review B1): where the compiled script ABORTS this raises
+    ValueError, in every mode, instead of answering False. The script aborts
+    at exactly two OP_VERIFY gates, in this order (measured on the real Spend
+    engine): padding >= 65536 (BUG-010) and sig >= n (F-368; n = 0 always
+    trips it). Answering False let ``!verifyRabinSig(..)`` and the any-of-N
+    ``||`` pattern report a spend valid that the chain rejects.
     """
     from runar.rabin_sig import rabin_verify
     if len(refs) != 4:
         raise ValueError(f'verifyRabinSig: expected 4 operands, got {len(refs)}')
     msg, sig, padding, n = (_rabin_operand_bytes(r, env, script_bytes) for r in refs)
+    if int.from_bytes(padding, 'little') >= 65536:
+        raise ValueError('verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)')
+    if int.from_bytes(sig, 'little') >= int.from_bytes(n, 'little'):
+        raise ValueError('verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)')
     return rabin_verify(msg, sig, padding, n)
 
 

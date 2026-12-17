@@ -220,24 +220,37 @@ fn f0161_control_scaffolding_and_sighash_type_still_evaluate() {
 // F-0161 review round (B1 / B2 / N1)
 // ---------------------------------------------------------------------------
 
-fn rabin_then(consumer: serde_json::Value) -> serde_json::Value {
+/// X-0044 round 2: real in-range operands. n = 77 = 7 * 11, msg = 0x0000,
+/// sig = 2: (2^2 + 0x3b) mod 77 == SHA256(0x0000) mod 77, so padding `3b`
+/// verifies and `3c` does not. The earlier `"0000"` operands made n = 0, where
+/// the compiled script ABORTS (sig < n gate), so they no longer give a verdict.
+fn rabin_then_with(padding: &str, n: i64, consumer: serde_json::Value) -> serde_json::Value {
     let mut body = vec![
-        serde_json::json!({"name": "a", "value": {"kind": "load_const", "value": "0000"}}),
-        serde_json::json!({"name": "v", "value": {"kind": "call", "func": "verifyRabinSig", "args": ["a", "a", "a", "a"]}}),
+        serde_json::json!({"name": "m", "value": {"kind": "load_const", "value": "0000"}}),
+        serde_json::json!({"name": "s", "value": {"kind": "load_const", "value": 2}}),
+        serde_json::json!({"name": "q", "value": {"kind": "load_const", "value": padding}}),
+        serde_json::json!({"name": "k", "value": {"kind": "load_const", "value": n}}),
+        serde_json::json!({"name": "v", "value": {"kind": "call", "func": "verifyRabinSig", "args": ["m", "s", "q", "k"]}}),
     ];
     body.extend(consumer.as_array().unwrap().iter().cloned());
     serde_json::Value::Array(body)
 }
 
+fn rabin_then(consumer: serde_json::Value) -> serde_json::Value {
+    rabin_then_with("3b", 77, consumer)
+}
+
 /// B1 (X-0044): a `verifyRabinSig` result written to state is COMPUTED (was:
-/// refused under F-0161, p = 0 before it). With n = 0 the script aborts in
-/// OP_MOD; the TS reference interpreter answers false there, and so does this.
+/// refused under F-0161, p = 0 before it): true for the valid padding, false
+/// for the wrong one.
 #[test]
 fn f0161_verify_rabin_sig_feeding_update_prop_is_computed() {
-    let s = run(rabin_then(serde_json::json!([
+    let to_state = serde_json::json!([
         {"name": "u", "value": {"kind": "update_prop", "name": "p", "value": "v"}}
-    ])))
-    .expect("verifyRabinSig is computed");
+    ]);
+    let s = run(rabin_then(to_state.clone())).expect("verifyRabinSig is computed");
+    assert!(matches!(s["p"], SdkValue::Bool(true)), "p: {:?}", s["p"]);
+    let s = run(rabin_then_with("3c", 77, to_state)).expect("verifyRabinSig is computed");
     assert!(matches!(s["p"], SdkValue::Bool(false)), "p: {:?}", s["p"]);
 }
 
@@ -254,7 +267,7 @@ fn f0161_verify_rabin_sig_feeding_if_is_computed() {
                      {"name": "u2", "value": {"kind": "update_prop", "name": "p", "value": "t"}}]}}
     ])))
     .expect("verifyRabinSig is computed");
-    assert_eq!(s["p"], SdkValue::Int(2));
+    assert_eq!(s["p"], SdkValue::Int(1));
 }
 
 /// B1 (X-0044): a `verifyRabinSig` reached through `!` or an `@ref:` alias is
@@ -266,13 +279,31 @@ fn f0161_verify_rabin_sig_through_not_or_alias_is_computed() {
         {"name": "u", "value": {"kind": "update_prop", "name": "p", "value": "n"}}
     ])))
     .expect("verifyRabinSig is computed");
-    assert!(matches!(s["p"], SdkValue::Bool(true)), "p: {:?}", s["p"]);
+    assert!(matches!(s["p"], SdkValue::Bool(false)), "p: {:?}", s["p"]);
     let s = run(rabin_then(serde_json::json!([
         {"name": "w", "value": {"kind": "load_const", "value": "@ref:v"}},
         {"name": "u", "value": {"kind": "update_prop", "name": "p", "value": "w"}}
     ])))
     .expect("verifyRabinSig is computed");
-    assert!(matches!(s["p"], SdkValue::Bool(false)), "p: {:?}", s["p"]);
+    assert!(matches!(s["p"], SdkValue::Bool(true)), "p: {:?}", s["p"]);
+}
+
+/// X-0044 round 2 (review B1): where the compiled script ABORTS -- padding >=
+/// 65536, or sig >= n (n = 0 always) -- the interpreter aborts too, in lenient
+/// mode as well, even when the consumer is `!` (it used to answer false, so
+/// `assert(!verifyRabinSig(..))` reported a spend the chain rejects).
+#[test]
+fn x0044_verify_rabin_sig_script_aborts_are_refused() {
+    let not_v = serde_json::json!([
+        {"name": "n", "value": {"kind": "unary_op", "op": "!", "operand": "v"}},
+        {"name": "u", "value": {"kind": "update_prop", "name": "p", "value": "n"}}
+    ]);
+    expect_refused(rabin_then_with("3b", 0, not_v.clone()), "verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)");
+    expect_refused(rabin_then_with("3b", 2, not_v.clone()), "verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)");
+    expect_refused(rabin_then_with("000001", 77, not_v.clone()), "verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)");
+    // 65535 is in range: an answer (false), not an abort.
+    let s = run(rabin_then_with("ffff", 77, not_v)).expect("padding 65535 is in range");
+    assert!(matches!(s["p"], SdkValue::Bool(true)), "p: {:?}", s["p"]);
 }
 
 /// B1 CONTROL: the assert-only shape (BlackjackBet) still derives state.

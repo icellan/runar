@@ -2532,8 +2532,13 @@ var anfBigintStringRe = regexp.MustCompile(`^-?[0-9]+n$`)
 // anfVerifyRabinSig computes verifyRabinSig as the compiled script does
 // (X-0044): (sig^2 + padding) mod n == SHA256(msg) mod n, with sig, padding
 // and n read as unsigned little-endian integers of their stack bytes (F-144).
-// Where the script aborts (padding >= 65536, sig >= n, n = 0) it answers
-// false, as the TS reference interpreter does.
+//
+// Round 2 (review B1): where the compiled script ABORTS this panics with a
+// ScriptOpcodeError, in every mode, instead of answering false. The script
+// aborts at exactly two OP_VERIFY gates, in this order (measured on the real
+// Spend engine): padding >= 65536 (BUG-010) and sig >= n (F-368; n = 0
+// always trips it). Answering false let `!verifyRabinSig(..)` and the
+// any-of-N `||` pattern report a spend valid that the chain rejects.
 func anfVerifyRabinSig(argNames []string, env map[string]interface{}, scriptBytes map[string][]byte) bool {
 	if len(argNames) != 4 {
 		panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("expected 4 operands, got %d", len(argNames))})
@@ -2541,6 +2546,12 @@ func anfVerifyRabinSig(argNames []string, env map[string]interface{}, scriptByte
 	ops := make([][]byte, 4)
 	for i, name := range argNames {
 		ops[i] = anfRabinOperandBytes(name, env, scriptBytes)
+	}
+	if leBytesToBigInt(ops[2]).Cmp(big.NewInt(rabinPaddingLimit)) >= 0 {
+		panic(&ScriptOpcodeError{Opcode: "OP_VERIFY", Message: "verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)"})
+	}
+	if leBytesToBigInt(ops[1]).Cmp(leBytesToBigInt(ops[3])) >= 0 {
+		panic(&ScriptOpcodeError{Opcode: "OP_VERIFY", Message: "verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)"})
 	}
 	return rabinVerifyImpl(ops[0], ops[1], ops[2], ops[3])
 }

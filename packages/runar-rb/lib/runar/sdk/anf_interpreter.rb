@@ -1904,18 +1904,33 @@ module Runar
 
           return v
         end
+        # X-0044 round 2: anything but an Integer, a boolean or a String (an
+        # Array, a Float, ...) is refused instead of being read as a number.
+        unless v.is_a?(Integer) || v.is_a?(String) || v == true || v == false
+          raise "verifyRabinSig: unsupported operand of type #{v.class}"
+        end
+
         hexify_scriptnum_bytes(encode_scriptnum_bytes(to_int(v)))
       end
 
       # X-0044: verifyRabinSig as the compiled script computes it:
       # (sig^2 + padding) mod n == SHA256(msg) mod n, with sig, padding and n
       # read as unsigned little-endian integers of their stack bytes (F-144).
-      # Where the script aborts (padding >= 65536, sig >= n, n = 0) this
-      # answers false, as the TS reference interpreter does.
+      #
+      # Round 2 (review B1): where the compiled script ABORTS this raises, in
+      # every mode, instead of answering false. The script aborts at exactly
+      # two OP_VERIFY gates, in this order (measured on the real Spend engine):
+      # padding >= 65536 (BUG-010) and sig >= n (F-368; n = 0 always trips it).
+      # Answering false let !verifyRabinSig(..) and the any-of-N || pattern
+      # report a spend valid that the chain rejects.
       def verify_rabin_sig(refs, env, sbytes)
         raise "verifyRabinSig: expected 4 operands, got #{refs.length}" unless refs.length == 4
 
         msg, sig, padding, n = refs.map { |r| rabin_operand_hex(r, env, sbytes) }
+        unsigned = ->(h) { [h].pack('H*').bytes.each_with_index.sum { |b, i| b << (8 * i) } }
+        raise 'verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)' if unsigned.call(padding) >= 65_536
+        raise 'verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)' if unsigned.call(sig) >= unsigned.call(n)
+
         Runar::RabinSig.rabin_verify(msg, sig, padding, n)
       end
 

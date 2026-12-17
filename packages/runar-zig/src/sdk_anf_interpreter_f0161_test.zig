@@ -185,22 +185,36 @@ test "F-0161 CONTROL: bbFieldMul, scaffolding calls and extractSigHashType still
 // F-0161 review round (B1 / N1)
 // ---------------------------------------------------------------------------
 
-const RABIN_HEAD =
-    \\[{"name":"a","value":{"kind":"load_const","value":"0000"}},
-    \\ {"name":"v","value":{"kind":"call","func":"verifyRabinSig","args":["a","a","a","a"]}},
-;
+// X-0044 round 2: real in-range operands. n = 77 = 7 * 11, msg = 0x0000,
+// sig = 2: (2^2 + 0x3b) mod 77 == SHA256(0x0000) mod 77, so padding `3b`
+// verifies and `3c` does not. The earlier "0000" operands made n = 0, where
+// the compiled script ABORTS (sig < n gate), so they no longer give a verdict.
+fn rabinHead(comptime padding: []const u8, comptime n: []const u8) []const u8 {
+    return
+    \\[{"name":"m","value":{"kind":"load_const","value":"0000"}},
+    \\ {"name":"s","value":{"kind":"load_const","value":2}},
+    \\ {"name":"q","value":{"kind":"load_const","value":"
+    ++ padding ++
+        \\"}},
+        \\ {"name":"k","value":{"kind":"load_const","value":
+    ++ n ++
+        \\}},
+        \\ {"name":"v","value":{"kind":"call","func":"verifyRabinSig","args":["m","s","q","k"]}},
+    ;
+}
 
-// X-0044: these three used to expect error.NotModelled (F-0161 B1). The
-// builtin is now computed: with n = 0 the script aborts in OP_MOD and the TS
-// reference interpreter answers false, so the verdict here is false.
+const RABIN_HEAD = rabinHead("3b", "77");
 
 test "F-0161 B1 (X-0044): verifyRabinSig feeding update_prop is computed" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const v = try run(arena.allocator(), RABIN_HEAD ++
+    const tail =
         \\ {"name":"u","value":{"kind":"update_prop","name":"p","value":"v"}}]
-    );
-    try std.testing.expectEqual(false, v.boolean);
+    ;
+    const t = try run(arena.allocator(), RABIN_HEAD ++ tail);
+    try std.testing.expectEqual(true, t.boolean);
+    const f = try run(arena.allocator(), rabinHead("3c", "77") ++ tail);
+    try std.testing.expectEqual(false, f.boolean);
 }
 
 test "F-0161 B1 (X-0044): verifyRabinSig as an if condition is computed" {
@@ -211,7 +225,7 @@ test "F-0161 B1 (X-0044): verifyRabinSig as an if condition is computed" {
         \\   "then":[{"name":"o","value":{"kind":"load_const","value":1}},{"name":"u1","value":{"kind":"update_prop","name":"p","value":"o"}}],
         \\   "else":[{"name":"t","value":{"kind":"load_const","value":2}},{"name":"u2","value":{"kind":"update_prop","name":"p","value":"t"}}]}}]
     );
-    try std.testing.expectEqual(@as(i64, 2), v.int);
+    try std.testing.expectEqual(@as(i64, 1), v.int);
 }
 
 test "F-0161 B1 (X-0044): verifyRabinSig through ! or an @ref: alias is computed" {
@@ -221,12 +235,30 @@ test "F-0161 B1 (X-0044): verifyRabinSig through ! or an @ref: alias is computed
         \\ {"name":"n","value":{"kind":"unary_op","op":"!","operand":"v"}},
         \\ {"name":"u","value":{"kind":"update_prop","name":"p","value":"n"}}]
     );
-    try std.testing.expectEqual(true, n.boolean);
+    try std.testing.expectEqual(false, n.boolean);
     const w = try run(arena.allocator(), RABIN_HEAD ++
         \\ {"name":"w","value":{"kind":"load_const","value":"@ref:v"}},
         \\ {"name":"u","value":{"kind":"update_prop","name":"p","value":"w"}}]
     );
-    try std.testing.expectEqual(false, w.boolean);
+    try std.testing.expectEqual(true, w.boolean);
+}
+
+// X-0044 round 2 (review B1): where the compiled script ABORTS -- padding >=
+// 65536, or sig >= n (n = 0 always) -- the interpreter aborts too
+// (error.ScriptNumberError, Zig's abort channel), even under `!`.
+test "X-0044 B1: verifyRabinSig aborts where the script aborts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const not_v =
+        \\ {"name":"n","value":{"kind":"unary_op","op":"!","operand":"v"}},
+        \\ {"name":"u","value":{"kind":"update_prop","name":"p","value":"n"}}]
+    ;
+    inline for (.{ rabinHead("3b", "0"), rabinHead("3b", "2"), rabinHead("000001", "77") }) |head| {
+        try std.testing.expectError(error.ScriptNumberError, run(arena.allocator(), head ++ not_v));
+    }
+    // 65535 is in range: an answer (false, so !v is true), not an abort.
+    const ok = try run(arena.allocator(), rabinHead("ffff", "77") ++ not_v);
+    try std.testing.expectEqual(true, ok.boolean);
 }
 
 test "F-0161 B1 CONTROL: assert-only verifyRabinSig still derives state" {
