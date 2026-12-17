@@ -1294,6 +1294,16 @@ func anfEvalUnaryOp(op string, operand interface{}, resultType string) interface
 // Built-in function calls
 // ---------------------------------------------------------------------------
 
+// anfRequireArity aborts with *ScriptOpcodeError when a builtin is called with
+// fewer arguments than it reads, instead of letting an index-out-of-range
+// runtime panic escape the interpreter's sentinel recovery (F-0577).
+func anfRequireArity(funcName string, args []interface{}, min int) {
+	if len(args) < min {
+		panic(&ScriptOpcodeError{Opcode: funcName, Message: fmt.Sprintf(
+			"%s needs at least %d argument(s), got %d", funcName, min, len(args))})
+	}
+}
+
 func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx, fixture *InterpreterFixture, methodName string) interface{} {
 	switch funcName {
 	// Crypto — mocked unless real-crypto context is present.
@@ -1352,12 +1362,16 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 
 	// Crypto — real hashes
 	case "sha256":
+		anfRequireArity("sha256", args, 1)
 		return anfHashFn("sha256", args[0])
 	case "hash256":
+		anfRequireArity("hash256", args, 1)
 		return anfHashFn("hash256", args[0])
 	case "hash160":
+		anfRequireArity("hash160", args, 1)
 		return anfHashFn("hash160", args[0])
 	case "ripemd160":
+		anfRequireArity("ripemd160", args, 1)
 		return anfHashFn("ripemd160", args[0])
 	// D11: the compiled script's partial-SHA-256 finalize. It used to fall
 	// through to the nil default, so a state field derived from it was
@@ -1681,9 +1695,7 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 	case "extractPrevOutputScript":
 		// 2-arg form: extractPrevOutputScript(inputIndex_lit, expectedScriptHash)
 		// 3-arg form: extractPrevOutputScript(inputIndex_lit, expectedPrefixHash, prefixLen_lit)
-		if len(args) < 2 {
-			return ""
-		}
+		anfRequireArity("extractPrevOutputScript", args, 2)
 		idx := anfToBigInt(args[0])
 		witnessName := fmt.Sprintf("_prevOutScript_%s", idx.String())
 		if fixture == nil || fixture.witnessBytes == nil {
@@ -1713,11 +1725,15 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		expectedHash, _ := hex.DecodeString(expectedHashHex)
 		var bytesToHash []byte
 		if len(args) == 3 {
-			prefixLen := int(anfToBigInt(args[2]).Int64())
-			if prefixLen > len(witness) {
-				prefixLen = len(witness)
+			// The prefix is an OP_SPLIT position on chain: out of [0, len]
+			// aborts the script, it is not clamped (F-0577).
+			pl := anfToBigInt(args[2])
+			if pl.Sign() < 0 || pl.Cmp(big.NewInt(int64(len(witness)))) > 0 {
+				panic(&ScriptOpcodeError{Opcode: "extractPrevOutputScript", Message: fmt.Sprintf(
+					"extractPrevOutputScript(%s): prefixLen %s is outside [0, %d] (the witness length)",
+					idx.String(), pl.String(), len(witness))})
 			}
-			bytesToHash = witness[:prefixLen]
+			bytesToHash = witness[:int(pl.Int64())]
 		} else {
 			bytesToHash = witness
 		}
@@ -2251,10 +2267,11 @@ func anfNum2binHex(n *big.Int, byteLen int) string {
 
 	// 2a. Field too narrow for the value: OP_NUM2BIN rejects this outright
 	//     ("impossible encoding"). The interpreter keeps its historical
-	//     truncation rather than growing a new failure mode here; an
-	//     equal-length encoding is already final and needs no sign-bit move.
-	if len(bytes) >= byteLen {
-		return hex.EncodeToString(bytes[:byteLen])
+	//     The only caller (num2bin / int2str) already refuses a width below
+	//     the minimal length, so here len(bytes) <= byteLen: an equal-length
+	//     encoding is already final and needs no sign-bit move.
+	if len(bytes) == byteLen {
+		return hex.EncodeToString(bytes)
 	}
 
 	// 2b. Padded: lift the sign bit off the magnitude, zero-extend, and
