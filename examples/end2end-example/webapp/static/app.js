@@ -402,3 +402,79 @@ async function revealOracle() {
     busy = false;
   }
 }
+
+// F-0283: the server keeps the round in the visitor's session, so a reload
+// must pick it up instead of showing "Initialize Game" over a live round
+// (whose Initialize press the server refuses mid-round). Read the session on
+// load and render the controls for its phase. A visitor with no session, or a
+// failed read, keeps the Initialize screen.
+function showResumedRound(s) {
+  document.getElementById('round-number').textContent = s.round;
+  document.getElementById('threshold-area').classList.remove('hidden');
+  document.getElementById('oracle-area').classList.remove('hidden');
+  document.getElementById('threshold-value').textContent = s.threshold;
+  if (s.aliceBet) showBetChoice('alice', s.aliceBet);
+  if (s.bobBet) showBetChoice('bob', s.bobBet);
+}
+
+function resumeSession(s) {
+  state = s;
+  document.getElementById('init-screen').classList.add('hidden');
+  document.getElementById('game-screen').classList.remove('hidden');
+  updateBalances();
+  renderLog();
+  resetRoundUI();
+
+  switch (s.phase) {
+    case 'betting':
+      showResumedRound(s);
+      if (s.aliceBet && s.bobBet) {
+        // Both bets recorded: an earlier deploy failed. The server retries it
+        // when the recorded bet is restated.
+        document.getElementById('alice-buttons').classList.remove('hidden');
+        setStatus('Deploy failed earlier: pick Alice\'s bet again (' + s.aliceBet.toUpperCase() + ') to retry');
+      } else {
+        document.getElementById('alice-buttons').classList.remove('hidden');
+        setStatus('Alice: pick OVER or UNDER');
+      }
+      break;
+    case 'deployed':
+      showResumedRound(s);
+      setStatus('Contract deployed! Ready to reveal.');
+      document.getElementById('reveal-area').classList.remove('hidden');
+      break;
+    case 'complete': {
+      showResumedRound(s);
+      const last = s.history && s.history[s.history.length - 1];
+      if (last) {
+        const oracleBox = document.getElementById('oracle-box');
+        oracleBox.textContent = last.oracle;
+        oracleBox.classList.add(last.oracle > last.threshold ? 'winner-over' : 'winner-under');
+        const winnerName = last.winner.charAt(0).toUpperCase() + last.winner.slice(1);
+        const banner = document.getElementById('result-banner');
+        banner.textContent = winnerName + ' wins 20,000 sats!';
+        banner.className = 'result-banner win';
+        const loser = last.winner === 'alice' ? 'bob' : 'alice';
+        document.getElementById(last.winner + '-panel').classList.add('winner');
+        document.getElementById(loser + '-panel').classList.add('loser');
+      }
+      document.getElementById('result-area').classList.remove('hidden');
+      setStatus('Round complete!');
+      break;
+    }
+    default:
+      // "ready": initialized but no round started yet.
+      newRound();
+  }
+}
+
+async function restoreSession() {
+  try {
+    const s = await api('GET', '/api/state');
+    if (s && s.inited) resumeSession(s);
+  } catch (e) {
+    // No readable session: stay on the Initialize screen.
+  }
+}
+
+restoreSession();
