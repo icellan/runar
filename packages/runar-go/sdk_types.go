@@ -104,6 +104,9 @@ type CallOptions struct {
 	// off-chain via bn254witness.BuildFromProofWithInputs from a real
 	// Groth16 proof + the same VK that was baked into the contract at
 	// compile time via CompileOptions.Groth16WAVKey.
+	//
+	// Not supported together with TerminalOutputs: PrepareCall returns an
+	// error rather than silently dropping the witness.
 	Groth16WAWitness *bn254witness.Witness `json:"-"`
 
 	// DataOutputs is an optional explicit override for data outputs

@@ -1277,6 +1277,12 @@ func (c *RunarContract) prepareCallInner(
 	// Terminal method path
 	// -------------------------------------------------------------------
 	if options != nil && len(options.TerminalOutputs) > 0 {
+		// prepareCallTerminal never splices a Groth16 witness. Dropping it
+		// silently would build a Mode-3 terminal spend that fails on chain
+		// with no SDK error, so refuse the combination (F-0578).
+		if options.Groth16WAWitness != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall: CallOptions.Groth16WAWitness is not supported together with TerminalOutputs (the terminal path would drop the witness)")
+		}
 		return c.prepareCallTerminal(
 			methodName, resolvedArgs, signer, options,
 			isStateful, parentStateful, needsOpPushTx, methodNeedsChange, methodUsesCodePart,
