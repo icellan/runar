@@ -754,7 +754,15 @@ class _GoParser:
         """F-0272: refuse, at the binding, a parameter or local whose camelCase
         name equals the receiver's. Selector resolution compares against one
         method-wide receiver name, so a selector on such a binding would
-        otherwise be read as a contract property."""
+        otherwise be read as a contract property.
+
+        F-0274: also refuses, in every func, a binding spelled ``true`` or
+        ``false`` (predeclared constants in Go, not keywords): every later
+        ``true`` / ``false`` would still be read as the literal."""
+        if tok.value in ("true", "false"):
+            self.errors.append(Diagnostic(
+                message=go_predeclared_shadow_message(tok.value), severity=Severity.ERROR,
+                loc=SourceLocation(file=self.file_name, line=tok.line, column=tok.col)))
         recv = self.receiver_name
         if not recv or recv == "_" or tok.value == "_":
             return
@@ -1716,6 +1724,10 @@ class _GoParser:
                 if target_tok.kind == TOK_IDENT:
                     self._check_receiver_shadow(target_tok)
                     self.declared.append((target_tok.value, name))
+            elif target_tok.kind == TOK_IDENT and target_tok.value in ("true", "false"):
+                # F-0274: `true := x` declares a name in Go; refused.
+                self._check_receiver_shadow(target_tok)
+                name = target_tok.value
             if consume_semicolons:
                 self.match(TOK_SEMICOLON)
             return VariableDeclStmt(
@@ -2273,6 +2285,14 @@ def go_multiple_contracts_message(first: str, second: str) -> str:
         f"multiple Rúnar contract structs found in Go source: '{first}' and '{second}'; "
         "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract "
         "or runar.UnsafeSmartContract"
+    )
+
+
+def go_predeclared_shadow_message(name: str) -> str:
+    """F-0274 -- every tier's .runar.go parser emits this verbatim."""
+    return (
+        f"'{name}' shadows the predeclared constant '{name}'; "
+        "shadowing true or false is not supported in .runar.go source, rename it"
     )
 
 

@@ -79,6 +79,8 @@ pub const ParseResult = struct {
 // goForeignReceiverMessage in packages/runar-compiler/src/passes/01-parse-go.ts).
 const go_no_contract_message = "no Rúnar contract struct found in Go source";
 const go_multiple_contracts_fmt = "multiple Rúnar contract structs found in Go source: '{s}' and '{s}'; exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+/// F-0274 -- every tier's .runar.go parser emits this verbatim.
+const go_predeclared_shadow_fmt = "'{s}' shadows the predeclared constant '{s}'; shadowing true or false is not supported in .runar.go source, rename it";
 /// F-0272 -- every tier's .runar.go parser emits this verbatim.
 const go_receiver_shadow_fmt = "'{s}' shadows the method receiver '{s}' (names are compared after camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it";
 const go_foreign_receiver_fmt = "method '{s}' has receiver type '{s}', not the contract type '{s}'; methods on other types are not allowed";
@@ -1024,7 +1026,16 @@ const Parser = struct {
     /// name equals the receiver's. Selector resolution compares against one
     /// method-wide receiver name, so a selector on such a binding would
     /// otherwise be read as a contract property.
+    ///
+    /// F-0274: also refuses, in every func, a binding spelled `true` or
+    /// `false` (predeclared constants in Go, not keywords): every later
+    /// `true` / `false` would still be read as the literal.
     fn checkReceiverShadow(self: *Parser, tok: Token) void {
+        if (std.mem.eql(u8, tok.text, "true") or std.mem.eql(u8, tok.text, "false")) {
+            const pmsg = std.fmt.allocPrint(self.allocator, go_predeclared_shadow_fmt, .{ tok.text, tok.text }) catch return;
+            const pf = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, tok.line, lex_diag.diagCol(tok.col), pmsg }) catch return;
+            self.errors.append(self.allocator, pf) catch {};
+        }
         const recv = self.receiver_name;
         if (recv.len == 0 or std.mem.eql(u8, recv, "_") or std.mem.eql(u8, tok.text, "_")) return;
         if (!std.mem.eql(u8, goToCamelCase(self.allocator, tok.text), goToCamelCase(self.allocator, recv))) return;
@@ -2223,6 +2234,12 @@ const Parser = struct {
                     return .{ .let_decl = .{ .name = id, .type_info = null, .value = rhs, .source_loc = loc } };
                 },
                 else => {
+                    // F-0274: `true := x` declares a name in Go; refused
+                    // with the shared sentence.
+                    if (target_tok.kind == .ident and (std.mem.eql(u8, target_tok.text, "true") or std.mem.eql(u8, target_tok.text, "false"))) {
+                        self.checkReceiverShadow(target_tok);
+                        return null;
+                    }
                     self.addError("left side of := must be an identifier");
                     return null;
                 },
@@ -3608,6 +3625,38 @@ test "F-0272: a renamed binding and a free function's c are accepted" {
     const source = comptime f0272Src("a runar.Bigint", "\tif a > 0 {\n\t\tx := a + 1\n\t\trunar.Assert(x == helper(x))\n\t}") ++
         "\nfunc helper(c runar.Bigint) runar.Bigint {\n\treturn c\n}\n";
     const r = parseGo(arena.allocator(), source, "Shadow.runar.go");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+}
+
+// F-0274 (CX-BUG-045): a binding spelled `true` or `false` is refused with
+// the shared sentence. In Go those are predeclared constants, not keywords,
+// so the binding is legal Go; this tier accepted it and then read every
+// later `true` / `false` as the literal.
+// Proves: each binding form is refused; a parameter `True` is an ordinary
+// name. Does NOT prove: the other tiers.
+const f0274_head = "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n" ++
+    "type B struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n";
+
+fn f0274Src(comptime helper: []const u8, comptime body: []const u8) []const u8 {
+    return f0274_head ++ helper ++ "\nfunc (c *B) Unlock(a runar.Bigint, b runar.Bool) {\n" ++ body ++ "\n\trunar.Assert(a == c.K)\n}\n";
+}
+
+fn f0274Msg(comptime n: []const u8) []const u8 {
+    return "'" ++ n ++ "' shadows the predeclared constant '" ++ n ++ "'; shadowing true or false is not supported in .runar.go source, rename it";
+}
+
+test "F-0274: a binding spelled true or false is refused" {
+    try f0272ExpectError(comptime f0274Src("\nfunc pick(true runar.Bool) runar.Bool {\n\treturn true\n}\n", "\trunar.Assert(pick(b))"), comptime f0274Msg("true"));
+    try f0272ExpectError(comptime f0274Src("", "\tfalse := b\n\trunar.Assert(false)"), comptime f0274Msg("false"));
+    try f0272ExpectError(comptime f0274Src("", "\tvar true runar.Bool = b\n\trunar.Assert(true)"), comptime f0274Msg("true"));
+    try f0272ExpectError(comptime f0274Src("", "\tfor true := 0; true < 2; true++ {\n\t\trunar.Assert(b)\n\t}"), comptime f0274Msg("true"));
+}
+
+test "F-0274: a parameter named True is an ordinary name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = parseGo(arena.allocator(), comptime f0274Src("\nfunc pick(True runar.Bool) runar.Bool {\n\treturn True\n}\n", "\trunar.Assert(pick(b))"), "B.runar.go");
     for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
     try std.testing.expectEqual(@as(usize, 0), r.errors.len);
 }

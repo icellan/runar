@@ -130,6 +130,12 @@ public final class GoParser {
             + "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
     }
 
+    /** F-0274 -- every tier's .runar.go parser emits this verbatim. */
+    static String goPredeclaredShadowMessage(String name) {
+        return "'" + name + "' shadows the predeclared constant '" + name + "'; "
+            + "shadowing true or false is not supported in .runar.go source, rename it";
+    }
+
     /** F-0272 -- every tier's .runar.go parser emits this verbatim. */
     static String goReceiverShadowMessage(String name, String receiver) {
         return "'" + name + "' shadows the method receiver '" + receiver + "' (names are compared after camelCase conversion); "
@@ -936,6 +942,11 @@ public final class GoParser {
          * otherwise be read as a contract property.
          */
         void checkReceiverShadow(Token tok) {
+            // F-0274: `true` / `false` are predeclared constants in Go, not
+            // keywords; a binding that shadows one is refused in every func.
+            if (tok.value.equals("true") || tok.value.equals("false")) {
+                addError(LexDiag.at(fileName, tok.line, tok.col, goPredeclaredShadowMessage(tok.value)));
+            }
             if (receiverName.isEmpty() || receiverName.equals("_") || tok.value.equals("_")) return;
             if (goFieldToCamel(tok.value).equals(goFieldToCamel(receiverName))) {
                 addError(LexDiag.at(fileName, tok.line, tok.col, goReceiverShadowMessage(tok.value, receiverName)));
@@ -1771,6 +1782,10 @@ public final class GoParser {
                         checkReceiverShadow(targetTok);
                         idents.declare(targetTok.value, name);
                     }
+                } else if (targetTok.kind == Tok.IDENT && (targetTok.value.equals("true") || targetTok.value.equals("false"))) {
+                    // F-0274: `true := x` declares a name in Go; refused.
+                    checkReceiverShadow(targetTok);
+                    name = targetTok.value;
                 }
                 if (consumeSemis) match(Tok.SEMICOLON);
                 return new VariableDeclStatement(name, null, init, loc);

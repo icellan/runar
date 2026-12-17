@@ -104,6 +104,16 @@ fn parse_go_contract_on_parse_stack(source: &str, file_name: Option<&str>) -> Pa
 /// Convert a Go exported identifier to camelCase.
 /// e.g., "PubKeyHash" -> "pubKeyHash", "Unlock" -> "unlock"
 /// Lowercase identifiers pass through unchanged.
+/// F-0274 — every tier's .runar.go parser emits this verbatim (TS reference:
+/// goPredeclaredShadowMessage in 01-parse-go.ts).
+pub(crate) fn go_predeclared_shadow_message(name: &str) -> String {
+    format!(
+        "'{}' shadows the predeclared constant '{}'; \
+         shadowing true or false is not supported in .runar.go source, rename it",
+        name, name
+    )
+}
+
 /// F-0272 — every tier's .runar.go parser emits this verbatim (TS reference:
 /// goReceiverShadowMessage in 01-parse-go.ts).
 pub(crate) fn go_receiver_shadow_message(name: &str, receiver: &str) -> String {
@@ -1627,7 +1637,14 @@ impl<'a> GoParser<'a> {
     /// name equals the receiver's. Selector resolution compares against one
     /// method-wide receiver name, so a selector on such a binding would
     /// otherwise be read as a contract property.
+    ///
+    /// F-0274: also refuses, in every func, a binding spelled `true` or
+    /// `false`. Those are predeclared constants in Go, not keywords, so the
+    /// binding is legal Go, but every later `true` / `false` is the literal.
     fn check_receiver_shadow(&mut self, raw: &str, loc: SourceLocation) {
+        if raw == "true" || raw == "false" {
+            self.errors.push(Diagnostic::error(go_predeclared_shadow_message(raw), Some(loc.clone())));
+        }
         if self.receiver_name.is_empty() || self.receiver_name == "_" || raw == "_" {
             return;
         }
@@ -1635,6 +1652,19 @@ impl<'a> GoParser<'a> {
             let msg = go_receiver_shadow_message(raw, &self.receiver_name);
             self.errors.push(Diagnostic::error(msg, Some(loc)));
         }
+    }
+
+    /// F-0274: the name of a binding. `true` / `false` are lexed as keywords,
+    /// but in Go they are names that a binding may (and here must not) shadow.
+    fn binding_name(&mut self) -> Option<String> {
+        let name = match self.current().typ.clone() {
+            TokenType::Ident(n) => n,
+            TokenType::True => "true".to_string(),
+            TokenType::False => "false".to_string(),
+            _ => return None,
+        };
+        self.advance();
+        Some(name)
     }
 
     fn parse_params(&mut self) -> Vec<ParamNode> {
@@ -1654,8 +1684,7 @@ impl<'a> GoParser<'a> {
             let mut param_names: Vec<String> = Vec::new();
 
             let first_loc = self.loc();
-            let first = if let TokenType::Ident(n) = self.current().typ.clone() {
-                self.advance();
+            let first = if let Some(n) = self.binding_name() {
                 n
             } else {
                 break;
@@ -1857,6 +1886,18 @@ impl<'a> GoParser<'a> {
     fn parse_statement_inner(&mut self) -> Option<Statement> {
         let loc = self.loc();
 
+        // F-0274: `true := x` / `false := x` declares a name in Go; refused.
+        if matches!(self.current().typ, TokenType::True | TokenType::False)
+            && matches!(self.tokens.get(self.pos + 1).map(|t| &t.typ), Some(TokenType::ColonEq))
+        {
+            let raw = self.binding_name().unwrap_or_default();
+            self.advance(); // `:=`
+            self.check_receiver_shadow(&raw, loc.clone());
+            let init = self.parse_expr()?;
+            let name = self.idents.declare(&raw, go_to_camel(&raw));
+            return Some(Statement::VariableDecl { name, var_type: None, mutable: true, init, source_location: loc });
+        }
+
         match self.current().typ.clone() {
             TokenType::If => {
                 self.advance();
@@ -1900,7 +1941,10 @@ impl<'a> GoParser<'a> {
                 let is_var = matches!(self.current().typ, TokenType::Var);
                 self.advance();
                 let name_loc = self.loc();
-                let name_raw = self.expect_ident();
+                let name_raw = match self.binding_name() {
+                    Some(n) => n,
+                    None => self.expect_ident(),
+                };
                 self.check_receiver_shadow(&name_raw, name_loc);
                 let name = self.idents.declare(&name_raw, go_to_camel(&name_raw));
 
@@ -2164,7 +2208,15 @@ impl<'a> GoParser<'a> {
     fn parse_for_init_statement(&mut self) -> Option<Statement> {
         let loc = self.loc();
         // `i := 0` or `var i int = 0`
-        if let TokenType::Ident(name_raw) = self.current().typ.clone() {
+        let next_is_define = matches!(self.tokens.get(self.pos + 1).map(|t| &t.typ), Some(TokenType::ColonEq));
+        let for_name = match self.current().typ.clone() {
+            TokenType::Ident(n) => Some(n),
+            // F-0274: `true` / `false` only as the name of a `:=` declaration.
+            TokenType::True if next_is_define => Some("true".to_string()),
+            TokenType::False if next_is_define => Some("false".to_string()),
+            _ => None,
+        };
+        if let Some(name_raw) = for_name {
             let name = go_to_camel(&name_raw);
             self.advance();
             if matches!(self.current().typ, TokenType::ColonEq) {

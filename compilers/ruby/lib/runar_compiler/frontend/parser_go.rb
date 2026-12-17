@@ -582,6 +582,12 @@ module RunarCompiler
         "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract"
     end
 
+    # F-0274 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_predeclared_shadow_message(name)
+      "'#{name}' shadows the predeclared constant '#{name}'; " \
+        "shadowing true or false is not supported in .runar.go source, rename it"
+    end
+
     # F-0272 -- every tier's .runar.go parser emits this verbatim.
     def self.go_receiver_shadow_message(name, receiver)
       "'#{name}' shadows the method receiver '#{receiver}' (names are compared after camelCase conversion); " \
@@ -731,7 +737,18 @@ module RunarCompiler
       # whose camelCase name equals the receiver's is refused at the binding:
       # the receiver set has no lexical scope, so a selector on that binding
       # would otherwise be read as a contract property.
+      #
+      # F-0274: also refuses, in every func, a binding spelled `true` or
+      # `false` (predeclared constants in Go, not keywords): every later
+      # `true` / `false` would still be read as the literal.
       def declare_local(tok)
+        if %w[true false].include?(tok.value)
+          @errors << Diagnostic.new(
+            message: Frontend.go_predeclared_shadow_message(tok.value),
+            severity: Severity::ERROR,
+            loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+          )
+        end
         recv = @receiver_name.to_s
         if !recv.empty? && recv != "_" && tok.value != "_" &&
            Frontend.go_to_camel(tok.value) == Frontend.go_to_camel(recv)

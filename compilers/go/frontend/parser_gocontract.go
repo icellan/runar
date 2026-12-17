@@ -354,6 +354,13 @@ func goForeignReceiverMessage(method, receiverType, contract string) string {
 		"methods on other types are not allowed", method, receiverType, contract)
 }
 
+// goPredeclaredShadowMessage — F-0274: emitted verbatim by every tier's
+// .runar.go parser (TS reference: goPredeclaredShadowMessage in 01-parse-go.ts).
+func goPredeclaredShadowMessage(name string) string {
+	return fmt.Sprintf("'%s' shadows the predeclared constant '%s'; "+
+		"shadowing true or false is not supported in .runar.go source, rename it", name, name)
+}
+
 // goReceiverShadowMessage — F-0272: emitted verbatim by every tier's .runar.go
 // parser (TS reference: goReceiverShadowMessage in 01-parse-go.ts).
 func goReceiverShadowMessage(name, receiver string) string {
@@ -366,13 +373,25 @@ func goReceiverShadowMessage(name, receiver string) string {
 // resolution compares against one method-wide receiver name, so a
 // selector on such a binding would otherwise be read as a contract
 // property.
+//
+// F-0274: it also refuses, in every func, a binding spelled `true` or
+// `false`. Those are predeclared constants in Go, not keywords, so such a
+// binding is legal Go, but every later `true` / `false` is read as the
+// literal.
 func (p *goContractParser) checkReceiverShadow(fn *ast.FuncDecl) {
-	if p.receiverName == "" || p.receiverName == "_" {
-		return
+	recv := ""
+	if p.receiverName != "" && p.receiverName != "_" {
+		recv = goFieldToCamel(p.receiverName)
 	}
-	recv := goFieldToCamel(p.receiverName)
 	check := func(id *ast.Ident) {
-		if id == nil || id.Name == "_" || goFieldToCamel(id.Name) != recv {
+		if id == nil || id.Name == "_" {
+			return
+		}
+		if id.Name == "true" || id.Name == "false" {
+			loc := p.locAt(p.fset.Position(id.Pos()))
+			p.errors = append(p.errors, Diagnostic{Message: goPredeclaredShadowMessage(id.Name), Severity: SeverityError, Loc: &loc})
+		}
+		if recv == "" || goFieldToCamel(id.Name) != recv {
 			return
 		}
 		loc := p.locAt(p.fset.Position(id.Pos()))
@@ -644,6 +663,7 @@ func (p *goContractParser) extractContract() *ContractNode {
 
 		methodName := p.idents.declare(funcDecl.Name.Name, goFieldToCamel(funcDecl.Name.Name))
 		p.receiverName = "" // no receiver for standalone functions
+		p.checkReceiverShadow(funcDecl)
 
 		params := p.extractParams(funcDecl.Type.Params)
 		returnType := p.checkReturnTypes(funcDecl, methodName, false)
@@ -884,18 +904,23 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 	case *ast.AssignStmt:
 		if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
 			if s.Tok == token.DEFINE { // :=
-				target := p.convertExpression(s.Lhs[0])
-				init := p.convertExpression(s.Rhs[0])
-				if target == nil || init == nil {
+				// F-0274: the declared name comes from the declaration's
+				// identifier, not from converting it as an expression (a
+				// converted `true` / `false` is a literal and left the name
+				// empty). Go's parser accepts only identifiers on the left of
+				// `:=`.
+				raw, ok := s.Lhs[0].(*ast.Ident)
+				if !ok {
+					p.addError(fmt.Sprintf(
+						"unsupported short variable declaration at %s:%d:%d — the left side of := must be an identifier",
+						p.fileName, pos.Line, p.locAt(pos).Column))
 					return nil
 				}
-				name := ""
-				if ident, ok := target.(Identifier); ok {
-					name = ident.Name
-					if raw, ok := s.Lhs[0].(*ast.Ident); ok {
-						p.idents.declare(raw.Name, name)
-					}
+				init := p.convertExpression(s.Rhs[0])
+				if init == nil {
+					return nil
 				}
+				name := p.idents.declare(raw.Name, goFieldToCamel(raw.Name))
 				return VariableDeclStmt{
 					Name:           name,
 					Mutable:        true,
@@ -1097,14 +1122,17 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		}
 
 	case *ast.Ident:
-		name := goFieldToCamel(e.Name)
-		if name == "true" {
+		// F-0274: the literals are recognised on the source spelling. After
+		// camelCase conversion a name such as `True` read as the constant.
+		// checkReceiverShadow refuses a binding spelled `true` / `false`, so
+		// these spellings always denote the predeclared constants here.
+		if e.Name == "true" {
 			return BoolLiteral{Value: true}
 		}
-		if name == "false" {
+		if e.Name == "false" {
 			return BoolLiteral{Value: false}
 		}
-		return Identifier{Name: name, SourceLocation: p.locAt(p.fset.Position(e.Pos()))}
+		return Identifier{Name: goFieldToCamel(e.Name), SourceLocation: p.locAt(p.fset.Position(e.Pos()))}
 
 	case *ast.SelectorExpr:
 		// runar.FuncName -> function call identifier
