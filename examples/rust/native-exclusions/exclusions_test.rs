@@ -129,6 +129,14 @@ fn strip_comments(src: &str) -> String {
             i += 1;
             continue;
         }
+        // A `'"'` char literal holds a quote that does not open a string; skip it
+        // exactly as `blank_string_literals` does, or a later comment's quote
+        // pairs with it and the comment text survives.
+        if b[i] == b'\'' && i + 2 < b.len() && b[i + 1] == b'"' && b[i + 2] == b'\'' {
+            out.push_str("'\"'");
+            i += 3;
+            continue;
+        }
         if b[i] == b'"' {
             in_string = true;
             out.push('"');
@@ -144,6 +152,9 @@ fn strip_comments(src: &str) -> String {
         if b[i] == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
             depth = 1;
             i += 2;
+            // A block comment separates tokens (`return/**/len(` is a call):
+            // leave a space where it was, never glue its neighbours together.
+            out.push(' ');
             continue;
         }
         out.push(b[i] as char);
@@ -197,7 +208,8 @@ fn blank_string_literals(code: &str) -> String {
 
 /// Does `code` contain a free-function call to `name`?
 ///
-/// The character before the name must not be an identifier character or a `.`,
+/// The character before the name must not be an identifier character, and the
+/// last non-whitespace character before it must not be a `.`,
 /// so `data.len()` — a Rust method on a slice, not the Rúnar builtin — does not
 /// count, and neither does `some_len(`. Pass comment-stripped,
 /// string-literal-blanked source.
@@ -211,6 +223,15 @@ fn calls_builtin(code: &str, name: &str) -> bool {
         if start > 0 {
             let p = bytes[start - 1];
             if p == b'.' || p == b'_' || p.is_ascii_alphanumeric() {
+                continue;
+            }
+            // `d. len()` and `d./**/len()` (a comment leaves a space) are the
+            // method too: look back past whitespace for the `.`.
+            let mut k = start;
+            while k > 0 && (bytes[k - 1] == b' ' || bytes[k - 1] == b'\n' || bytes[k - 1] == b'\t') {
+                k -= 1;
+            }
+            if k > 0 && bytes[k - 1] == b'.' {
                 continue;
             }
         }
@@ -531,6 +552,68 @@ fn the_scanner_answers_a_known_tree() {
     .map(|s| s.to_string())
     .collect();
     assert_eq!(excluded, want_excluded, "excluded set");
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// F-0688: an inline block comment between two tokens is a separator, so
+/// `return/**/len(&d)` calls `len`. The scanner deleted the comment without a
+/// replacement and read `returnlen(`, which `calls_builtin` rejects as part of
+/// a longer identifier, dropping a contract whose only qualifying call this was
+/// out of the universe the ratchet governs.
+///
+/// Proves: the fixture whose only byte-builtin call is `return/**/len(&d);`
+/// is in `universe()`; a multi-line block comment keeps line structure; a
+/// comment that merely sits INSIDE an identifier-free span does not invent a
+/// call. Does not prove: anything about Rust's own tokenisation of `/**/`
+/// (which also treats it as whitespace).
+#[test]
+fn an_inline_block_comment_separates_tokens() {
+    let dir = std::env::temp_dir().join(format!("runar-exclusion-blockcomment-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let write = |rel: &str, body: &str| {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    };
+
+    write(
+        "glued/Glued.runar.rs",
+        "use runar::prelude::*;\npub fn f(d: Vec<u8>) -> usize { return/**/len(&d); }\n",
+    );
+    write(
+        "glued_multiline/GluedMultiline.runar.rs",
+        "use runar::prelude::*;\npub fn f(d: Vec<u8>) -> usize { return/* a\nb */len(&d); }\n",
+    );
+    // A comment is not a call: `/* len( */` alone is prose.
+    write(
+        "prose/Prose.runar.rs",
+        "use runar::prelude::*;\npub fn f(d: Vec<u8>) -> usize { /* len( */ d.len() }\n",
+    );
+
+    // A `'"'` char literal is not the start of a string: the quote inside the
+    // later comment must not be paired with it, which used to leave the comment
+    // text in the output and blank the real call after it.
+    write(
+        "quote/Quote.runar.rs",
+        "use runar::prelude::*;\npub fn f(d: Vec<u8>) -> usize { let _q = '\"'; /* \" */ let n = len(&d); n }\n",
+    );
+    // `d./**/len()` and `d. len()` are the Rust METHOD, not the builtin: the
+    // space left by a comment must not defeat the `.` check.
+    write(
+        "method/Method.runar.rs",
+        "use runar::prelude::*;\npub fn f(d: Vec<u8>) -> usize { d./**/len() + d. len() }\n",
+    );
+
+    let want: BTreeSet<String> = [
+        "glued/Glued.runar.rs",
+        "glued_multiline/GluedMultiline.runar.rs",
+        "quote/Quote.runar.rs",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert_eq!(universe(&dir), want);
 
     fs::remove_dir_all(&dir).unwrap();
 }
