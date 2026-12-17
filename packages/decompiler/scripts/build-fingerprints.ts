@@ -38,7 +38,9 @@
  *
  * Run: pnpm --filter runar-decompiler run fingerprints:build
  *
- * `--out <path>` overrides the target file (test hook). `--check` regenerates
+ * `--out <path>` overrides the target file (test hook). `--probes-json <path>`
+ * replaces the built-in probes (test hook). Any probe that fails to compile or
+ * yield a span aborts the run with exit 1 and writes nothing. `--check` regenerates
  * in memory, byte-compares against the target, never writes, and exits 1
  * naming the file on drift (N-420: wired into check-derived-artifacts).
  */
@@ -317,14 +319,34 @@ function argValue(flag: string): string | undefined {
 function main() {
   const checkOnly = process.argv.includes('--check');
   const entries: Fingerprint[] = [];
-  for (const p of PROBES) {
+  const failed: string[] = [];
+  // `--probes-json <path>` replaces the built-in probes (test hook, like `--out`).
+  const probesPath = argValue('--probes-json');
+  const probes: Probe[] = probesPath
+    ? (JSON.parse(readFileSync(probesPath, 'utf8')) as Probe[])
+    : PROBES;
+  for (const p of probes) {
     const fp = fingerprintFor(p);
     if (fp) {
       entries.push(fp);
       console.log(
         `[fingerprints] ${fp.name}: ${fp.length} bytes (hash ${fp.hash.slice(0, 12)}…)`,
       );
+    } else {
+      failed.push(p.name);
     }
+  }
+
+  // Fail closed (same policy as generate-templates.ts): a probe that cannot be
+  // fingerprinted is a compiler regression, and a DB built without it would
+  // silently stop recognising that primitive. Never write (or --check against)
+  // a reduced DB.
+  if (failed.length > 0) {
+    console.error(
+      `[fingerprints] ${failed.length} probe(s) failed and were not fingerprinted: ${failed.join(', ')}`,
+    );
+    console.error('[fingerprints] refusing to write the database; fix the probe or the compiler.');
+    process.exit(1);
   }
 
   const out = resolve(argValue('--out') ?? resolve(__dirname, '..', 'fingerprints.json'));
