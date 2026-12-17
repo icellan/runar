@@ -183,36 +183,52 @@ function nextTypeInCycle(current: string): string {
 function tryTypeSwap(ctx: RefineContext): string | null {
   if (!ctx.liftResult) return null;
   const lr = ctx.liftResult;
-  const method = lr.program.methods[0];
-  if (!method) return null;
-  if (method.params.length === 0) return null;
 
-  // Choose the param to swap. Without an exact byte-range tag on bindings,
-  // we use a deterministic rotation driven by `paramTypeCycleStep` so
-  // repeated attempts try a different (param, next-type) pair each time
-  // and the strategy can't loop in place.
+  // Every (method, param) pair is a swap slot, method-major. Without an exact
+  // byte-range tag on bindings, a deterministic rotation driven by
+  // `paramTypeCycleStep` visits each slot in turn; once every slot has been
+  // tried, the rotation starts again one type further along the cycle. Each
+  // candidate changes exactly ONE param of the ORIGINAL program, so the new type
+  // is derived from the original type and the round number, not from any
+  // previously swapped result (which the caller never feeds back).
+  const slots: Array<{ method: number; param: number }> = [];
+  lr.program.methods.forEach((m, mi) => {
+    m.params.forEach((_p, pi) => slots.push({ method: mi, param: pi }));
+  });
+  if (slots.length === 0) return null;
+
   const step = ctx.paramTypeCycleStep ?? 0;
-  const paramCount = method.params.length;
-  const paramIdx = step % paramCount;
-  const target = method.params[paramIdx]!;
-  const newType = nextTypeInCycle(target.type);
-  if (newType === target.type) return null;
+  const slot = slots[step % slots.length]!;
+  const round = Math.floor(step / slots.length);
+  const method = lr.program.methods[slot.method]!;
+  const target = method.params[slot.param]!;
+
+  let newType = target.type;
+  for (let r = 0; r <= round; r++) {
+    newType = nextTypeInCycle(newType);
+    // Back at the original type (or a type outside the cycle that has been
+    // walked through it once): every alternative has been offered.
+    if (newType === target.type || r >= TYPE_CYCLE.length) return null;
+  }
 
   // Clone the program + LiftResult with the swapped type so the original
   // remains untouched (the caller may want to fall through after refinement
   // exhausts).
   const swappedParams: ANFParam[] = method.params.map((p, i) =>
-    i === paramIdx ? { ...p, type: newType } : p,
+    i === slot.param ? { ...p, type: newType } : p,
   );
   const swappedMethod: ANFMethod = { ...method, params: swappedParams };
   const swappedProgram: ANFProgram = {
     ...lr.program,
-    methods: [swappedMethod, ...lr.program.methods.slice(1)],
+    methods: lr.program.methods.map((m, i) => (i === slot.method ? swappedMethod : m)),
   };
 
   // Imports must reflect the new type — drop the old one's import if it's
   // no longer referenced, and add the new one.
-  const swappedImports = recomputeImports(lr.imports, swappedParams);
+  const swappedImports = recomputeImports(
+    lr.imports,
+    swappedProgram.methods.flatMap(m => m.params),
+  );
 
   const swappedResult: LiftResult = {
     ok: true,
@@ -261,21 +277,26 @@ function recomputeImports(existing: string[], params: ReadonlyArray<ANFParam>): 
 function tryBranchSwap(ctx: RefineContext): string | null {
   if (!ctx.liftResult) return null;
   const lr = ctx.liftResult;
-  const method = lr.program.methods[0];
-  if (!method) return null;
 
+  // Walk every method in order; `tried` keys are `<methodIndex>:<path>`.
   const tried = ctx.branchSwapsTried ?? new Set<string>();
-  const target = pickIfToSwap(method.body, '', tried);
-  if (target === null) return null;
+  let methodIdx = -1;
+  let targetPath: string | null = null;
+  for (let mi = 0; mi < lr.program.methods.length; mi++) {
+    const hit = pickIfToSwap(lr.program.methods[mi]!.body, '', tried, `${mi}:`);
+    if (hit !== null) { methodIdx = mi; targetPath = hit.path; break; }
+  }
+  if (targetPath === null) return null;
+  const method = lr.program.methods[methodIdx]!;
 
   // Build a fresh body with the target if's branches swapped.
-  const swappedBody = swapIfAtPath(method.body, target.path);
+  const swappedBody = swapIfAtPath(method.body, targetPath);
   if (swappedBody === null) return null;
 
   const swappedMethod: ANFMethod = { ...method, body: swappedBody };
   const swappedProgram: ANFProgram = {
     ...lr.program,
-    methods: [swappedMethod, ...lr.program.methods.slice(1)],
+    methods: lr.program.methods.map((m, i) => (i === methodIdx ? swappedMethod : m)),
   };
   const swappedResult: LiftResult = {
     ok: true,
@@ -285,7 +306,7 @@ function tryBranchSwap(ctx: RefineContext): string | null {
   };
 
   // Record the path so subsequent invocations don't re-swap the same node.
-  tried.add(target.path);
+  tried.add(`${methodIdx}:${targetPath}`);
   ctx.branchSwapsTried = tried;
 
   try {
@@ -300,16 +321,17 @@ function pickIfToSwap(
   bindings: ReadonlyArray<ANFBinding>,
   prefix: string,
   tried: Set<string>,
+  triedPrefix = '',
 ): { path: string } | null {
   for (let i = 0; i < bindings.length; i++) {
     const b = bindings[i]!;
     if (b.value.kind !== 'if') continue;
     const path = `${prefix}/${i}`;
-    if (!tried.has(path)) return { path };
+    if (!tried.has(triedPrefix + path)) return { path };
     // Try inside the (potentially-already-swapped) branches.
-    const thenHit = pickIfToSwap(b.value.then, `${path}/then`, tried);
+    const thenHit = pickIfToSwap(b.value.then, `${path}/then`, tried, triedPrefix);
     if (thenHit !== null) return thenHit;
-    const elseHit = pickIfToSwap(b.value.else, `${path}/else`, tried);
+    const elseHit = pickIfToSwap(b.value.else, `${path}/else`, tried, triedPrefix);
     if (elseHit !== null) return elseHit;
   }
   return null;
