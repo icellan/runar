@@ -1,0 +1,33 @@
+{
+  "anfPath": "conformance/anf-interpreter/programs/rabin-verdict-probe.anf.json",
+  "methodName": "probe",
+  "currentState": {
+    "okValid": false,
+    "okInvalid": true
+  },
+  "args": {
+    "msg": "582d3030343420726162696e20766572646963742070726f6265",
+    "sig": "1011159305375618200267677620818782366501514136804506503535747769708739280075305n",
+    "padding": "0400",
+    "otherMsg": "582d3030343420726162696e2070726f6265"
+  },
+  "constructorArgs": [
+    "1852673427797059126777135760139020137744618460251467317973768694675137031965589n",
+    false,
+    true
+  ],
+  "scriptOracle": {
+    "source": "conformance/anf-interpreter/programs/RabinVerdictProbe.runar.ts",
+    "constructorArgs": [
+      "1852673427797059126777135760139020137744618460251467317973768694675137031965589n",
+      false,
+      true
+    ],
+    "methodArgs": [
+      "582d3030343420726162696e20766572646963742070726f6265",
+      "1011159305375618200267677620818782366501514136804506503535747769708739280075305n",
+      "0400",
+      "582d3030343420726162696e2070726f6265"
+    ]
+  }
+}

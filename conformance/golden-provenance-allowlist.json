@@ -4040,6 +4040,24 @@
       "reviewer": "siggi (user approval 2026-12-17, F-0473 review round 2)",
       "date": "2026-12-17",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/rabin-verdict-probe.json",
+      "sha256": "a9e7b6500da2bef5c79e8f9fb0c442877bf8b5e50a1fe2364034e37a017add70",
+      "verified-against": "second-implementation",
+      "reason": "X-0044: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/RabinVerdictProbe.runar.ts writes verifyRabinSig(msg, sig, padding, pubKey) to okValid and the same signature over another message to okInvalid; sig/padding are a real rabinSign signature over RABIN_TEST_KEY (padding 4, sig < n, so the invalid verdict is false, not an abort). Golden pinned from the TS reference (okValid true, okInvalid false) and reproduced by a second implementation in every runnable tier: the Go, Python, Ruby, Rust and Java ANF drivers print the same state in lenient and strict mode (Rust and Java built from scratch copies); before the fix Go/Python/Java answered null and Ruby/Rust/Zig refused. Independent of every interpreter, cross-interpreter.test.ts's script oracle deploys the compiled contract and spends it on the real @bsv/sdk Spend, and the state decoded from the continuation equals this golden. The Zig driver was not built (host Zig 0.17).",
+      "reviewer": "fix-session: X-0044 verifyRabinSig; independent review: remediation/reviews/X-0044.md (Fable, 2 rounds)",
+      "date": "2026-12-17",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/rabin-verdict-probe.json",
+      "sha256": "a9e7b6500da2bef5c79e8f9fb0c442877bf8b5e50a1fe2364034e37a017add70",
+      "verified-against": "second-implementation",
+      "reason": "X-0044: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/RabinVerdictProbe.runar.ts writes verifyRabinSig(msg, sig, padding, pubKey) to okValid and the same signature over another message to okInvalid; sig/padding are a real rabinSign signature over RABIN_TEST_KEY (padding 4, sig < n, so the invalid verdict is false, not an abort). Golden pinned from the TS reference (okValid true, okInvalid false) and reproduced by a second implementation in every runnable tier: the Go, Python, Ruby, Rust and Java ANF drivers print the same state in lenient and strict mode (Rust and Java built from scratch copies); before the fix Go/Python/Java answered null and Ruby/Rust/Zig refused. Independent of every interpreter, cross-interpreter.test.ts's script oracle deploys the compiled contract and spends it on the real @bsv/sdk Spend, and the state decoded from the continuation equals this golden. The Zig driver was not built (host Zig 0.17).",
+      "reviewer": "fix-session: X-0044 verifyRabinSig; independent review: remediation/reviews/X-0044.md (Fable, 2 rounds)",
+      "date": "2026-12-17",
+      "review-status": "reviewed"
     }
   ]
 }
