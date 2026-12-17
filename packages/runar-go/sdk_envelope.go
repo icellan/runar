@@ -383,7 +383,10 @@ func appendJSONString(out []byte, s string) ([]byte, error) {
 		// decodeRune returns utf8.RuneError for malformed sequences; treat
 		// any such case as a hard rejection rather than silently folding
 		// to U+FFFD (which is exactly what the audit D6 vector catches).
-		if r == 0xFFFD && size == 1 && s[i] != 0xEF {
+		// F-0247: a real U+FFFD (EF BF BD) decodes with size 3; size 1 is
+		// always a malformed sequence, whatever its lead byte. (A 0xEF lead
+		// used to be exempt, so EF 41 was signed as U+FFFD 'A'.)
+		if r == 0xFFFD && size == 1 {
 			return nil, fmt.Errorf("canonical JSON: malformed UTF-8 at byte %d", i)
 		}
 		switch r {
@@ -442,14 +445,19 @@ func decodeRune(s string) (rune, int) {
 		}
 		return rune(b0&0x1F)<<6 | rune(s[1]&0x3F), 2
 	}
+	// F-0247: the second byte's range is restricted after E0 (no overlong
+	// form below U+0800), F0 (none below U+10000) and F4 (nothing above
+	// U+10FFFF), and F5..FF never lead (Unicode table 3-7). Without these an
+	// overlong sequence decoded and was re-encoded, so E0 80 AF signed as "/".
 	if b0 < 0xF0 {
-		if len(s) < 3 || s[1]&0xC0 != 0x80 || s[2]&0xC0 != 0x80 {
+		if len(s) < 3 || s[1]&0xC0 != 0x80 || s[2]&0xC0 != 0x80 || (b0 == 0xE0 && s[1] < 0xA0) {
 			return 0xFFFD, 1
 		}
 		return rune(b0&0x0F)<<12 | rune(s[1]&0x3F)<<6 | rune(s[2]&0x3F), 3
 	}
-	if b0 < 0xF8 {
-		if len(s) < 4 || s[1]&0xC0 != 0x80 || s[2]&0xC0 != 0x80 || s[3]&0xC0 != 0x80 {
+	if b0 < 0xF5 {
+		if len(s) < 4 || s[1]&0xC0 != 0x80 || s[2]&0xC0 != 0x80 || s[3]&0xC0 != 0x80 ||
+			(b0 == 0xF0 && s[1] < 0x90) || (b0 == 0xF4 && s[1] > 0x8F) {
 			return 0xFFFD, 1
 		}
 		return rune(b0&0x07)<<18 | rune(s[1]&0x3F)<<12 | rune(s[2]&0x3F)<<6 | rune(s[3]&0x3F), 4
