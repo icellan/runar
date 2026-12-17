@@ -770,11 +770,16 @@ fn pyConvertName(allocator: Allocator, name: []const u8) []const u8 {
         const part = if (sep) |s| iter_rest[0..s] else iter_rest;
         iter_rest = if (sep) |s| (if (s + 1 < iter_rest.len) iter_rest[s + 1 ..] else "") else "";
 
-        if (part.len == 0) continue;
-
+        // F-0554: the FIRST part is written even when empty, as the other six
+        // tiers do (`parts[0]` then the capitalised rest), so `__x` (parts
+        // "", "", "x") becomes `X`. Skipping empty parts here made the first
+        // NON-empty part the head, so `__x` became `x`, and `__x` and `X`
+        // stopped colliding in this tier alone.
         if (first_part) {
             for (part) |c| result.append(allocator, c) catch {};
             first_part = false;
+        } else if (part.len == 0) {
+            continue;
         } else {
             // Capitalize first letter of subsequent parts
             if (part[0] >= 'a' and part[0] <= 'z') {

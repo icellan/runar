@@ -220,6 +220,7 @@ test {
     _ = @import("tests/f0638_loop_bound_past_i64.zig");
     _ = @import("tests/f0518_ir_builtin_aliases.zig");
     _ = @import("tests/f0553_rb_inclusive_range_i64_max.zig");
+    _ = @import("tests/f0554_py_leading_double_underscore.zig");
     _ = @import("compiler_api.zig");
     _ = @import("passes/helpers/koalabear_emitters.zig");
     _ = @import("passes/helpers/poseidon2_koalabear.zig");
