@@ -272,7 +272,7 @@ public final class ContinuationBinding {
                 for (MethodNode m : contract.methods()) {
                     Integer mode = resolved.get(m);
                     methods.add(mode == null ? m : new MethodNode(
-                        m.name(), m.params(), m.body(), m.visibility(), m.sourceLocation(), mode, m.bindingVariant()));
+                        m.name(), m.params(), m.body(), m.visibility(), m.sourceLocation(), mode, m.bindingVariant(), m.returnType()));
                 }
                 contract = new ContractNode(contract.name(), contract.parentClass(), contract.properties(),
                     contract.constructor(), methods, contract.sourceFile());
