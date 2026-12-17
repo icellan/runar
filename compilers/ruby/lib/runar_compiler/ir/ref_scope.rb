@@ -89,9 +89,33 @@ module RunarCompiler
         end
       end
 
-      # S2, methods in program order; the first refusal wins. Run after every
-      # other IR rule, before stack lowering.
+      def self.helper_param_property_message(method, param)
+        "IR validation: method '#{method}': parameter '#{param}' has the name of a property; " \
+          "stack lowering resolves this.#{param} by name and would read the argument, " \
+          "so the frontends bind it as '#{param}@local'"
+      end
+
+      # S3 (F-0409): a private method's parameter may not share a property's
+      # name. Inlining pushes the argument under the parameter's name and
+      # load_prop / load_param resolve by name, so this.<p> inside the helper
+      # read the argument. Every frontend binds such a parameter as <p>@local
+      # (N-016); this is that rule on the --ir boundary. The constructor is
+      # exempt.
+      def self.assert_helper_param_names!(program)
+        props = Set.new(program.properties.map(&:name))
+        program.methods.each do |m|
+          next if m.is_public || m.name == "constructor"
+
+          (m.params || []).each do |p|
+            raise ArgumentError, helper_param_property_message(m.name, p.name) if props.include?(p.name)
+          end
+        end
+      end
+
+      # S3 then S2, methods in program order; the first refusal wins. Run after
+      # every other IR rule, before stack lowering.
       def self.assert!(program)
+        assert_helper_param_names!(program)
         program.methods.each do |m|
           seed = Set.new((m.params || []).map(&:name))
           check_block(m.body, seed, m.name)

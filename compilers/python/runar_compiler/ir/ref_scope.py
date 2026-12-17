@@ -85,9 +85,33 @@ def assert_ir_unique_property_names(program: ANFProgram) -> None:
         seen.add(p.name)
 
 
+def helper_param_property_message(method: str, param: str) -> str:
+    return (
+        f"IR validation: method '{method}': parameter '{param}' has the name of a property; "
+        f"stack lowering resolves this.{param} by name and would read the argument, "
+        f"so the frontends bind it as '{param}@local'"
+    )
+
+
+def _assert_ir_helper_param_names(program: ANFProgram) -> None:
+    """S3 (F-0409): a private method's parameter may not share a property's
+    name. Inlining pushes the argument under the parameter's name and
+    load_prop / load_param resolve by name, so this.<p> inside the helper read
+    the argument. Every frontend binds such a parameter as <p>@local (N-016);
+    this is that rule on the --ir boundary. The constructor is exempt."""
+    props = {p.name for p in program.properties}
+    for m in program.methods:
+        if m.is_public or m.name == "constructor":
+            continue
+        for p in m.params or []:
+            if p.name in props:
+                raise ValueError(helper_param_property_message(m.name, p.name))
+
+
 def assert_ir_ref_scope(program: ANFProgram) -> None:
-    """S2, methods in program order; the first refusal wins. Run after every
-    other IR rule, before stack lowering."""
+    """S3 then S2, methods in program order; the first refusal wins. Run after
+    every other IR rule, before stack lowering."""
+    _assert_ir_helper_param_names(program)
     for m in program.methods:
         seed = {p.name for p in (m.params or [])}
         _check_block(m.body, seed, m.name)

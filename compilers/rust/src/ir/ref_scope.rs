@@ -113,9 +113,39 @@ pub fn assert_ir_unique_property_names(program: &ANFProgram) -> Result<(), Strin
     Ok(())
 }
 
-/// S2: per-path def-before-use, methods in program order; the first refusal
-/// wins. Run after every other IR rule, before stack lowering.
+pub fn helper_param_property_message(method: &str, param: &str) -> String {
+    format!(
+        "IR validation: method '{}': parameter '{}' has the name of a property; \
+         stack lowering resolves this.{} by name and would read the argument, \
+         so the frontends bind it as '{}@local'",
+        method, param, param, param
+    )
+}
+
+/// S3 (F-0409): a private method's parameter may not share a property's name.
+/// Inlining pushes the argument under the parameter's name and load_prop /
+/// load_param resolve by name, so `this.<p>` inside the helper read the
+/// argument. Every frontend binds such a parameter as `<p>@local` (N-016);
+/// this is that rule on the `--ir` boundary. The constructor is exempt.
+fn assert_ir_helper_param_names(program: &ANFProgram) -> Result<(), String> {
+    let props: HashSet<&str> = program.properties.iter().map(|p| p.name.as_str()).collect();
+    for m in &program.methods {
+        if m.is_public || m.name == "constructor" {
+            continue;
+        }
+        for p in &m.params {
+            if props.contains(p.name.as_str()) {
+                return Err(helper_param_property_message(&m.name, &p.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// S3 then S2 (per-path def-before-use), methods in program order; the first
+/// refusal wins. Run after every other IR rule, before stack lowering.
 pub fn assert_ir_ref_scope(program: &ANFProgram) -> Result<(), String> {
+    assert_ir_helper_param_names(program)?;
     for m in &program.methods {
         let seed: HashSet<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
         check_block(&m.body, &seed, &m.name)?;

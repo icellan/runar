@@ -103,7 +103,7 @@ fn checkBlock(a: Allocator, bindings: []const types.ANFBinding, outer: *const Sc
     }
 }
 
-/// S1 then S2, methods in program order; the first refusal wins.
+/// S1, S3 then S2, methods in program order; the first refusal wins.
 pub fn check(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
@@ -119,6 +119,25 @@ pub fn check(allocator: Allocator, properties: []const types.ANFProperty, method
                 .{p.name},
             );
             return error.RefScopeViolation;
+        }
+    }
+    // S3 (F-0409): a private method's parameter may not share a property's
+    // name. Inlining pushes the argument under the parameter's name and
+    // load_prop / load_param resolve by name, so `this.<p>` inside the helper
+    // read the argument. Every frontend binds such a parameter as `<p>@local`
+    // (N-016); this is that rule on the `--ir` boundary. The constructor is
+    // exempt.
+    for (methods) |m| {
+        if (m.is_public or std.mem.eql(u8, m.name, "constructor")) continue;
+        for (m.params) |p| {
+            if (seen.contains(p.name)) {
+                required_fields.setDiag(
+                    "IR validation: method '{s}': parameter '{s}' has the name of a property; " ++
+                        "stack lowering resolves this.{s} by name and would read the argument, so the frontends bind it as '{s}@local'",
+                    .{ m.name, p.name, p.name, p.name },
+                );
+                return error.RefScopeViolation;
+            }
         }
     }
     for (methods) |m| {

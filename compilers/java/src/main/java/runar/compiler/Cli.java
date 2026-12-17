@@ -416,6 +416,8 @@ public final class Cli {
             // getStateScript); see MethodCallTargets. Here, beside F-0164 S2,
             // for the same reason: AnfLoader's unit tests parse fragments.
             MethodCallTargets.check(anf.methods());
+            // F-0409 S3: a private method's parameter named like a property.
+            IrRefScope.checkHelperParamNames(anf.properties(), anf.methods());
             IrRefScope.checkRefScope(anf.methods());
         } catch (RuntimeException e) {
             err.println("runar-java: ir validation error: " + e.getMessage());

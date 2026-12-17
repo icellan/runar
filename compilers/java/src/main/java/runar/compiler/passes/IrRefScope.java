@@ -131,6 +131,34 @@ public final class IrRefScope {
         }
     }
 
+    public static String helperParamPropertyMessage(String method, String param) {
+        return "IR validation: method '" + method + "': parameter '" + param + "' has the name of a property; "
+            + "stack lowering resolves this." + param + " by name and would read the argument, "
+            + "so the frontends bind it as '" + param + "@local'";
+    }
+
+    /**
+     * S3 (F-0409): a private method's parameter may not share a property's
+     * name. Inlining pushes the argument under the parameter's name and
+     * load_prop / load_param resolve by name, so {@code this.<p>} inside the
+     * helper read the argument. Every frontend binds such a parameter as
+     * {@code <p>@local} (N-016); this is that rule on the {@code --ir}
+     * boundary. The constructor is exempt. Run by {@code Cli.compileIr}
+     * right before S2.
+     */
+    public static void checkHelperParamNames(List<AnfProperty> props, List<AnfMethod> methods) {
+        Set<String> names = new HashSet<>();
+        for (AnfProperty p : props) names.add(p.name());
+        for (AnfMethod m : methods) {
+            if (m.isPublic() || "constructor".equals(m.name()) || m.params() == null) continue;
+            for (AnfParam p : m.params()) {
+                if (names.contains(p.name())) {
+                    throw new RuntimeException(helperParamPropertyMessage(m.name(), p.name()));
+                }
+            }
+        }
+    }
+
     /**
      * S2, methods in program order; the first refusal wins. Run by
      * {@code Cli.compileIr} right after {@code AnfLoader.parse} (whose last

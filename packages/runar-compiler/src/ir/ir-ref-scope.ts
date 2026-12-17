@@ -137,8 +137,34 @@ export function assertIrUniquePropertyNames(program: ANFProgram): void {
   }
 }
 
-/** S2: per-path def-before-use, methods in program order; the first refusal wins. */
+export function helperParamPropertyMessage(method: string, param: string): string {
+  return (
+    `IR validation: method '${method}': parameter '${param}' has the name of a property; ` +
+    `stack lowering resolves this.${param} by name and would read the argument, so the frontends bind it as '${param}@local'`
+  );
+}
+
+/**
+ * S3 (F-0409): a private method's parameter may not share a property's name.
+ * Inlining pushes the argument under the parameter's name, and `load_prop` /
+ * `load_param` resolve by name, so `this.<p>` inside the helper read the
+ * argument. Every frontend binds such a parameter as `<p>@local` (N-016); this
+ * is that rule on the `--ir` boundary. The constructor is exempt (its
+ * parameters are named like the properties by design).
+ */
+function assertIrHelperParamNames(program: ANFProgram): void {
+  const props = new Set(program.properties.map((p) => p.name));
+  for (const m of program.methods) {
+    if (m.isPublic || m.name === 'constructor') continue;
+    for (const p of m.params) {
+      if (props.has(p.name)) throw new Error(helperParamPropertyMessage(m.name, p.name));
+    }
+  }
+}
+
+/** S3 then S2 (per-path def-before-use), methods in program order; the first refusal wins. */
 export function assertIrRefScope(program: ANFProgram): void {
+  assertIrHelperParamNames(program);
   for (const m of program.methods) {
     checkBlock(m.body, new Set(m.params.map((p) => p.name)), m.name);
   }
