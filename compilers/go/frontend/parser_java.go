@@ -1085,6 +1085,22 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 	}
 }
 
+// splitShr is F-0362: in type context the lexer's `>>` is two closing angle
+// brackets, so it is split in place into two `>` tokens (the second one
+// column to the right). Expression context keeps `>>` as right shift. Before
+// this, `FixedArray<FixedArray<T, 2>>` and `FixedArray<FixedArray<T, 2> >`
+// produced different diagnostics.
+func (p *javaParser) splitShr() {
+	if p.pos >= len(p.tokens) || p.tokens[p.pos].kind != javaTokShr {
+		return
+	}
+	t := p.tokens[p.pos]
+	first := javaToken{kind: javaTokGt, value: ">", line: t.line, col: t.col}
+	second := javaToken{kind: javaTokGt, value: ">", line: t.line, col: t.col + 1}
+	rest := append([]javaToken{second}, p.tokens[p.pos+1:]...)
+	p.tokens = append(append(p.tokens[:p.pos:p.pos], first), rest...)
+}
+
 // expectSemi requires the `;` that terminates a statement (F-0361). It used
 // to be an optional match, so a missing terminator before the next statement
 // or a closing brace was accepted silently. The token is not consumed on
@@ -1336,7 +1352,8 @@ func (p *javaParser) parseType() TypeNode {
 	var generic []TypeNode
 	if p.current().kind == javaTokLt {
 		p.advance()
-		for p.current().kind != javaTokGt && p.current().kind != javaTokEOF {
+		// F-0362: the post statement also runs on `continue`.
+		for p.splitShr(); p.current().kind != javaTokGt && p.current().kind != javaTokEOF; p.splitShr() {
 			if p.current().kind == javaTokComma {
 				p.advance()
 				continue
@@ -1353,6 +1370,7 @@ func (p *javaParser) parseType() TypeNode {
 			}
 			generic = append(generic, nested(&p.nest, p.loc(), p.parseType))
 		}
+		p.splitShr()
 		p.expect(javaTokGt)
 	}
 
@@ -1592,6 +1610,9 @@ func javaScanType(tokens []javaToken, pos int) int {
 				depth++
 			case javaTokGt:
 				depth--
+			case javaTokShr:
+				// F-0362: `>>` closes two type-argument lists here.
+				depth -= 2
 			}
 			pos++
 		}
@@ -2334,6 +2355,9 @@ func (p *javaParser) parseNewExpression() Expression {
 				depth++
 			case javaTokGt:
 				depth--
+			case javaTokShr:
+				// F-0362: `>>` closes two type-argument lists here.
+				depth -= 2
 			}
 			p.advance()
 		}
