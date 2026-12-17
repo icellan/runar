@@ -33,7 +33,8 @@ def _artifact(byte_string_param_name: str) -> RunarArtifact:
                 AbiParam(name='txPreimage', type='SigHashPreimage'),
             ])],
         ),
-        script='51',
+        # X-0043: code_separator_index 0 must point at a real OP_CODESEPARATOR.
+        script='ab51',
         state_fields=[StateField(name='count', type='bigint', index=0, ctor_param_index=0)],
         code_separator_index=0,
     )

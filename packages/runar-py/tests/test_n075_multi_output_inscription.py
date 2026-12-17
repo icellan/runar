@@ -29,7 +29,8 @@ ARTIFACT_DICT = {
         'constructor': {'params': [{'name': 'count', 'type': 'bigint'}]},
         'methods': [{'name': 'increment', 'params': [], 'isPublic': True}],
     },
-    'script': 'aabbcc',
+    # X-0043: codeSeparatorIndex 0 must point at a real OP_CODESEPARATOR (0xab).
+    'script': 'abaabbcc',
     'asm': '',
     'stateFields': [{'name': 'count', 'type': 'bigint', 'index': 0, 'ctorParamIndex': 0}],
     'constructorSlots': [],

@@ -6,8 +6,8 @@ Proves: compute_op_push_tx and compute_op_push_tx_preimage refuse an index
 below -1 (ValueError naming code_separator_index), while -1 and an in-range
 index still work.
 Does not prove: that the byte at an in-range index is OP_CODESEPARATOR
-(0xab). That check is NOT added: existing tests in other tiers pin preimages
-built at in-range offsets that are not 0xab, so it needs a user decision.
+(0xab). X-0043 added that check; test_x0043_oppushtx_codesep_is_separator.py
+proves it.
 """
 
 import pytest

@@ -146,6 +146,18 @@ def _op_push_tx_preimage_bytes(
                 f"compute_op_push_tx: refusing to build a preimage for input {input_index} "
                 "with an empty subscript (scriptCode)"
             )
+
+        # X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+        # subscript at a place the node never does, so the preimage commits to
+        # a scriptCode the node never computes. The index must be one of the
+        # separators the opcode walk finds (a 0xab inside push data is data).
+        # Imported here because contract.py imports this module.
+        from runar.sdk.contract import _find_codesep_offsets
+        if code_separator_index not in _find_codesep_offsets(subscript):
+            raise ValueError(
+                f"compute_op_push_tx: code_separator_index {code_separator_index} "
+                "is not an OP_CODESEPARATOR in the subscript"
+            )
     tx_bytes = bytes.fromhex(tx_hex)
     tx = _parse_raw_tx(tx_bytes)
     subscript_bytes = bytes.fromhex(effective_subscript)
