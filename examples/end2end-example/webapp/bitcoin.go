@@ -215,6 +215,14 @@ func findUTXO(txid, expectedScript string) (*UTXO, error) {
 }
 
 func buildFundingTx(alice, bob *Wallet, aliceUTXO, bobUTXO *UTXO, lockingScriptHex string, contractSats uint64) (string, error) {
+	// The change below is computed in unsigned arithmetic: inputs short of the
+	// stake would wrap to ~2^64 and be paid out as change. Refuse first (F-0511).
+	total := aliceUTXO.Satoshis + bobUTXO.Satoshis
+	if total < aliceUTXO.Satoshis || total < contractSats {
+		return "", fmt.Errorf("insufficient funds: inputs total %d sats but the contract needs %d",
+			aliceUTXO.Satoshis+bobUTXO.Satoshis, contractSats)
+	}
+
 	tx := transaction.NewTransaction()
 
 	aliceUnlocker, err := p2pkh.Unlock(alice.PrivKey, nil)
@@ -242,7 +250,7 @@ func buildFundingTx(alice, bob *Wallet, aliceUTXO, bobUTXO *UTXO, lockingScriptH
 		LockingScript: lockScript,
 	})
 
-	changeSats := aliceUTXO.Satoshis + bobUTXO.Satoshis - contractSats
+	changeSats := total - contractSats
 	if changeSats > 546 {
 		aliceChangeScript, _ := script.NewFromHex(alice.P2PKH)
 		tx.AddOutput(&transaction.TransactionOutput{
