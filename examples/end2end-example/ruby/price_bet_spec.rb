@@ -10,6 +10,8 @@
 require 'spec_helper'
 require 'digest'
 require 'json'
+require 'open3'
+require 'rbconfig'
 require 'tmpdir'
 require_relative 'compiler_runner'
 require_relative 'price_input'
@@ -314,5 +316,39 @@ RSpec.describe 'regtest demo price input (F-0337)' do
       sign_exact_price(50_000) { |p| seen << p; raise 'no QR within 1000 padding values' }
     end.to raise_error(RuntimeError, /50000.*no QR within 1000 padding values/m)
     expect(seen).to eq([50_000])
+  end
+end
+
+# ---------------------------------------------------------------------------
+# F-0507: loading the regtest demo runner must be inert.
+#
+# regtest_demo.rb used to call `main` when loaded, which queried the configured
+# RPC endpoint at once, and defined top-level PROJECT_ROOT and compile_contract
+# with other conventions than spec_helper.rb's (artifact vs JSON string), so
+# loading both replaced the helper the compile spec uses. It runs in a child
+# process so the check does not depend on what this process already loaded.
+#
+# Proves: with spec_helper loaded, requiring the runner prints nothing, makes no
+# RPC connection, leaves spec_helper's compile_contract and PROJECT_ROOT
+# alone, and exposes the runner's helpers only under RegtestDemo. Does not
+# prove anything about the demo's behaviour once its entry point is called.
+# ---------------------------------------------------------------------------
+RSpec.describe 'regtest demo runner load (F-0507)' do
+  it 'is inert and leaves the spec helper compile_contract in place' do
+    script = <<~RUBY
+      require 'spec_helper'
+      helper_loc  = method(:compile_contract).source_location
+      helper_root = PROJECT_ROOT
+      require File.expand_path('regtest_demo', #{__dir__.inspect})
+      abort 'compile_contract was replaced' unless method(:compile_contract).source_location == helper_loc
+      abort 'PROJECT_ROOT was replaced' unless PROJECT_ROOT.equal?(helper_root)
+      abort 'RegtestDemo is missing' unless defined?(RegtestDemo)
+      abort 'runner helper leaked to top level' if Object.private_method_defined?(:rpc) || Object.method_defined?(:rpc)
+      puts 'loaded inert'
+    RUBY
+    env = { 'RPC_URL' => 'http://127.0.0.1:1' } # nothing listens here; any RPC attempt fails loudly
+    out, err, status = Open3.capture3(env, RbConfig.ruby, '-I', __dir__, '-e', script, chdir: __dir__)
+    expect(status).to be_success, "stdout:\n#{out}\nstderr:\n#{err}"
+    expect(out.strip).to eq('loaded inert')
   end
 end

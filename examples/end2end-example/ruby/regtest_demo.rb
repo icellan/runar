@@ -45,6 +45,15 @@ require 'runar/sdk/local_signer'
 require_relative 'compiler_runner'
 require_relative 'price_input'
 
+# F-0507: everything below lives in RegtestDemo so that requiring this file
+# (for example from a spec that already loaded spec_helper.rb, which defines its
+# own compile_contract and PROJECT_ROOT) neither replaces another file's
+# top-level helpers nor runs the demo. The module body is deliberately not
+# re-indented, to keep the diff reviewable. `extend self` makes the helpers
+# callable as RegtestDemo.rpc, RegtestDemo.main, ...
+module RegtestDemo
+extend self
+
 # =============================================================================
 # Configuration
 # =============================================================================
@@ -453,7 +462,7 @@ end
 # Main demo
 # =============================================================================
 
-def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
   puts
   puts "#{C[:cyan]}#{C[:bold]}"
   puts '  ┌────────────────────────────────────────────────────────────────┐'
@@ -487,10 +496,10 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   end
 
   # Non-interactive mode: price from command line
-  non_interactive = !ARGV.empty?
-  cli_price = non_interactive ? parse_price_answer(ARGV[0]) : nil
+  non_interactive = !argv.empty?
+  cli_price = non_interactive ? parse_price_answer(argv[0]) : nil
   if non_interactive && cli_price.nil?
-    abort("#{C[:red]}Invalid price argument #{ARGV[0].inspect}. " \
+    abort("#{C[:red]}Invalid price argument #{argv[0].inspect}. " \
           "Pass a whole number between #{PRICE_MIN} and #{PRICE_MAX}, or #{PRICE_CANCEL} to cancel.#{C[:reset]}")
   end
 
@@ -915,4 +924,6 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   puts
 end
 
-main
+end
+
+RegtestDemo.main if $PROGRAM_NAME == __FILE__
