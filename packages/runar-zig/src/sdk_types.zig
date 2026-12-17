@@ -423,10 +423,10 @@ pub const RunarArtifact = struct {
         if (root.get("anf")) |anf_val| {
             if (anf_val == .object) {
                 // Re-stringify the ANF object so the interpreter can parse it independently
-                const anf_str = std.json.Stringify.valueAlloc(allocator, anf_val, .{}) catch null;
-                if (anf_str) |s| {
-                    artifact.anf_json = s;
-                }
+                // F-0641: a failure here used to be swallowed (`catch null`),
+                // leaving no ANF and so silently disabling the SDK's state
+                // computation for this artifact.
+                artifact.anf_json = try std.json.Stringify.valueAlloc(allocator, anf_val, .{});
             }
         }
 

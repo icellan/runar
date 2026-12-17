@@ -901,7 +901,9 @@ pub const RunarContract = struct {
         }
 
         // Fetch fee rate and funding UTXOs
-        const fee_rate = prov.getFeeRate() catch 100;
+        // F-0641: a provider failure is an error, not a silent 100 sat/kB
+        // (0.1 sat/byte); the TS, Go and Rust SDKs propagate it too.
+        const fee_rate = try prov.getFeeRate();
         const all_utxos = prov.getUtxos(self.allocator, address) catch return ContractError.DeployFailed;
         defer {
             for (all_utxos) |*u| u.deinit(self.allocator);
@@ -1236,7 +1238,9 @@ pub const RunarContract = struct {
 
         // Fetch fee rate and funding UTXOs (skip provider lookup when
         // terminal — funding is caller-provided).
-        const fee_rate = prov.getFeeRate() catch 100;
+        // F-0641: a provider failure is an error, not a silent 100 sat/kB
+        // (0.1 sat/byte); the TS, Go and Rust SDKs propagate it too.
+        const fee_rate = try prov.getFeeRate();
         const all_utxos: []types.UTXO = if (is_terminal_call)
             &.{}
         else
@@ -2415,7 +2419,9 @@ pub const RunarContract = struct {
         const terminal_funding: []const types.UTXO =
             if (is_terminal_call) (if (options.?.funding_utxos) |fu| fu else &.{}) else &.{};
 
-        const fee_rate = prov.getFeeRate() catch 100;
+        // F-0641: a provider failure is an error, not a silent 100 sat/kB
+        // (0.1 sat/byte); the TS, Go and Rust SDKs propagate it too.
+        const fee_rate = try prov.getFeeRate();
         const all_utxos: []types.UTXO = if (is_terminal_call)
             &.{}
         else
@@ -2707,7 +2713,9 @@ pub const RunarContract = struct {
         const terminal_funding: []const types.UTXO =
             if (is_terminal_call) (if (options.?.funding_utxos) |fu| fu else &.{}) else &.{};
 
-        const fee_rate = prov.getFeeRate() catch 100;
+        // F-0641: a provider failure is an error, not a silent 100 sat/kB
+        // (0.1 sat/byte); the TS, Go and Rust SDKs propagate it too.
+        const fee_rate = try prov.getFeeRate();
         const all_utxos: []types.UTXO = if (is_terminal_call)
             &.{}
         else
@@ -3955,7 +3963,7 @@ pub const RunarContract = struct {
     fn putCurrentState(
         self: *RunarContract,
         map: *std.StringHashMap(anf_interp.ANFValue),
-    ) void {
+    ) !void {
         for (self.artifact.state_fields, 0..) |field, i| {
             if (i >= self.state.len) continue;
             if (field.fixed_array) |fa| {
@@ -3963,9 +3971,11 @@ pub const RunarContract = struct {
                 // leaves absent rather than guess, as the TS/Python tiers do.
                 if (self.state[i] != .array_value) continue;
                 var next: usize = 0;
-                putSyntheticLeaves(map, fa.synthetic_names, self.state[i], &next);
+                try putSyntheticLeaves(map, fa.synthetic_names, self.state[i], &next);
             } else {
-                map.put(field.name, stateValueToAnf(self.state[i])) catch continue;
+                // F-0641: an allocation failure used to drop the property
+                // (`catch continue`), so the interpreter ran without it.
+                try map.put(field.name, stateValueToAnf(self.state[i]));
             }
         }
     }
@@ -4014,13 +4024,13 @@ pub const RunarContract = struct {
         // field is keyed by its SYNTHETIC leaf names, not its grouped one —
         // see `putCurrentState`.
         var current_state = std.StringHashMap(anf_interp.ANFValue).init(work);
-        self.putCurrentState(&current_state);
+        try self.putCurrentState(&current_state);
 
         // Build named args map: param name -> ANFValue
         var named_args = std.StringHashMap(anf_interp.ANFValue).init(work);
         for (user_params, 0..) |param, i| {
             if (i < resolved_args.len) {
-                named_args.put(param.name, stateValueToAnf(resolved_args[i])) catch continue;
+                try named_args.put(param.name, stateValueToAnf(resolved_args[i])); // F-0641
             }
         }
         // F-024 (R14): a default single-output continuation reads both amounts,
@@ -4087,7 +4097,7 @@ pub const RunarContract = struct {
         // the cleanup frees memory `self.state` still owns.
         var borrowed_ptrs: std.ArrayListUnmanaged([*]const u8) = .empty;
         defer borrowed_ptrs.deinit(self.allocator);
-        for (self.state) |sv| collectBorrowedPtrs(&borrowed_ptrs, self.allocator, sv);
+        for (self.state) |sv| try collectBorrowedPtrs(&borrowed_ptrs, self.allocator, sv);
 
         // Compute new state AND data outputs.
         //
@@ -4155,7 +4165,10 @@ pub const RunarContract = struct {
                         self.state[i] = regrouped;
                     }
                 } else if (state_map.get(field.name)) |anf_val| {
-                    const new_val = anfToStateValue(self.allocator, anf_val) catch types.StateValue{ .int = 0 };
+                    // F-0641: a failed conversion used to become `.int = 0`,
+                    // which a bigint field then serialises as 0 and a
+                    // ByteString field as an empty push.
+                    const new_val = try anfToStateValue(self.allocator, anf_val);
                     self.state[i].deinit(self.allocator);
                     self.state[i] = new_val;
                 }
@@ -4207,12 +4220,12 @@ pub const RunarContract = struct {
         const anf_program = try anf_interp.parseANFFromJson(work, anf_json);
 
         var current_state = std.StringHashMap(anf_interp.ANFValue).init(work);
-        self.putCurrentState(&current_state);
+        try self.putCurrentState(&current_state);
 
         var named_args = std.StringHashMap(anf_interp.ANFValue).init(work);
         for (user_params, 0..) |param, i| {
             if (i < resolved_args.len) {
-                named_args.put(param.name, stateValueToAnf(resolved_args[i])) catch continue;
+                try named_args.put(param.name, stateValueToAnf(resolved_args[i])); // F-0641
             }
         }
 
@@ -4227,7 +4240,7 @@ pub const RunarContract = struct {
         var borrowed_ptrs: std.ArrayListUnmanaged([*]const u8) = .empty;
         defer borrowed_ptrs.deinit(self.allocator);
         for (self.state) |sv| {
-            collectBorrowedPtrs(&borrowed_ptrs, self.allocator, sv);
+            try collectBorrowedPtrs(&borrowed_ptrs, self.allocator, sv);
         }
 
         // R67: extractScriptCode(txPreimage) gets the contract's OWN real
@@ -4625,17 +4638,17 @@ fn putSyntheticLeaves(
     names: []const []const u8,
     value: types.StateValue,
     next: *usize,
-) void {
+) error{OutOfMemory}!void {
     switch (value) {
         .array_value => |items| {
-            for (items) |it| putSyntheticLeaves(map, names, it, next);
+            for (items) |it| try putSyntheticLeaves(map, names, it, next);
         },
         else => {
             if (next.* >= names.len) return;
             const name = names[next.*];
             next.* += 1;
             if (map.contains(name)) return;
-            map.put(name, stateValueToAnf(value)) catch {};
+            try map.put(name, stateValueToAnf(value)); // F-0641: was `catch {}`
         },
     }
 }
@@ -4649,11 +4662,15 @@ fn collectBorrowedPtrs(
     out: *std.ArrayListUnmanaged([*]const u8),
     allocator: std.mem.Allocator,
     sv: types.StateValue,
-) void {
+) error{OutOfMemory}!void {
     switch (sv) {
-        .bytes => |b| out.append(allocator, b.ptr) catch {},
+        // F-0641: this used to swallow an allocation failure (`catch {}`). A
+        // pointer missing from the set makes the cleanup free bytes that
+        // `self.state` still owns (a use-after-free, then a double free), so
+        // the failure is returned before any cleanup can run.
+        .bytes => |b| try out.append(allocator, b.ptr),
         .array_value => |items| {
-            for (items) |it| collectBorrowedPtrs(out, allocator, it);
+            for (items) |it| try collectBorrowedPtrs(out, allocator, it);
         },
         else => {},
     }
@@ -4786,9 +4803,14 @@ fn anfToStateValue(allocator: std.mem.Allocator, av: anf_interp.ANFValue) !types
         .wide => |s| .{ .big_int = try allocator.dupe(u8, s) },
         .array => |items| {
             const out = try allocator.alloc(types.StateValue, items.len);
-            errdefer allocator.free(out);
-            for (items, 0..) |it, i| {
-                out[i] = try anfToStateValue(allocator, it);
+            var filled: usize = 0;
+            errdefer {
+                for (out[0..filled]) |v| v.deinit(allocator);
+                allocator.free(out);
+            }
+            for (items) |it| {
+                out[filled] = try anfToStateValue(allocator, it);
+                filled += 1;
             }
             return .{ .array_value = out };
         },
@@ -7011,4 +7033,42 @@ test "N-163: a wide value used in arithmetic is refused, never computed as 0" {
         .{ .name = "sc", .value = .{ .load_const = .{ .value = .{ .bytes = "6a" } } } },
         .{ .name = "o", .value = .{ .add_data_output = .{ .satoshis = "w0", .script_bytes = "sc" } } },
     });
+}
+
+// ---------------------------------------------------------------------------
+// F-0641 -- collectBorrowedPtrs swallowed an allocation failure (`catch {}`).
+//
+// autoComputeState snapshots the `.bytes` pointers `self.state` lends to the
+// interpreter, then frees every result-map `.bytes` NOT in that snapshot. A
+// pointer dropped on OOM made that cleanup free bytes `self.state` still owns:
+// a use-after-free on the next read, a double free at deinit. The function is
+// now fallible and both callers `try` it before the interpreter runs.
+//
+// Proves: with the list's growth failing while walking a FixedArray value of
+// two ByteString leaves, the walk returns OutOfMemory instead of returning a
+// short set, and with room it records both leaf pointers; nothing leaks. Does not prove: the end-to-end
+// autoComputeState sweep (no stateful ByteString fixture with ANF is wired into
+// an allocation-failure harness in this tier yet), nor the other F-0641 sites
+// (they are straight `try` conversions, checked by reading).
+// ---------------------------------------------------------------------------
+
+test "F-0641: collectBorrowedPtrs reports an allocation failure instead of dropping a pointer" {
+    var leaves = [_]types.StateValue{ .{ .bytes = "aa" }, .{ .bytes = "bb" } };
+    const sv = types.StateValue{ .array_value = &leaves };
+
+    // Allocation 0 is the list's first growth (room for several pointers), so
+    // fail it: the first `.bytes` leaf cannot be recorded.
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var out: std.ArrayListUnmanaged([*]const u8) = .empty;
+    defer out.deinit(failing.allocator());
+    try std.testing.expectError(error.OutOfMemory, collectBorrowedPtrs(&out, failing.allocator(), sv));
+    try std.testing.expectEqual(@as(usize, 0), out.items.len);
+
+    // With room, every leaf pointer is recorded (descends into the array).
+    var ok_out: std.ArrayListUnmanaged([*]const u8) = .empty;
+    defer ok_out.deinit(std.testing.allocator);
+    try collectBorrowedPtrs(&ok_out, std.testing.allocator, sv);
+    try std.testing.expectEqual(@as(usize, 2), ok_out.items.len);
+    try std.testing.expectEqual(leaves[0].bytes.ptr, ok_out.items[0]);
+    try std.testing.expectEqual(leaves[1].bytes.ptr, ok_out.items[1]);
 }
