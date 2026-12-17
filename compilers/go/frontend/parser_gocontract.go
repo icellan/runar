@@ -415,6 +415,14 @@ func (p *goContractParser) checkReceiverShadow(fn *ast.FuncDecl) {
 			}
 		}
 	}
+	// F-0272 / F-0274 round 2: a named result is a binding too.
+	if fn.Type.Results != nil {
+		for _, f := range fn.Type.Results.List {
+			for _, n := range f.Names {
+				check(n)
+			}
+		}
+	}
 	if fn.Body == nil {
 		return
 	}

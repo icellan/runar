@@ -40,6 +40,13 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 //     parameter is spelled like an earlier method's receiver, compile to one
 //     hex value across all seven tiers (vacuity guard: the rule is not a
 //     blanket refusal of the shapes).
+// Round 2 (review): a NAMED RESULT is a binding too. `func (c *P) pick(x
+// runar.Bigint) (C runar.Bigint) { return C.K }` compiled in Python and Java
+// (and, by reading, Zig) as a read of the contract property (76007b9c77);
+// the Go tier accepted `(a, C runar.Bigint)` without the diagnostic. Go,
+// Rust, Python, Java and Zig now check named results like parameters. TS and
+// Ruby do not parse named results at all and refuse them with a parse error,
+// so those rows compare the verdict only.
 // What it does NOT prove:
 //   - anything about the unnamed pointer receiver `(*T)` (F-0279; separate);
 //   - range / multi-name `:=` forms: only the Go tier accepts them at all;
@@ -91,6 +98,31 @@ const BAD: Array<{ name: string; text: string; bound: string }> = [
   { name: 'parameter spelled C', text: go('a runar.Bigint, C runar.Bigint', '\trunar.Assert(C == 2)'), bound: 'C' },
 ];
 
+const named = (results: string, body: string) => `package contract
+
+import runar "github.com/icellan/runar/packages/runar-go"
+
+type P struct {
+\trunar.SmartContract
+\tK runar.Bigint \`runar:"readonly"\`
+}
+
+func (c *P) Unlock(a runar.Bigint) {
+\trunar.Assert(c.pick(a) == a)
+}
+
+func (c *P) pick(x runar.Bigint) ${results} {
+\t${body}
+}
+`;
+
+/** Refused by every tier; TS and Ruby with a parse error, so verdict only. */
+const REFUSED: Array<{ name: string; text: string }> = [
+  { name: 'named result C, returning C.K (review shape)', text: named('(C runar.Bigint)', 'return C.K') },
+  { name: 'named result C, unused', text: named('(C runar.Bigint)', 'return x') },
+  { name: 'grouped named results (a, C)', text: named('(a, C runar.Bigint)', 'return x') },
+];
+
 const SAME: Array<{ name: string; text: string; control: string }> = [
   {
     name: 'renamed branch local',
@@ -126,6 +158,24 @@ describe('F-0272: a .runar.go binding never shadows the method receiver', () => 
                 ? 'rejected'
                 : `rejected with wrong diagnostic: ${r.diag.slice(-240)}`
               : `ACCEPTED: ${compileHex(t, path)}`;
+        }
+      }
+      expect(got).toEqual(expected);
+    }, 900_000);
+  }
+
+  for (const c of REFUSED) {
+    it(`refused: ${c.name}`, () => {
+      const path = write(c.text);
+      const got: Record<string, string> = {};
+      const expected: Record<string, string> = {};
+      for (const tier of TIERS) {
+        for (const off of [false, true]) {
+          const key = `${tier.id} fold ${off ? 'off' : 'on'}`;
+          expected[key] = 'rejected';
+          const t = off ? foldOff(tier) : tier;
+          const r = judge(t, path);
+          got[key] = r.verdict === 'rejected' ? 'rejected' : `ACCEPTED: ${compileHex(t, path)}`;
         }
       }
       expect(got).toEqual(expected);

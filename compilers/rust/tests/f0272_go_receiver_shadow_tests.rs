@@ -54,3 +54,18 @@ fn f0272_receiver_shadow_refused() {
     let ok = src("a runar.Bigint", "\tif a > 0 {\n\t\tx := a + 1\n\t\trunar.Assert(x == 2)\n\t}");
     assert!(compile(&ok).is_ok(), "control refused: {:?}", compile(&ok));
 }
+
+/// F-0272 round 2: a named result is a binding like a parameter. This tier
+/// refused `(C runar.Bigint) { return C.K }` only through an unrelated
+/// "Undefined variable" error; it now gives the shared sentence.
+#[test]
+fn f0272_named_result_shadow_refused() {
+    let src = "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n\
+               type P struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n\
+               func (c *P) Unlock(a runar.Bigint) {\n\trunar.Assert(c.pick(a) == a)\n}\n\n\
+               func (c *P) pick(x runar.Bigint) (C runar.Bigint) {\n\treturn x\n}\n";
+    match compile_from_source_str_with_options(src, Some("P.runar.go"), &CompileOptions::default()) {
+        Ok(a) => panic!("accepted as {}", a.script),
+        Err(e) => assert!(e.contains(&msg("C")), "wrong diagnostic: {}", e),
+    }
+}

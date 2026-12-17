@@ -1839,9 +1839,40 @@ const Parser = struct {
     }
 
     fn skipReturnType(self: *Parser) void {
-        // Skip everything between ')' and '{' -- the return type
+        // Skip everything between ')' and '{' -- the return type.
+        // F-0272 / F-0274 round 2: in a parenthesised result list, an
+        // identifier that starts an element (after `(` or `,`) and is
+        // followed by a type is a result NAME, a binding like a parameter,
+        // so the same checks apply.
+        var depth: usize = 0;
+        var element_start = false;
         while (self.current.kind != .lbrace and self.current.kind != .eof) {
-            _ = self.bump();
+            const tok = self.bump();
+            switch (tok.kind) {
+                .lparen => {
+                    depth += 1;
+                    element_start = depth == 1;
+                    continue;
+                },
+                .rparen => {
+                    if (depth > 0) depth -= 1;
+                },
+                .comma => {
+                    element_start = depth == 1;
+                    continue;
+                },
+                .ident => {
+                    // `(C, a T)`: an element followed by `,` may be a name
+                    // too; a bare type identifier there is never spelled
+                    // like the receiver or `true` / `false` in a valid
+                    // contract, so it is checked the same way.
+                    if (element_start and (self.current.kind == .ident or self.current.kind == .lbracket or self.current.kind == .star or self.current.kind == .comma)) {
+                        self.checkReceiverShadow(tok);
+                    }
+                },
+                else => {},
+            }
+            element_start = false;
         }
     }
 
@@ -3692,4 +3723,16 @@ test "F-0279: unnamed pointer receiver's parameter named c is not self" {
         else => return error.TestExpectedPropertyAccess,
     };
     try std.testing.expectEqualStrings("c", pa.object);
+}
+
+// F-0272 / F-0274 round 2: a named result is a binding like a parameter.
+// This tier skipped the result list, so `(C runar.Bigint) { return C.K }`
+// read the contract property and `(true runar.Bool) { return true }` returned
+// the literal. Proves: both are refused with the shared sentences.
+// Does NOT prove: the other tiers.
+test "F-0272/F-0274: a named result is checked like a parameter" {
+    try f0272ExpectError(f0272_head ++ "func (c *Shadow) Unlock(a runar.Bigint) {\n\trunar.Assert(c.pick(a) == a)\n}\n\n" ++
+        "func (c *Shadow) pick(x runar.Bigint) (C runar.Bigint) {\n\treturn C.K\n}\n", comptime f0272Msg("C"));
+    try f0272ExpectError(f0272_head ++ "func pick(x runar.Bool) (true runar.Bool) {\n\treturn true\n}\n\n" ++
+        "func (c *Shadow) Unlock(a runar.Bigint, b runar.Bool) {\n\trunar.Assert(pick(b) == b)\n\trunar.Assert(a == c.K)\n}\n", comptime f0274Msg("true"));
 }

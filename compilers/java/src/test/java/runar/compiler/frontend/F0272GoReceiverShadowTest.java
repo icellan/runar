@@ -64,4 +64,25 @@ class F0272GoReceiverShadowTest {
     void renamedBindingIsAccepted() {
         assertEquals("", errorsOf("a runar.Bigint", "\tif a > 0 {\n\t\tx := a + 1\n\t\trunar.Assert(x == 2)\n\t}"));
     }
+
+    /**
+     * F-0272 round 2: a named result is a binding like a parameter. Before this,
+     * {@code func (c *P) pick(x runar.Bigint) (C runar.Bigint) { return C.K }}
+     * compiled in this tier as a read of the contract property (76007b9c77).
+     */
+    @Test
+    void namedResultShadowingTheReceiverIsRefused() {
+        String src = "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n"
+            + "type P struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n"
+            + "func (c *P) Unlock(a runar.Bigint) {\n\trunar.Assert(c.pick(a) == a)\n}\n\n"
+            + "func (c *P) pick(x runar.Bigint) (C runar.Bigint) {\n\treturn C.K\n}\n";
+        String got;
+        try {
+            GoParser.parse(src, "P.runar.go");
+            got = "";
+        } catch (GoParser.ParseException e) {
+            got = e.getMessage();
+        }
+        assertTrue(got.contains(msg("C")), got);
+    }
 }

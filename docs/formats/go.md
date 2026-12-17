@@ -82,7 +82,7 @@ func (c *P2PKH) Unlock(sig runar.Sig, pubKey runar.PubKey) {
 
 - The receiver is always a pointer to the contract struct (`*P2PKH`).
 - The receiver variable name (`c` above) is conventional but any name works.
-- A parameter or local may not shadow the receiver: a binding whose camelCase name equals the receiver's (`c`, or `C`, inside a branch or loop) is refused with `'<name>' shadows the method receiver '<recv>' (names are compared after camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it`. Selectors are resolved against the receiver name for the whole method, so a selector on such a local would otherwise read a contract property.
+- A parameter, named result or local may not shadow the receiver: a binding whose camelCase name equals the receiver's (`c`, or `C`, inside a branch or loop) is refused with `'<name>' shadows the method receiver '<recv>' (names are compared after camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it`. Selectors are resolved against the receiver name for the whole method, so a selector on such a local would otherwise read a contract property.
 - `true` and `false` are Go's predeclared constants. A parameter or local spelled `true` or `false` is refused with `'<name>' shadows the predeclared constant '<name>'; shadowing true or false is not supported in .runar.go source, rename it`. Only those exact spellings are boolean literals: `True` or `False` is an ordinary name.
 - Public methods must not return a value.
 - Private methods may return a value.

@@ -1402,7 +1402,9 @@ class _GoParser:
             while not self.check(TOK_RPAREN) and not self.check(TOK_LBRACE) and not self.check(TOK_EOF):
                 nxt = self.tokens[self.pos + 1].kind if self.pos + 1 < len(self.tokens) else TOK_EOF
                 if self.check(TOK_IDENT) and nxt not in (TOK_DOT, TOK_COMMA, TOK_RPAREN):
-                    self.advance()  # result name
+                    # result name. F-0272 / F-0274 round 2: a named result is
+                    # a binding like a parameter, so the same checks apply.
+                    self._check_receiver_shadow(self.advance())
                 reject_unknown_return_type(self.errors, self.parse_type(), method_name, location, is_public)
                 if not self.match(TOK_COMMA):
                     break

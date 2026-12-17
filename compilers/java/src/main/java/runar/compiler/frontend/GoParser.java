@@ -1547,7 +1547,9 @@ public final class GoParser {
                 while (!check(Tok.RPAREN) && !check(Tok.LBRACE) && !check(Tok.EOF)) {
                     Token next = peekAt(1);
                     if (check(Tok.IDENT) && next.kind != Tok.DOT && next.kind != Tok.COMMA && next.kind != Tok.RPAREN) {
-                        advance(); // result name
+                        // result name. F-0272 / F-0274 round 2: a named result is
+                        // a binding like a parameter, so the same checks apply.
+                        checkReceiverShadow(advance());
                     }
                     String unknownReturn = LexDiag.unknownReturnType(parseType(), methodName, isPublic);
                     if (unknownReturn != null) addError(unknownReturn);

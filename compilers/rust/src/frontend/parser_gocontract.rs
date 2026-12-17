@@ -1766,10 +1766,15 @@ impl<'a> GoParser<'a> {
             self.advance();
             while !matches!(self.current().typ, TokenType::RParen | TokenType::LBrace | TokenType::Eof) {
                 let next = self.tokens.get(self.pos + 1).map(|t| t.typ.clone());
-                if matches!(self.current().typ, TokenType::Ident(_))
+                if matches!(self.current().typ, TokenType::Ident(_) | TokenType::True | TokenType::False)
                     && !matches!(next, Some(TokenType::Dot) | Some(TokenType::Comma) | Some(TokenType::RParen))
                 {
-                    self.advance(); // result name
+                    // result name. F-0272 / F-0274 round 2: a named result is
+                    // a binding like a parameter, so the same checks apply.
+                    let name_loc = self.loc();
+                    if let Some(name) = self.binding_name() {
+                        self.check_receiver_shadow(&name, name_loc);
+                    }
                 }
                 let ret = self.parse_type();
                 if let Some(msg) = unknown_return_type_message(&ret, method_name, is_public) {

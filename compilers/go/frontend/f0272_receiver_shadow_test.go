@@ -40,3 +40,30 @@ func TestF0272ReceiverShadowRefused(t *testing.T) {
 		t.Errorf("control: unexpected errors %v", ok.ErrorStrings())
 	}
 }
+
+// F-0272 round 2: a named result is a binding like a parameter. Before this,
+// `func (c *P) pick(x runar.Bigint) (C runar.Bigint) { return C.K }` compiled
+// in the Python and Java tiers as a read of the contract property, and the Go
+// tier accepted `(a, C runar.Bigint)` without the shadow diagnostic.
+func TestF0272NamedResultShadowRefused(t *testing.T) {
+	src := func(results, body string) string {
+		return "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n" +
+			"type P struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n" +
+			"func (c *P) Unlock(a runar.Bigint) {\n\trunar.Assert(c.pick(a) == a)\n}\n\n" +
+			"func (c *P) pick(x runar.Bigint) " + results + " {\n\t" + body + "\n}\n"
+	}
+	for _, tc := range []struct{ results, body string }{
+		{"(C runar.Bigint)", "return C.K"},
+		{"(a, C runar.Bigint)", "return x"},
+		{"(c runar.Bigint)", "return x"},
+	} {
+		res := ParseSource([]byte(src(tc.results, tc.body)), "P.runar.go")
+		bound := "C"
+		if tc.results == "(c runar.Bigint)" {
+			bound = "c"
+		}
+		if !strings.Contains(strings.Join(res.ErrorStrings(), "\n"), goReceiverShadowMessage(bound, "c")) {
+			t.Errorf("%s: want the shadow diagnostic, got %v", tc.results, res.ErrorStrings())
+		}
+	}
+}
