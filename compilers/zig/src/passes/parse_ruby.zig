@@ -31,6 +31,7 @@ const types = @import("../ir/types.zig");
 const tail_return = @import("tail_return.zig");
 const operand_loc = @import("operand_loc.zig");
 const identifier_collision = @import("identifier_collision.zig");
+const loop_condition = @import("loop_condition.zig");
 
 const Allocator = std.mem.Allocator;
 const input_limits = @import("../frontend/input_limits.zig");
@@ -2031,8 +2032,22 @@ const Parser = struct {
                 // — the +1 below is the ASCENDING inclusive range's
                 // exclusive-bound conversion and must not be applied here.
                 bound = v;
-            } else {
-                bound = v + 1; // inclusive range: bound becomes exclusive
+            } else if (std.math.add(i64, v, 1)) |b| {
+                bound = b; // inclusive range: bound becomes exclusive
+            } else |_| {
+                // F-0553: `0..9223372036854775807` used to overflow here and
+                // abort the compiler (`panic: integer overflow`). The
+                // exclusive bound does not fit in this tier's i64 loop model,
+                // so the loop is refused: with the six other tiers' loop-count
+                // sentence when its count is over the cap, otherwise with the
+                // F-0189 range sentence for the exclusive endpoint.
+                const wide: i128 = @as(i128, v) + 1;
+                const text = std.fmt.allocPrint(self.allocator, "{d}", .{wide}) catch "9223372036854775808";
+                const start_ep: ?loop_condition.Endpoint = if (init_is_const) loop_condition.Endpoint.of(init_value) else null;
+                const bound_ep: loop_condition.Endpoint = .{ .value = null, .wide = wide, .text = text };
+                if (loop_condition.oversizeRefusal(self.allocator, start_ep, bound_ep, false, false)) |m| {
+                    self.addErrorAtLoc(loc, m);
+                }
             }
         } else if (end_expr == .identifier) {
             bound_ident = end_expr.identifier;
