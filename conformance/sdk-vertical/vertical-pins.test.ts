@@ -955,6 +955,25 @@ describe('RED-PROOF 5: checkReadback rejects the pre-fix answers', () => {
 // checks; before this, only a prose comment guarded that.
 // ---------------------------------------------------------------------------
 
+// Every module specifier a source file names: `import ... from 'x'`,
+// `export ... from 'x'`, side-effect `import 'x'`, dynamic `import('x')` and
+// `require('x')`. Multi-line import lists are covered because the scan is over
+// the whole text, not per line.
+const SPECIFIER_RE = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*(['"])([^'"\n]+)\1/g;
+
+// A specifier is forbidden if it reaches packages/**, a runar-* package or
+// @bsv/*, whether bare (`runar-sdk`) or via a relative path
+// (`../../../packages/runar-sdk/src/index.js`).
+const FORBIDDEN_SPECIFIER_RE = /(^|\/)packages\/|(^|\/)runar-|^@bsv\//;
+
+function forbiddenImports(src: string): string[] {
+  const out: string[] = [];
+  for (const m of src.matchAll(SPECIFIER_RE)) {
+    if (FORBIDDEN_SPECIFIER_RE.test(m[2]!)) out.push(m[2]!);
+  }
+  return out;
+}
+
 describe('P2: reference/** imports nothing from packages/**, runar-*, or @bsv/*', () => {
   const REFERENCE_DIR = join(HERE, 'reference');
   const files = readdirSync(REFERENCE_DIR).filter((f) => f.endsWith('.ts'));
@@ -966,10 +985,36 @@ describe('P2: reference/** imports nothing from packages/**, runar-*, or @bsv/*'
   for (const file of files) {
     it(file, () => {
       const src = readFileSync(join(REFERENCE_DIR, file), 'utf-8');
-      const importLines = src.match(/^import[^;]+;/gm) ?? [];
-      for (const line of importLines) {
-        expect(line, `${file}: ${line}`).not.toMatch(/from\s+['"](packages\/|runar-|@bsv\/)/);
-      }
+      expect(forbiddenImports(src), `${file} imports a forbidden module`).toEqual([]);
     });
   }
+
+  // Guard self-test: the guard must fire on each way a reference file could
+  // reach the code it grades. The relative-path form is the one the old regex
+  // (anchored on a bare `packages/`, `runar-` or `@bsv/` prefix) could not see.
+  describe('the guard fires on a synthetic offending reference file', () => {
+    const offenders: Array<[string, string, string]> = [
+      ['relative static import', "import { x } from '../../../packages/runar-sdk/src/index.js';", '../../../packages/runar-sdk/src/index.js'],
+      ['relative re-export', "export { x } from '../../../packages/runar-testing/src/index.js';", '../../../packages/runar-testing/src/index.js'],
+      ['relative runar- sibling', "import { x } from '../runar-sdk/index.js';", '../runar-sdk/index.js'],
+      ['multi-line import list', "import {\n  a,\n  b,\n} from '../../../packages/runar-sdk/src/index.js';", '../../../packages/runar-sdk/src/index.js'],
+      ['side-effect import', "import '../../../packages/runar-sdk/src/index.js';", '../../../packages/runar-sdk/src/index.js'],
+      ['dynamic import()', "const m = await import('../../../packages/runar-sdk/src/index.js');", '../../../packages/runar-sdk/src/index.js'],
+      ['require()', "const m = require('../../../packages/runar-sdk/src/index.js');", '../../../packages/runar-sdk/src/index.js'],
+      ['bare packages/', "import { x } from 'packages/runar-sdk/src/index.js';", 'packages/runar-sdk/src/index.js'],
+      ['bare runar-', "import { x } from 'runar-sdk';", 'runar-sdk'],
+      ['bare @bsv/', "import { x } from '@bsv/sdk';", '@bsv/sdk'],
+    ];
+    for (const [label, src, spec] of offenders) {
+      it(label, () => {
+        expect(forbiddenImports(src)).toEqual([spec]);
+      });
+    }
+
+    it('does not fire on a sibling import inside reference/', () => {
+      expect(
+        forbiddenImports("import { a } from './encode.js';\nimport { b } from './script.js';\nconst c = import('./derive.js');"),
+      ).toEqual([]);
+    });
+  });
 });
