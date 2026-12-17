@@ -2855,6 +2855,10 @@ const LowerCtx = struct {
         super_call,
     };
 
+    // F-0518: only names some Rúnar surface can spell. `size`, `blake3` and
+    // `slhDsaVerify` used to be listed too: no typechecker registers them, so
+    // they were reachable only from `--ir` input, where the six other tiers
+    // refuse them as unknown functions. An unlisted name is InvalidBuiltin.
     const builtin_map = std.StaticStringMap(BuiltinId).initComptime(.{
         .{ "sha256", .sha256 },
         .{ "hash160", .hash160 },
@@ -2863,7 +2867,6 @@ const LowerCtx = struct {
         .{ "checkSig", .checkSig },
         .{ "checkMultiSig", .checkMultiSig },
         .{ "len", .len },
-        .{ "size", .len },
         .{ "cat", .cat },
         .{ "num2bin", .num2bin },
         .{ "bin2num", .bin2num },
@@ -2928,7 +2931,6 @@ const LowerCtx = struct {
         .{ "sha256Finalize", .sha256Finalize },
         .{ "blake3Compress", .blake3 },
         .{ "blake3Hash", .blake3 },
-        .{ "blake3", .blake3 },
         .{ "ecAdd", .ecAdd },
         .{ "ecMul", .ecMul },
         .{ "verifySLHDSA_SHA2_128s", .slhDsaVerify },
@@ -2937,7 +2939,6 @@ const LowerCtx = struct {
         .{ "verifySLHDSA_SHA2_192f", .slhDsaVerify },
         .{ "verifySLHDSA_SHA2_256s", .slhDsaVerify },
         .{ "verifySLHDSA_SHA2_256f", .slhDsaVerify },
-        .{ "slhDsaVerify", .slhDsaVerify },
         .{ "bbFieldAdd", .bbFieldAdd },
         .{ "bbFieldSub", .bbFieldSub },
         .{ "bbFieldMul", .bbFieldMul },

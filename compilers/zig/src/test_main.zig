@@ -218,6 +218,7 @@ test {
     _ = @import("tests/f0636_method_named_assert.zig");
     _ = @import("tests/f0637_stateful_context_method_call.zig");
     _ = @import("tests/f0638_loop_bound_past_i64.zig");
+    _ = @import("tests/f0518_ir_builtin_aliases.zig");
     _ = @import("compiler_api.zig");
     _ = @import("passes/helpers/koalabear_emitters.zig");
     _ = @import("passes/helpers/poseidon2_koalabear.zig");
