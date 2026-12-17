@@ -92,7 +92,10 @@ public final class RpcProvider implements Provider {
         // not run on Teranode (wallet-less); Teranode integration is Go-only.
         String result = rpc.call("listunspent", 0L, 9_999_999L, List.of(address));
         Object parsed = new JsonReader(result).readValue();
-        if (!(parsed instanceof List<?> arr)) return List.of();
+        if (!(parsed instanceof List<?> arr)) {
+            // F-0586: a non-array reply is a malformed answer, not "no UTXOs".
+            throw new RpcClient.RpcException("listunspent: expected an array, got " + result);
+        }
         List<UTXO> out = new ArrayList<>();
         for (Object item : arr) {
             if (!(item instanceof Map<?, ?> m)) continue;
@@ -182,6 +185,11 @@ public final class RpcProvider implements Provider {
             throw new RpcClient.RpcException("getrawtransaction " + txid + ": output " + vout
                 + " carries no value / scriptPubKey.hex: " + voutItem);
         }
+        // F-0586: getrawtransaction knows every transaction ever mined, spent
+        // outputs included. gettxout (mempool included) answers null for an
+        // outpoint that is spent or not in the UTXO set: that is "no such UTXO".
+        String unspent = rpc.call("gettxout", txid, vout, Boolean.TRUE);
+        if ("null".equals(unspent.trim())) return null;
         long sats = satoshisFromAmount(value);
         return new UTXO(txid, vout, sats, script);
     }

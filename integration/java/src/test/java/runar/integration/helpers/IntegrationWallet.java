@@ -82,9 +82,9 @@ public final class IntegrationWallet {
                     + "run integration/go with NODE_TYPE=teranode.");
         }
         IntegrationWallet w = create();
-        try {
-            rpc.call("importaddress", w.address, "", false);
-        } catch (Exception ignored) { /* already imported */ }
+        // F-0586: importaddress succeeds on an already-imported address, so a
+        // failure here is a real fault (no wallet, wrong node) and must surface.
+        rpc.call("importaddress", w.address, "", false);
         rpc.call("sendtoaddress", w.address, Double.valueOf(btc));
         rpc.mine(1);
         return w;
