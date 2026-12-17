@@ -24,6 +24,7 @@
     "fuzz:execute": "tsx fuzzer/index.ts --execute --num 200 --time-budget-ms 60000",
     "fuzz:execute:gate": "tsx fuzzer/index.ts --execute --num 1000 --seed 424242",
     "fuzz:metamorphic": "tsx fuzzer/metamorphic-fuzz.ts --num 200 --seed 424242",
+    "fuzz:lean": "tsx fuzzer/lean-verify-differential.ts",
     "fuzz:replay": "tsx fuzz-regressions/replay.ts",
     "fuzz:ir:gate": "tsx fuzzer/index.ts --ir --hex --seed 424242 --num 40 --compilers ts,go,rust,python,zig,ruby,java --render native",
     "fuzz:ir:gate:stateful": "tsx fuzzer/index.ts --ir --hex --stateful --seed 424242 --num 40 --compilers ts,go,rust,python,zig,ruby,java --render native",

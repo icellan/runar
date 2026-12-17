@@ -194,16 +194,26 @@ def ecPointY (p : ByteArray) : Int := pointY p
 modular reduction. Mirrors `emitEcModReduce`. Returns `0` when
 `m = 0` (the modulus stays a user input — codegen does not check). -/
 def ecModReduce (a m : Int) : Int :=
-  if m = 0 then 0 else ((a % m) + m) % m
+  if m = 0 then 0 else Int.tmod (Int.tmod a m + m) m
 
-/-- `ecOnCurve p` — true iff `y² ≡ x³ + 7 (mod p)`. Mirrors
-`emitEcOnCurve`. -/
+/-- Clamp a byte blob to exactly 64 bytes by right-padding with 64 zero bytes and
+taking the 64-byte prefix. Mirrors `emitPointLengthGate` (CL-BUG-095). -/
+def clampBytes64 (b : ByteArray) : ByteArray :=
+  (b ++ ByteArray.mk (Array.replicate 64 0)).extract 0 64
+
+/-- `ecOnCurve p` — total predicate returning `true` iff `p.size = 64`, both
+coordinates are canonical (`< FIELD_P`, GAP-301), and `y² ≡ x³ + 7 (mod p)`.
+Mirrors `emitEcOnCurve` (CL-BUG-095 + GAP-301). -/
 def ecOnCurve (p : ByteArray) : Bool :=
-  let x := pointX p
-  let y := pointY p
+  let lenOk := decide (p.size = 64)
+  let cp := clampBytes64 p
+  let x := pointX cp
+  let y := pointY cp
+  let canon := decide (x < FIELD_P) && decide (y < FIELD_P)
   let lhs := fieldMul y y
   let rhs := fieldAdd (fieldMul (fieldMul x x) x) 7
-  decide (lhs = rhs)
+  let curveEq := decide (lhs = rhs)
+  lenOk && (canon && curveEq)
 
 /-- `ecNegate p` — `(x, p − y mod p)`. Mirrors `emitEcNegate`. -/
 def ecNegate (p : ByteArray) : ByteArray :=
@@ -290,33 +300,62 @@ def ecMakePointRaw (x y : Int) : ByteArray :=
   be32OfNat x.natAbs ++ be32OfNat y.natAbs
 
 /-- Raw 33-byte compressed encoding matching `Stack.Ec.emitEcEncodeCompressed` on all
-`p.size ≥ 33` (agrees with `ecEncodeCompressed` on canonical 64-byte points with `x < FIELD_P`). -/
+`p.size = 64` (reads parity from fixed byte offset 63 = `y[31]`, CL-BUG-095). -/
 def ecEncodeCompressedRaw (p : ByteArray) : ByteArray :=
-  let parity : UInt8 := if (p.get! (p.size - 1)).toNat % 2 = 0 then 0x02 else 0x03
+  let parity : UInt8 := if (p.get! 63).toNat % 2 = 0 then 0x02 else 0x03
   ByteArray.mk #[parity] ++ p.extract 0 32
 
-/-- Raw point negation matching `Stack.Ec.emitEcNegate` on all `p.size ≥ 64`
-(agrees with `ecNegate` whenever `pointX p < FIELD_P`). -/
+/-- Raw point negation matching `Stack.Ec.emitEcNegate` on all canonical 64-byte points. -/
 def ecNegateRaw (p : ByteArray) : ByteArray :=
   be32OfNat (pointX p).natAbs ++ intToBE32 (fieldSub FIELD_P (pointY p))
 
-/-- Straight-line affine addition matching `Stack.Ec.affineAdd` (agrees with
-`affineAdd` on all non-degenerate pairs `px ≠ 0 ∨ py ≠ 0`, `qx ≠ 0 ∨ qy ≠ 0`,
-`fieldMod px ≠ fieldMod qx`). -/
-def affineAddDirect (px py qx qy : Int) : Int × Int :=
-  let sNum := fieldSub qy py
-  let sDen := fieldSub qx px
-  let s := fieldMul sNum (fieldInv sDen)
-  let rx := fieldSub (fieldSub (fieldMul s s) px) qx
-  let ry := fieldSub (fieldMul s (fieldSub px rx)) py
-  (rx, ry)
+/-- Decidable validity gate for `ecAdd` (CL-BUG-095 width, R-117 coordinate
+canonicity, and N-110 vertical-tangent abort). -/
+def ecAddValid (p q : ByteArray) : Bool :=
+  let px := pointX p
+  let py := pointY p
+  let qx := pointX q
+  let qy := pointY q
+  decide (p.size = 64) && decide (q.size = 64) &&
+  decide (px < FIELD_P) && decide (py < FIELD_P) &&
+  decide (qx < FIELD_P) && decide (qy < FIELD_P) &&
+  !(decide (px = qx ∧ py = qy) && decide (px ≠ 0) && decide (py = 0))
 
-/-- Straight-line `ecAdd` matching `Stack.Ec.emitEcAdd` on all `p.size ≥ 64 ∧ q.size ≥ 64`. -/
+/-- Straight-line affine addition matching `Stack.Ec.affineAdd` (chord/tangent
+select, `P == -Q` infinity mask, and CL-BUG-096 infinity-operand selection). -/
+def affineAddDirect (px py qx qy : Int) : Int × Int :=
+  let xeq := decide (px = qx)
+  let yeq := decide (py = qy)
+  let cond := xeq && yeq
+  let notinf := decide ((if xeq then (1 : Int) else 0) - (if cond then 1 else 0) = 0)
+  let numChord := fieldSub qy py
+  let denChord := fieldSub qx px
+  let numTan := fieldMul (fieldMul px px) 3
+  let denTan := fieldMul py 2
+  let condInt : Int := if cond then 1 else 0
+  let sNum := fieldAdd numChord (fieldMul (fieldSub numTan numChord) condInt)
+  let sDen := fieldAdd denChord (fieldMul (fieldSub denTan denChord) condInt)
+  let sl := fieldMul sNum (fieldInv sDen)
+  let rx0 := fieldSub (fieldSub (fieldMul sl sl) px) qx
+  let ry0 := fieldSub (fieldMul sl (fieldSub px rx0)) py
+  let pinf := decide (px = 0) && decide (py = 0)
+  let qinf := decide (qx = 0) && decide (qy = 0)
+  let usep : Int := if (qinf && !pinf) then 1 else 0
+  let useq : Int := if pinf then 1 else 0
+  let user : Int := if (notinf && !(pinf || qinf)) then 1 else 0
+  (px * usep + (qx * useq + rx0 * user), py * usep + (qy * useq + ry0 * user))
+
+/-- Straight-line `ecAdd` matching `Stack.Ec.emitEcAdd` on all `ecAddValid p q = true`. -/
 def ecAddDirect (p q : ByteArray) : ByteArray :=
   let (rx, ry) := affineAddDirect (pointX p) (pointY p) (pointX q) (pointY q)
   makePoint rx ry
 
-/-! ### Scalar multiplication (257-iter MSB-first Jacobian double-and-add on `k + 3n`) -/
+/-- R-157 point gate for `ecMul`: point must be the 64-byte all-zero infinity
+blob OR satisfy `ecOnCurve p`. -/
+def ecMulValid (p : ByteArray) : Bool :=
+  decide (p.toList = (ByteArray.mk (Array.replicate 64 0)).toList) || ecOnCurve p
+
+/-! ### Scalar multiplication (257-iter MSB-first Jacobian double-and-add on `(k mod n) + 3n`) -/
 
 /-- Jacobian point doubling (`a = 0` on secp256k1), matching `Stack.Ec.jacobianDouble`. -/
 def jacobianDouble (jx jy jz : Int) : Int × Int × Int :=
@@ -345,6 +384,21 @@ def jacobianAddAffine (jx jy jz ax ay : Int) : Int × Int × Int :=
   let Z3 := fieldMul jz H
   (X3, Y3, Z3)
 
+/-- Final-step (`bit = 0`) Jacobian add-or-double, matching `Stack.Ec.buildJacobianAddOrDoubleBody`:
+selects `jacobianDouble jx jy jz` iff `H = 0 ∧ R = 0`, else `jacobianAddAffine`. -/
+def jacobianAddOrDouble (jx jy jz ax ay : Int) : Int × Int × Int :=
+  let Z1sq := fieldMul jz jz
+  let Z1cu := fieldMul jz Z1sq
+  let U2 := fieldMul ax Z1sq
+  let S2 := fieldMul ay Z1cu
+  let H := fieldSub U2 jx
+  let R := fieldSub S2 jy
+  let (ax3, ay3, az3) := jacobianAddAffine jx jy jz ax ay
+  let (dx3, dy3, dz3) := jacobianDouble jx jy jz
+  let condInt : Int := if decide (H = 0) && decide (R = 0) then 1 else 0
+  let sel (a d : Int) : Int := fieldAdd a (fieldMul (fieldSub d a) condInt)
+  (sel ax3 dx3, sel ay3 dy3, sel az3 dz3)
+
 /-- Jacobian → affine conversion `(X / Z², Y / Z³)`, matching `Stack.Ec.jacobianToAffine`. -/
 def jacobianToAffine (jx jy jz : Int) : Int × Int :=
   let zinv := fieldInv jz
@@ -356,7 +410,8 @@ def jacobianToAffine (jx jy jz : Int) : Int × Int :=
 def ecMulIterSpec (k' ax ay : Int) (bit : Nat) (jx jy jz : Int) : Int × Int × Int :=
   let (dx, dy, dz) := jacobianDouble jx jy jz
   if (k' / (2 ^ bit)) % 2 ≠ 0 then
-    jacobianAddAffine dx dy dz ax ay
+    if bit = 0 then jacobianAddOrDouble dx dy dz ax ay
+    else jacobianAddAffine dx dy dz ax ay
   else
     (dx, dy, dz)
 
@@ -366,12 +421,14 @@ def ecMulIterLoopSpec (k' ax ay : Int) : Nat → Int × Int × Int → Int × In
   | n + 1, (jx, jy, jz) =>
       ecMulIterLoopSpec k' ax ay n (ecMulIterSpec k' ax ay (n + 1) jx jy jz)
 
-/-- `ecMul p k` — scalar multiplication `k · p` via 257-iteration MSB-first
-Jacobian double-and-add on `k + 3n`. Matches `Stack.Ec.emitEcMul`. -/
+/-- `ecMul p k` — scalar multiplication `k · p` via scalar reduction mod `n`
+and 257-iteration MSB-first Jacobian double-and-add on `k_r + 3n`.
+Matches `Stack.Ec.emitEcMul`. -/
 def ecMul (p : ByteArray) (k : Int) : ByteArray :=
   let ax := pointX p
   let ay := pointY p
-  let k' := k + CURVE_N + CURVE_N + CURVE_N
+  let kr := ((k % CURVE_N) + CURVE_N) % CURVE_N
+  let k' := kr + CURVE_N + CURVE_N + CURVE_N
   let (jx, jy, jz) := ecMulIterLoopSpec k' ax ay 256 (ax, ay, 1)
   let (rx, ry) := jacobianToAffine jx jy jz
   makePoint rx ry

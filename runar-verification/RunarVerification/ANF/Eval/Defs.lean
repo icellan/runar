@@ -203,7 +203,9 @@ private def asNum? (v : Value) : Option Int :=
 private def shiftBytesBin (name : String) (f : ByteArray → Nat → ByteArray)
     (l r : Value) : EvalResult Value :=
   match asBytesNum? l, asNum? r with
-  | some lb, some ri => return .vBytes (f lb ri.toNat)
+  | some lb, some ri =>
+      if ri < 0 then .error (.typeError s!"{name} negative shift")
+      else return .vBytes (f lb ri.toNat)
   | _, _ => .error (.typeError s!"{name} expects bytes/int and int")
 
 /-- Numeric / boolean / byte primitive bin-ops on `Value`. -/
@@ -214,9 +216,9 @@ def evalBinOp (op : String) (l r : Value) (resultType : Option String) :
   | "-",  .vBigint a, .vBigint b => return .vBigint (a - b)
   | "*",  .vBigint a, .vBigint b => return .vBigint (a * b)
   | "/",  .vBigint a, .vBigint b =>
-      if b == 0 then .error .divByZero else return .vBigint (a / b)
+      if b == 0 then .error .divByZero else return .vBigint (Int.tdiv a b)
   | "%",  .vBigint a, .vBigint b =>
-      if b == 0 then .error .divByZero else return .vBigint (a % b)
+      if b == 0 then .error .divByZero else return .vBigint (Int.tmod a b)
   | "<",  .vBigint a, .vBigint b => return .vBool (decide (a < b))
   | "<=", .vBigint a, .vBigint b => return .vBool (decide (a ≤ b))
   | ">",  .vBigint a, .vBigint b => return .vBool (decide (a > b))
@@ -772,9 +774,9 @@ def verifyWOTS (msg sig pk : ByteArray) : Bool :=
   let pkRoot  := pk.extract 32 pk.size
   let msgHash := sha256 msg
   let (sig1, totalCsum, endpt1) := wotsMsgBytesGo pubSeed 0 sig 0 ByteArray.empty msgHash
-  let d66 := totalCsum % 16
-  let d65 := (totalCsum / 16) % 16
-  let d64 := (totalCsum / 256) % 16
+  let d66 := Int.tmod totalCsum 16
+  let d65 := Int.tmod (Int.tdiv totalCsum 16) 16
+  let d64 := Int.tmod (Int.tdiv totalCsum 256) 16
   let (sig2, _, endpt2) := wotsOneChainState pubSeed 64 sig1 0 endpt1 d64
   let (sig3, _, endpt3) := wotsOneChainState pubSeed 65 sig2 0 endpt2 d65
   let (_, _, endpt4)    := wotsOneChainState pubSeed 66 sig3 0 endpt3 d66
@@ -1293,8 +1295,8 @@ def evalWotsByteBlock? (psp ta8 kp4 : ByteArray) (n layer byteIdx : Nat)
   | none => none
   | some (b, msgNext) =>
       let val := RunarVerification.Stack.decodeMinimalLE (b ++ ByteArray.mk #[0])
-      let hi  := val / 16
-      let lo  := val % 16
+      let hi  := Int.tdiv val 16
+      let lo  := Int.tmod val 16
       match evalOneChain? psp ta8 kp4 n layer (byteIdx * 2) sig csum endptAcc hi with
       | none => none
       | some (sig1, csum1, acc1) =>
@@ -1333,9 +1335,9 @@ def evalWotsAll? (p : SlhDsaParams) (layer : Nat) (psp ta8 kp4 wotsSig msg : Byt
   match evalWotsAllBytes? psp ta8 kp4 p.n layer 0 wotsSig 0 ByteArray.empty msg with
   | none => none
   | some (sigRest, totalCsum, endptAcc) =>
-      let d0 : Int := (totalCsum / 256) % 16
-      let d1 : Int := (totalCsum / 16) % 16
-      let d2 : Int := totalCsum % 16
+      let d0 : Int := Int.tmod (Int.tdiv totalCsum 256) 16
+      let d1 : Int := Int.tmod (Int.tdiv totalCsum 16) 16
+      let d2 : Int := Int.tmod totalCsum 16
       match evalWotsChecksumChains? psp ta8 kp4 p.n layer p.len1 p.len2 0 sigRest endptAcc [d0, d1, d2] with
       | none => none
       | some (_, endptFinal) =>
@@ -1347,9 +1349,9 @@ def evalMerkleStep? (psp ta8 : ByteArray) (n layer j : Nat) (leafIdx : Int)
   if n ≤ authPath.size then
     let authJ := authPath.extract 0 n
     let authRest := authPath.extract n authPath.size
-    let bit := (if j > 0 then leafIdx / (1 <<< j) else leafIdx) % 2
+    let bit := Int.tmod (if j > 0 then Int.tdiv leafIdx (1 <<< j) else leafIdx) 2
     let children := if bit ≠ 0 then authJ ++ node else node ++ authJ
-    let hashVal := leafIdx / (1 <<< (j + 1))
+    let hashVal := Int.tdiv leafIdx (1 <<< (j + 1))
     match num2binBE? hashVal 4 with
     | none => none
     | some h4 =>
@@ -1390,8 +1392,8 @@ def evalForsExtractIdx? (a i : Nat) (md : ByteArray) : Option Int :=
         let raw := RunarVerification.Stack.decodeMinimalLE (chunkRev ++ ByteArray.mk #[0])
         let totalBits := take * 8
         let rightShift : Int := Int.ofNat totalBits - Int.ofNat bitOffset - Int.ofNat a
-        let shifted := if rightShift > 0 then raw / (1 <<< rightShift.toNat) else raw
-        some (shifted % (1 <<< a))
+        let shifted := if rightShift > 0 then Int.tdiv raw (1 <<< rightShift.toNat) else raw
+        some (Int.tmod shifted (1 <<< a))
       else none
 
 def evalForsAuthStep? (psp ta8 kp4 : ByteArray) (n a i j : Nat) (idx : Int)
@@ -1399,9 +1401,9 @@ def evalForsAuthStep? (psp ta8 kp4 : ByteArray) (n a i j : Nat) (idx : Int)
   if n ≤ sigRem.size then
     let authJ := sigRem.extract 0 n
     let sigRest := sigRem.extract n sigRem.size
-    let bit := (if j > 0 then idx / (1 <<< j) else idx) % 2
+    let bit := Int.tmod (if j > 0 then Int.tdiv idx (1 <<< j) else idx) 2
     let children := if bit ≠ 0 then authJ ++ node else node ++ authJ
-    let hashVal := idx / (1 <<< (j + 1))
+    let hashVal := Int.tdiv idx (1 <<< (j + 1))
     let base := i * (1 <<< (a - j - 1))
     let hashVal2 := if base > 0 then hashVal + Int.ofNat base else hashVal
     match num2binBE? hashVal2 4 with
@@ -1509,8 +1511,8 @@ def evalHyper? (p : SlhDsaParams) (psp : ByteArray) :
                 | none => none
                 | some root =>
                     if layer < p.d - 1 then
-                      let leafIdx' := treeIdx % (1 <<< p.hp)
-                      let treeIdx' := treeIdx / (1 <<< p.hp)
+                      let leafIdx' := Int.tmod treeIdx (1 <<< p.hp)
+                      let treeIdx' := Int.tdiv treeIdx (1 <<< p.hp)
                       match num2binBE? treeIdx' 8 with
                       | none => none
                       | some ta8' =>
@@ -1563,14 +1565,14 @@ def slhDsaVerifyEval? (p : SlhDsaParams) (msg sig pk : ByteArray) : Option Bool 
               let leafBytes := drest.extract treeIdxLen drest.size
               let treeRev := if treeIdxLen > 1 then reverseBytes treeBytes else treeBytes
               let treeIdx0 :=
-                (RunarVerification.Stack.decodeMinimalLE (treeRev ++ ByteArray.mk #[0])) %
-                (1 <<< (p.h - p.hp))
+                Int.tmod (RunarVerification.Stack.decodeMinimalLE (treeRev ++ ByteArray.mk #[0]))
+                  (1 <<< (p.h - p.hp))
               match reverseNBytes? leafIdxLen leafBytes with
               | none => none
               | some leafRev =>
                   let leafIdx0 :=
-                    (RunarVerification.Stack.decodeMinimalLE (leafRev ++ ByteArray.mk #[0])) %
-                    (1 <<< p.hp)
+                    Int.tmod (RunarVerification.Stack.decodeMinimalLE (leafRev ++ ByteArray.mk #[0]))
+                      (1 <<< p.hp)
                   match (if p.h - p.hp ≥ 64 then num2bin8WideBE? treeIdx0 else num2binBE? treeIdx0 8) with
                   | none => none
                   | some ta8 =>
@@ -2169,20 +2171,20 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
   | "safediv" =>
       match args with
       | [.vBigint a, .vBigint b] =>
-          if b == 0 then .error .divByZero else return some (.vBigint (a / b))
+          if b == 0 then .error .divByZero else return some (.vBigint (Int.tdiv a b))
       | _ => return none
   | "safemod" =>
       match args with
       | [.vBigint a, .vBigint b] =>
-          if b == 0 then .error .divByZero else return some (.vBigint (a % b))
+          if b == 0 then .error .divByZero else return some (.vBigint (Int.tmod a b))
       | _ => return none
   | "divmod" =>
-      -- TS reference: `divmod(a, b)` returns the quotient `a / b` (the
+      -- TS reference: `divmod(a, b)` returns the quotient `Int.tdiv a b` (the
       -- compiler synthesises an OP_DIV after OP_2DUP / OP_MOD / OP_DROP
       -- — only the quotient is named). Zero divisor is rejected.
       match args with
       | [.vBigint a, .vBigint b] =>
-          if b == 0 then .error .divByZero else return some (.vBigint (a / b))
+          if b == 0 then .error .divByZero else return some (.vBigint (Int.tdiv a b))
       | _ => return none
   | "clamp" =>
       match args with
@@ -2199,12 +2201,12 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       match args with
       | [.vBigint a, .vBigint b, .vBigint c] =>
           if c == 0 then .error .divByZero
-          else return some (.vBigint ((a * b) / c))
+          else return some (.vBigint (Int.tdiv (a * b) c))
       | _ => return none
   | "percentOf" =>
       match args with
       | [.vBigint amount, .vBigint bps] =>
-          return some (.vBigint ((amount * bps) / 10000))
+          return some (.vBigint (Int.tdiv (amount * bps) 10000))
       | _ => return none
   | "pow" =>
       match args with
@@ -2434,7 +2436,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [pv, qv] =>
           match pv.asBytes?, qv.asBytes? with
           | some p, some q =>
-              if p.size ≥ 64 ∧ q.size ≥ 64 then
+              if RunarVerification.Crypto.Secp256k1.ecAddValid p q then
                 return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecAddDirect p q))
               else .error .assertFailed
           | _, _ => return none
@@ -2444,7 +2446,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [pv, .vBigint k] =>
           match pv.asBytes? with
           | some p =>
-              if p.size ≥ 64 then
+              if RunarVerification.Crypto.Secp256k1.ecMulValid p then
                 return some (.vBytes (Crypto.ecMul p k))
               else .error .assertFailed
           | none => return none
@@ -2458,7 +2460,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size ≥ 64 then
+              if p.size = 64 ∧ RunarVerification.Crypto.Secp256k1.pointX p < RunarVerification.Crypto.Secp256k1.FIELD_P ∧
+                 RunarVerification.Crypto.Secp256k1.pointY p < RunarVerification.Crypto.Secp256k1.FIELD_P then
                 return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecNegateRaw p))
               else .error .assertFailed
           | none => return none
@@ -2467,10 +2470,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       match args with
       | [v] =>
           match v.asBytes? with
-          | some p =>
-              if p.size ≥ 64 then
-                return some (.vBool (Crypto.ecOnCurve p))
-              else .error .assertFailed
+          | some p => return some (.vBool (Crypto.ecOnCurve p))
           | none => return none
       | _ => return none
   | "ecModReduce" =>
@@ -2484,7 +2484,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size ≥ 33 then
+              if p.size = 64 then
                 return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecEncodeCompressedRaw p))
               else .error .assertFailed
           | none => return none
@@ -2492,7 +2492,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
   | "ecMakePoint" =>
       match args with
       | [.vBigint x, .vBigint y] =>
-          if x.natAbs < 2 ^ 263 ∧ y.natAbs < 2 ^ 263 then
+          if (0 ≤ x ∧ x < RunarVerification.Crypto.Secp256k1.FIELD_P) ∧
+             (0 ≤ y ∧ y < RunarVerification.Crypto.Secp256k1.FIELD_P) then
             return some (.vBytes (RunarVerification.Crypto.Secp256k1.ecMakePointRaw x y))
           else .error .assertFailed
       | _ => return none
@@ -2501,7 +2502,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size ≥ 32 then return some (.vBigint (Crypto.ecPointX p))
+              if p.size = 64 then return some (.vBigint (Crypto.ecPointX p))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2510,7 +2511,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [v] =>
           match v.asBytes? with
           | some p =>
-              if p.size ≥ 64 then return some (.vBigint (Crypto.ecPointY p))
+              if p.size = 64 then return some (.vBigint (Crypto.ecPointY p))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2519,7 +2520,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [av, bv] =>
           match av.asBytes?, bv.asBytes? with
           | some a, some b =>
-              if a.size = 64 ∧ b.size = 64 then return some (.vBytes (Crypto.p256Add a b))
+              if RunarVerification.Crypto.NistEC.cAddValid RunarVerification.Crypto.NistEC.p256Params a b then
+                return some (.vBytes (Crypto.p256Add a b))
               else .error .assertFailed
           | _, _ => return none
       | _ => return none
@@ -2528,7 +2530,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [pv, .vBigint k] =>
           match pv.asBytes? with
           | some p =>
-              if p.size = 64 then return some (.vBytes (Crypto.p256Mul p k))
+              if RunarVerification.Crypto.NistEC.cMulValid RunarVerification.Crypto.NistEC.p256Params p then
+                return some (.vBytes (Crypto.p256Mul p k))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2554,9 +2557,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       match args with
       | [pv] =>
           match pv.asBytes? with
-          | some p =>
-              if p.size = 64 then return some (.vBool (Crypto.p256OnCurve p))
-              else .error .assertFailed
+          | some p => return some (.vBool (Crypto.p256OnCurve p))
           | none => return none
       | _ => return none
   | "p256EncodeCompressed" =>
@@ -2583,7 +2584,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [av, bv] =>
           match av.asBytes?, bv.asBytes? with
           | some a, some b =>
-              if a.size = 96 ∧ b.size = 96 then return some (.vBytes (Crypto.p384Add a b))
+              if RunarVerification.Crypto.NistEC.cAddValid RunarVerification.Crypto.NistEC.p384Params a b then
+                return some (.vBytes (Crypto.p384Add a b))
               else .error .assertFailed
           | _, _ => return none
       | _ => return none
@@ -2592,7 +2594,8 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       | [pv, .vBigint k] =>
           match pv.asBytes? with
           | some p =>
-              if p.size = 96 then return some (.vBytes (Crypto.p384Mul p k))
+              if RunarVerification.Crypto.NistEC.cMulValid RunarVerification.Crypto.NistEC.p384Params p then
+                return some (.vBytes (Crypto.p384Mul p k))
               else .error .assertFailed
           | none => return none
       | _ => return none
@@ -2618,9 +2621,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       match args with
       | [pv] =>
           match pv.asBytes? with
-          | some p =>
-              if p.size = 96 then return some (.vBool (Crypto.p384OnCurve p))
-              else .error .assertFailed
+          | some p => return some (.vBool (Crypto.p384OnCurve p))
           | none => return none
       | _ => return none
   | "p384EncodeCompressed" =>
@@ -2808,45 +2809,77 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
          .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
-          return some (.vBigint (Crypto.bbExt4Mul0 a0 a1 a2 a3 b0 b1 b2 b3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime ∧
+             0 ≤ b0 ∧ b0 < Crypto.bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < Crypto.bbFieldPrime ∧
+             0 ≤ b2 ∧ b2 < Crypto.bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Mul0 a0 a1 a2 a3 b0 b1 b2 b3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Mul1" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
          .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
-          return some (.vBigint (Crypto.bbExt4Mul1 a0 a1 a2 a3 b0 b1 b2 b3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime ∧
+             0 ≤ b0 ∧ b0 < Crypto.bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < Crypto.bbFieldPrime ∧
+             0 ≤ b2 ∧ b2 < Crypto.bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Mul1 a0 a1 a2 a3 b0 b1 b2 b3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Mul2" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
          .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
-          return some (.vBigint (Crypto.bbExt4Mul2 a0 a1 a2 a3 b0 b1 b2 b3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime ∧
+             0 ≤ b0 ∧ b0 < Crypto.bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < Crypto.bbFieldPrime ∧
+             0 ≤ b2 ∧ b2 < Crypto.bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Mul2 a0 a1 a2 a3 b0 b1 b2 b3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Mul3" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3,
          .vBigint b0, .vBigint b1, .vBigint b2, .vBigint b3] =>
-          return some (.vBigint (Crypto.bbExt4Mul3 a0 a1 a2 a3 b0 b1 b2 b3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime ∧
+             0 ≤ b0 ∧ b0 < Crypto.bbFieldPrime ∧ 0 ≤ b1 ∧ b1 < Crypto.bbFieldPrime ∧
+             0 ≤ b2 ∧ b2 < Crypto.bbFieldPrime ∧ 0 ≤ b3 ∧ b3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Mul3 a0 a1 a2 a3 b0 b1 b2 b3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Inv0" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
-          return some (.vBigint (Crypto.bbExt4Inv0 a0 a1 a2 a3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Inv0 a0 a1 a2 a3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Inv1" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
-          return some (.vBigint (Crypto.bbExt4Inv1 a0 a1 a2 a3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Inv1 a0 a1 a2 a3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Inv2" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
-          return some (.vBigint (Crypto.bbExt4Inv2 a0 a1 a2 a3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Inv2 a0 a1 a2 a3))
+          else .error .assertFailed
       | _ => return none
   | "bbExt4Inv3" =>
       match args with
       | [.vBigint a0, .vBigint a1, .vBigint a2, .vBigint a3] =>
-          return some (.vBigint (Crypto.bbExt4Inv3 a0 a1 a2 a3))
+          if 0 ≤ a0 ∧ a0 < Crypto.bbFieldPrime ∧ 0 ≤ a1 ∧ a1 < Crypto.bbFieldPrime ∧
+             0 ≤ a2 ∧ a2 < Crypto.bbFieldPrime ∧ 0 ≤ a3 ∧ a3 < Crypto.bbFieldPrime then
+            return some (.vBigint (Crypto.bbExt4Inv3 a0 a1 a2 a3))
+          else .error .assertFailed
       | _ => return none
   | _ => return none
 

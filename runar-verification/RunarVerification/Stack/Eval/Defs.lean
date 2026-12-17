@@ -87,10 +87,22 @@ def asInt? : Value → Option Int
   | .vBool b   => some (if b then 1 else 0)
   | _          => none
 
+/-- Bitcoin Script `CastToBool` consensus rule on a byte list: falsy iff every
+byte is `0x00`, except the final byte (MSB in little-endian sign-magnitude)
+may also be `0x80` (negative zero). -/
+def castToBoolList : List UInt8 → Bool
+  | [] => false
+  | [b] => b != 0 && b != 0x80
+  | b :: rest => (b != 0) || castToBoolList rest
+
+/-- Bitcoin Script `CastToBool` consensus rule on a `ByteArray`. -/
+def castToBoolBytes (b : ByteArray) : Bool :=
+  castToBoolList b.toList
+
 def asBool? : Value → Option Bool
   | .vBool b   => some b
   | .vBigint i => some (decide (i ≠ 0))
-  | .vBytes b  => some (decide (b.size > 0))
+  | .vBytes b  => some (castToBoolBytes b)
   | _          => none
 
 def asBytes? : Value → Option ByteArray
@@ -618,7 +630,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
           | [b, a] =>
               match asNum? a, asNum? b with
               | some ai, some bi =>
-                  if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (ai / bi)))
+                  if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (Int.tdiv ai bi)))
               | _, _ => .error (.typeError "OP_DIV expects ints")
           | _ => .error (.unsupported "OP_DIV popN bug")
   | "OP_MOD" =>
@@ -629,7 +641,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
           | [b, a] =>
               match asNum? a, asNum? b with
               | some ai, some bi =>
-                  if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (ai % bi)))
+                  if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (Int.tmod ai bi)))
               | _, _ => .error (.typeError "OP_MOD expects ints")
           | _ => .error (.unsupported "OP_MOD popN bug")
   | "OP_NEGATE"  => liftIntUnary s (fun i => .vBigint (-i))
@@ -645,7 +657,9 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
           match vs with
           | [b, a] =>
               match asBytesNum? a, asNum? b with
-              | some ab, some bi => .ok (s'.push (.vBytes (lshiftBytes ab bi.toNat)))
+              | some ab, some bi =>
+                  if bi < 0 then .error (.typeError "OP_LSHIFT negative shift")
+                  else .ok (s'.push (.vBytes (lshiftBytes ab bi.toNat)))
               | _, _ => .error (.typeError "OP_LSHIFT expects bytes/int and int")
           | _ => .error (.unsupported "OP_LSHIFT popN bug")
   | "OP_RSHIFT" =>
@@ -655,7 +669,9 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
           match vs with
           | [b, a] =>
               match asBytesNum? a, asNum? b with
-              | some ab, some bi => .ok (s'.push (.vBytes (rshiftBytes ab bi.toNat)))
+              | some ab, some bi =>
+                  if bi < 0 then .error (.typeError "OP_RSHIFT negative shift")
+                  else .ok (s'.push (.vBytes (rshiftBytes ab bi.toNat)))
               | _, _ => .error (.typeError "OP_RSHIFT expects bytes/int and int")
           | _ => .error (.unsupported "OP_RSHIFT popN bug")
   | "OP_LSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a * (2 ^ b.toNat)))

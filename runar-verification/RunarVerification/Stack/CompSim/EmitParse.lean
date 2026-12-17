@@ -205,7 +205,7 @@ def isEmittableOpcodeName (name : String) : Bool :=
   | some b =>
       let n := b.toNat
       !(n == 0 || n == 0x4f || (0x51 ≤ n && n ≤ 0x60) || (1 ≤ n && n ≤ 0x4e)) &&
-      b != 0x63 && b != 0x67 && b != 0x68 && b != 0x79 && b != 0x7a &&
+      b != 0x63 && b != 0x64 && b != 0x67 && b != 0x68 && b != 0x79 && b != 0x7a &&
       b != 0x76 && b != 0x7c && b != 0x77 && b != 0x78 && b != 0x7b && b != 0x7d && b != 0x75 &&
       (opcodeName? b == some name)
 
@@ -297,7 +297,7 @@ private theorem head_byte_properties_opcode (name : String) (hName : isEmittable
   | some b =>
       simp only [hBy, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_false_iff,
         Bool.and_eq_false_iff, bne_iff_ne, beq_iff_eq, decide_eq_false_iff_not] at hName
-      obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPush, h63⟩, h67⟩, h68⟩, h79⟩, h7a⟩, h76⟩, h7c⟩, h77⟩, h78⟩, h7b⟩, h7d⟩, h75⟩, hRev⟩ := hName
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPush, h63⟩, h64⟩, h67⟩, h68⟩, h79⟩, h7a⟩, h76⟩, h7c⟩, h77⟩, h78⟩, h7b⟩, h7d⟩, h75⟩, hRev⟩ := hName
       obtain ⟨⟨⟨hNe0, hNe4f⟩, hNot5160⟩, hNot14e⟩ := hPush
       have hNe0' : b.toNat ≠ 0 := by simpa using hNe0
       have hNe4f' : b.toNat ≠ 0x4f := by simpa using hNe4f
@@ -322,9 +322,9 @@ private theorem head_byte_properties_opcode (name : String) (hName : isEmittable
           · exact absurd rfl h7b
           · exact absurd rfl h7d
           · exact absurd rfl h75
-          · simp [hRev, h63, h67, h68, h79, h7a]
+          · simp [hRev, h63, h64, h67, h68, h79, h7a]
         unfold parseStackOpFuel
-        simp only [hNoPush, h63, ↓reduceIte, hParse1]
+        simp only [hNoPush, h63, h64, ↓reduceIte, hParse1]
 
 private theorem parsePushBigInt_small (i : Int) (hi : i = -1 ∨ (0 ≤ i ∧ i ≤ 16)) (rest : List UInt8) :
     parsePushVal? (encodePushBigIntL i ++ rest) = some (.ok (.bigint i, rest)) := by

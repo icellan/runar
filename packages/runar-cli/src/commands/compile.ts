@@ -3,7 +3,9 @@
 // ---------------------------------------------------------------------------
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 
@@ -18,6 +20,93 @@ interface CompileOptions {
   hex?: boolean;
   parseOnly?: boolean;
   emitSourceMap?: string;
+  verifyLean?: boolean;
+}
+
+interface LeanVerifyOutput {
+  name: string;
+  ok: boolean;
+  byteMatch: boolean | null;
+  certified: boolean;
+  compiledBytes: number;
+  certificate: {
+    theorem: string;
+    deployment: string;
+    fold: string;
+    compilerAxioms: number;
+    nativeDecideInTCB: boolean;
+  } | null;
+  error: string | null;
+}
+
+/** Serialize an ANF program to the JSON shape accepted by Lean's `ANFProgram.fromString`. */
+function serializeAnfForLean(anf: unknown): string {
+  return JSON.stringify(anf, (_key, v) => {
+    if (typeof v === 'bigint') {
+      if (v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER)) {
+        return Number(v);
+      }
+      return `${v}n`;
+    }
+    return v;
+  });
+}
+
+/** Locate the Lean `runarVerify` executable via `RUNAR_VERIFY_BIN` or workspace walk-up. */
+function findRunarVerifyBin(startDir: string): string | null {
+  const fromEnv = process.env['RUNAR_VERIFY_BIN'];
+  if (fromEnv && fromEnv.length > 0) {
+    return fs.existsSync(fromEnv) ? fromEnv : null;
+  }
+  let dir = path.resolve(startDir);
+  while (true) {
+    const candidate = path.join(dir, 'runar-verification', '.lake', 'build', 'bin', 'runarVerify');
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/** Invoke Lean's `runarVerify` binary to certify `(rawAnf, scriptHex)` in Fold-OFF or Fold-ON mode. */
+function verifyWithLean(
+  rawAnf: unknown,
+  scriptHex: string,
+  foldOn: boolean,
+  startDir: string,
+): LeanVerifyOutput {
+  const verifyBin = findRunarVerifyBin(startDir);
+  if (!verifyBin) {
+    throw new Error(
+      'Lean verifier binary `runarVerify` not found. Build it with `cd runar-verification && lake build runarVerify` or set RUNAR_VERIFY_BIN.',
+    );
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-cli-lean-verify-'));
+  const irPath = path.join(tmpDir, 'contract.ir.json');
+  try {
+    fs.writeFileSync(irPath, serializeAnfForLean(rawAnf), 'utf-8');
+    const args: string[] = [];
+    if (foldOn) args.push('--fold');
+    args.push('--json', '--hex', scriptHex, irPath);
+    let stdout: string;
+    try {
+      stdout = execFileSync(verifyBin, args, {
+        encoding: 'utf-8',
+        maxBuffer: 16 * 1024 * 1024,
+      });
+    } catch (err) {
+      const e = err as { stdout?: string; stderr?: string; message?: string };
+      stdout = typeof e.stdout === 'string' && e.stdout.trim().length > 0 ? e.stdout : '';
+      if (!stdout) {
+        throw new Error(e.stderr?.trim() || e.message || 'runarVerify execution failed');
+      }
+    }
+    const line = stdout.trim().split('\n').pop() ?? '';
+    return JSON.parse(line) as LeanVerifyOutput;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 interface CompilerDiagnosticLike {
@@ -423,6 +512,69 @@ export async function compileCommand(
           : {}),
         anf: compileResult.anf,
       };
+    }
+
+    // --verify-lean: translation-validate the compiled locking script against
+    // Lean 4's zero-axiom `runarVerify` binary (byte-for-byte parity +
+    // CompSim / ConstantFoldEndToEnd theorem certification).
+    if (options.verifyLean) {
+      const scriptHex = artifact['script'];
+      if (typeof scriptHex !== 'string') {
+        console.error('  Lean verification failed: artifact has no script hex.');
+        errorCount++;
+        continue;
+      }
+      const foldOn = !options.disableConstantFolding;
+      let rawAnf: unknown = compileResult.anf;
+      if (foldOn) {
+        try {
+          const rawResult = compile(source, {
+            fileName: resolvedPath,
+            disableConstantFolding: true,
+            disablePeephole: options.disablePeephole,
+            disableEcOptimizer: options.disableEcOptimizer,
+          }) as CompileResultLike;
+          if (!rawResult.success || !rawResult.anf) {
+            console.error('  Lean verification failed: could not obtain pre-fold ANF IR.');
+            errorCount++;
+            continue;
+          }
+          rawAnf = rawResult.anf;
+        } catch (err) {
+          console.error(`  Lean verification failed: ${(err as Error).message}`);
+          errorCount++;
+          continue;
+        }
+      }
+      if (!rawAnf) {
+        console.error('  Lean verification failed: compiler did not emit ANF IR.');
+        errorCount++;
+        continue;
+      }
+      let leanRes: LeanVerifyOutput;
+      try {
+        leanRes = verifyWithLean(rawAnf, scriptHex, foldOn, path.dirname(resolvedPath));
+      } catch (err) {
+        console.error(`  Lean verification error: ${(err as Error).message}`);
+        errorCount++;
+        continue;
+      }
+      if (!leanRes.ok || leanRes.byteMatch === false || !leanRes.certified) {
+        console.error(
+          `  Lean verification FAILED (${baseName}): ${leanRes.error ?? 'uncertified or byte mismatch'}`,
+        );
+        errorCount++;
+        continue;
+      }
+      if (leanRes.certificate) {
+        artifact.leanCertificate = leanRes.certificate;
+      }
+      const certMsg = `  Lean verified (${baseName}): bytesMatch=${String(leanRes.byteMatch)} certified=${String(leanRes.certified)} theorem=${leanRes.certificate?.theorem ?? 'none'}`;
+      if (options.hex) {
+        console.error(certMsg);
+      } else {
+        console.log(certMsg);
+      }
     }
 
     // --hex mode: print only the script hex on stdout (no artifact file

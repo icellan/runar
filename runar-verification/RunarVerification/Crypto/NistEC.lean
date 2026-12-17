@@ -206,8 +206,15 @@ def affineAddDirect (c : Params) (px py qx qy : Int) : Int × Int :=
   let s := fMul c sNum (fInv c sDen)
   let rx0 := fSub c (fSub c (fMul c s s) px) qx
   let ry0 := fSub c (fMul c s (fSub c px rx0)) py
-  let notinfI := boolToInt notinf
-  (rx0 * notinfI, ry0 * notinfI)
+  -- CL-BUG-096: branch-free infinity-operand select (`cEmitAffineInfinitySelect`).
+  let pinf := decide (px = 0) && decide (py = 0)
+  let qinf := decide (qx = 0) && decide (qy = 0)
+  let usep := qinf && !pinf
+  let useq := pinf
+  let user := notinf && !(pinf || qinf)
+  let rx := px * boolToInt usep + (qx * boolToInt useq + rx0 * boolToInt user)
+  let ry := py * boolToInt usep + (qy * boolToInt useq + ry0 * boolToInt user)
+  (rx, ry)
 
 /-! ## Jacobian scalar multiplication (mirrors `Stack.P256P384.cEmitMulOps`) -/
 
@@ -357,17 +364,44 @@ def cNegate (c : Params) (a : ByteArray) : ByteArray :=
   let y := beToInt a c.coordBytes c.coordBytes
   intToBE x c.coordBytes ++ intToBE (fSub c c.p y) c.coordBytes
 
-/-- Curve membership test: `x < p ∧ y < p ∧ y² ≡ x³ − 3x + b (mod p)`. -/
+/-- Curve membership test (total, CL-BUG-095): `a.size = 2 * coordBytes` and
+(clamped) `x < p ∧ y < p ∧ y² ≡ x³ − 3x + b (mod p)`. -/
 def cOnCurve (c : Params) (a : ByteArray) : Bool :=
-  let x := beToInt a 0 c.coordBytes
-  let y := beToInt a c.coordBytes c.coordBytes
+  let lenOk := decide (a.size = 2 * c.coordBytes)
+  let clamped := clampBytes a (2 * c.coordBytes)
+  let x := beToInt clamped 0 c.coordBytes
+  let y := beToInt clamped c.coordBytes c.coordBytes
   let canon := decide (x < c.p) && decide (y < c.p)
   let y2 := fMul c y y
   let x2 := fMul c x x
   let x3 := fMul c x2 x
   let threeX := fMul c x 3
   let rhs := fAdd c (fSub c x3 threeX) c.b
-  canon && decide (y2 = rhs)
+  lenOk && (canon && decide (y2 = rhs))
+
+/-- Valid-operand guard for `p256Add` / `p384Add` (CL-BUG-095 width, R-117
+coordinate canonicity, N-252 no vertical tangent on off-curve `y = 0`). -/
+def cAddValid (c : Params) (a b : ByteArray) : Prop :=
+  a.size = 2 * c.coordBytes ∧ b.size = 2 * c.coordBytes ∧
+  beToInt a 0 c.coordBytes < c.p ∧
+  beToInt a c.coordBytes c.coordBytes < c.p ∧
+  beToInt b 0 c.coordBytes < c.p ∧
+  beToInt b c.coordBytes c.coordBytes < c.p ∧
+  ¬ (beToInt a 0 c.coordBytes = beToInt b 0 c.coordBytes ∧
+     beToInt a c.coordBytes c.coordBytes = beToInt b c.coordBytes c.coordBytes ∧
+     beToInt a 0 c.coordBytes ≠ 0 ∧
+     beToInt a c.coordBytes c.coordBytes = 0)
+
+instance (c : Params) (a b : ByteArray) : Decidable (cAddValid c a b) := by
+  unfold cAddValid; infer_instance
+
+/-- Valid-operand guard for `p256Mul` / `p384Mul` (R-157 point gate):
+point is either the all-zero infinity blob or passes `cOnCurve`. -/
+def cMulValid (c : Params) (p : ByteArray) : Prop :=
+  p = ByteArray.mk (Array.replicate (2 * c.coordBytes) (0 : UInt8)) ∨ cOnCurve c p = true
+
+instance (c : Params) (p : ByteArray) : Decidable (cMulValid c p) := by
+  unfold cMulValid; infer_instance
 
 /-- SEC 1 §2.3.3 compressed encoding: `parity || x_be(coordBytes)` where
 `parity` is `0x03` if the last byte of `y` is odd and `0x02` if even. -/

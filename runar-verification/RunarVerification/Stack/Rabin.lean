@@ -340,20 +340,66 @@ private theorem runOpcode_MOD_def_local (s : StackState) :
                match asNum? a, asNum? b with
                | some ai, some bi =>
                    if bi == 0 then .error .divByZero
-                   else .ok (s'.push (.vBigint (ai % bi)))
+                   else .ok (s'.push (.vBigint (Int.tmod ai bi)))
                | _, _ => .error (.typeError "OP_MOD expects ints")
            | _ => .error (.unsupported "OP_MOD popN bug")) := rfl
 
-/-- `OP_MOD` on a 2-int prefix with non-zero divisor: pushes `a % b`. -/
+private theorem toList_loop_eq_local (bs : ByteArray) :
+    ∀ (k i : Nat) (acc : List UInt8),
+      bs.size - i = k →
+      ByteArray.toList.loop bs i acc = acc.reverse ++ bs.data.toList.drop i := by
+  intro k
+  induction k with
+  | zero =>
+      intro i acc hk
+      have hi : bs.size ≤ i := by omega
+      unfold ByteArray.toList.loop
+      rw [if_neg (Nat.not_lt.mpr hi)]
+      have hlen : bs.data.toList.length ≤ i := hi
+      rw [List.drop_eq_nil_of_le hlen, List.append_nil]
+  | succ k ih =>
+      intro i acc hk
+      have hi : i < bs.size := by omega
+      unfold ByteArray.toList.loop
+      rw [if_pos hi, ih (i + 1) (bs.get! i :: acc) (by omega)]
+      have hi' : i < bs.data.size := hi
+      have hidx : i < bs.data.toList.length := hi
+      have hgetEq : bs.get! i = bs.data.toList[i]'hidx := by
+        show bs.data[i]! = _
+        rw [getElem!_pos bs.data i hi', Array.getElem_toList hi']
+      rw [List.drop_eq_getElem_cons hidx, ← hgetEq, List.reverse_cons, List.append_assoc]
+      rfl
+
+private theorem decodeMinimalLE_append_zero_nonneg (bs : ByteArray) :
+    0 ≤ decodeMinimalLE (bs ++ ByteArray.mk #[0x00]) := by
+  unfold decodeMinimalLE
+  have hL : (bs ++ ByteArray.mk #[0x00]).toList = bs.toList ++ [0x00] := by
+    have h1 : (bs ++ ByteArray.mk #[0x00]).toList = (bs ++ ByteArray.mk #[0x00]).data.toList := by
+      unfold ByteArray.toList
+      simpa using toList_loop_eq_local (bs ++ ByteArray.mk #[0x00]) (bs ++ ByteArray.mk #[0x00]).size 0 [] (by omega)
+    have h2 : bs.toList = bs.data.toList := by
+      unfold ByteArray.toList
+      simpa using toList_loop_eq_local bs bs.size 0 [] (by omega)
+    rw [h1, h2]
+    exact ByteArray.toList_data_append
+  rw [hL]
+  dsimp only
+  rw [List.reverse_append]
+  simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append]
+  have hSign : decide ((0 : UInt8) &&& 128 ≠ 0) = false := by decide
+  simp only [hSign, Bool.false_eq_true, ↓reduceIte]
+  exact Int.natCast_nonneg _
+
+/-- `OP_MOD` on a 2-int non-negative prefix with non-zero divisor: pushes `a % b`. -/
 private theorem runOpcode_MOD_intInt_nonzero
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest)
-    (hNonzero : b ≠ 0) :
+    (hNonzero : b ≠ 0) (ha : 0 ≤ a) :
     runOpcode "OP_MOD" s
     = Except.ok ({ s with stack := rest }.push (.vBigint (a % b))) := by
   rw [runOpcode_MOD_def_local]
   rw [popN_two_local s _ _ rest hStk]
-  simp [asNum?, asInt?, hNonzero]
+  simp [hNonzero, Int.tmod_eq_emod_of_nonneg ha]
 
 /-- `popN s 3` on a 3-element prefix. -/
 private theorem popN_three_local
@@ -832,7 +878,8 @@ theorem runOps_rabinBodyOps_eq (msg sigB padB pkB : ByteArray) (s : StackState)
         = .opcode "OP_MOD" :: (rabinBodyOps.drop 26) from rfl,
       runOps_cons_nonIf_eq (.opcode "OP_MOD") _ _ (notIfOp_opcode _),
       stepNonIf_opcode,
-      runOpcode_MOD_intInt_nonzero _ (decodeMinimalLE (padB ++ ByteArray.mk #[0x00]) + decodeMinimalLE (sigB ++ ByteArray.mk #[0x00]) * decodeMinimalLE (sigB ++ ByteArray.mk #[0x00])) (decodeMinimalLE (pkB ++ ByteArray.mk #[0x00])) _ rfl hPubKey]
+      runOpcode_MOD_intInt_nonzero _ (decodeMinimalLE (padB ++ ByteArray.mk #[0x00]) + decodeMinimalLE (sigB ++ ByteArray.mk #[0x00]) * decodeMinimalLE (sigB ++ ByteArray.mk #[0x00])) (decodeMinimalLE (pkB ++ ByteArray.mk #[0x00])) _ rfl hPubKey
+        (Int.add_nonneg (decodeMinimalLE_append_zero_nonneg padB) (Int.mul_nonneg (decodeMinimalLE_append_zero_nonneg sigB) (decodeMinimalLE_append_zero_nonneg sigB)))]
   simp only [StackState.push]
   -- Step 26: OP_ROT (brings msg up; pubKey stays below the residue).
   rw [show (rabinBodyOps.drop 26 : List StackOp)
@@ -878,7 +925,8 @@ theorem runOps_rabinBodyOps_eq (msg sigB padB pkB : ByteArray) (s : StackState)
         = .opcode "OP_MOD" :: (rabinBodyOps.drop 33) from rfl,
       runOps_cons_nonIf_eq (.opcode "OP_MOD") _ _ (notIfOp_opcode _),
       stepNonIf_opcode,
-      runOpcode_MOD_intInt_nonzero _ (decodeMinimalLE (RunarVerification.ANF.Eval.Crypto.sha256 msg ++ ByteArray.mk #[0x00])) (decodeMinimalLE (pkB ++ ByteArray.mk #[0x00])) _ rfl hPubKey]
+      runOpcode_MOD_intInt_nonzero _ (decodeMinimalLE (RunarVerification.ANF.Eval.Crypto.sha256 msg ++ ByteArray.mk #[0x00])) (decodeMinimalLE (pkB ++ ByteArray.mk #[0x00])) _ rfl hPubKey
+        (decodeMinimalLE_append_zero_nonneg _)]
   simp only [StackState.push]
   -- Step 33: OP_NUMEQUAL — the numeric compare the spec states.
   rw [show (rabinBodyOps.drop 33 : List StackOp)

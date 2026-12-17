@@ -5,6 +5,7 @@ import RunarVerification.ANF.Typed
 import RunarVerification.ANF.TypeCheck
 import RunarVerification.ANF.Eval
 import RunarVerification.ANF.Eval.Stateful
+import RunarVerification.ANF.Eval.NestedCall
 import RunarVerification.Crypto.Secp256k1
 import RunarVerification.Crypto.NistEC
 import RunarVerification.Crypto.WotsPlusSpec
@@ -14,27 +15,8 @@ import RunarVerification.Stack.Eval
 import RunarVerification.Stack.Accept
 import RunarVerification.Stack.Lower
 import RunarVerification.Stack.Sim
-import RunarVerification.Stack.Agrees
-import RunarVerification.ANF.WellTyped
-import RunarVerification.ANF.EntryModel
-import RunarVerification.ANF.EntryDischarge
-import RunarVerification.Stack.AgreesA3
-import RunarVerification.Stack.AgreesA4
-import RunarVerification.Stack.AgreesA5
-import RunarVerification.Stack.AgreesA6
-import RunarVerification.Stack.AgreesA7
-import RunarVerification.Stack.AgreesA8
-import RunarVerification.Stack.AgreesD1
-import RunarVerification.Stack.AgreesD2
-import RunarVerification.Stack.AgreesCrypto
-import RunarVerification.Stack.AgreesHashCall
-import RunarVerification.Stack.AgreesCat
-import RunarVerification.Stack.AgreesStateful
-import RunarVerification.Stack.AgreesEC
-import RunarVerification.Stack.OutputTrace
 import RunarVerification.Stack.Peephole
 import RunarVerification.Stack.TxContext
-import RunarVerification.Stack.StatefulBridge
 import RunarVerification.Stack.NumEncoding
 import RunarVerification.Stack.BabyBear
 import RunarVerification.Stack.Blake3
@@ -57,14 +39,6 @@ import RunarVerification.Script.Parse
 import RunarVerification.Pipeline
 import RunarVerification.Stack.SighashFlagGuard
 import RunarVerification.Stack.BindingVariantGuard
-import RunarVerification.Script.LoopParse
-import RunarVerification.Stack.AgreesLoopBridge
-import RunarVerification.Stack.AgreesLoopParsed
-import RunarVerification.Stack.AgreesLoopParametric
-import RunarVerification.Stack.AgreesLoopAccept
-import RunarVerification.Stack.AgreesLoopCountGeneric
-import RunarVerification.Stack.AgreesLoopWholeMethod
-import RunarVerification.OmnibusLoop
 import RunarVerification.Stack.CompSim.StatefulEmit
 import RunarVerification.Stack.CompSim.StatefulCore
 import RunarVerification.Stack.CompSim.StatefulOutputs
@@ -89,14 +63,25 @@ import RunarVerification.Stack.CompSim.StatefulEndToEnd
 import RunarVerification.Stack.CompSim.PushTxProof
 import RunarVerification.Stack.CompSim.StatefulDispatch
 import RunarVerification.Stack.CompSim.EndToEnd
+import RunarVerification.ANF.ConstantFold
+import RunarVerification.ANF.ConstantFoldProof
+import RunarVerification.ANF.ConstantFoldPrune
+import RunarVerification.ANF.ConstantFoldPruneInst
+import RunarVerification.ANF.ConstantFoldNested
+import RunarVerification.ANF.ConstantFoldEndToEnd
+import RunarVerification.Stack.CompSim.ControlFlowSuite
+import RunarVerification.Frontend.AST
+import RunarVerification.Frontend.Eval
+import RunarVerification.Frontend.Lower
+import RunarVerification.Frontend.LowerProof
+import RunarVerification.Frontend.Stateful
+import RunarVerification.Frontend.Json
+import RunarVerification.Frontend.StatefulProof
 import RunarVerification.AxiomAuditCmd
 
 /-!
 # RunarVerification
 
 Public surface of the `runar-verification` package. Re-exports every
-ANF, Stack, Script, and Pipeline module so consumers can `import
-RunarVerification` and get the full surface: syntax, well-formedness,
-typing, evaluation, lowering, peephole, emission, and end-to-end
-pipeline.
+ANF, Stack, Script, Pipeline, CompSim, ConstantFold, and Frontend module.
 -/

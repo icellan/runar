@@ -693,9 +693,9 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
                 ((bringToTopSTags t1 db (Lower.operandConsume lu outerProt b [a, b] idx)).drop 2)
                 st.untouched st.γB anf { stk2 with stack := tail } :=
               ⟨hInvPop, by simp [hAlt2, hInv.altEmpty], hInv.propsInv, hInv.tBind, hInv.tParam, hInv.tProp⟩
-            have hInvF := sStateInv_push_bind_helper hSInvPop bn (.vBigint ((ia * ib) / 10000)) .tInt trivial
-            refine ⟨anf.addBinding bn (.vBigint ((ia * ib) / 10000)),
-              { stk2 with stack := .vBigint ((ia * ib) / 10000) :: tail },
+            have hInvF := sStateInv_push_bind_helper hSInvPop bn (.vBigint ((ia * ib).tdiv 10000)) .tInt trivial
+            refine ⟨anf.addBinding bn (.vBigint ((ia * ib).tdiv 10000)),
+              { stk2 with stack := .vBigint ((ia * ib).tdiv 10000) :: tail },
               by rw [evalValuePS_call_helper]; simp [lookupRef_of_lookupBinding_h hLa, lookupRef_of_lookupBinding_h hLb, hCBS, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure],
               hStkB, by simpa [StackState.push, p1, c1, t1] using hInvF⟩
           · simp [t1, c1, hTgb] at hChk
@@ -782,7 +782,7 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
                       hCBS, ANF.Eval.callBuiltin?, Bind.bind, Except.bind, Pure.pure, Except.pure]
                   · left
                     have hAnfOk : ANF.Eval.callBuiltin? "mulDiv" [.vBigint ia, .vBigint ib, .vBigint ic] =
-                        .ok (some (.vBigint ((ia * ib) / ic))) := by
+                        .ok (some (.vBigint ((ia * ib).tdiv ic))) := by
                       simp [ANF.Eval.callBuiltin?, beq_false_of_ne hIc0, Pure.pure, Except.pure]
                     have hPop3 := statefulInv_popN hL3.2.2 2
                     have hPop3' : StatefulInv cp
@@ -793,9 +793,9 @@ theorem sim_statefulBinding_pureMath (progMethods : List ANFMethod) (props : Lis
                         ((Lower.loadRefOperand smPostMul c [a, b, c] idx lu outerProt).2.popN 2)
                         ((bringToTopSTags tPostMul dc c3).drop 2) st.untouched st.γB anf { stk3 with stack := tail3 } :=
                       ⟨hPop3', by simp [stk3, stkMul, hAlt2, hInv.altEmpty], hInv.propsInv, hInv.tBind, hInv.tParam, hInv.tProp⟩
-                    have hInvF := sStateInv_push_bind_helper hInvPop bn (.vBigint ((ia * ib) / ic)) .tInt trivial
-                    refine ⟨anf.addBinding bn (.vBigint ((ia * ib) / ic)),
-                      { stk3 with stack := .vBigint ((ia * ib) / ic) :: tail3 },
+                    have hInvF := sStateInv_push_bind_helper hInvPop bn (.vBigint ((ia * ib).tdiv ic)) .tInt trivial
+                    refine ⟨anf.addBinding bn (.vBigint ((ia * ib).tdiv ic)),
+                      { stk3 with stack := .vBigint ((ia * ib).tdiv ic) :: tail3 },
                       by rw [evalValuePS_call_helper]; simp [lookupRef_of_lookupBinding_h hLa, lookupRef_of_lookupBinding_h hLb, lookupRef_of_lookupBinding_h hLc, hCBS, hAnfOk, Bind.bind, Except.bind, Pure.pure, Except.pure],
                       hDiv.1 hIc0, by simpa [StackState.push, p1, p2, smPostMul, tPostMul, c1, c2, c3, t1, t2] using hInvF⟩
                 · simp [tPostMul, t2, c2, t1, c1, hTgc] at hChk
@@ -1601,7 +1601,7 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
     {anf : ANF.Eval.State} {stk : StackState}
     {ΓC : List (String × ValType)} {argVals : List Value} {outerVals : List Value}
     {exposePre : Bool}
-    (hExDef : exposePre = !(props.any (·.name == "txPreimage")))
+    (hExDef : exposePre = (!(props.any (·.name == "txPreimage")) && (anf.lookupParam "txPreimage").isSome))
     (hPreTy : exposePre = true → lookupType γP "txPreimage" = some .tBytes)
     (hNoPreOuterProp : exposePre = true → ∀ (i : Nat), smOuter[i]? = some (some "txPreimage") → tagsOuter[i]? ≠ some STag.prop)
     (hSplit : splitMutPrefix smOuter tagsOuter = ((smMut, tagsMut), (smTail, tagsTail)))
@@ -1635,6 +1635,15 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
     have := hOutInv.tagsLenEq
     rw [← hSmEq, ← hTagsEq] at this
     simp only [List.length_append] at this; omega
+  have hCalleePropsEqOfFalse : exposePre = false →
+      (if !(props.any (·.name == "txPreimage")) then
+         match anf.lookupParam "txPreimage" with
+         | some preV => ("txPreimage", preV) :: anf.props
+         | none => anf.props
+       else anf.props) = anf.props := by
+    intro hExF
+    have hAndF := hExDef.symm.trans hExF
+    cases hA : !(props.any (·.name == "txPreimage")) <;> cases hL : anf.lookupParam "txPreimage" <;> simp_all
   have hPropsLookupNe : ∀ nm, nm ≠ "txPreimage" →
       (if !(props.any (·.name == "txPreimage")) then
          match anf.lookupParam "txPreimage" with
@@ -1756,9 +1765,8 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
             dsimp only [ANF.Eval.State.lookupProp] at hSlotO ⊢
             rw [hPropsLookupNe nm hNe]; exact hSlotO
           · have hExF : exposePre = false := Bool.eq_false_iff.mpr hExT
-            have hNotEx : (!props.any (fun x => x.name == "txPreimage")) = false := hExDef.symm.trans hExF
             dsimp only [ANF.Eval.State.lookupProp] at hSlotO ⊢
-            rw [hNotEx]; exact hSlotO
+            rw [hCalleePropsEqOfFalse hExF]; exact hSlotO
         · rw [hD]; trivial
         · rw [hN]; trivial
       · have hGe2 : smMut.length ≤ i' := by omega
@@ -1791,16 +1799,16 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
                   dsimp only [ANF.Eval.State.lookupProp] at hSlotO ⊢
                   rw [hPropsLookupNe nm hNe]; exact hSlotO
                 · have hExF : exposePre = false := Bool.eq_false_iff.mpr hExT
-                  have hNotEx : (!props.any (fun x => x.name == "txPreimage")) = false := hExDef.symm.trans hExF
                   dsimp only [ANF.Eval.State.lookupProp] at hSlotO ⊢
-                  rw [hNotEx]; exact hSlotO
+                  rw [hCalleePropsEqOfFalse hExF]; exact hSlotO
             | param =>
                 by_cases hExNm : (exposePre && (some nm == some "txPreimage")) = true
                 · simp only [hExNm, ↓reduceIte]
                   rw [hAtStkO]
                   simp only [Bool.and_eq_true, beq_iff_eq, Option.some.injEq] at hExNm
                   obtain ⟨hExT, rfl⟩ := hExNm
-                  have hNotAny : (!props.any (fun x => x.name == "txPreimage")) = true := hExDef.symm.trans hExT
+                  have hNotAny : (!props.any (fun x => x.name == "txPreimage")) = true :=
+                    (Bool.and_eq_true _ _).mp (hExDef.symm.trans hExT) |>.1
                   obtain ⟨preV, hPar, _⟩ := hTParam "txPreimage" .tBytes (hPreTy hExT)
                   simp only [hTT, hPar] at hSlotO
                   dsimp only [ANF.Eval.State.lookupProp]
@@ -1811,7 +1819,8 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
     intro p hp hCond
     have hP := hPropsInv p hp hCond
     by_cases hExT : exposePre = true
-    · have hNotAny : (!props.any (fun x => x.name == "txPreimage")) = true := hExDef.symm.trans hExT
+    · have hNotAny : (!props.any (fun x => x.name == "txPreimage")) = true :=
+        (Bool.and_eq_true _ _).mp (hExDef.symm.trans hExT) |>.1
       have hAnyF : props.any (fun x => x.name == "txPreimage") = false := by
         cases h : props.any (fun x => x.name == "txPreimage") <;> simp_all
       have hNe : p.name ≠ "txPreimage" := by
@@ -1822,9 +1831,8 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
       dsimp only [ANF.Eval.State.lookupProp] at hP ⊢
       rw [hPropsLookupNe p.name hNe]; exact hP
     · have hExF : exposePre = false := Bool.eq_false_iff.mpr hExT
-      have hNotEx : (!props.any (fun x => x.name == "txPreimage")) = false := hExDef.symm.trans hExF
       dsimp only [ANF.Eval.State.lookupProp] at hP ⊢
-      rw [hNotEx]; exact hP
+      rw [hCalleePropsEqOfFalse hExF]; exact hP
   · -- TypedBind []
     intro nm t hTy; simp [lookupType] at hTy
   · -- TypedParam ΓC
@@ -1862,7 +1870,8 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
       by_cases hEq : nm = "txPreimage"
       · subst hEq
         simp only [beq_self_eq_true, Option.map_some, Option.some.injEq] at hTy; subst hTy
-        have hNotAny : (!props.any (fun x => x.name == "txPreimage")) = true := hExDef.symm.trans hExT
+        have hNotAny : (!props.any (fun x => x.name == "txPreimage")) = true :=
+          (Bool.and_eq_true _ _).mp (hExDef.symm.trans hExT) |>.1
         obtain ⟨preV, hLPre, hMPre⟩ := hTParam "txPreimage" .tBytes (hPreTy hExT)
         refine ⟨preV, ?_, hMPre⟩
         dsimp only [ANF.Eval.State.lookupProp]
@@ -1876,10 +1885,9 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
     · have hExF : exposePre = false := Bool.eq_false_iff.mpr hExT
       simp only [hExF] at hTy
       obtain ⟨v, hLv, hMv⟩ := hTProp nm t hTy
-      have hNotEx : (!props.any (fun x => x.name == "txPreimage")) = false := hExDef.symm.trans hExF
       refine ⟨v, ?_, hMv⟩
       dsimp only [ANF.Eval.State.lookupProp] at hLv ⊢
-      rw [hNotEx]; exact hLv
+      rw [hCalleePropsEqOfFalse hExF]; exact hLv
 
 /-- Restores caller state `sRet` after callee finishes with `calleeOut` and
 `Frame.runOps_frame_of_opsDepthSafe` gives `stkOut.stack = topVals ++ tailVals`. -/

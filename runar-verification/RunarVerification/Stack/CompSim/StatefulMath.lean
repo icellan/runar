@@ -126,17 +126,22 @@ private theorem m_mul (s : StackState) (ops : List StackOp) (a b : Int) (R : Lis
       runOps ops { s with stack := .vBigint (a * b) :: R } :=
   mStep _ _ _ _ (by intro _ _ h; cases h) rfl
 
-private theorem m_div (s : StackState) (ops : List StackOp) (a b : Int) (R : List Value) (hb : b ≠ 0) :
+private theorem m_div (s : StackState) (ops : List StackOp) (a b : Int) (R : List Value)
+    (ha : 0 ≤ a) (hb : 0 < b) :
     runOps (.opcode "OP_DIV" :: ops) { s with stack := .vBigint b :: .vBigint a :: R } =
       runOps ops { s with stack := .vBigint (a / b) :: R } := by
+  have hbNe : b ≠ 0 := by omega
   refine mStep _ _ _ _ (by intro _ _ h; cases h) ?_
-  simp [stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?, hb]
+  simp [stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?, hbNe,
+        Int.tdiv_eq_ediv_of_nonneg ha]
 
-private theorem m_mod (s : StackState) (ops : List StackOp) (a b : Int) (R : List Value) (hb : b ≠ 0) :
+private theorem m_mod (s : StackState) (ops : List StackOp) (a b : Int) (R : List Value)
+    (ha : 0 ≤ a) (hb : b ≠ 0) :
     runOps (.opcode "OP_MOD" :: ops) { s with stack := .vBigint b :: .vBigint a :: R } =
       runOps ops { s with stack := .vBigint (a % b) :: R } := by
   refine mStep _ _ _ _ (by intro _ _ h; cases h) ?_
-  simp [stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?, hb]
+  simp [stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, asNum?, asInt?, hb,
+        Int.tmod_eq_emod_of_nonneg ha]
 
 private theorem m_min (s : StackState) (ops : List StackOp) (a b : Int) (R : List Value) :
     runOps (.opcode "OP_MIN" :: ops) { s with stack := .vBigint b :: .vBigint a :: R } =
@@ -391,8 +396,9 @@ private theorem runOps_sqrtIter_step (n g : Int) (hn : 1 ≤ n) (hg : 1 ≤ g)
   let s0 : StackState := { stack := [], altstack := alt, outputs := o, props := p, preimage := pre }
   change runOps sqrtIterOps { s0 with stack := .vBigint g :: .vBigint n :: rest } = _
   unfold sqrtIterOps
-  rw [m_over, m_over, m_div _ _ _ _ _ (by omega), m_over, m_add, m_push, m_div _ _ _ _ _ (by omega),
-      m_min, Stack.Eval.runOps_nil]
+  have hDivNonNeg : 0 ≤ n / g := Int.ediv_nonneg (by omega) (by omega)
+  rw [m_over, m_over, m_div _ _ _ _ _ (by omega) (by omega), m_over, m_add, m_push,
+      m_div _ _ _ _ _ (by omega) (by omega), m_min, Stack.Eval.runOps_nil]
 
 private theorem runOps_sqrtLoop (n : Int) (hn : 1 ≤ n) :
     ∀ (k : Nat) (g : Int), 1 ≤ g →
@@ -510,7 +516,7 @@ private theorem structureFlatIfs_gcdBodyOps :
       (structureFlatIfs_flatMap_range (fun _ => structureFlatIfs_gcdIterOps) 256))
     (structureFlatIfs_of_noFlatIfTokens (by simp [noFlatIfTokens]))
 
-private theorem runOps_gcdIter_step (x y : Int) (stk : StackState) (rest : List Value)
+private theorem runOps_gcdIter_step (x y : Int) (hx : 0 ≤ x) (stk : StackState) (rest : List Value)
     (hStk : stk.stack = .vBigint y :: .vBigint x :: rest) :
     let stNext : List Value :=
       if y ≠ 0 then .vBigint (x % y) :: .vBigint y :: rest
@@ -529,7 +535,7 @@ private theorem runOps_gcdIter_step (x y : Int) (stk : StackState) (rest : List 
     have hIfBody : runOps [.opcode "OP_TUCK", .opcode "OP_MOD"]
         { s0 with stack := .vBigint y :: .vBigint x :: rest } =
         .ok { s0 with stack := .vBigint (x % y) :: .vBigint y :: rest } := by
-      rw [m_opTuck, m_mod _ _ _ _ _ hy, Stack.Eval.runOps_nil]
+      rw [m_opTuck, m_mod _ _ _ _ _ hx hy, Stack.Eval.runOps_nil]
     unfold runOps
     simp only [StackState.pop?, asBool?, hIfBody]
     rw [Stack.Eval.runOps_nil]
@@ -540,24 +546,26 @@ private theorem runOps_gcdIter_step (x y : Int) (stk : StackState) (rest : List 
     rw [Stack.Eval.runOps_nil]
 
 private theorem runOps_gcdLoop :
-    ∀ (k : Nat) (x y : Int) (stk : StackState) (rest : List Value),
-      stk.stack = .vBigint y :: .vBigint x :: rest →
-      ∃ y', runOps ((List.range k).flatMap (fun _ => gcdIterOps)) stk =
-        .ok { stk with stack := .vBigint y' :: .vBigint (ANF.Eval.gcdEuclidLoop k x y) :: rest }
-  | 0, x, y, stk, rest, hStk => by
+    ∀ (k : Nat) (x y : Int), 0 ≤ x → 0 ≤ y →
+      ∀ (stk : StackState) (rest : List Value),
+        stk.stack = .vBigint y :: .vBigint x :: rest →
+        ∃ y', runOps ((List.range k).flatMap (fun _ => gcdIterOps)) stk =
+          .ok { stk with stack := .vBigint y' :: .vBigint (ANF.Eval.gcdEuclidLoop k x y) :: rest }
+  | 0, x, y, _, _, stk, rest, hStk => by
       cases stk; simp only at hStk; subst hStk
       exact ⟨y, by simp [ANF.Eval.gcdEuclidLoop, runOps]⟩
-  | k + 1, x, y, stk, rest, hStk => by
+  | k + 1, x, y, hx, hy0, stk, rest, hStk => by
       have hRange : (List.range (k + 1)).flatMap (fun _ => gcdIterOps) =
           gcdIterOps ++ (List.range k).flatMap (fun _ => gcdIterOps) := by
         rw [List.range_succ_eq_map, List.flatMap_cons, List.flatMap_map]
-      rw [hRange, runOps_append, runOps_gcdIter_step x y stk rest hStk]
+      rw [hRange, runOps_append, runOps_gcdIter_step x y hx stk rest hStk]
       dsimp only
       by_cases hy : y ≠ 0
       · rw [if_pos hy]; unfold ANF.Eval.gcdEuclidLoop; rw [if_pos hy]
-        exact runOps_gcdLoop k y (x % y) { stk with stack := .vBigint (x % y) :: .vBigint y :: rest } rest rfl
+        have hModNonNeg : 0 ≤ x % y := Int.emod_nonneg x hy
+        exact runOps_gcdLoop k y (x % y) hy0 hModNonNeg { stk with stack := .vBigint (x % y) :: .vBigint y :: rest } rest rfl
       · rw [if_neg hy]; unfold ANF.Eval.gcdEuclidLoop; rw [if_neg hy]
-        exact runOps_gcdLoop k x y { stk with stack := .vBigint y :: .vBigint x :: rest } rest rfl
+        exact runOps_gcdLoop k x y hx hy0 { stk with stack := .vBigint y :: .vBigint x :: rest } rest rfl
 
 private theorem runOps_gcdBody (a b : Int) (stk : StackState) (rest : List Value)
     (hStk : stk.stack = .vBigint b :: .vBigint a :: rest) :
@@ -577,6 +585,7 @@ private theorem runOps_gcdBody (a b : Int) (stk : StackState) (rest : List Value
   rw [runOps_append, runOps_append, hHead]
   dsimp only
   obtain ⟨y', hLoop⟩ := runOps_gcdLoop 256 (Int.ofNat a.natAbs) (Int.ofNat b.natAbs)
+    (Int.natCast_nonneg _) (Int.natCast_nonneg _)
     { s0 with stack := .vBigint (Int.ofNat b.natAbs) :: .vBigint (Int.ofNat a.natAbs) :: rest } rest rfl
   rw [hLoop]
   dsimp only

@@ -551,7 +551,7 @@ theorem runOpcode_DIV_def (s : StackState) :
            | [b, a] =>
                match asNum? a, asNum? b with
                | some ai, some bi =>
-                   if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (ai / bi)))
+                   if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (Int.tdiv ai bi)))
                | _, _ => .error (.typeError "OP_DIV expects ints")
            | _ => .error (.unsupported "OP_DIV popN bug")) := rfl
 
@@ -564,7 +564,7 @@ theorem runOpcode_MOD_def (s : StackState) :
            | [b, a] =>
                match asNum? a, asNum? b with
                | some ai, some bi =>
-                   if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (ai % bi)))
+                   if bi == 0 then .error .divByZero else .ok (s'.push (.vBigint (Int.tmod ai bi)))
                | _, _ => .error (.typeError "OP_MOD expects ints")
            | _ => .error (.unsupported "OP_MOD popN bug")) := rfl
 
@@ -576,7 +576,9 @@ theorem runOpcode_LSHIFT_def (s : StackState) :
            match vs with
            | [b, a] =>
                match asBytesNum? a, asNum? b with
-               | some ab, some bi => .ok (s'.push (.vBytes (lshiftBytes ab bi.toNat)))
+               | some ab, some bi =>
+                   if bi < 0 then .error (.typeError "OP_LSHIFT negative shift")
+                   else .ok (s'.push (.vBytes (lshiftBytes ab bi.toNat)))
                | _, _ => .error (.typeError "OP_LSHIFT expects bytes/int and int")
            | _ => .error (.unsupported "OP_LSHIFT popN bug")) := rfl
 
@@ -588,7 +590,9 @@ theorem runOpcode_RSHIFT_def (s : StackState) :
            match vs with
            | [b, a] =>
                match asBytesNum? a, asNum? b with
-               | some ab, some bi => .ok (s'.push (.vBytes (rshiftBytes ab bi.toNat)))
+               | some ab, some bi =>
+                   if bi < 0 then .error (.typeError "OP_RSHIFT negative shift")
+                   else .ok (s'.push (.vBytes (rshiftBytes ab bi.toNat)))
                | _, _ => .error (.typeError "OP_RSHIFT expects bytes/int and int")
            | _ => .error (.unsupported "OP_RSHIFT popN bug")) := rfl
 
@@ -857,37 +861,39 @@ theorem runOpcode_DIV_intInt_nonzero
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest)
     (hNonzero : b ≠ 0) :
-    runOpcode "OP_DIV" s = .ok ({ s with stack := rest }.push (.vBigint (a / b))) := by
+    runOpcode "OP_DIV" s = .ok ({ s with stack := rest }.push (.vBigint (Int.tdiv a b))) := by
   rw [runOpcode_DIV_def]
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?, hNonzero]
+  simp [hNonzero]
 
 theorem runOpcode_MOD_intInt_nonzero
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest)
     (hNonzero : b ≠ 0) :
-    runOpcode "OP_MOD" s = .ok ({ s with stack := rest }.push (.vBigint (a % b))) := by
+    runOpcode "OP_MOD" s = .ok ({ s with stack := rest }.push (.vBigint (Int.tmod a b))) := by
   rw [runOpcode_MOD_def]
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?, hNonzero]
+  simp [hNonzero]
 
 theorem runOpcode_LSHIFT_intInt
     (s : StackState) (a b : Int) (rest : List Value)
-    (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
+    (hStk : s.stack = .vBigint b :: .vBigint a :: rest)
+    (hNonneg : ¬ b < 0) :
     runOpcode "OP_LSHIFT" s =
       .ok ({ s with stack := rest }.push (.vBytes (lshiftBytes (encodeMinimalLE a) b.toNat))) := by
   rw [runOpcode_LSHIFT_def]
   rw [popN_two_local s _ _ rest hStk]
-  simp [asBytesNum?_vBigint, asNum?, asInt?]
+  simp [asBytesNum?_vBigint, asNum?, asInt?, hNonneg]
 
 theorem runOpcode_RSHIFT_intInt
     (s : StackState) (a b : Int) (rest : List Value)
-    (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
+    (hStk : s.stack = .vBigint b :: .vBigint a :: rest)
+    (hNonneg : ¬ b < 0) :
     runOpcode "OP_RSHIFT" s =
       .ok ({ s with stack := rest }.push (.vBytes (rshiftBytes (encodeMinimalLE a) b.toNat))) := by
   rw [runOpcode_RSHIFT_def]
   rw [popN_two_local s _ _ rest hStk]
-  simp [asBytesNum?_vBigint, asNum?, asInt?]
+  simp [asBytesNum?_vBigint, asNum?, asInt?, hNonneg]
 
 theorem runOpcode_MIN_intInt
     (s : StackState) (a b : Int) (rest : List Value)

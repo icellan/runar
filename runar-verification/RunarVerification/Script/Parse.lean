@@ -321,7 +321,7 @@ def parseStackOp1? : UInt8 → Option StackOp
       -- `parseOpsFuel`'s outer dispatch).
       match opcodeName? b with
       | some name =>
-          if b = 0x63 ∨ b = 0x67 ∨ b = 0x68 ∨ b = 0x79 ∨ b = 0x7a then
+          if b = 0x63 ∨ b = 0x64 ∨ b = 0x67 ∨ b = 0x68 ∨ b = 0x79 ∨ b = 0x7a then
             none
           else
             some (.opcode name)
@@ -456,7 +456,9 @@ def parseStackOpFuel : Nat → List UInt8 →
             | _, _ =>
                 .ok (.push pv, tail)
     | none =>
-        -- Control-flow: OP_IF starts a balanced bracket frame.
+        -- Control-flow: OP_IF (0x63) and OP_NOTIF (0x64) start a balanced bracket frame.
+        -- OP_NOTIF <thn> [OP_ELSE <els>] OP_ENDIF has identical consensus execution
+        -- semantics to OP_IF <els> OP_ELSE <thn> OP_ENDIF (with empty <els> when omitted).
         if b = 0x63 then
           match parseOpsFuel fuel rest true with
           | .error e => .error e
@@ -472,6 +474,22 @@ def parseStackOpFuel : Nat → List UInt8 →
                       | _ => .error .unmatchedIf
               | 0x68 :: rest' =>
                   .ok (.ifOp thn none, rest')
+              | _ => .error .unmatchedIf
+        else if b = 0x64 then
+          match parseOpsFuel fuel rest true with
+          | .error e => .error e
+          | .ok (thn, afterThn) =>
+              match afterThn with
+              | 0x67 :: rest' =>
+                  match parseOpsFuel fuel rest' true with
+                  | .error e => .error e
+                  | .ok (els, afterEls) =>
+                      match afterEls with
+                      | 0x68 :: rest'' =>
+                          .ok (.ifOp els (some thn), rest'')
+                      | _ => .error .unmatchedIf
+              | 0x68 :: rest' =>
+                  .ok (.ifOp [] (some thn), rest')
               | _ => .error .unmatchedIf
         else
           match parseStackOp1? b with

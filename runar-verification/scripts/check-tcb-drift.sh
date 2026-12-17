@@ -20,7 +20,28 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=43        # -6 net (2026-12-12 — Wave 4e-3 FIPS 205 SHA-2 SLH-DSA:
+TARGET_AXIOMS=40        # -3 net (2026-12-12 — Wave 5b ZERO COMPILER AXIOMS:
+                        # RETIRED the final 3 compiler/codegen axioms in the entire
+                        # repository:
+                        #   1. `Stack/AgreesStateful.lean`: `runOps_checkPreimageBindingRaw_eq`
+                        #      (-1, proved directly from `CompSim.runOps_pushTxLowSOps_eq` +
+                        #      `parseScript_emitOpsFast_of_compEmittableExt` under
+                        #      `PushTxOracleConsistent 0x41`; 0 axioms, 0 `native_decide`);
+                        #   2. `Stack/AgreesStateful.lean`: `runOps_statefulFullParsedOps_scriptAccepts`
+                        #      (-1, proved directly from `CompSim.scriptAccepts_parseScript_emitOpsFast_splitRawPushTx`
+                        #      + `pushTxBindingSound_lowS` + `runOps_emitCodePartAuthenticationStruct`
+                        #      + `runOps_varintPrefixScript` + `runOps_prependAmount8LE` with honest
+                        #      R-010 `authCodePartChecked` & serialization readiness; 0 axioms, 0 `native_decide`);
+                        #   3. `Pipeline/Counterexamples.lean`:
+                        #      `compileSafe_observational_correct_modulo_crypto_call_codegen` (-1, deleted;
+                        #      replaced by keyed `omnibusResidualB` premise in `Pipeline/Omnibus.lean`,
+                        #      discharged via `CompSim.compileSafe_compSim_cf_acceptAgrees` on deployed
+                        #      `basic-p2pkh` in `tests/OmnibusInstantiation.lean`; all 3 retired names
+                        #      removed from `AxiomAuditCmd.allowedSubstrings`).
+                        # All 40 remaining axioms are 100% pure crypto/VM primitive assumptions
+                        # (4 in `ANF/Eval/Defs.lean` + 36 in `Crypto/Spec.lean`). 0 compiler axioms!
+                        # 43 → 40.)
+                        # Previous: 43 (-6 net, 2026-12-12 — Wave 4e-3 FIPS 205 SHA-2 SLH-DSA:
                         # RETIRED all 6 Phase B9 codegen-to-spec axioms in
                         # `Stack/SlhDsa.lean` (`runOps_emitVerifySLHDSABody_SHA2_128s_eq` ..
                         # `runOps_emitVerifySLHDSABody_SHA2_256f_eq`, −6, replaced by
@@ -1155,36 +1176,17 @@ def strip_comments_and_strings(src):
 drift = 0
 
 # --- Ratchet 1: native_decide ---
-MAX_ND_LIB = 336
-MAX_ND_TESTS = 139
+MAX_ND_LIB = 121
+MAX_ND_TESTS = 0
 ND_ALLOWLIST = {
-    "RunarVerification/ANF/EntryDischarge.lean",
     "RunarVerification/ANF/Eval.lean",
     "RunarVerification/ANF/TypeCheck.lean",
-    "RunarVerification/ANF/WellTyped.lean",
-    "RunarVerification/AxiomAuditCmd.lean",
-    "RunarVerification/Pipeline/ConsumeArithUpdate.lean",
-    "RunarVerification/Pipeline/ConsumeCryptoStateful.lean",
-    "RunarVerification/Pipeline/Counterexamples.lean",
-    "RunarVerification/Pipeline/Omnibus.lean",
     "RunarVerification/Script/Emit.lean",
     "RunarVerification/Script/Parse.lean",
-    "RunarVerification/Stack/Agrees/RefFragments.lean",
-    "RunarVerification/Stack/AgreesA4.lean",
-    "RunarVerification/Stack/AgreesA5.lean",
-    "RunarVerification/Stack/AgreesA7.lean",
-    "RunarVerification/Stack/AgreesA8.lean",
-    "RunarVerification/Stack/AgreesCat.lean",
-    "RunarVerification/Stack/AgreesD2.lean",
-    "RunarVerification/Stack/AgreesEC.lean",
-    "RunarVerification/Stack/AgreesLoopBridge.lean",
-    "RunarVerification/Stack/AgreesLoopParsed.lean",
-    "RunarVerification/Stack/AgreesStateful.lean",
     "RunarVerification/Stack/Eval.lean",
     "RunarVerification/Stack/Eval/Defs.lean",
     "RunarVerification/Stack/NumEncoding.lean",
     "RunarVerification/Stack/TxContext.lean",
-    "tests/OmnibusInstantiation.lean",
 }
 
 nd_lib, nd_tests = 0, 0
@@ -1221,10 +1223,8 @@ else:
     print("OK   : native_decide allowlist (0 new files)")
 
 # --- Ratchet 2: maxHeartbeats > 400000 + file-wide guard ---
-MAX_HB_OVERRIDES = 53
-FILEWIDE_HB_ALLOWLIST = {
-    "RunarVerification/Stack/Agrees/RefFragments.lean",
-}
+MAX_HB_OVERRIDES = 0
+FILEWIDE_HB_ALLOWLIST: set[str] = set()
 
 hb_gt_400k = 0
 hb_filewide_unexpected = []
@@ -1250,7 +1250,7 @@ if hb_filewide_unexpected:
         print(f"DRIFT: file-wide set_option maxHeartbeats {v} in {p} (use scoped `set_option ... in` or refactor)", file=sys.stderr)
     drift = 1
 else:
-    print("OK   : file-wide maxHeartbeats allowlist (1 legacy file)")
+    print("OK   : file-wide maxHeartbeats allowlist (0 legacy files)")
 
 # --- Ratchet 3: mfExecutableModelFiles transitive import closure guard ---
 roots = ["RunarVerification/Pipeline/Defs.lean", "RunarVerification/ANF/Json.lean"]

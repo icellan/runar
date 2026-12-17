@@ -4,8 +4,7 @@ import RunarVerification.Stack.CompSim.EmitParseExt
 import RunarVerification.Stack.WotsPlusCompile
 import RunarVerification.Stack.WotsPlusEndToEnd
 import RunarVerification.Pipeline.Defs
-import RunarVerification.Pipeline.Foundation
-import RunarVerification.Pipeline.ConsumeArithUpdate
+import RunarVerification.Pipeline.Soundness
 import RunarVerification.ANF.WF
 
 /-!
@@ -2257,6 +2256,7 @@ def checkWotsTailMethodPre (p : ANFProgram) (m : ANFMethod) : Option (List Stack
   else if Lower.bodyEndsInIf m.body then none
   else if !(Lower.collectRawSlots m.body).isEmpty then none
   else if m.params.any (fun q => Lower.shadowsMutableProp p.properties q.name) then none
+  else if !(ANF.Eval.callDepth1Bindings p.methods m.body) then none
   else
     match initialParamTypes? m.params with
     | none => none
@@ -2368,7 +2368,11 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                       cases hShad : m.params.any (fun q => Lower.shadowsMutableProp p.properties q.name) with
                       | true => simp only [hPub, hSL, hPre, hEndIf, hRaw, hShad, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
                       | false =>
-                          simp only [hPub, hSL, hPre, hEndIf, hRaw, hShad, hΓ0,
+                          have hD1 : ANF.Eval.callDepth1Bindings p.methods m.body = true := by
+                            cases h : ANF.Eval.callDepth1Bindings p.methods m.body with
+                            | true => rfl
+                            | false => simp only [hPub, hSL, hPre, hEndIf, hRaw, hShad, h, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+                          simp only [hPub, hSL, hPre, hEndIf, hRaw, hShad, hD1, hΓ0,
                             Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hChk
                           cases hRev : m.body.reverse with
                           | nil => simp [hRev] at hChk
@@ -2667,11 +2671,31 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                             -- 2. Prove `acceptAgrees` by composing prefix simulation + `load_three_operands_live` + `wotsPlusBodyOps_scriptAccepts_eq_anyMeta`.
                                                                                                             have hP0 : TypedParams Γ0 initialAnf :=
                                                                                                               typedParams_of_entry hT hParams (initialParamTypes?_mem_wots hΓ0)
-                                                                                                            have ⟨_, hSimRes⟩ := sim_bindingsCF p.methods p.properties paramNames
+                                                                                                            have ⟨_, hSimRes0⟩ := sim_bindingsCF p.methods p.properties paramNames
                                                                                                               Lower.defaultInlineBudget 0 lastUses [] localBindings
                                                                                                               constInts rawSlots false arrayElems sm0 tags0 Γ0 Γ0 prefixBs
                                                                                                               stPre initialAnf initialStack
                                                                                                               (stackInv_to_live hInv) hT hP0 hProps hParams hPrefChk
+                                                                                                            have hPrefD1 : ANF.Eval.callDepth1Bindings p.methods prefixBs = true := by
+                                                                                                              have hAllD1 : ANF.Eval.callDepth1Bindings p.methods (prefixBs ++ [⟨bnW, .call "verifyWOTSPlus" [mRef, sRef, pkRef], locW⟩, ⟨bnA, .assert bnW, locA⟩]) = true := by
+                                                                                                                rwa [← hBodyEq]
+                                                                                                              have hApp : ∀ xs ys, ANF.Eval.callDepth1Bindings p.methods (xs ++ ys) = true → ANF.Eval.callDepth1Bindings p.methods xs = true := by
+                                                                                                                intro xs
+                                                                                                                induction xs with
+                                                                                                                | nil => intro _ _; rfl
+                                                                                                                | cons b bs ih =>
+                                                                                                                    intro ys h
+                                                                                                                    rcases b with ⟨_, bv, _⟩
+                                                                                                                    simp only [List.cons_append, ANF.Eval.callDepth1Bindings, Bool.and_eq_true] at h ⊢
+                                                                                                                    exact ⟨h.1, ih ys h.2⟩
+                                                                                                              exact hApp prefixBs _ hAllD1
+                                                                                                            have hSimRes : SimOutcomeCF p.properties paramNames stPre initialStack
+                                                                                                                (ANF.Eval.evalBindingsP p.methods initialAnf prefixBs)
+                                                                                                                (runOps rPref.1 initialStack) := by
+                                                                                                              have hEq : ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf prefixBs =
+                                                                                                                  ANF.Eval.evalBindingsP p.methods initialAnf prefixBs :=
+                                                                                                                ANF.Eval.evalBindingsPFuel_eq_evalBindingsP (Lower.defaultInlineBudget - 1) p.methods initialAnf prefixBs hPrefD1
+                                                                                                              rwa [hEq] at hSimRes0
                                                                                                             have hBodyEval :
                                                                                                                 ANF.Eval.evalBindingsP p.methods initialAnf m.body =
                                                                                                                 (do let s1 ← ANF.Eval.evalBindingsP p.methods initialAnf prefixBs
