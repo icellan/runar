@@ -414,7 +414,7 @@ Returns the raw transaction hex for a given txid.
 
 #### `getFeeRate()`
 
-Returns the current fee rate in satoshis per byte. Defaults to 1 sat/byte for BSV (the standard minimum relay fee). The SDK calls this internally during `deploy()` and `call()` for fee estimation.
+Returns the current fee rate in satoshis per KB (1000 bytes); the fee for a transaction is `ceil(size * rate / 1000)`. Defaults to 100 sat/KB (0.1 sat/byte), the standard BSV relay fee. The SDK calls this internally during `deploy()` and `call()` for fee estimation.
 
 ### WhatsOnChainProvider
 
@@ -457,10 +457,10 @@ provider.addContractUtxo('scripthash...', utxo);
 
 #### `setFeeRate(rate)`
 
-Set the fee rate (in satoshis per byte) returned by `getFeeRate()`. Defaults to 1. Useful for testing fee estimation logic with different fee environments.
+Set the fee rate (in satoshis per KB) returned by `getFeeRate()`. Defaults to 100. Useful for testing fee estimation logic with different fee environments.
 
 ```typescript
-provider.setFeeRate(5); // 5 sat/byte
+provider.setFeeRate(500); // 500 sat/KB (0.5 sat/byte)
 ```
 
 #### `getBroadcastedTxs()`
@@ -491,7 +491,7 @@ const provider = new RPCProvider(url, user, pass, options?);
 | `options.autoMine` | `boolean` | Auto-mine 1 block after broadcast (default: `false`) |
 | `options.mineAddress` | `string` | Mining address for `generatetoaddress`. If empty, uses `generate`. |
 
-Note: `getContractUtxo()` always returns `null` — use address-based UTXO tracking instead. `getFeeRate()` always returns 1.
+Note: `getContractUtxo()` always returns `null` — use address-based UTXO tracking instead. `getFeeRate()` always returns 100 (sat/KB).
 
 ---
 
@@ -751,7 +751,7 @@ function buildDeployTransaction(
   satoshis: number,
   changeAddress: string,
   changeScript: string,
-  feeRate?: number,          // default: 1 sat/byte
+  feeRate?: number,          // sat/KB, default: 100 (0.1 sat/byte)
 ): { txHex: string; inputCount: number }
 ```
 
@@ -760,7 +760,7 @@ function buildDeployTransaction(
 - **`satoshis`** -- Amount to lock in the contract output.
 - **`changeAddress`** -- BSV address (Base58Check) or 40-char hex pubkey hash for the change output.
 - **`changeScript`** -- Pre-built change output locking script hex. If empty, a P2PKH script is built from `changeAddress`.
-- **`feeRate`** -- Fee rate in satoshis per byte (default: 1).
+- **`feeRate`** -- Fee rate in satoshis per KB (default: 100).
 
 Returns the unsigned transaction hex and the number of inputs (so the caller knows how many signatures are needed). The contract output is always output index 0; change (if any) is output index 1.
 
@@ -781,7 +781,7 @@ function buildCallTransaction(
   changeAddress?: string,
   changeScript?: string,
   additionalUtxos?: UTXO[],
-  feeRate?: number,          // default: 1 sat/byte
+  feeRate?: number,          // sat/KB, default: 100 (0.1 sat/byte)
 ): { txHex: string; inputCount: number }
 ```
 
@@ -792,7 +792,7 @@ function buildCallTransaction(
 - **`changeAddress`** -- BSV address for the change output.
 - **`changeScript`** -- Pre-built change output locking script hex.
 - **`additionalUtxos`** -- Extra funding UTXOs (inputs 1..N, unsigned).
-- **`feeRate`** -- Fee rate in satoshis per byte (default: 1).
+- **`feeRate`** -- Fee rate in satoshis per KB (default: 100).
 
 Returns the transaction hex (with input 0's unlocking script already placed) and the total input count. Additional inputs (index 1+) have empty scriptSigs and need to be signed separately.
 
@@ -807,14 +807,14 @@ function selectUtxos(
   utxos: UTXO[],
   targetSatoshis: number,
   lockingScriptByteLen: number,
-  feeRate?: number,          // default: 1 sat/byte
+  feeRate?: number,          // sat/KB, default: 100 (0.1 sat/byte)
 ): UTXO[]
 ```
 
 - **`utxos`** -- Available UTXOs to select from.
 - **`targetSatoshis`** -- The amount that needs to be funded (contract output value).
 - **`lockingScriptByteLen`** -- Byte length of the contract locking script (used for fee estimation).
-- **`feeRate`** -- Fee rate in satoshis per byte (default: 1).
+- **`feeRate`** -- Fee rate in satoshis per KB (default: 100).
 
 Returns the selected subset of UTXOs. If the total is still insufficient, returns all UTXOs (the caller should check or let `buildDeployTransaction` throw).
 
@@ -828,13 +828,13 @@ import { estimateDeployFee } from 'runar-sdk';
 function estimateDeployFee(
   numInputs: number,
   lockingScriptByteLen: number,
-  feeRate?: number,          // default: 1 sat/byte
+  feeRate?: number,          // sat/KB, default: 100 (0.1 sat/byte)
 ): number
 ```
 
 - **`numInputs`** -- Number of P2PKH funding inputs.
 - **`lockingScriptByteLen`** -- Byte length of the contract locking script.
-- **`feeRate`** -- Fee rate in satoshis per byte (default: 1).
+- **`feeRate`** -- Fee rate in satoshis per KB (default: 100).
 
 Returns the estimated fee in satoshis. Assumes P2PKH inputs (148 bytes each), includes the contract output (8 bytes + varint + script) and a P2PKH change output (34 bytes), plus 10 bytes of transaction overhead.
 

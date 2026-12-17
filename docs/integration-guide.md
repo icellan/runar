@@ -669,7 +669,7 @@ interface Provider {
   getUtxos(address: string): Promise<UTXO[]>;
   getContractUtxo(scriptHash: string): Promise<UTXO | null>;
   getNetwork(): 'mainnet' | 'testnet';
-  getFeeRate(): Promise<number>;  // satoshis per byte (default: 1 for BSV)
+  getFeeRate(): Promise<number>;  // satoshis per KB (default: 100, i.e. 0.1 sat/byte for BSV)
 }
 ```
 
