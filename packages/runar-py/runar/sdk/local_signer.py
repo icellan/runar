@@ -51,6 +51,29 @@ _SIGHASH_ALL_FORKID = 0x41
 _BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
+# secp256k1 group order.
+_SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+
+
+def _parse_private_key(key_hex: str) -> int:
+    """Parse a 64-char hex private key and refuse it unless it is in [1, n-1]."""
+    if len(key_hex) != 64:
+        raise ValueError(
+            f'LocalSigner: expected 64-char hex private key, got {len(key_hex)} chars'
+        )
+    # int(x, 16) also takes "0x", "_" and surrounding whitespace; a key is hex digits only.
+    if all(c in '0123456789abcdefABCDEF' for c in key_hex):
+        priv_int = int(key_hex, 16)
+    else:
+        priv_int = -1
+    if not 1 <= priv_int < _SECP256K1_N:
+        raise ValueError(
+            'LocalSigner: private key must be an integer in [1, n-1] '
+            '(n = the secp256k1 group order), given as 64 hex characters'
+        )
+    return priv_int
+
+
 class LocalSigner(Signer):
     """Holds a private key in memory for signing transactions.
 
@@ -85,12 +108,11 @@ class LocalSigner(Signer):
 
         if _FALLBACK_AVAILABLE:
             self._backend = 'fallback'
-            # Validate hex + range
-            if len(key_hex) != 64:
-                raise ValueError(
-                    f'LocalSigner: expected 64-char hex private key, got {len(key_hex)} chars'
-                )
-            priv_int = int(key_hex, 16)
+            # F-0226: the fallback used to check only the length, so it
+            # accepted 0 and n (the point at infinity) and reduced [n, 2^256)
+            # mod n, signing as a key other than the one supplied. The
+            # bsv-sdk backend refuses these itself ("invalid secret key").
+            priv_int = _parse_private_key(key_hex)
             self._priv_int = priv_int
             # Derive compressed public key: pub = priv * G
             x, y = _point_mul(EC_G_X, EC_G_Y, priv_int)
