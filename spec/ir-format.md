@@ -558,27 +558,38 @@ To ensure deterministic output:
 - Temporaries are numbered sequentially per method.
 - Sub-expressions are flattened left-to-right.
 - Constants are always wrapped in `load_const` (never inlined into `bin_op` etc.).
-- Logical operators (`&&`, `||`) are lowered to eager `bin_op` nodes (not short-circuit `if` nodes).
+- Logical operators (`&&`, `||`) are lowered to `if` nodes, not `bin_op` nodes: they short-circuit (section 7.3).
 
 ### 7.3 Logical Operator Lowering
 
-The expression `a && b` is lowered to an eager `bin_op`:
+Source-level `&&` and `||` short-circuit (`spec/semantics.md` section 3.7), so they are desugared to the conditional of `spec/semantics.md` section 3.9 and lowered to an `if` node. The right operand is evaluated only inside the branch that needs it:
+
+```
+a && b   ≡   a ? b : false
+a || b   ≡   a ? true : b
+```
+
+The expression `a && b` therefore becomes:
 
 ```
 t0 = <evaluate a>
-t1 = <evaluate b>
-t2 = bin_op("&&", t0, t1)
+t1 = if t0
+       then  <evaluate b>            -- the branch result is b
+       else  load_const(false)
 ```
 
-Similarly, `a || b` is lowered to an eager `bin_op`:
+and `a || b` becomes:
 
 ```
 t0 = <evaluate a>
-t1 = <evaluate b>
-t2 = bin_op("||", t0, t1)
+t1 = if t0
+       then  load_const(true)
+       else  <evaluate b>            -- the branch result is b
 ```
 
-Both operands are evaluated unconditionally. This differs from TypeScript's short-circuit semantics but is safe in Rúnar because expressions are pure (no side effects beyond `assert`).
+The operands are not evaluated unconditionally, and purity does not make that safe: an operand the source skips may be partial (division by zero, an out-of-range `OP_SPLIT`, an undersized `OP_NUM2BIN`), and evaluating it aborts the script. `assert(d === 0n || (100n / d) > 1n)` must therefore not divide when `d` is zero. A producer that emitted `bin_op("||", ...)` here would build a script that consensus rejects for exactly the input the guard protects.
+
+The only `bin_op` carrying `"&&"` or `"||"` is the compiler-synthesised one documented in section 4.4; it never originates from a source-level `&&` or `||`.
 
 ---
 
