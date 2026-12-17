@@ -65,7 +65,8 @@ function makeArtifactWithIntentWitness(
     contractName: 'IntentWitnessTest',
     asm: '',
     buildTimestamp: '2026-05-18T00:00:00.000Z',
-    script: '51',
+    // X-0043: codeSeparatorIndex 0 must point at a real OP_CODESEPARATOR (0xab).
+    script: 'ab51',
     abi: {
       constructor: { params: [{ name: 'count', type: 'bigint' }] },
       methods: [

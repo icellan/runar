@@ -8,9 +8,8 @@
 // and a non-integer index, naming codeSeparatorIndex; undefined, -1 and an
 // in-range index still work.
 // Does not prove: that the byte at an in-range index is OP_CODESEPARATOR
-// (0xab). That check is NOT added: oppushtx.test.ts pins preimages built at
-// in-range offsets 0 and 2 of a P2PKH script (not 0xab), so it needs a user
-// decision.
+// (0xab). X-0043 added that check; x0043-oppushtx-codesep-is-separator.test.ts
+// proves it.
 import { describe, it, expect } from 'vitest';
 import { Transaction, Script } from '@bsv/sdk';
 import { computeOpPushTx, computeOpPushTxPreimage } from '../oppushtx.js';

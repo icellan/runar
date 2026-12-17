@@ -11,6 +11,7 @@
 // ---------------------------------------------------------------------------
 
 import { PrivateKey, TransactionSignature, Hash, Transaction, Script, BigNumber } from '@bsv/sdk';
+import { findCodesepOffsets } from './contract.js';
 
 /** SIGHASH_ALL | SIGHASH_FORKID — the default BSV sighash type. */
 const SIGHASH_ALL_FORKID = 0x41;
@@ -185,6 +186,17 @@ function buildOpPushTxPreimage(
     if (!scriptCode) {
       throw new Error(
         `computeOpPushTx: refusing to build a preimage for input ${inputIndex} with an empty subscript (scriptCode)`,
+      );
+    }
+
+    // X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+    // subscript at a place the node never does, so the preimage commits to a
+    // scriptCode the node never computes. The index must be one of the
+    // separators the opcode walk finds (a 0xab inside push data is data).
+    // -1 reaches this block too and means "no separator": it is exempt.
+    if (codeSeparatorIndex !== -1 && !findCodesepOffsets(subscript).includes(codeSeparatorIndex)) {
+      throw new Error(
+        `computeOpPushTx: codeSeparatorIndex ${codeSeparatorIndex} is not an OP_CODESEPARATOR in the subscript`,
       );
     }
   }

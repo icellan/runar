@@ -93,8 +93,10 @@ describe('computeOpPushTx', () => {
   describe('codeSeparatorIndex', () => {
     it('produces a different preimage when codeSeparatorIndex is provided', () => {
       const tx = makeTx();
-      const without = computeOpPushTx(tx, 0, SAMPLE_SUBSCRIPT, 10000);
-      const withSep = computeOpPushTx(tx, 0, SAMPLE_SUBSCRIPT, 10000, 2);
+      // X-0043: offset 2 must be a real OP_CODESEPARATOR (OP_1 OP_1 OP_CODESEPARATOR ...).
+      const subscript = '5151ab' + SAMPLE_SUBSCRIPT;
+      const without = computeOpPushTx(tx, 0, subscript, 10000);
+      const withSep = computeOpPushTx(tx, 0, subscript, 10000, 2);
       expect(withSep.preimageHex).not.toBe(without.preimageHex);
       expect(withSep.sigHex).not.toBe(without.sigHex);
     });
@@ -108,8 +110,10 @@ describe('computeOpPushTx', () => {
       const tx = makeTx();
       // With codeSeparatorIndex=0, scriptCode = subscript.slice(1*2) = subscript.slice(2)
       // i.e., chop the first byte off the subscript
-      const trimmedSubscript = SAMPLE_SUBSCRIPT.slice(2);
-      const withSep0 = computeOpPushTx(tx, 0, SAMPLE_SUBSCRIPT, 10000, 0);
+      // X-0043: offset 0 must be a real OP_CODESEPARATOR, so prefix one (0xab).
+      const subscript = 'ab' + SAMPLE_SUBSCRIPT;
+      const trimmedSubscript = subscript.slice(2);
+      const withSep0 = computeOpPushTx(tx, 0, subscript, 10000, 0);
       const withTrimmed = computeOpPushTx(tx, 0, trimmedSubscript, 10000);
       // Both should produce the same preimage since the scriptCode is the same
       expect(withSep0.preimageHex).toBe(withTrimmed.preimageHex);
