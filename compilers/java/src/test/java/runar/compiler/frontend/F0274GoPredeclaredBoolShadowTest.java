@@ -61,4 +61,37 @@ class F0274GoPredeclaredBoolShadowTest {
     void capitalisedTrueIsAnOrdinaryName() {
         assertEquals("", errorsOf("\nfunc pick(True runar.Bool) runar.Bool {\n\treturn True\n}\n", "\trunar.Assert(pick(b))"));
     }
+
+    /**
+     * F-0274 round 2 (review): a package-scope const, var, type or func spelled
+     * {@code true} / {@code false} shadows the predeclared constant for the
+     * whole file. The parser skipped package-scope const/var, so
+     * {@code const true = false} compiled with every later {@code true} read
+     * as the literal.
+     */
+    @Test
+    void packageScopePredeclaredIsRefused() {
+        String[][] cases = {
+            {"const true = false", "\trunar.Assert(true == b)", "true"},
+            {"var false = true", "\trunar.Assert(false == b)", "false"},
+            {"const (\n\tx    = 1\n\ttrue = false\n)", "\trunar.Assert(true == b)", "true"},
+            {"func true() runar.Bool {\n\treturn false\n}", "\trunar.Assert(b)", "true"},
+            {"type true = runar.Bool", "\trunar.Assert(b)", "true"},
+        };
+        List<String> failures = new ArrayList<>();
+        for (String[] c : cases) {
+            String src = "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n" + c[0] + "\n\n"
+                + "type B struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n"
+                + "func (c *B) Unlock(a runar.Bigint, b runar.Bool) {\n" + c[1] + "\n\trunar.Assert(a == c.K)\n}\n";
+            String got;
+            try {
+                GoParser.parse(src, "B.runar.go");
+                got = "";
+            } catch (GoParser.ParseException e) {
+                got = e.getMessage();
+            }
+            if (!got.contains(msg(c[2]))) failures.add(c[0] + ": got " + got);
+        }
+        assertTrue(failures.isEmpty(), String.join("\n", failures));
+    }
 }

@@ -29,6 +29,19 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // constant '<name>'; shadowing true or false is not supported in .runar.go
 // source, rename it".
 //
+// Round 2 (review). Two binding forms still got through. (a) A named result:
+// `func pick(x runar.Bool) (true runar.Bool) { return true }` compiled in Go,
+// Rust, Python, Java (and, by reading, Zig) as the literal
+// (767600877c51879b6976517b9d7c009c77); in Go it returns the result variable,
+// false. Closed by the F-0272 review-fix commit, which checks named results
+// with the same helper. (b) Package scope: every parser skipped a
+// package-scope `const` / `var`, so `const true = false` with
+// `runar.Assert(true == b)` compiled in all seven tiers as a comparison with 1
+// (767600877c51879b69517c9d009c). A package-scope `const`, `var`, `type` or
+// `func` spelled `true` / `false` is now refused with the same sentence. TS and
+// Ruby refuse a named result, and some tiers a `func true()` or
+// `type true = ...`, with a parse error, so those rows compare the verdict.
+//
 // What this proves, per tier, fold ON and fold OFF:
 //   - each binding form spelled `true` / `false` is refused with the shared
 //     sentence, so no tier emits an always-true (or always-false) script for
@@ -82,6 +95,17 @@ const BAD: Array<{ name: string; text: string; bound: string }> = [
   { name: 'false := b', text: go('', '\tfalse := b\n\trunar.Assert(false)'), bound: 'false' },
   { name: 'var true', text: go('', '\tvar true runar.Bool = b\n\trunar.Assert(true)'), bound: 'true' },
   { name: 'for initializer true', text: go('', '\tfor true := 0; true < 2; true++ {\n\t\trunar.Assert(b)\n\t}'), bound: 'true' },
+  { name: 'package-scope const true = false (review shape)', text: go('\nconst true = false\n', '\trunar.Assert(true == b)'), bound: 'true' },
+  { name: 'package-scope var false = true', text: go('\nvar false = true\n', '\trunar.Assert(false == b)'), bound: 'false' },
+  { name: 'package-scope const false = true, then if false', text: go('\nconst false = true\n', '\tif false {\n\t\trunar.Assert(a == c.K)\n\t}\n\trunar.Assert(a > 0)'), bound: 'false' },
+  { name: 'package-scope grouped const', text: go('\nconst (\n\tx    = 1\n\ttrue = false\n)\n', '\trunar.Assert(true == b)'), bound: 'true' },
+];
+
+/** Refused by every tier; some with a parse error, so verdict only. */
+const REFUSED: Array<{ name: string; text: string }> = [
+  { name: 'named result true, returned (review shape)', text: go('\nfunc pick(x runar.Bool) (true runar.Bool) {\n\treturn true\n}\n', '\trunar.Assert(pick(b) == b)') },
+  { name: 'package-scope func true()', text: go('\nfunc true() runar.Bool {\n\treturn false\n}\n', '\trunar.Assert(b)') },
+  { name: 'package-scope type true', text: go('\ntype true = runar.Bool\n', '\trunar.Assert(b)') },
 ];
 
 const SAME: Array<{ name: string; text: string; control: string }> = [
@@ -119,6 +143,24 @@ describe('F-0274: a .runar.go name is never read as a boolean literal', () => {
                 ? 'rejected'
                 : `rejected with wrong diagnostic: ${r.diag.slice(-240)}`
               : `ACCEPTED: ${compileHex(t, path)}`;
+        }
+      }
+      expect(got).toEqual(expected);
+    }, 900_000);
+  }
+
+  for (const c of REFUSED) {
+    it(`refused: ${c.name}`, () => {
+      const path = write(c.text);
+      const got: Record<string, string> = {};
+      const expected: Record<string, string> = {};
+      for (const tier of TIERS) {
+        for (const off of [false, true]) {
+          const key = `${tier.id} fold ${off ? 'off' : 'on'}`;
+          expected[key] = 'rejected';
+          const t = off ? foldOff(tier) : tier;
+          const r = judge(t, path);
+          got[key] = r.verdict === 'rejected' ? 'rejected' : `ACCEPTED: ${compileHex(t, path)}`;
         }
       }
       expect(got).toEqual(expected);

@@ -1106,7 +1106,82 @@ impl<'a> GoParser<'a> {
         }
     }
 
+    /// F-0274 round 2: a package-scope `const` / `var` / `type` / `func`
+    /// whose name is `true` or `false` shadows the predeclared constant for
+    /// the whole file, and every later `true` / `false` would still be read as
+    /// the literal. The parser skips package-scope `const` / `var`, so they
+    /// are found here by a token scan at brace depth 0. Inside a `( ... )`
+    /// group a spec starts at the group's first token, after `;`, and at the
+    /// first token of a line when Go would have inserted a semicolon there
+    /// (the previous token is an identifier, literal, `)`, `]` or `}`).
+    fn check_package_scope_predeclared(&mut self) {
+        let toks: Vec<(TokenType, usize, usize)> = self.tokens.iter().map(|t| (t.typ.clone(), t.line, t.col)).collect();
+        let is_name = |j: usize| matches!(toks.get(j).map(|t| &t.0), Some(TokenType::Ident(_) | TokenType::True | TokenType::False));
+        let ends_statement = |t: &TokenType| matches!(t,
+            TokenType::Ident(_) | TokenType::Number(_) | TokenType::StringLit(_) | TokenType::True | TokenType::False
+            | TokenType::RParen | TokenType::RBracket | TokenType::RBrace);
+        let mut hits: Vec<(String, usize, usize)> = Vec::new();
+        let mut check_names = |mut j: usize, hits: &mut Vec<(String, usize, usize)>| {
+            if !is_name(j) { return; }
+            loop {
+                match &toks[j].0 {
+                    TokenType::True => hits.push(("true".to_string(), toks[j].1, toks[j].2)),
+                    TokenType::False => hits.push(("false".to_string(), toks[j].1, toks[j].2)),
+                    _ => {}
+                }
+                if matches!(toks.get(j + 1).map(|t| &t.0), Some(TokenType::Comma)) && is_name(j + 2) {
+                    j += 2;
+                } else {
+                    break;
+                }
+            }
+        };
+        let mut depth: i64 = 0;
+        let mut i = 0usize;
+        while i < toks.len() {
+            match toks[i].0 {
+                TokenType::LBrace => depth += 1,
+                TokenType::RBrace => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                if matches!(toks[i].0, TokenType::Func) && is_name(i + 1) {
+                    check_names(i + 1, &mut hits);
+                } else if matches!(toks[i].0, TokenType::Const | TokenType::Var | TokenType::Type) {
+                    if !matches!(toks.get(i + 1).map(|t| &t.0), Some(TokenType::LParen)) {
+                        check_names(i + 1, &mut hits);
+                    } else {
+                        let mut pd = 1usize;
+                        let mut spec_start = true;
+                        let mut j = i + 2;
+                        while j < toks.len() && pd > 0 {
+                            let new_line = toks[j].1 > toks[j - 1].1 && ends_statement(&toks[j - 1].0);
+                            if pd == 1 && (spec_start || new_line) {
+                                check_names(j, &mut hits);
+                            }
+                            spec_start = false;
+                            match toks[j].0 {
+                                TokenType::LParen => pd += 1,
+                                TokenType::RParen => pd -= 1,
+                                TokenType::Semi if pd == 1 => spec_start = true,
+                                _ => {}
+                            }
+                            i = j;
+                            j += 1;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        for (name, line, col) in hits {
+            let loc = Self::loc_at(&self.file, line, col);
+            self.errors.push(Diagnostic::error(go_predeclared_shadow_message(&name), Some(loc)));
+        }
+    }
+
     fn parse(&mut self) -> Option<ContractNode> {
+        self.check_package_scope_predeclared();
         // Skip `package <name>`
         if matches!(self.current().typ, TokenType::Package) {
             self.advance();

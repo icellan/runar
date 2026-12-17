@@ -56,3 +56,31 @@ fn f0274_capitalised_names_are_ordinary() {
     let g = compile(&src("", "\ty := b\n\trunar.Assert(y)")).unwrap();
     assert_eq!(f, g);
 }
+
+/// F-0274 round 2 (review): a package-scope `const` / `var` / `type` spelled
+/// `true` / `false` shadows the predeclared constant for the whole file. The
+/// parser skipped package-scope `const` / `var`, so `const true = false`
+/// compiled with every later `true` read as the literal.
+#[test]
+fn f0274_package_scope_predeclared_refused() {
+    let pkg = |decl: &str, body: &str| {
+        format!(
+            "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n{}\n\n\
+             type B struct {{\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}}\n\n\
+             func (c *B) Unlock(a runar.Bigint, b runar.Bool) {{\n{}\n\trunar.Assert(a == c.K)\n}}\n",
+            decl, body
+        )
+    };
+    let cases = [
+        ("const true = false", "\trunar.Assert(true == b)", "true"),
+        ("var false = true", "\trunar.Assert(false == b)", "false"),
+        ("const (\n\tx    = 1\n\ttrue = false\n)", "\trunar.Assert(true == b)", "true"),
+        ("type true = runar.Bool", "\trunar.Assert(b)", "true"),
+    ];
+    for (decl, body, bound) in cases {
+        match compile(&pkg(decl, body)) {
+            Ok(hex) => panic!("{}: accepted as {}", decl, hex),
+            Err(e) => assert!(e.contains(&msg(bound)), "{}: wrong diagnostic: {}", decl, e),
+        }
+    }
+}

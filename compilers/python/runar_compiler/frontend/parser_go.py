@@ -886,8 +886,72 @@ class _GoParser:
 
     # -- Top-level parsing ---------------------------------------------------
 
+    def _check_package_scope_predeclared(self) -> None:
+        """F-0274 round 2: a package-scope ``const`` / ``var`` / ``type`` /
+        ``func`` whose name is ``true`` or ``false`` shadows the predeclared
+        constant for the whole file, and every later ``true`` / ``false`` would
+        still be read as the literal. The parser skips package-scope ``const``
+        / ``var``, so they are found here by a token scan at brace depth 0.
+        Inside a ``( ... )`` group a spec starts at the group's first token,
+        after ``;``, and at the first token of a line when Go would have
+        inserted a semicolon there."""
+        toks = [t for t in self.tokens if t.kind != TOK_NEWLINE]
+
+        def is_name(j: int) -> bool:
+            return j < len(toks) and toks[j].kind == TOK_IDENT
+
+        def ends_statement(t: Token) -> bool:
+            return t.kind in (TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE)
+
+        def check_names(j: int) -> None:
+            if not is_name(j):
+                return
+            while True:
+                if toks[j].value in ("true", "false"):
+                    self.errors.append(Diagnostic(
+                        message=go_predeclared_shadow_message(toks[j].value), severity=Severity.ERROR,
+                        loc=SourceLocation(file=self.file_name, line=toks[j].line, column=toks[j].col)))
+                if j + 2 < len(toks) and toks[j + 1].kind == TOK_COMMA and is_name(j + 2):
+                    j += 2
+                else:
+                    break
+
+        depth = 0
+        i = 0
+        while i < len(toks):
+            t = toks[i]
+            if t.kind == TOK_LBRACE:
+                depth += 1
+            elif t.kind == TOK_RBRACE:
+                depth -= 1
+            if depth == 0 and t.kind == TOK_IDENT:
+                if t.value == "func" and is_name(i + 1):
+                    check_names(i + 1)
+                elif t.value in ("const", "var", "type"):
+                    if not (i + 1 < len(toks) and toks[i + 1].kind == TOK_LPAREN):
+                        check_names(i + 1)
+                    else:
+                        pd = 1
+                        spec_start = True
+                        j = i + 2
+                        while j < len(toks) and pd > 0:
+                            u, prev = toks[j], toks[j - 1]
+                            if pd == 1 and (spec_start or (u.line > prev.line and ends_statement(prev))):
+                                check_names(j)
+                            spec_start = False
+                            if u.kind == TOK_LPAREN:
+                                pd += 1
+                            elif u.kind == TOK_RPAREN:
+                                pd -= 1
+                            elif u.kind == TOK_SEMICOLON and pd == 1:
+                                spec_start = True
+                            i = j
+                            j += 1
+            i += 1
+
     def parse_file(self) -> ContractNode | None:
         """Parse a complete Go source file and extract the contract."""
+        self._check_package_scope_predeclared()
         self.skip_semicolons()
 
         # Skip 'package' declaration

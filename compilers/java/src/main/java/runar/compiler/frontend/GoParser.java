@@ -973,7 +973,72 @@ public final class GoParser {
 
         // -- Top-level ----------------------------------------------------
 
+        /**
+         * F-0274 round 2: a package-scope {@code const} / {@code var} /
+         * {@code type} / {@code func} whose name is {@code true} or
+         * {@code false} shadows the predeclared constant for the whole file,
+         * and every later {@code true} / {@code false} would still be read as
+         * the literal. The parser skips package-scope {@code const} /
+         * {@code var}, so they are found here by a token scan at brace depth
+         * 0. Inside a {@code ( ... )} group a spec starts at the group's first
+         * token, after {@code ;}, and at the first token of a line when Go
+         * would have inserted a semicolon there.
+         */
+        void checkPackageScopePredeclared() {
+            int depth = 0;
+            for (int i = 0; i < tokens.size(); i++) {
+                Token t = tokens.get(i);
+                if (t.kind == Tok.LBRACE) depth++;
+                else if (t.kind == Tok.RBRACE) depth--;
+                if (depth != 0 || t.kind != Tok.IDENT) continue;
+                if (t.value.equals("func") && isNameAt(i + 1)) {
+                    checkPredeclaredNames(i + 1);
+                } else if (t.value.equals("const") || t.value.equals("var") || t.value.equals("type")) {
+                    if (i + 1 < tokens.size() && tokens.get(i + 1).kind == Tok.LPAREN) {
+                        int pd = 1;
+                        boolean specStart = true;
+                        for (int j = i + 2; j < tokens.size() && pd > 0; j++) {
+                            Token u = tokens.get(j);
+                            Token prev = tokens.get(j - 1);
+                            if (pd == 1 && (specStart || (u.line > prev.line && endsStatement(prev)))) checkPredeclaredNames(j);
+                            specStart = false;
+                            if (u.kind == Tok.LPAREN) pd++;
+                            else if (u.kind == Tok.RPAREN) pd--;
+                            else if (u.kind == Tok.SEMICOLON && pd == 1) specStart = true;
+                            i = j;
+                        }
+                    } else {
+                        checkPredeclaredNames(i + 1);
+                    }
+                }
+            }
+        }
+
+        private boolean isNameAt(int j) {
+            return j < tokens.size() && tokens.get(j).kind == Tok.IDENT;
+        }
+
+        private static boolean endsStatement(Token t) {
+            return switch (t.kind) {
+                case IDENT, NUMBER, STRING, BACKTICK_STRING, RPAREN, RBRACKET, RBRACE -> true;
+                default -> false;
+            };
+        }
+
+        private void checkPredeclaredNames(int j) {
+            if (!isNameAt(j)) return;
+            while (true) {
+                Token n = tokens.get(j);
+                if (n.value.equals("true") || n.value.equals("false")) {
+                    addError(LexDiag.at(fileName, n.line, n.col, goPredeclaredShadowMessage(n.value)));
+                }
+                if (j + 2 < tokens.size() && tokens.get(j + 1).kind == Tok.COMMA && isNameAt(j + 2)) j += 2;
+                else break;
+            }
+        }
+
         ContractNode parseFile() {
+            checkPackageScopePredeclared();
             skipSemicolons();
             if (matchIdent("package")) {
                 expect(Tok.IDENT);

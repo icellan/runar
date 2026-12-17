@@ -71,3 +71,43 @@ describe('F-0274 .runar.go predeclared true/false', () => {
     expect(result(src).scriptHex).toBe(result(control).scriptHex);
   });
 });
+
+/**
+ * F-0274 round 2 (review): package-scope declarations. Every parser skipped a
+ * package-scope `const` / `var`, so `const true = false` compiled in all
+ * tiers with every later `true` read as the literal (Go reads the constant).
+ * A package-scope `const`, `var`, `type` or `func` spelled `true` / `false`
+ * is now refused with the shared sentence.
+ */
+describe('F-0274 round 2: package-scope true/false', () => {
+  const pkg = (decl: string, body: string) => `package contract
+
+import runar "github.com/icellan/runar/packages/runar-go"
+
+${decl}
+
+type B struct {
+\trunar.SmartContract
+\tK runar.Bigint \`runar:"readonly"\`
+}
+
+func (c *B) Unlock(a runar.Bigint, b runar.Bool) {
+${body}
+\trunar.Assert(a == c.K)
+}
+`;
+  const CASES: Array<[string, string, string, string]> = [
+    ['const true = false', 'const true = false', '\trunar.Assert(true == b)', 'true'],
+    ['var false = true', 'var false = true', '\trunar.Assert(false == b)', 'false'],
+    ['grouped const', 'const (\n\tx    = 1\n\ttrue = false\n)', '\trunar.Assert(true == b)', 'true'],
+    ['func true()', 'func true() runar.Bool {\n\treturn false\n}', '\trunar.Assert(b)', 'true'],
+  ];
+  for (const [name, decl, body, bound] of CASES) {
+    it(`refuses ${name}`, () => {
+      expect(errorsOf(pkg(decl, body))).toContain(MSG(bound));
+    });
+  }
+  it('control: a package-scope const with another name raises no shadow diagnostic', () => {
+    expect(errorsOf(pkg('const yes = false', '\trunar.Assert(b)')).filter((m) => m.includes('predeclared'))).toEqual([]);
+  });
+});

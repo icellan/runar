@@ -81,3 +81,27 @@ func TestF0274PredeclaredBindingRefused(t *testing.T) {
 		}
 	}
 }
+
+// F-0274 round 2 (review): a package-scope const, var, type or func spelled
+// `true` / `false` shadows the predeclared constant for the whole file. Every
+// tier skipped package-scope const/var, so `const true = false` compiled with
+// every later `true` read as the literal.
+func TestF0274PackageScopePredeclaredRefused(t *testing.T) {
+	pkg := func(decl, body string) string {
+		return "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n" + decl + "\n\n" +
+			"type B struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n" +
+			"func (c *B) Unlock(a runar.Bigint, b runar.Bool) {\n" + body + "\n\trunar.Assert(a == c.K)\n}\n"
+	}
+	for _, tc := range []struct{ decl, body, bound string }{
+		{"const true = false", "\trunar.Assert(true == b)", "true"},
+		{"var false = true", "\trunar.Assert(false == b)", "false"},
+		{"const (\n\tx    = 1\n\ttrue = false\n)", "\trunar.Assert(true == b)", "true"},
+		{"func true() runar.Bool {\n\treturn false\n}", "\trunar.Assert(b)", "true"},
+		{"type true = runar.Bool", "\trunar.Assert(b)", "true"},
+	} {
+		res := ParseSource([]byte(pkg(tc.decl, tc.body)), "B.runar.go")
+		if !strings.Contains(strings.Join(res.ErrorStrings(), "\n"), goPredeclaredShadowMessage(tc.bound)) {
+			t.Errorf("%q: want the predeclared diagnostic, got %v", tc.decl, res.ErrorStrings())
+		}
+	}
+}

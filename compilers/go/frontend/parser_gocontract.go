@@ -462,6 +462,37 @@ func (p *goContractParser) checkReceiverShadow(fn *ast.FuncDecl) {
 	})
 }
 
+// checkPackageScopePredeclared — F-0274 round 2: refuse a package-scope
+// declaration (const, var, type, func) whose name is `true` or `false`.
+func (p *goContractParser) checkPackageScopePredeclared() {
+	check := func(id *ast.Ident) {
+		if id == nil || (id.Name != "true" && id.Name != "false") {
+			return
+		}
+		loc := p.locAt(p.fset.Position(id.Pos()))
+		p.errors = append(p.errors, Diagnostic{Message: goPredeclaredShadowMessage(id.Name), Severity: SeverityError, Loc: &loc})
+	}
+	for _, decl := range p.file.Decls {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch sp := spec.(type) {
+				case *ast.ValueSpec:
+					for _, n := range sp.Names {
+						check(n)
+					}
+				case *ast.TypeSpec:
+					check(sp.Name)
+				}
+			}
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				check(d.Name)
+			}
+		}
+	}
+}
+
 func (p *goContractParser) addError(msg string) {
 	p.errors = append(p.errors, Diagnostic{Message: msg, Severity: SeverityError})
 }
@@ -601,6 +632,11 @@ func (p *goContractParser) extractContract() *ContractNode {
 	if contractName == "" {
 		return nil
 	}
+
+	// F-0274 round 2: a package-scope const, var, type or func spelled
+	// `true` / `false` shadows the predeclared constant for the whole file;
+	// every later `true` / `false` would still be read as the literal.
+	p.checkPackageScopePredeclared()
 
 	// Find methods on this contract type
 	for _, decl := range p.file.Decls {

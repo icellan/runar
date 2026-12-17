@@ -1180,7 +1180,81 @@ const Parser = struct {
 
     // ---- Top-level ----
 
+    /// F-0274 round 2: a package-scope `const` / `var` / `type` / `func`
+    /// whose name is `true` or `false` shadows the predeclared constant for
+    /// the whole file, and every later `true` / `false` would still be read as
+    /// the literal. The parser skips package-scope `const` / `var`, so they
+    /// are found here by a token scan at brace depth 0 over a fresh
+    /// tokenization of the source. Inside a `( ... )` group a spec starts at
+    /// the group's first token, after `;`, and at the first token of a line
+    /// when Go would have inserted a semicolon there.
+    fn checkPackageScopePredeclared(self: *Parser) void {
+        var toks: std.ArrayListUnmanaged(Token) = .empty;
+        var tk = Tokenizer.init(self.tokenizer.source);
+        var guard: usize = 0;
+        while (guard <= self.tokenizer.source.len) : (guard += 1) {
+            const t = tk.next();
+            if (t.kind == .eof) break;
+            toks.append(self.allocator, t) catch return;
+        }
+        const items = toks.items;
+        var depth: i64 = 0;
+        var i: usize = 0;
+        while (i < items.len) : (i += 1) {
+            const t = items[i];
+            if (t.kind == .lbrace) depth += 1;
+            if (t.kind == .rbrace) depth -= 1;
+            if (depth != 0 or t.kind != .ident) continue;
+            if (std.mem.eql(u8, t.text, "func")) {
+                self.checkPredeclaredNames(items, i + 1);
+            } else if (std.mem.eql(u8, t.text, "const") or std.mem.eql(u8, t.text, "var") or std.mem.eql(u8, t.text, "type")) {
+                if (i + 1 < items.len and items[i + 1].kind == .lparen) {
+                    var pd: usize = 1;
+                    var spec_start = true;
+                    var j: usize = i + 2;
+                    while (j < items.len and pd > 0) : (j += 1) {
+                        const u = items[j];
+                        const prev = items[j - 1];
+                        const ends = switch (prev.kind) {
+                            .ident, .number, .string_literal, .backtick_string, .rparen, .rbracket, .rbrace => true,
+                            else => false,
+                        };
+                        if (pd == 1 and (spec_start or (u.line > prev.line and ends))) self.checkPredeclaredNames(items, j);
+                        spec_start = false;
+                        switch (u.kind) {
+                            .lparen => pd += 1,
+                            .rparen => pd -= 1,
+                            .semicolon => {
+                                if (pd == 1) spec_start = true;
+                            },
+                            else => {},
+                        }
+                        i = j;
+                    }
+                } else {
+                    self.checkPredeclaredNames(items, i + 1);
+                }
+            }
+        }
+    }
+
+    fn checkPredeclaredNames(self: *Parser, items: []const Token, start: usize) void {
+        var j = start;
+        while (j < items.len and items[j].kind == .ident) {
+            const n = items[j];
+            if (std.mem.eql(u8, n.text, "true") or std.mem.eql(u8, n.text, "false")) {
+                const msg = std.fmt.allocPrint(self.allocator, go_predeclared_shadow_fmt, .{ n.text, n.text }) catch return;
+                const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, n.line, lex_diag.diagCol(n.col), msg }) catch return;
+                self.errors.append(self.allocator, f) catch {};
+            }
+            if (j + 2 < items.len and items[j + 1].kind == .comma and items[j + 2].kind == .ident) {
+                j += 2;
+            } else break;
+        }
+    }
+
     fn parse(self: *Parser) ParseResult {
+        self.checkPackageScopePredeclared();
         // Skip `package ...`
         self.skipPackageDecl();
         // Skip `import ...`
@@ -3735,4 +3809,23 @@ test "F-0272/F-0274: a named result is checked like a parameter" {
         "func (c *Shadow) pick(x runar.Bigint) (C runar.Bigint) {\n\treturn C.K\n}\n", comptime f0272Msg("C"));
     try f0272ExpectError(f0272_head ++ "func pick(x runar.Bool) (true runar.Bool) {\n\treturn true\n}\n\n" ++
         "func (c *Shadow) Unlock(a runar.Bigint, b runar.Bool) {\n\trunar.Assert(pick(b) == b)\n\trunar.Assert(a == c.K)\n}\n", comptime f0274Msg("true"));
+}
+
+// F-0274 round 2 (review): a package-scope const, var, type or func spelled
+// `true` / `false` shadows the predeclared constant for the whole file. The
+// parser skipped package-scope const/var, so `const true = false` compiled
+// with every later `true` read as the literal.
+// Proves: each form is refused with the shared sentence. Does NOT prove: the
+// other tiers.
+fn f0274Pkg(comptime decl: []const u8, comptime body: []const u8) []const u8 {
+    return "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n" ++ decl ++ "\n\n" ++
+        "type B struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n" ++
+        "func (c *B) Unlock(a runar.Bigint, b runar.Bool) {\n" ++ body ++ "\n\trunar.Assert(a == c.K)\n}\n";
+}
+
+test "F-0274: a package-scope binding spelled true or false is refused" {
+    try f0272ExpectError(comptime f0274Pkg("const true = false", "\trunar.Assert(true == b)"), comptime f0274Msg("true"));
+    try f0272ExpectError(comptime f0274Pkg("var false = true", "\trunar.Assert(false == b)"), comptime f0274Msg("false"));
+    try f0272ExpectError(comptime f0274Pkg("const (\n\tx    = 1\n\ttrue = false\n)", "\trunar.Assert(true == b)"), comptime f0274Msg("true"));
+    try f0272ExpectError(comptime f0274Pkg("func true() runar.Bool {\n\treturn false\n}", "\trunar.Assert(b)"), comptime f0274Msg("true"));
 }

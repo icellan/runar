@@ -48,3 +48,31 @@ def test_predeclared_binding_is_refused(helper: str, body: str, bound: str) -> N
 def test_capitalised_true_is_an_ordinary_name() -> None:
     src = go_src("\nfunc pick(True runar.Bool) runar.Bool {\n\treturn True\n}\n", "\trunar.Assert(pick(b))")
     assert parse_source(src, "B.runar.go").errors == []
+
+
+# F-0274 round 2 (review): a package-scope const, var, type or func spelled
+# ``true`` / ``false`` shadows the predeclared constant for the whole file. The
+# parser skipped package-scope const/var, so ``const true = false`` compiled
+# with every later ``true`` read as the literal.
+def _pkg(decl: str, body: str) -> str:
+    return (
+        'package contract\n\nimport runar "github.com/icellan/runar/packages/runar-go"\n\n'
+        f"{decl}\n\n"
+        "type B struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n"
+        f"func (c *B) Unlock(a runar.Bigint, b runar.Bool) {{\n{body}\n\trunar.Assert(a == c.K)\n}}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "decl,body,bound",
+    [
+        ("const true = false", "\trunar.Assert(true == b)", "true"),
+        ("var false = true", "\trunar.Assert(false == b)", "false"),
+        ("const (\n\tx    = 1\n\ttrue = false\n)", "\trunar.Assert(true == b)", "true"),
+        ("func true() runar.Bool {\n\treturn false\n}", "\trunar.Assert(b)", "true"),
+        ("type true = runar.Bool", "\trunar.Assert(b)", "true"),
+    ],
+)
+def test_package_scope_predeclared_is_refused(decl: str, body: str, bound: str) -> None:
+    messages = [e.message for e in parse_source(_pkg(decl, body), "B.runar.go").errors]
+    assert msg(bound) in messages, messages

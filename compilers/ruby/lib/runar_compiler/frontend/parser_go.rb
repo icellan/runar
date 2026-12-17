@@ -796,7 +796,74 @@ module RunarCompiler
 
       # -- Top-level parsing -----------------------------------------------
 
+      # F-0274 round 2: a package-scope `const` / `var` / `type` / `func` whose
+      # name is `true` or `false` shadows the predeclared constant for the
+      # whole file, and every later `true` / `false` would still be read as the
+      # literal. The parser skips package-scope `const` / `var`, so they are
+      # found here by a token scan at brace depth 0. Inside a `( ... )` group a
+      # spec starts at the group's first token, after `;`, and at the first
+      # token of a line when Go would have inserted a semicolon there.
+      def check_package_scope_predeclared
+        toks = @tokens
+        is_name = ->(j) { j < toks.length && toks[j].kind == TOK_IDENT }
+        ends_statement = lambda do |t|
+          [TOK_IDENT, TOK_NUMBER, TOK_HEXSTRING, TOK_STRING, TOK_BACKTICK, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(t.kind)
+        end
+        check_names = lambda do |j|
+          next unless is_name.call(j)
+          loop do
+            if %w[true false].include?(toks[j].value)
+              @errors << Diagnostic.new(
+                message: Frontend.go_predeclared_shadow_message(toks[j].value),
+                severity: Severity::ERROR,
+                loc: SourceLocation.new(file: @file_name, line: toks[j].line, column: toks[j].col)
+              )
+            end
+            break unless j + 2 < toks.length && toks[j + 1].kind == TOK_COMMA && is_name.call(j + 2)
+
+            j += 2
+          end
+        end
+        depth = 0
+        i = 0
+        while i < toks.length
+          t = toks[i]
+          depth += 1 if t.kind == TOK_LBRACE
+          depth -= 1 if t.kind == TOK_RBRACE
+          if depth.zero? && t.kind == TOK_IDENT
+            if t.value == "func" && is_name.call(i + 1)
+              check_names.call(i + 1)
+            elsif %w[const var type].include?(t.value)
+              if i + 1 < toks.length && toks[i + 1].kind == TOK_LPAREN
+                pd = 1
+                spec_start = true
+                j = i + 2
+                while j < toks.length && pd.positive?
+                  u = toks[j]
+                  prev = toks[j - 1]
+                  check_names.call(j) if pd == 1 && (spec_start || (u.line > prev.line && ends_statement.call(prev)))
+                  spec_start = false
+                  if u.kind == TOK_LPAREN
+                    pd += 1
+                  elsif u.kind == TOK_RPAREN
+                    pd -= 1
+                  elsif u.kind == TOK_SEMICOLON && pd == 1
+                    spec_start = true
+                  end
+                  i = j
+                  j += 1
+                end
+              else
+                check_names.call(i + 1)
+              end
+            end
+          end
+          i += 1
+        end
+      end
+
       def parse_contract
+        check_package_scope_predeclared
         # Skip `package contract`
         if check_ident("package")
           advance

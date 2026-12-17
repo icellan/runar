@@ -606,7 +606,68 @@ class GoParser extends ParserCore<GoToken> {
     }
   }
 
+  /**
+   * F-0274 round 2: a package-scope `const` / `var` / `type` / `func` whose
+   * name is `true` or `false` shadows the predeclared constant for the whole
+   * file, and every later `true` / `false` would still be read as the
+   * literal. The parser skips package-scope `const` / `var`, so they are found
+   * here by a token scan at brace depth 0. Inside a `( ... )` group a spec
+   * starts at the group's first token, after `;`, and at the first token of a
+   * line when Go would have inserted a semicolon there (the previous token is
+   * an identifier, literal, `)`, `]` or `}`).
+   */
+  private checkPackageScopePredeclared(): void {
+    const toks = this.tokens;
+    const isName = (t: GoToken | undefined) => t !== undefined && (t.type === 'ident' || t.type === 'true' || t.type === 'false');
+    const check = (t: GoToken | undefined) => {
+      if (t !== undefined && (t.type === 'true' || t.type === 'false')) {
+        this.errors.push(makeDiagnostic(goPredeclaredShadowMessage(t.value), 'error',
+          { file: this.file, line: t.line, column: t.column }));
+      }
+    };
+    const checkNames = (j: number) => {
+      if (!isName(toks[j])) return;
+      check(toks[j]);
+      while (toks[j + 1]?.type === ',' && isName(toks[j + 2])) {
+        j += 2;
+        check(toks[j]);
+      }
+    };
+    const endsStatement = (t: GoToken) =>
+      ['ident', 'number', 'hexstring', 'string', 'backtick', 'true', 'false', ')', ']', '}'].includes(t.type);
+    let depth = 0;
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i]!;
+      if (t.type === '{') depth++;
+      else if (t.type === '}') depth--;
+      if (depth !== 0) continue;
+      if (t.type === 'func' && isName(toks[i + 1])) {
+        check(toks[i + 1]);
+        continue;
+      }
+      const isDecl = t.type === 'var' || t.type === 'type' || (t.type === 'ident' && t.value === 'const');
+      if (!isDecl) continue;
+      if (toks[i + 1]?.type !== '(') {
+        checkNames(i + 1);
+        continue;
+      }
+      let pd = 1;
+      let specStart = true;
+      for (let j = i + 2; j < toks.length && pd > 0; j++) {
+        const u = toks[j]!;
+        const prev = toks[j - 1]!;
+        if (pd === 1 && (specStart || (u.line > prev.line && endsStatement(prev)))) checkNames(j);
+        specStart = false;
+        if (u.type === '(') pd++;
+        else if (u.type === ')') pd--;
+        else if (u.type === ';' && pd === 1) specStart = true;
+        i = j;
+      }
+    }
+  }
+
   parse(): ParseResult {
+    this.checkPackageScopePredeclared();
     // Skip `package contract`
     if (this.current().type === 'package') {
       this.advance();
