@@ -432,7 +432,10 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 	game.DeckCommit = commit
 
 	if len(game.HouseUTXOs) > 0 {
-		commitTxHex, err := buildOpReturnTx(game.House, game.HouseUTXOs[0], []byte(commit.Hash))
+		// The commit tx returns its whole input as change, so spend the largest
+		// house output; the others stay tracked (F-0220).
+		commitInput, _ := takeFundingUTXO(game.HouseUTXOs, 0)
+		commitTxHex, err := buildOpReturnTx(game.House, commitInput, []byte(commit.Hash))
 		if err != nil {
 			jsonError(w, fmt.Sprintf("build commit tx: %v", err), 500)
 			return
@@ -449,12 +452,17 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 			Type:    "commit",
 		})
 
-		changeUTXOs, _ := findAllUTXOs(commitTxid, game.House.P2PKH)
-		if len(changeUTXOs) > 0 {
-			game.HouseUTXOs = changeUTXOs
-			game.House.Balance = int64(changeUTXOs[0].Satoshis)
-			game.HouseBal = game.House.Balance
+		// F-0220: only the commit input is spent; keep the rest. The change is
+		// read from the tx built above, not looked up (a failed lookup left
+		// the spent input tracked and the deal 500'd after the broadcast).
+		changeUTXOs, err := outputsPaying(commitTxHex, game.House.P2PKH)
+		if err != nil {
+			jsonError(w, fmt.Sprintf("commit change: %v", err), 500)
+			return
 		}
+		game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, commitInput, changeUTXOs...)
+		game.House.Balance = sumUTXOs(game.HouseUTXOs)
+		game.HouseBal = game.House.Balance
 	}
 
 	game.Contracts = make([]ContractState, game.NumPlayers)
@@ -462,14 +470,15 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 
 	for i := 0; i < game.NumPlayers; i++ {
 		fund, rest := takeFundingUTXO(game.PlayerUTXOs[i], betSats)
-		if fund == nil || len(game.HouseUTXOs) == 0 {
+		houseInput, _ := takeFundingUTXO(game.HouseUTXOs, houseSats)
+		if fund == nil || houseInput == nil {
 			jsonError(w, fmt.Sprintf("no UTXO for player %d or house", i+1), 500)
 			return
 		}
 
 		cs, newPlayerUTXO, newHouseUTXO, err := deployPlayerContract(
 			game.PlayerWallets[i], fund,
-			game.House, game.HouseUTXOs[0],
+			game.House, houseInput,
 			game.OracleKeys.N, baseThreshold+int64(i),
 		)
 		if err != nil {
@@ -490,17 +499,14 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 		game.Players[i].Balance = game.PlayerWallets[i].Balance
 		game.Players[i].ContractTxid = cs.ContractTxid
 
+		// F-0220: the deploy spends only houseInput; the house's other
+		// outputs stay tracked and the balance is what it now holds.
 		if newHouseUTXO != nil {
-			game.HouseUTXOs = []*UTXO{newHouseUTXO}
-			game.House.Balance = int64(newHouseUTXO.Satoshis)
+			game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, houseInput, newHouseUTXO)
 		} else {
-			if len(game.HouseUTXOs) > 1 {
-				game.HouseUTXOs = game.HouseUTXOs[1:]
-			} else {
-				game.HouseUTXOs = nil
-			}
-			game.House.Balance -= houseSats
+			game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, houseInput)
 		}
+		game.House.Balance = sumUTXOs(game.HouseUTXOs)
 		game.HouseBal = game.House.Balance
 
 		game.Log = append(game.Log, LogEntry{
@@ -565,6 +571,21 @@ func takeFundingUTXO(utxos []*UTXO, stake uint64) (*UTXO, []*UTXO) {
 	rest = append(rest, utxos[:best]...)
 	rest = append(rest, utxos[best+1:]...)
 	return utxos[best], rest
+}
+
+// spendAndAppend returns utxos with the spent outpoint removed and change
+// appended. A transaction consumes exactly the outputs it names, so every other
+// tracked output must survive it (F-0220); replacing the whole list orphaned
+// them while they still sat at the owner's address on chain.
+func spendAndAppend(utxos []*UTXO, spent *UTXO, change ...*UTXO) []*UTXO {
+	out := make([]*UTXO, 0, len(utxos)+len(change))
+	for _, u := range utxos {
+		if spent != nil && u.Txid == spent.Txid && u.Vout == spent.Vout {
+			continue
+		}
+		out = append(out, u)
+	}
+	return append(out, change...)
 }
 
 func sumUTXOs(utxos []*UTXO) int64 {
@@ -849,7 +870,10 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 
 	for i := 0; i < game.NumPlayers; i++ {
 		if game.Players[i].SettleTxid != "" {
-			utxos, _ := findAllUTXOs(game.Players[i].SettleTxid, game.PlayerWallets[i].P2PKH)
+			// F-0220: the payouts are the outputs of the settle tx this app
+			// built, not the result of a lookup that can fail.
+			settleHex := game.Contracts[i].SettleTxHex
+			utxos, _ := outputsPaying(settleHex, game.PlayerWallets[i].P2PKH)
 			if len(utxos) > 0 {
 				// F-0076: the payout joins the seat's holdings. It used to
 				// replace them, orphaning the funding change UTXO.
@@ -858,7 +882,7 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 				game.Players[i].Balance = game.PlayerWallets[i].Balance
 			}
 
-			houseUtxos, _ := findAllUTXOs(game.Players[i].SettleTxid, game.House.P2PKH)
+			houseUtxos, _ := outputsPaying(settleHex, game.House.P2PKH)
 			if len(houseUtxos) > 0 {
 				game.HouseUTXOs = append(game.HouseUTXOs, houseUtxos...)
 				total := int64(0)
@@ -875,7 +899,8 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 
 	if len(game.HouseUTXOs) > 0 {
 		auditJSON, _ := json.Marshal(game.LastAudit)
-		auditTxHex, err := buildOpReturnTx(game.House, game.HouseUTXOs[0], auditJSON)
+		auditInput, _ := takeFundingUTXO(game.HouseUTXOs, 0)
+		auditTxHex, err := buildOpReturnTx(game.House, auditInput, auditJSON)
 		if err == nil {
 			auditTxid, err := broadcastTx(auditTxHex)
 			if err == nil {
@@ -886,12 +911,14 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 					Type:    "commit",
 				})
 
-				changeUTXOs, _ := findAllUTXOs(auditTxid, game.House.P2PKH)
-				if len(changeUTXOs) > 0 {
-					game.HouseUTXOs = changeUTXOs
-					game.House.Balance = int64(changeUTXOs[0].Satoshis)
-					game.HouseBal = game.House.Balance
-				}
+				// F-0220: the audit tx spends only auditInput; every other
+				// house output (settle payouts, extra funding) stays tracked.
+				// The change is read from the tx built above, so a failed
+				// lookup cannot drop the spent bankroll without replacing it.
+				changeUTXOs, _ := outputsPaying(auditTxHex, game.House.P2PKH)
+				game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, auditInput, changeUTXOs...)
+				game.House.Balance = sumUTXOs(game.HouseUTXOs)
+				game.HouseBal = game.House.Balance
 			}
 		}
 

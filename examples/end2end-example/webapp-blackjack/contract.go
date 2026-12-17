@@ -21,6 +21,7 @@ type ContractState struct {
 	ContractTxid  string `json:"contractTxid"`
 	ContractVout  uint32 `json:"-"`
 	SettleTxid    string `json:"settleTxid,omitempty"`
+	SettleTxHex   string `json:"-"` // the settle tx as broadcast; its outputs are what the parties received (F-0220)
 	Outcome       string `json:"outcome,omitempty"`
 	RabinSigHex   string `json:"rabinSig,omitempty"`
 	RabinPadHex   string `json:"rabinPadding,omitempty"`
@@ -108,14 +109,20 @@ func deployPlayerContract(player *Wallet, playerUTXO *UTXO, house *Wallet, house
 		return nil, nil, nil, fmt.Errorf("broadcast: %w", err)
 	}
 
+	// F-0220: the change comes from the funding tx this app built, not from a
+	// node lookup that can fail while the spent inputs stay tracked.
 	var newPlayerUTXO, newHouseUTXO *UTXO
-
-	playerUTXOs, _ := findAllUTXOs(txid, player.P2PKH)
+	playerUTXOs, err := outputsPaying(txHex, player.P2PKH)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	if len(playerUTXOs) > 0 {
 		newPlayerUTXO = playerUTXOs[0]
 	}
-
-	houseUTXOs, _ := findAllUTXOs(txid, house.P2PKH)
+	houseUTXOs, err := outputsPaying(txHex, house.P2PKH)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	if len(houseUTXOs) > 0 {
 		newHouseUTXO = houseUTXOs[0]
 	}
@@ -200,6 +207,7 @@ func settleBlackjack(cs *ContractState, player *Wallet, outcomeType int64, nonce
 	}
 
 	cs.SettleTxid = txid
+	cs.SettleTxHex = txHex
 	cs.RabinSigHex = hex.EncodeToString(rabinSig.Sig.Bytes())
 	cs.RabinPadHex = hex.EncodeToString(rabinSig.Padding.Bytes())
 
@@ -256,6 +264,7 @@ func settleWin(cs *ContractState, player, house *Wallet, outcomeType int64, nonc
 	}
 
 	cs.SettleTxid = txid
+	cs.SettleTxHex = txHex
 	cs.RabinSigHex = hex.EncodeToString(rabinSig.Sig.Bytes())
 	cs.RabinPadHex = hex.EncodeToString(rabinSig.Padding.Bytes())
 
@@ -310,6 +319,7 @@ func settleLoss(cs *ContractState, house *Wallet, outcomeType int64, nonce int64
 	}
 
 	cs.SettleTxid = txid
+	cs.SettleTxHex = txHex
 	cs.RabinSigHex = hex.EncodeToString(rabinSig.Sig.Bytes())
 	cs.RabinPadHex = hex.EncodeToString(rabinSig.Padding.Bytes())
 
@@ -336,5 +346,6 @@ func settlePush(cs *ContractState, player, house *Wallet) (string, error) {
 	}
 
 	cs.SettleTxid = txid
+	cs.SettleTxHex = txHex
 	return txid, nil
 }

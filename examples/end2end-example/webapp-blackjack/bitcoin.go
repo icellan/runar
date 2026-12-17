@@ -257,6 +257,25 @@ func findAllUTXOs(txid, expectedScript string) ([]*UTXO, error) {
 	return utxos, nil
 }
 
+// outputsPaying returns the outputs of the transaction txHex that pay
+// p2pkhHex, as UTXOs under the transaction's own txid. It reads the
+// transaction this app built and broadcast, so it does not depend on a node
+// lookup that can fail or come back empty (F-0220).
+func outputsPaying(txHex, p2pkhHex string) ([]*UTXO, error) {
+	tx, err := transaction.NewTransactionFromHex(txHex)
+	if err != nil {
+		return nil, fmt.Errorf("parse built transaction: %w", err)
+	}
+	txid := tx.TxID().String()
+	var utxos []*UTXO
+	for i, o := range tx.Outputs {
+		if o.LockingScript != nil && o.LockingScript.String() == p2pkhHex {
+			utxos = append(utxos, &UTXO{Txid: txid, Vout: uint32(i), Satoshis: o.Satoshis, Script: p2pkhHex})
+		}
+	}
+	return utxos, nil
+}
+
 func buildFundingTx(funder *Wallet, funderUTXO *UTXO, lockingScriptHex string, contractSats uint64) (string, error) {
 	tx := transaction.NewTransaction()
 
