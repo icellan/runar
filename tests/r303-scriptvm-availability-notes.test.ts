@@ -16,7 +16,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -28,20 +29,34 @@ const SCRIPT_VM_SOURCES: Record<string, string> = {
   Go: 'packages/runar-go/script_vm.go',
   Rust: 'packages/runar-rs/src/sdk/script_vm.rs',
   Python: 'packages/runar-py/runar/sdk/script_vm.py',
-  Zig: 'packages/runar-zig/src/sdk/script_vm.zig',
+  // The Zig SDK is flat `src/sdk_*.zig` files (no `src/sdk/` directory), so match
+  // the file name rather than naming a path that cannot exist.
+  Zig: 'packages/runar-zig/src/*script*vm*.zig',
   Ruby: 'packages/runar-rb/lib/runar/sdk/script_vm.rb',
   Java: 'packages/runar-java/src/main/java/runar/lang/sdk/ScriptVm.java',
 };
 
-function tiersWithScriptVm(): string[] {
+/** True when `p` exists under `root`; a `*` in the file name is a glob over that directory. */
+function sourceExists(root: string, p: string): boolean {
+  if (!p.includes('*')) return existsSync(join(root, p));
+  const dir = join(root, dirname(p));
+  if (!existsSync(dir)) return false;
+  const re = new RegExp(
+    '^' + p.split('/').pop()!.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$',
+    'i',
+  );
+  return readdirSync(dir).some((f) => re.test(f));
+}
+
+function tiersWithScriptVm(root: string = ROOT): string[] {
   return Object.entries(SCRIPT_VM_SOURCES)
-    .filter(([, p]) => existsSync(join(ROOT, p)))
+    .filter(([, p]) => sourceExists(root, p))
     .map(([tier]) => tier);
 }
 
 function tiersWithout(): string[] {
   return Object.entries(SCRIPT_VM_SOURCES)
-    .filter(([, p]) => !existsSync(join(ROOT, p)))
+    .filter(([, p]) => !sourceExists(ROOT, p))
     .map(([tier]) => tier);
 }
 
@@ -96,6 +111,23 @@ describe('R-303: the release notes state where ScriptVM exists', () => {
         `${tier} ships no ScriptVM (${SCRIPT_VM_SOURCES[tier]} does not exist) ` +
           `but the notes say "${verdict}"`,
       ).toBe(true);
+    }
+  });
+
+  // F-0661 (CL-BUG-468): the Zig entry pointed at `packages/runar-zig/src/sdk/`,
+  // a directory the Zig SDK does not have (it is flat `src/sdk_*.zig`), so a
+  // Zig ScriptVM landing at its real layout could never flip the row.
+  // Proves: planting a ScriptVM at the Zig SDK's real flat layout is detected;
+  // and the scan stays non-vacuous (an empty tree detects nothing).
+  it('detects a Zig ScriptVM at the real flat layout (F-0661)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'runar-r303-'));
+    try {
+      expect(tiersWithScriptVm(root)).not.toContain('Zig');
+      mkdirSync(join(root, 'packages/runar-zig/src'), { recursive: true });
+      writeFileSync(join(root, 'packages/runar-zig/src/sdk_script_vm.zig'), '');
+      expect(tiersWithScriptVm(root)).toContain('Zig');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
