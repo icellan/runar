@@ -4,10 +4,12 @@ go 1.26
 
 replace github.com/icellan/runar/compilers/go => ../../compilers/go
 
+replace github.com/icellan/runar/packages/runar-go => ../../packages/runar-go
+
 require (
 	github.com/bsv-blockchain/go-sdk v1.2.21
 	github.com/consensys/gnark-crypto v0.14.0
-	github.com/icellan/runar/compilers/go v0.0.0
+	github.com/icellan/runar/compilers/go v1.0.0-rc.1
 	github.com/icellan/runar/packages/runar-go v0.3.2
 )
 
