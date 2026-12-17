@@ -218,6 +218,7 @@ func javaTokenize(source, fileName string) ([]javaToken, []Diagnostic) {
 		if ch == '/' && pos+1 < len(chars) && chars[pos+1] == '*' {
 			pos += 2
 			col += 2
+			closed := false
 			for pos+1 < len(chars) {
 				if chars[pos] == '\n' {
 					line++
@@ -226,11 +227,19 @@ func javaTokenize(source, fileName string) ([]javaToken, []Diagnostic) {
 				} else if chars[pos] == '*' && chars[pos+1] == '/' {
 					pos += 2
 					col += 2
+					closed = true
 					break
 				} else {
 					pos++
 					col++
 				}
+			}
+			// F-0386: an unclosed comment swallows the rest of the file and is
+			// reported at its opening `/*` (it used to end silently, leaving
+			// the final rune to be lexed as code).
+			if !closed {
+				pos = len(chars)
+				errs = append(errs, lexDiag(UnterminatedBlockCommentMsg, fileName, l, c))
 			}
 			continue
 		}

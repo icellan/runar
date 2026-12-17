@@ -51,6 +51,7 @@ import {
   JAVA_METHOD_NAMED_CONSTRUCTOR,
   JAVA_FROM_HEX_RECEIVER,
   staticMethodMessage,
+  UNTERMINATED_BLOCK_COMMENT,
   UNTERMINATED_STRING_LITERAL,
 } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
@@ -141,10 +142,14 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
     // Block comments (includes Javadoc /** ... */)
     if (ch === '/' && peekN(1) === '*') {
       advance(); advance();
+      let closed = false;
       while (pos < source.length) {
-        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); break; }
+        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); closed = true; break; }
         advance();
       }
+      // F-0386: an unclosed comment is reported at its opening `/*` (it used
+      // to swallow the rest of the file silently).
+      if (!closed) errors.push(makeDiagnostic(UNTERMINATED_BLOCK_COMMENT, 'error', { file, line: l, column: c }));
       continue;
     }
 

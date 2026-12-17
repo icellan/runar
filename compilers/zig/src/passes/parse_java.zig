@@ -112,7 +112,9 @@ pub fn parseJava(allocator: Allocator, source: []const u8, file_name: []const u8
         if (t.next().kind == .eof) break;
     }
     const errs = lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
-    return .{ .contract = r.contract, .errors = lex_diag.prepend(allocator, errs, file_name, lex_diag.JAVA_CHAR_LITERAL, t.char_literal) };
+    const errs2 = lex_diag.prepend(allocator, errs, file_name, lex_diag.JAVA_CHAR_LITERAL, t.char_literal);
+    // F-0386: an unclosed block comment used to end the file silently.
+    return .{ .contract = r.contract, .errors = lex_diag.prepend(allocator, errs2, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment) };
 }
 
 // ============================================================================
@@ -194,6 +196,8 @@ const Tokenizer = struct {
     unexpected: ?lex_diag.Unexpected = null,
     /// F-011: the first Java char literal, if any (refused like the TS reference).
     char_literal: ?lex_diag.Pos = null,
+    /// F-0386: the opening `/*` of the first unclosed block comment, if any.
+    unterminated_comment: ?lex_diag.Pos = null,
     pos: usize,
     line: u32,
     col: u32,
@@ -236,15 +240,23 @@ const Tokenizer = struct {
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
                 // Block comment (includes /** ... */ Javadoc)
+                const cl = self.line;
+                const cc = self.col;
                 _ = self.advance();
                 _ = self.advance();
+                var closed = false;
                 while (self.pos < self.source.len) {
                     if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
                         _ = self.advance();
                         _ = self.advance();
+                        closed = true;
                         break;
                     }
                     _ = self.advance();
+                }
+                // F-0386: an unclosed comment is reported at its opening `/*`.
+                if (!closed and self.unterminated_comment == null) {
+                    self.unterminated_comment = .{ .line = cl, .col = cc };
                 }
             } else break;
         }

@@ -239,6 +239,9 @@ module RunarCompiler
 
         # Block comment /* ... */
         if ch == "/" && i + 1 < n && source[i + 1] == "*"
+          comment_line = line
+          comment_col = col
+          closed = false
           i += 2
           col += 2
           while i + 1 < n
@@ -251,10 +254,17 @@ module RunarCompiler
             if source[i] == "*" && source[i + 1] == "/"
               i += 2
               col += 2
+              closed = true
               break
             end
             i += 1
             col += 1
+          end
+          # F-0386: an unclosed comment swallows the rest of the file and is
+          # reported at its opening `/*` (it used to end silently).
+          unless closed
+            i = n
+            lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, comment_line, comment_col)
           end
           next
         end

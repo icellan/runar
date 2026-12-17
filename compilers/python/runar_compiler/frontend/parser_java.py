@@ -44,6 +44,7 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     bare_java_property_assignment_message,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
     with_lex_errors,
@@ -295,6 +296,7 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
 
         # Block comments (including /** ... */ javadoc)
         if ch == "/" and pos + 1 < n and source[pos + 1] == "*":
+            cl, cc = line, col
             pos += 2
             col += 2
             while pos + 1 < n and not (source[pos] == "*" and source[pos + 1] == "/"):
@@ -307,6 +309,11 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
             if pos + 1 < n:
                 pos += 2  # consume */
                 col += 2
+            else:
+                # F-0386: an unclosed comment swallows the rest of the file
+                # and is reported at its opening `/*` (it used to end silently).
+                pos = n
+                lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, cl, cc))
             continue
 
         l = line
