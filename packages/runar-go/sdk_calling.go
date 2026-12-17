@@ -1,7 +1,9 @@
 package runar
 
 import (
+	"encoding/hex"
 	"fmt"
+	"math"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	sdkscript "github.com/bsv-blockchain/go-sdk/script"
@@ -319,30 +321,34 @@ func InsertUnlockingScript(txHex string, inputIndex int, unlockScript string) st
 }
 
 // readVarIntHex reads a Bitcoin varint from a hex string at the given position.
-// Returns the decoded value and the number of hex characters consumed.
-func readVarIntHex(hex string, pos int) (int, int) {
-	first := hexByteAt(hex, pos)
-	if first < 0xfd {
-		return int(first), 2
+// Returns the decoded value and the number of hex characters consumed. It is
+// readVarintBytes over the decoded prefix, so the two readers cannot disagree
+// (all 8 bytes of a 0xff varint are read; non-minimal encodings are accepted).
+// A string too short for its varint prefix, or a value that does not fit an
+// int, panics with a readVarIntHex message (there is no error return and the
+// only caller, the deprecated InsertUnlockingScript, already panics on
+// malformed input).
+func readVarIntHex(h string, pos int) (int, int) {
+	if pos < 0 || pos > len(h) {
+		panic(fmt.Sprintf("readVarIntHex: position %d out of range (len %d)", pos, len(h)))
 	}
-	if first == 0xfd {
-		lo := hexByteAt(hex, pos+2)
-		hi := hexByteAt(hex, pos+4)
-		return int(lo) | (int(hi) << 8), 6
+	end := pos + 18 // a varint is at most 9 bytes
+	if end > len(h) {
+		end = len(h)
 	}
-	if first == 0xfe {
-		b0 := hexByteAt(hex, pos+2)
-		b1 := hexByteAt(hex, pos+4)
-		b2 := hexByteAt(hex, pos+6)
-		b3 := hexByteAt(hex, pos+8)
-		return int(b0) | (int(b1) << 8) | (int(b2) << 16) | (int(b3) << 24), 10
+	end -= (end - pos) % 2
+	raw, err := hex.DecodeString(h[pos:end])
+	if err != nil {
+		panic(fmt.Sprintf("readVarIntHex: %v", err))
 	}
-	// 0xff — 8-byte varint; handle the low 4 bytes
-	b0 := hexByteAt(hex, pos+2)
-	b1 := hexByteAt(hex, pos+4)
-	b2 := hexByteAt(hex, pos+6)
-	b3 := hexByteAt(hex, pos+8)
-	return int(b0) | (int(b1) << 8) | (int(b2) << 16) | (int(b3) << 24), 18
+	v, n, err := readVarintBytes(raw, 0)
+	if err != nil {
+		panic(fmt.Sprintf("readVarIntHex: %v", err))
+	}
+	if v > uint64(math.MaxInt) {
+		panic(fmt.Sprintf("readVarIntHex: value %d does not fit an int", v))
+	}
+	return int(v), n * 2
 }
 
 // writeVarIntHex encodes a number as a Bitcoin varint in hex.
@@ -359,24 +365,4 @@ func writeVarIntHex(n int) string {
 		return "fe" + toLittleEndian32(n)
 	}
 	panic("writeVarIntHex: value too large")
-}
-
-func hexByteAt(hex string, pos int) uint64 {
-	val, _ := parseHexByte(hex[pos : pos+2])
-	return val
-}
-
-func parseHexByte(s string) (uint64, error) {
-	var val uint64
-	for _, c := range s {
-		val <<= 4
-		if c >= '0' && c <= '9' {
-			val |= uint64(c - '0')
-		} else if c >= 'a' && c <= 'f' {
-			val |= uint64(c - 'a' + 10)
-		} else if c >= 'A' && c <= 'F' {
-			val |= uint64(c - 'A' + 10)
-		}
-	}
-	return val, nil
 }

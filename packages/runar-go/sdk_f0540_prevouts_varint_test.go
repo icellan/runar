@@ -135,18 +135,52 @@ func TestF0540_ReadVarintBytes_Boundaries(t *testing.T) {
 	}
 }
 
-// readVarintBytes and readVarIntHex agree on every value the hex reader can
-// represent (it keeps the low 4 bytes of a 0xff varint).
+// readVarintBytes and readVarIntHex are one reader: they agree on every width,
+// including a 0xff varint whose value needs more than 4 bytes (review round 2:
+// the hex reader used to keep only the low 4 bytes of it) and non-minimal
+// encodings, which both accept.
 func TestF0540_ReadVarintBytes_AgreesWithHexReader(t *testing.T) {
-	for _, h := range []string{"00", "fc", "fdfd00", "fdffff", "fe00000100", "feffffffff", "ff7856341200000000"} {
+	for _, h := range []string{
+		"00", "fc",
+		"fdfd00", "fdffff",
+		"fe00000100", "feffffffff",
+		"ff7856341200000000",
+		"ff0100000001000000", // 0x100000001: needs the high 4 bytes
+		"fd0100",             // non-minimal: 1 in the 3-byte form
+		"fe01000000",         // non-minimal: 1 in the 5-byte form
+		"ff0100000000000000", // non-minimal: 1 in the 9-byte form
+	} {
 		raw, _ := hex.DecodeString(h)
 		bv, bn, err := readVarintBytes(raw, 0)
 		if err != nil {
 			t.Fatalf("%s: %v", h, err)
 		}
 		hv, hn := readVarIntHex(h, 0)
-		if int(bv) != hv || bn*2 != hn {
+		if uint64(hv) != bv || bn*2 != hn {
 			t.Errorf("%s: bytes reader (%d, %d bytes) vs hex reader (%d, %d chars)", h, bv, bn, hv, hn)
 		}
+	}
+	// A varint that starts mid-string.
+	if v, n := readVarIntHex("aabb"+"fdfd00", 4); v != 0xfd || n != 6 {
+		t.Errorf("offset read: got (%d, %d)", v, n)
+	}
+}
+
+// A hex string too short for its varint prefix is refused with a clear panic
+// (readVarIntHex has no error return and its only caller, the deprecated
+// InsertUnlockingScript, already panics on malformed input), never read past
+// the end of the string or decoded as a smaller value.
+func TestF0540_ReadVarIntHex_ShortStringPanicsClearly(t *testing.T) {
+	for _, h := range []string{"fd01", "fd", "fe010000", "ff01000000", "ff0100000001000000"[:16], ""} {
+		t.Run(h, func(t *testing.T) {
+			defer func() {
+				rec := recover()
+				msg, ok := rec.(string)
+				if !ok || !strings.Contains(msg, "readVarIntHex") {
+					t.Fatalf("want a readVarIntHex panic message, got %T %v", rec, rec)
+				}
+			}()
+			readVarIntHex(h, 0)
+		})
 	}
 }
