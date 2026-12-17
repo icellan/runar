@@ -2862,14 +2862,23 @@ const Parser = struct {
                     self.addErrorFmt("Unknown opcode '{s}' in asm() body array. Expected an OP_* identifier or a push(...) call.", .{tok.text});
                 }
             } else {
-                // Skip unexpected tokens until comma or `]`.
-                _ = self.bump();
+                // F-0430: an element that is neither an opcode identifier nor
+                // push(...) is refused, with the six other tiers' sentence. It
+                // used to be skipped silently, so the emitted script was
+                // shorter than the body as written.
+                self.addErrorFmt("asm() body array element must be an opcode identifier (e.g. OP_DUP) or a push(<literal>) call; got '{s}'", .{self.current.text});
+                self.skipAsmArrayElement();
             }
 
             if (self.current.kind == .comma) {
                 _ = self.bump();
-            } else if (self.current.kind != .rbracket) {
-                // Allow newlines/separators inside the array — keep scanning.
+            } else if (self.current.kind != .rbracket and self.current.kind != .eof) {
+                // F-0430: two elements without a `,` between them
+                // (`[OP_1 OP_VERIFY]`) are refused; the next one used to be
+                // read as if the comma were there.
+                self.addErrorFmt("expected ',' or ']' in asm() body array, got '{s}'", .{self.current.text});
+                self.skipAsmArrayElement();
+                if (self.current.kind == .comma) _ = self.bump();
             }
         }
         _ = self.expect(.rbracket);
@@ -2878,6 +2887,30 @@ const Parser = struct {
         const hex = opcodes.bytesToHex(self.allocator, buf.items) catch return "";
         buf.deinit(self.allocator);
         return hex;
+    }
+
+    /// F-0430: skip the rest of a refused asm() body array element, up to
+    /// (not including) the `,` or `]` that ends it, so one bad element
+    /// reports once. Brackets nested inside the element are balanced; a stray
+    /// `)` or `}` is consumed as part of the element, so the scan always
+    /// makes progress; EOF stops it.
+    fn skipAsmArrayElement(self: *Parser) void {
+        var depth: usize = 0;
+        while (self.current.kind != .eof) {
+            switch (self.current.kind) {
+                .lparen, .lbracket, .lbrace => depth += 1,
+                .rparen, .rbrace => {
+                    if (depth > 0) depth -= 1;
+                },
+                .rbracket => {
+                    if (depth == 0) return;
+                    depth -= 1;
+                },
+                .comma => if (depth == 0) return,
+                else => {},
+            }
+            _ = self.bump();
+        }
     }
 
     /// Copy of a number token's text without `_` digit separators, as long
