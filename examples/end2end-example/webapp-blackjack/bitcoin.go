@@ -277,6 +277,13 @@ func outputsPaying(txHex, p2pkhHex string) ([]*UTXO, error) {
 }
 
 func buildFundingTx(funder *Wallet, funderUTXO *UTXO, lockingScriptHex string, contractSats uint64) (string, error) {
+	// The change below is unsigned arithmetic: an input short of the stake
+	// would wrap to ~2^64 and be paid out as change (F-0511).
+	if funderUTXO.Satoshis < contractSats {
+		return "", fmt.Errorf("insufficient funds: input holds %d sats but the contract needs %d",
+			funderUTXO.Satoshis, contractSats)
+	}
+
 	tx := transaction.NewTransaction()
 
 	unlocker, err := p2pkh.Unlock(funder.PrivKey, nil)
