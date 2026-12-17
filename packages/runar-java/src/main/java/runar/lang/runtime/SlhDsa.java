@@ -82,10 +82,14 @@ public final class SlhDsa {
         adrs[3] = (byte) layer;
     }
 
-    private static void setTreeAddress(byte[] adrs, long tree) {
+    // Package-private so F0323SlhDsaTreeAddressTest can check the bytes directly.
+    static void setTreeAddress(byte[] adrs, long tree) {
         // 12 bytes, big-endian, at offset 4..15.
+        // F-0323: Java masks a long shift count mod 64, so i = 8..11 used to
+        // shift by 0..24 and copy tree bytes 0..3 into ADRS bytes 7..4. A 64-bit
+        // tree index has zero in those bytes.
         for (int i = 0; i < 12; i++) {
-            adrs[4 + 11 - i] = (byte) ((tree >>> (8 * i)) & 0xff);
+            adrs[4 + 11 - i] = i < 8 ? (byte) ((tree >>> (8 * i)) & 0xff) : 0;
         }
     }
 
