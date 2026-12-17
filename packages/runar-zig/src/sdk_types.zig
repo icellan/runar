@@ -291,6 +291,9 @@ pub const RunarArtifact = struct {
         var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_text, .{});
         defer parsed.deinit();
 
+        // F-0643: a non-object root was an illegal union access (UB in
+        // ReleaseFast) instead of an error.
+        if (parsed.value != .object) return error.InvalidArtifact;
         const root = parsed.value.object;
 
         if (root.get("contractName")) |v| {
@@ -315,14 +318,16 @@ pub const RunarArtifact = struct {
             if (v == .string) artifact.build_timestamp = try allocator.dupe(u8, v.string);
         }
         if (root.get("codeSeparatorIndex")) |v| {
-            if (v == .integer) artifact.code_separator_index = @intCast(v.integer);
+            if (v == .integer) artifact.code_separator_index = try artifactInt(i32, v);
         }
         if (root.get("codeSeparatorIndices")) |v| {
             if (v == .array) {
                 const items = v.array.items;
                 var indices = try allocator.alloc(i32, items.len);
+                errdefer allocator.free(indices);
                 for (items, 0..) |item, i| {
-                    indices[i] = if (item == .integer) @intCast(item.integer) else 0;
+                    // F-0643: a non-integer entry used to become index 0.
+                    indices[i] = try artifactInt(i32, item);
                 }
                 artifact.code_separator_indices = indices;
             }
@@ -349,6 +354,7 @@ pub const RunarArtifact = struct {
                     allocator.free(fields);
                 }
                 for (items) |item| {
+                    if (item != .object) return error.InvalidArtifact; // F-0643
                     fields[parsed_fields] = try StateField.fromJsonValue(allocator, item.object);
                     parsed_fields += 1;
                 }
@@ -362,13 +368,19 @@ pub const RunarArtifact = struct {
                 const items = up_val.array.items;
                 var names = try allocator.alloc([]const u8, items.len);
                 var n: usize = 0;
-                for (items) |item| {
-                    if (item == .string) {
-                        names[n] = try allocator.dupe(u8, item.string);
-                        n += 1;
-                    }
+                errdefer {
+                    for (names[0..n]) |name| allocator.free(name);
+                    allocator.free(names);
                 }
-                artifact.unsound_primitives = names[0..n];
+                for (items) |item| {
+                    // F-0643: a non-string entry used to be dropped, which
+                    // removed it from the R-062 acknowledgement gate and left
+                    // `deinit` freeing a slice shorter than the allocation.
+                    if (item != .string) return error.InvalidArtifact;
+                    names[n] = try allocator.dupe(u8, item.string);
+                    n += 1;
+                }
+                artifact.unsound_primitives = names;
             }
         }
 
@@ -423,12 +435,18 @@ pub const RunarArtifact = struct {
             if (cs_val == .array) {
                 const items = cs_val.array.items;
                 var slots = try allocator.alloc(ConstructorSlot, items.len);
+                errdefer allocator.free(slots);
                 for (items, 0..) |item, i| {
+                    // F-0643: `paramIndex` and `byteOffset` are required
+                    // (runar-ir-schema ConstructorSlot). A missing one used to
+                    // default to 0, splicing param 0 at byte 0; a non-object
+                    // entry, a float or an out-of-range value panicked.
+                    if (item != .object) return error.InvalidArtifact;
                     const obj = item.object;
                     slots[i] = .{
-                        .param_index = if (obj.get("paramIndex")) |pi| @intCast(pi.integer) else 0,
-                        .byte_offset = if (obj.get("byteOffset")) |bo| @intCast(bo.integer) else 0,
-                        .fixed_value_byte_length = if (obj.get("fixedValueByteLength")) |fv| @intCast(fv.integer) else null,
+                        .param_index = try artifactIndex(obj.get("paramIndex")),
+                        .byte_offset = try artifactIndex(obj.get("byteOffset")),
+                        .fixed_value_byte_length = if (obj.get("fixedValueByteLength")) |fv| try artifactIndex(fv) else null,
                     };
                 }
                 artifact.constructor_slots = slots;
@@ -440,11 +458,13 @@ pub const RunarArtifact = struct {
             if (csis_val == .array) {
                 const items = csis_val.array.items;
                 var csis = try allocator.alloc(CodeSepIndexSlot, items.len);
+                errdefer allocator.free(csis);
                 for (items, 0..) |item, i| {
+                    if (item != .object) return error.InvalidArtifact; // F-0643
                     const obj = item.object;
                     csis[i] = .{
-                        .byte_offset = if (obj.get("byteOffset")) |bo| @intCast(bo.integer) else 0,
-                        .code_sep_index = if (obj.get("codeSepIndex")) |ci| @intCast(ci.integer) else 0,
+                        .byte_offset = try artifactIndex(obj.get("byteOffset")),
+                        .code_sep_index = try artifactIndex(obj.get("codeSepIndex")),
                     };
                 }
                 artifact.code_sep_index_slots = csis;
@@ -456,11 +476,10 @@ pub const RunarArtifact = struct {
             if (cpl_val == .array) {
                 const items = cpl_val.array.items;
                 var cpls = try allocator.alloc(CodePartLenSlot, items.len);
+                errdefer allocator.free(cpls);
                 for (items, 0..) |item, i| {
-                    const obj = item.object;
-                    cpls[i] = .{
-                        .byte_offset = if (obj.get("byteOffset")) |bo| @intCast(bo.integer) else 0,
-                    };
+                    if (item != .object) return error.InvalidArtifact; // F-0643
+                    cpls[i] = .{ .byte_offset = try artifactIndex(item.object.get("byteOffset")) };
                 }
                 artifact.code_part_len_slots = cpls;
             }
@@ -496,9 +515,15 @@ pub const ABI = struct {
             if (methods_val == .array) {
                 const items = methods_val.array.items;
                 var methods = try allocator.alloc(ABIMethod, items.len);
-                errdefer allocator.free(methods);
-                for (items, 0..) |item, i| {
-                    methods[i] = try ABIMethod.fromJsonValue(allocator, item.object);
+                var filled: usize = 0;
+                errdefer {
+                    for (methods[0..filled]) |*m| m.deinit(allocator);
+                    allocator.free(methods);
+                }
+                for (items) |item| {
+                    if (item != .object) return error.InvalidArtifact; // F-0643
+                    methods[filled] = try ABIMethod.fromJsonValue(allocator, item.object);
+                    filled += 1;
                 }
                 abi.methods = methods;
             }
@@ -521,14 +546,7 @@ pub const ABIConstructor = struct {
     pub fn fromJsonValue(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !ABIConstructor {
         var ctor = ABIConstructor{};
         if (obj.get("params")) |params_val| {
-            if (params_val == .array) {
-                const items = params_val.array.items;
-                var params = try allocator.alloc(ABIParam, items.len);
-                for (items, 0..) |item, i| {
-                    params[i] = try ABIParam.fromJsonValue(allocator, item.object);
-                }
-                ctor.params = params;
-            }
+            if (params_val == .array) ctor.params = try parseAbiParams(allocator, params_val.array.items);
         }
         return ctor;
     }
@@ -586,19 +604,42 @@ pub const ABIMethod = struct {
             if (v == .integer) method.sig_hash_type = v.integer;
         }
         if (obj.get("params")) |params_val| {
-            if (params_val == .array) {
-                const items = params_val.array.items;
-                var params = try allocator.alloc(ABIParam, items.len);
-                for (items, 0..) |item, i| {
-                    params[i] = try ABIParam.fromJsonValue(allocator, item.object);
-                }
-                method.params = params;
-            }
+            if (params_val == .array) method.params = try parseAbiParams(allocator, params_val.array.items);
         }
 
         return method;
     }
 };
+
+/// F-0643: parse an ABI params array. A non-object entry is refused (it was an
+/// illegal union access), and the params already parsed are freed when a
+/// later one fails (they used to leak).
+fn parseAbiParams(allocator: std.mem.Allocator, items: []const std.json.Value) ![]ABIParam {
+    var params = try allocator.alloc(ABIParam, items.len);
+    var filled: usize = 0;
+    errdefer {
+        for (params[0..filled]) |*p| p.deinit(allocator);
+        allocator.free(params);
+    }
+    for (items) |item| {
+        if (item != .object) return error.InvalidArtifact;
+        params[filled] = try ABIParam.fromJsonValue(allocator, item.object);
+        filled += 1;
+    }
+    return params;
+}
+
+/// F-0643: a JSON integer that must fit `T`; anything else (absent, float,
+/// string, out of range) is error.InvalidArtifact, never a panicking cast.
+fn artifactInt(comptime T: type, v: std.json.Value) error{InvalidArtifact}!T {
+    if (v != .integer) return error.InvalidArtifact;
+    return std.math.cast(T, v.integer) orelse error.InvalidArtifact;
+}
+
+/// F-0643: a required, non-negative artifact index or byte offset (i32 field).
+fn artifactIndex(v: ?std.json.Value) error{InvalidArtifact}!i32 {
+    return try artifactInt(u31, v orelse return error.InvalidArtifact);
+}
 
 /// ABIParam describes a single parameter.
 /// Intent-intrinsic witness params the compiler auto-injects
@@ -759,7 +800,7 @@ pub const StateField = struct {
             if (v == .string) field.type_name = try allocator.dupe(u8, v.string);
         }
         if (obj.get("index")) |v| {
-            if (v == .integer) field.index = @intCast(v.integer);
+            if (v == .integer) field.index = try artifactInt(i32, v); // F-0643
         }
         if (obj.get("ctorParamIndex")) |v| {
             // F-0182: never coerce a non-integer (1.5, "0", true) into an index.
@@ -802,7 +843,9 @@ pub const StateField = struct {
                     if (et == .string) fa.element_type = try allocator.dupe(u8, et.string);
                 }
                 if (v.object.get("length")) |ln| {
-                    if (ln == .integer) fa.length = @intCast(ln.integer);
+                    // F-0643: a negative, float or oversized length used to
+                    // panic in the cast (or be skipped); refuse it.
+                    fa.length = try artifactInt(u32, ln);
                 }
                 // `syntheticNames` is REQUIRED, and must be an array of
                 // strings — `packages/runar-ir-schema/src/artifact.ts` types it
