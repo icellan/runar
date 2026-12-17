@@ -767,7 +767,13 @@ func emitIf(thenOps []StackOp, elseOps []StackOp, ctx *emitContext) error {
 // preamble using OP_IF/OP_ELSE chains.
 // Note: peephole optimization (VERIFY combinations, SWAP elimination) is
 // handled by OptimizeStackOps in optimizer.go, which runs before Emit.
-func Emit(methods []StackMethod) (*EmitResult, error) {
+//
+// Emit's fail-closed panics (an unknown push Kind, an applyCodePartLenFixups
+// failure surfaced through getHex/getAsm) are converted to an error here, as
+// LowerToStack does for pass 5, so callers such as CompileFromProgram never
+// crash with a Go stack trace (F-0327).
+func Emit(methods []StackMethod) (result *EmitResult, err error) {
+	defer recoverEmitPanic(&result, &err)
 	ctx := newEmitContext()
 
 	// Filter to public methods (exclude constructor)
@@ -845,6 +851,15 @@ func Emit(methods []StackMethod) (*EmitResult, error) {
 	}, nil
 }
 
+// recoverEmitPanic turns a panic raised while emitting into an error and
+// drops any partial result.
+func recoverEmitPanic(result **EmitResult, err *error) {
+	if r := recover(); r != nil {
+		*result = nil
+		*err = fmt.Errorf("emit failed: %v", r)
+	}
+}
+
 // emitMethodDispatch emits a method selector preamble for multi-method contracts.
 func emitMethodDispatch(methods []StackMethod, ctx *emitContext) error {
 	for i, method := range methods {
@@ -896,7 +911,8 @@ func emitMethodDispatch(methods []StackMethod, ctx *emitContext) error {
 }
 
 // EmitMethod emits a single method's ops. Useful for testing.
-func EmitMethod(method *StackMethod) (*EmitResult, error) {
+func EmitMethod(method *StackMethod) (result *EmitResult, err error) {
+	defer recoverEmitPanic(&result, &err)
 	ctx := newEmitContext()
 	for i := range method.Ops {
 		if err := emitStackOp(&method.Ops[i], ctx); err != nil {
