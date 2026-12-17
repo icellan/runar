@@ -1,5 +1,6 @@
 """Import helper for .runar.py contract files."""
 
+import hashlib
 import importlib.util
 import os
 import sys
@@ -25,9 +26,15 @@ def pytest_configure(config):
 
 
 def load_contract(file_path: str):
-    """Import a .runar.py file as a Python module."""
+    """Import a .runar.py file as a Python module.
+
+    The module is registered in sys.modules under a name derived from the
+    file's resolved path, so same-named contracts in different directories do
+    not displace each other (F-0492).
+    """
     path = Path(file_path).resolve()
-    module_name = path.stem.replace('.', '_')
+    digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:12]
+    module_name = f"{path.stem.replace('.', '_')}_{digest}"
     spec = importlib.util.spec_from_file_location(module_name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
