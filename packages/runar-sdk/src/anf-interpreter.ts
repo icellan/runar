@@ -637,6 +637,13 @@ function evalValue(
         }
         return undefined;
       }
+      // X-0044: `verifyRabinSig` reads each operand's STACK BYTES (the script
+      // appends 0x00 and applies OP_BIN2NUM, F-144), so it takes the threaded
+      // bytes and is exempt from the minimal-operand gate below: OP_CAT does
+      // not require a minimal encoding.
+      if (value.func === 'verifyRabinSig') {
+        return verifyRabinSigFn(value.args.map((a) => rabinOperandBytes(env[a], scriptBytes[a])));
+      }
       // D12 BM-F6: a builtin's numeric operands are consumed by numeric
       // opcodes on chain, which abort on a non-minimal encoding (`1n >> 1n`
       // leaves [0x00]) exactly as bin_op/unary_op operands do. The one
@@ -1560,7 +1567,7 @@ function evalCall(
       // made the `try/catch` guard in `contract.ts` structurally unable to
       // fire for the 76 of runar-lang's 105 builtins this interpreter does
       // not model — every EC op, every NIST P-256/P-384 op, all six SLH-DSA
-      // verifies, Rabin, `merkleRootSha256` (D16 modelled `sha256Compress`; F-274 modelled
+      // verifies, Rabin (X-0044 modelled it, in the `call` arm), `merkleRootSha256` (D16 modelled `sha256Compress`; F-274 modelled
       // `left`/`right`, above; N-171 modelled `split` the same way, above).
       // `contract.ts` then spreads the result over the
       // real state and the `undefined` wins, so a `boolean` state field fed
@@ -1670,6 +1677,49 @@ function evalMethodCall(
 // ---------------------------------------------------------------------------
 // Hash helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * X-0044: the exact stack bytes of a `verifyRabinSig` operand. A numeric value
+ * is its threaded bytes when a byte-array op produced it, else its minimal
+ * Script-number encoding; a ByteString is its raw bytes (a digit-only hex
+ * padding such as "10" is bytes, never decimal).
+ */
+function rabinOperandBytes(v: unknown, threaded: number[] | undefined): number[] {
+  if (threaded !== undefined) return threaded;
+  if (typeof v === 'string' && !/^-?\d+n$/.test(v)) {
+    const bytes = toByteArray(v);
+    if (bytes === null) throw new Error(`verifyRabinSig: operand ${JSON.stringify(v)} is not hex-encoded bytes`);
+    return bytes;
+  }
+  if (v === undefined) throw new Error('verifyRabinSig: missing operand');
+  return minimalScriptNumberBytes(toBigInt(v));
+}
+
+/**
+ * X-0044: real Rabin verification, as the compiled script computes it
+ * (`rabin-codegen.ts`) and as the runar-testing reference interpreter answers:
+ * `(sig^2 + padding) mod n == SHA256(msg) mod n`, with sig, padding and n read
+ * as UNSIGNED little-endian integers of their stack bytes (F-144). Where the
+ * script ABORTS (padding >= 65536, sig >= n, n = 0) this answers false, as the
+ * reference does.
+ */
+function verifyRabinSigFn(operands: number[][]): boolean {
+  if (operands.length !== 4) throw new Error(`verifyRabinSig: expected 4 operands, got ${operands.length}`);
+  const [msg, sigBytes, padBytes, nBytes] = operands as [number[], number[], number[], number[]];
+  const unsignedLE = (b: number[]): bigint => {
+    let r = 0n;
+    for (let i = b.length - 1; i >= 0; i--) r = (r << 8n) | BigInt(b[i]!);
+    return r;
+  };
+  const n = unsignedLE(nBytes);
+  if (n <= 0n) return false;
+  const padding = unsignedLE(padBytes);
+  if (padding >= 65536n) return false; // on-chain OP_WITHIN bound (BUG-010)
+  const sig = unsignedLE(sigBytes);
+  if (sig >= n) return false; // on-chain sig < n gate (F-368)
+  const digest = unsignedLE(Hash.sha256(msg));
+  return (sig * sig + padding) % n === digest % n;
+}
 
 function hashFn(
   name: 'sha256' | 'hash256' | 'hash160' | 'ripemd160',

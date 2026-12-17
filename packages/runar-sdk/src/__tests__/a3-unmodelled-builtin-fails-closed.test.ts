@@ -122,7 +122,6 @@ describe('A-3 — an unmodelled builtin must fail closed, naming itself', () => 
   it('RED: the boolean-arm feeders — the signature verifiers — are all refused', () => {
     const verifiers = [
       'verifyWOTS',
-      'verifyRabinSig',
       'verifySLHDSA_SHA2_128s',
       'verifySLHDSA_SHA2_128f',
       'verifySLHDSA_SHA2_192s',
