@@ -475,9 +475,11 @@ If `assert` is the **final** statement in the public method, `OP_VERIFY` may be 
 When a contract has a single public method, the locking script is simply the compiled body of that method. The unlocking script pushes the method's parameters onto the stack.
 
 ```
-Unlocking Script: <param_n> ... <param_2> <param_1>
+Unlocking Script: <param_1> <param_2> ... <param_n>
 Locking Script:   <compiled_method_body>
 ```
+
+Parameters are pushed in declaration order: the first parameter ends up deepest on the stack and the last parameter on top. For `unlock(sig, pubKey)` the unlocking script is `<sig> <pubKey>`, and `pubKey` is the top element that the P2PKH locking script's `OP_DUP OP_HASH160` hashes.
 
 ### 6.2 Multiple Public Methods
 
