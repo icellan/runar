@@ -37,7 +37,7 @@ func TestF0277LiteralLengthsUseGoIntegerRules(t *testing.T) {
 
 func TestF0277UnsupportedLengthsRefused(t *testing.T) {
 	cases := []struct{ decl, typ, want string }{
-		{"", "[]", goSliceTypeMessage},
+		{"", "[]", goSliceTypeMessage("[]runar.Bigint")},
 		{"const N = 3\n", "[N]", goArrayLengthMessage},
 		{"", "[1+2]", goArrayLengthMessage},
 	}

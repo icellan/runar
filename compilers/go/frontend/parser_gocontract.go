@@ -356,7 +356,9 @@ func goForeignReceiverMessage(method, receiverType, contract string) string {
 }
 
 // F-0277: array types in .runar.go source.
-const goSliceTypeMessage = "slice types are not supported in .runar.go source; use a fixed-length array [N]T"
+func goSliceTypeMessage(spelled string) string {
+	return fmt.Sprintf("slice type '%s' is not supported in .runar.go source; use a fixed-length array [N]T", spelled)
+}
 const goArrayLengthMessage = "array length must be an integer literal in .runar.go source (a named or computed length is not supported)"
 
 // goForInitMessage — F-0276: emitted by every tier that reads a .runar.go
@@ -793,7 +795,7 @@ func (p *goContractParser) resolveType(expr ast.Expr) TypeNode {
 		// literal used to lose the array wrapper and type as the element.
 		loc := p.locAt(p.fset.Position(e.Pos()))
 		if e.Len == nil {
-			p.errors = append(p.errors, MakeDiagnostic(goSliceTypeMessage, SeverityError, &loc))
+			p.errors = append(p.errors, MakeDiagnostic(goSliceTypeMessage(types.ExprString(e)), SeverityError, &loc))
 			return CustomType{Name: "unknown"}
 		}
 		lit, ok := e.Len.(*ast.BasicLit)

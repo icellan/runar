@@ -14,19 +14,24 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // `[0b11]` and `[1_0]` became length 0 and were refused, while the other six
 // compiled them. A slice or a named / computed length lost the array wrapper
 // and typed as the element (refused later, for an unrelated-looking reason).
+// The Python and Java tiers also typed a slice as its element, and there a
+// slice used as a scalar compiled: a readonly `B []runar.Bigint` compared
+// with a bigint (007c9c), or a parameter `x []runar.Bigint` (009c).
 //
 // The rule. A length is an integer literal decoded with Go's rules (the same
 // decoder every tier uses for integer expressions); a slice type or any other
-// length expression is refused. The Go tier now says "slice types are not
-// supported in .runar.go source; use a fixed-length array [N]T" and "array
-// length must be an integer literal in .runar.go source (a named or computed
-// length is not supported)"; the other tiers refuse these in their own words,
-// so the refusal rows compare the verdict only.
+// length expression is refused. The Go tier now says "slice type '<T>' is not
+// supported in .runar.go source; use a fixed-length array [N]T" (so do the
+// Python and Java tiers for a slice; the type is quoted, which N-338 requires)
+// and "array length must be an integer literal in .runar.go source (a named or
+// computed length is not supported)"; the other tiers refuse these in their
+// own words, so the refusal rows compare the verdict only.
 //
 // What this proves, per tier, fold ON and fold OFF: every legal Go spelling
 // of a length compiles to the hex of the decimal spelling, one value across
 // all seven tiers; an octal length with a decimal-sized initializer, a slice
-// type and named / computed lengths are refused by all seven.
+// property or parameter used as a scalar, a slice property that is indexed,
+// and named / computed lengths are refused by all seven.
 // What it does NOT prove: a shared diagnostic sentence; lengths beyond the
 // small values exercised here.
 
@@ -67,13 +72,29 @@ func (c *A) Unlock(x runar.Bigint) {
 }
 `;
 
+const scalarSlice = (field: string, sig: string, body: string) => `package contract
+
+import runar "github.com/icellan/runar/packages/runar-go"
+
+type A struct {
+\trunar.SmartContract
+\t${field} \`runar:"readonly"\`
+}
+
+func (c *A) Unlock(${sig}) {
+\t${body}
+}
+`;
+
 const three = '[3]runar.Bigint{1, 2, 3}';
 const eight = '[8]runar.Bigint{1, 2, 3, 4, 5, 6, 7, 8}';
 const ten = '[10]runar.Bigint{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}';
 
 const BAD: Array<{ name: string; text: string }> = [
   { name: 'octal [010] with a ten-element initializer', text: go('[010]', ten) },
-  { name: 'slice type', text: go('[]', three) },
+  { name: 'slice type (indexed)', text: go('[]', three) },
+  { name: 'slice property used as a scalar', text: scalarSlice('B []runar.Bigint', 'x runar.Bigint', 'runar.Assert(c.B == x)') },
+  { name: 'slice parameter used as a scalar', text: scalarSlice('K runar.Bigint', 'x []runar.Bigint', 'runar.Assert(x == c.K)') },
   { name: 'named length [N]', text: go('[N]', three, '\nconst N = 3\n') },
   { name: 'computed length [1+2]', text: go('[1+2]', three) },
 ];

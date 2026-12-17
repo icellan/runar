@@ -130,6 +130,11 @@ public final class GoParser {
             + "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
     }
 
+    /** F-0277 -- emitted for a slice type in .runar.go source. */
+    static String goSliceTypeMessage(String spelled) {
+        return "slice type '" + spelled + "' is not supported in .runar.go source; use a fixed-length array [N]T";
+    }
+
     /** F-0276 -- emitted where a .runar.go for-loop initializer is not a declaration. */
     static final String GO_FOR_INIT_MESSAGE =
         "for-loop initializer must declare the loop variable with := (an assignment or other statement there is not supported)";
@@ -1252,7 +1257,7 @@ public final class GoParser {
 
         TypeNode parseType() {
             if (check(Tok.LBRACKET)) {
-                advance();
+                Token openTok = advance();
                 if (check(Tok.NUMBER)) {
                     Token sizeTok = advance();
                     int size;
@@ -1266,8 +1271,15 @@ public final class GoParser {
                     TypeNode elem = nest.nested(this::parseType);
                     return new FixedArrayType(elem, size);
                 }
+                // F-0277: a slice is refused; it used to be typed as its
+                // element, so `[]runar.Bigint` compiled as a bigint.
                 expect(Tok.RBRACKET);
-                return nest.nested(this::parseType);
+                int elemStart = pos;
+                nest.nested(this::parseType);
+                StringBuilder spelled = new StringBuilder("[]");
+                for (int i = elemStart; i < pos && i < tokens.size(); i++) spelled.append(tokens.get(i).value);
+                addError(LexDiag.at(fileName, openTok.line, openTok.col, goSliceTypeMessage(spelled.toString())));
+                return new CustomType("unknown");
             }
 
             if (check(Tok.STAR)) {

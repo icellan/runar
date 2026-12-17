@@ -834,7 +834,7 @@ class _GoParser:
         """
         # Array type: [N]Type or []Type
         if self.check(TOK_LBRACKET):
-            self.advance()
+            open_tok = self.advance()
             if self.check(TOK_NUMBER):
                 size_tok = self.advance()
                 try:
@@ -847,10 +847,17 @@ class _GoParser:
                     elem_type = self.parse_type()
                 return FixedArrayType(element=elem_type, length=size)
             else:
-                # []Type -- slice, treat as the element type
+                # []Type -- slice. F-0277: refused; it used to be typed as
+                # its element, so `[]runar.Bigint` compiled as a bigint.
                 self.expect(TOK_RBRACKET)
+                elem_start = self.pos
                 with self._nest.nested(self.loc):
-                    return self.parse_type()
+                    self.parse_type()
+                spelled = "[]" + "".join(t.value for t in self.tokens[elem_start:self.pos])
+                self.errors.append(Diagnostic(
+                    message=go_slice_type_message(spelled), severity=Severity.ERROR,
+                    loc=SourceLocation(file=self.file_name, line=open_tok.line, column=open_tok.col)))
+                return CustomType(name="unknown")
 
         # Pointer type: *Type (skip the star)
         if self.check(TOK_STAR):
@@ -2296,6 +2303,10 @@ def go_multiple_contracts_message(first: str, second: str) -> str:
         "or runar.UnsafeSmartContract"
     )
 
+
+def go_slice_type_message(spelled: str) -> str:
+    """F-0277 -- emitted for a slice type in .runar.go source."""
+    return f"slice type '{spelled}' is not supported in .runar.go source; use a fixed-length array [N]T"
 
 GO_FOR_INIT_MESSAGE = (
     "for-loop initializer must declare the loop variable with := "
