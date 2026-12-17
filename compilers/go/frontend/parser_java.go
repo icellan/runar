@@ -1101,6 +1101,16 @@ func (p *javaParser) splitShr() {
 	p.tokens = append(append(p.tokens[:p.pos:p.pos], first), rest...)
 }
 
+// expectRBracket requires the `]` closing an unsized bracket pair in an
+// array type or an array creation (F-0385). The current token is not consumed
+// on error, so a following `{` initializer is kept.
+func (p *javaParser) expectRBracket(where string) {
+	if p.match(javaTokRBracket) {
+		return
+	}
+	p.addError(fmt.Sprintf("expected ']' to close the '[' of an %s, got %q", where, p.current().value))
+}
+
 // expectSemi requires the `;` that terminates a statement (F-0361). It used
 // to be an optional match, so a missing terminator before the next statement
 // or a closing brace was accepted silently. The token is not consumed on
@@ -1379,7 +1389,8 @@ func (p *javaParser) parseType() TypeNode {
 	// `int[] xs` produce a type name consumers can still reason about.
 	for p.current().kind == javaTokLBracket {
 		p.advance()
-		p.match(javaTokRBracket)
+		// F-0385: `[` without `]` used to be accepted silently.
+		p.expectRBracket("array type")
 	}
 
 	// FixedArray<T, N>
@@ -2452,7 +2463,9 @@ func (p *javaParser) parseNewExpression() Expression {
 		p.addErrorAt("expected '[' after 'new T'", p.current())
 		return Identifier{Name: "unknown"}
 	}
-	p.match(javaTokRBracket)
+	// F-0385: the closing bracket is required; a missing one is reported and
+	// the initializer brace is left in place for the element list.
+	p.expectRBracket("array creation")
 
 	// { elements }
 	p.expect(javaTokLBrace)
