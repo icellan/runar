@@ -324,28 +324,35 @@ pub(crate) fn bip143_preimage(
 // ---------------------------------------------------------------------------
 
 pub(crate) struct ParsedInput {
-    prev_txid_bytes: [u8; 32],
-    prev_output_index: u32,
-    sequence: u32,
+    pub(crate) prev_txid_bytes: [u8; 32],
+    pub(crate) prev_output_index: u32,
+    /// The input's unlocking script (scriptSig). Not part of the BIP-143
+    /// preimage; kept for WalletProvider::get_transaction (F-0328: wallet.rs
+    /// used to carry its own copy of this parser just to keep this field).
+    pub(crate) script: Vec<u8>,
+    pub(crate) sequence: u32,
 }
 
 pub(crate) struct ParsedOutput {
-    satoshis: u64,
-    script: Vec<u8>,
+    pub(crate) satoshis: u64,
+    pub(crate) script: Vec<u8>,
 }
 
 pub(crate) struct ParsedTx {
-    version: u32,
+    pub(crate) version: u32,
     pub(crate) inputs: Vec<ParsedInput>,
-    outputs: Vec<ParsedOutput>,
-    locktime: u32,
+    pub(crate) outputs: Vec<ParsedOutput>,
+    pub(crate) locktime: u32,
 }
 
 pub(crate) fn parse_raw_tx(bytes: &[u8]) -> Result<ParsedTx, String> {
     let mut offset = 0;
 
+    // F-0328: `n` comes from a varint and can be near u64::MAX, so `*offset + n`
+    // overflowed (debug panic; release wrap, then a slice panic). `*offset`
+    // never exceeds `bytes.len()`, so this subtraction cannot underflow.
     let read = |offset: &mut usize, n: usize| -> Result<&[u8], String> {
-        if *offset + n > bytes.len() {
+        if n > bytes.len() - *offset {
             return Err("compute_op_push_tx: transaction hex too short".to_string());
         }
         let slice = &bytes[*offset..*offset + n];
@@ -396,11 +403,12 @@ pub(crate) fn parse_raw_tx(bytes: &[u8]) -> Result<ParsedTx, String> {
         prev_txid_bytes.copy_from_slice(txid_slice);
         let prev_output_index = read_u32_le(&mut offset)?;
         let script_len = read_var_int(&mut offset)?;
-        let _ = read(&mut offset, script_len as usize)?;
+        let script = read(&mut offset, var_int_len(script_len)?)?.to_vec();
         let sequence = read_u32_le(&mut offset)?;
         inputs.push(ParsedInput {
             prev_txid_bytes,
             prev_output_index,
+            script,
             sequence,
         });
     }
@@ -410,7 +418,7 @@ pub(crate) fn parse_raw_tx(bytes: &[u8]) -> Result<ParsedTx, String> {
     for _ in 0..output_count {
         let satoshis = read_u64_le(&mut offset)?;
         let script_len = read_var_int(&mut offset)?;
-        let script = read(&mut offset, script_len as usize)?.to_vec();
+        let script = read(&mut offset, var_int_len(script_len)?)?.to_vec();
         outputs.push(ParsedOutput { satoshis, script });
     }
 
@@ -422,6 +430,11 @@ pub(crate) fn parse_raw_tx(bytes: &[u8]) -> Result<ParsedTx, String> {
         outputs,
         locktime,
     })
+}
+
+/// F-0328: a varint length as usize without truncating on 32-bit targets.
+fn var_int_len(n: u64) -> Result<usize, String> {
+    usize::try_from(n).map_err(|_| "compute_op_push_tx: transaction hex too short".to_string())
 }
 
 fn write_var_int(buf: &mut Vec<u8>, n: u64) {
@@ -525,6 +538,24 @@ mod tests {
             let (sig, _) = compute_op_push_tx_with_code_sep_sighash(&tx_hex, 0, "51", 1000, -1, st)
                 .expect("FORKID types must still build");
             assert!(sig.ends_with(&format!("{:02x}", st)));
+        }
+    }
+
+    /// F-0328 (CL-BUG-361, AG-BUG-079): `read` checked `*offset + n >
+    /// bytes.len()` with n taken from a varint that can be u64::MAX, so the
+    /// addition overflowed: a debug build panicked, a release build wrapped and
+    /// then panicked on the slice. Proves: parse_raw_tx returns Err (no panic)
+    /// for a 0xff script-length varint of u64::MAX and of 2^63, through both
+    /// parse_raw_tx and compute_op_push_tx.
+    #[test]
+    fn f0328_hostile_varint_length_is_an_error_not_a_panic() {
+        for len_le in ["ffffffffffffffff", "0000000000000080"] {
+            let hex = format!("01000000{}{}ff{}", "01", "00".repeat(36), len_le);
+            let bytes = hex_to_bytes(&hex).unwrap();
+            let r = std::panic::catch_unwind(|| parse_raw_tx(&bytes).is_err());
+            assert_eq!(r.ok(), Some(true), "parse_raw_tx panicked or accepted {}", len_le);
+            let r = std::panic::catch_unwind(|| compute_op_push_tx(&hex, 0, "51", 1000).is_err());
+            assert_eq!(r.ok(), Some(true), "compute_op_push_tx panicked or accepted {}", len_le);
         }
     }
 

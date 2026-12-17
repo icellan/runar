@@ -40,7 +40,10 @@ module Runar
     # @param sighash_type    [Integer] sighash type (default: SIGHASH_ALL|FORKID = 0x41)
     # @return [String] BIP-143 preimage as hex
     def compute_preimage(tx_hex, input_index, subscript_hex, satoshis, sighash_type = SIGHASH_ALL_FORKID)
-      tx = parse_raw_tx([tx_hex].pack('H*'))
+      # F-0328: the bounded parser LocalSigner uses. This module used to carry a
+      # second, unbounded copy that failed on truncated or hostile input with
+      # TypeError / NoMethodError / RangeError instead of ArgumentError.
+      tx = BIP143.parse_raw_tx([tx_hex].pack('H*'))
       subscript = [subscript_hex].pack('H*')
 
       # F-137: the one shared BIP-143 builder (also used by LocalSigner).
@@ -238,67 +241,15 @@ module Runar
 
     # rubocop:enable Naming/MethodParameterName
 
-    # ---------------------------------------------------------------------------
-    # Minimal raw transaction parser
-    # ---------------------------------------------------------------------------
-
-    # Parse a raw binary transaction into a simple Hash.
+    # Parse a raw binary transaction. F-0328: this used to be a second,
+    # unbounded parser; it now delegates to the bounded BIP143.parse_raw_tx
+    # (same Hash shape), which raises ArgumentError on short input.
     #
     # @param data [String] binary transaction bytes
     # @return [Hash] {version:, inputs: [...], outputs: [...], locktime:}
-    # rubocop:disable Metrics/AbcSize, Metrics/MethodLength
     def parse_raw_tx(data)
-      pos = 0
-
-      read = lambda do |n|
-        chunk = data.byteslice(pos, n)
-        pos += n
-        chunk
-      end
-
-      version = read.call(4).unpack1('V')
-      input_count, vi_len = decode_varint_bin(data, pos)
-      pos += vi_len
-
-      inputs = input_count.times.map do
-        prev_txid = read.call(32)
-        prev_output_idx = read.call(4).unpack1('V')
-        script_len, vl = decode_varint_bin(data, pos)
-        pos += vl
-        read.call(script_len) # scriptSig — discard
-        sequence = read.call(4).unpack1('V')
-        { prev_txid: prev_txid, prev_output_index: prev_output_idx, sequence: sequence }
-      end
-
-      output_count, vi_len = decode_varint_bin(data, pos)
-      pos += vi_len
-
-      outputs = output_count.times.map do
-        sats = read.call(8).unpack1('Q<')
-        script_len, vl = decode_varint_bin(data, pos)
-        pos += vl
-        script = read.call(script_len)
-        { satoshis: sats, script: script }
-      end
-
-      locktime = read.call(4).unpack1('V')
-
-      { version: version, inputs: inputs, outputs: outputs, locktime: locktime }
+      BIP143.parse_raw_tx(data)
     end
-    # rubocop:enable Metrics/AbcSize, Metrics/MethodLength
     private_class_method :parse_raw_tx
-
-    # Decode a Bitcoin varint from binary data at +offset+.
-    # Returns [value, bytes_consumed].
-    def decode_varint_bin(data, offset)
-      first = data.getbyte(offset)
-      case first
-      when 0...0xFD then [first, 1]
-      when 0xFD     then [data.byteslice(offset + 1, 2).unpack1('v'), 3]
-      when 0xFE     then [data.byteslice(offset + 1, 4).unpack1('V'), 5]
-      else               [data.byteslice(offset + 1, 8).unpack1('Q<'), 9]
-      end
-    end
-    private_class_method :decode_varint_bin
   end
 end
