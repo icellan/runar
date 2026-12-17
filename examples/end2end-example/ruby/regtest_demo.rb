@@ -4,8 +4,8 @@
 # PriceBet Regtest Interactive Demo
 #
 # Walks through the complete lifecycle of a Rúnar smart contract on a real
-# BSV regtest node: key generation, compilation, funding, deployment, and
-# spending via the SETTLE or CANCEL path.
+# BSV regtest node: key generation, compilation, price choice, funding,
+# deployment, and spending via the SETTLE or CANCEL path.
 #
 # The user chooses the oracle price (or cancels), determining the winner:
 #   price > strike  → Alice wins (settle path)
@@ -585,10 +585,59 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   pause unless non_interactive
 
   # ---------------------------------------------------------------------------
-  # Step 3: Fund Wallets
+  # Step 3: Choose Price (Oracle Signs)
   # ---------------------------------------------------------------------------
 
-  banner(3, 'Fund Wallets')
+  banner(3, 'Choose Price (or Cancel)')
+  puts "  Chosen now, before any funds move, so closed input cannot leave a funded"
+  puts "  contract with nothing to spend it. Strike price: #{STRIKE}"
+  puts '  If price > strike → Alice wins via settle.'
+  puts '  If price <= strike → Bob wins via settle.'
+  puts '  If -1 → both parties cancel the bet.'
+  puts
+
+  user_price = non_interactive ? cli_price : ask_for_price
+  is_cancel_path = user_price == -1
+
+  price      = 0
+  oracle_sig = nil
+
+  unless is_cancel_path
+    heading('Oracle signs the price')
+    puts "  Oracle signs exactly the price you entered: #{user_price}\n"
+
+    found      = sign_exact_price(user_price) { |p| rabin_sign(num2bin_le(p, 8), oracle_keys) }
+    price      = found[:price]
+    oracle_sig = found[:signature]
+
+    ok("Signed price: #{price}")
+    label('Rabin sig', oracle_sig[:sig].to_s[0, 40] + '...')
+    label('Rabin padding', oracle_sig[:padding].to_s)
+
+    heading('Verifying Rabin signature offline')
+    price_msg_bytes = num2bin_le(price, 8)
+    price_hash      = sha256(price_msg_bytes)
+    hash_int        = buffer_to_unsigned_le(price_hash)
+    computed        = (oracle_sig[:sig] * oracle_sig[:sig] + oracle_sig[:padding]) % oracle_keys[:n]
+    label('num2bin(price, 8)', bytes_to_hex(price_msg_bytes))
+    label('SHA256(msg)', bytes_to_hex(price_hash))
+    label('(sig² + pad) mod n',
+          computed == hash_int % oracle_keys[:n] \
+            ? "#{C[:green]}matches hash#{C[:reset]}" \
+            : "#{C[:red]}MISMATCH#{C[:reset]}")
+  else
+    ok('Cancel path selected — no oracle signature needed')
+  end
+
+  alice_wins = !is_cancel_path && price > STRIKE
+
+  pause unless non_interactive
+
+  # ---------------------------------------------------------------------------
+  # Step 4: Fund Wallets
+  # ---------------------------------------------------------------------------
+
+  banner(4, 'Fund Wallets')
   puts '  Sending 1 BSV to each party from the regtest node wallet.'
   puts
 
@@ -612,10 +661,10 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   pause unless non_interactive
 
   # ---------------------------------------------------------------------------
-  # Step 4: Deploy Contract (Funding TX)
+  # Step 5: Deploy Contract (Funding TX)
   # ---------------------------------------------------------------------------
 
-  banner(4, 'Deploy Contract (Funding TX)')
+  banner(5, 'Deploy Contract (Funding TX)')
   puts '  Building a TX that creates the PriceBet UTXO on-chain.'
   puts '  Alice and Bob each contribute 1 BSV — the full 2 BSV goes to the bet.'
   puts
@@ -668,54 +717,6 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   contract_tx_info = rpc('getrawtransaction', contract_txid, true)
   label('Confirmations', contract_tx_info['confirmations'].to_s)
   label('Contract UTXO', "#{contract_txid}:0  #{CONTRACT_SATS} sats")
-
-  pause unless non_interactive
-
-  # ---------------------------------------------------------------------------
-  # Step 5: Choose Price (Oracle Signs)
-  # ---------------------------------------------------------------------------
-
-  banner(5, 'Choose Price (or Cancel)')
-  puts "  The contract is now live on-chain. Strike price: #{STRIKE}"
-  puts '  If price > strike → Alice wins via settle.'
-  puts '  If price <= strike → Bob wins via settle.'
-  puts '  If -1 → both parties cancel the bet.'
-  puts
-
-  user_price = non_interactive ? cli_price : ask_for_price
-  is_cancel_path = user_price == -1
-
-  price      = 0
-  oracle_sig = nil
-
-  unless is_cancel_path
-    heading('Oracle signs the price')
-    puts "  Oracle signs exactly the price you entered: #{user_price}\n"
-
-    found      = sign_exact_price(user_price) { |p| rabin_sign(num2bin_le(p, 8), oracle_keys) }
-    price      = found[:price]
-    oracle_sig = found[:signature]
-
-    ok("Signed price: #{price}")
-    label('Rabin sig', oracle_sig[:sig].to_s[0, 40] + '...')
-    label('Rabin padding', oracle_sig[:padding].to_s)
-
-    heading('Verifying Rabin signature offline')
-    price_msg_bytes = num2bin_le(price, 8)
-    price_hash      = sha256(price_msg_bytes)
-    hash_int        = buffer_to_unsigned_le(price_hash)
-    computed        = (oracle_sig[:sig] * oracle_sig[:sig] + oracle_sig[:padding]) % oracle_keys[:n]
-    label('num2bin(price, 8)', bytes_to_hex(price_msg_bytes))
-    label('SHA256(msg)', bytes_to_hex(price_hash))
-    label('(sig² + pad) mod n',
-          computed == hash_int % oracle_keys[:n] \
-            ? "#{C[:green]}matches hash#{C[:reset]}" \
-            : "#{C[:red]}MISMATCH#{C[:reset]}")
-  else
-    ok('Cancel path selected — no oracle signature needed')
-  end
-
-  alice_wins = !is_cancel_path && price > STRIKE
 
   pause unless non_interactive
 

@@ -413,4 +413,40 @@ RSpec.describe 'regtest demo ordering' do
 
     expect(rpc_calls).to eq(['getblockchaininfo'])
   end
+
+  # F-0506: the price prompt used to run after the funding transaction was
+  # broadcast, so closed input left a funded contract and a demo with nothing to
+  # spend it with. The price (or the cancel choice) is now collected first.
+  it 'exits on closed stdin before any wallet transfer or broadcast' do
+    $stdin = StringIO.new('')
+    begin
+      expect { RegtestDemo.main([]) }.to raise_error(SystemExit) { |e| expect(e.status).not_to eq(0) }
+    ensure
+      $stdin = STDIN
+    end
+
+    expect(rpc_calls).to eq(['getblockchaininfo'])
+  end
+
+  it 'asks for the price before the first wallet transfer' do
+    $stdin = StringIO.new("\n" * 3 + "60000\n")
+    prompted_before_transfer = nil
+    allow(RegtestDemo).to receive(:rpc) do |method, *_params|
+      case method
+      when 'getblockchaininfo' then { 'chain' => 'regtest', 'blocks' => 1 }
+      when 'sendtoaddress'
+        prompted_before_transfer = $stdout.string.include?('Enter the price')
+        raise 'stop here: transfer reached'
+      else raise "unexpected RPC #{method}"
+      end
+    end
+
+    begin
+      expect { RegtestDemo.main([]) }.to raise_error(RuntimeError, /transfer reached/)
+    ensure
+      $stdin = STDIN
+    end
+
+    expect(prompted_before_transfer).to be(true)
+  end
 end
