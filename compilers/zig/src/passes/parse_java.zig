@@ -1133,7 +1133,7 @@ const Parser = struct {
             _ = self.bump();
             initializer = self.parseExpression();
         }
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon); // F-0361: required, as in javac
 
         const type_info = types.typeNodeToRunarType(type_node);
         var fixed_length: u32 = 0;
@@ -1452,7 +1452,7 @@ const Parser = struct {
         if (self.match(.assign)) {
             value = self.parseExpression();
         }
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon); // F-0361: required, as in javac
 
         if (value) |v| {
             return .{ .const_decl = .{ .name = var_name, .type_info = ti, .value = v, .source_loc = loc, .type_name = spelled } };
@@ -1714,7 +1714,7 @@ const Parser = struct {
             return .{ .return_stmt = .{ .value = null, .source_loc = loc } };
         }
         const expr = self.parseExpression();
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon); // F-0361: required, as in javac
         return .{ .return_stmt = .{ .value = expr, .source_loc = loc } };
     }
 
@@ -1729,7 +1729,7 @@ const Parser = struct {
         if (self.current.kind == .assign) {
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.match(.semicolon);
+            _ = self.expect(.semicolon); // F-0361: required, as in javac
             return self.buildAssignment(expr, rhs, loc);
         }
 
@@ -1738,7 +1738,7 @@ const Parser = struct {
             const op_kind = self.current.kind;
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.match(.semicolon);
+            _ = self.expect(.semicolon); // F-0361: required, as in javac
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
             return self.buildAssignment(expr, compound_rhs, loc);
@@ -1747,20 +1747,20 @@ const Parser = struct {
         // Postfix ++/-- as a statement
         if (self.current.kind == .plus_plus) {
             _ = self.bump();
-            _ = self.match(.semicolon);
+            _ = self.expect(.semicolon); // F-0361: required, as in javac
             const inc = self.allocator.create(IncrementExpr) catch return null;
             inc.* = .{ .operand = expr, .prefix = false };
             return .{ .expr_stmt = .{ .expr = .{ .increment = inc }, .source_loc = loc } };
         }
         if (self.current.kind == .minus_minus) {
             _ = self.bump();
-            _ = self.match(.semicolon);
+            _ = self.expect(.semicolon); // F-0361: required, as in javac
             const dec = self.allocator.create(DecrementExpr) catch return null;
             dec.* = .{ .operand = expr, .prefix = false };
             return .{ .expr_stmt = .{ .expr = .{ .decrement = dec }, .source_loc = loc } };
         }
 
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon); // F-0361: required, as in javac
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 

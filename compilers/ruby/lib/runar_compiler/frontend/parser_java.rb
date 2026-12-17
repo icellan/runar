@@ -1064,7 +1064,9 @@ module RunarCompiler
           if !check(TOK_SEMI) && !check(TOK_EOF)
             value = parse_expression
           end
-          match_tok(TOK_SEMI)
+          # F-0361: the terminator is required, as in javac (it used to be
+          # optional here only, so `return x + 1` before `}` was accepted).
+          expect(TOK_SEMI, "';'")
           return ReturnStmt.new(value: value, source_location: location)
         end
 

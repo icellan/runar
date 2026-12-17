@@ -1085,6 +1085,21 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 	}
 }
 
+// expectSemi requires the `;` that terminates a statement (F-0361). It used
+// to be an optional match, so a missing terminator before the next statement
+// or a closing brace was accepted silently. The token is not consumed on
+// error, so parsing resumes at the next statement.
+func (p *javaParser) expectSemi(after string) {
+	if p.match(javaTokSemi) {
+		return
+	}
+	got := p.current().value
+	if p.current().kind == javaTokEOF {
+		got = "end of file"
+	}
+	p.addError(fmt.Sprintf("expected ';' after %s, got %q", after, got))
+}
+
 // skipTypeNameList consumes a declaration-header type list (`implements` /
 // `throws`): one or more comma-separated, optionally dot-qualified type
 // names, with balanced `<...>` type arguments when generics is set (F-0360).
@@ -1491,13 +1506,13 @@ func (p *javaParser) parseStatementInner() Statement {
 	case javaTokAssign:
 		p.advance()
 		value := p.parseExpression()
-		p.match(javaTokSemi)
+		p.expectSemi("assignment") // F-0361: required, as in javac
 		return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 	case javaTokPlusEq, javaTokMinusEq, javaTokStarEq, javaTokSlashEq, javaTokPercentEq,
 		javaTokAmpEq, javaTokPipeEq, javaTokCaretEq, javaTokShlEq, javaTokShrEq:
 		opTok := p.advance()
 		rhs := p.parseExpression()
-		p.match(javaTokSemi)
+		p.expectSemi("compound assignment") // F-0361: required, as in javac
 		op := javaCompoundOps[opTok.kind]
 		return AssignmentStmt{
 			Target:         expr,
@@ -1506,7 +1521,7 @@ func (p *javaParser) parseStatementInner() Statement {
 		}
 	}
 
-	p.match(javaTokSemi)
+	p.expectSemi("expression statement") // F-0361: required, as in javac
 	return ExpressionStmt{Expr: expr, SourceLocation: loc}
 }
 
@@ -1599,7 +1614,7 @@ func (p *javaParser) parseVariableDecl(loc SourceLocation) Statement {
 	} else {
 		p.addError(fmt.Sprintf("local variable %s must have an initializer", name))
 	}
-	p.match(javaTokSemi)
+	p.expectSemi("variable declaration") // F-0361: required, as in javac
 
 	return VariableDeclStmt{
 		Name:           name,
@@ -1733,7 +1748,7 @@ func (p *javaParser) parseReturn(loc SourceLocation) Statement {
 		p.current().kind != javaTokEOF {
 		value = p.parseExpression()
 	}
-	p.match(javaTokSemi)
+	p.expectSemi("return") // F-0361: required, as in javac
 	return ReturnStmt{Value: value, SourceLocation: loc}
 }
 

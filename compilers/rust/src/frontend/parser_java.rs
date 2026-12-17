@@ -641,6 +641,18 @@ impl<'a> JavaParser<'a> {
         self.errors.push(Diagnostic::error(message, Some(loc)));
     }
 
+    /// F-0361: require the `;` that terminates a statement or declaration.
+    /// It used to be an optional match, so a missing terminator before the
+    /// next statement or a closing brace was accepted silently. The token is
+    /// not consumed on error, so parsing resumes at the next statement.
+    fn expect_semi(&mut self, after: &str) {
+        if self.match_tok(&TokenType::Semi) {
+            return;
+        }
+        let got = self.current().typ.clone();
+        self.error(format!("expected ';' after {}, got {:?}", after, got));
+    }
+
     /// F-0360: consume a declaration-header type list (`implements` /
     /// `throws`): one or more comma-separated, optionally dot-qualified type
     /// names, with balanced `<...>` type arguments when `generics` is set.
@@ -1135,7 +1147,7 @@ impl<'a> JavaParser<'a> {
         } else {
             None
         };
-        self.match_tok(&TokenType::Semi);
+        self.expect_semi("field declaration"); // F-0361: required, as in javac
 
         let readonly = annotations.iter().any(|a| a == "Readonly");
 
@@ -1364,7 +1376,7 @@ impl<'a> JavaParser<'a> {
                 } else {
                     self.parse_expr()
                 };
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("return"); // F-0361: required, as in javac
                 Some(Statement::ReturnStatement {
                     value,
                     source_location: loc,
@@ -1497,7 +1509,7 @@ impl<'a> JavaParser<'a> {
         }
         self.advance(); // consume '='
         let init = self.parse_expr()?;
-        self.match_tok(&TokenType::Semi);
+        self.expect_semi("variable declaration"); // F-0361: required, as in javac
         Some(Statement::VariableDecl {
             name,
             var_type: Some(var_type),
@@ -1518,7 +1530,7 @@ impl<'a> JavaParser<'a> {
             TokenType::Eq => {
                 self.advance();
                 let rhs = self.parse_expr()?;
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("assignment"); // F-0361: required, as in javac
                 Some(Statement::Assignment {
                     target: lhs,
                     value: rhs,
@@ -1529,7 +1541,7 @@ impl<'a> JavaParser<'a> {
                 let op = compound_op(t).unwrap();
                 self.advance();
                 let rhs = self.parse_expr()?;
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("compound assignment"); // F-0361: required, as in javac
                 let new_val = Expression::BinaryExpr {
                     operand_type: Default::default(),
                     op,
@@ -1545,7 +1557,7 @@ impl<'a> JavaParser<'a> {
             }
             TokenType::PlusPlus => {
                 self.advance();
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("expression statement"); // F-0361: required, as in javac
                 Some(Statement::ExpressionStatement {
                     expression: Expression::IncrementExpr {
                         operand: Box::new(lhs),
@@ -1556,7 +1568,7 @@ impl<'a> JavaParser<'a> {
             }
             TokenType::MinusMinus => {
                 self.advance();
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("expression statement"); // F-0361: required, as in javac
                 Some(Statement::ExpressionStatement {
                     expression: Expression::DecrementExpr {
                         operand: Box::new(lhs),
@@ -1566,7 +1578,7 @@ impl<'a> JavaParser<'a> {
                 })
             }
             _ => {
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("expression statement"); // F-0361: required, as in javac
                 Some(Statement::ExpressionStatement {
                     expression: lhs,
                     source_location: loc,
@@ -1593,7 +1605,7 @@ impl<'a> JavaParser<'a> {
 
         // Condition
         let cond = self.parse_expr()?;
-        self.match_tok(&TokenType::Semi);
+        self.expect_semi("for-loop condition"); // F-0361: required, as in javac
 
         // Update: assignment-like expression statement, no trailing `;`.
         let update_loc = self.loc();
