@@ -806,23 +806,17 @@ fn test_chained_rules_12_then_5() {
     // After Rule 12: t2 = ecMulGen(t1)
     // After Rule 5:  t2 = INFINITY
     // The optimizer may converge in one or two passes.
+    // F-0376: the optimizer runs to a fixed point, so the only outcome is the
+    // point at infinity (the old "any 64-byte hex point" and "still ecMulGen(0)"
+    // arms accepted wrong answers, e.g. G itself).
     match &t2.value {
         ANFValue::LoadConst { value } => {
-            // Either resolved to INFINITY (two-pass) or still ecMulGen(0) (one-pass).
-            // Both are correct optimizer outputs; we just verify no crash.
-            let s = value.as_str().unwrap_or("");
-            assert!(
-                s == INFINITY_HEX || (s.len() == 128 && s.chars().all(|c| c.is_ascii_hexdigit())),
-                "expected INFINITY or 64-byte hex point, got '{s}'"
-            );
-        }
-        ANFValue::Call { func, .. } => {
-            // Single-pass: t2 was rewritten to ecMulGen(0) but not yet simplified
             assert_eq!(
-                func, "ecMulGen",
-                "expected ecMulGen as intermediate result, got {func}"
+                value.as_str(),
+                Some(INFINITY_HEX),
+                "ecMul(G, 0) must fold all the way to INFINITY, got {value:?}"
             );
         }
-        other => panic!("unexpected binding kind: {other:?}"),
+        other => panic!("expected t2 to be the INFINITY load_const, got: {other:?}"),
     }
 }

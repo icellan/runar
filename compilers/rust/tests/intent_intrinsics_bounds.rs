@@ -192,7 +192,11 @@ fn test_negative_zero_index_never_silently_drops_the_covenant() {
         ("requireOutputP2PKH", ROP_NEG_ZERO_SRC),
     ] {
         match lower_to_ir_result(src, "Test.runar.go") {
-            Err(_) => {}
+            // F-0376: pin the refusal reason, not just "some error".
+            Err(e) => assert!(
+                e.contains("must be an integer literal"),
+                "{label}(-0, ...) refused for the wrong reason: {e}"
+            ),
             Ok(program) => {
                 let json = serde_json::to_string(&program).expect("serialize ANF");
                 panic!(
