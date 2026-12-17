@@ -170,6 +170,10 @@ fn computeOpPushTxImpl(
     // node executes, so refuse it.
     if (subscript_hex.len == 0) return OpPushTxError.EmptySubscript;
 
+    // F-0322: -1 is the only "no separator" value. Anything below it used to be
+    // treated as "no separator" too, signing the untrimmed subscript.
+    if (code_separator_index < -1) return OpPushTxError.InvalidCodeSeparatorIndex;
+
     // If OP_CODESEPARATOR is present, use only the script after it as scriptCode.
     var script_code_hex = subscript_hex;
     if (code_separator_index >= 0) {
@@ -453,6 +457,38 @@ test "F-0321: hostile OP_PUSH_TX arguments are refused" {
     }
     for ([_]u32{ 0x41, 0x42, 0x43, 0xc1, 0xc2, 0xc3 }) |st| {
         var ok = try computeOpPushTxWithSigHash(allocator, tx_hex, 0, "51", 1000, -1, st);
+        defer ok.deinit(allocator);
+        try std.testing.expect(ok.preimage_hex.len > 0);
+    }
+}
+
+// F-0322 (CL-BUG-238, AG-BUG-079): a code_separator_index below -1 used to be
+// treated as "no separator", signing the untrimmed subscript. (The i32 -> usize
+// widening means the trim arithmetic cannot overflow in this tier.) Proves:
+// -2 and minInt(i32) are refused with InvalidCodeSeparatorIndex; -1 and an
+// in-range index still work. Does not prove: that the byte at an in-range index
+// is OP_CODESEPARATOR (0xab); that check is not added (needs a user decision).
+// Verified by reading and `zig ast-check` only.
+test "F-0322: a code separator index below -1 is refused" {
+    const allocator = std.testing.allocator;
+
+    const tx_hex = "01000000" ++
+        "01" ++
+        "1111111111111111111111111111111111111111111111111111111111111111" ++
+        "00000000" ++
+        "00" ++
+        "ffffffff" ++
+        "01" ++
+        "e803000000000000" ++
+        "01" ++ "51" ++
+        "00000000";
+
+    for ([_]i32{ -2, -100, std.math.minInt(i32) }) |idx| {
+        try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTx(allocator, tx_hex, 0, "ab51", 1000, idx));
+        try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTxPreimageWithSigHash(allocator, tx_hex, 0, "ab51", 1000, idx, 0x41));
+    }
+    for ([_]i32{ -1, 0 }) |idx| {
+        var ok = try computeOpPushTx(allocator, tx_hex, 0, "ab51", 1000, idx);
         defer ok.deinit(allocator);
         try std.testing.expect(ok.preimage_hex.len > 0);
     }

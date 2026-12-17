@@ -148,6 +148,15 @@ function buildOpPushTxPreimage(
   // If OP_CODESEPARATOR is present, use only the script after it as scriptCode.
   // The separator byte itself (0xab) is excluded from the scriptCode.
   let scriptCode = subscript;
+  // F-0322: undefined and -1 are the only "no separator" values. An index
+  // below -1 made the trim position negative and String.slice() then returned
+  // the subscript's TAIL; a fractional one produced an odd hex offset.
+  if (codeSeparatorIndex !== undefined && (!Number.isInteger(codeSeparatorIndex) || codeSeparatorIndex < -1)) {
+    throw new Error(
+      `computeOpPushTx: codeSeparatorIndex ${codeSeparatorIndex} is not an integer >= -1 ` +
+        '(use -1 or omit it for no separator)',
+    );
+  }
   if (codeSeparatorIndex !== undefined) {
     // Each byte is 2 hex chars. Skip past the separator byte (+1 byte = +2 hex chars).
     // R-178: String.slice() past the end returns '', so an out-of-range index

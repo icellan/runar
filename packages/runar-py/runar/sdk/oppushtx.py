@@ -110,6 +110,13 @@ def _op_push_tx_preimage_bytes(
             f"compute_op_push_tx: refusing to build a preimage for input {input_index} "
             "with an empty subscript (scriptCode)"
         )
+    # F-0322: -1 is the only "no separator" value. Anything below it used to be
+    # treated as "no separator" too, signing the untrimmed subscript.
+    if code_separator_index < -1:
+        raise ValueError(
+            f"compute_op_push_tx: code_separator_index {code_separator_index} is "
+            "negative (use -1 for no separator)"
+        )
     # If OP_CODESEPARATOR is present, use only the script after it as scriptCode.
     effective_subscript = subscript
     if code_separator_index >= 0:

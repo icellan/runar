@@ -121,6 +121,14 @@ module Runar
               "compute_op_push_tx: refusing to build a preimage for input #{input_index} " \
               'with an empty subscript (scriptCode)'
       end
+      # F-0322: -1 (or nil) is the only "no separator" value. get_subscript
+      # returns the full script for ANY negative index, so an index below -1
+      # used to sign the untrimmed subscript.
+      if code_separator_index.is_a?(Integer) && code_separator_index < -1
+        raise ArgumentError,
+              "compute_op_push_tx: code_separator_index #{code_separator_index} is negative " \
+              '(use -1 for no separator)'
+      end
       effective_subscript = get_subscript(subscript_hex, code_separator_index)
 
       # N-155: a code_separator_index pointing at the LAST byte of the

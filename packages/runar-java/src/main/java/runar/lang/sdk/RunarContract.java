@@ -3538,6 +3538,20 @@ public final class RunarContract {
     // directly; the three call sites are inside signing flows that need a
     // provider, a signer and a funded artifact to reach.
     static String subscriptAfterCodeSep(String scriptHex, int codeSepIdx) {
+        // F-0322: callers pass only a real separator offset (they test >= 0
+        // first), so a negative one is refused rather than left to substring().
+        if (codeSepIdx < 0) {
+            throw new IllegalArgumentException(
+                "codeSeparatorIndex " + codeSepIdx + " is negative");
+        }
+        // F-0322: compare before any arithmetic. (Integer.MAX_VALUE + 1) * 2
+        // wraps to 0, which passed the check below and returned the UNTRIMMED
+        // script as the scriptCode.
+        if (codeSepIdx >= scriptHex.length() / 2) {
+            throw new IllegalArgumentException(
+                "codeSeparatorIndex " + codeSepIdx + " is past the end of the subscript ("
+                    + (scriptHex.length() / 2) + " bytes)");
+        }
         int trimPos = (codeSepIdx + 1) * 2;
         if (trimPos > scriptHex.length()) {
             throw new IllegalArgumentException(

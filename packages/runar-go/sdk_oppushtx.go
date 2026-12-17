@@ -81,11 +81,26 @@ func opPushTxPreimageForInput(txHex string, inputIndex int, subscript string, sa
 
 	// If OP_CODESEPARATOR is present, use only the script after it as scriptCode.
 	scriptCode := subscript
+	// F-0322: -1 is the only "no separator" value. Anything below it used to be
+	// treated as "no separator" too, signing the untrimmed subscript.
+	if codeSeparatorIndex < -1 {
+		return nil, nil, fmt.Errorf(
+			"compute_op_push_tx: codeSeparatorIndex %d is negative (use -1 for no separator)",
+			codeSeparatorIndex)
+	}
 	if codeSeparatorIndex >= 0 {
 		// Each byte is 2 hex chars. Skip past the separator byte (+1 byte = +2 hex chars).
 		// R-178: this slice used to panic with "slice bounds out of range" when
 		// the index was past the end — a fund-moving primitive taking down the
 		// caller's process instead of reporting a bad input.
+		// F-0322: compare before any arithmetic. (idx+1)*2 overflowed for an
+		// index near math.MaxInt, wrapping trimPos to 0 (untrimmed subscript
+		// signed) or to a negative slice bound (panic).
+		if codeSeparatorIndex >= len(subscript)/2 {
+			return nil, nil, fmt.Errorf(
+				"compute_op_push_tx: codeSeparatorIndex %d is past the end of the subscript (%d bytes)",
+				codeSeparatorIndex, len(subscript)/2)
+		}
 		trimPos := (codeSeparatorIndex + 1) * 2
 		if trimPos > len(subscript) {
 			return nil, nil, fmt.Errorf(

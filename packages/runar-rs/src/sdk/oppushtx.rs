@@ -156,8 +156,26 @@ fn op_push_tx_preimage_bytes(
             sig_hash_type
         ));
     }
+    // F-0322: -1 is the only "no separator" value. Anything below it used to be
+    // treated as "no separator" too, signing the untrimmed subscript.
+    if code_separator_index < -1 {
+        return Err(format!(
+            "compute_op_push_tx: code_separator_index {} is negative (use -1 for no separator)",
+            code_separator_index
+        ));
+    }
     let mut effective_subscript = subscript.to_string();
     if code_separator_index >= 0 {
+        // F-0322: compare before any arithmetic. `((idx as usize) + 1) * 2`
+        // overflowed for an index near i64::MAX (debug panic, release wrap).
+        if code_separator_index as u64 >= (subscript.len() / 2) as u64 {
+            return Err(format!(
+                "compute_op_push_tx: code_separator_index {} is past the end of the \
+                 subscript ({} bytes)",
+                code_separator_index,
+                subscript.len() / 2
+            ));
+        }
         let trim_pos = ((code_separator_index as usize) + 1) * 2;
         if trim_pos > subscript.len() {
             return Err(format!(
@@ -508,6 +526,30 @@ mod tests {
                 .expect("FORKID types must still build");
             assert!(sig.ends_with(&format!("{:02x}", st)));
         }
+    }
+
+    /// F-0322 (CL-BUG-238 / sdk-b-093, AG-BUG-079): an index below -1 was
+    /// treated as "no separator" (untrimmed subscript signed), and
+    /// `((idx as usize) + 1) * 2` overflowed for an index near i64::MAX: a
+    /// debug build panicked, a release build wrapped the trim position.
+    /// Proves: both values are refused, naming code_separator_index, without a
+    /// panic; -1 and an in-range index still work.
+    /// Does not prove: that the byte at an in-range index is OP_CODESEPARATOR
+    /// (0xab). That check is NOT added (pinned in-range non-0xab tests exist in
+    /// other tiers; needs a user decision).
+    #[test]
+    fn f0322_out_of_domain_code_separator_index_is_refused() {
+        let tx_hex = minimal_tx_hex();
+        for idx in [-2i64, -100, i64::MIN, i64::MAX, i64::MAX - 1] {
+            let r = std::panic::catch_unwind(|| {
+                compute_op_push_tx_with_code_sep_sighash(&tx_hex, 0, "ab51", 1000, idx, 0x41)
+            });
+            let out = r.unwrap_or_else(|_| panic!("code_separator_index {} panicked", idx));
+            let err = out.expect_err(&format!("code_separator_index {} was accepted", idx));
+            assert!(err.contains("code_separator_index"), "got: {}", err);
+        }
+        assert!(compute_op_push_tx_with_code_sep(&tx_hex, 0, "ab51", 1000, -1).is_ok());
+        assert!(compute_op_push_tx_with_code_sep(&tx_hex, 0, "ab51", 1000, 0).is_ok());
     }
 
     /// R-178 (CL-BUG-071): an out-of-range code_separator_index used to leave
