@@ -2553,6 +2553,20 @@ public final class RunarContract {
      * for any method). Witness values come from
      * {@link #setPrevOutScript} / {@link #setSerialisedOutputs}, not from
      * the user args list. */
+    /**
+     * F-0593: the user-arg arity check {@link #planCall} runs, for the prepare
+     * paths that do not go through it. Same message as planCall's.
+     */
+    private void requireUserArgCount(String api, String methodName, RunarArtifact.ABIMethod m, List<Object> args) {
+        int expected = userParams(m, artifact.isStateful()).size();
+        if (expected != args.size()) {
+            throw new IllegalArgumentException(
+                "RunarContract." + api + ": method '" + methodName + "' expects "
+                    + expected + " user args, got " + args.size()
+            );
+        }
+    }
+
     private static List<RunarArtifact.ABIParam> userParams(RunarArtifact.ABIMethod m, boolean isStateful) {
         List<RunarArtifact.ABIParam> out = new ArrayList<>();
         for (RunarArtifact.ABIParam p : m.params()) {
@@ -2872,6 +2886,11 @@ public final class RunarContract {
             );
         }
 
+        // F-0593: call() refuses a wrong user-arg count in planCall; this path
+        // does not go through planCall and used to build (and fund-sign) a tx
+        // whose contract input could not satisfy the script.
+        requireUserArgCount("prepareCall", methodName, m, args);
+
         // Snapshot state + apply pending updates so the prepared tx
         // reflects the continuation the caller expects.
         if (artifact.isStateful() && stateUpdates != null) {
@@ -3079,12 +3098,19 @@ public final class RunarContract {
                 "RunarContract.prepareCall: contract has not been deployed."
             );
         }
+        // F-0593: the same DoS bound planCall applies, before any signing.
+        ScriptSizeExceededError.assertScriptHexUnderLimit(
+            currentUtxo.scriptHex(), InputLimits.MAX_SCRIPT_BYTES,
+            artifact.contractName() + ".prepareCall(" + methodName + ")"
+        );
         RunarArtifact.ABIMethod m = findMethod(methodName);
         if (m == null) {
             throw new IllegalArgumentException(
                 "RunarContract.prepareCall: method '" + methodName + "' not found"
             );
         }
+        // F-0593: the user-arg arity planCall enforces for call().
+        requireUserArgCount("prepareCall", methodName, m, args);
         boolean isStateful = artifact.isStateful();
         boolean methodNeedsChange = hasParam(m, "_changePKH");
         boolean methodNeedsNewAmount = hasParam(m, "_newAmount");
