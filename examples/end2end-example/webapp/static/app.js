@@ -153,9 +153,15 @@ function setStatus(msg) {
   document.getElementById('status').textContent = msg;
 }
 
+// F-0242: messages, log entries and bet choices are shown as text, never
+// parsed as markup.
 function setLoading(msg) {
-  document.getElementById('status').innerHTML =
-    '<span class="loading"></span>' + msg;
+  const status = document.getElementById('status');
+  status.textContent = '';
+  const spinner = document.createElement('span');
+  spinner.className = 'loading';
+  status.appendChild(spinner);
+  status.appendChild(document.createTextNode(msg));
 }
 
 function satsToDisplay(sats) {
@@ -177,7 +183,7 @@ function updateBalances() {
 function renderLog() {
   if (!state || !state.log) return;
   const container = document.getElementById('tx-log-entries');
-  container.innerHTML = '';
+  container.textContent = '';
 
   for (const entry of state.log) {
     const div = document.createElement('div');
@@ -186,15 +192,22 @@ function renderLog() {
     const icons = { fund: '\u2713', deploy: '\u25C6', reveal: '\u2605', round: '\u25CB' };
     const icon = icons[entry.type] || '\u00B7';
 
-    let txHtml = '';
-    if (entry.txid) {
-      txHtml = '<span class="txid">txid: ' + entry.txid + '</span>';
-    }
+    const iconEl = document.createElement('span');
+    iconEl.className = 'icon ' + entry.type;
+    iconEl.textContent = icon;
+    div.appendChild(iconEl);
 
-    div.innerHTML =
-      '<span class="icon ' + entry.type + '">' + icon + '</span>' +
-      '<span class="msg">' + entry.message + '</span>' +
-      txHtml;
+    const msgEl = document.createElement('span');
+    msgEl.className = 'msg';
+    msgEl.textContent = entry.message;
+    div.appendChild(msgEl);
+
+    if (entry.txid) {
+      const txEl = document.createElement('span');
+      txEl.className = 'txid';
+      txEl.textContent = 'txid: ' + entry.txid;
+      div.appendChild(txEl);
+    }
 
     container.appendChild(div);
   }
@@ -206,7 +219,11 @@ function showBetChoice(player, choice) {
   const el = document.getElementById(player + '-choice');
   el.className = '';
   el.classList.remove('hidden');
-  el.innerHTML = '<span class="bet-choice ' + choice + '">' + choice.toUpperCase() + '</span>';
+  const chip = document.createElement('span');
+  chip.className = 'bet-choice ' + choice;
+  chip.textContent = choice.toUpperCase();
+  el.textContent = '';
+  el.appendChild(chip);
 }
 
 async function api(method, path, body) {

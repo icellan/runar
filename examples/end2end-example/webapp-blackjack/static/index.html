@@ -721,7 +721,7 @@
                       <div style="font-weight:bold;margin-bottom:4px;" :style="{ color: step.pass === true ? 'var(--green)' : step.pass === false ? 'var(--red)' : 'var(--dim)' }" x-text="'Step ' + (si + 1) + ': ' + step.title"></div>
                       <div style="font-size:0.65rem;color:var(--dim);margin-bottom:4px;" x-text="step.description"></div>
                       <template x-if="step.detail">
-                        <pre style="font-size:0.6rem;margin-top:4px;padding:8px;background:var(--bg);border-radius:4px;white-space:pre-wrap;word-break:break-all;" x-html="step.detailHtml || step.detail"></pre>
+                        <pre style="font-size:0.6rem;margin-top:4px;padding:8px;background:var(--bg);border-radius:4px;white-space:pre-wrap;word-break:break-all;" x-text="step.detail"></pre>
                       </template>
                     </div>
                   </div>
