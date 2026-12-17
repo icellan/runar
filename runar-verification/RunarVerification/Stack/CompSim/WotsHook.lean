@@ -1215,7 +1215,7 @@ private theorem wotsSafe_flat_rules_id {ops : List StackOp}
     applyOneAdd ops = ops ∧
     applyOneSub ops = ops ∧
     applyDoubleNegate ops = ops ∧
-    applyDoubleNot ops = ops ∧
+    applyGuardedDoubleNot ops = ops ∧
     applyDoubleOver ops = ops ∧
     applyDoubleDrop ops = ops ∧
     applyDoubleSha256 ops = ops ∧
@@ -1490,27 +1490,28 @@ private theorem wotsSafe_flat_rules_id {ops : List StackOp}
                   simp [applyDoubleNegate, hca]
               | _ => simp [applyDoubleNegate]
             rw [hStep, hrec]
-  have hDoubleNot : ∀ xs, AdjacentSafe xs → applyDoubleNot xs = xs := by
-    intro xs; induction xs with
-    | nil => intro _; rfl
-    | cons a rest ih =>
-        intro had; cases rest with
-        | nil => simp [applyDoubleNot]
-        | cons b ys =>
-            rcases had with ⟨hab, hrest⟩
-            have hrec := ih hrest
-            have hStep : applyDoubleNot (a :: b :: ys) = a :: applyDoubleNot (b :: ys) := by
-              cases a with
-              | opcode ca => cases b with
-                | opcode cb =>
-                    by_cases hm : ca = "OP_NOT" ∧ cb = "OP_NOT"
-                    · rcases hm with ⟨rfl, rfl⟩; simp [isWotsSafePair] at hab
-                    · by_cases h1 : ca = "OP_NOT"
-                      · subst h1; have h2 : cb ≠ "OP_NOT" := fun h => hm ⟨rfl, h⟩; simp [applyDoubleNot, h2]
-                      · simp [applyDoubleNot, h1]
-                | _ => simp [applyDoubleNot]
-              | _ => simp [applyDoubleNot]
-            rw [hStep, hrec]
+  have hDoubleNotAux : ∀ (prev : Bool) (xs : List StackOp), AdjacentSafe xs →
+      applyGuardedDoubleNotAux prev xs = xs := by
+    intro prev xs
+    induction prev, xs using applyGuardedDoubleNotAux.induct with
+    | case1 _ => intro _; rfl
+    | case2 _ _ =>
+        intro had
+        have hbad : isWotsSafePair (.opcode "OP_NOT") (.opcode "OP_NOT") = true := had.1
+        simp [isWotsSafePair] at hbad
+    | case3 _ _ _ _ =>
+        intro had
+        have hbad : isWotsSafePair (.opcode "OP_NOT") (.opcode "OP_NOT") = true := had.1
+        simp [isWotsSafePair] at hbad
+    | case4 prev op rest hnm ih =>
+        intro had
+        have hTailHad : AdjacentSafe rest := by
+          cases rest with
+          | nil => trivial
+          | cons _ _ => exact had.2
+        rw [applyGuardedDoubleNotAux.eq_3 prev op rest hnm, ih hTailHad]
+  have hDoubleNot : ∀ xs, AdjacentSafe xs → applyGuardedDoubleNot xs = xs :=
+    fun xs had => hDoubleNotAux false xs had
   have hDoubleOver : applyDoubleOver ops = ops := by
     refine hNoOp applyDoubleOver .over (fun xs => ?_) rfl
     induction xs with
@@ -1811,9 +1812,8 @@ private theorem map_preprocessOp_id_of_wotsSafe {ops : List StackOp} (h : WotsPe
           passStage1_def, passStage2_def, passStage3_def, passStage4_def]
       rw [hRules.1, hRules.2.1, hRules.2.2.1,
           hRules.2.2.2.1, hRules.2.2.2.2.1, hRules.2.2.2.2.2.1,
-          hRules.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.1,
           hRules.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.1,
-          hRules.2.2.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.2.2.1,
+          hRules.2.2.2.2.2.2.2.2.2.2.2.1,
           hRules.2.2.2.2.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
           hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
           hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
@@ -1932,28 +1932,6 @@ theorem peepholeMethodOps_append_wotsPlusBodyOpsTail (pre : List StackOp) :
               | _ => simp [applyPushPushMul]
             | _ => simp [applyPushPushMul]
           | _ => simp [applyPushPushMul]) _ _ hRules.2.2.2.2.2.1,
-        applyPushIntOpcode_append_size applyAddZero 0 "OP_ADD" (by decide) [] rfl (fun a => by simp [applyAddZero]) (fun a b ys => by
-          cases a with
-          | push pa => cases pa with
-            | bigint x =>
-                by_cases hx : x = 0
-                · subst hx; cases b with
-                  | opcode cb => by_cases hc : cb = "OP_ADD" <;> simp [applyAddZero, hc]
-                  | _ => simp [applyAddZero]
-                · cases b <;> simp [applyAddZero, hx]
-            | _ => simp [applyAddZero]
-          | _ => simp [applyAddZero]) _ _ hRules.2.2.2.2.2.2.1,
-        applyPushIntOpcode_append_size applySubZero 0 "OP_SUB" (by decide) [] rfl (fun a => by simp [applySubZero]) (fun a b ys => by
-          cases a with
-          | push pa => cases pa with
-            | bigint x =>
-                by_cases hx : x = 0
-                · subst hx; cases b with
-                  | opcode cb => by_cases hc : cb = "OP_SUB" <;> simp [applySubZero, hc]
-                  | _ => simp [applySubZero]
-                · cases b <;> simp [applySubZero, hx]
-            | _ => simp [applySubZero]
-          | _ => simp [applySubZero]) _ _ hRules.2.2.2.2.2.2.2.1,
         applyPushIntOpcode_append_size applyOneAdd 1 "OP_ADD" (by decide) [.opcode "OP_1ADD"] rfl (fun a => by simp [applyOneAdd]) (fun a b ys => by
           cases a with
           | push pa => cases pa with
@@ -1976,24 +1954,34 @@ theorem peepholeMethodOps_append_wotsPlusBodyOpsTail (pre : List StackOp) :
                 · cases b <;> simp [applyOneSub, hx]
             | _ => simp [applyOneSub]
           | _ => simp [applyOneSub]) _ _ hRules.2.2.2.2.2.2.2.2.2.1,
-        applyOpcodePair_append_size applyDoubleNegate "OP_NEGATE" "OP_NEGATE" [] (by decide) rfl (fun a b ys => by
-          cases a with
-          | opcode ca =>
-              by_cases h1 : ca = "OP_NEGATE"
-              · subst h1; cases b with
-                | opcode cb => by_cases h2 : cb = "OP_NEGATE" <;> simp [applyDoubleNegate, h2]
-                | _ => simp [applyDoubleNegate]
-              · cases b <;> simp [applyDoubleNegate, h1]
-          | _ => simp [applyDoubleNegate]) (fun a => by simp [applyDoubleNegate]) _ _ hRules.2.2.2.2.2.2.2.2.2.2.1,
-        applyOpcodePair_append_size applyDoubleNot "OP_NOT" "OP_NOT" [] (by decide) rfl (fun a b ys => by
-          cases a with
-          | opcode ca =>
-              by_cases h1 : ca = "OP_NOT"
-              · subst h1; cases b with
-                | opcode cb => by_cases h2 : cb = "OP_NOT" <;> simp [applyDoubleNot, h2]
-                | _ => simp [applyDoubleNot]
-              · cases b <;> simp [applyDoubleNot, h1]
-          | _ => simp [applyDoubleNot]) (fun a => by simp [applyDoubleNot]) _ _ hRules.2.2.2.2.2.2.2.2.2.2.2.1,
+        (show ∀ (xs : List StackOp), applyGuardedDoubleNot (xs ++ .opcode "OP_SIZE" :: tailRest) =
+            applyGuardedDoubleNot xs ++ .opcode "OP_SIZE" :: tailRest from fun xs => by
+          have hAux : ∀ (prev : Bool) (pre : List StackOp),
+              applyGuardedDoubleNotAux prev (pre ++ .opcode "OP_SIZE" :: tailRest) =
+                applyGuardedDoubleNotAux prev pre ++ .opcode "OP_SIZE" :: tailRest := by
+            intro prev pre
+            induction prev, pre using applyGuardedDoubleNotAux.induct with
+            | case1 prev =>
+                simp only [List.nil_append]
+                exact hRules.2.2.2.2.2.2.2.2.2.2.2.1
+            | case2 r ih =>
+                simp only [List.cons_append, applyGuardedDoubleNotAux]
+                exact ih
+            | case3 prev r hF ih =>
+                simp only [List.cons_append, applyGuardedDoubleNotAux, hF]
+                exact congrArg (.opcode "OP_NOT" :: ·) ih
+            | case4 prev op r hNot ih =>
+                simp only [List.cons_append]
+                rw [applyGuardedDoubleNotAux.eq_3 prev op (r ++ .opcode "OP_SIZE" :: tailRest) (by
+                      intro s h1 h2
+                      cases r with
+                      | nil => simp at h2
+                      | cons op2 r2 =>
+                          simp only [List.cons_append, List.cons.injEq] at h2
+                          exact hNot r2 h1 (by rw [h2.1])),
+                    applyGuardedDoubleNotAux.eq_3 prev op r hNot, List.cons_append]
+                exact congrArg (op :: ·) ih
+          exact hAux false xs) _,
         applyDoubleOver_append_size _ _ hRules.2.2.2.2.2.2.2.2.2.2.2.2.1,
         applyDoubleDrop_append_size _ _ hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
         applyOpcodePair_append_size applyDoubleSha256 "OP_SHA256" "OP_SHA256" [.opcode "OP_HASH256"] (by decide) rfl (fun a b ys => by

@@ -2,6 +2,7 @@
 // runar-cli/commands/compile.ts — Compile Rúnar contracts
 // ---------------------------------------------------------------------------
 
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -69,7 +70,14 @@ function findRunarVerifyBin(startDir: string): string | null {
   return null;
 }
 
-/** Invoke Lean's `runarVerify` binary to certify `(rawAnf, scriptHex)` in Fold-OFF or Fold-ON mode. */
+/** Compute lowercase hex SHA-256 of the raw locking-script bytes. */
+function computeScriptSha256(scriptHex: string): string {
+  return crypto.createHash('sha256').update(Buffer.from(scriptHex, 'hex')).digest('hex');
+}
+
+/** Invoke Lean's `runarVerify` binary to certify `(rawAnf, scriptHex)` in Fold-OFF or Fold-ON mode.
+ * Writes `scriptHex` to a temp file (`script.hex`) and passes it positionally rather than via
+ * `--hex <argv>` to avoid OS `E2BIG` argv limits on large contracts (P-384 / SLH-DSA / WOTS+). */
 function verifyWithLean(
   rawAnf: unknown,
   scriptHex: string,
@@ -84,11 +92,13 @@ function verifyWithLean(
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-cli-lean-verify-'));
   const irPath = path.join(tmpDir, 'contract.ir.json');
+  const hexPath = path.join(tmpDir, 'script.hex');
   try {
     fs.writeFileSync(irPath, serializeAnfForLean(rawAnf), 'utf-8');
+    fs.writeFileSync(hexPath, scriptHex, 'utf-8');
     const args: string[] = [];
     if (foldOn) args.push('--fold');
-    args.push('--json', '--hex', scriptHex, irPath);
+    args.push('--json', irPath, hexPath);
     let stdout: string;
     try {
       stdout = execFileSync(verifyBin, args, {
@@ -333,6 +343,39 @@ export async function compileCommand(
       writeSourceMapFile(options.emitSourceMap, undefined);
     }
 
+    const baseName = path.basename(irPath, path.extname(irPath));
+    let fromIrCertificate: (NonNullable<LeanVerifyOutput['certificate']> & { scriptSha256: string }) | undefined;
+    if (options.verifyLean) {
+      const foldOn = !options.disableConstantFolding;
+      let leanRes: LeanVerifyOutput;
+      try {
+        leanRes = verifyWithLean(program, result.scriptHex, foldOn, path.dirname(irPath));
+      } catch (err) {
+        console.error(`  Lean verification error: ${(err as Error).message}`);
+        process.exitCode = 1;
+        return;
+      }
+      if (!leanRes.ok || leanRes.byteMatch === false || !leanRes.certified) {
+        console.error(
+          `  Lean verification FAILED (${baseName}): ${leanRes.error ?? 'uncertified or byte mismatch'}`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      if (leanRes.certificate) {
+        fromIrCertificate = {
+          ...leanRes.certificate,
+          scriptSha256: computeScriptSha256(result.scriptHex),
+        };
+      }
+      const certMsg = `  Lean verified (${baseName}): bytesMatch=${String(leanRes.byteMatch)} certified=${String(leanRes.certified)} theorem=${leanRes.certificate?.theorem ?? 'none'}`;
+      if (options.hex) {
+        console.error(certMsg);
+      } else {
+        console.log(certMsg);
+      }
+    }
+
     if (options.hex) {
       // Print only the hex on stdout; no other chatter so the output
       // can be piped into a hex-comparison harness.
@@ -340,12 +383,14 @@ export async function compileCommand(
       return;
     }
 
-    const baseName = path.basename(irPath, path.extname(irPath));
-    const minimalArtifact = {
+    const minimalArtifact: Record<string, unknown> = {
       contractName: (program as { contractName?: string }).contractName ?? baseName,
       script: result.scriptHex,
       asm: result.scriptAsm,
     };
+    if (fromIrCertificate) {
+      minimalArtifact.leanCertificate = fromIrCertificate;
+    }
     const artifactPath = path.join(outputDir, `${baseName}.json`);
     fs.writeFileSync(artifactPath, JSON.stringify(minimalArtifact, null, 2) + '\n');
     console.log(`Compiling from IR: ${irPath}`);
@@ -551,7 +596,10 @@ export async function compileCommand(
         continue;
       }
       if (leanRes.certificate) {
-        artifact.leanCertificate = leanRes.certificate;
+        artifact.leanCertificate = {
+          ...leanRes.certificate,
+          scriptSha256: computeScriptSha256(scriptHex),
+        };
       }
       const certMsg = `  Lean verified (${baseName}): bytesMatch=${String(leanRes.byteMatch)} certified=${String(leanRes.certified)} theorem=${leanRes.certificate?.theorem ?? 'none'}`;
       if (options.hex) {

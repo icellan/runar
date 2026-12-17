@@ -39,16 +39,18 @@ matches `"authBackend"`. Any axiom outside this set (or `sorryAx`) fails the
 build — which is the point: a newly-introduced or undisclosed dependency is
 caught at the gate.
 
-Kept deliberately tight (Wave 5b — ZERO compiler/codegen axioms): the capstone
+Kept deliberately tight (Wave 5b — ZERO compiler/codegen axioms; Wave 22 —
+`hashBackend` retired as a concrete FIPS 180-4 / RIPEMD-160 `def`): the capstone
 instantiations and CompSim theorems depend ONLY on the three Lean logical axioms
-and the three opaque crypto/VM backends (`authBackend`, `hashBackend`,
+and the two opaque signature/preimage VM backends (`authBackend`,
 `preimageBackend`). All three former composition/OP_PUSH_TX compiler axioms
 (`compileSafe_observational_correct_modulo_crypto_call_codegen`,
 `runOps_checkPreimageBindingRaw_eq`, `runOps_statefulFullParsedOps_scriptAccepts`)
-are RETIRED and removed from this allowlist so any regression turns the build red. -/
+and `hashBackend` are RETIRED and removed from this allowlist so any regression
+turns the build red. -/
 def allowedSubstrings : List String :=
   [ "propext", "Classical.choice", "Quot.sound",
-    "authBackend", "hashBackend", "preimageBackend" ]
+    "authBackend", "preimageBackend" ]
 
 private def containsSub (s : String) (sub : String) : Bool :=
   (s.splitOn sub).length > 1

@@ -120,6 +120,7 @@ export type {
   TemplateDigestPiece,
   RunarArtifact,
   PqPubKeyParam,
+  LeanCertificate,
 } from './artifact.js';
 
 // State-tail byte layout (shared width table: compiler + SDK + verifiers)

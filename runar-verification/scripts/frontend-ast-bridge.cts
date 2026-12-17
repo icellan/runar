@@ -438,6 +438,8 @@ function serializeContractAST(c: ContractNode): { stateful: boolean; json: Recor
               : isSingle
                 ? 'autoTerminalSingle'
                 : 'autoTerminal';
+          } else if (eff.hasStateOutput) {
+            out.continuation = isSingle ? 'autoMultiOutputSingle' : 'autoMultiOutput';
           } else {
             out.continuation = isSingle ? 'autoSingleForkId' : 'autoWithChange';
           }
@@ -664,16 +666,35 @@ export class TS_AST_StatefulDispatch2 extends StatefulSmartContract {
 }
 `,
   },
+  {
+    name: 'ts-ast-stateful-multi-output',
+    checkByteExact: true,
+    src: `
+import { StatefulSmartContract, assert, ByteString } from 'runar-lang';
+export class TS_AST_StatefulMultiOutput extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  public splitAndTag(a: bigint, b: bigint, tag: ByteString) {
+    assert(a + b === this.count);
+    this.addOutput(1000n, a);
+    this.addOutput(1000n, b);
+    this.addDataOutput(0n, tag);
+  }
+}
+`,
+  },
 ];
 
 /**
- * Wave 17 Conformance Corpus Suite: 56 real `.runar.ts` conformance fixtures
- * (36 stateless + 20 stateful) verified BYTE-EXACT (`--hex`) AND zero-axiom
- * certified (`ast_to_script_*` / `ast_to_script_stateful*`) from real Pass-3
- * TS ASTs through Lean's verified Pass 4 → Pass 4.25 → Pass 5 → Pass 6 pipeline.
+ * Wave 17 + Wave 21b Conformance Corpus Suite: 69 real `.runar.ts` conformance
+ * fixtures (42 stateless + 27 stateful, including multi-output `addOutput` /
+ * `addRawOutput`, `addDataOutput`, P-256, Schnorr ZKP, and SLH-DSA fast)
+ * verified BYTE-EXACT (`--hex-file`) AND zero-axiom certified
+ * (`ast_to_script_*` / `ast_to_script_stateful*`) from real Pass-3 TS ASTs
+ * through Lean's verified Pass 4 → Pass 4.25 → Pass 5 → Pass 6 pipeline.
  */
 const CORPUS_FIXTURES: string[] = [
-  // 36 stateless conformance fixtures (byte-exact + zero-axiom certified)
+  // 42 stateless conformance fixtures (byte-exact + zero-axiom certified)
   'arithmetic',
   'babybear',
   'babybear-ext4',
@@ -697,26 +718,38 @@ const CORPUS_FIXTURES: string[] = [
   'multisig-verify-fused',
   'oracle-price',
   'p256-encode-negate',
+  'p256-primitives',
+  'p256-wallet',
   'p384-encode-negate',
   'post-quantum-slhdsa',
+  'post-quantum-slhdsa-128f',
+  'post-quantum-slhdsa-192f',
   'post-quantum-slhdsa-192s',
+  'post-quantum-slhdsa-256f',
   'post-quantum-slhdsa-256s',
   'post-quantum-wallet',
   'post-quantum-wots',
   'post-quantum-wots-plus',
   'price-bet',
+  'schnorr-zkp',
   'sha256-compress',
   'sha256-finalize',
   'shift-ops',
   'sphincs-wallet',
   'ternary-expression',
-  // 20 stateful conformance fixtures (byte-exact + zero-axiom certified)
+  // 27 stateful conformance fixtures (byte-exact + zero-axiom certified)
+  'add-raw-output',
   'all-readonly-cleanstack',
   'annotated-vault',
+  'branch-merged-locals',
+  'cond-write-multi-field',
+  'loop-if-merged-locals',
   'math-demo',
+  'merge-locals-prop-updates',
   'oversize-bigint-shift',
   'param-shadow-branch-arm',
   'property-initializers',
+  'state-bigint-edges',
   'state-covenant',
   'state-covenant-mechanics',
   'state-digest-log',
@@ -731,6 +764,7 @@ const CORPUS_FIXTURES: string[] = [
   'stateful-terminal-loop',
   'stateful-wots-gate',
   'terminal-varlen-read',
+  'token-nft',
 ];
 
 function resolveFixtureTsPath(fixtureDir: string): string | null {
