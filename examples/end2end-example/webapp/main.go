@@ -439,6 +439,26 @@ func handleBet(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, game)
 }
 
+// largestPaying returns the largest output of tx that pays p2pkhHex, as a
+// spendable UTXO of tx, or nil when no output does.
+func largestPaying(tx *transaction.Transaction, p2pkhHex string) *UTXO {
+	var best *UTXO
+	txid := tx.TxID().String()
+	for i, o := range tx.Outputs {
+		if o.LockingScript != nil && o.LockingScript.String() == p2pkhHex && (best == nil || o.Satoshis > best.Satoshis) {
+			best = &UTXO{Txid: txid, Vout: uint32(i), Satoshis: o.Satoshis, Script: p2pkhHex}
+		}
+	}
+	return best
+}
+
+func utxoSats(u *UTXO) int64 {
+	if u == nil {
+		return 0
+	}
+	return int64(u.Satoshis)
+}
+
 // overUnder returns the wallets that bet "over" and "under".
 func overUnder(game *GameState) (over, under *Wallet) {
 	if game.AliceBet == "over" {
@@ -497,9 +517,6 @@ func settleRound(game *GameState, price int64) (txHex, winner, winnerP2PKH strin
 // retry after an unknown broadcast outcome reuses pendingFundingTx instead of
 // compiling and building again.
 func deployContract(game *GameState) error {
-	aliceContrib := uint64(contractSats / 2)
-	bobContrib := uint64(contractSats) - aliceContrib
-
 	txHex := game.pendingFundingTx
 	if txHex == "" {
 		scriptHex, err := gameLockingScript(game)
@@ -508,6 +525,9 @@ func deployContract(game *GameState) error {
 		}
 		game.LockingScript = scriptHex
 
+		if game.AliceUTXO == nil || game.BobUTXO == nil {
+			return fmt.Errorf("build funding tx: a wallet has no spendable output")
+		}
 		txHex, err = buildFundingTx(game.Alice, game.Bob, game.AliceUTXO, game.BobUTXO, scriptHex, contractSats)
 		if err != nil {
 			return fmt.Errorf("build funding tx: %w", err)
@@ -528,23 +548,17 @@ func deployContract(game *GameState) error {
 	game.ContractTxid = txid
 	game.ContractVout = 0
 
-	aliceChange := game.AliceUTXO.Satoshis - aliceContrib
-	bobChange := game.BobUTXO.Satoshis - bobContrib
-
-	aliceUTXOs, _ := findAllUTXOs(txid, game.Alice.P2PKH)
-	if len(aliceUTXOs) > 0 {
-		game.AliceUTXO = aliceUTXOs[0]
-		aliceChange = aliceUTXOs[0].Satoshis
+	// F-0282: what each wallet holds now comes from the funding tx this app
+	// built and the node accepted, not from a lookup that can fail or come
+	// back empty while the consumed inputs are still tracked as current.
+	fundingTx, err := transaction.NewTransactionFromHex(txHex)
+	if err != nil {
+		return fmt.Errorf("parse funding tx: %w", err)
 	}
-
-	bobUTXOs, _ := findAllUTXOs(txid, game.Bob.P2PKH)
-	if len(bobUTXOs) > 0 {
-		game.BobUTXO = bobUTXOs[0]
-		bobChange = bobUTXOs[0].Satoshis
-	}
-
-	game.Alice.Balance = int64(aliceChange)
-	game.Bob.Balance = int64(bobChange)
+	game.AliceUTXO = largestPaying(fundingTx, game.Alice.P2PKH)
+	game.BobUTXO = largestPaying(fundingTx, game.Bob.P2PKH)
+	game.Alice.Balance = utxoSats(game.AliceUTXO)
+	game.Bob.Balance = utxoSats(game.BobUTXO)
 	game.AliceBalance = game.Alice.Balance
 	game.BobBalance = game.Bob.Balance
 
@@ -715,15 +729,16 @@ func handleReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	game.pendingSettle = nil
 
-	winnerUTXOs, _ := findAllUTXOs(spendTxid, winnerP2PKH)
+	// F-0282: the payout is read from the settle tx this app built, so a
+	// failed or empty node lookup cannot leave the winner's balance unchanged.
+	var payout uint64
+	if p := largestPaying(settleTx, winnerP2PKH); p != nil {
+		payout = p.Satoshis
+	}
 	if winner == "alice" {
-		if len(winnerUTXOs) > 0 {
-			game.Alice.Balance = int64(game.AliceUTXO.Satoshis + winnerUTXOs[0].Satoshis)
-		}
+		game.Alice.Balance = utxoSats(game.AliceUTXO) + int64(payout)
 	} else {
-		if len(winnerUTXOs) > 0 {
-			game.Bob.Balance = int64(game.BobUTXO.Satoshis + winnerUTXOs[0].Satoshis)
-		}
+		game.Bob.Balance = utxoSats(game.BobUTXO) + int64(payout)
 	}
 	game.AliceBalance = game.Alice.Balance
 	game.BobBalance = game.Bob.Balance
