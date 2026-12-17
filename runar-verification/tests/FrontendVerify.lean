@@ -312,26 +312,35 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                 IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
                 return 0
 
-private def parseCliArgs : List String → Option String × Bool × Bool × Option String
-  | [] => (none, false, false, none)
+private def parseCliArgs : List String → Option String × Bool × Bool × Option String × Option String
+  | [] => (none, false, false, none, none)
   | "--ast-json" :: p :: rest =>
-      let (_, st, fl, hx) := parseCliArgs rest
-      (some p, st, fl, hx)
+      let (_, st, fl, hx, hxf) := parseCliArgs rest
+      (some p, st, fl, hx, hxf)
   | "--stateful" :: rest =>
-      let (p, _, fl, hx) := parseCliArgs rest
-      (p, true, fl, hx)
+      let (p, _, fl, hx, hxf) := parseCliArgs rest
+      (p, true, fl, hx, hxf)
   | "--fold" :: rest =>
-      let (p, st, _, hx) := parseCliArgs rest
-      (p, st, true, hx)
+      let (p, st, _, hx, hxf) := parseCliArgs rest
+      (p, st, true, hx, hxf)
   | "--hex" :: h :: rest =>
-      let (p, st, fl, _) := parseCliArgs rest
-      (p, st, fl, some h)
+      let (p, st, fl, _, hxf) := parseCliArgs rest
+      (p, st, fl, some h, hxf)
+  | "--hex-file" :: hf :: rest =>
+      let (p, st, fl, hx, _) := parseCliArgs rest
+      (p, st, fl, hx, some hf)
   | _ :: rest => parseCliArgs rest
 
 def main (args : List String) : IO UInt32 := do
-  let (astJson?, stateful, fold, hex?) := parseCliArgs args
+  let (astJson?, stateful, fold, hex?, hexFile?) := parseCliArgs args
   match astJson? with
-  | some p => return ← runAstJsonMode p stateful fold hex?
+  | some p =>
+      let resolvedHex? ← match hexFile? with
+        | some hf =>
+            let contents ← IO.FS.readFile hf
+            pure (some contents.trimAscii.toString)
+        | none => pure hex?
+      return ← runAstJsonMode p stateful fold resolvedHex?
   | none => pure ()
 
   IO.println "=== Wave 9 + Wave 14 Frontend AST -> ANF -> [Fold] -> Script Verification Suite ==="

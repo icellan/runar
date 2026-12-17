@@ -794,7 +794,9 @@ function runBridgeCase(
     if (stateful) args.push('--stateful');
     if (fold) args.push('--fold');
     if (checkByteExact) {
-      args.push('--hex', tsRes.scriptHex);
+      const hexPath = path.join(tmpDir, `${name.replace(/[^a-zA-Z0-9_-]/g, '_')}.${mode}.hex`);
+      fs.writeFileSync(hexPath, tsRes.scriptHex);
+      args.push('--hex-file', hexPath);
     }
 
     try {
