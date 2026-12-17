@@ -1065,6 +1065,8 @@ const Parser = struct {
             // N-050: a static method is not a contract method (`@Public static`
             // used to become a spending entry point).
             if (is_static) self.addErrorFmt(lex_diag.STATIC_METHOD_FMT, .{member_name});
+            // F-0358: `constructor` is the AST name of the real constructor.
+            if (std.mem.eql(u8, member_name, "constructor")) self.addErrorFmtAt(name_tok, "{s}", .{lex_diag.JAVA_METHOD_NAMED_CONSTRUCTOR});
             // N-331 refuses an unknown name; D12 FE-F4 keeps the declared type.
             const ret_ti = types.typeNodeToRunarType(type_node);
             const ret_unknown = types.spelledIfUnknown(ret_ti, types.typeNodeName(type_node));

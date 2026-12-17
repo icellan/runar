@@ -145,6 +145,16 @@ final class LexDiag {
      * (it used to become a synthesized constructor parameter or state field).
      * {@code name} is the field name as written in the source.
      */
+    /**
+     * F-0358: an ordinary .runar.java method named {@code constructor}.
+     * {@code constructor} is the AST name of the real constructor, so such a
+     * method was installed as the constructor (Go, Python) or silently
+     * dropped from the method list (TS, Rust, Ruby, Java), while Zig kept it
+     * as a method. The constructor is declared with the class name.
+     */
+    static final String JAVA_METHOD_NAMED_CONSTRUCTOR =
+        "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
+
     static String staticField(String name) {
         return "static fields are not allowed in Rúnar contracts; field '" + name + "' is declared static";
     }

@@ -296,6 +296,12 @@ public final class JavaParser {
                     if (m.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.STATIC)) {
                         throw new ParseException(LexDiag.staticMethod(m.getName().toString()));
                     }
+                    // F-0358: `constructor` is the AST name of the real
+                    // constructor; an ordinary method spelled that way was
+                    // dropped or installed as the constructor downstream.
+                    if (m.getName().contentEquals("constructor")) {
+                        throw new ParseException(LexDiag.JAVA_METHOD_NAMED_CONSTRUCTOR);
+                    }
                     methodTrees.add(m);
                 }
             } else {

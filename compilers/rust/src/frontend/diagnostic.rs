@@ -179,6 +179,14 @@ pub fn static_method_message(name: &str) -> String {
     format!("static methods are not allowed in Rúnar contracts; method '{}' is declared static", name)
 }
 
+/// F-0358: an ordinary .runar.java method named `constructor`. `constructor`
+/// is the AST name of the real constructor, so such a method was installed as
+/// the constructor (Go, Python) or dropped from the method list (TS, Rust,
+/// Ruby, Java) while Zig kept it. The constructor is declared with the class
+/// name.
+pub const JAVA_METHOD_NAMED_CONSTRUCTOR: &str =
+    "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
+
 /// F-0340 / F-0359: a `static` field on .runar.java. A static field lives on
 /// the class, not the instance, so it is not a contract property; it used to
 /// become an ordinary property (a synthesized constructor parameter, or

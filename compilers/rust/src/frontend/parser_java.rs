@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_field_message, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -1010,6 +1010,10 @@ impl<'a> JavaParser<'a> {
             // used to become a spending entry point).
             if is_static {
                 self.errors.push(Diagnostic::error(static_method_message(&member_name), Some(member_loc.clone())));
+            }
+            // F-0358: `constructor` is the AST name of the real constructor.
+            if member_name == "constructor" {
+                self.errors.push(Diagnostic::error(JAVA_METHOD_NAMED_CONSTRUCTOR.to_string(), Some(member_loc.clone())));
             }
             let params = self.parse_param_list();
             while !matches!(self.current().typ, TokenType::LBrace | TokenType::Eof) {

@@ -158,6 +158,13 @@ func StaticMethodMsg(name string) string {
 	return "static methods are not allowed in Rúnar contracts; method '" + name + "' is declared static"
 }
 
+// JavaMethodNamedConstructorMsg is F-0358's refusal of an ordinary
+// .runar.java method named `constructor`. `constructor` is the AST name of the
+// real constructor, so such a method was installed as the constructor (Go,
+// Python) or dropped from the method list (TS, Rust, Ruby, Java) while Zig
+// kept it. The constructor is declared with the class name.
+const JavaMethodNamedConstructorMsg = "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name"
+
 // StaticFieldMsg is F-0340 / F-0359's refusal of a `static` field on
 // .runar.java. A static field lives on the class, not the instance, so it is
 // not a contract property; it used to become an ordinary property (a

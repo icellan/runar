@@ -48,6 +48,7 @@ import {
   declaredReturnType,
   makeDiagnostic,
   staticFieldMessage,
+  JAVA_METHOD_NAMED_CONSTRUCTOR,
   staticMethodMessage,
   UNTERMINATED_STRING_LITERAL,
 } from '../errors.js';
@@ -601,6 +602,10 @@ class JavaParser {
       // spending entry point when annotated @Public).
       if (isStatic) {
         this.errors.push(makeDiagnostic(staticMethodMessage(memberName), 'error', loc));
+      }
+      // F-0358: `constructor` is the AST name of the real constructor.
+      if (memberName === 'constructor') {
+        this.errors.push(makeDiagnostic(JAVA_METHOD_NAMED_CONSTRUCTOR, 'error', loc));
       }
       const method = this.parseMethodBody(memberName, type, publicAnn, loc);
       if (embedAlways) this.errors.push(makeDiagnostic(lostDirectiveMessage('@embedAlways'), 'error', embedAlways));

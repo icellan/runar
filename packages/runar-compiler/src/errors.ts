@@ -156,6 +156,16 @@ export function staticMethodMessage(name: string): string {
  * mutable state when stateful). `name` is the field name as written in the
  * source. (.runar.ts drops a static property instead, F-0176.)
  */
+/**
+ * F-0358: an ordinary .runar.java method named `constructor`. `constructor`
+ * is the AST name of the real constructor, so such a method was installed as
+ * the constructor (Go, Python) or dropped from the method list (TS, Rust,
+ * Ruby, Java) while Zig kept it. The constructor is declared with the class
+ * name.
+ */
+export const JAVA_METHOD_NAMED_CONSTRUCTOR =
+  "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
+
 export function staticFieldMessage(name: string): string {
   return `static fields are not allowed in Rúnar contracts; field '${name}' is declared static`;
 }

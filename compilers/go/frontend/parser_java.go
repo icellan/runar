@@ -673,16 +673,16 @@ func (p *javaParser) parseClass() *ContractNode {
 		switch m := member.(type) {
 		case *PropertyNode:
 			properties = append(properties, *m)
-		case *MethodNode:
-			if m.Name == "constructor" {
-				if constructor != nil {
-					p.addError(fmt.Sprintf("%s has more than one constructor", className))
-				}
-				ctor := *m
-				constructor = &ctor
-			} else {
-				methods = append(methods, *m)
+		case javaConstructorMember:
+			if constructor != nil {
+				p.addError(fmt.Sprintf("%s has more than one constructor", className))
 			}
+			ctor := *m.node
+			constructor = &ctor
+		case *MethodNode:
+			// F-0358: an ordinary method, even one spelled `constructor`
+			// (refused at its declaration), never becomes the constructor.
+			methods = append(methods, *m)
 		}
 	}
 	p.expect(javaTokRBrace)
@@ -929,6 +929,11 @@ func (p *javaParser) javaAnnotationArgs(start, end int) []javaToken {
 
 // parseClassMember returns *PropertyNode or *MethodNode (or nil on an error
 // that was already reported).
+// javaConstructorMember marks the member parsed from the class-name
+// constructor syntax (F-0358): the kind is carried by type, not by the
+// node's Name, so an ordinary method named `constructor` cannot become it.
+type javaConstructorMember struct{ node *MethodNode }
+
 func (p *javaParser) parseClassMember(className string) interface{} {
 	// Collect annotations
 	annotations := map[string]bool{}
@@ -996,6 +1001,9 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 	if p.current().kind == javaTokIdent && p.current().value == className &&
 		p.peekAt(1).kind == javaTokLParen {
 		method := p.parseConstructor(className)
+		if method == nil {
+			return nil
+		}
 		// N-093: the constructor is neither a spending entry point nor a field.
 		if sighashLoc != nil {
 			p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: sighashLoc})
@@ -1003,7 +1011,9 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 		if embedAlwaysLoc != nil {
 			p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@embedAlways"), Severity: SeverityError, Loc: embedAlwaysLoc})
 		}
-		return method
+		// F-0358: the member kind travels with the node; the class loop
+		// must not re-derive it from the name.
+		return javaConstructorMember{method}
 	}
 
 	// Otherwise parse a type, then decide field vs method.
@@ -1030,6 +1040,10 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 		// N-050: a static method is not a contract method.
 		if isStatic {
 			p.errors = append(p.errors, Diagnostic{Message: StaticMethodMsg(name), Severity: SeverityError, Loc: &loc})
+		}
+		// F-0358: `constructor` is the AST name of the real constructor.
+		if name == "constructor" {
+			p.errors = append(p.errors, Diagnostic{Message: JavaMethodNamedConstructorMsg, Severity: SeverityError, Loc: &loc})
 		}
 		method := p.parseMethod(name, typ, annotations, loc)
 		if embedAlwaysLoc != nil {

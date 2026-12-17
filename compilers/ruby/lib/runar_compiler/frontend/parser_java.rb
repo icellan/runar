@@ -864,6 +864,11 @@ module RunarCompiler
             @errors << Diagnostic.new(message: Frontend.static_method_message(name),
                                       severity: Severity::ERROR, loc: member_loc)
           end
+          if name == "constructor"
+            # F-0358: `constructor` is the AST name of the real constructor.
+            @errors << Diagnostic.new(message: Frontend::JAVA_METHOD_NAMED_CONSTRUCTOR,
+                                      severity: Severity::ERROR, loc: member_loc)
+          end
           visibility = is_public_annotated ? "public" : "private"
           method = parse_method_body(
             is_constructor: false,

@@ -48,7 +48,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, static_method_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, static_method_message
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
 
@@ -498,6 +498,16 @@ _COMPOUND_OPS = {
 }
 
 
+class _JavaConstructorMember:
+    """F-0358: marks the member parsed from the class-name constructor
+    syntax, so an ordinary method named ``constructor`` cannot become it."""
+
+    __slots__ = ("node",)
+
+    def __init__(self, node: MethodNode):
+        self.node = node
+
+
 class _JavaParseError(Exception):
     """Raised on unrecoverable parse errors; bubbles up to parse_java."""
 
@@ -627,15 +637,16 @@ class _JavaParser:
                 continue
             if isinstance(member, PropertyNode):
                 properties.append(member)
+            elif isinstance(member, _JavaConstructorMember):
+                if constructor is not None:
+                    raise _JavaParseError(
+                        f"{class_name} has more than one constructor"
+                    )
+                constructor = member.node
             elif isinstance(member, MethodNode):
-                if member.name == "constructor":
-                    if constructor is not None:
-                        raise _JavaParseError(
-                            f"{class_name} has more than one constructor"
-                        )
-                    constructor = member
-                else:
-                    methods.append(member)
+                # F-0358: an ordinary method, even one spelled `constructor`
+                # (refused at its declaration), never becomes the constructor.
+                methods.append(member)
 
         self.expect(TOK_RBRACE, "'}'")
 
@@ -854,7 +865,9 @@ class _JavaParser:
             if embed_loc is not None:
                 self.errors.append(Diagnostic(
                     message=lost_directive_message("@embedAlways"), severity=Severity.ERROR, loc=embed_loc))
-            return ctor
+            # F-0358: the member kind travels with the node; the class loop
+            # must not re-derive it from the name.
+            return _JavaConstructorMember(ctor)
 
         # Otherwise it's a field or method. Both start with a type then a name.
         # If the token after the type+name is `(`, it's a method; else a field.
@@ -884,6 +897,11 @@ class _JavaParser:
                 # static` used to become a spending entry point).
                 self.errors.append(Diagnostic(
                     message=static_method_message(member_name),
+                    severity=Severity.ERROR, loc=loc))
+            if member_name == "constructor":
+                # F-0358: `constructor` is the AST name of the real constructor.
+                self.errors.append(Diagnostic(
+                    message=JAVA_METHOD_NAMED_CONSTRUCTOR,
                     severity=Severity.ERROR, loc=loc))
             method = self._parse_method(
                 member_name, type_node, is_public_ann, loc
