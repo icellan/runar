@@ -1161,6 +1161,32 @@ const JAVA_DAEMON_HARNESS_RE =
   /daemon timeout after|daemon exited unexpectedly|daemon banner timeout|daemon already stopped/i;
 
 /**
+ * Classify a Java daemon failure message. A message matching
+ * `JAVA_DAEMON_HARNESS_RE` is an infrastructure fault: it is recorded as a
+ * harness fault (so the CLI exits `EXIT_HARNESS_FAILURE`, not 1) and the
+ * returned error is tagged `HARNESS:`. Anything else is the Java compiler's
+ * own verdict and is returned untouched. Shared by the compile and
+ * `--parser-only` adapters so the two cannot drift apart again (F-0338).
+ */
+export function classifyJavaDaemonFailure(
+  message: string,
+  sourceFile: string,
+  durationMs: number,
+  op = 'java',
+): { harness: boolean; error: string } {
+  const harness = JAVA_DAEMON_HARNESS_RE.test(message);
+  if (harness) {
+    recordHarnessFault({
+      cmd: 'java-daemon',
+      kind: /timeout/i.test(message) ? 'timeout' : 'signal',
+      detail: `java daemon ${message} (${op} on ${basename(sourceFile)})`,
+      durationMs: Math.round(durationMs),
+    });
+  }
+  return { harness, error: harness ? `HARNESS: ${message}` : message };
+}
+
+/**
  * Assemble a one-shot Java `CompilerOutput` from raw `--emit-ir` and `--hex`
  * process results. NOT on the live path (F-0087): one-shot mode
  * (`RUNAR_JAVA_DAEMON=0`) runs through the shared `runNativeCompiler` driver,
@@ -1232,12 +1258,14 @@ export async function runJavaCompiler(source: string, sourceFile: string): Promi
       const resp = await daemon.compile(tmpFile);
       const durationMs = performance.now() - start;
       if (!resp.ok) {
+        // "daemon already stopped" arrives as an ok:false reply, not a throw.
+        const classified = classifyJavaDaemonFailure(resp.error ?? 'Java daemon error', sourceFile, durationMs);
         return {
           irJson: '',
           scriptHex: '',
           scriptAsm: '',
           success: false,
-          error: resp.error ?? 'Java daemon error',
+          error: classified.error,
           durationMs,
         };
       }
@@ -1268,21 +1296,13 @@ export async function runJavaCompiler(source: string, sourceFile: string): Promi
       // failures need the same classification by hand — otherwise a JVM that
       // died of resource exhaustion is filed as a Java conformance failure
       // and the operator goes looking for a codegen bug that isn't there.
-      const harness = JAVA_DAEMON_HARNESS_RE.test(message);
-      if (harness) {
-        recordHarnessFault({
-          cmd: 'java-daemon',
-          kind: /timeout/i.test(message) ? 'timeout' : 'signal',
-          detail: `java daemon ${message} (java on ${basename(sourceFile)})`,
-          durationMs: Math.round(durationMs),
-        });
-      }
+      const classified = classifyJavaDaemonFailure(message, sourceFile, durationMs);
       return {
         irJson: '',
         scriptHex: '',
         scriptAsm: '',
         success: false,
-        error: harness ? `HARNESS: ${message}` : message,
+        error: classified.error,
         durationMs,
       };
     } finally {
@@ -1545,11 +1565,16 @@ async function runJavaParseOnly({ source, sourceFile }: ParseOnlyDeps): Promise<
       const resp = await daemon.compile(tmpFile, { parseOnly: true });
       const durationMs = performance.now() - start;
       if (!resp.ok) {
-        return { compiler: 'java', success: false, error: resp.error ?? 'Java daemon error', durationMs };
+        // `compile()` reports "daemon already stopped" as an ok:false reply
+        // rather than throwing, so classify the reply text too.
+        const classified = classifyJavaDaemonFailure(resp.error ?? 'Java daemon error', sourceFile, durationMs, 'java --parse-only');
+        return { compiler: 'java', success: false, error: classified.error, durationMs };
       }
       return { compiler: 'java', success: true, durationMs };
     } catch (err) {
-      return { compiler: 'java', success: false, error: err instanceof Error ? err.message : String(err), durationMs: performance.now() - start };
+      const durationMs = performance.now() - start;
+      const classified = classifyJavaDaemonFailure(err instanceof Error ? err.message : String(err), sourceFile, durationMs, 'java --parse-only');
+      return { compiler: 'java', success: false, error: classified.error, durationMs };
     } finally {
       safeRm(tmpFile);
     }
