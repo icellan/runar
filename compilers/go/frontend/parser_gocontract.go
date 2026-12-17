@@ -8,6 +8,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"math"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -353,6 +354,10 @@ func goForeignReceiverMessage(method, receiverType, contract string) string {
 	return fmt.Sprintf("method '%s' has receiver type '%s', not the contract type '%s'; "+
 		"methods on other types are not allowed", method, receiverType, contract)
 }
+
+// F-0277: array types in .runar.go source.
+const goSliceTypeMessage = "slice types are not supported in .runar.go source; use a fixed-length array [N]T"
+const goArrayLengthMessage = "array length must be an integer literal in .runar.go source (a named or computed length is not supported)"
 
 // goForInitMessage — F-0276: emitted by every tier that reads a .runar.go
 // for-loop initializer as a statement and would otherwise drop it.
@@ -780,13 +785,28 @@ func (p *goContractParser) resolveType(expr ast.Expr) TypeNode {
 		}
 		return mapGoType(e.Name)
 	case *ast.ArrayType:
-		if e.Len != nil {
-			if lit, ok := e.Len.(*ast.BasicLit); ok {
-				length, _ := strconv.Atoi(lit.Value)
-				return FixedArrayType{Element: p.resolveType(e.Elt), Length: length}
-			}
+		// F-0277: the length is decoded with Go's integer-literal rules
+		// (`0x3`, `0o3`, `010` octal, `1_0`), the same decoder every tier
+		// uses for expressions. It used to go through decimal strconv.Atoi
+		// with the error discarded: `[010]` became 10 rather than Go's 8 and
+		// `[0x3]` became 0. A slice or a length that is not an integer
+		// literal used to lose the array wrapper and type as the element.
+		loc := p.locAt(p.fset.Position(e.Pos()))
+		if e.Len == nil {
+			p.errors = append(p.errors, MakeDiagnostic(goSliceTypeMessage, SeverityError, &loc))
+			return CustomType{Name: "unknown"}
 		}
-		return p.resolveType(e.Elt)
+		lit, ok := e.Len.(*ast.BasicLit)
+		if !ok || lit.Kind != token.INT {
+			p.errors = append(p.errors, MakeDiagnostic(goArrayLengthMessage, SeverityError, &loc))
+			return CustomType{Name: "unknown"}
+		}
+		v := parseIntLiteralGo(lit.Value)
+		if v == nil || !v.Value.IsInt64() || v.Value.Int64() > math.MaxInt32 {
+			p.errors = append(p.errors, MakeDiagnostic(goArrayLengthMessage, SeverityError, &loc))
+			return CustomType{Name: "unknown"}
+		}
+		return FixedArrayType{Element: p.resolveType(e.Elt), Length: int(v.Value.Int64())}
 	}
 	return CustomType{Name: "unknown"}
 }
