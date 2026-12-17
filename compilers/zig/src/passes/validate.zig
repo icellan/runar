@@ -86,7 +86,7 @@ fn validateWithMode(
     defer warnings.deinit(allocator);
 
     try validateProperties(allocator, contract, &errors, &warnings);
-    try validateConstructor(allocator, contract, mode, &errors);
+    try validateConstructor(allocator, contract, mode, format, &errors);
     try validateMethods(allocator, contract, &errors, &warnings);
     try checkInjectedParamWrites(allocator, contract, &errors);
     try checkLocalWritesInConditionalArms(allocator, contract, &errors);
@@ -880,10 +880,17 @@ fn validateConstructor(
     allocator: Allocator,
     contract: ContractNode,
     mode: ConstructorValidationMode,
+    format: []const u8,
     errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
 ) !void {
     const ctor = contract.constructor;
-    const is_zig_constructor = mode == .zig or isZigConstructor(ctor);
+    // F-0635: when the source format is known, it alone decides Zig
+    // constructor mode. The parameter-annotation guess (`isZigConstructor`)
+    // is kept only for format-less callers (`validate`); applied to a known
+    // non-Zig format it let one untyped parameter (`def __init__(self, a:
+    // Bigint, b):`, Ruby's `def initialize(x)`) switch off the super()
+    // requirement that the six other tiers enforce.
+    const is_zig_constructor = mode == .zig or (format.len == 0 and isZigConstructor(ctor));
 
     if (!is_zig_constructor and ctor.params.len > 0 and ctor.super_args.len == 0) {
         try errors.append(allocator, .{
