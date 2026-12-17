@@ -15,8 +15,7 @@ import (
 // Proves: an index below -1 and an index whose arithmetic would overflow are
 // refused by both entry points, naming codeSeparatorIndex, with no panic.
 // Does not prove: that the byte at an in-range index is OP_CODESEPARATOR
-// (0xab). That check is NOT added here: existing tests pin preimages built at
-// in-range offsets that are not 0xab (TestR178_InRangeCodeSeparatorIndexStillTrims).
+// (0xab). X-0043 added that check; sdk_oppushtx_x0043_test.go proves it.
 func TestF0322_OutOfDomainCodeSeparatorIndexIsRefused(t *testing.T) {
 	for _, idx := range []int{-2, -100, math.MinInt, math.MaxInt, math.MaxInt - 1} {
 		err := f0321NoPanic(t, "sign", func() error {
