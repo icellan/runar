@@ -12,6 +12,12 @@ export const EC_P: bigint =
 export const EC_N: bigint =
   0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
 
-/** secp256k1 generator point (64 bytes: x[32] || y[32], big-endian) */
+/**
+ * secp256k1 generator point (64 bytes: x[32] || y[32], big-endian).
+ *
+ * Lower-case hex, the encoding the runtime EC builtins produce: the native
+ * runtime compares Points as strings, so an upper-case EC_G made
+ * `ecMulGen(1n) === EC_G` false (F-0547).
+ */
 export const EC_G: Point =
-  '79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8' as unknown as Point;
+  '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8' as unknown as Point;
