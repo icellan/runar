@@ -20,7 +20,7 @@ Readonly property (baked into locking script at compile time):
 
 from runar import (
     StatefulSmartContract, Bigint, ByteString, Readonly,
-    public, assert_, len_
+    public, assert_, len_, hash256, cat
 )
 
 
