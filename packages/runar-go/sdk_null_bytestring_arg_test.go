@@ -36,7 +36,7 @@ func makeArtifactWithByteStringParam(byteStringParamName string) *RunarArtifact 
 			},
 		},
 	}
-	return makeArtifact("51", abi, func(a *RunarArtifact) {
+	return makeArtifact("ab51", abi, func(a *RunarArtifact) {
 		a.ContractName = "NullByteStringArgTest"
 		a.StateFields = []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}}
 		csi := 0

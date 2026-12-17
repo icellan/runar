@@ -83,7 +83,8 @@ func TestN155_CodeSeparatorOnLastByteIsRefused(t *testing.T) {
 func TestR178_InRangeCodeSeparatorIndexStillTrims(t *testing.T) {
 	s := r178Scenario(t)
 	txHex := s["unsignedTxHex"].(string)
-	subscript := s["prevScriptHex"].(string)
+	// X-0043: index 0 must be a real OP_CODESEPARATOR, so prefix one (0xab).
+	subscript := "ab" + s["prevScriptHex"].(string)
 	inputIndex := int(s["inputIndex"].(float64))
 	sats := int64(s["prevValueSats"].(float64))
 

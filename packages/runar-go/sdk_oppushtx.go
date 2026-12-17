@@ -118,6 +118,23 @@ func opPushTxPreimageForInput(txHex string, inputIndex int, subscript string, sa
 		if scriptCode == "" {
 			return nil, nil, fmt.Errorf("compute_op_push_tx: refusing to build a preimage for input %d with an empty subscript (scriptCode)", inputIndex)
 		}
+
+		// X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+		// subscript at a place the node never does, so the preimage commits to
+		// a scriptCode the node never computes. The index must be one of the
+		// separators the opcode walk finds (a 0xab inside push data is data).
+		isSeparator := false
+		for _, off := range findCodesepOffsets(subscript) {
+			if off == codeSeparatorIndex {
+				isSeparator = true
+				break
+			}
+		}
+		if !isSeparator {
+			return nil, nil, fmt.Errorf(
+				"compute_op_push_tx: codeSeparatorIndex %d is not an OP_CODESEPARATOR in the subscript",
+				codeSeparatorIndex)
+		}
 	}
 
 	lockScript, err := script.NewFromHex(scriptCode)
