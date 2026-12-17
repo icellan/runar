@@ -430,64 +430,33 @@ await spendTx.broadcast(broadcaster);
 
 ### Call a Stateful Method (State Transition)
 
-Stateful contracts (Counter, FungibleToken) spend the current UTXO and create a new one with updated state. The OP_PUSH_TX pattern ensures the spending transaction contains the correct updated output.
+Stateful contracts (Counter, FungibleToken) spend the current UTXO and create a new one with updated state. The compiler-injected `checkPreimage` (the OP_PUSH_TX pattern) makes the script check that the spending transaction contains the correct updated output.
+
+Let the SDK build the spending transaction, the BIP-143 preimage and the unlocking script:
+
+The `contract` you call must come from `deploy()` / `fromTxId()`. A `RunarContract` you built with `new` and deployed by hand with raw `@bsv/sdk` (as above) does not know its UTXO, and `call()` throws "contract is not deployed". Reconnect it to the UTXO you broadcast:
 
 ```typescript
-import { Hash, TransactionSignature } from '@bsv/sdk';
+import { RunarContract } from 'runar-sdk';
 
-// 1. Build the NEW locking script with updated state
-//    (same contract code, but state suffix changes)
-const newLockingScript = LockingScript.fromHex(
-  contract.getLockingScript() // reflects updated state after call()
-);
-
-// 2. Build transaction: old contract input → new contract output
-const callTx = new Transaction();
-callTx.addInput({
-  sourceTransaction: deployTx,
-  sourceOutputIndex: 0,
-  sequenceNumber: 0xffffffff,
-});
-// Output 0: new contract UTXO with updated state
-callTx.addOutput({ lockingScript: newLockingScript, satoshis: 10_000 });
-// Output 1: change
-callTx.addOutput({
-  lockingScript: new P2PKH().lock(privKey.toAddress()),
-  change: true,
-});
-await callTx.fee();
-
-// 3. Compute BIP-143 sighash preimage for OP_PUSH_TX
-const scope = TransactionSignature.SIGHASH_ALL | TransactionSignature.SIGHASH_FORKID;
-const preimageBytes = TransactionSignature.formatBytes({
-  sourceTXID: deployTx.id('hex'),
-  sourceOutputIndex: 0,
-  sourceSatoshis: 10_000,
-  transactionVersion: callTx.version,
-  otherInputs: [],
-  outputs: callTx.outputs,
-  inputIndex: 0,
-  subscript: oldLockingScript,
-  inputSequence: 0xffffffff,
-  lockTime: callTx.lockTime,
-  scope,
-});
-
-// 4. Sign the preimage (OP_PUSH_TX uses a well-known key)
-const singleHash = Hash.sha256(Array.from(preimageBytes));
-const sig = privKey.sign(singleHash);
-const txSig = new TransactionSignature(sig.r, sig.s, scope);
-const sigDer = txSig.toChecksigFormat();
-
-// 5. Build unlocking script: <sig> <preimage> [method args] [method index]
-const unlockHex = contract.buildUnlockingScript('increment', [
-  bytesToHex(new Uint8Array(sigDer)),
-  bytesToHex(new Uint8Array(preimageBytes)),
-]);
-callTx.inputs[0].unlockingScript = UnlockingScript.fromHex(unlockHex);
-
-await callTx.broadcast(broadcaster);
+// `provider` and `signer` as in the Counter walkthrough above
+const deployTxid = deployTx.id('hex');
+const contract = await RunarContract.fromTxId(artifact, deployTxid, 0, provider);
+const { txid } = await contract.call('increment', [], provider, signer);
 ```
+
+You never sign the preimage. Since BUG-100 the OP_PUSH_TX signature that authenticates `txPreimage` is derived on-chain from the preimage itself, so the spender supplies no `<sig>` for it; an unlocking script that still pushes one has an extra item and fails. The unlocking script of a stateful method is:
+
+```
+[_codePart] <declared parameters> <txPreimage> [method selector]
+```
+
+- `_codePart` is present only when the method's ABI entry has `usesCodePart: true` (it builds a continuation output or reads variable-length state).
+- `<declared parameters>` are the ABI parameters before `txPreimage`, in order: the ones you declared, then `_changePKH` / `_changeAmount` / `_newAmount` where the method has them.
+- `<txPreimage>` is the BIP-143 sighash preimage.
+- The method selector is present only when the contract has more than one public method.
+
+For `Counter.increment` that is `<_codePart> <_newAmount> <txPreimage> <method selector>`. The full rules are in [spec/abi.md](../spec/abi.md) section 7.4. `buildUnlockingScript` assembles only the declared arguments, the optional witness and the selector, which is all a stateless method needs; use `call()` for stateful methods.
 
 ### Multi-Method Dispatch
 
@@ -587,53 +556,26 @@ func main() {
 
 ### Call a Stateful Method
 
+Use the Rúnar Go SDK (`packages/runar-go`) to build the spending transaction, the preimage and the unlocking script. `Call` signs and broadcasts through your `Provider` and `Signer`:
+
+As in the TypeScript section, the contract must come from `Deploy()` / `FromTxId()`: a contract deployed by hand with go-sdk (as above) does not know its UTXO, and `Call` returns an error ("contract is not deployed"). Reconnect it first:
+
 ```go
-// Build the spending transaction
-spendTx := transaction.NewTransaction()
-
-// Input: the contract UTXO
-spendTx.AddInputWithOutput(
-    &transaction.TransactionInput{
-        SourceTXID:       deployTxID,
-        SourceTxOutIndex: 0,
-        SequenceNumber:   0xffffffff,
-    },
-    &transaction.TransactionOutput{
-        Satoshis:      10_000,
-        LockingScript: lockScript, // the current locking script
-    },
-)
-
-// Output 0: new contract UTXO with updated state
-newLockScript, _ := script.NewFromHex(newLockingScriptHex) // updated state
-spendTx.AddOutput(&transaction.TransactionOutput{
-    Satoshis:      10_000,
-    LockingScript: newLockScript,
-})
-
-// Output 1: change
-spendTx.AddOutput(&transaction.TransactionOutput{
-    Satoshis:      changeAmount,
-    LockingScript: changeScript,
-})
-
-// OP_PUSH_TX: compute preimage and sign
-preimage, _ := spendTx.CalcInputPreimage(0, sighash.AllForkID)
-preimageHash := sha256d(preimage) // double SHA-256
-
-sig, _ := privKey.Sign(preimageHash)
-sigBytes := append(sig.Serialize(), byte(sighash.AllForkID))
-
-// Build unlocking script: <sig> <preimage> [method args] [method index]
-unlockScript := &script.Script{}
-_ = unlockScript.AppendPushData(sigBytes)
-_ = unlockScript.AppendPushData(preimage)
-// For method index (if multi-method): unlockScript.AppendPushDataByte(0x00)
-spendTx.Inputs[0].UnlockingScript = unlockScript
-
-rawTx := hex.EncodeToString(spendTx.Bytes())
-log.Printf("Call txid: %s", spendTx.TxID())
+// artifact is the runar.RunarArtifact loaded from the JSON artifact; provider is a
+// runar.Provider (for example runar.NewWhatsOnChainProvider("mainnet")); signer is a
+// runar.Signer (for example runar.NewLocalSigner(privKeyHex)).
+contract, err := runar.FromTxId(&artifact, deployTx.TxID().String(), 0, provider)
+if err != nil {
+    log.Fatalf("reconnect failed: %v", err)
+}
+txid, _, err := contract.Call("increment", []interface{}{}, provider, signer, nil)
+if err != nil {
+    log.Fatalf("call failed: %v", err)
+}
+log.Printf("Call txid: %s", txid)
 ```
+
+Do not sign the preimage yourself. The OP_PUSH_TX signature is derived on-chain from the preimage (BUG-100), so the unlocking script of a stateful method is `[_codePart] <declared parameters> <txPreimage> [method selector]` with no spender-supplied `<sig>` for it. See the TypeScript section above and [spec/abi.md](../spec/abi.md) section 7.4.
 
 ### Script Execution (Local Verification)
 
@@ -645,8 +587,11 @@ import "github.com/bsv-blockchain/go-sdk/script/interpreter"
 eng := interpreter.NewEngine()
 err := eng.Execute(
     interpreter.WithScripts(lockingScript, unlockingScript),
-    interpreter.WithAfterGenesis(),  // enable BSV Genesis opcodes
-    interpreter.WithForkID(),        // enable BIP-143 sighash
+    interpreter.WithAfterGenesis(),   // enable BSV Genesis opcodes
+    interpreter.WithAfterChronicle(), // Chronicle policy: stateful, EC and NIST scripts use OP_2MUL / OP_2DIV
+    interpreter.WithForkID(),         // enable BIP-143 sighash
+    // Scripts that run checkSig or checkPreimage also need
+    // interpreter.WithTx(spendTx, 0, prevOut), as packages/runar-go/script_vm.go does.
 )
 if err != nil {
     log.Fatalf("Script execution failed: %v", err)
