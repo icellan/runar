@@ -819,6 +819,14 @@ pub fn slh_keygen(params: &SlhParams, seed: Option<&[u8]>) -> SlhKeyPair {
             result
         }
     };
+    // F-0324: a short seed used to panic with an unrelated slice-bounds message,
+    // and a long one was silently truncated (two seeds, one key).
+    assert!(
+        s.len() == 3 * n,
+        "slh_keygen: seed must be {} bytes (3n), got {}",
+        3 * n,
+        s.len()
+    );
 
     let sk_seed = &s[..n];
     let sk_prf = &s[n..2 * n];
@@ -845,6 +853,15 @@ pub fn slh_keygen(params: &SlhParams, seed: Option<&[u8]>) -> SlhKeyPair {
 /// Sign a message using SLH-DSA.
 pub fn slh_sign(params: &SlhParams, msg: &[u8], sk: &[u8]) -> Vec<u8> {
     let SlhParams { n, d, hp, k, a, .. } = *params;
+    // F-0324: sk is SK.seed || SK.prf || PK.seed || PK.root. A short one used
+    // to panic with an unrelated slice-bounds message, and a long one signed
+    // with its first 4n bytes.
+    assert!(
+        sk.len() == 4 * n,
+        "slh_sign: sk must be {} bytes (4n), got {}",
+        4 * n,
+        sk.len()
+    );
     let sk_seed = &sk[..n];
     let sk_prf = &sk[n..2 * n];
     let pk_seed = &sk[2 * n..3 * n];
@@ -1187,6 +1204,42 @@ mod tests {
     /// Does not prove: anything about the other parameter sets, or about the
     /// release-mode codegen specifically (cargo test runs a debug build; the fix
     /// removes the over-wide shift, so both profiles take the same path).
+    /// F-0324 (CL-BUG-242, AG-BUG-083): slh_keygen and slh_sign sliced the
+    /// seed / sk without checking their lengths. Too short panicked with an
+    /// unrelated slice-bounds message; too long was silently truncated (two
+    /// seeds, one key; a 65-byte sk signed with its first 64 bytes).
+    /// Proves: a seed that is not 3n bytes and an sk that is not 4n bytes are
+    /// refused with a panic naming the required length (the functions return no
+    /// Result; their signatures are kept); exact lengths still sign and verify.
+    #[test]
+    fn f0324_keygen_and_sign_refuse_wrong_lengths() {
+        fn panic_msg<F: FnOnce() -> R + std::panic::UnwindSafe, R>(f: F) -> String {
+            match std::panic::catch_unwind(f) {
+                Ok(_) => String::new(),
+                Err(e) => e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default(),
+            }
+        }
+        let p = SLH_SHA2_128F; // n = 16: seed 48, sk 64
+        for l in [47usize, 49, 0] {
+            let seed = vec![0u8; l];
+            let m = panic_msg(move || slh_keygen(&p, Some(&seed)));
+            assert!(m.contains("seed must be 48 bytes"), "seed of {} bytes: got {:?}", l, m);
+        }
+        let kp = slh_keygen(&p, Some(&[0u8; 48]));
+        let mut long = kp.sk.clone();
+        long.push(0);
+        for sk in [kp.sk[..63].to_vec(), long, vec![]] {
+            let len = sk.len();
+            let m = panic_msg(move || slh_sign(&p, b"m", &sk));
+            assert!(m.contains("sk must be 64 bytes"), "sk of {} bytes: got {:?}", len, m);
+        }
+        assert!(slh_verify(&p, b"m", &slh_sign(&p, b"m", &kp.sk), &kp.pk));
+    }
+
     #[test]
     fn test_sha2_256f_onchain_witness_high_tree_index() {
         use crate::analyzer::script_parser::decode_hex;

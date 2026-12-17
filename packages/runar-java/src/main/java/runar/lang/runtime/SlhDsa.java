@@ -577,6 +577,14 @@ public final class SlhDsa {
         int k = params.k;
         int a = params.a;
 
+        // F-0324: sk is SK.seed || SK.prf || PK.seed || PK.root. copyOfRange
+        // zero-pads past the end, so a short sk used to sign with zeros in place
+        // of the missing key material, and a long one with its first 4n bytes.
+        if (sk == null || sk.length != 4 * n) {
+            throw new IllegalArgumentException("sk must be " + (4 * n) + " bytes (4n), got "
+                + (sk == null ? "null" : String.valueOf(sk.length)));
+        }
+
         byte[] skSeed = Arrays.copyOfRange(sk, 0, n);
         byte[] skPrf  = Arrays.copyOfRange(sk, n, 2 * n);
         byte[] pkSeed = Arrays.copyOfRange(sk, 2 * n, 3 * n);

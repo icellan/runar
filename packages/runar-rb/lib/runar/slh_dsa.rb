@@ -582,6 +582,10 @@ module Runar
       n = params[:n]
 
       s = if seed_hex
+            # F-0324: pack('H*') maps any character to a nibble, so non-hex
+            # seed text used to be accepted.
+            raise ArgumentError, 'seed must be even-length hex' unless seed_hex.match?(/\A(?:\h\h)*\z/)
+
             decoded = [seed_hex].pack('H*')
             raise ArgumentError, "seed must be #{3 * n} bytes" if decoded.bytesize != 3 * n
 
@@ -616,7 +620,15 @@ module Runar
       a  = params[:a]
       h  = params[:h]
 
+      # F-0324: sk is SK.seed || SK.prf || PK.seed || PK.root. Any length used
+      # to be accepted: byteslice past the end returns a short string, so a
+      # 3n-byte key signed with no PK.root (a signature that never verifies),
+      # and an over-long key signed with its first 4n bytes.
+      raise ArgumentError, 'sk must be even-length hex' unless sk_hex.match?(/\A(?:\h\h)*\z/)
+
       sk_bytes = [sk_hex].pack('H*')
+      raise ArgumentError, "sk must be #{4 * n} bytes (4n), got #{sk_bytes.bytesize}" if sk_bytes.bytesize != 4 * n
+
       msg      = [msg_hex].pack('H*')
 
       sk_seed = sk_bytes.byteslice(0, n)
