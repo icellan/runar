@@ -41,7 +41,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, missing_initializer_message, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
+    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
     unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -2829,11 +2829,18 @@ impl<'a> PyParser<'a> {
                             self.advance(); // 'fromhex'
                             self.expect(&Token::LParen);
                             let str_loc = self.loc();
-                            let val = match self.advance() {
-                                Token::StringLit(s) => s,
-                                _ => {
+                            // F-0432: only a str literal, located at the argument.
+                            let val = match self.peek().clone() {
+                                Token::StringLit(s) => {
+                                    self.advance();
+                                    s
+                                }
+                                other => {
                                     self.errors
-                                        .push(Diagnostic::error("Expected string in bytes.fromhex()", None));
+                                        .push(Diagnostic::error(PY_FROMHEX_STRING_LITERAL, Some(str_loc.clone())));
+                                    if other != Token::RParen {
+                                        self.advance();
+                                    }
                                     String::new()
                                 }
                             };

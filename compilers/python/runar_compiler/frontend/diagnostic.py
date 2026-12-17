@@ -207,6 +207,12 @@ def parameter_rebind_in_block_message(name: str) -> str:
     )
 
 
+# F-0432's refusal (the TS reference's PY_FROMHEX_STRING_LITERAL):
+# ``.runar.py`` ``bytes.fromhex(...)`` takes exactly one str literal; a bytes
+# literal (CPython raises TypeError) or any other argument is refused.
+PY_FROMHEX_STRING_LITERAL = "expected a string literal in bytes.fromhex()"
+
+
 def dangling_ruby_method_directive_message(directive: str) -> str:
     """F-0429's refusal (the TS reference's danglingRubyMethodDirectiveMessage).
     A ``.runar.rb`` ``runar_public`` or ``params`` line that is not followed by

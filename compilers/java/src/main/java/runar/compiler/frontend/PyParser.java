@@ -2007,9 +2007,20 @@ public final class PyParser {
             Token methodTok = expect(TokKind.IDENT);
             if (methodTok.value.equals("fromhex")) {
                 expect(TokKind.LPAREN);
-                Token strTok = expect(TokKind.STRING);
+                Token strTok = peek();
+                SourceLocation strLoc = new SourceLocation(fileName, strTok.line, strTok.col);
+                // F-0432: only a str literal. A bytes literal used to be taken
+                // as hex text (CPython raises TypeError); anything else is
+                // refused too.
+                if (strTok.kind != TokKind.STRING || strTok.isBytes) {
+                    errors.add(LexDiag.at(fileName, strTok.line, strTok.col, LexDiag.PY_FROMHEX_STRING_LITERAL));
+                    if (strTok.kind != TokKind.RPAREN) advance();
+                    expect(TokKind.RPAREN);
+                    return new ByteStringLiteral("", strLoc);
+                }
+                advance();
                 expect(TokKind.RPAREN);
-                return new ByteStringLiteral(strTok.value, new SourceLocation(fileName, strTok.line, strTok.col));
+                return new ByteStringLiteral(strTok.value, strLoc);
             }
             if (check(TokKind.LPAREN)) {
                 List<Expression> args = parseCallArgs();

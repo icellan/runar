@@ -267,6 +267,15 @@ export function danglingRubyMethodDirectiveMessage(directive: string): string {
     + 'Move it to the line above the method it describes.';
 }
 
+/**
+ * F-0432: `.runar.py` `bytes.fromhex(...)` takes exactly one str literal. Any
+ * other argument used to be read as text: an identifier's NAME became the hex
+ * (`bytes.fromhex(ab)` pushed 0xab and ignored the parameter `ab`), a bytes
+ * literal's bytes became the hex (CPython raises TypeError), and an empty call
+ * became an empty ByteString.
+ */
+export const PY_FROMHEX_STRING_LITERAL = 'expected a string literal in bytes.fromhex()';
+
 export function parameterRebindInBlockMessage(name: string): string {
   return `'${name}' is a method parameter, and this format has no declaration keyword: `
     + 'assigning to it inside an if branch or loop body would declare a new block-local variable '

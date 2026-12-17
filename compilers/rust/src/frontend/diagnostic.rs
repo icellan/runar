@@ -185,6 +185,10 @@ pub fn dangling_ruby_method_directive_message(directive: &str) -> String {
     )
 }
 
+/// F-0432's refusal (the TS reference's `PY_FROMHEX_STRING_LITERAL`):
+/// `.runar.py` `bytes.fromhex(...)` takes exactly one str literal.
+pub const PY_FROMHEX_STRING_LITERAL: &str = "expected a string literal in bytes.fromhex()";
+
 /// F-0428's refusal (the TS reference's `loopVariableRebindMessage`). A
 /// `.runar.py` / `.runar.rb` `for` loop whose variable already names a
 /// parameter or a local of the method: Python and Ruby keep the last iterated

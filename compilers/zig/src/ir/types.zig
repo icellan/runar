@@ -431,6 +431,10 @@ pub const DANGLING_RUBY_METHOD_DIRECTIVE_FMT = "'{s}' must be followed directly 
     "a 'prop', a 'private' or 'public' marker, or the end of the class in between leaves it attached to no method. " ++
     "Move it to the line above the method it describes.";
 
+/// F-0432 (the TS reference's `PY_FROMHEX_STRING_LITERAL`): `.runar.py`
+/// `bytes.fromhex(...)` takes exactly one str literal.
+pub const PY_FROMHEX_STRING_LITERAL = "expected a string literal in bytes.fromhex()";
+
 /// F-0428 (the TS reference's `loopVariableRebindMessage`). A `.runar.py` /
 /// `.runar.rb` `for` loop whose variable already names a parameter or a local
 /// of the method: Python and Ruby keep the last iterated value bound after the

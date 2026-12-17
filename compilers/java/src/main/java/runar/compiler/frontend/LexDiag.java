@@ -128,6 +128,14 @@ final class LexDiag {
     }
 
     /**
+     * F-0432 (the TS reference's PY_FROMHEX_STRING_LITERAL):
+     * {@code .runar.py} {@code bytes.fromhex(...)} takes exactly one str
+     * literal; a bytes literal (CPython raises TypeError) or any other
+     * argument is refused.
+     */
+    static final String PY_FROMHEX_STRING_LITERAL = "expected a string literal in bytes.fromhex()";
+
+    /**
      * F-0429 (the TS reference's danglingRubyMethodDirectiveMessage). A
      * {@code .runar.rb} {@code runar_public} or {@code params} line that is
      * not followed by the {@code def} it describes: kept pending across a

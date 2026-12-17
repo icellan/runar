@@ -1986,9 +1986,20 @@ module RunarCompiler
             if check_ident("fromhex")
               advance # 'fromhex'
               expect(TOK_LPAREN)
-              str_tok = advance
+              str_tok = peek
+              str_loc = SourceLocation.new(file: @file_name, line: str_tok.line, column: str_tok.col)
+              # F-0432: only a str literal. An identifier's name, a number or
+              # a bytes literal used to be taken as hex text.
+              if str_tok.kind != TOK_STRING
+                @errors << Diagnostic.new(message: Frontend::PY_FROMHEX_STRING_LITERAL,
+                                          severity: Severity::ERROR, loc: str_loc)
+                advance unless str_tok.kind == TOK_RPAREN
+                expect(TOK_RPAREN)
+                return ByteStringLiteral.new(value: "", source_location: str_loc)
+              end
+              advance
               expect(TOK_RPAREN)
-              return ByteStringLiteral.new(value: str_tok.value, source_location: SourceLocation.new(file: @file_name, line: str_tok.line, column: str_tok.col))
+              return ByteStringLiteral.new(value: str_tok.value, source_location: str_loc)
             else
               @pos = saved_pos
             end

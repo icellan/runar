@@ -2259,9 +2259,21 @@ func (p *pyParser) parsePyBytesMethod() Expression {
 	methodTok := p.expect(pyTokIdent)
 	if methodTok.value == "fromhex" {
 		p.expect(pyTokLParen)
-		strTok := p.expect(pyTokString)
+		strTok := p.peek()
+		strLoc := SourceLocation{File: p.fileName, Line: strTok.line, Column: strTok.col}
+		// F-0432: only a str literal. A bytes literal used to be taken as
+		// hex text (CPython raises TypeError); anything else is refused too.
+		if strTok.kind != pyTokString || strTok.isBytes {
+			p.errors = append(p.errors, lexDiag(PyFromhexStringLiteralMsg, p.fileName, strTok.line, strTok.col))
+			if strTok.kind != pyTokRParen {
+				p.advance()
+			}
+			p.expect(pyTokRParen)
+			return ByteStringLiteral{Value: "", SourceLocation: strLoc}
+		}
+		p.advance()
 		p.expect(pyTokRParen)
-		return ByteStringLiteral{Value: strTok.value, SourceLocation: SourceLocation{File: p.fileName, Line: strTok.line, Column: strTok.col}}
+		return ByteStringLiteral{Value: strTok.value, SourceLocation: strLoc}
 	}
 	// Unknown bytes method — return as a member call
 	if p.check(pyTokLParen) {

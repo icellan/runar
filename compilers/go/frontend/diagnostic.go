@@ -157,6 +157,12 @@ func DanglingRubyMethodDirectiveMsg(directive string) string {
 		"Move it to the line above the method it describes."
 }
 
+// PyFromhexStringLiteralMsg is F-0432's refusal (the TS reference's
+// PY_FROMHEX_STRING_LITERAL): `.runar.py` `bytes.fromhex(...)` takes exactly
+// one str literal; a bytes literal (CPython raises TypeError) or any other
+// argument is refused.
+const PyFromhexStringLiteralMsg = "expected a string literal in bytes.fromhex()"
+
 // LoopVariableRebindMsg is F-0428's refusal (the TS reference's
 // loopVariableRebindMessage). A `.runar.py` / `.runar.rb` `for` loop whose
 // variable already names a parameter or a local of the method: Python and

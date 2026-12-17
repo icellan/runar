@@ -166,6 +166,8 @@ const Token = struct {
     raw: []const u8 = "",
     /// F-026: valid only as the operand of a unary minus.
     neg_only: bool = false,
+    /// F-0432: a `.string_literal` that came from a `b'..'` literal.
+    is_bytes: bool = false,
 };
 
 // ============================================================================
@@ -281,7 +283,7 @@ fn tokenizeRawLex(allocator: Allocator, source: []const u8, unterminated: *?lex_
             if (dec.err) |m| {
                 if (escape.* == null) escape.* = .{ .pos = .{ .line = line, .col = start_col + 1 }, .msg = m };
             }
-            tokens.append(allocator, .{ .kind = .string_literal, .text = dec.text, .line = line, .col = start_col }) catch {};
+            tokens.append(allocator, .{ .kind = .string_literal, .text = dec.text, .line = line, .col = start_col, .is_bytes = true }) catch {};
             continue;
         }
 
@@ -2505,13 +2507,18 @@ const Parser = struct {
         const method_name = self.bump().text;
         if (std.mem.eql(u8, method_name, "fromhex")) {
             _ = self.expect(.lparen);
-            if (self.current.kind == .string_literal) {
+            if (self.current.kind == .string_literal and !self.current.is_bytes) {
                 const str_tok = self.bump();
                 _ = self.expect(.rparen);
                 return Expression{ .literal_bytes = .{ .value = str_tok.text, .location = self.tokenSourceLoc(str_tok) } };
             }
+            // F-0432: only a str literal. An empty call used to compile to an
+            // empty ByteString, and a bytes literal's bytes were taken as hex
+            // text (CPython raises TypeError for both).
+            self.addError(types.PY_FROMHEX_STRING_LITERAL);
+            if (self.current.kind != .rparen) _ = self.bump();
             _ = self.expect(.rparen);
-            return Expression{ .literal_bytes = .{ .value = "" } };
+            return null;
         }
         // Unknown bytes method
         if (self.current.kind == .lparen) {

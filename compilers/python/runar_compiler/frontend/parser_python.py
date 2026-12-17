@@ -32,7 +32,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, loop_variable_rebind_message, parameter_rebind_in_block_message, reject_unknown_return_type, static_method_message, unexpected_class_body_token_message, unexpected_token_after_class_message, unsupported_statement_message
+from runar_compiler.frontend.diagnostic import Diagnostic, PY_FROMHEX_STRING_LITERAL, Severity, loop_variable_rebind_message, parameter_rebind_in_block_message, reject_unknown_return_type, static_method_message, unexpected_class_body_token_message, unexpected_token_after_class_message, unsupported_statement_message
 from runar_compiler.frontend.identifier_collision import collision_diagnostics
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
@@ -1780,9 +1780,19 @@ class _PyParser:
         method_tok = self.expect(TOK_IDENT)
         if method_tok.value == "fromhex":
             self.expect(TOK_LPAREN)
-            str_tok = self.expect(TOK_STRING)
+            str_tok = self.peek()
+            str_loc = SourceLocation(file=self.file_name, line=str_tok.line, column=str_tok.col)
+            # F-0432: only a str literal. A bytes literal used to be taken as
+            # hex text (CPython raises TypeError); anything else is refused too.
+            if str_tok.kind != TOK_STRING or str_tok.is_bytes:
+                self.errors.append(Diagnostic(message=PY_FROMHEX_STRING_LITERAL, severity=Severity.ERROR, loc=str_loc))
+                if str_tok.kind != TOK_RPAREN:
+                    self.advance()
+                self.expect(TOK_RPAREN)
+                return ByteStringLiteral(value="", source_location=str_loc)
+            self.advance()
             self.expect(TOK_RPAREN)
-            return ByteStringLiteral(value=str_tok.value, source_location=SourceLocation(file=self.file_name, line=str_tok.line, column=str_tok.col))
+            return ByteStringLiteral(value=str_tok.value, source_location=str_loc)
         if self.check(TOK_LPAREN):
             args = self._parse_call_args()
             return CallExpr(

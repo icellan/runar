@@ -31,7 +31,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, loopVariableRebindMessage, makeDiagnostic, missingInitializerMessage, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, loopVariableRebindMessage, makeDiagnostic, missingInitializerMessage, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_FROMHEX_STRING_LITERAL, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
@@ -2020,9 +2020,19 @@ class PyParser {
         this.advance(); // '.'
         this.advance(); // 'fromhex'
         this.expect('(');
-        const strTok = this.advance(); // string literal
+        const strTok = this.current();
+        const strLoc = { file: this.file, line: strTok.line, column: strTok.column };
+        // F-0432: only a str literal. An identifier, a number, a bytes
+        // literal or an empty call used to be taken as hex text.
+        if (strTok.type !== 'string') {
+          this.errors.push(makeDiagnostic(PY_FROMHEX_STRING_LITERAL, 'error', strLoc));
+          if (strTok.type !== ')') this.advance();
+          this.expect(')');
+          return { kind: 'bytestring_literal', value: '', sourceLocation: strLoc };
+        }
+        this.advance(); // string literal
         this.expect(')');
-        return { kind: 'bytestring_literal', value: strTok.value, sourceLocation: { file: this.file, line: strTok.line, column: strTok.column } };
+        return { kind: 'bytestring_literal', value: strTok.value, sourceLocation: strLoc };
       }
     }
 
