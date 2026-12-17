@@ -1,6 +1,7 @@
 package runar
 
 import (
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -17,9 +18,10 @@ import (
 // What this proves: the errors above are returned from GetUtxos; well-formed
 // outpoints still parse. What it does not prove / does not change: the address
 // argument is still ignored (the TypeScript reference ignores it too, so
-// filtering by it would diverge across SDKs), and a provider built WITHOUT a
-// signer still returns every spendable output (pinned by
-// TestWalletProvider_GetUtxos_NoSigner).
+// filtering by it would diverge across SDKs). A provider with no signer is an
+// error (part 2 of F-0582; TestWalletProvider_GetUtxos_NoSigner). The output
+// below carries the signer's own P2PKH script, so the ownership filter keeps it
+// and the outpoint is actually parsed.
 
 type f0582FailingSigner struct {
 	Signer
@@ -32,9 +34,13 @@ func (s f0582FailingSigner) GetPublicKey() (string, error) { return s.pubKey, s.
 func f0582Provider(t *testing.T, signer Signer, outpoint string) *WalletProvider {
 	t.Helper()
 	w := newMockWalletClient("")
+	if signer == nil {
+		signer = NewMockSigner(w.pubKey, "")
+	}
+	pubKeyBytes, _ := hex.DecodeString(w.pubKey)
 	w.listedOutputs = []WalletOutput{{
 		Satoshis:      10000,
-		LockingScript: "76a914" + strings.Repeat("ab", 20) + "88ac",
+		LockingScript: "76a914" + walletHash160Hex(pubKeyBytes) + "88ac",
 		Spendable:     true,
 		Outpoint:      outpoint,
 	}}

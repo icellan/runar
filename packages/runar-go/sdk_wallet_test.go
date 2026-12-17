@@ -247,23 +247,25 @@ func TestWalletProvider_GetUtxos_NoSigner(t *testing.T) {
 		},
 	}
 
-	// No signer — all spendable outputs should be returned.
+	// F-0582: no signer means no P2PKH ownership filter, and the TypeScript
+	// reference has no unfiltered mode (it always derives the expected script
+	// from the signer). GetUtxos refuses instead of returning every output.
 	wp := NewWalletProvider(WalletProviderOptions{
 		Wallet: mockWallet,
 	})
 
 	utxos, err := wp.GetUtxos("")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatalf("expected an error without a signer, got %d UTXOs", len(utxos))
 	}
-	if len(utxos) != 2 {
-		t.Fatalf("expected 2 UTXOs, got %d", len(utxos))
+	if !strings.Contains(err.Error(), "signer") {
+		t.Fatalf("the error should name the missing signer, got: %v", err)
 	}
 }
 
 // N-043: an output the wallet reports without a usable (empty) locking script
-// is dropped, matching the TypeScript reference (fail-closed), with or without
-// a signer to filter on.
+// is dropped, matching the TypeScript reference (fail-closed). The signer-less
+// leg now only checks the F-0582 refusal.
 // PROVES: GetUtxos returns only the output carrying a script.
 // DOES NOT PROVE: behaviour against a real BRC-100 wallet.
 func TestWalletProvider_GetUtxos_DropsEmptyLockingScript(t *testing.T) {
@@ -280,6 +282,13 @@ func TestWalletProvider_GetUtxos_DropsEmptyLockingScript(t *testing.T) {
 			opts.Signer = NewMockSigner(mockWallet.pubKey, "")
 		}
 		utxos, err := NewWalletProvider(opts).GetUtxos("")
+		if !withSigner {
+			// F-0582: a provider without a signer refuses (see _NoSigner).
+			if err == nil {
+				t.Fatalf("withSigner=false: expected the no-signer refusal, got %+v", utxos)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("withSigner=%v: unexpected error: %v", withSigner, err)
 		}
@@ -653,30 +662,6 @@ func TestDeployWithWallet_CachesRawTx(t *testing.T) {
 	}
 	if cached != result.RawTx {
 		t.Error("cached raw tx does not match result")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// parseOutpoint tests
-// ---------------------------------------------------------------------------
-
-func TestParseOutpoint(t *testing.T) {
-	txid, vout := parseOutpoint(strings.Repeat("ab", 32) + ".3")
-	if txid != strings.Repeat("ab", 32) {
-		t.Errorf("expected txid %s, got %s", strings.Repeat("ab", 32), txid)
-	}
-	if vout != 3 {
-		t.Errorf("expected vout 3, got %d", vout)
-	}
-}
-
-func TestParseOutpoint_NoDot(t *testing.T) {
-	txid, vout := parseOutpoint("nodothere")
-	if txid != "nodothere" {
-		t.Errorf("expected 'nodothere', got %s", txid)
-	}
-	if vout != 0 {
-		t.Errorf("expected vout 0, got %d", vout)
 	}
 }
 

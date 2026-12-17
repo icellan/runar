@@ -171,12 +171,15 @@ func (p *WalletProvider) GetFeeRate() (int64, error) {
 
 // GetUtxos returns spendable P2PKH UTXOs from the wallet that match the
 // signer's public key. The address parameter is ignored (as in the TypeScript
-// reference): outputs are filtered by the signer's own pubkey hash. A signer
-// that cannot produce its public key, and an outpoint the wallet reports in a
-// malformed form, are errors rather than a silent loss of the filter or a
-// funding input at vout 0 (F-0582). A provider built without a signer returns
-// every spendable output.
+// reference): outputs are filtered by the signer's own pubkey hash. A missing
+// signer, a signer that cannot produce its public key, and an outpoint the
+// wallet reports in a malformed form are all errors, rather than a silently
+// disabled filter or a funding input at vout 0 (F-0582). There is no
+// unfiltered mode.
 func (p *WalletProvider) GetUtxos(address string) ([]UTXO, error) {
+	if p.signer == nil {
+		return nil, fmt.Errorf("WalletProvider.GetUtxos: no signer configured (the ownership filter needs the signer's public key)")
+	}
 	tags := []string{p.fundingTag}
 	outputs, err := p.wallet.ListOutputs(p.basket, tags, 100)
 	if err != nil {
@@ -184,18 +187,15 @@ func (p *WalletProvider) GetUtxos(address string) ([]UTXO, error) {
 	}
 
 	// Derive the expected P2PKH script for the signer's public key.
-	var expectedScript string
-	if p.signer != nil {
-		pubKeyHex, err := p.signer.GetPublicKey()
-		if err != nil {
-			return nil, fmt.Errorf("WalletProvider.GetUtxos: signer public key: %w", err)
-		}
-		pubKeyBytes, err := hex.DecodeString(pubKeyHex)
-		if err != nil {
-			return nil, fmt.Errorf("WalletProvider.GetUtxos: signer public key is not hex: %w", err)
-		}
-		expectedScript = "76a914" + walletHash160Hex(pubKeyBytes) + "88ac"
+	pubKeyHex, err := p.signer.GetPublicKey()
+	if err != nil {
+		return nil, fmt.Errorf("WalletProvider.GetUtxos: signer public key: %w", err)
 	}
+	pubKeyBytes, err := hex.DecodeString(pubKeyHex)
+	if err != nil {
+		return nil, fmt.Errorf("WalletProvider.GetUtxos: signer public key is not hex: %w", err)
+	}
+	expectedScript := "76a914" + walletHash160Hex(pubKeyBytes) + "88ac"
 
 	var utxos []UTXO
 	for _, out := range outputs {
@@ -207,8 +207,8 @@ func (p *WalletProvider) GetUtxos(address string) ([]UTXO, error) {
 		if out.LockingScript == "" {
 			continue
 		}
-		// Filter by P2PKH match if we have a signer pubkey.
-		if expectedScript != "" && out.LockingScript != expectedScript {
+		// Filter by the signer's P2PKH script.
+		if out.LockingScript != expectedScript {
 			continue
 		}
 		txid, vout, err := parseOutpointStrict(out.Outpoint)
@@ -699,22 +699,10 @@ func walletHash160Hex(data []byte) string {
 	return hex.EncodeToString(walletHash160(data))
 }
 
-// parseOutpoint parses an outpoint string "txid.voutIndex" into its parts.
-func parseOutpoint(outpoint string) (txid string, vout int) {
-	parts := strings.SplitN(outpoint, ".", 2)
-	if len(parts) != 2 {
-		return outpoint, 0
-	}
-	var idx int
-	fmt.Sscanf(parts[1], "%d", &idx)
-	return parts[0], idx
-}
-
 // parseOutpointStrict parses "txid.vout" and refuses anything else: the txid
 // must be 64 hex characters and the vout a plain decimal that fits in 32 bits.
-// parseOutpoint (above) keeps its lenient historical behaviour for its
-// existing tests; GetUtxos uses this one so a malformed wallet listing is an
-// error instead of a funding input at vout 0 (F-0582).
+// A malformed wallet listing is an error instead of a funding input at
+// vout 0 (F-0582).
 func parseOutpointStrict(outpoint string) (string, int, error) {
 	parts := strings.Split(outpoint, ".")
 	if len(parts) != 2 {
