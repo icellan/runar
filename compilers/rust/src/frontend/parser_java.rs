@@ -710,7 +710,12 @@ impl<'a> JavaParser<'a> {
             self.advance();
             self.advance();
         }
-        if generics && matches!(self.current().typ, TokenType::Lt) && !self.skip_type_args() {
+        // F-213: one counted nesting level per type-argument list (security
+        // review: `implements A<A<A<...` used to recurse unbounded).
+        if generics
+            && matches!(self.current().typ, TokenType::Lt)
+            && !self.nested(false, |p| p.skip_type_args())
+        {
             return false;
         }
         while in_args

@@ -121,3 +121,26 @@ func TestF0360_JavaImplementsTypeArgumentsParsed(t *testing.T) {
 		}
 	}
 }
+
+// F-0360 round 2 (security review): the type-argument parser recurses once
+// per nested list; a deep `implements A<A<A<...` must hit the F-213
+// parse-nesting cap and be refused, not accepted or overflow.
+func TestF0360_DeepImplementsTypeArgumentsHitNestingCap(t *testing.T) {
+	const deep = 100000
+	impl := "implements " + strings.Repeat("A<", deep) + "A" + strings.Repeat(">", deep) + " "
+	res := ParseSource([]byte(f0360(impl, "", "")), "Probe.runar.java")
+	found := false
+	for _, e := range res.Errors {
+		if strings.Contains(e.Message, "source nesting depth exceeds MAX_SOURCE_NESTING") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want the nesting refusal, got %d errors (first: %v)", len(res.Errors), func() any {
+			if len(res.Errors) > 0 {
+				return res.Errors[0]
+			}
+			return nil
+		}())
+	}
+}

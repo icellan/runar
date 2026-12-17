@@ -991,7 +991,10 @@ class _JavaParser:
             self.advance()
             self.advance()
         if generics and self.check(TOK_LT):
-            self._skip_type_args()
+            # F-213: one counted nesting level per type-argument list
+            # (security review: `implements A<A<A<...` recursed unbounded).
+            with self._nest.nested(self.loc):
+                self._skip_type_args()
         while (in_args and self._pending_type_arg_closers == 0
                and self.check(TOK_LBRACKET) and self.peek(1).kind == TOK_RBRACKET):
             self.advance()

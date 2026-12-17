@@ -42,6 +42,8 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // `implements`, now accepts a well-formed one, so the generic controls below
 // compile in all seven tiers.
 //
+// Round 2 also adds a deep-nesting row (security review): see below.
+//
 // What it does NOT prove: `implements Foo<Bar>.Inner` and `throws @A Foo`
 // (valid Java, refused by the hand-written tiers, accepted by the Java tier);
 // keywords used as type names (`throws throws`); anything on chain.
@@ -121,7 +123,40 @@ const BAD: { name: string; text: string }[] = [
   { name: 'implements Foo<Bar {', text: java('implements Foo<Bar ', '', '') },
 ];
 
+/** Round 2 (security review): 100000 nested type-argument lists. */
+const DEEP = 100_000;
+const DEEP_IMPL = `implements ${'A<'.repeat(DEEP)}A${'>'.repeat(DEEP)} `;
+const NESTING_MSG = 'source nesting depth exceeds MAX_SOURCE_NESTING';
+
 describe('F-0360: malformed .runar.java declaration headers are refused by every tier', () => {
+  // Round 2 (security review): the round-2 type-argument parser recurses once
+  // per nested `<`; without the F-213 nesting cap a deep `implements A<A<...`
+  // overflowed the stack (a crash, not a diagnostic). Every hand-written tier
+  // now counts that recursion with its parse-nesting counter and refuses with
+  // its standard nesting sentence; the Java tier (javac) refuses on its own.
+  it(`refused cleanly (no crash): implements with ${DEEP} nested type-argument lists`, () => {
+    const path = write(java(DEEP_IMPL, '', ''));
+    const got: Record<string, string> = {};
+    const expected: Record<string, string> = {};
+    for (const tier of TIERS) {
+      const key = tier.id;
+      expected[key] = 'rejected';
+      let v: string;
+      try {
+        const r = judge(tier, path);
+        v = r.verdict === 'rejected'
+          ? tier.id === 'java' || r.diag.includes(NESTING_MSG)
+            ? 'rejected'
+            : `rejected with wrong diagnostic: ${r.diag.slice(-240)}`
+          : 'ACCEPTED';
+      } catch (e) {
+        v = `BROKEN: ${String(e).slice(0, 200)}`;
+      }
+      got[key] = v;
+    }
+    expect(got).toEqual(expected);
+  }, 900_000);
+
   it('has all seven tiers', () => {
     expect(TIERS.filter((t) => t.cmd === null).map((t) => t.id)).toEqual([]);
   });

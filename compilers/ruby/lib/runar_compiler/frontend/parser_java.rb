@@ -792,7 +792,9 @@ module RunarCompiler
       # type-argument list and, inside type arguments, +[]+ suffixes.
       def skip_header_type(in_args:)
         expect_type_simple_name
-        skip_type_args if check(TOK_LT)
+        # F-213: one counted nesting level per type-argument list (security
+        # review: `implements A<A<A<...` used to recurse unbounded).
+        nested { skip_type_args } if check(TOK_LT)
         while in_args && @pending_type_arg_closers.zero? && check(TOK_LBRACKET) && peek_next.kind == TOK_RBRACKET
           advance
           advance

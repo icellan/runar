@@ -632,6 +632,10 @@ const Parser = struct {
             _ = self.bump();
         }
         if (generics and self.current.kind == .lt) {
+            // F-213: one counted nesting level per type-argument list
+            // (security review: `implements A<A<A<...` recursed unbounded).
+            if (!self.enterNest()) return false;
+            defer self.nest.exit();
             if (!self.skipHeaderTypeArgs()) return false;
         }
         while (in_args and self.pending_type_arg_closers == 0 and self.current.kind == .lbracket) {

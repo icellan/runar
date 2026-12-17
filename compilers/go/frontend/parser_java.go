@@ -1173,7 +1173,9 @@ func (p *javaParser) skipHeaderType(generics, inArgs bool) bool {
 		p.advance()
 	}
 	if generics && p.current().kind == javaTokLt {
-		if !p.skipTypeArgs() {
+		// F-213: one counted nesting level per type-argument list (security
+		// review: `implements A<A<A<...` used to recurse unbounded).
+		if !nested(&p.nest, p.loc(), p.skipTypeArgs) {
 			return false
 		}
 	}

@@ -411,7 +411,9 @@ class JavaParser {
       this.advance();
     }
     if (generics && this.current().type === '<') {
-      if (!this.skipTypeArgs()) return false;
+      // F-213: one counted nesting level per type-argument list (security
+      // review: `implements A<A<A<...` used to recurse unbounded).
+      if (!this.nest.nested(this.loc(), () => this.skipTypeArgs())) return false;
     }
     while (inArgs && this.pendingTypeArgClosers === 0
         && this.current().type === '[' && this.lookahead(1).type === ']') {
