@@ -1912,10 +1912,17 @@ fn endsWithAssert(body: []const Statement) bool {
 }
 
 /// Check if an expression is a call to assert().
+///
+/// F-0636: only the bare built-in call counts, as in the six other tiers
+/// (TS `isAssertCall`: a call whose callee is the identifier `assert`). Every
+/// surface parser lowers its own spelling of the built-in (`runar.assert`,
+/// `runar.Assert`, `assert_`, `assertThat`, ...) to that call or to an
+/// `assert_stmt`. A method call named `assert` (`this.assert(...)`, a private
+/// helper) used to count too, so such a method passed here and was refused
+/// only later, by the ANF-level check, with a different message.
 fn isAssertCall(expr: Expression) bool {
     return switch (expr) {
         .call => |c| std.mem.eql(u8, c.callee, "assert"),
-        .method_call => |mc| std.mem.eql(u8, mc.method, "assert"),
         else => false,
     };
 }
