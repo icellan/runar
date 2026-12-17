@@ -491,12 +491,17 @@ fn isValidPropertyType(t: RunarType) bool {
 /// The diagnostic every tier shares (R3-GK010-GAPS, generalised by D9).
 pub const PREIMAGE_PROPERTY_FMT = "property '{s}' cannot hold a SigHashPreimage: a preimage stored in a property was fixed before the spending transaction existed, so it can never pass checkPreimage() and every field an extractor reads from it is unverified";
 
-/// `SigHashPreimage`, or a (nested) FixedArray of it. A nested FixedArray
-/// property records its leaf type in `fixed_array_element` (the inner length
-/// lives in `fixed_array_nested_length`).
+/// `SigHashPreimage`, or a FixedArray of it nested up to two levels. A flat
+/// FixedArray records its element type in `fixed_array_element`; a nested
+/// `FixedArray<FixedArray<T, M>, N>` records `.fixed_array` there and the leaf
+/// `T` in `fixed_array_leaf` (F-0634: only the element used to be checked, so
+/// a grid of preimages passed). Deeper nesting records no leaf (`.unknown`)
+/// and is not covered here.
 fn holdsSigHashPreimage(prop: PropertyNode) bool {
     return prop.type_info == .sig_hash_preimage or
-        (prop.type_info == .fixed_array and prop.fixed_array_element == .sig_hash_preimage);
+        (prop.type_info == .fixed_array and
+            (prop.fixed_array_element == .sig_hash_preimage or
+                prop.fixed_array_leaf == .sig_hash_preimage));
 }
 
 // ============================================================================

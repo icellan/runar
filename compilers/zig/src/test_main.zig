@@ -213,6 +213,7 @@ test {
     _ = @import("tests/f0257_loop_eq_condition.zig");
     _ = @import("tests/f0629_smartcontract_readonly_keyword.zig");
     _ = @import("tests/f0633_sighash_single_continuation_suffix.zig");
+    _ = @import("tests/f0634_nested_preimage_property.zig");
     _ = @import("compiler_api.zig");
     _ = @import("passes/helpers/koalabear_emitters.zig");
     _ = @import("passes/helpers/poseidon2_koalabear.zig");
