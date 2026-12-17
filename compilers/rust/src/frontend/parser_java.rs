@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_FROM_HEX_RECEIVER, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -639,6 +639,22 @@ impl<'a> JavaParser<'a> {
             column: self.current().col,
         };
         self.errors.push(Diagnostic::error(message, Some(loc)));
+    }
+
+    /// F-0363: `promote_literal_calls`, reporting a `fromHex("...")` whose
+    /// receiver is not a Rúnar byte-string type (the fold used to erase any
+    /// receiver; it now leaves such a call unfolded).
+    fn promote_checked(&mut self, expr: Expression) -> Expression {
+        if let Expression::CallExpr { callee, args, .. } = &expr {
+            if args.len() == 1
+                && matches!(&args[0], Expression::ByteStringLiteral { .. })
+                && matches!(callee.as_ref(), Expression::MemberExpr { property, .. } if property == "fromHex")
+                && !is_from_hex_callee_with_factory_receiver(callee)
+            {
+                self.error(JAVA_FROM_HEX_RECEIVER);
+            }
+        }
+        promote_literal_calls(expr)
     }
 
     /// F-0361: require the `;` that terminates a statement or declaration.
@@ -2018,7 +2034,7 @@ impl<'a> JavaParser<'a> {
                         if !self.grow(&mut dt, &expr, &arg_refs) { break; }
                         // A promoted literal is a leaf: re-measure from it.
                         dt = DepthTracker::new();
-                        expr = promote_literal_calls(Expression::CallExpr {
+                        expr = self.promote_checked(Expression::CallExpr {
                             callee: Box::new(Expression::MemberExpr {
                                 object: Box::new(expr),
                                 property: prop,
@@ -2055,7 +2071,7 @@ impl<'a> JavaParser<'a> {
                     if !self.grow(&mut dt, &expr, &arg_refs) { break; }
                     // A promoted literal is a leaf: re-measure from it.
                     dt = DepthTracker::new();
-                    expr = promote_literal_calls(Expression::CallExpr {
+                    expr = self.promote_checked(Expression::CallExpr {
                         callee: Box::new(expr),
                         args,
                         asm_return_type: None,
@@ -2085,7 +2101,7 @@ impl<'a> JavaParser<'a> {
         // promote `<Type>.fromHex("hex")` and `BigInteger.valueOf(<int>)` to
         // literal AST nodes — mirroring the Java reference parser's
         // `convertCall` helper.
-        expr = promote_literal_calls(expr);
+        expr = self.promote_checked(expr);
         Some(expr)
     }
 
@@ -2408,6 +2424,11 @@ fn promote_literal_calls(expr: Expression) -> Expression {
             if let Expression::MemberExpr { property, .. } = callee.as_ref() {
                 if property == "fromHex" {
                     if let Expression::ByteStringLiteral { value, source_location } = &args[0] {
+                        // F-0363: only a byte-string type receiver folds; any
+                        // other receiver is reported by `promote_checked`.
+                        if !is_from_hex_callee_with_factory_receiver(callee) {
+                            return expr;
+                        }
                         return Expression::ByteStringLiteral { value: value.clone(), source_location: source_location.clone() };
                     }
                     // Support the Java literal being a string literal converted
@@ -2576,6 +2597,32 @@ fn bigint_binary_method_op(method: &str) -> Option<BinaryOp> {
 
 /// True if `callee` names `BigInteger.valueOf` or the fully-qualified
 /// `java.math.BigInteger.valueOf`.
+/// F-0363: the Rúnar byte-string types that carry a static `fromHex` in the
+/// Java surface (runar.lang.types.*).
+const JAVA_BYTESTRING_FACTORY_TYPES: &[&str] = &[
+    "ByteString", "PubKey", "Sig", "Addr", "Sha256", "Sha256Digest", "Ripemd160",
+    "Point", "P256Point", "P384Point", "SigHashPreimage", "RabinSig", "RabinPubKey", "OpCodeType",
+];
+
+/// F-0363: `callee` is `T.fromHex` or `runar.lang.types.T.fromHex` with `T`
+/// a byte-string type.
+fn is_from_hex_callee_with_factory_receiver(callee: &Expression) -> bool {
+    let Expression::MemberExpr { object, .. } = callee else { return false; };
+    let is_type = |n: &str| JAVA_BYTESTRING_FACTORY_TYPES.contains(&n);
+    match object.as_ref() {
+        Expression::Identifier { name, .. } => is_type(name),
+        Expression::MemberExpr { object: types, property: t } if is_type(t) => {
+            let Expression::MemberExpr { object: lang, property: tp } = types.as_ref() else { return false; };
+            if tp != "types" {
+                return false;
+            }
+            let Expression::MemberExpr { object: base, property: lp } = lang.as_ref() else { return false; };
+            lp == "lang" && matches!(base.as_ref(), Expression::Identifier { name, .. } if name == "runar")
+        }
+        _ => false,
+    }
+}
+
 fn is_biginteger_value_of_callee(callee: &Expression) -> bool {
     let Expression::MemberExpr { object, property } = callee else { return false; };
     if property != "valueOf" {

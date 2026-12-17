@@ -48,7 +48,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, static_method_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_FROM_HEX_RECEIVER, static_method_message
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
 
@@ -496,6 +496,26 @@ _COMPOUND_OPS = {
     TOK_LSHIFTEQ: "<<",
     TOK_RSHIFTEQ: ">>",
 }
+
+
+# F-0363: the Rúnar byte-string types that carry a static ``fromHex`` in the
+# Java surface (runar.lang.types.*).
+_JAVA_BYTESTRING_FACTORY_TYPES = frozenset({
+    "ByteString", "PubKey", "Sig", "Addr", "Sha256", "Sha256Digest", "Ripemd160",
+    "Point", "P256Point", "P384Point", "SigHashPreimage", "RabinSig", "RabinPubKey", "OpCodeType",
+})
+
+
+def _is_bytestring_factory_receiver(obj) -> bool:
+    """F-0363: ``T`` or ``runar.lang.types.T`` with ``T`` a byte-string type."""
+    if isinstance(obj, Identifier):
+        return obj.name in _JAVA_BYTESTRING_FACTORY_TYPES
+    return (isinstance(obj, MemberExpr)
+            and obj.property in _JAVA_BYTESTRING_FACTORY_TYPES
+            and isinstance(obj.object, MemberExpr) and obj.object.property == "types"
+            and isinstance(obj.object.object, MemberExpr) and obj.object.object.property == "lang"
+            and isinstance(obj.object.object.object, Identifier)
+            and obj.object.object.object.name == "runar")
 
 
 class _JavaConstructorMember:
@@ -1590,7 +1610,15 @@ class _JavaParser:
             self.advance()  # (
             hex_tok = self.advance()  # string
             self.advance()  # )
-            return ByteStringLiteral(value=hex_tok.value, source_location=SourceLocation(file=self.file_name, line=hex_tok.line, column=hex_tok.col))
+            lit = ByteStringLiteral(value=hex_tok.value, source_location=SourceLocation(file=self.file_name, line=hex_tok.line, column=hex_tok.col))
+            # F-0363: only a Rúnar byte-string type may be the receiver; the
+            # fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
+            if not _is_bytestring_factory_receiver(callee.object):
+                self.errors.append(Diagnostic(
+                    message=JAVA_FROM_HEX_RECEIVER, severity=Severity.ERROR,
+                    loc=lit.source_location))
+                return CallExpr(callee=callee, args=[lit])
+            return lit
 
         # Special-case `asm("<hex>", in_arity, out_arity)` — the asm() intrinsic
         # body is the only call position where a bare String literal is legal.

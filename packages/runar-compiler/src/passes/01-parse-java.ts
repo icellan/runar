@@ -49,6 +49,7 @@ import {
   makeDiagnostic,
   staticFieldMessage,
   JAVA_METHOD_NAMED_CONSTRUCTOR,
+  JAVA_FROM_HEX_RECEIVER,
   staticMethodMessage,
   UNTERMINATED_STRING_LITERAL,
 } from '../errors.js';
@@ -1300,6 +1301,12 @@ class JavaParser {
         && callee.property === 'fromHex'
         && args.length === 1
         && args[0]!.kind === 'bytestring_literal') {
+      // F-0363: only a Rúnar byte-string type may be the receiver; the fold
+      // used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
+      if (!isByteStringFactoryReceiver(callee.object)) {
+        this.errors.push(makeDiagnostic(JAVA_FROM_HEX_RECEIVER, 'error', args[0]!.sourceLocation));
+        return { kind: 'call_expr', callee, args };
+      }
       // Already mapped below: we treat string literals as bytestring_literal
       // when they appear as the sole argument to fromHex. See parsePrimary
       // below — string literals produce a bytestring_literal whose value is
@@ -1714,6 +1721,28 @@ function isBigIntegerValueOfCallee(callee: Expression): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * F-0363: the Rúnar byte-string types that carry a static `fromHex` in the
+ * Java surface (runar.lang.types.*).
+ */
+const JAVA_BYTESTRING_FACTORY_TYPES = new Set([
+  'ByteString', 'PubKey', 'Sig', 'Addr', 'Sha256', 'Sha256Digest', 'Ripemd160',
+  'Point', 'P256Point', 'P384Point', 'SigHashPreimage', 'RabinSig', 'RabinPubKey', 'OpCodeType',
+]);
+
+/** F-0363: `T` or `runar.lang.types.T` with `T` a byte-string type. */
+function isByteStringFactoryReceiver(obj: Expression): boolean {
+  if (obj.kind === 'identifier') return JAVA_BYTESTRING_FACTORY_TYPES.has(obj.name);
+  return obj.kind === 'member_expr'
+    && JAVA_BYTESTRING_FACTORY_TYPES.has(obj.property)
+    && obj.object.kind === 'member_expr'
+    && obj.object.property === 'types'
+    && obj.object.object.kind === 'member_expr'
+    && obj.object.object.property === 'lang'
+    && obj.object.object.object.kind === 'identifier'
+    && obj.object.object.object.name === 'runar';
 }
 
 /** True if `callee` is `Bigint.of(...)`. */

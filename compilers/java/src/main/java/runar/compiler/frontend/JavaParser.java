@@ -952,6 +952,26 @@ public final class JavaParser {
         throw new ParseException("unsupported literal type " + value.getClass().getSimpleName() + " in " + filename);
     }
 
+    /** F-0363: the Rúnar byte-string types with a static {@code fromHex} (runar.lang.types.*). */
+    private static final java.util.Set<String> BYTESTRING_FACTORY_TYPES = java.util.Set.of(
+        "ByteString", "PubKey", "Sig", "Addr", "Sha256", "Sha256Digest", "Ripemd160",
+        "Point", "P256Point", "P384Point", "SigHashPreimage", "RabinSig", "RabinPubKey", "OpCodeType");
+
+    /** F-0363: {@code T} or {@code runar.lang.types.T} with {@code T} a byte-string type. */
+    private static boolean isByteStringFactoryReceiver(ExpressionTree obj) {
+        if (obj instanceof IdentifierTree id) {
+            return BYTESTRING_FACTORY_TYPES.contains(id.getName().toString());
+        }
+        return obj instanceof MemberSelectTree t
+            && BYTESTRING_FACTORY_TYPES.contains(t.getIdentifier().toString())
+            && t.getExpression() instanceof MemberSelectTree types
+            && types.getIdentifier().contentEquals("types")
+            && types.getExpression() instanceof MemberSelectTree lang
+            && lang.getIdentifier().contentEquals("lang")
+            && lang.getExpression() instanceof IdentifierTree base
+            && base.getName().contentEquals("runar");
+    }
+
     private static Expression convertCall(MethodInvocationTree mi, String filename, Unit cu) {
         ExpressionTree callee = mi.getMethodSelect();
         // Recognise xxx.fromHex("deadbeef") → ByteStringLiteral.
@@ -960,6 +980,11 @@ public final class JavaParser {
             && mi.getArguments().size() == 1
             && mi.getArguments().get(0) instanceof LiteralTree hex
             && hex.getValue() instanceof String hs) {
+            // F-0363: only a Rúnar byte-string type may be the receiver; the
+            // fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
+            if (!isByteStringFactoryReceiver(ms.getExpression())) {
+                throw new ParseException(LexDiag.JAVA_FROM_HEX_RECEIVER);
+            }
             return new ByteStringLiteral(hs, locationOf(hex, cu, filename));
         }
         // Recognise asm("<hex>", in_arity, out_arity) — the asm() intrinsic

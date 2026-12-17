@@ -1678,6 +1678,13 @@ module RunarCompiler
         if method_name == "fromHex" && args.length == 1
           arg = args[0]
           if arg.is_a?(ByteStringLiteral)
+            # F-0363: only a Rúnar byte-string type may be the receiver; the
+            # fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
+            unless java_bytestring_factory_receiver?(object)
+              @errors << Diagnostic.new(message: Frontend::JAVA_FROM_HEX_RECEIVER,
+                                        severity: Severity::ERROR, loc: arg.source_location)
+              return nil
+            end
             return ByteStringLiteral.new(value: arg.value, source_location: arg.source_location)
           end
           # fromHex with a non-literal string is not supported here; fall
@@ -1752,6 +1759,25 @@ module RunarCompiler
         return false unless object.is_a?(MemberExpr) && object.property == "BigInteger"
         return false unless object.object.is_a?(MemberExpr) && object.object.property == "math"
         object.object.object.is_a?(Identifier) && object.object.object.name == "java"
+      end
+
+      # F-0363: the Rúnar byte-string types that carry a static +fromHex+ in
+      # the Java surface (runar.lang.types.*).
+      JAVA_BYTESTRING_FACTORY_TYPES = %w[
+        ByteString PubKey Sig Addr Sha256 Sha256Digest Ripemd160
+        Point P256Point P384Point SigHashPreimage RabinSig RabinPubKey OpCodeType
+      ].freeze
+
+      # F-0363: +object+ is +T+ or +runar.lang.types.T+ with +T+ a
+      # byte-string type.
+      def java_bytestring_factory_receiver?(object)
+        return JAVA_BYTESTRING_FACTORY_TYPES.include?(object.name) if object.is_a?(Identifier)
+        return false unless object.is_a?(MemberExpr) && JAVA_BYTESTRING_FACTORY_TYPES.include?(object.property)
+        types = object.object
+        return false unless types.is_a?(MemberExpr) && types.property == "types"
+        lang = types.object
+        return false unless lang.is_a?(MemberExpr) && lang.property == "lang"
+        lang.object.is_a?(Identifier) && lang.object.name == "runar"
       end
 
       # True if +object+/+method+ name +Bigint.of+.

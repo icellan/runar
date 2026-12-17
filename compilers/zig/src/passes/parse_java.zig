@@ -21,6 +21,24 @@
 //!   - Types: `boolean`/`Boolean`, `BigInteger`/`Bigint`, Rúnar domain types, `FixedArray<T, N>`.
 
 const std = @import("std");
+
+/// F-0363: the Rúnar byte-string types that carry a static `fromHex` in the
+/// Java surface (runar.lang.types.*).
+const JAVA_BYTESTRING_FACTORY_TYPES = [_][]const u8{
+    "ByteString", "PubKey",      "Sig",       "Addr",            "Sha256",   "Sha256Digest", "Ripemd160",
+    "Point",      "P256Point",   "P384Point", "SigHashPreimage", "RabinSig", "RabinPubKey",  "OpCodeType",
+};
+
+/// F-0363: marker identifier for the collapsed `runar.lang.types` package
+/// prefix (not a valid Java identifier, so it cannot collide with a name).
+const RUNAR_LANG_TYPES = "runar.lang.types";
+
+fn isByteStringFactoryType(name: []const u8) bool {
+    for (JAVA_BYTESTRING_FACTORY_TYPES) |t| {
+        if (std.mem.eql(u8, t, name)) return true;
+    }
+    return false;
+}
 const lex_diag = @import("lex_diag.zig");
 const int_literal = @import("int_literal.zig");
 const types = @import("../ir/types.zig");
@@ -597,6 +615,15 @@ const Parser = struct {
                 }
             }
             if (!self.match(.comma)) return;
+        }
+    }
+
+    /// F-0363: `T` or `runar.lang.types.T` with `T` a byte-string type.
+    fn isByteStringFactoryReceiver(expr: Expression) bool {
+        switch (expr) {
+            .identifier => |id| return isByteStringFactoryType(id),
+            .property_access => |pa| return std.mem.eql(u8, pa.object, RUNAR_LANG_TYPES) and isByteStringFactoryType(pa.property),
+            else => return false,
         }
     }
 
@@ -2094,6 +2121,12 @@ const Parser = struct {
                     if (std.mem.eql(u8, member, "fromHex") and args.len == 1) {
                         switch (args[0]) {
                             .literal_bytes => |raw| {
+                                // F-0363: only a Rúnar byte-string type may be
+                                // the receiver; the fold used to erase any
+                                // receiver (`pk.fromHex`, `Foo.fromHex`).
+                                if (!isByteStringFactoryReceiver(expr)) {
+                                    self.addErrorFmtAt(member_tok, "{s}", .{lex_diag.JAVA_FROM_HEX_RECEIVER});
+                                }
                                 expr = .{ .literal_bytes = raw };
                                 continue;
                             },
@@ -2264,6 +2297,15 @@ const Parser = struct {
                                 and std.mem.eql(u8, member, "BigInteger"))
                             {
                                 expr = .{ .identifier = "BigInteger" };
+                                continue;
+                            }
+                            // F-0363: keep `runar.lang.types` recognisable so
+                            // `runar.lang.types.T.fromHex(...)` still folds.
+                            if (std.mem.eql(u8, pa.object, "runar")
+                                and std.mem.eql(u8, pa.property, "lang")
+                                and std.mem.eql(u8, member, "types"))
+                            {
+                                expr = .{ .identifier = RUNAR_LANG_TYPES };
                                 continue;
                             }
                             expr = .{ .property_access = .{ .object = "unknown", .property = member } };

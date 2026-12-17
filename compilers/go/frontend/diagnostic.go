@@ -158,6 +158,12 @@ func StaticMethodMsg(name string) string {
 	return "static methods are not allowed in Rúnar contracts; method '" + name + "' is declared static"
 }
 
+// JavaFromHexReceiverMsg is F-0363: a .runar.java `x.fromHex("...")` whose
+// receiver is not a Rúnar byte-string type (`T` or `runar.lang.types.T`). The
+// literal fold used to erase any receiver, so `pk.fromHex("..")` or
+// `Foo.fromHex("..")` compiled as the bare literal.
+const JavaFromHexReceiverMsg = `fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")`
+
 // JavaMethodNamedConstructorMsg is F-0358's refusal of an ordinary
 // .runar.java method named `constructor`. `constructor` is the AST name of the
 // real constructor, so such a method was installed as the constructor (Go,

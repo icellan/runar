@@ -2038,6 +2038,12 @@ func (p *javaParser) parsePostfix() Expression {
 func (p *javaParser) recogniseLiteralCall(callee Expression, args []Expression) Expression {
 	if me, ok := callee.(MemberExpr); ok && me.Property == "fromHex" && len(args) == 1 {
 		if bs, ok := args[0].(ByteStringLiteral); ok {
+			// F-0363: only a Rúnar byte-string type may be the receiver;
+			// the fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
+			if !isJavaByteStringFactoryReceiver(me.Object) {
+				p.addError(JavaFromHexReceiverMsg)
+				return CallExpr{Callee: callee, Args: args}
+			}
 			return ByteStringLiteral{Value: bs.Value, SourceLocation: bs.SourceLocation}
 		}
 	}
@@ -2170,6 +2176,37 @@ func isJavaBigIntegerValueOfCallee(me MemberExpr) bool {
 		}
 	}
 	return false
+}
+
+// javaByteStringFactoryTypes are the Rúnar byte-string types that carry a
+// static `fromHex` in the Java surface (runar.lang.types.*). F-0363.
+var javaByteStringFactoryTypes = map[string]bool{
+	"ByteString": true, "PubKey": true, "Sig": true, "Addr": true, "Sha256": true,
+	"Sha256Digest": true, "Ripemd160": true, "Point": true, "P256Point": true,
+	"P384Point": true, "SigHashPreimage": true, "RabinSig": true, "RabinPubKey": true,
+	"OpCodeType": true,
+}
+
+// isJavaByteStringFactoryReceiver reports whether obj is `T` or
+// `runar.lang.types.T` with T a byte-string type (F-0363).
+func isJavaByteStringFactoryReceiver(obj Expression) bool {
+	if id, ok := obj.(Identifier); ok {
+		return javaByteStringFactoryTypes[id.Name]
+	}
+	outer, ok := obj.(MemberExpr)
+	if !ok || !javaByteStringFactoryTypes[outer.Property] {
+		return false
+	}
+	types, ok := outer.Object.(MemberExpr)
+	if !ok || types.Property != "types" {
+		return false
+	}
+	lang, ok := types.Object.(MemberExpr)
+	if !ok || lang.Property != "lang" {
+		return false
+	}
+	base, ok := lang.Object.(Identifier)
+	return ok && base.Name == "runar"
 }
 
 // isJavaBigintOfCallee reports whether `me` is `Bigint.of`.

@@ -152,6 +152,14 @@ final class LexDiag {
      * dropped from the method list (TS, Rust, Ruby, Java), while Zig kept it
      * as a method. The constructor is declared with the class name.
      */
+    /**
+     * F-0363: a .runar.java {@code x.fromHex("...")} whose receiver is not a
+     * Rúnar byte-string type ({@code T} or {@code runar.lang.types.T}). The
+     * literal fold used to erase any receiver.
+     */
+    static final String JAVA_FROM_HEX_RECEIVER =
+        "fromHex(\"...\") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex(\"...\")";
+
     static final String JAVA_METHOD_NAMED_CONSTRUCTOR =
         "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 

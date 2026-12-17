@@ -63,6 +63,12 @@ pub const JAVA_CHAR_LITERAL = "char literals are unsupported in Rúnar Java cont
 /// method name as written in the source.
 pub const STATIC_METHOD_FMT = "static methods are not allowed in Rúnar contracts; method '{s}' is declared static";
 
+/// F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
+/// byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
+/// erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")` compiled
+/// as the bare literal.
+pub const JAVA_FROM_HEX_RECEIVER = "fromHex(\"...\") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex(\"...\")";
+
 /// F-0358: an ordinary .runar.java method named `constructor`. `constructor`
 /// is the AST name of the real constructor, so such a method was installed as
 /// the constructor (Go, Python) or dropped from the method list (TS, Rust,

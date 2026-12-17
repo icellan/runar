@@ -176,6 +176,13 @@ module RunarCompiler
     # was installed as the constructor (Go, Python) or dropped from the method
     # list (TS, Rust, Ruby, Java) while Zig kept it. The constructor is
     # declared with the class name.
+    # F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
+    # byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
+    # erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")`
+    # compiled as the bare literal.
+    JAVA_FROM_HEX_RECEIVER =
+      'fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")'
+
     JAVA_METHOD_NAMED_CONSTRUCTOR =
       "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name"
 
