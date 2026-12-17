@@ -782,6 +782,27 @@ function blackjack() {
       return resp.json();
     },
 
+    // F-0513: the server keeps the table in the visitor's session, so a reload
+    // must pick it up instead of showing START GAME (which the server refuses
+    // mid-round). Alpine calls init() when it mounts the component. "welcome"
+    // (no session) and "setup" (a new-game that failed part-way, which new-game
+    // may retry) keep the welcome screen; any live phase is adopted as is, and a
+    // settled table also reloads its audit.
+    async init() {
+      try {
+        const s = await this.api('GET', '/api/state');
+        if (this.state.phase !== 'welcome') return; // the user already acted
+        if (!s || !['ready', 'player-turns', 'dealer-turn', 'settlement'].includes(s.phase)) return;
+        this.state = s;
+        if (s.numPlayers) this.numPlayers = s.numPlayers;
+        if (s.phase === 'settlement') {
+          this.auditData = await this.api('GET', '/api/audit').catch(() => null);
+        }
+      } catch (e) {
+        // No readable session: stay on the welcome screen.
+      }
+    },
+
     async newGame() {
       this.loading = true;
       try {
