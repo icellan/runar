@@ -102,6 +102,9 @@ class TestStackLower < Minitest::Test
     methods = stack_lower_source(P2PKH_SOURCE, "P2PKH.runar.ts")
     assert methods.length > 0, "should produce at least one method"
     assert methods.first[:ops].length > 0, "method should have ops"
+    # F-0372: pin the P2PKH unlock body, not just that something was produced.
+    assert_equal %w[OP_HASH160 OP_EQUAL OP_VERIFY OP_CHECKSIG],
+                 collect_opcodes(methods.first[:ops])
   end
 
   # ---------------------------------------------------------------------------
@@ -145,6 +148,8 @@ class TestStackLower < Minitest::Test
     opcodes = collect_opcodes(check_method[:ops])
     assert opcodes.any? { |op| op.include?("VERIFY") },
            "non-final assert should produce OP_VERIFY, got: #{opcodes}"
+    # F-0372: exactly OP_VERIFY (not OP_EQUALVERIFY etc.), exactly once, between the two comparisons.
+    assert_equal %w[OP_GREATERTHAN OP_VERIFY OP_GREATERTHAN], opcodes
   end
 
   # ---------------------------------------------------------------------------
@@ -179,6 +184,8 @@ class TestStackLower < Minitest::Test
     opcodes = collect_opcodes(check_method[:ops])
     assert opcodes.any? { |op| op.include?("VERIFY") },
            "exit should produce VERIFY opcode, got: #{opcodes}"
+    # F-0372: exit(cond) is OP_VERIFY on the condition, followed by the trailing assert.
+    assert_equal %w[OP_GREATERTHAN OP_VERIFY OP_GREATERTHAN], opcodes
   end
 
   # ---------------------------------------------------------------------------
@@ -296,6 +303,8 @@ class TestStackLower < Minitest::Test
     # Either OP_NUMEQUAL or OP_EQUAL (could be either depending on type inference)
     assert opcodes.any? { |op| op.include?("EQUAL") },
            "equality should produce NUMEQUAL or EQUAL opcode, got: #{opcodes}"
+    # F-0372: the test name promises OP_NUMEQUAL for bigint ===; OP_EQUAL is the ByteString form.
+    assert_equal %w[OP_NUMEQUAL], opcodes
   end
 
   # ---------------------------------------------------------------------------
@@ -558,6 +567,9 @@ class TestStackLower < Minitest::Test
     refute_nil artifact.constructor_slots
     assert artifact.constructor_slots.length > 0,
            "P2PKH artifact should have at least one constructor slot"
+    # F-0372: the single slot is constructor param 0 at byte 2 of 76a9 <slot> 88ac.
+    assert_equal [[0, 2]], artifact.constructor_slots.map { |sl| [sl.param_index, sl.byte_offset] }
+    assert_equal "76a90088ac", artifact.script
   end
 
   # ---------------------------------------------------------------------------
@@ -588,6 +600,9 @@ class TestStackLower < Minitest::Test
 
     methods = stack_lower_source(source)
     assert methods.length >= 1, "should produce at least one method"
+    # F-0372: the private helper is inlined; only the public entry point remains.
+    assert_equal ["check"], methods.map { |m| m[:name] }
+    assert_equal %w[OP_CHECKSIG], collect_opcodes(methods.first[:ops])
   end
 
   # ---------------------------------------------------------------------------
@@ -620,6 +635,12 @@ class TestStackLower < Minitest::Test
     log = methods.find { |m| m[:name] == "log" }
     refute_nil log, "should have a 'log' method"
     assert log[:ops].length > 0, "log method should have stack ops"
+    # F-0372: the stateful continuation hashes the outputs and compares them to the
+    # preimage's hashOutputs; the data output rides in the serialised state.
+    log_opcodes = collect_opcodes(log[:ops])
+    assert_includes log_opcodes, "OP_HASH256"
+    assert_includes log_opcodes, "OP_NUM2BIN"
+    assert_equal "OP_EQUAL", log_opcodes.last
   end
 
   def test_add_data_output_full_compile
@@ -645,5 +666,8 @@ class TestStackLower < Minitest::Test
     refute_nil artifact
     # Artifact must have a non-empty locking script hex.
     assert artifact.script.length > 0
+    # F-0372: valid hex that carries the hashOutputs check.
+    assert_match(/\A(\h\h)+\z/, artifact.script)
+    assert_includes artifact.asm, "OP_HASH256"
   end
 end

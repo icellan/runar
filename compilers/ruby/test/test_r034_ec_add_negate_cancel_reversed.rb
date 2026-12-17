@@ -50,6 +50,35 @@ class TestR034ECAddNegateCancelReversed < Minitest::Test
     RunarCompiler::Frontend::ANFOptimize.optimize_ec(program).methods[0].body
   end
 
+
+  # F-0372: the fold to INFINITY is only sound because the optimizer first
+  # emits the neg-cancel gate: an assert that the operand `x` is a valid
+  # (non-zero) point, built from ecPointX/ecPointY of x itself. A rewrite that
+  # dropped the gate for a load_const operand would still turn t2 into the
+  # INFINITY load_const, so pin the gate bindings, their order (before t2),
+  # and that they test the cancelled operand t0 -- not the ecNegate result t1.
+  def assert_neg_cancel_gate(body)
+    names = body.map(&:name)
+    gate = %w[t2_px t2_py t2_zero t2_pxz t2_pynz t2_ok t2_gate]
+    assert_equal gate, names.select { |n| gate.include?(n) },
+                 "neg-cancel gate bindings missing or reordered: #{names.inspect}"
+    assert_operator names.index("t2_gate"), :<, names.index("t2"),
+                    "the gate must come before the folded t2 binding"
+
+    by = body.to_h { |b| [b.name, b.value] }
+    assert_equal ["ecPointX", ["t0"]], [by["t2_px"].func, by["t2_px"].args]
+    assert_equal ["ecPointY", ["t0"]], [by["t2_py"].func, by["t2_py"].args]
+    assert_equal "load_const", by["t2_zero"].kind
+    assert_equal 0, by["t2_zero"].const_big_int
+    assert_equal ["bin_op", "===", "t2_px", "t2_zero"],
+                 [by["t2_pxz"].kind, by["t2_pxz"].op, by["t2_pxz"].left, by["t2_pxz"].right]
+    assert_equal ["bin_op", "!==", "t2_py", "t2_zero"],
+                 [by["t2_pynz"].kind, by["t2_pynz"].op, by["t2_pynz"].left, by["t2_pynz"].right]
+    assert_equal ["bin_op", "||", "t2_pxz", "t2_pynz"],
+                 [by["t2_ok"].kind, by["t2_ok"].op, by["t2_ok"].left, by["t2_ok"].right]
+    assert_equal ["assert", "t2_ok"], [by["t2_gate"].kind, by["t2_gate"].value_ref]
+  end
+
   # Control: the already-implemented sibling. If this ever goes red the port
   # below broke rule ordering rather than the rule itself.
   def test_forward_direction_still_cancels
@@ -62,6 +91,7 @@ class TestR034ECAddNegateCancelReversed < Minitest::Test
     t2 = body.find { |b| b.name == "t2" }
     assert_equal "load_const", t2.value.kind
     assert_equal INFINITY_HEX, t2.value.const_string
+    assert_neg_cancel_gate(body)
   end
 
   def test_reversed_direction_cancels
@@ -75,6 +105,7 @@ class TestR034ECAddNegateCancelReversed < Minitest::Test
     assert_equal "load_const", t2.value.kind,
                  "ecAdd(ecNegate(x), x) must fold to the point at infinity"
     assert_equal INFINITY_HEX, t2.value.const_string
+    assert_neg_cancel_gate(body)
   end
 
   # CONTROL: distinct points must NOT cancel. Folding this would be a wrong
