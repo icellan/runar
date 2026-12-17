@@ -130,6 +130,10 @@ public final class GoParser {
             + "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
     }
 
+    /** F-0276 -- emitted where a .runar.go for-loop initializer is not a declaration. */
+    static final String GO_FOR_INIT_MESSAGE =
+        "for-loop initializer must declare the loop variable with := (an assignment or other statement there is not supported)";
+
     /** F-0274 -- every tier's .runar.go parser emits this verbatim. */
     static String goPredeclaredShadowMessage(String name) {
         return "'" + name + "' shadows the predeclared constant '" + name + "'; "
@@ -1678,8 +1682,16 @@ public final class GoParser {
             }
 
             if (hasSemicolonBeforeBrace()) {
+                // F-0276: a present initializer must be a declaration; any
+                // other statement used to be dropped (a null init is also how
+                // an omitted one is spelled).
+                Token initTok = peek();
+                int before = errors.size();
                 Statement initStmt = parseSimpleStatement(loc);
                 VariableDeclStatement initDecl = (initStmt instanceof VariableDeclStatement v) ? v : null;
+                if (initDecl == null && (initStmt != null || errors.size() == before)) {
+                    addError(LexDiag.at(fileName, initTok.line, initTok.col, GO_FOR_INIT_MESSAGE));
+                }
                 expect(Tok.SEMICOLON);
 
                 Expression cond = parseExpression();

@@ -1584,10 +1584,19 @@ class _GoParser:
         # by looking ahead for a semicolon before a brace
         if self._has_semicolon_before_brace():
             # Three-clause for: init; cond; post
+            # F-0276: a present initializer must be a declaration; any other
+            # statement used to be dropped (None is also how an omitted one
+            # is spelled).
+            init_tok = self.peek()
+            before = len(self.errors)
             init_stmt = self._parse_simple_statement(loc)
             init_decl: VariableDeclStmt | None = None
             if isinstance(init_stmt, VariableDeclStmt):
                 init_decl = init_stmt
+            elif init_stmt is not None or len(self.errors) == before:
+                self.errors.append(Diagnostic(
+                    message=GO_FOR_INIT_MESSAGE, severity=Severity.ERROR,
+                    loc=SourceLocation(file=self.file_name, line=init_tok.line, column=init_tok.col)))
             self.expect(TOK_SEMICOLON)
 
             cond = self._parse_expression()
@@ -2286,6 +2295,13 @@ def go_multiple_contracts_message(first: str, second: str) -> str:
         "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract "
         "or runar.UnsafeSmartContract"
     )
+
+
+GO_FOR_INIT_MESSAGE = (
+    "for-loop initializer must declare the loop variable with := "
+    "(an assignment or other statement there is not supported)"
+)
+"""F-0276 -- emitted where a .runar.go for-loop initializer is not a declaration."""
 
 
 def go_predeclared_shadow_message(name: str) -> str:

@@ -354,6 +354,10 @@ func goForeignReceiverMessage(method, receiverType, contract string) string {
 		"methods on other types are not allowed", method, receiverType, contract)
 }
 
+// goForInitMessage — F-0276: emitted by every tier that reads a .runar.go
+// for-loop initializer as a statement and would otherwise drop it.
+const goForInitMessage = "for-loop initializer must declare the loop variable with := (an assignment or other statement there is not supported)"
+
 // goPredeclaredShadowMessage — F-0274: emitted verbatim by every tier's
 // .runar.go parser (TS reference: goPredeclaredShadowMessage in 01-parse-go.ts).
 func goPredeclaredShadowMessage(name string) string {
@@ -1052,18 +1056,43 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 		}
 
 	case *ast.ForStmt:
+		// F-0276: every clause that is present must convert. A nil field is
+		// also how an omitted clause is spelled, so a clause that fails (or,
+		// for the initializer, converts to anything but a declaration) is
+		// reported here rather than left for the loop validator to misread.
 		var initStmt VariableDeclStmt
 		if s.Init != nil {
-			if init := p.convertStatement(s.Init); init != nil {
-				if vd, ok := init.(VariableDeclStmt); ok {
-					initStmt = vd
-				}
+			before := len(p.errors)
+			init := p.convertStatement(s.Init)
+			if vd, ok := init.(VariableDeclStmt); ok {
+				initStmt = vd
+			} else if init != nil || len(p.errors) == before {
+				initPos := p.fset.Position(s.Init.Pos())
+				p.addError(fmt.Sprintf("%s:%d:%d: %s",
+					p.fileName, initPos.Line, p.locAt(initPos).Column, goForInitMessage))
 			}
 		}
-		cond := p.convertExpression(s.Cond)
+		var cond Expression
+		if s.Cond != nil {
+			before := len(p.errors)
+			cond = p.convertExpression(s.Cond)
+			if cond == nil && len(p.errors) == before {
+				condPos := p.fset.Position(s.Cond.Pos())
+				p.addError(fmt.Sprintf(
+					"unsupported expression at %s:%d:%d — this for-loop condition is not valid in Rúnar contract",
+					p.fileName, condPos.Line, p.locAt(condPos).Column))
+			}
+		}
 		var update Statement
 		if s.Post != nil {
+			before := len(p.errors)
 			update = p.convertStatement(s.Post)
+			if update == nil && len(p.errors) == before {
+				postPos := p.fset.Position(s.Post.Pos())
+				p.addError(fmt.Sprintf(
+					"unsupported Go statement at %s:%d:%d — this for-loop update is not valid in Rúnar contract",
+					p.fileName, postPos.Line, p.locAt(postPos).Column))
+			}
 		}
 		body := p.extractStatements(s.Body)
 		return ForStmt{
