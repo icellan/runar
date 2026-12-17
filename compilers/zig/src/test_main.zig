@@ -202,6 +202,7 @@ test {
     _ = @import("tests/py_builtin_alias_parity.zig");
     _ = @import("tests/constructor_body_statements.zig");
     _ = @import("tests/f0188_zig_stray_dot.zig");
+    _ = @import("tests/f0190_java_biginteger_radix.zig");
     _ = @import("compiler_api.zig");
     _ = @import("passes/helpers/koalabear_emitters.zig");
     _ = @import("passes/helpers/poseidon2_koalabear.zig");

@@ -2349,12 +2349,27 @@ const Parser = struct {
             _ = self.bump();
             if (self.current.kind == .string_literal) {
                 const str_tok = self.bump();
+                // F-0190: the radix argument used to be consumed and
+                // ignored, so `new BigInteger("10", 16)` folded to 10 where
+                // Java (and the other six tiers) read 16.
+                var radix: ?u8 = 10;
+                var radix_text: []const u8 = "10";
                 if (self.current.kind == .comma) {
                     _ = self.bump();
-                    if (self.current.kind == .number) _ = self.bump();
+                    if (self.current.kind == .number) {
+                        radix_text = self.bump().text;
+                        radix = std.fmt.parseInt(u8, radix_text, 10) catch null;
+                    }
                 }
                 _ = self.expect(.rparen);
-                if (self.parseNumberExpr(str_tok.text)) |expr| return expr;
+                if (radix != null and radix.? == 10) {
+                    if (self.parseNumberExpr(str_tok.text)) |expr| return expr;
+                    return Expression{ .literal_int = 0 };
+                }
+                if (radix) |r| {
+                    if (self.radixStringLiteral(str_tok.text, r)) |expr| return expr;
+                }
+                self.addErrorFmt("cannot parse 'new BigInteger(\"{s}\", {s})'", .{ str_tok.text, radix_text });
                 return Expression{ .literal_int = 0 };
             }
             // Unknown shape — consume balanced parens for tolerance.
@@ -2503,16 +2518,18 @@ const Parser = struct {
     /// (overflows). Used by parsePrimary's `.number` arm so the 256-bit
     /// secp256k1 group order survives the Java surface parser intact.
     fn parseNumberExpr(self: *Parser, text: []const u8) ?Expression {
-        var buf: [128]u8 = undefined;
-        var len: usize = 0;
+        // F-0190: the digits used to be copied into a fixed 128-byte buffer
+        // and the rest dropped, so `new BigInteger("<200 digits>")` folded to
+        // its first 128 digits. Nothing is cut now.
+        var buf: std.ArrayListUnmanaged(u8) = .empty;
         for (text) |ch| {
             if (ch == 'L' or ch == 'l') break;
-            if (ch != '_' and len < buf.len) {
-                buf[len] = ch;
-                len += 1;
-            }
+            if (ch != '_') buf.append(self.allocator, ch) catch {
+                self.addErrorFmt("invalid integer: '{s}'", .{text});
+                return null;
+            };
         }
-        const stripped = buf[0..len];
+        const stripped = buf.items;
         if (std.fmt.parseInt(i64, stripped, 0)) |val| {
             return Expression{ .literal_int = val };
         } else |_| {
@@ -2526,6 +2543,38 @@ const Parser = struct {
             self.addErrorFmt("invalid integer: '{s}'", .{text});
             return null;
         }
+    }
+
+    /// F-0190: the value of `new BigInteger(digits, radix)` for a radix other
+    /// than 10, as `java.math.BigInteger` reads it: an optional `+` or `-`,
+    /// then one or more digits of `radix` (2..36, either case), with `_`
+    /// separators dropped as the other tiers drop them. Null (the caller
+    /// refuses) for any other string or radix. A value that fits an i64 is a
+    /// `literal_int`; a larger one the canonical decimal `literal_bigint`.
+    fn radixStringLiteral(self: *Parser, text: []const u8, radix: u8) ?Expression {
+        if (radix < 2 or radix > 36) return null;
+        var digits = text;
+        var negative = false;
+        if (digits.len > 0 and (digits[0] == '+' or digits[0] == '-')) {
+            negative = digits[0] == '-';
+            digits = digits[1..];
+        }
+        var clean: std.ArrayListUnmanaged(u8) = .empty;
+        for (digits) |ch| {
+            if (ch == '_') continue;
+            _ = std.fmt.charToDigit(ch, radix) catch return null;
+            clean.append(self.allocator, ch) catch return null;
+        }
+        if (clean.items.len == 0) return null;
+        var v = std.math.big.int.Managed.init(self.allocator) catch return null;
+        defer v.deinit();
+        v.setString(radix, clean.items) catch return null;
+        if (negative) v.negate();
+        if (v.toConst().toInt(i64)) |small| {
+            return Expression{ .literal_int = small };
+        } else |_| {}
+        const decimal = v.toString(self.allocator, 10, .lower) catch return null;
+        return Expression{ .literal_bigint = decimal };
     }
 
     /// F-026: a number token's `text` becomes the canonical decimal value of
