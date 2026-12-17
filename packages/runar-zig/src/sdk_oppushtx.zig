@@ -44,6 +44,82 @@ pub fn opPushTxPubKeyHex(allocator: std.mem.Allocator) ![]u8 {
 // N-185: signing is in sdk_envelope_sign.zig (shared with sdk_signer.zig's
 // LocalSigner, N-170); see that module's canonical-RFC-6979 doc comment.
 
+/// F-0328: true when every count, script length and fixed field a raw
+/// transaction declares fits in `bytes`. It walks the layout bsvz's
+/// Transaction.parseFromCursor reads (plain and BIP-239 extended format)
+/// without allocating. bsvz checks `bytes.len < cursor + script_len + 4` with
+/// script_len cast from a u64 varint; for a length near 2^64 that usize add
+/// overflows, which is a panic in Debug and ReleaseSafe that `catch` cannot
+/// stop, and a large input count is allocated before any input is read. Call
+/// this before Transaction.parse on bytes that came from outside.
+pub fn rawTxFits(bytes: []const u8) bool {
+    var pos: usize = 0;
+    const W = struct {
+        fn need(b: []const u8, p: *usize, n: u64) bool {
+            if (n > b.len - p.*) return false;
+            p.* += @intCast(n);
+            return true;
+        }
+        fn varInt(b: []const u8, p: *usize) ?u64 {
+            if (!need(b, p, 1)) return null;
+            const first = b[p.* - 1];
+            const size: usize = switch (first) {
+                0xff => 8,
+                0xfe => 4,
+                0xfd => 2,
+                else => return first,
+            };
+            const start = p.*;
+            if (!need(b, p, size)) return null;
+            var v: u64 = 0;
+            var i: usize = size;
+            while (i > 0) {
+                i -= 1;
+                v = (v << 8) | b[start + i];
+            }
+            return v;
+        }
+        fn script(b: []const u8, p: *usize) bool {
+            const l = varInt(b, p) orelse return false;
+            return need(b, p, l);
+        }
+    };
+    if (!W.need(bytes, &pos, 4)) return false; // version
+    var in_count = W.varInt(bytes, &pos) orelse return false;
+    var extended = false;
+    var out_count: ?u64 = null;
+    if (in_count == 0) {
+        const oc = W.varInt(bytes, &pos) orelse return false;
+        if (oc == 0) {
+            const start = pos;
+            if (!W.need(bytes, &pos, 4)) return false;
+            const marker = std.mem.readInt(u32, bytes[start..][0..4], .big);
+            if (marker != 0xEF) return true;
+            extended = true;
+            in_count = W.varInt(bytes, &pos) orelse return false;
+        } else {
+            out_count = oc;
+        }
+    }
+    var i: u64 = 0;
+    while (i < in_count) : (i += 1) {
+        if (!W.need(bytes, &pos, 36)) return false; // outpoint
+        if (!W.script(bytes, &pos)) return false; // unlocking script
+        if (!W.need(bytes, &pos, 4)) return false; // sequence
+        if (extended) {
+            if (!W.need(bytes, &pos, 8)) return false; // source satoshis
+            if (!W.script(bytes, &pos)) return false; // source locking script
+        }
+    }
+    const oc = out_count orelse (W.varInt(bytes, &pos) orelse return false);
+    i = 0;
+    while (i < oc) : (i += 1) {
+        if (!W.need(bytes, &pos, 8)) return false;
+        if (!W.script(bytes, &pos)) return false;
+    }
+    return W.need(bytes, &pos, 4); // locktime
+}
+
 pub const OpPushTxError = error{
     InvalidKey,
     InvalidTransaction,
@@ -160,6 +236,8 @@ fn computeOpPushTxImpl(
     // Decode transaction
     const tx_bytes = bsvz.primitives.hex.decode(allocator, tx_hex) catch return OpPushTxError.InvalidTransaction;
     defer allocator.free(tx_bytes);
+    // F-0328: refuse declared lengths that do not fit before bsvz parses.
+    if (!rawTxFits(tx_bytes)) return OpPushTxError.InvalidTransaction;
     var tx = bsvz.transaction.Transaction.parse(allocator, tx_bytes) catch return OpPushTxError.InvalidTransaction;
     defer tx.deinit(allocator);
 
@@ -491,5 +569,41 @@ test "F-0322: a code separator index below -1 is refused" {
         var ok = try computeOpPushTx(allocator, tx_hex, 0, "ab51", 1000, idx);
         defer ok.deinit(allocator);
         try std.testing.expect(ok.preimage_hex.len > 0);
+    }
+}
+
+// F-0328 round 2 (review of d3fb62ea1): bsvz's Transaction.parse checks
+// `bytes.len < cursor + script_len + 4` with script_len cast from a u64
+// varint; for 2^64-1 the usize add overflows, a panic `catch` cannot stop.
+// rawTxFits refuses such input before bsvz sees it. Proves (once run): the
+// item's own hostile hex and its output-script / input-count variants are
+// refused by rawTxFits and by computeOpPushTx with InvalidTransaction, and
+// plain and extended-format well-formed transactions still fit. Verified by
+// reading and `zig ast-check` only; the repo's Zig 0.16 toolchain was not
+// available.
+test "F-0328: hostile varint lengths are refused before bsvz parses" {
+    const allocator = std.testing.allocator;
+    const zeros36 = "00" ** 36;
+    const hostile = [_][]const u8{
+        "01000000" ++ "01" ++ zeros36 ++ "ff" ++ ("ff" ** 8),
+        "01000000" ++ "01" ++ zeros36 ++ "ff" ++ "0000000000000080",
+        "01000000" ++ "01" ++ zeros36 ++ "fe" ++ "00000080",
+        "01000000" ++ "01" ++ zeros36 ++ "00" ++ "ffffffff" ++ "01" ++ "e803000000000000" ++ "ff" ++ ("ff" ** 8),
+        "01000000" ++ "ff" ++ ("ff" ** 8),
+    };
+    for (hostile) |hex| {
+        const bytes = try bsvz.primitives.hex.decode(allocator, hex);
+        defer allocator.free(bytes);
+        try std.testing.expect(!rawTxFits(bytes));
+        try std.testing.expectError(OpPushTxError.InvalidTransaction, computeOpPushTx(allocator, hex, 0, "51", 1000, -1));
+    }
+    const good = "01000000" ++ "01" ++ ("11" ** 32) ++ "00000000" ++ "00" ++ "ffffffff" ++
+        "01" ++ "e803000000000000" ++ "0151" ++ "00000000";
+    const ef = "01000000" ++ "0000000000ef" ++ "01" ++ ("11" ** 32) ++ "00000000" ++ "00" ++ "ffffffff" ++
+        "e803000000000000" ++ "0151" ++ "01" ++ "e803000000000000" ++ "0151" ++ "00000000";
+    for ([_][]const u8{ good, ef }) |hex| {
+        const bytes = try bsvz.primitives.hex.decode(allocator, hex);
+        defer allocator.free(bytes);
+        try std.testing.expect(rawTxFits(bytes));
     }
 }

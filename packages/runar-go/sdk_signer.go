@@ -121,7 +121,7 @@ func (s *LocalSigner) Sign(txHex string, inputIndex int, subscript string, satos
 		return "", fmt.Errorf("LocalSigner: refusing to sign input %d with an empty subscript (scriptCode); pass the locking script of the UTXO being spent", inputIndex)
 	}
 
-	tx, err := transaction.NewTransactionFromHex(txHex)
+	tx, err := parseRawTxBounded(txHex)
 	if err != nil {
 		return "", fmt.Errorf("LocalSigner: failed to parse transaction: %w", err)
 	}

@@ -2464,7 +2464,7 @@ func (c *RunarContract) finalizeCallOnce(
 	finalTxHex := InsertUnlockingScript(prepared.TxHex, 0, primaryUnlock)
 
 	// Parse final hex to Transaction for broadcast
-	finalTx, parseErr := transaction.NewTransactionFromHex(finalTxHex)
+	finalTx, parseErr := parseRawTxBounded(finalTxHex)
 	if parseErr != nil {
 		return "", nil, fmt.Errorf("RunarContract.FinalizeCall: parsing tx: %w", parseErr)
 	}

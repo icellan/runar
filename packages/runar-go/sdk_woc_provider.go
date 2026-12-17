@@ -127,7 +127,7 @@ func (p *WhatsOnChainProvider) fetchVerifiedTx(txid, context string) (*transacti
 	if got := hex.EncodeToString(second[:]); got != strings.ToLower(txid) {
 		return nil, "", fmt.Errorf("WoC %s: txid mismatch: /tx/%s/hex body hashes to %s", context, txid, got)
 	}
-	tx, err := transaction.NewTransactionFromBytes(raw)
+	tx, err := parseRawTxBytesBounded(raw)
 	if err != nil {
 		return nil, "", fmt.Errorf("WoC %s: parsing tx %s: %w", context, txid, err)
 	}

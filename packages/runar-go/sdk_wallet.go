@@ -321,7 +321,7 @@ func (p *WalletProvider) GetTransaction(txid string) (*TransactionData, error) {
 	}
 
 	// Parse raw hex into TransactionData using go-sdk.
-	tx, err := transaction.NewTransactionFromHex(rawHex)
+	tx, err := parseRawTxBounded(rawHex)
 	if err != nil {
 		return nil, fmt.Errorf("WalletProvider.GetTransaction: parsing tx: %w", err)
 	}
@@ -529,7 +529,7 @@ func (s *WalletSigner) Sign(txHex string, inputIndex int, subscript string, sato
 		return "", fmt.Errorf("WalletSigner.Sign: refusing to sign input %d with an empty subscript (scriptCode); pass the locking script of the UTXO being spent", inputIndex)
 	}
 
-	tx, err := transaction.NewTransactionFromHex(txHex)
+	tx, err := parseRawTxBounded(txHex)
 	if err != nil {
 		return "", fmt.Errorf("WalletSigner.Sign: failed to parse transaction: %w", err)
 	}

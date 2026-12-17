@@ -129,7 +129,7 @@ func (p *GorillaPoolProvider) GetTransaction(txid string) (*TransactionData, err
 		return nil, err
 	}
 
-	tx, err := transaction.NewTransactionFromBytes(raw)
+	tx, err := parseRawTxBytesBounded(raw)
 	if err != nil {
 		return nil, fmt.Errorf("GorillaPool getTransaction: parsing tx: %w", err)
 	}
@@ -242,7 +242,7 @@ func (p *GorillaPoolProvider) GetUtxos(address string) ([]UTXO, error) {
 			if err != nil {
 				return nil, err
 			}
-			tx, err = transaction.NewTransactionFromBytes(raw)
+			tx, err = parseRawTxBytesBounded(raw)
 			if err != nil {
 				return nil, fmt.Errorf("GorillaPool getUtxos: parsing tx %s: %w", e.Txid, err)
 			}

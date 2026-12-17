@@ -56,7 +56,7 @@ func ComputeOpPushTxWithCodeSep(txHex string, inputIndex int, subscript string, 
 // preimage shared by ComputeOpPushTxWithSigHash and
 // ComputeOpPushTxPreimageWithSigHash (N-253).
 func opPushTxPreimageForInput(txHex string, inputIndex int, subscript string, satoshis int64, codeSeparatorIndex int, flag sighash.Flag) (*transaction.Transaction, []byte, error) {
-	tx, err := transaction.NewTransactionFromHex(txHex)
+	tx, err := parseRawTxBounded(txHex)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse transaction: %w", err)
 	}
