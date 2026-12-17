@@ -120,15 +120,29 @@ public final class Cli {
                 err.println("--emit-ir-to requires --source");
                 return 2;
             }
-            return compileIr(parsed);
+            return guardCanonicalJson(() -> compileIr(parsed));
         }
 
         if (parsed.source != null) {
-            return compileSource(parsed);
+            return guardCanonicalJson(() -> compileSource(parsed));
         }
 
         printUsage(out);
         return 2;
+    }
+
+    /**
+     * F-0591: canonical JSON refuses an unpaired surrogate and over-size
+     * strings / output. Report that as a diagnostic (exit 65, like the other
+     * input refusals) instead of an uncaught stack trace.
+     */
+    private int guardCanonicalJson(java.util.function.IntSupplier compile) {
+        try {
+            return compile.getAsInt();
+        } catch (Jcs.CanonicalJsonException e) {
+            err.println("runar-java: " + e.getMessage());
+            return 65;
+        }
     }
 
     // ---------------------------------------------------------------

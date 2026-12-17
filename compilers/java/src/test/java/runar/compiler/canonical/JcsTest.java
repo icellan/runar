@@ -23,6 +23,7 @@ import runar.compiler.ir.stack.PushValue;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Covers the JCS contract required by the Rúnar conformance boundary.
@@ -308,5 +309,65 @@ class JcsTest {
         List<Object> a = new java.util.ArrayList<>();
         a.add(a);
         assertThrows(IllegalArgumentException.class, () -> Jcs.stringify(a));
+    }
+
+    // F-0591: the TS reference (packages/runar-ir-schema/src/canonical-json.ts)
+    // refuses an unpaired surrogate, a string over MAX_STRING_BYTES and an
+    // output over MAX_IR_BYTES, with these exact messages. The Java SDK
+    // Envelope.canonicalJson and the Python SDK refuse lone surrogates too.
+    // These prove the Java compiler's Jcs now agrees; they do not prove byte
+    // parity of the full IR (conformance does) and do not cover nesting depth.
+
+    @Test
+    void loneHighSurrogateIsRefused() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Jcs.stringify("\ud800"));
+        assertEquals("canonical JSON: lone high surrogate U+D800 in string", e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> Jcs.stringify("P\ud800x"));
+        assertEquals("canonical JSON: lone high surrogate U+D800 in string", e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> Jcs.stringify("\ud83d"));
+        assertEquals("canonical JSON: lone high surrogate U+D83D in string", e.getMessage());
+    }
+
+    @Test
+    void loneLowSurrogateIsRefused() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Jcs.stringify("\udc00"));
+        assertEquals("canonical JSON: lone low surrogate U+DC00 in string", e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> Jcs.stringify("\ude00\ud83d"));
+        assertEquals("canonical JSON: lone low surrogate U+DE00 in string", e.getMessage());
+    }
+
+    @Test
+    void loneSurrogateInAnObjectKeyIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> Jcs.stringify(Map.of("a\ud800", BigInteger.ONE)));
+    }
+
+    @Test
+    void aValidSurrogatePairStillPasses() {
+        assertEquals("\"\ud83d\ude00\"", Jcs.stringify("\ud83d\ude00"));
+    }
+
+    @Test
+    void aStringOverMaxStringBytesIsRefused() {
+        String atLimit = "a".repeat(4 * 1024 * 1024);
+        assertEquals(atLimit.length() + 2, Jcs.stringify(atLimit).length());
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+            () -> Jcs.stringify(atLimit + "a"));
+        assertEquals("canonical JSON string field exceeds 4194304 bytes (actual 4194305)", e.getMessage());
+    }
+
+    @Test
+    void multiByteCharactersCountAsUtf8BytesAgainstMaxStringBytes() {
+        // 2 097 153 two-byte characters = 4 194 306 bytes, but only 2 097 153 chars.
+        String s = "\u00e9".repeat(2 * 1024 * 1024 + 1);
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Jcs.stringify(s));
+        assertEquals("canonical JSON string field exceeds 4194304 bytes (actual 4194306)", e.getMessage());
+    }
+
+    @Test
+    void anOutputOverMaxIrBytesIsRefused() {
+        String chunk = "a".repeat(4 * 1024 * 1024);
+        List<Object> five = List.of(chunk, chunk, chunk, chunk, chunk);
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Jcs.stringify(five));
+        assertTrue(e.getMessage().startsWith("canonical JSON output exceeds 16777216 bytes (actual "), e.getMessage());
     }
 }
