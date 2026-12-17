@@ -1271,7 +1271,10 @@ const TypeChecker = struct {
                             self.allocator.free(nm);
                             return;
                         };
-                        out.append(self.allocator, .{ .name = nm, .type_info = .unknown }) catch return;
+                        // F-0467: the parsers record a two-level grid's leaf
+                        // type; deeper nesting stays `.unknown` (unchecked).
+                        const leaf: RunarType = if (p.fixed_array_leaf == .fixed_array) .unknown else p.fixed_array_leaf;
+                        out.append(self.allocator, .{ .name = nm, .type_info = leaf }) catch return;
                     }
                     continue;
                 }
@@ -1306,6 +1309,28 @@ const TypeChecker = struct {
         const name = root.property_access.property;
         const nesting = self.prop_array_depths.get(name) orelse return;
         if (depth > nesting) self.addErrorAt(loc, "{s}", .{types.INVALID_ASSIGNMENT_TARGET});
+    }
+
+    /// F-0467: the leaf type of a two-level index-chain write target
+    /// `this.<prop>[i][j]` (or the bare `<prop>[i][j]` some surfaces parse
+    /// when no local or parameter shadows the name) on a nested FixedArray
+    /// property, or null when the chain is anything else. Deeper chains are
+    /// refused by `refuseOverIndexedTarget` or carry no recorded leaf type.
+    fn nestedWriteLeafType(self: *TypeChecker, target: types.IndexAccess, env: *TypeEnv) ?RunarType {
+        if (target.object != .index_access) return null;
+        const root = target.object.index_access.object;
+        const name = switch (root) {
+            .property_access => |pa| blk: {
+                if (!std.mem.eql(u8, pa.object, "this")) return null;
+                break :blk pa.property;
+            },
+            .identifier => |id| blk: {
+                if (env.lookup(id) != null) return null;
+                break :blk id;
+            },
+            else => return null,
+        };
+        return self.prop_leaf_types.get(name);
     }
 
     /// F-0030: refuse a write to the bare name `name` when it is no local and
@@ -1771,6 +1796,17 @@ const TypeChecker = struct {
                                     types.runarTypeToString(elem_type),
                                 });
                             }
+                        }
+                    }
+                    // F-0467: a two-level chain (`this.g[i][j] = v`) on a
+                    // nested FixedArray property is checked against the leaf
+                    // type the parsers record, as the six peer tiers do.
+                    if (self.nestedWriteLeafType(assign.index_target.?.*, env)) |leaf_type| {
+                        if (!isSubtype(elem_value_type, leaf_type)) {
+                            self.addError("type '{s}' is not assignable to type '{s}'", .{
+                                types.runarTypeToString(elem_value_type),
+                                types.runarTypeToString(leaf_type),
+                            });
                         }
                     }
                     return;
@@ -2521,10 +2557,10 @@ const TypeChecker = struct {
                 const arg_type = self.inferExprType(arg, env);
                 if (i >= slots.items.len) continue;
                 const slot = slots.items[i];
-                // `.unknown` marks a leaf of a NESTED FixedArray, whose scalar
-                // type this tier's AST does not record (see `prop_elem_types`
-                // above: `FixedArray<FixedArray<..>, N>` stores `.fixed_array`
-                // as its element and loses the leaf type at parse time). The
+                // `.unknown` marks a leaf of a FixedArray nested deeper than
+                // two levels, whose scalar type this tier's AST does not
+                // record (F-0467: a two-level grid's slots now carry the
+                // parser-recorded `fixed_array_leaf` and are checked). The
                 // ARITY is still checked for those slots — that is the part
                 // that decides how many values the continuation commits to —
                 // and only the per-slot type check is skipped, deliberately,

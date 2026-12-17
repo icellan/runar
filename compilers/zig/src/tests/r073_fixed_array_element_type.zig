@@ -197,17 +197,13 @@ const WHOLE_ARRAY_ASSIGN =
     \\}
 ;
 
-/// Documented residual gap — NESTED chains. `this.grid[0][1] = v` parses with
-/// `target = "unknown"` (the index-access object is itself an index access),
-/// and a nested property records `.fixed_array` as its element type with the
-/// LEAF type discarded at parse time in all nine of this tier's surface
-/// parsers. Go rejects this source; Zig still accepts it.
-///
-/// Closing it means adding a leaf-element field to `PropertyNode` and setting
-/// it in all nine parsers — a wider change than CL-BUG-168, and one that also
-/// has to reckon with `expand_fixed_arrays.buildMeta` hardcoding `.bigint` as
-/// the nested leaf type. Tracked separately; pinned here so the gap is visible
-/// and whoever closes it gets a signal from this file.
+/// NESTED chains. `this.grid[0][1] = v` parses with `target = "unknown"` (the
+/// index-access object is itself an index access). This used to be a pinned
+/// residual gap: Go (and the five other peer tiers) reject this source and Zig
+/// accepted it. D12 FE-F1 added `PropertyNode.fixed_array_leaf` (recorded by
+/// eight of the nine surface parsers; not `parse_java.zig`), and F-0467 makes
+/// the type checker read it at the index-write and addOutput sites, so the
+/// source is now refused here too.
 const NESTED_BAD =
     \\import { StatefulSmartContract, assert } from 'runar-lang';
     \\class Nested extends StatefulSmartContract {
@@ -440,12 +436,15 @@ test "R-073 control: whole-array reassignment is refused by expand_fixed_arrays"
 // Residual gap, pinned
 // ---------------------------------------------------------------------------
 
-test "R-073 gap: a NESTED chain is still unchecked (Go rejects it, this tier does not)" {
+test "R-073 gap closed (F-0467): a NESTED chain write of the wrong leaf type is refused" {
+    // Expected refusal: keep its diagnostic off stderr (see build.zig).
+    std.testing.log_level = .err;
+    defer std.testing.log_level = .warn;
     const a = std.testing.allocator;
-    try std.testing.expectEqual(@as(usize, 0), try typecheckErrorCount(a, NESTED_BAD));
-    const hex = try compileHex(a, NESTED_BAD, "Nested.runar.ts");
-    defer a.free(hex);
-    try std.testing.expect(hex.len > 0);
-    // WHEN THIS TEST STARTS FAILING the nested leaf type has become available
-    // and the gap is closed — delete this test rather than relaxing it.
+    try std.testing.expect(try typecheckHasError(a, NESTED_BAD, MISMATCH));
+    try std.testing.expectEqual(@as(usize, 1), try typecheckErrorCount(a, NESTED_BAD));
+    try std.testing.expectError(
+        error.TypeCheckFailed,
+        compiler_api.compileSource(a, NESTED_BAD, "Nested.runar.ts"),
+    );
 }
