@@ -206,6 +206,7 @@ test {
     _ = @import("tests/f0190_java_biginteger_radix.zig");
     _ = @import("tests/f0195_readonly_nested_index_write.zig");
     _ = @import("tests/f0467_nested_fixed_array_leaf_type.zig");
+    _ = @import("tests/f0414_ir_unknown_unary_op.zig");
     _ = @import("tests/f0252_non_receiver_member_read.zig");
     _ = @import("tests/f0257_loop_eq_condition.zig");
     _ = @import("compiler_api.zig");

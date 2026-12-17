@@ -2698,6 +2698,11 @@ const LowerCtx = struct {
             try self.emitOp(.op_not);
         } else if (std.mem.eql(u8, uop.op, "~")) {
             try self.emitOp(.op_invert);
+        } else {
+            // F-0414: any other operator used to emit nothing and rename the
+            // operand slot, compiling `!flag` spelled "not" as `flag`. The
+            // six peer tiers refuse it; so does this one.
+            return LowerError.UnsupportedOperation;
         }
 
         _ = self.stack.pop();

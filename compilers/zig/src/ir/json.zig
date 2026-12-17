@@ -1245,6 +1245,9 @@ fn parseBinOp(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !types.ANFV
 fn parseUnaryOp(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !types.ANFValue {
     const op_str = try getString(obj, "op");
     const operand = try getString(obj, "operand");
+    // F-0414: only `-`, `!` and `~` exist. Anything else used to load and
+    // then lower as the identity (no opcode), dropping a negation.
+    if (types.UnaryOperator.fromTsString(op_str) == null) return ParseError.InvalidOperator;
 
     return .{ .unary_op = .{
         .op = try allocator.dupe(u8, op_str),
