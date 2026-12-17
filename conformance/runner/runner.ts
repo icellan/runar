@@ -2080,6 +2080,78 @@ export interface IrRoundTripReport {
 /** The artifact fields the SDK reads to deploy and sign. */
 const ROUND_TRIP_FIELDS = ['script', 'parentClass', 'abi', 'stateFields'] as const;
 
+/**
+ * Required-field check for one leg of the round trip. `script` and `abi` are
+ * required by the artifact schema; `stateFields` is "present only for stateful
+ * contracts", and a StatefulSmartContract with no mutable property legitimately
+ * has none, so it is required only when the emitted IR declares a mutable
+ * (`readonly: false`) property, and must be an array whenever present.
+ */
+function validateRoundTripArtifact(
+  id: string,
+  leg: string,
+  artifact: Record<string, unknown>,
+  ir: Record<string, unknown>,
+): string[] {
+  const errors: string[] = [];
+  const bad = (field: string, why: string) =>
+    errors.push(`${id}: the ${leg} artifact's ${field} ${why} (round trip would compare nothing)`);
+  const has = (o: unknown, k: string): boolean =>
+    typeof o === 'object' && o !== null && Object.prototype.hasOwnProperty.call(o, k);
+
+  if (typeof artifact.script !== 'string' || artifact.script === '') bad('script', 'is missing or not a non-empty string');
+
+  const abi = artifact.abi;
+  if (typeof abi !== 'object' || abi === null || Array.isArray(abi)) {
+    bad('abi', 'is missing or not an object');
+  } else {
+    if (!has(abi, 'constructor') || typeof (abi as Record<string, unknown>)['constructor'] !== 'object') {
+      bad('abi', 'has no constructor object');
+    }
+    if (!Array.isArray((abi as Record<string, unknown>).methods)) bad('abi', 'has no methods array');
+  }
+
+  const mutable = Array.isArray(ir.properties)
+    && (ir.properties as Array<Record<string, unknown>>).some((p) => p && p.readonly === false);
+  const sf = artifact.stateFields;
+  if (sf !== undefined && !Array.isArray(sf)) {
+    bad('stateFields', 'is present but not an array');
+  } else if (mutable && (!Array.isArray(sf) || sf.length === 0)) {
+    bad('stateFields', 'is missing or empty although the IR declares a mutable property');
+  }
+  return errors;
+}
+
+/**
+ * Compare the `--source` artifact with the `--emit-ir` -> `--ir` artifact of
+ * one tier. Pure (no I/O) so it can be unit-tested with crafted artifacts.
+ */
+export function compareRoundTripArtifacts(
+  id: string,
+  ir: Record<string, unknown>,
+  direct: Record<string, unknown>,
+  viaIr: Record<string, unknown>,
+): string[] {
+  const errors: string[] = [];
+  // F-0266: two artifacts that BOTH omit a field compare equal (undefined ===
+  // undefined), so validate each artifact's own shape before comparing values.
+  errors.push(...validateRoundTripArtifact(id, '--source', direct, ir));
+  errors.push(...validateRoundTripArtifact(id, '--ir', viaIr, ir));
+  if (typeof direct.parentClass !== 'string') {
+    errors.push(`${id}: the --source artifact carries no parentClass (vacuous comparison)`);
+  } else if (ir.parentClass !== direct.parentClass) {
+    errors.push(`${id}: --emit-ir parentClass ${JSON.stringify(ir.parentClass)} != artifact ${JSON.stringify(direct.parentClass)}`);
+  }
+  for (const field of ROUND_TRIP_FIELDS) {
+    const a = JSON.stringify(sortKeys(direct[field]));
+    const b = JSON.stringify(sortKeys(viaIr[field]));
+    if (a !== b) {
+      errors.push(`${id}: ${field} differs after --emit-ir -> --ir\n    --source: ${(a ?? 'undefined').slice(0, 300)}\n    --ir:     ${(b ?? 'undefined').slice(0, 300)}`);
+    }
+  }
+  return errors;
+}
+
 async function irRoundTripOneTier(
   id: Exclude<CompilerId, 'ts'>,
   sourceFile: string,
@@ -2125,18 +2197,7 @@ async function irRoundTripOneTier(
     const ir = JSON.parse(emit.stdout) as Record<string, unknown>;
     const viaIr = await artifactOf(id === 'zig' ? ['compile-ir', irFile, '--no-source-map'] : ['--ir', irFile, '--no-source-map'], '--ir', `${stem}.via-ir.json`);
 
-    if (typeof direct.parentClass !== 'string') {
-      errors.push(`${id}: the --source artifact carries no parentClass (vacuous comparison)`);
-    } else if (ir.parentClass !== direct.parentClass) {
-      errors.push(`${id}: --emit-ir parentClass ${JSON.stringify(ir.parentClass)} != artifact ${JSON.stringify(direct.parentClass)}`);
-    }
-    for (const field of ROUND_TRIP_FIELDS) {
-      const a = JSON.stringify(sortKeys(direct[field]));
-      const b = JSON.stringify(sortKeys(viaIr[field]));
-      if (a !== b) {
-        errors.push(`${id}: ${field} differs after --emit-ir -> --ir\n    --source: ${(a ?? 'undefined').slice(0, 300)}\n    --ir:     ${(b ?? 'undefined').slice(0, 300)}`);
-      }
-    }
+    errors.push(...compareRoundTripArtifacts(id, ir, direct, viaIr));
   } catch (err) {
     errors.push(`${id}: ${(err as Error).message}`);
   }
