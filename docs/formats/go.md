@@ -472,6 +472,8 @@ Built-in functions are accessed through the `runar` package with PascalCase name
 | `runar.VerifySLHDSA_SHA2_256s(msg, sig, pubkey)` | `verifySLHDSA_SHA2_256s(msg, sig, pubkey)` |
 | `runar.VerifySLHDSA_SHA2_256f(msg, sig, pubkey)` | `verifySLHDSA_SHA2_256f(msg, sig, pubkey)` |
 
+> **The 192/256 SLH-DSA functions are SHA-256-only, not FIPS 205.** FIPS 205 needs SHA-512 for those parameter sets, which Bitcoin Script cannot express (issue #137). A standard SLH-DSA-SHA2-192/256 signature will not verify; see [language-reference.md](../language-reference.md). The 128s/128f functions are FIPS 205 (SHA-256).
+
 ### Names that are both a type and a function
 
 `Sha256` and `Ripemd160` are Rúnar **type** names as well as Rúnar **builtin**

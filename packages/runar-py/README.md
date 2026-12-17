@@ -1092,7 +1092,7 @@ Rabin signature verification: `(sig**2 + padding) mod n == SHA256(msg) mod n`.
 
 #### `verify_slh_dsa_sha2_128s` / `_128f` / `_192s` / `_192f` / `_256s` / `_256f`
 
-Real FIPS 205 SLH-DSA verification, six parameter sets.
+Real SLH-DSA verification, six parameter sets. 128s/128f are FIPS 205; the 192/256 sets are SHA-256-only, not FIPS 205 (FIPS 205 needs SHA-512 there and Bitcoin Script has none, #137), so a standard 192/256 signature will not verify.
 
 #### `verify_wots(msg, sig, pub_key) -> bool`
 

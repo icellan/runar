@@ -687,6 +687,8 @@ BuiltinFunction_PQ
     ;
 ```
 
+**Interoperability.** `verifySLHDSA_SHA2_128s` and `verifySLHDSA_SHA2_128f` are FIPS 205 (SHA-256). `verifySLHDSA_SHA2_192s`, `_192f`, `_256s` and `_256f` are SHA-256-only variants at the 192/256 parameter shapes, not FIPS 205: FIPS 205 needs SHA-512 for those sets, which Bitcoin Script cannot express (issue #137), so a standard SLH-DSA-SHA2-192/256 signature will not verify. See `docs/language-reference.md`.
+
 ### Elliptic Curve (secp256k1)
 
 ```ebnf

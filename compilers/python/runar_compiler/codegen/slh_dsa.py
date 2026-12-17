@@ -913,9 +913,13 @@ def _emit_slh_fors(emit: Callable, p: SLHCodegenParams) -> None:
 def _emit_slh_hmsg(emit: Callable, n: int, out_len: int) -> None:
     """Emit message digest computation.
 
-    FIPS 205 Section 11.2.1:
+    FIPS 205 Section 11.2.1 (the 128s/128f sets only):
         H_msg(R, PK.seed, PK.root, M) =
           MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M), m)
+    For the 192/256 sets FIPS 205 Section 11.2.2 uses MGF1-SHA-512 and SHA-512
+    here. This emitter uses the SHA-256 formula for them too (SHA-256-only
+    variant, not FIPS 205, #137: Bitcoin Script has no OP_SHA512), so a standard
+    192/256 signature will not verify. See docs/language-reference.md.
     The ``R || PK.seed`` prefix on the MGF1 seed is mandatory -- it mitigates
     multi-target long-message second-preimage attacks. Omitting it was half of
     issue #137 (the other half was the WOTS_PK key-pair address).

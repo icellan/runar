@@ -565,7 +565,7 @@ What the package does for crypto in test mode (be honest about this):
 - `runar.CheckSig` performs **real ECDSA verification** against `runar.TestMessageDigest` (the SHA-256 of `runar-test-message-v1`). Pair it with `runar.SignTestMessage(privKeyHex)` to produce a sig that verifies under the corresponding pubkey.
 - `runar.CheckMultiSig` performs real ordered multi-sig verification using the same `TestMessageDigest`.
 - `runar.CheckPreimage` always returns `true`. Real preimage verification needs a full transaction context that the unit-test harness does not have.
-- `runar.VerifyRabinSig`, `runar.VerifyWOTS`, `runar.VerifySLHDSA_SHA2_*` perform **real** Rabin / WOTS+ / FIPS 205 SLH-DSA verification.
+- `runar.VerifyRabinSig`, `runar.VerifyWOTS`, `runar.VerifySLHDSA_SHA2_*` perform **real** Rabin / WOTS+ / SLH-DSA verification. The 128s/128f SLH-DSA sets are FIPS 205; the 192/256 sets are SHA-256-only, not FIPS 205 (FIPS 205 needs SHA-512 there and Bitcoin Script has none, #137), so a standard 192/256 signature will not verify.
 - `runar.VerifySP1FRI` is the Go-only intrinsic for SP1 v6.0.2 STARK / FRI proof verification — it returns `true` in Go test mode (the heavy lifting lives in the compiled Bitcoin Script). See the doc comment on `VerifySP1FRI` in [`runar.go`](runar.go) for the signature and the docs at `docs/sp1-fri-verifier.md` for the on-chain protocol.
 - The `Extract*` family of preimage helpers (`ExtractAmount`, `ExtractLocktime`, `ExtractOutputHash`, `ExtractVersion`, `ExtractSequence`, `ExtractHashPrevouts`, `ExtractOutpoint`) return deterministic test-mode values so business-logic assertions can be exercised without a real preimage.
 - Three deterministic test key pairs are exported as package-level vars: `runar.Alice`, `runar.Bob`, `runar.Charlie`. Use them when writing contracts that involve signatures.
@@ -1541,7 +1541,7 @@ type Signer interface {
 
 #### `SLHKeygen` / `SLHSign` / `SLHVerify` / `SLHParams` / `SLHKeyPair` / `AllSHA2Params`
 
-Real FIPS 205 SLH-DSA implementation (SPHINCS+) for the six SHA-2 parameter sets. [slh_dsa.go](slh_dsa.go).
+Real SLH-DSA implementation (SPHINCS+) for the six SHA-2 parameter sets. 128s/128f are FIPS 205; the 192/256 sets are SHA-256-only, not FIPS 205 (FIPS 205 needs SHA-512 there and Bitcoin Script has none, #137). [slh_dsa.go](slh_dsa.go).
 
 #### `SmartContract` / `StatefulSmartContract`
 
