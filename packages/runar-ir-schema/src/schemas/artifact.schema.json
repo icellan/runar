@@ -182,10 +182,8 @@
           "description": "True if the unlocking script is prefixed with _codePart (continuation builders or terminal var-length-state readers — issue #100)."
         },
         "sigHashType": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255,
-          "description": "Issue #123: the non-default BIP-143 sighash byte this public method's covenant commits to, so the SDK builds a matching preimage. ABSENT means the default ALL|FORKID (0x41)."
+          "enum": [65, 66, 67, 193, 194, 195],
+          "description": "Issue #123: the non-default BIP-143 sighash byte this public method's covenant commits to, so the SDK builds a matching preimage. ABSENT means the default ALL|FORKID (0x41). F-0546: only the six FORKID modes the `@sighash` grammar produces, the same enum as ANFMethod.sigHashType in anf-ir.schema.json."
         }
       }
     },

@@ -356,3 +356,47 @@ describe('ANF schema — every checked-in conformance golden', () => {
     expect(result.valid).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// F-0546 (CL-BUG-130) — ABIMethod.sigHashType is one of the six FORKID modes
+// the `@sighash` grammar produces, the same enum the ANF schema declares for
+// ANFMethod.sigHashType. The artifact schema used to accept any byte 0..255,
+// so an artifact claiming e.g. 0x05 (no FORKID; no BSV spend can satisfy it)
+// validated while the ANF it was compiled from could not.
+//
+// What this proves: validateArtifact refuses 0x05, 0x00 and 0x41|0x80 without
+// FORKID, and accepts each of the six FORKID modes on a real compiled
+// artifact. What it does not prove: anything about the SDK artifact loaders,
+// which do their own checks.
+// ---------------------------------------------------------------------------
+describe('F-0546: artifact ABIMethod.sigHashType is the FORKID-mode enum', () => {
+  const source = `
+    class P2PKH extends SmartContract {
+      readonly pk: PubKey;
+      constructor(pk: PubKey) { super(pk); this.pk = pk; }
+      public unlock(sig: Sig) { assert(checkSig(sig, this.pk)); }
+    }
+  `;
+  const withSigHashType = (t: number): unknown => {
+    const result = compile(source);
+    expect(result.success).toBe(true);
+    const plain = toPlainJson(result.artifact) as { abi: { methods: Array<Record<string, unknown>> } };
+    const unlock = plain.abi.methods.find((m) => m.name === 'unlock');
+    expect(unlock).toBeDefined();
+    unlock!.sigHashType = t;
+    return plain;
+  };
+
+  for (const t of [0x05, 0x00, 0x81, 0x01]) {
+    it(`refuses sigHashType 0x${t.toString(16)}`, () => {
+      expect(validateArtifact(withSigHashType(t)).valid).toBe(false);
+    });
+  }
+
+  for (const t of [65, 66, 67, 193, 194, 195]) {
+    it(`accepts sigHashType ${t}`, () => {
+      const r = validateArtifact(withSigHashType(t));
+      expect(r.valid, JSON.stringify(r.errors)).toBe(true);
+    });
+  }
+});
