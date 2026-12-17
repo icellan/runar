@@ -1514,6 +1514,14 @@ public final class RbParser {
             advance(); // 'for'
             Token iterTok = advance();
             String varName = idents.declare(iterTok.value, snakeToCamel(iterTok.value));
+            // F-0428: Ruby keeps the `for` variable bound after the loop;
+            // Rúnar scopes it to the body. A loop variable that names an
+            // existing local or parameter would leave reads after the loop
+            // on the old value: refuse it.
+            if (declaredLocals.contains(varName) || methodParams.contains(varName)) {
+                errors.add(file + ":" + iterTok.line + ":" + iterTok.col + ": "
+                    + LexDiag.loopVariableRebind(iterTok.value));
+            }
             expect(TK.IN, "in");
             Expression startExpr = parseExpression();
 

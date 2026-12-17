@@ -31,7 +31,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, missingInitializerMessage, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, loopVariableRebindMessage, makeDiagnostic, missingInitializerMessage, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
@@ -1398,6 +1398,16 @@ class PyParser {
 
     const iterVar = this.advance(); // loop variable
     const varName = this.declareBinding(iterVar.value);
+    // F-0428: Python keeps the loop variable bound after the loop; Rúnar
+    // scopes it to the body. A loop variable that names an existing local or
+    // parameter would leave reads after the loop on the old value: refuse it.
+    if (this.declaredLocals.has(varName) || this.methodParams.has(varName)) {
+      this.errors.push(makeDiagnostic(
+        loopVariableRebindMessage(iterVar.value),
+        'error',
+        { file: this.file, line: iterVar.line, column: iterVar.column },
+      ));
+    }
 
     this.expect('in');
     this.expect('range');

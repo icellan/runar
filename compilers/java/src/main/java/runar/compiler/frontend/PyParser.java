@@ -1544,6 +1544,14 @@ public final class PyParser {
             expectIdent("for");
             Token varTok = expect(TokKind.IDENT);
             String varName = idents.declare(varTok.value, pyConvertName(varTok.value));
+            // F-0428: Python keeps the loop variable bound after the loop;
+            // Rúnar scopes it to the body. A loop variable that names an
+            // existing local or parameter would leave reads after the loop
+            // on the old value: refuse it.
+            if (declaredLocals.contains(varName) || methodParams.contains(varName)) {
+                errors.add(LexDiag.at(fileName, varTok.line, varTok.col,
+                    LexDiag.loopVariableRebind(varTok.value)));
+            }
 
             expectIdent("in");
             expectIdent("range");

@@ -38,6 +38,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
+    loop_variable_rebind_message,
     parameter_rebind_in_block_message,
     static_method_message,
     unexpected_class_body_token_message,
@@ -1545,6 +1546,11 @@ class _RbParser:
 
         iter_tok = self._advance()  # loop variable name
         var_name = self._declare(iter_tok.value)
+        # F-0428: Ruby keeps the ``for`` variable bound after the loop; Rúnar
+        # scopes it to the body. A loop variable that names an existing local
+        # or parameter would leave reads after the loop on the old value.
+        if var_name in self._declared_locals or var_name in self._method_params:
+            self._errors.append(loop_variable_rebind_message(iter_tok.value))
 
         self._expect(TOK_IN, "in")
 

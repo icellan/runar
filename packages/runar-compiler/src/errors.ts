@@ -238,6 +238,21 @@ export function missingInitializerMessage(name: string): string {
  */
 export const PY_NONE_VALUE = 'None is not supported: Rúnar has no null value; initialise with an explicit value';
 
+/**
+ * F-0428: a `.runar.py` / `.runar.rb` `for` loop whose variable already names
+ * a parameter or a local of the method. Python and Ruby leave the last
+ * iterated value bound after the loop; Rúnar scopes the loop variable to the
+ * unrolled body, so a read after the loop saw the pre-loop value (or the
+ * caller's argument). Refused rather than lowered. `name` is the loop variable
+ * as written in the source.
+ */
+export function loopVariableRebindMessage(name: string): string {
+  return `for-loop variable '${name}' already names a parameter or local variable of this method: `
+    + 'Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable '
+    + 'to the loop body, so a read after the loop would see the old value. '
+    + 'Give the loop variable a name of its own.';
+}
+
 export function parameterRebindInBlockMessage(name: string): string {
   return `'${name}' is a method parameter, and this format has no declaration keyword: `
     + 'assigning to it inside an if branch or loop body would declare a new block-local variable '

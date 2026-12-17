@@ -170,6 +170,22 @@ pub fn parameter_rebind_in_block_message(name: &str) -> String {
     )
 }
 
+/// F-0428's refusal (the TS reference's `loopVariableRebindMessage`). A
+/// `.runar.py` / `.runar.rb` `for` loop whose variable already names a
+/// parameter or a local of the method: Python and Ruby keep the last iterated
+/// value bound after the loop, while Rúnar scopes the loop variable to the
+/// unrolled body, so a read after the loop saw the old value. `name` is the
+/// loop variable as written in the source.
+pub fn loop_variable_rebind_message(name: &str) -> String {
+    format!(
+        "for-loop variable '{}' already names a parameter or local variable of this method: \
+         Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable \
+         to the loop body, so a read after the loop would see the old value. \
+         Give the loop variable a name of its own.",
+        name
+    )
+}
+
 /// N-050's refusal of a static or class-level method (the TS reference's
 /// `staticMethodMessage`): `static` on .runar.ts / .runar.java,
 /// `@staticmethod` / `@classmethod` on .runar.py, `def self.m` on .runar.rb,

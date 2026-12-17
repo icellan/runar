@@ -32,7 +32,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, parameter_rebind_in_block_message, reject_unknown_return_type, static_method_message, unexpected_class_body_token_message, unexpected_token_after_class_message, unsupported_statement_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, loop_variable_rebind_message, parameter_rebind_in_block_message, reject_unknown_return_type, static_method_message, unexpected_class_body_token_message, unexpected_token_after_class_message, unsupported_statement_message
 from runar_compiler.frontend.identifier_collision import collision_diagnostics
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
@@ -1343,6 +1343,15 @@ class _PyParser:
         self.expect_ident("for")
         var_tok = self.expect(TOK_IDENT)
         var_name = self.declare(var_tok.value)
+        # F-0428: Python keeps the loop variable bound after the loop; Rúnar
+        # scopes it to the body. A loop variable that names an existing local
+        # or parameter would leave reads after the loop on the old value.
+        if var_name in self.declared_locals or var_name in self.method_params:
+            self.errors.append(Diagnostic(
+                message=loop_variable_rebind_message(var_tok.value),
+                severity=Severity.ERROR,
+                loc=SourceLocation(file=self.file_name, line=var_tok.line, column=var_tok.col),
+            ))
 
         self.expect_ident("in")
         self.expect_ident("range")

@@ -1610,6 +1610,13 @@ func (p *rbParser) parseForStatement(loc SourceLocation) Statement {
 
 	iterVar := p.advance() // loop variable
 	varName := p.idents.declare(iterVar.value, rbConvertName(iterVar.value))
+	// F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+	// scopes it to the body. A loop variable that names an existing local or
+	// parameter would leave reads after the loop on the old value: refuse it.
+	if p.declaredLocals[varName] || p.methodParams[varName] {
+		varLoc := SourceLocation{File: p.fileName, Line: iterVar.line, Column: iterVar.col}
+		p.errors = append(p.errors, Diagnostic{Message: LoopVariableRebindMsg(iterVar.value), Severity: SeverityError, Loc: &varLoc})
+	}
 
 	p.expect(rbTokIn)
 

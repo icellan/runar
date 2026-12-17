@@ -41,7 +41,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, missing_initializer_message, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
+    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, missing_initializer_message, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
     unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -1877,8 +1877,15 @@ impl<'a> PyParser<'a> {
     fn parse_for_statement(&mut self) -> Statement {
         self.advance(); // consume 'for'
 
+        let var_loc = self.loc();
         let raw_var = self.expect_ident();
         let var_name = self.idents.declare(&raw_var, map_builtin_name(&raw_var));
+        // F-0428: Python keeps the loop variable bound after the loop; Rúnar
+        // scopes it to the body. A loop variable that names an existing local
+        // or parameter would leave reads after the loop on the old value.
+        if self.declared_locals.contains(&var_name) || self.method_params.contains(&var_name) {
+            self.errors.push(Diagnostic::error(loop_variable_rebind_message(&raw_var), Some(var_loc)));
+        }
 
         self.expect(&Token::In);
         self.expect(&Token::Range);

@@ -1892,6 +1892,10 @@ const Parser = struct {
         // Loop variable
         const iter_tok = self.bump();
         const var_name = self.declare(iter_tok.text);
+        // F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+        // scopes it to the body. A loop variable that names an existing local
+        // or parameter would leave reads after the loop on the old value.
+        types.refuseLoopVariableRebind(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(iter_tok), self.method_params, self.declared_locals.contains(var_name), var_name, iter_tok.text);
 
         _ = self.expect(.kw_in);
 

@@ -33,6 +33,7 @@ import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
 import {
   makeDiagnostic,
+  loopVariableRebindMessage,
   parameterRebindInBlockMessage,
   staticMethodMessage,
   unexpectedClassBodyTokenMessage,
@@ -1605,6 +1606,16 @@ class RbParser {
 
     const iterVar = this.advance(); // loop variable
     const varName = this.declare(iterVar.value);
+    // F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+    // scopes it to the body. A loop variable that names an existing local or
+    // parameter would leave reads after the loop on the old value: refuse it.
+    if (this.declaredLocals.has(varName) || this.methodParams.has(varName)) {
+      this.errors.push(makeDiagnostic(
+        loopVariableRebindMessage(iterVar.value),
+        'error',
+        { file: this.file, line: iterVar.line, column: iterVar.column },
+      ));
+    }
 
     this.expect('in');
 

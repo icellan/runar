@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    lex_error, parameter_rebind_in_block_message, static_method_message, unexpected_class_body_token_message,
+    lex_error, loop_variable_rebind_message, parameter_rebind_in_block_message, static_method_message, unexpected_class_body_token_message,
     unexpected_token_after_class_message, unsupported_statement_message,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -1959,6 +1959,12 @@ impl<'a> RbParser<'a> {
 
         let raw_var = self.expect_ident();
         let var_name = self.idents.declare(&raw_var, snake_to_camel(&raw_var));
+        // F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+        // scopes it to the body. A loop variable that names an existing local
+        // or parameter would leave reads after the loop on the old value.
+        if self.declared_locals.contains(&var_name) || self.method_params.contains(&var_name) {
+            self.errors.push(loop_variable_rebind_message(&raw_var));
+        }
 
         self.expect(&Token::In);
 

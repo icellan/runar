@@ -128,6 +128,21 @@ final class LexDiag {
     }
 
     /**
+     * F-0428 (the TS reference's loopVariableRebindMessage). A
+     * {@code .runar.py} / {@code .runar.rb} {@code for} loop whose variable
+     * already names a parameter or a local of the method: Python and Ruby keep
+     * the last iterated value bound after the loop, while Rúnar scopes the
+     * loop variable to the unrolled body, so a read after the loop saw the old
+     * value. {@code name} is the loop variable as written in the source.
+     */
+    static String loopVariableRebind(String name) {
+        return "for-loop variable '" + name + "' already names a parameter or local variable of this method: "
+            + "Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable "
+            + "to the loop body, so a read after the loop would see the old value. "
+            + "Give the loop variable a name of its own.";
+    }
+
+    /**
      * N-050: a static or class-level method (the TS reference's
      * staticMethodMessage): {@code static} on .runar.ts / .runar.java,
      * {@code @staticmethod} / {@code @classmethod} on .runar.py,

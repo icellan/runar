@@ -1801,7 +1801,12 @@ const Parser = struct {
             self.addError("expected variable name in for loop");
             return null;
         }
-        const var_name = self.declare(self.bump().text);
+        const var_tok = self.bump();
+        const var_name = self.declare(var_tok.text);
+        // F-0428: Python keeps the loop variable bound after the loop; Rúnar
+        // scopes it to the body. A loop variable that names an existing local
+        // or parameter would leave reads after the loop on the old value.
+        types.refuseLoopVariableRebind(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(var_tok), self.method_params, self.declared_locals.contains(var_name), var_name, var_tok.text);
 
         // expect 'in'
         if (!self.matchIdent("in")) {

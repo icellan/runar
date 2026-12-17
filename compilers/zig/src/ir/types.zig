@@ -421,6 +421,38 @@ pub fn refuseParameterRebindInBlock(allocator: std.mem.Allocator, errors: *std.A
     }
 }
 
+/// F-0428 (the TS reference's `loopVariableRebindMessage`). A `.runar.py` /
+/// `.runar.rb` `for` loop whose variable already names a parameter or a local
+/// of the method: Python and Ruby keep the last iterated value bound after the
+/// loop, while Rúnar scopes the loop variable to the unrolled body, so a read
+/// after the loop saw the old value. The argument is the loop variable as
+/// written in the source.
+pub const LOOP_VARIABLE_REBIND_FMT = "for-loop variable '{s}' already names a parameter or local variable of this method: " ++
+    "Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable " ++
+    "to the loop body, so a read after the loop would see the old value. " ++
+    "Give the loop variable a name of its own.";
+
+/// F-0428: refuse a `for` loop variable `name` that is already a local of the
+/// method (`is_local`) or one of its parameters. `loc` is the loop variable's
+/// token. The refusal MUST be recorded, so an allocation failure is a hard
+/// stop (see `appendUnwritableTarget`).
+pub fn refuseLoopVariableRebind(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, params: []const ParamNode, is_local: bool, name: []const u8, raw_name: []const u8) void {
+    var hit = is_local;
+    if (!hit) {
+        for (params) |p| {
+            if (std.mem.eql(u8, p.name, name)) {
+                hit = true;
+                break;
+            }
+        }
+    }
+    if (!hit) return;
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: " ++ LOOP_VARIABLE_REBIND_FMT, .{ file_name, loc.line, col, raw_name }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
 /// F-0260: a local declaration with no initializer (`let fee: bigint;`, Move
 /// `let fee;`, Solidity `int fee;`, Go `var fee runar.Int`, Python
 /// `fee: Bigint`) is refused. spec/grammar.md's VariableDeclaration production

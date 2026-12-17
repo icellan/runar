@@ -1562,6 +1562,12 @@ module RunarCompiler
 
         iter_tok = advance # loop variable name
         var_name = declare(iter_tok.value)
+        # F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+        # scopes it to the body. A loop variable that names an existing local
+        # or parameter would leave reads after the loop on the old value.
+        if @declared_locals.include?(var_name) || @method_params.include?(var_name)
+          @errors << "#{@file}:#{iter_tok.line}:#{iter_tok.col}: #{Frontend.loop_variable_rebind_message(iter_tok.value)}"
+        end
 
         expect(TOK_IN, "in")
 

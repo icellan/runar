@@ -1717,6 +1717,13 @@ func (p *pyParser) parsePyFor(loc SourceLocation) Statement {
 
 	varTok := p.expect(pyTokIdent)
 	varName := p.idents.declare(varTok.value, pyConvertName(varTok.value))
+	// F-0428: Python keeps the loop variable bound after the loop; Rúnar
+	// scopes it to the body. A loop variable that names an existing local or
+	// parameter would leave reads after the loop on the old value: refuse it.
+	if p.declaredLocals[varName] || p.methodParams[varName] {
+		varLoc := SourceLocation{File: p.fileName, Line: varTok.line, Column: varTok.col}
+		p.errors = append(p.errors, Diagnostic{Message: LoopVariableRebindMsg(varTok.value), Severity: SeverityError, Loc: &varLoc})
+	}
 
 	p.expectIdent("in")
 	p.expectIdent("range")

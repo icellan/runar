@@ -1420,6 +1420,14 @@ module RunarCompiler
 
         iter_tok = advance
         var_name = declare(iter_tok.value)
+        # F-0428: Python keeps the loop variable bound after the loop; Rúnar
+        # scopes it to the body. A loop variable that names an existing local
+        # or parameter would leave reads after the loop on the old value.
+        if @declared_locals.include?(var_name) || @method_params.include?(var_name)
+          @errors << Diagnostic.new(message: Frontend.loop_variable_rebind_message(iter_tok.value),
+                                    severity: Severity::ERROR,
+                                    loc: SourceLocation.new(file: @file_name, line: iter_tok.line, column: iter_tok.col))
+        end
 
         expect_ident("in")
         expect_ident("range")
