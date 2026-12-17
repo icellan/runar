@@ -1974,7 +1974,13 @@ const TypeChecker = struct {
                 return .unknown;
             },
             .property_access => |pa| {
-                if (std.mem.eql(u8, pa.object, "this") or std.mem.eql(u8, pa.object, "self")) {
+                // F-0252 round 2: only `this`. Every surface parser spells
+                // the real receiver `this` (`self` on .zig/.rs/.py/.move, a Go
+                // receiver of any name, `contract` on .move); an object named
+                // "self" here is a parameter or local called `self` on a
+                // surface whose receiver is `this` (.ts/.sol/.go/.java), and
+                // `self.pk` used to read the contract property.
+                if (std.mem.eql(u8, pa.object, "this")) {
                     if (self.prop_types.get(pa.property)) |t| return t;
                     if (self.method_sigs.get(pa.property) != null) return .unknown;
                     if (std.mem.eql(u8, pa.property, "getStateScript")) return .unknown;
@@ -1988,7 +1994,31 @@ const TypeChecker = struct {
                 if (self.stateful_ctx_params.get(pa.object) != null and std.mem.eql(u8, pa.property, "txPreimage")) {
                     return .sig_hash_preimage;
                 }
-                if (std.mem.eql(u8, pa.object, "SigHash")) return .bigint;
+                if (std.mem.eql(u8, pa.object, "SigHash")) {
+                    // F-0252 round 2: only the five flags. `SigHash.limit`
+                    // used to type as bigint and lower as `this.limit`. The
+                    // sentence is the Rust tier's.
+                    const flags = [_][]const u8{ "ALL", "NONE", "SINGLE", "FORKID", "ANYONECANPAY" };
+                    for (flags) |f| {
+                        if (std.mem.eql(u8, pa.property, f)) return .bigint;
+                    }
+                    self.addError(
+                        "SigHash has no member '{s}'. The sighash flags are ALL, NONE, SINGLE, FORKID and ANYONECANPAY — all upper case.",
+                        .{pa.property},
+                    );
+                    return .unknown;
+                }
+                // F-0252: a member of anything else (`p.pk` for a parameter
+                // `p`, `other.f`, a chain `self.a.b`) used to type as unknown
+                // and pass, and ANF lowering, which keeps only the member
+                // name, then read the contract property of the same name:
+                // `hash160(p.pk) == this.pkh` compared two deploy-time
+                // constants and ignored the spender's key. The other six
+                // tiers refuse these reads.
+                self.addError(
+                    "member access '.{s}' on a value other than the contract is not supported; only a contract property (this.{s}) can be read with '.'",
+                    .{ pa.property, pa.property },
+                );
                 return .unknown;
             },
             .binary_op => |bin| self.checkBinaryExpr(bin, env),

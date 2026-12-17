@@ -1806,9 +1806,14 @@ const Parser = struct {
                     // innermost level, so reads lowered to
                     // `__array_access(load_prop grid__0, 0)` and stack
                     // lowering then refused the contract outright (N-059).
+                    //
+                    // F-0252 round 2: a chained read (`p.this.pk`, `self.a.b`)
+                    // names its object "unknown", as the other eight parsers
+                    // do. It used to take the previous member's name, so
+                    // `p.this.pk` became `this.pk` and read the contract
+                    // property.
                     const object_name = switch (expr) {
                         .identifier => |id| if (std.mem.eql(u8, id, "self")) "this" else id,
-                        .property_access => |pa| pa.property,
                         else => "unknown",
                     };
                     expr = .{ .property_access = .{ .object = object_name, .property = member } };

@@ -2556,6 +2556,14 @@ fn firstOutputIntrinsic(bindings: []const ANFBinding) ?[]const u8 {
 // Expression lowering (the core ANF conversion)
 // ============================================================================
 
+/// The SigHash flag members and their values (read as `SigHash.ALL` or, on
+/// surfaces that spell it as a call, `SigHash.ALL()`).
+const SIG_HASH_FLAGS = std.StaticStringMap(i64).initComptime(.{
+    .{ "ALL", 0x01 },          .{ "NONE", 0x02 },
+    .{ "SINGLE", 0x03 },       .{ "FORKID", 0x40 },
+    .{ "ANYONECANPAY", 0x80 },
+});
+
 fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
     switch (expr) {
         .literal_int => |v| {
@@ -2574,6 +2582,17 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
             return try lowerIdentifier(ctx, name);
         },
         .property_access => |pa| {
+            // F-0252: `SigHash.ALL` is the flag constant, whatever else is
+            // named `ALL` or `SigHash` in scope, as in the other six tiers.
+            // Below, only the member name is kept, so `SigHash.ALL` used to
+            // read a contract property or parameter named `ALL` (and, with
+            // none, was refused in stack lowering). The type checker admits
+            // `SigHash.<x>` only for the five flags.
+            if (std.mem.eql(u8, pa.object, "SigHash")) {
+                if (SIG_HASH_FLAGS.get(pa.property)) |val| {
+                    return try ctx.emit(makeLoadConstInt(val));
+                }
+            }
             // Explicit `this.x`: a real contract property always wins, even when
             // a method param shares the name (issue #130). Zig registers declared
             // method params via addParam, so without this isProperty-first check
@@ -3198,12 +3217,7 @@ fn lowerMethodCallExpr(ctx: *LowerCtx, mc: *const types.MethodCall) LowerError![
 
     // SigHash enum members
     if (std.mem.eql(u8, mc.object, "SigHash")) {
-        const sig_hash_map = std.StaticStringMap(i64).initComptime(.{
-            .{ "ALL", 0x01 },         .{ "NONE", 0x02 },
-            .{ "SINGLE", 0x03 },      .{ "FORKID", 0x40 },
-            .{ "ANYONECANPAY", 0x80 },
-        });
-        if (sig_hash_map.get(mc.method)) |val| {
+        if (SIG_HASH_FLAGS.get(mc.method)) |val| {
             return try ctx.emit(makeLoadConstInt(val));
         }
     }
