@@ -126,3 +126,20 @@ describe('ScriptVM step mode', () => {
     expect(vm2.currentStack.length).toBe(result.stack.length);
   });
 });
+
+// F-0652: a debugger needs to know the opcode about to run, without running it.
+describe('ScriptVM.nextOpcode', () => {
+  it('names the pending opcode without executing it, and is null once complete', () => {
+    const vm = new ScriptVM();
+    vm.loadHex('', '515293'); // OP_1 OP_2 OP_ADD
+    expect(vm.nextOpcode).toBe('OP_1');
+    expect(vm.currentStack.length).toBe(0);
+    vm.step();
+    vm.step();
+    expect(vm.nextOpcode).toBe('OP_ADD');
+    expect(vm.currentStack.length).toBe(2);
+    vm.step();
+    while (!vm.isComplete) vm.step();
+    expect(vm.nextOpcode).toBeNull();
+  });
+});

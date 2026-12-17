@@ -443,6 +443,16 @@ export class ScriptVM {
     return spend.context === 'UnlockingScript' ? 'unlocking' : 'locking';
   }
 
+  /**
+   * Name of the opcode `step()` would execute next (e.g. 'OP_ADD'), or null
+   * when execution is complete. Lets a debugger stop BEFORE an opcode runs.
+   */
+  get nextOpcode(): string | null {
+    const pos = this.peekPosition();
+    if (this._isComplete || pos === null) return null;
+    return chunkOpcodeName(this.chunksFor(pos.context)[pos.chunkIndex]?.op ?? 0);
+  }
+
   /** Current main stack (copy). */
   get currentStack(): Uint8Array[] {
     return this.spend ? toBytes(this.spend.stack) : [];

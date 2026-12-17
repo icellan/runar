@@ -269,6 +269,85 @@ describe('debug source mapping is locking-indexed (GK-BUG-014)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// F-0652 (CL-BUG-447): `continue` stepped first and then compared the executed
+// opcode against the breakpoints, so a breakpointed opcode had already run (and
+// consumed its inputs) by the time the debugger stopped.
+//
+// Proves: with --break 2 on OP_2 OP_3 OP_ADD OP_5 OP_EQUAL (no unlock), `c`
+// stops BEFORE OP_ADD, the main stack still holds the two operands [2, 3] (not
+// the sum 5), the stop line names the pending OP_ADD, and a second `c` runs
+// past the breakpoint to completion.
+// Does not prove: stepping (`s`/`n`) behaviour, which never consulted breakpoints.
+// ---------------------------------------------------------------------------
+describe('debug breakpoints stop before the opcode executes (F-0652)', () => {
+  const HERE = path.dirname(fileURLToPath(import.meta.url));
+  const ROOT = path.resolve(HERE, '../../../..');
+  const CLI = path.join(ROOT, 'packages/runar-cli/src/bin.ts');
+
+  function loader(): string {
+    for (const p of [
+      path.join(ROOT, 'conformance/node_modules/tsx/dist/loader.mjs'),
+      path.join(ROOT, 'node_modules/tsx/dist/loader.mjs'),
+    ]) {
+      if (fs.existsSync(p)) return pathToFileURL(p).href;
+    }
+    throw new Error('no tsx loader');
+  }
+
+  function run(input: string, bp: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-debug-bp-'));
+    const artifact = path.join(dir, 'a.json');
+    fs.writeFileSync(artifact, JSON.stringify({
+      contractName: 'T',
+      script: '5253935587',
+      asm: '',
+      abi: { constructor: { params: [] }, methods: [] },
+    }));
+    try {
+      const res = spawnSync(
+        process.execPath,
+        ['--import', loader(), CLI, 'debug', artifact, '--break', bp],
+        { cwd: ROOT, input, encoding: 'utf-8', timeout: 120_000 },
+      );
+      return `${res.stdout ?? ''}${res.stderr ?? ''}`;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('stops before the breakpointed opcode: operands still on the stack', () => {
+    const out = run('c\nst\nq\n', '2');
+    const lines = out.split('\n');
+    const hit = lines.findIndex((l) => l.includes('Hit breakpoint 1'));
+    expect(hit, out).toBeGreaterThan(-1);
+    expect(lines[hit + 1], out).toMatch(/OP_ADD/);
+    expect(out).toContain('Main stack (2 items, top first):');
+    expect(out).toMatch(/\[1\] 03\b.*\n\s+\[0\] 02\b/);
+    expect(out).not.toMatch(/\[0\] 05/);
+  }, 150_000);
+
+  it('a second continue runs past the breakpoint to completion', () => {
+    const out = run('c\nc\nq\n', '2');
+    expect(out.match(/Hit breakpoint 1/g)?.length, out).toBe(1);
+    expect(out).toContain('Script completed successfully.');
+  }, 150_000);
+
+  it('a restarted session hits the breakpoint it last stopped at again', () => {
+    // `run` restarts execution, so the "already stopped here" memory of
+    // `continue` must be cleared with it.
+    const out = run('c\nr\nc\nq\n', '2');
+    expect(out.match(/Hit breakpoint 1/g)?.length, out).toBe(2);
+    expect(out).toContain('Restarted.');
+  }, 150_000);
+
+  it('a breakpoint on locking opcode 0 is hit before anything runs', () => {
+    const out = run('c\nst\nq\n', '0');
+    expect(out).toContain('Hit breakpoint 1');
+    expect(out).toContain('Main stack (empty)');
+  }, 150_000);
+});
+
+// ---------------------------------------------------------------------------
 // F-0078: the opcode counter in `debug` read the OP_PUSHDATA4 length with a
 // signed `b3 << 24`, so a length >= 0x80000000 came out negative and the
 // cursor moved backwards: `4e ff ff ff ff` was counted as 2 opcodes (a

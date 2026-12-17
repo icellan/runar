@@ -149,6 +149,21 @@ export async function debugCommand(artifactPath: string, options: DebugOptions):
   // against `opcodeCounter`, which counts both scripts.
   let lockingIndex = 0;
 
+  /** Locking index at which `continue` last stopped for a breakpoint (not yet executed). */
+  let skipIdx: number | null = null;
+
+  /** The breakpoint, if any, that applies to locking-script opcode `lockIdx`. */
+  function findBreakpoint(lockIdx: number): Breakpoint | undefined {
+    return breakpoints.find(bp => {
+      if (bp.opcodeIndex !== undefined && bp.opcodeIndex === lockIdx) return true;
+      if (bp.file && bp.line && resolver) {
+        const loc = resolver.resolve(lockIdx);
+        return loc?.file === bp.file && loc?.line === bp.line;
+      }
+      return false;
+    });
+  }
+
   /** Locking-script opcode index of the step just taken, or null for an unlocking step. */
   function takeLockingIndex(context: string): number | null {
     return context === 'locking' ? lockingIndex++ : null;
@@ -274,28 +289,24 @@ export async function debugCommand(artifactPath: string, options: DebugOptions):
 
       case 'c':
       case 'continue': {
+        // Stop BEFORE a breakpointed opcode executes, so its inputs can still be
+        // inspected (F-0652). `skipIdx` is the locking index we are already
+        // stopped at, so continuing from a breakpoint makes progress.
         while (!vm.isComplete) {
+          const nextIdx = vm.context === 'locking' ? lockingIndex : null;
+          const hitBp = nextIdx === null || nextIdx === skipIdx ? undefined : findBreakpoint(nextIdx);
+          if (hitBp && nextIdx !== null) {
+            skipIdx = nextIdx;
+            console.log(`Hit breakpoint ${hitBp.id} — ${hitBp.description}`);
+            printStep(vm.pc, vm.nextOpcode ?? '(end)', vm.currentStack, 'locking', nextIdx);
+            break;
+          }
+
           const result = vm.step();
           if (!result) { printCompletion(); break; }
           opcodeCounter++;
           const lockIdx = takeLockingIndex(result.context);
           history.push({ offset: result.offset, opcode: result.opcode, stackDepth: result.mainStack.length });
-
-          // Check breakpoints (locking-script opcode indices only)
-          const hitBp = lockIdx === null ? undefined : breakpoints.find(bp => {
-            if (bp.opcodeIndex !== undefined && bp.opcodeIndex === lockIdx) return true;
-            if (bp.file && bp.line && resolver) {
-              const loc = resolver.resolve(lockIdx);
-              return loc?.file === bp.file && loc?.line === bp.line;
-            }
-            return false;
-          });
-
-          if (hitBp) {
-            console.log(`Hit breakpoint ${hitBp.id} — ${hitBp.description}`);
-            printStep(result.offset, result.opcode, result.mainStack, result.context, lockIdx, result.error);
-            break;
-          }
 
           if (result.error) {
             printStep(result.offset, result.opcode, result.mainStack, result.context, lockIdx, result.error);
@@ -379,6 +390,7 @@ export async function debugCommand(artifactPath: string, options: DebugOptions):
         vm.loadHex(unlockingHex, lockingHex);
         opcodeCounter = 0;
         lockingIndex = 0;
+        skipIdx = null;
         history.length = 0;
         console.log('Restarted.');
         break;
