@@ -1092,6 +1092,12 @@ def _eval_value(
         return _eval_unary_op(op, operand_val, value.get('result_type'))
 
     if kind == 'call':
+        # X-0044: verifyRabinSig reads each operand's STACK BYTES (the script
+        # appends 0x00 and applies OP_BIN2NUM, F-144), so it takes the threaded
+        # bytes and skips the minimal-operand gate below: OP_CAT does not
+        # require a minimal encoding.
+        if value.get('func') == 'verifyRabinSig':
+            return _verify_rabin_sig(value.get('args', []), env, script_bytes)
         # The single funnel every numeric builtin (`abs`, `min`, `max`,
         # `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its operands
         # through. Only a NUMERIC byte-op result ever carries threaded bytes,
@@ -2038,6 +2044,44 @@ _NUMERIC_CONSUMER_OPCODES = {
     '>': 'OP_GREATERTHAN',
     '>=': 'OP_GREATERTHANOREQUAL',
 }
+
+
+def _rabin_operand_bytes(ref: str, env: Dict[str, Any], script_bytes: Dict[str, bytes]) -> bytes:
+    """X-0044: the exact stack bytes of a verifyRabinSig operand.
+
+    A numeric value is its threaded byte-op bytes when it has them, else its
+    minimal Script-number encoding; a ByteString is its raw bytes (a
+    digit-only hex padding such as ``"10"`` is bytes, never decimal).
+    """
+    raw = script_bytes.get(ref)
+    if raw is not None:
+        return raw
+    if ref not in env or env[ref] is None:
+        raise ValueError(f'verifyRabinSig: operand {ref!r} is not bound')
+    v = env[ref]
+    if isinstance(v, str) and not _BIGINT_RE.match(v):
+        try:
+            return bytes.fromhex(v)
+        except ValueError:
+            raise ValueError(f'verifyRabinSig: operand {v!r} is not hex-encoded bytes') from None
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v)
+    return _snum_encode(_to_int(v))
+
+
+def _verify_rabin_sig(refs: List[str], env: Dict[str, Any], script_bytes: Dict[str, bytes]) -> bool:
+    """X-0044: verifyRabinSig as the compiled script computes it.
+
+    ``(sig^2 + padding) mod n == SHA256(msg) mod n`` with sig, padding and n
+    read as unsigned little-endian integers of their stack bytes (F-144).
+    Where the script aborts (padding >= 65536, sig >= n, n = 0) this answers
+    False, as the TS reference interpreter does.
+    """
+    from runar.rabin_sig import rabin_verify
+    if len(refs) != 4:
+        raise ValueError(f'verifyRabinSig: expected 4 operands, got {len(refs)}')
+    msg, sig, padding, n = (_rabin_operand_bytes(r, env, script_bytes) for r in refs)
+    return rabin_verify(msg, sig, padding, n)
 
 
 def _assert_minimal_numeric_operand(
