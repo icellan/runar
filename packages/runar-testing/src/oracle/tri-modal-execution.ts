@@ -29,7 +29,7 @@
  * spend built directly from the compiled locking script + the generated witness.
  */
 import { LockingScript, UnlockingScript } from '@bsv/sdk';
-import { newConsensusSpend } from '../consensus-spend.js';
+import { newConsensusSpend, CONSENSUS_SPEND_CONTEXT } from '../consensus-spend.js';
 import {
   runDifferentialExecution,
   type DiffExecOptions,
@@ -56,18 +56,15 @@ function runSpendEngine(
   witnessHex: string,
 ): { accepted: boolean; error?: string } {
   try {
+    // The shared synthetic context, NOT a local copy: `{signWith}` markers are
+    // signed over it (the amount is part of the BIP-143 preimage), so a drifted
+    // copy would fail only this leg and read as a source-vs-script divergence.
     const spend = newConsensusSpend({
-      sourceTXID: '00'.repeat(32),
-      sourceOutputIndex: 0,
-      sourceSatoshis: 1,
+      ...CONSENSUS_SPEND_CONTEXT,
       lockingScript: LockingScript.fromHex(lockingHex),
-      transactionVersion: 1,
       otherInputs: [],
       outputs: [],
-      inputIndex: 0,
       unlockingScript: UnlockingScript.fromHex(witnessHex),
-      inputSequence: 0xffffffff,
-      lockTime: 0,
     });
     const ok = spend.validate();
     return { accepted: ok === true };
