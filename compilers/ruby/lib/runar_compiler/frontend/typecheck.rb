@@ -1777,6 +1777,15 @@ module RunarCompiler
             return "<unknown>"
           end
           if expr.object.is_a?(Identifier) && expr.object.name == "SigHash"
+            # F-0530: only the members ANF lowering knows. Any other name used
+            # to type as bigint and was refused only later, by IR validation,
+            # with a message about a method_call the author never wrote.
+            unless %w[ALL NONE SINGLE FORKID ANYONECANPAY].include?(expr.property)
+              add_error(
+                "SigHash has no member '#{expr.property}'. The sighash flags are ALL, NONE, " \
+                "SINGLE, FORKID and ANYONECANPAY \u2014 all upper case."
+              )
+            end
             return "bigint"
           end
           "<unknown>"
