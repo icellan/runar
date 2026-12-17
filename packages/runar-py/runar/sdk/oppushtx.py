@@ -94,6 +94,14 @@ def _op_push_tx_preimage_bytes(
     code_separator_index: int,
     sig_hash_type: int,
 ) -> bytes:
+    # F-0321: the sighash type must be one byte with the FORKID bit set. A type
+    # without FORKID (e.g. 0x01) can never satisfy a BSV node, and a value above
+    # 0xff used to be accepted with its appended flag byte masked (0x141 -> 0x41).
+    if (not isinstance(sig_hash_type, int) or sig_hash_type < 0
+            or sig_hash_type > 0xFF or not sig_hash_type & 0x40):
+        raise ValueError(
+            f"compute_op_push_tx: sighash type {sig_hash_type!r} is not a one-byte FORKID type"
+        )
     # N-041: the subscript is the locking script of the UTXO being spent (e.g.
     # a provider's contract UTXO). An empty one can never match the script the
     # node executes, so refuse it.
@@ -232,6 +240,17 @@ def _bip143_preimage(
     satoshis: int,
     sig_hash_type: int = SIGHASH_ALL_FORKID,
 ) -> bytes:
+    # F-0321: a negative index used to alias the LAST input (Python negative
+    # indexing) and build -- and sign -- that input's preimage instead.
+    if not 0 <= input_index < len(tx['inputs']):
+        raise ValueError(
+            f"BIP-143 preimage: input index {input_index} out of range "
+            f"({len(tx['inputs'])} inputs)"
+        )
+    # F-0321: a negative amount used to die in struct.pack with struct.error.
+    if satoshis < 0:
+        raise ValueError(f"BIP-143 preimage: satoshis {satoshis} is negative")
+
     base = sig_hash_type & 0x1F
     acp = (sig_hash_type & 0x80) != 0
 

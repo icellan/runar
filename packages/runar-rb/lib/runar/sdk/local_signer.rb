@@ -160,6 +160,12 @@ module Runar
                 'pass the locking script of the UTXO being spent'
         end
 
+        # F-0321: a negative index used to alias the LAST input on both
+        # backends (Ruby Array negative indexing) and sign that input instead.
+        unless input_index.is_a?(Integer) && input_index >= 0
+          raise ArgumentError, "LocalSigner: input index #{input_index} out of range"
+        end
+
         flag = sighash_type || default_sighash_flag
 
         if @backend == :bsv

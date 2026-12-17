@@ -54,6 +54,10 @@ pub const OpPushTxError = error{
     /// N-041: the subscript is empty; no preimage over it can match the
     /// script the node executes.
     EmptySubscript,
+    /// F-0321: satoshis is negative.
+    InvalidSatoshis,
+    /// F-0321: the sighash type is not a one-byte type with the FORKID bit.
+    InvalidSigHashType,
     OutOfMemory,
 };
 
@@ -146,6 +150,12 @@ fn computeOpPushTxImpl(
         (bsvz.transaction.sighash.SigHashType.forkid | bsvz.transaction.sighash.SigHashType.all)
     else
         sig_hash_type;
+    // F-0321: the sighash type must be one byte with the FORKID bit set. A type
+    // without FORKID (e.g. 0x01) can never satisfy a BSV node, and a value above
+    // 0xff used to be signed with its appended flag byte truncated (0x141 -> 0x41).
+    if (scope > 0xff or (scope & 0x40) == 0) return OpPushTxError.InvalidSigHashType;
+    // F-0321: a negative amount used to reach the preimage builder unchecked.
+    if (satoshis < 0) return OpPushTxError.InvalidSatoshis;
 
     // Decode transaction
     const tx_bytes = bsvz.primitives.hex.decode(allocator, tx_hex) catch return OpPushTxError.InvalidTransaction;
@@ -412,4 +422,38 @@ test "N-155: a code separator on the subscript's last byte is refused" {
         res.deinit(allocator);
         return error.TestExpectedError;
     } else |err| try std.testing.expectEqualStrings("EmptySubscript", @errorName(err));
+}
+
+// F-0321 (CL-BUG-238, AG-BUG-079): a negative satoshis value and a sighash
+// type without the FORKID bit (0x01) or above one byte (0x141, appended flag
+// byte truncated to 0x41) used to be accepted. The index is `usize` in this
+// tier, so the negative-index half of F-0321 cannot occur here. Proves: both
+// entry points refuse each value; FORKID types still build. Does not prove:
+// anything about code_separator_index (F-0322). Verified by reading and
+// `zig ast-check` only; the repo's Zig 0.16 toolchain was not available.
+test "F-0321: hostile OP_PUSH_TX arguments are refused" {
+    const allocator = std.testing.allocator;
+
+    const tx_hex = "01000000" ++
+        "01" ++
+        "1111111111111111111111111111111111111111111111111111111111111111" ++
+        "00000000" ++
+        "00" ++
+        "ffffffff" ++
+        "01" ++
+        "e803000000000000" ++
+        "01" ++ "51" ++
+        "00000000";
+
+    try std.testing.expectError(OpPushTxError.InvalidSatoshis, computeOpPushTxWithSigHash(allocator, tx_hex, 0, "51", -1, -1, 0x41));
+    try std.testing.expectError(OpPushTxError.InvalidSatoshis, computeOpPushTxPreimageWithSigHash(allocator, tx_hex, 0, "51", -1, -1, 0x41));
+    for ([_]u32{ 0x01, 0x141 }) |st| {
+        try std.testing.expectError(OpPushTxError.InvalidSigHashType, computeOpPushTxWithSigHash(allocator, tx_hex, 0, "51", 1000, -1, st));
+        try std.testing.expectError(OpPushTxError.InvalidSigHashType, computeOpPushTxPreimageWithSigHash(allocator, tx_hex, 0, "51", 1000, -1, st));
+    }
+    for ([_]u32{ 0x41, 0x42, 0x43, 0xc1, 0xc2, 0xc3 }) |st| {
+        var ok = try computeOpPushTxWithSigHash(allocator, tx_hex, 0, "51", 1000, -1, st);
+        defer ok.deinit(allocator);
+        try std.testing.expect(ok.preimage_hex.len > 0);
+    }
 }

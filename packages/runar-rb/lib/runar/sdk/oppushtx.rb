@@ -105,6 +105,14 @@ module Runar
     # @return [String] BIP-143 preimage as hex
     def compute_op_push_tx_preimage(tx_hex, input_index, subscript_hex, satoshis, code_separator_index = -1,
                                     sighash_type = SIGHASH_ALL_FORKID)
+      # F-0321: the sighash type must be one byte with the FORKID bit set. A
+      # type without FORKID (e.g. 0x01) can never satisfy a BSV node, and a
+      # value above 0xff used to be accepted with its appended flag byte masked
+      # (0x141 -> 0x41).
+      unless sighash_type.is_a?(Integer) && sighash_type.between?(0, 0xff) && (sighash_type & 0x40) != 0
+        raise ArgumentError,
+              "compute_op_push_tx: sighash type #{sighash_type.inspect} is not a one-byte FORKID type"
+      end
       # N-041: the subscript is the locking script of the UTXO being spent
       # (e.g. a provider's contract UTXO). An empty one can never match the
       # script the node executes, so refuse it.

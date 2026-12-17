@@ -105,6 +105,22 @@ function buildOpPushTxPreimage(
   sigHashType: number,
 ): number[] {
   const tx = typeof txOrHex === 'string' ? Transaction.fromHex(txOrHex) : txOrHex;
+
+  // F-0321: these used to be passed through unchecked. A negative or
+  // past-the-end index crashed on `undefined.sourceTXID`; a negative amount and
+  // a sighash type without FORKID (or above one byte, whose appended flag byte
+  // was masked: 0x141 -> 0x41) reached @bsv/sdk.
+  if (!Number.isInteger(inputIndex) || inputIndex < 0 || inputIndex >= tx.inputs.length) {
+    throw new Error(
+      `computeOpPushTx: input index ${inputIndex} out of range (${tx.inputs.length} inputs)`,
+    );
+  }
+  if (!Number.isInteger(satoshis) || satoshis < 0) {
+    throw new Error(`computeOpPushTx: satoshis ${satoshis} is negative or not an integer`);
+  }
+  if (!Number.isInteger(sigHashType) || sigHashType < 0 || sigHashType > 0xff || (sigHashType & 0x40) === 0) {
+    throw new Error(`computeOpPushTx: sighash type ${sigHashType} is not a one-byte FORKID type`);
+  }
   const input = tx.inputs[inputIndex]!;
 
   const otherInputs = tx.inputs

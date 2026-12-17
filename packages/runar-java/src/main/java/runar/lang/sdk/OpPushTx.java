@@ -71,6 +71,20 @@ final class OpPushTx {
                     + " out of range (" + tx.inputs.size() + " inputs)"
             );
         }
+        // F-0321: a negative amount used to be written as an unsigned 64-bit
+        // value near 2^64.
+        if (satoshis < 0) {
+            throw new IllegalArgumentException(
+                "OpPushTx.preimage: satoshis " + satoshis + " is negative");
+        }
+        // F-0321: the sighash type must be one byte with the FORKID bit set. A
+        // type without FORKID (e.g. 0x01) can never satisfy a BSV node, and a
+        // value above 0xff used to be committed to the preimage as-is.
+        if (sigHashFlag < 0 || sigHashFlag > 0xff || (sigHashFlag & 0x40) == 0) {
+            throw new IllegalArgumentException(
+                "OpPushTx.preimage: sighash type 0x" + Integer.toHexString(sigHashFlag)
+                    + " is not a one-byte FORKID type");
+        }
 
         boolean anyoneCanPay = (sigHashFlag & 0x80) != 0;
         int baseType = sigHashFlag & 0x1f;

@@ -142,6 +142,20 @@ fn op_push_tx_preimage_bytes(
             input_index
         ));
     }
+    // F-0321: a negative amount used to be cast `as u64` below and committed to
+    // the preimage as an amount near 2^64.
+    if satoshis < 0 {
+        return Err(format!("compute_op_push_tx: satoshis {} is negative", satoshis));
+    }
+    // F-0321: the sighash type must be one byte with the FORKID bit set. A type
+    // without FORKID (e.g. 0x01) can never satisfy a BSV node, and a value above
+    // 0xff used to be signed with its appended flag byte masked (0x141 -> 0x41).
+    if sig_hash_type > 0xff || sig_hash_type & 0x40 == 0 {
+        return Err(format!(
+            "compute_op_push_tx: sighash type 0x{:x} is not a one-byte FORKID type",
+            sig_hash_type
+        ));
+    }
     let mut effective_subscript = subscript.to_string();
     if code_separator_index >= 0 {
         let trim_pos = ((code_separator_index as usize) + 1) * 2;
@@ -460,6 +474,40 @@ mod tests {
     /// A trivial locking script hex (OP_1 = 0x51).
     fn minimal_subscript() -> &'static str {
         "51"
+    }
+
+    /// F-0321 (CL-BUG-238, AG-BUG-079): a negative satoshis value used to be
+    /// cast `as u64` and committed to the preimage as 2^64 - 1, and a sighash
+    /// type without the FORKID bit (0x01) or above one byte (0x141, whose
+    /// appended flag byte was masked to 0x41) was signed. The index is `usize`
+    /// here, so the negative-index half of F-0321 cannot occur in this tier.
+    /// Proves: both entry points refuse each value; FORKID types still build.
+    /// Does not prove: anything about code_separator_index (F-0322).
+    #[test]
+    fn f0321_hostile_op_push_tx_arguments_are_refused() {
+        let tx_hex = minimal_tx_hex();
+        let cases: [(i64, u32, &str); 3] = [
+            (-1, 0x41, "satoshis"),
+            (1000, 0x01, "sighash"),
+            (1000, 0x141, "sighash"),
+        ];
+        for (sats, st, needle) in cases {
+            let err = compute_op_push_tx_with_code_sep_sighash(&tx_hex, 0, "51", sats, -1, st)
+                .expect_err(&format!("sats={} sighash=0x{:x} was accepted", sats, st));
+            assert!(err.contains(needle), "refusal must name {}; got: {}", needle, err);
+            assert!(
+                compute_op_push_tx_preimage_with_code_sep_sighash(&tx_hex, 0, "51", sats, -1, st)
+                    .is_err(),
+                "preimage-only path accepted sats={} sighash=0x{:x}",
+                sats,
+                st
+            );
+        }
+        for st in [0x41u32, 0x42, 0x43, 0xc1, 0xc2, 0xc3] {
+            let (sig, _) = compute_op_push_tx_with_code_sep_sighash(&tx_hex, 0, "51", 1000, -1, st)
+                .expect("FORKID types must still build");
+            assert!(sig.ends_with(&format!("{:02x}", st)));
+        }
     }
 
     /// R-178 (CL-BUG-071): an out-of-range code_separator_index used to leave

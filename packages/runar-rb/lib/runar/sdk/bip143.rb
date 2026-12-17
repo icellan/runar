@@ -128,6 +128,17 @@ module Runar
       # @return [String] binary preimage
       # rubocop:disable Metrics/AbcSize, Metrics/MethodLength
       def bip143_preimage(tx, input_index, subscript, satoshis, sighash_type)
+        # F-0321: a negative index used to alias the LAST input (Ruby Array
+        # negative indexing) and build -- and sign -- that input's preimage.
+        unless input_index.is_a?(Integer) && input_index >= 0 && input_index < tx[:inputs].length
+          raise ArgumentError,
+                "BIP-143 preimage: input index #{input_index} out of range (#{tx[:inputs].length} inputs)"
+        end
+        # F-0321: a negative amount used to be packed with 'Q<' as 2^64 - 1.
+        unless satoshis.is_a?(Integer) && satoshis >= 0
+          raise ArgumentError, "BIP-143 preimage: satoshis #{satoshis} is negative"
+        end
+
         base = sighash_type & 0x1f
         acp  = (sighash_type & 0x80) != 0
 
