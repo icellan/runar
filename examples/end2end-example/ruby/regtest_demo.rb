@@ -42,6 +42,8 @@ require 'uri'
 require 'runar/sdk'
 require 'runar/sdk/local_signer'
 
+require_relative 'compiler_runner'
+
 # =============================================================================
 # Configuration
 # =============================================================================
@@ -358,11 +360,7 @@ end
 # =============================================================================
 
 def compile_contract(abs_path)
-  compiler_bin = File.join(PROJECT_ROOT, 'compilers', 'ruby', 'bin', 'runar-compiler-ruby')
-
-  output = `ruby #{Shellwords.escape(compiler_bin)} --source #{Shellwords.escape(abs_path)} 2>&1`
-  status = Process.last_status
-  raise "Compilation failed:\n#{output}" unless status&.success?
+  output = run_ruby_compiler(abs_path)
 
   Runar::SDK::RunarArtifact.from_json(output)
 end

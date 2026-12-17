@@ -405,12 +405,10 @@ async function main(): Promise<void> {
   const bobP2PKH    = buildP2PKHScript(bobPKH);
 
   heading('Alice');
-  label('Private key', alicePrivHex);
   label('Public key', alicePubKey);
   label('Address (regtest)', aliceAddr);
 
   heading('Bob');
-  label('Private key', bobPrivHex);
   label('Public key', bobPubKey);
   label('Address (regtest)', bobAddr);
 

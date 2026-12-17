@@ -10,6 +10,8 @@
 require 'spec_helper'
 require 'digest'
 require 'json'
+require 'tmpdir'
+require_relative 'compiler_runner'
 require_relative 'PriceBet.runar.rb'
 
 # ---------------------------------------------------------------------------
@@ -226,6 +228,48 @@ RSpec.describe PriceBet do
       expect do
         make_bet.cancel(wrong_sig, BOB_SIG)
       end.to raise_error(RuntimeError, 'runar: assertion failed')
+    end
+  end
+end
+
+# ---------------------------------------------------------------------------
+# F-0325: the compiler subprocess wrapper shared by spec_helper.rb and
+# regtest_demo.rb must return stdout alone. A compiler that exits 0, prints
+# valid artifact JSON and ALSO writes a warning to stderr (RubyGems/bundler
+# do exactly that) used to yield a merged stream that JSON.parse rejected.
+#
+# Proves: stdout is returned unpolluted by stderr on success, and a failing
+# compiler's stderr and stdout are both in the raised message. Does not
+# prove: anything about the real compiler binary (compile_contract above
+# covers that).
+# ---------------------------------------------------------------------------
+RSpec.describe 'compiler runner (F-0325)' do
+  def stub_compiler(dir, body)
+    path = File.join(dir, 'stub-compiler.rb')
+    File.write(path, body)
+    path
+  end
+
+  it 'returns only stdout when the compiler also warns on stderr' do
+    Dir.mktmpdir do |dir|
+      stub = stub_compiler(dir, <<~RUBY)
+        warn 'warning: bundler: something noisy on stderr'
+        puts '{"contractName":"Stub","script":"51"}'
+      RUBY
+      out = run_ruby_compiler('ignored.runar.rb', compiler_bin: stub)
+      expect(JSON.parse(out)).to eq('contractName' => 'Stub', 'script' => '51')
+    end
+  end
+
+  it 'includes stdout and stderr in the error when the compiler fails' do
+    Dir.mktmpdir do |dir|
+      stub = stub_compiler(dir, <<~RUBY)
+        puts 'partial-stdout'
+        warn 'the-real-diagnostic'
+        exit 1
+      RUBY
+      expect { run_ruby_compiler('Foo.runar.rb', compiler_bin: stub) }
+        .to raise_error(RuntimeError, /Compilation failed.*partial-stdout.*the-real-diagnostic/m)
     end
   end
 end
