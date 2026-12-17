@@ -113,13 +113,13 @@ When the Rúnar compiler processes a `.ts` source file, it produces a `.json` ar
 - **Type**: `string` (hexadecimal)
 - **Required**: Yes
 - **Description**: The compiled locking script as a hex-encoded byte string. This is the **script template** -- it contains `OP_0` (`00`) byte placeholders at positions where constructor parameter values will be spliced in during deployment.
-- **Example**: `"76a9140088ac"` (the `00` at byte offset 3 is a placeholder for `pubKeyHash`)
+- **Example**: `"76a90088ac"` (the `00` at byte offset 2 is a placeholder for `pubKeyHash`)
 
 #### Placeholder Mechanism
 
 The compiler emits `OP_0` (hex `00`) as a 1-byte placeholder wherever a constructor parameter value belongs. The byte offset of each placeholder is recorded in the `constructorSlots` array (see section 3.10). At deployment time, the SDK replaces the 2-hex-char `00` at each recorded byte offset with the encoded argument value (push data opcode + serialized value).
 
-For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 3 }]`, the SDK knows to replace the `00` at byte offset 3 in the script hex with the serialized `pubKeyHash` value.
+For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 2 }]`, the SDK knows to replace the `00` at byte offset 2 in the script hex with the serialized `pubKeyHash` value.
 
 ### 3.6 `asm`
 
@@ -214,7 +214,7 @@ For stateless contracts (no mutable properties), this field is omitted.
 [
     {
         "paramIndex": 0,
-        "byteOffset": 3
+        "byteOffset": 2
     }
 ]
 ```
@@ -311,9 +311,9 @@ const contract = new RunarContract(artifact, [pubKeyHash]);
 The SDK uses the `constructorSlots` array to splice constructor argument values into the `script` template at the recorded byte offsets:
 
 ```
-Template:      "76a9140088ac"
-                       ^^ OP_0 placeholder at byteOffset 3
-constructorSlots: [{ paramIndex: 0, byteOffset: 3 }]
+Template:      "76a90088ac"
+                    ^^ OP_0 placeholder at byteOffset 2
+constructorSlots: [{ paramIndex: 0, byteOffset: 2 }]
 Value:         pubKeyHash = "89abcdef01234567890abcdef01234567890abcd"
 Result:        "76a91489abcdef01234567890abcdef01234567890abcd88ac"
 ```
@@ -408,10 +408,10 @@ The SDK handles serialization/deserialization of state using the `stateFields` d
             }
         ]
     },
-    "script": "76a9140088ac",
+    "script": "76a90088ac",
     "asm": "OP_DUP OP_HASH160 OP_0 OP_EQUALVERIFY OP_CHECKSIG",
     "constructorSlots": [
-        { "paramIndex": 0, "byteOffset": 3 }
+        { "paramIndex": 0, "byteOffset": 2 }
     ],
     "sourceMap": {
         "mappings": [
