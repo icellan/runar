@@ -2331,6 +2331,19 @@ class TypeChecker {
         const methodName = callee.property;
 
         if (methodName === 'getStateScript') {
+          // F-0532: the same rule as the property_access branch above, and the
+          // arguments are inferred so an unknown function among them is
+          // refused rather than silently dropped by ANF lowering.
+          if (args.length !== 0) {
+            this.errors.push(makeDiagnostic(
+              `getStateScript() takes no arguments`,
+              'error',
+              expr.sourceLocation ?? this.currentStmtLoc,
+            ));
+            for (const arg of args) {
+              this.inferExprType(arg, env);
+            }
+          }
           return BYTESTRING;
         }
 

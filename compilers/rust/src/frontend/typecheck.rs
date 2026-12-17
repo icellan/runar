@@ -2108,6 +2108,11 @@ terminal (no state mutation)",
         if let Expression::MemberExpr { object, property } = callee {
             // .clone() is a Rust idiom — allow it as a no-op
             if property == "clone" {
+                // F-0532: infer the (dropped) arguments too, so an unknown
+                // function among them is still refused.
+                for arg in args {
+                    self.infer_expr_type(arg, env);
+                }
                 return self.infer_expr_type(object, env);
             }
 
@@ -2117,6 +2122,15 @@ terminal (no state mutation)",
                 || matches!(object.as_ref(), Expression::Identifier { name, .. } if name == "this")
             {
                 if property == "getStateScript" {
+                    // F-0532: the same rule as the PropertyAccess branch, and
+                    // the arguments are inferred so an unknown function among
+                    // them is refused rather than dropped by ANF lowering.
+                    if !args.is_empty() {
+                        self.add_error("getStateScript() takes no arguments");
+                        for arg in args {
+                            self.infer_expr_type(arg, env);
+                        }
+                    }
                     return BYTESTRING.to_string();
                 }
 
