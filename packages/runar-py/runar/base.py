@@ -1,5 +1,6 @@
 """Runar base contract classes."""
 
+import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +30,16 @@ class StatefulSmartContract(SmartContract):
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
         self._outputs = []
+        # Property initializers such as ``board: FixedArray[Bigint, 9] = [0, ...]``
+        # are class attributes holding ONE list. Methods mutate FixedArray
+        # properties in place (``self.board[k] = v``), which would change every
+        # instance and the class default. Give each instance its own copy.
+        for name in {n for klass in type(self).__mro__ for n in vars(klass)}:
+            if name.startswith("__") or name in self.__dict__:
+                continue
+            default = getattr(type(self), name, None)
+            if isinstance(default, list):
+                self.__dict__[name] = copy.deepcopy(default)
 
     def add_output(self, satoshis: int, *state_values: Any) -> None:
         """Add an output with the given satoshis and state values."""
