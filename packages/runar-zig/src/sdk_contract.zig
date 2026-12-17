@@ -5533,10 +5533,13 @@ test "prepareCall handles stateful contract with Sig param (full OP_PUSH_TX conv
     // path runs end-to-end and returns one BIP-143 sighash.
     //
     // N-155: codeSeparatorIndex 1 (not 2 -- the last byte of the 3-byte
-    // "005100" script) so the OP_PUSH_TX scriptCode trim leaves a non-empty
+    // "00ab00" script) so the OP_PUSH_TX scriptCode trim leaves a non-empty
     // tail ("00"); index 2 now computes OpPushTxError.EmptySubscript.
+    // X-0043: byte 1 is OP_CODESEPARATOR (0xab), since the OP_PUSH_TX builder
+    // now refuses an index that is not a real separator. The same setup-only
+    // change is applied to the other synthetic stateful fixtures below.
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
         \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
@@ -5556,7 +5559,7 @@ test "prepareCall handles stateful contract with Sig param (full OP_PUSH_TX conv
         .txid = "cd" ** 32,
         .output_index = 0,
         .satoshis = 1_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     // Pass new_state explicitly: this fixture has no anfJson, so prepareCall
@@ -5584,7 +5587,7 @@ test "prepareCall handles stateful contract with Sig param (full OP_PUSH_TX conv
 test "prepareCall → finalizeCall round-trip on stateful Sig-bearing contract" {
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
         \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
@@ -5602,12 +5605,12 @@ test "prepareCall → finalizeCall round-trip on stateful Sig-bearing contract" 
 
     // The fail-closed MockProvider must also know the outpoint the call
     // spends, or it would have nothing to check (Phase A5 non-vacuity).
-    try prov.addKnownOutpoint("ee" ** 32, 0, "005100", 2_000);
+    try prov.addKnownOutpoint("ee" ** 32, 0, "00ab00", 2_000);
     try contract.setCurrentUtxo(.{
         .txid = "ee" ** 32,
         .output_index = 0,
         .satoshis = 2_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     const new_state = [_]types.StateValue{.{ .int = 1 }};
@@ -5662,7 +5665,7 @@ test "PreparedCall has no op_push_tx_sig field (N-213)" {
 
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
         \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
@@ -5678,12 +5681,12 @@ test "PreparedCall has no op_push_tx_sig field (N-213)" {
     defer prov.deinit();
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
-    try prov.addKnownOutpoint("ee" ** 32, 0, "005100", 2_000);
+    try prov.addKnownOutpoint("ee" ** 32, 0, "00ab00", 2_000);
     try contract.setCurrentUtxo(.{
         .txid = "ee" ** 32,
         .output_index = 0,
         .satoshis = 2_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     const new_state = [_]types.StateValue{.{ .int = 1 }};
@@ -6172,7 +6175,7 @@ test "prepareCall on a plain SmartContract with additional_contract_inputs fails
 test "prepareCallStateful with additional_contract_inputs spends them, never drops them (N-277, N-286)" {
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
         \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
@@ -6191,16 +6194,16 @@ test "prepareCallStateful with additional_contract_inputs spends them, never dro
     // Same artifact and UTXO as the "prepareCall → finalizeCall round-trip on
     // stateful Sig-bearing contract" fixture (codeSeparatorIndex 1; index 2
     // would leave an empty OP_PUSH_TX subscript).
-    try prov.addKnownOutpoint("ee" ** 32, 0, "005100", 2_000);
+    try prov.addKnownOutpoint("ee" ** 32, 0, "00ab00", 2_000);
     try contract.setCurrentUtxo(.{
         .txid = "ee" ** 32,
         .output_index = 0,
         .satoshis = 2_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     const new_state = [_]types.StateValue{.{ .int = 1 }};
-    const extra_utxos = [_]types.UTXO{.{ .txid = "ff" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100" }};
+    const extra_utxos = [_]types.UTXO{.{ .txid = "ff" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00" }};
     const opts = types.CallOptions{ .new_state = &new_state, .additional_contract_inputs = &extra_utxos };
 
     const args = [_]types.StateValue{.{ .int = 0 }};
@@ -6220,7 +6223,7 @@ test "prepareCallStateful with additional_contract_inputs spends them, never dro
 test "prepareCallStateful refuses additional_contract_input_args (N-286)" {
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
         \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
@@ -6240,11 +6243,11 @@ test "prepareCallStateful refuses additional_contract_input_args (N-286)" {
         .txid = "ee" ** 32,
         .output_index = 0,
         .satoshis = 2_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     const new_state = [_]types.StateValue{.{ .int = 1 }};
-    const extra_utxos = [_]types.UTXO{.{ .txid = "ff" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100" }};
+    const extra_utxos = [_]types.UTXO{.{ .txid = "ff" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00" }};
     const override = [_]types.StateValue{.{ .int = 0 }};
     const per_input = [_][]const types.StateValue{&override};
     const opts = types.CallOptions{
@@ -6616,7 +6619,7 @@ fn makeIntentWitnessArtifact(
     const params_json = params_buf.items;
 
     const head =
-        \\{"contractName":"IntentWitnessTest","version":"1","compilerVersion":"1.0","script":"005100","asm":"",
+        \\{"contractName":"IntentWitnessTest","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"move","params":[
     ;
     const tail =
@@ -6646,7 +6649,7 @@ test "R-6 — filter excludes auto-injected intent witness params from arg count
         .txid = "cd" ** 32,
         .output_index = 0,
         .satoshis = 1_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     try contract.setPrevOutScript(0, "aa");
@@ -6677,7 +6680,7 @@ test "R-6 — filter still rejects real arg count mismatches" {
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     // 2 args when only `amount` is user-facing
@@ -6699,7 +6702,7 @@ test "R-6 — missing `_prevOutScript_<i>` raises WitnessValueMissing" {
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     const args = [_]types.StateValue{.{ .int = 1 }};
@@ -6727,7 +6730,7 @@ test "R-6 — missing `_serialisedOutputs` raises WitnessValueMissing" {
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     const args = [_]types.StateValue{.{ .int = 1 }};
@@ -6753,7 +6756,7 @@ test "R-6 — appends multiple `_prevOutScript_*` pushes in ABI order" {
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     try contract.setPrevOutScript(0, "deadbeef");
@@ -6786,7 +6789,7 @@ test "R-6 — appends `_prevOutScript_*` then `_serialisedOutputs` in ABI order"
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     try contract.setPrevOutScript(0, "11223344");

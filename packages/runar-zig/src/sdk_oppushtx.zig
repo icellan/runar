@@ -2,6 +2,7 @@ const std = @import("std");
 const bsvz = @import("bsvz");
 const state_mod = @import("sdk_state.zig");
 const envelope_sign = @import("sdk_envelope_sign.zig");
+const contract_mod = @import("sdk_contract.zig");
 
 // ---------------------------------------------------------------------------
 // OP_PUSH_TX — private key k=1 signing for sighash preimage verification
@@ -126,6 +127,8 @@ pub const OpPushTxError = error{
     SigningFailed,
     InvalidEncoding,
     /// R-178: the code-separator offset is past the end of the subscript.
+    /// F-0322: it is below -1. X-0043: it is in range but not one of the
+    /// subscript's real OP_CODESEPARATOR offsets.
     InvalidCodeSeparatorIndex,
     /// N-041: the subscript is empty; no preimage over it can match the
     /// script the node executes.
@@ -269,6 +272,15 @@ fn computeOpPushTxImpl(
         // the same unsignable condition the empty-subscript check above
         // exists to catch, just reached a different way. Refuse it too.
         if (script_code_hex.len == 0) return OpPushTxError.EmptySubscript;
+
+        // X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+        // subscript at a place the node never does, so the preimage commits
+        // to a scriptCode the node never computes. The index must be one of
+        // the separators the opcode walk finds (a 0xab inside push data is
+        // data).
+        const real_offsets = contract_mod.findCodesepOffsets(allocator, subscript_hex) catch return OpPushTxError.OutOfMemory;
+        defer allocator.free(real_offsets);
+        if (std.mem.indexOfScalar(i32, real_offsets, code_separator_index) == null) return OpPushTxError.InvalidCodeSeparatorIndex;
     }
 
     // Decode the script code bytes
@@ -545,7 +557,7 @@ test "F-0321: hostile OP_PUSH_TX arguments are refused" {
 // widening means the trim arithmetic cannot overflow in this tier.) Proves:
 // -2 and minInt(i32) are refused with InvalidCodeSeparatorIndex; -1 and an
 // in-range index still work. Does not prove: that the byte at an in-range index
-// is OP_CODESEPARATOR (0xab); that check is not added (needs a user decision).
+// is OP_CODESEPARATOR (0xab); X-0043 added that check and its test below.
 // Verified by reading and `zig ast-check` only.
 test "F-0322: a code separator index below -1 is refused" {
     const allocator = std.testing.allocator;
@@ -570,6 +582,46 @@ test "F-0322: a code separator index below -1 is refused" {
         defer ok.deinit(allocator);
         try std.testing.expect(ok.preimage_hex.len > 0);
     }
+}
+
+// X-0043: an in-range code_separator_index used to be accepted whether or not
+// the byte there is an OP_CODESEPARATOR, producing a preimage over a scriptCode
+// the node never computes. Proves (once run): a non-separator opcode and a
+// 0xab inside push data are refused with InvalidCodeSeparatorIndex on both the
+// signing and the preimage-only path; a real separator is accepted and the
+// preimage is the one over the bytes after it. Does not prove: anything about
+// the callers that compute the index. Verified by reading and `zig ast-check`
+// only; the repo's Zig 0.16 toolchain was not available.
+test "X-0043: a code separator index must point at a real OP_CODESEPARATOR" {
+    const allocator = std.testing.allocator;
+
+    const tx_hex = "01000000" ++
+        "01" ++
+        "1111111111111111111111111111111111111111111111111111111111111111" ++
+        "00000000" ++
+        "00" ++
+        "ffffffff" ++
+        "01" ++
+        "e803000000000000" ++
+        "01" ++ "51" ++
+        "00000000";
+
+    // P2PKH: byte 0 is OP_DUP (0x76), byte 2 is the push length 0x14.
+    const p2pkh = "76a914" ++ ("00" ** 20) ++ "88ac";
+    for ([_]i32{ 0, 2 }) |idx| {
+        try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTx(allocator, tx_hex, 0, p2pkh, 1000, idx));
+        try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTxPreimageWithSigHash(allocator, tx_hex, 0, p2pkh, 1000, idx, 0x41));
+    }
+
+    // 01 ab = push one byte 0xab; byte 1 is 0xab but it is data.
+    try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTx(allocator, tx_hex, 0, "01ab51", 1000, 1));
+
+    // 51 ab 51: OP_1 OP_CODESEPARATOR OP_1; the scriptCode is the trailing "51".
+    var trimmed = try computeOpPushTx(allocator, tx_hex, 0, "51ab51", 1000, 1);
+    defer trimmed.deinit(allocator);
+    var want = try computeOpPushTx(allocator, tx_hex, 0, "51", 1000, -1);
+    defer want.deinit(allocator);
+    try std.testing.expectEqualStrings(want.preimage_hex, trimmed.preimage_hex);
 }
 
 // F-0328 round 2 (review of d3fb62ea1): bsvz's Transaction.parse checks
