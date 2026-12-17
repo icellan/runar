@@ -694,6 +694,10 @@ module RunarCompiler
         # F-0035: the current method's parameters (AST names), and the
         # statement-list nesting (1 is the method body itself).
         @method_params = Set.new
+        # F-0428 (round 2): every `for` loop variable of the class (AST name,
+        # source spelling, location), checked against the property names once
+        # the whole class is parsed.
+        @loop_vars = []
         @block_depth = 0
       end
 
@@ -918,6 +922,16 @@ module RunarCompiler
           trailing = peek
           text = PY_TOKEN_NAMES.fetch(trailing.kind, trailing.value)
           @errors << Frontend.lex_error(Frontend.unexpected_token_after_class_message(text), @file_name, trailing.line, trailing.col)
+        end
+
+        # F-0428 (round 2): a loop variable named like a property (a bare
+        # name that is not a local reads the property on this surface).
+        prop_names = properties.map(&:name)
+        @loop_vars.each do |name, raw, loc|
+          next unless prop_names.include?(name)
+
+          @errors << Diagnostic.new(message: Frontend.loop_variable_rebind_message(raw),
+                                    severity: Severity::ERROR, loc: loc)
         end
 
         # Auto-generate constructor if not provided
@@ -1427,6 +1441,8 @@ module RunarCompiler
           @errors << Diagnostic.new(message: Frontend.loop_variable_rebind_message(iter_tok.value),
                                     severity: Severity::ERROR,
                                     loc: SourceLocation.new(file: @file_name, line: iter_tok.line, column: iter_tok.col))
+        else
+          @loop_vars << [var_name, iter_tok.value, SourceLocation.new(file: @file_name, line: iter_tok.line, column: iter_tok.col)]
         end
 
         expect_ident("in")

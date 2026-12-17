@@ -441,16 +441,16 @@ pub const PY_FROMHEX_STRING_LITERAL = "expected a string literal in bytes.fromhe
 /// loop, while Rúnar scopes the loop variable to the unrolled body, so a read
 /// after the loop saw the old value. The argument is the loop variable as
 /// written in the source.
-pub const LOOP_VARIABLE_REBIND_FMT = "for-loop variable '{s}' already names a parameter or local variable of this method: " ++
+pub const LOOP_VARIABLE_REBIND_FMT = "for-loop variable '{s}' already names a parameter or local variable of this method, or a property of the contract: " ++
     "Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable " ++
     "to the loop body, so a read after the loop would see the old value. " ++
     "Give the loop variable a name of its own.";
 
 /// F-0428: refuse a `for` loop variable `name` that is already a local of the
 /// method (`is_local`) or one of its parameters. `loc` is the loop variable's
-/// token. The refusal MUST be recorded, so an allocation failure is a hard
-/// stop (see `appendUnwritableTarget`).
-pub fn refuseLoopVariableRebind(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, params: []const ParamNode, is_local: bool, name: []const u8, raw_name: []const u8) void {
+/// token. Returns whether it refused. The refusal MUST be recorded, so an
+/// allocation failure is a hard stop (see `appendUnwritableTarget`).
+pub fn refuseLoopVariableRebind(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, params: []const ParamNode, is_local: bool, name: []const u8, raw_name: []const u8) bool {
     var hit = is_local;
     if (!hit) {
         for (params) |p| {
@@ -460,11 +460,32 @@ pub fn refuseLoopVariableRebind(allocator: std.mem.Allocator, errors: *std.Array
             }
         }
     }
-    if (!hit) return;
+    if (!hit) return false;
     // The AST column is 1-based; diagnostics print 0-based columns (N-078).
     const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
     const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: " ++ LOOP_VARIABLE_REBIND_FMT, .{ file_name, loc.line, col, raw_name }) catch @panic("out of memory");
     errors.append(allocator, f) catch @panic("out of memory");
+    return true;
+}
+
+/// F-0428 (round 2): one `for` loop variable of a `.runar.py` / `.runar.rb`
+/// class: its AST name, its source spelling and its token.
+pub const LoopVarRef = struct { name: []const u8, raw: []const u8, loc: SourceLocation };
+
+/// F-0428 (round 2): refuse each loop variable named like a property. A bare
+/// name that is not a local reads the property on these surfaces, so a read
+/// after the loop would see the property. Called once the class is parsed.
+pub fn refuseLoopVarProperties(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loop_vars: []const LoopVarRef, properties: []const PropertyNode) void {
+    for (loop_vars) |lv| {
+        for (properties) |p| {
+            if (!std.mem.eql(u8, p.name, lv.name)) continue;
+            // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+            const col: u32 = if (lv.loc.column > 0) lv.loc.column - 1 else 0;
+            const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: " ++ LOOP_VARIABLE_REBIND_FMT, .{ file_name, lv.loc.line, col, lv.raw }) catch @panic("out of memory");
+            errors.append(allocator, f) catch @panic("out of memory");
+            break;
+        }
+    }
 }
 
 /// F-0260: a local declaration with no initializer (`let fee: bigint;`, Move

@@ -799,6 +799,9 @@ const Parser = struct {
     /// F-0035: the current method's parameters, and the statement-list
     /// nesting (1 is the method body itself).
     method_params: []const ParamNode = &.{},
+    /// F-0428 (round 2): every `for` loop variable of the class, checked
+    /// against the property names once the whole class is parsed.
+    loop_vars: std.ArrayListUnmanaged(types.LoopVarRef) = .empty,
     block_depth: u32 = 0,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: identifier_collision.DeclaredIdents = .{},
@@ -1195,6 +1198,9 @@ const Parser = struct {
 
         // N-319: the class `end` is required; EOF here means it is missing.
         if (!self.match(.kw_end)) self.addError("unterminated class: missing closing 'end'");
+
+        // F-0428 (round 2): a loop variable named like a property.
+        types.refuseLoopVarProperties(self.allocator, &self.errors, self.file_name, self.loop_vars.items, properties.items);
 
         // Auto-generate constructor if not provided
         if (constructor == null) {
@@ -1925,7 +1931,9 @@ const Parser = struct {
         // F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
         // scopes it to the body. A loop variable that names an existing local
         // or parameter would leave reads after the loop on the old value.
-        types.refuseLoopVariableRebind(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(iter_tok), self.method_params, self.declared_locals.contains(var_name), var_name, iter_tok.text);
+        if (!types.refuseLoopVariableRebind(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(iter_tok), self.method_params, self.declared_locals.contains(var_name), var_name, iter_tok.text)) {
+            self.loop_vars.append(self.allocator, .{ .name = var_name, .raw = iter_tok.text, .loc = self.tokenSourceLoc(iter_tok) }) catch @panic("out of memory");
+        }
 
         _ = self.expect(.kw_in);
 

@@ -149,6 +149,9 @@ type rbParser struct {
 	// statement-list nesting (1 is the method body itself).
 	methodParams map[string]bool
 	blockDepth   int
+	// F-0428 (round 2): every `for` loop variable of the class, checked
+	// against the property names once the whole class is parsed.
+	loopVars []loopVarRef
 
 	// F-017: declared (spelling, Rúnar name) pairs.
 	idents declaredIdents
@@ -1037,6 +1040,9 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 		p.errors = append(p.errors, lexDiag("unterminated class: missing closing 'end'", p.fileName, eofTok.line, eofTok.col))
 	}
 
+	// F-0428 (round 2): a loop variable named like a property.
+	p.errors = refuseLoopVarProperties(p.errors, p.loopVars, properties)
+
 	// Auto-generate constructor if not provided
 	if constructor == nil {
 		ctor := p.autoGenerateConstructor(properties)
@@ -1641,6 +1647,8 @@ func (p *rbParser) parseForStatement(loc SourceLocation) Statement {
 	if p.declaredLocals[varName] || p.methodParams[varName] {
 		varLoc := SourceLocation{File: p.fileName, Line: iterVar.line, Column: iterVar.col}
 		p.errors = append(p.errors, Diagnostic{Message: LoopVariableRebindMsg(iterVar.value), Severity: SeverityError, Loc: &varLoc})
+	} else {
+		p.loopVars = append(p.loopVars, loopVarRef{name: varName, raw: iterVar.value, loc: SourceLocation{File: p.fileName, Line: iterVar.line, Column: iterVar.col}})
 	}
 
 	p.expect(rbTokIn)

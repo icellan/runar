@@ -49,11 +49,23 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
  *     stays refused (by the type checker's "Undefined variable", already
  *     before this change).
  *
+ * Round 2 (review): a loop variable named like a contract PROPERTY. On both
+ * surfaces a bare name that is not a local or a parameter reads the property,
+ * so after `for z in range(3)` a bare `z` read the property: every tier
+ * emitted `PRE_FIX_PROPERTY_HEX`, which with z = 9 spliced into the
+ * constructor slot accepts k = 9 and rejects k = 2 (CPython and native Ruby:
+ * the opposite). The loop is now refused with the same sentence, checked
+ * against the full property list once the class is parsed, so a property
+ * declared after the method counts too. Controls: the property read
+ * explicitly (`self.z` / `@z`) after a loop over another name.
+ *
  * KNOWN OVER-REFUSAL, recorded on purpose: a nested loop reusing the outer
  * loop's name (`NESTED`) whose body never reads the outer value after the
  * inner loop. CPython and the pre-fix script agree on it, so refusing it loses
  * a correct program; telling it apart needs a liveness analysis in fourteen
  * parsers.
+ * Likewise a `.runar.py` loop variable named like a property whose later
+ * reads all go through `self.<name>` (round 2): refused although correct.
  *
  * What it does NOT prove:
  *   - that these programs compile correctly: they are refused. The reviewer's
@@ -103,7 +115,7 @@ ${extra}end
 }
 
 const DIAG = (name: string) =>
-  `for-loop variable '${name}' already names a parameter or local variable of this method: `
+  `for-loop variable '${name}' already names a parameter or local variable of this method, or a property of the contract: `
   + 'Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable '
   + 'to the loop body, so a read after the loop would see the old value. '
   + 'Give the loop variable a name of its own.';
@@ -228,6 +240,68 @@ const NESTED: Trigger[] = [
   },
 ];
 
+/**
+ * Round 2 (review): a loop variable named like a contract PROPERTY. A bare
+ * name that is not a local or a parameter reads the property on both
+ * surfaces, so after `for z in ...` a bare `z` read the property, not the last
+ * iterated value. Property `z` is constructor-initialised; the loop variable
+ * sits on line 13, column 12 (py) / line 12, column 8 (rb).
+ */
+const PROP_PY = `from runar import SmartContract, Bigint, public, assert_
+
+class Lv(SmartContract):
+    z: Bigint
+
+    def __init__(self, z: Bigint):
+        super().__init__(z)
+        self.z = z
+
+    @public
+    def m(self, k: Bigint):
+        __LOOP__
+`;
+const PROP_RB = `require 'runar'
+
+class Lv < Runar::SmartContract
+  prop :z, Bigint
+
+  def initialize(z)
+    super(z)
+    @z = z
+  end
+
+  runar_public k: Bigint
+  def m(k)
+    __LOOP__
+  end
+end
+`;
+const pyProp = (loop: string) => PROP_PY.replace('        __LOOP__', loop.split('\n').map((l) => `        ${l}`).join('\n'));
+const rbProp = (loop: string) => PROP_RB.replace('    __LOOP__', loop.split('\n').map((l) => `    ${l}`).join('\n'));
+
+const PROPERTY: Trigger[] = [
+  {
+    name: '.runar.py loop variable named like a property, bare read after (review round 2)',
+    file: 'Lv.runar.py',
+    text: pyProp('for z in range(3):\n    assert_(z < 5)\nassert_(z == k)'),
+    v: 'z',
+    at: '12:12',
+  },
+  {
+    name: '.runar.rb loop variable named like a property, bare read after (review round 2)',
+    file: 'Lv.runar.rb',
+    text: rbProp('for z in 0...3 do\n  assert z < 5\nend\nassert z == k'),
+    v: 'z',
+    at: '13:8',
+  },
+];
+
+/**
+ * Every tier's fold-ON script for PROPERTY (both surfaces) before round 2
+ * (HEAD 91278d116): the `00` before `7c9c` is the constructor slot of `z`.
+ */
+const PRE_FIX_PROPERTY_HEX = '00559f6951559f6952559f69007c9c';
+
 /** Every tier's fold-ON script for TRIGGERS[0] and [1] before the fix (HEAD 9f4469fe7). */
 const PRE_FIX_LOCAL_HEX = '5700559f6951559f6952559f697c9c';
 /** Every tier's fold-ON script for TRIGGERS[2] and [3] before the fix (HEAD 9f4469fe7). */
@@ -244,6 +318,22 @@ interface Control {
 }
 
 const CONTROLS: Control[] = [
+  // Round 2: the property read explicitly after a loop over another name
+  // stays accepted (constructor slot `00`, so z = 0 in the executed script).
+  {
+    name: '.runar.py property read as self.z after a loop over i',
+    file: 'Lv.runar.py',
+    text: pyProp('for i in range(3):\n    assert_(i < 5)\nassert_(self.z == k)'),
+    preFixHex: PRE_FIX_PROPERTY_HEX,
+    ok: (k) => k === 0n,
+  },
+  {
+    name: '.runar.rb property read as @z after a loop over i',
+    file: 'Lv.runar.rb',
+    text: rbProp('for i in 0...3 do\n  assert i < 5\nend\nassert @z == k'),
+    preFixHex: PRE_FIX_PROPERTY_HEX,
+    ok: (k) => k === 0n,
+  },
   {
     name: '.runar.py two sequential loops reusing one name',
     file: 'Lv.runar.py',
@@ -338,7 +428,16 @@ describe('F-0428: a py/rb for-loop variable that names an existing local or para
     for (const i of [0n, 1n, 3n, 7n]) expect(accepts(PRE_FIX_PARAM_HEX, pushNum(i))).toBe(false);
   });
 
-  for (const c of [...TRIGGERS, ...NESTED]) {
+  it('the property-shape script every tier emitted before round 2 contradicts the source (executed, z = 9)', () => {
+    // Splice z = 9 (OP_9) into the property's constructor slot. CPython and
+    // native Ruby leave z = 2 after the loop: they accept k = 2, reject k = 9.
+    expect(PRE_FIX_PROPERTY_HEX.slice(-6)).toBe('007c9c');
+    const spliced = PRE_FIX_PROPERTY_HEX.slice(0, -6) + '597c9c';
+    expect(accepts(spliced, pushNum(9n))).toBe(true);
+    expect(accepts(spliced, pushNum(2n))).toBe(false);
+  });
+
+  for (const c of [...TRIGGERS, ...NESTED, ...PROPERTY]) {
     it(`refused with the shared sentence: ${c.name}`, () => {
       const path = put(c.file, c.text);
       const want = DIAG(c.v);

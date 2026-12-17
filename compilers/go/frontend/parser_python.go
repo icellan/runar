@@ -150,6 +150,32 @@ type pyParser struct {
 	// statement-list nesting (1 is the method body itself).
 	methodParams map[string]bool
 	blockDepth   int
+	// F-0428 (round 2): every `for` loop variable of the class, checked
+	// against the property names once the whole class is parsed.
+	loopVars []loopVarRef
+}
+
+// loopVarRef (F-0428, round 2) is one `for` loop variable: its AST name, its
+// source spelling and where it was written.
+type loopVarRef struct {
+	name, raw string
+	loc       SourceLocation
+}
+
+// refuseLoopVarProperties (F-0428, round 2) refuses each loop variable named
+// like a property: a bare name that is not a local reads the property on the
+// .runar.py / .runar.rb surfaces, so a read after the loop would see it.
+func refuseLoopVarProperties(errs []Diagnostic, loopVars []loopVarRef, properties []PropertyNode) []Diagnostic {
+	for _, lv := range loopVars {
+		for _, prop := range properties {
+			if prop.Name == lv.name {
+				loc := lv.loc
+				errs = append(errs, Diagnostic{Message: LoopVariableRebindMsg(lv.raw), Severity: SeverityError, Loc: &loc})
+				break
+			}
+		}
+	}
+	return errs
 }
 
 // setMethodParams (F-0035) records the parameters of the method being parsed.
@@ -1224,6 +1250,9 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 		}
 	}
 
+	// F-0428 (round 2): a loop variable named like a property.
+	p.errors = refuseLoopVarProperties(p.errors, p.loopVars, properties)
+
 	return &ContractNode{
 		Name:        contractName,
 		ParentClass: parentClass,
@@ -1723,6 +1752,8 @@ func (p *pyParser) parsePyFor(loc SourceLocation) Statement {
 	if p.declaredLocals[varName] || p.methodParams[varName] {
 		varLoc := SourceLocation{File: p.fileName, Line: varTok.line, Column: varTok.col}
 		p.errors = append(p.errors, Diagnostic{Message: LoopVariableRebindMsg(varTok.value), Severity: SeverityError, Loc: &varLoc})
+	} else {
+		p.loopVars = append(p.loopVars, loopVarRef{name: varName, raw: varTok.value, loc: SourceLocation{File: p.fileName, Line: varTok.line, Column: varTok.col}})
 	}
 
 	p.expectIdent("in")

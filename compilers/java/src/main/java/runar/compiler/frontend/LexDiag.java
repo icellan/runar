@@ -159,7 +159,7 @@ final class LexDiag {
      * value. {@code name} is the loop variable as written in the source.
      */
     static String loopVariableRebind(String name) {
-        return "for-loop variable '" + name + "' already names a parameter or local variable of this method: "
+        return "for-loop variable '" + name + "' already names a parameter or local variable of this method, or a property of the contract: "
             + "Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable "
             + "to the loop body, so a read after the loop would see the old value. "
             + "Give the loop variable a name of its own.";

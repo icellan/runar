@@ -682,6 +682,12 @@ public final class RbParser {
         Set<String> declaredLocals = new HashSet<>();
         /** F-0035: the current method's parameters (AST names). */
         Set<String> methodParams = new HashSet<>();
+        /**
+         * F-0428 (round 2): every `for` loop variable of the class, as
+         * {AST name, source spelling, line, column}, checked against the
+         * property names once the whole class is parsed.
+         */
+        List<Object[]> loopVars = new ArrayList<>();
         /** F-0035: statement-list nesting; 1 is the method body itself. */
         int blockDepth = 0;
         /** F-017: declared (spelling, Rúnar name) pairs. */
@@ -1047,6 +1053,18 @@ public final class RbParser {
                 Token eofTok = peek();
                 errors.add(file + ":" + eofTok.line + ":" + eofTok.col
                     + ": unterminated class: missing closing 'end'");
+            }
+
+            // F-0428 (round 2): a loop variable named like a property (a
+            // bare name that is not a local reads the property here).
+            for (Object[] lv : loopVars) {
+                for (PropertyNode pn : properties) {
+                    if (pn.name().equals(lv[0])) {
+                        errors.add(file + ":" + lv[2] + ":" + lv[3] + ": "
+                            + LexDiag.loopVariableRebind((String) lv[1]));
+                        break;
+                    }
+                }
             }
 
             if (constructor == null) {
@@ -1552,6 +1570,8 @@ public final class RbParser {
             if (declaredLocals.contains(varName) || methodParams.contains(varName)) {
                 errors.add(file + ":" + iterTok.line + ":" + iterTok.col + ": "
                     + LexDiag.loopVariableRebind(iterTok.value));
+            } else {
+                loopVars.add(new Object[] {varName, iterTok.value, iterTok.line, iterTok.col});
             }
             expect(TK.IN, "in");
             Expression startExpr = parseExpression();

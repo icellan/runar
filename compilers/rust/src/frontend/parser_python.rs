@@ -1064,6 +1064,10 @@ struct PyParser<'a> {
     declared_locals: std::collections::HashSet<String>,
     /// F-0035: the current method's parameters (AST names).
     method_params: std::collections::HashSet<String>,
+    /// F-0428 (round 2): every `for` loop variable of the class (AST name,
+    /// source spelling, location), checked against the property names once
+    /// the whole class is parsed.
+    loop_vars: Vec<(String, String, SourceLocation)>,
     /// F-0035: statement-list nesting; 1 is the method body itself.
     block_depth: usize,
     /// F-213 measure (A): parse nesting.
@@ -1086,6 +1090,7 @@ impl<'a> PyParser<'a> {
             idents: DeclaredIdents::default(),
             declared_locals: std::collections::HashSet::new(),
             method_params: std::collections::HashSet::new(),
+            loop_vars: Vec::new(),
             block_depth: 0,
             nest: NestingCounter::new(),
         }
@@ -1328,6 +1333,14 @@ impl<'a> PyParser<'a> {
             let loc = self.loc();
             let trailing = py_token_text(self.peek());
             self.errors.push(Diagnostic::error(unexpected_token_after_class_message(&trailing), Some(loc)));
+        }
+
+        // F-0428 (round 2): a loop variable named like a property (a bare
+        // name that is not a local reads the property on this surface).
+        for (name, raw, loc) in &self.loop_vars {
+            if properties.iter().any(|p| &p.name == name) {
+                self.errors.push(Diagnostic::error(loop_variable_rebind_message(raw), Some(loc.clone())));
+            }
         }
 
         // Auto-generate constructor if not provided
@@ -1885,6 +1898,8 @@ impl<'a> PyParser<'a> {
         // or parameter would leave reads after the loop on the old value.
         if self.declared_locals.contains(&var_name) || self.method_params.contains(&var_name) {
             self.errors.push(Diagnostic::error(loop_variable_rebind_message(&raw_var), Some(var_loc)));
+        } else {
+            self.loop_vars.push((var_name.clone(), raw_var.clone(), var_loc));
         }
 
         self.expect(&Token::In);

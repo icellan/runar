@@ -824,6 +824,12 @@ public final class PyParser {
         Set<String> declaredLocals = new HashSet<>();
         /** F-0035: the current method's parameters (AST names). */
         Set<String> methodParams = new HashSet<>();
+        /**
+         * F-0428 (round 2): every `for` loop variable of the class, as
+         * {AST name, source spelling, line, column}, checked against the
+         * property names once the whole class is parsed.
+         */
+        List<Object[]> loopVars = new ArrayList<>();
         /** F-0035: statement-list nesting; 1 is the method body itself. */
         int blockDepth = 0;
 
@@ -1149,6 +1155,18 @@ public final class PyParser {
                 }
                 constructor = new MethodNode(
                     "constructor", ctorParams, ctorBody, Visibility.PUBLIC, ctorLoc);
+            }
+
+            // F-0428 (round 2): a loop variable named like a property (a
+            // bare name that is not a local reads the property here).
+            for (Object[] lv : loopVars) {
+                for (PropertyNode pn : properties) {
+                    if (pn.name().equals(lv[0])) {
+                        errors.add(LexDiag.at(fileName, (Integer) lv[2], (Integer) lv[3],
+                            LexDiag.loopVariableRebind((String) lv[1])));
+                        break;
+                    }
+                }
             }
 
             return new ContractNode(contractName, parentClass, properties, constructor, methods, fileName);
@@ -1551,6 +1569,8 @@ public final class PyParser {
             if (declaredLocals.contains(varName) || methodParams.contains(varName)) {
                 errors.add(LexDiag.at(fileName, varTok.line, varTok.col,
                     LexDiag.loopVariableRebind(varTok.value)));
+            } else {
+                loopVars.add(new Object[] {varName, varTok.value, varTok.line, varTok.col});
             }
 
             expectIdent("in");

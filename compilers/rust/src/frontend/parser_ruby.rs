@@ -933,6 +933,10 @@ struct RbParser<'a> {
     declared_locals: std::collections::HashSet<String>,
     /// F-0035: the current method's parameters (AST names).
     method_params: std::collections::HashSet<String>,
+    /// F-0428 (round 2): every `for` loop variable of the class (AST name,
+    /// source spelling), checked against the property names once the whole
+    /// class is parsed.
+    loop_vars: Vec<(String, String)>,
     /// F-0035: statement-list nesting; 1 is the method body itself.
     block_depth: usize,
     /// F-017: declared (spelling, Rúnar name) pairs.
@@ -989,6 +993,7 @@ impl<'a> RbParser<'a> {
             errors,
             declared_locals: std::collections::HashSet::new(),
             method_params: std::collections::HashSet::new(),
+            loop_vars: Vec::new(),
             block_depth: 0,
             idents: Default::default(),
             nest: NestingCounter::new(),
@@ -1347,6 +1352,14 @@ impl<'a> RbParser<'a> {
             if method.visibility == Visibility::Private {
                 let into_arms = has_value_return(&method.body);
                 promote_tail_returns(&mut method.body, into_arms);
+            }
+        }
+
+        // F-0428 (round 2): a loop variable named like a property (a bare
+        // name that is not a local reads the property on this surface).
+        for (name, raw) in &self.loop_vars {
+            if properties.iter().any(|p| &p.name == name) {
+                self.errors.push(loop_variable_rebind_message(raw));
             }
         }
 
@@ -1986,6 +1999,8 @@ impl<'a> RbParser<'a> {
         // or parameter would leave reads after the loop on the old value.
         if self.declared_locals.contains(&var_name) || self.method_params.contains(&var_name) {
             self.errors.push(loop_variable_rebind_message(&raw_var));
+        } else {
+            self.loop_vars.push((var_name.clone(), raw_var.clone()));
         }
 
         self.expect(&Token::In);

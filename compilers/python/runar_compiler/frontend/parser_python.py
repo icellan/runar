@@ -676,6 +676,10 @@ class _PyParser:
         # F-0035: the current method's parameters (AST names), and the
         # statement-list nesting (1 is the method body itself).
         self.method_params: set[str] = set()
+        # F-0428 (round 2): every ``for`` loop variable of the class (AST
+        # name, source spelling, location), checked against the property
+        # names once the whole class is parsed.
+        self.loop_vars: list[tuple[str, str, SourceLocation]] = []
         self.block_depth = 0
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
         self._nest = NestingCounter()
@@ -963,6 +967,13 @@ class _PyParser:
                 visibility="public",
                 source_location=ctor_loc,
             )
+
+        # F-0428 (round 2): a loop variable named like a property (a bare
+        # name that is not a local reads the property on this surface).
+        prop_names = {p.name for p in properties}
+        for name, raw, loc in self.loop_vars:
+            if name in prop_names:
+                self.errors.append(Diagnostic(message=loop_variable_rebind_message(raw), severity=Severity.ERROR, loc=loc))
 
         return ContractNode(
             name=contract_name,
@@ -1352,6 +1363,8 @@ class _PyParser:
                 severity=Severity.ERROR,
                 loc=SourceLocation(file=self.file_name, line=var_tok.line, column=var_tok.col),
             ))
+        else:
+            self.loop_vars.append((var_name, var_tok.value, SourceLocation(file=self.file_name, line=var_tok.line, column=var_tok.col)))
 
         self.expect_ident("in")
         self.expect_ident("range")

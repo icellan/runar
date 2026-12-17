@@ -736,6 +736,10 @@ module RunarCompiler
         # F-0035: the current method's parameters (AST names), and the
         # statement-list nesting (1 is the method body itself).
         @method_params = Set.new
+        # F-0428 (round 2): every `for` loop variable of the class (AST name,
+        # source spelling, line, column), checked against the property names
+        # once the whole class is parsed.
+        @loop_vars = []
         @block_depth = 0
         # F-017: (source spelling, Rúnar name) of every declared identifier.
         @declared = []
@@ -1034,6 +1038,13 @@ module RunarCompiler
         unless match_tok(TOK_END)
           eof_tok = peek
           @errors << "#{@file}:#{eof_tok.line}:#{eof_tok.col}: unterminated class: missing closing 'end'"
+        end
+
+        # F-0428 (round 2): a loop variable named like a property (a bare
+        # name that is not a local reads the property on this surface).
+        prop_names = properties.map(&:name)
+        @loop_vars.each do |name, raw, line, col|
+          @errors << "#{@file}:#{line}:#{col}: #{Frontend.loop_variable_rebind_message(raw)}" if prop_names.include?(name)
         end
 
         # Auto-generate constructor if not provided
@@ -1588,6 +1599,8 @@ module RunarCompiler
         # or parameter would leave reads after the loop on the old value.
         if @declared_locals.include?(var_name) || @method_params.include?(var_name)
           @errors << "#{@file}:#{iter_tok.line}:#{iter_tok.col}: #{Frontend.loop_variable_rebind_message(iter_tok.value)}"
+        else
+          @loop_vars << [var_name, iter_tok.value, iter_tok.line, iter_tok.col]
         end
 
         expect(TOK_IN, "in")

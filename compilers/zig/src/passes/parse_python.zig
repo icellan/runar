@@ -850,6 +850,9 @@ const Parser = struct {
     /// F-0035: the current method's parameters, and the statement-list
     /// nesting (1 is the method body itself).
     method_params: []const ParamNode = &.{},
+    /// F-0428 (round 2): every `for` loop variable of the class, checked
+    /// against the property names once the whole class is parsed.
+    loop_vars: std.ArrayListUnmanaged(types.LoopVarRef) = .empty,
     block_depth: u32 = 0,
 
     /// N-046: a copy of the tracked locals (restored after a branch / body).
@@ -1200,6 +1203,9 @@ const Parser = struct {
             };
             self.addErrorFmt(lex_diag.UNEXPECTED_TOKEN_AFTER_CLASS_FMT, .{trailing});
         }
+
+        // F-0428 (round 2): a loop variable named like a property.
+        types.refuseLoopVarProperties(self.allocator, &self.errors, self.file_name, self.loop_vars.items, properties.items);
 
         // Auto-generate constructor if not provided
         if (constructor == null) {
@@ -1808,7 +1814,9 @@ const Parser = struct {
         // F-0428: Python keeps the loop variable bound after the loop; Rúnar
         // scopes it to the body. A loop variable that names an existing local
         // or parameter would leave reads after the loop on the old value.
-        types.refuseLoopVariableRebind(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(var_tok), self.method_params, self.declared_locals.contains(var_name), var_name, var_tok.text);
+        if (!types.refuseLoopVariableRebind(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(var_tok), self.method_params, self.declared_locals.contains(var_name), var_name, var_tok.text)) {
+            self.loop_vars.append(self.allocator, .{ .name = var_name, .raw = var_tok.text, .loc = self.tokenSourceLoc(var_tok) }) catch @panic("out of memory");
+        }
 
         // expect 'in'
         if (!self.matchIdent("in")) {

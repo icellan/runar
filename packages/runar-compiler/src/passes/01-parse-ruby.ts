@@ -618,6 +618,12 @@ class RbParser {
   private declaredLocals: Set<string> = new Set();
   /** F-0035: the current method's parameters (AST names). */
   private methodParams: Set<string> = new Set();
+  /**
+   * F-0428 (round 2): every `for` loop variable of the class, checked against
+   * the property names once the whole class is parsed (a bare name that is not
+   * a local reads the property, so a read after the loop would see it).
+   */
+  private loopVars: Array<{ name: string; raw: string; loc: SourceLocation }> = [];
   /** F-0035: statement-list nesting; 1 is the method body itself. */
   private blockDepth = 0;
 
@@ -1007,6 +1013,14 @@ class RbParser {
         'error',
         { file: this.file, line: eofTok.line, column: eofTok.column },
       ));
+    }
+
+    // F-0428 (round 2): a loop variable named like a property.
+    const propNames = new Set(properties.map((p) => p.name));
+    for (const lv of this.loopVars) {
+      if (propNames.has(lv.name)) {
+        this.errors.push(makeDiagnostic(loopVariableRebindMessage(lv.raw), 'error', lv.loc));
+      }
     }
 
     // Auto-generate constructor if not provided
@@ -1637,6 +1651,8 @@ class RbParser {
         'error',
         { file: this.file, line: iterVar.line, column: iterVar.column },
       ));
+    } else {
+      this.loopVars.push({ name: varName, raw: iterVar.value, loc: { file: this.file, line: iterVar.line, column: iterVar.column } });
     }
 
     this.expect('in');

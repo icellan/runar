@@ -738,6 +738,10 @@ class _RbParser:
         # F-0035: the current method's parameters (AST names), and the
         # statement-list nesting (1 is the method body itself).
         self._method_params: set[str] = set()
+        # F-0428 (round 2): every ``for`` loop variable of the class (AST
+        # name, source spelling), checked against the property names once the
+        # whole class is parsed.
+        self._loop_vars: list[tuple[str, str]] = []
         self._block_depth = 0
         # F-017: (source spelling, Rúnar name) of every declared identifier.
         self._declared: list[tuple[str, str]] = []
@@ -1019,6 +1023,13 @@ class _RbParser:
         # N-319: the class `end` is required; EOF here means it is missing.
         if not self._match(TOK_END):
             self._errors.append("unterminated class: missing closing 'end'")
+
+        # F-0428 (round 2): a loop variable named like a property (a bare
+        # name that is not a local reads the property on this surface).
+        prop_names = {p.name for p in properties}
+        for name, raw in self._loop_vars:
+            if name in prop_names:
+                self._errors.append(loop_variable_rebind_message(raw))
 
         # Auto-generate constructor if not provided
         if constructor is None:
@@ -1573,6 +1584,8 @@ class _RbParser:
         # or parameter would leave reads after the loop on the old value.
         if var_name in self._declared_locals or var_name in self._method_params:
             self._errors.append(loop_variable_rebind_message(iter_tok.value))
+        else:
+            self._loop_vars.append((var_name, iter_tok.value))
 
         self._expect(TOK_IN, "in")
 

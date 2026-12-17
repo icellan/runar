@@ -197,7 +197,7 @@ pub const PY_FROMHEX_STRING_LITERAL: &str = "expected a string literal in bytes.
 /// loop variable as written in the source.
 pub fn loop_variable_rebind_message(name: &str) -> String {
     format!(
-        "for-loop variable '{}' already names a parameter or local variable of this method: \
+        "for-loop variable '{}' already names a parameter or local variable of this method, or a property of the contract: \
          Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable \
          to the loop body, so a read after the loop would see the old value. \
          Give the loop variable a name of its own.",
