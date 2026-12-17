@@ -33,6 +33,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  */
 class PrivateHelperOutputsIntegrationTest extends IntegrationBase {
 
+    /** OP_RETURN-style payload: 0x6a, a 6-byte push, ASCII "hello!". */
+    static final String LOG_PAYLOAD = "6a06" + "68656c6c6f21";
+
     // Inline private-helper variant whose record() helper emits a 1-satoshi
     // (not 0) data output. The CI regtest node runs with acceptnonstdtxn=0
     // (oracle hardening, PR #49) and rejects 0-satoshi OP_RETURN outputs as
@@ -110,8 +113,7 @@ class PrivateHelperOutputsIntegrationTest extends IntegrationBase {
         );
         contract.deploy(provider, wallet.signer(), 5_000L);
 
-        // OP_RETURN-style payload (0x6a + 7-byte ASCII "hello!").
-        String payload = "6a0768656c6c6f21";
+        String payload = LOG_PAYLOAD;
         RunarContract.CallOutcome out = contract.call(
             "log", List.of(payload), null, provider, wallet.signer()
         );
