@@ -1484,7 +1484,6 @@ fn aliasScriptBytes(
     }
 }
 
-/// Minimal little-endian sign-magnitude bytes of an i64, duped onto `allocator`.
 /// X-0044: the exact stack bytes of a `verifyRabinSig` operand. A numeric
 /// value is its threaded byte-op bytes when it has them, else its minimal
 /// Script-number encoding (a `.wide` value included); a ByteString is its raw
@@ -1542,6 +1541,7 @@ fn decimalToScriptNum(allocator: std.mem.Allocator, text: []const u8) error{ Out
     return mag[0..used];
 }
 
+/// Minimal little-endian sign-magnitude bytes of an i64, duped onto `allocator`.
 fn minimalBytesArena(allocator: std.mem.Allocator, n: i64) error{OutOfMemory}![]u8 {
     var buf: [9]u8 = undefined;
     return allocator.dupe(u8, scriptNumEncode(n, &buf));

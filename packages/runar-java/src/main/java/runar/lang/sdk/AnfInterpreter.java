@@ -1443,17 +1443,6 @@ public final class AnfInterpreter {
     }
 
     /**
-     * Abort if {@code ref}'s threaded stack bytes are a NON-minimal encoding of
-     * its decoded value — the exact case a numeric consumer rejects on chain
-     * ("non-minimally encoded script number"). Only byte-array ops thread bytes,
-     * so a ref absent from the side map is minimal by construction and passes.
-     *
-     * <p>Without this, {@code 1 >> 1} (which leaves the 1-byte {@code [0x00]},
-     * NOT the empty minimal zero) is re-minimised to {@code 0} by the numeric
-     * path: the interpreter reports a VALID spend for a script that aborts on
-     * chain, leaving the UTXO permanently unspendable.
-     */
-    /**
      * X-0044: the exact stack bytes of a {@code verifyRabinSig} operand. A
      * numeric value is its threaded byte-op bytes when it has them, else its
      * minimal Script-number encoding; a ByteString is its raw bytes (a
@@ -1502,6 +1491,17 @@ public final class AnfInterpreter {
         return new BigInteger(1, be);
     }
 
+    /**
+     * Abort if {@code ref}'s threaded stack bytes are a NON-minimal encoding of
+     * its decoded value — the exact case a numeric consumer rejects on chain
+     * ("non-minimally encoded script number"). Only byte-array ops thread bytes,
+     * so a ref absent from the side map is minimal by construction and passes.
+     *
+     * <p>Without this, {@code 1 >> 1} (which leaves the 1-byte {@code [0x00]},
+     * NOT the empty minimal zero) is re-minimised to {@code 0} by the numeric
+     * path: the interpreter reports a VALID spend for a script that aborts on
+     * chain, leaving the UTXO permanently unspendable.
+     */
     private static void assertMinimalNumericOperand(
         Map<String, byte[]> scriptBytes, String ref, Object val
     ) {

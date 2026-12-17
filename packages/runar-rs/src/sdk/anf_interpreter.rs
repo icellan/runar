@@ -1875,8 +1875,6 @@ fn builtin_is_modelled(func: &str) -> bool {
 // shifts fail on a negative count, matching the on-chain opcodes (`Err(())`).
 // Mirrors packages/runar-testing/src/vm/utils.ts scriptNumber* helpers.
 
-/// Encode an `i64` as minimal little-endian sign-magnitude script-number bytes.
-/// `0` -> empty vector.
 /// X-0044: the exact stack bytes of a `verifyRabinSig` operand. A numeric
 /// value is its threaded byte-op bytes when it has them, else its minimal
 /// Script-number encoding (a `Wide` value included); a ByteString is its raw
@@ -1927,6 +1925,8 @@ fn encode_script_num_big(n: &num_bigint::BigInt) -> Vec<u8> {
     out
 }
 
+/// Encode an `i64` as minimal little-endian sign-magnitude script-number bytes.
+/// `0` -> empty vector.
 fn encode_script_num(n: i64) -> Vec<u8> {
     if n == 0 {
         return Vec::new();
