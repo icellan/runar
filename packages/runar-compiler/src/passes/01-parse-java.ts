@@ -369,35 +369,88 @@ class JavaParser {
   }
   /**
    * F-0360: consume a declaration-header type list (`implements` / `throws`):
-   * one or more comma-separated, optionally dot-qualified type names, with
-   * balanced `<...>` type arguments when `generics` is set. Anything else is
-   * reported at the offending token; the caller then expects the body.
+   * one or more comma-separated, optionally dot-qualified type names, with a
+   * type-argument list when `generics` is set. Anything else is reported at
+   * the offending token; the caller then expects the body.
    */
   private skipTypeNameList(generics: boolean): void {
+    this.pendingTypeArgClosers = 0;
     for (;;) {
-      const t = this.current();
-      if (t.type !== 'ident') {
-        this.errorAt(t, `expected a type name, got '${t.value || t.type}'`);
+      if (!this.skipHeaderType(generics, false)) return;
+      if (this.pendingTypeArgClosers > 0) {
+        // `Foo<Bar>>`: a closer with no type-argument list left to close.
+        this.pendingTypeArgClosers = 0;
+        this.errorAt(this.current(), `unexpected '>' after a type-argument list`);
         return;
-      }
-      this.advance();
-      while (this.current().type === '.' && this.lookahead(1).type === 'ident') {
-        this.advance();
-        this.advance();
-      }
-      if (generics && this.current().type === '<') {
-        let depth = 0;
-        do {
-          const k = this.current().type;
-          if (k === '<') depth++;
-          else if (k === '>') depth--;
-          else if (k === '>>') depth -= 2;
-          else if (k === '>>>') depth -= 3;
-          this.advance();
-        } while (depth > 0 && this.current().type !== 'eof');
       }
       if (!this.match(',')) return;
     }
+  }
+
+  /**
+   * F-0360 (round 2): `>` tokens still owed by a `>>` / `>>>` that closed
+   * more than one type-argument list.
+   */
+  private pendingTypeArgClosers = 0;
+
+  /**
+   * F-0360 (round 2): one header type, `Name(.Name)*` with an optional
+   * type-argument list and, inside type arguments, `[]` suffixes. Returns
+   * false after reporting when the type is malformed.
+   */
+  private skipHeaderType(generics: boolean, inArgs: boolean): boolean {
+    const t = this.current();
+    if (t.type !== 'ident') {
+      this.errorAt(t, `expected a type name, got '${t.value || t.type}'`);
+      return false;
+    }
+    this.advance();
+    while (this.current().type === '.' && this.lookahead(1).type === 'ident') {
+      this.advance();
+      this.advance();
+    }
+    if (generics && this.current().type === '<') {
+      if (!this.skipTypeArgs()) return false;
+    }
+    while (inArgs && this.pendingTypeArgClosers === 0
+        && this.current().type === '[' && this.lookahead(1).type === ']') {
+      this.advance();
+      this.advance();
+    }
+    return true;
+  }
+
+  /**
+   * F-0360 (round 2): a type-argument list `<A, ? extends B, C<D>[]>`. The
+   * first-round version counted angle brackets and stepped over every other
+   * token (braces included); now each argument must be a type or a wildcard.
+   */
+  private skipTypeArgs(): boolean {
+    this.advance(); // '<'
+    for (;;) {
+      if (this.current().type === '?') {
+        this.advance();
+        if (this.current().type === 'extends' || this.current().type === 'super') {
+          this.advance();
+          if (!this.skipHeaderType(true, true)) return false;
+        }
+      } else if (!this.skipHeaderType(true, true)) {
+        return false;
+      }
+      if (this.pendingTypeArgClosers > 0 || !this.match(',')) break;
+    }
+    if (this.pendingTypeArgClosers > 0) {
+      this.pendingTypeArgClosers--;
+      return true;
+    }
+    const k = this.current().type;
+    if (k === '>' || k === '>>' || k === '>>>') {
+      this.advance();
+      this.pendingTypeArgClosers = k === '>' ? 0 : k === '>>' ? 1 : 2;
+      return true;
+    }
+    this.errorAt(this.current(), `expected '>' to close a type-argument list, got '${this.current().value || this.current().type}'`);
+    return false;
   }
 
   private errorAt(tok: Token, msg: string): void {

@@ -515,6 +515,9 @@ func javaTokenize(source, fileName string) ([]javaToken, []Diagnostic) {
 type javaParser struct {
 	tokens   []javaToken
 	pos      int
+	// pendingTypeArgClosers is F-0360 round 2: `>` tokens still owed by a
+	// `>>` that closed two header type-argument lists.
+	pendingTypeArgClosers int
 	fileName string
 	errors   []Diagnostic
 
@@ -1137,39 +1140,89 @@ func (p *javaParser) expectSemi(after string) {
 
 // skipTypeNameList consumes a declaration-header type list (`implements` /
 // `throws`): one or more comma-separated, optionally dot-qualified type
-// names, with balanced `<...>` type arguments when generics is set (F-0360).
+// names, with a type-argument list when generics is set (F-0360).
 func (p *javaParser) skipTypeNameList(generics bool) {
+	p.pendingTypeArgClosers = 0
 	for {
-		if p.current().kind != javaTokIdent {
-			p.addError(fmt.Sprintf("expected a type name, got %q", p.current().value))
+		if !p.skipHeaderType(generics, false) {
 			return
 		}
-		p.advance()
-		for p.current().kind == javaTokDot && p.peekAt(1).kind == javaTokIdent {
-			p.advance()
-			p.advance()
-		}
-		if generics && p.current().kind == javaTokLt {
-			depth := 0
-			for {
-				switch p.current().kind {
-				case javaTokLt:
-					depth++
-				case javaTokGt:
-					depth--
-				case javaTokShr:
-					depth -= 2
-				}
-				p.advance()
-				if depth <= 0 || p.current().kind == javaTokEOF {
-					break
-				}
-			}
+		if p.pendingTypeArgClosers > 0 {
+			// `Foo<Bar>>`: a closer with no type-argument list left to close.
+			p.pendingTypeArgClosers = 0
+			p.addError("unexpected '>' after a type-argument list")
+			return
 		}
 		if !p.match(javaTokComma) {
 			return
 		}
 	}
+}
+
+// skipHeaderType consumes one header type, `Name(.Name)*` with an optional
+// type-argument list and, inside type arguments, `[]` suffixes (F-0360
+// round 2). It reports and returns false when the type is malformed.
+func (p *javaParser) skipHeaderType(generics, inArgs bool) bool {
+	if p.current().kind != javaTokIdent {
+		p.addError(fmt.Sprintf("expected a type name, got %q", p.current().value))
+		return false
+	}
+	p.advance()
+	for p.current().kind == javaTokDot && p.peekAt(1).kind == javaTokIdent {
+		p.advance()
+		p.advance()
+	}
+	if generics && p.current().kind == javaTokLt {
+		if !p.skipTypeArgs() {
+			return false
+		}
+	}
+	for inArgs && p.pendingTypeArgClosers == 0 &&
+		p.current().kind == javaTokLBracket && p.peekAt(1).kind == javaTokRBracket {
+		p.advance()
+		p.advance()
+	}
+	return true
+}
+
+// skipTypeArgs consumes a type-argument list `<A, ? extends B, C<D>[]>`
+// (F-0360 round 2). The first-round version counted angle brackets and
+// stepped over every other token, braces included; now each argument must be
+// a type or a wildcard. `>>` closes two lists (the second is owed through
+// pendingTypeArgClosers).
+func (p *javaParser) skipTypeArgs() bool {
+	p.advance() // '<'
+	for {
+		if p.current().kind == javaTokQuestion {
+			p.advance()
+			if p.current().kind == javaTokExtends || p.current().kind == javaTokSuper {
+				p.advance()
+				if !p.skipHeaderType(true, true) {
+					return false
+				}
+			}
+		} else if !p.skipHeaderType(true, true) {
+			return false
+		}
+		if p.pendingTypeArgClosers > 0 || !p.match(javaTokComma) {
+			break
+		}
+	}
+	if p.pendingTypeArgClosers > 0 {
+		p.pendingTypeArgClosers--
+		return true
+	}
+	switch p.current().kind {
+	case javaTokGt:
+		p.advance()
+		return true
+	case javaTokShr:
+		p.advance()
+		p.pendingTypeArgClosers = 1
+		return true
+	}
+	p.addError(fmt.Sprintf("expected '>' to close a type-argument list, got %q", p.current().value))
+	return false
 }
 
 // parseThrowsClause consumes an optional `throws X, Y` clause (F-0360).

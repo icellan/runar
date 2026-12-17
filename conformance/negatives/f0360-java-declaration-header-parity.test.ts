@@ -34,8 +34,17 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // constructor; `throws Foo, java.lang.Bar`; `implements Foo`;
 // `implements Foo, Bar`; `implements java.io.Serializable`) compile to one hex
 // in all seven tiers.
-// What it does NOT prove: generic `implements Foo<Bar>` (Ruby refuses it, the
-// other six accept it; not pinned); anything on chain.
+// Round 2 (review): the type arguments of an `implements` type are parsed as
+// a type-argument list (optionally qualified names, nested arguments, `?`
+// with an optional `extends`/`super` bound, `[]`), and any other token, an
+// empty list, an unclosed list or a surplus closer (`>>` / `>>>` count as two
+// / three closers) is refused. Ruby, which refused every generic
+// `implements`, now accepts a well-formed one, so the generic controls below
+// compile in all seven tiers.
+//
+// What it does NOT prove: `implements Foo<Bar>.Inner` and `throws @A Foo`
+// (valid Java, refused by the hand-written tiers, accepted by the Java tier);
+// keywords used as type names (`throws throws`); anything on chain.
 //
 // Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is
 // rebuilt from this source (CI pins Zig 0.16.0).
@@ -93,6 +102,23 @@ const BAD: { name: string; text: string }[] = [
   { name: 'empty implements: implements {', text: java('implements ', '', '') },
   { name: 'implements Foo bar {', text: java('implements Foo bar ', '', '') },
   { name: 'implements Foo, {', text: java('implements Foo, ', '', '') },
+  // Round 2: the first-round `<...>` skipper counted angle brackets and
+  // stepped over everything else, braces included. Measured on the round-1
+  // slot (verdicts ts go rust python ruby java): the first three were
+  // A A A A R R (refused by all six before round 1), the next five
+  // A A A A R R, the last two A R R R R R.
+  { name: 'implements Foo<class Bar { } > {', text: java('implements Foo<class Bar { } > ', '', '') },
+  { name: 'implements Foo<Bar> , Baz<void unlock() { }> {', text: java('implements Foo<Bar> , Baz<void unlock() { }> ', '', '') },
+  { name: 'implements Foo<{> {', text: java('implements Foo<{> ', '', '') },
+  { name: 'implements Foo<; 1+2 > {', text: java('implements Foo<; 1+2 > ', '', '') },
+  { name: 'implements Foo<Bar>> {', text: java('implements Foo<Bar>> ', '', '') },
+  { name: 'implements Foo<>> {', text: java('implements Foo<>> ', '', '') },
+  { name: 'implements Foo<1+2> {', text: java('implements Foo<1+2> ', '', '') },
+  { name: 'implements Foo<Bar;> {', text: java('implements Foo<Bar;> ', '', '') },
+  { name: 'implements Foo<Bar>>> {', text: java('implements Foo<Bar>>> ', '', '') },
+  { name: 'implements Foo<Bar<Baz>>> {', text: java('implements Foo<Bar<Baz>>> ', '', '') },
+  { name: 'implements Foo<> {', text: java('implements Foo<> ', '', '') },
+  { name: 'implements Foo<Bar {', text: java('implements Foo<Bar ', '', '') },
 ];
 
 describe('F-0360: malformed .runar.java declaration headers are refused by every tier', () => {
@@ -125,6 +151,12 @@ describe('F-0360: malformed .runar.java declaration headers are refused by every
     { name: 'implements Foo', text: java('implements Foo ', '', '') },
     { name: 'implements Foo, Bar', text: java('implements Foo, Bar ', '', '') },
     { name: 'implements java.io.Serializable', text: java('implements java.io.Serializable ', '', '') },
+    // Round 2: well-formed type arguments (Ruby used to refuse every one).
+    { name: 'implements Foo<Bar>', text: java('implements Foo<Bar> ', '', '') },
+    { name: 'implements Foo<Bar<Baz>> (adjacent closers)', text: java('implements Foo<Bar<Baz>> ', '', '') },
+    { name: 'implements Foo<Bar<Baz<Q>>> (three adjacent closers)', text: java('implements Foo<Bar<Baz<Q>>> ', '', '') },
+    { name: 'implements Foo<? extends Bar>, Baz<? super Q[], ?>', text: java('implements Foo<? extends Bar>, Baz<? super Q[], ?> ', '', '') },
+    { name: 'implements a.b.Foo<c.D, E>', text: java('implements a.b.Foo<c.D, E> ', '', '') },
   ];
   for (const c of CONTROLS) {
     it(`control compiles to one hex in all seven tiers: ${c.name}`, () => {

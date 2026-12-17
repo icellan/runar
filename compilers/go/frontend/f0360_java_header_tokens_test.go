@@ -83,3 +83,41 @@ func TestF0360_JavaWellFormedHeadersAccepted(t *testing.T) {
 		}
 	}
 }
+
+// F-0360 round 2: the type arguments of an `implements` type are parsed, not
+// skipped by counting angle brackets (which stepped over braces and
+// statements). Malformed lists are refused; well-formed ones, including
+// `>>`-closed nested lists, wildcards and array arguments, still parse.
+func TestF0360_JavaImplementsTypeArgumentsParsed(t *testing.T) {
+	bad := []string{
+		"implements Foo<class Bar { } > ",
+		"implements Foo<Bar> , Baz<void unlock() { }> ",
+		"implements Foo<{> ",
+		"implements Foo<; 1+2 > ",
+		"implements Foo<Bar>> ",
+		"implements Foo<>> ",
+		"implements Foo<1+2> ",
+		"implements Foo<Bar;> ",
+		"implements Foo<Bar>>> ",
+		"implements Foo<> ",
+		"implements Foo<Bar,> ",
+		"implements Foo<? extends> ",
+	}
+	for _, impl := range bad {
+		if res := ParseSource([]byte(f0360(impl, "", "")), "Probe.runar.java"); len(res.Errors) == 0 {
+			t.Errorf("%q: accepted", impl)
+		}
+	}
+	good := []string{
+		"implements Foo<Bar> ",
+		"implements Foo<Bar<Baz>> ",
+		"implements Foo<Bar<Baz<Q>>> ",
+		"implements Foo<? extends Bar>, Baz<? super Q[], ?> ",
+		"implements a.b.Foo<c.D, E> ",
+	}
+	for _, impl := range good {
+		if res := ParseSource([]byte(f0360(impl, "", "")), "Probe.runar.java"); len(res.Errors) != 0 {
+			t.Errorf("%q: refused: %v", impl, res.Errors)
+		}
+	}
+}

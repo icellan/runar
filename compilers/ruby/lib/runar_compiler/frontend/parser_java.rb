@@ -596,9 +596,16 @@ module RunarCompiler
         # which runs javac first).
         if check(TOK_IMPLEMENTS)
           advance
-          expect_type_simple_name
-          while match_tok(TOK_COMMA)
-            expect_type_simple_name
+          # F-0360 round 2: each name may carry a well-formed type-argument
+          # list (this tier used to refuse every generic `implements`).
+          @pending_type_arg_closers = 0
+          loop do
+            skip_header_type(in_args: false)
+            if @pending_type_arg_closers.positive?
+              @pending_type_arg_closers = 0
+              fatal("unexpected '>' after a type-argument list in #{@file_name}")
+            end
+            break unless match_tok(TOK_COMMA)
           end
         end
 
@@ -781,6 +788,43 @@ module RunarCompiler
 
       # Parse a simple dotted type name and return its rightmost simple name.
       # For "com.foo.Bar" -> "Bar".
+      # F-0360 round 2: one header type, +Name(.Name)*+ with an optional
+      # type-argument list and, inside type arguments, +[]+ suffixes.
+      def skip_header_type(in_args:)
+        expect_type_simple_name
+        skip_type_args if check(TOK_LT)
+        while in_args && @pending_type_arg_closers.zero? && check(TOK_LBRACKET) && peek_next.kind == TOK_RBRACKET
+          advance
+          advance
+        end
+      end
+
+      # F-0360 round 2: a type-argument list +<A, ? extends B, C<D>[]>+.
+      # +>>+ closes two lists (the second is owed).
+      def skip_type_args
+        advance # '<'
+        loop do
+          if match_tok(TOK_QUESTION)
+            if check(TOK_EXTENDS) || check(TOK_SUPER)
+              advance
+              skip_header_type(in_args: true)
+            end
+          else
+            skip_header_type(in_args: true)
+          end
+          break if @pending_type_arg_closers.positive? || !match_tok(TOK_COMMA)
+        end
+        if @pending_type_arg_closers.positive?
+          @pending_type_arg_closers -= 1
+          return
+        end
+        if match_tok(TOK_RSHIFT)
+          @pending_type_arg_closers = 1
+          return
+        end
+        expect(TOK_GT, "'>' to close a type-argument list")
+      end
+
       def expect_type_simple_name
         first = expect(TOK_IDENT, "type name")
         simple = first.value

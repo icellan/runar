@@ -970,28 +970,60 @@ class _JavaParser:
     def _skip_type_name_list(self, generics: bool) -> None:
         """F-0360: consume a declaration-header type list (``implements`` /
         ``throws``): one or more comma-separated, optionally dot-qualified
-        type names, with balanced ``<...>`` type arguments when ``generics``
-        is set."""
+        type names, with a type-argument list when ``generics`` is set."""
+        self._pending_type_arg_closers = 0
         while True:
-            self.expect(TOK_IDENT, "a type name")
-            while self.check(TOK_DOT) and self.peek(1).kind == TOK_IDENT:
-                self.advance()
-                self.advance()
-            if generics and self.check(TOK_LT):
-                depth = 0
-                while True:
-                    k = self.peek().kind
-                    if k == TOK_LT:
-                        depth += 1
-                    elif k == TOK_GT:
-                        depth -= 1
-                    elif k == TOK_RSHIFT:
-                        depth -= 2
-                    self.advance()
-                    if depth <= 0 or self.check(TOK_EOF):
-                        break
+            self._skip_header_type(generics, in_args=False)
+            if self._pending_type_arg_closers > 0:
+                # `Foo<Bar>>`: a closer with no type-argument list to close.
+                self._pending_type_arg_closers = 0
+                tok = self.peek()
+                raise _JavaParseError(
+                    f"line {tok.line}:{tok.col}: unexpected '>' after a type-argument list")
             if not self.match_tok(TOK_COMMA):
                 return
+
+    def _skip_header_type(self, generics: bool, in_args: bool) -> None:
+        """F-0360 round 2: one header type, ``Name(.Name)*`` with an optional
+        type-argument list and, inside type arguments, ``[]`` suffixes."""
+        self.expect(TOK_IDENT, "a type name")
+        while self.check(TOK_DOT) and self.peek(1).kind == TOK_IDENT:
+            self.advance()
+            self.advance()
+        if generics and self.check(TOK_LT):
+            self._skip_type_args()
+        while (in_args and self._pending_type_arg_closers == 0
+               and self.check(TOK_LBRACKET) and self.peek(1).kind == TOK_RBRACKET):
+            self.advance()
+            self.advance()
+
+    def _skip_type_args(self) -> None:
+        """F-0360 round 2: a type-argument list ``<A, ? extends B, C<D>[]>``.
+        The first-round version counted angle brackets and stepped over every
+        other token, braces included; now each argument must be a type or a
+        wildcard. ``>>`` closes two lists (the second is owed)."""
+        self.advance()  # '<'
+        while True:
+            if self.check(TOK_QUESTION):
+                self.advance()
+                if self.check(TOK_EXTENDS) or self.check(TOK_SUPER):
+                    self.advance()
+                    self._skip_header_type(True, in_args=True)
+            else:
+                self._skip_header_type(True, in_args=True)
+            if self._pending_type_arg_closers > 0 or not self.match_tok(TOK_COMMA):
+                break
+        if self._pending_type_arg_closers > 0:
+            self._pending_type_arg_closers -= 1
+            return
+        if self.check(TOK_GT):
+            self.advance()
+            return
+        if self.check(TOK_RSHIFT):
+            self.advance()
+            self._pending_type_arg_closers = 1
+            return
+        self.expect(TOK_GT, "'>' to close a type-argument list")
 
     def _parse_throws_clause(self) -> None:
         """F-0360: an optional ``throws X, Y`` clause (javac accepts it; this

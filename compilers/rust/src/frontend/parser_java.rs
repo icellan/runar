@@ -551,6 +551,9 @@ struct JavaParser<'a> {
     contract_name: String,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
+    /// F-0360 round 2: `>` tokens still owed by a `>>` that closed two
+    /// header type-argument lists.
+    pending_type_arg_closers: usize,
 }
 
 impl<'a> JavaParser<'a> {
@@ -563,6 +566,7 @@ impl<'a> JavaParser<'a> {
             type_args_depth: 0,
             contract_name: String::new(),
             nest: NestingCounter::new(),
+            pending_type_arg_closers: 0,
         }
     }
 
@@ -671,38 +675,95 @@ impl<'a> JavaParser<'a> {
 
     /// F-0360: consume a declaration-header type list (`implements` /
     /// `throws`): one or more comma-separated, optionally dot-qualified type
-    /// names, with balanced `<...>` type arguments when `generics` is set.
+    /// names, with a type-argument list when `generics` is set.
     fn skip_type_name_list(&mut self, generics: bool) {
+        self.pending_type_arg_closers = 0;
         loop {
-            if !matches!(self.current().typ, TokenType::Ident(_)) {
-                let got = self.current().typ.clone();
-                self.error(format!("expected a type name, got {:?}", got));
+            if !self.skip_header_type(generics, false) {
                 return;
             }
-            self.advance();
-            while matches!(self.current().typ, TokenType::Dot)
-                && matches!(self.peek_at(1).typ, TokenType::Ident(_))
-            {
-                self.advance();
-                self.advance();
-            }
-            if generics && matches!(self.current().typ, TokenType::Lt) {
-                let mut depth: i32 = 0;
-                loop {
-                    match self.current().typ {
-                        TokenType::Lt => depth += 1,
-                        TokenType::Gt => depth -= 1,
-                        TokenType::Shr => depth -= 2,
-                        _ => {}
-                    }
-                    self.advance();
-                    if depth <= 0 || matches!(self.current().typ, TokenType::Eof) {
-                        break;
-                    }
-                }
+            if self.pending_type_arg_closers > 0 {
+                // `Foo<Bar>>`: a closer with no type-argument list left to close.
+                self.pending_type_arg_closers = 0;
+                self.error("unexpected '>' after a type-argument list");
+                return;
             }
             if !self.match_tok(&TokenType::Comma) {
                 return;
+            }
+        }
+    }
+
+    /// F-0360 round 2: one header type, `Name(.Name)*` with an optional
+    /// type-argument list and, inside type arguments, `[]` suffixes. Reports
+    /// and returns false when the type is malformed.
+    fn skip_header_type(&mut self, generics: bool, in_args: bool) -> bool {
+        if !matches!(self.current().typ, TokenType::Ident(_)) {
+            let got = self.current().typ.clone();
+            self.error(format!("expected a type name, got {:?}", got));
+            return false;
+        }
+        self.advance();
+        while matches!(self.current().typ, TokenType::Dot)
+            && matches!(self.peek_at(1).typ, TokenType::Ident(_))
+        {
+            self.advance();
+            self.advance();
+        }
+        if generics && matches!(self.current().typ, TokenType::Lt) && !self.skip_type_args() {
+            return false;
+        }
+        while in_args
+            && self.pending_type_arg_closers == 0
+            && matches!(self.current().typ, TokenType::LBracket)
+            && matches!(self.peek_at(1).typ, TokenType::RBracket)
+        {
+            self.advance();
+            self.advance();
+        }
+        true
+    }
+
+    /// F-0360 round 2: a type-argument list `<A, ? extends B, C<D>[]>`. The
+    /// first-round version counted angle brackets and stepped over every
+    /// other token, braces included; now each argument must be a type or a
+    /// wildcard. `>>` closes two lists (the second is owed).
+    fn skip_type_args(&mut self) -> bool {
+        self.advance(); // '<'
+        loop {
+            if matches!(self.current().typ, TokenType::Question) {
+                self.advance();
+                if matches!(self.current().typ, TokenType::Extends | TokenType::Super) {
+                    self.advance();
+                    if !self.skip_header_type(true, true) {
+                        return false;
+                    }
+                }
+            } else if !self.skip_header_type(true, true) {
+                return false;
+            }
+            if self.pending_type_arg_closers > 0 || !self.match_tok(&TokenType::Comma) {
+                break;
+            }
+        }
+        if self.pending_type_arg_closers > 0 {
+            self.pending_type_arg_closers -= 1;
+            return true;
+        }
+        match self.current().typ {
+            TokenType::Gt => {
+                self.advance();
+                true
+            }
+            TokenType::Shr => {
+                self.advance();
+                self.pending_type_arg_closers = 1;
+                true
+            }
+            _ => {
+                let got = self.current().typ.clone();
+                self.error(format!("expected '>' to close a type-argument list, got {:?}", got));
+                false
             }
         }
     }

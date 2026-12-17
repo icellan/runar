@@ -482,6 +482,9 @@ const Parser = struct {
     errors: std.ArrayListUnmanaged([]const u8),
     nest: input_limits.NestingCounter = .{},
     nest_error: ?[]const u8 = null,
+    /// F-0360 round 2: `>` tokens still owed by a `>>` that closed two
+    /// header type-argument lists.
+    pending_type_arg_closers: u32 = 0,
     /// F-026: the text of the one number token a unary minus has just
     /// licensed to be its negation-only minimum (`2147483648`, `128i8`).
     neg_allowed: ?[]const u8 = null,
@@ -597,36 +600,82 @@ const Parser = struct {
 
     /// F-0360: consume a declaration-header type list (`implements` /
     /// `throws`): one or more comma-separated, optionally dot-qualified type
-    /// names, with balanced `<...>` type arguments when `generics` is set.
+    /// names, with a type-argument list when `generics` is set.
     fn skipTypeNameList(self: *Parser, generics: bool) void {
+        self.pending_type_arg_closers = 0;
         while (true) {
-            if (self.current.kind != .ident) {
-                self.addErrorFmt("expected a type name, got '{s}'", .{self.current.text});
+            if (!self.skipHeaderType(generics, false)) return;
+            if (self.pending_type_arg_closers > 0) {
+                // `Foo<Bar>>`: a closer with no type-argument list to close.
+                self.pending_type_arg_closers = 0;
+                self.addErrorFmt("unexpected '>' after a type-argument list", .{});
                 return;
             }
-            _ = self.bump();
-            while (self.current.kind == .dot) {
-                _ = self.bump();
-                if (self.current.kind != .ident) {
-                    self.addErrorFmt("expected a type name, got '{s}'", .{self.current.text});
-                    return;
-                }
-                _ = self.bump();
-            }
-            if (generics and self.current.kind == .lt) {
-                var depth: i32 = 0;
-                while (true) {
-                    switch (self.current.kind) {
-                        .lt => depth += 1,
-                        .gt => depth -= 1,
-                        .rshift => depth -= 2,
-                        else => {},
-                    }
-                    _ = self.bump();
-                    if (depth <= 0 or self.current.kind == .eof) break;
-                }
-            }
             if (!self.match(.comma)) return;
+        }
+    }
+
+    /// F-0360 round 2: one header type, `Name(.Name)*` with an optional
+    /// type-argument list and, inside type arguments, `[]` suffixes.
+    fn skipHeaderType(self: *Parser, generics: bool, in_args: bool) bool {
+        if (self.current.kind != .ident) {
+            self.addErrorFmt("expected a type name, got '{s}'", .{self.current.text});
+            return false;
+        }
+        _ = self.bump();
+        while (self.current.kind == .dot) {
+            _ = self.bump();
+            if (self.current.kind != .ident) {
+                self.addErrorFmt("expected a type name, got '{s}'", .{self.current.text});
+                return false;
+            }
+            _ = self.bump();
+        }
+        if (generics and self.current.kind == .lt) {
+            if (!self.skipHeaderTypeArgs()) return false;
+        }
+        while (in_args and self.pending_type_arg_closers == 0 and self.current.kind == .lbracket) {
+            _ = self.bump();
+            if (self.expect(.rbracket) == null) return false;
+        }
+        return true;
+    }
+
+    /// F-0360 round 2: a type-argument list `<A, ? extends B, C<D>[]>`. The
+    /// first-round version counted angle brackets and stepped over every
+    /// other token, braces included. `>>` closes two lists (one is owed).
+    fn skipHeaderTypeArgs(self: *Parser) bool {
+        _ = self.bump(); // '<'
+        while (true) {
+            if (self.current.kind == .question) {
+                _ = self.bump();
+                if (self.checkIdent("extends") or self.checkIdent("super")) {
+                    _ = self.bump();
+                    if (!self.skipHeaderType(true, true)) return false;
+                }
+            } else if (!self.skipHeaderType(true, true)) {
+                return false;
+            }
+            if (self.pending_type_arg_closers > 0 or !self.match(.comma)) break;
+        }
+        if (self.pending_type_arg_closers > 0) {
+            self.pending_type_arg_closers -= 1;
+            return true;
+        }
+        switch (self.current.kind) {
+            .gt => {
+                _ = self.bump();
+                return true;
+            },
+            .rshift => {
+                _ = self.bump();
+                self.pending_type_arg_closers = 1;
+                return true;
+            },
+            else => {
+                self.addErrorFmt("expected '>' to close a type-argument list, got '{s}'", .{self.current.text});
+                return false;
+            },
         }
     }
 
