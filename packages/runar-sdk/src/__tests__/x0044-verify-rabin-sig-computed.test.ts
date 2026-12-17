@@ -92,6 +92,7 @@ function run(tail: unknown[], args: { msg: string; sig: bigint; padding: string 
 }
 
 const GOOD = { msg: MSG.toString('hex'), sig: SIG, padding: leHex(PAD) };
+const PAD_NUM = Number(PAD);
 /** The shared abort diagnostics (every message-carrying tier uses them). */
 const PAD_ABORT = 'verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)';
 const SIG_ABORT = 'verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)';
@@ -150,6 +151,15 @@ describe('X-0044: SDK ANF interpreter computes verifyRabinSig', () => {
     expect(() => strict({ ...GOOD, sig: SIG + 1n })).not.toThrow();
     expect(() => strict({ ...GOOD, sig: RABIN_TEST_KEY.n })).toThrow(SIG_ABORT);
     expect(() => strict({ ...GOOD, padding: '000001' })).toThrow(PAD_ABORT);
+  });
+
+  it('N1: an operand that is neither a number nor a hex string is refused, not read as 0', () => {
+    expect(() => run(TO_STATE, { ...GOOD, padding: new Uint8Array([PAD_NUM]) as unknown as string })).toThrow(
+      /verifyRabinSig: unsupported operand/,
+    );
+    expect(() => run(TO_STATE, { ...GOOD, msg: Array.from(MSG) as unknown as string })).toThrow(
+      /verifyRabinSig: unsupported operand/,
+    );
   });
 
 

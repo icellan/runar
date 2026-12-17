@@ -1692,6 +1692,11 @@ function rabinOperandBytes(v: unknown, threaded: number[] | undefined): number[]
     return bytes;
   }
   if (v === undefined) throw new Error('verifyRabinSig: missing operand');
+  // N1 (X-0044 round 2): anything but a number or a hex string (a Uint8Array,
+  // a number[]) used to fall through to toBigInt and read as 0. Refuse it.
+  if (typeof v !== 'bigint' && typeof v !== 'number' && typeof v !== 'boolean' && typeof v !== 'string') {
+    throw new Error(`verifyRabinSig: unsupported operand of type ${Object.prototype.toString.call(v)}`);
+  }
   return minimalScriptNumberBytes(toBigInt(v));
 }
 
