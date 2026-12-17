@@ -636,7 +636,7 @@ const Parser = struct {
                 constructor = self.parseSolConstructor(properties.items);
             } else {
                 // Try to parse as property: Type [immutable] name [= value];
-                if (self.parseSolProperty(parent_class)) |prop| {
+                if (self.parseSolProperty()) |prop| {
                     properties.append(self.allocator, prop) catch {};
                 }
             }
@@ -675,7 +675,7 @@ const Parser = struct {
 
     // ---- Property parsing: Type [immutable] name [= value]; ----
 
-    fn parseSolProperty(self: *Parser, parent_class: ParentClass) ?PropertyNode {
+    fn parseSolProperty(self: *Parser) ?PropertyNode {
         // The current token should be a type identifier
         if (self.current.kind != .ident) {
             // Skip unknown token
@@ -730,8 +730,11 @@ const Parser = struct {
 
         _ = self.match(.semicolon);
 
-        // For SmartContract, all fields are readonly
-        const readonly = if (parent_class == .smart_contract or parent_class == .unsafe_smart_contract) true else is_readonly;
+        // F-0629: readonly is the `immutable` keyword, verbatim, for every base
+        // class. A SmartContract property without `immutable` is refused by
+        // validate.zig, as in the six other tiers; forcing it to readonly here
+        // made that rule unreachable on this surface.
+        const readonly = is_readonly;
 
         // Capture FixedArray shape (outer + nested) so expand_fixed_arrays
         // can see the property after typecheck.

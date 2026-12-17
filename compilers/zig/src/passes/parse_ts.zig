@@ -790,7 +790,7 @@ const Parser = struct {
             self.skipSemicolons();
             if (self.current.kind == .rbrace or self.current.kind == .eof) break;
 
-            const member = self.parseClassMember(parent_class);
+            const member = self.parseClassMember();
             switch (member) {
                 .property => |prop| properties.append(self.allocator, prop) catch {},
                 .constructor_method => |m| {
@@ -832,7 +832,7 @@ const Parser = struct {
         none,
     };
 
-    fn parseClassMember(self: *Parser, parent_class: ParentClass) ClassMember {
+    fn parseClassMember(self: *Parser) ClassMember {
         // Capture the leading comment trivia BEFORE consuming any tokens, so a
         // `/** @embedAlways */` (issue #109) or `/** @sighash <FLAGS> */`
         // (issue #123) directive that annotates this member is available. The
@@ -966,9 +966,12 @@ const Parser = struct {
             // (dropped), but parsed exactly (F-0193).
             if (is_static) return .none;
 
-            // For SmartContract, all fields are readonly.
-            // For StatefulSmartContract, readonly depends on the keyword.
-            const readonly = if (parent_class == .smart_contract) true else is_readonly;
+            // F-0629: readonly is the keyword, verbatim, for every base class.
+            // A SmartContract property without `readonly` is refused by
+            // validate.zig ("property in SmartContract must be declared
+            // readonly"), as in the six other tiers; forcing it to readonly
+            // here made that rule unreachable on this surface.
+            const readonly = is_readonly;
 
             // Issue #109: `/** @embedAlways */` (or `// @embedAlways`) directive
             // in the field's leading comment trivia opts it out of DCE. Matches
