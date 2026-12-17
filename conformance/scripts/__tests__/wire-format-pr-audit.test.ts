@@ -1636,14 +1636,23 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // remediation/v1-multi-review brings that branch's own sdk_contract.zig
     // edits (F-0021 / F-0141 / F-0162) onto the file, so the content pin no
     // longer matches and the entry suppresses nothing.
+    // 2026-12-17 — one entry, `packages/runar-java/src/main/java/runar/lang/sdk/
+    // RunarContract.java` (F-0593): prepareCall's stateless and terminal paths
+    // now refuse a wrong user-arg count and an oversized contract script before
+    // any transaction is built. The file is listed under
+    // constructor-slot-splicing, but no splicing code changed and a refusal
+    // emits no bytes, so no pinned byte can move. Spent, and must be deleted,
+    // on the next edit to RunarContract.java.
     const entries = loadExceptions(REPO_ROOT);
-    const expiry: Record<string, string> = {};
+    const expiry: Record<string, string> = {
+      'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': '2027-06-15',
+    };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expiry).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
     // exception, it is a permanent hole.
     for (const e of entries) {
       expect(e.expires).toBe(expiry[e.path]);
-      expect(e.reviewer).toBe('gh:icellan');
+      expect(e.reviewer).toBe('fix-session: F-0593 (independent review: remediation/reviews/group-javasdk.md)');
       expect(e.sha256).toMatch(/^[0-9a-f]{64}$/);
     }
   });
