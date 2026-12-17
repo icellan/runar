@@ -82,6 +82,11 @@
 // on-chain acceptance of any tx (no ScriptVM in the Zig tier), the state
 // accessors, wrappers for param types beyond bigint / PubKey / Sig, a build
 // from a standalone `zig fetch` copy, OOM-injection behaviour, or other tiers.
+//
+// F-0471 adds a test that calls the generated Escrow `amount()` state
+// accessor after `init(.., amount = 7)`: it used to index the state slice by
+// the property position (2) instead of the state position (0) and always
+// returned null. Proves the accessor returns 7 and frees what it cloned.
 const std = @import("std");
 const sdk = @import("runar-zig");
 
@@ -488,6 +493,30 @@ const TEST_BLOCK_F0020 =
     \\    _ = &E.finalizeRelease;
     \\    const outs = [_]escrow_wrapper.TerminalOutput{.{ .satoshis = 1, .script_hex = "51" }};
     \\    try testing.expectEqual(@as(usize, 1), outs.len);
+    \\}
+    \\
+    \\// F-0471: the generated state accessor indexed `RunarContract.state` by
+    \\// `StateField.index` (the property position, 2 for Escrow's `amount`)
+    \\// while the state slice is ordered by state-field position (slot 0), so
+    \\// `amount()` always returned null. Proves: `init(.., amount = 7)` then
+    \\// `amount()` yields `.int == 7`; the testing allocator also checks the
+    \\// accessor frees what `getState` cloned. Does NOT prove: accessors for
+    \\// byte-string or FixedArray fields, or any call path.
+    \\test "F-0471: generated state accessor reads the field at its state position" {
+    \\    const allocator = testing.allocator;
+    \\    const raw = try std.Io.Dir.cwd().readFileAlloc(testing.io, "../../conformance/sdk-codegen/fixtures/stateful-escrow.json", allocator, .limited(1024 * 1024));
+    \\    defer allocator.free(raw);
+    \\    var artifact = try sdk.RunarArtifact.fromJson(allocator, raw);
+    \\    defer artifact.deinit();
+    \\    var wrapper = try escrow_wrapper.EscrowContract.init(allocator, &artifact, .{
+    \\        .buyer = "02" ++ "11" ** 32,
+    \\        .seller = "03" ++ "22" ** 32,
+    \\        .amount = 7,
+    \\    });
+    \\    defer wrapper.deinit();
+    \\    const v = wrapper.amount() orelse return error.TestUnexpectedResult;
+    \\    defer v.deinit(allocator);
+    \\    try testing.expectEqual(@as(i64, 7), v.int);
     \\}
     \\
 ;

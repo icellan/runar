@@ -361,15 +361,26 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
     }
 
     // State accessors
+    //
+    // F-0471: `RunarContract.state` is ordered by `artifact.state_fields`
+    // position, so the accessor indexes it by the field's position in that
+    // list. It used to index by `StateField.index` (the PROPERTY position),
+    // which differs whenever a readonly property precedes a state field (the
+    // Escrow fixture's `amount` has index 2 and is state slot 0, so its
+    // accessor always returned null). The defer also frees every cloned
+    // element `getState` returned, not only the outer slice.
     if (is_stateful) {
-        for (artifact.state_fields) |f| {
+        for (artifact.state_fields, 0..) |f, state_pos| {
             try appendFmt(&out, allocator, "    /// Decoded state field `{s}`.\n", .{f.name});
             try appendFmt(&out, allocator, "    pub fn {s}(self: *const {s}Contract) ?sdk.StateValue {{\n",
                 .{ f.name, name });
             try appendFmt(&out, allocator, "        const st = self.inner.getState() catch return null;\n", .{});
-            try appendFmt(&out, allocator, "        defer self.allocator.free(st);\n", .{});
-            try appendFmt(&out, allocator, "        if ({d} >= st.len) return null;\n", .{f.index});
-            try appendFmt(&out, allocator, "        return st[{d}].clone(self.allocator) catch null;\n", .{f.index});
+            try appendFmt(&out, allocator, "        defer {{\n", .{});
+            try appendFmt(&out, allocator, "            for (st) |v| v.deinit(self.allocator);\n", .{});
+            try appendFmt(&out, allocator, "            self.allocator.free(st);\n", .{});
+            try appendFmt(&out, allocator, "        }}\n", .{});
+            try appendFmt(&out, allocator, "        if ({d} >= st.len) return null;\n", .{state_pos});
+            try appendFmt(&out, allocator, "        return st[{d}].clone(self.allocator) catch null;\n", .{state_pos});
             try appendFmt(&out, allocator, "    }}\n\n", .{});
         }
     }
