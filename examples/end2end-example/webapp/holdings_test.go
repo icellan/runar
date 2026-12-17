@@ -7,17 +7,23 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
 )
 
-// F-0282 -- the wallets' spendable outputs come from the transactions the
-// app built, not from a node lookup that can fail.
+// F-0281 / F-0282 -- the wallets' spendable outputs come from the
+// transactions the app built, and every one of them stays tracked.
 //
-// deployContract and handleReveal learned the new outputs by asking the node
-// (findAllUTXOs, error discarded) and only updated state when that returned a
-// match. With a failed or empty lookup the game still became
+// F-0281: handleReveal added the winner's payout to the displayed balance but
+// never kept the payout outpoint, and the next deployment replaced each
+// wallet's single tracked UTXO with its new change, so the payout vanished
+// from the total while it still sat at the winner's address on chain.
+//
+// F-0282: deployContract and handleReveal learned the new outputs by asking
+// the node (findAllUTXOs, error discarded) and only updated state when that
+// returned a match. With a failed or empty lookup the game still became
 // "deployed"/"complete" while the consumed funding inputs stayed tracked as
 // current change and the winner's balance stayed unchanged.
 //
@@ -27,12 +33,15 @@ import (
 // the transactions the node was sent: the initial outputs, plus every output
 // of every sent tx, minus every outpoint a sent tx spends.
 //
-// What this test proves: after a deploy and after a settlement, each wallet's
-// displayed balance equals the sats the sent transactions leave unspent at its
-// address even though no output lookup ever succeeds, and the consumed funding
-// inputs are no longer tracked as current.
-// What it does not prove: behaviour on a real node (stub only), script
-// validity (the stub runs no interpreter), or a second round (F-0281).
+// What these tests prove: after a deploy, after a settlement and after the
+// next round's deploy, each wallet's displayed balance equals the sats the
+// sent transactions leave unspent at its address, even though no output
+// lookup ever succeeds; the first round's payout still counts after the
+// second deployment; and the consumed funding inputs are no longer tracked as
+// current.
+// What they do not prove: behaviour on a real node (stub only), script
+// validity (the stub runs no interpreter), or that the funding tx's 50/50
+// change split is a sensible policy.
 
 func lookupFailingNode(t *testing.T, n *fakeNode) {
 	t.Helper()
@@ -86,7 +95,7 @@ func unspentAt(t *testing.T, initial []*UTXO, sent []string, p2pkh string) uint6
 	return total
 }
 
-func TestHoldings_TrackedFromBuiltTransactionsWhenLookupFails(t *testing.T) {
+func TestHoldings_TrackedFromBuiltTransactionsAcrossRounds(t *testing.T) {
 	isolateSessions(t)
 	node := newFakeNode(t)
 	lookupFailingNode(t, node)
@@ -136,4 +145,21 @@ func TestHoldings_TrackedFromBuiltTransactionsWhenLookupFails(t *testing.T) {
 	res := decodeSettle(t, rec)
 	check("after settlement (" + res.Winner + " won)")
 
+	if rec := jar.send(t, handleNewRound, http.MethodPost, "/api/round/new", nil); rec.Code != http.StatusOK {
+		t.Fatalf("new round: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := betAs(t, jar, "alice", "over"); rec.Code != http.StatusOK {
+		t.Fatalf("second deploy: %d %s", rec.Code, rec.Body.String())
+	}
+	check("after deploy 2 (the first payout must still count)")
+
+	game.mu.Lock()
+	defer game.mu.Unlock()
+	winnerBal := game.AliceBalance
+	if strings.EqualFold(res.Winner, "bob") {
+		winnerBal = game.BobBalance
+	}
+	if winnerBal < contractSats {
+		t.Fatalf("winner's balance %d is below the %d-sat payout it received", winnerBal, contractSats)
+	}
 }

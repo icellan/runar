@@ -99,8 +99,15 @@ type GameState struct {
 	// matching parser via the filename extension in compiler.go.
 	Lang string `json:"lang"`
 
-	AliceUTXO *UTXO `json:"-"`
-	BobUTXO   *UTXO `json:"-"`
+	// AliceUTXO / BobUTXO are the output each wallet funds the next contract
+	// from (always the wallet's largest tracked output). AliceSpare /
+	// BobSpare are every other output the wallet owns, such as a settlement
+	// payout, so the displayed balance is what the wallet really holds
+	// (F-0281).
+	AliceUTXO  *UTXO   `json:"-"`
+	BobUTXO    *UTXO   `json:"-"`
+	AliceSpare []*UTXO `json:"-"`
+	BobSpare   []*UTXO `json:"-"`
 
 	// Oracle is the Rabin key whose signature on the price settles a round
 	// (F-162). Its factors never leave this process.
@@ -283,6 +290,7 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	game.AliceUTXO = aliceUTXO
+	game.AliceSpare = nil
 	game.Alice.Balance = int64(aliceUTXO.Satoshis)
 
 	bobUTXO, err := findUTXO(bobTxid, bob.P2PKH)
@@ -291,6 +299,7 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	game.BobUTXO = bobUTXO
+	game.BobSpare = nil
 	game.Bob.Balance = int64(bobUTXO.Satoshis)
 
 	game.AliceBalance = game.Alice.Balance
@@ -439,24 +448,58 @@ func handleBet(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, game)
 }
 
-// largestPaying returns the largest output of tx that pays p2pkhHex, as a
-// spendable UTXO of tx, or nil when no output does.
-func largestPaying(tx *transaction.Transaction, p2pkhHex string) *UTXO {
-	var best *UTXO
-	txid := tx.TxID().String()
-	for i, o := range tx.Outputs {
-		if o.LockingScript != nil && o.LockingScript.String() == p2pkhHex && (best == nil || o.Satoshis > best.Satoshis) {
-			best = &UTXO{Txid: txid, Vout: uint32(i), Satoshis: o.Satoshis, Script: p2pkhHex}
+// applyTx updates one wallet's tracked outputs for a transaction this app
+// built: every outpoint tx spends is dropped, every output of tx paying
+// p2pkhHex is added, and everything else stays. The largest remaining output
+// becomes the funding output and the rest are the spares; the funding output
+// is nil when the wallet holds nothing.
+func applyTx(primary *UTXO, spare []*UTXO, tx *transaction.Transaction, p2pkhHex string) (*UTXO, []*UTXO) {
+	spent := map[string]bool{}
+	for _, in := range tx.Inputs {
+		spent[fmt.Sprintf("%s:%d", in.SourceTXID.String(), in.SourceTxOutIndex)] = true
+	}
+	var all []*UTXO
+	if primary != nil {
+		all = append(all, primary)
+	}
+	all = append(all, spare...)
+	var kept []*UTXO
+	for _, u := range all {
+		if !spent[fmt.Sprintf("%s:%d", u.Txid, u.Vout)] {
+			kept = append(kept, u)
 		}
 	}
-	return best
+	txid := tx.TxID().String()
+	for i, o := range tx.Outputs {
+		if o.LockingScript != nil && o.LockingScript.String() == p2pkhHex {
+			kept = append(kept, &UTXO{Txid: txid, Vout: uint32(i), Satoshis: o.Satoshis, Script: p2pkhHex})
+		}
+	}
+	best := -1
+	for i, u := range kept {
+		if best < 0 || u.Satoshis > kept[best].Satoshis {
+			best = i
+		}
+	}
+	if best < 0 {
+		return nil, nil
+	}
+	rest := make([]*UTXO, 0, len(kept)-1)
+	rest = append(rest, kept[:best]...)
+	rest = append(rest, kept[best+1:]...)
+	return kept[best], rest
 }
 
-func utxoSats(u *UTXO) int64 {
-	if u == nil {
-		return 0
+// holdingsSats is the total a wallet holds across its tracked outputs.
+func holdingsSats(primary *UTXO, spare []*UTXO) int64 {
+	var total int64
+	if primary != nil {
+		total += int64(primary.Satoshis)
 	}
-	return int64(u.Satoshis)
+	for _, u := range spare {
+		total += int64(u.Satoshis)
+	}
+	return total
 }
 
 // overUnder returns the wallets that bet "over" and "under".
@@ -551,14 +594,16 @@ func deployContract(game *GameState) error {
 	// F-0282: what each wallet holds now comes from the funding tx this app
 	// built and the node accepted, not from a lookup that can fail or come
 	// back empty while the consumed inputs are still tracked as current.
+	// F-0281: outputs the wallet owned and the tx did not spend stay tracked.
 	fundingTx, err := transaction.NewTransactionFromHex(txHex)
 	if err != nil {
 		return fmt.Errorf("parse funding tx: %w", err)
 	}
-	game.AliceUTXO = largestPaying(fundingTx, game.Alice.P2PKH)
-	game.BobUTXO = largestPaying(fundingTx, game.Bob.P2PKH)
-	game.Alice.Balance = utxoSats(game.AliceUTXO)
-	game.Bob.Balance = utxoSats(game.BobUTXO)
+	game.AliceUTXO, game.AliceSpare = applyTx(game.AliceUTXO, game.AliceSpare, fundingTx, game.Alice.P2PKH)
+	game.BobUTXO, game.BobSpare = applyTx(game.BobUTXO, game.BobSpare, fundingTx, game.Bob.P2PKH)
+
+	game.Alice.Balance = holdingsSats(game.AliceUTXO, game.AliceSpare)
+	game.Bob.Balance = holdingsSats(game.BobUTXO, game.BobSpare)
 	game.AliceBalance = game.Alice.Balance
 	game.BobBalance = game.Bob.Balance
 
@@ -729,16 +774,14 @@ func handleReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	game.pendingSettle = nil
 
-	// F-0282: the payout is read from the settle tx this app built, so a
-	// failed or empty node lookup cannot leave the winner's balance unchanged.
-	var payout uint64
-	if p := largestPaying(settleTx, winnerP2PKH); p != nil {
-		payout = p.Satoshis
-	}
+	// F-0281 / F-0282: the payout is read from the settle tx this app built,
+	// and joins the winner's tracked outputs instead of only its balance.
 	if winner == "alice" {
-		game.Alice.Balance = utxoSats(game.AliceUTXO) + int64(payout)
+		game.AliceUTXO, game.AliceSpare = applyTx(game.AliceUTXO, game.AliceSpare, settleTx, winnerP2PKH)
+		game.Alice.Balance = holdingsSats(game.AliceUTXO, game.AliceSpare)
 	} else {
-		game.Bob.Balance = utxoSats(game.BobUTXO) + int64(payout)
+		game.BobUTXO, game.BobSpare = applyTx(game.BobUTXO, game.BobSpare, settleTx, winnerP2PKH)
+		game.Bob.Balance = holdingsSats(game.BobUTXO, game.BobSpare)
 	}
 	game.AliceBalance = game.Alice.Balance
 	game.BobBalance = game.Bob.Balance
