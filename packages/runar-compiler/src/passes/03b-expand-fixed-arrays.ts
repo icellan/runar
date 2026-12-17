@@ -259,8 +259,19 @@ class ExpandContext {
     this.orderCond = 0;
   }
 
+  /**
+   * F-0412: names of the contract's private methods. ANF lowering resolves a
+   * bare-identifier call `name(...)` to the private method `name` when one
+   * exists (04-anf-lower's `isPrivateMethod`), so for the N-048 order guard
+   * such a call is a method call and may write state.
+   */
+  readonly privateMethods: ReadonlySet<string>;
+
   constructor(contract: ContractNode) {
     this.contract = contract;
+    this.privateMethods = new Set(
+      contract.methods.filter(m => m.visibility === 'private').map(m => m.name),
+    );
   }
 
   freshIdxName(): string {
@@ -898,7 +909,7 @@ class ExpandContext {
         const callee = this.rewriteExpression(expr.callee, prelude);
         this.orderRead = readBeforeCallee;
         const args = expr.args.map(a => this.rewriteExpression(a, prelude));
-        if (isEffectfulCall(expr)) this.orderEffect = true;
+        if (isEffectfulCall(expr, this.privateMethods)) this.orderEffect = true;
         return { ...expr, callee, args };
       }
 
@@ -1272,7 +1283,7 @@ class ExpandContext {
     // index THEN value, but the value is rewritten first so hoisted names are
     // allocated as before; for the N-048 order checks the value's nested
     // reads are judged as if the target index had already been evaluated.
-    this.orderEffect = exprHasEffect(indexAccess.index);
+    this.orderEffect = exprHasEffect(indexAccess.index, this.privateMethods);
     this.orderRead = exprHasRead(indexAccess.index);
     const rewrittenValue = this.rewriteExpression(stmt.value, prelude);
     // Index rewrite. The target index is the first thing evaluated.
@@ -1322,7 +1333,7 @@ class ExpandContext {
     // A side-effecting value is hoisted to `__val_K` in front of the dispatch,
     // which reads a pure (unhoisted) index only afterwards: that would move
     // the value's effect ahead of the index read (N-048).
-    if (isPureReference(rewrittenIndex) && exprHasEffect(stmt.value)) {
+    if (isPureReference(rewrittenIndex) && exprHasEffect(stmt.value, this.privateMethods)) {
       this.errors.push(makeDiagnostic(HOIST_ORDER_DIAGNOSTIC, 'error', loc));
     }
 
@@ -1562,34 +1573,43 @@ const HOIST_ORDER_DIAGNOSTIC =
 
 /**
  * A call is treated as side-effecting unless its callee is a bare
- * identifier (a built-in function). Method calls — output intrinsics and
+ * identifier naming a built-in function. Method calls — output intrinsics and
  * inlined private methods, which may write state — count as effects.
+ *
+ * F-0412: a bare identifier that names a private method is such a method call
+ * (ANF lowering resolves it to the method before any builtin), so it counts as
+ * an effect too, exactly like `this.name(...)`.
  */
-function isEffectfulCall(expr: Extract<Expression, { kind: 'call_expr' }>): boolean {
-  return expr.callee.kind !== 'identifier';
+function isEffectfulCall(
+  expr: Extract<Expression, { kind: 'call_expr' }>,
+  privateMethods: ReadonlySet<string>,
+): boolean {
+  if (expr.callee.kind !== 'identifier') return true;
+  return privateMethods.has(expr.callee.name);
 }
 
 /** Syntactic: does evaluating `expr` perform a side effect? */
-function exprHasEffect(expr: Expression): boolean {
+function exprHasEffect(expr: Expression, privateMethods: ReadonlySet<string>): boolean {
+  const has = (e: Expression): boolean => exprHasEffect(e, privateMethods);
   switch (expr.kind) {
     case 'increment_expr':
     case 'decrement_expr':
       return true;
     case 'call_expr':
-      return isEffectfulCall(expr) || expr.args.some(exprHasEffect);
+      return isEffectfulCall(expr, privateMethods) || expr.args.some(has);
     case 'binary_expr':
-      return exprHasEffect(expr.left) || exprHasEffect(expr.right);
+      return has(expr.left) || has(expr.right);
     case 'unary_expr':
-      return exprHasEffect(expr.operand);
+      return has(expr.operand);
     case 'member_expr':
-      return exprHasEffect(expr.object);
+      return has(expr.object);
     case 'ternary_expr':
-      return exprHasEffect(expr.condition) || exprHasEffect(expr.consequent) ||
-        exprHasEffect(expr.alternate);
+      return has(expr.condition) || has(expr.consequent) ||
+        has(expr.alternate);
     case 'index_access':
-      return exprHasEffect(expr.object) || exprHasEffect(expr.index);
+      return has(expr.object) || has(expr.index);
     case 'array_literal':
-      return expr.elements.some(exprHasEffect);
+      return expr.elements.some(has);
     default:
       return false;
   }

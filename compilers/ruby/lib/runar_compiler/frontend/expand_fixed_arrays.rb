@@ -1159,11 +1159,18 @@ module RunarCompiler
         Identifier.new(name: name)
       end
 
-      # A call is side-effecting unless its callee is a bare identifier (a
-      # built-in function). Method calls — output intrinsics and inlined
+      # A call is side-effecting unless its callee is a bare identifier naming
+      # a built-in function. Method calls — output intrinsics and inlined
       # private methods, which may write state — count as effects.
+      #
+      # F-0412: a bare identifier that names a private method is such a method
+      # call (ANF lowering resolves it to the method before any builtin), so
+      # it counts as an effect too, exactly like `this.name(...)`.
       def effectful_call?(expr)
-        !expr.callee.is_a?(Identifier)
+        return true unless expr.callee.is_a?(Identifier)
+
+        name = expr.callee.name
+        @contract.methods.any? { |m| m.name == name && m.name != "constructor" && m.visibility != "public" }
       end
 
       # Syntactic: does evaluating +expr+ perform a side effect?

@@ -239,6 +239,16 @@ class _ExpandContext:
     _order_read: bool = False
     _order_cond: int = 0
 
+    def _private_methods(self) -> frozenset[str]:
+        """Names of the contract's private methods. ANF lowering resolves a
+        bare-identifier call ``name(...)`` to the private method ``name`` when
+        one exists, so for the N-048 order guard it may write state. F-0412."""
+        return frozenset(
+            m.name
+            for m in self.contract.methods
+            if m.name != "constructor" and m.visibility != "public"
+        )
+
     def _reset_order(self) -> None:
         self._order_effect = False
         self._order_read = False
@@ -746,7 +756,7 @@ class _ExpandContext:
             callee = self._rewrite_expression(expr.callee, prelude)
             self._order_read = read_before_callee
             args = [self._rewrite_expression(a, prelude) for a in expr.args]
-            if _is_effectful_call(expr):
+            if _is_effectful_call(expr, self._private_methods()):
                 self._order_effect = True
             return replace(expr, callee=callee, args=args)
         if isinstance(expr, MemberExpr):
@@ -978,7 +988,7 @@ class _ExpandContext:
         # so hoisted names are allocated as before; for the N-048 order checks
         # the value's nested reads are judged as if the target index had
         # already been evaluated. The target index itself is evaluated first.
-        self._order_effect = _expr_has_effect(index_access.index)
+        self._order_effect = _expr_has_effect(index_access.index, self._private_methods())
         self._order_read = _expr_has_read(index_access.index)
         rewritten_value = self._rewrite_expression(stmt.value, prelude)
         self._reset_order()
@@ -1019,7 +1029,9 @@ class _ExpandContext:
         # A side-effecting value is hoisted to ``__val_K`` in front of the
         # dispatch, which reads a pure (unhoisted) index only afterwards: that
         # would move the value's effect ahead of the index read (N-048).
-        if _is_pure_reference(rewritten_index) and _expr_has_effect(stmt.value):
+        if _is_pure_reference(rewritten_index) and _expr_has_effect(
+            stmt.value, self._private_methods()
+        ):
             self._add_error(HOIST_ORDER_DIAGNOSTIC, loc)
 
         index_ref = self._hoist_if_impure(rewritten_index, prelude, loc, "idx")
@@ -1205,32 +1217,38 @@ HOIST_ORDER_DIAGNOSTIC = (
 )
 
 
-def _is_effectful_call(expr: CallExpr) -> bool:
-    """A call is side-effecting unless its callee is a bare identifier (a
-    built-in function). Method calls — output intrinsics and inlined private
-    methods, which may write state — count as effects."""
-    return not isinstance(expr.callee, Identifier)
+def _is_effectful_call(expr: CallExpr, private_methods: frozenset[str]) -> bool:
+    """A call is side-effecting unless its callee is a bare identifier naming
+    a built-in function. Method calls — output intrinsics and inlined private
+    methods, which may write state — count as effects.
+
+    F-0412: a bare identifier that names a private method is such a method
+    call (ANF lowering resolves it to the method before any builtin), so it
+    counts as an effect too, exactly like ``this.name(...)``."""
+    if not isinstance(expr.callee, Identifier):
+        return True
+    return expr.callee.name in private_methods
 
 
-def _expr_has_effect(expr: Expression) -> bool:
+def _expr_has_effect(expr: Expression, private_methods: frozenset[str]) -> bool:
     """Syntactic: does evaluating ``expr`` perform a side effect?"""
     if isinstance(expr, (IncrementExpr, DecrementExpr)):
         return True
     if isinstance(expr, CallExpr):
-        return _is_effectful_call(expr) or any(_expr_has_effect(a) for a in expr.args)
+        return _is_effectful_call(expr, private_methods) or any(_expr_has_effect(a, private_methods) for a in expr.args)
     if isinstance(expr, BinaryExpr):
-        return _expr_has_effect(expr.left) or _expr_has_effect(expr.right)
+        return _expr_has_effect(expr.left, private_methods) or _expr_has_effect(expr.right, private_methods)
     if isinstance(expr, UnaryExpr):
-        return _expr_has_effect(expr.operand)
+        return _expr_has_effect(expr.operand, private_methods)
     if isinstance(expr, MemberExpr):
-        return _expr_has_effect(expr.object)
+        return _expr_has_effect(expr.object, private_methods)
     if isinstance(expr, TernaryExpr):
-        return (_expr_has_effect(expr.condition) or _expr_has_effect(expr.consequent)
-                or _expr_has_effect(expr.alternate))
+        return (_expr_has_effect(expr.condition, private_methods) or _expr_has_effect(expr.consequent, private_methods)
+                or _expr_has_effect(expr.alternate, private_methods))
     if isinstance(expr, IndexAccessExpr):
-        return _expr_has_effect(expr.object) or _expr_has_effect(expr.index)
+        return _expr_has_effect(expr.object, private_methods) or _expr_has_effect(expr.index, private_methods)
     if isinstance(expr, ArrayLiteralExpr):
-        return any(_expr_has_effect(e) for e in expr.elements)
+        return any(_expr_has_effect(e, private_methods) for e in expr.elements)
     return False
 
 

@@ -128,6 +128,19 @@ type expandContext struct {
 	orderCond   int
 }
 
+// isPrivateMethod reports whether name is a private method of the contract,
+// by the same test as anf_lower.go's isPrivateMethod. ANF lowering resolves a bare-identifier call `name(...)` to that method when
+// it exists, so for the N-048 order guard such a call may write state.
+// F-0412.
+func (ctx *expandContext) isPrivateMethod(name string) bool {
+	for _, m := range ctx.contract.Methods {
+		if m.Name == name && m.Visibility != "public" && m.Name != "constructor" {
+			return true
+		}
+	}
+	return false
+}
+
 func (ctx *expandContext) resetOrder() {
 	ctx.orderEffect = false
 	ctx.orderRead = false
@@ -785,7 +798,7 @@ func (ctx *expandContext) rewriteExpression(expr Expression, prelude *[]Statemen
 		for i, a := range e.Args {
 			args[i] = ctx.rewriteExpression(a, prelude)
 		}
-		if isEffectfulCall(e) {
+		if ctx.isEffectfulCall(e) {
 			ctx.orderEffect = true
 		}
 		e.Callee = callee
@@ -1059,7 +1072,7 @@ func (ctx *expandContext) rewriteArrayWrite(stmt AssignmentStmt, prelude *[]Stat
 	// hoisted names are allocated as before; for the N-048 order checks the
 	// value's nested reads are judged as if the target index had already
 	// been evaluated. The target index itself is evaluated first.
-	ctx.orderEffect = exprHasEffect(idxAccess.Index)
+	ctx.orderEffect = ctx.exprHasEffect(idxAccess.Index)
 	ctx.orderRead = exprHasRead(idxAccess.Index)
 	rewrittenValue := ctx.rewriteExpression(stmt.Value, prelude)
 	ctx.resetOrder()
@@ -1096,7 +1109,7 @@ func (ctx *expandContext) rewriteArrayWrite(stmt AssignmentStmt, prelude *[]Stat
 	// A side-effecting value is hoisted to `__val_K` in front of the
 	// dispatch, which reads a pure (unhoisted) index only afterwards: that
 	// would move the value's effect ahead of the index read (N-048).
-	if isPureReference(rewrittenIndex) && exprHasEffect(stmt.Value) {
+	if isPureReference(rewrittenIndex) && ctx.exprHasEffect(stmt.Value) {
 		ctx.pushError(hoistOrderDiagnostic, loc)
 	}
 
@@ -1326,42 +1339,46 @@ const hoistOrderDiagnostic = "FixedArray index would be evaluated out of source 
 	"a local variable in a separate statement first"
 
 // isEffectfulCall treats a call as side-effecting unless its callee is a bare
-// identifier (a built-in function). Method calls — output intrinsics and
+// identifier naming a built-in function. Method calls — output intrinsics and
 // inlined private methods, which may write state — count as effects.
-func isEffectfulCall(e CallExpr) bool {
-	_, isIdent := e.Callee.(Identifier)
-	return !isIdent
+//
+// F-0412: a bare identifier that names a private method is such a method call
+// (ANF lowering resolves it to the method before any builtin), so it counts
+// as an effect too, exactly like `this.name(...)`.
+func (ctx *expandContext) isEffectfulCall(e CallExpr) bool {
+	ident, isIdent := e.Callee.(Identifier)
+	return !isIdent || ctx.isPrivateMethod(ident.Name)
 }
 
 // exprHasEffect reports, syntactically, whether evaluating expr performs a
 // side effect.
-func exprHasEffect(expr Expression) bool {
+func (ctx *expandContext) exprHasEffect(expr Expression) bool {
 	switch e := expr.(type) {
 	case IncrementExpr, DecrementExpr:
 		return true
 	case CallExpr:
-		if isEffectfulCall(e) {
+		if ctx.isEffectfulCall(e) {
 			return true
 		}
 		for _, a := range e.Args {
-			if exprHasEffect(a) {
+			if ctx.exprHasEffect(a) {
 				return true
 			}
 		}
 		return false
 	case BinaryExpr:
-		return exprHasEffect(e.Left) || exprHasEffect(e.Right)
+		return ctx.exprHasEffect(e.Left) || ctx.exprHasEffect(e.Right)
 	case UnaryExpr:
-		return exprHasEffect(e.Operand)
+		return ctx.exprHasEffect(e.Operand)
 	case MemberExpr:
-		return exprHasEffect(e.Object)
+		return ctx.exprHasEffect(e.Object)
 	case TernaryExpr:
-		return exprHasEffect(e.Condition) || exprHasEffect(e.Consequent) || exprHasEffect(e.Alternate)
+		return ctx.exprHasEffect(e.Condition) || ctx.exprHasEffect(e.Consequent) || ctx.exprHasEffect(e.Alternate)
 	case IndexAccessExpr:
-		return exprHasEffect(e.Object) || exprHasEffect(e.Index)
+		return ctx.exprHasEffect(e.Object) || ctx.exprHasEffect(e.Index)
 	case ArrayLiteralExpr:
 		for _, el := range e.Elements {
-			if exprHasEffect(el) {
+			if ctx.exprHasEffect(el) {
 				return true
 			}
 		}

@@ -997,7 +997,7 @@ impl<'a> ExpandContext<'a> {
                     .iter()
                     .map(|a| self.rewrite_expression(a, prelude))
                     .collect();
-                if is_effectful_callee(callee) {
+                if is_effectful_callee(callee, self.contract) {
                     self.order_effect = true;
                 }
                 Expression::CallExpr {
@@ -1339,7 +1339,7 @@ impl<'a> ExpandContext<'a> {
         // so hoisted names are allocated as before; for the N-048 order checks
         // the value's nested reads are judged as if the target index had
         // already been evaluated. The target index itself is evaluated first.
-        self.order_effect = expr_has_effect(&index);
+        self.order_effect = expr_has_effect(&index, self.contract);
         self.order_read = expr_has_read(&index);
         let rewritten_value = self.rewrite_expression(&value, &mut prelude);
         self.reset_order();
@@ -1384,7 +1384,7 @@ impl<'a> ExpandContext<'a> {
         // A side-effecting value is hoisted to `__val_K` in front of the
         // dispatch, which reads a pure (unhoisted) index only afterwards: that
         // would move the value's effect ahead of the index read (N-048).
-        if is_pure_reference(&rewritten_index) && expr_has_effect(&value) {
+        if is_pure_reference(&rewritten_index) && expr_has_effect(&value, self.contract) {
             self.errors.push(Diagnostic::error(HOIST_ORDER_DIAGNOSTIC, Some(loc.clone())));
         }
 
@@ -1641,33 +1641,45 @@ conditionally-evaluated operand of &&, || or ?:. Compute the index into \
 a local variable in a separate statement first";
 
 /// A call is treated as side-effecting unless its callee is a bare
-/// identifier (a built-in function). Method calls — output intrinsics and
+/// identifier naming a built-in function. Method calls — output intrinsics and
 /// inlined private methods, which may write state — count as effects.
-fn is_effectful_callee(callee: &Expression) -> bool {
-    !matches!(callee, Expression::Identifier { .. })
+///
+/// F-0412: a bare identifier that names a private method is such a method
+/// call (ANF lowering's `is_private_method` resolves it to the method before
+/// any builtin), so it counts as an effect too, exactly like `self.name(..)`.
+fn is_effectful_callee(callee: &Expression, contract: &ContractNode) -> bool {
+    match callee {
+        Expression::Identifier { name, .. } => contract.methods.iter().any(|m| {
+            m.name == *name
+                && m.name != "constructor"
+                && !matches!(m.visibility, Visibility::Public)
+        }),
+        _ => true,
+    }
 }
 
 /// Syntactic: does evaluating `expr` perform a side effect?
-fn expr_has_effect(expr: &Expression) -> bool {
+fn expr_has_effect(expr: &Expression, contract: &ContractNode) -> bool {
+    let has = |e: &Expression| expr_has_effect(e, contract);
     match expr {
         Expression::IncrementExpr { .. } | Expression::DecrementExpr { .. } => true,
         Expression::CallExpr { callee, args, .. } => {
-            is_effectful_callee(callee) || args.iter().any(expr_has_effect)
+            is_effectful_callee(callee, contract) || args.iter().any(has)
         }
         Expression::BinaryExpr { left, right, .. } => {
-            expr_has_effect(left) || expr_has_effect(right)
+            has(left) || has(right)
         }
-        Expression::UnaryExpr { operand, .. } => expr_has_effect(operand),
-        Expression::MemberExpr { object, .. } => expr_has_effect(object),
+        Expression::UnaryExpr { operand, .. } => has(operand),
+        Expression::MemberExpr { object, .. } => has(object),
         Expression::TernaryExpr {
             condition,
             consequent,
             alternate,
-        } => expr_has_effect(condition) || expr_has_effect(consequent) || expr_has_effect(alternate),
+        } => has(condition) || has(consequent) || has(alternate),
         Expression::IndexAccess { object, index } => {
-            expr_has_effect(object) || expr_has_effect(index)
+            has(object) || has(index)
         }
-        Expression::ArrayLiteral { elements } => elements.iter().any(expr_has_effect),
+        Expression::ArrayLiteral { elements } => elements.iter().any(has),
         _ => false,
     }
 }

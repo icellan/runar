@@ -82,6 +82,7 @@ pub fn expand(allocator: Allocator, contract: ContractNode) ExpandError!Result {
 
     var ctx = Ctx{
         .allocator = allocator,
+        .methods = contract.methods,
         .errors = .empty,
         .array_map = .empty,
         .synthetic_arrays = .empty,
@@ -193,6 +194,10 @@ const Ctx = struct {
     array_map: std.StringHashMapUnmanaged(*ArrayMeta),
     synthetic_arrays: std.StringHashMapUnmanaged(*ArrayMeta),
     temp_counter: u32,
+    /// F-0412: the contract's methods. ANF lowering lowers a bare `name(...)`
+    /// call to a `method_call` when `name` is one of them, so for the N-048
+    /// order guard such a call may write state.
+    methods: []const MethodNode,
     /// N-048: evaluation-order state for the statement being rewritten. A
     /// computed index is hoisted to a `const __idx_K` in front of its whole
     /// statement, which is only sound when nothing the statement evaluates
@@ -816,7 +821,7 @@ const Ctx = struct {
         // so hoisted names are allocated as before; for the N-048 order checks
         // the value's nested reads are judged as if the target index had
         // already been evaluated. The target index itself is evaluated first.
-        self.order_effect = exprHasEffect(ia.index);
+        self.order_effect = exprHasEffect(self.methods, ia.index);
         self.order_read = exprHasRead(ia.index);
         const new_val = try self.rewriteExpression(&prelude, value);
         self.resetOrder();
@@ -854,7 +859,7 @@ const Ctx = struct {
         // A side-effecting value is hoisted to `__val_K` in front of the
         // dispatch, which reads a pure (unhoisted) index only afterwards: that
         // would move the value's effect ahead of the index read (N-048).
-        if (isPureReference(new_idx) and exprHasEffect(value)) {
+        if (isPureReference(new_idx) and exprHasEffect(self.methods, value)) {
             try self.pushError(HOIST_ORDER_DIAGNOSTIC);
         }
 
@@ -915,6 +920,9 @@ const Ctx = struct {
                 // lowered to OP_ADD instead of OP_CAT.
                 new_call.* = ce.*;
                 new_call.args = new_args;
+                // F-0412: a bare call that names a contract method is a method
+                // call (ANF lowering resolves it so), and may write state.
+                if (isContractMethod(self.methods, ce.callee)) self.order_effect = true;
                 return .{ .call = new_call };
             },
             .method_call => |mc| {
@@ -1473,24 +1481,33 @@ const HOIST_ORDER_DIAGNOSTIC = "FixedArray index would be evaluated out of sourc
 
 /// Syntactic: does evaluating `expr` perform a side effect? A method call
 /// (output intrinsic, inlined private method) counts; a `.call` names a
-/// built-in function and does not.
-fn exprHasEffect(expr: Expression) bool {
+/// built-in function and does not, unless (F-0412) its callee names a
+/// contract method, which ANF lowering resolves to a method call.
+fn exprHasEffect(methods: []const MethodNode, expr: Expression) bool {
     return switch (expr) {
         .increment, .decrement, .method_call => true,
         .call => |ce| blk: {
-            for (ce.args) |a| if (exprHasEffect(a)) break :blk true;
+            if (isContractMethod(methods, ce.callee)) break :blk true;
+            for (ce.args) |a| if (exprHasEffect(methods, a)) break :blk true;
             break :blk false;
         },
-        .binary_op => |bo| exprHasEffect(bo.left) or exprHasEffect(bo.right),
-        .unary_op => |uo| exprHasEffect(uo.operand),
-        .ternary => |t| exprHasEffect(t.condition) or exprHasEffect(t.then_expr) or exprHasEffect(t.else_expr),
-        .index_access => |ia| exprHasEffect(ia.object) or exprHasEffect(ia.index),
+        .binary_op => |bo| exprHasEffect(methods, bo.left) or exprHasEffect(methods, bo.right),
+        .unary_op => |uo| exprHasEffect(methods, uo.operand),
+        .ternary => |t| exprHasEffect(methods, t.condition) or exprHasEffect(methods, t.then_expr) or exprHasEffect(methods, t.else_expr),
+        .index_access => |ia| exprHasEffect(methods, ia.object) or exprHasEffect(methods, ia.index),
         .array_literal => |elems| blk: {
-            for (elems) |e| if (exprHasEffect(e)) break :blk true;
+            for (elems) |e| if (exprHasEffect(methods, e)) break :blk true;
             break :blk false;
         },
         else => false,
     };
+}
+
+/// Whether `name` names one of the contract's methods: the test ANF lowering
+/// applies to a bare `name(...)` call before emitting a `method_call`. F-0412.
+fn isContractMethod(methods: []const MethodNode, name: []const u8) bool {
+    for (methods) |m| if (std.mem.eql(u8, m.name, name)) return true;
+    return false;
 }
 
 /// Syntactic: does evaluating `expr` read a non-literal value?
