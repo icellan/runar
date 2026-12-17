@@ -93,3 +93,41 @@ func TestF0577_BuiltinArity(t *testing.T) {
 		})
 	})
 }
+
+// anfNum2binHex is only called after the num2bin / int2str caller has refused
+// a width below the minimal encoding, so a too-narrow width is unreachable
+// through it today. A future caller that reaches it must abort like OP_NUM2BIN
+// ("impossible encoding"), not silently truncate or return an over-long value.
+func TestF0577_Num2binHex_TooNarrowWidthAborts(t *testing.T) {
+	cases := map[string]struct {
+		n *big.Int
+		w int
+	}{
+		"0x1234 in 1 byte":         {big.NewInt(0x1234), 1},
+		"0x80 needs 2 bytes in 1":  {big.NewInt(0x80), 1},
+		"-1 in 0 bytes":            {big.NewInt(-1), 0},
+		"negative width":           {big.NewInt(5), -1},
+		"2^64 in 8 bytes (9 need)": {new(big.Int).Lsh(big.NewInt(1), 64), 8},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f0577ExpectOpcodeError(t, name, func() { anfNum2binHex(c.n, c.w) })
+		})
+	}
+	// Widths at or above the minimal length still encode.
+	for _, c := range []struct {
+		n    *big.Int
+		w    int
+		want string
+	}{
+		{big.NewInt(0), 0, ""},
+		{big.NewInt(0x12), 1, "12"},
+		{big.NewInt(0x80), 2, "8000"},
+		{big.NewInt(-1), 2, "0180"},
+		{big.NewInt(5), 4, "05000000"},
+	} {
+		if got := anfNum2binHex(c.n, c.w); got != c.want {
+			t.Errorf("anfNum2binHex(%s, %d) = %q, want %q", c.n, c.w, got, c.want)
+		}
+	}
+}

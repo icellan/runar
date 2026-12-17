@@ -2265,11 +2265,17 @@ func anfNum2binHex(n *big.Int, byteLen int) string {
 		}
 	}
 
-	// 2a. Field too narrow for the value: OP_NUM2BIN rejects this outright
-	//     ("impossible encoding"). The interpreter keeps its historical
-	//     The only caller (num2bin / int2str) already refuses a width below
-	//     the minimal length, so here len(bytes) <= byteLen: an equal-length
-	//     encoding is already final and needs no sign-bit move.
+	// 2a. Field too narrow for the value (or a negative width): OP_NUM2BIN
+	//     rejects this outright ("impossible encoding"). The only caller
+	//     (num2bin / int2str) already refuses it, so this is unreachable today;
+	//     a future caller must abort the same way rather than truncate or fall
+	//     through to the padding below with a width it cannot honour.
+	if byteLen < 0 || len(bytes) > byteLen {
+		panic(&ScriptOpcodeError{Opcode: "OP_NUM2BIN", Message: fmt.Sprintf(
+			"num2bin(%s, %d): the value needs %d bytes; OP_NUM2BIN aborts on a negative or too-narrow size",
+			n.String(), byteLen, len(bytes))})
+	}
+	// An equal-length encoding is already final and needs no sign-bit move.
 	if len(bytes) == byteLen {
 		return hex.EncodeToString(bytes)
 	}
