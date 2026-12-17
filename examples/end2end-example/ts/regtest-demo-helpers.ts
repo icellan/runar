@@ -49,6 +49,23 @@ export async function readPrice(
   }
 }
 
+/**
+ * Sign exactly the price the user entered. `sign` is called once, with that
+ * price; if it throws, the error names the price and is rethrown, so the demo
+ * stops instead of attesting a different one. The compiled PriceBet accepts an
+ * honest signature over any price, whatever the SHA-256 digest's last byte
+ * (the verifier normalises the digest to an unsigned number), so no price needs
+ * to be skipped or replaced.
+ */
+export function signExactPrice<S>(price: bigint, sign: (price: bigint) => S): { price: bigint; signature: S } {
+  try {
+    return { price, signature: sign(price) };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`The oracle cannot sign price ${price}: ${reason}. Not substituting a different price.`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Confirmation assertion
 // ---------------------------------------------------------------------------

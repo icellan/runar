@@ -12,6 +12,7 @@ require 'digest'
 require 'json'
 require 'tmpdir'
 require_relative 'compiler_runner'
+require_relative 'price_input'
 require_relative 'PriceBet.runar.rb'
 
 # ---------------------------------------------------------------------------
@@ -271,5 +272,47 @@ RSpec.describe 'compiler runner (F-0325)' do
       expect { run_ruby_compiler('Foo.runar.rb', compiler_bin: stub) }
         .to raise_error(RuntimeError, /Compilation failed.*partial-stdout.*the-real-diagnostic/m)
     end
+  end
+end
+
+# ---------------------------------------------------------------------------
+# F-0337: the regtest demo prompt and oracle signer.
+#
+# Proves: parse_price_answer accepts -1 and whole prices 1..100000 and rejects
+# blank, 0, fractions, signs other than -1 and out-of-range values (the
+# demo's CLI argument goes through the same parser); sign_exact_price signs
+# the entered price once and turns a signing failure into an error that names
+# the price instead of trying a nearby one. Does not prove: that
+# regtest_demo.rb wires them in (the demo needs a live regtest node; a static
+# check in examples/end2end-example/ts/regtest-demo-exact-price.test.ts
+# covers the removal of the digest filter).
+# ---------------------------------------------------------------------------
+RSpec.describe 'regtest demo price input (F-0337)' do
+  it 'accepts the cancel sentinel and whole prices in range' do
+    expect(parse_price_answer('-1')).to eq(-1)
+    expect(parse_price_answer(' 1 ')).to eq(1)
+    expect(parse_price_answer('50000')).to eq(50_000)
+    expect(parse_price_answer('100000')).to eq(100_000)
+  end
+
+  it 'rejects blank, nil, zero, fractions, other signs, hex and out-of-range input' do
+    ['', '   ', nil, '0', '00', '-0', '-2', '+5', '1.5', '1e3', '0x10', '100001', 'abc'].each do |bad|
+      expect(parse_price_answer(bad)).to be_nil, "expected #{bad.inspect} to be rejected"
+    end
+  end
+
+  it 'signs exactly the entered price once' do
+    seen = []
+    out = sign_exact_price(60_002) { |p| seen << p; "sig:#{p}" }
+    expect(seen).to eq([60_002])
+    expect(out).to eq(price: 60_002, signature: 'sig:60002')
+  end
+
+  it 'turns a signing failure into an error naming the price, never a nearby price' do
+    seen = []
+    expect do
+      sign_exact_price(50_000) { |p| seen << p; raise 'no QR within 1000 padding values' }
+    end.to raise_error(RuntimeError, /50000.*no QR within 1000 padding values/m)
+    expect(seen).to eq([50_000])
   end
 end

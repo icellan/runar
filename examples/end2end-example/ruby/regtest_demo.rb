@@ -43,6 +43,7 @@ require 'runar/sdk'
 require 'runar/sdk/local_signer'
 
 require_relative 'compiler_runner'
+require_relative 'price_input'
 
 # =============================================================================
 # Configuration
@@ -112,14 +113,14 @@ end
 
 def ask_for_price
   loop do
-    print "\n  #{C[:yellow]}Enter the price between 0 and 100000, or -1 to cancel the bet: #{C[:reset]}"
-    input = $stdin.gets&.strip
-    n = Integer(input, 10)
-    return n if n >= -1 && n <= 100_000
+    print "\n  #{C[:yellow]}Enter the price between #{PRICE_MIN} and #{PRICE_MAX}, or #{PRICE_CANCEL} to cancel the bet: #{C[:reset]}"
+    line = $stdin.gets
+    abort("\n  #{C[:red]}No price entered (end of input).#{C[:reset]}") if line.nil?
 
-    puts "  #{C[:red]}Invalid input. Enter a whole number between 0 and 100000, or -1.#{C[:reset]}"
-  rescue ArgumentError
-    puts "  #{C[:red]}Invalid input. Enter a whole number between 0 and 100000, or -1.#{C[:reset]}"
+    n = parse_price_answer(line)
+    return n unless n.nil?
+
+    puts "  #{C[:red]}Invalid input. Enter a whole number between #{PRICE_MIN} and #{PRICE_MAX}, or #{PRICE_CANCEL}.#{C[:reset]}"
   end
 end
 
@@ -448,34 +449,6 @@ def rabin_sign(msg_bytes, kp)
   raise 'Rabin sign: no valid padding found within 1000 attempts'
 end
 
-# Find a valid signable price near the user's target.
-#
-# The contract's SHA256 hash of num2bin(price, 8) must have its final byte
-# in the range 0x01–0x7f (so it can be pushed as a minimal positive script
-# number). We search nearby prices until we find one that satisfies this.
-def find_valid_price_near(target, min_price, max_price, keypair)
-  10_001.times do |offset|
-    candidates = offset.zero? ? [target] : [target + offset, target - offset]
-
-    candidates.each do |price|
-      next unless price >= min_price && price <= max_price
-
-      msg_bytes = num2bin_le(price, 8)
-      h         = sha256(msg_bytes)
-      last_byte = h.getbyte(-1)
-
-      next if last_byte == 0 || last_byte >= 0x80
-
-      rabin_sig = rabin_sign(msg_bytes, keypair)
-      return { price: price, rabin_sig: rabin_sig }
-    rescue RuntimeError
-      next
-    end
-  end
-
-  raise 'Could not find a valid price in range'
-end
-
 # =============================================================================
 # Main demo
 # =============================================================================
@@ -515,7 +488,11 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
 
   # Non-interactive mode: price from command line
   non_interactive = !ARGV.empty?
-  cli_price = non_interactive ? Integer(ARGV[0], 10) : nil
+  cli_price = non_interactive ? parse_price_answer(ARGV[0]) : nil
+  if non_interactive && cli_price.nil?
+    abort("#{C[:red]}Invalid price argument #{ARGV[0].inspect}. " \
+          "Pass a whole number between #{PRICE_MIN} and #{PRICE_MAX}, or #{PRICE_CANCEL} to cancel.#{C[:reset]}")
+  end
 
   pause unless non_interactive
 
@@ -700,16 +677,13 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
 
   unless is_cancel_path
     heading('Oracle signs the price')
-    alice_wins = user_price > STRIKE
-    min_price  = alice_wins ? STRIKE + 1 : 1
-    max_price  = alice_wins ? 100_000 : STRIKE
-    puts "  Finding a valid price near #{user_price} (#{alice_wins ? 'above' : 'at or below'} strike)...\n"
+    puts "  Oracle signs exactly the price you entered: #{user_price}\n"
 
-    found      = find_valid_price_near(user_price, min_price, max_price, oracle_keys)
+    found      = sign_exact_price(user_price) { |p| rabin_sign(num2bin_le(p, 8), oracle_keys) }
     price      = found[:price]
-    oracle_sig = found[:rabin_sig]
+    oracle_sig = found[:signature]
 
-    ok("Found valid price: #{price}")
+    ok("Signed price: #{price}")
     label('Rabin sig', oracle_sig[:sig].to_s[0, 40] + '...')
     label('Rabin padding', oracle_sig[:padding].to_s)
 
@@ -724,8 +698,6 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
           computed == hash_int % oracle_keys[:n] \
             ? "#{C[:green]}matches hash#{C[:reset]}" \
             : "#{C[:red]}MISMATCH#{C[:reset]}")
-    last_byte = price_hash.getbyte(-1)
-    label('Hash byte[31]', "0x#{format('%02x', last_byte)} (must be 0x01–0x7f)")
   else
     ok('Cancel path selected — no oracle signature needed')
   end

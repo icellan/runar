@@ -32,7 +32,7 @@ import { randomBytes, createHash, generatePrimeSync } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { compile } from 'runar-compiler';
 import { LocalSigner } from 'runar-sdk';
-import { decodeRpcResponse, mineBlocks, readPrice, requireConfirmed } from './regtest-demo-helpers.js';
+import { decodeRpcResponse, mineBlocks, readPrice, requireConfirmed, signExactPrice } from './regtest-demo-helpers.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Configuration
@@ -465,36 +465,6 @@ function rabinSign(msgBytes: Buffer, keypair: RabinKeyPair): RabinSignature {
   throw new Error('Failed to generate Rabin signature (no QR found within 1000 padding values)');
 }
 
-function findValidPriceNear(
-  target: bigint,
-  minPrice: bigint,
-  maxPrice: bigint,
-  keypair: RabinKeyPair,
-): { price: bigint; rabinSig: RabinSignature } {
-  for (let offset = 0n; offset <= 10000n; offset++) {
-    const candidates = offset === 0n ? [target] : [target + offset, target - offset];
-
-    for (const price of candidates) {
-      if (price < minPrice || price > maxPrice) continue;
-
-      const msgBytes = num2binLE(price, 8);
-      const h = sha256(msgBytes);
-      const lastByte = h[h.length - 1]!;
-
-      if (lastByte === 0 || lastByte >= 0x80) continue;
-
-      try {
-        const rabinSig = rabinSign(msgBytes, keypair);
-        return { price, rabinSig };
-      } catch {
-        continue;
-      }
-    }
-  }
-
-  throw new Error('Could not find a valid price in range');
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Main demo
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -723,16 +693,13 @@ async function main(): Promise<void> {
 
   if (!isCancelPath) {
     heading('Oracle signs the price');
-    const isAliceWins = userPrice > STRIKE;
-    const minPrice = isAliceWins ? STRIKE + 1n : 1n;
-    const maxPrice = isAliceWins ? 100000n : STRIKE;
-    console.log(`  Finding a valid price near ${userPrice} (${isAliceWins ? 'above' : 'at or below'} strike)...\n`);
+    console.log(`  Oracle signs exactly the price you entered: ${userPrice}\n`);
 
-    const found = findValidPriceNear(userPrice, minPrice, maxPrice, oracleKeys);
+    const found = signExactPrice(userPrice, (p) => rabinSign(num2binLE(p, 8), oracleKeys));
     price = found.price;
-    oracleRabinSig = found.rabinSig;
+    oracleRabinSig = found.signature;
 
-    ok(`Found valid price: ${price}`);
+    ok(`Signed price: ${price}`);
     label('Rabin sig', oracleRabinSig.sig.toString().slice(0, 40) + '...');
     label('Rabin padding', oracleRabinSig.padding.toString());
 
@@ -744,7 +711,6 @@ async function main(): Promise<void> {
     label('num2bin(price, 8)', bytesToHex(priceMsgBytes));
     label('SHA256(msg)', bytesToHex(priceHash));
     label('(sig² + pad) mod n', computed === hashInt ? `${C.green}matches hash${C.reset}` : `${C.red}MISMATCH${C.reset}`);
-    label('Hash byte[31]', `0x${priceHash[31]!.toString(16).padStart(2, '0')} (must be 0x01–0x7f)`);
   } else {
     ok('Cancel path selected — no oracle signature needed');
   }
