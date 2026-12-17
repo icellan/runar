@@ -27,7 +27,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { compile } from 'runar-compiler';
 import { LocalSigner } from 'runar-sdk';
-import { requireConfirmed } from './regtest-demo-helpers.js';
+import { decodeRpcResponse, mineBlocks, requireConfirmed } from './regtest-demo-helpers.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Configuration
@@ -304,23 +304,13 @@ async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
     body,
   });
 
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`RPC ${method} failed (HTTP ${res.status}): ${text}`);
-  }
-
-  const json = await res.json() as { result: unknown; error: { message: string } | null };
-  if (json.error) throw new Error(`RPC ${method}: ${json.error.message}`);
-  return json.result;
+  // Decode the body before judging the status: the node answers an RPC error
+  // with a non-2xx status plus a JSON error object (F-0384).
+  return decodeRpcResponse(method, res.status, await res.text());
 }
 
 async function mine(nBlocks = 1): Promise<void> {
-  try {
-    await rpc('generate', [nBlocks]);
-  } catch {
-    const addr = await rpc('getnewaddress') as string;
-    await rpc('generatetoaddress', [nBlocks, addr]);
-  }
+  await mineBlocks(rpc, nBlocks);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

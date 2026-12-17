@@ -67,3 +67,90 @@ export function requireConfirmed(what: string, txid: string, confirmations: numb
   }
   return confirmations;
 }
+
+// ---------------------------------------------------------------------------
+// Mining with the generate -> generatetoaddress compatibility fallback
+// ---------------------------------------------------------------------------
+
+/** A JSON-RPC error reply, keeping the numeric code that the message alone loses. */
+export class RpcError extends Error {
+  readonly method: string;
+  readonly code: number | undefined;
+
+  readonly status: number | undefined;
+
+  constructor(method: string, error: { code?: number; message: string }, status?: number) {
+    super(
+      status === undefined
+        ? `RPC ${method}: ${error.message}`
+        : `RPC ${method} failed (HTTP ${status}): ${error.message}`,
+    );
+    this.name = 'RpcError';
+    this.method = method;
+    this.code = error.code;
+    this.status = status;
+  }
+}
+
+/**
+ * Turn one JSON-RPC HTTP reply into its result or a thrown error. bitcoind and
+ * the SV node answer an RPC error with a non-2xx status (500, and 404 for
+ * "method not found") plus the JSON error object in the body, so the body is
+ * decoded BEFORE the status is judged: a JSON error object becomes an RpcError
+ * carrying its code. Only a body that is not JSON, or has no error object (an
+ * empty 401, a 502 gateway page), becomes a plain Error with status and text.
+ */
+export function decodeRpcResponse(method: string, status: number, text: string): unknown {
+  const ok = status >= 200 && status < 300;
+  let json: { result?: unknown; error?: { code?: unknown; message?: unknown } | null } | undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed !== null && typeof parsed === 'object') json = parsed as typeof json;
+  } catch {
+    json = undefined;
+  }
+  const err = json?.error;
+  if (err !== null && err !== undefined && typeof err === 'object') {
+    throw new RpcError(
+      method,
+      {
+        code: typeof err.code === 'number' ? err.code : undefined,
+        message: typeof err.message === 'string' ? err.message : JSON.stringify(err),
+      },
+      ok ? undefined : status,
+    );
+  }
+  if (!ok || json === undefined) {
+    throw new Error(`RPC ${method} failed (HTTP ${status}): ${text}`);
+  }
+  return json.result;
+}
+
+/** bitcoind RPC_METHOD_NOT_FOUND. */
+const RPC_METHOD_NOT_FOUND = -32601;
+/** bitcoind RPC_METHOD_DEPRECATED (what Bitcoin Core 0.18-0.21 answers for `generate`). */
+const RPC_METHOD_DEPRECATED = -32;
+
+/** True only for the node's "this command is not supported" replies. */
+export function isUnsupportedCommand(err: unknown): boolean {
+  return err instanceof RpcError && (err.code === RPC_METHOD_NOT_FOUND || err.code === RPC_METHOD_DEPRECATED);
+}
+
+/**
+ * Mine `nBlocks` with `generate`; only when the node says it does not support
+ * that command, use getnewaddress + generatetoaddress. Every other failure
+ * (HTTP 401, a transport error, "warming up", ...) is rethrown unchanged
+ * instead of being buried under whatever the fallback then does.
+ */
+export async function mineBlocks(
+  rpc: (method: string, params?: unknown[]) => Promise<unknown>,
+  nBlocks = 1,
+): Promise<void> {
+  try {
+    await rpc('generate', [nBlocks]);
+  } catch (err) {
+    if (!isUnsupportedCommand(err)) throw err;
+    const addr = (await rpc('getnewaddress')) as string;
+    await rpc('generatetoaddress', [nBlocks, addr]);
+  }
+}
