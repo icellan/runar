@@ -3389,7 +3389,7 @@ impl RunarContract {
 /// when the in-memory constructor args don't reflect what was actually
 /// baked into the locking script (e.g. after `from_txid` populates dummy
 /// `Int(0)` placeholders).
-fn find_codesep_offsets(script_hex: &str) -> Vec<usize> {
+pub(crate) fn find_codesep_offsets(script_hex: &str) -> Vec<usize> {
     let mut out = Vec::new();
     let mut off = 0usize;
     let len = script_hex.len();

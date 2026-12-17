@@ -199,6 +199,19 @@ fn op_push_tx_preimage_bytes(
                 input_index
             ));
         }
+
+        // X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+        // subscript at a place the node never does, so the preimage commits to
+        // a scriptCode the node never computes. The index must be one of the
+        // separators the opcode walk finds (a 0xab inside push data is data).
+        if !super::contract::find_codesep_offsets(subscript)
+            .contains(&(code_separator_index as usize))
+        {
+            return Err(format!(
+                "compute_op_push_tx: code_separator_index {} is not an OP_CODESEPARATOR in the subscript",
+                code_separator_index
+            ));
+        }
     }
 
     let tx_bytes = hex_to_bytes(tx_hex)?;
@@ -566,8 +579,7 @@ mod tests {
     /// Proves: both values are refused, naming code_separator_index, without a
     /// panic; -1 and an in-range index still work.
     /// Does not prove: that the byte at an in-range index is OP_CODESEPARATOR
-    /// (0xab). That check is NOT added (pinned in-range non-0xab tests exist in
-    /// other tiers; needs a user decision).
+    /// (0xab). X-0043 added that check; the x0043 test below proves it.
     #[test]
     fn f0322_out_of_domain_code_separator_index_is_refused() {
         let tx_hex = minimal_tx_hex();
@@ -628,6 +640,43 @@ mod tests {
             trimmed.1, untrimmed.1,
             "trimming the subscript must change the preimage"
         );
+    }
+
+    /// X-0043: an in-range code_separator_index used to be accepted whether or
+    /// not the byte there is an OP_CODESEPARATOR, producing a preimage over a
+    /// scriptCode the node never computes. The index must now be one of the
+    /// separators the opcode walk (`find_codesep_offsets`) finds.
+    /// Proves: a non-separator opcode, and a 0xab inside push data, are
+    /// refused on both the signing and the preimage-only path; a real
+    /// separator is accepted and the preimage is the one over the bytes after
+    /// it.
+    /// Does not prove: anything about the callers that compute the index.
+    #[test]
+    fn x0043_code_separator_index_must_be_a_real_separator() {
+        let tx_hex = minimal_tx_hex();
+        // P2PKH: byte 0 is OP_DUP (0x76), byte 2 is the push length 0x14.
+        let p2pkh = format!("76a914{}88ac", "00".repeat(20));
+        for idx in [0i64, 2] {
+            let err = compute_op_push_tx_with_code_sep(&tx_hex, 0, &p2pkh, 1000, idx)
+                .expect_err(&format!("index {} (not a separator) was accepted", idx));
+            assert!(err.contains("is not an OP_CODESEPARATOR"), "got: {}", err);
+            let err = compute_op_push_tx_preimage_with_code_sep_sighash(
+                &tx_hex, 0, &p2pkh, 1000, idx, 0x41,
+            )
+            .expect_err(&format!("preimage path, index {} was accepted", idx));
+            assert!(err.contains("is not an OP_CODESEPARATOR"), "got: {}", err);
+        }
+
+        // 01 ab = push one byte 0xab; byte 1 is 0xab but it is data.
+        let err = compute_op_push_tx_with_code_sep(&tx_hex, 0, "01ab51", 1000, 1)
+            .expect_err("a 0xab byte inside push data was accepted");
+        assert!(err.contains("is not an OP_CODESEPARATOR"), "got: {}", err);
+
+        // 51 ab 51: OP_1 OP_CODESEPARATOR OP_1; the scriptCode is "51".
+        let trimmed = compute_op_push_tx_with_code_sep(&tx_hex, 0, "51ab51", 1000, 1)
+            .expect("a real separator must be accepted");
+        let want = compute_op_push_tx(&tx_hex, 0, "51", 1000).unwrap();
+        assert_eq!(trimmed.1, want.1, "preimage must be over the bytes after the separator");
     }
 
     #[test]
