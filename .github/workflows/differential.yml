@@ -61,9 +61,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runar-verification/.lake/build
-          # Distinct `lake-diff-` prefix so this small partial build (`lake build
-          # differential`) never collides with `ci.yml`'s `lake-full-` proof cache.
-          key: lake-diff-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
+          # Wave 19: Scope `lake-diff-` hash strictly to the `differential` binary's
+          # actual transitive closure so edits to `CompSim/` or `Frontend/` get a
+          # 100% exact cache hit without invalidating or re-uploading `lake-diff-`.
+          key: lake-diff-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification/ANF/Syntax.lean', 'runar-verification/RunarVerification/ANF/Json.lean', 'runar-verification/RunarVerification/ANF/Eval.lean', 'runar-verification/RunarVerification/ANF/Eval/**/*.lean', 'runar-verification/RunarVerification/Crypto/HashBackend.lean', 'runar-verification/RunarVerification/Stack/Syntax.lean', 'runar-verification/RunarVerification/Stack/Eval.lean', 'runar-verification/RunarVerification/Stack/Eval/**/*.lean', 'runar-verification/RunarVerification/Stack/Accept.lean', 'runar-verification/RunarVerification/Stack/NumEncoding.lean', 'runar-verification/RunarVerification/Script/Syntax.lean', 'runar-verification/RunarVerification/Script/Parse.lean', 'runar-verification/tests/Differential.lean') }}
           restore-keys: |
             lake-diff-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
             differential-${{ runner.os }}-

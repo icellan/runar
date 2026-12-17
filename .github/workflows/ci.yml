@@ -1396,18 +1396,20 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runar-verification/.lake/build
-          # Use a workflow-distinct `lake-full-` prefix so partial Lean builds
-          # (e.g. `differential.yml`'s 70 MB `lake build differential` cache)
-          # cannot poison this primary key and prevent saving the full proof
-          # build.
-          key: lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean', 'runar-verification/tests/**/*.lean') }}
+          # Wave 19: Hierarchical 3-level cache key (`toolchain` -> `lib` -> `tests`):
+          #   1. Exact match on toolchain + lib + tests
+          #   2. Restore exact lib `.olean`s when only `tests/` changed
+          #   3. Restore closest incremental `.olean`s when `RunarVerification/` changed
+          # Distinct `lake-full-` prefix isolates this from `differential.yml`'s partial cache.
+          key: lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean') }}-${{ hashFiles('runar-verification/tests/**/*.lean') }}
           restore-keys: |
+            lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean') }}-
             lake-full-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-
       - name: Build (lean lib + test exes)
         working-directory: runar-verification
         run: |
           ./scripts/lean-verify.sh
-          lake build pipelineGolden goldenLoad roundtrip differential pipelineConformance wotsPlusKat cryptoSpecKat foldParity runarVerify controlFlowVerify frontendVerify vmOracle
+          lake build pipelineGolden goldenLoad roundtrip pipelineConformance wotsPlusKat cryptoSpecKat foldParity runarVerify controlFlowVerify frontendVerify vmOracle
       - name: Check TCB drift
         working-directory: runar-verification
         run: ./scripts/check-tcb-drift.sh
