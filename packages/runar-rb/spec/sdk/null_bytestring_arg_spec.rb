@@ -20,7 +20,8 @@ RSpec.describe 'G6 — nil ByteString call arg is rejected unless it is allPrevo
     Runar::SDK::RunarArtifact.from_hash(
       'version' => 'runar-v0.1.0',
       'contractName' => 'NullByteStringArgTest',
-      'script' => '51',
+      # X-0043: codeSeparatorIndex 0 must point at a real OP_CODESEPARATOR (0xab).
+      'script' => 'ab51',
       'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0, 'ctorParamIndex' => 0 }],
       'codeSeparatorIndex' => 0,
       'abi' => {

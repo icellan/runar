@@ -33,7 +33,8 @@ RSpec.describe 'R-6 — intent-intrinsic witness values' do
       'version' => 'runar-v0.1.0',
       'compilerVersion' => '0.1.0',
       'contractName' => 'IntentWitnessTest',
-      'script' => '51',
+      # X-0043: codeSeparatorIndex 0 must point at a real OP_CODESEPARATOR (0xab).
+      'script' => 'ab51',
       'asm' => '',
       'abi' => {
         'constructor' => { 'params' => [{ 'name' => 'count', 'type' => 'bigint' }] },

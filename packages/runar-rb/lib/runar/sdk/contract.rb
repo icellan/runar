@@ -2851,46 +2851,9 @@ module Runar
       # baked into the locking script (e.g. after from_txid populates dummy
       # placeholders).
       def find_codesep_offsets(script_hex)
-        out = []
-        off = 0
-        n = script_hex.length
-        byte_at = lambda do |i|
-          (script_hex[i, 2] || '').to_i(16)
-        end
-        while off + 2 <= n
-          op = byte_at.call(off)
-          byte_pos = off / 2
-          if op == 0xAB
-            out << byte_pos
-            off += 2
-          elsif op >= 0x01 && op <= 0x4B
-            off += 2 + op * 2
-          elsif op == 0x4C
-            break if off + 4 > n
-
-            push_len = byte_at.call(off + 2)
-            off += 4 + push_len * 2
-          elsif op == 0x4D
-            break if off + 6 > n
-
-            lo = byte_at.call(off + 2)
-            hi = byte_at.call(off + 4)
-            push_len = lo | (hi << 8)
-            off += 6 + push_len * 2
-          elsif op == 0x4E
-            break if off + 10 > n
-
-            b0 = byte_at.call(off + 2)
-            b1 = byte_at.call(off + 4)
-            b2 = byte_at.call(off + 6)
-            b3 = byte_at.call(off + 8)
-            push_len = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
-            off += 10 + push_len * 2
-          else
-            off += 2
-          end
-        end
-        out
+        # X-0043: the walker lives in oppushtx.rb so compute_op_push_tx can
+        # check a code_separator_index against the same offsets.
+        SDK.find_codesep_offsets(script_hex)
       end
 
       def has_code_separator?

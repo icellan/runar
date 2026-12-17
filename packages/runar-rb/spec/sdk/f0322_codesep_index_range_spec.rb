@@ -13,8 +13,7 @@ require 'runar/sdk'
 # index still work. get_subscript itself is unchanged (public helper with its
 # own specs).
 # Does not prove: that the byte at an in-range index is OP_CODESEPARATOR (0xab).
-# That check is NOT added: other tiers' existing tests pin preimages built at
-# in-range offsets that are not 0xab, so it needs a user decision.
+# X-0043 added that check; x0043_oppushtx_codesep_is_separator_spec.rb proves it.
 RSpec.describe 'F-0322: out-of-domain code_separator_index is refused' do
   tx = '01000000' \
        '01' + ('11' * 32) + '00000000' + '00' + 'ffffffff' \

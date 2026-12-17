@@ -147,7 +147,69 @@ module Runar
               "compute_op_push_tx: refusing to build a preimage for input #{input_index} " \
               'with an empty subscript (scriptCode)'
       end
+
+      # X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+      # subscript at a place the node never does, so the preimage commits to a
+      # scriptCode the node never computes. The index must be one of the
+      # separators the opcode walk finds (a 0xab inside push data is data).
+      if code_separator_index.is_a?(Integer) && code_separator_index >= 0 &&
+         !find_codesep_offsets(subscript_hex).include?(code_separator_index)
+        raise ArgumentError,
+              "compute_op_push_tx: code_separator_index #{code_separator_index} " \
+              'is not an OP_CODESEPARATOR in the subscript'
+      end
       compute_preimage(tx_hex, input_index, effective_subscript, satoshis, sighash_type)
+    end
+
+    # Walk a hex-encoded script and return the byte offsets of every
+    # OP_CODESEPARATOR (0xab) that sits at a real opcode boundary (i.e. not
+    # inside push-data). Correctly skips all BSV push opcodes (0x01..0x4b,
+    # OP_PUSHDATA1/2/4).
+    #
+    # Used by RunarContract#get_code_sep_index to recover the true on-chain
+    # byte offsets, and by compute_op_push_tx_preimage (X-0043) to refuse a
+    # code_separator_index that is not one of them.
+    def find_codesep_offsets(script_hex)
+      out = []
+      off = 0
+      n = script_hex.length
+      byte_at = lambda do |i|
+        (script_hex[i, 2] || '').to_i(16)
+      end
+      while off + 2 <= n
+        op = byte_at.call(off)
+        byte_pos = off / 2
+        if op == 0xAB
+          out << byte_pos
+          off += 2
+        elsif op >= 0x01 && op <= 0x4B
+          off += 2 + op * 2
+        elsif op == 0x4C
+          break if off + 4 > n
+
+          push_len = byte_at.call(off + 2)
+          off += 4 + push_len * 2
+        elsif op == 0x4D
+          break if off + 6 > n
+
+          lo = byte_at.call(off + 2)
+          hi = byte_at.call(off + 4)
+          push_len = lo | (hi << 8)
+          off += 6 + push_len * 2
+        elsif op == 0x4E
+          break if off + 10 > n
+
+          b0 = byte_at.call(off + 2)
+          b1 = byte_at.call(off + 4)
+          b2 = byte_at.call(off + 6)
+          b3 = byte_at.call(off + 8)
+          push_len = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+          off += 10 + push_len * 2
+        else
+          off += 2
+        end
+      end
+      out
     end
 
     # Extract the subscript for BIP-143 sighash computation.
