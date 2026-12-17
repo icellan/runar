@@ -128,6 +128,21 @@ final class LexDiag {
     }
 
     /**
+     * F-0429 (the TS reference's danglingRubyMethodDirectiveMessage). A
+     * {@code .runar.rb} {@code runar_public} or {@code params} line that is
+     * not followed by the {@code def} it describes: kept pending across a
+     * {@code prop}, a bare {@code private} / {@code public} marker or the end
+     * of the class, it made a later helper a public spending path.
+     * {@code directive} is {@code runar_public} or {@code params}.
+     */
+    static String danglingRubyMethodDirective(String directive) {
+        return "'" + directive + "' must be followed directly by the 'def' of the method it describes "
+            + "(only 'runar_public', 'params' or 'runar_sighash' may come between); "
+            + "a 'prop', a 'private' or 'public' marker, or the end of the class in between leaves it attached to no method. "
+            + "Move it to the line above the method it describes.";
+    }
+
+    /**
      * F-0428 (the TS reference's loopVariableRebindMessage). A
      * {@code .runar.py} / {@code .runar.rb} {@code for} loop whose variable
      * already names a parameter or a local of the method: Python and Ruby keep

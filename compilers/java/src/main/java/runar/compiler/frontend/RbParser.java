@@ -934,12 +934,21 @@ public final class RbParser {
             // next def, each with the location of its macro.
             List<String> pendingSighash = new ArrayList<>();
             List<SourceLocation> pendingSighashLocs = new ArrayList<>();
+            // F-0429: the pending `runar_public` / `params` directive and
+            // where it was written. Only a `def` (or another directive) may
+            // follow it; anything else refuses it.
+            String pendingDirective = null;
+            SourceLocation pendingDirectiveLoc = null;
 
             while (peek().kind != TK.END && peek().kind != TK.EOF) {
                 skipNewlines();
                 if (peek().kind == TK.END || peek().kind == TK.EOF) break;
 
                 if (checkIdent("prop")) {
+                    refuseDanglingDirective(pendingDirective, pendingDirectiveLoc);
+                    pendingDirective = null;
+                    pendingVisibility = null;
+                    pendingParamTypes = null;
                     PropertyNode p = parseProp(parentClass);
                     if (p != null) properties.add(p);
                     skipNewlines();
@@ -962,6 +971,10 @@ public final class RbParser {
                     continue;
                 }
                 if (checkIdent("runar_public")) {
+                    if (pendingDirective == null) {
+                        pendingDirective = "runar_public";
+                        pendingDirectiveLoc = loc();
+                    }
                     advance();
                     pendingVisibility = "public";
                     pendingParamTypes = parseOptionalParamTypes();
@@ -969,6 +982,10 @@ public final class RbParser {
                     continue;
                 }
                 if (checkIdent("params")) {
+                    if (pendingDirective == null) {
+                        pendingDirective = "params";
+                        pendingDirectiveLoc = loc();
+                    }
                     advance();
                     pendingParamTypes = parseOptionalParamTypes();
                     skipNewlines();
@@ -997,6 +1014,7 @@ public final class RbParser {
                     }
                     pendingVisibility = null;
                     pendingParamTypes = null;
+                    pendingDirective = null;
                     pendingSighash = new ArrayList<>();
                     pendingSighashLocs = new ArrayList<>();
                     skipNewlines();
@@ -1005,6 +1023,10 @@ public final class RbParser {
                 // Ruby's bare visibility markers are no-ops here (visibility
                 // comes from `runar_public`); examples/ruby uses them.
                 if (checkIdent("private") || checkIdent("public")) {
+                    refuseDanglingDirective(pendingDirective, pendingDirectiveLoc);
+                    pendingDirective = null;
+                    pendingVisibility = null;
+                    pendingParamTypes = null;
                     advance();
                     continue;
                 }
@@ -1013,6 +1035,8 @@ public final class RbParser {
                 errors.add(file + ":" + stray.line + ":" + stray.col + ": "
                     + LexDiag.unexpectedClassBodyToken(stray.value));
             }
+            // F-0429: a `runar_public` / `params` with no `def` after it.
+            refuseDanglingDirective(pendingDirective, pendingDirectiveLoc);
             // N-093: a `runar_sighash` with no `def` after it annotates nothing.
             for (SourceLocation sl : pendingSighashLocs) {
                 errors.add(file + ":" + sl.line() + ":" + sl.column() + ": "
@@ -1508,6 +1532,13 @@ public final class RbParser {
             if (!(call.callee() instanceof MemberExpr member)) return null;
             if (!"downto".equals(member.property())) return null;
             return new Expression[] { member.object(), call.args().get(0) };
+        }
+
+        /** F-0429: refuse a pending `runar_public` / `params` (no-op when none). */
+        void refuseDanglingDirective(String directive, SourceLocation at) {
+            if (directive == null) return;
+            errors.add(file + ":" + at.line() + ":" + at.column() + ": "
+                + LexDiag.danglingRubyMethodDirective(directive));
         }
 
         Statement parseForStatement(SourceLocation l) {

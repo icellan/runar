@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    lex_error, loop_variable_rebind_message, parameter_rebind_in_block_message, static_method_message, unexpected_class_body_token_message,
+    dangling_ruby_method_directive_message, lex_error, loop_variable_rebind_message, parameter_rebind_in_block_message, static_method_message, unexpected_class_body_token_message,
     unexpected_token_after_class_message, unsupported_statement_message,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -1178,6 +1178,18 @@ impl<'a> RbParser<'a> {
         let mut pending_visibility: Option<Visibility> = None;
         let mut pending_param_types: Option<HashMap<String, TypeNode>> = None;
         let mut pending_sighash: Vec<Option<String>> = Vec::new();
+        // F-0429: the pending `runar_public` / `params` directive. Only a
+        // `def` (or another directive) may follow it; anything else refuses it.
+        let mut pending_directive: Option<&'static str> = None;
+        macro_rules! refuse_dangling_directive {
+            () => {
+                if let Some(d) = pending_directive.take() {
+                    self.errors.push(dangling_ruby_method_directive_message(d));
+                }
+                pending_visibility = None;
+                pending_param_types = None;
+            };
+        }
 
         while *self.peek() != Token::End && *self.peek() != Token::Eof {
             self.skip_newlines();
@@ -1187,6 +1199,7 @@ impl<'a> RbParser<'a> {
 
             // `prop :name, Type [, readonly: true]`
             if self.check_ident("prop") {
+                refuse_dangling_directive!();
                 if let Some(prop) = self.parse_prop(&parent_class) {
                     properties.push(prop);
                 }
@@ -1214,6 +1227,7 @@ impl<'a> RbParser<'a> {
 
             // `runar_public [key: Type, ...]`
             if self.check_ident("runar_public") {
+                pending_directive.get_or_insert("runar_public");
                 self.advance(); // 'runar_public'
                 pending_visibility = Some(Visibility::Public);
                 pending_param_types = self.parse_optional_param_types();
@@ -1223,6 +1237,7 @@ impl<'a> RbParser<'a> {
 
             // `params key: Type, ...`
             if self.check_ident("params") {
+                pending_directive.get_or_insert("params");
                 self.advance(); // 'params'
                 pending_param_types = self.parse_optional_param_types();
                 self.skip_newlines();
@@ -1252,6 +1267,7 @@ impl<'a> RbParser<'a> {
                 }
                 pending_visibility = None;
                 pending_param_types = None;
+                pending_directive = None;
                 pending_sighash.clear();
                 self.skip_newlines();
                 continue;
@@ -1260,6 +1276,7 @@ impl<'a> RbParser<'a> {
             // Ruby's bare visibility markers are no-ops here (visibility
             // comes from `runar_public`); examples/ruby uses them.
             if self.check_ident("private") || self.check_ident("public") {
+                refuse_dangling_directive!();
                 self.advance();
                 continue;
             }
@@ -1267,6 +1284,11 @@ impl<'a> RbParser<'a> {
             // N-004: refuse anything else (an indented `=begin` lexes as `=`).
             let stray = self.advance();
             self.errors.push(unexpected_class_body_token_message(&rb_token_text(&stray)));
+        }
+
+        // F-0429: a `runar_public` / `params` with no `def` after it.
+        if let Some(d) = pending_directive {
+            self.errors.push(dangling_ruby_method_directive_message(d));
         }
 
         // N-093: a `runar_sighash` with no `def` after it annotates nothing.

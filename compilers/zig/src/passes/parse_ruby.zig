@@ -966,6 +966,21 @@ const Parser = struct {
     /// is not exactly one string literal) and where it was written.
     const PendingSighash = struct { spec: ?[]const u8, loc: types.SourceLocation };
 
+    /// F-0429: a pending `runar_public` / `params` line and where it was
+    /// written.
+    const PendingDirective = struct { name: []const u8, loc: types.SourceLocation };
+
+    /// F-0429: refuse a pending `runar_public` / `params` (no-op when none)
+    /// and clear it. The refusal MUST be recorded, so an allocation failure
+    /// is a hard stop.
+    fn refuseDanglingDirective(self: *Parser, pending: *?PendingDirective) void {
+        const pd = pending.* orelse return;
+        pending.* = null;
+        const msg = std.fmt.allocPrint(self.allocator, types.DANGLING_RUBY_METHOD_DIRECTIVE_FMT, .{pd.name}) catch @panic("out of memory");
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, pd.loc.line, lex_diag.diagCol(pd.loc.column), msg }) catch @panic("out of memory");
+        self.errors.append(self.allocator, f) catch @panic("out of memory");
+    }
+
     fn addErrorFmt(self: *Parser, comptime fmt: []const u8, args: anytype) void {
         const msg = std.fmt.allocPrint(self.allocator, fmt, args) catch return;
         const tok = self.peek();
@@ -1076,6 +1091,9 @@ const Parser = struct {
         var pending_param_types: ?ParamTypeMap = null;
         // N-093: `runar_sighash 'FLAGS'` lines waiting for their `def`.
         var pending_sighash: std.ArrayListUnmanaged(PendingSighash) = .empty;
+        // F-0429: only a `def` (or another directive) may follow a pending
+        // `runar_public` / `params`; anything else refuses it.
+        var pending_directive: ?PendingDirective = null;
 
         while (!self.check(.kw_end) and !self.check(.eof)) {
             self.skipNewlines();
@@ -1083,6 +1101,9 @@ const Parser = struct {
 
             // `prop :name, Type [, readonly: true]`
             if (self.checkIdent("prop")) {
+                self.refuseDanglingDirective(&pending_directive);
+                pending_public = false;
+                pending_param_types = null;
                 if (self.parseProp(parent_class)) |prop| {
                     properties.append(self.allocator, prop) catch {};
                 }
@@ -1109,6 +1130,7 @@ const Parser = struct {
 
             // `runar_public [key: Type, ...]`
             if (self.checkIdent("runar_public")) {
+                if (pending_directive == null) pending_directive = .{ .name = "runar_public", .loc = self.currentSourceLoc() };
                 _ = self.bump(); // 'runar_public'
                 pending_public = true;
                 pending_param_types = self.parseOptionalParamTypes();
@@ -1118,6 +1140,7 @@ const Parser = struct {
 
             // `params key: Type, ...`
             if (self.checkIdent("params")) {
+                if (pending_directive == null) pending_directive = .{ .name = "params", .loc = self.currentSourceLoc() };
                 _ = self.bump();
                 pending_param_types = self.parseOptionalParamTypes();
                 self.skipNewlines();
@@ -1143,6 +1166,7 @@ const Parser = struct {
                 }
                 pending_public = false;
                 pending_param_types = null;
+                pending_directive = null;
                 pending_sighash = .empty;
                 self.skipNewlines();
                 continue;
@@ -1151,6 +1175,9 @@ const Parser = struct {
             // Ruby's bare visibility markers are no-ops here (visibility
             // comes from `runar_public`); examples/ruby uses them.
             if (self.checkIdent("private") or self.checkIdent("public")) {
+                self.refuseDanglingDirective(&pending_directive);
+                pending_public = false;
+                pending_param_types = null;
                 _ = self.bump();
                 continue;
             }
@@ -1159,6 +1186,9 @@ const Parser = struct {
             self.addErrorFmt(lex_diag.UNEXPECTED_CLASS_BODY_TOKEN_FMT, .{self.peek().text});
             _ = self.bump();
         }
+
+        // F-0429: a `runar_public` / `params` with no `def` after it.
+        self.refuseDanglingDirective(&pending_directive);
 
         // N-093: a `runar_sighash` with no `def` after it annotates nothing.
         for (pending_sighash.items) |p| self.addErrorAtLoc(p.loc, sighash_directive.LOST_SIGHASH_ERROR);

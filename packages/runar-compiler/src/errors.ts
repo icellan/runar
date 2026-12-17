@@ -253,6 +253,20 @@ export function loopVariableRebindMessage(name: string): string {
     + 'Give the loop variable a name of its own.';
 }
 
+/**
+ * F-0429: a `.runar.rb` `runar_public` or `params` line that is not followed
+ * by the `def` it describes. The parsers kept it pending across a `prop`, a
+ * bare `private` / `public` marker or the end of the class, so a later helper
+ * became a public spending path (the native DSL attaches it to the `prop`'s
+ * reader, or to nothing). `directive` is `runar_public` or `params`.
+ */
+export function danglingRubyMethodDirectiveMessage(directive: string): string {
+  return `'${directive}' must be followed directly by the 'def' of the method it describes `
+    + "(only 'runar_public', 'params' or 'runar_sighash' may come between); "
+    + "a 'prop', a 'private' or 'public' marker, or the end of the class in between leaves it attached to no method. "
+    + 'Move it to the line above the method it describes.';
+}
+
 export function parameterRebindInBlockMessage(name: string): string {
   return `'${name}' is a method parameter, and this format has no declaration keyword: `
     + 'assigning to it inside an if branch or loop body would declare a new block-local variable '

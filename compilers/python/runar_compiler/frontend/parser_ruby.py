@@ -37,6 +37,7 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     UNTERMINATED_STRING_LITERAL,
+    dangling_ruby_method_directive_message,
     lex_error,
     loop_variable_rebind_message,
     parameter_rebind_in_block_message,
@@ -914,6 +915,17 @@ class _RbParser:
         pending_param_types: dict[str, TypeNode] | None = None
         # N-093: ``runar_sighash`` flag specs awaiting the next ``def``.
         pending_sighash: list[str | None] = []
+        # F-0429: the pending ``runar_public`` / ``params`` directive. Only a
+        # ``def`` (or another directive) may follow it; anything else refuses it.
+        pending_directive: str | None = None
+
+        def refuse_dangling_directive() -> None:
+            nonlocal pending_directive, pending_visibility, pending_param_types
+            if pending_directive is not None:
+                self._errors.append(dangling_ruby_method_directive_message(pending_directive))
+            pending_directive = None
+            pending_visibility = None
+            pending_param_types = None
 
         while self._peek().kind not in (TOK_END, TOK_EOF):
             self._skip_newlines()
@@ -922,6 +934,7 @@ class _RbParser:
 
             # ``prop :name, Type [, readonly: true]``
             if self._check_ident("prop"):
+                refuse_dangling_directive()
                 prop = self._parse_prop(parent_class)
                 if prop is not None:
                     properties.append(prop)
@@ -944,6 +957,8 @@ class _RbParser:
 
             # ``runar_public [key: Type, ...]``
             if self._check_ident("runar_public"):
+                if pending_directive is None:
+                    pending_directive = "runar_public"
                 self._advance()  # 'runar_public'
                 pending_visibility = "public"
                 pending_param_types = self._parse_optional_param_types()
@@ -952,6 +967,8 @@ class _RbParser:
 
             # ``params key: Type, ...``
             if self._check_ident("params"):
+                if pending_directive is None:
+                    pending_directive = "params"
                 self._advance()  # 'params'
                 pending_param_types = self._parse_optional_param_types()
                 self._skip_newlines()
@@ -976,6 +993,7 @@ class _RbParser:
                     methods.append(method)
                 pending_visibility = None
                 pending_param_types = None
+                pending_directive = None
                 pending_sighash = []
                 self._skip_newlines()
                 continue
@@ -983,12 +1001,16 @@ class _RbParser:
             # Ruby's bare visibility markers are no-ops here (visibility comes
             # from ``runar_public``); examples/ruby uses them.
             if self._check_ident("private") or self._check_ident("public"):
+                refuse_dangling_directive()
                 self._advance()
                 continue
 
             # N-004: refuse anything else (an indented ``=begin`` lexes as ``=``).
             stray = self._advance()
             self._errors.append(unexpected_class_body_token_message(stray.value))
+
+        # F-0429: a ``runar_public`` / ``params`` with no ``def`` after it.
+        refuse_dangling_directive()
 
         # N-093: a ``runar_sighash`` with no ``def`` after it annotates nothing.
         for _ in pending_sighash:

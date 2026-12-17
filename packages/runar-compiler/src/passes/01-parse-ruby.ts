@@ -32,6 +32,7 @@ import type {
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
 import {
+  danglingRubyMethodDirectiveMessage,
   makeDiagnostic,
   loopVariableRebindMessage,
   parameterRebindInBlockMessage,
@@ -880,6 +881,19 @@ class RbParser {
     let pendingVisibility: 'public' | 'private' | null = null;
     let pendingParamTypes: Map<string, TypeNode> | null = null;
     let pendingSighash: Array<{ spec: string | null; loc: SourceLocation }> = [];
+    // F-0429: where the pending `runar_public` / `params` was written. Only a
+    // `def` (or another directive) may follow it; anything else refuses it.
+    let pendingDirective: { name: string; loc: SourceLocation } | null = null;
+    const refuseDanglingDirective = (): void => {
+      if (pendingDirective) {
+        this.errors.push(makeDiagnostic(
+          danglingRubyMethodDirectiveMessage(pendingDirective.name), 'error', pendingDirective.loc,
+        ));
+      }
+      pendingDirective = null;
+      pendingVisibility = null;
+      pendingParamTypes = null;
+    };
 
     while (this.peek().type !== 'end' && this.peek().type !== 'eof') {
       this.skipNewlines();
@@ -887,6 +901,7 @@ class RbParser {
 
       // `prop :name, Type [, readonly: true]`
       if (this.checkIdent('prop')) {
+        refuseDanglingDirective();
         const prop = this.parseProp(parentClass);
         if (prop) properties.push(prop);
         this.skipNewlines();
@@ -912,6 +927,7 @@ class RbParser {
 
       // `runar_public [key: Type, ...]`
       if (this.checkIdent('runar_public')) {
+        pendingDirective ??= { name: 'runar_public', loc: this.loc() };
         this.advance(); // 'runar_public'
         pendingVisibility = 'public';
         pendingParamTypes = this.parseOptionalParamTypes();
@@ -921,6 +937,7 @@ class RbParser {
 
       // `params key: Type, ...`
       if (this.checkIdent('params')) {
+        pendingDirective ??= { name: 'params', loc: this.loc() };
         this.advance(); // 'params'
         pendingParamTypes = this.parseOptionalParamTypes();
         this.skipNewlines();
@@ -951,6 +968,7 @@ class RbParser {
         }
         pendingVisibility = null;
         pendingParamTypes = null;
+        pendingDirective = null;
         pendingSighash = [];
         this.skipNewlines();
         continue;
@@ -959,6 +977,7 @@ class RbParser {
       // Ruby's bare visibility markers are no-ops here (visibility comes from
       // `runar_public`); examples/ruby uses them.
       if (this.checkIdent('private') || this.checkIdent('public')) {
+        refuseDanglingDirective();
         this.advance();
         continue;
       }
@@ -971,6 +990,9 @@ class RbParser {
         { file: this.file, line: stray.line, column: stray.column },
       ));
     }
+
+    // F-0429: a `runar_public` / `params` with no `def` after it.
+    refuseDanglingDirective();
 
     // N-093: a `runar_sighash` with no `def` after it annotates nothing.
     for (const p of pendingSighash) {

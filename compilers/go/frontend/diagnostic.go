@@ -144,6 +144,19 @@ func ParameterRebindInBlockMsg(name string) string {
 		"Copy the parameter into a local variable before the block and assign to that instead."
 }
 
+// DanglingRubyMethodDirectiveMsg is F-0429's refusal (the TS reference's
+// danglingRubyMethodDirectiveMessage). A `.runar.rb` `runar_public` or
+// `params` line that is not followed by the `def` it describes: kept pending
+// across a `prop`, a bare `private` / `public` marker or the end of the class,
+// it made a later helper a public spending path. `directive` is
+// `runar_public` or `params`.
+func DanglingRubyMethodDirectiveMsg(directive string) string {
+	return "'" + directive + "' must be followed directly by the 'def' of the method it describes " +
+		"(only 'runar_public', 'params' or 'runar_sighash' may come between); " +
+		"a 'prop', a 'private' or 'public' marker, or the end of the class in between leaves it attached to no method. " +
+		"Move it to the line above the method it describes."
+}
+
 // LoopVariableRebindMsg is F-0428's refusal (the TS reference's
 // loopVariableRebindMessage). A `.runar.py` / `.runar.rb` `for` loop whose
 // variable already names a parameter or a local of the method: Python and

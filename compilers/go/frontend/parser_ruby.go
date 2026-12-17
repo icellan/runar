@@ -904,6 +904,19 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 		loc  SourceLocation
 	}
 	var pendingSighash []rbPendingSighash
+	// F-0429: where the pending `runar_public` / `params` was written. Only a
+	// `def` (or another directive) may follow it; anything else refuses it.
+	pendingDirective := ""
+	var pendingDirectiveLoc SourceLocation
+	refuseDanglingDirective := func() {
+		if pendingDirective != "" {
+			errLoc := pendingDirectiveLoc
+			p.errors = append(p.errors, Diagnostic{Message: DanglingRubyMethodDirectiveMsg(pendingDirective), Severity: SeverityError, Loc: &errLoc})
+		}
+		pendingDirective = ""
+		pendingVisibility = ""
+		pendingParamTypes = nil
+	}
 
 	for !p.check(rbTokEnd) && !p.check(rbTokEOF) {
 		p.skipNewlines()
@@ -913,6 +926,7 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 
 		// `prop :name, Type [, readonly: true]`
 		if p.checkIdent("prop") {
+			refuseDanglingDirective()
 			prop := p.parseProp(parentClass)
 			if prop != nil {
 				properties = append(properties, *prop)
@@ -943,6 +957,9 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 
 		// `runar_public [key: Type, ...]`
 		if p.checkIdent("runar_public") {
+			if pendingDirective == "" {
+				pendingDirective, pendingDirectiveLoc = "runar_public", p.loc()
+			}
 			p.advance() // 'runar_public'
 			pendingVisibility = "public"
 			pendingParamTypes = p.parseOptionalParamTypes()
@@ -952,6 +969,9 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 
 		// `params key: Type, ...`
 		if p.checkIdent("params") {
+			if pendingDirective == "" {
+				pendingDirective, pendingDirectiveLoc = "params", p.loc()
+			}
 			p.advance() // 'params'
 			pendingParamTypes = p.parseOptionalParamTypes()
 			p.skipNewlines()
@@ -983,6 +1003,7 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 			}
 			pendingVisibility = ""
 			pendingParamTypes = nil
+			pendingDirective = ""
 			pendingSighash = nil
 			p.skipNewlines()
 			continue
@@ -991,6 +1012,7 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 		// Ruby's bare visibility markers are no-ops here (visibility comes
 		// from `runar_public`); examples/ruby uses them.
 		if p.checkIdent("private") || p.checkIdent("public") {
+			refuseDanglingDirective()
 			p.advance()
 			continue
 		}
@@ -999,6 +1021,9 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 		stray := p.advance()
 		p.errors = append(p.errors, lexDiag(UnexpectedClassBodyTokenMsg(stray.value), p.fileName, stray.line, stray.col))
 	}
+
+	// F-0429: a `runar_public` / `params` with no `def` after it.
+	refuseDanglingDirective()
 
 	// N-093: a `runar_sighash` with no `def` after it annotates nothing.
 	for _, ps := range pendingSighash {

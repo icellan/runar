@@ -94,6 +94,13 @@ def compute_threshold(a, b)
 end
 ```
 
+`runar_public` and `params` describe the next `def` only, and must come
+directly before it: only another `runar_public`, `params` or `runar_sighash`
+line may stand between them. A `prop`, a bare `private` / `public` marker, or
+the end of the class in between is refused (F-0429), because the native DSL
+would attach the visibility to the `prop`'s reader instead, while the compiler
+used to carry it on to the next method and publish it.
+
 ### Name Conversion
 
 All Ruby snake_case identifiers are converted to camelCase in the AST:

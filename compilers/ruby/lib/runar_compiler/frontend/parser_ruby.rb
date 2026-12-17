@@ -918,6 +918,19 @@ module RunarCompiler
         # N-093: pending +runar_sighash+ macros for the next +def+, each
         # {spec: String or nil (malformed), loc: SourceLocation}.
         pending_sighash = []
+        # F-0429: the pending +runar_public+ / +params+ directive and where it
+        # was written. Only a +def+ (or another directive) may follow it;
+        # anything else refuses it.
+        pending_directive = nil
+        refuse_dangling_directive = lambda do
+          if pending_directive
+            @errors << located_message(pending_directive[:loc],
+                                       Frontend.dangling_ruby_method_directive_message(pending_directive[:name]))
+          end
+          pending_directive = nil
+          pending_visibility = nil
+          pending_param_types = nil
+        end
 
         while peek.kind != TOK_END && peek.kind != TOK_EOF
           skip_newlines
@@ -925,6 +938,7 @@ module RunarCompiler
 
           # +prop :name, Type [, readonly: true]+
           if check_ident("prop")
+            refuse_dangling_directive.call
             prop = parse_prop(parent_class)
             properties << prop unless prop.nil?
             skip_newlines
@@ -950,6 +964,7 @@ module RunarCompiler
 
           # +runar_public [key: Type, ...]+
           if check_ident("runar_public")
+            pending_directive ||= { name: "runar_public", loc: loc }
             advance # 'runar_public'
             pending_visibility = "public"
             pending_param_types = parse_optional_param_types
@@ -959,6 +974,7 @@ module RunarCompiler
 
           # +params key: Type, ...+
           if check_ident("params")
+            pending_directive ||= { name: "params", loc: loc }
             advance # 'params'
             pending_param_types = parse_optional_param_types
             skip_newlines
@@ -987,6 +1003,7 @@ module RunarCompiler
             end
             pending_visibility = nil
             pending_param_types = nil
+            pending_directive = nil
             pending_sighash = []
             skip_newlines
             next
@@ -995,6 +1012,7 @@ module RunarCompiler
           # Ruby's bare visibility markers are no-ops here (visibility comes
           # from +runar_public+); examples/ruby uses them.
           if check_ident("private") || check_ident("public")
+            refuse_dangling_directive.call
             advance
             next
           end
@@ -1003,6 +1021,9 @@ module RunarCompiler
           stray = advance
           @errors << "#{@file}:#{stray.line}:#{stray.col}: #{Frontend.unexpected_class_body_token_message(stray.value)}"
         end
+
+        # F-0429: a +runar_public+ / +params+ with no +def+ after it.
+        refuse_dangling_directive.call
 
         # N-093: a +runar_sighash+ with no +def+ after it annotates nothing.
         pending_sighash.each do |p|
