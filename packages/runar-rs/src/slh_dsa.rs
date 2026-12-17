@@ -1204,42 +1204,6 @@ mod tests {
     /// Does not prove: anything about the other parameter sets, or about the
     /// release-mode codegen specifically (cargo test runs a debug build; the fix
     /// removes the over-wide shift, so both profiles take the same path).
-    /// F-0324 (CL-BUG-242, AG-BUG-083): slh_keygen and slh_sign sliced the
-    /// seed / sk without checking their lengths. Too short panicked with an
-    /// unrelated slice-bounds message; too long was silently truncated (two
-    /// seeds, one key; a 65-byte sk signed with its first 64 bytes).
-    /// Proves: a seed that is not 3n bytes and an sk that is not 4n bytes are
-    /// refused with a panic naming the required length (the functions return no
-    /// Result; their signatures are kept); exact lengths still sign and verify.
-    #[test]
-    fn f0324_keygen_and_sign_refuse_wrong_lengths() {
-        fn panic_msg<F: FnOnce() -> R + std::panic::UnwindSafe, R>(f: F) -> String {
-            match std::panic::catch_unwind(f) {
-                Ok(_) => String::new(),
-                Err(e) => e
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                    .unwrap_or_default(),
-            }
-        }
-        let p = SLH_SHA2_128F; // n = 16: seed 48, sk 64
-        for l in [47usize, 49, 0] {
-            let seed = vec![0u8; l];
-            let m = panic_msg(move || slh_keygen(&p, Some(&seed)));
-            assert!(m.contains("seed must be 48 bytes"), "seed of {} bytes: got {:?}", l, m);
-        }
-        let kp = slh_keygen(&p, Some(&[0u8; 48]));
-        let mut long = kp.sk.clone();
-        long.push(0);
-        for sk in [kp.sk[..63].to_vec(), long, vec![]] {
-            let len = sk.len();
-            let m = panic_msg(move || slh_sign(&p, b"m", &sk));
-            assert!(m.contains("sk must be 64 bytes"), "sk of {} bytes: got {:?}", len, m);
-        }
-        assert!(slh_verify(&p, b"m", &slh_sign(&p, b"m", &kp.sk), &kp.pk));
-    }
-
     #[test]
     fn test_sha2_256f_onchain_witness_high_tree_index() {
         use crate::analyzer::script_parser::decode_hex;
@@ -1274,6 +1238,42 @@ mod tests {
         assert_eq!(kp.pk, pk, "keygen from the witness seeds must give the witness pubkey");
         let (msg, sig) = honest.unwrap();
         assert!(slh_sign(params, &msg, &kp.sk) == sig, "slh_sign must reproduce the witness signature");
+    }
+
+    /// F-0324 (CL-BUG-242, AG-BUG-083): slh_keygen and slh_sign sliced the
+    /// seed / sk without checking their lengths. Too short panicked with an
+    /// unrelated slice-bounds message; too long was silently truncated (two
+    /// seeds, one key; a 65-byte sk signed with its first 64 bytes).
+    /// Proves: a seed that is not 3n bytes and an sk that is not 4n bytes are
+    /// refused with a panic naming the required length (the functions return no
+    /// Result; their signatures are kept); exact lengths still sign and verify.
+    #[test]
+    fn f0324_keygen_and_sign_refuse_wrong_lengths() {
+        fn panic_msg<F: FnOnce() -> R + std::panic::UnwindSafe, R>(f: F) -> String {
+            match std::panic::catch_unwind(f) {
+                Ok(_) => String::new(),
+                Err(e) => e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default(),
+            }
+        }
+        let p = SLH_SHA2_128F; // n = 16: seed 48, sk 64
+        for l in [47usize, 49, 0] {
+            let seed = vec![0u8; l];
+            let m = panic_msg(move || slh_keygen(&p, Some(&seed)));
+            assert!(m.contains("seed must be 48 bytes"), "seed of {} bytes: got {:?}", l, m);
+        }
+        let kp = slh_keygen(&p, Some(&[0u8; 48]));
+        let mut long = kp.sk.clone();
+        long.push(0);
+        for sk in [kp.sk[..63].to_vec(), long, vec![]] {
+            let len = sk.len();
+            let m = panic_msg(move || slh_sign(&p, b"m", &sk));
+            assert!(m.contains("sk must be 64 bytes"), "sk of {} bytes: got {:?}", len, m);
+        }
+        assert!(slh_verify(&p, b"m", &slh_sign(&p, b"m", &kp.sk), &kp.pk));
     }
 
     /// F-232: `slh_verify` must accept ONLY a signature of the parameter set's
