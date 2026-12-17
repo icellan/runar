@@ -174,12 +174,12 @@ theorem nat_toString_inj {i j : Nat} (h : toString i = toString j) : i = j := by
 theorem tempName_inj {i j : Nat} (h : tempName i = tempName j) : i = j := by
   have h1 := congrArg (fun s => s.toList.drop 1) h
   simp [tempName] at h1
-  exact nat_toString_inj (String.ext h1)
+  exact nat_toString_inj (String.ext (by simpa [toString, Nat.repr] using h1))
 
 theorem mergeTempName_inj {i j : Nat} (h : mergeTempName i = mergeTempName j) : i = j := by
   have h1 := congrArg (fun s => s.toList.drop 8) h
   simp [mergeTempName] at h1
-  exact nat_toString_inj (String.ext h1)
+  exact nat_toString_inj (String.ext (by simpa [toString, Nat.repr] using h1))
 
 private theorem tempName_ne_of_lt {i j : Nat} (h : j < i) : tempName i ≠ tempName j :=
   fun heq => by have := tempName_inj heq; omega

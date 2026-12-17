@@ -48,7 +48,7 @@ function parseArgs(argv: string[]): CliOpts {
   let num = 50;
   let mode: 'both' | 'fold-off' | 'fold-on' = 'both';
   let requireCertified = false;
-  let strictDivMod = false;
+  let strictDivMod = true;
   let strictPeephole = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
@@ -72,12 +72,11 @@ function parseArgs(argv: string[]): CliOpts {
 }
 
 /**
- * Known model-drift finding #1 (discovered by this fuzzer):
- * `ANF/Eval/Defs.lean` and `Stack/Eval/Defs.lean` currently use Lean `Int.ediv`
- * / `Int.emod` (Euclidean) rather than Bitcoin Script `Int.tdiv` / `Int.tmod`
- * (truncated toward zero). On fold-OFF both emit `OP_DIV`/`OP_MOD` identically;
- * on fold-ON, folding a negative dividend with `/` or `%` produces a different
- * compile-time constant (-45 vs -44).
+ * Previously known model-drift finding #1 (CLOSED in Wave 15):
+ * `ANF/Eval/Defs.lean` and `Stack/Eval/Defs.lean` now use truncated-toward-zero
+ * `Int.tdiv` / `Int.tmod` matching Bitcoin Script `OP_DIV` / `OP_MOD`, so
+ * `strictDivMod` defaults to `true` (keeping `--no-strict-divmod` / helper
+ * only for historical diagnostics).
  */
 function hasFoldableDivMod(ir: any): boolean {
   const s = JSON.stringify(ir.methods, (_k, v) => (typeof v === 'bigint' ? v.toString() + 'n' : v));

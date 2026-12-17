@@ -928,28 +928,36 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- `@bsv/sdk` `Spend`, 0 drifts), moving the executable model fingerprint to
 -- v2:28f:1149283b:fa34fb4aa369fb0e. Full live `RUNAR_VERIFICATION_REGEN=1`
 -- confirmed all 22 crypto anchors `[fresh]` and 102/103 byte-exact.
-  ⟨"babybear",           .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"convergence-proof",  .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"ec-demo",            .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"ec-primitives",      .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"ec-unit",            .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
+-- Wave 16 (2026-12-17): added pure-Lean FIPS 180-4 SHA-256 and ISO 10118-3
+-- RIPEMD-160 in `Crypto/HashBackend.lean` (wired into `ANF/Eval/Defs.lean`'s
+-- `executableHashBackend`) and kernel-proved `@[csimp] fieldInv_eq_fieldInvFast`
+-- in `Crypto/Secp256k1.lean`, validating 1,408 external crypto spec KATs in
+-- `tests/CryptoSpecKat.lean` and 120/120 VM differential checks, moving the
+-- executable model fingerprint to v2:28f:1158401b:1d6aeb37063d15a6. Full live
+-- `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors `[fresh]` and
+-- 102/103 byte-exact.
+  ⟨"babybear",           .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1158401b:1d6aeb37063d15a6"⟩,
 ]
 
 /--

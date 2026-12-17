@@ -58,3 +58,7 @@ lean_exe frontendVerify where
 lean_exe vmOracle where
   root := `tests.VmOracle
   supportInterpreter := true
+
+lean_exe cryptoSpecKat where
+  root := `tests.CryptoSpecKat
+  supportInterpreter := true

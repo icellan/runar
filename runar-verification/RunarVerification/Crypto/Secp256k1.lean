@@ -85,10 +85,101 @@ def fieldPowNat (a : Int) : Nat → Int
   | n + 1 => fieldMul a (fieldPowNat a n)
 
 /-- Modular inverse via Fermat's little theorem: `a^(p-2) mod p`.
-Totality is the priority; we do not attempt fast modular
-exponentiation in the spec layer. -/
+Totality is the priority; compiled execution uses `fieldInvFast` via `@[csimp]`. -/
 def fieldInv (a : Int) : Int :=
   fieldPowNat (fieldMod a) (FIELD_P - 2).toNat
+
+/-- Fast binary modular exponentiation mod `FIELD_P` (`O(log exp)` steps). -/
+def fieldPowFast (fuel : Nat) (base : Int) (exp : Nat) : Int :=
+  match fuel with
+  | 0 => 1
+  | fuel' + 1 =>
+      if exp = 0 then 1
+      else
+        let half := fieldPowFast fuel' base (exp / 2)
+        let sq := fieldMul half half
+        if exp % 2 = 1 then fieldMul sq base else sq
+
+/-- Executable O(256)-step modular inverse matching `fieldInv`. -/
+def fieldInvFast (a : Int) : Int :=
+  fieldPowFast 256 (fieldMod a) (FIELD_P - 2).toNat
+
+private theorem fieldMod_eq_emod (x : Int) : fieldMod x = x % FIELD_P := by
+  unfold fieldMod
+  have hp : (0 : Int) < FIELD_P := by unfold FIELD_P; omega
+  have h0 : 0 ≤ x % FIELD_P := Int.emod_nonneg x (by omega)
+  have h1 : x % FIELD_P < FIELD_P := Int.emod_lt_of_pos x hp
+  rw [Int.add_emod_right, Int.emod_eq_of_lt h0 h1]
+
+private theorem fieldMul_eq_emod (x y : Int) : fieldMul x y = (x * y) % FIELD_P := by
+  unfold fieldMul; exact fieldMod_eq_emod (x * y)
+
+private theorem fieldMul_comm (x y : Int) : fieldMul x y = fieldMul y x := by
+  rw [fieldMul_eq_emod, fieldMul_eq_emod, Int.mul_comm]
+
+private theorem fieldMul_assoc (x y z : Int) :
+    fieldMul (fieldMul x y) z = fieldMul x (fieldMul y z) := by
+  rw [fieldMul_eq_emod, fieldMul_eq_emod, fieldMul_eq_emod, fieldMul_eq_emod]
+  rw [Int.mul_emod (x * y % FIELD_P) z, Int.emod_emod, ← Int.mul_emod]
+  rw [Int.mul_emod x (y * z % FIELD_P), Int.emod_emod, ← Int.mul_emod, Int.mul_assoc]
+
+private theorem fieldMul_one_right (x : Int) : fieldMul x 1 = fieldMod x := by
+  rw [fieldMul_eq_emod, fieldMod_eq_emod, Int.mul_one]
+
+private theorem fieldMul_one_left (x : Int) : fieldMul 1 x = fieldMod x := by
+  rw [fieldMul_eq_emod, fieldMod_eq_emod, Int.one_mul]
+
+private theorem fieldMod_fieldMul (x y : Int) : fieldMod (fieldMul x y) = fieldMul x y := by
+  rw [fieldMod_eq_emod, fieldMul_eq_emod, Int.emod_emod]
+
+private theorem fieldPowNat_mod (b : Int) :
+    ∀ n : Nat, fieldMod (fieldPowNat b n) = fieldPowNat b n
+  | 0 => by
+      simp only [fieldPowNat, fieldMod_eq_emod]
+      have hp : (1 : Int) < FIELD_P := by unfold FIELD_P; omega
+      exact Int.emod_eq_of_lt (by omega) hp
+  | n + 1 => by
+      simp only [fieldPowNat]
+      exact fieldMod_fieldMul b (fieldPowNat b n)
+
+private theorem fieldPowNat_add (b : Int) :
+    ∀ m n : Nat, fieldPowNat b (m + n) = fieldMul (fieldPowNat b m) (fieldPowNat b n)
+  | 0, n => by
+      simp only [Nat.zero_add, fieldPowNat, fieldMul_one_left]
+      exact (fieldPowNat_mod b n).symm
+  | m + 1, n => by
+      rw [Nat.succ_add, fieldPowNat, fieldPowNat, fieldPowNat_add b m n, fieldMul_assoc]
+
+private theorem fieldPowFast_eq_powNat (b : Int) :
+    ∀ (fuel exp : Nat), exp < 2 ^ fuel → fieldPowFast fuel b exp = fieldPowNat b exp
+  | 0, exp, hlt => by
+      have hexp : exp = 0 := by omega
+      subst hexp; rfl
+  | fuel + 1, exp, hlt => by
+      unfold fieldPowFast
+      split
+      · rename_i h0; subst h0; rfl
+      · rename_i hne
+        have hHalfLt : exp / 2 < 2 ^ fuel := by
+          have hpow : 2 ^ (fuel + 1) = 2 * 2 ^ fuel := by rw [Nat.pow_succ, Nat.mul_comm]
+          omega
+        have ih := fieldPowFast_eq_powNat b fuel (exp / 2) hHalfLt
+        dsimp only
+        rw [ih]
+        split
+        · rename_i hodd
+          rw [← fieldPowNat_add, fieldMul_comm]
+          change fieldPowNat b (exp / 2 + exp / 2 + 1) = fieldPowNat b exp
+          congr 1; omega
+        · rename_i heven
+          rw [← fieldPowNat_add]
+          congr 1; omega
+
+@[csimp] theorem fieldInv_eq_fieldInvFast : @fieldInv = @fieldInvFast := by
+  funext a
+  unfold fieldInv fieldInvFast
+  have hlt : (FIELD_P - 2).toNat < 2 ^ 256 := by unfold FIELD_P; omega
+  exact (fieldPowFast_eq_powNat (fieldMod a) 256 (FIELD_P - 2).toNat hlt).symm
 
 /-! ## Byte / coordinate conversion (32-byte big-endian, unsigned) -/
 

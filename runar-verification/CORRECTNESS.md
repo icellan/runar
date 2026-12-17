@@ -74,12 +74,16 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   tails, bounded `for` loops, ternaries, array literals, arbitrary-depth private
   helper calls, single-output and change-output stateful continuations,
   `addOutput`/`addRawOutput`/`addDataOutput`, and multi-method stateful
-  dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks)
-  and end-to-end against real TypeScript Pass 1–3 AST JSON via
-  `scripts/verify-frontend-ast.sh` (22/22 checks across 11 `.runar.ts`
-  contracts, including byte-exact TS-vs-Lean script parity on stateless
-  contracts and full zero-axiom stateful certification in both Fold-OFF and
-  Fold-ON).
+  dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks),
+  end-to-end against real TypeScript Pass 1–3 AST JSON via
+  `scripts/verify-frontend-ast.sh` (**134/134 checks**: 11 inline contracts +
+  56 real conformance `.runar.ts` fixtures — 36 stateless + 20 stateful — across
+  both Fold-OFF and Fold-ON, with **128/134 byte-exact** TS-vs-Lean
+  `compileHexSafe` script parity including all 20 stateful fixtures and
+  20KB+ contracts like `stateful-wots-gate` and `math-demo`), and under
+  randomized Pass-3 AST differential fuzzing via `scripts/fuzz-ast-lean.sh`
+  (`conformance/fuzzer/lean-ast-fuzz.ts`, 5 stateless+stateful contract shapes,
+  byte-exact + zero-axiom certified in both Fold-OFF and Fold-ON).
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
   Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
   straight-line, control flow, arbitrary-depth nested helpers, and stateful
@@ -100,12 +104,13 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   state deserialization, conditional change outputs, `addOutput` /
   `addRawOutput` / `addDataOutput`, and stateful multi-method dispatch without
   any codegen-to-runtime binding axiom.
-* **All 13 cryptographic primitive families (zero codegen axioms):**
+* **All 13 cryptographic primitive families (zero codegen axioms + 1,408 external KATs):**
   - SHA-256 single-block compress & finalize (`CompSim/Sha256Proof.lean`)
   - BLAKE3 compress & hash (`CompSim/Blake3Proof.lean`)
   - `sha256`, `ripemd160`, `hash160`, `hash256` (`Stack/HashOps.lean`)
   - secp256k1 10/10 builtins including full 257-iter Jacobian `ecMul`/`ecMulGen`
-    and 254-iter Fermat `fieldInv` (`CompSim/EcProof.lean`)
+    and 254-iter Fermat `fieldInv` (`CompSim/EcProof.lean`, executable via
+    kernel-proved `@[csimp] fieldInv_eq_fieldInvFast`)
   - NIST P-256 & P-384 14/14 builtins (`CompSim/NistEcProof.lean`)
   - BabyBear & BabyBear ext4 (`CompSim/BabyBearProof.lean`)
   - Legacy WOTS+ (`CompSim/WotsProof.lean`) and RFC 8391 WOTS+ (`Stack/WotsPlusCompile.lean`,
@@ -113,10 +118,31 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   - FIPS 205 SHA-2 SLH-DSA all 6 parameter sets (`CompSim/SlhDsa{,Top}Proof.lean`)
   - Merkle root verification, `checkSig` / `checkMultiSig` (incl. `OP_CHECKMULTISIGVERIFY`
     peephole fusion), and Rabin signatures (`CompSim/MerkleMultisig.lean`, `Stack/Rabin.lean`).
-* **Peephole optimization, script emission, and script parsing
-  (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse}.lean`, `Script/EmitCorrect.lean`):**
+  - **External Crypto Spec KAT Suite (`tests/CryptoSpecKat.lean`, Wave 16):**
+    Validates Lean's executable crypto specs directly against 1,408 authoritative
+    external test vectors (FIPS 180-4 SHA-256, ISO 10118-3 RIPEMD-160, official
+    BLAKE3-team `test_vectors.json`, 1,124 Plonky3 BabyBear/Ext4 vectors, 111
+    Merkle vectors, SEC 2 v2 / `@bsv/sdk` secp256k1, RFC 6979 P-256 & P-384,
+    official NIST ACVP FIPS 205 `SLH-DSA-SHA2-128s`, cross-tier 192s/192f/256s +
+    SHA-512 rejection, third-party PyPI `slh-dsa 0.2.5` `256f`, Rabin, and
+    legacy WOTS+), closing the shared spec-vs-compiler bug blind spot.
+* **Peephole optimization, script emission, script parsing, and BIP-62 consensus
+  hardening (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse,ConsensusHardening}.lean`,
+  `Script/EmitCorrect.lean`):**
   Proves peephole passes preserve `runOps`, `parseScript (emitOpsFast ops) = .ok ops`,
-  and canonical-opcode equivalence.
+  and canonical-opcode equivalence. Wave 18 adds 12 `#audit_axioms`-gated
+  (`native_decide in TCB: false`) consensus-hardening theorems in
+  `Stack/CompSim/ConsensusHardening.lean`:
+  - **BIP-62 `MINIMALDATA` (`SCRIPT_VERIFY_MINIMALDATA`):** `encodePushBool_minimalData`,
+    `encodePushBytes_minimalData`, `encodePushBigInt_minimalData`, `emitOpsFast_minimalData`,
+    `emitFast_minimalData`, and `compileSafe_minimalData` (single-method + multi-method
+    dispatch), plus kernel `#guard`s on both 422-byte low-S `OP_PUSH_TX` blobs (`0x41`/`0x43`)
+    and 103/103 checked-in conformance `expected-script.hex` scripts.
+  - **BIP-62 `CLEANSTACK` (`SCRIPT_VERIFY_CLEANSTACK`):** `compileSafe_compSim_cf_cleanStack_acceptAgrees`,
+    `compileSafe_compSim_cf_fuel_cleanStack_acceptAgrees`, `compileSafe_compSim_dispatch_cleanStack_acceptAgrees`,
+    `compileSafe_compSim_dispatch_invalid_selector_cleanRejects`, `ast_to_script_{,_foldOn}_cf_cleanStack_acceptAgrees`,
+    and the combined `compileSafe_compSim_cf_consensusHardened` theorem proving exact
+    `sFinal.stack.length = 1 ∧ sFinal.altstack = []` on every accepting path.
 
 ---
 
@@ -163,13 +189,16 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 3. **Script VM model vs BSV consensus:** `Stack/Eval.lean` is a trusted model
    validated empirically by differential testing against both the legacy Python
    reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
-   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 110
-   adversarial vectors: **110/110 exact consensus matches, 0 drifts** — Wave 15
-   closed all 9 drifts originally identified in Wave 13: `CastToBool` on
-   negative/padded zero `0x80`/`0x0000`/`0x0080`, truncating-toward-zero
-   `OP_DIV`/`OP_MOD` (`Int.tdiv`/`Int.tmod`), negative shift count rejection in
+   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 130
+   adversarial vectors: **130/130 exact consensus matches, 0 drifts**, plus
+   **103/103 conformance scripts BIP-62 `MINIMALDATA`** — Wave 15 closed all 9
+   drifts originally identified in Wave 13: `CastToBool` on negative/padded zero
+   `0x80`/`0x0000`/`0x0080`, truncating-toward-zero `OP_DIV`/`OP_MOD`
+   (`Int.tdiv`/`Int.tmod`), negative shift count rejection in
    `OP_LSHIFT`/`OP_RSHIFT`, and structured `OP_NOTIF` (`0x64`) parsing in
-   `Script/Parse.lean`).
+   `Script/Parse.lean`; Wave 16 added live `OP_SHA256`, `OP_RIPEMD160`,
+   `OP_HASH160`, and `OP_HASH256` differential checks; Wave 18 added BIP-62
+   `MINIMALDATA` push-boundary & `CLEANSTACK` discipline vectors).
 4. **Model vs 7 real-tier compilers:** Linked empirically per-fixture via
    102/102 live byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation
