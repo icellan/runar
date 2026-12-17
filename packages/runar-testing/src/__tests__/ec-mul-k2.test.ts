@@ -84,7 +84,11 @@ function blob(hex: string): Uint8Array {
 /** Execute the ops through the real @bsv/sdk interpreter, return TOS hex. */
 function exec(ops: StackOp[]): string {
   const { scriptHex } = emitMethod({ name: 't', ops } as never) as { scriptHex: string };
-  const r = new ScriptVM().executeHex(scriptHex) as never as { stack: Uint8Array[] };
+  const r = new ScriptVM().executeHex(scriptHex) as never as { stack: Uint8Array[]; error?: string };
+  // F-0378: an aborted script leaves whatever was on the stack at the abort.
+  // Reading that as an answer lets an emitter that dies with a truthy item on
+  // top pass an "accepts" test, so an evaluation error is a hard failure here.
+  if (r.error !== undefined) throw new Error(`script aborted: ${r.error}`);
   return r.stack.length ? Buffer.from(r.stack[r.stack.length - 1]!).toString('hex') : '(empty)';
 }
 function ecMul(pHex: string, k: bigint): string {

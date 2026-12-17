@@ -32,7 +32,12 @@ function point(x: bigint, y: bigint): Uint8Array {
 
 function run(ops: StackOp[]): { success: boolean; stack: Uint8Array[] } {
   const { scriptHex } = emitMethod({ name: 't', ops } as never) as { scriptHex: string };
-  return new ScriptVM().executeHex(scriptHex) as never;
+  const r = new ScriptVM().executeHex(scriptHex) as never as { success: boolean; stack: Uint8Array[]; error?: string };
+  // F-0378: an aborted script leaves whatever was on the stack at the abort.
+  // Reading that as an answer lets an emitter that dies with a truthy item on
+  // top pass an "accepts" test, so an evaluation error is a hard failure here.
+  if (r.error !== undefined) throw new Error(`script aborted: ${r.error}`);
+  return r;
 }
 
 /** Top of stack after `ecAdd(a, b)`, hex-encoded. */
