@@ -1752,6 +1752,23 @@ pub const RunarContract = struct {
             );
         }
 
+        // F-0642: the allPrevouts placeholder above was sized for exactly ONE
+        // funding input, before coin selection chose how many. The real
+        // prevouts substituted after convergence cover every input, so with
+        // k > 1 funding inputs the broadcast tx was 36*(k-1) bytes larger than
+        // the tx the fee was computed for (an underpaid fee). Resize the
+        // placeholder now that k is known. k <= 1 keeps the old size, so those
+        // calls build exactly the bytes they did before.
+        if (prevouts_indices.items.len > 0 and additional_utxos.items.len > 1) {
+            const hex_len: usize = 36 * 2 * (1 + n_extra_contract_inputs + additional_utxos.items.len);
+            for (prevouts_indices.items) |idx| {
+                const buf = try self.allocator.alloc(u8, hex_len);
+                @memset(buf, '0');
+                resolved_args[idx].deinit(self.allocator);
+                resolved_args[idx] = .{ .bytes = buf };
+            }
+        }
+
         // ---------------------------------------------------------------
         // Stateless path
         // ---------------------------------------------------------------
@@ -1760,6 +1777,11 @@ pub const RunarContract = struct {
         // below so its auto-injected checkPreimage gets a preimage AND its user
         // checkSig is signed over the trimmed subscript (issue #44).
         if (!parent_stateful) {
+            // F-0642: this path never substitutes the real prevouts, so an
+            // auto-resolved `allPrevouts` would be broadcast as its zero
+            // placeholder. Refuse it rather than send bytes that cannot be the
+            // spend's real outpoints.
+            if (prevouts_indices.items.len > 0) return ContractError.InvalidMethodArg;
             // Build unlocking script: args + intent witness + method selector (N-412)
             const unlock = try self.buildUnlockingScriptWithWitness(method_name, resolved_args, witness_hex);
             defer self.allocator.free(unlock);
