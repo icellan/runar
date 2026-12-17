@@ -4,7 +4,7 @@
 # PriceBet Regtest Interactive Demo
 #
 # Walks through the complete lifecycle of a Rúnar smart contract on a real
-# BSV regtest node: key generation, funding, compilation, deployment, and
+# BSV regtest node: key generation, compilation, funding, deployment, and
 # spending via the SETTLE or CANCEL path.
 #
 # The user chooses the oracle price (or cancels), determining the winner:
@@ -551,10 +551,44 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   pause unless non_interactive
 
   # ---------------------------------------------------------------------------
-  # Step 2: Fund Wallets
+  # Step 2: Compile Contract
   # ---------------------------------------------------------------------------
 
-  banner(2, 'Fund Wallets')
+  banner(2, 'Compile Contract')
+  puts '  Compiling before any funds move, so a compiler or artifact failure'
+  puts '  cannot strand the freshly generated keys.'
+  puts "  Contract: PriceBet.runar.rb"
+  puts "  Strike price: #{STRIKE}"
+  puts
+
+  artifact = compile_contract(CONTRACT_PATH)
+
+  ok('Compilation successful')
+  label('Contract name', artifact.contract_name)
+  label('Script size', "#{artifact.script.length / 2} bytes")
+  label('Methods', artifact.abi.methods.map(&:name).join(', '))
+  label('Constructor params', artifact.abi.constructor_params.map { |p| "#{p.name}: #{p.type}" }.join(', '))
+
+  # Inject constructor arguments into the compiled script.
+  # Args order matches the contract: alicePubKey, bobPubKey, oraclePubKey, strikePrice.
+  contract = Runar::SDK::RunarContract.new(artifact, [
+    alice_pub_key,
+    bob_pub_key,
+    oracle_keys[:n],
+    STRIKE
+  ])
+
+  locking_script = contract.get_locking_script
+
+  label('Locking script', "#{locking_script.length / 2} bytes")
+
+  pause unless non_interactive
+
+  # ---------------------------------------------------------------------------
+  # Step 3: Fund Wallets
+  # ---------------------------------------------------------------------------
+
+  banner(3, 'Fund Wallets')
   puts '  Sending 1 BSV to each party from the regtest node wallet.'
   puts
 
@@ -578,25 +612,6 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   pause unless non_interactive
 
   # ---------------------------------------------------------------------------
-  # Step 3: Compile Contract
-  # ---------------------------------------------------------------------------
-
-  banner(3, 'Compile Contract')
-  puts "  Contract: PriceBet.runar.rb"
-  puts "  Strike price: #{STRIKE}"
-  puts
-
-  artifact = compile_contract(CONTRACT_PATH)
-
-  ok('Compilation successful')
-  label('Contract name', artifact.contract_name)
-  label('Script size', "#{artifact.script.length / 2} bytes")
-  label('Methods', artifact.abi.methods.map(&:name).join(', '))
-  label('Constructor params', artifact.abi.constructor_params.map { |p| "#{p.name}: #{p.type}" }.join(', '))
-
-  pause unless non_interactive
-
-  # ---------------------------------------------------------------------------
   # Step 4: Deploy Contract (Funding TX)
   # ---------------------------------------------------------------------------
 
@@ -604,17 +619,6 @@ def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, M
   puts '  Building a TX that creates the PriceBet UTXO on-chain.'
   puts '  Alice and Bob each contribute 1 BSV — the full 2 BSV goes to the bet.'
   puts
-
-  # Inject constructor arguments into the compiled script.
-  # Args order matches the contract: alicePubKey, bobPubKey, oraclePubKey, strikePrice.
-  contract = Runar::SDK::RunarContract.new(artifact, [
-    alice_pub_key,
-    bob_pub_key,
-    oracle_keys[:n],
-    STRIKE
-  ])
-
-  locking_script = contract.get_locking_script
 
   heading('Transaction layout')
   label('Input  0', "Alice UTXO (#{alice_utxo[:satoshis]} sats)")

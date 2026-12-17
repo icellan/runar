@@ -352,3 +352,65 @@ RSpec.describe 'regtest demo runner load (F-0507)' do
     expect(out.strip).to eq('loaded inert')
   end
 end
+
+# ---------------------------------------------------------------------------
+# Runner ordering (F-0504, F-0506): drive RegtestDemo.main against a recording
+# fake RPC so the order of side effects can be asserted without a node.
+#
+# Proves: which RPC methods the demo calls, and in what order relative to
+# compiling the contract and collecting the price. Does not prove that the
+# real node accepts any transaction; the fake RPC only answers enough for the
+# demo to progress.
+# ---------------------------------------------------------------------------
+RSpec.describe 'regtest demo ordering' do
+  before(:all) { require_relative 'regtest_demo' }
+
+  let(:rpc_calls) { [] }
+
+  # Stands in for Runar::SDK::LocalSigner so these specs do not depend on which
+  # secp256k1 backend (bsv-sdk gem or the bundled fallback) the host provides.
+  # Signatures are placeholders; the fake RPC never verifies them.
+  let(:fake_signer_class) do
+    Class.new do
+      def initialize(pub_key) = @pub_key = pub_key
+      def get_public_key = @pub_key
+      def sign(*) = "30#{'44' * 70}41"
+    end
+  end
+
+  before do
+    keys = [Runar::TestKeys::ALICE.pub_key, Runar::TestKeys::BOB.pub_key]
+    signer_class = fake_signer_class
+    allow(Runar::SDK::LocalSigner).to receive(:new) { signer_class.new(keys.shift) }
+    calls = rpc_calls
+    allow(RegtestDemo).to receive(:rpc) do |method, *params|
+      calls << method
+      case method
+      when 'getblockchaininfo' then { 'chain' => 'regtest', 'blocks' => 1 }
+      else raise "unexpected RPC #{method} #{params.inspect}"
+      end
+    end
+    @stdout, $stdout = $stdout, StringIO.new
+  end
+
+  after { $stdout = @stdout }
+
+  # F-0504: the demo funded two temporary addresses and only then compiled the
+  # contract and built its locking script, so a compiler or artifact failure
+  # stranded freshly generated keys that exist only in that process.
+  it 'compiles the contract before any wallet transfer' do
+    allow(RegtestDemo).to receive(:run_ruby_compiler).and_raise(RuntimeError, 'forced compiler failure')
+
+    expect { RegtestDemo.main(['60000']) }.to raise_error(RuntimeError, /forced compiler failure/)
+
+    expect(rpc_calls).to eq(['getblockchaininfo'])
+  end
+
+  it 'builds the locking script before any wallet transfer' do
+    allow(Runar::SDK::RunarContract).to receive(:new).and_raise(RuntimeError, 'forced artifact failure')
+
+    expect { RegtestDemo.main(['60000']) }.to raise_error(RuntimeError, /forced artifact failure/)
+
+    expect(rpc_calls).to eq(['getblockchaininfo'])
+  end
+end
