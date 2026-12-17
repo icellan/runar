@@ -194,6 +194,11 @@ module Runar
         tx = BSV::Transaction::Transaction.from_hex(tx_hex)
         locking_script = BSV::Script::Script.from_binary([subscript].pack('H*'))
         input = tx.inputs[input_index]
+        # F-0321: an index past the end used to fail with NoMethodError on nil.
+        if input.nil?
+          raise ArgumentError,
+                "LocalSigner: input index #{input_index} out of range (tx has #{tx.inputs.length} inputs)"
+        end
         input.source_satoshis = satoshis
         input.source_locking_script = locking_script
 

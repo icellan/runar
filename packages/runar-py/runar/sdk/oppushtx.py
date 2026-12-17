@@ -27,6 +27,9 @@ SIGHASH_ALL_FORKID = 0x41
 # hashSequence / hashOutputs) with this under the relaxed sighash flags.
 _ZERO32 = b'\x00' * 32
 
+# F-0321: the largest satoshis value any tier accepts (int64 max).
+_MAX_SATOSHIS = (1 << 63) - 1
+
 
 def compute_op_push_tx(
     tx_hex: str,
@@ -254,9 +257,13 @@ def _bip143_preimage(
             f"BIP-143 preimage: input index {input_index} out of range "
             f"({len(tx['inputs'])} inputs)"
         )
-    # F-0321: a negative amount used to die in struct.pack with struct.error.
-    if satoshis < 0:
-        raise ValueError(f"BIP-143 preimage: satoshis {satoshis} is negative")
+    # F-0321: one rule in every tier: 0 <= satoshis <= 2^63 - 1 (the int64
+    # range the typed tiers take). A negative amount, or one at or above 2^64,
+    # used to die in struct.pack with struct.error.
+    if not 0 <= satoshis <= _MAX_SATOSHIS:
+        raise ValueError(
+            f"BIP-143 preimage: satoshis {satoshis} is outside [0, 2^63 - 1]"
+        )
 
     base = sig_hash_type & 0x1F
     acp = (sig_hash_type & 0x80) != 0

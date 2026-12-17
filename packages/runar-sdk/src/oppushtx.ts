@@ -115,8 +115,13 @@ function buildOpPushTxPreimage(
       `computeOpPushTx: input index ${inputIndex} out of range (${tx.inputs.length} inputs)`,
     );
   }
-  if (!Number.isInteger(satoshis) || satoshis < 0) {
-    throw new Error(`computeOpPushTx: satoshis ${satoshis} is negative or not an integer`);
+  // F-0321: every tier accepts 0 <= satoshis <= 2^63 - 1 (int64). A JS number
+  // is exact only up to 2^53 - 1, so this tier stops at Number.MAX_SAFE_INTEGER
+  // (above it @bsv/sdk used to throw its own "larger than 2 ^ 53" error).
+  if (!Number.isSafeInteger(satoshis) || satoshis < 0) {
+    throw new Error(
+      `computeOpPushTx: satoshis ${satoshis} is not an integer in [0, Number.MAX_SAFE_INTEGER]`,
+    );
   }
   if (!Number.isInteger(sigHashType) || sigHashType < 0 || sigHashType > 0xff || (sigHashType & 0x40) === 0) {
     throw new Error(`computeOpPushTx: sighash type ${sigHashType} is not a one-byte FORKID type`);

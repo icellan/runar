@@ -165,6 +165,11 @@ class LocalSigner(Signer):
                 f'LocalSigner: refusing to sign input {input_index} with an empty subscript '
                 '(scriptCode); pass the locking script of the UTXO being spent'
             )
+        # F-0321: a negative index used to alias the LAST input on the bsv-sdk
+        # backend (Python negative indexing); the fallback refused it only
+        # inside the shared BIP-143 builder. Refuse it before either backend.
+        if not isinstance(input_index, int) or input_index < 0:
+            raise ValueError(f'LocalSigner: input index {input_index} out of range')
         flag = sighash_type if sighash_type is not None else _SIGHASH_ALL_FORKID
 
         if self._backend == 'bsv':
@@ -182,6 +187,11 @@ class LocalSigner(Signer):
         flag: int,
     ) -> str:
         tx = BsvTransaction.from_hex(tx_hex)
+        if input_index >= len(tx.inputs):
+            raise ValueError(
+                f'LocalSigner: input index {input_index} out of range '
+                f'(tx has {len(tx.inputs)} inputs)'
+            )
 
         # Set the source output info needed for BIP-143 sighash computation.
         # Create a dummy source transaction with the right output at the right index.

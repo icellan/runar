@@ -109,6 +109,13 @@ export class LocalSigner implements Signer {
 
     // Parse the raw transaction using @bsv/sdk's built-in parser.
     const tx = Transaction.fromHex(txHex);
+    // F-0321: a negative, fractional or past-the-end index used to crash on
+    // `undefined.sourceTXID` with an unrelated TypeError.
+    if (!Number.isInteger(inputIndex) || inputIndex < 0 || inputIndex >= tx.inputs.length) {
+      throw new Error(
+        `LocalSigner.sign: input index ${inputIndex} out of range (tx has ${tx.inputs.length} inputs)`,
+      );
+    }
     const input = tx.inputs[inputIndex]!;
 
     const otherInputs = tx.inputs
