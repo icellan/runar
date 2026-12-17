@@ -8,7 +8,7 @@ deploy/call).
 
 Tests are split into two tiers:
 
-### 1. Default (offline) — 49 tests
+### 1. Default (offline) — 50 tests
 
 Pure compile / script-size checks. They exercise the Rust compiler pipeline and
 assert on artifact shape, script length, etc. No network or regtest node
@@ -49,7 +49,7 @@ cd integration/rust
 cargo test --features regtest
 ```
 
-This runs all 186 tests. To run only the on-chain
+This runs all 187 tests. To run only the on-chain
 (gated) set without the offline tests, leave the feature off and pass
 `-- --ignored`:
 

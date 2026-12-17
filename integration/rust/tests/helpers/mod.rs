@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use ripemd::Ripemd160;
 use k256::ecdsa::SigningKey;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 /// Wrapper around `RPCProvider` that prints the raw tx size in bytes on
 /// every broadcast. The SDK is left untouched; this wrapper lives only in
@@ -451,19 +452,16 @@ pub struct TestWallet {
     pub address: String,
 }
 
-/// Counter for deterministic sequential keys, seeded from process ID to
-/// avoid collisions between parallel test processes.
+/// Counter for deterministic sequential keys. The base is seeded from the
+/// process ID (once) to avoid collisions between parallel test processes; the
+/// counter only ever holds an offset from it, so there is no first-call
+/// special case for concurrent threads to race on (F-0239).
 static WALLET_INDEX: AtomicU64 = AtomicU64::new(0);
+static WALLET_SEED: OnceLock<u64> = OnceLock::new();
 
 fn next_wallet_index() -> u64 {
-    let idx = WALLET_INDEX.fetch_add(1, Ordering::Relaxed);
-    if idx == 0 {
-        // First call: seed from process ID
-        let seed = std::process::id() as u64 * 1000;
-        WALLET_INDEX.store(seed + 1, Ordering::Relaxed);
-        return seed;
-    }
-    idx
+    let seed = *WALLET_SEED.get_or_init(|| std::process::id() as u64 * 1000);
+    seed + WALLET_INDEX.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Generate a deterministic key from a sequential counter.
