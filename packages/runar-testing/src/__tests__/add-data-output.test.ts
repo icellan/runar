@@ -82,6 +82,9 @@ class PingContract extends StatefulSmartContract {
 }
 `;
 
+// F-0379: the intrinsic comes BEFORE the final assert on purpose. With the
+// intrinsic last, the validator's "must end with an assert() call" error fires
+// first and the test would pass without the stateless-intrinsic rule existing.
 const statelessDataOutputSource = `
 import { SmartContract, assert, checkSig } from 'runar-lang';
 import type { PubKey, Sig, ByteString } from 'runar-lang';
@@ -95,8 +98,8 @@ class StatelessData extends SmartContract {
   }
 
   public unlock(sig: Sig, payload: ByteString) {
-    assert(checkSig(sig, this.owner));
     this.addDataOutput(0n, payload);
+    assert(checkSig(sig, this.owner));
   }
 }
 `;
@@ -128,6 +131,11 @@ describe('addDataOutput', () => {
       const result = compile(statelessDataOutputSource, { fileName: 'StatelessData.runar.ts' });
       const errors = result.diagnostics.filter(d => d.severity === 'error');
       expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message).join('\n')).toMatch(
+        /addDataOutput\(\) is only available in StatefulSmartContract/,
+      );
+      // And the refusal is not the unrelated terminal-assert error.
+      expect(errors.map(e => e.message).join('\n')).not.toMatch(/must end with an assert/);
     });
   });
 

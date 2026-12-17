@@ -57,6 +57,9 @@ class RawOnly extends StatefulSmartContract {
 }
 `;
 
+// F-0379: the intrinsic comes BEFORE the final assert on purpose. With the
+// intrinsic last, the validator's "must end with an assert() call" error fires
+// first and the test would pass without the stateless-intrinsic rule existing.
 const statelessRawOutputSource = `
 import { SmartContract, assert, checkSig } from 'runar-lang';
 import type { PubKey, Sig, ByteString } from 'runar-lang';
@@ -70,8 +73,8 @@ class StatelessRaw extends SmartContract {
   }
 
   public unlock(sig: Sig, script: ByteString) {
-    assert(checkSig(sig, this.owner));
     this.addRawOutput(1n, script);
+    assert(checkSig(sig, this.owner));
   }
 }
 `;
@@ -96,6 +99,11 @@ describe('addRawOutput', () => {
       const result = compile(statelessRawOutputSource, { fileName: 'StatelessRaw.runar.ts' });
       const errors = result.diagnostics.filter(d => d.severity === 'error');
       expect(errors.length).toBeGreaterThan(0);
+      expect(errors.map(e => e.message).join('\n')).toMatch(
+        /addRawOutput\(\) is only available in StatefulSmartContract/,
+      );
+      // And the refusal is not the unrelated terminal-assert error.
+      expect(errors.map(e => e.message).join('\n')).not.toMatch(/must end with an assert/);
     });
   });
 
