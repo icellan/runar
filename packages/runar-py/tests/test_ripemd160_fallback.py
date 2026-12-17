@@ -164,3 +164,49 @@ def test_no_bare_hashlib_ripemd160_outside_helper():
         if pattern.search(path.read_text(encoding='utf-8')):
             offenders.append(str(path.relative_to(_PKG_ROOT)))
     assert offenders == []
+
+
+def _bare_ripemd160_calls(source: str) -> list[int]:
+    """Line numbers of real ``hashlib.new('ripemd160', ...)`` calls in *source*.
+
+    Parsed rather than regex-matched so that docstrings and comments that
+    describe the failure (this file does) are not counted as calls.
+    """
+    import ast
+
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == 'new'
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == 'hashlib'
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and node.args[0].value.lower() == 'ripemd160'
+        ):
+            lines.append(node.lineno)
+    return lines
+
+
+def test_no_bare_hashlib_ripemd160_in_tests():
+    """F-0371: the guard above only scanned ``runar/``, so a test helper that
+    hashed with a bare ``hashlib.new('ripemd160', ...)`` (test_wallet.py did)
+    raised ValueError on exactly the OpenSSL-3 hosts F-135 targets. Tests use
+    ``runar._ripemd160.ripemd160_digest`` (or ``runar.ripemd160``)."""
+    offenders = []
+    for path in (_PKG_ROOT / 'tests').rglob('*.py'):
+        for lineno in _bare_ripemd160_calls(path.read_text(encoding='utf-8')):
+            offenders.append(f"{path.relative_to(_PKG_ROOT)}:{lineno}")
+    assert offenders == []
+
+
+def test_bare_call_detector_sees_calls_and_ignores_prose():
+    # The scan above is only as good as this detector: it must flag a call
+    # (either quote style, either case) and must not flag docstrings/comments.
+    assert _bare_ripemd160_calls("import hashlib\nhashlib.new('ripemd160', b'')\n") == [2]
+    assert _bare_ripemd160_calls('import hashlib\nx = hashlib.new( "RIPEMD160" )\n') == [2]
+    assert _bare_ripemd160_calls('"hashlib.new(\'ripemd160\')"\n# hashlib.new("ripemd160")\n') == []
+    assert _bare_ripemd160_calls("import hashlib\nhashlib.new('sha256', b'')\n") == []

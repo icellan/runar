@@ -7,6 +7,7 @@ any real wallet or network access.
 import hashlib
 import pytest
 
+from runar._ripemd160 import ripemd160_digest
 from runar.sdk.wallet import WalletClient, WalletProvider, WalletSigner
 from runar.sdk.types import Utxo, RunarArtifact, Abi, AbiParam, AbiMethod, DeployOptions
 from runar.sdk.deployment import build_p2pkh_script
@@ -65,7 +66,9 @@ def _mock_pub_key_hash() -> str:
     """Compute hash160 of MOCK_PUB_KEY."""
     pub_bytes = bytes.fromhex(MOCK_PUB_KEY)
     sha = hashlib.sha256(pub_bytes).digest()
-    return hashlib.new('ripemd160', sha).digest().hex()
+    # F-0371: not hashlib.new('ripemd160'), which raises ValueError on OpenSSL 3
+    # hosts without the legacy provider (F-135).
+    return ripemd160_digest(sha).hex()
 
 
 # A minimal valid transaction hex with 1 input and 1 output.
