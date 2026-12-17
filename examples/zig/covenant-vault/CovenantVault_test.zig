@@ -52,6 +52,17 @@ test "CovenantVault spend rejects the wrong signature" {
     try root.expectAssertFailure("covenant-vault-wrong-sig");
 }
 
+// -- Control: the adversarial probes' own helper output is accepted ---------
+//
+// F-0443: the probes below build their outputs with assert_probe.zig's
+// `covenantExpectedOutput`, which used ASCII "1976a914"/"88ac" and so never
+// matched the contract: every probe aborted whatever the output shape. This
+// control runs the unmodified helper output through the same probe binary and
+// must exit 0. It does NOT prove on-chain behaviour (native Zig run only).
+test "CovenantVault spend accepts the adversarial probes' unmodified required output" {
+    try root.expectProbeSucceeds("covenant-vault-control");
+}
+
 // -- Adversarial: wrong output count --------------------------------------
 
 test "CovenantVault spend rejects a transaction that commits zero outputs" {

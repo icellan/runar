@@ -73,6 +73,33 @@ pub fn expectAssertFailure(probe_case: []const u8) !void {
     try runar.expectAssertFailure(std.testing.allocator, probe_case);
 }
 
+/// F-0443: a CONTROL probe must run to completion (exit status 0, no Runar
+/// assertion marker). Pairs with `expectAssertFailure` probes built by the
+/// same helper, so an abort there is the attacked dimension, not the helper.
+pub fn expectProbeSucceeds(probe_case: []const u8) !void {
+    const allocator = std.testing.allocator;
+    const result = try std.process.run(allocator, std.testing.io, .{
+        .argv = &.{ assert_probe_path, probe_case },
+        .stdout_limit = .limited(64 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+    });
+    defer {
+        allocator.free(result.stdout);
+        allocator.free(result.stderr);
+    }
+    const ok = switch (result.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!ok) {
+        std.debug.print(
+            "control probe {s} did not succeed\nstdout:\n{s}\nstderr:\n{s}\n",
+            .{ probe_case, result.stdout, result.stderr },
+        );
+        return error.TestUnexpectedResult;
+    }
+}
+
 /// F-033: an on-chain `abort` vector must abort natively too. The probe prints
 /// `F033_VECTOR_CALL` right before the contract call, so dying earlier (bad
 /// index, JSON error) does not count; after that the process must die with a

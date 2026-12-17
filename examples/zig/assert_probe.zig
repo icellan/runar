@@ -118,6 +118,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "auction-close-wrong-sig")) return probeAuctionCloseWrongSig();
     if (std.mem.eql(u8, probe_case, "covenant-vault-wrong-output")) return probeCovenantVaultWrongOutput();
     if (std.mem.eql(u8, probe_case, "covenant-vault-wrong-sig")) return probeCovenantVaultWrongSig();
+    if (std.mem.eql(u8, probe_case, "covenant-vault-control")) return probeCovenantVaultControl();
     if (std.mem.eql(u8, probe_case, "covenant-vault-zero-outputs")) return probeCovenantVaultZeroOutputs();
     if (std.mem.eql(u8, probe_case, "covenant-vault-extra-output")) return probeCovenantVaultExtraOutput();
     if (std.mem.eql(u8, probe_case, "covenant-vault-reordered")) return probeCovenantVaultReordered();
@@ -613,15 +614,33 @@ fn probeCovenantVaultWrongSig() !void {
 
 // -- Adversarial output-shape probes ----------------------------------------
 //
-// These build the *contract-shaped* expected output (ASCII-bytes 1976a914 ‖
-// pkh ‖ 88ac — matching how `runar.cat("1976a914", recipient)` evaluates
-// natively in Zig). The happy-path test in CovenantVault_test.zig uses the
-// same helper, so the adversarial cases differ from it in exactly the
-// attacker-controlled dimension (count / order / value).
+// These build the *contract-shaped* expected output: num2bin(amount, 8) ‖
+// 0x19 76 a9 14 ‖ pkh ‖ 88 ac, decoded with `runar.hexToBytes` exactly as
+// CovenantVault.runar.zig and the happy-path helper in CovenantVault_test.zig
+// build it, so the adversarial cases differ from the accepted output in
+// exactly the attacker-controlled dimension (count / order / value).
+//
+// F-0443: this helper used to concatenate the ASCII strings "1976a914" and
+// "88ac" (8 + 4 bytes instead of 4 + 2), so its output never matched the
+// contract's and every probe below aborted whatever the output shape: the
+// probes could not detect a regression in the covenant's output check. The
+// `covenant-vault-control` case proves the unmodified helper output is
+// accepted.
 fn covenantExpectedOutput(recipient: []const u8, amount: i64) []const u8 {
-    const script_prefix = runar.cat("1976a914", recipient);
-    const p2pkh_script = runar.cat(script_prefix, "88ac");
+    const script_prefix = runar.cat(runar.hexToBytes("1976a914"), recipient);
+    const p2pkh_script = runar.cat(script_prefix, runar.hexToBytes("88ac"));
     return runar.cat(runar.num2bin(amount, 8), p2pkh_script);
+}
+
+/// F-0443 control: the required output alone, built by the same helper the
+/// adversarial probes use, must be ACCEPTED (the process exits 0).
+fn probeCovenantVaultControl() !void {
+    const recipient = runar.BOB.pubKeyHash;
+    const vault = CovenantVault.init(runar.ALICE.pubKey, recipient, 5000);
+    const preimage = runar.mockPreimage(.{
+        .outputHash = runar.hash256(covenantExpectedOutput(recipient, 5000)),
+    });
+    vault.spend(runar.signTestMessage(runar.ALICE), preimage);
 }
 
 fn probeCovenantVaultZeroOutputs() !void {
