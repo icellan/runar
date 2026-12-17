@@ -62,10 +62,8 @@ test "F-0161: r = call ecAdd(a, b); update_prop p = r is refused" {
 }
 
 test "F-0161: unmodelled builtins are refused" {
-    // `verifyRabinSig` is deliberately absent: like the Rust tier, this tier
-    // keeps answering it because a pinned N-163 test (sdk_contract.zig, the
-    // BlackjackBet shape) requires a stateful method whose verifyRabinSig only
-    // feeds an assert to keep deriving state. F-0161 leaves that open.
+    // `verifyRabinSig` is absent: it is computed (X-0044), see the B1 tests
+    // below.
     inline for (.{
         "verifyWOTS",     "blake3Hash",       "blake3Compress", "verifySLHDSA_SHA2_128s",
         "p256Add",        "p384Mul",          "verifyECDSA_P256", "merkleRootHash256",
@@ -192,29 +190,43 @@ const RABIN_HEAD =
     \\ {"name":"v","value":{"kind":"call","func":"verifyRabinSig","args":["a","a","a","a"]}},
 ;
 
-test "F-0161 B1: verifyRabinSig feeding update_prop is refused" {
-    try expectRefused(RABIN_HEAD ++
+// X-0044: these three used to expect error.NotModelled (F-0161 B1). The
+// builtin is now computed: with n = 0 the script aborts in OP_MOD and the TS
+// reference interpreter answers false, so the verdict here is false.
+
+test "F-0161 B1 (X-0044): verifyRabinSig feeding update_prop is computed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const v = try run(arena.allocator(), RABIN_HEAD ++
         \\ {"name":"u","value":{"kind":"update_prop","name":"p","value":"v"}}]
     );
+    try std.testing.expectEqual(false, v.boolean);
 }
 
-test "F-0161 B1: verifyRabinSig as an if condition is refused" {
-    try expectRefused(RABIN_HEAD ++
+test "F-0161 B1 (X-0044): verifyRabinSig as an if condition is computed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const v = try run(arena.allocator(), RABIN_HEAD ++
         \\ {"name":"c","value":{"kind":"if","cond":"v",
         \\   "then":[{"name":"o","value":{"kind":"load_const","value":1}},{"name":"u1","value":{"kind":"update_prop","name":"p","value":"o"}}],
         \\   "else":[{"name":"t","value":{"kind":"load_const","value":2}},{"name":"u2","value":{"kind":"update_prop","name":"p","value":"t"}}]}}]
     );
+    try std.testing.expectEqual(@as(i64, 2), v.int);
 }
 
-test "F-0161 B1: verifyRabinSig through ! or an @ref: alias is refused" {
-    try expectRefused(RABIN_HEAD ++
+test "F-0161 B1 (X-0044): verifyRabinSig through ! or an @ref: alias is computed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const n = try run(arena.allocator(), RABIN_HEAD ++
         \\ {"name":"n","value":{"kind":"unary_op","op":"!","operand":"v"}},
-        \\ {"name":"x","value":{"kind":"assert","value":"n"}}]
+        \\ {"name":"u","value":{"kind":"update_prop","name":"p","value":"n"}}]
     );
-    try expectRefused(RABIN_HEAD ++
+    try std.testing.expectEqual(true, n.boolean);
+    const w = try run(arena.allocator(), RABIN_HEAD ++
         \\ {"name":"w","value":{"kind":"load_const","value":"@ref:v"}},
-        \\ {"name":"x","value":{"kind":"assert","value":"w"}}]
+        \\ {"name":"u","value":{"kind":"update_prop","name":"p","value":"w"}}]
     );
+    try std.testing.expectEqual(false, w.boolean);
 }
 
 test "F-0161 B1 CONTROL: assert-only verifyRabinSig still derives state" {

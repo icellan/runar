@@ -738,7 +738,7 @@ fn runMethod(
     const eval_ctx: EvalCtx = .{ .strict = strict_ctx_ptr, .mock_env = mock_env, .script_bytes = &script_bytes_map, .ordered_outputs = &ordered_outputs_arena };
     // F-0161 (N1): no stale non-numeric-read flag from an earlier call.
     non_numeric_read = false;
-    evalBindings(arena_alloc, meth.body, &env, &state_delta, &data_outputs_arena, &raw_outputs_arena, anf, eval_ctx, true) catch |err| {
+    evalBindings(arena_alloc, meth.body, &env, &state_delta, &data_outputs_arena, &raw_outputs_arena, anf, eval_ctx) catch |err| {
         // On strict-mode AssertionFailure, populate the caller-supplied
         // out_failure_info (if any) so the driver can emit a structured
         // {error, methodName, bindingName} envelope on the wire. Both names
@@ -870,9 +870,6 @@ fn evalBindings(
     raw_outputs: *std.ArrayList(DataOutputEntry),
     anf: *const ANFProgram,
     eval_ctx: EvalCtx,
-    // F-0161 (B1): true for a method's own body (public or private), false for
-    // an `if` arm or a `loop` body.
-    method_body: bool,
 ) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled }!void {
     // F-164 (round 2): computed ONCE per bindings slice (cheap — bails out
     // at the first mismatched binding for every non-prologue slice,
@@ -883,14 +880,6 @@ fn evalBindings(
             ctx.last_binding_name = binding.name;
             ctx.mock_this_prologue_assert = is_prologue and ctx.real_crypto == null and (idx == 2 or idx == 7);
         }
-        // F-0161 (B1): `verifyRabinSig` is not modelled. It is answered (none)
-        // only where that answer can reach nothing but an on-chain assert (see
-        // rabinResultIsAssertOnly); everywhere else it is refused.
-        if (binding.value == .call and std.mem.eql(u8, binding.value.call.func, "verifyRabinSig") and
-            !(method_body and rabinResultIsAssertOnly(bindings, idx)))
-        {
-            return error.NotModelled;
-        }
         const val = try evalNode(allocator, binding.value, binding.name, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx);
         // F-0161 (N1): this binding read a non-numeric ByteString as a number.
         if (non_numeric_read) {
@@ -899,67 +888,6 @@ fn evalBindings(
         }
         try env.put(binding.name, val);
     }
-}
-
-/// F-0161 (B1): true when the `verifyRabinSig` call at `bindings[idx]` has no
-/// consumer other than `assert` nodes whose predicate IS that binding. Any other
-/// reference in the method body (an `update_prop`, an `if` condition, `&&`,
-/// `!`, an `@ref:` alias, an output, nested bodies, a later binding of the same
-/// name) or being the body's last binding (its value is the method's result)
-/// makes it false, so the call is refused.
-fn rabinResultIsAssertOnly(bindings: []const ANFBinding, idx: usize) bool {
-    if (idx + 1 == bindings.len) return false;
-    const name = bindings[idx].name;
-    for (bindings, 0..) |b, i| {
-        if (i == idx) continue;
-        if (std.mem.eql(u8, b.name, name)) return false;
-        if (b.value == .assert_node and std.mem.eql(u8, b.value.assert_node.value, name)) continue;
-        if (nodeMentions(b.value, name)) return false;
-    }
-    return true;
-}
-
-fn refIs(ref: []const u8, name: []const u8) bool {
-    return std.mem.eql(u8, ref, name);
-}
-
-fn refsMention(refs: []const []const u8, name: []const u8) bool {
-    for (refs) |r| if (refIs(r, name)) return true;
-    return false;
-}
-
-fn bindingsMention(bs: []const ANFBinding, name: []const u8) bool {
-    for (bs) |b| {
-        if (refIs(b.name, name) or nodeMentions(b.value, name)) return true;
-    }
-    return false;
-}
-
-/// Any binding reference in `node` (at any depth) naming `name`, including an
-/// `@ref:<name>` alias. Unknown node shapes count as a mention (fail closed).
-fn nodeMentions(node: ANFNode, name: []const u8) bool {
-    return switch (node) {
-        .load_param => |n| refIs(n.name, name),
-        .load_prop => |n| refIs(n.name, name),
-        .load_const => |n| switch (n.value) {
-            .bytes => |b| std.mem.startsWith(u8, b, "@ref:") and refIs(b["@ref:".len..], name),
-            else => false,
-        },
-        .bin_op => |n| refIs(n.left, name) or refIs(n.right, name),
-        .unary_op => |n| refIs(n.operand, name),
-        .call => |n| refsMention(n.args, name),
-        .method_call => |n| refsMention(n.args, name),
-        .if_node => |n| refIs(n.cond, name) or bindingsMention(n.then_branch, name) or bindingsMention(n.else_branch, name),
-        .loop_node => |n| refIs(n.iter_var, name) or bindingsMention(n.body, name),
-        .assert_node => |n| refIs(n.value, name),
-        .update_prop => |n| refIs(n.name, name) or refIs(n.value, name),
-        .add_output => |n| refIs(n.satoshis, name) or refsMention(n.state_values, name),
-        .add_raw_output => |n| refIs(n.satoshis, name) or refIs(n.script_bytes, name),
-        .add_data_output => |n| refIs(n.satoshis, name) or refIs(n.script_bytes, name),
-        .array_literal => |n| refsMention(n.elements, name),
-        .check_preimage, .deserialize_state, .get_state_script, .raw_script => false,
-        .unknown => true,
-    };
 }
 
 fn evalNode(
@@ -1115,6 +1043,18 @@ fn evalNode(
                     if (isWide(env.get(arg_ref) orelse anf_none)) return error.ScriptNumberError;
                 }
             }
+            // X-0044: `verifyRabinSig` reads each operand's STACK BYTES (the
+            // script appends 0x00 and applies OP_BIN2NUM, F-144), so it takes
+            // the threaded bytes and skips the minimal-operand gate below:
+            // OP_CAT does not require a minimal encoding.
+            if (std.mem.eql(u8, c.func, "verifyRabinSig")) {
+                if (c.args.len != 4) return error.NotModelled;
+                var ops: [4][]const u8 = undefined;
+                for (c.args, 0..) |arg_ref, i| {
+                    ops[i] = try rabinOperandBytes(allocator, eval_ctx, arg_ref, env.get(arg_ref) orelse anf_none);
+                }
+                return .{ .boolean = runar_builtins.verifyRabinSig(ops[0], ops[1], ops[2], ops[3]) };
+            }
             // The single funnel every numeric builtin (`abs`, `min`, `max`,
             // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
             // operands through. Only a NUMERIC byte-op result ever carries
@@ -1210,7 +1150,7 @@ fn evalNode(
         .if_node => |ifn| {
             const cond = env.get(ifn.cond) orelse anf_none;
             const branch = if (isTruthy(cond)) ifn.then_branch else ifn.else_branch;
-            try evalBindings(allocator, branch, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx, false);
+            try evalBindings(allocator, branch, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx);
             if (branch.len > 0) {
                 // ALIAS: the `if` binding adopts the taken arm's last slot.
                 const last_name = branch[branch.len - 1].name;
@@ -1224,7 +1164,7 @@ fn evalNode(
             for (0..ln.count) |i| {
                 // Iteration `i` binds `start + i*step` (issue #121).
                 try env.put(ln.iter_var, .{ .int = ln.start + @as(i64, @intCast(i)) * ln.step });
-                try evalBindings(allocator, ln.body, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx, false);
+                try evalBindings(allocator, ln.body, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx);
                 if (ln.body.len > 0) {
                     // ALIAS: the `loop` binding adopts the body's last slot.
                     const last_name = ln.body[ln.body.len - 1].name;
@@ -1545,6 +1485,63 @@ fn aliasScriptBytes(
 }
 
 /// Minimal little-endian sign-magnitude bytes of an i64, duped onto `allocator`.
+/// X-0044: the exact stack bytes of a `verifyRabinSig` operand. A numeric
+/// value is its threaded byte-op bytes when it has them, else its minimal
+/// Script-number encoding (a `.wide` value included); a ByteString is its raw
+/// bytes (a digit-only hex padding such as "10" is bytes, never decimal).
+fn rabinOperandBytes(allocator: std.mem.Allocator, eval_ctx: EvalCtx, ref: []const u8, v: ANFValue) error{ OutOfMemory, NotModelled }![]const u8 {
+    if (eval_ctx.script_bytes.get(ref)) |raw| return raw;
+    switch (v) {
+        .int => |n| return try minimalBytesArena(allocator, n),
+        .boolean => |b| return try minimalBytesArena(allocator, @intFromBool(b)),
+        .wide => |text| return try decimalToScriptNum(allocator, text),
+        .bytes => |hex| {
+            if (hex.len >= 2 and hex[hex.len - 1] == 'n') return try decimalToScriptNum(allocator, hex[0 .. hex.len - 1]);
+            if (hex.len % 2 != 0) return error.NotModelled;
+            for (hex) |ch| {
+                if (!std.ascii.isHex(ch)) return error.NotModelled;
+            }
+            const out = try allocator.alloc(u8, hex.len / 2);
+            for (out, 0..) |*o, i| o.* = hexByteDecode(hex[2 * i], hex[2 * i + 1]);
+            return out;
+        },
+        .array, .none => return error.NotModelled,
+    }
+}
+
+/// Minimal Script-number bytes of a decimal integer of any width (X-0044:
+/// a `.wide` Rabin modulus or signature).
+fn decimalToScriptNum(allocator: std.mem.Allocator, text: []const u8) error{ OutOfMemory, NotModelled }![]u8 {
+    const negative = text.len > 0 and text[0] == '-';
+    const digits = if (negative) text[1..] else text;
+    if (digits.len == 0) return error.NotModelled;
+    // 10^d < 256^(d/2 + 1); one more byte for the sign.
+    const mag = try allocator.alloc(u8, digits.len / 2 + 2);
+    @memset(mag, 0);
+    var used: usize = 0;
+    for (digits) |ch| {
+        if (ch < '0' or ch > '9') return error.NotModelled;
+        var carry: u16 = ch - '0';
+        for (mag[0..used]) |*byte| {
+            const acc: u16 = @as(u16, byte.*) * 10 + carry;
+            byte.* = @truncate(acc);
+            carry = acc >> 8;
+        }
+        while (carry > 0) : (used += 1) {
+            mag[used] = @truncate(carry);
+            carry >>= 8;
+        }
+    }
+    if (used == 0) return mag[0..0];
+    if (mag[used - 1] & 0x80 != 0) {
+        mag[used] = if (negative) 0x80 else 0x00;
+        used += 1;
+    } else if (negative) {
+        mag[used - 1] |= 0x80;
+    }
+    return mag[0..used];
+}
+
 fn minimalBytesArena(allocator: std.mem.Allocator, n: i64) error{OutOfMemory}![]u8 {
     var buf: [9]u8 = undefined;
     return allocator.dupe(u8, scriptNumEncode(n, &buf));
@@ -1921,10 +1918,6 @@ fn evalCall(
     // at the end; F-0161 turned that into a refusal, so they are named here.
     if (std.mem.eql(u8, func, "super")) return anf_none;
     if (std.mem.eql(u8, func, "extractSigHashType")) return anf_none;
-    // NOT modelled (TS refuses it, A-3). evalBindings refuses it unless its
-    // result feeds nothing but an assert (F-0161 B1), the shape N-163 pins
-    // (sdk_contract.zig, BlackjackBet); only then does it reach here.
-    if (std.mem.eql(u8, func, "verifyRabinSig")) return anf_none;
 
     // Crypto — real hashes
     if (std.mem.eql(u8, func, "sha256")) return hashFn(allocator, "sha256", getArg(arg_names, 0, env));
@@ -2274,7 +2267,7 @@ fn evalMethodCall(
                 // the same interleaved source order the compiler folds.
                 .ordered_outputs = eval_ctx.ordered_outputs,
             };
-            try evalBindings(allocator, m.body, &method_env, state_delta, data_outputs, raw_outputs, anf, method_ctx, true);
+            try evalBindings(allocator, m.body, &method_env, state_delta, data_outputs, raw_outputs, anf, method_ctx);
 
             // Propagate property changes back
             for (anf.properties) |prop| {
