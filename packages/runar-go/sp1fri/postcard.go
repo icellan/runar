@@ -92,7 +92,11 @@ func (r *PostcardReader) ReadBool() (bool, error) {
 // ReadVarintU64 reads an unsigned LEB128 varint up to 64 bits.
 //
 // Postcard never uses more than 10 bytes for a u64 (7 × 9 = 63 bits +
-// 1 final byte), so we cap at 10.
+// 1 final byte, which can only be 0 or 1), so we cap at 10. Only the
+// canonical (minimal) encoding is accepted: a final byte of 0x00 after a
+// continuation byte is an overlong encoding, and a 10th byte above 1 would
+// carry bits past bit 63. Accepting either would let distinct proof byte
+// strings decode to the same value (F-0569).
 func (r *PostcardReader) ReadVarintU64() (uint64, error) {
 	var result uint64
 	shift := uint(0)
@@ -101,8 +105,14 @@ func (r *PostcardReader) ReadVarintU64() (uint64, error) {
 		if err != nil {
 			return 0, err
 		}
+		if i == 9 && b > 1 {
+			return 0, fmt.Errorf("postcard: varint overflows u64 at offset %d", r.pos-1)
+		}
 		result |= uint64(b&0x7f) << shift
 		if b&0x80 == 0 {
+			if i > 0 && b == 0 {
+				return 0, fmt.Errorf("postcard: non-minimal varint at offset %d", r.pos-1)
+			}
 			return result, nil
 		}
 		shift += 7

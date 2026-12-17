@@ -10,6 +10,10 @@ import (
 // a canonical KoalaBear element (>= p). See F-0067.
 var ErrNonCanonicalPublicValue = errors.New("verify: non-canonical public value")
 
+// ErrInvalidProofShape is returned when a proof carries a field the pinned
+// verifier configuration never reads (ZK randomisation or a preprocessed trace).
+var ErrInvalidProofShape = errors.New("verify: invalid proof shape")
+
 // ErrNonCanonicalProofElement is returned (wrapped) when a proof-side
 // KoalaBear word is not a canonical Montgomery word (>= p). DecodeProof
 // already refuses such words; this gate covers a *Proof built or edited in
@@ -59,6 +63,20 @@ func VerifyWithConfig(proof *Proof, publicValues []uint32, cfg FriVerifierConfig
 			return fmt.Errorf("%w [%d] = %d (must be < KoalaBear p = %d)",
 				ErrNonCanonicalPublicValue, i, v, KbPrime)
 		}
+	}
+	// The pinned configuration is non-ZK with no preprocessed trace, so the
+	// verifier never reads these four optional fields. A proof that carries
+	// them would verify identically to the one without: refuse it so each
+	// statement has exactly one accepted proof encoding (F-0569).
+	if proof.Commitments.Random != nil {
+		return fmt.Errorf("%w: Commitments.Random is set but the configuration is not ZK", ErrInvalidProofShape)
+	}
+	ovShape := &proof.OpenedValues
+	if ovShape.Random != nil {
+		return fmt.Errorf("%w: OpenedValues.Random is set but the configuration is not ZK", ErrInvalidProofShape)
+	}
+	if ovShape.PreprocessedLocal != nil || ovShape.PreprocessedNext != nil {
+		return fmt.Errorf("%w: OpenedValues.Preprocessed* is set but there is no preprocessed trace", ErrInvalidProofShape)
 	}
 	if err := checkProofCanonical(proof); err != nil {
 		return err
