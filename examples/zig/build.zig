@@ -56,8 +56,15 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(assert_probe);
 
+    // F-0689: hand the tests the probe THIS build produced instead of letting
+    // them assume it was installed at zig-out/bin (a --prefix install, or a
+    // stale probe left at the default path, would otherwise decide what runs).
+    const probe_options = b.addOptions();
+    probe_options.addOptionPath("assert_probe_path", assert_probe.getEmittedBin());
+    const tests_module = createExampleModule(b, "examples_test.zig", target, optimize, runar_module);
+    tests_module.addImport("build_options", probe_options.createModule());
     const tests = b.addTest(.{
-        .root_module = createExampleModule(b, "examples_test.zig", target, optimize, runar_module),
+        .root_module = tests_module,
     });
 
     const run_tests = b.addRunArtifact(tests);

@@ -1,7 +1,11 @@
 const std = @import("std");
 const runtime = @import("runar");
 
-const assert_probe_path = "zig-out/bin/assert_probe";
+const build_options = @import("build_options");
+
+/// F-0689: the probe this build produced (see build.zig), not an assumed
+/// install location.
+const assert_probe_path = build_options.assert_probe_path;
 const assert_panic_tag = "RUNAR_ASSERT_PANIC";
 
 pub const runar = struct {
