@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"sync/atomic"
@@ -32,6 +33,13 @@ func NodeType() string {
 // IsTeranode returns true if running against a Teranode instance.
 func IsTeranode() bool {
 	return NodeType() == "teranode"
+}
+
+// btcToSats converts a BTC amount as returned by the node's JSON-RPC (a float
+// such as 0.00007) to satoshis. It rounds: int64(btc*1e8) truncates, and
+// 0.00007*1e8 is 6999.999... in floating point (F-0786).
+func btcToSats(btc float64) int64 {
+	return int64(math.Round(btc * 1e8))
 }
 
 func rpcURL() string {

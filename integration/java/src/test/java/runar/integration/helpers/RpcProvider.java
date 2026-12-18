@@ -220,8 +220,10 @@ public final class RpcProvider implements Provider {
         if (amount instanceof Number n) {
             double d = n.doubleValue();
             // SV Node returns BTC decimals (e.g. 50.0); Teranode returns satoshis (e.g. 5000000000).
-            // A value >= 1e7 is definitely satoshis (anything over 0.1 BTC in BTC-decimals would be
-            // absurdly large in the integration test funding path).
+            // Heuristic: a value >= 1e6 is taken as satoshis (1,000,000 BTC is far above
+            // anything the funding path sees). The converse is a known limit: a Teranode
+            // amount below 1e6 satoshis would be misread as BTC. Values taken as BTC are
+            // ROUNDED, not truncated (0.00007 * 1e8 is 6999.999... in floating point).
             if (d >= 1_000_000d) {
                 return (long) d;
             }
