@@ -1,5 +1,5 @@
 import {
-  StatefulSmartContract, assert, len,
+  StatefulSmartContract, assert, len, hash256, cat,
 } from 'runar-lang';
 import type { ByteString } from 'runar-lang';
 
