@@ -43,6 +43,9 @@ function pointAdd(x1: bigint, y1: bigint, x2: bigint, y2: bigint): [bigint, bigi
 
 function scalarMul(bx: bigint, by: bigint, k: bigint): [bigint, bigint] {
   k = mod(k, EC_N);
+  // F-0691: k = 0 is the point at infinity, which (x, y) cannot represent; the
+  // bit loop below would leave the coordinates at the base point.
+  if (k === 0n) throw new Error('scalarMul: scalar is 0 mod n, the result is the identity (point at infinity)');
   let rx = bx, ry = by, started = false;
   for (let i = 255; i >= 0; i--) {
     if (started) [rx, ry] = pointAdd(rx, ry, rx, ry);
@@ -169,5 +172,33 @@ describe('ConvergenceProof contract', () => {
     const result = c.call('proveConvergence', { deltaO: 0n });
     // Don't assert success/failure — just document the edge case runs without crashing
     expect(typeof result.success).toBe('boolean');
+  });
+});
+
+// F-0691: the fixture multiplier used to reduce k mod n and then run its bit
+// loop from the base point, so k = 0 (or any multiple of n) fell through the
+// loop with the coordinates still at their initial base-point values and
+// returned the BASE POINT, a valid-looking but wrong answer, for what is the
+// point at infinity. Affine (x, y) cannot represent the identity, so the
+// defined behaviour is to refuse. The expected values below are independent
+// published secp256k1 facts (2G from SEC 2 / standard test vectors; (n-1)G is
+// the negation of G, i.e. (Gx, p - Gy)), not outputs of this helper.
+describe('fixture scalar multiplier boundary cases (F-0691)', () => {
+  const TWO_G_X = 0xC6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5n;
+  const TWO_G_Y = 0x1AE168FEA63DC339A3C58419466CEAEEF7F632653266D0E1236431A950CFE52An;
+
+  it('refuses a zero scalar instead of returning the base point', () => {
+    expect(() => scalarMul(GX, GY, 0n)).toThrow(/identity|infinity/i);
+  });
+
+  it('refuses a scalar that reduces to zero mod n', () => {
+    expect(() => scalarMul(GX, GY, EC_N)).toThrow(/identity|infinity/i);
+    expect(() => scalarMul(GX, GY, 2n * EC_N)).toThrow(/identity|infinity/i);
+  });
+
+  it('matches independent vectors: 1G = G, 2G, (n-1)G = -G', () => {
+    expect(scalarMul(GX, GY, 1n)).toEqual([GX, GY]);
+    expect(scalarMul(GX, GY, 2n)).toEqual([TWO_G_X, TWO_G_Y]);
+    expect(scalarMul(GX, GY, EC_N - 1n)).toEqual([GX, EC_P - GY]);
   });
 });
