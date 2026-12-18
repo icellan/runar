@@ -1641,7 +1641,17 @@ public final class AnfLoader {
                         case 't' -> sb.append('\t');
                         case 'u' -> {
                             if (pos + 4 > src.length()) throw new RuntimeException("short \\u escape");
-                            int cp = Integer.parseInt(src.substring(pos, pos + 4), 16);
+                            // F-0528: exactly four ASCII hex digits. Integer.parseInt
+                            // also accepts a sign and non-ASCII digits (full-width),
+                            // which JSON does not.
+                            String digits = src.substring(pos, pos + 4);
+                            for (int k = 0; k < 4; k++) {
+                                char h = digits.charAt(k);
+                                if (!((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F'))) {
+                                    throw new RuntimeException("invalid \\u escape at pos " + (pos - 2));
+                                }
+                            }
+                            int cp = Integer.parseInt(digits, 16);
                             sb.append((char) cp);
                             pos += 4;
                         }
@@ -1665,15 +1675,43 @@ public final class AnfLoader {
             throw new RuntimeException("invalid literal at pos " + pos);
         }
 
+        /**
+         * F-0528: the JSON number grammar, exactly:
+         * {@code -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?} with ASCII
+         * digits only. The reader used to accept a leading {@code +}, leading
+         * zeros ({@code 01}, {@code -01}) and any char Character.isDigit
+         * accepts, all of which the other tiers' JSON parsers refuse.
+         */
         Object parseNumber() {
             int start = pos;
-            if (pos < src.length() && (src.charAt(pos) == '-' || src.charAt(pos) == '+')) pos++;
+            if (pos < src.length() && src.charAt(pos) == '-') pos++;
+            int intStart = pos;
+            if (pos < src.length() && src.charAt(pos) == '0') {
+                pos++;
+            } else {
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) pos++;
+            }
+            if (pos == intStart) throw new RuntimeException("invalid JSON value at pos " + start);
             boolean isFloat = false;
-            while (pos < src.length()) {
-                char c = src.charAt(pos);
-                if (Character.isDigit(c)) { pos++; continue; }
-                if (c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') { isFloat = true; pos++; continue; }
-                break;
+            if (pos < src.length() && src.charAt(pos) == '.') {
+                isFloat = true;
+                pos++;
+                int fracStart = pos;
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) pos++;
+                if (pos == fracStart) throw new RuntimeException("invalid JSON number at pos " + start);
+            }
+            if (pos < src.length() && (src.charAt(pos) == 'e' || src.charAt(pos) == 'E')) {
+                isFloat = true;
+                pos++;
+                if (pos < src.length() && (src.charAt(pos) == '+' || src.charAt(pos) == '-')) pos++;
+                int expStart = pos;
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) pos++;
+                if (pos == expStart) throw new RuntimeException("invalid JSON number at pos " + start);
+            }
+            // A digit straight after a leading 0 (01) or after a complete
+            // number is not JSON.
+            if (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
+                throw new RuntimeException("invalid JSON number at pos " + start);
             }
             String s = src.substring(start, pos);
             if (isFloat) return Double.parseDouble(s);
@@ -1681,6 +1719,10 @@ public final class AnfLoader {
             BigInteger bi = new BigInteger(s);
             if (bi.bitLength() < 63) return bi.longValueExact();
             return bi;
+        }
+
+        private static boolean isAsciiDigit(char c) {
+            return c >= '0' && c <= '9';
         }
 
         void skipWs() {

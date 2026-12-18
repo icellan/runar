@@ -9,6 +9,7 @@ Port of ``compilers/go/codegen/stack.go``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Generator, Optional
 
@@ -991,7 +992,15 @@ def big_int_push(n: int) -> PushValue:
     return PushValue(kind="bigint", big_int=n)
 
 
+_STRICT_HEX = re.compile(r"(?:[0-9a-fA-F]{2})*")
+
+
 def _hex_to_bytes(h: str) -> bytes:
+    # F-0528: bytes.fromhex skips ASCII whitespace, so an --ir byte literal
+    # "ca fe" used to compile as cafe while every other tier refused it. Only
+    # an even number of ASCII hex digits is a byte string.
+    if not _STRICT_HEX.fullmatch(h):
+        raise ValueError(f"invalid hex string: {h!r}")
     return bytes.fromhex(h)
 
 

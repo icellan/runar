@@ -448,7 +448,15 @@ func decodePropertyInitialValue(p *ANFProperty) error {
 	// *big.Int with every digit; everything else stays the float64 that
 	// encoding/json has always produced, so no in-range value changes type.
 	if num, ok := p.InitialValue.(json.Number); ok {
-		if bi, ok := new(big.Int).SetString(num.String(), 10); ok && !fitsFloat64Exactly(bi) {
+		bi, isInt := new(big.Int).SetString(num.String(), 10)
+		if !isInt {
+			// F-0528: a fraction or exponent (1.5, 1.0, 1e2, 1e-2) used to
+			// become a float64 that the bigint push truncated or scaled, so
+			// 1.5 compiled as 1. load_const already refuses such a value, and
+			// so do the other tiers' loaders.
+			return fmt.Errorf("initialValue %s: IR JSON contains a floating-point number; an initialValue must be an integer, a \"<decimal>n\" string, a bool or a hex string", num)
+		}
+		if !fitsFloat64Exactly(bi) {
 			p.InitialValue = bi
 			return nil
 		}
@@ -544,6 +552,13 @@ func decodeConstValue(v *ANFValue) error {
 	}
 
 	raw := v.RawValue
+
+	// F-0528: `"value": null` used to fall through to the string arm below
+	// (json.Unmarshal of null into a string is a no-op that succeeds) and
+	// compile as an empty ByteString (OP_0). Every other tier refuses it.
+	if string(bytes.TrimSpace(raw)) == "null" {
+		return fmt.Errorf("load_const missing value")
+	}
 
 	// Try boolean
 	var b bool
