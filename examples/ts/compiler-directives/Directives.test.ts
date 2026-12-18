@@ -29,6 +29,19 @@ function build(src: string) {
   return r;
 }
 
+/**
+ * F-0690: the ABI method `name`, REQUIRED to be present. `byName.get(x)?.sigHashType`
+ * is `undefined` both for a method that carries the default mode (the artifact
+ * omits it) and for a method the artifact dropped altogether, so asserting
+ * `toBeUndefined()` on it alone accepts an artifact that lost the method.
+ */
+function abiMethod(r: ReturnType<typeof build>, name: string) {
+  const byName = new Map(r.artifact!.abi.methods.map((m) => [m.name, m]));
+  const m = byName.get(name);
+  expect(m, `the artifact ABI has no method '${name}' (has: ${[...byName.keys()].join(', ')})`).toBeDefined();
+  return m!;
+}
+
 describe('compiler directives', () => {
   it('@embedAlways keeps a readonly field the body never reads', () => {
     const r = build(source);
@@ -56,6 +69,9 @@ describe('compiler directives', () => {
     expect(byName.get('spendSingle')?.sigHashType).toBe(SINGLE_FORKID);
     // The undirected method keeps the default, which the artifact omits.
     expect(byName.get('spendAll')?.sigHashType).toBeUndefined();
+    // F-0690: ...but only if it is still THERE; an absent method also reads undefined.
+    expect(abiMethod(r, 'spendSingle').sigHashType).toBe(SINGLE_FORKID);
+    expect(abiMethod(r, 'spendAll').sigHashType).toBeUndefined();
   });
 
   it('without @embedAlways the field is eliminated and the compiler says so', () => {
@@ -84,5 +100,28 @@ describe('compiler directives', () => {
     const r = build(stripped);
     const byName = new Map(r.artifact!.abi.methods.map((m) => [m.name, m]));
     expect(byName.get('spendSingle')?.sigHashType).toBeUndefined();
+    // F-0690: the default mode is established on a method that SURVIVED the build.
+    expect(abiMethod(r, 'spendSingle').sigHashType).toBeUndefined();
+    expect(abiMethod(r, 'spendAll').sigHashType).toBeUndefined();
+  });
+
+  // F-0690 mutation proof. A build whose ABI dropped `spendSingle` still reads
+  // `byName.get('spendSingle')?.sigHashType === undefined`, i.e. the original
+  // assertion accepts it; `abiMethod` must reject it. What this proves: the
+  // presence check bites. What it does not prove: anything about which modes
+  // the compiler emits (the cases above own that).
+  it('a build whose ABI lacks the annotated method fails the default-mode check', () => {
+    const cut = source.indexOf('  /** @sighash SINGLE|FORKID */');
+    expect(cut, 'the directive line did not match, so this case is stale').toBeGreaterThan(0);
+    const dropped = build(source.slice(0, cut) + '}\n');
+
+    const byName = new Map(dropped.artifact!.abi.methods.map((m) => [m.name, m]));
+    expect(byName.has('spendSingle')).toBe(false);
+    // The pre-F-0690 assertion passes on the broken artifact...
+    expect(byName.get('spendSingle')?.sigHashType).toBeUndefined();
+    // ...the strengthened one does not.
+    expect(() => abiMethod(dropped, 'spendSingle')).toThrow(/no method 'spendSingle'/);
+    // And the mixed-mode case's check on the surviving method still holds.
+    expect(abiMethod(dropped, 'spendAll').sigHashType).toBeUndefined();
   });
 });
