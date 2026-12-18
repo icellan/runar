@@ -15,8 +15,17 @@ const STRIKE = 50000n;
 const ALICE_SIG = signTestMessage(ALICE.privKey);
 const BOB_SIG = signTestMessage(BOB.privKey);
 
-/** Encode a positive price as 8-byte unsigned LE (matches num2bin(price, 8n)) */
+/**
+ * Encode a non-negative price as 8-byte little-endian (matches num2bin(price, 8n)).
+ * Supported range: 0 .. 2^63 - 1. num2bin(price, 8n) is a sign-magnitude script
+ * number, so from 2^63 it needs a 9th byte and aborts, and a negative price sets
+ * the sign bit, which this unsigned encoder does not model. Both throw rather
+ * than produce a message the contract would never compute (F-0693).
+ */
 function priceToMsg(price: bigint): Uint8Array {
+  if (price < 0n || price >= 1n << 63n) {
+    throw new RangeError(`price ${price} out of range for the 8-byte num2bin encoding (0 .. 2^63 - 1)`);
+  }
   const buf = new Uint8Array(8);
   let p = price;
   for (let i = 0; i < 8 && p > 0n; i++) {
@@ -106,5 +115,38 @@ describe('PriceBet (Move)', () => {
       bobSig: BOB_SIG,
     });
     expect(result.success).toBe(true);
+  });
+});
+
+// F-0693: priceToMsg is documented as matching `num2bin(price, 8n)`. It returned
+// a zero buffer for a negative price and silently dropped every bit past the
+// eighth byte, so an out-of-range price produced a signed message the contract
+// would never compute. OP_NUM2BIN re-encodes the value as a minimal
+// sign-magnitude script number and ABORTS when that needs more than 8 bytes
+// (see checkNum2BinWidth in runar-testing's interpreter); a non-negative value
+// needs 9 bytes from 2^63 up because the top bit of the last byte is the sign.
+// The helper only encodes the non-negative range, so it must refuse the rest.
+//
+// What this proves: the helper's range is exactly 0 .. 2^63-1 and everything
+// else throws a range error; the in-range encoding of known values is
+// unchanged. What it does not prove: that num2bin itself accepts every value
+// in that range (read from the interpreter, not executed here).
+describe('priceToMsg encoder range (F-0693)', () => {
+  const MAX = (1n << 63n) - 1n;
+
+  it.each([
+    ['negative one', -1n],
+    ['a large negative', -50000n],
+    ['2^63, which num2bin needs 9 bytes for', 1n << 63n],
+    ['2^64', 1n << 64n],
+    ['a value past eight bytes', (1n << 64n) + 5n],
+  ])('throws an explicit range error for %s', (_label, price) => {
+    expect(() => priceToMsg(price)).toThrow(/price .* out of range/);
+  });
+
+  it('encodes the boundary values as 8-byte little-endian', () => {
+    expect([...priceToMsg(0n)]).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+    expect([...priceToMsg(50000n)]).toEqual([0x50, 0xc3, 0, 0, 0, 0, 0, 0]);
+    expect([...priceToMsg(MAX)]).toEqual([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]);
   });
 });
