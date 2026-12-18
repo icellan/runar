@@ -28,6 +28,13 @@ pub const UTXO = struct {
 };
 
 /// TransactionData represents a parsed Bitcoin transaction.
+///
+/// Ownership (F-0644): `deinit` frees `txid`, `raw`, the `inputs` / `outputs`
+/// slices AND every per-entry string (`inputs[i].txid`, `inputs[i].script`,
+/// `outputs[i].script`). A Provider's `getTransaction` must therefore return
+/// every one of those strings allocated with the allocator it was given
+/// (empty strings excepted: `deinit` skips zero-length ones), never a literal
+/// or a borrowed slice.
 pub const TransactionData = struct {
     txid: []const u8,
     version: i32 = 1,
@@ -38,12 +45,15 @@ pub const TransactionData = struct {
 
     pub fn deinit(self: *TransactionData, allocator: std.mem.Allocator) void {
         if (self.txid.len > 0) allocator.free(self.txid);
-        for (self.inputs) |*inp| {
-            _ = inp;
+        // F-0644: these loops used to do nothing, so every per-entry string
+        // getTransaction allocated leaked unless the caller freed it by hand.
+        for (self.inputs) |inp| {
+            if (inp.txid.len > 0) allocator.free(inp.txid);
+            if (inp.script.len > 0) allocator.free(inp.script);
         }
         if (self.inputs.len > 0) allocator.free(self.inputs);
-        for (self.outputs) |*outp| {
-            _ = outp;
+        for (self.outputs) |outp| {
+            if (outp.script.len > 0) allocator.free(outp.script);
         }
         if (self.outputs.len > 0) allocator.free(self.outputs);
         if (self.raw.len > 0) allocator.free(self.raw);

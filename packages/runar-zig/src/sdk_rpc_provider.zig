@@ -373,19 +373,22 @@ pub const RPCProvider = struct {
         };
         defer tx.deinit(allocator);
 
-        const outputs = allocator.alloc(types.TxOutput, tx.outputs.len) catch return provider_mod.ProviderError.OutOfMemory;
-        for (tx.outputs, 0..) |output, i| {
+        // F-0644: built in place under an owning deinit, so an allocation
+        // failure part-way frees every output filled so far. `raw` is set
+        // last: `raw_hex` has its own errdefer above until it is handed over.
+        var result: types.TransactionData = .{ .txid = &.{}, .version = tx.version, .locktime = tx.lock_time };
+        errdefer result.deinit(allocator);
+
+        result.outputs = allocator.alloc(types.TxOutput, tx.outputs.len) catch return provider_mod.ProviderError.OutOfMemory;
+        @memset(result.outputs, .{});
+        for (tx.outputs, result.outputs) |output, *out| {
             const script = allocator.alloc(u8, output.locking_script.bytes.len * 2) catch return provider_mod.ProviderError.OutOfMemory;
             _ = bsvz.primitives.hex.encodeLower(output.locking_script.bytes, script) catch unreachable;
-            outputs[i] = .{ .satoshis = output.satoshis, .script = script };
+            out.* = .{ .satoshis = output.satoshis, .script = script };
         }
-        return .{
-            .txid = allocator.dupe(u8, txid) catch return provider_mod.ProviderError.OutOfMemory,
-            .version = tx.version,
-            .outputs = outputs,
-            .locktime = tx.lock_time,
-            .raw = raw_hex,
-        };
+        result.txid = allocator.dupe(u8, txid) catch return provider_mod.ProviderError.OutOfMemory;
+        result.raw = raw_hex;
+        return result;
     }
 
     fn broadcastImpl(ctx: *anyopaque, allocator: std.mem.Allocator, tx_hex: []const u8) provider_mod.ProviderError![]u8 {

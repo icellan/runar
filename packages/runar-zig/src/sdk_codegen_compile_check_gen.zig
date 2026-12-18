@@ -130,12 +130,14 @@ const TEST_BLOCK =
     \\    }
     \\
     \\    fn getTransactionImpl(_: *anyopaque, allocator: std.mem.Allocator, txid: []const u8) sdk.sdk_provider.ProviderError!sdk.sdk_types.TransactionData {
-    \\        // `.script` is a string literal (not allocator-owned): TransactionData.deinit
-    \\        // frees the `outputs` slice itself but NOT each entry's `.script` (it's a
-    \\        // no-op loop over `*outp` in sdk_types.zig), so an allocated script here
-    \\        // would trip the testing allocator's leak check.
+    \\        // `.script` is allocator-owned: TransactionData.deinit frees every
+    \\        // entry's script (F-0644), so a string literal here would be an
+    \\        // invalid free.
     \\        const outputs = try allocator.alloc(sdk.sdk_types.TxOutput, 1);
-    \\        outputs[0] = .{ .satoshis = 1000, .script = "76a914" };
+    \\        errdefer allocator.free(outputs);
+    \\        const script = try allocator.dupe(u8, "76a914");
+    \\        errdefer allocator.free(script);
+    \\        outputs[0] = .{ .satoshis = 1000, .script = script };
     \\        return .{ .txid = try allocator.dupe(u8, txid), .outputs = outputs };
     \\    }
     \\
