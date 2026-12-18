@@ -88,13 +88,51 @@ export function discoverFixtures(testsDir: string = TESTS_DIR): Map<string, stri
   return out;
 }
 
+/**
+ * F-0734: validate a parsed baseline before any arithmetic touches it. A
+ * non-numeric count turns the delta into NaN, every ordered comparison on NaN
+ * is false, and classify() would fall through to `ok`. Every problem is
+ * collected so a maintainer sees them all at once; each names the fixture or
+ * field. Throws on any problem.
+ */
+export function validateBaseline(parsed: unknown, label: string = 'baseline'): Baseline {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid baseline ${label}: the top level must be a JSON object`);
+  }
+  const b = parsed as Record<string, unknown>;
+  const problems: string[] = [];
+  const fixtures = b.fixtures;
+  if (!fixtures || typeof fixtures !== 'object' || Array.isArray(fixtures)) {
+    problems.push('missing "fixtures" object (a map of fixture name to byte count)');
+  } else {
+    for (const [name, bytes] of Object.entries(fixtures)) {
+      if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0) {
+        problems.push(
+          `fixture "${name}": byte count must be a non-negative integer (got ${JSON.stringify(bytes)})`,
+        );
+      }
+    }
+  }
+  const growth = b._tolerance_growth_percent;
+  if (growth !== undefined && !(typeof growth === 'number' && Number.isFinite(growth) && growth >= 0)) {
+    problems.push(`"_tolerance_growth_percent" must be a finite number >= 0 (got ${JSON.stringify(growth)})`);
+  }
+  const shrink = b._tolerance_shrink_percent;
+  if (
+    shrink !== undefined &&
+    !(typeof shrink === 'number' && Number.isFinite(shrink) && shrink >= 0 && shrink <= 100)
+  ) {
+    problems.push(`"_tolerance_shrink_percent" must be a finite number in [0, 100] (got ${JSON.stringify(shrink)})`);
+  }
+  if (problems.length > 0) {
+    throw new Error(`Invalid baseline ${label}:\n  - ${problems.join('\n  - ')}`);
+  }
+  return parsed as Baseline;
+}
+
 export function loadBaseline(path: string = BASELINE_PATH): Baseline {
   const raw = readFileSync(path, 'utf8');
-  const parsed = JSON.parse(raw) as Baseline;
-  if (!parsed || typeof parsed !== 'object' || !parsed.fixtures) {
-    throw new Error(`Invalid baseline file ${path}: missing "fixtures" object`);
-  }
-  return parsed;
+  return validateBaseline(JSON.parse(raw) as unknown, `file ${path}`);
 }
 
 /** Pure: classify a single fixture's current vs baseline bytes. */
@@ -105,6 +143,21 @@ export function classify(
   growthPct: number = GROWTH_TOLERANCE_PCT,
   shrinkPct: number = SHRINK_TOLERANCE_PCT,
 ): FixtureResult {
+  // F-0734: a corrupt count must never reach the arithmetic below, where NaN
+  // makes every comparison false and the result falls through to `ok`.
+  if (
+    (baseline !== null && !(typeof baseline === 'number' && Number.isSafeInteger(baseline) && baseline >= 0)) ||
+    (current !== null && !(typeof current === 'number' && Number.isSafeInteger(current) && current >= 0))
+  ) {
+    return {
+      fixture,
+      baseline,
+      current,
+      delta: null,
+      status: 'fail',
+      message: `${fixture}: invalid byte count (baseline=${JSON.stringify(baseline)}, current=${JSON.stringify(current)}); both must be non-negative integers`,
+    };
+  }
   if (baseline === null) {
     return {
       fixture,
@@ -196,6 +249,7 @@ export function runComparison(
   baseline: Baseline,
   testsDir: string = TESTS_DIR,
 ): CheckReport {
+  validateBaseline(baseline);
   const growthPct = baseline._tolerance_growth_percent ?? GROWTH_TOLERANCE_PCT;
   const shrinkPct = baseline._tolerance_shrink_percent ?? SHRINK_TOLERANCE_PCT;
   const current = discoverFixtures(testsDir);
@@ -307,8 +361,16 @@ function cli(argv: string[]): number {
     console.log(`Re-stamped baseline at ${path} (${written} fixtures)`);
     return 0;
   }
-  const baseline = loadBaseline();
-  const report = runComparison(baseline);
+  let report: CheckReport;
+  try {
+    report = runComparison(loadBaseline());
+  } catch (err) {
+    // F-0734: malformed baseline metadata is a CLI failure with a diagnosis,
+    // not an uncaught stack trace (and never a silent pass).
+    // eslint-disable-next-line no-console
+    console.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
   // eslint-disable-next-line no-console
   console.log(formatReport(report));
   return report.failed ? 1 : 0;
