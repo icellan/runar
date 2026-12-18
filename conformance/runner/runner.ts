@@ -379,7 +379,7 @@ function foldFlag(): string[] {
 // every entry, so allowlisting here only relaxes the dual-mode check, not
 // the canonical golden coverage.
 
-interface FoldOnSkipEntry {
+export interface FoldOnSkipEntry {
   fixture: string;
   formats?: string[];
   reason: string;
@@ -395,39 +395,83 @@ function loadFoldOnAllowlist(): FoldOnSkipEntry[] {
     return cachedFoldOnSkip;
   }
   try {
-    const raw = JSON.parse(readFileSync(path, 'utf-8')) as { skip?: unknown };
-    const list: FoldOnSkipEntry[] = [];
-    if (Array.isArray(raw.skip)) {
-      for (const ent of raw.skip) {
-        if (
-          ent &&
-          typeof ent === 'object' &&
-          typeof (ent as Record<string, unknown>).fixture === 'string' &&
-          typeof (ent as Record<string, unknown>).reason === 'string' &&
-          ((ent as Record<string, unknown>).reason as string).trim().length > 0
-        ) {
-          const e = ent as Record<string, unknown>;
-          list.push({
-            fixture: e.fixture as string,
-            formats: Array.isArray(e.formats) ? (e.formats as string[]) : undefined,
-            reason: e.reason as string,
-            tracking: typeof e.tracking === 'string' ? e.tracking : undefined,
-          });
-        } else {
-          throw new Error(
-            'fold-on-allowlist.json entry rejected: every entry must be ' +
-            '{ fixture: string, reason: string (non-empty), formats?: string[], tracking?: string }',
-          );
-        }
-      }
-    }
-    cachedFoldOnSkip = list;
+    cachedFoldOnSkip = parseFoldOnAllowlist(JSON.parse(readFileSync(path, 'utf-8')) as unknown);
     return cachedFoldOnSkip;
   } catch (err) {
     throw new Error(
       `fold-on-allowlist.json parse error: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+}
+
+/**
+ * Validate and normalise the parsed contents of fold-on-allowlist.json.
+ *
+ * F-0731: fail closed on shape. A `formats` field that is present but not a
+ * non-empty array of known source extensions used to be read as ABSENT, which
+ * the matcher treats as "every format", so a malformed entry widened the
+ * exception from the named formats to the whole fixture. A present non-array
+ * `skip` was likewise read as an empty list.
+ */
+export function parseFoldOnAllowlist(raw: unknown): FoldOnSkipEntry[] {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('the file must be a JSON object');
+  }
+  const skip = (raw as { skip?: unknown }).skip;
+  if (skip === undefined) return [];
+  if (!Array.isArray(skip)) {
+    throw new Error(`"skip" must be an array (got ${JSON.stringify(skip)})`);
+  }
+  const list: FoldOnSkipEntry[] = [];
+  for (const ent of skip) {
+    if (
+      ent &&
+      typeof ent === 'object' &&
+      typeof (ent as Record<string, unknown>).fixture === 'string' &&
+      typeof (ent as Record<string, unknown>).reason === 'string' &&
+      ((ent as Record<string, unknown>).reason as string).trim().length > 0
+    ) {
+      const e = ent as Record<string, unknown>;
+      let formats: string[] | undefined;
+      if (e.formats !== undefined) {
+        const known = INPUT_FORMATS.map((f) => f.ext as string);
+        if (!Array.isArray(e.formats)) {
+          throw new Error(
+            `fold-on-allowlist.json entry for '${e.fixture as string}': "formats" must be an ` +
+            `array of source extensions (got ${JSON.stringify(e.formats)}); omit it to cover ` +
+            `every format`,
+          );
+        }
+        if (e.formats.length === 0) {
+          throw new Error(
+            `fold-on-allowlist.json entry for '${e.fixture as string}': "formats" is empty; ` +
+            `omit it to cover every format, or list the formats`,
+          );
+        }
+        for (const f of e.formats) {
+          if (typeof f !== 'string' || !known.includes(f)) {
+            throw new Error(
+              `fold-on-allowlist.json entry for '${e.fixture as string}': "formats" names ` +
+              `unknown source extension ${JSON.stringify(f)} (known: ${known.join(', ')})`,
+            );
+          }
+        }
+        formats = e.formats as string[];
+      }
+      list.push({
+        fixture: e.fixture as string,
+        formats,
+        reason: e.reason as string,
+        tracking: typeof e.tracking === 'string' ? e.tracking : undefined,
+      });
+    } else {
+      throw new Error(
+        'fold-on-allowlist.json entry rejected: every entry must be ' +
+        '{ fixture: string, reason: string (non-empty), formats?: string[], tracking?: string }',
+      );
+    }
+  }
+  return list;
 }
 
 /**
@@ -3284,11 +3328,27 @@ export function readFixtureCompilerAllowlist(testDir: string): Set<CompilerId> |
       `${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  if (!config.compilers || !Array.isArray(config.compilers)) return null;
+  const fixture = basename(testDir);
+  // F-0731: fail closed on shape. Only an OMITTED field means "every tier"; a
+  // present field that is not an array (a string, an object, null, false, 0)
+  // used to be read as omitted, silently widening the run scope and letting
+  // the golden updater stamp from TS.
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error(
+      `conformance fixture '${fixture}': source.json is unreadable or malformed: ` +
+      `the top level must be a JSON object`,
+    );
+  }
+  if (config.compilers === undefined) return null;
+  if (!Array.isArray(config.compilers)) {
+    throw new Error(
+      `conformance fixture '${fixture}': source.json "compilers" must be an array of ` +
+      `compiler ids (got ${JSON.stringify(config.compilers)}); remove the field to run every tier`,
+    );
+  }
   // F-050: fail closed. An id that names no real tier (a typo such as "gp")
   // would match nothing and silently drop every tier from the fixture's
   // parity check; an empty list does the same.
-  const fixture = basename(testDir);
   if (config.compilers.length === 0) {
     throw new Error(
       `conformance fixture '${fixture}': source.json "compilers" allowlist is empty; ` +

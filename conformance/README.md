@@ -144,6 +144,8 @@ tests/
 
 `source.json` may carry an optional `"compilers"` field that restricts which compilers run against that fixture. **When the field is absent, the contract is implicit: every tier (TypeScript, Go, Rust, Python, Zig, Ruby, Java) must produce byte-identical IR + script output.** When present, only the listed tiers are exercised — both the IR-stage and hex-stage golden checks honour the allowlist (see `runner/runner.ts`).
 
+Only an OMITTED `"compilers"` field means "every tier" (F-0731): a present value that is not a non-empty array of known compiler ids (a string, an object, `null`, an empty list) is rejected with an error naming the fixture. The same holds for `fold-on-allowlist.json`: an entry's `formats`, when present, must be a non-empty array of known source extensions, and `skip` must be an array; a malformed entry fails the load instead of widening the exception to every format.
+
 Allowlists are reserved for fixtures whose underlying Stack-IR primitives are intentionally not yet implemented in every tier. They are not a place to hide ordinary cross-compiler bugs — the lone supported reasons are documented below.
 
 Every `source.json` carrying a `compilers` allowlist must ALSO carry a non-empty `compilersJustification` string explaining WHY the listed tiers are scoped (e.g. `"Codegen for {primitive} is Go-only by project policy — see CLAUDE.md"` or `"Java Stack-IR pass for {feature} is deferred — see HANDOFF"`). The `allowlist-audit.test.ts` test fails if any allowlist is missing its rationale.
