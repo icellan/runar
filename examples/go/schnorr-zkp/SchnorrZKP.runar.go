@@ -78,6 +78,6 @@ func (c *SchnorrZKP) Verify(rPoint runar.Point, s runar.Bigint) {
 	rhs := runar.EcAdd(rPoint, eP)
 
 	// Verify equality
-	runar.Assert(runar.EcPointX(sG) == runar.EcPointX(rhs))
-	runar.Assert(runar.EcPointY(sG) == runar.EcPointY(rhs))
+	runar.Assert(runar.BigintBigEqual(runar.EcPointX(sG), runar.EcPointX(rhs))) // not ==: *big.Int pointers (F-0785)
+	runar.Assert(runar.BigintBigEqual(runar.EcPointY(sG), runar.EcPointY(rhs)))
 }
