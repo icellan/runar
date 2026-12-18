@@ -434,7 +434,17 @@ async function main(): Promise<void> {
   const elapsedMs = Date.now() - startedAt;
   console.log(`\nCompleted ${results.length} test runs in ${(elapsedMs / 1000).toFixed(1)}s.`);
 
-  const report = generateReport(results);
+  // F-0733: decide the harness verdict BEFORE rendering, so the saved JSON and
+  // Markdown carry it (they used to be written first, with no harness status).
+  const empty = emptyFixtureSetError(results.length, {
+    mode: opts.multiFormat ? 'multi-format' : 'golden',
+    testsDir: opts.testsDir,
+    filter: opts.filter,
+  });
+  const report = generateReport(results, {
+    harnessFaults: getHarnessFaults(),
+    emptyRun: empty !== null,
+  });
 
   // Output the report
   switch (opts.format) {
@@ -491,11 +501,6 @@ async function main(): Promise<void> {
   }
   // A run that evaluated no fixtures never measured parity (R-103) — same
   // category as a harness fault, and reported with the same exit code.
-  const empty = emptyFixtureSetError(report.totalTests, {
-    mode: opts.multiFormat ? 'multi-format' : 'golden',
-    testsDir: opts.testsDir,
-    filter: opts.filter,
-  });
   if (empty) {
     console.error(empty);
     process.exit(EXIT_HARNESS_FAILURE);

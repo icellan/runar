@@ -546,6 +546,14 @@ export interface CompilerOutput {
   success: boolean;
   error?: string;
   durationMs: number;
+  /**
+   * F-0733: set on a STUB output the runner fabricates for a tier it never
+   * invoked, so the report does not credit the tier with the row.
+   * `excluded`: the fixture's allowlist / the format's tier set leaves the tier
+   * out. `skipped`: no tier ran on the row (fold-ON allowlisted, no source).
+   * Real compiler runs never set it.
+   */
+  notRun?: 'excluded' | 'skipped';
 }
 
 // ---------------------------------------------------------------------------
@@ -2831,7 +2839,7 @@ export async function runConformanceTest(testDir: string): Promise<ConformanceRe
   if (!existsSync(sourceFile)) {
     return {
       testName,
-      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: `Source file not found: ${sourceFile}`, durationMs: 0 },
+      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: `Source file not found: ${sourceFile}`, durationMs: 0, notRun: 'skipped' },
       irMatch: false,
       scriptMatch: false,
       errors: [`Source file not found: ${sourceFile}`],
@@ -2845,7 +2853,7 @@ export async function runConformanceTest(testDir: string): Promise<ConformanceRe
 
   const tsPromise = !allowlist || allowlist.has('ts')
     ? runTsCompiler(source, sourceFile)
-    : Promise.resolve<CompilerOutput>({ irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'Format not supported by TS compiler', durationMs: 0 });
+    : Promise.resolve<CompilerOutput>({ irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'Format not supported by TS compiler', durationMs: 0, notRun: 'excluded' });
 
   const goPromise = !allowlist || allowlist.has('go')
     ? runGoCompiler(source, sourceFile)
@@ -3469,6 +3477,22 @@ export function readFixtureFoldOnMatchesGolden(testDir: string): boolean {
 }
 
 /**
+ * The row a fold-ON allowlisted (fixture, format) contributes: no tier ran.
+ * Exported so the report tests build the exact shape the runner emits.
+ */
+export function foldOnSkippedResult(testName: string, ext: string, reason: string): ConformanceResult {
+  return {
+    testName: `${testName} [${ext}] (fold-on skipped)`,
+    format: ext,
+    tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: true, durationMs: 0, notRun: 'skipped' },
+    irMatch: true,
+    scriptMatch: true,
+    errors: [],
+    vacuous: `fold-on allowlisted: ${reason}`,
+  };
+}
+
+/**
  * Run a single conformance test for a specific format variant.
  *
  * Only runs compilers that support the given format. Results are compared
@@ -3492,15 +3516,7 @@ export async function runConformanceTestForFormat(
   const foldSkip = foldOnSkipReason(testName, format.ext);
   if (foldSkip !== null) {
     console.log(`  fold-on SKIP ${testName} [${format.ext}]: ${foldSkip}`);
-    return {
-      testName: `${testName} [${format.ext}] (fold-on skipped)`,
-      format: format.ext,
-      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: true, durationMs: 0 },
-      irMatch: true,
-      scriptMatch: true,
-      errors: [],
-      vacuous: `fold-on allowlisted: ${foldSkip}`,
-    };
+    return foldOnSkippedResult(testName, format.ext, foldSkip);
   }
 
   const source = readFileSync(format.sourceFile, 'utf-8');
@@ -3519,7 +3535,7 @@ export async function runConformanceTestForFormat(
   // Run compilers that support this format — in parallel.
   const tsPromise = supportedCompilers.includes('ts')
     ? runTsCompiler(source, format.sourceFile)
-    : Promise.resolve<CompilerOutput>({ irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'Format not supported by TS compiler', durationMs: 0 });
+    : Promise.resolve<CompilerOutput>({ irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'Format not supported by TS compiler', durationMs: 0, notRun: 'excluded' });
 
   const goPromise = supportedCompilers.includes('go')
     ? runGoCompiler(source, format.sourceFile)
@@ -3697,7 +3713,7 @@ export async function runMultiFormatConformanceTest(
   if (formats.length === 0) {
     return [{
       testName,
-      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'No source files found', durationMs: 0 },
+      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'No source files found', durationMs: 0, notRun: 'skipped' },
       irMatch: false,
       scriptMatch: false,
       errors: ['No source files found in test directory'],
@@ -3736,7 +3752,7 @@ export async function runAllMultiFormatConformanceTests(
       allTasks.push(
         Promise.resolve<ConformanceResult>({
           testName: basename(testDir),
-          tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'No source files found', durationMs: 0 },
+          tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'No source files found', durationMs: 0, notRun: 'skipped' },
           irMatch: false,
           scriptMatch: false,
           errors: ['No source files found in test directory'],

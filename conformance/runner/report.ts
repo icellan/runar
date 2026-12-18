@@ -1,4 +1,4 @@
-import type { ConformanceResult, CompilerOutput } from './runner.js';
+import type { ConformanceResult, CompilerOutput, HarnessFault } from './runner.js';
 
 // ---------------------------------------------------------------------------
 // Report types
@@ -17,6 +17,24 @@ export interface ConformanceReport {
   vacuous: number;
   results: TestResult[];
   compilers: CompilerInfo[];
+  /**
+   * F-0733: the run's verdict, computed BEFORE the report is rendered so a
+   * saved JSON / Markdown report carries it. `harness-failure` means the runner
+   * could not obtain a verdict (a compiler subprocess died, or no fixture was
+   * evaluated) and outranks `fail`: such a run proves nothing about parity.
+   * Always set by `generateReport`; optional only so hand-built reports and
+   * reports saved by older runners still type-check.
+   */
+  verdict?: 'pass' | 'fail' | 'harness-failure';
+  /** The harness faults behind a `harness-failure` verdict. */
+  harness?: { faults: HarnessFault[]; emptyRun: boolean };
+}
+
+export interface GenerateReportOptions {
+  /** Harness faults recorded during the run (`getHarnessFaults()`). */
+  harnessFaults?: readonly HarnessFault[];
+  /** True when the run evaluated no fixtures at all (`emptyFixtureSetError`). */
+  emptyRun?: boolean;
 }
 
 export interface TestResult {
@@ -41,9 +59,16 @@ export interface TestResult {
 export interface CompilerInfo {
   name: string;
   available: boolean;
+  /** Rows this tier was actually invoked for (F-0733: not rows it was excluded from or skipped on). */
   testsRun: number;
   testsSucceeded: number;
   averageDurationMs: number;
+  /** Rows the tier was excluded from (compilers allowlist, unsupported format, binary absent). */
+  excluded?: number;
+  /** Rows no tier ran on (fold-ON allowlisted, or no source to compile). */
+  skipped?: number;
+  /** Attempted rows where the tier's process could not even be spawned. */
+  failedToStart?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -61,8 +86,43 @@ function tierRan(outputs: CompilerOutput[]): boolean {
   return outputs.some((o) => o.success || !SPAWN_ENOENT_RE.test(o.error ?? ''));
 }
 
+/** Per-tier counts: attempted / excluded / skipped / failed-to-start. */
+function tierInfo(
+  name: string,
+  results: ConformanceResult[],
+  pick: (r: ConformanceResult) => CompilerOutput | undefined,
+): CompilerInfo {
+  const attempted: CompilerOutput[] = [];
+  let excluded = 0;
+  let skipped = 0;
+  for (const r of results) {
+    const o = pick(r);
+    // A row on which no tier ran (fold-ON skip, no source) is `skipped` for
+    // every tier; a tier with no output or a stub on a row others ran is
+    // `excluded` from it.
+    if (r.tsCompiler.notRun === 'skipped') skipped++;
+    else if (o === undefined || o.notRun !== undefined) excluded++;
+    else attempted.push(o);
+  }
+  const succeeded = attempted.filter((o) => o.success);
+  const durations = succeeded.map((o) => o.durationMs);
+  return {
+    name,
+    available: tierRan(attempted),
+    testsRun: attempted.length,
+    testsSucceeded: succeeded.length,
+    averageDurationMs: durations.length > 0 ? durations.reduce((a, b) => a + b, 0) / durations.length : 0,
+    excluded,
+    skipped,
+    failedToStart: attempted.filter((o) => !o.success && SPAWN_ENOENT_RE.test(o.error ?? '')).length,
+  };
+}
+
 /** Build a structured ConformanceReport from raw runner results. */
-export function generateReport(results: ConformanceResult[]): ConformanceReport {
+export function generateReport(
+  results: ConformanceResult[],
+  opts: GenerateReportOptions = {},
+): ConformanceReport {
   const timestamp = new Date().toISOString();
 
   const testResults: TestResult[] = results.map((r) => {
@@ -107,7 +167,7 @@ export function generateReport(results: ConformanceResult[]): ConformanceReport 
       errors: r.errors,
       ...(status === 'vacuous' ? { vacuousReason: r.vacuous } : {}),
       timings: {
-        ts: r.tsCompiler.durationMs,
+        ts: r.tsCompiler.notRun ? undefined : r.tsCompiler.durationMs,
         go: r.goCompiler?.durationMs,
         rust: r.rustCompiler?.durationMs,
         python: r.pythonCompiler?.durationMs,
@@ -118,113 +178,26 @@ export function generateReport(results: ConformanceResult[]): ConformanceReport 
     };
   });
 
-  // Compiler statistics
-  const compilers: CompilerInfo[] = [];
+  // Compiler statistics (F-0733: a tier is credited only with rows it was
+  // actually invoked for; excluded / skipped / failed-to-start are explicit).
+  const compilers: CompilerInfo[] = [
+    tierInfo('TypeScript', results, (r) => r.tsCompiler),
+    tierInfo('Go', results, (r) => r.goCompiler),
+    tierInfo('Rust', results, (r) => r.rustCompiler),
+    tierInfo('Python', results, (r) => r.pythonCompiler),
+    tierInfo('Zig', results, (r) => r.zigCompiler),
+    tierInfo('Ruby', results, (r) => r.rubyCompiler),
+    // Java: keep in step with `runner.ts`'s tier list. This block was once
+    // missing while `javaCompiler` was already compared, so the banner read
+    // like "Java did not run" and a 7-tier parity claim looked like 6.
+    tierInfo('Java', results, (r) => r.javaCompiler),
+  ];
 
-  // TypeScript compiler
-  const tsDurations = results.filter((r) => r.tsCompiler.success).map((r) => r.tsCompiler.durationMs);
-  compilers.push({
-    name: 'TypeScript',
-    available: true,
-    testsRun: results.length,
-    testsSucceeded: results.filter((r) => r.tsCompiler.success).length,
-    averageDurationMs: tsDurations.length > 0
-      ? tsDurations.reduce((a, b) => a + b, 0) / tsDurations.length
-      : 0,
-  });
-
-  // Go compiler
-  const goResults = results.filter((r) => r.goCompiler !== undefined);
-  const goSuccess = goResults.filter((r) => r.goCompiler?.success);
-  const goDurations = goSuccess.map((r) => r.goCompiler!.durationMs);
-  compilers.push({
-    name: 'Go',
-    available: tierRan(goResults.map((r) => r.goCompiler!)),
-    testsRun: goResults.length,
-    testsSucceeded: goSuccess.length,
-    averageDurationMs: goDurations.length > 0
-      ? goDurations.reduce((a, b) => a + b, 0) / goDurations.length
-      : 0,
-  });
-
-  // Rust compiler
-  const rustResults = results.filter((r) => r.rustCompiler !== undefined);
-  const rustSuccess = rustResults.filter((r) => r.rustCompiler?.success);
-  const rustDurations = rustSuccess.map((r) => r.rustCompiler!.durationMs);
-  compilers.push({
-    name: 'Rust',
-    available: tierRan(rustResults.map((r) => r.rustCompiler!)),
-    testsRun: rustResults.length,
-    testsSucceeded: rustSuccess.length,
-    averageDurationMs: rustDurations.length > 0
-      ? rustDurations.reduce((a, b) => a + b, 0) / rustDurations.length
-      : 0,
-  });
-
-  // Python compiler
-  const pythonResults = results.filter((r) => r.pythonCompiler !== undefined);
-  const pythonSuccess = pythonResults.filter((r) => r.pythonCompiler?.success);
-  const pythonDurations = pythonSuccess.map((r) => r.pythonCompiler!.durationMs);
-  compilers.push({
-    name: 'Python',
-    available: tierRan(pythonResults.map((r) => r.pythonCompiler!)),
-    testsRun: pythonResults.length,
-    testsSucceeded: pythonSuccess.length,
-    averageDurationMs: pythonDurations.length > 0
-      ? pythonDurations.reduce((a, b) => a + b, 0) / pythonDurations.length
-      : 0,
-  });
-
-  // Zig compiler
-  const zigResults = results.filter((r) => r.zigCompiler !== undefined);
-  const zigSuccess = zigResults.filter((r) => r.zigCompiler?.success);
-  const zigDurations = zigSuccess.map((r) => r.zigCompiler!.durationMs);
-  compilers.push({
-    name: 'Zig',
-    available: tierRan(zigResults.map((r) => r.zigCompiler!)),
-    testsRun: zigResults.length,
-    testsSucceeded: zigSuccess.length,
-    averageDurationMs: zigDurations.length > 0
-      ? zigDurations.reduce((a, b) => a + b, 0) / zigDurations.length
-      : 0,
-  });
-
-  // Ruby compiler
-  const rubyResults = results.filter((r) => r.rubyCompiler !== undefined);
-  const rubySuccess = rubyResults.filter((r) => r.rubyCompiler?.success);
-  const rubyDurations = rubySuccess.map((r) => r.rubyCompiler!.durationMs);
-  compilers.push({
-    name: 'Ruby',
-    available: tierRan(rubyResults.map((r) => r.rubyCompiler!)),
-    testsRun: rubyResults.length,
-    testsSucceeded: rubySuccess.length,
-    averageDurationMs: rubyDurations.length > 0
-      ? rubyDurations.reduce((a, b) => a + b, 0) / rubyDurations.length
-      : 0,
-  });
-
-  // Java compiler.
-  //
-  // This block was missing while `javaCompiler` was already being populated
-  // (runner.ts) and already participating in the cross-tier comparison and the
-  // per-fixture duration map below. So the Java tier really was compiling and
-  // being compared, but the human-readable banner listed only six tiers --
-  // which reads exactly like "Java did not run" and invites a reviewer to
-  // believe a 7-tier parity claim rests on 6. Under-reporting coverage is the
-  // same failure mode as over-reporting it: the number stops meaning what it
-  // says. Keep this in step with `runner.ts`'s tier list.
-  const javaResults = results.filter((r) => r.javaCompiler !== undefined);
-  const javaSuccess = javaResults.filter((r) => r.javaCompiler?.success);
-  const javaDurations = javaSuccess.map((r) => r.javaCompiler!.durationMs);
-  compilers.push({
-    name: 'Java',
-    available: tierRan(javaResults.map((r) => r.javaCompiler!)),
-    testsRun: javaResults.length,
-    testsSucceeded: javaSuccess.length,
-    averageDurationMs: javaDurations.length > 0
-      ? javaDurations.reduce((a, b) => a + b, 0) / javaDurations.length
-      : 0,
-  });
+  const faults = [...(opts.harnessFaults ?? [])];
+  const emptyRun = opts.emptyRun === true;
+  const failed = testResults.filter((r) => r.status === 'fail').length;
+  const verdict: NonNullable<ConformanceReport['verdict']> =
+    faults.length > 0 || emptyRun ? 'harness-failure' : failed > 0 ? 'fail' : 'pass';
 
   return {
     timestamp,
@@ -235,6 +208,8 @@ export function generateReport(results: ConformanceResult[]): ConformanceReport 
     vacuous: testResults.filter((r) => r.status === 'vacuous').length,
     results: testResults,
     compilers,
+    verdict,
+    harness: { faults, emptyRun },
   };
 }
 
@@ -250,17 +225,35 @@ export function formatReportAsMarkdown(report: ConformanceReport): string {
   lines.push('');
   lines.push(`**Date:** ${report.timestamp}`);
   lines.push(`**Total:** ${report.totalTests} | **Passed:** ${report.passed} | **Failed:** ${report.failed} | **Skipped:** ${report.skipped} | **Vacuous:** ${report.vacuous}`);
+  if (report.verdict !== undefined) {
+    lines.push(`**Verdict:** ${report.verdict}`);
+  }
   lines.push('');
+
+  // F-0733: a run whose subprocesses died, or that evaluated nothing, did not
+  // measure parity; say so in the saved report, not only on stderr.
+  const faults = report.harness?.faults ?? [];
+  if (faults.length > 0 || report.harness?.emptyRun) {
+    lines.push('## Harness Faults');
+    lines.push('');
+    lines.push('These are NOT conformance results: the runner could not obtain a verdict from the tier(s) below, so this run proves nothing about cross-tier parity either way.');
+    lines.push('');
+    for (const f of faults) {
+      lines.push(`- [${f.kind}] ${f.detail}`);
+    }
+    if (report.harness?.emptyRun) lines.push('- no fixture was evaluated');
+    lines.push('');
+  }
 
   // Compiler availability table
   lines.push('## Compilers');
   lines.push('');
-  lines.push('| Compiler | Available | Tests Run | Succeeded | Avg Duration |');
-  lines.push('|----------|-----------|-----------|-----------|-------------|');
+  lines.push('| Compiler | Available | Tests Run | Succeeded | Excluded | Skipped | Failed To Start | Avg Duration |');
+  lines.push('|----------|-----------|-----------|-----------|----------|---------|-----------------|-------------|');
   for (const c of report.compilers) {
     const available = c.available ? 'Yes' : 'No';
     const avgMs = c.averageDurationMs > 0 ? `${c.averageDurationMs.toFixed(1)}ms` : '-';
-    lines.push(`| ${c.name} | ${available} | ${c.testsRun} | ${c.testsSucceeded} | ${avgMs} |`);
+    lines.push(`| ${c.name} | ${available} | ${c.testsRun} | ${c.testsSucceeded} | ${c.excluded ?? '-'} | ${c.skipped ?? '-'} | ${c.failedToStart ?? '-'} | ${avgMs} |`);
   }
   lines.push('');
 
@@ -395,6 +388,15 @@ export function printReportToConsole(report: ConformanceReport): void {
     `${vacuousColor}${report.vacuous} vacuous${RESET} ` +
     `(${report.totalTests} total)`,
   );
+
+  if (report.verdict === 'harness-failure') {
+    console.log('');
+    console.log(
+      `${BOLD}${RED}Verdict: HARNESS FAILURE${RESET} — ` +
+      `${report.harness?.faults.length ?? 0} compiler subprocess fault(s)` +
+      `${report.harness?.emptyRun ? ', no fixture evaluated' : ''}; this run measured no parity verdict.`,
+    );
+  }
 
   // R-103: a run that never exercised a tier must not be mistakable for full
   // coverage. The runner only hard-fails on a missing toolchain in CI (or when
