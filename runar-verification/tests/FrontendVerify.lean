@@ -303,8 +303,8 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             | some expHex =>
                 if gotHex.toLower != expHex.toLower then
                   IO.eprintln s!"FAIL [{c.contractName}]: byte mismatch (lean={nBytes}B, ts={expHex.length / 2}B)"
-                  IO.eprintln s!"  lean={gotHex}"
-                  IO.eprintln s!"  ts  ={expHex.toLower}"
+                  IO.eprintln s!"  lean={gotHex.take 200}"
+                  IO.eprintln s!"  ts  ={expHex.toLower.take 200}"
                   return 1
                 IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
                 return 0

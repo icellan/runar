@@ -954,26 +954,26 @@ theorem applyDoubleSha256_match (rest : List StackOp) :
     = .opcode "OP_HASH256" :: applyDoubleSha256 rest := rfl
 
 theorem runOpcode_SHA256_def (s : StackState) :
-    runOpcode "OP_SHA256" s = liftBytesUnary s (fun b => .vBytes (sha256 b)) := rfl
+    runOpcode "OP_SHA256" s = liftBytesNumUnary s (fun b => .vBytes (sha256 b)) := rfl
 
 theorem runOpcode_HASH256_def (s : StackState) :
-    runOpcode "OP_HASH256" s = liftBytesUnary s (fun b => .vBytes (hash256 b)) := rfl
+    runOpcode "OP_HASH256" s = liftBytesNumUnary s (fun b => .vBytes (hash256 b)) := rfl
 
 /-- `OP_SHA256` on a `.vBytes b` top pushes `.vBytes (sha256 b)`. -/
 theorem runOpcode_sha256_vBytes (s : StackState) (b : ByteArray) :
     runOpcode "OP_SHA256" (s.push (.vBytes b))
     = .ok (s.push (.vBytes (sha256 b))) := by
   rw [runOpcode_SHA256_def]
-  unfold liftBytesUnary StackState.pop? StackState.push
-  simp [asBytes?]
+  unfold liftBytesNumUnary StackState.pop? StackState.push
+  simp [asBytesNum?, asBytes?]
 
 /-- `OP_HASH256` on a `.vBytes b` top pushes `.vBytes (hash256 b)`. -/
 theorem runOpcode_hash256_vBytes (s : StackState) (b : ByteArray) :
     runOpcode "OP_HASH256" (s.push (.vBytes b))
     = .ok (s.push (.vBytes (hash256 b))) := by
   rw [runOpcode_HASH256_def]
-  unfold liftBytesUnary StackState.pop? StackState.push
-  simp [asBytes?]
+  unfold liftBytesNumUnary StackState.pop? StackState.push
+  simp [asBytesNum?, asBytes?]
 
 /-- Two `OP_SHA256`s pushed against a `.vBytes b`-topped stack equals one
 `OP_HASH256` (via the linking axiom `hash256_eq_double_sha256`). -/
@@ -2929,16 +2929,16 @@ private theorem runOpcode_sha256_vOpaque (s : StackState) (b : ByteArray) :
     runOpcode "OP_SHA256" (s.push (.vOpaque b))
     = .ok (s.push (.vBytes (sha256 b))) := by
   rw [runOpcode_SHA256_def]
-  unfold liftBytesUnary StackState.pop? StackState.push
-  simp [asBytes?]
+  unfold liftBytesNumUnary StackState.pop? StackState.push
+  simp [asBytesNum?, asBytes?]
 
 /-- `OP_HASH256` on a `.vOpaque b` top pushes `.vBytes (hash256 b)`. -/
 private theorem runOpcode_hash256_vOpaque (s : StackState) (b : ByteArray) :
     runOpcode "OP_HASH256" (s.push (.vOpaque b))
     = .ok (s.push (.vBytes (hash256 b))) := by
   rw [runOpcode_HASH256_def]
-  unfold liftBytesUnary StackState.pop? StackState.push
-  simp [asBytes?]
+  unfold liftBytesNumUnary StackState.pop? StackState.push
+  simp [asBytesNum?, asBytes?]
 
 /-- `[OP_SHA256, OP_SHA256]` extends to `[OP_HASH256]` under `.vOpaque b :: rest_top`. -/
 private theorem doubleSha256_extends_vOpaque

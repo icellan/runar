@@ -160,11 +160,13 @@ export type {
   SourceMapping,
 } from 'runar-ir-schema';
 
-// Lean 4 proof-certificate runtime guard
+// Lean 4 proof-certificate runtime guard & fail-closed deployment wrappers
 export {
   verifyLeanCertificate,
   assertValidLeanCertificate,
   computeArtifactScriptSha256,
+  createVerifiedContract,
+  deployVerifiedContract,
 } from './lean-certificate.js';
 export type {
   VerifyLeanCertificateOptions,

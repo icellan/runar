@@ -94,6 +94,7 @@ structure SMethodAST where
   isPublic       : Bool
   continuation   : ContinuationMode := .manual
   hasReplayGuard : Bool := false
+  extraParams    : List ANFParam := []
   deriving Inhabited
 
 /-- A validated/type-checked `StatefulSmartContract` in the core AST. -/
@@ -125,7 +126,7 @@ def implicitStatefulParams : ContinuationMode → List ANFParam
 
 /-- Effective parameter list of a stateful method after Pass-4 parameter injection. -/
 def effectiveStatefulParams (m : SMethodAST) : List ANFParam :=
-  if m.isPublic then m.params ++ implicitStatefulParams m.continuation else m.params
+  if m.isPublic then m.params ++ implicitStatefulParams m.continuation ++ m.extraParams else m.params
 
 /-- Pass-4 auto-injected stateful prologue (`checkPreimage`, `extractSigHashType`,
 optional `deserializeState`) expressed directly in `SStmt`. -/
@@ -247,6 +248,13 @@ def assignedNamesSStmts : List SStmt → List String
   | [] => []
   | s :: rest => assignedNamesSStmt s ++ assignedNamesSStmts rest
 end
+
+/-- Collect local variable names directly assigned (via top-level `.assign`)
+in a stateful statement list, matching TS `collectBranchMergedLocals` (`04-anf-lower.ts:1734`). -/
+def directAssignedNamesSStmts : List SStmt → List String
+  | [] => []
+  | .assign nm _ :: rest => nm :: directAssignedNamesSStmts rest
+  | _ :: rest => directAssignedNamesSStmts rest
 
 mutual
 def checkSExprWF (params locals : List String) : SExpr → Bool
@@ -632,7 +640,7 @@ def lowerSStmt (ctx : LowerCtx) : SStmt → LowerCtx
   | .ifStmt cond thn els =>
       let (cRef, ctx1) := lowerSExpr ctx cond
       let reassigned :=
-        (dedupStringsOrder [] (assignedNamesSStmts thn ++ assignedNamesSStmts els)).filter
+        (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter
           (ctx1.locals.contains ·)
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
       let tCtx := lowerSStmts tInit thn

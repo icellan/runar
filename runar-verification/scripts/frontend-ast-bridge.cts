@@ -298,6 +298,8 @@ function serializeStmts(
   bindsOutpoint = false,
   sighashFlag?: number,
   shadowedLocals: Set<string> = new Set(),
+  extraParams?: Array<{ name: string; type: string }>,
+  committedSerialisedOutputs?: { value: boolean },
 ): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   for (const s of stmts) {
@@ -327,7 +329,120 @@ function serializeStmts(
       });
       continue;
     }
-    out.push(serializeStmt(s, stateful, varTypes, propTypes, bindsOutpoint, sighashFlag, shadowedLocals));
+    // extractPrevOutputScript(idx, expectedHash) -> auto-inject _prevOutScript_<idx> + hash256 assert
+    if (s.kind === 'variable_decl' &&
+        stateful &&
+        s.init.kind === 'call_expr' &&
+        s.init.callee.kind === 'identifier' &&
+        s.init.callee.name === 'extractPrevOutputScript' &&
+        s.init.args.length === 2 &&
+        s.init.args[0]!.kind === 'bigint_literal') {
+      const idx = s.init.args[0]!.value.toString();
+      const witnessName = `_prevOutScript_${idx}`;
+      if (extraParams && !extraParams.some((p) => p.name === witnessName)) {
+        extraParams.push({ name: witnessName, type: 'ByteString' });
+      }
+      varTypes.set(witnessName, 'ByteString');
+      const targetName = propTypes.has(s.name) ? `${s.name}@local` : s.name;
+      if (propTypes.has(s.name)) shadowedLocals.add(s.name);
+      varTypes.set(s.name, 'ByteString');
+      const expectedHashExpr = serializeExpr(s.init.args[1]!, stateful, varTypes, propTypes, sighashFlag, shadowedLocals);
+      // Matches 04-anf-lower.ts exact binding order: load_param witness, expectedHash, hash256(witness) === expectedHash, assert, bind s = witness
+      const tmpW = `__intent_prev_${idx}`;
+      const tmpH = `__intent_exph_${idx}`;
+      out.push({ kind: 'varDecl', name: tmpW, init: { kind: 'var', name: witnessName } });
+      out.push({ kind: 'varDecl', name: tmpH, init: expectedHashExpr });
+      out.push({
+        kind: 'assert',
+        cond: {
+          kind: 'binOp',
+          op: '===',
+          left: { kind: 'call', func: 'hash256', args: [{ kind: 'var', name: tmpW }] },
+          right: { kind: 'var', name: tmpH },
+          resultType: 'bytes',
+        },
+      });
+      out.push({ kind: 'varDecl', name: targetName, init: { kind: 'var', name: tmpW } });
+      continue;
+    }
+    // requireOutputP2PKH(idx, pkh, amount) -> auto-inject _serialisedOutputs + hash256 commitment + substr check
+    if (s.kind === 'expression_statement' &&
+        stateful &&
+        s.expression.kind === 'call_expr' &&
+        s.expression.callee.kind === 'identifier' &&
+        s.expression.callee.name === 'requireOutputP2PKH' &&
+        s.expression.args.length === 3 &&
+        s.expression.args[0]!.kind === 'bigint_literal') {
+      const idx = s.expression.args[0]!.value;
+      if (extraParams && !extraParams.some((p) => p.name === '_serialisedOutputs')) {
+        extraParams.push({ name: '_serialisedOutputs', type: 'ByteString' });
+      }
+      varTypes.set('_serialisedOutputs', 'ByteString');
+      if (!committedSerialisedOutputs || !committedSerialisedOutputs.value) {
+        if (committedSerialisedOutputs) committedSerialisedOutputs.value = true;
+        out.push({
+          kind: 'assert',
+          cond: {
+            kind: 'binOp',
+            op: '===',
+            left: { kind: 'call', func: 'hash256', args: [{ kind: 'var', name: '_serialisedOutputs' }] },
+            right: { kind: 'call', func: 'extractOutputHash', args: [{ kind: 'var', name: 'txPreimage' }] },
+            resultType: 'bytes',
+          },
+        });
+      }
+      const pkhExpr = serializeExpr(s.expression.args[1]!, stateful, varTypes, propTypes, sighashFlag, shadowedLocals);
+      const amtExpr = serializeExpr(s.expression.args[2]!, stateful, varTypes, propTypes, sighashFlag, shadowedLocals);
+      const id = out.length;
+      const pkhVar = `__intent_pkh_${id}`;
+      const amtBinVar = `__intent_amtbin_${id}`;
+      const preVar = `__intent_pre_${id}`;
+      const sufVar = `__intent_suf_${id}`;
+      const expVar = `__intent_p2pkh_${id}`;
+      out.push({ kind: 'varDecl', name: pkhVar, init: pkhExpr });
+      out.push({ kind: 'varDecl', name: amtBinVar, init: { kind: 'call', func: 'num2bin', args: [amtExpr, { kind: 'intLit', value: '8' }] } });
+      out.push({ kind: 'varDecl', name: preVar, init: { kind: 'bytesLit', value: '1976a914' } });
+      out.push({ kind: 'varDecl', name: sufVar, init: { kind: 'bytesLit', value: '88ac' } });
+      out.push({
+        kind: 'varDecl',
+        name: expVar,
+        init: {
+          kind: 'call',
+          func: 'cat',
+          args: [
+            {
+              kind: 'call',
+              func: 'cat',
+              args: [
+                { kind: 'call', func: 'cat', args: [{ kind: 'var', name: amtBinVar }, { kind: 'var', name: preVar }] },
+                { kind: 'var', name: pkhVar },
+              ],
+            },
+            { kind: 'var', name: sufVar },
+          ],
+        },
+      });
+      out.push({
+        kind: 'assert',
+        cond: {
+          kind: 'binOp',
+          op: '===',
+          left: {
+            kind: 'call',
+            func: 'substr',
+            args: [
+              { kind: 'var', name: '_serialisedOutputs' },
+              { kind: 'intLit', value: (idx * 34n).toString() },
+              { kind: 'intLit', value: '34' },
+            ],
+          },
+          right: { kind: 'var', name: expVar },
+          resultType: 'bytes',
+        },
+      });
+      continue;
+    }
+    out.push(serializeStmt(s, stateful, varTypes, propTypes, bindsOutpoint, sighashFlag, shadowedLocals, extraParams, committedSerialisedOutputs));
   }
   return out;
 }
@@ -340,6 +455,8 @@ function serializeStmt(
   bindsOutpoint = false,
   sighashFlag?: number,
   shadowedLocals: Set<string> = new Set(),
+  extraParams?: Array<{ name: string; type: string }>,
+  committedSerialisedOutputs?: { value: boolean },
 ): Record<string, unknown> {
   switch (s.kind) {
     case 'variable_decl': {
@@ -378,8 +495,8 @@ function serializeStmt(
       return {
         kind: 'ifStmt',
         cond: serializeExpr(s.condition, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
-        thenBody: serializeStmts(s.then, stateful, new Map(varTypes), propTypes, bindsOutpoint, sighashFlag, new Set(shadowedLocals)),
-        elseBody: serializeStmts(s.else ?? [], stateful, new Map(varTypes), propTypes, bindsOutpoint, sighashFlag, new Set(shadowedLocals)),
+        thenBody: serializeStmts(s.then, stateful, new Map(varTypes), propTypes, bindsOutpoint, sighashFlag, new Set(shadowedLocals), extraParams, committedSerialisedOutputs ? { value: committedSerialisedOutputs.value } : undefined),
+        elseBody: serializeStmts(s.else ?? [], stateful, new Map(varTypes), propTypes, bindsOutpoint, sighashFlag, new Set(shadowedLocals), extraParams, committedSerialisedOutputs ? { value: committedSerialisedOutputs.value } : undefined),
       };
     case 'for_statement': {
       const { iterVar, start, count, step } = extractForBounds(s);
@@ -391,7 +508,7 @@ function serializeStmt(
         start: start.toString(),
         count,
         step: step.toString(),
-        body: serializeStmts(s.body, stateful, bodyVarTypes, propTypes, bindsOutpoint, sighashFlag, new Set(shadowedLocals)),
+        body: serializeStmts(s.body, stateful, bodyVarTypes, propTypes, bindsOutpoint, sighashFlag, new Set(shadowedLocals), extraParams, committedSerialisedOutputs),
       };
     }
     case 'return_statement':
@@ -426,6 +543,20 @@ function serializeStmt(
             right: { kind: 'intLit', value: '1' },
             resultType: 'bigint',
           },
+        };
+      }
+      if (expr.kind === 'call_expr' &&
+          expr.callee.kind === 'identifier' &&
+          expr.callee.name === 'asm' &&
+          expr.args.length === 3 &&
+          expr.args[0]!.kind === 'bytestring_literal' &&
+          expr.args[1]!.kind === 'bigint_literal' &&
+          expr.args[2]!.kind === 'bigint_literal') {
+        return {
+          kind: 'rawScript',
+          bytes: expr.args[0]!.value,
+          inArity: Number(expr.args[1]!.value),
+          outArity: Number(expr.args[2]!.value),
         };
       }
       if (expr.kind === 'call_expr' &&
@@ -564,7 +695,9 @@ function serializeContractAST(c: ContractNode): { stateful: boolean; json: Recor
         const varTypes = new Map<string, string>();
         for (const p of m.params) varTypes.set(p.name, typeNodeToString(p.type));
         const sighashFlag = m.sighashType;
-        const bodyStmts = serializeStmts(m.body, stateful, varTypes, propTypes, bindsOutpoint, sighashFlag, new Set());
+        const extraParams: Array<{ name: string; type: string }> = [];
+        const committedSerialisedOutputs = { value: false };
+        const bodyStmts = serializeStmts(m.body, stateful, varTypes, propTypes, bindsOutpoint, sighashFlag, new Set(), extraParams, committedSerialisedOutputs);
         if (m.visibility === 'public' && !embedInjected && embedAlwaysFields.length > 0) {
           embedInjected = true;
           const preserveStmts = embedAlwaysFields.map((f) => ({
@@ -579,6 +712,9 @@ function serializeContractAST(c: ContractNode): { stateful: boolean; json: Recor
           body: bodyStmts,
           isPublic: m.visibility === 'public',
         };
+        if (extraParams.length > 0) {
+          out.extraParams = extraParams;
+        }
         if (isStatefulClass && m.visibility === 'public') {
           const eff = effects!.get(m.name)!;
           const shape = continuationShape(eff, m.sighashType);
@@ -840,19 +976,17 @@ export class TS_AST_StatefulMultiOutput extends StatefulSmartContract {
 ];
 
 /**
- * Wave 17 + Wave 21b + Wave 26a Conformance Corpus Suite: 80 real `.runar.ts`
- * conformance fixtures (46 stateless + 34 stateful/preimage, including
- * multi-output `addOutput` / `addRawOutput` / `addDataOutput`, `@embedAlways`,
- * `@sighash SINGLE|FORKID`, N-016 property shadowing, `currentBlockHeight`,
- * manual `checkPreimage` covenants, hybrid secp256r1+secp256k1 `r1-k1-wallet`,
- * P-256, Schnorr ZKP, and SLH-DSA) verified BYTE-EXACT (`--hex-file`) AND
- * zero-axiom certified (`ast_to_script_*` / `ast_to_script_stateful*`) from
- * real Pass-3 TS ASTs through Lean's verified Pass 4 → Pass 4.25 → Pass 5 →
- * Pass 6 pipeline.
+ * Wave 17 + Wave 21b + Wave 26a + Wave 28 Conformance Corpus Suite:
+ * 88 fast/standard + 4 multi-MB (`--include-large`) = **92 real `.runar.ts`
+ * conformance fixtures** (55 stateless + 37 stateful/preimage, 90.2% of all
+ * 102 in-scope fixtures) verified BYTE-EXACT (`--hex-file`) AND zero-axiom
+ * certified (`ast_to_script_*` / `ast_to_script_stateful*`) from real Pass-3
+ * TS ASTs through Lean's verified Pass 4 → Pass 4.25 → Pass 5 → Pass 6 pipeline.
  */
 const CORPUS_FIXTURES: string[] = [
-  // 46 stateless conformance fixtures (byte-exact + zero-axiom certified)
+  // 51 fast/standard stateless conformance fixtures (byte-exact + zero-axiom certified)
   'arithmetic',
+  'asm-raw-script',
   'babybear',
   'babybear-ext4',
   'basic-p2pkh',
@@ -865,6 +999,8 @@ const CORPUS_FIXTURES: string[] = [
   'convergence-proof',
   'countdown-loop',
   'cross-covenant',
+  'ec-chained-rewrite',
+  'ec-unit',
   'embed-always-fixed-array',
   'escrow',
   'fixed-array-index',
@@ -872,9 +1008,11 @@ const CORPUS_FIXTURES: string[] = [
   'hex-to-bytes-initializer',
   'if-else',
   'if-without-else',
+  'if-without-else-multi-temp',
   'integer-boundary',
   'loop-shapes',
   'merkle-proof',
+  'multi-method',
   'multisig',
   'multisig-verify-fused',
   'oracle-price',
@@ -898,7 +1036,7 @@ const CORPUS_FIXTURES: string[] = [
   'shift-ops',
   'sphincs-wallet',
   'ternary-expression',
-  // 34 stateful & manual-preimage conformance fixtures (byte-exact + zero-axiom certified)
+  // 37 stateful & manual-preimage conformance fixtures (byte-exact + zero-axiom certified)
   'add-data-output',
   'add-raw-output',
   'all-readonly-cleanstack',
@@ -908,9 +1046,12 @@ const CORPUS_FIXTURES: string[] = [
   'cond-write-multi-field',
   'covenant-vault',
   'intent-current-block-height',
+  'intent-output-p2pkh',
+  'intent-prev-output-script',
   'loop-if-merged-locals',
   'math-demo',
   'merge-locals-prop-updates',
+  'merge-locals-shapes',
   'oversize-bigint-shift',
   'param-shadow-branch-arm',
   'property-initializers',
@@ -935,6 +1076,14 @@ const CORPUS_FIXTURES: string[] = [
   'token-nft',
 ];
 
+/** 4 multi-MB (>1.7 MB script) crypto fixtures — verified with `--include-large` (total: 92/102). */
+const LARGE_CRYPTO_FIXTURES: string[] = [
+  'ec-demo',
+  'ec-primitives',
+  'p384-primitives',
+  'p384-wallet',
+];
+
 function resolveFixtureTsPath(fixtureDir: string): string | null {
   const srcJson = path.join(fixtureDir, 'source.json');
   if (fs.existsSync(srcJson)) {
@@ -947,6 +1096,13 @@ function resolveFixtureTsPath(fixtureDir: string): string | null {
   return direct ? path.join(fixtureDir, direct) : null;
 }
 
+const EC_OPT_PASS4_FIXTURES = new Set([
+  'ec-chained-rewrite',
+  'ec-unit',
+  'ec-primitives',
+  'ec-demo',
+]);
+
 function runBridgeCase(
   tmpDir: string,
   name: string,
@@ -954,6 +1110,7 @@ function runBridgeCase(
   fileName: string,
   checkByteExact: boolean,
   modes: boolean[],
+  disableEcOptimizer = false,
 ): { passed: number; failed: number } {
   let passed = 0;
   let failed = 0;
@@ -985,7 +1142,7 @@ function runBridgeCase(
 
   for (const fold of modes) {
     const mode = fold ? 'fold-ON' : 'fold-OFF';
-    const tsRes = compile(src, { fileName, disableConstantFolding: !fold });
+    const tsRes = compile(src, { fileName, disableConstantFolding: !fold, disableEcOptimizer });
     if (!tsRes.success || !tsRes.scriptHex) {
       console.error(`  FAIL [${name} | ${mode}]: TS compile failed`);
       failed++;
@@ -1028,15 +1185,28 @@ function main() {
   console.log('=== Wave 14 + Wave 17 Real TS Pass-3 AST -> Lean Verified Pass 4-6 Bridge ===');
 
   try {
-    console.log(`\n--- Part 1: Inline Suite (${INLINE_CASES.length} contracts x Fold-OFF/ON, all byte-exact) ---`);
-    for (const c of INLINE_CASES) {
-      const r = runBridgeCase(tmpDir, c.name, c.src, `${c.name}.runar.ts`, c.checkByteExact, [false, true]);
-      passed += r.passed;
-      failed += r.failed;
+    const onlyIdx = process.argv.indexOf('--only');
+    const onlySet = onlyIdx >= 0 && process.argv[onlyIdx + 1]
+      ? new Set(process.argv[onlyIdx + 1]!.split(',').map((s) => s.trim()).filter(Boolean))
+      : null;
+
+    if (!onlySet) {
+      console.log(`\n--- Part 1: Inline Suite (${INLINE_CASES.length} contracts x Fold-OFF/ON, all byte-exact) ---`);
+      for (const c of INLINE_CASES) {
+        const r = runBridgeCase(tmpDir, c.name, c.src, `${c.name}.runar.ts`, c.checkByteExact, [false, true]);
+        passed += r.passed;
+        failed += r.failed;
+      }
     }
 
-    console.log(`\n--- Part 2: Conformance Corpus (${CORPUS_FIXTURES.length} real .runar.ts fixtures x Fold-OFF/ON, all byte-exact) ---`);
-    for (const fixture of CORPUS_FIXTURES) {
+    const includeLarge = process.argv.includes('--include-large');
+    const fixturesToRun = onlySet
+      ? [...onlySet]
+      : includeLarge
+        ? [...CORPUS_FIXTURES, ...LARGE_CRYPTO_FIXTURES]
+        : CORPUS_FIXTURES;
+    console.log(`\n--- Part 2: Conformance Corpus (${fixturesToRun.length} real .runar.ts fixtures x Fold-OFF/ON, all byte-exact) ---`);
+    for (const fixture of fixturesToRun) {
       const fixtureDir = path.join(CONFORMANCE_DIR, fixture);
       const tsPath = resolveFixtureTsPath(fixtureDir);
       if (!tsPath || !fs.existsSync(tsPath)) {
@@ -1045,7 +1215,7 @@ function main() {
         continue;
       }
       const src = fs.readFileSync(tsPath, 'utf8');
-      const r = runBridgeCase(tmpDir, `corpus/${fixture}`, src, path.basename(tsPath), true, [false, true]);
+      const r = runBridgeCase(tmpDir, `corpus/${fixture}`, src, path.basename(tsPath), true, [false, true], EC_OPT_PASS4_FIXTURES.has(fixture));
       passed += r.passed;
       failed += r.failed;
     }

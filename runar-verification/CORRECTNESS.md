@@ -77,17 +77,28 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   `addOutput`/`addRawOutput`/`addDataOutput`, and multi-method stateful
   dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks),
   end-to-end against real TypeScript Pass 1–3 AST JSON via
-  `scripts/verify-frontend-ast.sh` (**184/184 checks**: 12 inline contracts +
-  **80 real conformance `.runar.ts` fixtures** — 46 stateless + 34 stateful/preimage,
-  including multi-output `addOutput`/`addRawOutput`/`addDataOutput`, `@embedAlways`,
-  `@sighash SINGLE|FORKID`, R-122 `_spentOutpointHash` replay guard, N-016 property
-  shadowing, `currentBlockHeight`, manual `checkPreimage` covenants, hybrid
-  secp256r1+secp256k1 `r1-k1-wallet`, P-256, Schnorr ZKP, and SLH-DSA — across
-  both Fold-OFF and Fold-ON, with **178/184 byte-exact** TS-vs-Lean `compileHexSafe`
-  script parity including all 80 corpus fixtures), and under
-  randomized Pass-3 AST differential fuzzing via `scripts/fuzz-ast-lean.sh`
-  (`conformance/fuzzer/lean-ast-fuzz.ts`, 7 stateless+stateful contract shapes,
+  `scripts/verify-frontend-ast.sh` (**200/200 default checks**: 12 inline contracts +
+  **88 real conformance `.runar.ts` fixtures** — plus **4 multi-MB EC/P-384 fixtures**
+  under `--include-large`, totaling **92/102 in-scope = 90.2%**, including
+  `asm(rawScript)`, multi-method helpers, multi-temp empty-`else` merges,
+  `requireOutputP2PKH`, `extractPrevOutputScript`, multi-output
+  `addOutput`/`addRawOutput`/`addDataOutput`, `@embedAlways`, `@sighash SINGLE|FORKID`,
+  R-122 `_spentOutpointHash` replay guard, N-016 property shadowing,
+  `currentBlockHeight`, manual `checkPreimage` covenants, hybrid
+  secp256r1+secp256k1 `r1-k1-wallet`, P-256, P-384, Schnorr ZKP, and SLH-DSA —
+  across both Fold-OFF and Fold-ON, byte-exact TS-vs-Lean `compileHexSafe` parity),
+  and under randomized Pass-3 AST differential fuzzing via `scripts/fuzz-ast-lean.sh`
+  (`conformance/fuzzer/lean-ast-fuzz.ts`, **9 stateless+stateful contract shapes**,
+  including multi-method private helpers and nested empty-`else` merges,
   100% byte-exact + zero-axiom certified in both Fold-OFF and Fold-ON).
+* **Front-end Pass 3 core typechecker soundness & Pass-3b `expandFixedArrays`
+  equivalence (`Frontend/Pass3Verify.lean`, Wave 31 — 5 `#audit_axioms`-gated theorems):**
+  Proves `typecheckExpr_sound`, `typecheckStmtsStrict_sound` (preservation of typed
+  `ASTState` across `varDecl`, `assign`, `assert`, `ifStmt`, `forLoop`, `exprStmt`,
+  `returnStmt`, `rawScript`), `wellTyped_assert_no_typeError`, and full semantic
+  equivalence of `03b-expand-fixed-arrays.ts` scalar-slot desugaring for dynamic
+  reads (`expandFixedArrayRead_correct`) and writes (`expandFixedArrayWrite_correct`,
+  updating slot `i` and preserving every slot `j ≠ i`).
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
   Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
   straight-line, control flow, arbitrary-depth nested helpers, and stateful
@@ -159,31 +170,55 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
     `compileSafe_compSim_statefulDispatch_invalid_selector_cleanRejects`,
     `ast_to_script_{,_foldOn}_stateful_cleanStack_lowS`) proving exact
     `sFinal.stack.length = 1 ∧ sFinal.altstack = []` on every accepting path.
-  - **End-to-End `Pipeline.compileHexSafe` Capstone & SDK Splicing / State Round-Trip
-    (`Stack/CompSim/CompileHexSafeCapstone.lean`, Wave 25 — 13 `#audit_axioms`-gated theorems):**
+  - **End-to-End `Pipeline.compileHexSafe` Capstone, Active R-095 Pin Patching,
+    BIP-146 `NULLFAIL`, & SDK Splicing / State Round-Trip
+    (`Stack/CompSim/CompileHexSafeCapstone.lean`, Waves 25 & 29 — 20 `#audit_axioms`-gated theorems):**
     Proves exact hex round-trip (`hexToBytes_bytesToHex`), R-095 pin-free identity
-    (`patchCodePartLenPins_eq_self_of_noPin`), end-to-end `compileHexSafe` `MINIMALDATA` +
-    `CLEANSTACK` (`compileHexSafe_cf_acceptAgreesClean`), gated deploy wrapper preservation
-    and bad-witness rejection (`gated_deploy_script_preserves_and_enforces_cleanStack`,
+    (`patchCodePartLenPins_eq_self_of_noPin`), active R-095 pin-patching length invariance
+    (`patchCodePartLenPins_size`) and patched 9-byte pin `MINIMALDATA` + exact runtime
+    semantics (`r095_patched_pin_minimalData_and_exec`), end-to-end `compileHexSafe`
+    `MINIMALDATA` + `CLEANSTACK` across single-method (`compileHexSafe_cf_acceptAgreesClean`),
+    multi-method dispatch (`compileHexSafe_dispatch_acceptAgreesClean`), and stateful
+    `OP_PUSH_TX` low-S (`compileHexSafe_stateful_acceptAgreesClean_lowS`), BIP-146
+    `SCRIPT_VERIFY_NULLFAIL` agreement, non-empty bad-sig rejection, and Issue #106
+    OR-CHECKSIG `EMPTY_SIG` necessity (`nullFail_agrees_with_checkSig_on_valid_or_empty`,
+    `nullFail_rejects_nonempty_invalid_sig`, `nullFail_or_checksig_requires_empty_sig_for_fallback`),
+    gated deploy wrapper preservation and bad-witness rejection
+    (`gated_deploy_script_preserves_and_enforces_cleanStack`,
     `gated_deploy_script_rejects_bad_witness`), SDK constructor-slot splicing equivalence
     and `MINIMALDATA` (`spliceConstructorSlots_eq_directEmit`, `spliceConstructorSlots_minimalData`),
     universal BSV script-number round-trips (`decodeMinimalLE_encodeMinimalLE`,
     `decodeMinimalLE_num2binEncode?`), and SDK state-tail round-trip + C28 fail-closed
     trailing/truncated rejection (`deserializeStateFields_serializeStateFields`,
     `deserializeStateFields_rejects_trailing`, `deserializeStateFields_rejects_truncated`).
-* **Contract-Level Security Invariants Over Compiled Bitcoin Script Bytes & Runtime SDK Guard
-  (`Stack/CompSim/ContractInvariants.lean` + `packages/runar-sdk/src/lean-certificate.ts`, Wave 27):**
-  Proves 7 `#audit_axioms`-gated contract-level security invariants directly over verified
-  compiled Bitcoin Script bytes under BIP-62 `CLEANSTACK` + `MINIMALDATA`: universal P2PKH
-  authorization (`p2pkh_compiled_cleanAccept_iff_authorized`, wrong-pubkey and bad-sig
-  rejection), universal 2-method dual-key escrow dispatch selector safety and branch
-  authorization (`dualAuth_invalid_selector_cleanRejects`, `dualAuth_sel0_cleanAccept_iff_owner`,
-  `dualAuth_sel1_cleanAccept_iff_backup`), and stateful Counter monotonicity & covenant
-  transition (`counter_compiled_cleanAccept_implies_monotonic_transition`: `checkPreimage`,
-  `SINGLE|FORKID` lock, F-024 value preservation, and strict `count ↦ count + 1` hashOutputs
-  commitment). Paired with the runtime SDK certificate verifier (`verifyLeanCertificate` /
-  `assertValidLeanCertificate` in `runar-sdk`) checking `leanCertificate.scriptSha256` against
-  SHA-256 of the deployed locking script before broadcast.
+* **Contract-Level & Production Security Invariants Over Compiled Bitcoin Script Bytes
+  & Runtime SDK Deployment Gate
+  (`Stack/CompSim/{ContractInvariants,ProductionInvariants}.lean` +
+  `packages/runar-sdk/src/lean-certificate.ts`, Waves 27, 30, 31):**
+  Proves **12 `#audit_axioms`-gated security invariants** directly over verified compiled
+  Bitcoin Script bytes under BIP-62 `CLEANSTACK` + `MINIMALDATA`:
+  - Core families (`ContractInvariants.lean`): universal P2PKH authorization
+    (`p2pkh_compiled_cleanAccept_iff_authorized`, wrong-pubkey and bad-sig rejection),
+    universal 2-method dual-key escrow dispatch selector safety and branch authorization
+    (`dualAuth_invalid_selector_cleanRejects`, `dualAuth_sel0_cleanAccept_iff_owner`,
+    `dualAuth_sel1_cleanAccept_iff_backup`), and stateful Counter monotonicity & covenant
+    transition (`counter_compiled_cleanAccept_implies_monotonic_transition`: `checkPreimage`,
+    `SINGLE|FORKID` lock, F-024 value preservation, and strict `count ↦ count + 1`
+    `hashOutputs` commitment).
+  - Production contract families (`ProductionInvariants.lean`, Wave 30): hybrid
+    secp256k1 + NIST P-256 dual-layer wallet authorization & defense-in-depth rejection
+    (`hybrid_p256_wallet_compiled_cleanAccept_iff_dual_authorized`,
+    `hybrid_p256_wallet_rejects_broken_p256`), stateful `TokenNFT` owner-only transfer
+    & output commitment (`tokenNft_compiled_cleanAccept_implies_owner_transfer`), stateful
+    `Auction` strict monotone bidding & locktime deadline enforcement
+    (`auction_bid_compiled_cleanAccept_implies_monotone_bid_and_deadline`), and stateful
+    `TokenFT` multi-output split supply conservation (`amount + (oldBalance - amount) = oldBalance`)
+    & owner-auth (`tokenFt_split_compiled_cleanAccept_implies_supply_conservation`).
+  - Fail-closed runtime SDK deployment gate (`packages/runar-sdk/src/lean-certificate.ts`,
+    Waves 27 & 31): `verifyLeanCertificate`, `assertValidLeanCertificate`,
+    `createVerifiedContract`, and `deployVerifiedContract` enforce SHA-256 parity between
+    `leanCertificate.scriptSha256` and the deployed locking script before any provider or
+    signer broadcast call (browser-bundleable via `@bsv/sdk` `Hash.sha256`).
 
 ---
 
@@ -205,6 +240,13 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    validator **automatically rejected** the miscompilation (`cert=false`), and
    permanent negative anti-regression guards live in `ControlFlowSuite.lean`,
    `tests/ControlFlowVerify.lean`, and `scripts/verify-control-flow-suite.sh`.
+5. **VM-Fidelity Drifts (`OP_BOOLAND`/`OP_BOOLOR` & `OP_SHA256`/`OP_HASH160`/`OP_HASH256`/`OP_RIPEMD160`)** (Wave 29):
+   The new randomized `@bsv/sdk` `Spend` vs Lean `Stack/Eval.lean` differential fuzzer
+   (`scripts/fuzz-vm-differential.sh`, 2,400 random programs across 6 opcode families)
+   caught 23 drifts on its first run: `OP_BOOLAND`/`OP_BOOLOR` rejected multi-byte numeric
+   pushes (`liftIntBin` → `liftIntBinNum`) and the four hash opcodes rejected small-integer
+   pushes (`liftBytesUnary` → `liftBytesNumUnary`). Fixed in `Stack/Eval/Defs.lean` and
+   aligned across all `CompSim` proofs (**2,400/2,400 random programs, 0 drifts**).
 
 ---
 
@@ -233,16 +275,19 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 3. **Script VM model vs BSV consensus:** `Stack/Eval.lean` is a trusted model
    validated empirically by differential testing against both the legacy Python
    reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
-   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 130
-   adversarial vectors: **130/130 exact consensus matches, 0 drifts**, plus
-   **103/103 conformance scripts BIP-62 `MINIMALDATA`** — Wave 15 closed all 9
-   drifts originally identified in Wave 13: `CastToBool` on negative/padded zero
+   engine — both hand-crafted adversarial vectors (`tests/VmOracle.lean` +
+   `scripts/verify-vm-differential.sh`, **130/130 exact consensus matches, 0 drifts**,
+   plus **103/103 conformance scripts BIP-62 `MINIMALDATA`**) AND randomized differential
+   fuzzing (`scripts/vm-fuzz-bsv.cts` + `scripts/fuzz-vm-differential.sh`, Wave 29:
+   **2,400/2,400 random programs across 6 opcode families, 0 drifts**; Wave 15 closed all
+   9 drifts originally identified in Wave 13: `CastToBool` on negative/padded zero
    `0x80`/`0x0000`/`0x0080`, truncating-toward-zero `OP_DIV`/`OP_MOD`
    (`Int.tdiv`/`Int.tmod`), negative shift count rejection in
    `OP_LSHIFT`/`OP_RSHIFT`, and structured `OP_NOTIF` (`0x64`) parsing in
    `Script/Parse.lean`; Wave 16 added live `OP_SHA256`, `OP_RIPEMD160`,
    `OP_HASH160`, and `OP_HASH256` differential checks; Wave 18 added BIP-62
-   `MINIMALDATA` push-boundary & `CLEANSTACK` discipline vectors).
+   `MINIMALDATA` push-boundary & `CLEANSTACK` discipline vectors; Wave 29 fixed
+   `OP_BOOLAND`/`OP_BOOLOR` and hash-opcode numeric-push coercion drifts).
 4. **Model vs 7 real-tier compilers:** Linked empirically per-fixture via
    102/102 live byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation

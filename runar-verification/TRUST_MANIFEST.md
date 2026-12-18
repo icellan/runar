@@ -82,7 +82,7 @@ its runtime acceptance is intentionally not claimed because `.all` requires
 
 This boundary is **machine-checked**, not asserted: `#audit_axioms`
 (`RunarVerification/AxiomAuditCmd.lean`) fails the build if any audited theorem
-depends on `sorryAx` or on an axiom outside the documented 38-axiom base. There
+depends on `sorryAx` or on an axiom outside the documented 2-axiom base. There
 are **zero** `sorry`/`admit` in the tree.
 
 ### PROVE — discharged (zero `sorry`, zero compiler axioms, `native_decide in TCB: false`)
@@ -123,21 +123,17 @@ are **zero** `sorry`/`admit` in the tree.
   `maxHeartbeats > 400000 = 0`, and full
   `mfExecutableModelFiles` executable closure coverage.
 
-### AXIOMATIZE — permanent pure crypto/VM primitive assumptions (38 axioms)
+### AXIOMATIZE — permanent pure VM/crypto oracle assumptions (2 axioms)
 
-Every surviving axiom in `RunarVerification/` is a pure cryptographic or VM
-primitive assumption (0 compiler/codegen axioms):
+Every surviving axiom in `RunarVerification/` is an external VM/crypto oracle
+interface (0 compiler/codegen axioms):
 
 * **External VM/crypto backends (`ANF/Eval/Defs.lean`, 2 axioms):**
   `authBackend` (ECDSA `checkSig` / `checkMultiSig`) and `preimageBackend`
   (BIP-143 sighash preimage oracle). (`hashBackend` and `sha256_compose` were
   retired in Wave 22: SHA-256 and RIPEMD-160 are now concrete executable defs
-  in `Crypto/HashBackend.lean`, and `sha256_compose` is a zero-axiom theorem.)
-* **Cryptographic algebraic & EUF-CMA specifications (`Crypto/Spec.lean`, 36 axioms):**
-  10 secp256k1 group laws, 5 NIST P-256 group laws, 5 NIST P-384 group laws,
-  5 key-derivation symbols (`derivePubKey`, `deriveWOTSPub`, `signWOTS`,
-  `deriveSlhDsaPub`, `deriveRabinPub`), and 11 EUF-CMA signature verification
-  correctness companions (ECDSA, P-256, P-384, WOTS+, 6 SLH-DSA sets, Rabin).
+  in `Crypto/HashBackend.lean`, and `sha256_compose` is a zero-axiom theorem.
+  All 36 unused legacy axioms in `Crypto/Spec.lean` were retired in Wave 24.)
 
 ### DEFER / OUT OF SCOPE (explicit boundaries)
 
@@ -186,13 +182,13 @@ primitive assumption (0 compiler/codegen axioms):
 
 ### Disclosures a skeptical reader must know
 
-* **`native_decide` is NOT in the TCB of any Wave 1–9 headline theorem.**
-  Every `CompSim`, `ConstantFoldEndToEnd`, `WotsPlusCompile`, and
-  `Frontend/LowerProof` headline theorem is audited with `#audit_axioms` and
-  reports **`native_decide in TCB: false`**. Legacy `native_decide` occurrences
-  survive only in historical `Agrees*` / `Pipeline` / `OmnibusInstantiation`
-  modules (strictly allowlisted and ratcheted down to `≤ 231` lib / `≤ 121`
-  tests in `scripts/check-tcb-drift.sh` with 0 new files permitted).
+* **`native_decide` is completely eliminated across the entire repository (0 occurrences).**
+  Every `CompSim`, `ConstantFoldEndToEnd`, `WotsPlusCompile`,
+  `Frontend/{LowerProof,StatefulProof}`, `CompileHexSafeCapstone`, and
+  `ContractInvariants` headline theorem is audited with `#audit_axioms` and
+  reports **`native_decide in TCB: false`**. Wave 24 eliminated all 121 remaining
+  legacy `native_decide` occurrences in both `RunarVerification/` and `tests/`,
+  enforced by `MAX_ND_LIB = 0` and `MAX_ND_TESTS = 0` in `scripts/check-tcb-drift.sh`.
 * **Model-vs-implementation link is per-contract translation validation /
   byte-exact golden parity, not a proof about the TypeScript/Go/Rust/Python/
   Zig/Ruby/Java source code directly.** Any contract compiled by a real
@@ -207,16 +203,16 @@ primitive assumption (0 compiler/codegen axioms):
 direct AST execution (Pass 4) and ANF execution (in both Fold-OFF and Fold-ON)
 accept/reject **if and only if** parsed-byte execution of the emitted Bitcoin
 Script accepts/rejects — kernel-checked with **0 `sorry`, 0 compiler axioms,
-and `native_decide in TCB: false`**, modulo only the 40 pure crypto/VM
-primitive axioms. Across the conformance corpus, all **102/102** in-scope
-fixtures are both zero-axiom `VERIFIED` and live byte-exact.
+and 0 `native_decide` repo-wide**, modulo only the 2 pure VM/crypto oracle
+axioms (`authBackend`, `preimageBackend`). Across the conformance corpus, all
+**102/102** in-scope fixtures are both zero-axiom `VERIFIED` and live byte-exact.
 
 **Does not:** prove the 9 surface parsers/typecheckers; prove output-byte
 equivalence beyond consensus accept/reject; prove `bn254-pairing` (Go-only) or
-`@bindingVariant all` runtime acceptance; prove crypto primitives from first
-principles (40 pure axioms); or universally prove the 7 real-tier compiler
-codebases equal the Lean model without per-contract byte comparison (`runarVerify`
-/ `pipelineGolden`).
+`@bindingVariant all` runtime acceptance; prove external BSV node signature /
+preimage oracle internals (`authBackend`, `preimageBackend`); or universally
+prove the 7 real-tier compiler codebases equal the Lean model without
+per-contract byte comparison (`runarVerify` / `pipelineGolden`).
 
 ---
 

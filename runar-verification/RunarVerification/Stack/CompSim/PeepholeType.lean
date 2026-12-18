@@ -269,9 +269,9 @@ private theorem sound_binBoolOrIntToBool_total (code : String) (f : Int → Int 
     (hNeEq : isOpEqual (.opcode code) = false)
     (hRun : ∀ v0 v1 sr alt o p pre,
       runOpcode code { stack := v0 :: v1 :: sr, altstack := alt, outputs := o, props := p, preimage := pre } =
-      match asInt? v1, asInt? v0 with
+      match asNum? v1, asNum? v0 with
       | some a, some b => .ok { stack := .vBool (f a b) :: sr, altstack := alt, outputs := o, props := p, preimage := pre }
-      | _, _ => .error (.typeError "binary numeric op expects two ints")) :
+      | _, _ => .error (.typeError "binary numeric op expects two numbers")) :
     OpcodeEntrySound code .binBoolOrIntToBool := by
   intro ts ts' s hMatch hSig
   rcases ts with _ | ⟨t0, _ | ⟨t1, tr⟩⟩ <;> try (simp [applyOpcodeSig] at hSig)
@@ -280,7 +280,7 @@ private theorem sound_binBoolOrIntToBool_total (code : String) (f : Int → Int 
    rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
    refine ⟨by rw [hPre]; trivial, by simp [hNeEq], fun s' h => ?_⟩
    change runOpcode code _ = _ at h; rw [hRun] at h
-   cases h1 : asInt? v1 <;> cases h0 : asInt? v0 <;> simp only [h1, h0] at h <;> try cases h
+   cases h1 : asNum? v1 <;> cases h0 : asNum? v0 <;> simp only [h1, h0] at h <;> try cases h
    exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩)
 
 private theorem sound_binIntToBool_total (code : String) (f : Int → Int → Bool)

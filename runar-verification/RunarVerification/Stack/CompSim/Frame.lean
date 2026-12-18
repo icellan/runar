@@ -305,10 +305,10 @@ private theorem runOpcode_frame_11 (code : String) (h11 : isArity11 code = true)
   · exact liftIntUnary_frame _ v0 ts bot alt o p pre s' hRun
   · exact liftIntUnary_frame _ v0 ts bot alt o p pre s' hRun
   · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
-  · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
-  · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
-  · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
-  · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
   · cases v0 with
     | vBytes b =>
         have hEq : runOpcode "OP_BIN2NUM" { stack := Value.vBytes b :: (ts ++ bot), altstack := alt, outputs := o, props := p, preimage := pre } =
@@ -409,8 +409,8 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · change Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push _) = .ok s' at hRun

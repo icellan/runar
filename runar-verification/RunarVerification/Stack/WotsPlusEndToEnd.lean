@@ -2228,20 +2228,20 @@ theorem postQuantumWOTSPlusWallet_deployed_iff
 private theorem stepNonIf_hash160_ok {v : Value} {stk alt : List Value} {s' : StackState}
     (h : stepNonIf (op "OP_HASH160") { stack := v :: stk, altstack := alt } = .ok s') :
     ∃ bs : ByteArray, s' = { stack := .vBytes bs :: stk, altstack := alt } := by
-  change (match asBytes? v with
+  change (match asBytesNum? v with
           | some b => Except.ok ({ stack := .vBytes (hash160 b) :: stk, altstack := alt } : StackState)
           | none => Except.error (EvalError.typeError "unary bytes op expects bytes")) = .ok s' at h
-  cases hb : asBytes? v with
+  cases hb : asBytesNum? v with
   | none => rw [hb] at h; cases h
   | some b => rw [hb] at h; cases h; exact ⟨hash160 b, rfl⟩
 
 private theorem stepNonIf_sha256_ok {v : Value} {stk alt : List Value} {s' : StackState}
     (h : stepNonIf (op "OP_SHA256") { stack := v :: stk, altstack := alt } = .ok s') :
     ∃ bs : ByteArray, s' = { stack := .vBytes bs :: stk, altstack := alt } := by
-  change (match asBytes? v with
+  change (match asBytesNum? v with
           | some b => Except.ok ({ stack := .vBytes (sha256 b) :: stk, altstack := alt } : StackState)
           | none => Except.error (EvalError.typeError "unary bytes op expects bytes")) = .ok s' at h
-  cases hb : asBytes? v with
+  cases hb : asBytesNum? v with
   | none => rw [hb] at h; cases h
   | some b => rw [hb] at h; cases h; exact ⟨sha256 b, rfl⟩
 

@@ -207,7 +207,7 @@ private theorem runOps_wOneChainStep (s0 : StackState) (chainIndex j : Nat)
     simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applyDup,
       applySwap, applyPick, popN, asInt?, asBytes?, asBytesNum?, asNonNegativeNat?_2,
       ne_eq, not_true_eq_false, decide_false, asBool?,
-      liftBytesBin, liftBytesUnary, List.getElem?_cons_zero, List.getElem?_cons_succ]
+      liftBytesBin, liftBytesNumUnary, List.getElem?_cons_zero, List.getElem?_cons_succ]
     rfl
 
 private theorem wOneChainSteps_go_acc (chainIndex : Nat) :
@@ -694,7 +694,7 @@ private theorem runOps_wotsPreamble_valid (s0 : StackState) (msg sig pk : ByteAr
   unfold wOpc wPushI
   simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applySwap,
     applyRot, applyRoll, popN, asBytesNum?_vBytes, hAsBytesSig, hAsBytesLen, hAsBytesV,
-    asNonNegativeNatNum?_32, asNonNegativeNat?_3, asInt?, liftBytesUnary, hGt32,
+    asNonNegativeNatNum?_32, asNonNegativeNat?_3, asInt?, liftBytesNumUnary, hGt32,
     ↓reduceIte, hSigEq, decide_true, List.length_cons,
     show ¬ (3 ≥ (List.length tail + 1 + 1 + 1 + 1 + 1)) by omega,
     getElem!_3, List.eraseIdx_cons_succ, List.eraseIdx_cons_zero]
@@ -795,7 +795,7 @@ theorem runOps_wotsBodyOps_valid (s0 : StackState) (msg sig pk : ByteArray) (tai
   dsimp only
   unfold wOpc
   simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applySwap, applyDrop,
-    popN, liftBytesUnary, asBytes?]
+    popN, liftBytesNumUnary, asBytesNum?, asBytes?]
 
 theorem runOps_wotsBodyOps_abort (s0 : StackState) (msg sig pk : ByteArray) (tail alt : List Value)
     (hS : s0.stack = .vBytes pk :: .vBytes sig :: .vBytes msg :: tail)
@@ -856,13 +856,13 @@ theorem runOps_wotsBodyOps_abort (s0 : StackState) (msg sig pk : ByteArray) (tai
             rw [hSz0]; rfl
           simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applySwap,
             applyRot, popN, asBytesNum?_vBytes, hBytes0, hAsBytesLen, hAsBytesV,
-            asNonNegativeNatNum?_32, asInt?, liftBytesUnary, hGt32, ↓reduceIte,
+            asNonNegativeNatNum?_32, asInt?, liftBytesNumUnary, hGt32, ↓reduceIte,
             decide_eq_false hSigNe, Bool.false_eq_true]
         · have hAsBytesSig : asBytes? (.vBigint (sig.size : Int)) = none :=
             asBytes?_vBigint_ne_zero (by omega)
           simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applySwap,
             applyRot, popN, asBytesNum?_vBytes, hAsBytesSig, hAsBytesLen, hAsBytesV,
-            asNonNegativeNatNum?_32, asInt?, liftBytesUnary, hGt32, ↓reduceIte,
+            asNonNegativeNatNum?_32, asInt?, liftBytesNumUnary, hGt32, ↓reduceIte,
             decide_eq_false hSigNe, Bool.false_eq_true]
       rw [hPreErr]
       exact ⟨.assertFailed, rfl⟩
