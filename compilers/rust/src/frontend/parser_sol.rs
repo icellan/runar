@@ -716,6 +716,9 @@ impl<'a> SolParser<'a> {
     // -----------------------------------------------------------------------
 
     fn parse_property(&mut self, is_immutable: bool) -> PropertyNode {
+        // F-0671: where the declaration STARTS. loc() is the position of the
+        // current token, so taking it after the `;` named the next declaration.
+        let start = self.loc();
         if is_immutable {
             self.advance(); // consume 'immutable'
         }
@@ -761,7 +764,7 @@ impl<'a> SolParser<'a> {
             prop_type: type_node,
             readonly: is_immutable,
             initializer,
-            source_location: self.loc(),
+            source_location: start,
             synthetic_array_chain: None,
             embed_always,
         }
