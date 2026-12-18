@@ -1404,7 +1404,7 @@ public final class RunarContract {
             signedArgs.set(idx, ScriptUtils.bytesToHex(der)
                 + String.format("%02x", USER_SIG_HASH));
         }
-        return finishPushTx(m, methodName, lay.tx(), lay, signedArgs, provider);
+        return finishPushTx(m, methodName, lay.tx(), lay, signedArgs, provider, true);
     }
 
     /**
@@ -1443,7 +1443,8 @@ public final class RunarContract {
         RawTx tx,
         PushTxLayout lay,
         List<Object> signedArgs,
-        Provider provider
+        Provider provider,
+        boolean ownsTracking
     ) {
         tx.setUnlockingScript(0, buildPushTxUnlock(
             m, methodName, signedArgs,
@@ -1459,10 +1460,10 @@ public final class RunarContract {
         UTXO nextUtxo = null;
         if (lay.isStateful() && lay.newLockingScript() != null) {
             nextUtxo = new UTXO(txid, lay.continuationIndex(), lay.continuationSats(), lay.newLockingScript());
-            this.currentUtxo = nextUtxo;
-        } else {
-            this.currentUtxo = null;
         }
+        // F-0677: a repeat of an already-committed PreparedCall must not move the
+        // tracked UTXO back to the output it spent.
+        if (ownsTracking) this.currentUtxo = nextUtxo;
         return new CallOutcome(txid, txHex, nextUtxo);
     }
 
@@ -3360,7 +3361,7 @@ public final class RunarContract {
         // D12 SDK-F1/F2: prepareCall left the tracked state untouched, so a
         // failed finalize has nothing to roll back (and must not: restoring
         // stateBefore would clobber another PreparedCall's commit).
-        CallOutcome outcome = finalizeCallOnce(prepared, signatures, provider, lateArgs);
+        CallOutcome outcome = finalizeCallOnce(prepared, signatures, provider, lateArgs, ownsState);
         // Commit the post-call state the transaction carries.
         if (ownsState && prepared.stateBefore != null && prepared.continuation != null) {
             restoreState(prepared.continuation);
@@ -3372,7 +3373,8 @@ public final class RunarContract {
         PreparedCall prepared,
         List<byte[]> signatures,
         Provider provider,
-        Map<Integer, String> lateArgs
+        Map<Integer, String> lateArgs,
+        boolean ownsState
     ) {
         if (prepared == null) {
             throw new IllegalArgumentException("RunarContract.finalizeCall: prepared is null");
@@ -3421,7 +3423,7 @@ public final class RunarContract {
         if (prepared.pushTx != null) {
             // OP_PUSH_TX path (N-145): rebuild input 0 exactly as call() does.
             return finishPushTx(m, prepared.methodName, RawTxParser.parse(prepared.txHex()),
-                prepared.pushTx, resolved, provider);
+                prepared.pushTx, resolved, provider, ownsState);
         }
         String unlockHex = buildUnlockingScript(m, resolved, prepared.intentWitnessHex);
 
@@ -3436,10 +3438,8 @@ public final class RunarContract {
         UTXO nextUtxo = null;
         if (prepared.isStateful && prepared.newLockingScriptHex != null) {
             nextUtxo = new UTXO(txid, 0, prepared.newSatoshis, prepared.newLockingScriptHex);
-            this.currentUtxo = nextUtxo;
-        } else {
-            this.currentUtxo = null;
         }
+        if (ownsState) this.currentUtxo = nextUtxo;
         return new CallOutcome(txid, finalHex, nextUtxo);
     }
 
