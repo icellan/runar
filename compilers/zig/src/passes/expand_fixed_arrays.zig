@@ -827,6 +827,16 @@ const Ctx = struct {
         self.resetOrder();
         const new_idx = try self.rewriteExpression(&prelude, ia.index);
 
+        // F-0535: a literal too wide for i64 is still a literal index, and
+        // always out of range.
+        if (asOversizeLiteralIndex(new_idx)) |big| {
+            try self.pushErrorFmt(
+                "Index {s}{s} is out of range for FixedArray of length {d}",
+                .{ big.sign, big.digits, meta.length },
+            );
+            return;
+        }
+
         // Literal index — direct assignment.
         if (asLiteralIndex(new_idx)) |lit| {
             if (lit < 0 or lit >= meta.length) {
@@ -1073,6 +1083,15 @@ const Ctx = struct {
 
         const meta = self.array_map.get(base_name.?) orelse self.synthetic_arrays.get(base_name.?).?;
 
+        // F-0535: see asOversizeLiteralIndex.
+        if (asOversizeLiteralIndex(ia.index)) |big| {
+            try self.pushErrorFmt(
+                "Index {s}{s} is out of range for FixedArray of length {d}",
+                .{ big.sign, big.digits, meta.length },
+            );
+            return .{ .literal_int = 0 };
+        }
+
         if (asLiteralIndex(ia.index)) |lit| {
             self.order_read = true;
             if (lit < 0 or lit >= meta.length) {
@@ -1113,6 +1132,8 @@ const Ctx = struct {
         const base_name = self.tryResolveArrayBase(ia.object) orelse return false;
         const meta = self.array_map.get(base_name) orelse self.synthetic_arrays.get(base_name) orelse return false;
         if (asLiteralIndex(ia.index) != null) return false;
+        // F-0535: the expression form reports an oversize literal index.
+        if (asOversizeLiteralIndex(ia.index) != null) return false;
         if (meta.slot_is_array) return false;
 
         var prelude: std.ArrayListUnmanaged(Statement) = .empty;
@@ -1470,6 +1491,30 @@ fn asLiteralIndex(expr: Expression) ?i64 {
     return null;
 }
 
+/// F-0535: an integer literal too wide for i64 parses as `.literal_bigint`
+/// (decimal text, optionally signed). `asLiteralIndex` does not see it, so such
+/// an index used to take the runtime-index path, whose read dispatch falls back
+/// to the last slot. Every FixedArray length fits in i64, so this literal is
+/// always out of range; the result is its text for the shared diagnostic.
+const OversizeIndex = struct { sign: []const u8, digits: []const u8 };
+
+fn asOversizeLiteralIndex(expr: Expression) ?OversizeIndex {
+    switch (expr) {
+        .literal_bigint => |text| return splitSign(text, false),
+        .unary_op => |uo| {
+            if (uo.op == .negate and uo.operand == .literal_bigint) return splitSign(uo.operand.literal_bigint, true);
+        },
+        else => {},
+    }
+    return null;
+}
+
+fn splitSign(text: []const u8, negate: bool) OversizeIndex {
+    const neg_text = text.len > 0 and text[0] == '-';
+    const digits = if (neg_text) text[1..] else text;
+    return .{ .sign = if (neg_text != negate) "-" else "", .digits = digits };
+}
+
 /// N-048: the one diagnostic every tier emits when hoisting a computed
 /// FixedArray index would reorder evaluation. Shared verbatim with the TS
 /// reference.
@@ -1539,7 +1584,12 @@ fn exprHasRead(expr: Expression) bool {
 fn isPureReference(expr: Expression) bool {
     return switch (expr) {
         .literal_int, .literal_bigint, .literal_bool, .literal_bytes, .identifier, .property_access => true,
-        .unary_op => |uo| uo.op == .negate and uo.operand == .literal_int,
+        // F-0535: a negated literal of any width is pure. Without the
+        // `.literal_bigint` arm, `this.arr[-<oversize>n]++` bound its index to
+        // a temporary in `desugarIndexIncrement`, so the oversize-literal range
+        // check in `rewriteIndexAssign` never saw a literal and the runtime
+        // dispatch was emitted.
+        .unary_op => |uo| uo.op == .negate and (uo.operand == .literal_int or uo.operand == .literal_bigint),
         else => false,
     };
 }

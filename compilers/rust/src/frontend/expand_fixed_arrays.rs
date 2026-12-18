@@ -1173,7 +1173,7 @@ impl<'a> ExpandContext<'a> {
         // Literal index?
         if let Some(literal) = as_literal_index(index) {
             self.order_read = true;
-            if literal < 0 || literal >= meta.length as i128 {
+            let Some(slot_index) = literal_slot(&literal, meta.length) else {
                 self.errors.push(Diagnostic::error(
                     format!(
                         "Index {} is out of range for FixedArray of length {}",
@@ -1182,8 +1182,8 @@ impl<'a> ExpandContext<'a> {
                     self.current_stmt_loc.clone(),
                 ));
                 return Expression::BigIntLiteral { value: BigInt::from(0) };
-            }
-            let slot = meta.slot_names[literal as usize].clone();
+            };
+            let slot = meta.slot_names[slot_index].clone();
             return Expression::PropertyAccess { property: slot, source_location: None };
         }
 
@@ -1346,7 +1346,7 @@ impl<'a> ExpandContext<'a> {
         let rewritten_index = self.rewrite_expression(&index, &mut prelude);
 
         if let Some(literal) = as_literal_index(&rewritten_index) {
-            if literal < 0 || literal >= meta.length as i128 {
+            let Some(slot_index) = literal_slot(&literal, meta.length) else {
                 self.errors.push(Diagnostic::error(
                     format!(
                         "Index {} is out of range for FixedArray of length {}",
@@ -1355,7 +1355,7 @@ impl<'a> ExpandContext<'a> {
                     Some(loc.clone()),
                 ));
                 return prelude;
-            }
+            };
             if meta.slot_is_array {
                 self.errors.push(Diagnostic::error(
                     "Cannot assign to a nested FixedArray sub-array as a whole",
@@ -1363,7 +1363,7 @@ impl<'a> ExpandContext<'a> {
                 ));
                 return prelude;
             }
-            let slot = meta.slot_names[literal as usize].clone();
+            let slot = meta.slot_names[slot_index].clone();
             let mut out = prelude;
             out.push(Statement::Assignment {
                 target: Expression::PropertyAccess { property: slot, source_location: None },
@@ -1452,7 +1452,7 @@ impl<'a> ExpandContext<'a> {
     /// Try to resolve a fully-literal-indexed chain `self.grid[0][1]`
     /// into a flat synthetic leaf name `grid__0__1`.
     fn try_resolve_literal_index_chain(&mut self, expr: &Expression) -> ChainResolve {
-        let mut literal_indices: Vec<i128> = Vec::new();
+        let mut literal_indices: Vec<BigInt> = Vec::new();
         let mut cursor = expr;
         loop {
             match cursor {
@@ -1479,7 +1479,7 @@ impl<'a> ExpandContext<'a> {
 
         let mut meta = root_meta;
         for (level, idx) in literal_indices.iter().enumerate() {
-            if *idx < 0 || *idx >= meta.length as i128 {
+            let Some(slot_index) = literal_slot(idx, meta.length) else {
                 self.errors.push(Diagnostic::error(
                     format!(
                         "Index {} is out of range for FixedArray of length {}",
@@ -1488,8 +1488,8 @@ impl<'a> ExpandContext<'a> {
                     self.current_stmt_loc.clone(),
                 ));
                 return ChainResolve::Error;
-            }
-            let slot = meta.slot_names[*idx as usize].clone();
+            };
+            let slot = meta.slot_names[slot_index].clone();
             if level == literal_indices.len() - 1 {
                 if meta.slot_is_array {
                     return ChainResolve::None;
@@ -1612,23 +1612,32 @@ struct StmtForm {
     dispatch: Vec<Statement>,
 }
 
-fn as_literal_index(expr: &Expression) -> Option<i128> {
-    use num_traits::ToPrimitive;
+/// F-0535: the literal is returned at full width. Narrowing it to i128 made a
+/// wider literal "not a literal", so it skipped the range check and became a
+/// runtime index whose read dispatch falls back to the last slot.
+fn as_literal_index(expr: &Expression) -> Option<BigInt> {
     match expr {
-        Expression::BigIntLiteral { value } => value.to_i128(),
+        Expression::BigIntLiteral { value } => Some(value.clone()),
         Expression::UnaryExpr {
             op: UnaryOp::Neg,
             operand,
             ..
         } => {
             if let Expression::BigIntLiteral { value } = operand.as_ref() {
-                (-value).to_i128()
+                Some(-value)
             } else {
                 None
             }
         }
         _ => None,
     }
+}
+
+/// The slot number of a literal index, or None when it is out of range for an
+/// array of `length`.
+fn literal_slot(literal: &BigInt, length: usize) -> Option<usize> {
+    use num_traits::ToPrimitive;
+    literal.to_usize().filter(|i| *i < length)
 }
 
 /// N-048: the one diagnostic every tier emits when hoisting a computed
