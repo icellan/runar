@@ -1598,13 +1598,23 @@ class JavaParser {
         let radix = 10;
         if (this.current().type === ',') {
           this.advance();
+          // F-0757: the radix is an integer literal from 2 to 36
+          // (java.math.BigInteger's Character.MIN_RADIX..MAX_RADIX). A radix
+          // past 36 used to fold with a digit alphabet Java does not have, and
+          // a bare comma kept radix 10.
           const radixTok = this.current();
-          if (radixTok.type === 'number') {
-            this.advance();
-            radix = Number(radixTok.value);
+          const r = radixTok.type === 'number' ? Number(radixTok.value) : NaN;
+          if (!Number.isInteger(r) || r < 2 || r > 36) {
+            this.errorAt(radixTok, `cannot parse 'new BigInteger("${arg0Tok.value}", ${radixTok.value || radixTok.type})': the radix must be an integer literal from 2 to 36`);
+            if (radixTok.type === 'number') this.advance();
+            this.expect(')');
+            return { kind: 'bigint_literal', value: 0n };
           }
+          this.advance();
+          radix = r;
         }
-        if (this.current().type === ')') this.advance();
+        // F-0757: the argument list must close here.
+        this.expect(')');
         try {
           // Strip a possible '+' sign and parse radix-N decimal/hex.
           const raw = arg0Tok.value.replace(/_/g, '');

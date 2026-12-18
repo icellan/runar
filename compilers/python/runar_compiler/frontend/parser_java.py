@@ -1897,14 +1897,27 @@ class _JavaParser:
                     self.advance()
                     radix = 10
                     if self.match_tok(TOK_COMMA):
+                        # F-0757: the radix is an integer literal from 2 to 36
+                        # (java.math.BigInteger's range). Radix 0 used to mean
+                        # int()'s prefix auto-detection, and a bare comma or a
+                        # non-literal kept radix 10.
                         num_tok = self.peek()
+                        r = None
                         if num_tok.kind == TOK_NUMBER:
-                            self.advance()
                             try:
-                                radix = int(num_tok.value, 0)
+                                r = int(num_tok.value, 0)
                             except ValueError:
-                                radix = 10
-                    self.match_tok(TOK_RPAREN)
+                                r = None
+                        if r is None or r < 2 or r > 36:
+                            raise _JavaParseError(
+                                f"line {num_tok.line}:{num_tok.col}: cannot parse "
+                                f"'new BigInteger(\"{str_tok.value}\", {num_tok.value})': "
+                                "the radix must be an integer literal from 2 to 36"
+                            )
+                        self.advance()
+                        radix = r
+                    # F-0757: the argument list must close here.
+                    self.expect(TOK_RPAREN, "')'")
                     cleaned = str_tok.value.replace("_", "")
                     try:
                         value = int(cleaned, radix)

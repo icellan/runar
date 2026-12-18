@@ -1986,17 +1986,28 @@ module RunarCompiler
               advance
               radix = 10
               if match_tok(TOK_COMMA)
-                if peek.kind == TOK_NUMBER
-                  num_tok = peek
-                  advance
+                # F-0757: the radix is an integer literal from 2 to 36
+                # (java.math.BigInteger's range). Radix 0 used to mean
+                # Integer()'s prefix auto-detection, and a bare comma or a
+                # non-literal kept radix 10.
+                num_tok = peek
+                r = nil
+                if num_tok.kind == TOK_NUMBER
                   begin
-                    radix = Integer(num_tok.value, 0)
+                    r = Integer(num_tok.value, 0)
                   rescue ArgumentError
-                    radix = 10
+                    r = nil
                   end
                 end
+                if r.nil? || r < 2 || r > 36
+                  fatal("line #{num_tok.line}: cannot parse 'new BigInteger(#{str_tok.value.inspect}, #{num_tok.value})': " \
+                        "the radix must be an integer literal from 2 to 36 in #{@file_name}")
+                end
+                advance
+                radix = r
               end
-              match_tok(TOK_RPAREN)
+              # F-0757: the argument list must close here.
+              expect(TOK_RPAREN, "')'")
               cleaned = str_tok.value.tr("_", "")
               begin
                 value = Integer(cleaned, radix)

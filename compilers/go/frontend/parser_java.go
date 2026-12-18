@@ -2529,16 +2529,27 @@ func (p *javaParser) parseNewExpression() Expression {
 			radix := 10
 			if p.current().kind == javaTokComma {
 				p.advance()
-				if p.current().kind == javaTokNumber {
-					if r, ok := new(big.Int).SetString(p.current().value, 0); ok {
-						radix = int(r.Int64())
-					}
-					p.advance()
+				// F-0757: the radix is an integer literal from 2 to 36
+				// (java.math.BigInteger's Character.MIN_RADIX..MAX_RADIX),
+				// checked BEFORE narrowing. It used to be narrowed through
+				// Int64 and int unchecked, so radix 1 or a value past int
+				// panicked big.Int.SetString, radix 0 meant SetString's
+				// prefix auto-detection, and a bare comma kept radix 10.
+				radixTok := p.current()
+				if radixTok.kind != javaTokNumber {
+					p.addErrorAt(fmt.Sprintf("cannot parse 'new BigInteger(%q, %s)': the radix must be an integer literal from 2 to 36", raw, radixTok.value), radixTok)
+					return BigIntLiteral{Value: big.NewInt(0)}
 				}
-			}
-			if p.current().kind == javaTokRParen {
+				r, ok := new(big.Int).SetString(radixTok.value, 0)
+				if !ok || r.Cmp(big.NewInt(2)) < 0 || r.Cmp(big.NewInt(36)) > 0 {
+					p.addErrorAt(fmt.Sprintf("cannot parse 'new BigInteger(%q, %s)'", raw, radixTok.value), radixTok)
+					return BigIntLiteral{Value: big.NewInt(0)}
+				}
+				radix = int(r.Int64())
 				p.advance()
 			}
+			// F-0757: the argument list must close here.
+			p.expect(javaTokRParen)
 			bi := new(big.Int)
 			cleaned := strings.ReplaceAll(raw, "_", "")
 			if _, ok := bi.SetString(cleaned, radix); !ok {

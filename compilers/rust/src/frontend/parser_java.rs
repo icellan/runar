@@ -2373,11 +2373,18 @@ impl<'a> JavaParser<'a> {
                                 // An out-of-u32 radix must not wrap into range
                                 // (2^32 + 16 is not 16); 0 is refused below.
                                 radix = u32::try_from(n).unwrap_or(0);
+                            } else {
+                                // F-0757: a bare comma or a non-literal radix
+                                // used to keep radix 10.
+                                self.error(format!(
+                                    "cannot parse 'new BigInteger({:?}, ...)': the radix must be an integer literal from 2 to 36",
+                                    raw
+                                ));
+                                radix = 0;
                             }
                         }
-                        if matches!(self.current().typ, TokenType::RParen) {
-                            self.advance();
-                        }
+                        // F-0757: the argument list must close here.
+                        self.expect_tok(&TokenType::RParen);
                         let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
                         // Parse the decimal/hex string into a full-precision
                         // BigInt. With the AST widened to `num_bigint::BigInt`,

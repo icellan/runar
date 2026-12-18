@@ -2551,9 +2551,22 @@ const Parser = struct {
                 var radix_text: []const u8 = "10";
                 if (self.current.kind == .comma) {
                     _ = self.bump();
+                    // F-0757: the radix is an integer literal from 2 to 36,
+                    // read like any Java integer literal (`16L`, `0x10`), as
+                    // the other tiers read it; it used to be parsed as bare
+                    // decimal digits, and a bare comma kept radix 10.
+                    radix_text = self.current.text;
+                    radix = null;
                     if (self.current.kind == .number) {
-                        radix_text = self.bump().text;
-                        radix = std.fmt.parseInt(u8, radix_text, 10) catch null;
+                        _ = self.bump();
+                        var digits: std.ArrayListUnmanaged(u8) = .empty;
+                        for (radix_text) |ch| {
+                            if (ch == 'L' or ch == 'l') break;
+                            if (ch != '_') digits.append(self.allocator, ch) catch break;
+                        }
+                        if (std.fmt.parseInt(u64, digits.items, 0)) |v| {
+                            if (v >= 2 and v <= 36) radix = @intCast(v);
+                        } else |_| {}
                     }
                 }
                 _ = self.expect(.rparen);
