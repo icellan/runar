@@ -851,9 +851,13 @@ const PRIMITIVE_TYPES = new Set<string>([
  * This one had been true of five surfaces and was written as if it were true
  * of all of them.
  */
-const TYPE_ALIASES: Record<string, PrimitiveTypeName> = {
-  Sha256Digest: 'Sha256',
-};
+// F-0738: a Map, not a plain object. Indexing an object literal also finds
+// the members every object inherits, so a type named `toString` or
+// `constructor` used to come back as a function and was emitted as the `name`
+// of a primitive_type.
+const TYPE_ALIASES: ReadonlyMap<string, PrimitiveTypeName> = new Map([
+  ['Sha256Digest', 'Sha256'],
+]);
 
 function parseTypeNode(
   typeNode: Node,
@@ -898,8 +902,9 @@ function parseTypeNode(
   if (PRIMITIVE_TYPES.has(text)) {
     return { kind: 'primitive_type', name: text as PrimitiveTypeName };
   }
-  if (TYPE_ALIASES[text]) {
-    return { kind: 'primitive_type', name: TYPE_ALIASES[text]! };
+  const alias = TYPE_ALIASES.get(text);
+  if (alias !== undefined) {
+    return { kind: 'primitive_type', name: alias };
   }
 
   // Check for FixedArray<T, N> and other type references
@@ -941,8 +946,9 @@ function parseTypeNode(
     if (PRIMITIVE_TYPES.has(typeName)) {
       return { kind: 'primitive_type', name: typeName as PrimitiveTypeName };
     }
-    if (TYPE_ALIASES[typeName]) {
-      return { kind: 'primitive_type', name: TYPE_ALIASES[typeName]! };
+    const refAlias = TYPE_ALIASES.get(typeName);
+    if (refAlias !== undefined) {
+      return { kind: 'primitive_type', name: refAlias };
     }
 
     // Unknown type reference
