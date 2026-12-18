@@ -22,8 +22,13 @@ import type { RunarArtifact } from 'runar-ir-schema';
 const METHOD_KEY = '00'.repeat(31) + '03';
 const FUNDING_KEY = '00'.repeat(31) + '07';
 
-/** Replay one input offline; return false instead of throwing on script failure. */
-function trySpend(tx: Transaction, inputIdx: number, sourceScriptHex: string, sourceSats: number): boolean {
+/**
+ * Replay one input offline. A script failure (@bsv/sdk's "Script evaluation
+ * error: ..." ScriptEvaluationError) is a verdict, returned with its message so
+ * the caller can assert WHICH check failed. Anything else is a harness defect
+ * and propagates rather than counting as an invalid spend.
+ */
+function trySpend(tx: Transaction, inputIdx: number, sourceScriptHex: string, sourceSats: number): { valid: boolean; error?: string } {
   const input = tx.inputs[inputIdx]!;
   const spend = new Spend({
     sourceTXID: input.sourceTXID!,
@@ -49,9 +54,12 @@ function trySpend(tx: Transaction, inputIdx: number, sourceScriptHex: string, so
     lockTime: tx.lockTime,
   });
   try {
-    return spend.validate();
-  } catch {
-    return false;
+    return { valid: spend.validate() };
+  } catch (e) {
+    if (e instanceof Error && /^Script evaluation error:/.test(e.message)) {
+      return { valid: false, error: e.message };
+    }
+    throw e;
   }
 }
 
@@ -105,7 +113,9 @@ describe('#134 — deploy() funding inputs honor fundingSigner', () => {
 
     // Bug: input 0 (funding) is signed by methodSigner, pushes methodSigner's
     // pubkey -> OP_EQUALVERIFY against fundingSigner's PKH fails.
-    expect(trySpend(deployTx, 0, fundingScript, 100_000)).toBe(false);
+    const bad = trySpend(deployTx, 0, fundingScript, 100_000);
+    expect(bad.valid).toBe(false);
+    expect(bad.error).toMatch(/OP_EQUALVERIFY requires the top two stack items to be equal/);
   });
 
   it('funding input is VALID when DeployOptions.fundingSigner owns the coin', async () => {
@@ -120,7 +130,7 @@ describe('#134 — deploy() funding inputs honor fundingSigner', () => {
     await contract.deploy(provider, methodSigner, { satoshis: 1_000, fundingSigner });
     const deployTx = Transaction.fromHex(provider.getBroadcastedTxs()[0]!);
 
-    expect(trySpend(deployTx, 0, fundingScript, 100_000)).toBe(true);
+    expect(trySpend(deployTx, 0, fundingScript, 100_000)).toEqual({ valid: true });
   });
 });
 
@@ -142,7 +152,9 @@ describe('#134 — call() funding inputs honor fundingSigner', () => {
     await contractA.call('increment', [], provA, methodSigner);
     const callTxA = Transaction.fromHex(provA.getBroadcastedTxs()[1]!);
     expect(callTxA.inputs.length).toBe(2); // 1 contract + 1 funding
-    expect(trySpend(callTxA, 1, fundingScript, 100_000)).toBe(false);
+    const badCall = trySpend(callTxA, 1, fundingScript, 100_000);
+    expect(badCall.valid).toBe(false);
+    expect(badCall.error).toMatch(/OP_EQUALVERIFY requires the top two stack items to be equal/);
 
     // ---- with fundingSigner: funding input signed by fundingSigner ----
     const provB = new MockProvider('testnet', { validateBroadcasts: false });
@@ -152,6 +164,6 @@ describe('#134 — call() funding inputs honor fundingSigner', () => {
     await fundingCoinUnderMethodAddress(provB, methodSigner, fundingScript, 100_000, 'c3');
     await contractB.call('increment', [], provB, methodSigner, { fundingSigner });
     const callTxB = Transaction.fromHex(provB.getBroadcastedTxs()[1]!);
-    expect(trySpend(callTxB, 1, fundingScript, 100_000)).toBe(true);
+    expect(trySpend(callTxB, 1, fundingScript, 100_000)).toEqual({ valid: true });
   });
 });

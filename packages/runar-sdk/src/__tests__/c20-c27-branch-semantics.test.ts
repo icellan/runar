@@ -88,13 +88,21 @@ function validateSpend(tx: Transaction, inputIdx: number, sourceTx: Transaction,
   return spend.validate();
 }
 
-// A spend that fails the interpreter throws inside Spend.validate rather than
-// returning false; treat either signal as "the script rejected the spend".
-function spendRejects(tx: Transaction, inputIdx: number, sourceTx: Transaction, sourceOutputIdx: number): boolean {
+/**
+ * Replay one spend and return WHY the script rejected it, or null when it
+ * validated. Only an @bsv/sdk ScriptEvaluationError ("Script evaluation error:
+ * ...", thrown by Spend.validate on a script failure) counts as a rejection;
+ * any other exception is a harness defect (bad Spend arguments, a missing
+ * field, ...) and propagates so it cannot masquerade as a verdict.
+ */
+function spendRejection(tx: Transaction, inputIdx: number, sourceTx: Transaction, sourceOutputIdx: number): string | null {
   try {
-    return validateSpend(tx, inputIdx, sourceTx, sourceOutputIdx) === false;
-  } catch {
-    return true;
+    return validateSpend(tx, inputIdx, sourceTx, sourceOutputIdx)
+      ? null
+      : 'Spend.validate() returned false';
+  } catch (e) {
+    if (e instanceof Error && /^Script evaluation error:/.test(e.message)) return e.message;
+    throw e;
   }
 }
 
@@ -113,7 +121,7 @@ describe('C20 — terminal assert(false) else must abort an unmatched selector',
    * @param alwaysAck - Only for the out-of-range test below, which
    *   deliberately calls a selector the fixed compiler now aborts on-chain
    *   (dropped `assert(false)` regression). A validating provider refuses
-   *   that broadcast before `spendRejects` can inspect and prove the
+   *   that broadcast before `spendRejection` can inspect and prove the
    *   rejection itself, so that one test opts out explicitly.
    */
   async function deploySelector(alwaysAck = false) {
@@ -151,7 +159,8 @@ describe('C20 — terminal assert(false) else must abort an unmatched selector',
     // script must reject it: the dropped assert(false) has to abort on-chain.
     await contract.call('set', [2n, 99n], provider, signer);
     const callTx = Transaction.fromHex(provider.getBroadcastedTxs()[1]!);
-    expect(spendRejects(callTx, 0, deployTx, 0)).toBe(true);
+    // The dropped assert(false) must abort on-chain: OP_VERIFY on a false top of stack.
+    expect(spendRejection(callTx, 0, deployTx, 0)).toMatch(/OP_VERIFY requires the top stack value to be truthy/);
   });
 });
 
