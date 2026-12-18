@@ -943,11 +943,25 @@ public final class JavaParser {
             if ("BigInteger".equals(typeName) && !nc.getArguments().isEmpty()
                 && nc.getArguments().get(0) instanceof LiteralTree litTree
                 && litTree.getValue() instanceof String decStr) {
+                // F-0764: only `new BigInteger(s)` and `new BigInteger(s, radix)`
+                // with an integer-literal radix from 2 to 36 fold. The radix used
+                // to stay 10 unless the second argument was a numeric literal
+                // (so a variable or parenthesised radix folded as decimal), was
+                // narrowed through intValue(), and a third argument was ignored.
                 int radix = 10;
-                if (nc.getArguments().size() >= 2
-                    && nc.getArguments().get(1) instanceof LiteralTree radixLit
-                    && radixLit.getValue() instanceof Number radixNum) {
-                    radix = radixNum.intValue();
+                if (nc.getArguments().size() > 2) {
+                    throw new ParseException("cannot parse `new BigInteger(\"" + decStr + "\", ...)` in " + filename
+                        + ": new BigInteger takes a string and an optional radix");
+                }
+                if (nc.getArguments().size() == 2) {
+                    if (!(nc.getArguments().get(1) instanceof LiteralTree radixLit)
+                        || !(radixLit.getValue() instanceof Integer || radixLit.getValue() instanceof Long)
+                        || ((Number) radixLit.getValue()).longValue() < Character.MIN_RADIX
+                        || ((Number) radixLit.getValue()).longValue() > Character.MAX_RADIX) {
+                        throw new ParseException("cannot parse `new BigInteger(\"" + decStr + "\", "
+                            + nc.getArguments().get(1) + ")` in " + filename + ": " + LexDiag.JAVA_BIGINTEGER_RADIX);
+                    }
+                    radix = (int) ((Number) radixLit.getValue()).longValue();
                 }
                 try {
                     return new BigIntLiteral(new BigInteger(decStr, radix));

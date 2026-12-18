@@ -223,6 +223,14 @@ final class LexDiag {
         return "method '" + name + "' has no body; a .runar.java method must be declared with a body";
     }
 
+    /**
+     * F-0764: the radix of {@code new BigInteger(s, radix)} is not an integer
+     * literal from 2 to 36 (java.math.BigInteger's Character.MIN_RADIX ..
+     * MAX_RADIX).
+     */
+    static final String JAVA_BIGINTEGER_RADIX =
+        "the radix of new BigInteger(\"...\", radix) must be an integer literal from 2 to 36";
+
     static String staticField(String name) {
         return "static fields are not allowed in Rúnar contracts; field '" + name + "' is declared static";
     }
