@@ -8,6 +8,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"sync/atomic"
 
@@ -70,14 +71,31 @@ func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 		params = []interface{}{}
 	}
 
-	body, _ := json.Marshal(rpcRequest{
+	// F-0699: a misconfigured RPC_URL is a local error, not a nil-request panic,
+	// and nothing reaches the transport until the URL is usable.
+	endpoint := rpcURL()
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("RPC %s: invalid RPC_URL %q: %w", method, endpoint, err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("RPC %s: invalid RPC_URL %q: want an http or https URL with a host", method, endpoint)
+	}
+
+	body, err := json.Marshal(rpcRequest{
 		JSONRPC: "1.0",
 		ID:      rpcID.Add(1),
 		Method:  method,
 		Params:  params,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("RPC %s: encode request: %w", method, err)
+	}
 
-	req, _ := http.NewRequest("POST", rpcURL(), bytes.NewReader(body))
+	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("RPC %s: invalid RPC_URL %q: %w", method, endpoint, err)
+	}
 	req.SetBasicAuth(rpcUser(), rpcPass())
 	req.Header.Set("Content-Type", "application/json")
 
@@ -87,7 +105,10 @@ func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("RPC %s: read reply: %w", method, err)
+	}
 	var rpcResp rpcResponse
 	jsonErr := json.Unmarshal(respBody, &rpcResp)
 	if resp.StatusCode != 200 {
