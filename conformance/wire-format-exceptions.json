@@ -16,6 +16,38 @@
       "expires": "2027-06-08",
       "sha256": "26791013543c80dc4b364bd988b06c410161a8764c8981aed02b1fb2f732cf98",
       "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-ir-schema/src/artifact.ts",
+      "reason": "Adds only the optional RunarArtifact.leanCertificate attestation field (and LeanCertificate interface) emitted exclusively when the user passes `runar compile --verify-lean`. No locking-script, state-framing, constructor-slot, ABI, or preimage wire bytes can move; absent from all default artifacts. Verified by verify-lean-flag.test.ts and r245-artifact-definition-sync.test.ts. PR #300.",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "b9f18dc316e2dc151cc9859d0e18f4876d1b9e829c59541cdea983b23ad3aeef",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-ir-schema/src/schemas/artifact.schema.json",
+      "reason": "Adds only the optional `leanCertificate` property and `$defs.LeanCertificate` definition to the artifact JSON Schema so artifacts emitted with `runar compile --verify-lean` pass schema validation. Additive optional metadata; no existing artifact or script/state wire bytes can move. Verified by packages/runar-ir-schema validators.test.ts and verify-lean-flag.test.ts. PR #300.",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "f14514ee1e44d82c77fc916e8e7b7646ec291b3a86429e365b9d2f4d8857abe9",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-compiler/src/artifact/assembler.ts",
+      "reason": "Type-only edit syncing the optional `RunarArtifact.leanCertificate` field and `LeanCertificate` interface across the three R-245 artifact declarations (`runar-ir-schema`, `compiler/ir`, `compiler/artifact/assembler`). No runtime assembler code, OP_CODESEPARATOR emission, or script/state bytes changed. Verified by r245-artifact-definition-sync.test.ts and r306-spec-matches-code.test.ts. PR #300.",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "b88f88d6ec06a2f46c335d9c770d00ac03928218b3a055e115e3d3c949158a9b",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-compiler/src/ir/artifact.ts",
+      "reason": "Type-only edit syncing the optional `RunarArtifact.leanCertificate` field and `LeanCertificate` interface across the three R-245 artifact declarations (`runar-ir-schema`, `compiler/ir`, `compiler/artifact/assembler`). No runtime emission or wire bytes changed. Verified by r245-artifact-definition-sync.test.ts. PR #300.",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "1a526cd39c2379ea80084d71151ce02cd7beb2b0c1cd2b8f46dffbbc2410f050",
+      "reviewer": "gh:icellan"
     }
   ]
 }

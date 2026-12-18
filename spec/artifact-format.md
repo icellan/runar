@@ -287,6 +287,13 @@ The SDK uses these offsets to splice serialized constructor argument values dire
 - **Example**: `"2025-06-15T10:30:00Z"`
 - **Rules**: UTC timezone. Informational only -- not used for artifact identity.
 
+### 3.21 `leanCertificate`
+
+- **Type**: `{ theorem: string, deployment: "direct" | "canonical-ctor", fold: "fold-off" | "fold-on", compilerAxioms: number, nativeDecideInTCB: boolean, scriptSha256?: string }`
+- **Required**: No — **absent** unless compiled with `runar compile --verify-lean`
+- **Description**: Proof-carrying compilation certificate attached by `runar compile --verify-lean` after `runarVerify` validates byte-for-byte locking-script parity against the Lean 4 verified compiler pipeline. `theorem` names the exact zero-compiler-axiom Lean 4 soundness theorem that certified the contract, `deployment` records `"direct"` or `"canonical-ctor"`, `fold` records `"fold-off"` or `"fold-on"`, `compilerAxioms` is `0`, `nativeDecideInTCB` is `false`, and `scriptSha256` binds the certificate to the lowercase hex SHA-256 digest of the emitted locking-script bytes.
+- **Rules**: Informational/attestation metadata only; ignored by SDK deployment and spend paths and does not affect locking-script bytes, state framing, or ABI encoding.
+
 ---
 
 ## 4. Deployment Flow

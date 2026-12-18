@@ -1341,10 +1341,22 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // cross-SDK by conformance/anf-interpreter); explicit new_state still wins;
     // data/raw-output methods are refused. No splicing or framing code changed.
     // Spent, and must be deleted, on the next edit to sdk_contract.zig.
+    // 2026-12-18 — four entries, `packages/runar-ir-schema/src/artifact.ts`,
+    // `packages/runar-ir-schema/src/schemas/artifact.schema.json`,
+    // `packages/runar-compiler/src/artifact/assembler.ts`, and
+    // `packages/runar-compiler/src/ir/artifact.ts` (PR #300): adds only the
+    // optional `RunarArtifact.leanCertificate` attestation type/schema field
+    // emitted exclusively when `runar compile --verify-lean` is passed. No
+    // locking-script, state-framing, constructor-slot, ABI, or preimage bytes
+    // can move. Spent, and must be deleted, on the next edit to each file.
     const entries = loadExceptions(REPO_ROOT);
     const expiry: Record<string, string> = {
       'packages/runar-sdk/src/contract.ts': '2027-06-06',
       'packages/runar-zig/src/sdk_contract.zig': '2027-06-08',
+      'packages/runar-ir-schema/src/artifact.ts': '2027-06-16',
+      'packages/runar-ir-schema/src/schemas/artifact.schema.json': '2027-06-16',
+      'packages/runar-compiler/src/artifact/assembler.ts': '2027-06-16',
+      'packages/runar-compiler/src/ir/artifact.ts': '2027-06-16',
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expiry).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
