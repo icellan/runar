@@ -1179,7 +1179,12 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 				p.fileName, pos.Line, p.locAt(pos).Column))
 		}
 		if len(s.Results) > 0 {
-			value = p.convertExpression(s.Results[0])
+			// F-0747: a result that fails to convert used to leave a bare
+			// `return`; it is a failed statement instead.
+			value = p.convertChild(s.Results[0])
+			if value == nil {
+				return nil
+			}
 		}
 		return ReturnStmt{Value: value, SourceLocation: loc}
 
@@ -1201,6 +1206,22 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 	}
 
 	return nil
+}
+
+// convertChild converts a subexpression that its parent cannot do without.
+// F-0747: when the conversion fails and recorded no diagnostic of its own,
+// one is reported at the subexpression, so a failed child never leaves the
+// parent with a nil hole and no error.
+func (p *goContractParser) convertChild(expr ast.Expr) Expression {
+	before := len(p.errors)
+	out := p.convertExpression(expr)
+	if out == nil && len(p.errors) == before {
+		pos := p.fset.Position(expr.Pos())
+		p.addError(fmt.Sprintf(
+			"unsupported expression at %s:%d:%d — not valid in Rúnar contract",
+			p.fileName, pos.Line, p.locAt(pos).Column))
+	}
+	return out
 }
 
 func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
@@ -1262,7 +1283,10 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 				ident.Name, e.Sel.Name, p.fileName, pos.Line, p.locAt(pos).Column))
 			return nil
 		}
-		obj := p.convertExpression(e.X)
+		obj := p.convertChild(e.X)
+		if obj == nil {
+			return nil
+		}
 		return MemberExpr{Object: obj, Property: goFieldToCamel(e.Sel.Name)}
 
 	case *ast.CallExpr:
@@ -1384,7 +1408,10 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		return BinaryExpr{Op: op, Left: left, Right: right, SourceLocation: p.locAt(p.fset.Position(e.Pos()))}
 
 	case *ast.UnaryExpr:
-		operand := p.convertExpression(e.X)
+		// Any other unary operator (`+`, `&`, `<-`) falls through to nil with
+		// no diagnostic of its own; the parent that needs the value reports
+		// it (convertChild, F-0747).
+		operand := p.convertChild(e.X)
 		if operand == nil {
 			return nil
 		}
@@ -1401,8 +1428,14 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		return p.convertExpression(e.X)
 
 	case *ast.IndexExpr:
-		obj := p.convertExpression(e.X)
-		idx := p.convertExpression(e.Index)
+		obj := p.convertChild(e.X)
+		if obj == nil {
+			return nil
+		}
+		idx := p.convertChild(e.Index)
+		if idx == nil {
+			return nil
+		}
 		return IndexAccessExpr{Object: obj, Index: idx}
 
 	case *ast.CompositeLit:
