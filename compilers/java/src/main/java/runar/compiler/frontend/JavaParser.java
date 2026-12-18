@@ -285,7 +285,10 @@ public final class JavaParser {
                 }
                 properties.add(convertField(v, filename, cu));
             } else if (member instanceof MethodTree m) {
-                if (m.getName().contentEquals("<init>") || m.getName().contentEquals(className)) {
+                // F-0759: javac names a constructor `<init>`. A member spelled
+                // with the class name has a return type and is an ordinary
+                // method (it used to be taken as the constructor).
+                if (m.getName().contentEquals("<init>")) {
                     if (constructorTree != null) {
                         throw new ParseException(className + " has more than one constructor");
                     }
@@ -479,7 +482,7 @@ public final class JavaParser {
 
     private static MethodNode convertMethod(MethodTree m, String filename, Unit cu, String className) {
         validateAnnotations(m.getModifiers());
-        boolean isConstructor = m.getName().contentEquals("<init>") || m.getName().contentEquals(className);
+        boolean isConstructor = m.getName().contentEquals("<init>"); // F-0759
 
         // N-093: `@EmbedAlways` / `@Sighash("FLAGS")`, the native spellings of
         // the `@embedAlways` / `@sighash` directives. Neither applies to the
