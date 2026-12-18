@@ -2,7 +2,7 @@
 // runar-sdk/lean-certificate.ts — Runtime guard for Lean 4 proof certificates
 // ---------------------------------------------------------------------------
 
-import { createHash } from 'node:crypto';
+import { Hash, Utils } from '@bsv/sdk';
 import type { LeanCertificate, RunarArtifact } from 'runar-ir-schema';
 
 /** Allowed deployment modes produced by `runarVerify` / `runar compile --verify-lean`. */
@@ -49,7 +49,7 @@ export function computeArtifactScriptSha256(scriptHex: string): string {
   if (typeof scriptHex !== 'string' || !EVEN_HEX_RE.test(scriptHex)) {
     throw new Error('computeArtifactScriptSha256: artifact.script must be an even-length hex string');
   }
-  return createHash('sha256').update(Buffer.from(scriptHex, 'hex')).digest('hex');
+  return Utils.toHex(Hash.sha256(Utils.toArray(scriptHex, 'hex')));
 }
 
 /**
