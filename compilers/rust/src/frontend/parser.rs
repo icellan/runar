@@ -2603,6 +2603,23 @@ fn encode_asm_push_hex(raw: &str, errors: &mut Vec<Diagnostic>) -> Option<String
 
 /// Decode a non-negative integer literal arity field for asm(). Returns the
 /// value, or `None` (with a diagnostic) on error.
+///
+/// F-0739: an arity above 2147483647 is refused, the bound the Go and Zig
+/// tiers apply to every compile-time integer. Unchecked, a numeric literal
+/// was narrowed from SWC's f64 and `in_arity: 99999999999999999999` compiled
+/// to the same script as `in_arity: 0`.
+const MAX_ASM_ARITY: i128 = 2147483647;
+
+fn arity_out_of_range(field_name: &str, shown: &str, errors: &mut Vec<Diagnostic>) {
+    errors.push(Diagnostic::error(
+        format!(
+            "asm() {} is out of range for a compile-time integer (maximum 2147483647), got '{}'",
+            field_name, shown
+        ),
+        None,
+    ));
+}
+
 fn parse_arity_literal(
     expr: &Expr,
     field_name: &str,
@@ -2621,9 +2638,19 @@ fn parse_arity_literal(
                 ));
                 return None;
             }
+            if v > MAX_ASM_ARITY as f64 {
+                let shown = num.raw.as_ref().map(|r| r.to_string()).unwrap_or_else(|| v.to_string());
+                arity_out_of_range(field_name, &shown, errors);
+                return None;
+            }
             Some(v as i128)
         }
         Expr::Lit(Lit::BigInt(bi)) => {
+            if *bi.value > BigInt::from(MAX_ASM_ARITY) {
+                let shown = bi.raw.as_ref().map(|r| r.to_string()).unwrap_or_else(|| bi.value.to_string());
+                arity_out_of_range(field_name, &shown, errors);
+                return None;
+            }
             let v = bigint_to_i128(bi);
             if v < 0 {
                 errors.push(Diagnostic::error(

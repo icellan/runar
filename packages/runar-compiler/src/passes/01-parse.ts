@@ -1813,7 +1813,7 @@ function parseAsmCall(
       case 'in_arity': {
         const parsed = parseArityLiteral(initNode, 'in_arity', errors, propLoc);
         if (parsed !== null) {
-          inArityExpr = { kind: 'bigint_literal', value: BigInt(parsed), sourceLocation: propLoc };
+          inArityExpr = { kind: 'bigint_literal', value: parsed, sourceLocation: propLoc };
         }
         break;
       }
@@ -1821,7 +1821,7 @@ function parseAsmCall(
       case 'out_arity': {
         const parsed = parseArityLiteral(initNode, 'out_arity', errors, propLoc);
         if (parsed !== null) {
-          outArityExpr = { kind: 'bigint_literal', value: BigInt(parsed), sourceLocation: propLoc };
+          outArityExpr = { kind: 'bigint_literal', value: parsed, sourceLocation: propLoc };
         }
         break;
       }
@@ -2089,18 +2089,24 @@ function encodeAsmPushLiteral(
 /**
  * Decode a non-negative integer literal arity field for asm(). Returns
  * null and pushes a diagnostic on error.
+ *
+ * F-0739: the value stays a bigint from the source text to the AST. It used
+ * to pass through `Number(...)`, so `in_arity: 9007199254740993n` reached the
+ * AST as 9007199254740992. An arity above 2147483647 is refused here, the
+ * bound the Go and Zig tiers already apply to every compile-time integer.
  */
+const MAX_ASM_ARITY = 2147483647n;
 function parseArityLiteral(
   initNode: Node,
   fieldName: string,
   errors: CompilerDiagnostic[],
   loc: SourceLocation,
-): number | null {
-  // BigInt literal: `0n`, `1n`, ...
-  if (initNode.isKind(SyntaxKind.BigIntLiteral)) {
+): bigint | null {
+  // BigInt literal (`0n`, `1n`, ...) or plain numeric literal (`0`, `1`, ...).
+  if (initNode.isKind(SyntaxKind.BigIntLiteral) || initNode.isKind(SyntaxKind.NumericLiteral)) {
     const text = initNode.getText();
-    const n = Number(tsLiteralValue(text) ?? NaN);
-    if (!Number.isFinite(n) || Math.floor(n) !== n || n < 0) {
+    const n = tsLiteralValue(text);
+    if (n === null || n < 0n) {
       errors.push(makeDiagnostic(
         `asm() ${fieldName} must be a non-negative integer literal, got '${text}'`,
         'error',
@@ -2108,16 +2114,9 @@ function parseArityLiteral(
       ));
       return null;
     }
-    return n;
-  }
-
-  // Plain numeric literal: `0`, `1`, ...
-  if (initNode.isKind(SyntaxKind.NumericLiteral)) {
-    const text = initNode.getText();
-    const n = Number(tsLiteralValue(text) ?? NaN);
-    if (!Number.isFinite(n) || Math.floor(n) !== n || n < 0) {
+    if (n > MAX_ASM_ARITY) {
       errors.push(makeDiagnostic(
-        `asm() ${fieldName} must be a non-negative integer literal, got '${text}'`,
+        `asm() ${fieldName} is out of range for a compile-time integer (maximum 2147483647), got '${text}'`,
         'error',
         loc,
       ));
