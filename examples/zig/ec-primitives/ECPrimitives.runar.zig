@@ -59,7 +59,7 @@ pub const ECPrimitives = struct {
 
     pub fn checkEncodeCompressed(self: *const ECPrimitives, expected: runar.ByteString) void {
         const compressed = runar.ecEncodeCompressed(self.pt);
-        runar.assert(compressed == expected);
+        runar.assert(runar.bytesEq(compressed, expected));
     }
 
     pub fn checkMulIdentity(self: *const ECPrimitives) void {
