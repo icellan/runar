@@ -59,6 +59,7 @@ test {
     _ = @import("tests/n021_ruby_block_comment.zig");
     _ = @import("tests/f0183_nested_block_comment.zig");
     _ = @import("tests/f0741_go_unterminated_block_comment.zig");
+    _ = @import("tests/f0743_go_else_newline.zig");
     _ = @import("tests/n004_ruby_stray_tokens.zig");
     _ = @import("tests/n038_sighash_single_stateful.zig");
     _ = @import("tests/n016_property_shadow_scoping.zig");

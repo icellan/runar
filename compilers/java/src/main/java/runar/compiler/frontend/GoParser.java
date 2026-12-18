@@ -151,6 +151,12 @@ public final class GoParser {
             + "shadowing the receiver is not supported in .runar.go source, rename it";
     }
 
+    /** F-0743 -- every tier's .runar.go parser emits this verbatim. */
+    static String goElseNewlineMessage() {
+        return "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source "
+            + "(Go ends the if statement at a line break or ';')";
+    }
+
     static String goForeignReceiverMessage(String method, String receiverType, String contract) {
         return "method '" + method + "' has receiver type '" + receiverType + "', not the contract type '"
             + contract + "'; methods on other types are not allowed";
@@ -213,6 +219,8 @@ public final class GoParser {
         final int col;
         /** Tok.STRING only (N-435): the Go string's bytes, one per char (latin-1 style). */
         String raw;
+        /** F-0743: a {@code ;} the lexer inserted at a line break, not a source {@code ;}. */
+        boolean inserted;
 
         Token(Tok kind, String value, int line, int col) {
             this.kind = kind;
@@ -456,7 +464,9 @@ public final class GoParser {
                     || last == Tok.BACKTICK_STRING || last == Tok.RPAREN
                     || last == Tok.RBRACKET || last == Tok.RBRACE
                     || last == Tok.PLUSPLUS || last == Tok.MINUSMINUS) {
-                    tokens.add(new Token(Tok.SEMICOLON, ";", curLine, curCol));
+                    Token semi = new Token(Tok.SEMICOLON, ";", curLine, curCol);
+                    semi.inserted = true;
+                    tokens.add(semi);
                 }
                 continue;
             }
@@ -1748,6 +1758,21 @@ public final class GoParser {
             Expression condition = parseExpression();
             List<Statement> thenBlock = parseBlock();
             List<Statement> elseBlock = null;
+            // F-0743: Go ends the if statement at a line break after `}` (an
+            // inserted `;`, if any, sits between them) or at a source `;`, so
+            // an `else` after either is not this statement's branch.
+            if (checkIdent("else")) {
+                int j = pos - 1;
+                boolean explicitSemi = false;
+                while (j > 0 && tokens.get(j).kind == Tok.SEMICOLON) {
+                    explicitSemi |= !tokens.get(j).inserted;
+                    j--;
+                }
+                Token elseTok = peek();
+                if (explicitSemi || elseTok.line != tokens.get(j).line) {
+                    addError(LexDiag.at(fileName, elseTok.line, elseTok.col, goElseNewlineMessage()));
+                }
+            }
             if (matchIdent("else")) {
                 if (checkIdent("if")) {
                     SourceLocation elifLoc = loc();

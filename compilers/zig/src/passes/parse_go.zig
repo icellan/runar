@@ -81,6 +81,8 @@ const go_no_contract_message = "no Rúnar contract struct found in Go source";
 const go_multiple_contracts_fmt = "multiple Rúnar contract structs found in Go source: '{s}' and '{s}'; exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
 /// F-0274 -- every tier's .runar.go parser emits this verbatim.
 const go_predeclared_shadow_fmt = "'{s}' shadows the predeclared constant '{s}'; shadowing true or false is not supported in .runar.go source, rename it";
+/// F-0743 -- every tier's .runar.go parser emits this verbatim.
+const go_else_newline_msg = "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source (Go ends the if statement at a line break or ';')";
 /// F-0272 -- every tier's .runar.go parser emits this verbatim.
 const go_receiver_shadow_fmt = "'{s}' shadows the method receiver '{s}' (names are compared after camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it";
 const go_foreign_receiver_fmt = "method '{s}' has receiver type '{s}', not the contract type '{s}'; methods on other types are not allowed";
@@ -2068,6 +2070,11 @@ const Parser = struct {
 
         var else_body: ?[]Statement = null;
         if (self.checkIdent("else")) {
+            // F-0743: Go ends the if statement at a line break after `}`, so
+            // an `else` on a later line is not this statement's branch.
+            if (self.prev) |close| {
+                if (close.line != self.current.line) self.addError(go_else_newline_msg);
+            }
             _ = self.bump();
             if (self.checkIdent("if")) {
                 // else if ...

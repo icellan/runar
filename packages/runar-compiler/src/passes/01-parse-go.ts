@@ -1344,10 +1344,16 @@ class GoParser extends ParserCore<GoToken> {
       thenBranch.push(this.parseStatement());
       this.skipStatementSeparators();
     }
-    this.expect('}');
+    const thenClose = this.expect('}');
 
     let elseBranch: Statement[] | undefined;
     if (this.current().type === 'else') {
+      // F-0743: Go ends the if statement at a line break after `}`.
+      const elseTok = this.current();
+      if (elseTok.line !== thenClose.line) {
+        this.errors.push(makeDiagnostic(goElseNewlineMessage(), 'error',
+          { file: this.file, line: elseTok.line, column: elseTok.column }));
+      }
       this.advance();
       if (this.current().type === 'if') {
         // else if — parse as nested if_statement in the else branch
@@ -1803,6 +1809,17 @@ export function goPredeclaredShadowMessage(name: string): string {
 export function goReceiverShadowMessage(name: string, receiver: string): string {
   return `'${name}' shadows the method receiver '${receiver}' (names are compared after camelCase conversion); ` +
     'shadowing the receiver is not supported in .runar.go source, rename it';
+}
+
+/**
+ * F-0743 — every tier's .runar.go parser emits this verbatim. Go inserts a
+ * semicolon after a `}` that ends a line, so an `else` on a later line is a
+ * stray statement there ("expected statement, found 'else'"), never the else
+ * branch of the preceding `if`.
+ */
+export function goElseNewlineMessage(): string {
+  return "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source " +
+    "(Go ends the if statement at a line break or ';')";
 }
 
 /** N-448 — every tier's .runar.go parser emits this verbatim. */

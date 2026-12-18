@@ -124,6 +124,14 @@ pub(crate) fn go_receiver_shadow_message(name: &str, receiver: &str) -> String {
     )
 }
 
+/// F-0743 — every tier's .runar.go parser emits this verbatim (TS reference:
+/// goElseNewlineMessage in 01-parse-go.ts).
+pub(crate) fn go_else_newline_message() -> String {
+    "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source \
+     (Go ends the if statement at a line break or ';')"
+        .to_string()
+}
+
 fn go_to_camel(name: &str) -> String {
     if name.is_empty() {
         return name.to_string();
@@ -2016,6 +2024,12 @@ impl<'a> GoParser<'a> {
                 let cond = self.parse_expr()?;
                 let then_branch = self.parse_block();
                 let else_branch = if matches!(self.current().typ, TokenType::Else) {
+                    // F-0743: Go ends the if statement at a line break after
+                    // `}`, so an `else` on a later line is not its branch.
+                    let close_line = self.tokens[self.pos.saturating_sub(1)].line;
+                    if self.current().line != close_line {
+                        self.errors.push(Diagnostic::error(go_else_newline_message(), Some(self.loc())));
+                    }
                     self.advance();
                     if matches!(self.current().typ, TokenType::If) {
                         // else if → wrap in a single-statement else branch

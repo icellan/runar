@@ -94,7 +94,7 @@ TOK_BACKTICK_STRING = 44
 
 
 class Token:
-    __slots__ = ("kind", "value", "line", "col", "raw")
+    __slots__ = ("kind", "value", "line", "col", "raw", "inserted")
 
     def __init__(self, kind: int, value: str, line: int, col: int):
         self.kind = kind
@@ -103,6 +103,8 @@ class Token:
         self.col = col
         # N-435: TOK_STRING only -- the Go string's bytes, one per latin-1 char.
         self.raw = None
+        # F-0743: a `;` the lexer inserted at a line break, not a source `;`.
+        self.inserted = False
 
 
 # ---------------------------------------------------------------------------
@@ -389,7 +391,9 @@ def _tokenize_go(
                 for d in directives:
                     if d.token_index == len(tokens):
                         d.token_index += 1
-                tokens.append(Token(TOK_SEMICOLON, ";", cur_line, cur_col))
+                semi = Token(TOK_SEMICOLON, ";", cur_line, cur_col)
+                semi.inserted = True
+                tokens.append(semi)
             continue
 
         # Whitespace
@@ -1629,6 +1633,20 @@ class _GoParser:
         then_block = self._parse_block()
 
         else_block: list[Statement] = []
+        # F-0743: Go ends the if statement at a line break after `}` (the
+        # inserted `;` the block parser skipped) or at a source `;`, so an
+        # `else` after either is not this statement's branch.
+        if self.check_ident("else"):
+            j = self.pos - 1
+            explicit_semi = False
+            while j > 0 and self.tokens[j].kind == TOK_SEMICOLON:
+                explicit_semi = explicit_semi or not self.tokens[j].inserted
+                j -= 1
+            else_tok = self.peek()
+            if explicit_semi or else_tok.line != self.tokens[j].line:
+                self.errors.append(Diagnostic(
+                    message=go_else_newline_message(), severity=Severity.ERROR,
+                    loc=SourceLocation(file=self.file_name, line=else_tok.line, column=else_tok.col)))
         if self.match_ident("else"):
             if self.check_ident("if"):
                 # else if -> nested IfStmt in else
@@ -2402,6 +2420,14 @@ def go_receiver_shadow_message(name: str, receiver: str) -> str:
     return (
         f"'{name}' shadows the method receiver '{receiver}' (names are compared after "
         "camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it"
+    )
+
+
+def go_else_newline_message() -> str:
+    """F-0743 -- every tier's .runar.go parser emits this verbatim."""
+    return (
+        "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source "
+        "(Go ends the if statement at a line break or ';')"
     )
 
 

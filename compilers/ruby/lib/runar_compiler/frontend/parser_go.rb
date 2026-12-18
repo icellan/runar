@@ -601,6 +601,12 @@ module RunarCompiler
         "shadowing the receiver is not supported in .runar.go source, rename it"
     end
 
+    # F-0743 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_else_newline_message
+      "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source " \
+        "(Go ends the if statement at a line break or ';')"
+    end
+
     def self.go_foreign_receiver_message(method, receiver_type, contract)
       "method '#{method}' has receiver type '#{receiver_type}', not the contract type '#{contract}'; " \
         "methods on other types are not allowed"
@@ -1459,6 +1465,19 @@ module RunarCompiler
 
         else_block = []
         if check_ident("else")
+          # F-0743: Go ends the if statement at a line break after `}` (an
+          # inserted `;`, if any, sits between them), so an `else` on a later
+          # line is not this statement's branch.
+          j = @pos - 1
+          j -= 1 while j > 0 && @tokens[j].kind == TOK_SEMICOLON
+          else_tok = peek
+          if else_tok.line != @tokens[j].line
+            @errors << Diagnostic.new(
+              message: Frontend.go_else_newline_message,
+              severity: Severity::ERROR,
+              loc: SourceLocation.new(file: @file_name, line: else_tok.line, column: else_tok.col)
+            )
+          end
           advance
           if check_ident("if")
             # else if -- parse as nested if_statement in the else branch
