@@ -1010,6 +1010,19 @@ module RunarCompiler
                      m2[:index] == k &&
                      nxt[:type] == entry[:type]
 
+        # F-0756: the grouped entry inherits the head's remaining (outer) chain,
+        # so a follower whose outer markers differ would have its ancestry
+        # dropped and be folded into the head's array. Pass 3b never writes
+        # that; refuse it here rather than publish one field for two arrays.
+        if nchain[0..-2] != chain[0..-2]
+          raise ArgumentError,
+                "malformed synthetic-array chain on #{nxt[:name].inspect}: element " \
+                "#{m2[:index]} of #{marker[:base].inspect} has an outer marker that differs " \
+                "from the one on #{entry[:name].inspect}, which starts the run. " \
+                "Synthetic-array chains are written by the expand-fixed-arrays pass; " \
+                "this IR did not come from it"
+        end
+
         run << nxt
         k += 1
         j += 1
