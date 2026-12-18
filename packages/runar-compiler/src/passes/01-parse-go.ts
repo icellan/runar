@@ -873,6 +873,8 @@ class GoParser extends ParserCore<GoToken> {
 
     let parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' = 'SmartContract';
     let embedsBase = false;
+    // F-0742: the first recognized base embedding, to refuse a second one.
+    let firstBase: string | null = null;
     const properties: PropertyNode[] = [];
 
     while (this.current().type !== '}' && this.current().type !== 'eof') {
@@ -893,6 +895,11 @@ class GoParser extends ParserCore<GoToken> {
         if (embedName === 'SmartContract' || embedName === 'StatefulSmartContract' ||
             embedName === 'UnsafeSmartContract') {
           embedsBase = true;
+          if (firstBase !== null) {
+            this.errors.push(makeDiagnostic(goSecondBaseMessage(firstBase, embedName), 'error', propLoc));
+          } else {
+            firstBase = embedName;
+          }
         }
         continue;
       }
@@ -1820,6 +1827,18 @@ export function goReceiverShadowMessage(name: string, receiver: string): string 
 export function goElseNewlineMessage(): string {
   return "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source " +
     "(Go ends the if statement at a line break or ';')";
+}
+
+/**
+ * F-0742 — every tier's .runar.go parser emits this verbatim, at the second
+ * recognized base embedding of a struct. Which base wins used to depend on
+ * the tier: TS and Ruby kept StatefulSmartContract once seen, the other five
+ * took the last one, so one source compiled to a stateful contract in two
+ * tiers and a stateless one in five.
+ */
+export function goSecondBaseMessage(first: string, second: string): string {
+  return `a second Rúnar base embedding 'runar.${second}' (after 'runar.${first}'); ` +
+    'a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract';
 }
 
 /** N-448 — every tier's .runar.go parser emits this verbatim. */

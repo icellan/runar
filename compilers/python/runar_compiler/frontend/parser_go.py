@@ -1126,6 +1126,7 @@ class _GoParser:
         self.expect(TOK_LBRACE)
 
         parent_class = ""
+        first_base: str | None = None  # F-0742
         properties: list[PropertyNode] = []
 
         while not self.check(TOK_RBRACE) and not self.check(TOK_EOF):
@@ -1139,6 +1140,14 @@ class _GoParser:
             # runar.StatefulSmartContract, or runar.UnsafeSmartContract
             if self.check(TOK_IDENT) and self._is_embed_field():
                 embed_name = self._parse_embedded_type()
+                # F-0742: a second recognized base embedding is refused.
+                if embed_name in ("SmartContract", "StatefulSmartContract", "UnsafeSmartContract"):
+                    if first_base is not None:
+                        self.errors.append(Diagnostic(
+                            message=go_second_base_message(first_base, embed_name),
+                            severity=Severity.ERROR, loc=field_loc))
+                    else:
+                        first_base = embed_name
                 if embed_name == "SmartContract":
                     parent_class = "SmartContract"
                 elif embed_name == "StatefulSmartContract":
@@ -2428,6 +2437,15 @@ def go_else_newline_message() -> str:
     return (
         "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source "
         "(Go ends the if statement at a line break or ';')"
+    )
+
+
+def go_second_base_message(first: str, second: str) -> str:
+    """F-0742 -- every tier's .runar.go parser emits this verbatim."""
+    return (
+        f"a second Rúnar base embedding 'runar.{second}' (after 'runar.{first}'); "
+        "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract "
+        "or runar.UnsafeSmartContract"
     )
 
 

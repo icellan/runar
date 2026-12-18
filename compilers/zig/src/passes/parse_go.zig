@@ -81,6 +81,8 @@ const go_no_contract_message = "no Rúnar contract struct found in Go source";
 const go_multiple_contracts_fmt = "multiple Rúnar contract structs found in Go source: '{s}' and '{s}'; exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
 /// F-0274 -- every tier's .runar.go parser emits this verbatim.
 const go_predeclared_shadow_fmt = "'{s}' shadows the predeclared constant '{s}'; shadowing true or false is not supported in .runar.go source, rename it";
+/// F-0742 -- every tier's .runar.go parser emits this verbatim (second, first).
+const go_second_base_fmt = "a second Rúnar base embedding 'runar.{s}' (after 'runar.{s}'); a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
 /// F-0743 -- every tier's .runar.go parser emits this verbatim.
 const go_else_newline_msg = "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source (Go ends the if statement at a line break or ';')";
 /// F-0272 -- every tier's .runar.go parser emits this verbatim.
@@ -1044,6 +1046,13 @@ const Parser = struct {
     /// F-0274: also refuses, in every func, a binding spelled `true` or
     /// `false` (predeclared constants in Go, not keywords): every later
     /// `true` / `false` would still be read as the literal.
+    /// F-0742: refuse a second recognized base embedding at its `runar` token.
+    fn reportSecondBase(self: *Parser, tok: Token, first: []const u8, second: []const u8) void {
+        const msg = std.fmt.allocPrint(self.allocator, go_second_base_fmt, .{ second, first }) catch return;
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, tok.line, lex_diag.diagCol(tok.col), msg }) catch return;
+        self.errors.append(self.allocator, f) catch {};
+    }
+
     fn checkReceiverShadow(self: *Parser, tok: Token) void {
         if (std.mem.eql(u8, tok.text, "true") or std.mem.eql(u8, tok.text, "false")) {
             const pmsg = std.fmt.allocPrint(self.allocator, go_predeclared_shadow_fmt, .{ tok.text, tok.text }) catch return;
@@ -1467,16 +1476,26 @@ const Parser = struct {
 
         var parent_class: ParentClass = .smart_contract;
         var found_parent = false;
+        // F-0742: the first recognized base embedding, to refuse a second one.
+        var first_base: ?[]const u8 = null;
         var properties: std.ArrayListUnmanaged(PropertyNode) = .empty;
 
         // Parse struct fields
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
             // Check for embedded parent class: runar.SmartContract or runar.StatefulSmartContract
             if (self.checkIdent("runar") and self.tokenizer.peek() == '.') {
-                _ = self.bump(); // consume 'runar'
+                const embed_tok = self.bump(); // consume 'runar'
                 _ = self.expect(.dot); // consume '.'
                 if (self.current.kind == .ident) {
                     const parent_name = self.bump().text;
+                    if (std.mem.eql(u8, parent_name, "SmartContract") or
+                        std.mem.eql(u8, parent_name, "StatefulSmartContract") or
+                        std.mem.eql(u8, parent_name, "UnsafeSmartContract"))
+                    {
+                        if (first_base) |first| {
+                            self.reportSecondBase(embed_tok, first, parent_name);
+                        } else first_base = parent_name;
+                    }
                     if (std.mem.eql(u8, parent_name, "SmartContract")) {
                         parent_class = .smart_contract;
                         found_parent = true;

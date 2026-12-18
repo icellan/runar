@@ -132,6 +132,17 @@ pub(crate) fn go_else_newline_message() -> String {
         .to_string()
 }
 
+/// F-0742 — every tier's .runar.go parser emits this verbatim at the second
+/// recognized base embedding of a struct (TS reference: goSecondBaseMessage
+/// in 01-parse-go.ts).
+pub(crate) fn go_second_base_message(first: &str, second: &str) -> String {
+    format!(
+        "a second Rúnar base embedding 'runar.{}' (after 'runar.{}'); \
+         a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract",
+        second, first
+    )
+}
+
 fn go_to_camel(name: &str) -> String {
     if name.is_empty() {
         return name.to_string();
@@ -1432,6 +1443,8 @@ impl<'a> GoParser<'a> {
 
         let mut parent_class: Option<String> = None;
         let mut properties: Vec<PropertyNode> = Vec::new();
+        // F-0742: the first recognized base embedding, to refuse a second one.
+        let mut first_base: Option<String> = None;
 
         while !matches!(self.current().typ, TokenType::RBrace | TokenType::Eof) {
             self.skip_semis();
@@ -1468,6 +1481,15 @@ impl<'a> GoParser<'a> {
                 };
 
                 if first_name == "runar" {
+                    if matches!(second.as_str(), "SmartContract" | "StatefulSmartContract" | "UnsafeSmartContract") {
+                        match &first_base {
+                            Some(first) => self.errors.push(Diagnostic::error(
+                                go_second_base_message(first, &second),
+                                Some(SourceLocation { file: self.file.clone(), line, column: col_start }),
+                            )),
+                            None => first_base = Some(second.clone()),
+                        }
+                    }
                     match second.as_str() {
                         "SmartContract" => {
                             parent_class = Some("SmartContract".to_string());

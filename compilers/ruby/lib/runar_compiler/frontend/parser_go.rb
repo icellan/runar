@@ -607,6 +607,12 @@ module RunarCompiler
         "(Go ends the if statement at a line break or ';')"
     end
 
+    # F-0742 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_second_base_message(first, second)
+      "a second Rúnar base embedding 'runar.#{second}' (after 'runar.#{first}'); " \
+        "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract"
+    end
+
     def self.go_foreign_receiver_message(method, receiver_type, contract)
       "method '#{method}' has receiver type '#{receiver_type}', not the contract type '#{contract}'; " \
         "methods on other types are not allowed"
@@ -1038,6 +1044,7 @@ module RunarCompiler
 
         parent_class = "SmartContract"
         embeds_base = false
+        first_base = nil # F-0742
         properties = []
 
         while !check(TOK_RBRACE) && !check(TOK_EOF)
@@ -1051,7 +1058,19 @@ module RunarCompiler
             embed_name = expect(TOK_IDENT).value
             parent_class = "StatefulSmartContract" if embed_name == "StatefulSmartContract"
             parent_class = "UnsafeSmartContract" if embed_name == "UnsafeSmartContract"
-            embeds_base = true if %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(embed_name)
+            if %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(embed_name)
+              embeds_base = true
+              # F-0742: a second recognized base embedding is refused.
+              if first_base
+                @errors << Diagnostic.new(
+                  message: Frontend.go_second_base_message(first_base, embed_name),
+                  severity: Severity::ERROR,
+                  loc: prop_loc
+                )
+              else
+                first_base = embed_name
+              end
+            end
             next
           end
 

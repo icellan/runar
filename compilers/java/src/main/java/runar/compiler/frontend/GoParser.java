@@ -157,6 +157,12 @@ public final class GoParser {
             + "(Go ends the if statement at a line break or ';')";
     }
 
+    /** F-0742 -- every tier's .runar.go parser emits this verbatim. */
+    static String goSecondBaseMessage(String first, String second) {
+        return "a second Rúnar base embedding 'runar." + second + "' (after 'runar." + first + "'); "
+            + "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+    }
+
     static String goForeignReceiverMessage(String method, String receiverType, String contract) {
         return "method '" + method + "' has receiver type '" + receiverType + "', not the contract type '"
             + contract + "'; methods on other types are not allowed";
@@ -1237,6 +1243,7 @@ public final class GoParser {
             expect(Tok.LBRACE);
 
             String parentClass = "";
+            String firstBase = null; // F-0742
             List<PropertyNode> properties = new ArrayList<>();
 
             while (!check(Tok.RBRACE) && !check(Tok.EOF)) {
@@ -1247,6 +1254,16 @@ public final class GoParser {
 
                 if (check(Tok.IDENT) && isEmbedField()) {
                     String embedName = parseEmbeddedType();
+                    // F-0742: a second recognized base embedding is refused.
+                    if ("SmartContract".equals(embedName) || "StatefulSmartContract".equals(embedName)
+                        || "UnsafeSmartContract".equals(embedName)) {
+                        if (firstBase != null) {
+                            addError(LexDiag.at(fileName, fieldLoc.line(), fieldLoc.column(),
+                                goSecondBaseMessage(firstBase, embedName)));
+                        } else {
+                            firstBase = embedName;
+                        }
+                    }
                     if ("SmartContract".equals(embedName)) {
                         parentClass = "SmartContract";
                     } else if ("StatefulSmartContract".equals(embedName)) {

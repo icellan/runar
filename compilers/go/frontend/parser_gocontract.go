@@ -355,6 +355,15 @@ func goForeignReceiverMessage(method, receiverType, contract string) string {
 		"methods on other types are not allowed", method, receiverType, contract)
 }
 
+// goSecondBaseMessage — F-0742: every tier's .runar.go parser emits this
+// verbatim at the second recognized base embedding of a struct (TS
+// reference: goSecondBaseMessage in 01-parse-go.ts).
+func goSecondBaseMessage(first, second string) string {
+	return fmt.Sprintf("a second Rúnar base embedding 'runar.%s' (after 'runar.%s'); "+
+		"a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract",
+		second, first)
+}
+
 // F-0277: array types in .runar.go source.
 func goSliceTypeMessage(spelled string) string {
 	return fmt.Sprintf("slice type '%s' is not supported in .runar.go source; use a fixed-length array [N]T", spelled)
@@ -546,9 +555,21 @@ func (p *goContractParser) extractContract() *ContractNode {
 			// Check for runar.SmartContract / runar.StatefulSmartContract embed
 			found := false
 			structParent := ""
+			firstBase := "" // F-0742: the first embedded base, to refuse a second one
 			for _, field := range structType.Fields.List {
 				if sel, ok := field.Type.(*ast.SelectorExpr); ok {
 					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "runar" {
+						switch sel.Sel.Name {
+						case "SmartContract", "StatefulSmartContract", "UnsafeSmartContract":
+							if len(field.Names) == 0 {
+								if firstBase != "" {
+									loc := p.locAt(p.fset.Position(field.Pos()))
+									p.errors = append(p.errors, MakeDiagnostic(goSecondBaseMessage(firstBase, sel.Sel.Name), SeverityError, &loc))
+								} else {
+									firstBase = sel.Sel.Name
+								}
+							}
+						}
 						switch sel.Sel.Name {
 						case "SmartContract":
 							structParent = "SmartContract"
