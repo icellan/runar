@@ -72,7 +72,13 @@ func CompileContract(sourcePath string, constructorArgs map[string]interface{}) 
 		return nil, fmt.Errorf("type check errors: %v", tcResult.Errors)
 	}
 
-	program := frontend.LowerToANF(parseResult.Contract)
+	// F-0722: pass 3b, as the shipped compiler runs it (after typecheck, before
+	// ANF lowering); without it a FixedArray property is lowered as a byte blob.
+	expandResult := frontend.ExpandFixedArrays(frontend.InjectContinuationBinding(parseResult.Contract))
+	if len(expandResult.Errors) > 0 {
+		return nil, fmt.Errorf("expand-fixed-arrays errors: %v", expandResult.Errors)
+	}
+	program := frontend.LowerToANF(expandResult.Contract)
 
 	// Inject constructor args (must use index to modify in place)
 	for i := range program.Properties {
@@ -191,170 +197,35 @@ func compileToSDKArtifact(absPath string) (*runar.RunarArtifact, error) {
 // the codegen pass is given a LowerToStackOptions with the loaded VK so the
 // witness-assisted Groth16 verifier preamble emitter has access to it.
 func compileToSDKArtifactWithOptions(absPath, groth16WAVKey string) (*runar.RunarArtifact, error) {
-	source, err := os.ReadFile(absPath)
-	if err != nil {
-		return nil, fmt.Errorf("reading source: %w", err)
-	}
-
-	parseResult := frontend.ParseSource(source, absPath)
-	if len(parseResult.Errors) > 0 {
-		return nil, fmt.Errorf("parse errors: %v", parseResult.Errors)
-	}
-	if parseResult.Contract == nil {
-		return nil, fmt.Errorf("no contract found in %s", absPath)
-	}
-
-	validResult := frontend.Validate(parseResult.Contract)
-	if len(validResult.Errors) > 0 {
-		return nil, fmt.Errorf("validation errors: %v", validResult.Errors)
-	}
-
-	var lowerOpts codegen.LowerToStackOptions
-	var tcOpts frontend.TypeCheckOptions
-	if groth16WAVKey != "" {
-		// Mode 3 path: load the SP1 vk.json into a Groth16Config so the
-		// codegen preamble emitter can bake the verifying key into the
-		// inlined witness-assisted verifier ops. The compiler package
-		// owns this loader (it can import bn254witness; the codegen
-		// package cannot, due to an import cycle). It is loaded before the
-		// typecheck because a slot pinned in it binds the proved statement
-		// (R2-MSM-UNBOUND), which the typecheck needs to know.
-		cfg, cfgErr := compiler.LoadGroth16WAConfigForTests(groth16WAVKey)
-		if cfgErr != nil {
-			return nil, fmt.Errorf("loading groth16 vk %q: %w", groth16WAVKey, cfgErr)
-		}
-		lowerOpts.Groth16WAConfig = &cfg
-		tcOpts.Groth16WAStatementPinned = cfg.HasPinnedPublicInputs()
-	}
-
-	tcResult := frontend.TypeCheckWithOptions(parseResult.Contract, tcOpts)
-	if len(tcResult.Errors) > 0 {
-		return nil, fmt.Errorf("type check errors: %v", tcResult.Errors)
-	}
-
-	program := frontend.LowerToANF(parseResult.Contract)
-
-	// NOTE: Do NOT inject constructor args into InitialValue here.
-	// The compiler must emit placeholder opcodes so ConstructorSlots are
-	// generated. The SDK's RunarContract.buildCodeScript then splices the
-	// actual values at deployment time. Setting InitialValue would bake values
-	// into the script AND the SDK would append them again (CLEANSTACK bug).
-
-	// Match the shipped compiler pipeline: fold + EC on ANF before stack
-	// lowering (TS-BUG-001). Constant folding leaves load_prop unchanged, so
-	// the constructor-slot placeholders emitted for readonly properties are
-	// preserved exactly as the shipped SDK compile path produces them.
-	program = optimizeANF(program)
-
-	stackMethods, err := codegen.LowerToStack(program, lowerOpts)
-	if err != nil {
-		return nil, fmt.Errorf("stack lowering: %w", err)
-	}
-	for i := range stackMethods {
-		stackMethods[i].Ops = codegen.OptimizeStackOps(stackMethods[i].Ops)
-	}
-	emitResult, err := codegen.Emit(stackMethods)
-	if err != nil {
-		return nil, fmt.Errorf("emit: %w", err)
-	}
-
-	// Build ABI from ANF program (post-lowering) — includes compiler-injected params
-	// like SigHashPreimage, _changePKH, _changeAmount for stateful contracts.
-	contract := parseResult.Contract
-	// ABI from the compiler's own rule (params, sighash mode, isTerminal,
-	// usesCodePart), not a local copy: the copy drifted when D25 made
-	// SIGHASH_SINGLE the default and every mutate-only call was rejected.
-	abiMethods, err := sdkABIMethods(program, stackMethods)
+	// F-0722: this used to hand-roll parse → ... → emit and assemble its own
+	// artifact, which skipped pass 3b (ExpandFixedArrays) and the compiler's own
+	// artifact assembly, so FixedArray contracts compiled to different bytes
+	// (or failed). It now delegates to the shipped compiler entry point and
+	// converts the artifact through its JSON form, exactly as downstream
+	// consumers load a compiled artifact. Constructor arguments are
+	// deliberately not baked in: the compiler emits placeholder opcodes and
+	// ConstructorSlots, and RunarContract.buildCodeScript splices the values at
+	// deploy time (baking them here AND splicing would append them twice).
+	art, err := compiler.CompileFromSource(absPath, compiler.CompileOptions{Groth16WAVKey: groth16WAVKey})
 	if err != nil {
 		return nil, err
 	}
+	return sdkArtifactFromCompiler(art)
+}
 
-	var ctorParams []runar.ABIParam
-	for _, p := range contract.Constructor.Params {
-		typeName := "bigint"
-		if p.Type != nil {
-			typeName = AstTypeName(p.Type)
-		}
-		ctorParams = append(ctorParams, runar.ABIParam{Name: p.Name, Type: typeName})
+// sdkArtifactFromCompiler converts the compiler's artifact to the SDK type via
+// the artifact JSON (the two packages declare separate types with the same
+// wire shape), so every field crosses.
+func sdkArtifactFromCompiler(art *compiler.Artifact) (*runar.RunarArtifact, error) {
+	jsonBytes, err := compiler.ArtifactToJSON(art)
+	if err != nil {
+		return nil, fmt.Errorf("serializing compiler artifact: %w", err)
 	}
-
-	// Build state fields for stateful contracts
-	var stateFields []runar.StateField
-	if contract.ParentClass == "StatefulSmartContract" {
-		for i, p := range contract.Properties {
-			if p.Readonly {
-				continue
-			}
-			typeName := "bigint"
-			if p.Type != nil {
-				typeName = AstTypeName(p.Type)
-			}
-			field := runar.StateField{
-				Name:  p.Name,
-				Type:  typeName,
-				Index: i, // property position
-				// F-0182: the constructor argument that seeds the field, by
-				// the compiler's own assembler rule.
-				CtorParamIndex: compiler.CtorParamIndexFor(program, p.Name),
-			}
-			// Include initialValue from ANF property if present
-			for _, anfProp := range program.Properties {
-				if anfProp.Name == p.Name && anfProp.InitialValue != nil {
-					field.InitialValue = anfProp.InitialValue
-					break
-				}
-			}
-			stateFields = append(stateFields, field)
-		}
-		stateFields = appendHiddenStateFields(stateFields, program)
+	var out runar.RunarArtifact
+	if err := json.Unmarshal(jsonBytes, &out); err != nil {
+		return nil, fmt.Errorf("decoding compiler artifact: %w", err)
 	}
-
-	// Build constructor slots
-	var cSlots []runar.ConstructorSlot
-	for _, s := range emitResult.ConstructorSlots {
-		cSlots = append(cSlots, runar.ConstructorSlot{
-			ParamIndex: s.ParamIndex,
-			ByteOffset: s.ByteOffset,
-		})
-	}
-
-	// Convert compiler IR ANF to SDK ANF for auto-state computation
-	sdkANF := ConvertIRANFToSDK(program)
-
-	artifact := &runar.RunarArtifact{
-		Version:          "runar-v0.1.0",
-		CompilerVersion:  "integration-test",
-		ContractName:     program.ContractName,
-		Script:           emitResult.ScriptHex,
-		ASM:              emitResult.ScriptAsm,
-		ConstructorSlots: cSlots,
-		StateFields:      stateFields,
-		ANF:              sdkANF,
-		ABI: runar.ABI{
-			Constructor: runar.ABIConstructor{Params: ctorParams},
-			Methods:     abiMethods,
-		},
-	}
-	if emitResult.CodeSeparatorIndex >= 0 {
-		idx := emitResult.CodeSeparatorIndex
-		artifact.CodeSeparatorIndex = &idx
-	}
-	if len(emitResult.CodeSeparatorIndices) > 0 {
-		artifact.CodeSeparatorIndices = emitResult.CodeSeparatorIndices
-	}
-	if len(emitResult.CodeSepIndexSlots) > 0 {
-		for _, s := range emitResult.CodeSepIndexSlots {
-			artifact.CodeSepIndexSlots = append(artifact.CodeSepIndexSlots, runar.CodeSepIndexSlot{
-				ByteOffset:   s.ByteOffset,
-				CodeSepIndex: s.CodeSepIndex,
-			})
-		}
-	}
-	// N-051: deploy-time code-part length pins the SDK patches.
-	for _, s := range emitResult.CodePartLenSlots {
-		artifact.CodePartLenSlots = append(artifact.CodePartLenSlots, runar.CodePartLenSlot{ByteOffset: s.ByteOffset})
-	}
-	return artifact, nil
+	return &out, nil
 }
 
 // CompileContract2 is like CompileContract but takes source as a string.
@@ -377,7 +248,12 @@ func CompileContract2(source, fileName string, constructorArgs map[string]interf
 		return nil, fmt.Errorf("type check errors: %v", tcResult.Errors)
 	}
 
-	program := frontend.LowerToANF(parseResult.Contract)
+	// F-0722: pass 3b, as in CompileContract.
+	expandResult := frontend.ExpandFixedArrays(frontend.InjectContinuationBinding(parseResult.Contract))
+	if len(expandResult.Errors) > 0 {
+		return nil, fmt.Errorf("expand-fixed-arrays errors: %v", expandResult.Errors)
+	}
+	program := frontend.LowerToANF(expandResult.Contract)
 
 	for i := range program.Properties {
 		if val, ok := constructorArgs[program.Properties[i].Name]; ok {
@@ -407,136 +283,12 @@ func CompileContract2(source, fileName string, constructorArgs map[string]interf
 // Unlike CompileContract2, it does NOT inject InitialValue — the SDK's
 // RunarContract.buildCodeScript splices values via ConstructorSlots at deploy time.
 func CompileSourceStringToSDKArtifact(source, fileName string, constructorArgs map[string]interface{}) (*runar.RunarArtifact, error) {
-	parseResult := frontend.ParseSource([]byte(source), fileName)
-	if len(parseResult.Errors) > 0 {
-		return nil, fmt.Errorf("parse errors: %v", parseResult.Errors)
+	// F-0722: delegates to the shipped compiler (see compileToSDKArtifactWithOptions).
+	res := compiler.CompileFromSourceStrWithResult(source, fileName)
+	if !res.Success || res.Artifact == nil {
+		return nil, fmt.Errorf("compile errors: %v", res.Diagnostics)
 	}
-	if parseResult.Contract == nil {
-		return nil, fmt.Errorf("no contract found in %s", fileName)
-	}
-
-	validResult := frontend.Validate(parseResult.Contract)
-	if len(validResult.Errors) > 0 {
-		return nil, fmt.Errorf("validation errors: %v", validResult.Errors)
-	}
-
-	tcResult := frontend.TypeCheck(parseResult.Contract)
-	if len(tcResult.Errors) > 0 {
-		return nil, fmt.Errorf("type check errors: %v", tcResult.Errors)
-	}
-
-	program := frontend.LowerToANF(parseResult.Contract)
-
-	// Match the shipped compiler pipeline: fold + EC on ANF before stack
-	// lowering (TS-BUG-001). load_prop is left unchanged by folding, so the
-	// constructor-slot placeholders spliced by RunarContract.buildCodeScript
-	// remain byte-identical to the shipped SDK compile path.
-	program = optimizeANF(program)
-
-	stackMethods, err := codegen.LowerToStack(program)
-	if err != nil {
-		return nil, fmt.Errorf("stack lowering: %w", err)
-	}
-	for i := range stackMethods {
-		stackMethods[i].Ops = codegen.OptimizeStackOps(stackMethods[i].Ops)
-	}
-	emitResult, err := codegen.Emit(stackMethods)
-	if err != nil {
-		return nil, fmt.Errorf("emit: %w", err)
-	}
-
-	// ABI from the compiler's own rule (params, sighash mode, isTerminal,
-	// usesCodePart), not a local copy: the copy drifted when D25 made
-	// SIGHASH_SINGLE the default and every mutate-only call was rejected.
-	abiMethods, err := sdkABIMethods(program, stackMethods)
-	if err != nil {
-		return nil, err
-	}
-
-	contract := parseResult.Contract
-	var ctorParams []runar.ABIParam
-	for _, p := range contract.Constructor.Params {
-		typeName := "bigint"
-		if p.Type != nil {
-			typeName = AstTypeName(p.Type)
-		}
-		ctorParams = append(ctorParams, runar.ABIParam{Name: p.Name, Type: typeName})
-	}
-
-	// Build state fields for stateful contracts
-	var stateFields []runar.StateField
-	if contract.ParentClass == "StatefulSmartContract" {
-		for i, p := range contract.Properties {
-			if p.Readonly {
-				continue
-			}
-			typeName := "bigint"
-			if p.Type != nil {
-				typeName = AstTypeName(p.Type)
-			}
-			field := runar.StateField{
-				Name:  p.Name,
-				Type:  typeName,
-				Index: i,
-				// F-0182: the constructor argument that seeds the field, by
-				// the compiler's own assembler rule.
-				CtorParamIndex: compiler.CtorParamIndexFor(program, p.Name),
-			}
-			for _, anfProp := range program.Properties {
-				if anfProp.Name == p.Name && anfProp.InitialValue != nil {
-					field.InitialValue = anfProp.InitialValue
-					break
-				}
-			}
-			stateFields = append(stateFields, field)
-		}
-		stateFields = appendHiddenStateFields(stateFields, program)
-	}
-
-	var cSlots []runar.ConstructorSlot
-	for _, s := range emitResult.ConstructorSlots {
-		cSlots = append(cSlots, runar.ConstructorSlot{
-			ParamIndex: s.ParamIndex,
-			ByteOffset: s.ByteOffset,
-		})
-	}
-
-	sdkANF := ConvertIRANFToSDK(program)
-
-	artifact := &runar.RunarArtifact{
-		Version:          "runar-v0.1.0",
-		CompilerVersion:  "integration-test",
-		ContractName:     program.ContractName,
-		Script:           emitResult.ScriptHex,
-		ASM:              emitResult.ScriptAsm,
-		ConstructorSlots: cSlots,
-		StateFields:      stateFields,
-		ANF:              sdkANF,
-		ABI: runar.ABI{
-			Constructor: runar.ABIConstructor{Params: ctorParams},
-			Methods:     abiMethods,
-		},
-	}
-	if emitResult.CodeSeparatorIndex >= 0 {
-		idx := emitResult.CodeSeparatorIndex
-		artifact.CodeSeparatorIndex = &idx
-	}
-	if len(emitResult.CodeSeparatorIndices) > 0 {
-		artifact.CodeSeparatorIndices = emitResult.CodeSeparatorIndices
-	}
-	if len(emitResult.CodeSepIndexSlots) > 0 {
-		for _, s := range emitResult.CodeSepIndexSlots {
-			artifact.CodeSepIndexSlots = append(artifact.CodeSepIndexSlots, runar.CodeSepIndexSlot{
-				ByteOffset:   s.ByteOffset,
-				CodeSepIndex: s.CodeSepIndex,
-			})
-		}
-	}
-	// N-051: deploy-time code-part length pins the SDK patches.
-	for _, s := range emitResult.CodePartLenSlots {
-		artifact.CodePartLenSlots = append(artifact.CodePartLenSlots, runar.CodePartLenSlot{ByteOffset: s.ByteOffset})
-	}
-	return artifact, nil
+	return sdkArtifactFromCompiler(res.Artifact)
 }
 
 // AstTypeName extracts the type name string from a frontend.TypeNode.
