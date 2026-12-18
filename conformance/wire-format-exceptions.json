@@ -3,11 +3,11 @@
     "entries": [
     {
       "path": "packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java",
-      "reason": "refuse-only: adds user-arg arity and script-size refusals before any tx is built; no encoder path changes",
-      "date": "2026-12-17",
-      "expires": "2027-06-15",
-      "sha256": "bfcaae01717a910b32656483b2eae66c16063ee5f29e8d47fbe684839c8f9796",
-      "reviewer": "fix-session: F-0593 (independent review: remediation/reviews/group-javasdk.md)"
+      "reason": "refuse-only / bookkeeping-only (F-0593, F-0677): prepareCall refuses a wrong user-arg count and an oversized script before any tx is built; finalizeCall of an already-committed PreparedCall no longer moves the tracked currentUtxo back to the spent output; no encoder or splicing path changes, so no pinned byte can move",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "cc3f60c15ec1f6a81e9e546438bdf17493f8245b21c682bb6b079a72c2874a22",
+      "reviewer": "fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)"
     },
     {
       "path": "packages/runar-zig/src/sdk_anf_interpreter.zig",
@@ -48,6 +48,14 @@
       "expires": "2027-06-16",
       "sha256": "6c7d8c8fc8eff9633cf5b18b08e6f70f675478cbf037b3f5e0af088fd39d8db4",
       "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/anf_interpreter.rs",
+      "reason": "bound-only (F-0680): the ANF interpreter evaluates, it does not splice; a shift count at or past the operand's bit length now returns the same all-zero bytes without building the BigUint, and num2bin/int2str widths above 4 MiB are refused instead of allocated; in-range values compute as before, so no pinned byte can move",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "b06d0c72e64ccb9965eb68d7ff2baf56cb8ebd29a7156164c10a85237ec06225",
+      "reviewer": "fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)"
     }
   ]
 }

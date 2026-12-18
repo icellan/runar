@@ -1651,14 +1651,24 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // produces; F-0642 resizes the allPrevouts placeholder only for calls
     // funded by more than one input, which no pinned call vector covers. Each
     // is spent, and must be deleted, on the next edit to its file.
+    // 2026-12-18 — the RunarContract.java entry is re-pinned (F-0677: a repeat
+    // finalizeCall no longer rewinds the tracked UTXO; bookkeeping only) and one
+    // entry is added, `packages/runar-rs/src/sdk/anf_interpreter.rs` (F-0680:
+    // an over-wide shift returns the same zero bytes without allocating, and a
+    // num2bin/int2str width above 4 MiB is refused). The interpreter evaluates,
+    // it does not splice, so no pinned byte can move. Both are spent, and must be
+    // deleted or re-pinned, on the next edit to their file.
     const entries = loadExceptions(REPO_ROOT);
     const zigReviewer =
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
+    const smallmiscReviewer =
+      'fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': {
-        expires: '2027-06-15',
-        reviewer: 'fix-session: F-0593 (independent review: remediation/reviews/group-javasdk.md)',
+        expires: '2027-06-16',
+        reviewer: smallmiscReviewer,
       },
+      'packages/runar-rs/src/sdk/anf_interpreter.rs': { expires: '2027-06-16', reviewer: smallmiscReviewer },
       'packages/runar-zig/src/sdk_anf_interpreter.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_contract.zig': { expires: '2027-06-16', reviewer: zigReviewer },
