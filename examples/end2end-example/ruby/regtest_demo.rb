@@ -318,13 +318,23 @@ def rpc(method, *params)
   body = JSON.generate(jsonrpc: '1.0', id: (@rpc_id += 1), method: method, params: params)
   auth = ["#{RPC_USER}:#{RPC_PASS}"].pack('m0')
 
-  uri     = URI.parse(RPC_URL)
+  # F-0697: the scheme picks the transport, and anything but http(s) is refused
+  # before a request is built or a connection opened.
+  uri = begin
+    URI.parse(RPC_URL)
+  rescue URI::InvalidURIError => e
+    raise "RPC_URL #{RPC_URL.inspect} is not a valid URL: #{e.message}"
+  end
+  unless %w[http https].include?(uri.scheme) && uri.host && !uri.host.empty?
+    raise "RPC_URL must be an http:// or https:// URL with a host, got #{RPC_URL.inspect}"
+  end
+
   request = Net::HTTP::Post.new(uri)
   request['Content-Type']  = 'application/json'
   request['Authorization'] = "Basic #{auth}"
   request.body = body
 
-  response = Net::HTTP.start(uri.host, uri.port, read_timeout: 600) do |http|
+  response = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https', read_timeout: 600) do |http|
     http.request(request)
   end
 

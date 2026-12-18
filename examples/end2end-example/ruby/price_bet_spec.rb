@@ -638,3 +638,62 @@ module RegtestDemoSpec
     end
   end
 end
+
+# ---------------------------------------------------------------------------
+# F-0697: the runner's RPC_URL scheme decides the transport.
+#
+# RegtestDemo.rpc parsed RPC_URL and applied Basic authentication, but opened
+# its Net::HTTP connection with only the host and port, so an https:// endpoint
+# was dialled in plain HTTP. A URL that is not http(s) at all was dialled too.
+#
+# Proves: with a recording Net::HTTP.start, an https:// RPC_URL opens the
+# connection with TLS enabled, an http:// one without it, and a URL with an
+# unsupported scheme or no scheme is refused with an error naming RPC_URL
+# before any connection is opened. Does not prove: certificate verification
+# against a real server, or anything about a live node (Net::HTTP is stubbed).
+# ---------------------------------------------------------------------------
+RSpec.describe 'regtest demo RPC transport (F-0697)' do
+  before(:all) { require_relative 'regtest_demo' }
+
+  let(:started) { [] }
+
+  before do
+    recorded = started
+    fake_http = Object.new
+    fake_http.define_singleton_method(:request) do |_req|
+      Struct.new(:body).new('{"result":42,"error":null,"id":2}')
+    end
+    allow(Net::HTTP).to receive(:start) do |host, port, **opts, &blk|
+      recorded << { host: host, port: port, opts: opts }
+      blk.call(fake_http)
+    end
+  end
+
+  it 'enables TLS for an https:// endpoint' do
+    stub_const('RegtestDemo::RPC_URL', 'https://node.example.test:8443')
+
+    expect(RegtestDemo.rpc('getblockcount')).to eq(42)
+
+    expect(started.length).to eq(1)
+    expect(started.first).to include(host: 'node.example.test', port: 8443)
+    expect(started.first[:opts][:use_ssl]).to be(true)
+  end
+
+  it 'keeps plain HTTP for an http:// endpoint' do
+    stub_const('RegtestDemo::RPC_URL', 'http://127.0.0.1:18332')
+
+    expect(RegtestDemo.rpc('getblockcount')).to eq(42)
+
+    expect(started.first[:opts][:use_ssl]).to be_falsey
+  end
+
+  ['ftp://node.example.test:18332', 'localhost:18332', 'node.example.test', 'http://', '://bad'].each do |bad|
+    it "refuses #{bad.inspect} before opening a connection" do
+      stub_const('RegtestDemo::RPC_URL', bad)
+
+      expect { RegtestDemo.rpc('getblockcount') }.to raise_error(RuntimeError, /RPC_URL/)
+
+      expect(started).to be_empty
+    end
+  end
+end
