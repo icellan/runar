@@ -1034,7 +1034,9 @@ function blackjack() {
           len = bytes[pos] | (bytes[pos + 1] << 8);
           pos += 2;
         } else if (op === 0x4e) {
-          len = bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 24);
+          // `>>> 0`: `<< 24` is a signed int32, and a negative length would move
+          // pos backwards onto this same opcode and loop forever (F-0648).
+          len = (bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 24)) >>> 0;
           pos += 4;
         } else {
           break;
