@@ -857,8 +857,7 @@ public final class JavaParser {
             // will reject loudly).
             if (isComparisonOp(op)
                 && bt.getRightOperand() instanceof LiteralTree zeroLit
-                && zeroLit.getValue() instanceof Number zn
-                && zn.longValue() == 0L
+                && isIntegerZero(zeroLit.getValue())
                 && bt.getLeftOperand() instanceof MethodInvocationTree leftMi
                 && leftMi.getMethodSelect() instanceof MemberSelectTree leftMs
                 && leftMs.getIdentifier().contentEquals("compareTo")
@@ -870,8 +869,7 @@ public final class JavaParser {
             // Symmetric: `0 <cmp> <a>.compareTo(<b>)` → `<b> <cmp> <a>`.
             if (isComparisonOp(op)
                 && bt.getLeftOperand() instanceof LiteralTree zeroLit2
-                && zeroLit2.getValue() instanceof Number zn2
-                && zn2.longValue() == 0L
+                && isIntegerZero(zeroLit2.getValue())
                 && bt.getRightOperand() instanceof MethodInvocationTree rightMi
                 && rightMi.getMethodSelect() instanceof MemberSelectTree rightMs
                 && rightMs.getIdentifier().contentEquals("compareTo")
@@ -982,6 +980,16 @@ public final class JavaParser {
             );
         }
         throw new ParseException("unsupported expression kind " + e.getKind() + " in " + filename);
+    }
+
+    /**
+     * F-0765: the compareTo fold's zero is an int or long literal equal to 0.
+     * It used to test {@code Number.longValue() == 0}, which a fractional
+     * literal such as {@code 0.5} also satisfies, bypassing the
+     * floating-point refusal.
+     */
+    private static boolean isIntegerZero(Object v) {
+        return (v instanceof Integer || v instanceof Long) && ((Number) v).longValue() == 0L;
     }
 
     /**
