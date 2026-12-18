@@ -125,7 +125,7 @@ def lowerStmt (ctx : LowerCtx) : Stmt → LowerCtx
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
       let eCtx := lowerStmts eInit els
       let (thnBs, elsBs, results) :=
-        if reassigned.length ≥ 2 then
+        if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then
           (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned)
         else
           (tCtx.bindings, eCtx.bindings, [])

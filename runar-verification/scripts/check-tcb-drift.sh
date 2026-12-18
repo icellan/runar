@@ -20,7 +20,20 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=38        # -2 net (2026-12-17 — Wave 22 HASH BACKEND & SHA256_COMPOSE RETIRED:
+TARGET_AXIOMS=2         # -36 net (2026-12-18 — Wave 24 2-AXIOM, ZERO-NATIVE_DECIDE REPO:
+                        # RETIRED all 36 unused & provably inconsistent axioms in
+                        # `Crypto/Spec.lean` (10 secp256k1 group laws, 10 P-256/P-384
+                        # group laws, 5 key-derivation symbols, 11 EUF-CMA companions;
+                        # zero callers repo-wide, and several unconditional group laws
+                        # were provably `False` against concrete `Crypto/Secp256k1.lean`
+                        # and `Crypto/NistEC.lean` defs on malformed/empty inputs).
+                        # ALSO eliminated all 121 remaining `native_decide` occurrences
+                        # across all 8 legacy allowlisted library files (`MAX_ND_LIB = 0`,
+                        # `MAX_ND_TESTS = 0`, `ND_ALLOWLIST = set()`).
+                        # ONLY 2 project axioms remain in the entire repository:
+                        # `authBackend` and `preimageBackend` in `ANF/Eval/Defs.lean`.
+                        # 0 compiler axioms, 0 `native_decide` repo-wide! 38 → 2.)
+                        # Previous: 38 (-2 net, 2026-12-17 — Wave 22 HASH BACKEND & SHA256_COMPOSE RETIRED:
                         # RETIRED 2 more axioms in `ANF/Eval/Defs.lean`:
                         #   1. `ANF.Eval.Crypto.hashBackend` (-1, replaced `@[implemented_by
                         #      executableHashBackend] axiom hashBackend` with concrete
@@ -1193,18 +1206,9 @@ def strip_comments_and_strings(src):
 drift = 0
 
 # --- Ratchet 1: native_decide ---
-MAX_ND_LIB = 121
+MAX_ND_LIB = 0
 MAX_ND_TESTS = 0
-ND_ALLOWLIST = {
-    "RunarVerification/ANF/Eval.lean",
-    "RunarVerification/ANF/TypeCheck.lean",
-    "RunarVerification/Script/Emit.lean",
-    "RunarVerification/Script/Parse.lean",
-    "RunarVerification/Stack/Eval.lean",
-    "RunarVerification/Stack/Eval/Defs.lean",
-    "RunarVerification/Stack/NumEncoding.lean",
-    "RunarVerification/Stack/TxContext.lean",
-}
+ND_ALLOWLIST: set[str] = set()
 
 nd_lib, nd_tests = 0, 0
 nd_unexpected = []

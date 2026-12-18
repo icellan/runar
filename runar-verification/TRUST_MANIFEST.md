@@ -9,7 +9,7 @@ counts:
 
 | Item | Count | Meaning |
 |---|---:|---|
-| Project axioms | 38 | Named assumptions in Lean code (**0 compiler/codegen axioms**; 100% pure crypto/VM primitive axioms) |
+| Project axioms | 2 | Named assumptions in Lean code (`authBackend`, `preimageBackend` ONLY; **0 compiler/codegen axioms**, **0 `native_decide` repo-wide**) |
 | Opaque executable defaults | 0 | No executable bodies hidden from proofs |
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` |
@@ -52,21 +52,24 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   boolean/width param gates (W3 / #180 / #213), R-010 `OP_CODESEPARATOR`
   prologue preservation, and R-095 patched-pin `MINIMALDATA` (`native_decide in TCB: false`).
 
-The trust base is **38 axioms** (drift-gated, `scripts/check-tcb-drift.sh`) —
-**ZERO compiler/codegen axioms** across the entire repository. Every remaining
-axiom is a pure cryptographic or VM primitive assumption: 2 in
-`ANF/Eval/Defs.lean` (`authBackend`, `preimageBackend` — Wave 22 retired
-`hashBackend` as a concrete FIPS 180-4 / RIPEMD-160 `def` and proved the true
-FIPS 180-4 §6.2 `sha256_compose` theorem) and 36 in `Crypto/Spec.lean`
-(textbook EC group laws, key-derivation symbols, and EUF-CMA verification
-correctness). All **102/102** in-scope conformance fixtures (103 total; only
-Go-only `bn254-pairing` is deferred) are `VERIFIED` directly by zero-axiom,
-zero-`native_decide` compositional simulation theorems in
-`Stack/CompSim/EndToEnd.lean` (in both Fold-OFF and Fold-ON), and all
+The trust base is **2 axioms** (drift-gated, `scripts/check-tcb-drift.sh`) —
+**ZERO compiler/codegen axioms** and **ZERO `native_decide` across the entire
+repository** (`MAX_ND_LIB = 0`, `MAX_ND_TESTS = 0`). The ONLY remaining
+project axioms are the two VM-environment oracle interfaces in
+`ANF/Eval/Defs.lean` (`authBackend` for `OP_CHECKSIG` / `OP_CHECKMULTISIG`
+and `preimageBackend` for `checkPreimage`). Wave 22 retired `hashBackend` as
+a concrete FIPS 180-4 / RIPEMD-160 `def` and proved the true FIPS 180-4 §6.2
+`sha256_compose` theorem; Wave 24 retired all 36 unused (and in part provably
+inconsistent on malformed inputs) legacy axioms in `Crypto/Spec.lean` and
+replaced all 121 remaining legacy `native_decide` sample proofs with
+kernel-checked `decide` / `simp` proofs. All **102/102** in-scope conformance
+fixtures (103 total; only Go-only `bn254-pairing` is deferred) are `VERIFIED`
+directly by zero-axiom, zero-`native_decide` compositional simulation theorems
+in `Stack/CompSim/EndToEnd.lean` (in both Fold-OFF and Fold-ON), and all
 **102/102** are byte-exact in `tests/PipelineGolden.lean` (22 live-regenerated
-crypto anchors, 0 inherited, 0 inert). All former codegen, OP_PUSH_TX, and
-hash-backend axioms were retired across Waves 4c–22 and removed from
-`AxiomAuditCmd.allowedSubstrings`.
+crypto anchors, 0 inherited, 0 inert). All former codegen, OP_PUSH_TX,
+hash-backend, and `Crypto/Spec` axioms were retired across Waves 4c–24 and
+removed from `AxiomAuditCmd.allowedSubstrings`.
 
 **`@bindingVariant all` (#187, 2026-11-12).**
 `check_preimage` carries a `BindingVariant` (`.lowS` default, `.all` opt-in).
@@ -115,9 +118,9 @@ are **zero** `sorry`/`admit` in the tree.
   differential checks.
 * **Machine-enforced axiom & TCB drift gates (`AxiomAuditCmd.lean`,
   `scripts/check-tcb-drift.sh`).**
-  Enforces `axioms = 38`, `opaques = 0`, `partial defs = 0`, per-file inventory
-  sums, zero new `native_decide` files (ceilings tightened through Wave 11 to
-  `≤ 121` lib / `= 0` tests), `maxHeartbeats > 400000 = 0`, and full
+  Enforces `axioms = 2`, `opaques = 0`, `partial defs = 0`, per-file inventory
+  sums, **zero `native_decide` repo-wide** (`MAX_ND_LIB = 0`, `MAX_ND_TESTS = 0`),
+  `maxHeartbeats > 400000 = 0`, and full
   `mfExecutableModelFiles` executable closure coverage.
 
 ### AXIOMATIZE — permanent pure crypto/VM primitive assumptions (38 axioms)
@@ -529,7 +532,7 @@ permanent axiom inflation.
 |---|---:|---|
 | `RunarVerification/ANF/Eval.lean` | 0 | **MOVED TO `ANF/Eval/Defs.lean` (Wave 0 Defs/Proofs split) — row retained deliberately.** The 7 surviving primitive axioms moved verbatim into `RunarVerification/ANF/Eval/Defs.lean` and are re-exported by `ANF/Eval.lean` (proof facade). Zero axioms added or retired. |
 | `RunarVerification/ANF/Eval/Defs.lean` | 2 | Crypto and builtin primitive symbols (relocated verbatim from `ANF/Eval.lean` in the Wave 0 executable-defs split), including external preimage and auth backends. **The 2 surviving symbols:** `authBackend` and `preimageBackend`. **Wave 22 (2026-12-17, 4 → 2):** retired `@[implemented_by executableHashBackend] axiom hashBackend` (replaced by concrete `def hashBackend := executableHashBackend`, marked `@[irreducible]` after `sha256_compose`, closing the `@[implemented_by]` trust gap for SHA-256 & RIPEMD-160 and removing `"hashBackend"` from `AxiomAuditCmd.allowedSubstrings`) and retired the former unsound `axiom sha256_compose` (replaced by a zero-axiom kernel-checked FIPS 180-4 §6.2 Merkle-Damgård theorem over `Crypto/HashBackend.lean` with honest `block.size = 64`, `rem.size < 64`, and total bit length `8 * (block.size + rem.size)`); net −2. **Wave 4d (2026-12-12, 6 → 4):** converted `sha256Compress` and `sha256Finalize` from bare axioms to concrete FIPS 180-4 `def`s forwarding to `Crypto/HashBackend.lean` (with exact F-114 operand-length & GK-BUG-013 `[0, 2^64)` range guards in `callBuiltin?`); net −2. **Wave 4c (2026-12-12, 7 → 6):** converted `verifyWOTS` from a bare axiom to a concrete `def` over `Crypto.sha256` and `Stack.decodeMinimalLE` (with exact R-135 length guards in `callBuiltin?` and equivalence theorem `WotsProof.verifyWOTS_eq_spec` to `Crypto.Spec.verifyWOTS`); net −1. **Count corrected 2026-08-17 (24 → 7):** the Count column was never machine-checked, so it drifted as the conversion waves below landed; the exact wave that failed to decrement it is not recoverable from this history (the deltas the Role text records do not reconstruct 24). Phase B6 (2026-05-17) converted `bbFieldAdd / Sub / Mul / Inv` from axioms to concrete `def`s; net −4. Phase B3-a (2026-05-17) converted `blake3Hash` / `blake3Compress` from bare axioms to delegating `def`s forwarding to `Crypto/HashBackend.lean`; net −2. Verifier-axiom delegation (2026-05-17) converted `merkleRootSha256` / `merkleRootHash256` / `verifyRabinSig` from bare axioms to concrete `def`s; net −3. Phase B4-a (2026-05-17) converted the 10 bare secp256k1 EC axioms (`ecAdd / ecMul / ecMulGen / ecNegate / ecOnCurve / ecModReduce / ecEncodeCompressed / ecMakePoint / ecPointX / ecPointY`) to delegating `def`s forwarding to a new leaf module `Crypto/Secp256k1.lean` (≈280 LOC, mirrors SEC 2 v2 secp256k1 parameters + `packages/runar-compiler/src/passes/ec-codegen.ts`); net −10 |
-| `RunarVerification/Crypto/Spec.lean` | 36 | EC laws (secp256k1 §2 + NIST P-256 / P-384 §2.5 per FIPS 186-4), auxiliary key functions, EUF-CMA-style companions. **Current breakdown (36):** 10 secp256k1 group laws (`ecAdd_assoc` … `ecPointY_makePoint`) + 5 P-256 group laws + 5 P-384 group laws + 5 key-derivation symbols (`derivePubKey`, `deriveWOTSPub`, `signWOTS`, `deriveSlhDsaPub`, `deriveRabinPub`) + 11 EUF-CMA-style correctness companions (ECDSA, P-256, P-384, WOTS+, the 6 SLH-DSA parameter sets, Rabin). **Wave 4e-1 (2026-12-12, 38 → 36):** retired the final 2 §7 secp256k1 codegen-to-spec axioms (`emitEcMul_runOps_eq`, `emitEcMulGen_runOps_eq`), replaced by zero-axiom, kernel-checked theorems in `Stack/CompSim/EcProof.lean` covering all 10 secp256k1 EC builtins (including full 257-iteration Jacobian double-and-add scalar multiplication and Fermat field inversion) wired into `CryptoDispatch`; net −2. **Count corrected 2026-08-17 (46 → 38):** the Count column was never machine-checked and drifted; no axiom was retired by the correction. Phase B4 secp256k1 codegen-to-spec axioms, Phase B5 P-256/P-384 group-law axioms + `pXNegate` symbols, Phase B8 WOTS+ concrete spec (def, no axioms), Phase B10 Rabin concrete spec (def, no axioms). Phase B6 (2026-05-17) discharged the four BabyBear functional-correctness companions (`bbFieldAdd / Sub / Mul / Inv_correct`) as theorems; net −4. **Tier 3 EC wave (2026-05-25) discharged 2 of the 10 §7 codegen-to-spec axioms** — `emitEcModReduce_runOps_eq` (added `m ≠ 0`) + `emitEcEncodeCompressed_runOps_eq` (added split-range + canonical-encoding wf) — converted to theorems in `Stack/AgreesEC.lean`; net −2 |
+| `RunarVerification/Crypto/Spec.lean` | 0 | **RETIRED (Wave 24, 2026-12-18, 36 → 0):** all 36 legacy axioms (10 secp256k1 group laws, 10 P-256/P-384 group laws, 5 key-derivation symbols, 11 EUF-CMA companions) had zero proof-term callers repo-wide and several unconditional group laws were provably `False` against concrete `Crypto/Secp256k1.lean` / `Crypto/NistEC.lean` defs on malformed/empty inputs. All concrete `def`s and proved theorems (`hash160_eq_ripemd160_sha256`, `hash256_eq_double_sha256`, `p256Negate`, `p384Negate`, BabyBear, Merkle, WOTS+, Rabin, SLH-DSA specs) are preserved with 0 axioms. (Previous: Wave 4e-1 retired the final 2 §7 codegen-to-spec axioms; 38 → 36.) |
 | `RunarVerification/Stack/Blake3.lean` | 0 | **DISCHARGED (Wave 4d, 2026-12-12, 2 → 0) — row retained deliberately.** Both Phase B3 BLAKE3 codegen-to-spec axioms (`runOps_b3HashOps_eq`, `runOps_b3CompressOps_eq`) have been retired and replaced by zero-axiom, kernel-checked theorems `CompSim.Blake3Proof.runOps_b3HashOps_eq`, `runOps_b3CompressOps_eq`, `runOps_b3HashOps_sim`, and `runOps_b3CompressOps_sim` in `RunarVerification/Stack/CompSim/Blake3Proof.lean`; `Stack/Blake3.lean` declares zero axioms. |
 | `RunarVerification/Stack/P256P384.lean` | 0 | **DISCHARGED (Wave 4e-2, 2026-12-12, 14 → 0) — row retained deliberately.** All 14 Phase B5 NIST P-256 & P-384 codegen-to-spec axioms (`emitP256Add_runOps_eq` … `emitVerifyECDSA_P384_runOps_eq`) have been retired and replaced by zero-axiom, kernel-checked parametric theorems in `RunarVerification/Stack/CompSim/NistEcProof.lean` covering all 14 P-256 & P-384 EC and ECDSA builtins (branchless affine addition, full MSB-first Jacobian scalar multiplication, Fermat field & group inversion, compressed pubkey decompression with on-curve/canonicity/prefix gates, and full ECDSA signature verification), wired into `CryptoDispatch`; `Stack/P256P384.lean` declares zero axioms. |
 | `RunarVerification/Stack/SlhDsa.lean` | 0 | **DISCHARGED (Wave 4e-3, 2026-12-12, 6 → 0) — row retained deliberately.** All 6 Phase B9 FIPS 205 SHA-2 SLH-DSA codegen-to-spec linking axioms (`runOps_emitVerifySLHDSABody_SHA2_{128s,128f,192s,192f,256s,256f}_eq`) have been retired and replaced by zero-axiom, kernel-checked parametric theorems in `RunarVerification/Stack/CompSim/SlhDsaProof.lean` and `RunarVerification/Stack/CompSim/SlhDsaTopProof.lean` covering all 6 parameter sets (`SHA2_128s`, `SHA2_128f`, `SHA2_192s`, `SHA2_192f`, `SHA2_256s`, `SHA2_256f`) end-to-end (exact signature-length guard BUG-011, FIPS 205 §11.2.1 `Hmsg` MGF1 multi-block digest, FORS 3-byte index extraction + authentication paths, WOTS+ 15-step hash chains + checksum + `SLH_WOTS_PK` keypair4, Merkle authentication climb, and parametric `d`-layer hypertree), wired into `CryptoDispatch`; `Stack/SlhDsa.lean` declares zero axioms. |

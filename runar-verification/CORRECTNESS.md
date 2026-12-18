@@ -6,13 +6,14 @@ trust boundary and drift-checked axiom inventory live in
 [`TRUST_MANIFEST.md`](./TRUST_MANIFEST.md); the Lean proofs themselves are the
 ultimate authority.
 
-**Status:** **38 axioms** (**0 compiler/codegen axioms**; down from 125),
-**0 `sorry`**, **0 `opaque`**, **0 `partial def`**, **`native_decide in TCB:
-false`** on every headline theorem. **102/102** in-scope conformance fixtures
-are directly `VERIFIED` (both Fold-OFF and Fold-ON) and **102/102** are
-live byte-exact (`tests/PipelineGolden.lean`; only Go-only `bn254-pairing` is
-deferred). Every headline theorem is machine-checked via `#audit_axioms` and
-drift-gated by `scripts/check-tcb-drift.sh`.
+**Status:** **2 axioms** (`authBackend`, `preimageBackend` ONLY; **0 compiler/codegen
+axioms**; down from 125 → 38 → 2 in Wave 24), **0 `sorry`**, **0 `opaque`**,
+**0 `partial def`**, **0 `native_decide` repository-wide** (down from 121 → 0 in
+Wave 24; `native_decide in TCB: false` on every headline theorem). **102/102**
+in-scope conformance fixtures are directly `VERIFIED` (both Fold-OFF and Fold-ON)
+and **102/102** are live byte-exact (`tests/PipelineGolden.lean`; only Go-only
+`bn254-pairing` is deferred). Every headline theorem is machine-checked via
+`#audit_axioms` and drift-gated by `scripts/check-tcb-drift.sh`.
 
 ---
 
@@ -76,15 +77,17 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   `addOutput`/`addRawOutput`/`addDataOutput`, and multi-method stateful
   dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks),
   end-to-end against real TypeScript Pass 1–3 AST JSON via
-  `scripts/verify-frontend-ast.sh` (**162/162 checks**: 12 inline contracts +
-  69 real conformance `.runar.ts` fixtures — 42 stateless + 27 stateful,
-  including multi-output `addOutput`/`addRawOutput`, `addDataOutput`, P-256,
-  Schnorr ZKP, and SLH-DSA fast — across both Fold-OFF and Fold-ON, with
-  **156/162 byte-exact** TS-vs-Lean `compileHexSafe` script parity including
-  all 27 stateful fixtures and 955KB+ crypto contracts), and under
+  `scripts/verify-frontend-ast.sh` (**184/184 checks**: 12 inline contracts +
+  **80 real conformance `.runar.ts` fixtures** — 46 stateless + 34 stateful/preimage,
+  including multi-output `addOutput`/`addRawOutput`/`addDataOutput`, `@embedAlways`,
+  `@sighash SINGLE|FORKID`, R-122 `_spentOutpointHash` replay guard, N-016 property
+  shadowing, `currentBlockHeight`, manual `checkPreimage` covenants, hybrid
+  secp256r1+secp256k1 `r1-k1-wallet`, P-256, Schnorr ZKP, and SLH-DSA — across
+  both Fold-OFF and Fold-ON, with **178/184 byte-exact** TS-vs-Lean `compileHexSafe`
+  script parity including all 80 corpus fixtures), and under
   randomized Pass-3 AST differential fuzzing via `scripts/fuzz-ast-lean.sh`
-  (`conformance/fuzzer/lean-ast-fuzz.ts`, 5 stateless+stateful contract shapes,
-  byte-exact + zero-axiom certified in both Fold-OFF and Fold-ON).
+  (`conformance/fuzzer/lean-ast-fuzz.ts`, 7 stateless+stateful contract shapes,
+  100% byte-exact + zero-axiom certified in both Fold-OFF and Fold-ON).
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
   Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
   straight-line, control flow, arbitrary-depth nested helpers, and stateful
@@ -156,6 +159,31 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
     `compileSafe_compSim_statefulDispatch_invalid_selector_cleanRejects`,
     `ast_to_script_{,_foldOn}_stateful_cleanStack_lowS`) proving exact
     `sFinal.stack.length = 1 ∧ sFinal.altstack = []` on every accepting path.
+  - **End-to-End `Pipeline.compileHexSafe` Capstone & SDK Splicing / State Round-Trip
+    (`Stack/CompSim/CompileHexSafeCapstone.lean`, Wave 25 — 13 `#audit_axioms`-gated theorems):**
+    Proves exact hex round-trip (`hexToBytes_bytesToHex`), R-095 pin-free identity
+    (`patchCodePartLenPins_eq_self_of_noPin`), end-to-end `compileHexSafe` `MINIMALDATA` +
+    `CLEANSTACK` (`compileHexSafe_cf_acceptAgreesClean`), gated deploy wrapper preservation
+    and bad-witness rejection (`gated_deploy_script_preserves_and_enforces_cleanStack`,
+    `gated_deploy_script_rejects_bad_witness`), SDK constructor-slot splicing equivalence
+    and `MINIMALDATA` (`spliceConstructorSlots_eq_directEmit`, `spliceConstructorSlots_minimalData`),
+    universal BSV script-number round-trips (`decodeMinimalLE_encodeMinimalLE`,
+    `decodeMinimalLE_num2binEncode?`), and SDK state-tail round-trip + C28 fail-closed
+    trailing/truncated rejection (`deserializeStateFields_serializeStateFields`,
+    `deserializeStateFields_rejects_trailing`, `deserializeStateFields_rejects_truncated`).
+* **Contract-Level Security Invariants Over Compiled Bitcoin Script Bytes & Runtime SDK Guard
+  (`Stack/CompSim/ContractInvariants.lean` + `packages/runar-sdk/src/lean-certificate.ts`, Wave 27):**
+  Proves 7 `#audit_axioms`-gated contract-level security invariants directly over verified
+  compiled Bitcoin Script bytes under BIP-62 `CLEANSTACK` + `MINIMALDATA`: universal P2PKH
+  authorization (`p2pkh_compiled_cleanAccept_iff_authorized`, wrong-pubkey and bad-sig
+  rejection), universal 2-method dual-key escrow dispatch selector safety and branch
+  authorization (`dualAuth_invalid_selector_cleanRejects`, `dualAuth_sel0_cleanAccept_iff_owner`,
+  `dualAuth_sel1_cleanAccept_iff_backup`), and stateful Counter monotonicity & covenant
+  transition (`counter_compiled_cleanAccept_implies_monotonic_transition`: `checkPreimage`,
+  `SINGLE|FORKID` lock, F-024 value preservation, and strict `count ↦ count + 1` hashOutputs
+  commitment). Paired with the runtime SDK certificate verifier (`verifyLeanCertificate` /
+  `assertValidLeanCertificate` in `runar-sdk`) checking `leanCertificate.scriptSha256` against
+  SHA-256 of the deployed locking script before broadcast.
 
 ---
 
@@ -180,16 +208,17 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 
 ---
 
-## 4. Trusted Base (38 Pure Crypto/VM Axioms — 0 Compiler Axioms)
+## 4. Trusted Base (2 Pure Crypto/VM Axioms — 0 Compiler Axioms, 0 `native_decide`)
 
 * **Standard Lean 4 kernel axioms:** `propext`, `Classical.choice`, `Quot.sound`.
 * **External VM/crypto backends (`RunarVerification/ANF/Eval/Defs.lean`, 2 axioms):**
-  `authBackend`, `preimageBackend`. (Wave 22 retired `hashBackend` as a concrete
-  FIPS 180-4 / ISO 10118-3 `def` and proved the true FIPS 180-4 §6.2
-  `sha256_compose` theorem without axioms.)
-* **Cryptographic algebraic & EUF-CMA specs (`RunarVerification/Crypto/Spec.lean`, 36 axioms):**
-  10 secp256k1 group laws, 5 P-256 group laws, 5 P-384 group laws, 5
-  key-derivation symbols, and 11 EUF-CMA signature verification companions.
+  `authBackend` (`OP_CHECKSIG` / `OP_CHECKMULTISIG`), `preimageBackend` (`OP_PUSH_TX`
+  BIP-143 sighash preimage verification).
+  - Wave 22 retired `hashBackend` as a concrete FIPS 180-4 / ISO 10118-3 `def` and
+    proved the true FIPS 180-4 §6.2 `sha256_compose` theorem without axioms.
+  - Wave 24 retired all 36 obsolete/inconsistent axioms in `Crypto/Spec.lean` (38 → 2
+    axioms) and eliminated all 121 remaining `native_decide` occurrences across the
+    entire repository (`0` `native_decide` in both `RunarVerification/` and `tests/`).
 
 ---
 

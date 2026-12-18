@@ -255,46 +255,99 @@ theorem decodeMinimalLE_encodeMinimalLE_zero :
 
 /-! ### Round-trip sample points
 
-Each `native_decide` invocation below runs the actual `encodeMinimalLE`
-followed by `decodeMinimalLE` and confirms the concrete result. This
-covers each of the four control-flow branches in `encodeMinimalLE`
-(no-sign-byte positive, no-sign-byte negative, sign-byte expansion
-positive, sign-byte expansion negative) on at least one input.
+Each sample theorem below runs the actual `encodeMinimalLE` followed by
+`decodeMinimalLE` (and `num2binEncode?`) via kernel-checked `simp` / `decide`
+(zero `native_decide`). This covers each of the four control-flow branches in
+`encodeMinimalLE` (no-sign-byte positive, no-sign-byte negative, sign-byte
+expansion positive, sign-byte expansion negative) on at least one input.
 -/
 
+private theorem byteArray_toList_loop_eq (bs : ByteArray) :
+    ∀ (k i : Nat) (acc : List UInt8),
+      bs.size - i = k →
+      ByteArray.toList.loop bs i acc =
+        acc.reverse ++ bs.data.toList.drop i := by
+  intro k
+  induction k with
+  | zero =>
+      intro i acc hk
+      have hi : bs.size ≤ i := by omega
+      unfold ByteArray.toList.loop
+      rw [if_neg (Nat.not_lt.mpr hi)]
+      have hlen : bs.data.toList.length ≤ i := hi
+      rw [List.drop_eq_nil_of_le hlen, List.append_nil]
+  | succ k ih =>
+      intro i acc hk
+      have hi : i < bs.size := by omega
+      unfold ByteArray.toList.loop
+      rw [if_pos hi]
+      rw [ih (i + 1) (bs.get! i :: acc) (by omega)]
+      have hidx : i < bs.data.toList.length := hi
+      have hgetEq : bs.get! i = bs.data.toList[i]'hidx := by
+        show bs.data[i]! = _
+        rw [getElem!_pos bs.data i hi]
+        rfl
+      rw [List.drop_eq_getElem_cons hidx, ← hgetEq, List.reverse_cons, List.append_assoc]
+      rfl
+
+theorem byteArray_toList_eq_data_toList (bs : ByteArray) :
+    bs.toList = bs.data.toList := by
+  unfold ByteArray.toList
+  simpa using byteArray_toList_loop_eq bs bs.size 0 [] (by omega)
+
+private theorem absToBytesLE_step (n : Nat) :
+    absToBytesLE n =
+      if n = 0 then [] else UInt8.ofNat (n &&& 0xff) :: absToBytesLE (n >>> 8) := by
+  conv => lhs; unfold absToBytesLE
+  split <;> rfl
+
+private theorem absToBytesLE_0 : absToBytesLE 0 = [] := by rw [absToBytesLE_step]; rfl
+private theorem absToBytesLE_1 : absToBytesLE 1 = [1] := by
+  rw [absToBytesLE_step]; simp [absToBytesLE_0]
+private theorem absToBytesLE_127 : absToBytesLE 127 = [127] := by
+  rw [absToBytesLE_step]; simp [absToBytesLE_0]
+private theorem absToBytesLE_128 : absToBytesLE 128 = [128] := by
+  rw [absToBytesLE_step]; simp [absToBytesLE_0]
+private theorem absToBytesLE_256 : absToBytesLE 256 = [0, 1] := by
+  rw [absToBytesLE_step]; simp [absToBytesLE_1]
+private theorem absToBytesLE_32767 : absToBytesLE 32767 = [255, 127] := by
+  rw [absToBytesLE_step]; simp [absToBytesLE_127]
+private theorem absToBytesLE_65536 : absToBytesLE 65536 = [0, 0, 1] := by
+  rw [absToBytesLE_step]; simp [absToBytesLE_256]
+
 theorem rt_pos_one_byte_low : decodeMinimalLE (encodeMinimalLE 1) = 1 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_1, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_pos_one_byte_high : decodeMinimalLE (encodeMinimalLE 127) = 127 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_127, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_pos_sign_byte : decodeMinimalLE (encodeMinimalLE 128) = 128 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_128, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_pos_two_byte : decodeMinimalLE (encodeMinimalLE 256) = 256 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_256, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_pos_two_byte_high : decodeMinimalLE (encodeMinimalLE 32767) = 32767 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_32767, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_pos_three_byte : decodeMinimalLE (encodeMinimalLE 65536) = 65536 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_65536, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_neg_one_byte : decodeMinimalLE (encodeMinimalLE (-1)) = -1 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_1, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_neg_one_byte_high : decodeMinimalLE (encodeMinimalLE (-127)) = -127 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_127, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_neg_sign_byte : decodeMinimalLE (encodeMinimalLE (-128)) = -128 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_128, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_neg_two_byte : decodeMinimalLE (encodeMinimalLE (-256)) = -256 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_256, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem rt_neg_two_byte_high :
     decodeMinimalLE (encodeMinimalLE (-32767)) = -32767 := by
-  native_decide
+  simp [encodeMinimalLE, absToBytesLE_32767, decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 /-! ### `num2binEncode?` semantic round-trip sample points
 
@@ -305,32 +358,60 @@ which byte holds the sign bit.
 -/
 
 theorem n2b_zero_pad : (num2binEncode? 0 4).map decodeMinimalLE = some 0 := by
-  native_decide
+  have h : num2binEncode? 0 4 = some (ByteArray.mk #[0, 0, 0, 0]) := by
+    simp [num2binEncode?, padToSize]
+  rw [h]; simp [decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem n2b_pos_min_size :
-    (num2binEncode? 1 1).map decodeMinimalLE = some 1 := by native_decide
+    (num2binEncode? 1 1).map decodeMinimalLE = some 1 := by
+  have h : num2binEncode? 1 1 = some (ByteArray.mk #[1]) := by
+    simp [num2binEncode?, encodeMinimalLE, absToBytesLE_1, byteArray_toList_eq_data_toList]
+    decide
+  rw [h]; simp [decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem n2b_pos_padded :
-    (num2binEncode? 1 4).map decodeMinimalLE = some 1 := by native_decide
+    (num2binEncode? 1 4).map decodeMinimalLE = some 1 := by
+  have h : num2binEncode? 1 4 = some (ByteArray.mk #[1, 0, 0, 0]) := by
+    simp [num2binEncode?, encodeMinimalLE, absToBytesLE_1, byteArray_toList_eq_data_toList]
+    decide
+  rw [h]; simp [decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem n2b_pos_sign_bit_padded :
-    (num2binEncode? 128 4).map decodeMinimalLE = some 128 := by native_decide
+    (num2binEncode? 128 4).map decodeMinimalLE = some 128 := by
+  have h : num2binEncode? 128 4 = some (ByteArray.mk #[128, 0, 0, 0]) := by
+    simp [num2binEncode?, encodeMinimalLE, absToBytesLE_128, byteArray_toList_eq_data_toList]
+    decide
+  rw [h]; simp [decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem n2b_neg_padded :
-    (num2binEncode? (-1) 4).map decodeMinimalLE = some (-1) := by native_decide
+    (num2binEncode? (-1) 4).map decodeMinimalLE = some (-1) := by
+  have h : num2binEncode? (-1) 4 = some (ByteArray.mk #[1, 0, 0, 128]) := by
+    simp [num2binEncode?, encodeMinimalLE, absToBytesLE_1, byteArray_toList_eq_data_toList]
+    decide
+  rw [h]; simp [decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
 theorem n2b_neg_sign_bit_padded :
-    (num2binEncode? (-128) 4).map decodeMinimalLE = some (-128) := by native_decide
+    (num2binEncode? (-128) 4).map decodeMinimalLE = some (-128) := by
+  have h : num2binEncode? (-128) 4 = some (ByteArray.mk #[128, 0, 0, 128]) := by
+    simp [num2binEncode?, encodeMinimalLE, absToBytesLE_128, byteArray_toList_eq_data_toList]
+    decide
+  rw [h]; simp [decodeMinimalLE, byteArray_toList_eq_data_toList]; decide
 
-theorem n2b_overflow_pos_sign : num2binEncode? 128 1 = none := by native_decide
+theorem n2b_overflow_pos_sign : num2binEncode? 128 1 = none := by
+  simp [num2binEncode?, encodeMinimalLE, absToBytesLE_128]; decide
 
-theorem n2b_overflow_pos_two_byte : num2binEncode? 256 1 = none := by native_decide
+theorem n2b_overflow_pos_two_byte : num2binEncode? 256 1 = none := by
+  simp [num2binEncode?, encodeMinimalLE, absToBytesLE_256]; decide
 
-theorem n2b_overflow_neg_sign : num2binEncode? (-128) 1 = none := by native_decide
+theorem n2b_overflow_neg_sign : num2binEncode? (-128) 1 = none := by
+  simp [num2binEncode?, encodeMinimalLE, absToBytesLE_128]; decide
 
 theorem n2b_zero_size_zero : num2binEncode? 0 0 = some ByteArray.empty := by
-  native_decide
+  simp [num2binEncode?, padToSize]
+  apply ByteArray.ext
+  decide
 
-theorem n2b_zero_size_nonzero : num2binEncode? 1 0 = none := by native_decide
+theorem n2b_zero_size_nonzero : num2binEncode? 1 0 = none := by
+  simp [num2binEncode?, encodeMinimalLE, absToBytesLE_1]; decide
 
 end RunarVerification.Stack

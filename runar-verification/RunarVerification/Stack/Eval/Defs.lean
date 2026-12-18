@@ -1033,7 +1033,7 @@ theorem runOpsPc_codeSeparator_sample :
                | [.vBigint idx, .vBigint value] => idx == 1 && value == 7
                | _ => false)
      | .error _ => false) = true := by
-  native_decide
+  simp [runOpsPc, stepNonIfPc, stepNonIf, StackState.push]
 
 
 end Eval
