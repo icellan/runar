@@ -373,15 +373,22 @@ private theorem applyDoubleNegate_id {ops : List StackOp}
   | case3 op rest hnm ih =>
       rw [applyDoubleNegate.eq_3 op rest hnm, ih (fun x hx => hall x (List.Mem.tail _ hx))]
 
-private theorem applyDoubleNot_id {ops : List StackOp} (hadj : AdjacentSafe ops) :
-    applyDoubleNot ops = ops := by
-  induction ops using applyDoubleNot.induct with
-  | case1 => rfl
-  | case2 rest _ =>
+private theorem applyGuardedDoubleNotAux_id {prev : Bool} {ops : List StackOp} (hadj : AdjacentSafe ops) :
+    applyGuardedDoubleNotAux prev ops = ops := by
+  induction prev, ops using applyGuardedDoubleNotAux.induct with
+  | case1 _ => rfl
+  | case2 _ _ =>
       have hbad : isWotsSafePair (.opcode "OP_NOT") (.opcode "OP_NOT") = true := hadj.1
       simp [isWotsSafePair] at hbad
-  | case3 op rest hnm ih =>
-      rw [applyDoubleNot.eq_3 op rest hnm, ih (adjacentSafe_tail hadj)]
+  | case3 _ _ _ _ =>
+      have hbad : isWotsSafePair (.opcode "OP_NOT") (.opcode "OP_NOT") = true := hadj.1
+      simp [isWotsSafePair] at hbad
+  | case4 prev op rest hnm ih =>
+      rw [applyGuardedDoubleNotAux.eq_3 prev op rest hnm, ih (adjacentSafe_tail hadj)]
+
+private theorem applyGuardedDoubleNot_id {ops : List StackOp} (hadj : AdjacentSafe ops) :
+    applyGuardedDoubleNot ops = ops :=
+  applyGuardedDoubleNotAux_id hadj
 
 private theorem applyDoubleOver_id {ops : List StackOp}
     (hall : ∀ x, x ∈ ops → isWotsSafeOp x = true) :
@@ -534,12 +541,9 @@ private theorem peepholePassAllFlat_id {ops : List StackOp}
       applyPushPushAdd_id hadj,
       applyPushPushSub_id hadj,
       applyPushPushMul_id hall,
-      applyAddZero_id hadj,
-      applySubZero_id hadj,
       applyOneAdd_id hadj,
       applyOneSub_id hadj,
-      applyDoubleNegate_id hall,
-      applyDoubleNot_id hadj,
+      applyGuardedDoubleNot_id hadj,
       applyDoubleOver_id hall,
       applyDoubleDrop_id hadj,
       applyDoubleSha256_id hadj,
@@ -1471,18 +1475,12 @@ private theorem peepholePassAllFlat_walletLower (ecdsaPKH wotsPKH : ByteArray)
       afterSwap ++ .rot :: applyPushPushSub t := fun _ => rfl
   have h6 : ∀ t, applyPushPushMul (afterSwap ++ .rot :: t) =
       afterSwap ++ .rot :: applyPushPushMul t := fun _ => rfl
-  have h7 : ∀ t, applyAddZero (afterSwap ++ .rot :: t) =
-      afterSwap ++ .rot :: applyAddZero t := fun _ => rfl
-  have h8 : ∀ t, applySubZero (afterSwap ++ .rot :: t) =
-      afterSwap ++ .rot :: applySubZero t := fun _ => rfl
   have h9 : ∀ t, applyOneAdd (afterSwap ++ .rot :: t) =
       afterSwap ++ .rot :: applyOneAdd t := fun _ => rfl
   have h10 : ∀ t, applyOneSub (afterSwap ++ .rot :: t) =
       afterSwap ++ .rot :: applyOneSub t := fun _ => rfl
-  have h11 : ∀ t, applyDoubleNegate (afterSwap ++ .rot :: t) =
-      afterSwap ++ .rot :: applyDoubleNegate t := fun _ => rfl
-  have h12 : ∀ t, applyDoubleNot (afterSwap ++ .rot :: t) =
-      afterSwap ++ .rot :: applyDoubleNot t := fun _ => rfl
+  have h12 : ∀ t, applyGuardedDoubleNot (afterSwap ++ .rot :: t) =
+      afterSwap ++ .rot :: applyGuardedDoubleNot t := fun _ => rfl
   have h13 : ∀ t, applyDoubleOver (afterSwap ++ .rot :: t) =
       afterSwap ++ .rot :: applyDoubleOver t := fun _ => rfl
   have h14 : ∀ t, applyDoubleDrop (afterSwap ++ .rot :: t) =
@@ -1505,7 +1503,7 @@ private theorem peepholePassAllFlat_walletLower (ecdsaPKH wotsPKH : ByteArray)
   have h20 : ∀ t, applyEqualVerifyFuse (mid ++ .rot :: t) =
       walletPrefix ecdsaPKH wotsPKH ++ [.rot, .rot, .rot, .rot, .rot, .rot] ++
         applyEqualVerifyFuse t := fun _ => rfl
-  rw [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20]
+  rw [h1, h2, h3, h4, h5, h6, h9, h10, h12, h13, h14, h15, h16, h17, h18, h19, h20]
 
 private theorem peepholePostFoldFlat_walletPrefix (ecdsaPKH wotsPKH : ByteArray)
     (suf : List StackOp) :
@@ -1782,18 +1780,12 @@ private theorem peepholePassAllFlat_rot6 (suf : List StackOp) :
       [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyPushPushSub t := fun _ => rfl
   have h6 : ∀ t, applyPushPushMul ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
       [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyPushPushMul t := fun _ => rfl
-  have h7 : ∀ t, applyAddZero ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
-      [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyAddZero t := fun _ => rfl
-  have h8 : ∀ t, applySubZero ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
-      [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applySubZero t := fun _ => rfl
   have h9 : ∀ t, applyOneAdd ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
       [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyOneAdd t := fun _ => rfl
   have h10 : ∀ t, applyOneSub ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
       [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyOneSub t := fun _ => rfl
-  have h11 : ∀ t, applyDoubleNegate ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
-      [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyDoubleNegate t := fun _ => rfl
-  have h12 : ∀ t, applyDoubleNot ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
-      [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyDoubleNot t := fun _ => rfl
+  have h12 : ∀ t, applyGuardedDoubleNot ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
+      [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyGuardedDoubleNot t := fun _ => rfl
   have h13 : ∀ t, applyDoubleOver ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
       [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyDoubleOver t := fun _ => rfl
   have h14 : ∀ t, applyDoubleDrop ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
@@ -1810,7 +1802,7 @@ private theorem peepholePassAllFlat_rot6 (suf : List StackOp) :
       [.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: applyCheckSigVerifyFuse t := fun _ => rfl
   have h20 : ∀ t, applyEqualVerifyFuse ([.rot, .rot, .rot, .rot, .rot, .rot] ++ .rot :: t) =
       [.rot, .rot, .rot, .rot, .rot, .rot, .rot] ++ applyEqualVerifyFuse t := fun _ => rfl
-  rw [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20]
+  rw [h1, h2, h3, h4, h5, h6, h9, h10, h12, h13, h14, h15, h16, h17, h18, h19, h20]
 
 private theorem peepholePostFoldFlat_rot7 (suf : List StackOp) :
     applyPushOneSub (applyPushOneAdd ([.rot, .rot, .rot, .rot, .rot, .rot, .rot] ++ suf)) =

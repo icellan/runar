@@ -49,13 +49,14 @@ function parseArgs(argv: string[]): CliOpts {
   let mode: 'both' | 'fold-off' | 'fold-on' = 'both';
   let requireCertified = false;
   let strictDivMod = true;
-  let strictPeephole = false;
+  let strictPeephole = true;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '--seed' && argv[i + 1]) seed = parseInt(argv[++i]!, 10);
     else if (a === '--num' && argv[i + 1]) num = parseInt(argv[++i]!, 10);
     else if (a === '--mode' && argv[i + 1]) {
-      const m = argv[++i]!;
+      const m = argv[i + 1]!;
+      i++;
       if (m === 'both' || m === 'fold-off' || m === 'fold-on') mode = m;
     } else if (a === '--require-certified') {
       requireCertified = true;
@@ -75,8 +76,7 @@ function parseArgs(argv: string[]): CliOpts {
  * Previously known model-drift finding #1 (CLOSED in Wave 15):
  * `ANF/Eval/Defs.lean` and `Stack/Eval/Defs.lean` now use truncated-toward-zero
  * `Int.tdiv` / `Int.tmod` matching Bitcoin Script `OP_DIV` / `OP_MOD`, so
- * `strictDivMod` defaults to `true` (keeping `--no-strict-divmod` / helper
- * only for historical diagnostics).
+ * `strictDivMod` defaults to `true`.
  */
 function hasFoldableDivMod(ir: any): boolean {
   const s = JSON.stringify(ir.methods, (_k, v) => (typeof v === 'bigint' ? v.toString() + 'n' : v));
@@ -92,12 +92,12 @@ function hasFoldableDivMod(ir: any): boolean {
 }
 
 /**
- * Known model-drift finding #2 (F-001, discovered by this fuzzer):
- * `packages/runar-compiler/src/optimizer/peephole.ts` removed `OP_NEGATE OP_NEGATE -> []`,
- * `PUSH 0 OP_ADD -> []`, `PUSH 0 OP_SUB -> []`, and guarded `OP_NOT OP_NOT -> []`
- * behind a local boolean-producer check (F-001: CScriptNum minimal-encoding
- * normalization), while `RunarVerification/Stack/Peephole/Defs.lean` still retains
- * the unconditional `applyDoubleNegate` / `applyDoubleNot` / `applyAddZero` / `applySubZero`.
+ * Previously known model-drift finding #2 (F-001, CLOSED in Wave 20a):
+ * `RunarVerification/Stack/Peephole/Defs.lean` now mirrors
+ * `packages/runar-compiler/src/optimizer/peephole.ts` (removed `applyAddZero`,
+ * `applySubZero`, `applyDoubleNegate` from the executed pipeline and replaced
+ * unguarded `applyDoubleNot` with `applyGuardedDoubleNot` gated on
+ * `producesCanonicalBool`), so `strictPeephole` now defaults to `true`.
  */
 function hasF001PeepholePattern(tsHex: string): boolean {
   return (

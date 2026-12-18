@@ -295,6 +295,26 @@ export interface PqPubKeyParam {
   length: number;
 }
 
+/**
+ * Proof-carrying compilation certificate attached by `runar compile --verify-lean`.
+ * Records the exact zero-compiler-axiom Lean 4 theorem that certified byte-for-byte
+ * script parity and observational semantics preservation for `script`.
+ */
+export interface LeanCertificate {
+  /** Fully-qualified Lean 4 soundness theorem name. */
+  theorem: string;
+  /** Deployment lowering mode certified (`"direct"` or `"canonical-ctor"`). */
+  deployment: string;
+  /** Constant-folding mode certified (`"fold-off"` or `"fold-on"`). */
+  fold: string;
+  /** Compiler/codegen axiom count in the certifying theorem's trust base (must be 0). */
+  compilerAxioms: number;
+  /** Whether `native_decide` is in the certifying theorem's TCB (must be false). */
+  nativeDecideInTCB: boolean;
+  /** Lowercase hex SHA-256 digest of the certified locking-script bytes. */
+  scriptSha256?: string;
+}
+
 export interface RunarArtifact {
   /** Schema version, e.g. "runar-v0.1.0" */
   version: string;
@@ -394,4 +414,11 @@ export interface RunarArtifact {
    * when there are none.
    */
   pqPubKeyParams?: PqPubKeyParam[];
+
+  /**
+   * Proof-carrying Lean 4 translation-validation certificate attached when
+   * compiled with `runar compile --verify-lean`. Absent when `--verify-lean`
+   * is not passed.
+   */
+  leanCertificate?: LeanCertificate;
 }

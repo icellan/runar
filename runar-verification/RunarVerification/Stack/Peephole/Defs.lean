@@ -214,6 +214,46 @@ def applyCheckMultiSigVerifyFuse : List StackOp → List StackOp
       .opcode "OP_CHECKMULTISIGVERIFY" :: applyCheckMultiSigVerifyFuse rest
   | op :: rest => op :: applyCheckMultiSigVerifyFuse rest
 
+/-- True when `op` provably leaves a canonical boolean (`0`/`1` or `Bool`) on the stack.
+Mirrors `producesCanonicalBool` in `packages/runar-compiler/src/optimizer/peephole.ts` (F-001). -/
+def producesCanonicalBool : StackOp → Bool
+  | .opcode "OP_EQUAL"              => true
+  | .opcode "OP_NUMEQUAL"           => true
+  | .opcode "OP_NUMNOTEQUAL"        => true
+  | .opcode "OP_LESSTHAN"           => true
+  | .opcode "OP_GREATERTHAN"        => true
+  | .opcode "OP_LESSTHANOREQUAL"    => true
+  | .opcode "OP_GREATERTHANOREQUAL" => true
+  | .opcode "OP_BOOLAND"            => true
+  | .opcode "OP_BOOLOR"             => true
+  | .opcode "OP_WITHIN"             => true
+  | .opcode "OP_NOT"                => true
+  | .opcode "OP_0NOTEQUAL"          => true
+  | .opcode "OP_CHECKSIG"           => true
+  | .opcode "OP_CHECKMULTISIG"      => true
+  | .push (.bool _)                 => true
+  | .push (.bigint 0)               => true
+  | .push (.bigint 1)               => true
+  | _                               => false
+
+/-- Guarded double-NOT elimination (F-001): eliminates `[OP_NOT, OP_NOT]` only
+when the preceding op satisfies `producesCanonicalBool`, mirroring the 3-op
+`<canonical-bool producer>, OP_NOT, OP_NOT → <canonical-bool producer>` rule
+in `packages/runar-compiler/src/optimizer/peephole.ts` (including repeated
+`OP_NOT` pairs produced by TS's fixed-point loop). -/
+def applyGuardedDoubleNotAux (prevCanonBool : Bool) : List StackOp → List StackOp
+  | [] => []
+  | .opcode "OP_NOT" :: .opcode "OP_NOT" :: rest =>
+      if prevCanonBool then
+        applyGuardedDoubleNotAux true rest
+      else
+        .opcode "OP_NOT" :: applyGuardedDoubleNotAux true (.opcode "OP_NOT" :: rest)
+  | op :: rest =>
+      op :: applyGuardedDoubleNotAux (producesCanonicalBool op) rest
+
+def applyGuardedDoubleNot (ops : List StackOp) : List StackOp :=
+  applyGuardedDoubleNotAux false ops
+
 
 def peepholePassFullPlus (ops : List StackOp) : List StackOp :=
   applyCheckSigVerifyFuse <|
@@ -534,9 +574,31 @@ private def applyPushOneSub.tr.go : List StackOp → List StackOp → List Stack
 
 attribute [implemented_by applyPushOneSub.tr] applyPushOneSub
 
+private def applyGuardedDoubleNotAux.tr.go (prevCanonBool : Bool) :
+    List StackOp → List StackOp → List StackOp
+  | [], acc => acc.reverse
+  | .opcode "OP_NOT" :: .opcode "OP_NOT" :: rest, acc =>
+      if prevCanonBool then
+        applyGuardedDoubleNotAux.tr.go true rest acc
+      else
+        applyGuardedDoubleNotAux.tr.go true (.opcode "OP_NOT" :: rest) (.opcode "OP_NOT" :: acc)
+  | op :: rest, acc =>
+      applyGuardedDoubleNotAux.tr.go (producesCanonicalBool op) rest (op :: acc)
+
+@[inline] private def applyGuardedDoubleNotAux.tr (prevCanonBool : Bool)
+    (ops : List StackOp) : List StackOp :=
+  applyGuardedDoubleNotAux.tr.go prevCanonBool ops []
+
+attribute [implemented_by applyGuardedDoubleNotAux.tr] applyGuardedDoubleNotAux
+
+@[inline] private def applyGuardedDoubleNot.tr (ops : List StackOp) : List StackOp :=
+  applyGuardedDoubleNotAux.tr.go false ops []
+
+attribute [implemented_by applyGuardedDoubleNot.tr] applyGuardedDoubleNot
+
 /-! ## End of tail-recursive runtime implementations. -/
 
-/-! ## All 20 proven peephole rules applied in TS-reference order.
+/-! ## Proven peephole rules applied in TS-reference order (Wave 20a: F-001 aligned).
 
 Used by `Pipeline.peepholeProgram` to maximize byte-exact match against
 TS goldens. Soundness for arbitrary input isn't claimed by this
@@ -545,34 +607,38 @@ soundness statement, which covers 12 of the rules under `wellTypedRun`
 and `equalVerifyFuse_eitherStrict` preconditions.
 
 Rule ordering mirrors `packages/runar-compiler/src/optimizer/peephole.ts`.
+Wave 20a (F-001): removed `applyAddZero`, `applySubZero`, and `applyDoubleNegate`
+from the executed pipeline and replaced unguarded `applyDoubleNot` with
+`applyGuardedDoubleNot` (matching TS `peephole.ts`'s CScriptNum minimal-encoding
+fixes). The legacy `applyAddZero`/`applySubZero`/`applyDoubleNegate`/`applyDoubleNot`
+definitions remain intact above for `peepholePassFullPlus`.
 
 N-457: `applyCheckMultiSigVerifyFuse` (`[OP_CHECKMULTISIG, OP_VERIFY] →
-[OP_CHECKMULTISIGVERIFY]`, TS's fourth VERIFY fuse) is the 20th rule. It
-sits inside `passAllInner15`, just after `applyDoubleSha256`, rather than
-beside the other three fuses: it is WT-preserving, so placing it there keeps
-the statements of `peepholePassAllFlat_sound` and
-`peepholePassAllFlat_preconditions` unchanged. The position is byte-neutral:
-no other rule consumes or produces an `[OP_CHECKMULTISIG, OP_VERIFY]`
-window, and the three VERIFY fuses that run after it each key on a
-different predecessor opcode. -/
+[OP_CHECKMULTISIGVERIFY]`, TS's fourth VERIFY fuse) sits inside `passAllInner15`,
+just after `applyDoubleSha256`, rather than beside the other three fuses: it is
+WT-preserving, so placing it there keeps the statements of
+`peepholePassAllFlat_sound` and `peepholePassAllFlat_preconditions` unchanged.
+The position is byte-neutral: no other rule consumes or produces an
+`[OP_CHECKMULTISIG, OP_VERIFY]` window, and the three VERIFY fuses that run
+after it each key on a different predecessor opcode. -/
 
-/-- Wave 0 perf staging: split the 16-rule WT-preserving inner chain into
-four 4-rule stages so Lean never runs exponential $O(2^{20})$ defeq checks
-across 20 nested recursive matchers. -/
+/-- Wave 0 perf staging: split the WT-preserving inner chain into four stages
+so Lean never runs exponential $O(2^{20})$ defeq checks across nested recursive
+matchers. -/
 def passStage1 (ops : List StackOp) : List StackOp :=
   applyPushPushAdd (applyDoubleSwap (applyDupDrop (applyDropAfterPush ops)))
 
 def passStage2 (ops : List StackOp) : List StackOp :=
-  applySubZero (applyAddZero (applyPushPushMul (applyPushPushSub ops)))
+  applyPushPushMul (applyPushPushSub ops)
 
 def passStage3 (ops : List StackOp) : List StackOp :=
-  applyDoubleNot (applyDoubleNegate (applyOneSub (applyOneAdd ops)))
+  applyGuardedDoubleNot (applyOneSub (applyOneAdd ops))
 
 def passStage4 (ops : List StackOp) : List StackOp :=
   applyCheckMultiSigVerifyFuse
     (applyDoubleSha256 (applyDoubleDrop (applyDoubleOver ops)))
 
-/-- Abbreviation for the inner WT-preserving 16-rule chain (everything strictly
+/-- Abbreviation for the inner WT-preserving chain (everything strictly
 inner than `applyZeroNumEqual` in `peepholePassAllFlat`).
 
 Exposed (non-`private`) so that `Pipeline`-level callers can state the
@@ -595,11 +661,11 @@ theorem passStage1_def (ops : List StackOp) :
 
 theorem passStage2_def (ops : List StackOp) :
     passStage2 ops =
-      applySubZero (applyAddZero (applyPushPushMul (applyPushPushSub ops))) := rfl
+      applyPushPushMul (applyPushPushSub ops) := rfl
 
 theorem passStage3_def (ops : List StackOp) :
     passStage3 ops =
-      applyDoubleNot (applyDoubleNegate (applyOneSub (applyOneAdd ops))) := rfl
+      applyGuardedDoubleNot (applyOneSub (applyOneAdd ops)) := rfl
 
 theorem passStage4_def (ops : List StackOp) :
     passStage4 ops =

@@ -59,9 +59,9 @@ inductive SStmt where
   | forLoop          (iterVar : String) (start : Int) (count : Nat) (step : Int)
                      (body : List SStmt) : SStmt
   | deserializeState (preimage : SExpr) : SStmt
-  | addOutput        (satoshis : SExpr) (stateValues : List SExpr) : SStmt
-  | addRawOutput     (satoshis : SExpr) (scriptBytes : SExpr) : SStmt
-  | addDataOutput    (satoshis : SExpr) (scriptBytes : SExpr) : SStmt
+  | addOutput        (satoshis : SExpr) (stateValues : List SExpr) (bindName : Option String := none) : SStmt
+  | addRawOutput     (satoshis : SExpr) (scriptBytes : SExpr) (bindName : Option String := none) : SStmt
+  | addDataOutput    (satoshis : SExpr) (scriptBytes : SExpr) (bindName : Option String := none) : SStmt
   | exprStmt         (expr : SExpr) : SStmt
   | returnStmt       (expr : SExpr) : SStmt
   deriving Inhabited
@@ -74,6 +74,10 @@ inductive ContinuationMode where
   | autoWithChange : ContinuationMode
   /-- Single-output continuation without change output (`SINGLE|FORKID`, `0x43`). -/
   | autoSingleForkId : ContinuationMode
+  /-- Multi-output continuation (`addOutput`/`addRawOutput`) with conditional change (`ALL|FORKID`, `0x41`). -/
+  | autoMultiOutput : ContinuationMode
+  /-- Multi-output continuation (`addOutput`/`addRawOutput`) without change (`SINGLE|FORKID`, `0x43`). -/
+  | autoMultiOutputSingle : ContinuationMode
   /-- Terminal method (no state mutation/output) with mutable state (`ALL|FORKID`, `0x41`). -/
   | autoTerminal : ContinuationMode
   /-- Terminal method with mutable state (`SINGLE|FORKID`, `0x43`). -/
@@ -111,7 +115,11 @@ def implicitStatefulParams : ContinuationMode → List ANFParam
   | .autoSingleForkId =>
       [ { name := "_newAmount", type := .bigint }
       , { name := "txPreimage", type := .sigHashPreimage } ]
-  | .autoTerminal | .autoTerminalSingle | .autoTerminalNoState =>
+  | .autoMultiOutput =>
+      [ { name := "_changePKH", type := .ripemd160 }
+      , { name := "_changeAmount", type := .bigint }
+      , { name := "txPreimage", type := .sigHashPreimage } ]
+  | .autoMultiOutputSingle | .autoTerminal | .autoTerminalSingle | .autoTerminalNoState =>
       [ { name := "txPreimage", type := .sigHashPreimage } ]
 
 /-- Effective parameter list of a stateful method after Pass-4 parameter injection. -/
@@ -125,51 +133,91 @@ def statefulPrologueStmts (sighashFlag : Option Nat) (flagVal : Int) (hasMutable
   , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit flagVal)) ] ++
   (if hasMutable then [.deserializeState (.var "txPreimage")] else [])
 
+/-- Tag top-level `addOutput`/`addRawOutput`/`addDataOutput` statements with fresh
+epilogue-internal local names so the continuation epilogue can concatenate their
+exact emitted output byte strings in declaration order, matching `04-anf-lower.ts`. -/
+def tagOutputsStmtsGo (outIdx dataIdx : Nat) :
+    List SStmt → List SStmt × List String × List String
+  | [] => ([], [], [])
+  | .addOutput sats svs none :: rest =>
+      let nm := s!"___ep_out_{outIdx}"
+      let (rest', outs, datas) := tagOutputsStmtsGo (outIdx + 1) dataIdx rest
+      (.addOutput sats svs (some nm) :: rest', nm :: outs, datas)
+  | .addRawOutput sats sb none :: rest =>
+      let nm := s!"___ep_out_{outIdx}"
+      let (rest', outs, datas) := tagOutputsStmtsGo (outIdx + 1) dataIdx rest
+      (.addRawOutput sats sb (some nm) :: rest', nm :: outs, datas)
+  | .addDataOutput sats sb none :: rest =>
+      let nm := s!"___ep_data_{dataIdx}"
+      let (rest', outs, datas) := tagOutputsStmtsGo outIdx (dataIdx + 1) rest
+      (.addDataOutput sats sb (some nm) :: rest', outs, nm :: datas)
+  | st :: rest =>
+      let (rest', outs, datas) := tagOutputsStmtsGo outIdx dataIdx rest
+      (st :: rest', outs, datas)
+
+private def statefulChangeStmts : List SStmt :=
+  [ .varDecl "___ep_chgPKH" (.var "_changePKH")
+  , .varDecl "___ep_chgAmt" (.var "_changeAmount")
+  , .varDecl "___ep_chgOut"
+      (.ternary
+        (.binOp "!==" (.var "___ep_chgAmt") (.intLit 0))
+        (.call "buildChangeOutput" [.var "___ep_chgPKH", .var "___ep_chgAmt"])
+        (.bytesLit ByteArray.empty)) ]
+
+private def catExprChain (init : SExpr) (names : List String) : SExpr :=
+  names.foldl (fun acc nm => .call "cat" [acc, .var nm]) init
+
 /-- Pass-4 auto-injected continuation epilogue expressed directly in `SStmt`,
 matching `packages/runar-compiler/src/passes/stateful-scaffold.ts` exact
-evaluation order (`extractAmount` before `_newAmount`, hoisted `_changePKH` /
-`_changeAmount` before change `if`, `getStateScript` before `txPreimage`). -/
+evaluation order for both single-output (with optional data outputs) and
+multi-output (`addOutput`/`addRawOutput` + optional data outputs) continuations. -/
+def statefulContinuationEpilogue (includesChange : Bool) (outNames dataNames : List String) : List SStmt :=
+  match outNames with
+  | o0 :: oRest =>
+      let chgStmts := if includesChange then statefulChangeStmts else []
+      let acc0 := catExprChain (.var o0) (oRest ++ dataNames)
+      let allOut := if includesChange then .call "cat" [acc0, .var "___ep_chgOut"] else acc0
+      chgStmts ++
+      [ .assert
+          (.binOp "==="
+            (.call "hash256" [allOut])
+            (.call "extractOutputHash" [.var "txPreimage"])
+            (some "bytes")) ]
+  | [] =>
+      let amtStmts :=
+        [ .varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])
+        , .assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt")) ]
+      let chgStmts := if includesChange then statefulChangeStmts else []
+      let stateStmts :=
+        [ .varDecl "___ep_stScr" .getStateScript
+        , .varDecl "___ep_stOut"
+            (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"]) ]
+      let acc0 := catExprChain (.var "___ep_stOut") dataNames
+      let allOut := if includesChange then .call "cat" [acc0, .var "___ep_chgOut"] else acc0
+      amtStmts ++ chgStmts ++ stateStmts ++
+      [ .assert
+          (.binOp "==="
+            (.call "hash256" [allOut])
+            (.call "extractOutputHash" [.var "txPreimage"])
+            (some "bytes")) ]
+
+/-- Legacy single-output epilogue alias (preserved for backwards compatibility). -/
 def statefulEpilogueStmts : ContinuationMode → List SStmt
   | .manual | .autoTerminal | .autoTerminalSingle | .autoTerminalNoState => []
-  | .autoWithChange =>
-      [ .varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])
-      , .assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt"))
-      , .varDecl "___ep_chgPKH" (.var "_changePKH")
-      , .varDecl "___ep_chgAmt" (.var "_changeAmount")
-      , .varDecl "___ep_chgOut"
-          (.ternary
-            (.binOp "!==" (.var "___ep_chgAmt") (.intLit 0))
-            (.call "buildChangeOutput" [.var "___ep_chgPKH", .var "___ep_chgAmt"])
-            (.bytesLit ByteArray.empty))
-      , .varDecl "___ep_stScr" .getStateScript
-      , .varDecl "___ep_stOut"
-          (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])
-      , .assert
-          (.binOp "==="
-            (.call "hash256" [.call "cat" [.var "___ep_stOut", .var "___ep_chgOut"]])
-            (.call "extractOutputHash" [.var "txPreimage"])
-            (some "bytes")) ]
-  | .autoSingleForkId =>
-      [ .varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])
-      , .assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt"))
-      , .varDecl "___ep_stScr" .getStateScript
-      , .varDecl "___ep_stOut"
-          (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])
-      , .assert
-          (.binOp "==="
-            (.call "hash256" [.var "___ep_stOut"])
-            (.call "extractOutputHash" [.var "txPreimage"])
-            (some "bytes")) ]
+  | .autoWithChange | .autoMultiOutput => statefulContinuationEpilogue true [] []
+  | .autoSingleForkId | .autoMultiOutputSingle => statefulContinuationEpilogue false [] []
 
 /-- Full statement list of a stateful method after Pass-4 prologue/epilogue expansion. -/
 def expandStatefulBody (m : SMethodAST) : List SStmt :=
   if !m.isPublic then m.body
   else match m.continuation with
   | .manual => m.body
-  | .autoWithChange =>
-      statefulPrologueStmts none 65 true ++ m.body ++ statefulEpilogueStmts .autoWithChange
-  | .autoSingleForkId =>
-      statefulPrologueStmts (some 67) 67 true ++ m.body ++ statefulEpilogueStmts .autoSingleForkId
+  | .autoWithChange | .autoMultiOutput =>
+      let (body', outNames, dataNames) := tagOutputsStmtsGo 0 0 m.body
+      statefulPrologueStmts none 65 true ++ body' ++ statefulContinuationEpilogue true outNames dataNames
+  | .autoSingleForkId | .autoMultiOutputSingle =>
+      let (body', outNames, dataNames) := tagOutputsStmtsGo 0 0 m.body
+      statefulPrologueStmts (some 67) 67 true ++ body' ++ statefulContinuationEpilogue false outNames dataNames
   | .autoTerminal =>
       statefulPrologueStmts none 65 true ++ m.body
   | .autoTerminalSingle =>
@@ -246,18 +294,30 @@ def checkSStmtsWF (allowReturn : Bool) (params locals : List String) : List SStm
   | .deserializeState pre :: rest =>
       checkSExprWF params locals pre &&
       checkSStmtsWF allowReturn params locals rest
-  | .addOutput sats svs :: rest =>
+  | .addOutput sats svs bindName :: rest =>
       checkSExprWF params locals sats &&
       checkSExprsWF params locals svs &&
-      checkSStmtsWF allowReturn params locals rest
-  | .addRawOutput sats sb :: rest =>
+      match bindName with
+      | none => checkSStmtsWF allowReturn params locals rest
+      | some nm =>
+          isSafeUserName nm && !locals.contains nm && !params.contains nm &&
+          checkSStmtsWF allowReturn params (nm :: locals) rest
+  | .addRawOutput sats sb bindName :: rest =>
       checkSExprWF params locals sats &&
       checkSExprWF params locals sb &&
-      checkSStmtsWF allowReturn params locals rest
-  | .addDataOutput sats sb :: rest =>
+      match bindName with
+      | none => checkSStmtsWF allowReturn params locals rest
+      | some nm =>
+          isSafeUserName nm && !locals.contains nm && !params.contains nm &&
+          checkSStmtsWF allowReturn params (nm :: locals) rest
+  | .addDataOutput sats sb bindName :: rest =>
       checkSExprWF params locals sats &&
       checkSExprWF params locals sb &&
-      checkSStmtsWF allowReturn params locals rest
+      match bindName with
+      | none => checkSStmtsWF allowReturn params locals rest
+      | some nm =>
+          isSafeUserName nm && !locals.contains nm && !params.contains nm &&
+          checkSStmtsWF allowReturn params (nm :: locals) rest
   | .exprStmt e :: rest =>
       checkSExprWF params locals e &&
       checkSStmtsWF allowReturn params locals rest
@@ -412,7 +472,7 @@ def evalSStmt (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
           let s2 := decoded.foldl (fun st (nm, val) => st.setProp nm val) s
           .ok (none, s2)
       | none => .error (.typeError "deserializeState expects bytes")
-  | .addOutput sats svs => do
+  | .addOutput sats svs bindName => do
       let satV ← evalSExpr props usesCodePart codePart s sats
       let svVals ← evalSExprs props usesCodePart codePart s svs
       match valueAsNum? satV with
@@ -420,23 +480,29 @@ def evalSStmt (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
       | some satI =>
           let stateProps := props.filter (fun p => !p.readonly)
           let stateBytes ← serializeAddOutputValsChecked svVals stateProps ByteArray.empty
-          let _ ← computeStateOutputChecked codePart stateBytes satI
-          .ok (none, { s with outputs := s.outputs ++ [.state satI svVals] })
-  | .addRawOutput sats sb => do
+          let outBytes ← computeStateOutputChecked codePart stateBytes satI
+          let s1 : SASTState := { s with outputs := s.outputs ++ [.state satI svVals] }
+          let s2 := match bindName with | some nm => s1.setLocal nm (.vBytes outBytes) | none => s1
+          .ok (none, s2)
+  | .addRawOutput sats sb bindName => do
       let satV ← evalSExpr props usesCodePart codePart s sats
       let scrV ← evalSExpr props usesCodePart codePart s sb
       match valueAsNum? satV, valueAsBytesNum? scrV with
       | some satI, some scrBytes =>
-          let _ ← buildRawOutputChecked satI scrBytes
-          .ok (none, { s with outputs := s.outputs ++ [.rawScript satI scrBytes] })
+          let outBytes ← buildRawOutputChecked satI scrBytes
+          let s1 : SASTState := { s with outputs := s.outputs ++ [.rawScript satI scrBytes] }
+          let s2 := match bindName with | some nm => s1.setLocal nm (.vBytes outBytes) | none => s1
+          .ok (none, s2)
       | _, _ => .error (.typeError "addRawOutput expects int and bytes")
-  | .addDataOutput sats sb => do
+  | .addDataOutput sats sb bindName => do
       let satV ← evalSExpr props usesCodePart codePart s sats
       let scrV ← evalSExpr props usesCodePart codePart s sb
       match valueAsNum? satV, valueAsBytesNum? scrV with
       | some satI, some scrBytes =>
-          let _ ← buildRawOutputChecked satI scrBytes
-          .ok (none, { s with outputs := s.outputs ++ [.dataOnly satI scrBytes] })
+          let outBytes ← buildRawOutputChecked satI scrBytes
+          let s1 : SASTState := { s with outputs := s.outputs ++ [.dataOnly satI scrBytes] }
+          let s2 := match bindName with | some nm => s1.setLocal nm (.vBytes outBytes) | none => s1
+          .ok (none, s2)
       | _, _ => .error (.typeError "addDataOutput expects int and bytes")
   | .exprStmt e => do
       let _ ← evalSExpr props usesCodePart codePart s e
@@ -578,18 +644,30 @@ def lowerSStmt (ctx : LowerCtx) : SStmt → LowerCtx
   | .deserializeState pre =>
       let (pRef, ctx1) := lowerSExpr ctx pre
       (ctx1.emitFresh (.deserializeState pRef)).2
-  | .addOutput sats svs =>
+  | .addOutput sats svs bindName =>
       let (satRef, ctx1) := lowerSExpr ctx sats
       let (svRefs, ctx2) := lowerSExprs ctx1 svs
-      (ctx2.emitFresh (.addOutput satRef svRefs "")).2
-  | .addRawOutput sats sb =>
+      match bindName with
+      | none => (ctx2.emitFresh (.addOutput satRef svRefs "")).2
+      | some nm =>
+          let ctx3 := ctx2.emitNamed nm (.addOutput satRef svRefs "")
+          { ctx3 with locals := nm :: ctx3.locals }
+  | .addRawOutput sats sb bindName =>
       let (satRef, ctx1) := lowerSExpr ctx sats
       let (sbRef, ctx2) := lowerSExpr ctx1 sb
-      (ctx2.emitFresh (.addRawOutput satRef sbRef)).2
-  | .addDataOutput sats sb =>
+      match bindName with
+      | none => (ctx2.emitFresh (.addRawOutput satRef sbRef)).2
+      | some nm =>
+          let ctx3 := ctx2.emitNamed nm (.addRawOutput satRef sbRef)
+          { ctx3 with locals := nm :: ctx3.locals }
+  | .addDataOutput sats sb bindName =>
       let (satRef, ctx1) := lowerSExpr ctx sats
       let (sbRef, ctx2) := lowerSExpr ctx1 sb
-      (ctx2.emitFresh (.addDataOutput satRef sbRef)).2
+      match bindName with
+      | none => (ctx2.emitFresh (.addDataOutput satRef sbRef)).2
+      | some nm =>
+          let ctx3 := ctx2.emitNamed nm (.addDataOutput satRef sbRef)
+          { ctx3 with locals := nm :: ctx3.locals }
   | .exprStmt e =>
       (lowerSExpr ctx e).2
   | .returnStmt e =>

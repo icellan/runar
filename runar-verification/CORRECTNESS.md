@@ -6,7 +6,7 @@ trust boundary and drift-checked axiom inventory live in
 [`TRUST_MANIFEST.md`](./TRUST_MANIFEST.md); the Lean proofs themselves are the
 ultimate authority.
 
-**Status:** **40 axioms** (**0 compiler/codegen axioms**; down from 125),
+**Status:** **38 axioms** (**0 compiler/codegen axioms**; down from 125),
 **0 `sorry`**, **0 `opaque`**, **0 `partial def`**, **`native_decide in TCB:
 false`** on every headline theorem. **102/102** in-scope conformance fixtures
 are directly `VERIFIED` (both Fold-OFF and Fold-ON) and **102/102** are
@@ -76,11 +76,12 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   `addOutput`/`addRawOutput`/`addDataOutput`, and multi-method stateful
   dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks),
   end-to-end against real TypeScript Pass 1–3 AST JSON via
-  `scripts/verify-frontend-ast.sh` (**134/134 checks**: 11 inline contracts +
-  56 real conformance `.runar.ts` fixtures — 36 stateless + 20 stateful — across
-  both Fold-OFF and Fold-ON, with **128/134 byte-exact** TS-vs-Lean
-  `compileHexSafe` script parity including all 20 stateful fixtures and
-  20KB+ contracts like `stateful-wots-gate` and `math-demo`), and under
+  `scripts/verify-frontend-ast.sh` (**162/162 checks**: 12 inline contracts +
+  69 real conformance `.runar.ts` fixtures — 42 stateless + 27 stateful,
+  including multi-output `addOutput`/`addRawOutput`, `addDataOutput`, P-256,
+  Schnorr ZKP, and SLH-DSA fast — across both Fold-OFF and Fold-ON, with
+  **156/162 byte-exact** TS-vs-Lean `compileHexSafe` script parity including
+  all 27 stateful fixtures and 955KB+ crypto contracts), and under
   randomized Pass-3 AST differential fuzzing via `scripts/fuzz-ast-lean.sh`
   (`conformance/fuzzer/lean-ast-fuzz.ts`, 5 stateless+stateful contract shapes,
   byte-exact + zero-axiom certified in both Fold-OFF and Fold-ON).
@@ -126,22 +127,34 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
     official NIST ACVP FIPS 205 `SLH-DSA-SHA2-128s`, cross-tier 192s/192f/256s +
     SHA-512 rejection, third-party PyPI `slh-dsa 0.2.5` `256f`, Rabin, and
     legacy WOTS+), closing the shared spec-vs-compiler bug blind spot.
-* **Peephole optimization, script emission, script parsing, and BIP-62 consensus
-  hardening (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse,ConsensusHardening}.lean`,
+* **Peephole optimization, script emission, script parsing, deployment wrappers,
+  and BIP-62 consensus hardening (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse,ConsensusHardening,DeployWrappers,StatefulConsensusHardening}.lean`,
   `Script/EmitCorrect.lean`):**
-  Proves peephole passes preserve `runOps`, `parseScript (emitOpsFast ops) = .ok ops`,
-  and canonical-opcode equivalence. Wave 18 adds 12 `#audit_axioms`-gated
-  (`native_decide in TCB: false`) consensus-hardening theorems in
-  `Stack/CompSim/ConsensusHardening.lean`:
+  Proves peephole passes preserve `runOps` (Wave 20a aligned F-001 rules:
+  removed `applyAddZero`/`applySubZero`/`applyDoubleNegate` and gated
+  `applyGuardedDoubleNot` on `producesCanonicalBool`, enabling strict
+  differential fuzzing by default with `0` F-001 diffs), `parseScript (emitOpsFast ops) = .ok ops`,
+  and canonical-opcode equivalence. Waves 18, 20b, and 21a prove 34 `#audit_axioms`-gated
+  (`native_decide in TCB: false`) consensus-hardening & deployment-wrapper theorems:
   - **BIP-62 `MINIMALDATA` (`SCRIPT_VERIFY_MINIMALDATA`):** `encodePushBool_minimalData`,
     `encodePushBytes_minimalData`, `encodePushBigInt_minimalData`, `emitOpsFast_minimalData`,
-    `emitFast_minimalData`, and `compileSafe_minimalData` (single-method + multi-method
-    dispatch), plus kernel `#guard`s on both 422-byte low-S `OP_PUSH_TX` blobs (`0x41`/`0x43`)
-    and 103/103 checked-in conformance `expected-script.hex` scripts.
-  - **BIP-62 `CLEANSTACK` (`SCRIPT_VERIFY_CLEANSTACK`):** `compileSafe_compSim_cf_cleanStack_acceptAgrees`,
-    `compileSafe_compSim_cf_fuel_cleanStack_acceptAgrees`, `compileSafe_compSim_dispatch_cleanStack_acceptAgrees`,
-    `compileSafe_compSim_dispatch_invalid_selector_cleanRejects`, `ast_to_script_{,_foldOn}_cf_cleanStack_acceptAgrees`,
-    and the combined `compileSafe_compSim_cf_consensusHardened` theorem proving exact
+    `emitFast_minimalData`, `compileSafe_minimalData` (single-method + multi-method
+    dispatch), and `compileHexSafe_prePatch_minimalData` (including R-095 patched
+    constructor pins), plus kernel `#guard`s on both 422-byte low-S `OP_PUSH_TX`
+    blobs (`0x41`/`0x43`) and 103/103 checked-in conformance `expected-script.hex` scripts.
+  - **Deployment Wrappers (`Stack/CompSim/DeployWrappers.lean`, Wave 20b):**
+    Proves W3 / BoolBamboozle `booleanParamGateOps` (`OP_DUP OP_0NOTEQUAL OP_EQUALVERIFY`)
+    accepts canonical booleans and rejects non-canonical bytes, #180/#213
+    `widthParamGateOps` enforces exact byte width, and R-010
+    `r010CodeSeparatorPrologue` (`OP_NOP OP_CODESEPARATOR`) preserves parsed-byte
+    execution and both `scriptAccepts` and `scriptAcceptsClean`.
+  - **BIP-62 `CLEANSTACK` (`SCRIPT_VERIFY_CLEANSTACK`, Waves 18 & 21a):**
+    Stateless & dispatch (`compileSafe_compSim_{cf,cf_fuel,dispatch}_cleanStack_acceptAgrees`,
+    `ast_to_script_{,_foldOn}_cf_cleanStack_acceptAgrees`, `compileSafe_compSim_cf_consensusHardened`)
+    AND stateful `OP_PUSH_TX` low-S (`compileSafe_compSim_stateful_cleanStack_lowS`,
+    `compileSafe_compSim_stateful_consensusHardened_lowS`,
+    `compileSafe_compSim_statefulDispatch_invalid_selector_cleanRejects`,
+    `ast_to_script_{,_foldOn}_stateful_cleanStack_lowS`) proving exact
     `sFinal.stack.length = 1 ∧ sFinal.altstack = []` on every accepting path.
 
 ---
@@ -167,11 +180,13 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 
 ---
 
-## 4. Trusted Base (40 Pure Crypto/VM Axioms — 0 Compiler Axioms)
+## 4. Trusted Base (38 Pure Crypto/VM Axioms — 0 Compiler Axioms)
 
 * **Standard Lean 4 kernel axioms:** `propext`, `Classical.choice`, `Quot.sound`.
-* **External VM/crypto backends (`RunarVerification/ANF/Eval/Defs.lean`, 4 axioms):**
-  `hashBackend`, `authBackend`, `preimageBackend`, `sha256_compose`.
+* **External VM/crypto backends (`RunarVerification/ANF/Eval/Defs.lean`, 2 axioms):**
+  `authBackend`, `preimageBackend`. (Wave 22 retired `hashBackend` as a concrete
+  FIPS 180-4 / ISO 10118-3 `def` and proved the true FIPS 180-4 §6.2
+  `sha256_compose` theorem without axioms.)
 * **Cryptographic algebraic & EUF-CMA specs (`RunarVerification/Crypto/Spec.lean`, 36 axioms):**
   10 secp256k1 group laws, 5 P-256 group laws, 5 P-384 group laws, 5
   key-derivation symbols, and 11 EUF-CMA signature verification companions.

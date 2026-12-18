@@ -286,6 +286,8 @@ private def decodeContinuationMode (j : Json) : ContinuationMode :=
   match getOptStr j "continuation" with
   | some "autoWithChange" => .autoWithChange
   | some "autoSingleForkId" => .autoSingleForkId
+  | some "autoMultiOutput" => .autoMultiOutput
+  | some "autoMultiOutputSingle" => .autoMultiOutputSingle
   | some "autoTerminal" => .autoTerminal
   | some "autoTerminalSingle" => .autoTerminalSingle
   | some "autoTerminalNoState" => .autoTerminalNoState

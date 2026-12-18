@@ -20,7 +20,24 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=40        # -3 net (2026-12-12 — Wave 5b ZERO COMPILER AXIOMS:
+TARGET_AXIOMS=38        # -2 net (2026-12-17 — Wave 22 HASH BACKEND & SHA256_COMPOSE RETIRED:
+                        # RETIRED 2 more axioms in `ANF/Eval/Defs.lean`:
+                        #   1. `ANF.Eval.Crypto.hashBackend` (-1, replaced `@[implemented_by
+                        #      executableHashBackend] axiom hashBackend` with concrete
+                        #      `def hashBackend := executableHashBackend`, marked `@[irreducible]`
+                        #      after proving `sha256_compose`, closing the `@[implemented_by]`
+                        #      trust gap for SHA-256 & RIPEMD-160; removed `"hashBackend"` from
+                        #      `AxiomAuditCmd.allowedSubstrings`);
+                        #   2. `ANF.Eval.Crypto.sha256_compose` (-1, retired the former UNSOUND
+                        #      axiom — which omitted `block.size = 64`, `rem.size < 64`, and
+                        #      passed `8 * rem.size` instead of total bit length
+                        #      `8 * (block.size + rem.size)` — and proved the true FIPS 180-4
+                        #      §6.2 Merkle-Damgård theorem directly over `Crypto.HashBackend.Sha256`
+                        #      with zero axioms and zero `native_decide`).
+                        # All 38 remaining axioms are 100% pure crypto/VM primitive assumptions
+                        # (2 in `ANF/Eval/Defs.lean`: `authBackend`, `preimageBackend` + 36 in
+                        # `Crypto/Spec.lean`). 0 compiler axioms! 40 → 38.)
+                        # Previous: 40 (-3 net, 2026-12-12 — Wave 5b ZERO COMPILER AXIOMS:
                         # RETIRED the final 3 compiler/codegen axioms in the entire
                         # repository:
                         #   1. `Stack/AgreesStateful.lean`: `runOps_checkPreimageBindingRaw_eq`

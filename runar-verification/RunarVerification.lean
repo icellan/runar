@@ -78,6 +78,8 @@ import RunarVerification.Frontend.Stateful
 import RunarVerification.Frontend.Json
 import RunarVerification.Frontend.StatefulProof
 import RunarVerification.Stack.CompSim.ConsensusHardening
+import RunarVerification.Stack.CompSim.StatefulConsensusHardening
+import RunarVerification.Stack.CompSim.DeployWrappers
 import RunarVerification.AxiomAuditCmd
 
 /-!

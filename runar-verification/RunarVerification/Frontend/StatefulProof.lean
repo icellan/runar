@@ -574,7 +574,7 @@ theorem lowerSStmt_append (ctx : LowerCtx) (pre : List ANFBinding) :
       dsimp only at h ⊢
       obtain ⟨hR, hT, hP, hL, hB⟩ := h
       simp [LowerCtx.emitFresh, hR, hT, hP, hL, hB, List.append_assoc]
-  | .addOutput sats svs => by
+  | .addOutput sats svs bindName => by
       unfold lowerSStmt
       have h1 := lowerSExpr_append ctx pre sats
       dsimp only at h1 ⊢
@@ -588,8 +588,10 @@ theorem lowerSStmt_append (ctx : LowerCtx) (pre : List ANFBinding) :
       have h2 := lowerSExprs_append (lowerSExpr ctx sats).2 pre svs
       dsimp only at h2 ⊢
       obtain ⟨hR2, hT2, hP2, hL2, hB2⟩ := h2
-      simp [LowerCtx.emitFresh, hR1, hR2, hT2, hP2, hL2, hB2, List.append_assoc]
-  | .addRawOutput sats sb => by
+      cases bindName with
+      | none => simp [LowerCtx.emitFresh, hR1, hR2, hT2, hP2, hL2, hB2, List.append_assoc]
+      | some nm => simp [LowerCtx.emitNamed, hR1, hR2, hT2, hP2, hL2, hB2, List.append_assoc]
+  | .addRawOutput sats sb bindName => by
       unfold lowerSStmt
       have h1 := lowerSExpr_append ctx pre sats
       dsimp only at h1 ⊢
@@ -603,8 +605,10 @@ theorem lowerSStmt_append (ctx : LowerCtx) (pre : List ANFBinding) :
       have h2 := lowerSExpr_append (lowerSExpr ctx sats).2 pre sb
       dsimp only at h2 ⊢
       obtain ⟨hR2, hT2, hP2, hL2, hB2⟩ := h2
-      simp [LowerCtx.emitFresh, hR1, hR2, hT2, hP2, hL2, hB2, List.append_assoc]
-  | .addDataOutput sats sb => by
+      cases bindName with
+      | none => simp [LowerCtx.emitFresh, hR1, hR2, hT2, hP2, hL2, hB2, List.append_assoc]
+      | some nm => simp [LowerCtx.emitNamed, hR1, hR2, hT2, hP2, hL2, hB2, List.append_assoc]
+  | .addDataOutput sats sb bindName => by
       unfold lowerSStmt
       have h1 := lowerSExpr_append ctx pre sats
       dsimp only at h1 ⊢
@@ -618,7 +622,9 @@ theorem lowerSStmt_append (ctx : LowerCtx) (pre : List ANFBinding) :
       have h2 := lowerSExpr_append (lowerSExpr ctx sats).2 pre sb
       dsimp only at h2 ⊢
       obtain ⟨hR2, hT2, hP2, hL2, hB2⟩ := h2
-      simp [LowerCtx.emitFresh, hR1, hR2, hT2, hP2, hL2, hB2, List.append_assoc]
+      cases bindName with
+      | none => simp [LowerCtx.emitFresh, hR1, hR2, hT2, hP2, hL2, hB2, List.append_assoc]
+      | some nm => simp [LowerCtx.emitNamed, hR1, hR2, hT2, hP2, hL2, hB2, List.append_assoc]
   | .exprStmt e => by
       unfold lowerSStmt
       have h := lowerSExpr_append ctx pre e
@@ -1502,34 +1508,25 @@ theorem lowerSStmt_shape (ctx : LowerCtx) :
       let ctx' := lowerSStmt ctx st
       ctx.nextTemp ≤ ctx'.nextTemp ∧
       ctx'.params = ctx.params ∧
-      (∀ x ∈ ctx.locals, x ∈ ctx'.locals) ∧
-      (∀ x ∈ ctx'.locals, x ∈ ctx.locals ∨ (∃ nm init, st = .varDecl nm init ∧ x = nm))
+      (∀ x ∈ ctx.locals, x ∈ ctx'.locals)
   | .varDecl nm init => by
       have h := lowerSExpr_shape ctx init
       dsimp only at h
-      refine ⟨h.1, h.2.1, fun x hx => by simp [lowerSStmt, LowerCtx.emitNamed, h.2.2.1, hx], ?_⟩
-      intro x hx
-      simp only [lowerSStmt, LowerCtx.emitNamed, h.2.2.1, List.mem_cons] at hx
-      rcases hx with hEq | hIn
-      · exact Or.inr ⟨nm, init, rfl, hEq⟩
-      · exact Or.inl hIn
+      exact ⟨h.1, h.2.1, fun x hx => by simp [lowerSStmt, LowerCtx.emitNamed, h.2.2.1, hx]⟩
   | .assign nm val => by
       have h := lowerSExpr_shape ctx val
       dsimp only at h
-      exact ⟨h.1, h.2.1, fun x hx => by simpa [lowerSStmt, LowerCtx.emitNamed, h.2.2.1] using hx,
-        fun x hx => Or.inl (by simpa [lowerSStmt, LowerCtx.emitNamed, h.2.2.1] using hx)⟩
+      exact ⟨h.1, h.2.1, fun x hx => by simpa [lowerSStmt, LowerCtx.emitNamed, h.2.2.1] using hx⟩
   | .updateProp nm val => by
       have h := lowerSExpr_shape ctx val
       dsimp only at h
       exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; omega, h.2.1,
-        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h.2.2.1] using hx,
-        fun x hx => Or.inl (by simpa [lowerSStmt, LowerCtx.emitFresh, h.2.2.1] using hx)⟩
+        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h.2.2.1] using hx⟩
   | .assert cond => by
       have h := lowerSExpr_shape ctx cond
       dsimp only at h
       exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; omega, h.2.1,
-        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h.2.2.1] using hx,
-        fun x hx => Or.inl (by simpa [lowerSStmt, LowerCtx.emitFresh, h.2.2.1] using hx)⟩
+        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h.2.2.1] using hx⟩
   | .ifStmt cond thn els => by
       have hC := lowerSExpr_shape ctx cond
       dsimp only at hC
@@ -1546,59 +1543,69 @@ theorem lowerSStmt_shape (ctx : LowerCtx) :
       have hAll : ctx.nextTemp ≤ (lowerSStmts eInit els).nextTemp := Nat.le_trans hC.1 (Nat.le_trans hTle hEle)
       exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; change ctx.nextTemp ≤ (lowerSStmts eInit els).nextTemp + 1; omega,
         by simp [lowerSStmt, LowerCtx.emitFresh, hC.2.1],
-        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, hC.2.2.1] using hx,
-        fun x hx => Or.inl (by simpa [lowerSStmt, LowerCtx.emitFresh, hC.2.2.1] using hx)⟩
+        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, hC.2.2.1] using hx⟩
   | .forLoop iv start count step body => by
       let bInit : LowerCtx := { nextTemp := ctx.nextTemp, params := iv :: ctx.params, locals := ctx.locals, bindings := [] }
       have hB := lowerSStmts_shape bInit body
       dsimp only at hB
       have hBle : ctx.nextTemp ≤ (lowerSStmts bInit body).nextTemp := hB.1
       exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; change ctx.nextTemp ≤ (lowerSStmts bInit body).nextTemp + 1; omega,
-        rfl, fun x hx => hx, fun x hx => Or.inl hx⟩
+        rfl, fun x hx => hx⟩
   | .deserializeState pre => by
       have h := lowerSExpr_shape ctx pre
       dsimp only at h
       exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; omega, h.2.1,
-        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h.2.2.1] using hx,
-        fun x hx => Or.inl (by simpa [lowerSStmt, LowerCtx.emitFresh, h.2.2.1] using hx)⟩
-  | .addOutput sats svs => by
+        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h.2.2.1] using hx⟩
+  | .addOutput sats svs bindName => by
       have h1 := lowerSExpr_shape ctx sats
       have h2 := lowerSExprs_shape (lowerSExpr ctx sats).2 svs
       dsimp only at h1 h2
-      exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; omega,
-        by simp [lowerSStmt, LowerCtx.emitFresh, h2.2.1, h1.2.1],
-        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h2.2.2, h1.2.2.1] using hx,
-        fun x hx => Or.inl (by simpa [lowerSStmt, LowerCtx.emitFresh, h2.2.2, h1.2.2.1] using hx)⟩
-  | .addRawOutput sats sb => by
+      cases bindName with
+      | none =>
+          exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; omega,
+            by simp [lowerSStmt, LowerCtx.emitFresh, h2.2.1, h1.2.1],
+            fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h2.2.2, h1.2.2.1] using hx⟩
+      | some nm =>
+          exact ⟨by simp only [lowerSStmt, LowerCtx.emitNamed]; omega,
+            by simp [lowerSStmt, LowerCtx.emitNamed, h2.2.1, h1.2.1],
+            fun x hx => by simp [lowerSStmt, LowerCtx.emitNamed, h2.2.2, h1.2.2.1, hx]⟩
+  | .addRawOutput sats sb bindName => by
       have h1 := lowerSExpr_shape ctx sats
       have h2 := lowerSExpr_shape (lowerSExpr ctx sats).2 sb
       dsimp only at h1 h2
-      exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; omega,
-        by simp [lowerSStmt, LowerCtx.emitFresh, h2.2.1, h1.2.1],
-        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h2.2.2.1, h1.2.2.1] using hx,
-        fun x hx => Or.inl (by simpa [lowerSStmt, LowerCtx.emitFresh, h2.2.2.1, h1.2.2.1] using hx)⟩
-  | .addDataOutput sats sb => by
+      cases bindName with
+      | none =>
+          exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; omega,
+            by simp [lowerSStmt, LowerCtx.emitFresh, h2.2.1, h1.2.1],
+            fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h2.2.2.1, h1.2.2.1] using hx⟩
+      | some nm =>
+          exact ⟨by simp only [lowerSStmt, LowerCtx.emitNamed]; omega,
+            by simp [lowerSStmt, LowerCtx.emitNamed, h2.2.1, h1.2.1],
+            fun x hx => by simp [lowerSStmt, LowerCtx.emitNamed, h2.2.2.1, h1.2.2.1, hx]⟩
+  | .addDataOutput sats sb bindName => by
       have h1 := lowerSExpr_shape ctx sats
       have h2 := lowerSExpr_shape (lowerSExpr ctx sats).2 sb
       dsimp only at h1 h2
-      exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; omega,
-        by simp [lowerSStmt, LowerCtx.emitFresh, h2.2.1, h1.2.1],
-        fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h2.2.2.1, h1.2.2.1] using hx,
-        fun x hx => Or.inl (by simpa [lowerSStmt, LowerCtx.emitFresh, h2.2.2.1, h1.2.2.1] using hx)⟩
+      cases bindName with
+      | none =>
+          exact ⟨by simp only [lowerSStmt, LowerCtx.emitFresh]; omega,
+            by simp [lowerSStmt, LowerCtx.emitFresh, h2.2.1, h1.2.1],
+            fun x hx => by simpa [lowerSStmt, LowerCtx.emitFresh, h2.2.2.1, h1.2.2.1] using hx⟩
+      | some nm =>
+          exact ⟨by simp only [lowerSStmt, LowerCtx.emitNamed]; omega,
+            by simp [lowerSStmt, LowerCtx.emitNamed, h2.2.1, h1.2.1],
+            fun x hx => by simp [lowerSStmt, LowerCtx.emitNamed, h2.2.2.1, h1.2.2.1, hx]⟩
   | .exprStmt e => by
       have h := lowerSExpr_shape ctx e
       dsimp only at h
-      exact ⟨h.1, h.2.1, fun x hx => by simpa [lowerSStmt, h.2.2.1] using hx,
-        fun x hx => Or.inl (by simpa [lowerSStmt, h.2.2.1] using hx)⟩
+      exact ⟨h.1, h.2.1, fun x hx => by simpa [lowerSStmt, h.2.2.1] using hx⟩
   | .returnStmt e => by
       have h := lowerSExpr_shape ctx e
       dsimp only at h
       unfold lowerSStmt; dsimp only; split
-      · exact ⟨h.1, h.2.1, fun x hx => by simpa [h.2.2.1] using hx,
-          fun x hx => Or.inl (by simpa [h.2.2.1] using hx)⟩
+      · exact ⟨h.1, h.2.1, fun x hx => by simpa [h.2.2.1] using hx⟩
       · exact ⟨by simp only [LowerCtx.emitFresh]; omega, by simp [LowerCtx.emitFresh, h.2.1],
-          fun x hx => by simpa [LowerCtx.emitFresh, h.2.2.1] using hx,
-          fun x hx => Or.inl (by simpa [LowerCtx.emitFresh, h.2.2.1] using hx)⟩
+          fun x hx => by simpa [LowerCtx.emitFresh, h.2.2.1] using hx⟩
 
 theorem lowerSStmts_shape (ctx : LowerCtx) :
     ∀ (ss : List SStmt),
@@ -1611,7 +1618,7 @@ theorem lowerSStmts_shape (ctx : LowerCtx) :
       have h1 := lowerSStmt_shape ctx st
       have h2 := lowerSStmts_shape (lowerSStmt ctx st) rest
       dsimp only at h1 h2 ⊢
-      exact ⟨Nat.le_trans h1.1 h2.1, h2.2.1.trans h1.2.1, fun x hx => h2.2.2 x (h1.2.2.1 x hx)⟩
+      exact ⟨Nat.le_trans h1.1 h2.1, h2.2.1.trans h1.2.1, fun x hx => h2.2.2 x (h1.2.2 x hx)⟩
 end
 
 private theorem sStateRefines_restoreScope {params outer inner : List String}
@@ -1659,6 +1666,35 @@ private theorem sStateRefines_addOutput_aux {params locals : List String}
   localsEq := hRef.localsEq
   noExtraLocal := hRef.noExtraLocal
   localsBound := hRef.localsBound
+
+private theorem sStateRefines_addNamedLocal {params locals : List String}
+    {ast : SASTState} {anf : State} (nm : String) (v : Value)
+    (hNotLoc : locals.contains nm = false)
+    (hRef : SStateRefines params locals ast anf) :
+    SStateRefines params (nm :: locals) (ast.setLocal nm v) (anf.addBinding nm v) where
+  paramsEq := hRef.paramsEq
+  propsEq := hRef.propsEq
+  outputsEq := hRef.outputsEq
+  localsEq := fun x hx => by
+    simp only [List.mem_cons] at hx
+    rcases hx with rfl | hx'
+    · rw [lookupBinding_addBinding_self_s, lookupLocal_setLocal_self_s]
+    · have hNe : nm ≠ x := fun h => by
+        subst h; exact not_mem_of_contains_false_s hNotLoc hx'
+      rw [lookupBinding_addBinding_ne_s anf v hNe, lookupLocal_setLocal_ne_s ast v hNe]
+      exact hRef.localsEq x hx'
+  noExtraLocal := fun x hx => by
+    simp only [List.mem_cons, not_or] at hx
+    rw [lookupLocal_setLocal_ne_s ast v (Ne.symm hx.1)]
+    exact hRef.noExtraLocal x hx.2
+  localsBound := fun x hx => by
+    simp only [List.mem_cons] at hx
+    rcases hx with rfl | hx'
+    · simp [lookupLocal_setLocal_self_s]
+    · have hNe : nm ≠ x := fun h => by
+        subst h; exact not_mem_of_contains_false_s hNotLoc hx'
+      rw [lookupLocal_setLocal_ne_s ast v hNe]
+      exact hRef.localsBound x hx'
 
 private theorem checkSStmtsWF_head_if {allowReturn : Bool} {params locals : List String}
     {cond : SExpr} {thn els rest : List SStmt}
@@ -2303,10 +2339,11 @@ theorem evalSStmts_lowerSStmts_eq
                           dsimp only at hIH
                           simp only [hDec, Bind.bind, Except.bind, evalBindingsPS_append, hEvSt]
                           exact hIH
-      | addOutput sats svs =>
+      | addOutput sats svs bindName =>
           subst hSt
-          simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
-          obtain ⟨⟨hWFSat, hWFSvs⟩, hWFRest⟩ := hWF
+          unfold checkSStmtsWF at hWF
+          simp only [Bool.and_eq_true] at hWF
+          obtain ⟨⟨hWFSat, hWFSvs⟩, hWFBind⟩ := hWF
           have hSh1 := lowerSExpr_shape ctx sats
           dsimp only at hSh1
           have hIH1 := evalSExpr_lowerSExpr_eq props uc cp ms ctx ast anf hRef hSafeLoc hNil sats hWFSat
@@ -2318,15 +2355,33 @@ theorem evalSStmts_lowerSStmts_eq
           let ctxSNil : LowerCtx := { ctxS with bindings := [] }
           have hSh2 := lowerSExprs_shape ctxSNil svs
           dsimp only at hSh2
+          let outName : String :=
+            match bindName with
+            | none => tempName (lowerSExprs ctxS svs).2.nextTemp
+            | some nm => nm
           have hCtx1P : ctx1.params = ctx.params := by
-            change (lowerSExprs ctxS svs).2.params = ctx.params
-            exact hSvsNil.2.2.1.trans (hSh2.2.1.trans hSh1.2.1)
-          have hCtx1L : ctx1.locals = ctx.locals := by
-            change (lowerSExprs ctxS svs).2.locals = ctx.locals
-            exact hSvsNil.2.2.2.1.trans (hSh2.2.2.trans hSh1.2.2.1)
+            cases bindName with
+            | none =>
+                change (lowerSExprs ctxS svs).2.params = ctx.params
+                exact hSvsNil.2.2.1.trans (hSh2.2.1.trans hSh1.2.1)
+            | some nm =>
+                change (lowerSExprs ctxS svs).2.params = ctx.params
+                exact hSvsNil.2.2.1.trans (hSh2.2.1.trans hSh1.2.1)
+          have hCtx1L : ctx1.locals = match bindName with | none => ctx.locals | some nm => nm :: ctx.locals := by
+            cases bindName with
+            | none =>
+                change (lowerSExprs ctxS svs).2.locals = ctx.locals
+                exact hSvsNil.2.2.2.1.trans (hSh2.2.2.trans hSh1.2.2.1)
+            | some nm =>
+                change nm :: (lowerSExprs ctxS svs).2.locals = nm :: ctx.locals
+                rw [hSvsNil.2.2.2.1.trans (hSh2.2.2.trans hSh1.2.2.1)]
           have hCtx1B : ctx1.bindings = ctxS.bindings ++ (lowerSExprs ctxSNil svs).2.bindings ++
-              [⟨tempName (lowerSExprs ctxS svs).2.nextTemp, .addOutput satRef (lowerSExprs ctxSNil svs).1 "", none⟩] := by
-            simp [ctx1, lowerSStmt, LowerCtx.emitFresh, satRef, ctxS, ctxSNil, hSvsNil.2.2.2.2, hSvsNil.1]
+              [⟨outName, .addOutput satRef (lowerSExprs ctxSNil svs).1 "", none⟩] := by
+            cases bindName with
+            | none =>
+                simp [ctx1, lowerSStmt, LowerCtx.emitFresh, outName, satRef, ctxS, ctxSNil, hSvsNil.2.2.2.2, hSvsNil.1]
+            | some nm =>
+                simp [ctx1, lowerSStmt, LowerCtx.emitNamed, outName, satRef, ctxS, ctxSNil, hSvsNil.2.2.2.2, hSvsNil.1]
           rw [evalSStmts_cons_eq, hTailEq, hParamsEq, hLocalsEq]
           unfold evalSStmt; dsimp only
           cases hEvSat : evalSExpr props uc cp ast sats with
@@ -2386,39 +2441,65 @@ theorem evalSStmts_lowerSStmts_eq
                               cases rest <;> simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvErr]
                           | ok outBytes =>
                               simp only [Bind.bind, Except.bind]
-                              let ast3 : SASTState := { ast with outputs := ast.outputs ++ [.state satI svVals] }
-                              let anf3 := ({ anf2 with outputs := anf2.outputs ++ [.state satI svVals] } : State).addBinding
-                                (tempName (lowerSExprs ctxS svs).2.nextTemp) (.vBytes outBytes)
+                              let ast3Base : SASTState := { ast with outputs := ast.outputs ++ [.state satI svVals] }
+                              let ast3 : SASTState := match bindName with | some nm => ast3Base.setLocal nm (.vBytes outBytes) | none => ast3Base
+                              let anf3 := ({ anf2 with outputs := anf2.outputs ++ [.state satI svVals] } : State).addBinding outName (.vBytes outBytes)
                               have hEvSt : evalBindingsPS props uc cp ms anf ctx1.bindings = .ok anf3 := by
                                 rw [hCtx1B, evalBindingsPS_append, evalBindingsPS_append, hEvB1]
                                 simp [Bind.bind, Except.bind, hEvB2, evalBindingsPS, evalValuePS, hLkSat2, hMapSvs, hNum, hSer, hOut, anf3]
                               have hR2 : SStateRefines ctx.params ctx.locals ast anf2 :=
                                 sStateRefines_pres hRef hSafeLoc (hP2.trans hP1) (hPr2.trans hPr1) (hOut2.trans hOut1)
                                   (fun x hx => (hSf2 x hx).trans (hSf1 x hx))
-                              have hRef3 : SStateRefines ctx1Nil.params ctx1Nil.locals ast3 anf3 := by
-                                change SStateRefines ctx1.params ctx1.locals ast3 anf3
-                                rw [hCtx1P, hCtx1L]
-                                exact sStateRefines_addTemp _ (.vBytes outBytes) (sStateRefines_addOutput_aux _ hR2) hSafeLoc
-                              have hSafe3 : ∀ x ∈ ctx1Nil.locals, isSafeUserName x = true := by
-                                change ∀ x ∈ ctx1.locals, isSafeUserName x = true
-                                rw [hCtx1L]; exact hSafeLoc
+                              have hAfter :
+                                  SStateRefines ctx1Nil.params ctx1Nil.locals ast3 anf3 ∧
+                                  (∀ x ∈ ctx1Nil.locals, isSafeUserName x = true) ∧
+                                  checkSStmtsWF allowReturn ctx1Nil.params ctx1Nil.locals rest = true := by
+                                cases bindName with
+                                | none =>
+                                    dsimp only [outName, ast3, ast3Base] at hCtx1L ⊢
+                                    refine ⟨?_, ?_, ?_⟩
+                                    · change SStateRefines ctx1.params ctx1.locals ast3Base anf3
+                                      rw [hCtx1P, hCtx1L]
+                                      exact sStateRefines_addTemp _ (.vBytes outBytes) (sStateRefines_addOutput_aux _ hR2) hSafeLoc
+                                    · change ∀ x ∈ ctx1.locals, isSafeUserName x = true
+                                      rw [hCtx1L]; exact hSafeLoc
+                                    · change checkSStmtsWF allowReturn ctx1.params ctx1.locals rest = true
+                                      rw [hCtx1P, hCtx1L]; exact hWFBind
+                                | some nm =>
+                                    dsimp only [outName, ast3, ast3Base] at hCtx1L hWFBind ⊢
+                                    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hWFBind
+                                    obtain ⟨⟨⟨hSafeNm, hNotLoc⟩, _⟩, hWFRest⟩ := hWFBind
+                                    refine ⟨?_, ?_, ?_⟩
+                                    · change SStateRefines ctx1.params ctx1.locals (ast3Base.setLocal nm (.vBytes outBytes)) anf3
+                                      rw [hCtx1P, hCtx1L]
+                                      exact sStateRefines_addNamedLocal nm (.vBytes outBytes) hNotLoc (sStateRefines_addOutput_aux _ hR2)
+                                    · intro x hx
+                                      change x ∈ ctx1.locals at hx
+                                      rw [hCtx1L, List.mem_cons] at hx
+                                      rcases hx with rfl | hx'
+                                      · exact hSafeNm
+                                      · exact hSafeLoc x hx'
+                                    · change checkSStmtsWF allowReturn ctx1.params ctx1.locals rest = true
+                                      rw [hCtx1P, hCtx1L]; exact hWFRest
+                              obtain ⟨hRef3, hSafe3, hWFRest3⟩ := hAfter
                               cases hRest : rest with
                               | nil =>
-                                  simp only [hOut, lowerSStmts, evalBindingsPS_append, hEvSt, Bind.bind, Except.bind]
-                                  exact ⟨anf3, by rw [show ctx1Nil.bindings = [] from rfl, evalBindingsPS], hRef3⟩
+                                  simp only [lowerSStmts, evalBindingsPS_append, hEvSt, Bind.bind, Except.bind]
+                                  exact ⟨anf3, by rw [show ctx1Nil.bindings = [] from rfl, evalBindingsPS],
+                                    by cases bindName <;> exact hRef3⟩
                               | cons st2 rest' =>
                                   have hWFRest' : checkSStmtsWF allowReturn ctx1Nil.params ctx1Nil.locals (st2 :: rest') = true := by
-                                    change checkSStmtsWF allowReturn ctx1.params ctx1.locals (st2 :: rest') = true
-                                    rw [hCtx1P, hCtx1L, ← hRest]; exact hWFRest
+                                    rw [← hRest]; exact hWFRest3
                                   have hIH := evalSStmts_lowerSStmts_eq props uc cp ms (st2 :: rest') allowReturn ctx1Nil
                                     ast3 anf3 hRef3 hSafe3 rfl hWFRest'
                                   dsimp only at hIH
-                                  simp only [hOut, Bind.bind, Except.bind, evalBindingsPS_append, hEvSt]
-                                  exact hIH
-      | addRawOutput sats sb =>
+                                  simp only [Bind.bind, Except.bind, evalBindingsPS_append, hEvSt]
+                                  cases bindName <;> exact hIH
+      | addRawOutput sats sb bindName =>
           subst hSt
-          simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
-          obtain ⟨⟨hWFSat, hWFSb⟩, hWFRest⟩ := hWF
+          unfold checkSStmtsWF at hWF
+          simp only [Bool.and_eq_true] at hWF
+          obtain ⟨⟨hWFSat, hWFSb⟩, hWFBind⟩ := hWF
           have hSh1 := lowerSExpr_shape ctx sats
           dsimp only at hSh1
           have hIH1 := evalSExpr_lowerSExpr_eq props uc cp ms ctx ast anf hRef hSafeLoc hNil sats hWFSat
@@ -2430,15 +2511,33 @@ theorem evalSStmts_lowerSStmts_eq
           let ctxSNil : LowerCtx := { ctxS with bindings := [] }
           have hSh2 := lowerSExpr_shape ctxSNil sb
           dsimp only at hSh2
+          let outName : String :=
+            match bindName with
+            | none => tempName (lowerSExpr ctxS sb).2.nextTemp
+            | some nm => nm
           have hCtx1P : ctx1.params = ctx.params := by
-            change (lowerSExpr ctxS sb).2.params = ctx.params
-            exact hSbNil.2.2.1.trans (hSh2.2.1.trans hSh1.2.1)
-          have hCtx1L : ctx1.locals = ctx.locals := by
-            change (lowerSExpr ctxS sb).2.locals = ctx.locals
-            exact hSbNil.2.2.2.1.trans (hSh2.2.2.1.trans hSh1.2.2.1)
+            cases bindName with
+            | none =>
+                change (lowerSExpr ctxS sb).2.params = ctx.params
+                exact hSbNil.2.2.1.trans (hSh2.2.1.trans hSh1.2.1)
+            | some nm =>
+                change (lowerSExpr ctxS sb).2.params = ctx.params
+                exact hSbNil.2.2.1.trans (hSh2.2.1.trans hSh1.2.1)
+          have hCtx1L : ctx1.locals = match bindName with | none => ctx.locals | some nm => nm :: ctx.locals := by
+            cases bindName with
+            | none =>
+                change (lowerSExpr ctxS sb).2.locals = ctx.locals
+                exact hSbNil.2.2.2.1.trans (hSh2.2.2.1.trans hSh1.2.2.1)
+            | some nm =>
+                change nm :: (lowerSExpr ctxS sb).2.locals = nm :: ctx.locals
+                rw [hSbNil.2.2.2.1.trans (hSh2.2.2.1.trans hSh1.2.2.1)]
           have hCtx1B : ctx1.bindings = ctxS.bindings ++ (lowerSExpr ctxSNil sb).2.bindings ++
-              [⟨tempName (lowerSExpr ctxS sb).2.nextTemp, .addRawOutput satRef (lowerSExpr ctxSNil sb).1, none⟩] := by
-            simp [ctx1, lowerSStmt, LowerCtx.emitFresh, satRef, ctxS, ctxSNil, hSbNil.2.2.2.2, hSbNil.1]
+              [⟨outName, .addRawOutput satRef (lowerSExpr ctxSNil sb).1, none⟩] := by
+            cases bindName with
+            | none =>
+                simp [ctx1, lowerSStmt, LowerCtx.emitFresh, outName, satRef, ctxS, ctxSNil, hSbNil.2.2.2.2, hSbNil.1]
+            | some nm =>
+                simp [ctx1, lowerSStmt, LowerCtx.emitNamed, outName, satRef, ctxS, ctxSNil, hSbNil.2.2.2.2, hSbNil.1]
           rw [evalSStmts_cons_eq, hTailEq, hParamsEq, hLocalsEq]
           unfold evalSStmt; dsimp only
           cases hEvSat : evalSExpr props uc cp ast sats with
@@ -2497,39 +2596,65 @@ theorem evalSStmts_lowerSStmts_eq
                               cases rest <;> simp [hOut, Bind.bind, Except.bind, evalBindingsPS_append, hEvErr]
                           | ok outBytes =>
                               simp only [Bind.bind, Except.bind]
-                              let ast3 : SASTState := { ast with outputs := ast.outputs ++ [.rawScript satI scrBytes] }
-                              let anf3 := ({ anf2 with outputs := anf2.outputs ++ [.rawScript satI scrBytes] } : State).addBinding
-                                (tempName (lowerSExpr ctxS sb).2.nextTemp) (.vBytes outBytes)
+                              let ast3Base : SASTState := { ast with outputs := ast.outputs ++ [.rawScript satI scrBytes] }
+                              let ast3 : SASTState := match bindName with | some nm => ast3Base.setLocal nm (.vBytes outBytes) | none => ast3Base
+                              let anf3 := ({ anf2 with outputs := anf2.outputs ++ [.rawScript satI scrBytes] } : State).addBinding outName (.vBytes outBytes)
                               have hEvSt : evalBindingsPS props uc cp ms anf ctx1.bindings = .ok anf3 := by
                                 rw [hCtx1B, evalBindingsPS_append, evalBindingsPS_append, hEvB1]
                                 simp [Bind.bind, Except.bind, hEvB2, evalBindingsPS, evalValuePS, hLkSat2, hLkSb, hNum, hScr, hOut, anf3]
                               have hR2 : SStateRefines ctx.params ctx.locals ast anf2 :=
                                 sStateRefines_pres hRef hSafeLoc (hP2.trans hP1) (hPr2.trans hPr1) (hOut2.trans hOut1)
                                   (fun x hx => (hSf2 x hx).trans (hSf1 x hx))
-                              have hRef3 : SStateRefines ctx1Nil.params ctx1Nil.locals ast3 anf3 := by
-                                change SStateRefines ctx1.params ctx1.locals ast3 anf3
-                                rw [hCtx1P, hCtx1L]
-                                exact sStateRefines_addTemp _ (.vBytes outBytes) (sStateRefines_addOutput_aux _ hR2) hSafeLoc
-                              have hSafe3 : ∀ x ∈ ctx1Nil.locals, isSafeUserName x = true := by
-                                change ∀ x ∈ ctx1.locals, isSafeUserName x = true
-                                rw [hCtx1L]; exact hSafeLoc
+                              have hAfter :
+                                  SStateRefines ctx1Nil.params ctx1Nil.locals ast3 anf3 ∧
+                                  (∀ x ∈ ctx1Nil.locals, isSafeUserName x = true) ∧
+                                  checkSStmtsWF allowReturn ctx1Nil.params ctx1Nil.locals rest = true := by
+                                cases bindName with
+                                | none =>
+                                    dsimp only [outName, ast3, ast3Base] at hCtx1L ⊢
+                                    refine ⟨?_, ?_, ?_⟩
+                                    · change SStateRefines ctx1.params ctx1.locals ast3Base anf3
+                                      rw [hCtx1P, hCtx1L]
+                                      exact sStateRefines_addTemp _ (.vBytes outBytes) (sStateRefines_addOutput_aux _ hR2) hSafeLoc
+                                    · change ∀ x ∈ ctx1.locals, isSafeUserName x = true
+                                      rw [hCtx1L]; exact hSafeLoc
+                                    · change checkSStmtsWF allowReturn ctx1.params ctx1.locals rest = true
+                                      rw [hCtx1P, hCtx1L]; exact hWFBind
+                                | some nm =>
+                                    dsimp only [outName, ast3, ast3Base] at hCtx1L hWFBind ⊢
+                                    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hWFBind
+                                    obtain ⟨⟨⟨hSafeNm, hNotLoc⟩, _⟩, hWFRest⟩ := hWFBind
+                                    refine ⟨?_, ?_, ?_⟩
+                                    · change SStateRefines ctx1.params ctx1.locals (ast3Base.setLocal nm (.vBytes outBytes)) anf3
+                                      rw [hCtx1P, hCtx1L]
+                                      exact sStateRefines_addNamedLocal nm (.vBytes outBytes) hNotLoc (sStateRefines_addOutput_aux _ hR2)
+                                    · intro x hx
+                                      change x ∈ ctx1.locals at hx
+                                      rw [hCtx1L, List.mem_cons] at hx
+                                      rcases hx with rfl | hx'
+                                      · exact hSafeNm
+                                      · exact hSafeLoc x hx'
+                                    · change checkSStmtsWF allowReturn ctx1.params ctx1.locals rest = true
+                                      rw [hCtx1P, hCtx1L]; exact hWFRest
+                              obtain ⟨hRef3, hSafe3, hWFRest3⟩ := hAfter
                               cases hRest : rest with
                               | nil =>
                                   simp only [hOut, lowerSStmts, evalBindingsPS_append, hEvSt, Bind.bind, Except.bind]
-                                  exact ⟨anf3, by rw [show ctx1Nil.bindings = [] from rfl, evalBindingsPS], hRef3⟩
+                                  exact ⟨anf3, by rw [show ctx1Nil.bindings = [] from rfl, evalBindingsPS],
+                                    by cases bindName <;> exact hRef3⟩
                               | cons st2 rest' =>
                                   have hWFRest' : checkSStmtsWF allowReturn ctx1Nil.params ctx1Nil.locals (st2 :: rest') = true := by
-                                    change checkSStmtsWF allowReturn ctx1.params ctx1.locals (st2 :: rest') = true
-                                    rw [hCtx1P, hCtx1L, ← hRest]; exact hWFRest
+                                    rw [← hRest]; exact hWFRest3
                                   have hIH := evalSStmts_lowerSStmts_eq props uc cp ms (st2 :: rest') allowReturn ctx1Nil
                                     ast3 anf3 hRef3 hSafe3 rfl hWFRest'
                                   dsimp only at hIH
                                   simp only [hOut, Bind.bind, Except.bind, evalBindingsPS_append, hEvSt]
-                                  exact hIH
-      | addDataOutput sats sb =>
+                                  cases bindName <;> exact hIH
+      | addDataOutput sats sb bindName =>
           subst hSt
-          simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
-          obtain ⟨⟨hWFSat, hWFSb⟩, hWFRest⟩ := hWF
+          unfold checkSStmtsWF at hWF
+          simp only [Bool.and_eq_true] at hWF
+          obtain ⟨⟨hWFSat, hWFSb⟩, hWFBind⟩ := hWF
           have hSh1 := lowerSExpr_shape ctx sats
           dsimp only at hSh1
           have hIH1 := evalSExpr_lowerSExpr_eq props uc cp ms ctx ast anf hRef hSafeLoc hNil sats hWFSat
@@ -2541,15 +2666,33 @@ theorem evalSStmts_lowerSStmts_eq
           let ctxSNil : LowerCtx := { ctxS with bindings := [] }
           have hSh2 := lowerSExpr_shape ctxSNil sb
           dsimp only at hSh2
+          let outName : String :=
+            match bindName with
+            | none => tempName (lowerSExpr ctxS sb).2.nextTemp
+            | some nm => nm
           have hCtx1P : ctx1.params = ctx.params := by
-            change (lowerSExpr ctxS sb).2.params = ctx.params
-            exact hSbNil.2.2.1.trans (hSh2.2.1.trans hSh1.2.1)
-          have hCtx1L : ctx1.locals = ctx.locals := by
-            change (lowerSExpr ctxS sb).2.locals = ctx.locals
-            exact hSbNil.2.2.2.1.trans (hSh2.2.2.1.trans hSh1.2.2.1)
+            cases bindName with
+            | none =>
+                change (lowerSExpr ctxS sb).2.params = ctx.params
+                exact hSbNil.2.2.1.trans (hSh2.2.1.trans hSh1.2.1)
+            | some nm =>
+                change (lowerSExpr ctxS sb).2.params = ctx.params
+                exact hSbNil.2.2.1.trans (hSh2.2.1.trans hSh1.2.1)
+          have hCtx1L : ctx1.locals = match bindName with | none => ctx.locals | some nm => nm :: ctx.locals := by
+            cases bindName with
+            | none =>
+                change (lowerSExpr ctxS sb).2.locals = ctx.locals
+                exact hSbNil.2.2.2.1.trans (hSh2.2.2.1.trans hSh1.2.2.1)
+            | some nm =>
+                change nm :: (lowerSExpr ctxS sb).2.locals = nm :: ctx.locals
+                rw [hSbNil.2.2.2.1.trans (hSh2.2.2.1.trans hSh1.2.2.1)]
           have hCtx1B : ctx1.bindings = ctxS.bindings ++ (lowerSExpr ctxSNil sb).2.bindings ++
-              [⟨tempName (lowerSExpr ctxS sb).2.nextTemp, .addDataOutput satRef (lowerSExpr ctxSNil sb).1, none⟩] := by
-            simp [ctx1, lowerSStmt, LowerCtx.emitFresh, satRef, ctxS, ctxSNil, hSbNil.2.2.2.2, hSbNil.1]
+              [⟨outName, .addDataOutput satRef (lowerSExpr ctxSNil sb).1, none⟩] := by
+            cases bindName with
+            | none =>
+                simp [ctx1, lowerSStmt, LowerCtx.emitFresh, outName, satRef, ctxS, ctxSNil, hSbNil.2.2.2.2, hSbNil.1]
+            | some nm =>
+                simp [ctx1, lowerSStmt, LowerCtx.emitNamed, outName, satRef, ctxS, ctxSNil, hSbNil.2.2.2.2, hSbNil.1]
           rw [evalSStmts_cons_eq, hTailEq, hParamsEq, hLocalsEq]
           unfold evalSStmt; dsimp only
           cases hEvSat : evalSExpr props uc cp ast sats with
@@ -2608,35 +2751,60 @@ theorem evalSStmts_lowerSStmts_eq
                               cases rest <;> simp [hOut, Bind.bind, Except.bind, evalBindingsPS_append, hEvErr]
                           | ok outBytes =>
                               simp only [Bind.bind, Except.bind]
-                              let ast3 : SASTState := { ast with outputs := ast.outputs ++ [.dataOnly satI scrBytes] }
-                              let anf3 := ({ anf2 with outputs := anf2.outputs ++ [.dataOnly satI scrBytes] } : State).addBinding
-                                (tempName (lowerSExpr ctxS sb).2.nextTemp) (.vBytes outBytes)
+                              let ast3Base : SASTState := { ast with outputs := ast.outputs ++ [.dataOnly satI scrBytes] }
+                              let ast3 : SASTState := match bindName with | some nm => ast3Base.setLocal nm (.vBytes outBytes) | none => ast3Base
+                              let anf3 := ({ anf2 with outputs := anf2.outputs ++ [.dataOnly satI scrBytes] } : State).addBinding outName (.vBytes outBytes)
                               have hEvSt : evalBindingsPS props uc cp ms anf ctx1.bindings = .ok anf3 := by
                                 rw [hCtx1B, evalBindingsPS_append, evalBindingsPS_append, hEvB1]
                                 simp [Bind.bind, Except.bind, hEvB2, evalBindingsPS, evalValuePS, hLkSat2, hLkSb, hNum, hScr, hOut, anf3]
                               have hR2 : SStateRefines ctx.params ctx.locals ast anf2 :=
                                 sStateRefines_pres hRef hSafeLoc (hP2.trans hP1) (hPr2.trans hPr1) (hOut2.trans hOut1)
                                   (fun x hx => (hSf2 x hx).trans (hSf1 x hx))
-                              have hRef3 : SStateRefines ctx1Nil.params ctx1Nil.locals ast3 anf3 := by
-                                change SStateRefines ctx1.params ctx1.locals ast3 anf3
-                                rw [hCtx1P, hCtx1L]
-                                exact sStateRefines_addTemp _ (.vBytes outBytes) (sStateRefines_addOutput_aux _ hR2) hSafeLoc
-                              have hSafe3 : ∀ x ∈ ctx1Nil.locals, isSafeUserName x = true := by
-                                change ∀ x ∈ ctx1.locals, isSafeUserName x = true
-                                rw [hCtx1L]; exact hSafeLoc
+                              have hAfter :
+                                  SStateRefines ctx1Nil.params ctx1Nil.locals ast3 anf3 ∧
+                                  (∀ x ∈ ctx1Nil.locals, isSafeUserName x = true) ∧
+                                  checkSStmtsWF allowReturn ctx1Nil.params ctx1Nil.locals rest = true := by
+                                cases bindName with
+                                | none =>
+                                    dsimp only [outName, ast3, ast3Base] at hCtx1L ⊢
+                                    refine ⟨?_, ?_, ?_⟩
+                                    · change SStateRefines ctx1.params ctx1.locals ast3Base anf3
+                                      rw [hCtx1P, hCtx1L]
+                                      exact sStateRefines_addTemp _ (.vBytes outBytes) (sStateRefines_addOutput_aux _ hR2) hSafeLoc
+                                    · change ∀ x ∈ ctx1.locals, isSafeUserName x = true
+                                      rw [hCtx1L]; exact hSafeLoc
+                                    · change checkSStmtsWF allowReturn ctx1.params ctx1.locals rest = true
+                                      rw [hCtx1P, hCtx1L]; exact hWFBind
+                                | some nm =>
+                                    dsimp only [outName, ast3, ast3Base] at hCtx1L hWFBind ⊢
+                                    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hWFBind
+                                    obtain ⟨⟨⟨hSafeNm, hNotLoc⟩, _⟩, hWFRest⟩ := hWFBind
+                                    refine ⟨?_, ?_, ?_⟩
+                                    · change SStateRefines ctx1.params ctx1.locals (ast3Base.setLocal nm (.vBytes outBytes)) anf3
+                                      rw [hCtx1P, hCtx1L]
+                                      exact sStateRefines_addNamedLocal nm (.vBytes outBytes) hNotLoc (sStateRefines_addOutput_aux _ hR2)
+                                    · intro x hx
+                                      change x ∈ ctx1.locals at hx
+                                      rw [hCtx1L, List.mem_cons] at hx
+                                      rcases hx with rfl | hx'
+                                      · exact hSafeNm
+                                      · exact hSafeLoc x hx'
+                                    · change checkSStmtsWF allowReturn ctx1.params ctx1.locals rest = true
+                                      rw [hCtx1P, hCtx1L]; exact hWFRest
+                              obtain ⟨hRef3, hSafe3, hWFRest3⟩ := hAfter
                               cases hRest : rest with
                               | nil =>
                                   simp only [hOut, lowerSStmts, evalBindingsPS_append, hEvSt, Bind.bind, Except.bind]
-                                  exact ⟨anf3, by rw [show ctx1Nil.bindings = [] from rfl, evalBindingsPS], hRef3⟩
+                                  exact ⟨anf3, by rw [show ctx1Nil.bindings = [] from rfl, evalBindingsPS],
+                                    by cases bindName <;> exact hRef3⟩
                               | cons st2 rest' =>
                                   have hWFRest' : checkSStmtsWF allowReturn ctx1Nil.params ctx1Nil.locals (st2 :: rest') = true := by
-                                    change checkSStmtsWF allowReturn ctx1.params ctx1.locals (st2 :: rest') = true
-                                    rw [hCtx1P, hCtx1L, ← hRest]; exact hWFRest
+                                    rw [← hRest]; exact hWFRest3
                                   have hIH := evalSStmts_lowerSStmts_eq props uc cp ms (st2 :: rest') allowReturn ctx1Nil
                                     ast3 anf3 hRef3 hSafe3 rfl hWFRest'
                                   dsimp only at hIH
                                   simp only [hOut, Bind.bind, Except.bind, evalBindingsPS_append, hEvSt]
-                                  exact hIH
+                                  cases bindName <;> exact hIH
       | exprStmt e =>
           subst hSt
           simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
