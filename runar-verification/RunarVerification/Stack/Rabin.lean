@@ -545,10 +545,10 @@ private theorem runOpcode_SHA256_bytes
     = Except.ok ({ s with stack := rest }.push
               (.vBytes (RunarVerification.ANF.Eval.Crypto.sha256 bs))) := by
   have h : runOpcode "OP_SHA256" s
-      = liftBytesUnary s
+      = liftBytesNumUnary s
           (fun b => .vBytes (RunarVerification.ANF.Eval.Crypto.sha256 b)) := rfl
   rw [h]
-  unfold liftBytesUnary StackState.pop?
+  unfold liftBytesNumUnary StackState.pop?
   rw [hStk]
   rfl
 

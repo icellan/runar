@@ -352,11 +352,10 @@ theorem lowerExpr_append (ctx : LowerCtx) (pre : List ANFBinding) :
       simp [LowerCtx.emitFresh, hR1, hT1, hP1, hL1, hB1, List.append_assoc]
   | .methodCall method args => by
       unfold lowerExpr
-      have h1 := lowerExprs_append (ctx.emitFresh (.loadConst .thisRef)).2 pre args
-      dsimp only [LowerCtx.emitFresh] at h1 ⊢
+      have h1 := lowerExprs_append ctx pre args
+      dsimp only at h1 ⊢
       obtain ⟨hR1, hT1, hP1, hL1, hB1⟩ := h1
-      simp only [List.append_assoc] at hR1 hT1 hP1 hL1 hB1 ⊢
-      simp [hR1, hT1, hP1, hL1, hB1, List.append_assoc]
+      simp [LowerCtx.emitFresh, hR1, hT1, hP1, hL1, hB1, List.append_assoc]
   | .ternary c t e => by
       unfold lowerExpr
       have h1 := lowerExpr_append ctx pre c
@@ -447,6 +446,9 @@ theorem lowerStmt_append (ctx : LowerCtx) (pre : List ANFBinding) :
       by_cases hGt : (lowerExpr ctx e).2.nextTemp > ctx.nextTemp
       · simp [hGt, hT, hP, hL, hB]
       · simp [hGt, LowerCtx.emitFresh, hT, hP, hL, hB, List.append_assoc]
+  | .rawScript bytes inA outA => by
+      unfold lowerStmt
+      simp [LowerCtx.emitFresh, List.append_assoc]
 
 theorem lowerStmts_append (ctx : LowerCtx) (pre : List ANFBinding) :
     ∀ (ss : List Stmt),
@@ -808,10 +810,10 @@ theorem lowerExpr_shape (ctx : LowerCtx) :
       exact ⟨_, List.getLast?_concat, rfl⟩
   | .methodCall method args => by
       unfold lowerExpr
-      have h1 := lowerExprs_shape (ctx.emitFresh (.loadConst .thisRef)).2 args
-      dsimp only [LowerCtx.emitFresh] at h1 ⊢
-      refine ⟨by omega, h1.2.1, h1.2.2, Or.inr ?_⟩
-      refine ⟨(lowerExprs { nextTemp := ctx.nextTemp + 1, params := ctx.params, locals := ctx.locals, bindings := ctx.bindings ++ [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).2.nextTemp, by omega, by omega, rfl, ?_⟩
+      have h1 := lowerExprs_shape ctx args
+      dsimp only at h1 ⊢
+      refine ⟨by simp [LowerCtx.emitFresh]; omega, by simp [LowerCtx.emitFresh, h1.2.1], by simp [LowerCtx.emitFresh, h1.2.2], Or.inr ?_⟩
+      refine ⟨(lowerExprs ctx args).2.nextTemp + 1, by omega, by simp [LowerCtx.emitFresh], rfl, ?_⟩
       exact ⟨_, List.getLast?_concat, rfl⟩
   | .ternary c t e => by
       unfold lowerExpr
@@ -856,6 +858,21 @@ theorem lowerExprs_shape (ctx : LowerCtx) :
       have h2 := lowerExprs_shape (lowerExpr ctx e).2 es
       exact ⟨Nat.le_trans h1.1 h2.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2.1⟩
 end
+
+theorem lowerExprs_refs_safe_or_lt (ctx : LowerCtx) (hLS : ∀ x ∈ ctx.locals, isSafeUserName x = true) :
+    ∀ (es : List Expr), ∀ r ∈ (lowerExprs ctx es).1,
+      isSafeUserName r = true ∨ ∃ k, r = tempName k ∧ k < (lowerExprs ctx es).2.nextTemp
+  | [], _, hr => by cases hr
+  | e :: es, r, hr => by
+      unfold lowerExprs at hr ⊢
+      have h1 := lowerExpr_shape ctx e
+      have h2 := lowerExprs_shape (lowerExpr ctx e).2 es
+      rcases List.mem_cons.mp hr with rfl | hrTail
+      · rcases h1.2.2.2 with ⟨x, hx, hEq, _, _⟩ | ⟨k, _, hkLt, hEq, _⟩
+        · exact Or.inl (hEq ▸ hLS x hx)
+        · exact Or.inr ⟨k, hEq, Nat.lt_of_lt_of_le hkLt h2.1⟩
+      · exact lowerExprs_refs_safe_or_lt (lowerExpr ctx e).2
+          (fun x hx => hLS x (h1.2.2.1 ▸ hx)) es r hrTail
 
 mutual
 theorem lowerStmt_shape (ctx : LowerCtx) :
@@ -916,6 +933,9 @@ theorem lowerStmt_shape (ctx : LowerCtx) :
         exact ⟨by simp [LowerCtx.emitFresh]; omega, by simp [LowerCtx.emitFresh, h.2.1],
           fun x hx => by simpa [LowerCtx.emitFresh, h.2.2.1] using hx,
           fun x hx => Or.inl (by simpa [LowerCtx.emitFresh, h.2.2.1] using hx)⟩
+  | .rawScript bytes inA outA => by
+      unfold lowerStmt
+      exact ⟨by simp [LowerCtx.emitFresh], rfl, fun x hx => hx, fun x hx => Or.inl hx⟩
 
 theorem lowerStmts_shape (ctx : LowerCtx) :
     ∀ (ss : List Stmt),
@@ -1203,84 +1223,67 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
       simp only [checkExprWF, Bool.and_eq_true] at hE
       obtain ⟨_, hArgsWF⟩ := hE
       unfold lowerExpr evalExprFuel
-      let ctx1Nil : LowerCtx := { nextTemp := ctx.nextTemp + 1, params := ctx.params, locals := ctx.locals, bindings := [] }
-      have hApp := lowerExprs_append ctx1Nil [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] args
-      dsimp only [LowerCtx.emitFresh, hEmpty, List.nil_append] at hApp ⊢
-      have hAppB : (lowerExprs { nextTemp := ctx.nextTemp + 1, params := ctx.params, locals := ctx.locals, bindings := [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).2.bindings =
-          [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] ++ (lowerExprs ctx1Nil args).2.bindings := by
-        simpa [ctx1Nil] using hApp.2.2.2.2
-      have hEv0 : evalValuePFuel 0 (lowerContract c).methods anf (.loadConst .thisRef) = .ok (.vThis, anf) := by
-        unfold evalValuePFuel evalValue; rfl
-      let anf0 := anf.addBinding (tempName ctx.nextTemp) .vThis
-      have hRef0 : StateRefines ctx.params ctx.locals ast anf0 :=
-        ⟨hRef.paramsEq, hRef.propsEq,
-         fun x hx => (lookupBinding_addBinding_ne anf .vThis (tempName_ne_of_safe (hLS x hx))).trans (hRef.localsEq x hx),
-         hRef.noExtraLocal, hRef.localsBound⟩
-      have hIH := evalExprs_lowerExprs_eq c hWF 0 ctx1Nil ast anf0 args rfl hRef0 hArgsWF hPS hLS
+      have hIH := evalExprs_lowerExprs_eq c hWF 0 ctx ast anf args hEmpty hRef hArgsWF hPS hLS
+      dsimp only [LowerCtx.emitFresh] at hIH ⊢
       cases hEvA : evalExprsFuel c.methods 0 ast args with
       | error eA =>
           rw [hEvA] at hIH
           obtain ⟨err, hErr⟩ := hIH
           refine ⟨err, ?_⟩
-          simp only [hEmpty, List.nil_append]
-          rw [hAppB, List.append_assoc, evalBindingsPFuel_append]
-          rw [evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind, evalBindingsPFuel.eq_1]
-          rw [evalBindingsPFuel_append]; simp [anf0, hErr, Bind.bind, Except.bind]
+          rw [List.append_assoc, evalBindingsPFuel_append]
+          simp [hErr, Bind.bind, Except.bind]
       | ok vs =>
           rw [hEvA] at hIH
           obtain ⟨anf1, hEv1, _, _, _, _, _⟩ := hIH
+          have hEv0 : evalValuePFuel 0 (lowerContract c).methods anf1 (.loadConst .thisRef) = .ok (.vThis, anf1) := by
+            unfold evalValuePFuel evalValue; rfl
           refine ⟨.unsupported s!"method_call: budget exhausted for {method}", ?_⟩
-          simp only [hEmpty, List.nil_append]
-          rw [hAppB, List.append_assoc, evalBindingsPFuel_append]
-          rw [evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind, evalBindingsPFuel.eq_1]
-          rw [evalBindingsPFuel_append]; simp only [anf0, hEv1, Bind.bind, Except.bind]
+          rw [List.append_assoc, evalBindingsPFuel_append]; simp only [hEv1, Bind.bind, Except.bind]
+          rw [List.singleton_append, evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind]
           rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel; rfl
   | fuel + 1, ctx, ast, anf, .methodCall method args, hEmpty, hRef, hE, hPS, hLS => by
       simp only [checkExprWF, Bool.and_eq_true] at hE
       obtain ⟨hPriv, hArgsWF⟩ := hE
       unfold lowerExpr evalExprFuel
-      let ctx1Nil : LowerCtx := { nextTemp := ctx.nextTemp + 1, params := ctx.params, locals := ctx.locals, bindings := [] }
-      have hApp := lowerExprs_append ctx1Nil [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] args
-      have hSh := lowerExprs_shape ctx1Nil args
-      dsimp only [LowerCtx.emitFresh, hEmpty, List.nil_append] at hApp hSh ⊢
-      have hAppB : (lowerExprs { nextTemp := ctx.nextTemp + 1, params := ctx.params, locals := ctx.locals, bindings := [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).2.bindings =
-          [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] ++ (lowerExprs ctx1Nil args).2.bindings := by
-        simpa [ctx1Nil] using hApp.2.2.2.2
-      have hAppR : (lowerExprs { nextTemp := ctx.nextTemp + 1, params := ctx.params, locals := ctx.locals, bindings := [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).1 =
-          (lowerExprs ctx1Nil args).1 := by
-        simpa [ctx1Nil] using hApp.1
-      have hAppT : (lowerExprs { nextTemp := ctx.nextTemp + 1, params := ctx.params, locals := ctx.locals, bindings := [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).2.nextTemp =
-          (lowerExprs ctx1Nil args).2.nextTemp := by
-        simpa [ctx1Nil] using hApp.2.1
-      have hEv0 : evalValuePFuel (fuel + 1) (lowerContract c).methods anf (.loadConst .thisRef) = .ok (.vThis, anf) := by
-        unfold evalValuePFuel evalValue; rfl
-      let anf0 := anf.addBinding (tempName ctx.nextTemp) .vThis
-      have hRef0 : StateRefines ctx.params ctx.locals ast anf0 :=
-        ⟨hRef.paramsEq, hRef.propsEq,
-         fun x hx => (lookupBinding_addBinding_ne anf .vThis (tempName_ne_of_safe (hLS x hx))).trans (hRef.localsEq x hx),
-         hRef.noExtraLocal, hRef.localsBound⟩
-      have hIH := evalExprs_lowerExprs_eq c hWF (fuel + 1) ctx1Nil ast anf0 args rfl hRef0 hArgsWF hPS hLS
+      have hSh := lowerExprs_shape ctx args
+      have hIH := evalExprs_lowerExprs_eq c hWF (fuel + 1) ctx ast anf args hEmpty hRef hArgsWF hPS hLS
+      dsimp only [LowerCtx.emitFresh] at hSh hIH ⊢
       cases hEvA : evalExprsFuel c.methods (fuel + 1) ast args with
       | error eA =>
           rw [hEvA] at hIH
           obtain ⟨err, hErr⟩ := hIH
           refine ⟨err, ?_⟩
-          simp only [hEmpty, List.nil_append]
-          rw [hAppB, List.append_assoc, evalBindingsPFuel_append]
-          rw [evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind, evalBindingsPFuel.eq_1]
-          rw [evalBindingsPFuel_append]; simp [anf0, hErr, Bind.bind, Except.bind]
+          rw [List.append_assoc, evalBindingsPFuel_append]
+          simp [hErr, Bind.bind, Except.bind]
       | ok vs =>
           rw [hEvA] at hIH
           obtain ⟨anf1, hEv1, hP1, hPr1, hSf1, hTmp1, hMapM⟩ := hIH
+          have hEv0 : evalValuePFuel (fuel + 1) (lowerContract c).methods anf1 (.loadConst .thisRef) = .ok (.vThis, anf1) := by
+            unfold evalValuePFuel evalValue; rfl
+          let anf0 := anf1.addBinding (tempName (lowerExprs ctx args).2.nextTemp) .vThis
+          have hMapM0 : (lowerExprs ctx args).1.mapM (lookupRef anf0) = .ok vs := by
+            have hSub := lowerExprs_refs_safe_or_lt ctx hLS args
+            have hMapEq : ∀ rs : List String, (∀ r ∈ rs, (lookupRef anf0 r = lookupRef anf1 r)) →
+                rs.mapM (lookupRef anf0) = rs.mapM (lookupRef anf1) := by
+              intro rs hrs
+              induction rs with
+              | nil => rfl
+              | cons r rs ih =>
+                  simp only [List.mapM_cons, hrs r (List.mem_cons_self ..), ih (fun x hx => hrs x (List.mem_cons_of_mem _ hx))]
+            rw [hMapEq (lowerExprs ctx args).1 ?_, hMapM]
+            intro r hr
+            unfold lookupRef State.resolveRef
+            dsimp only [anf0]
+            rcases hSub r hr with hSafe | ⟨k, hkEq, hkLt⟩
+            · rw [lookupBinding_addBinding_ne anf1 .vThis (tempName_ne_of_safe hSafe)]; rfl
+            · rw [hkEq, lookupBinding_addBinding_ne anf1 .vThis (tempName_ne_of_lt hkLt)]; rfl
           simp only [Bind.bind, Except.bind]
           have hFindEq := lookupMethod_lowerContract c.methods method
           cases hM : lookupMethodAST c.methods method with
           | none =>
               refine ⟨.unsupported s!"method_call: unresolved method {method}", ?_⟩
-              simp only [hEmpty, List.nil_append]
-              rw [hAppB, List.append_assoc, evalBindingsPFuel_append]
-              rw [evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind, evalBindingsPFuel.eq_1]
-              rw [evalBindingsPFuel_append]; simp only [anf0, hEv1, Bind.bind, Except.bind]
+              rw [List.append_assoc, evalBindingsPFuel_append]; simp only [hEv1, Bind.bind, Except.bind]
+              rw [List.singleton_append, evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind]
               rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel
               simp [lowerContract, hFindEq, hM, Bind.bind, Except.bind]
           | some m =>
@@ -1294,10 +1297,10 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
               have hPSafeM' : ∀ p ∈ m.params.map (·.name), isSafeUserName p = true :=
                 fun p hp => List.all_eq_true.mp hPSafeM p hp
               let bp := bindASTArgs vs (m.params.map (·.name))
-              have hBindA : bindCallArgs anf1 (lowerExprs ctx1Nil args).1 (m.params.map (·.name)) = .ok bp :=
-                bindCallArgs_eq_bindASTArgs anf1 (lowerExprs ctx1Nil args).1 vs (m.params.map (·.name)) hMapM
+              have hBindA : bindCallArgs anf0 (lowerExprs ctx args).1 (m.params.map (·.name)) = .ok bp :=
+                bindCallArgs_eq_bindASTArgs anf0 (lowerExprs ctx args).1 vs (m.params.map (·.name)) hMapM0
               let calleeAst : ASTState := { params := bp, props := ast.props, locals := [] }
-              let calleeAnf : State := { params := bp, props := anf1.props }
+              let calleeAnf : State := { params := bp, props := anf0.props }
               have hCalleeRef : StateRefines (m.params.map (·.name)) [] calleeAst calleeAnf :=
                 ⟨rfl, hPr1.trans hRef.propsEq, (fun _ h => by cases h), (fun _ _ => rfl), (fun _ h => by cases h)⟩
               let mInit : LowerCtx := { nextTemp := 0, params := m.params.map (·.name), locals := [], bindings := [] }
@@ -1314,16 +1317,14 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                     | Except.ok r => match r.1 with | some v => Except.ok v | none => Except.ok (.vBool true)) with | _ => _
                   rw [hEvB]
                   refine ⟨err, ?_⟩
-                  simp only [hEmpty, List.nil_append]
-                  rw [hAppB, List.append_assoc, evalBindingsPFuel_append]
-                  rw [evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind, evalBindingsPFuel.eq_1]
-                  rw [evalBindingsPFuel_append]; simp only [anf0, hEv1, Bind.bind, Except.bind]
+                  rw [List.append_assoc, evalBindingsPFuel_append]; simp only [hEv1, Bind.bind, Except.bind]
+                  rw [List.singleton_append, evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind]
                   rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel
-                  simp only [lowerContract, hFindEq, hM, Option.map_some, hAppR]
-                  change (do let boundParams ← bindCallArgs anf1 (lowerExprs ctx1Nil args).1 (m.params.map (fun p : ANFParam => p.name))
-                             let calleeOut ← evalBindingsPFuel fuel (c.methods.map lowerMethod) { params := boundParams, props := anf1.props } (lowerMethod m).body
+                  simp only [lowerContract, hFindEq, hM, Option.map_some]
+                  change (do let boundParams ← bindCallArgs anf0 (lowerExprs ctx args).1 (m.params.map (fun p : ANFParam => p.name))
+                             let calleeOut ← evalBindingsPFuel fuel (c.methods.map lowerMethod) { params := boundParams, props := anf0.props } (lowerMethod m).body
                              match (lowerMethod m).body.getLast? with
-                             | some b => match calleeOut.lookupBinding b.name with | some val => return (val, anf1) | none => .error (.unsupported s!"method_call: last binding {b.name} not found in callee {method}")
+                             | some b => match calleeOut.lookupBinding b.name with | some val => return (val, anf0) | none => .error (.unsupported s!"method_call: last binding {b.name} not found in callee {method}")
                              | none => .error (.unsupported s!"method_call: empty callee body {method}")) >>= _ = _
                   rw [hBindA]; simp only [Bind.bind, Except.bind, hLowerM]
                   rw [show evalBindingsPFuel fuel (c.methods.map lowerMethod) calleeAnf (lowerStmts mInit m.body).bindings = .error err from hErrB]
@@ -1356,43 +1357,39 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                             have hIsSome := evalStmtsFuel_returnStmt_last_some c.methods fuel m.body calleeAst none astB re hGL hEvB
                             simp at hIsSome
                         | assert cond => exact hRetAssert rfl ⟨cond, hGL⟩
-                        | varDecl _ _ | assign _ _ | ifStmt _ _ _ | forLoop _ _ _ _ _ | exprStmt _ =>
+                        | varDecl _ _ | assign _ _ | ifStmt _ _ _ | forLoop _ _ _ _ _ | exprStmt _ | rawScript _ _ _ =>
                             simp at hLstOk
                   obtain ⟨lb, hLb, hLbVal⟩ := hFinalVal
                   let resV := retOpt.getD (.vBool true)
                   suffices hMain :
                       ∃ anf',
                         evalBindingsPFuel (fuel + 1) (lowerContract c).methods anf
-                            ((lowerExprs { ctx with nextTemp := ctx.nextTemp + 1, bindings := ctx.bindings ++ [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).2.bindings ++
-                              [⟨tempName (lowerExprs { ctx with nextTemp := ctx.nextTemp + 1, bindings := ctx.bindings ++ [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).2.nextTemp,
-                                .methodCall (tempName ctx.nextTemp) method (lowerExprs { ctx with nextTemp := ctx.nextTemp + 1, bindings := ctx.bindings ++ [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).1, none⟩]) = .ok anf' ∧
+                            (((lowerExprs ctx args).2.bindings ++ [⟨tempName (lowerExprs ctx args).2.nextTemp, .loadConst .thisRef, none⟩]) ++
+                              [⟨tempName ((lowerExprs ctx args).2.nextTemp + 1),
+                                .methodCall (tempName (lowerExprs ctx args).2.nextTemp) method (lowerExprs ctx args).1, none⟩]) = .ok anf' ∧
                         anf'.params = anf.params ∧
                         anf'.props = anf.props ∧
                         (∀ nm, isSafeUserName nm = true → anf'.lookupBinding nm = anf.lookupBinding nm) ∧
                         (∀ k, k < ctx.nextTemp → anf'.lookupBinding (tempName k) = anf.lookupBinding (tempName k)) ∧
-                        anf'.lookupBinding (tempName (lowerExprs { ctx with nextTemp := ctx.nextTemp + 1, bindings := ctx.bindings ++ [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).2.nextTemp) = some resV by
+                        anf'.lookupBinding (tempName ((lowerExprs ctx args).2.nextTemp + 1)) = some resV by
                     cases retOpt <;> exact hMain
-                  refine ⟨anf1.addBinding (tempName (lowerExprs { ctx with nextTemp := ctx.nextTemp + 1, bindings := [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).2.nextTemp) resV, ?_, hP1, hPr1, ?_, ?_, ?_⟩
-                  · simp only [hEmpty, List.nil_append]
-                    rw [hAppB, List.append_assoc, evalBindingsPFuel_append]
-                    rw [evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind, evalBindingsPFuel.eq_1]
-                    rw [evalBindingsPFuel_append]; simp only [anf0, hEv1, Bind.bind, Except.bind, hAppR]
-                    exact evalBindingsPFuel_methodCall_ok fuel (lowerContract c).methods anf1 anfB
-                      _ (tempName ctx.nextTemp) method (lowerExprs ctx1Nil args).1
+                  refine ⟨anf0.addBinding (tempName ((lowerExprs ctx args).2.nextTemp + 1)) resV, ?_, hP1, hPr1, ?_, ?_, ?_⟩
+                  · rw [List.append_assoc, evalBindingsPFuel_append]; simp only [hEv1, Bind.bind, Except.bind]
+                    rw [List.singleton_append, evalBindingsPFuel.eq_2, hEv0]; simp only [Bind.bind, Except.bind]
+                    exact evalBindingsPFuel_methodCall_ok fuel (lowerContract c).methods anf0 anfB
+                      _ (tempName (lowerExprs ctx args).2.nextTemp) method (lowerExprs ctx args).1
                       (lowerMethod m) bp lb resV
                       (by simp only [lowerContract, hFindEq, hM, Option.map_some])
                       hBindA hEvAnfB hLb hLbVal
                   · intro nm hNm
-                    exact (lookupBinding_addBinding_ne anf1 resV (tempName_ne_of_safe hNm)).trans
-                      ((hSf1 nm hNm).trans (lookupBinding_addBinding_ne anf .vThis (tempName_ne_of_safe hNm)))
+                    exact (lookupBinding_addBinding_ne anf0 resV (tempName_ne_of_safe hNm)).trans
+                      ((lookupBinding_addBinding_ne anf1 .vThis (tempName_ne_of_safe hNm)).trans (hSf1 nm hNm))
                   · intro k hk
-                    have hLt1 : k < ctx1Nil.nextTemp := by dsimp only [ctx1Nil]; omega
-                    have hLt2 : k < (lowerExprs { ctx with nextTemp := ctx.nextTemp + 1, bindings := [⟨tempName ctx.nextTemp, .loadConst .thisRef, none⟩] } args).2.nextTemp := by
-                      rw [hAppT]; exact Nat.lt_of_lt_of_le hLt1 hSh.1
-                    exact (lookupBinding_addBinding_ne anf1 resV (tempName_ne_of_lt hLt2)).trans
-                      ((hTmp1 k hLt1).trans (lookupBinding_addBinding_ne anf .vThis (tempName_ne_of_lt hk)))
-                  · simp only [hEmpty, List.nil_append]
-                    exact lookupBinding_addBinding_self anf1 _ resV
+                    have hLt1 : k < (lowerExprs ctx args).2.nextTemp := Nat.lt_of_lt_of_le hk hSh.1
+                    have hLt2 : k < (lowerExprs ctx args).2.nextTemp + 1 := Nat.lt_succ_of_lt hLt1
+                    exact (lookupBinding_addBinding_ne anf0 resV (tempName_ne_of_lt hLt2)).trans
+                      ((lookupBinding_addBinding_ne anf1 .vThis (tempName_ne_of_lt hLt1)).trans (hTmp1 k hk))
+                  · exact lookupBinding_addBinding_self anf0 _ resV
   | fuel, ctx, ast, anf, .ternary cond t e, hEmpty, hRef, hE, hPS, hLS => by
       simp only [checkExprWF, Bool.and_eq_true] at hE
       obtain ⟨⟨hEc, hEt⟩, hEe⟩ := hE
@@ -1820,7 +1817,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
       dsimp only at hShC hIHc ⊢
       let cRef := (lowerExpr ctx cond).1
       let ctx1 := (lowerExpr ctx cond).2
-      let reassigned := (dedupStringsOrder [] (assignedNamesStmts thn ++ assignedNamesStmts els)).filter (ctx1.locals.contains ·)
+      let reassigned := (dedupStringsOrder [] (directAssignedNamesStmts thn ++ directAssignedNamesStmts els)).filter (ctx1.locals.contains ·)
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
       let tCtx := lowerStmts tInit thn
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
@@ -2067,6 +2064,19 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
           exact ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq,
             fun x hx => (hSf1 x (hLS x hx)).trans (hRef.localsEq x hx),
             hRef.noExtraLocal, hRef.localsBound⟩
+  | fuel, ctx, allowRet, ast, anf, .rawScript bytes inA outA, hEmpty, hRef, _, _, hLS => by
+      unfold lowerStmt evalStmtFuel
+      simp only [LowerCtx.emitFresh, hEmpty, List.nil_append]
+      refine ⟨anf.addBinding (tempName ctx.nextTemp) (.vBytes bytes), ?_, ?_, ?_, ?_, (fun _ h => by cases h), (fun _ ⟨_, h⟩ => by cases h)⟩
+      · rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel evalValue
+        simp [Bind.bind, Except.bind, evalBindingsPFuel.eq_1]
+      · exact ⟨hRef.paramsEq, hRef.propsEq,
+          fun x hx => (lookupBinding_addBinding_ne anf (.vBytes bytes) (tempName_ne_of_safe (hLS x hx))).trans (hRef.localsEq x hx),
+          hRef.noExtraLocal, hRef.localsBound⟩
+      · intro k hk
+        exact lookupBinding_addBinding_ne anf (.vBytes bytes) (tempName_ne_of_lt hk)
+      · intro x hxSafe _ _
+        exact lookupBinding_addBinding_ne anf (.vBytes bytes) (tempName_ne_of_safe hxSafe)
   | fuel, ctx, allowRet, ast, anf, .returnStmt e, hEmpty, hRef, hS, hPS, hLS => by
       simp only [checkStmtsWF, Bool.and_eq_true] at hS
       obtain ⟨_, hEWF⟩ := hS
@@ -2184,6 +2194,9 @@ theorem evalStmts_lowerStmts_eq (c : ContractAST) (hWF : checkContractASTWF c = 
             have hSh := lowerExpr_shape ctx e
             rw [hSh.2.1, hSh.2.2.1]
             exact ⟨⟨hS.1, trivial⟩, hS.2, hLS⟩
+        | rawScript _ _ _ =>
+            simp only [checkStmtsWF, lowerStmt, LowerCtx.emitFresh] at hS ⊢
+            exact ⟨trivial, hS, hLS⟩
       obtain ⟨hS1, hS2, hLS1⟩ := hSplit
       unfold lowerStmts evalStmtsFuel
       have hSh1 := lowerStmt_shape ctx st

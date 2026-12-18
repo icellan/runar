@@ -687,8 +687,8 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_GREATERTHANOREQUAL" => liftIntBinNum s (fun a b => .vBool (decide (a ≥ b)))
   | "OP_NUMEQUAL"           => liftIntBinNum s (fun a b => .vBool (decide (a = b)))
   | "OP_NUMNOTEQUAL"        => liftIntBinNum s (fun a b => .vBool (decide (a ≠ b)))
-  | "OP_BOOLAND"            => liftIntBin s (fun a b => .vBool (decide (a ≠ 0 ∧ b ≠ 0)))
-  | "OP_BOOLOR"             => liftIntBin s (fun a b => .vBool (decide (a ≠ 0 ∨ b ≠ 0)))
+  | "OP_BOOLAND"            => liftIntBinNum s (fun a b => .vBool (decide (a ≠ 0 ∧ b ≠ 0)))
+  | "OP_BOOLOR"             => liftIntBinNum s (fun a b => .vBool (decide (a ≠ 0 ∨ b ≠ 0)))
   | "OP_MIN"                => liftIntBinNum s (fun a b => .vBigint (min a b))
   | "OP_MAX"                => liftIntBinNum s (fun a b => .vBigint (max a b))
   | "OP_WITHIN" =>
@@ -805,10 +805,10 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_OR"     => liftBytesNumBinChecked s (bitwiseBytes "OP_OR" (· ||| ·))
   | "OP_XOR"    => liftBytesNumBinChecked s (bitwiseBytes "OP_XOR" (· ^^^ ·))
   -- ---------------------------------------------------------------- crypto (delegated to Eval.Crypto)
-  | "OP_SHA256"    => liftBytesUnary s (fun b => .vBytes (sha256 b))
-  | "OP_HASH160"   => liftBytesUnary s (fun b => .vBytes (hash160 b))
-  | "OP_HASH256"   => liftBytesUnary s (fun b => .vBytes (hash256 b))
-  | "OP_RIPEMD160" => liftBytesUnary s (fun b => .vBytes (ripemd160 b))
+  | "OP_SHA256"    => liftBytesNumUnary s (fun b => .vBytes (sha256 b))
+  | "OP_HASH160"   => liftBytesNumUnary s (fun b => .vBytes (hash160 b))
+  | "OP_HASH256"   => liftBytesNumUnary s (fun b => .vBytes (hash256 b))
+  | "OP_RIPEMD160" => liftBytesNumUnary s (fun b => .vBytes (ripemd160 b))
   | "OP_CHECKSIG" =>
       match popN s 2 with
       | .error e => .error e

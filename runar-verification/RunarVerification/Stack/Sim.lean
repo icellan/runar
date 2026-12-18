@@ -645,11 +645,11 @@ theorem runOpcode_NUMNOTEQUAL_def (s : StackState) :
 
 theorem runOpcode_BOOLAND_def (s : StackState) :
     runOpcode "OP_BOOLAND" s
-    = liftIntBin s (fun a b => .vBool (decide (a ≠ 0 ∧ b ≠ 0))) := rfl
+    = liftIntBinNum s (fun a b => .vBool (decide (a ≠ 0 ∧ b ≠ 0))) := rfl
 
 theorem runOpcode_BOOLOR_def (s : StackState) :
     runOpcode "OP_BOOLOR" s
-    = liftIntBin s (fun a b => .vBool (decide (a ≠ 0 ∨ b ≠ 0))) := rfl
+    = liftIntBinNum s (fun a b => .vBool (decide (a ≠ 0 ∨ b ≠ 0))) := rfl
 
 theorem runOpcode_EQUAL_def (s : StackState) :
     runOpcode "OP_EQUAL" s =
@@ -983,18 +983,18 @@ theorem runOpcode_BOOLAND_intInt
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     runOpcode "OP_BOOLAND" s = .ok ({ s with stack := rest }.push (.vBool (decide (a ≠ 0 ∧ b ≠ 0)))) := by
   rw [runOpcode_BOOLAND_def]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 theorem runOpcode_BOOLOR_intInt
     (s : StackState) (a b : Int) (rest : List Value)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     runOpcode "OP_BOOLOR" s = .ok ({ s with stack := rest }.push (.vBool (decide (a ≠ 0 ∨ b ≠ 0)))) := by
   rw [runOpcode_BOOLOR_def]
-  unfold liftIntBin
+  unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?]
+  simp [asNum?, asInt?]
 
 /-! #### Unary integer ops (`liftIntUnary`-shaped) -/
 

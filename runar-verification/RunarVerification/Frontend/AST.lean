@@ -48,6 +48,7 @@ inductive Stmt where
                (body : List Stmt) : Stmt
   | exprStmt   (expr : Expr) : Stmt
   | returnStmt (expr : Expr) : Stmt
+  | rawScript  (bytes : ByteArray) (inArity outArity : Nat) : Stmt
   deriving Inhabited
 
 /-- A contract method in the core Rúnar AST. -/
@@ -96,6 +97,13 @@ def assignedNamesStmts : List Stmt → List String
   | [] => []
   | s :: rest => assignedNamesStmt s ++ assignedNamesStmts rest
 end
+
+/-- Collect local variable names directly assigned (via top-level `.assign`)
+in a statement list, matching TS `collectBranchMergedLocals` (`04-anf-lower.ts:1734`). -/
+def directAssignedNamesStmts : List Stmt → List String
+  | [] => []
+  | .assign nm _ :: rest => nm :: directAssignedNamesStmts rest
+  | _ :: rest => directAssignedNamesStmts rest
 
 /-- Deduplicate a list of strings preserving first-occurrence order. -/
 def dedupStrings : List String → List String
@@ -185,6 +193,8 @@ def checkStmtsWF (ms : List MethodAST) (allowReturn : Bool) (params locals : Lis
       checkStmtsWF ms allowReturn params locals rest
   | .exprStmt e :: rest =>
       checkExprWF ms params locals e &&
+      checkStmtsWF ms allowReturn params locals rest
+  | .rawScript _ _ _ :: rest =>
       checkStmtsWF ms allowReturn params locals rest
 end
 

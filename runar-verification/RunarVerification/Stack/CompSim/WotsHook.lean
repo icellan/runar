@@ -173,13 +173,13 @@ private theorem liftBytesNumBinChecked_meta (f : ByteArray → ByteArray → Eva
           | none => rfl
           | some bb => cases hF : f ab bb <;> simp [hF, StackState.push, Except.map]
 
-private theorem liftBytesUnary_meta (f : ByteArray → Value) (s base : StackState) :
-    Stack.Eval.liftBytesUnary (setMeta s base) f = Except.map (setMeta · base) (Stack.Eval.liftBytesUnary s f) := by
+private theorem liftBytesNumUnary_meta (f : ByteArray → Value) (s base : StackState) :
+    Stack.Eval.liftBytesNumUnary (setMeta s base) f = Except.map (setMeta · base) (Stack.Eval.liftBytesNumUnary s f) := by
   cases s with | mk stk alt outs prs pre =>
-    unfold Stack.Eval.liftBytesUnary
+    unfold Stack.Eval.liftBytesNumUnary
     cases stk with | nil => rfl | cons v vs =>
       simp only [setMeta, StackState.pop?]
-      cases Stack.Eval.asBytes? v <;> rfl
+      cases Stack.Eval.asBytesNum? v <;> rfl
 
 private theorem wotsMetaIndep_opcode (code : String)
     (hStep : ∀ s base, Stack.Eval.runOpcode code (setMeta s base) =
@@ -341,7 +341,7 @@ private theorem wotsMeta_op_xor : WotsMetaIndep [op "OP_XOR"] :=
   wotsMetaIndep_opcode "OP_XOR" (fun s base => liftBytesNumBinChecked_meta (Stack.Eval.bitwiseBytes "OP_XOR" (· ^^^ ·)) s base)
 
 private theorem wotsMeta_op_sha256 : WotsMetaIndep [op "OP_SHA256"] :=
-  wotsMetaIndep_opcode "OP_SHA256" (fun s base => liftBytesUnary_meta (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) s base)
+  wotsMetaIndep_opcode "OP_SHA256" (fun s base => liftBytesNumUnary_meta (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) s base)
 
 private theorem wotsMeta_op_add : WotsMetaIndep [op "OP_ADD"] :=
   wotsMetaIndep_opcode "OP_ADD" (fun s base => liftIntBinNum_meta (fun a b => .vBigint (a + b)) s base)

@@ -1687,7 +1687,7 @@ theorem trackerRun_emitCoordCanonVerify_valid {t : Tracker} {s0 : StackState} {v
     rw [rawBlock_nm_reverse, n5]; rfl
   refine ⟨?_, ?_⟩
   · apply trackerRun_rawBlock h6 (by have hL := h6.1; simp at hL ⊢; omega)
-    simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?]
+    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?]
   · rw [rawBlock_nm_reverse, n6]; rfl
 
 theorem trackerRun_emitCoordCanonVerify_abort {t : Tracker} {s0 : StackState} {vals rest : List Value}
@@ -1734,7 +1734,7 @@ theorem trackerRun_emitCoordCanonVerify_abort {t : Tracker} {s0 : StackState} {v
     · simp [hx]
   cases hxB : decide (x < Ec.fieldP) <;> cases hyB : decide (y < Ec.fieldP) <;>
     simp [hxB, hyB] at hFalse <;>
-    simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?]
+    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?]
 
 theorem trackerRun_emitScalarReduce {t : Tracker} {s0 : StackState} {vals rest : List Value}
     {kName resultName : String} {k : Int} {nmTail : List (Option String)}
@@ -1986,7 +1986,7 @@ theorem trackerRun_emitAffineInfinitySelect {t : Tracker} {s0 : StackState} {res
       (vals' := [.vBool (decide (px = 0) && decide (py = 0)), .vBigint ry, .vBigint rx, .vBool notinf, .vBigint qy, .vBigint qx, .vBigint py, .vBigint px])
       (by have hL := h6.1; simp at hL ⊢; omega)
       (by cases decide (px = 0) <;> cases decide (py = 0) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   have n7 := trackerRun_nm_rawBlock h7 n6; dsimp only [List.drop] at n7
   generalize (decide (px = 0) && decide (py = 0)) = pinf at h7 ⊢
   -- qinf = (qx == 0) AND (qy == 0)
@@ -2008,7 +2008,7 @@ theorem trackerRun_emitAffineInfinitySelect {t : Tracker} {s0 : StackState} {res
       (vals' := [.vBool (decide (qx = 0) && decide (qy = 0)), .vBool pinf, .vBigint ry, .vBigint rx, .vBool notinf, .vBigint qy, .vBigint qx, .vBigint py, .vBigint px])
       (by have hL := h13.1; simp at hL ⊢; omega)
       (by cases decide (qx = 0) <;> cases decide (qy = 0) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   have n14 := trackerRun_nm_rawBlock h14 n13; dsimp only [List.drop] at n14
   generalize (decide (qx = 0) && decide (qy = 0)) = qinf at h14 ⊢
   -- usep = qinf AND NOT pinf
@@ -2018,7 +2018,7 @@ theorem trackerRun_emitAffineInfinitySelect {t : Tracker} {s0 : StackState} {res
       (vals' := [.vBool (qinf && !pinf), .vBool qinf, .vBool pinf, .vBigint ry, .vBigint rx, .vBool notinf, .vBigint qy, .vBigint qx, .vBigint py, .vBigint px])
       (by have hL := h16.1; simp at hL ⊢; omega)
       (by cases pinf <;> cases qinf <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
   have n17 := trackerRun_nm_rawBlock h17 n16; dsimp only [List.drop] at n17
   -- useq = pinf
   have ⟨h18, n18⟩ := trackerRun_copyToTop (name := "_pinf") (newName := "_useq") (v := .vBool pinf) h17 (by rw [n17]; rfl); rw [n17] at n18
@@ -2029,7 +2029,7 @@ theorem trackerRun_emitAffineInfinitySelect {t : Tracker} {s0 : StackState} {res
       (vals' := [.vBool (pinf || qinf), .vBool pinf, .vBool (qinf && !pinf), .vBigint ry, .vBigint rx, .vBool notinf, .vBigint qy, .vBigint qx, .vBigint py, .vBigint px])
       (by have hL := h20.1; simp at hL ⊢; omega)
       (by cases pinf <;> cases qinf <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   have n21 := trackerRun_nm_rawBlock h21 n20; dsimp only [List.drop] at n21
   -- user = notinf AND NOT anyinf
   have ⟨h22, n22⟩ := trackerRun_toTop h21 (name := "_notinf") (d := 5) (by rw [n21]; rfl) rfl; rw [n21] at n22; dsimp only [List.eraseIdx] at h22 n22
@@ -2038,7 +2038,7 @@ theorem trackerRun_emitAffineInfinitySelect {t : Tracker} {s0 : StackState} {res
       (vals' := [.vBool (notinf && !(pinf || qinf)), .vBool pinf, .vBool (qinf && !pinf), .vBigint ry, .vBigint rx, .vBigint qy, .vBigint qx, .vBigint py, .vBigint px])
       (by have hL := h23.1; simp at hL ⊢; omega)
       (by cases notinf <;> cases (pinf || qinf) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
   have n24 := trackerRun_nm_rawBlock h24 n23; dsimp only [List.drop] at n24
   generalize (qinf && !pinf) = bUsep at h24 ⊢
   generalize (notinf && !(pinf || qinf)) = bUser at h24 ⊢
@@ -2148,13 +2148,13 @@ private theorem runOps_n110Guard_valid (s : StackState) (c : Bool) (px py : Int)
       { stack := .vBool (decide (py = 0)) :: .vBool c :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool (c && decide (py = 0)) :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     cases c <;> cases decide (py = 0) <;>
-      simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?]
+      simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?]
   rw [h2]; simp only [Bind.bind, Except.bind]
   have h3 : runOps [.opcode "OP_BOOLAND"]
       { stack := .vBool (c && decide (py = 0)) :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool (decide (px ≠ 0) && (c && decide (py = 0))) :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     cases (c && decide (py = 0)) <;> by_cases hpx : px = 0 <;>
-      simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, hpx]
+      simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, hpx]
   rw [h3]; simp only [Bind.bind, Except.bind]
   have hFalse : (decide (px ≠ 0) && (c && decide (py = 0))) = false := by
     cases c <;> by_cases hpx : px = 0 <;> by_cases hpy : py = 0 <;> simp_all
@@ -2179,12 +2179,12 @@ private theorem runOps_n110Guard_abort (s : StackState) (px : Int) (rest : List 
   have h2 : runOps [.opcode "OP_BOOLAND"]
       { stack := .vBool true :: .vBool true :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool true :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
-    simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?]
+    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?]
   rw [h2]; simp only [Bind.bind, Except.bind]
   have h3 : runOps [.opcode "OP_BOOLAND"]
       { stack := .vBool true :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool true :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
-    simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, hpx]
+    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, hpx]
   rw [h3]; simp only [Bind.bind, Except.bind]
   simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, asBool?]
 
@@ -2221,7 +2221,7 @@ theorem trackerRun_affineAdd {t : Tracker} {s0 : StackState} {rest : List Value}
       (vals' := [.vBool (decide (px = qx) && decide (py = qy)), .vBool (decide (px = qx)), .vBigint qy, .vBigint qx, .vBigint py, .vBigint px])
       (by have hL := h8.1; simp at hL ⊢; omega)
       (by cases decide (px = qx) <;> cases decide (py = qy) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   have n9 := trackerRun_nm_rawBlock h9 n8; dsimp only [List.drop] at n9
   have ⟨h10, n10⟩ := trackerRun_toTop h9 (name := "_xeq") (d := 1) (by rw [n9]; rfl) rfl; rw [n9] at n10; dsimp only [List.eraseIdx] at h10 n10
   have ⟨h11, n11⟩ := trackerRun_copyToTop (name := "_cond") (newName := "_cond_c") (v := .vBool (decide (px = qx) && decide (py = qy))) h10 (by rw [n10]; rfl); rw [n10] at n11
@@ -2622,7 +2622,7 @@ theorem runOps_buildJacobianAddOrDoubleBody (s0 : StackState) (rest : List Value
       (vals' := [.vBool (decide (vH = 0) && decide (vR = 0)), .vBigint vZ3, .vBigint vY3, .vBigint vX3, .vBigint jz, .vBigint jy, .vBigint jx, .vBigint k', .vBigint ay, .vBigint ax])
       (by have hL := hc8.1; simp at hL ⊢; omega)
       (by cases decide (vH = 0) <;> cases decide (vR = 0) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
   have nc9 := trackerRun_nm_rawBlock hc9 nc8; dsimp at nc9
   generalize (decide (vH = 0) && decide (vR = 0)) = vCond at hc9 ⊢
   -- Move add result aside, restore saved accumulator, double it
@@ -3508,7 +3508,7 @@ theorem runOps_emitEcOnCurve_total (s : StackState) (pt : ByteArray) (rest : Lis
       (vals' := [.vBool (decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)), .vBigint vy, .vBigint vx, .vBool (decide (pt.size = 64))])
       (by have hL := hTc2.1; simp at hL ⊢; omega)
       (by cases decide (vx < Ec.fieldP) <;> cases decide (vy < Ec.fieldP) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
   have hNmCan := trackerRun_nm_rawBlock hCan hNmTc2; dsimp at hNmCan
   -- lhs = y^2, rhs = x^3 + 7
   have ⟨hY2, hNmY2⟩ := trackerRun_fieldSqr hCan (aName := "_y") (resultName := "_y2") (d := 1)
@@ -3539,7 +3539,7 @@ theorem runOps_emitEcOnCurve_total (s : StackState) (pt : ByteArray) (rest : Lis
       (vals' := [.vBool ((decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)) && decide (lhs = rhs)), .vBool (decide (pt.size = 64))])
       (by have hL := hTe2.1; simp at hL ⊢; omega)
       (by cases (decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)) <;> cases decide (lhs = rhs) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
   have hNmEqOk := trackerRun_nm_rawBlock hEqOk hNmTe2; dsimp at hNmEqOk
   have ⟨hTl1, hNmTl1⟩ := trackerRun_toTop hEqOk (name := "_len_ok") (d := 1) (by rw [hNmEqOk]; rfl) rfl; rw [hNmEqOk] at hNmTl1; dsimp at hTl1 hNmTl1
   have ⟨hTl2, hNmTl2⟩ := trackerRun_toTop hTl1 (name := "_eq_ok") (d := 1) (by rw [hNmTl1]; rfl) rfl; rw [hNmTl1] at hNmTl2; dsimp at hTl2 hNmTl2
@@ -3547,7 +3547,7 @@ theorem runOps_emitEcOnCurve_total (s : StackState) (pt : ByteArray) (rest : Lis
       (vals' := [.vBool (decide (pt.size = 64) && ((decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)) && decide (lhs = rhs)))])
       (by have hL := hTl2.1; simp at hL ⊢; omega)
       (by cases decide (pt.size = 64) <;> cases ((decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)) && decide (lhs = rhs)) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
   rw [hRes.2]
   simp only [List.cons_append, List.nil_append, fieldP_eq, Secp256k1.ecOnCurve, cp, vx, vy, lhs, rhs]
   rfl
@@ -3756,7 +3756,7 @@ theorem trackerRun_affineAdd_abort {t : Tracker} {s0 : StackState} {rest : List 
       (vals' := [.vBool (decide (px = qx) && decide (py = qy)), .vBool (decide (px = qx)), .vBigint qy, .vBigint qx, .vBigint py, .vBigint px])
       (by have hL := h8.1; simp at hL ⊢; omega)
       (by cases decide (px = qx) <;> cases decide (py = qy) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   have n9 := trackerRun_nm_rawBlock h9 n8; dsimp only [List.drop] at n9
   have ⟨h10, n10⟩ := trackerRun_toTop h9 (name := "_xeq") (d := 1) (by rw [n9]; rfl) rfl; rw [n9] at n10; dsimp only [List.eraseIdx] at h10 n10
   have ⟨h11, n11⟩ := trackerRun_copyToTop (name := "_cond") (newName := "_cond_c") (v := .vBool (decide (px = qx) && decide (py = qy))) h10 (by rw [n10]; rfl); rw [n10] at n11
@@ -3987,7 +3987,7 @@ theorem runOps_emitPointGate_valid (s : StackState) (pt : ByteArray) (k : Int) (
   unfold Secp256k1.ecMulValid at hVal
   cases hZ : decide (pt.toList = zeroBlob.toList) <;> cases hOC : Secp256k1.ecOnCurve pt <;>
     simp [zeroBlob, hZ, hOC] at hVal ⊢ <;>
-    simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?]
+    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?]
 
 theorem runOps_emitPointGate_abort (s : StackState) (pt : ByteArray) (k : Int) (rest : List Value)
     (hBad : Secp256k1.ecMulValid pt = false)
@@ -4010,7 +4010,7 @@ theorem runOps_emitPointGate_abort (s : StackState) (pt : ByteArray) (k : Int) (
   unfold Secp256k1.ecMulValid at hBad
   cases hZ : decide (pt.toList = zeroBlob.toList) <;> cases hOC : Secp256k1.ecOnCurve pt <;>
     simp [zeroBlob, hZ, hOC] at hBad ⊢ <;>
-    simp [runOps, stepNonIf, runOpcode, liftIntBin, popN, StackState.pop?, StackState.push, asInt?, asBool?]
+    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?]
 
 /-- Zero-axiom replacement for the retired `Crypto.Spec.emitEcMul_runOps_eq` axiom:
 on any `ecMulValid pt = true` (on-curve or all-zero infinity blob) and arbitrary `k : Int`,

@@ -147,6 +147,11 @@ def decodeStmtFuel : Nat → Json → Except String Stmt
           .ok (.exprStmt (← decodeExprFuel defaultDecodeFuel (← j.getObjVal? "expr")))
       | "returnStmt" =>
           .ok (.returnStmt (← decodeExprFuel defaultDecodeFuel (← j.getObjVal? "expr")))
+      | "rawScript" =>
+          let bytes ← parseBytesVal j "bytes"
+          let inA ← getNatVal j "inArity"
+          let outA ← getNatVal j "outArity"
+          .ok (.rawScript bytes inA outA)
       | other => .error s!"unknown Stmt kind: {other}"
 
 def decodeStmtsFuel (fuel : Nat) : List Json → Except String (List Stmt)
@@ -302,7 +307,11 @@ def decodeSMethodAST (j : Json) : Except String SMethodAST := do
     match j.getObjValAs? Bool "hasReplayGuard" with
     | .ok b => b
     | .error _ => false
-  .ok { name, params, body, isPublic, continuation := decodeContinuationMode j, hasReplayGuard }
+  let extraParams ←
+    match j.getObjVal? "extraParams" with
+    | .ok (.arr xs) => xs.toList.mapM (FromJson.fromJson? (α := ANFParam))
+    | _ => .ok []
+  .ok { name, params, body, isPublic, continuation := decodeContinuationMode j, hasReplayGuard, extraParams }
 
 def decodeSContractAST (j : Json) : Except String SContractAST := do
   let contractName ← getStr j "contractName"

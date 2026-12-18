@@ -1,0 +1,424 @@
+#!/usr/bin/env tsx
+/**
+ * Wave 29: Randomized Bitcoin Script VM Differential Fuzzer (`vm-fuzz-bsv.cts`)
+ *
+ * Generates N deterministic seeded random Bitcoin Script programs across 6
+ * adversarial opcode families and executes every single one through BOTH:
+ *   1. Lean 4's trusted `Stack/Eval.lean` VM (`vmOracle --batch`)
+ *   2. Production `@bsv/sdk` `Spend` consensus interpreter
+ *
+ * Hard-fails on ANY consensus acceptance discrepancy (0 drifts allowed).
+ *
+ * Usage:
+ *   npx tsx runar-verification/scripts/vm-fuzz-bsv.cts [--num 1000] [--seed 292929]
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { LockingScript, Spend, UnlockingScript } from '@bsv/sdk';
+
+const VERIF_DIR = path.resolve(__dirname, '..');
+const BIN_PATH = path.join(VERIF_DIR, '.lake/build/bin/vmOracle');
+
+interface CliOpts {
+  num: number;
+  seed: number;
+}
+
+function parseArgs(argv: string[]): CliOpts {
+  let num = 1000;
+  let seed = 292929;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === '--num' && argv[i + 1]) num = parseInt(argv[++i]!, 10);
+    else if (a === '--seed' && argv[i + 1]) seed = parseInt(argv[++i]!, 10);
+  }
+  return { num, seed };
+}
+
+function makeRng(seed: number) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (min: number, max: number) => Math.floor(next() * (max - min + 1)) + min;
+  const pick = <T,>(arr: readonly T[]): T => arr[int(0, arr.length - 1)]!;
+  const bool = (p = 0.5) => next() < p;
+  return { int, pick, bool };
+}
+
+type Rng = ReturnType<typeof makeRng>;
+
+/** Minimal BIP-62 push encoding for a raw byte array (hex). */
+function pushBytesHex(hex: string): string {
+  const len = hex.length / 2;
+  if (len === 0) return '00';
+  if (len === 1) {
+    const b = parseInt(hex, 16);
+    if (b >= 1 && b <= 16) return (0x50 + b).toString(16).padStart(2, '0');
+    if (b === 0x81) return '4f';
+  }
+  if (len <= 75) return len.toString(16).padStart(2, '0') + hex;
+  if (len <= 255) return '4c' + len.toString(16).padStart(2, '0') + hex;
+  const lo = (len & 0xff).toString(16).padStart(2, '0');
+  const hi = ((len >> 8) & 0xff).toString(16).padStart(2, '0');
+  return '4d' + lo + hi + hex;
+}
+
+/** Encode a JS bigint into minimal little-endian sign-magnitude BSV ScriptNum bytes. */
+function encodeScriptNum(n: bigint): string {
+  if (n === 0n) return '';
+  const neg = n < 0n;
+  let abs = neg ? -n : n;
+  const bytes: number[] = [];
+  while (abs > 0n) {
+    bytes.push(Number(abs & 0xffn));
+    abs >>= 8n;
+  }
+  const last = bytes[bytes.length - 1]!;
+  if ((last & 0x80) !== 0) {
+    bytes.push(neg ? 0x80 : 0x00);
+  } else if (neg) {
+    bytes[bytes.length - 1] = last | 0x80;
+  }
+  return bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function pushIntHex(n: bigint): string {
+  return pushBytesHex(encodeScriptNum(n));
+}
+
+function randomEdgeInt(rng: Rng): bigint {
+  const bucket = rng.int(0, 7);
+  switch (bucket) {
+    case 0: return 0n;
+    case 1: return rng.pick([-1n, 1n, -2n, 2n, 16n, -16n, 17n, -17n]);
+    case 2: return rng.pick([127n, -127n, 128n, -128n, 255n, -255n, 256n, -256n]);
+    case 3: return rng.pick([32767n, -32767n, 32768n, -32768n, 65535n, -65535n, 65536n]);
+    case 4: return BigInt(rng.int(-10000, 10000));
+    case 5: return rng.pick([
+      (1n << 31n) - 1n, -(1n << 31n), (1n << 32n),
+      (1n << 63n) - 1n, -(1n << 63n), (1n << 64n) + 7n,
+    ]);
+    case 6: return (1n << BigInt(rng.int(65, 256))) - BigInt(rng.int(0, 1000));
+    default: return -((1n << BigInt(rng.int(65, 192))) + BigInt(rng.int(1, 500)));
+  }
+}
+
+function randomBytesHex(rng: Rng, maxLen = 16): string {
+  if (rng.bool(0.2)) {
+    return rng.pick(['', '00', '80', '0000', '0080', '01', 'ff', '7f', '81', '0001', '0180', '8000', '8080']);
+  }
+  const len = rng.int(0, maxLen);
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += rng.int(0, 255).toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+interface FuzzCase {
+  name: string;
+  family: string;
+  unlockHex: string;
+  lockHex: string;
+}
+
+/** Family 0: Random arithmetic + comparison + div/mod/neg/abs/min/max/within chains. */
+function genArithCase(rng: Rng, idx: number): FuzzCase {
+  const a = randomEdgeInt(rng);
+  const b = randomEdgeInt(rng);
+  const c = randomEdgeInt(rng);
+  const unlockHex = pushIntHex(a) + pushIntHex(b) + pushIntHex(c);
+  const binOps = ['93', '94', '95', '96', '97', '9a', '9b', '9c', '9e', '9f', 'a0', 'a1', 'a2', 'a3', 'a4'];
+  const unOps = ['8b', '8c', '8f', '90', '91', '92'];
+  let lockHex = '';
+  if (rng.bool(0.25)) {
+    // OP_WITHIN: a <= c < b (consumes 3 items -> 1 bool)
+    lockHex = 'a5';
+    if (rng.bool(0.5)) lockHex += rng.pick(unOps);
+  } else {
+    lockHex += rng.pick(binOps); // combines b, c
+    if (rng.bool(0.5)) lockHex += rng.pick(unOps);
+    lockHex += rng.pick(binOps); // combines a, res
+    if (rng.bool(0.5)) lockHex += rng.pick(unOps);
+    if (rng.bool(0.35)) {
+      lockHex += pushIntHex(randomEdgeInt(rng)) + rng.pick(['9c', '9e', '9f', 'a0', '87']);
+    }
+  }
+  return { name: `arith_${idx}`, family: 'arith', unlockHex, lockHex };
+}
+
+/** Family 1: Random byte manipulation (CAT, SPLIT, SIZE, BIN2NUM, NUM2BIN, bitwise, LSHIFT/RSHIFT). */
+function genByteCase(rng: Rng, idx: number): FuzzCase {
+  const sub = rng.int(0, 4);
+  if (sub === 0) {
+    // OP_CAT + OP_SPLIT + OP_SIZE
+    const x = randomBytesHex(rng, 12);
+    const y = randomBytesHex(rng, 12);
+    const totalLen = (x.length + y.length) / 2;
+    const pos = rng.bool(0.2) ? rng.pick([-1n, BigInt(totalLen + 1), BigInt(totalLen + 5)]) : BigInt(rng.int(0, totalLen));
+    const unlockHex = pushBytesHex(x) + pushBytesHex(y);
+    const lockHex = '7e' + pushIntHex(pos) + '7f' + rng.pick(['7e', '75', '7c75', '8293', '7e82']);
+    return { name: `bytes_split_${idx}`, family: 'bytes', unlockHex, lockHex };
+  } else if (sub === 1) {
+    // OP_BIN2NUM + OP_NUM2BIN roundtrip & edge widths
+    const raw = randomBytesHex(rng, 10);
+    const width = rng.bool(0.2) ? rng.pick([-1n, 0n, 1n, 2n]) : BigInt(rng.int(0, 12));
+    const unlockHex = pushBytesHex(raw);
+    const lockHex = '81' + pushIntHex(width) + '80' + rng.pick(['82', '81', '81009c', '0087']);
+    return { name: `bytes_num2bin_${idx}`, family: 'bytes', unlockHex, lockHex };
+  } else if (sub === 2) {
+    // Bitwise OP_AND / OP_OR / OP_XOR / OP_INVERT (equal & unequal lengths)
+    const sameLen = rng.bool(0.75);
+    const len = rng.int(0, 12);
+    const x = randomBytesHex(rng, len);
+    const y = sameLen ? (() => {
+      let s = '';
+      for (let i = 0; i < x.length / 2; i++) s += rng.int(0, 255).toString(16).padStart(2, '0');
+      return s;
+    })() : randomBytesHex(rng, 12);
+    const op = rng.pick(['84', '85', '86']);
+    const unlockHex = pushBytesHex(x) + pushBytesHex(y);
+    const lockHex = (rng.bool(0.3) ? '83' : '') + op + (rng.bool(0.4) ? '83' : '') + rng.pick(['', '82', '81']);
+    return { name: `bytes_bitwise_${idx}`, family: 'bytes', unlockHex, lockHex };
+  } else if (sub === 3) {
+    // OP_LSHIFT / OP_RSHIFT (including 0, >bitlen, negative counts)
+    const x = randomBytesHex(rng, 8);
+    const shift = rng.bool(0.2)
+      ? rng.pick([-1n, -8n, 0n, 1n, 7n, 8n, 64n, 128n])
+      : BigInt(rng.int(0, 40));
+    const op = rng.pick(['98', '99']);
+    const unlockHex = pushBytesHex(x) + pushIntHex(shift);
+    const lockHex = op + rng.pick(['', '82', '81', '0087']);
+    return { name: `bytes_shift_${idx}`, family: 'bytes', unlockHex, lockHex };
+  } else {
+    // Multi-op byte pipeline
+    const a = randomBytesHex(rng, 8);
+    const b = randomBytesHex(rng, 8);
+    const unlockHex = pushBytesHex(a) + pushBytesHex(b);
+    const lockHex = '7e768252967f7582' + rng.pick(['00a0', '509c', '']);
+    return { name: `bytes_pipe_${idx}`, family: 'bytes', unlockHex, lockHex };
+  }
+}
+
+/** Family 2: Random stack & altstack choreography (PICK, ROLL, SWAP, ROT, TUCK, NIP, IFDUP, DEPTH, TO/FROMALTSTACK). */
+function genStackCase(rng: Rng, idx: number): FuzzCase {
+  const nInit = rng.int(3, 6);
+  let unlockHex = '';
+  for (let i = 0; i < nInit; i++) {
+    unlockHex += rng.bool(0.5) ? pushIntHex(randomEdgeInt(rng)) : pushBytesHex(randomBytesHex(rng, 4));
+  }
+  // Occasionally push to altstack in unlockHex to verify altstack clears before lockHex
+  if (rng.bool(0.2)) {
+    unlockHex += '516b'; // OP_1 OP_TOALTSTACK in scriptSig
+  }
+  const steps = rng.int(2, 6);
+  let lockHex = '';
+  let altDepth = 0;
+  for (let s = 0; s < steps; s++) {
+    const choice = rng.int(0, 11);
+    switch (choice) {
+      case 0: lockHex += '76'; break; // DUP
+      case 1: lockHex += '7c'; break; // SWAP
+      case 2: lockHex += '78'; break; // OVER
+      case 3: lockHex += '7b'; break; // ROT
+      case 4: lockHex += '77'; break; // NIP
+      case 5: lockHex += '7d'; break; // TUCK
+      case 6: lockHex += '73'; break; // IFDUP
+      case 7: lockHex += '74'; break; // DEPTH
+      case 8: lockHex += pushIntHex(BigInt(rng.int(0, 3))) + '79'; break; // PICK
+      case 9: lockHex += pushIntHex(BigInt(rng.int(0, 2))) + '7a'; break; // ROLL
+      case 10: lockHex += '6b'; altDepth++; break; // TOALTSTACK
+      case 11:
+        if (altDepth > 0) { lockHex += '6c'; altDepth--; }
+        else lockHex += '75'; // DROP
+        break;
+    }
+  }
+  while (altDepth > 0 && rng.bool(0.8)) {
+    lockHex += '6c';
+    altDepth--;
+  }
+  // Occasionally test empty altstack underflow
+  if (rng.bool(0.08)) lockHex += '6c';
+  return { name: `stack_${idx}`, family: 'stack', unlockHex, lockHex };
+}
+
+/** Family 3: Random nested OP_IF / OP_NOTIF / OP_ELSE / OP_ENDIF + VERIFY with edge truthiness. */
+function genControlFlowCase(rng: Rng, idx: number): FuzzCase {
+  const c1 = rng.pick(['', '00', '80', '0000', '0080', '01', '02', 'ff', '0001', '8000', '0180']);
+  const c2 = rng.pick(['', '00', '80', '01', '7f', '0080', '0200']);
+  const a = randomEdgeInt(rng);
+  const b = randomEdgeInt(rng);
+  const unlockHex = pushBytesHex(c2) + pushBytesHex(c1);
+  const if1 = rng.pick(['63', '64']); // OP_IF or OP_NOTIF
+  const if2 = rng.pick(['63', '64']);
+  const hasElse1 = rng.bool(0.75);
+  const hasElse2 = rng.bool(0.75);
+  const thnInner = pushIntHex(a) + pushIntHex(b) + rng.pick(['93', '94', '9c', '9f']);
+  const elsInner = pushIntHex(b) + pushIntHex(a) + rng.pick(['93', '94', 'a0', '9e']);
+  const inner = if2 + thnInner + (hasElse2 ? '67' + elsInner : '') + '68';
+  const elsOuter = '75' + pushIntHex(a) + (rng.bool(0.3) ? '69' + pushIntHex(1n) : '');
+  const lockHex = if1 + inner + (hasElse1 ? '67' + elsOuter : '') + '68';
+  return { name: `cf_${idx}`, family: 'control_flow', unlockHex, lockHex };
+}
+
+/** Family 4: Random hash pipelines (SHA256, RIPEMD160, HASH160, HASH256 + CAT + SPLIT + EQUAL). */
+function genHashCase(rng: Rng, idx: number): FuzzCase {
+  const x = randomBytesHex(rng, 24);
+  const y = randomBytesHex(rng, 24);
+  const hashOps = ['a6', 'a8', 'a9', 'aa']; // RIPEMD160, SHA256, HASH160, HASH256
+  const h1 = rng.pick(hashOps);
+  const h2 = rng.pick(hashOps);
+  const unlockHex = pushBytesHex(x) + pushBytesHex(y);
+  // Compute hash(x || y) and compare against deterministic or perturbed transform
+  let lockHex = '7e' + h1;
+  if (rng.bool(0.5)) {
+    // Self-equality check via OP_DUP + second hash
+    lockHex += '76' + h2 + '7c' + h2 + '87';
+  } else {
+    // Check exact output length (20 for RIPEMD160/HASH160, 32 for SHA256/HASH256)
+    const expLen = (h1 === 'a6' || h1 === 'a9') ? 20n : 32n;
+    const checkLen = rng.bool(0.85) ? expLen : expLen + 1n;
+    lockHex += '82' + pushIntHex(checkLen) + '9c';
+  }
+  return { name: `hash_${idx}`, family: 'hash', unlockHex, lockHex };
+}
+
+/** Family 5: Random mixed multi-stage scripts (realistic compiler-like shapes + edge rejections). */
+function genMixedCase(rng: Rng, idx: number): FuzzCase {
+  const x = randomEdgeInt(rng);
+  const y = randomEdgeInt(rng);
+  const raw = randomBytesHex(rng, 10);
+  const unlockHex = pushIntHex(x) + pushIntHex(y) + pushBytesHex(raw);
+  // Hash raw, take first 4 bytes, bin2num, combine with x and y, branch, verify
+  const lockHex =
+    'a8' + // SHA256(raw) -> 32B
+    '547f75' + // SPLIT at 4, DROP right -> 4B
+    '81' + // BIN2NUM
+    '93' + // + y
+    '7600a0' + // DUP > 0
+    '63' + '93' + '67' + '94' + '68' + // IF ADD ELSE SUB ENDIF
+    (rng.bool(0.5) ? '90' : '8f') + // ABS or NEGATE
+    (rng.bool(0.4) ? '009e' : '00a2'); // != 0 or >= 0
+  return { name: `mixed_${idx}`, family: 'mixed', unlockHex, lockHex };
+}
+
+function runBsvSpend(unlockHex: string, lockHex: string): { accepted: boolean; error?: string } {
+  try {
+    const spend = new Spend({
+      sourceTXID: '00'.repeat(32),
+      sourceOutputIndex: 0,
+      sourceSatoshis: 100000,
+      lockingScript: LockingScript.fromHex(lockHex),
+      transactionVersion: 2,
+      otherInputs: [],
+      outputs: [],
+      inputIndex: 0,
+      unlockingScript: UnlockingScript.fromHex(unlockHex),
+      inputSequence: 0xffffffff,
+      lockTime: 0,
+    });
+    return { accepted: spend.validate() };
+  } catch (err) {
+    return { accepted: false, error: (err as Error).message };
+  }
+}
+
+interface LeanVmResult {
+  name: string;
+  accepted: boolean;
+  stackLen: number;
+  topHex: string | null;
+  error: string | null;
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (!fs.existsSync(BIN_PATH)) {
+    console.error(`ERROR: vmOracle binary not found at ${BIN_PATH}. Build with: cd runar-verification && lake build vmOracle`);
+    process.exit(2);
+  }
+
+  const rng = makeRng(opts.seed);
+  const cases: FuzzCase[] = [];
+  for (let i = 0; i < opts.num; i++) {
+    const fam = i % 6;
+    if (fam === 0) cases.push(genArithCase(rng, i));
+    else if (fam === 1) cases.push(genByteCase(rng, i));
+    else if (fam === 2) cases.push(genStackCase(rng, i));
+    else if (fam === 3) cases.push(genControlFlowCase(rng, i));
+    else if (fam === 4) cases.push(genHashCase(rng, i));
+    else cases.push(genMixedCase(rng, i));
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-fuzz-'));
+  try {
+    const tsvPath = path.join(tmpDir, 'cases.tsv');
+    fs.writeFileSync(tsvPath, cases.map((c) => `${c.name}\t${c.unlockHex}\t${c.lockHex}`).join('\n') + '\n', 'utf8');
+
+    const rawOut = execFileSync(BIN_PATH, ['--batch', tsvPath], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const leanMap = new Map<string, LeanVmResult>();
+    for (const line of rawOut.split('\n').filter((l) => l.trim().length > 0)) {
+      const r = JSON.parse(line) as LeanVmResult;
+      leanMap.set(r.name, r);
+    }
+
+    let acceptedCount = 0;
+    let rejectedCount = 0;
+    const byFamily = new Map<string, { total: number; accepted: number; drifts: number }>();
+    const drifts: Array<{ c: FuzzCase; lean: LeanVmResult; bsv: { accepted: boolean; error?: string } }> = [];
+
+    for (const c of cases) {
+      const lean = leanMap.get(c.name);
+      if (!lean) {
+        console.error(`FATAL: missing Lean result for ${c.name}`);
+        process.exit(2);
+      }
+      const bsv = runBsvSpend(c.unlockHex, c.lockHex);
+      const stat = byFamily.get(c.family) ?? { total: 0, accepted: 0, drifts: 0 };
+      stat.total++;
+      if (lean.accepted) {
+        acceptedCount++;
+        stat.accepted++;
+      } else {
+        rejectedCount++;
+      }
+      if (lean.accepted !== bsv.accepted) {
+        stat.drifts++;
+        drifts.push({ c, lean, bsv });
+      }
+      byFamily.set(c.family, stat);
+    }
+
+    console.log(`[vm-fuzz-bsv] seed=${opts.seed} programs=${cases.length} accepted=${acceptedCount} rejected=${rejectedCount} drifts=${drifts.length}`);
+    for (const [fam, st] of [...byFamily.entries()].sort()) {
+      console.log(`  ${fam.padEnd(14)}: ${st.total} programs (${st.accepted} accepted, ${st.total - st.accepted} rejected, ${st.drifts} drifts)`);
+    }
+
+    if (drifts.length > 0) {
+      console.error(`\nDRIFT DETECTED (${drifts.length} discrepancies between Lean Stack/Eval.lean and @bsv/sdk Spend):`);
+      for (const d of drifts.slice(0, 20)) {
+        console.error(
+          `  DRIFT [${d.c.name}] unlock=${d.c.unlockHex} lock=${d.c.lockHex}\n` +
+          `    Lean: accepted=${d.lean.accepted} stackLen=${d.lean.stackLen} top=${d.lean.topHex} err=${d.lean.error}\n` +
+          `    BSV : accepted=${d.bsv.accepted} err=${d.bsv.error ?? 'none'}`,
+        );
+      }
+      process.exit(1);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+main();

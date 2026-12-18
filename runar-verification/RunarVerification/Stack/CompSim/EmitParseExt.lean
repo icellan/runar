@@ -2497,8 +2497,8 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                         unfold isIntBinCode at hIB
                         simp only [Bool.or_eq_true, beq_iff_eq] at hIB
                         rcases hIB with rfl | rfl
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                        · exact liftIntBin_sound _ hTagB.1 hTagB.2 ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                        · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                        · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
               | false =>
                   simp only [hIB, Bool.false_eq_true, ↓reduceIte] at hStep
                   cases hIU : isIntUnaryCode code with
@@ -2575,11 +2575,13 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                     simp only [isBytesTag, Bool.or_eq_true, beq_iff_eq] at hTag
                                     unfold isBytesUnaryCode at hBU
                                     simp only [Bool.or_eq_true, beq_iff_eq] at hBU
+                                    have hTag' : t = .exact ∨ t = .bytes0AsInt ∨ t = .intAsBytes ∨ t = .bytes1AsInt :=
+                                      hTag.elim Or.inl (fun h => Or.inr (Or.inl h))
                                     rcases hBU with (((rfl | rfl) | rfl) | rfl)
-                                    · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                                    · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                                    · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                                    · exact liftBytesUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    · exact liftBytesNumUnary_sound _ hTag' ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    · exact liftBytesNumUnary_sound _ hTag' ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    · exact liftBytesNumUnary_sound _ hTag' ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                                    · exact liftBytesNumUnary_sound _ hTag' ⟨hStk, hAlt, hOut, hProps, hPre⟩
                           | false =>
                               simp only [hBU, Bool.false_eq_true, ↓reduceIte] at hStep
                               split at hStep

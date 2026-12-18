@@ -74,12 +74,12 @@ private theorem liftBytesUnary_cons_eq
     (s : StackState) (bytes : ByteArray) (rest : List Value)
     (f : ByteArray → Value)
     (hStk : s.stack = .vBytes bytes :: rest) :
-    liftBytesUnary s f
+    liftBytesNumUnary s f
     = .ok ({ s with stack := rest }.push (f bytes)) := by
-  unfold liftBytesUnary
+  unfold liftBytesNumUnary
   unfold StackState.pop?
   rw [hStk]
-  -- `asBytes?` on `.vBytes bytes` reduces to `some bytes`.
+  -- `asBytesNum?` on `.vBytes bytes` reduces to `some bytes`.
   rfl
 
 /-! ## Phase B1 — `OP_SHA256` -/
@@ -106,7 +106,7 @@ theorem runOps_sha256Ops_eq
         | Except.ok s'   => runOps [] s') = _
   have hLift :
       runOpcode "OP_SHA256" s
-      = liftBytesUnary s (fun b => .vBytes (sha256 b)) := rfl
+      = liftBytesNumUnary s (fun b => .vBytes (sha256 b)) := rfl
   rw [hLift,
       liftBytesUnary_cons_eq s bytes rest
         (fun b => .vBytes (sha256 b)) hStk]
@@ -131,7 +131,7 @@ theorem runOps_ripemd160Ops_eq
         | Except.ok s'   => runOps [] s') = _
   have hLift :
       runOpcode "OP_RIPEMD160" s
-      = liftBytesUnary s (fun b => .vBytes (ripemd160 b)) := rfl
+      = liftBytesNumUnary s (fun b => .vBytes (ripemd160 b)) := rfl
   rw [hLift,
       liftBytesUnary_cons_eq s bytes rest
         (fun b => .vBytes (ripemd160 b)) hStk]
@@ -158,7 +158,7 @@ theorem runOps_hash160Ops_eq
         | Except.ok s'   => runOps [] s') = _
   have hLift :
       runOpcode "OP_HASH160" s
-      = liftBytesUnary s (fun b => .vBytes (hash160 b)) := rfl
+      = liftBytesNumUnary s (fun b => .vBytes (hash160 b)) := rfl
   rw [hLift,
       liftBytesUnary_cons_eq s bytes rest
         (fun b => .vBytes (hash160 b)) hStk]
@@ -197,7 +197,7 @@ theorem runOps_hash256Ops_eq
         | Except.ok s'   => runOps [] s') = _
   have hLift :
       runOpcode "OP_HASH256" s
-      = liftBytesUnary s (fun b => .vBytes (hash256 b)) := rfl
+      = liftBytesNumUnary s (fun b => .vBytes (hash256 b)) := rfl
   rw [hLift,
       liftBytesUnary_cons_eq s bytes rest
         (fun b => .vBytes (hash256 b)) hStk]

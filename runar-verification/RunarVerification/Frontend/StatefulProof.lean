@@ -2021,7 +2021,7 @@ theorem evalSStmts_lowerSStmts_eq
           dsimp only at hIHC
           let cRef := (lowerSExpr ctx cond).1
           let ctxC := (lowerSExpr ctx cond).2
-          let reassigned := (dedupStringsOrder [] (assignedNamesSStmts thn ++ assignedNamesSStmts els)).filter (ctxC.locals.contains ·)
+          let reassigned := (dedupStringsOrder [] (directAssignedNamesSStmts thn ++ directAssignedNamesSStmts els)).filter (ctxC.locals.contains ·)
           let tInit : LowerCtx := { nextTemp := ctxC.nextTemp, params := ctxC.params, locals := ctxC.locals, bindings := [] }
           let tCtx := lowerSStmts tInit thn
           let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctxC.params, locals := ctxC.locals, bindings := [] }

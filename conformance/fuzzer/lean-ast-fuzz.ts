@@ -255,7 +255,7 @@ function generateContracts(seed: number, num: number): Array<{ kind: string; src
   const out: Array<{ kind: string; src: string }> = [];
 
   for (let i = 0; i < num; i++) {
-    const shape = i % 7;
+    const shape = i % 9;
     if (shape === 0) {
       const k1 = rng.int(1, 50);
       const k2 = rng.int(1, 50);
@@ -400,7 +400,7 @@ export class FuzzIfSingle extends SmartContract {
 }
 `,
       });
-    } else {
+    } else if (shape === 6) {
       // Wave 26: 2-method stateful dispatch with @sighash SINGLE|FORKID
       const d1 = rng.int(1, 20);
       const d2 = rng.int(1, 20);
@@ -426,6 +426,61 @@ export class FuzzStatefulDispatch extends StatefulSmartContract {
       delta = delta + 1n;
     }
     this.count = this.count + delta;
+  }
+}
+`,
+      });
+    } else if (shape === 7) {
+      // Wave 28: multi-method dispatch calling a shared private helper with 2 args (exercises arg-before-thisRef lowering)
+      const k1 = rng.int(2, 9);
+      const k2 = rng.int(1, 25);
+      const k3 = rng.int(1, 30);
+      const op = rng.pick(['+', '-'] as const);
+      out.push({
+        kind: 'multi-method-helper',
+        src: `
+import { SmartContract, assert } from 'runar-lang';
+export class FuzzMultiHelper extends SmartContract {
+  readonly bound: bigint;
+  constructor(bound: bigint) { super(bound); this.bound = bound; }
+  private combine(a: bigint, b: bigint): bigint {
+    return a * ${k1}n ${op} b + ${k2}n;
+  }
+  public checkA(x: bigint, y: bigint, expected: bigint) {
+    const r: bigint = this.combine(x, y);
+    assert(r > this.bound);
+    assert(r === expected);
+  }
+  public checkB(z: bigint, expected: bigint) {
+    const r: bigint = this.combine(z, ${k3}n);
+    assert(r === expected);
+  }
+}
+`,
+      });
+    } else {
+      // Wave 28: outer if-without-else containing inner if/else merging 2 outer locals (exercises empty-else multi-var merge)
+      const c1 = rng.int(1, 20);
+      const c2 = rng.int(1, 20);
+      const c3 = rng.int(1, 20);
+      out.push({
+        kind: 'if-no-else-nested-merge',
+        src: `
+import { SmartContract, assert } from 'runar-lang';
+export class FuzzNoElseNested extends SmartContract {
+  readonly base: bigint;
+  constructor(base: bigint) { super(base); this.base = base; }
+  public check(outer: bigint, inner: bigint, x: bigint, expected: bigint) {
+    let a: bigint = x + ${c1}n;
+    let b: bigint = this.base;
+    if (outer > 0n) {
+      if (inner > 0n) {
+        a = a + ${c2}n;
+      } else {
+        b = b + ${c3}n;
+      }
+    }
+    assert(a + b === expected);
   }
 }
 `,

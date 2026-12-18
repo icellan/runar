@@ -139,7 +139,7 @@ private theorem runOps_booleanGateTail_vBool (b : Bool) (s : StackState) :
   cases b <;> cases s <;>
     simp [runOps, stepNonIf, StackState.push, StackState.pop?,
           Stack.Eval.applyDup, Stack.Eval.applySwap, Stack.Eval.runOpcode,
-          Stack.Eval.popN, Stack.Eval.liftIntBin,
+          Stack.Eval.popN, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?,
           Stack.Eval.asBytes?, Stack.Eval.asInt?, Stack.Eval.asBool?]
 
 /-- **W3 / BoolBamboozle (valid `.vBool`):**
@@ -168,19 +168,19 @@ theorem booleanParamGateOps_sound_vBigint (d : Nat) (s : StackState) (n : Int)
     cases s
     simp [runOps, stepNonIf, StackState.push, StackState.pop?,
           Stack.Eval.applyDup, Stack.Eval.applySwap, Stack.Eval.runOpcode,
-          Stack.Eval.popN, Stack.Eval.liftIntBin,
+          Stack.Eval.popN, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?,
           Stack.Eval.asBytes?, Stack.Eval.asInt?, Stack.Eval.asBool?]
   · by_cases h1 : n = 1
     · subst h1
       cases s
       simp [runOps, stepNonIf, StackState.push, StackState.pop?,
             Stack.Eval.applyDup, Stack.Eval.applySwap, Stack.Eval.runOpcode,
-            Stack.Eval.popN, Stack.Eval.liftIntBin,
+            Stack.Eval.popN, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?,
             Stack.Eval.asBytes?, Stack.Eval.asInt?, Stack.Eval.asBool?]
     · cases s
       simp [h0, h1, runOps, stepNonIf, StackState.push, StackState.pop?,
             Stack.Eval.applyDup, Stack.Eval.applySwap, Stack.Eval.runOpcode,
-            Stack.Eval.popN, Stack.Eval.liftIntBin,
+            Stack.Eval.popN, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?,
             Stack.Eval.asBytes?, Stack.Eval.asInt?, Stack.Eval.asBool?]
 
 /-- **W3 / BoolBamboozle (raw byte-string witness):**
@@ -200,20 +200,20 @@ theorem booleanParamGateOps_sound_vBytes (d : Nat) (s : StackState) (bs : ByteAr
     simp [h0, encodeMinimalLE_one_toList,
           runOps, stepNonIf, StackState.push, StackState.pop?,
           Stack.Eval.applyDup, Stack.Eval.applySwap, Stack.Eval.runOpcode,
-          Stack.Eval.popN, Stack.Eval.liftIntBin,
+          Stack.Eval.popN, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?,
           Stack.Eval.asBytes?, Stack.Eval.asInt?, Stack.Eval.asBool?]
   · by_cases h1 : bs.toList = [0x01]
     · cases s
       simp [h1, encodeMinimalLE_one_toList,
             runOps, stepNonIf, StackState.push, StackState.pop?,
             Stack.Eval.applyDup, Stack.Eval.applySwap, Stack.Eval.runOpcode,
-            Stack.Eval.popN, Stack.Eval.liftIntBin,
+            Stack.Eval.popN, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?,
             Stack.Eval.asBytes?, Stack.Eval.asInt?, Stack.Eval.asBool?]
     · cases s
       simp [h0, h1, encodeMinimalLE_one_toList,
             runOps, stepNonIf, StackState.push, StackState.pop?,
             Stack.Eval.applyDup, Stack.Eval.applySwap, Stack.Eval.runOpcode,
-            Stack.Eval.popN, Stack.Eval.liftIntBin,
+            Stack.Eval.popN, Stack.Eval.liftIntBinNum, Stack.Eval.asNum?,
             Stack.Eval.asBytes?, Stack.Eval.asInt?, Stack.Eval.asBool?]
 
 /-- Headline W3 / BoolBamboozle rejection corollary: any non-canonical byte witness

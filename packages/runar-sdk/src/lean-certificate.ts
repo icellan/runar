@@ -4,6 +4,10 @@
 
 import { Hash, Utils } from '@bsv/sdk';
 import type { LeanCertificate, RunarArtifact } from 'runar-ir-schema';
+import { RunarContract } from './contract.js';
+import type { DeployOptions, TransactionData } from './types.js';
+import type { Provider } from './providers/provider.js';
+import type { Signer } from './signers/signer.js';
 
 /** Allowed deployment modes produced by `runarVerify` / `runar compile --verify-lean`. */
 const VALID_DEPLOYMENTS = new Set(['direct', 'canonical-ctor']);
@@ -164,4 +168,37 @@ export function assertValidLeanCertificate(
     throw new Error(`Invalid Lean 4 certificate: ${res.reasons.join('; ')}`);
   }
   return res.certificate;
+}
+
+/**
+ * Fail-closed contract factory: verifies the artifact's Lean 4 proof certificate
+ * (0 compiler axioms, `nativeDecideInTCB === false`, SHA-256 match against
+ * `artifact.script`) BEFORE instantiating `RunarContract`.
+ */
+export function createVerifiedContract(
+  artifact: RunarArtifact,
+  constructorArgs: unknown[],
+  certOptions: VerifyLeanCertificateOptions = {},
+): RunarContract {
+  assertValidLeanCertificate(artifact, certOptions);
+  return new RunarContract(artifact, constructorArgs);
+}
+
+/**
+ * Fail-closed deployment helper: verifies the artifact's Lean 4 proof certificate
+ * BEFORE constructing the contract, requesting funding UTXOs, signing, or
+ * broadcasting any transaction.
+ */
+export async function deployVerifiedContract(
+  artifact: RunarArtifact,
+  constructorArgs: unknown[],
+  provider: Provider,
+  signer: Signer,
+  deployOptions: DeployOptions = {},
+  certOptions: VerifyLeanCertificateOptions = {},
+): Promise<{ contract: RunarContract; txid: string; tx: TransactionData; certificate: LeanCertificate }> {
+  const certificate = assertValidLeanCertificate(artifact, certOptions);
+  const contract = new RunarContract(artifact, constructorArgs);
+  const { txid, tx } = await contract.deploy(provider, signer, deployOptions);
+  return { contract, txid, tx, certificate };
 }

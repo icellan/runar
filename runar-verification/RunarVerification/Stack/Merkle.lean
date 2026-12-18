@@ -477,8 +477,8 @@ private theorem mlevel_stepNonIf_sha256
     = Except.ok { s with stack := .vBytes (ANF.Eval.Crypto.sha256 a) :: rest } := by
   show runOpcode "OP_SHA256" s = _
   unfold runOpcode
-  show liftBytesUnary s (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) = _
-  unfold liftBytesUnary
+  show liftBytesNumUnary s (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) = _
+  unfold liftBytesNumUnary
   unfold StackState.pop?
   rw [hStk]
   show Except.ok (({ s with stack := rest } : StackState).push
@@ -493,8 +493,8 @@ private theorem mlevel_stepNonIf_hash256
     = Except.ok { s with stack := .vBytes (ANF.Eval.Crypto.hash256 a) :: rest } := by
   show runOpcode "OP_HASH256" s = _
   unfold runOpcode
-  show liftBytesUnary s (fun b => .vBytes (ANF.Eval.Crypto.hash256 b)) = _
-  unfold liftBytesUnary
+  show liftBytesNumUnary s (fun b => .vBytes (ANF.Eval.Crypto.hash256 b)) = _
+  unfold liftBytesNumUnary
   unfold StackState.pop?
   rw [hStk]
   show Except.ok (({ s with stack := rest } : StackState).push

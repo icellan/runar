@@ -1316,6 +1316,311 @@ private def sampleStateEntries : List (StateFieldSpec × StateFieldVal) :=
       && deserializeStateFields [.bigint8, .bool1] (blob.take 8) == none
   | none => false
 
+/-! ## Part 7 (Wave 29): Dispatch & Stateful `compileHexSafe` Capstones, Active R-095 Pin Patching, and BIP-146 `NULLFAIL` -/
+
+/-- **Multi-Method Dispatch `Pipeline.compileHexSafe` Capstone (BIP-62 `MINIMALDATA` + `CLEANSTACK`):**
+For ANY multi-method ANF contract `p` accepted by `compSimDispatchVerifiedB p = true` whose
+`Pipeline.compileHexSafe p = .ok hex` runs without injected gates, hoisted `OP_CODESEPARATOR`,
+or unpatched R-095 pins, the decoded deployment Bitcoin Script `bytes` satisfies:
+1. BIP-62 `MINIMALDATA` (`checkMinimalDataBytes bytes.toList = true`),
+2. Exact BIP-62 `CLEANSTACK` agreement (`acceptAgreesClean`) for every valid method selector `sel`,
+3. Exact clean-stack invariant (`stack.length = 1 ∧ altstack = []`) on every accepting run, and
+4. Clean rejection of every out-of-range selector (`sel < 0 ∨ sel ≥ pubCount`). -/
+theorem compileHexSafe_dispatch_acceptAgreesClean
+    (p : ANFProgram) (hex : String)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hNoGates : (p.methods.any fun m => !(Pipeline.paramGatesForMethod p m).isEmpty) = false)
+    (hNoHoist : ((Lower.lower p).methods.any (·.needsCodeSeparator)) = false)
+    (hNoPin : hasCodePartLenPin
+      (Emit.appendBA
+        (Pipeline.r010CodeSeparatorPrologue (peepholeProgram (Lower.lower p)))
+        (Emit.emitFast (peepholeProgram (Lower.lower p)))).toList = false)
+    (hMinSafe : programMinimalSafe (peepholeProgram (Lower.lower p)) = true)
+    (hVer : CompSim.compSimDispatchVerifiedB p = true)
+    (hClean :
+      let m := (p.methods.filter (·.isPublic))[sel]'hSel
+      checkCleanStackOps
+        (foldPushRollPick (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops))
+        m.params.length = true)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hInv : StackInv (((p.methods.filter (·.isPublic))[sel]'hSel).params.map (fun q => some q.name)).reverse
+              initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (((p.methods.filter (·.isPublic))[sel]'hSel).params.map (·.name)) initialAnf) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsP p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+        (Pipeline.Soundness.runParsedBytes bytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+      (∀ sFinal,
+        Pipeline.Soundness.runParsedBytes bytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
+      (∀ badSel : Int, badSel < 0 ∨ badSel ≥ Int.ofNat (p.methods.filter (·.isPublic)).length →
+        ∀ st : StackState,
+          scriptAcceptsClean
+            (Pipeline.Soundness.runParsedBytes bytes { st with stack := .vBigint badSel :: st.stack }) = false) := by
+  obtain ⟨rawBytes, hCompileSafe, hHex⟩ :=
+    compileHexSafe_eq_compileSafe_bytes_of_unwrapped p hex hCompileHex hNoGates hNoHoist hNoPin
+  let stack := peepholeProgram (Lower.lower p)
+  have hRawEq : rawBytes = Emit.emitFast stack := by
+    unfold Pipeline.compileSafe at hCompileSafe
+    dsimp only [Bind.bind, Except.bind] at hCompileSafe
+    cases hV : Pipeline.validateStackProgram stack with
+    | error e => rw [hV] at hCompileSafe; cases hCompileSafe
+    | ok u =>
+        rw [hV] at hCompileSafe
+        injection hCompileSafe with hEq
+        exact hEq.symm
+  have hDisp := compileSafe_compSim_dispatch_cleanStack_acceptAgrees
+    p rawBytes sel hSel Γ0 initialAnf initialStack
+    hVer hCompileSafe hClean hΓ0 hInv hAlt0 hT hProps hParams
+  refine ⟨Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) rawBytes, hHex, ?_, ?_, ?_, ?_⟩
+  · rw [hRawEq]; exact compileHexSafe_prePatch_minimalData stack hMinSafe
+  · unfold acceptAgreesClean
+    rw [r010CodeSeparatorPrologue_preserves_scriptAcceptsClean]
+    exact hDisp.1
+  · intro sFinal hRun
+    rw [r010CodeSeparatorPrologue_runParsedBytes_eq] at hRun
+    exact hDisp.2 sFinal hRun
+  · intro badSel hOut st
+    rw [r010CodeSeparatorPrologue_preserves_scriptAcceptsClean]
+    exact compileSafe_compSim_dispatch_invalid_selector_cleanRejects p rawBytes badSel hOut st hVer hCompileSafe
+
+/-- **Stateful `OP_PUSH_TX` Low-S `Pipeline.compileHexSafe` Capstone (`MINIMALDATA` + `CLEANSTACK`):**
+For ANY single-method stateful ANF contract `p` accepted by `compSimStatefulLowSVerifiedB p = true`
+whose `Pipeline.compileHexSafe p = .ok hex` runs without injected gates, hoisted `OP_CODESEPARATOR`,
+or unpatched R-095 pins, the decoded deployment Bitcoin Script `bytes` satisfies BOTH BIP-62
+`MINIMALDATA` AND exact stateful BIP-62 `CLEANSTACK` observational agreement (`acceptAgreesClean`). -/
+theorem compileHexSafe_stateful_acceptAgreesClean_lowS
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart : ByteArray) (hex : String) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hNoGates : (p.methods.any fun m => !(Pipeline.paramGatesForMethod p m).isEmpty) = false)
+    (hNoHoist : ((Lower.lower p).methods.any (·.needsCodeSeparator)) = false)
+    (hNoPin : hasCodePartLenPin
+      (Emit.appendBA
+        (Pipeline.r010CodeSeparatorPrologue (peepholeProgram (Lower.lower p)))
+        (Emit.emitFast (peepholeProgram (Lower.lower p)))).toList = false)
+    (hMinSafe : programMinimalSafe (peepholeProgram (Lower.lower p)) = true)
+    (hVer : CompSim.compSimStatefulLowSVerifiedB p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hClean : checkStatefulCleanStackMethod p m sp.flag = true)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
+      codePart Γ0 initialAnf initialStack) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m)
+          codePart p.methods initialAnf m.body)
+        (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
+      (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  obtain ⟨rawBytes, hCompileSafe, hHex⟩ :=
+    compileHexSafe_eq_compileSafe_bytes_of_unwrapped p hex hCompileHex hNoGates hNoHoist hNoPin
+  let stack := peepholeProgram (Lower.lower p)
+  have hRawEq : rawBytes = Emit.emitFast stack := by
+    unfold Pipeline.compileSafe at hCompileSafe
+    dsimp only [Bind.bind, Except.bind] at hCompileSafe
+    cases hV : Pipeline.validateStackProgram stack with
+    | error e => rw [hV] at hCompileSafe; cases hCompileSafe
+    | ok u =>
+        rw [hV] at hCompileSafe
+        injection hCompileSafe with hEq
+        exact hEq.symm
+  have hSt := compileSafe_compSim_stateful_cleanStack_lowS
+    p m Γ0 codePart rawBytes sp initialAnf initialStack
+    hVer hPub hSplit hClean hΓ0 hCompileSafe hOracle hEntry
+  refine ⟨Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) rawBytes, hHex, ?_, ?_, ?_⟩
+  · rw [hRawEq]; exact compileHexSafe_prePatch_minimalData stack hMinSafe
+  · unfold acceptAgreesClean
+    rw [r010CodeSeparatorPrologue_preserves_scriptAcceptsClean]
+    exact hSt.1
+  · intro sFinal hRun
+    rw [r010CodeSeparatorPrologue_runParsedBytes_eq] at hRun
+    exact hSt.2 sFinal hRun
+
+/-! ### Active R-095 CodePart-Length Pin Patching Soundness -/
+
+private theorem patchCodePartLenPins_go_length (b0 b1 b2 b3 op : UInt8) :
+    ∀ (xs acc : List UInt8),
+      (Pipeline.patchCodePartLenPins.go b0 b1 b2 b3 op acc xs).length = acc.length + xs.length := by
+  intro xs acc
+  refine Nat.strongRecOn (motive := fun k => ∀ xs acc, xs.length = k →
+      (Pipeline.patchCodePartLenPins.go b0 b1 b2 b3 op acc xs).length = acc.length + xs.length)
+    xs.length ?_ xs acc rfl
+  intro k ih xs acc hLen
+  unfold Pipeline.patchCodePartLenPins.go
+  split
+  · rename_i c rest
+    by_cases hC : (c == 0x9c || c == 0xa2) = true
+    · simp only [hC, ↓reduceIte]
+      have hSub := ih (k - 9) (by simp at hLen; omega) rest
+        (0x69 :: op :: 0x81 :: b3 :: b2 :: b1 :: b0 :: 0x04 :: 0x76 :: acc) (by simp at hLen; omega)
+      rw [hSub]; simp at hLen ⊢; omega
+    · have hCf : (c == 0x9c || c == 0xa2) = false := Bool.eq_false_iff.mpr hC
+      simp only [hCf, Bool.false_eq_true, ↓reduceIte]
+      have hSub := ih (k - 1) (by simp at hLen; omega)
+        (0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: rest)
+        (0x76 :: acc) (by simp at hLen; simp; omega)
+      rw [hSub]; simp at hLen ⊢; omega
+  · rename_i x rest _
+    have hSub := ih (k - 1) (by simp at hLen; omega) rest (x :: acc) (by simp at hLen; omega)
+    rw [hSub]; simp at hLen ⊢; omega
+  · simp
+
+/-- **Active R-095 Pin-Patching Length Invariance:**
+For EVERY compiled Bitcoin Script `bs` — including scripts containing arbitrary active
+9-byte R-095 `_codePart` length pins — `Pipeline.patchCodePartLenPins bs delta exact`
+preserves exact byte length (`size`), guaranteeing zero downstream offset drift. -/
+theorem patchCodePartLenPins_size (bs : ByteArray) (delta : Nat) (exact : Bool) :
+    (Pipeline.patchCodePartLenPins bs delta exact).size = bs.size := by
+  unfold Pipeline.patchCodePartLenPins
+  dsimp only
+  change (ByteArray.mk (Pipeline.patchCodePartLenPins.go _ _ _ _ _ [] bs.toList).toArray).size = bs.size
+  rw [ByteArray.size, List.size_toArray, patchCodePartLenPins_go_length]
+  simp only [List.length_nil, Nat.zero_add]
+  rw [Parse.ByteArray.toList_eq_data_toList]; rfl
+
+/-- **Active R-095 Patched Pin Semantics & BIP-62 `MINIMALDATA`:**
+Every patched 9-byte R-095 `_codePart` length pin
+`[0x76, 0x04, b0, b1, b2, b3, 0x81, 0x9c, 0x69]` (`OP_DUP <4B LE> OP_BIN2NUM OP_NUMEQUAL OP_VERIFY`):
+1. Unconditionally satisfies BIP-62 `MINIMALDATA` (`checkMinimalDataBytes`) for ALL 4-byte
+   payloads `(b0, b1, b2, b3)` (4-byte direct push `0x04` is always minimal);
+2. Parses cleanly and executes on any stack `.vBigint n :: rest` to `.ok s` (preserving `n`
+   on top via `OP_DUP`) **if and only if** `n = decodeMinimalLE #[b0, b1, b2, b3]`, failing
+   with `.assertFailed` otherwise! -/
+theorem r095_patched_pin_minimalData_and_exec
+    (b0 b1 b2 b3 : UInt8) (n : Int) (s : StackState) (rest : List ANF.Eval.Value)
+    (hStk : s.stack = .vBigint n :: rest) :
+    let pinBytes : List UInt8 := [0x76, 0x04, b0, b1, b2, b3, 0x81, 0x9c, 0x69]
+    let target : Int := decodeMinimalLE (ByteArray.mk #[b0, b1, b2, b3])
+    checkMinimalDataBytes pinBytes = true ∧
+    Pipeline.Soundness.runParsedBytes (ByteArray.mk pinBytes.toArray) s =
+      (if n = target then .ok s else .error .assertFailed) := by
+  intro pinBytes target
+  have hMin : checkMinimalDataBytes pinBytes = true := by
+    simp [pinBytes, checkMinimalDataBytes]
+  refine ⟨hMin, ?_⟩
+  have hParse : Parse.parseScript (ByteArray.mk pinBytes.toArray) =
+      .ok [.dup, .push (.bytes (ByteArray.mk #[b0, b1, b2, b3])),
+           .opcode "OP_BIN2NUM", .opcode "OP_NUMEQUAL", .opcode "OP_VERIFY"] := by
+    unfold Parse.parseScript
+    rw [Parse.ByteArray.toList_eq_data_toList]
+    rfl
+  unfold Pipeline.Soundness.runParsedBytes
+  rw [hParse]
+  cases s with | mk stk alt outs prs pre =>
+  simp only at hStk
+  subst hStk
+  simp only [runOps, Stack.Eval.stepNonIf, Stack.Eval.applyDup,
+             Stack.Eval.runOpcode, Stack.Eval.liftIntBinNum, Stack.Eval.popN,
+             StackState.pop?, StackState.push, Stack.Eval.asBytes?,
+             Stack.Eval.asNum?, Stack.Eval.asInt?, Stack.Eval.asBool?, target]
+  by_cases hEq : n = decodeMinimalLE (ByteArray.mk #[b0, b1, b2, b3])
+  · simp [hEq]
+  · simp [hEq]
+
+/-! ### BIP-146 `SCRIPT_VERIFY_NULLFAIL` Consensus Hardening (Issue #106) -/
+
+/-- BIP-146 `SCRIPT_VERIFY_NULLFAIL` semantics for `OP_CHECKSIG`:
+a failing signature MUST be the empty byte vector (`EMPTY_SIG`, `sig.size = 0`);
+any non-empty failing signature aborts script execution immediately with `.assertFailed`
+instead of pushing `false`. -/
+def checkSigNullFail (sig pk : ByteArray) : Except ANF.Eval.EvalError ANF.Eval.Value :=
+  if ANF.Eval.Crypto.checkSig sig pk then
+    .ok (.vBool true)
+  else if sig.size == 0 then
+    .ok (.vBool false)
+  else
+    .error .assertFailed
+
+/-- Under BIP-146 `NULLFAIL`, `checkSigNullFail` agrees identically with standard
+`OP_CHECKSIG` whenever the signature is either valid OR `EMPTY_SIG` (`ByteArray.empty`). -/
+theorem nullFail_agrees_with_checkSig_on_valid_or_empty
+    (sig pk : ByteArray)
+    (hSafe : ANF.Eval.Crypto.checkSig sig pk = true ∨ sig = ByteArray.empty) :
+    checkSigNullFail sig pk = .ok (.vBool (ANF.Eval.Crypto.checkSig sig pk)) := by
+  unfold checkSigNullFail
+  rcases hSafe with hValid | hEmpty
+  · simp [hValid]
+  · subst hEmpty
+    have hSz : ByteArray.empty.size = 0 := rfl
+    cases hC : ANF.Eval.Crypto.checkSig ByteArray.empty pk <;> simp [hSz]
+
+/-- Under BIP-146 `NULLFAIL`, any non-empty failing signature is unconditionally rejected
+with `.error .assertFailed`. -/
+theorem nullFail_rejects_nonempty_invalid_sig
+    (sig pk : ByteArray)
+    (hInvalid : ANF.Eval.Crypto.checkSig sig pk = false)
+    (hNonEmpty : sig.size ≠ 0) :
+    checkSigNullFail sig pk = .error .assertFailed := by
+  unfold checkSigNullFail
+  have hNe : (sig.size == 0) = false := beq_false_of_ne hNonEmpty
+  simp [hInvalid, hNe]
+
+/-- **Issue #106 OR-CHECKSIG `EMPTY_SIG` Necessity Theorem:**
+In a branched `checkSig(sigA, pkA) || checkSig(sigB, pkB)` authorization contract
+evaluated under BIP-146 `NULLFAIL`, if branch A's signature is invalid
+(`checkSig sigA pkA = false`), the OR-CHECKSIG succeeds **if and only if** the spender
+passes `EMPTY_SIG` (`sigA.size = 0`) for the non-matching branch A AND a valid signature
+`sigB` for branch B! -/
+theorem nullFail_or_checksig_requires_empty_sig_for_fallback
+    (sigA pkA sigB pkB : ByteArray)
+    (hFailA : ANF.Eval.Crypto.checkSig sigA pkA = false) :
+    ((do
+        let a ← checkSigNullFail sigA pkA
+        let b ← checkSigNullFail sigB pkB
+        match a, b with
+        | ANF.Eval.Value.vBool ba, ANF.Eval.Value.vBool bb =>
+            .ok (ANF.Eval.Value.vBool (ba || bb))
+        | _, _ => .error (.typeError "bool")) = .ok (ANF.Eval.Value.vBool true)) ↔
+    (sigA.size = 0 ∧ ANF.Eval.Crypto.checkSig sigB pkB = true) := by
+  constructor
+  · intro hOk
+    by_cases hSz : sigA.size = 0
+    · have hA : checkSigNullFail sigA pkA = .ok (ANF.Eval.Value.vBool false) := by
+        unfold checkSigNullFail; simp [hFailA, hSz]
+      rw [hA] at hOk
+      cases hB : ANF.Eval.Crypto.checkSig sigB pkB with
+      | true => exact ⟨hSz, rfl⟩
+      | false =>
+          by_cases hSzB : sigB.size = 0
+          · have hBRes : checkSigNullFail sigB pkB = .ok (ANF.Eval.Value.vBool false) := by
+              unfold checkSigNullFail; simp [hB, hSzB]
+            rw [hBRes] at hOk; simp [Bind.bind, Except.bind] at hOk
+          · have hBRes : checkSigNullFail sigB pkB = .error .assertFailed :=
+              nullFail_rejects_nonempty_invalid_sig sigB pkB hB hSzB
+            rw [hBRes] at hOk; simp [Bind.bind, Except.bind] at hOk
+    · rw [nullFail_rejects_nonempty_invalid_sig sigA pkA hFailA hSz] at hOk
+      simp [Bind.bind, Except.bind] at hOk
+  · rintro ⟨hSz, hValidB⟩
+    have hA : checkSigNullFail sigA pkA = .ok (ANF.Eval.Value.vBool false) := by
+      unfold checkSigNullFail; simp [hFailA, hSz]
+    have hB : checkSigNullFail sigB pkB = .ok (ANF.Eval.Value.vBool true) := by
+      unfold checkSigNullFail; simp [hValidB]
+    simp [hA, hB, Bind.bind, Except.bind]
+
+#audit_axioms compileHexSafe_dispatch_acceptAgreesClean
+#audit_axioms compileHexSafe_stateful_acceptAgreesClean_lowS
+#audit_axioms patchCodePartLenPins_size
+#audit_axioms r095_patched_pin_minimalData_and_exec
+#audit_axioms nullFail_agrees_with_checkSig_on_valid_or_empty
+#audit_axioms nullFail_rejects_nonempty_invalid_sig
+#audit_axioms nullFail_or_checksig_requires_empty_sig_for_fallback
+
 end CompileHexSafeCapstone
 end CompSim
 end RunarVerification.Stack
