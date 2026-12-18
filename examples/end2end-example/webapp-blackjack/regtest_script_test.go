@@ -104,3 +104,88 @@ func TestF0700_StopPropagatesDockerExitStatus(t *testing.T) {
 		})
 	}
 }
+
+// F-0701 (CX-BUG-134): when regtest.sh was reached through a symlink, the
+// script directory was computed as `cd "$($(pwd)/$(readlink "$0"))"`, which
+// EXECUTES the link target as a command inside the command substitution
+// instead of using it as a path. The data directory ($DIR/regtest/n1) and the
+// forwarded bitcoin-cli arguments ($@) were also unquoted, so paths and
+// arguments containing spaces were split.
+//
+// These tests prove, with a copy of the script in a directory whose name
+// contains a space and symlinks to it (absolute and relative targets) from
+// another such directory: `start` through the link creates regtest/n1 next to
+// the REAL script, passes the data volume to docker as ONE argument, and
+// exits 0; and arguments forwarded to bitcoin-cli reach docker unchanged, a
+// space inside an argument included. They do not prove the container starts.
+
+func linkedScript(t *testing.T, relative bool) (link, realDir string) {
+	t.Helper()
+	root := t.TempDir()
+	realDir = filepath.Join(root, "real dir")
+	linkDir := filepath.Join(root, "link dir")
+	for _, d := range []string{realDir, linkDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src, err := os.ReadFile("regtest.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "regtest.sh"), src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(realDir, "regtest.sh")
+	if relative {
+		target = filepath.Join("..", "real dir", "regtest.sh")
+	}
+	link = filepath.Join(linkDir, "regtest.sh")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	return link, realDir
+}
+
+func TestF0701_StartThroughSymlinkInDirectoryWithSpaces(t *testing.T) {
+	for name, relative := range map[string]bool{"absolute link target": false, "relative link target": true} {
+		t.Run(name, func(t *testing.T) {
+			link, realDir := linkedScript(t, relative)
+			fd := newFakeDocker(t)
+			got, out := fd.runScript(t, link, "0", "start")
+			if got != 0 {
+				t.Fatalf("regtest.sh start through a symlink exited %d: %s", got, out)
+			}
+			if _, err := os.Stat(filepath.Join(realDir, "regtest", "n1", "bitcoin.conf")); err != nil {
+				t.Fatalf("bitcoin.conf not created next to the real script: %v (output %q)", err, out)
+			}
+			calls := fd.calls(t)
+			if len(calls) != 1 || calls[0][0] != "run" {
+				t.Fatalf("want exactly one docker run, got %q", calls)
+			}
+			var volume string
+			for i, a := range calls[0] {
+				if a == "--volume" && i+1 < len(calls[0]) {
+					volume = calls[0][i+1]
+				}
+			}
+			if !strings.HasSuffix(volume, "real dir/regtest/n1:/data") {
+				t.Fatalf("data volume argument = %q, want one argument ending in \"real dir/regtest/n1:/data\" (docker args %q)", volume, calls[0])
+			}
+		})
+	}
+}
+
+func TestF0701_ForwardedArgumentsKeepTheirBoundaries(t *testing.T) {
+	link, _ := linkedScript(t, false)
+	fd := newFakeDocker(t)
+	got, out := fd.runScript(t, link, "0", "sendtoaddress", "an address with spaces", "1.5")
+	if got != 0 {
+		t.Fatalf("exited %d: %s", got, out)
+	}
+	calls := fd.calls(t)
+	want := []string{"exec", "bitcoin-sv-regtest", "bitcoin-cli", "-conf=/data/bitcoin.conf", "sendtoaddress", "an address with spaces", "1.5"}
+	if len(calls) != 1 || strings.Join(calls[0], "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("docker args = %q, want %q", calls, want)
+	}
+}
