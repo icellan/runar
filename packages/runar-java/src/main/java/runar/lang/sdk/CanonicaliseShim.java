@@ -87,7 +87,10 @@ public final class CanonicaliseShim {
             return;
         }
 
-        System.out.print(out);
+        // canonicalJson emits non-ASCII as literal UTF-8; System.out would
+        // re-encode with the platform charset, so write the bytes ourselves.
+        byte[] bytes = out.getBytes(StandardCharsets.UTF_8);
+        System.out.write(bytes, 0, bytes.length);
         System.out.flush();
         if (out.startsWith(REJECT_PREFIX) || out.startsWith(CRASH_PREFIX)) {
             System.exit(3);
