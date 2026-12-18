@@ -8,6 +8,46 @@
       "expires": "2027-06-15",
       "sha256": "bfcaae01717a910b32656483b2eae66c16063ee5f29e8d47fbe684839c8f9796",
       "reviewer": "fix-session: F-0593 (independent review: remediation/reviews/group-javasdk.md)"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_anf_interpreter.zig",
+      "reason": "refuse-only (F-0639, F-0641): safediv/divmod(minInt,-1) and out-of-range split lengths now abort through ScriptNumberError instead of panicking, safemod(x,-1) returns 0 without a trapping @rem; split predicates are equivalent for every non-overflowing input, so no pinned byte can move",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "42b003fe4280ab5a50047fd9944f0cad2af8bd0292aceb16555e7b382c59b0e3",
+      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_call.zig",
+      "reason": "refuse-only (F-0639): checked satoshi sums, fee product and output-index casts return typed errors on inputs that previously panicked, and estimateCallFee saturates on overflow; in-range inputs build the same bytes, so no pinned byte can move",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "c9a9d84971689c6977f662642e59816f4b792091be4addd45561073432d342ed",
+      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_contract.zig",
+      "reason": "refuse-only (F-0639, F-0641, F-0642): overflow, OOM, fee-rate and unresolved-state errors now propagate instead of silent defaults; F-0642 resizes the allPrevouts placeholder only for calls funded by more than one input, and no pinned call vector covers allPrevouts; no splicing code changed",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "e13f50416402b3988feebec8f97d4d5502d8e204ee43400c6e6a72878f0c04fc",
+      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_state.zig",
+      "reason": "refuse-only (F-0639): encodeBigScriptNumber refuses non-decimal digits, and minInt(i64), which previously panicked, now encodes to the 9-byte script number Go produces; every other value encodes as before, so no pinned byte can move",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "7c7c18f1999c40f33e80af2ef0557b3f05e262b75b033be39cbca4476adfe687",
+      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_types.zig",
+      "reason": "refuse-only (F-0643, F-0641, F-0644): fromJson refuses malformed artifacts instead of panicking or defaulting (every tracked artifact still parses), propagates the ANF re-stringify error, and TransactionData.deinit frees per-entry strings; no reader output for a valid artifact changes",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "6c7d8c8fc8eff9633cf5b18b08e6f70f675478cbf037b3f5e0af088fd39d8db4",
+      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
     }
   ]
 }

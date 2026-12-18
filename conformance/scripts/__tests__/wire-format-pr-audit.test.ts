@@ -1643,16 +1643,34 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // constructor-slot-splicing, but no splicing code changed and a refusal
     // emits no bytes, so no pinned byte can move. Spent, and must be deleted,
     // on the next edit to RunarContract.java.
+    // 2026-12-18 — five entries, the Zig SDK files of the zigsdkrobust batch
+    // (F-0639, F-0641, F-0642, F-0643, F-0644): `sdk_anf_interpreter.zig`,
+    // `sdk_call.zig`, `sdk_contract.zig`, `sdk_state.zig`, `sdk_types.zig`.
+    // Refusals and error propagation on inputs that previously panicked or got
+    // a silent default; minInt(i64) now encodes (it panicked) to the bytes Go
+    // produces; F-0642 resizes the allPrevouts placeholder only for calls
+    // funded by more than one input, which no pinned call vector covers. Each
+    // is spent, and must be deleted, on the next edit to its file.
     const entries = loadExceptions(REPO_ROOT);
-    const expiry: Record<string, string> = {
-      'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': '2027-06-15',
+    const zigReviewer =
+      'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
+    const expected: Record<string, { expires: string; reviewer: string }> = {
+      'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': {
+        expires: '2027-06-15',
+        reviewer: 'fix-session: F-0593 (independent review: remediation/reviews/group-javasdk.md)',
+      },
+      'packages/runar-zig/src/sdk_anf_interpreter.zig': { expires: '2027-06-16', reviewer: zigReviewer },
+      'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
+      'packages/runar-zig/src/sdk_contract.zig': { expires: '2027-06-16', reviewer: zigReviewer },
+      'packages/runar-zig/src/sdk_state.zig': { expires: '2027-06-16', reviewer: zigReviewer },
+      'packages/runar-zig/src/sdk_types.zig': { expires: '2027-06-16', reviewer: zigReviewer },
     };
-    expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expiry).sort());
+    expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
     // exception, it is a permanent hole.
     for (const e of entries) {
-      expect(e.expires).toBe(expiry[e.path]);
-      expect(e.reviewer).toBe('fix-session: F-0593 (independent review: remediation/reviews/group-javasdk.md)');
+      expect(e.expires).toBe(expected[e.path].expires);
+      expect(e.reviewer).toBe(expected[e.path].reviewer);
       expect(e.sha256).toMatch(/^[0-9a-f]{64}$/);
     }
   });
