@@ -1010,6 +1010,10 @@ module RunarCompiler
           end
         end
 
+        if !is_constructor && check(TOK_SEMI)
+          # F-0760: a method must have a body.
+          fatal("#{@file_name}:#{peek.line}:#{peek.col}: " + Frontend.java_method_without_body_message(method_name))
+        end
         expect(TOK_LBRACE, "'{'")
         body = []
         while !check(TOK_RBRACE) && !check(TOK_EOF)

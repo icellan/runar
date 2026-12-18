@@ -217,6 +217,12 @@ final class LexDiag {
     static final String JAVA_EXTRA_TOP_LEVEL_DECLARATION =
         "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
 
+    /** F-0760: a .runar.java method declared without a body (`void f(...);`,
+     * abstract or not). It used to be given an empty body by TS, Go, Zig and Java. */
+    static String javaMethodWithoutBody(String name) {
+        return "method '" + name + "' has no body; a .runar.java method must be declared with a body";
+    }
+
     static String staticField(String name) {
         return "static fields are not allowed in Rúnar contracts; field '" + name + "' is declared static";
     }

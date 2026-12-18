@@ -558,9 +558,14 @@ public final class JavaParser {
             }
         }
 
-        List<Statement> body = m.getBody() == null
-            ? List.of()
-            : convertStatements(m.getBody().getStatements(), filename, cu);
+        // F-0760: a semicolon-only declaration has no javac body; it used to
+        // become an empty implementation.
+        if (m.getBody() == null) {
+            SourceLocation loc = locationOf(m, cu, filename);
+            throw new ParseException(filename + ":" + loc.line() + ":" + loc.column() + ": "
+                + LexDiag.javaMethodWithoutBody(m.getName().toString()));
+        }
+        List<Statement> body = convertStatements(m.getBody().getStatements(), filename, cu);
 
         String name = isConstructor ? "constructor" : m.getName().toString();
         SighashDirective.Result sighash = isConstructor

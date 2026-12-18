@@ -50,6 +50,7 @@ import {
   staticFieldMessage,
   JAVA_METHOD_NAMED_CONSTRUCTOR,
   JAVA_EXTRA_TOP_LEVEL_DECLARATION,
+  javaMethodWithoutBody,
   JAVA_FROM_HEX_RECEIVER,
   JAVA_GENERIC_NEW,
   staticMethodMessage,
@@ -801,6 +802,8 @@ class JavaParser {
     }
     const body: Statement[] = [];
     if (this.current().type === ';') {
+      // F-0760: a method must have a body.
+      this.errorAt(this.current(), javaMethodWithoutBody(name));
       this.advance();
     } else {
       this.expect('{');

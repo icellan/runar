@@ -186,6 +186,12 @@ export const JAVA_FROM_HEX_RECEIVER =
  * .runar.java file declares exactly one class; anything after the contract
  * class's closing brace used to be silently discarded.
  */
+/** F-0760: a .runar.java method declared without a body (`void f(...);`,
+ * abstract or not). It used to be given an empty body by TS, Go, Zig and Java. */
+export function javaMethodWithoutBody(name: string): string {
+  return `method '${name}' has no body; a .runar.java method must be declared with a body`;
+}
+
 export const JAVA_EXTRA_TOP_LEVEL_DECLARATION =
   'only one class declaration is allowed in a .runar.java file; nothing may follow the contract class';
 

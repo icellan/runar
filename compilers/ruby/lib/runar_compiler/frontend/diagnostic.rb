@@ -219,6 +219,12 @@ module RunarCompiler
     JAVA_FROM_HEX_RECEIVER =
       'fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")'
 
+    # F-0760: a .runar.java method declared without a body (`void f(...);`,
+    # abstract or not). It used to be given an empty body by TS, Go, Zig and Java.
+    def self.java_method_without_body_message(name)
+      "method '#{name}' has no body; a .runar.java method must be declared with a body"
+    end
+
     # F-0758: a top-level declaration after the .runar.java contract class. A
     # .runar.java file declares exactly one class; anything after the contract
     # class's closing brace used to be silently discarded.

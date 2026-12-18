@@ -1328,8 +1328,11 @@ const Parser = struct {
             self.skipTypeNameList(false);
         }
 
-        // Abstract / interface methods: `Type name(params);` with no body
-        if (self.match(.semicolon)) {
+        // F-0760: a method must have a body (`Type name(params);` used to
+        // compile as an empty implementation).
+        if (self.current.kind == .semicolon) {
+            self.addErrorFmt(lex_diag.JAVA_METHOD_WITHOUT_BODY_FMT, .{name});
+            _ = self.bump();
             return .{ .name = name, .is_public = is_public, .params = params.items, .body = &.{}, .source_loc = loc };
         }
 

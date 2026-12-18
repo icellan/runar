@@ -232,6 +232,12 @@ pub const JAVA_FROM_HEX_RECEIVER: &str =
 /// the constructor (Go, Python) or dropped from the method list (TS, Rust,
 /// Ruby, Java) while Zig kept it. The constructor is declared with the class
 /// name.
+/// F-0760: a .runar.java method declared without a body (`void f(...);`,
+/// abstract or not). It used to be given an empty body by TS, Go, Zig and Java.
+pub fn java_method_without_body_message(name: &str) -> String {
+    format!("method '{}' has no body; a .runar.java method must be declared with a body", name)
+}
+
 /// F-0758: a top-level declaration after the .runar.java contract class. A
 /// .runar.java file declares exactly one class; anything after the contract
 /// class's closing brace used to be silently discarded.

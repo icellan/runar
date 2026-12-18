@@ -1299,8 +1299,10 @@ func (p *javaParser) parseMethod(name string, returnType TypeNode, annotations m
 	p.expectBodyOpen("method '"+name+"'", true)
 
 	var body []Statement
-	if p.match(javaTokSemi) {
-		// abstract / interface method — no body
+	if p.current().kind == javaTokSemi {
+		// F-0760: a method must have a body (it used to compile as empty).
+		p.addError(JavaMethodWithoutBodyMsg(name))
+		p.advance()
 		body = nil
 	} else {
 		body = p.parseBlock()

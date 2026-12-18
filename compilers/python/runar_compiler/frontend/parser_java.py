@@ -49,7 +49,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
 
@@ -1067,6 +1067,10 @@ class _JavaParser:
         params = self._parse_params()
         self._parse_throws_clause()
         visibility = "public" if is_public_ann else "private"
+        if self.check(TOK_SEMI):
+            # F-0760: a method must have a body.
+            raise _JavaParseError(f"{self.file_name}:{self.peek().line}:{self.peek().col}: "
+                                  + java_method_without_body_message(name))
         body = self._parse_block()
         # N-331 refuses an unknown return type name; D12 FE-F4 keeps the
         # declared type on the method for the type checker.

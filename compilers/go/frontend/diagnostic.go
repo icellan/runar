@@ -201,6 +201,12 @@ const JavaGenericNewMsg = "type arguments are not supported after 'new' (generic
 // `Foo.fromHex("..")` compiled as the bare literal.
 const JavaFromHexReceiverMsg = `fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")`
 
+// JavaMethodWithoutBodyMsg is F-0760: a .runar.java method declared without a body (`void f(...);`,
+// abstract or not). It used to be given an empty body by TS, Go, Zig and Java.
+func JavaMethodWithoutBodyMsg(name string) string {
+	return "method '" + name + "' has no body; a .runar.java method must be declared with a body"
+}
+
 // JavaExtraTopLevelDeclarationMsg is F-0758's refusal of anything after the
 // .runar.java contract class: a file declares exactly one class, and an extra
 // declaration used to be silently discarded.

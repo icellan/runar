@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -1179,8 +1179,18 @@ impl<'a> JavaParser<'a> {
             let params = self.parse_param_list();
             // Optional `throws X, Y` (F-0360: parsed, not skipped).
             self.parse_throws_clause();
-            self.expect_body_open(&format!("method '{}'", member_name));
-            let body = if matches!(self.current().typ, TokenType::LBrace) {
+            // F-0760: a method must have a body; report the shared sentence
+            // at the `;` instead of a header error.
+            let bodyless = matches!(self.current().typ, TokenType::Semi);
+            if bodyless {
+                self.error(java_method_without_body_message(&member_name));
+                self.advance();
+            } else {
+                self.expect_body_open(&format!("method '{}'", member_name));
+            }
+            let body = if bodyless {
+                Vec::new()
+            } else if matches!(self.current().typ, TokenType::LBrace) {
                 self.parse_block()
             } else {
                 // Abstract-ish / missing body: record empty.

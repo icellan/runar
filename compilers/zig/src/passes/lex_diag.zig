@@ -79,6 +79,10 @@ pub const JAVA_FROM_HEX_RECEIVER = "fromHex(\"...\") is only supported on a Rún
 /// the constructor (Go, Python) or dropped from the method list (TS, Rust,
 /// Ruby, Java) while Zig kept it. The constructor is declared with the class
 /// name.
+/// F-0760: a .runar.java method declared without a body (`void f(...);`,
+/// abstract or not). It used to be given an empty body by TS, Go, Zig and Java.
+pub const JAVA_METHOD_WITHOUT_BODY_FMT = "method '{s}' has no body; a .runar.java method must be declared with a body";
+
 /// F-0758: a top-level declaration after the .runar.java contract class. A
 /// .runar.java file declares exactly one class; anything after the contract
 /// class's closing brace used to be silently discarded.
