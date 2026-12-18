@@ -961,10 +961,22 @@ class GoParser extends ParserCore<GoToken> {
     // Handle array types: [N]Type
     if (this.current().type === '[') {
       this.advance();
-      const length = parseInt(this.expect('number').value, 10);
+      // F-0740: range-check the exact value before it becomes a number. The
+      // token holds the exact decimal value, but parseInt rounded anything
+      // beyond 2^53, and an oversized length reached the fixed-array
+      // expansion. The bound is the Go tier's (math.MaxInt32, F-0277).
+      const dim = this.expect('number');
       this.expect(']');
       const element = this.nest.nested(this.loc(), () => this.parseGoType());
-      return { kind: 'fixed_array_type', element, length };
+      if (dim.type === 'number' && BigInt(dim.value) > 2147483647n) {
+        this.errors.push(makeDiagnostic(
+          `array length ${dim.value} is out of range for a compile-time integer (maximum 2147483647)`,
+          'error',
+          { file: this.file, line: dim.line, column: dim.column },
+        ));
+        return { kind: 'custom_type', name: 'unknown' };
+      }
+      return { kind: 'fixed_array_type', element, length: parseInt(dim.value, 10) };
     }
 
     // Fallback
