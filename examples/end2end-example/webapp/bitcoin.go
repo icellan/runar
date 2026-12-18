@@ -214,13 +214,23 @@ func findUTXO(txid, expectedScript string) (*UTXO, error) {
 	return nil, fmt.Errorf("no output matching script in TX %s", txid)
 }
 
+// buildFundingTx locks contractSats in the contract. Each wallet pays its own
+// half of the stake (Alice contractSats/2, Bob the remainder) out of its own
+// input and gets its own surplus back as change (F-0750); the inputs are never
+// pooled, so a wallet cannot subsidise the other's stake or have its surplus
+// handed over as change. No fee is deducted, as before (regtest relays it), so
+// each wallet's fee share is zero.
 func buildFundingTx(alice, bob *Wallet, aliceUTXO, bobUTXO *UTXO, lockingScriptHex string, contractSats uint64) (string, error) {
-	// The change below is computed in unsigned arithmetic: inputs short of the
-	// stake would wrap to ~2^64 and be paid out as change. Refuse first (F-0511).
-	total := aliceUTXO.Satoshis + bobUTXO.Satoshis
-	if total < aliceUTXO.Satoshis || total < contractSats {
-		return "", fmt.Errorf("insufficient funds: inputs total %d sats but the contract needs %d",
-			aliceUTXO.Satoshis+bobUTXO.Satoshis, contractSats)
+	// Refuse before any unsigned subtraction below can wrap to ~2^64 (F-0511).
+	aliceStake := contractSats / 2
+	bobStake := contractSats - aliceStake
+	if aliceUTXO.Satoshis < aliceStake {
+		return "", fmt.Errorf("insufficient funds: alice's input is %d sats but her share of the stake is %d",
+			aliceUTXO.Satoshis, aliceStake)
+	}
+	if bobUTXO.Satoshis < bobStake {
+		return "", fmt.Errorf("insufficient funds: bob's input is %d sats but his share of the stake is %d",
+			bobUTXO.Satoshis, bobStake)
 	}
 
 	tx := transaction.NewTransaction()
@@ -250,16 +260,17 @@ func buildFundingTx(alice, bob *Wallet, aliceUTXO, bobUTXO *UTXO, lockingScriptH
 		LockingScript: lockScript,
 	})
 
-	changeSats := total - contractSats
-	if changeSats > 546 {
+	if aliceChange := aliceUTXO.Satoshis - aliceStake; aliceChange > 546 {
 		aliceChangeScript, _ := script.NewFromHex(alice.P2PKH)
 		tx.AddOutput(&transaction.TransactionOutput{
-			Satoshis:      changeSats / 2,
+			Satoshis:      aliceChange,
 			LockingScript: aliceChangeScript,
 		})
+	}
+	if bobChange := bobUTXO.Satoshis - bobStake; bobChange > 546 {
 		bobChangeScript, _ := script.NewFromHex(bob.P2PKH)
 		tx.AddOutput(&transaction.TransactionOutput{
-			Satoshis:      changeSats - changeSats/2,
+			Satoshis:      bobChange,
 			LockingScript: bobChangeScript,
 		})
 	}
