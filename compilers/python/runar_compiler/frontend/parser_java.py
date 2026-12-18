@@ -843,6 +843,13 @@ class _JavaParser:
                     self.advance()
             if records is not None and name:
                 records.append((name, self.tokens[arg_start:self.pos], start_loc))
+            if not validate and name == "Sighash":
+                # F-0763: validate=False is the class-level and parameter
+                # position, which carries no sighash metadata; a `@Sighash`
+                # there annotates no method.
+                self.errors.append(Diagnostic(
+                    message=lost_directive_message("@sighash"),
+                    severity=Severity.ERROR, loc=start_loc))
             if validate and name and name not in self._KNOWN_ANNOTATIONS:
                 self.errors.append(Diagnostic(
                     message=f"unsupported annotation @{name}",

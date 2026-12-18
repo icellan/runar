@@ -977,9 +977,20 @@ impl<'a> JavaParser<'a> {
 
     /// Skip an annotation (`@Name` or `@Name(args)`) at the current position.
     fn skip_annotation(&mut self) {
+        let at_loc = self.loc();
         self.expect_tok(&TokenType::At);
         // `@Ident` or `@pkg.Ident` — identifier chain.
+        let name_start = self.pos;
         self.skip_qualified_name();
+        // F-0763: this skips class-level and parameter annotations, which
+        // carry no sighash metadata; a `@Sighash` there annotates no method.
+        let simple = self.tokens[name_start..self.pos].iter().rev().find_map(|t| match &t.typ {
+            TokenType::Ident(n) => Some(n.clone()),
+            _ => None,
+        });
+        if simple.as_deref() == Some("Sighash") {
+            self.errors.push(Diagnostic::error(lost_directive_message("@sighash"), Some(at_loc)));
+        }
         if matches!(self.current().typ, TokenType::LParen) {
             // Balanced skip of the annotation argument list.
             self.advance();

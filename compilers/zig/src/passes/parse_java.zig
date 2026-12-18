@@ -990,12 +990,16 @@ const Parser = struct {
     fn skipClassHeaderCruft(self: *Parser) void {
         while (true) {
             if (self.current.kind == .at) {
-                _ = self.bump();
+                const at_tok = self.bump();
                 // Annotation name (may be qualified: A.B.C)
+                var ann_name: []const u8 = "";
                 while (self.current.kind == .ident) {
-                    _ = self.bump();
+                    ann_name = self.bump().text;
                     if (self.current.kind == .dot) _ = self.bump() else break;
                 }
+                // F-0763: the class carries no sighash metadata; a `@Sighash`
+                // here annotates no method.
+                if (std.mem.eql(u8, ann_name, "Sighash")) self.addErrorAtLoc(self.tokenSourceLoc(at_tok), sighash_directive.LOST_SIGHASH_ERROR);
                 // Optional (args)
                 if (self.current.kind == .lparen) self.skipBalancedParens();
                 continue;
@@ -1289,11 +1293,15 @@ const Parser = struct {
             // Skip param annotations / `final`
             while (true) {
                 if (self.current.kind == .at) {
-                    _ = self.bump();
+                    const at_tok = self.bump();
+                    var ann_name: []const u8 = "";
                     while (self.current.kind == .ident) {
-                        _ = self.bump();
+                        ann_name = self.bump().text;
                         if (self.current.kind == .dot) _ = self.bump() else break;
                     }
+                    // F-0763: a parameter carries no sighash metadata; a
+                    // `@Sighash` here annotates no method.
+                    if (std.mem.eql(u8, ann_name, "Sighash")) self.addErrorAtLoc(self.tokenSourceLoc(at_tok), sighash_directive.LOST_SIGHASH_ERROR);
                     if (self.current.kind == .lparen) self.skipBalancedParens();
                     continue;
                 }

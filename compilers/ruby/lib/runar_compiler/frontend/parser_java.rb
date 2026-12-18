@@ -547,8 +547,13 @@ module RunarCompiler
         # Skip top-level annotations/modifiers on the class itself
         while !check(TOK_EOF)
           if check(TOK_AT)
-            # Skip annotation
-            parse_annotation
+            # Skip annotation. F-0763: the class carries no sighash metadata;
+            # a `@Sighash` here annotates no method.
+            ann_loc = loc
+            if parse_annotation == "Sighash"
+              @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@sighash"),
+                                        severity: Severity::ERROR, loc: ann_loc)
+            end
             modifiers_seen = true
             next
           end

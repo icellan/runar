@@ -868,9 +868,20 @@ func (p *javaParser) parseQualifiedNameTail() string {
 
 // skipAnnotation consumes a full `@Name` or `@Name(args)` annotation.
 func (p *javaParser) skipAnnotation() {
+	at := p.current()
 	p.expect(javaTokAt)
 	// Name (possibly qualified)
+	name := ""
+	defer func() {
+		// F-0763: this skips class-level and parameter annotations, which
+		// carry no sighash metadata; a `@Sighash` there annotates no method.
+		if name == "Sighash" {
+			loc := SourceLocation{File: p.fileName, Line: at.line, Column: at.col}
+			p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: &loc})
+		}
+	}()
 	for p.current().kind == javaTokIdent {
+		name = p.current().value
 		p.advance()
 		if p.current().kind == javaTokDot {
 			p.advance()

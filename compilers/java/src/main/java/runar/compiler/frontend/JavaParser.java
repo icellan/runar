@@ -287,6 +287,7 @@ public final class JavaParser {
     // ---------------------------------------------------------------
 
     private static ContractNode convertClass(ClassTree cls, String filename, Unit cu) {
+        refuseLostSighash(cls.getModifiers()); // F-0763
         ParentClass parentClass = determineParentClass(cls, filename);
 
         List<PropertyNode> properties = new ArrayList<>();
@@ -528,6 +529,7 @@ public final class JavaParser {
 
         List<ParamNode> params = new ArrayList<>(m.getParameters().size());
         for (VariableTree p : m.getParameters()) {
+            refuseLostSighash(p.getModifiers()); // F-0763
             params.add(new ParamNode(p.getName().toString(), convertType(p.getType(), filename)));
         }
 
@@ -585,6 +587,17 @@ public final class JavaParser {
         }
         return new MethodNode(name, params, body, vis, locationOf(m, cu, filename),
             sighash == null ? null : sighash.value(), null, declaredReturn);
+    }
+
+    /**
+     * F-0763: a {@code @Sighash} on a declaration that carries no sighash
+     * metadata (the class, a parameter, a local) annotates no method. Only the
+     * field and constructor paths used to check it; elsewhere it vanished.
+     */
+    private static void refuseLostSighash(com.sun.source.tree.ModifiersTree mods) {
+        if (mods != null && hasAnnotation(mods, "Sighash")) {
+            throw new ParseException(SighashDirective.lostDirectiveMessage("@sighash"));
+        }
     }
 
     private static MethodNode syntheticConstructor(List<PropertyNode> properties, String filename) {
@@ -708,6 +721,7 @@ public final class JavaParser {
     private static Statement convertStatement(StatementTree s, String filename, Unit cu) {
         SourceLocation loc = locationOf(s, cu, filename);
         if (s instanceof VariableTree v) {
+            refuseLostSighash(v.getModifiers()); // F-0763
             TypeNode type = convertType(v.getType(), filename);
             Expression init = v.getInitializer() != null ? convertExpression(v.getInitializer(), filename, cu) : null;
             if (init == null) {

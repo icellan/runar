@@ -591,11 +591,18 @@ class JavaParser {
 
   // Skip an annotation: `@Name` with optional `(...)` argument list.
   private skipAnnotation(): void {
-    this.expect('@');
+    const at = this.expect('@');
     // annotation name may be qualified: @runar.lang.Public
-    if (this.current().type === 'ident') this.advance();
+    let name = '';
+    if (this.current().type === 'ident') name = this.advance().value;
     while (this.current().type === '.' && this.lookahead(1).type === 'ident') {
-      this.advance(); this.advance();
+      this.advance(); name = this.advance().value;
+    }
+    // F-0763: this skips class-level and parameter annotations, which carry
+    // no sighash metadata; a `@Sighash` there annotates no method.
+    if (name === 'Sighash') {
+      this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error',
+        { file: this.file, line: at.line, column: at.column }));
     }
     if (this.current().type === '(') {
       // consume balanced parentheses
