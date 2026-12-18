@@ -158,11 +158,14 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
       // Check for assert!/assert_eq!
       if ((val === 'assert' || val === 'assert_eq') && peek() === '!') {
         val += advance(); // consume '!'
-        const kwType = KEYWORDS[val] || (val === 'assert!' ? 'assert!' : val === 'assert_eq!' ? 'assert_eq!' : 'ident');
+        const kwType = (Object.hasOwn(KEYWORDS, val) ? KEYWORDS[val] : undefined) || (val === 'assert!' ? 'assert!' : val === 'assert_eq!' ? 'assert_eq!' : 'ident');
         add(kwType as TokenType, val, l, c);
         continue;
       }
-      add(KEYWORDS[val] || 'ident', val, l, c);
+      // F-0738: own entries only. A plain-object index also found inherited
+      // members, so `constructor` or `toString` lexed as a keyword token and
+      // this tier refused programs the other six tiers compile.
+      add((Object.hasOwn(KEYWORDS, val) ? KEYWORDS[val] : undefined) || 'ident', val, l, c);
       continue;
     }
 
@@ -217,7 +220,9 @@ function mapMoveType(name: string): string {
     vector: 'ByteString', Bytes: 'ByteString',
     address: 'Addr',
   };
-  return map[name] || name;
+  // F-0738: own entries only; a plain-object index also finds inherited members
+  // (`constructor`, `toString`, ...) and returned a function as a name.
+  return (Object.hasOwn(map, name) ? map[name] : undefined) || name;
 }
 
 function snakeToCamel(name: string): string {
@@ -1144,7 +1149,8 @@ class MoveParser {
         verify_ecdsa_p256: 'verifyECDSA_P256',
         verify_ecdsa_p384: 'verifyECDSA_P384',
       };
-      const anchored = preserved[t.value];
+      // F-0738: own entries only.
+      const anchored = Object.hasOwn(preserved, t.value) ? preserved[t.value] : undefined;
       if (anchored !== undefined) {
         return { kind: 'identifier', name: anchored, sourceLocation: { file: this.file, line: t.line, column: t.column } };
       }
@@ -1212,7 +1218,8 @@ class MoveParser {
         // Merkle proof verification
         merkleRootSha256: 'merkleRootSha256', merkleRootHash256: 'merkleRootHash256',
       };
-      return { kind: 'identifier', name: builtinMap[name] || name, sourceLocation: { file: this.file, line: t.line, column: t.column } };
+      // F-0738: own entries only.
+      return { kind: 'identifier', name: (Object.hasOwn(builtinMap, name) ? builtinMap[name] : undefined) || name, sourceLocation: { file: this.file, line: t.line, column: t.column } };
     }
 
     // Nothing in the Move surface syntax can start an expression with this

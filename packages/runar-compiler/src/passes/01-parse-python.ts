@@ -578,7 +578,9 @@ function mapBuiltinName(name: string): string {
     'add_data_output': 'addDataOutput',
     'get_state_script': 'getStateScript',
   };
-  const special = SPECIAL[name];
+  // F-0738: own entries only; a plain-object index also finds inherited members
+  // (`constructor`, `toString`, ...) and returned a function as a name.
+  const special = Object.hasOwn(SPECIAL, name) ? SPECIAL[name] : undefined;
   if (special) return special;
 
   // Names that pass through unchanged

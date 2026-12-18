@@ -351,7 +351,9 @@ const GO_TYPE_MAP: Record<string, string> = {
 };
 
 function mapGoType(name: string): string {
-  return GO_TYPE_MAP[name] || name;
+  // F-0738: own entries only; a plain-object index also finds inherited members
+  // (`constructor`, `toString`, ...) and returned a function as a name.
+  return (Object.hasOwn(GO_TYPE_MAP, name) ? GO_TYPE_MAP[name] : undefined) || name;
 }
 
 const PRIMITIVE_TYPES = new Set([
@@ -508,7 +510,9 @@ export const GO_BIGINTBIG_OPS: Record<string, string> = {
 };
 
 function mapGoBuiltin(name: string): string {
-  if (GO_BUILTIN_MAP[name]) return GO_BUILTIN_MAP[name]!;
+  // F-0738: own entries only; a plain-object index also finds inherited members
+  // (`constructor`, `toString`, ...) and returned a function as a name.
+  if (Object.hasOwn(GO_BUILTIN_MAP, name) && GO_BUILTIN_MAP[name]) return GO_BUILTIN_MAP[name]!;
   // Default: lowercase first letter
   if (name.length === 0) return name;
   return name[0]!.toLowerCase() + name.slice(1);
@@ -1746,7 +1750,9 @@ class GoParser extends ParserCore<GoToken> {
 
         // BigintBig operator helper: runar.BigintBigEqual(a, b) === a === b.
         // See GO_BIGINTBIG_OPS for why contract source needs the spelling.
-        const bigOp = GO_BIGINTBIG_OPS[memberName];
+        // F-0738: own entries only (`runar.toString(...)` used to find the
+        // inherited Object.prototype.toString and emit it as the operator).
+        const bigOp = Object.hasOwn(GO_BIGINTBIG_OPS, memberName) ? GO_BIGINTBIG_OPS[memberName] : undefined;
         if (bigOp !== undefined && this.current().type === '(') {
           this.advance(); // '('
           const left = this.parseExpression();
