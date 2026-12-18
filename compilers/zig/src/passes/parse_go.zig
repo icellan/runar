@@ -124,6 +124,7 @@ pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) 
         if (t.next().kind == .eof) break;
     }
     var errs = lex_diag.prepend(allocator, r.errors, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
+    errs = lex_diag.prepend(allocator, errs, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment);
     // N-437: a string-literal escape Go refuses is refused here too.
     if (t.bad_escape) |be| {
         const msg = std.fmt.allocPrint(allocator, lex_diag.INVALID_ESCAPE_SEQUENCE_FMT, .{be.text}) catch lex_diag.UNTERMINATED_STRING_LITERAL;
@@ -309,6 +310,8 @@ const Tokenizer = struct {
     source: []const u8,
     /// F-011: the first unterminated quoted literal, if any.
     unterminated: ?lex_diag.Pos = null,
+    /// F-0741: the opening `/*` of a block comment still open at end of file.
+    unterminated_comment: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
     /// N-437: the first string-literal escape Go refuses (its text, located
@@ -355,16 +358,25 @@ const Tokenizer = struct {
                 // Single-line comment
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
-                // Multi-line comment
+                // Multi-line comment. F-0741: one still open at end of file is
+                // recorded and refused at its opening `/*`, as Go does. Go
+                // block comments do not nest.
+                const open_line = self.line;
+                const open_col = self.col;
                 _ = self.advance();
                 _ = self.advance();
+                var closed = false;
                 while (self.pos < self.source.len) {
                     if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
                         _ = self.advance();
                         _ = self.advance();
+                        closed = true;
                         break;
                     }
                     _ = self.advance();
+                }
+                if (!closed and self.unterminated_comment == null) {
+                    self.unterminated_comment = .{ .line = open_line, .col = open_col };
                 }
             } else break;
         }

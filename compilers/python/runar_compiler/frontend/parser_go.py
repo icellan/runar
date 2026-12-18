@@ -26,6 +26,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_li
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     go_bare_string_literal_message,
     invalid_escape_sequence_message,
@@ -413,12 +414,15 @@ def _tokenize_go(
 
         # Block comment
         if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            open_line, open_col = line, col
             i += 2
             col += 2
-            while i + 1 < n:
-                if source[i] == "*" and source[i + 1] == "/":
+            closed = False
+            while i < n:
+                if source[i] == "*" and i + 1 < n and source[i + 1] == "/":
                     i += 2
                     col += 2
+                    closed = True
                     break
                 if source[i] == "\n":
                     line += 1
@@ -426,6 +430,10 @@ def _tokenize_go(
                 else:
                     col += 1
                 i += 1
+            # F-0741: an unclosed comment is reported at its opening `/*`, as
+            # Go does. Go block comments do not nest.
+            if not closed and lex is not None:
+                lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col))
             continue
 
         start_col = col

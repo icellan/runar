@@ -433,12 +433,16 @@ module RunarCompiler
 
         # Multi-line comment /* ... */
         if ch == "/" && i + 1 < n && source[i + 1] == "*"
+          open_line = line
+          open_col = col
           i += 2
           col += 2
-          while i + 1 < n
-            if source[i] == "*" && source[i + 1] == "/"
+          closed = false
+          while i < n
+            if source[i] == "*" && i + 1 < n && source[i + 1] == "/"
               i += 2
               col += 2
+              closed = true
               break
             end
             if source[i] == "\n"
@@ -449,6 +453,9 @@ module RunarCompiler
             end
             i += 1
           end
+          # F-0741: an unclosed comment is reported at its opening `/*`, as
+          # Go does. Go block comments do not nest.
+          lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col) unless closed
           next
         end
 

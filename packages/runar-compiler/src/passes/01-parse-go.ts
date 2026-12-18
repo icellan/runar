@@ -32,7 +32,7 @@ import type { ParseResult } from './01-parse.js';
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { identifierCollisionMessage } from './snake-to-camel.js';
 import { builtinLookalikeKey, isBuiltinLookalikeName } from '../ir/builtin-arity.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
@@ -198,10 +198,14 @@ function tokenize(
     // Block comments
     if (ch === '/' && peekN(1) === '*') {
       advance(); advance();
-      while (pos < source.length - 1) {
-        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); break; }
+      let closed = false;
+      while (pos < source.length) {
+        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); closed = true; break; }
         advance();
       }
+      // F-0741: an unclosed comment is reported at its opening `/*`, as Go
+      // does ("comment not terminated"). Go block comments do not nest.
+      if (!closed) errors.push(makeDiagnostic(UNTERMINATED_BLOCK_COMMENT, 'error', { file, line: l, column: c }));
       continue;
     }
 

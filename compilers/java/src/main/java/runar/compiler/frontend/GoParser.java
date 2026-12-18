@@ -486,12 +486,16 @@ public final class GoParser {
 
             // Block comment
             if (ch == '/' && i + 1 < n && source.charAt(i + 1) == '*') {
+                int openLine = line;
+                int openCol = col;
                 i += 2;
                 col += 2;
-                while (i + 1 < n) {
-                    if (source.charAt(i) == '*' && source.charAt(i + 1) == '/') {
+                boolean closed = false;
+                while (i < n) {
+                    if (source.charAt(i) == '*' && i + 1 < n && source.charAt(i + 1) == '/') {
                         i += 2;
                         col += 2;
+                        closed = true;
                         break;
                     }
                     if (source.charAt(i) == '\n') {
@@ -501,6 +505,11 @@ public final class GoParser {
                         col++;
                     }
                     i++;
+                }
+                // F-0741: an unclosed comment is reported at its opening `/*`,
+                // as Go does. Go block comments do not nest.
+                if (!closed) {
+                    lex.add(LexDiag.at(filename, openLine, openCol, LexDiag.UNTERMINATED_BLOCK_COMMENT));
                 }
                 continue;
             }
