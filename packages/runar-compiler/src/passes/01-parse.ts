@@ -924,13 +924,23 @@ function parseTypeNode(
       }
 
       const elementType = parseTypeNode(typeArgs[0]!, file, errors);
-      const sizeText = typeArgs[1]!.getText().trim();
-      const size = parseInt(sizeText, 10);
+      const sizeNode = typeArgs[1]!;
+      const sizeText = sizeNode.getText().trim();
 
       // N-307: a bigint suffix (`2n`) or a numeric separator (`1_0`) is
       // refused outright; parseInt would read `1_0` as 1 while every other
       // tier reads 10.
-      if (isNaN(size) || size <= 0 || /[n_]/.test(sizeText)) {
+      // F-0737: the size must be ONE numeric literal type whose whole text is
+      // decimal digits. `parseInt` over the whole argument kept the leading
+      // literal of `3 | 4` or `3 & 4` and compiled it as length 3, which the
+      // other six tiers refuse. A size a JavaScript number cannot hold exactly
+      // is refused rather than rounded.
+      const sizeLiteral = sizeNode.isKind(SyntaxKind.LiteralType) ? sizeNode.getLiteral() : undefined;
+      const size =
+        sizeLiteral !== undefined && sizeLiteral.isKind(SyntaxKind.NumericLiteral) && /^[0-9]+$/.test(sizeText)
+          ? Number(sizeText)
+          : NaN;
+      if (!Number.isSafeInteger(size) || size <= 0) {
         errors.push(makeDiagnostic(
           `FixedArray size must be a positive integer literal, got '${sizeText}'`,
           'error',

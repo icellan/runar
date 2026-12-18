@@ -1397,14 +1397,21 @@ func (p *parseContext) parseGenericType(node *sitter.Node) TypeNode {
 
 	elemType := p.parseTypeExpr(typeArgs[0])
 	sizeText := p.nodeText(typeArgs[1])
+	// F-0737: the size is plain decimal digits. strconv.Atoi also takes a
+	// sign, so `FixedArray<bigint, +3>` compiled here as length 3 while the
+	// other six tiers refuse it.
 	size, err := strconv.Atoi(sizeText)
-	if err != nil || size < 0 {
+	if !fixedArraySizeDigitsRE.MatchString(sizeText) || err != nil || size < 0 {
 		p.addError(fmt.Sprintf("FixedArray size must be a positive integer literal, got '%s'", sizeText))
 		return CustomType{Name: typeName}
 	}
 
 	return FixedArrayType{Element: elemType, Length: size}
 }
+
+// fixedArraySizeDigitsRE — F-0737: a .runar.ts FixedArray size is decimal
+// digits only (no sign, no prefix, no separator).
+var fixedArraySizeDigitsRE = regexp.MustCompile(`^[0-9]+$`)
 
 // ---------------------------------------------------------------------------
 // Method body / statements
