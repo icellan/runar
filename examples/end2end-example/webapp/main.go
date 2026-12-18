@@ -77,6 +77,12 @@ type GameState struct {
 	// record of. Empty otherwise.
 	pendingFundingTx string
 
+	// pendingInit is a re-initialization that has not finished (F-0751): the
+	// replacement wallets, the oracle key and the funding payments already made
+	// to them. The live game fields are untouched until it completes. Nil
+	// otherwise.
+	pendingInit *pendingInit
+
 	// pendingSettle is this round's settlement once it is committed: the
 	// oracle price, the winner and the signed settle spend (F-0127). It is set
 	// before the spend is broadcast and cleared only when the round completes,
@@ -114,6 +120,16 @@ type GameState struct {
 	Oracle *RabinKey `json:"-"`
 
 	Log []LogEntry `json:"log"`
+}
+
+// pendingInit holds a replacement wallet pair while /api/init is still funding
+// it (F-0751). aliceTxid / bobTxid are the funding payments the node accepted.
+type pendingInit struct {
+	alice, bob         *Wallet
+	oracle             *RabinKey
+	lang               string
+	aliceTxid, bobTxid string
+	log                []LogEntry
 }
 
 // pendingSettle is a committed settlement of the current round (F-0127).
@@ -216,8 +232,9 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 	// F-056: a deployed PriceBet commits to the current Alice/Bob pubkeys and
 	// only their private keys (held nowhere but here) can spend it. Replacing
 	// them mid-round strands the contract UTXO for good, so re-init is allowed
-	// only from the idle/settled phases. "funding" is reachable only after an
-	// init that failed part-way, before any contract exists.
+	// only from the idle/settled phases. "funding" is no longer entered (F-0751
+	// keeps a part-way init in pendingInit) but stays allowed: no contract can
+	// exist in it.
 	switch game.Phase {
 	case "init", "funding", "ready", "complete":
 	default:
@@ -225,87 +242,104 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	game.Lang = normalizeLang(req.Lang)
+	// F-0751: the replacement game is built in pendingInit and only copied into
+	// the live fields once it is complete, so a failure part-way never leaves
+	// new addresses beside old balances or outpoints, and the existing ready
+	// game stays usable. The wallets and the funding payments already made
+	// stay in pendingInit, so a retry reuses and finishes them instead of
+	// minting another pair and stranding what was already paid to the first.
+	p := game.pendingInit
+	if p == nil {
+		alice, err := newWallet()
+		if err != nil {
+			jsonError(w, fmt.Sprintf("create alice wallet: %v", err), 500)
+			return
+		}
 
-	alice, err := newWallet()
-	if err != nil {
-		jsonError(w, fmt.Sprintf("create alice wallet: %v", err), 500)
-		return
+		bob, err := newWallet()
+		if err != nil {
+			jsonError(w, fmt.Sprintf("create bob wallet: %v", err), 500)
+			return
+		}
+
+		oracle, err := newRabinKey()
+		if err != nil {
+			jsonError(w, fmt.Sprintf("create oracle key: %v", err), 500)
+			return
+		}
+		p = &pendingInit{alice: alice, bob: bob, oracle: oracle}
+		game.pendingInit = p
+	}
+	p.lang = normalizeLang(req.Lang)
+
+	if p.aliceTxid == "" {
+		txid, err := fundWallet(p.alice.Address, 10.0)
+		if err != nil {
+			jsonError(w, fmt.Sprintf("fund alice: %v", err), 500)
+			return
+		}
+		p.aliceTxid = txid
+		p.log = append(p.log, LogEntry{
+			Message: "Alice funded: 10 BTC",
+			Txid:    txid,
+			Type:    "fund",
+		})
 	}
 
-	bob, err := newWallet()
-	if err != nil {
-		jsonError(w, fmt.Sprintf("create bob wallet: %v", err), 500)
-		return
+	if p.bobTxid == "" {
+		txid, err := fundWallet(p.bob.Address, 10.0)
+		if err != nil {
+			jsonError(w, fmt.Sprintf("fund bob: %v", err), 500)
+			return
+		}
+		p.bobTxid = txid
+		p.log = append(p.log, LogEntry{
+			Message: "Bob funded: 10 BTC",
+			Txid:    txid,
+			Type:    "fund",
+		})
 	}
-
-	oracle, err := newRabinKey()
-	if err != nil {
-		jsonError(w, fmt.Sprintf("create oracle key: %v", err), 500)
-		return
-	}
-
-	game.Alice = alice
-	game.Bob = bob
-	game.Oracle = oracle
-	game.AlicePubKey = alice.PubKeyHex
-	game.BobPubKey = bob.PubKeyHex
-	game.AliceAddr = alice.Address
-	game.BobAddr = bob.Address
-	game.History = nil
-	game.Log = nil
-	game.Round = 0
-	game.Phase = "funding"
-
-	aliceTxid, err := fundWallet(alice.Address, 10.0)
-	if err != nil {
-		jsonError(w, fmt.Sprintf("fund alice: %v", err), 500)
-		return
-	}
-	game.Log = append(game.Log, LogEntry{
-		Message: "Alice funded: 10 BTC",
-		Txid:    aliceTxid,
-		Type:    "fund",
-	})
-
-	bobTxid, err := fundWallet(bob.Address, 10.0)
-	if err != nil {
-		jsonError(w, fmt.Sprintf("fund bob: %v", err), 500)
-		return
-	}
-	game.Log = append(game.Log, LogEntry{
-		Message: "Bob funded: 10 BTC",
-		Txid:    bobTxid,
-		Type:    "fund",
-	})
 
 	if err := mine(1); err != nil {
 		jsonError(w, fmt.Sprintf("mine: %v", err), 500)
 		return
 	}
 
-	aliceUTXO, err := findUTXO(aliceTxid, alice.P2PKH)
+	aliceUTXO, err := findUTXO(p.aliceTxid, p.alice.P2PKH)
 	if err != nil {
 		jsonError(w, fmt.Sprintf("find alice utxo: %v", err), 500)
 		return
 	}
-	game.AliceUTXO = aliceUTXO
-	game.AliceSpare = nil
-	game.Alice.Balance = int64(aliceUTXO.Satoshis)
 
-	bobUTXO, err := findUTXO(bobTxid, bob.P2PKH)
+	bobUTXO, err := findUTXO(p.bobTxid, p.bob.P2PKH)
 	if err != nil {
 		jsonError(w, fmt.Sprintf("find bob utxo: %v", err), 500)
 		return
 	}
+
+	// Everything the replacement needs is in hand: commit it in one step.
+	game.Lang = p.lang
+	game.Alice = p.alice
+	game.Bob = p.bob
+	game.Oracle = p.oracle
+	game.AlicePubKey = p.alice.PubKeyHex
+	game.BobPubKey = p.bob.PubKeyHex
+	game.AliceAddr = p.alice.Address
+	game.BobAddr = p.bob.Address
+	game.History = nil
+	game.Log = p.log
+	game.Round = 0
+	game.AliceUTXO = aliceUTXO
+	game.AliceSpare = nil
+	game.Alice.Balance = int64(aliceUTXO.Satoshis)
 	game.BobUTXO = bobUTXO
 	game.BobSpare = nil
 	game.Bob.Balance = int64(bobUTXO.Satoshis)
-
 	game.AliceBalance = game.Alice.Balance
 	game.BobBalance = game.Bob.Balance
 	game.Inited = true
 	game.Phase = "ready"
+	game.pendingInit = nil
 
 	jsonResponse(w, game)
 }
