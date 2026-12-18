@@ -19,13 +19,21 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 //   only one class declaration is allowed in a .runar.java file; nothing may follow the contract class
 // pinned for all seven tiers.
 //
+// Round 2 (review): a declaration BEFORE the contract class was not refused
+// everywhere either. At 32734ac23 the Ruby tier compiled `interface H {}`,
+// `enum M { A }`, `@interface Q {}` and `record R(int x) {}` ahead of the
+// contract to `00ac`, and the Zig tier's top-level loop skipped them by
+// reading; TS, Go, Rust, Python and Java refused them. Ruby and Zig now
+// refuse any token ahead of `class` other than package, imports, annotations
+// and modifiers ("expected class declaration, got ..."). The other tiers'
+// words differ, so those rows are verdict-only.
+//
 // What this proves, per tier, fold ON and fold OFF: a second contract class,
-// a trailing interface, a trailing enum and trailing garbage are refused with
-// the shared sentence, and the controls (the contract alone, and the contract
+// a trailing interface and a trailing enum are refused with the shared
+// sentence; a leading interface, enum, annotation type or record is refused
+// by every tier; and the controls (the contract alone, and the contract
 // followed by a stray `;`) compile to one hex (`00ac`) in all seven tiers.
-// What it does NOT prove: declarations BEFORE the contract class (refused
-// today by every tier for other reasons, not pinned here); the other eight
-// formats; anything on chain.
+// What it does NOT prove: the other eight formats; anything on chain.
 //
 // Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is
 // rebuilt from this source (CI pins Zig 0.16.0).
@@ -76,6 +84,16 @@ class Other extends SmartContract {
 
 const MSG = 'only one class declaration is allowed in a .runar.java file; nothing may follow the contract class';
 
+const HEADER_END = CONTRACT.indexOf('class Probe');
+const leading = (decl: string) => CONTRACT.slice(0, HEADER_END) + decl + '\n' + CONTRACT.slice(HEADER_END);
+
+const LEADING: { name: string; text: string }[] = [
+  { name: 'a leading interface', text: leading('interface H {}') },
+  { name: 'a leading enum', text: leading('enum M { A }') },
+  { name: 'a leading annotation type', text: leading('@interface Q {}') },
+  { name: 'a leading record', text: leading('record R(int x) {}') },
+];
+
 const BAD: { name: string; text: string }[] = [
   { name: 'a second contract class', text: CONTRACT + OTHER },
   { name: 'a trailing interface', text: CONTRACT + 'interface H {}\n' },
@@ -105,6 +123,24 @@ describe('F-0758: a .runar.java file declares exactly one class in every tier', 
                 ? 'rejected'
                 : `rejected with wrong diagnostic: ${r.diag.slice(-240)}`
               : `ACCEPTED: ${compileHex(t, path)}`;
+        }
+      }
+      expect(got).toEqual(expected);
+    }, 900_000);
+  }
+
+  for (const c of LEADING) {
+    it(`refused (verdict): ${c.name}`, () => {
+      const path = write(c.text);
+      const got: Record<string, string> = {};
+      const expected: Record<string, string> = {};
+      for (const tier of TIERS) {
+        for (const off of [false, true]) {
+          const key = `${tier.id} fold ${off ? 'off' : 'on'}`;
+          expected[key] = 'rejected';
+          const t = off ? foldOff(tier) : tier;
+          const r = judge(t, path);
+          got[key] = r.verdict === 'rejected' ? 'rejected' : `ACCEPTED: ${compileHex(t, path)}`;
         }
       }
       expect(got).toEqual(expected);

@@ -789,7 +789,11 @@ const Parser = struct {
             } else if (self.current.kind == .eof) {
                 break;
             } else {
-                _ = self.bump();
+                // F-0758 (review fixes): anything else ahead of the contract
+                // class (`interface H {}`, `enum M { A }`, a stray token) used
+                // to be skipped token by token and silently discarded.
+                self.addErrorFmt("expected class declaration, got '{s}'", .{self.current.text});
+                return .{ .contract = null, .errors = self.errors.items };
             }
         }
 

@@ -74,11 +74,6 @@ pub const JAVA_GENERIC_NEW = "type arguments are not supported after 'new' (gene
 /// as the bare literal.
 pub const JAVA_FROM_HEX_RECEIVER = "fromHex(\"...\") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex(\"...\")";
 
-/// F-0358: an ordinary .runar.java method named `constructor`. `constructor`
-/// is the AST name of the real constructor, so such a method was installed as
-/// the constructor (Go, Python) or dropped from the method list (TS, Rust,
-/// Ruby, Java) while Zig kept it. The constructor is declared with the class
-/// name.
 /// F-0760: a .runar.java method declared without a body (`void f(...);`,
 /// abstract or not). It used to be given an empty body by TS, Go, Zig and Java.
 pub const JAVA_METHOD_WITHOUT_BODY_FMT = "method '{s}' has no body; a .runar.java method must be declared with a body";
@@ -88,6 +83,11 @@ pub const JAVA_METHOD_WITHOUT_BODY_FMT = "method '{s}' has no body; a .runar.jav
 /// class's closing brace used to be silently discarded.
 pub const JAVA_EXTRA_TOP_LEVEL_DECLARATION = "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
 
+/// F-0358: an ordinary .runar.java method named `constructor`. `constructor`
+/// is the AST name of the real constructor, so such a method was installed as
+/// the constructor (Go, Python) or dropped from the method list (TS, Rust,
+/// Ruby, Java) while Zig kept it. The constructor is declared with the class
+/// name.
 pub const JAVA_METHOD_NAMED_CONSTRUCTOR = "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 
 /// F-0340 / F-0359: a `static` field on .runar.java. A static field lives on

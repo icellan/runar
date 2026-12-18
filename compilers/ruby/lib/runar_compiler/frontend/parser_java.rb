@@ -566,8 +566,12 @@ module RunarCompiler
             class_tok = peek
             break
           end
-          # Unknown top-level token: advance to avoid infinite loop
-          advance
+          # F-0758 (review fixes): anything else ahead of the contract class
+          # (`interface H {}`, `enum M { A }`, a stray token) used to be
+          # skipped token by token and silently discarded. Refused, as the
+          # TS reference does.
+          tok = peek
+          fatal("#{@file_name}:#{tok.line}:#{tok.col}: expected class declaration, got #{tok.value.inspect}")
         end
 
         if class_tok.nil?
