@@ -752,6 +752,12 @@ public final class JavaParser {
             if (fl.getUpdate().size() != 1) {
                 throw new ParseException("for-loop must have a single update expression in " + filename);
             }
+            // F-0762: `for (init; ; update)` has no javac condition; it used
+            // to reach convertExpression as null and dereference it.
+            if (fl.getCondition() == null) {
+                throw new ParseException(filename + ":" + loc.line() + ":" + loc.column()
+                    + ": for-loop must have a condition");
+            }
             VariableDeclStatement init = (VariableDeclStatement) convertStatement(initVar, filename, cu);
             Expression cond = convertExpression(fl.getCondition(), filename, cu);
             Statement update = convertStatement(fl.getUpdate().get(0), filename, cu);
