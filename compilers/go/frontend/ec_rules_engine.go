@@ -309,6 +309,11 @@ func parseReplace(v interface{}) (ecReplace, error) {
 		return ecReplace{Var: x[1:]}, nil
 	case map[string]interface{}:
 		if c, ok := x["const"].(string); ok {
+			// F-0788: applyReplace only knows these two; any other name used to
+			// load, mutate nothing, and still count as a rewrite.
+			if c != "INFINITY" && c != "G" {
+				return ecReplace{}, fmt.Errorf("replace const must be INFINITY or G, got %q", c)
+			}
 			return ecReplace{ConstName: c}, nil
 		}
 		if fn, ok := x["func"].(string); ok {
