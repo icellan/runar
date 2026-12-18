@@ -229,7 +229,7 @@ module RunarCompiler
         end
 
         # Serialize the ANFProgram to camelCase JSON (matching Go/TS output)
-        ir_json = JSON.pretty_generate(_anf_to_camel_dict(program))
+        ir_json = JSON.pretty_generate(_anf_to_camel_dict(program), max_nesting: false)
         puts ir_json
         unless options[:emit_source_map]
           # F-220: this early return skips the full compile, which is where
@@ -264,7 +264,7 @@ module RunarCompiler
         require "fileutils"
         ir_dir = File.dirname(options[:emit_ir_to])
         FileUtils.mkdir_p(ir_dir) unless ir_dir.empty?
-        File.write(options[:emit_ir_to], JSON.pretty_generate(_anf_to_camel_dict(program)) + "\n")
+        File.write(options[:emit_ir_to], JSON.pretty_generate(_anf_to_camel_dict(program), max_nesting: false) + "\n")
       end
 
       warnings = []

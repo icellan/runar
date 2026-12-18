@@ -84,7 +84,10 @@ module RunarCompiler
       InputLimits.assert_ir_nesting_under_limit(source)
 
       begin
-        d = JSON.parse(source)
+        # F-0713: JSON.parse defaults to max_nesting = 100, below the 512 cap
+        # the pre-scan above already enforced, which made that cap unreachable.
+        # The pre-scan has bounded the depth, so lift the parser's own limit.
+        d = JSON.parse(source, max_nesting: false)
       rescue JSON::ParserError => e
         raise ArgumentError, "invalid IR JSON: #{e.message}"
       end

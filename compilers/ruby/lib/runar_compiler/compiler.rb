@@ -1454,7 +1454,10 @@ module RunarCompiler
 
     d["anf"] = _serialize_anf_program(artifact.anf) unless artifact.anf.nil?
 
-    JSON.pretty_generate(d)
+    # F-0713: pretty_generate defaults to max_nesting = 100; the artifact's anf
+    # nests three levels per else-if arm, so ~32 arms crashed here. The program
+    # was bounded by the 512 IR cap (or by the source's own structure).
+    JSON.pretty_generate(d, max_nesting: false)
   end
 
   # -------------------------------------------------------------------------

@@ -509,7 +509,7 @@ module RunarCompiler
     # This does *not* decode constants or validate -- call
     # +decode_constants+ and the loader's +validate_ir+ separately.
     def self.anf_program_from_json(json_str)
-      d = JSON.parse(json_str)
+      d = JSON.parse(json_str, max_nesting: false)
       anf_program_from_hash(d)
     end
   end
