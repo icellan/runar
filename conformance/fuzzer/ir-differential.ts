@@ -24,7 +24,7 @@
  *                .runar.rs, .runar.py, etc.) — exercises each compiler's frontend too.
  */
 import fc from 'fast-check';
-import { writeFileSync, mkdirSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, mkdtempSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -539,9 +539,14 @@ function normalizeOutput(output: string, compareHex: boolean): string {
 function saveFinding(
   findingsDir: string,
   result: IRDifferentialResult,
+  programIndex: number,
 ): void {
+  // F-0780: a millisecond timestamp alone collides when findings are saved in
+  // one tight loop (the second would silently overwrite the first). The program
+  // index is unique within a run and the pid separates concurrent runs that
+  // share a findings directory (same as anf-differential.ts, N-228).
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  const dir = join(findingsDir, ts);
+  const dir = join(findingsDir, `${ts}-${process.pid}-${programIndex}`);
   mkdirSync(dir, { recursive: true });
 
   for (const [compiler, source] of Object.entries(result.sources)) {
@@ -586,8 +591,13 @@ export async function runIRDifferentialFuzzing(
   const verbose = options.verbose ?? false;
   const findingsDir = options.findingsDir ?? join(__dirname, '..', 'fuzz-findings-ir');
 
-  const tmpDir = join(__dirname, '..', '.tmp', 'fuzz-ir');
-  if (!existsSync(tmpDir)) mkdirSync(tmpDir, { recursive: true });
+  // F-0780: a private directory per run. The per-compiler temp sources used to
+  // be written under fixed names (`fuzz-<compiler><ext>`) in one shared
+  // directory, so two runs sharing a checkout overwrote each other's source
+  // between the write and the compiler reading it.
+  const tmpRoot = join(__dirname, '..', '.tmp', 'fuzz-ir');
+  mkdirSync(tmpRoot, { recursive: true });
+  const tmpDir = mkdtempSync(join(tmpRoot, `run-${process.pid}-`));
 
   // Load the TS compiler once; subsequent iterations reuse the cached fn.
   if (compilers.includes('ts')) await loadTsCompile();
@@ -671,6 +681,8 @@ export async function runIRDifferentialFuzzing(
     });
   }
 
+  rmSync(tmpDir, { recursive: true, force: true });
+
   // Tier presence is judged ONCE, here, against the complete run. A tier that
   // produced nothing at all is a missing tier, not an absent toolchain we get
   // to ignore.
@@ -687,7 +699,7 @@ export async function runIRDifferentialFuzzing(
     if (!result.match) {
       mismatchCount++;
       if (verbose) console.log(`  MISMATCH (${result.contractName}): ${result.mismatchDetails}`);
-      saveFinding(findingsDir, result);
+      saveFinding(findingsDir, result, i);
     }
   }
 
