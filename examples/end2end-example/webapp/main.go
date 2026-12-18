@@ -956,6 +956,14 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 	}
 	resultCh := make(chan compileResult, 1)
 	go func() {
+		// F-0725: net/http recovers a panic only on the handler goroutine, so
+		// one unrecovered here would end the process and with it every
+		// visitor's in-memory keys. Answer this request with an error instead.
+		defer func() {
+			if r := recover(); r != nil {
+				resultCh <- compileResult{err: &compilerPanic{r}}
+			}
+		}()
 		hex, asm, anf, err := compileSourceFn([]byte(req.Source), filename)
 		resultCh <- compileResult{hex, asm, anf, err}
 	}()
@@ -967,7 +975,12 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		return
 	case res := <-resultCh:
 		if res.err != nil {
-			jsonError(w, res.err.Error(), 400)
+			status := 400
+			var cp *compilerPanic
+			if errors.As(res.err, &cp) {
+				status = http.StatusInternalServerError
+			}
+			jsonError(w, res.err.Error(), status)
 			return
 		}
 		payload := map[string]any{
@@ -984,6 +997,13 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, payload)
 	}
 }
+
+// compilerPanic is a panic recovered from the compile goroutine (F-0725),
+// kept distinct from an ordinary compile error so it is answered as a server
+// fault rather than as the visitor's mistake.
+type compilerPanic struct{ value any }
+
+func (p *compilerPanic) Error() string { return fmt.Sprintf("compiler panic: %v", p.value) }
 
 // handleTemplate serves the starter contract for one language.
 //
