@@ -481,19 +481,14 @@ module RunarCompiler
   # byte-identical.
   def self._apply_constructor_args(program, args)
     return if args.nil?
-    # An empty *record* is the unchecked no-op placeholder path; an array
-    # (even empty) is a shape error handled by check (a) below.
-    return if !args.is_a?(Array) && args.empty?
 
-    # (a) Shape / positional-array reject.
-    if args.is_a?(Array)
-      prop_names = program.properties.map(&:name).join(", ")
-      example = program.properties.empty? ? "propName" : program.properties.first.name
-      raise CompilationError,
-            "constructorArgs must be a record keyed by property name, not a positional array. " \
-            "Contract '#{program.contract_name}' properties: [#{prop_names}]. " \
-            "Example: { #{example}: <value> }"
-    end
+    # (a) Shape: must be a Hash. Checked BEFORE any `empty?` / `each_key` call,
+    # so a non-record can neither take the placeholder path below nor raise
+    # NoMethodError (F-0754).
+    _assert_constructor_args_record!(program, args)
+
+    # An empty *record* is the unchecked no-op placeholder path.
+    return if args.empty?
 
     # (b) Unknown-key reject.
     prop_names_list = program.properties.map(&:name)
@@ -522,6 +517,28 @@ module RunarCompiler
     raise CompilationError, unbaked.join("; ") unless unbaked.empty?
   end
   private_class_method :_apply_constructor_args
+
+  # F-0754: constructor_args is a name-keyed record (a Hash) or nil. Shared by
+  # _apply_constructor_args and compile_from_program so neither inspects
+  # emptiness of a value that is not a record. A positional array keeps its own
+  # diagnostic (the natural `[value]` guess).
+  def self._assert_constructor_args_record!(program, args)
+    return if args.nil? || args.is_a?(Hash)
+
+    if args.is_a?(Array)
+      prop_names = program.properties.map(&:name).join(", ")
+      example = program.properties.empty? ? "propName" : program.properties.first.name
+      raise CompilationError,
+            "constructorArgs must be a record keyed by property name, not a positional array. " \
+            "Contract '#{program.contract_name}' properties: [#{prop_names}]. " \
+            "Example: { #{example}: <value> }"
+    end
+
+    raise CompilationError,
+          "constructorArgs must be a record keyed by property name (a Hash), got #{args.class}. " \
+          "Contract '#{program.contract_name}' properties: [#{program.properties.map(&:name).join(', ')}]."
+  end
+  private_class_method :_assert_constructor_args_record!
 
   # F-101: the diagnostic for a constructorArgs value that does not match its
   # property's declared type, or nil when it matches. Stack lowering pushes
@@ -684,7 +701,8 @@ module RunarCompiler
     # held to it (see ir/method_call_targets.rb).
     IR::MethodCallTargets.assert!(program)
 
-    unless constructor_args.nil? || (!constructor_args.is_a?(Array) && constructor_args.empty?)
+    _assert_constructor_args_record!(program, constructor_args)
+    unless constructor_args.nil? || constructor_args.empty?
       program = program.dup
       program.properties = program.properties.map(&:dup)
       _apply_constructor_args(program, constructor_args)
