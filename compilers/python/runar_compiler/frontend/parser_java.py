@@ -906,6 +906,7 @@ class _JavaParser:
         # Otherwise it's a field or method. Both start with a type then a name.
         # If the token after the type+name is `(`, it's a method; else a field.
         start_pos = self.pos
+        type_tok = self.peek()
         try:
             type_node = self._parse_type()
         except _JavaParseError:
@@ -937,6 +938,11 @@ class _JavaParser:
                 self.errors.append(Diagnostic(
                     message=JAVA_METHOD_NAMED_CONSTRUCTOR,
                     severity=Severity.ERROR, loc=loc))
+            if type_tok.kind in (TOK_INT_KW, TOK_LONG_KW):
+                # F-0761: `int` / `long` is not a Rúnar return type (the other
+                # six tiers refuse it); _parse_type maps it to bigint, which
+                # used to let a helper declared `int` compile.
+                type_node = CustomType(name=type_tok.value)
             method = self._parse_method(
                 member_name, type_node, is_public_ann, loc
             )

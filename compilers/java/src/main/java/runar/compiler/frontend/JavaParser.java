@@ -546,6 +546,15 @@ public final class JavaParser {
                 } else if (ptt.getPrimitiveTypeKind() == javax.lang.model.type.TypeKind.VOID) {
                     // This tier carries `void` as a custom name (no VOID primitive).
                     declaredReturn = new runar.compiler.ir.ast.CustomType("void");
+                } else {
+                    // F-0761: every other primitive (int, long, byte, short,
+                    // char, float, double) used to leave the declared type
+                    // unset, so the helper compiled as if it declared none.
+                    String kw = ptt.getPrimitiveTypeKind().name().toLowerCase(java.util.Locale.ROOT);
+                    SourceLocation at = locationOf(ptt, cu, filename);
+                    throw new ParseException(filename + ":" + at.line() + ":" + at.column() + ": "
+                        + LexDiag.unknownReturnType(
+                            new runar.compiler.ir.ast.CustomType(kw), m.getName().toString(), false));
                 }
             } else {
                 TypeNode returnType = convertType(m.getReturnType(), filename);
