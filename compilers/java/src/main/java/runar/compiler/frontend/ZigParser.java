@@ -1648,9 +1648,14 @@ public final class ZigParser {
                 }
                 return new Identifier(tok.value, new SourceLocation(file, tok.line, tok.col));
             }
-            // Fallback: emit an Identifier placeholder.
+            // F-0724: nothing in the Zig surface can start an expression with
+            // this token. It used to become an Identifier named after it, so
+            // `_ = ;` swallowed the `;` and `_ = }` the brace closing an `if`
+            // arm. Reported as the TS reference does.
+            errors.add(file + ":" + tok.line + ":" + tok.col + ": Unexpected token in expression: '"
+                + (tok.value == null || tok.value.isEmpty() ? tok.kind.toString() : tok.value) + "'");
             advance();
-            return new Identifier(tok.value == null || tok.value.isEmpty() ? "unknown" : tok.value);
+            return new BigIntLiteral(BigInteger.ZERO);
         }
 
         /**

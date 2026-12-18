@@ -1717,9 +1717,15 @@ class _ZigParser:
 
             return Identifier(name=tok.value, source_location=SourceLocation(file=self._file, line=tok.line, column=tok.col))
 
-        # Fallback
+        # F-0724: nothing in the Zig surface can start an expression with
+        # this token. It used to become an Identifier named after it, so
+        # `_ = ;` swallowed the `;` and `_ = }` the brace closing an `if`
+        # arm. Reported as the TS reference does.
+        self._errors.append(
+            f"{self._file}:{tok.line}:{tok.col}: Unexpected token in expression: '{tok.value or tok.kind}'"
+        )
         self._advance()
-        return Identifier(name=tok.value or "unknown")
+        return BigIntLiteral(value=0)
 
     def _parse_list_elements(self, close: int) -> list[Expression]:
         """F-026: the elements of a call argument list or array literal up to

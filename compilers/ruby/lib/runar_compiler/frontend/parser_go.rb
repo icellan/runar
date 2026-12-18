@@ -1993,9 +1993,14 @@ module RunarCompiler
           return Identifier.new(name: Frontend.go_to_camel(tok.value), source_location: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
         end
 
-        # Fallback
+        # F-0724: nothing in this surface can start an expression with this
+        # token. It used to become an Identifier named after it (`b := )`
+        # failed later as "Undefined variable ')'", and .runar.zig `_ = ;`
+        # compiled). Reported as the TS reference does.
+        @errors << Frontend.lex_error("Unexpected token in expression: '#{tok.value.to_s.empty? ? tok.kind : tok.value}'",
+                                      @file_name, tok.line, tok.col)
         advance
-        Identifier.new(name: tok.value)
+        BigIntLiteral.new(value: 0)
       end
     end
 
