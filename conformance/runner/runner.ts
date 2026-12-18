@@ -511,6 +511,13 @@ export interface ConformanceResult {
   scriptMatch: boolean;
   errors: string[];
   /**
+   * F-0781: tiers (ids as in PARITY_TIER_ORDER) this fixture's `compilers`
+   * allowlist excluded from the row. They were not invoked by design, which is
+   * not the same as a missing toolchain; the report's INCOMPLETE COVERAGE
+   * banner uses this to tell the two apart.
+   */
+  allowlistExcluded?: string[];
+  /**
    * Set when the row produced no errors but nothing was actually checked:
    * fewer than two tiers were compared AND no golden file was compared (e.g. a
    * single-tier `compilers` allowlist under fold-ON, where goldens are skipped,
@@ -2570,7 +2577,7 @@ export interface ParityComparison {
  * one tier's output was compared with the golden file. Returns the vacuity
  * reason when either artifact went unverified, otherwise undefined.
  */
-function vacuityReason(
+export function vacuityReason(
   ir: ParityComparison,
   script: ParityComparison,
   irGoldenChecked: number,
@@ -2579,11 +2586,23 @@ function vacuityReason(
   const irOk = ir.compared >= 2 || irGoldenChecked > 0;
   const scriptOk = script.compared >= 2 || scriptGoldenChecked > 0;
   if (irOk && scriptOk) return undefined;
+  // F-0781: describe only the artifact that went unverified. The other one may
+  // have been checked against its golden file, and saying "no tier output was
+  // compared with a golden file" about it is false.
   const golden = constantFoldingDisabled()
-    ? 'no tier output was compared with a golden file'
+    ? 'no golden file was compared'
     : 'golden comparison skipped under fold-ON';
-  return `nothing cross-validated: IR compared across ${ir.compared} tier(s), ` +
-    `script across ${script.compared} tier(s); ${golden}`;
+  const sides: string[] = [];
+  if (!irOk) sides.push(`IR compared across ${ir.compared} tier(s), ${golden}`);
+  if (!scriptOk) sides.push(`script compared across ${script.compared} tier(s), ${golden}`);
+  return `nothing cross-validated: ${sides.join('; ')}`;
+}
+
+/** F-0781: the tiers a fixture's `compilers` allowlist excludes (none when it has no allowlist). */
+function allowlistExcludedField(allowlist: ReadonlySet<string> | null | undefined): { allowlistExcluded?: string[] } {
+  if (!allowlist) return {};
+  const excluded = PARITY_TIER_ORDER.filter((id) => !allowlist.has(id));
+  return excluded.length > 0 ? { allowlistExcluded: [...excluded] } : {};
 }
 
 function tierName(index: number): string {
@@ -3037,6 +3056,7 @@ export async function runConformanceTest(testDir: string): Promise<ConformanceRe
     scriptMatch: scriptMatch.ok,
     errors,
     vacuous: vacuityReason(irMatch, scriptMatch, irGoldenChecked, scriptGoldenChecked),
+    ...allowlistExcludedField(allowlist),
   };
 }
 
@@ -3694,6 +3714,7 @@ export async function runConformanceTestForFormat(
     scriptMatch: scriptMatch.ok,
     errors,
     vacuous: vacuityReason(irMatch, scriptMatch, irGoldenChecked, scriptGoldenChecked),
+    ...allowlistExcludedField(allowlist),
   };
 }
 

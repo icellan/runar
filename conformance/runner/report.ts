@@ -69,6 +69,12 @@ export interface CompilerInfo {
   skipped?: number;
   /** Attempted rows where the tier's process could not even be spawned. */
   failedToStart?: number;
+  /**
+   * F-0781: of `excluded`, rows the fixture's `compilers` allowlist excluded the
+   * tier from on purpose. A tier whose every excluded row was one of these was
+   * not missing, just not wanted on these fixtures.
+   */
+  allowlistExcluded?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -89,20 +95,24 @@ function tierRan(outputs: CompilerOutput[]): boolean {
 /** Per-tier counts: attempted / excluded / skipped / failed-to-start. */
 function tierInfo(
   name: string,
+  id: string,
   results: ConformanceResult[],
   pick: (r: ConformanceResult) => CompilerOutput | undefined,
 ): CompilerInfo {
   const attempted: CompilerOutput[] = [];
   let excluded = 0;
   let skipped = 0;
+  let allowlistExcluded = 0;
   for (const r of results) {
     const o = pick(r);
     // A row on which no tier ran (fold-ON skip, no source) is `skipped` for
     // every tier; a tier with no output or a stub on a row others ran is
     // `excluded` from it.
     if (r.tsCompiler.notRun === 'skipped') skipped++;
-    else if (o === undefined || o.notRun !== undefined) excluded++;
-    else attempted.push(o);
+    else if (o === undefined || o.notRun !== undefined) {
+      excluded++;
+      if (r.allowlistExcluded?.includes(id)) allowlistExcluded++;
+    } else attempted.push(o);
   }
   const succeeded = attempted.filter((o) => o.success);
   const durations = succeeded.map((o) => o.durationMs);
@@ -114,6 +124,7 @@ function tierInfo(
     averageDurationMs: durations.length > 0 ? durations.reduce((a, b) => a + b, 0) / durations.length : 0,
     excluded,
     skipped,
+    allowlistExcluded,
     failedToStart: attempted.filter((o) => !o.success && SPAWN_ENOENT_RE.test(o.error ?? '')).length,
   };
 }
@@ -181,16 +192,16 @@ export function generateReport(
   // Compiler statistics (F-0733: a tier is credited only with rows it was
   // actually invoked for; excluded / skipped / failed-to-start are explicit).
   const compilers: CompilerInfo[] = [
-    tierInfo('TypeScript', results, (r) => r.tsCompiler),
-    tierInfo('Go', results, (r) => r.goCompiler),
-    tierInfo('Rust', results, (r) => r.rustCompiler),
-    tierInfo('Python', results, (r) => r.pythonCompiler),
-    tierInfo('Zig', results, (r) => r.zigCompiler),
-    tierInfo('Ruby', results, (r) => r.rubyCompiler),
+    tierInfo('TypeScript', 'ts', results, (r) => r.tsCompiler),
+    tierInfo('Go', 'go', results, (r) => r.goCompiler),
+    tierInfo('Rust', 'rust', results, (r) => r.rustCompiler),
+    tierInfo('Python', 'python', results, (r) => r.pythonCompiler),
+    tierInfo('Zig', 'zig', results, (r) => r.zigCompiler),
+    tierInfo('Ruby', 'ruby', results, (r) => r.rubyCompiler),
     // Java: keep in step with `runner.ts`'s tier list. This block was once
     // missing while `javaCompiler` was already compared, so the banner read
     // like "Java did not run" and a 7-tier parity claim looked like 6.
-    tierInfo('Java', results, (r) => r.javaCompiler),
+    tierInfo('Java', 'java', results, (r) => r.javaCompiler),
   ];
 
   const faults = [...(opts.harnessFaults ?? [])];
@@ -402,7 +413,21 @@ export function printReportToConsole(report: ConformanceReport): void {
   // coverage. The runner only hard-fails on a missing toolchain in CI (or when
   // RUNAR_CONFORMANCE_STRICT is set); everywhere else the summary has to say
   // out loud which tiers contributed nothing.
-  const absent = report.compilers.filter((c) => !c.available).map((c) => c.name);
+  // F-0781: a tier whose every excluded row was a fixture-allowlist exclusion
+  // was not exercised on purpose (e.g. a Go-only fixture); that is not a missing
+  // toolchain and is reported on its own line.
+  const allowlistOnly = (c: CompilerInfo): boolean =>
+    !c.available && c.testsRun === 0 && (c.failedToStart ?? 0) === 0 &&
+    (c.excluded ?? 0) > 0 && c.allowlistExcluded === c.excluded;
+  const notWanted = report.compilers.filter(allowlistOnly).map((c) => c.name);
+  const absent = report.compilers.filter((c) => !c.available && !allowlistOnly(c)).map((c) => c.name);
+  if (notWanted.length > 0) {
+    console.log('');
+    console.log(
+      `  Not run, excluded by the fixtures' compilers allowlist (not missing): ` +
+      `${BOLD}${notWanted.join(', ')}${RESET}.`,
+    );
+  }
   if (absent.length > 0) {
     console.log('');
     console.log(
