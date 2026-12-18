@@ -732,8 +732,13 @@ const rpcNoSuchTx = -5
 // nodeHasTx asks the node whether it holds txid. Only a node answer counts:
 // a typed -5 error is txNotFound, any other failure is txUnknown.
 func nodeHasTx(txid string) txLookup {
-	_, err := rpcCall("getrawtransaction", txid, true)
+	result, err := rpcCall("getrawtransaction", txid, true)
 	if err == nil {
+		// F-0752: a null, empty or non-transaction answer is not the node
+		// holding the tx; adopting it as sent would be a false positive.
+		if _, derr := decodeTx("getrawtransaction", result); derr != nil {
+			return txUnknown
+		}
 		return txKnown
 	}
 	var nodeErr *rpcError

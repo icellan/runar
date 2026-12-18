@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -136,16 +137,91 @@ func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 	return rpcResp.Result, nil
 }
 
+// decodeResult decodes a successful JSON-RPC envelope's result into v. A
+// result of the wrong shape, and a null one (which json.Unmarshal would accept
+// into a struct or slice without touching it), is an error naming the method,
+// not a zero value: the node did answer, so the caller must not treat it as a
+// usable reply (F-0752).
+func decodeResult(method string, result json.RawMessage, v interface{}) error {
+	if bytes.Equal(bytes.TrimSpace(result), []byte("null")) {
+		return fmt.Errorf("RPC %s: unreadable result %s: null", method, string(result))
+	}
+	if err := json.Unmarshal(result, v); err != nil {
+		return fmt.Errorf("RPC %s: unreadable result %s: %w", method, string(result), err)
+	}
+	return nil
+}
+
+// decodeTxid decodes a result that must be a 64-hex-digit transaction id.
+func decodeTxid(method string, result json.RawMessage) (string, error) {
+	var txid string
+	if err := decodeResult(method, result, &txid); err != nil {
+		return "", err
+	}
+	if b, err := hex.DecodeString(txid); err != nil || len(b) != 32 {
+		return "", fmt.Errorf("RPC %s: unreadable result %s: not a 32-byte hex transaction id", method, string(result))
+	}
+	return txid, nil
+}
+
+// rpcTx is the part of getrawtransaction's verbose result the lookups read.
+type rpcTx struct {
+	Vout []struct {
+		Value        float64 `json:"value"`
+		N            uint32  `json:"n"`
+		ScriptPubKey struct {
+			Hex string `json:"hex"`
+		} `json:"scriptPubKey"`
+	} `json:"vout"`
+}
+
+// maxSupplyBTC bounds an output value a node can plausibly report.
+const maxSupplyBTC = 21e6
+
+// decodeTx decodes a verbose getrawtransaction result: a JSON object that
+// carries a vout array whose values are in range. `{}` or an array would
+// otherwise decode into an empty transaction without error.
+func decodeTx(method string, result json.RawMessage) (*rpcTx, error) {
+	var tx rpcTx
+	if err := decodeResult(method, result, &tx); err != nil {
+		return nil, err
+	}
+	if tx.Vout == nil {
+		return nil, fmt.Errorf("RPC %s: unreadable result %s: no vout", method, string(result))
+	}
+	for i, v := range tx.Vout {
+		if math.IsNaN(v.Value) || v.Value < 0 || v.Value > maxSupplyBTC {
+			return nil, fmt.Errorf("RPC %s: unreadable result %s: output %d value %v is out of range", method, string(result), i, v.Value)
+		}
+	}
+	return &tx, nil
+}
+
+// satsOf converts a decodeTx-validated BTC value to satoshis.
+func satsOf(btc float64) uint64 { return uint64(math.Round(btc * 1e8)) }
+
 func mine(nBlocks int) error {
-	_, err := rpcCall("generate", nBlocks)
+	var hashes []string // block hashes; the result must at least be an array
+	result, err := rpcCall("generate", nBlocks)
+	if err == nil {
+		err = decodeResult("generate", result, &hashes)
+	}
 	if err != nil {
 		addr, err2 := rpcCall("getnewaddress")
 		if err2 != nil {
 			return fmt.Errorf("mine: %w", err)
 		}
 		var addrStr string
-		json.Unmarshal(addr, &addrStr)
-		_, err = rpcCall("generatetoaddress", nBlocks, addrStr)
+		if err := decodeResult("getnewaddress", addr, &addrStr); err != nil {
+			return fmt.Errorf("mine: %w", err)
+		}
+		if addrStr == "" {
+			return fmt.Errorf("mine: RPC getnewaddress: unreadable result %s: empty address", string(addr))
+		}
+		result, err = rpcCall("generatetoaddress", nBlocks, addrStr)
+		if err == nil {
+			err = decodeResult("generatetoaddress", result, &hashes)
+		}
 	}
 	return err
 }
@@ -198,9 +274,7 @@ func fundWallet(address string, btcAmount float64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var txid string
-	json.Unmarshal(result, &txid)
-	return txid, nil
+	return decodeTxid("sendtoaddress", result)
 }
 
 func findUTXO(txid, expectedScript string) (*UTXO, error) {
@@ -209,20 +283,14 @@ func findUTXO(txid, expectedScript string) (*UTXO, error) {
 		return nil, err
 	}
 
-	var tx struct {
-		Vout []struct {
-			Value        float64 `json:"value"`
-			N            uint32  `json:"n"`
-			ScriptPubKey struct {
-				Hex string `json:"hex"`
-			} `json:"scriptPubKey"`
-		} `json:"vout"`
+	tx, err := decodeTx("getrawtransaction", result)
+	if err != nil {
+		return nil, err
 	}
-	json.Unmarshal(result, &tx)
 
 	for _, v := range tx.Vout {
 		if v.ScriptPubKey.Hex == expectedScript {
-			sats := uint64(v.Value*1e8 + 0.5)
+			sats := satsOf(v.Value)
 			return &UTXO{
 				Txid:     txid,
 				Vout:     v.N,
@@ -308,11 +376,7 @@ func broadcastTx(txHex string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var txid string
-	if err := json.Unmarshal(result, &txid); err != nil || txid == "" {
-		return "", fmt.Errorf("sendrawtransaction: unreadable txid in reply %s", string(result))
-	}
-	return txid, nil
+	return decodeTxid("sendrawtransaction", result)
 }
 
 func findAllUTXOs(txid, expectedScript string) ([]*UTXO, error) {
@@ -321,21 +385,15 @@ func findAllUTXOs(txid, expectedScript string) ([]*UTXO, error) {
 		return nil, err
 	}
 
-	var tx struct {
-		Vout []struct {
-			Value        float64 `json:"value"`
-			N            uint32  `json:"n"`
-			ScriptPubKey struct {
-				Hex string `json:"hex"`
-			} `json:"scriptPubKey"`
-		} `json:"vout"`
+	tx, err := decodeTx("getrawtransaction", result)
+	if err != nil {
+		return nil, err
 	}
-	json.Unmarshal(result, &tx)
 
 	var utxos []*UTXO
 	for _, v := range tx.Vout {
 		if v.ScriptPubKey.Hex == expectedScript {
-			sats := uint64(v.Value*1e8 + 0.5)
+			sats := satsOf(v.Value)
 			utxos = append(utxos, &UTXO{
 				Txid:     txid,
 				Vout:     v.N,
