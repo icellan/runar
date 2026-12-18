@@ -1560,16 +1560,44 @@ impl<'a> GoParser<'a> {
                 return TypeNode::Custom(format!("[]{}", elem));
             }
             // Fixed-size array [N]T
+            // F-0748: the dimension is an integer literal no larger than
+            // 2147483647 (the Go tier's bound, F-0277), followed by `]`. An
+            // out-of-range or non-numeric dimension used to become length 0
+            // and a missing `]` passed unnoticed (`[3 runar.Bigint` compiled).
+            let dim_loc = self.loc();
             let size = if let TokenType::Number(n) = self.current().typ.clone() {
                 self.advance();
-                n.to_usize().unwrap_or(0)
+                match n.to_usize() {
+                    Some(v) if v <= 2147483647 => Some(v),
+                    _ => {
+                        self.errors.push(Diagnostic::error(
+                            format!(
+                                "array length {} is out of range for a compile-time integer (maximum 2147483647)",
+                                n
+                            ),
+                            Some(dim_loc),
+                        ));
+                        None
+                    }
+                }
             } else {
-                0
+                self.errors.push(Diagnostic::error(
+                    "array length must be an integer literal in .runar.go source (a named or computed length is not supported)",
+                    Some(dim_loc),
+                ));
+                // Consume the one-token dimension (`[N]`) so `]` is matched.
+                if !matches!(self.current().typ, TokenType::RBracket | TokenType::Eof) {
+                    self.advance();
+                }
+                None
             };
-            self.match_tok(&TokenType::RBracket);
+            self.expect_tok(&TokenType::RBracket);
             // F-213: a nested element type is one level deeper (+1).
             let inner = self.nested(TypeNode::Custom("_error".to_string()), |p| p.parse_type());
-            return TypeNode::FixedArray { element: Box::new(inner), length: size };
+            return match size {
+                Some(length) => TypeNode::FixedArray { element: Box::new(inner), length },
+                None => TypeNode::Custom("unknown".to_string()),
+            };
         }
 
         // `runar.TypeName` or plain ident
