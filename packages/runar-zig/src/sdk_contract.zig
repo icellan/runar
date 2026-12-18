@@ -1670,17 +1670,17 @@ pub const RunarContract = struct {
         {
             var contract_output_sats: i64 = 0;
             if (has_multi_output) {
-                for (multi_outputs_hex.items) |co| contract_output_sats += co.satoshis;
+                for (multi_outputs_hex.items) |co| contract_output_sats = try addSats(contract_output_sats, co.satoshis);
             } else if (has_raw_ordered) {
                 // Raw + state continuation in source order (finding G1): sum
                 // every ordered contract output (raw sats + continuation sats).
-                for (raw_ordered_hex.items) |co| contract_output_sats += co.satoshis;
+                for (raw_ordered_hex.items) |co| contract_output_sats = try addSats(contract_output_sats, co.satoshis);
             } else if (new_locking_script.len > 0) {
-                contract_output_sats += new_satoshis;
+                contract_output_sats = try addSats(contract_output_sats, new_satoshis);
             }
-            for (data_outputs_hex.items) |do_| contract_output_sats += do_.satoshis;
+            for (data_outputs_hex.items) |do_| contract_output_sats = try addSats(contract_output_sats, do_.satoshis);
             var contract_input_sats: i64 = contract_utxo.satoshis;
-            for (extra_contract_utxos) |u| contract_input_sats += u.satoshis;
+            for (extra_contract_utxos) |u| contract_input_sats = try addSats(contract_input_sats, u.satoshis);
             const funding_lock_len: usize = if (new_locking_script.len > 0)
                 new_locking_script.len / 2
             else if (has_multi_output and multi_outputs_hex.items.len > 0)
@@ -2925,7 +2925,7 @@ pub const RunarContract = struct {
             var contract_input_sats: i64 = contract_utxo.satoshis;
             for (extra_contract_utxos, 0..) |u, ei| {
                 contract_input_bytes += contractInputSerializedBytes(extra_placeholder_unlocks.items[ei].len) + per_contract_input_overhead;
-                contract_input_sats += u.satoshis;
+                contract_input_sats = try addSats(contract_input_sats, u.satoshis);
             }
             try self.selectCallFunding(
                 &additional_utxos,
@@ -3165,7 +3165,7 @@ pub const RunarContract = struct {
     ) !void {
         if (is_terminal_call or additional_utxos.items.len == 0) return;
 
-        var funding_target: i64 = contract_output_sats - contract_input_sats;
+        var funding_target: i64 = std.math.sub(i64, contract_output_sats, contract_input_sats) catch return error.InvalidSatoshis; // F-0639
         if (funding_target < 0) funding_target = 0;
 
         const selected = try deploy_mod.selectUtxos(
@@ -3408,6 +3408,8 @@ pub const RunarContract = struct {
     /// reverse of the display hex) followed by the vout as u32 LE.
     fn outpointHex(allocator: std.mem.Allocator, utxo: types.UTXO) ![]u8 {
         if (utxo.txid.len != 64) return ContractError.CallFailed;
+        // F-0639: a negative output_index was an unchecked cast to u32.
+        const vout: u32 = std.math.cast(u32, utxo.output_index) orelse return ContractError.CallFailed;
         const out = try allocator.alloc(u8, 72);
         var i: usize = 0;
         while (i < 32) : (i += 1) {
@@ -3415,7 +3417,6 @@ pub const RunarContract = struct {
             out[i * 2] = utxo.txid[src];
             out[i * 2 + 1] = utxo.txid[src + 1];
         }
-        const vout: u32 = @intCast(utxo.output_index);
         const hex_chars = "0123456789abcdef";
         var b: usize = 0;
         while (b < 4) : (b += 1) {
@@ -4673,6 +4674,14 @@ fn putSyntheticLeaves(
             try map.put(name, stateValueToAnf(value)); // F-0641: was `catch {}`
         },
     }
+}
+
+/// F-0639: sum two satoshi amounts taken from the caller or a provider. An
+/// unchecked `+=` panicked (Debug, ReleaseSafe) or was undefined behaviour
+/// (ReleaseFast) for amounts near 2^63; this refuses instead, with the error
+/// `buildCallTransaction` returns for the same overflow.
+fn addSats(a: i64, b: i64) error{InvalidSatoshis}!i64 {
+    return std.math.add(i64, a, b) catch error.InvalidSatoshis;
 }
 
 /// Collect the `.bytes` pointers a state value lends to the interpreter,
@@ -7093,4 +7102,40 @@ test "F-0641: collectBorrowedPtrs reports an allocation failure instead of dropp
     try std.testing.expectEqual(@as(usize, 2), ok_out.items.len);
     try std.testing.expectEqual(leaves[0].bytes.ptr, ok_out.items[0]);
     try std.testing.expectEqual(leaves[1].bytes.ptr, ok_out.items[1]);
+}
+
+// F-0639: the funding bookkeeping in call() / prepareCallStateful summed
+// caller- and provider-supplied satoshis with unchecked `+=`, and
+// selectCallFunding subtracted them unchecked, so amounts near 2^63 panicked
+// (Debug, ReleaseSafe) before buildCallTransaction's checked sums could refuse.
+// Proves: addSats and selectCallFunding refuse the overflow with
+// error.InvalidSatoshis and leave in-range sums alone. Does not prove: the
+// call() sites themselves, which use addSats exactly as tested here (checked
+// by reading).
+test "F-0639: funding bookkeeping refuses satoshi overflow instead of panicking" {
+    const max = std.math.maxInt(i64);
+    try std.testing.expectEqual(@as(i64, 3), try addSats(1, 2));
+    try std.testing.expectError(error.InvalidSatoshis, addSats(max, 1));
+    try std.testing.expectError(error.InvalidSatoshis, addSats(std.math.minInt(i64), -1));
+
+    const allocator = std.testing.allocator;
+    const json =
+        \\{"contractName":"Trivial","version":"1","compilerVersion":"1.0","script":"51","asm":"OP_1",
+        \\"abi":{"constructor":{"params":[]},"methods":[{"name":"unlock","params":[],"isPublic":true}]},
+        \\"stateFields":[],"constructorSlots":[],"buildTimestamp":"2024-01-01"}
+    ;
+    var artifact = try types.RunarArtifact.fromJson(allocator, json);
+    defer artifact.deinit();
+    var contract = try RunarContract.init(allocator, &artifact, &.{});
+    defer contract.deinit();
+
+    const p2pkh = "76a914" ++ ("00" ** 20) ++ "88ac";
+    var au: std.ArrayListUnmanaged(types.UTXO) = .empty;
+    defer au.deinit(allocator);
+    try au.append(allocator, .{ .txid = "01" ** 32, .output_index = 0, .satoshis = 1000, .script = p2pkh });
+    // max - (-1) overflows i64.
+    try std.testing.expectError(
+        error.InvalidSatoshis,
+        contract.selectCallFunding(&au, false, max, -1, 25, 100, 0, 0, null),
+    );
 }

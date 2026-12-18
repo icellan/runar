@@ -1843,6 +1843,14 @@ fn mathBuiltinOverflowsI64(func: []const u8, arg_names: []const []const u8, env:
     if (eql(u8, func, "percentOf")) {
         return std.math.cast(i64, @divTrunc(@as(i128, a) * b, 10000)) == null;
     }
+    // F-0639: `safediv(minInt(i64), -1)` and `divmod(minInt(i64), -1)` are 2^63
+    // on chain, outside i64; `evalCall`'s `@divTrunc` would panic (Debug,
+    // ReleaseSafe) or wrap (ReleaseFast). The `/` operator refuses the same
+    // case in `evalBinOp`. `safemod(minInt, -1)` is 0 (computed in
+    // `evalCall` without `@rem`, which would trap) and needs no arm here.
+    if (eql(u8, func, "safediv") or eql(u8, func, "divmod")) {
+        return a == std.math.minInt(i64) and b == -1;
+    }
     return false;
 }
 
@@ -1870,15 +1878,19 @@ fn mathBuiltinOverflowsI64(func: []const u8, arg_names: []const []const u8, env:
 fn splitBuiltinAborts(func: []const u8, arg_names: []const []const u8, env: *const std.StringHashMap(ANFValue)) bool {
     const eql = std.mem.eql;
     if (eql(u8, func, "left") or eql(u8, func, "right") or eql(u8, func, "split")) {
-        const hex = asHex(getArg(arg_names, 0, env));
+        // F-0639: compared in bytes, not hex characters: `length * 2` and
+        // `(start + length) * 2` overflowed i64 for a caller-supplied length
+        // near 2^62, panicking (Debug/ReleaseSafe) or wrapping to "in range"
+        // (ReleaseFast) so the slice in `evalCall` read out of bounds.
+        const size: i64 = @intCast(asHex(getArg(arg_names, 0, env)).len / 2);
         const length = toInt(getArg(arg_names, 1, env));
-        return length < 0 or length * 2 > @as(i64, @intCast(hex.len));
+        return length < 0 or length > size;
     }
     if (eql(u8, func, "substr")) {
-        const hex = asHex(getArg(arg_names, 0, env));
+        const size: i64 = @intCast(asHex(getArg(arg_names, 0, env)).len / 2);
         const start = toInt(getArg(arg_names, 1, env));
         const length = toInt(getArg(arg_names, 2, env));
-        return start < 0 or length < 0 or (start + length) * 2 > @as(i64, @intCast(hex.len));
+        return start < 0 or length < 0 or start > size or length > size - start;
     }
     return false;
 }
@@ -1983,7 +1995,10 @@ fn evalCall(
     if (std.mem.eql(u8, func, "safemod")) {
         const a = toInt(getArg(arg_names, 0, env));
         const b = toInt(getArg(arg_names, 1, env));
-        return .{ .int = if (b == 0) 0 else @rem(a, b) };
+        // F-0639: `x % -1` is 0 for every x, and `@rem(minInt, -1)` is a
+        // bare `srem` that traps on x86_64 (idiv #DE, SIGFPE) in every build
+        // mode. `evalBinOp`'s `%` guards the same case.
+        return .{ .int = if (b == 0 or b == -1) 0 else @rem(a, b) };
     }
     if (std.mem.eql(u8, func, "clamp")) {
         const v = toInt(getArg(arg_names, 0, env));
@@ -5062,6 +5077,66 @@ test "F-134 math builtins match the compiled script" {
         } else {
             std.testing.expectError(error.ScriptNumberError, got) catch |e| {
                 std.debug.print("F-134: {s}{any} script aborts, interpreter did not\n", .{ v.func, v.args });
+                return e;
+            };
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// F-0639: caller-supplied extreme operands are refused, not a panic.
+//
+// `safediv(minInt(i64), -1)` and `divmod(minInt(i64), -1)` are 2^63 on chain,
+// outside i64: `evalCall`'s `@divTrunc` panicked (Debug, ReleaseSafe) or
+// wrapped (ReleaseFast). `left`/`right`/`split`/`substr` with a length near
+// 2^62 overflowed `length * 2` in `splitBuiltinAborts` (a panic, or in
+// ReleaseFast a wrap to "in range" and an out-of-bounds slice); on chain those
+// OP_SPLITs abort. `safemod(minInt, -1)` is 0 on chain and must stay 0; it
+// used to reach a bare `@rem(minInt, -1)`, which traps (SIGFPE) on x86_64.
+//
+// Proves: computeNewState returns error.ScriptNumberError for each refused
+// vector and the on-chain value for safemod. Does not prove: ReleaseFast
+// behaviour (the suite runs Debug), or any other builtin's extremes.
+// ---------------------------------------------------------------------------
+
+test "F-0639: extreme operands are refused through ScriptNumberError, not a panic" {
+    const min = std.math.minInt(i64);
+    const big: i64 = 1 << 62;
+    const V = struct { func: []const u8, data: ?[]const u8, args: []const i64, want: ?i64 };
+    const vectors = [_]V{
+        .{ .func = "safediv", .data = null, .args = &.{ min, -1 }, .want = null },
+        .{ .func = "divmod", .data = null, .args = &.{ min, -1 }, .want = null },
+        .{ .func = "safemod", .data = null, .args = &.{ min, -1 }, .want = 0 },
+        .{ .func = "left", .data = "aabb", .args = &.{big}, .want = null },
+        .{ .func = "right", .data = "aabb", .args = &.{big}, .want = null },
+        .{ .func = "split", .data = "aabb", .args = &.{big}, .want = null },
+        .{ .func = "substr", .data = "aabb", .args = &.{ 1, big }, .want = null },
+        .{ .func = "substr", .data = "aabb", .args = &.{ big, 1 }, .want = null },
+        .{ .func = "substr", .data = "aabb", .args = &.{ std.math.maxInt(i64), std.math.maxInt(i64) }, .want = null },
+    };
+    const names = [_][]const u8{ "a", "b", "c" };
+    for (vectors) |v| {
+        var body: [6]ANFBinding = undefined;
+        var n: usize = 0;
+        if (v.data) |d| {
+            body[n] = .{ .name = names[n], .value = .{ .load_const = .{ .value = .{ .bytes = d } } } };
+            n += 1;
+        }
+        for (v.args) |arg| {
+            body[n] = .{ .name = names[n], .value = .{ .load_const = .{ .value = .{ .int = arg } } } };
+            n += 1;
+        }
+        body[n] = .{ .name = "r", .value = .{ .call = .{ .func = v.func, .args = names[0..n] } } };
+        body[n + 1] = .{ .name = "u", .value = .{ .update_prop = .{ .name = "result", .value = "r" } } };
+        const got = runAliasBody(std.testing.allocator, body[0 .. n + 2]);
+        if (v.want) |w| {
+            std.testing.expectEqual(w, try got) catch |e| {
+                std.debug.print("F-0639: {s}{any} diverges from the script\n", .{ v.func, v.args });
+                return e;
+            };
+        } else {
+            std.testing.expectError(error.ScriptNumberError, got) catch |e| {
+                std.debug.print("F-0639: {s}{any} was not refused\n", .{ v.func, v.args });
                 return e;
             };
         }

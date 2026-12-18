@@ -529,7 +529,10 @@ pub fn encodeScriptInt(allocator: std.mem.Allocator, n: i64) ![]u8 {
     }
 
     const negative = n < 0;
-    var abs_val: u64 = if (negative) @intCast(-n) else @intCast(n);
+    // F-0639: `@abs` yields the u64 magnitude for every i64, including
+    // minInt(i64) (2^63), where `-n` overflowed. Go widens through uint64 and
+    // Rust through i128 here, so both already encode -2^63.
+    var abs_val: u64 = @abs(n);
 
     var byte_buf: [9]u8 = undefined;
     var byte_count: usize = 0;
@@ -974,7 +977,10 @@ pub fn encodeScriptNumber(allocator: std.mem.Allocator, n: i64) ![]u8 {
     if (n == -1) return allocator.dupe(u8, "4f");
 
     const negative = n < 0;
-    var abs_val: u64 = if (negative) @intCast(-n) else @intCast(n);
+    // F-0639: `@abs` yields the u64 magnitude for every i64, including
+    // minInt(i64) (2^63), where `-n` overflowed. Go widens through uint64 and
+    // Rust through i128 here, so both already encode -2^63.
+    var abs_val: u64 = @abs(n);
 
     var byte_buf: [9]u8 = undefined;
     var byte_count: usize = 0;
@@ -1017,6 +1023,14 @@ pub fn encodeBigScriptNumber(allocator: std.mem.Allocator, decimal_str: []const 
 
     // Big number path: convert decimal digits to bytes via repeated division by 256.
     // We work with the absolute value digits, then apply the sign at the end.
+
+    // F-0639: only decimal digits reach the base-256 conversion. A non-digit
+    // wrapped `c - '0'` (a u8 underflow panic), and a bare "-" left no digits,
+    // so `le_bytes` stayed empty and the sign step indexed `len - 1` on it.
+    if (digits.len == 0) return error.NotAnInteger;
+    for (digits) |c| {
+        if (c < '0' or c > '9') return error.NotAnInteger;
+    }
 
     // Copy digits to a mutable working buffer (array of digit values 0-9)
     var work = try allocator.alloc(u8, digits.len);

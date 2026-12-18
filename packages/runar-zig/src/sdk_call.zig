@@ -101,14 +101,16 @@ pub fn buildCallTransaction(
     const extra_contract_inputs: []const AdditionalContractInput =
         if (opts != null) opts.?.additional_contract_inputs else &.{};
 
-    // Calculate total inputs
+    // Calculate total inputs. F-0639: checked, because these amounts come from
+    // the caller and the provider; an overflowing sum used to panic (Debug,
+    // ReleaseSafe) or wrap (ReleaseFast) into a plausible-looking total.
     var total_input: i64 = current_utxo.satoshis;
-    for (extra_contract_inputs) |ci| total_input += ci.utxo.satoshis;
-    for (additional_utxos) |u| total_input += u.satoshis;
+    for (extra_contract_inputs) |ci| total_input = std.math.add(i64, total_input, ci.utxo.satoshis) catch return error.InvalidSatoshis;
+    for (additional_utxos) |u| total_input = std.math.add(i64, total_input, u.satoshis) catch return error.InvalidSatoshis;
 
     var contract_output_sats: i64 = 0;
-    for (contract_outputs.items) |co| contract_output_sats += co.satoshis;
-    for (data_outputs) |do_| contract_output_sats += do_.satoshis;
+    for (contract_outputs.items) |co| contract_output_sats = std.math.add(i64, contract_output_sats, co.satoshis) catch return error.InvalidSatoshis;
+    for (data_outputs) |do_| contract_output_sats = std.math.add(i64, contract_output_sats, do_.satoshis) catch return error.InvalidSatoshis;
 
     // Estimate fee
     const input0_script_len = unlocking_script_hex.len / 2;
@@ -133,11 +135,13 @@ pub fn buildCallTransaction(
     if (change_address != null) {
         outputs_size += 34; // P2PKH change
     }
-    const estimated_size: i64 = @intCast(10 + inputs_size + outputs_size);
+    const estimated_size: i64 = std.math.cast(i64, 10 + inputs_size + outputs_size) orelse return error.FeeOverflow;
     const rate: i64 = if (fee_rate_in > 0) fee_rate_in else 100;
-    const fee = @divTrunc(estimated_size * rate + 999, 1000);
+    // F-0639: a caller-supplied fee rate times the size overflowed i64.
+    const fee_numerator = std.math.mul(i64, estimated_size, rate) catch return error.FeeOverflow;
+    const fee = @divTrunc(std.math.add(i64, fee_numerator, 999) catch return error.FeeOverflow, 1000);
 
-    const change = total_input - contract_output_sats - fee;
+    const change = std.math.sub(i64, std.math.sub(i64, total_input, contract_output_sats) catch return error.InvalidSatoshis, fee) catch return error.InvalidSatoshis;
 
     // Fail closed only when the inputs cannot cover the (non-change) contract +
     // data outputs — the tx would spend more than it takes in and can never
@@ -179,7 +183,8 @@ pub fn buildCallTransaction(
         try builder.addInput(.{
             .previous_outpoint = .{
                 .txid = txid_hash,
-                .index = @intCast(current_utxo.output_index),
+                // F-0639: a negative output_index was an unchecked cast.
+                .index = std.math.cast(u32, current_utxo.output_index) orelse return error.InvalidOutputIndex,
             },
             .unlocking_script = bsvz.script.Script.init(unlock_bytes),
             .sequence = input_sequence,
@@ -202,7 +207,7 @@ pub fn buildCallTransaction(
         try builder.addInput(.{
             .previous_outpoint = .{
                 .txid = txid_hash,
-                .index = @intCast(ci.utxo.output_index),
+                .index = std.math.cast(u32, ci.utxo.output_index) orelse return error.InvalidOutputIndex,
             },
             .unlocking_script = bsvz.script.Script.init(ci_unlock_bytes),
             .sequence = input_sequence,
@@ -223,7 +228,7 @@ pub fn buildCallTransaction(
         try builder.addInput(.{
             .previous_outpoint = .{
                 .txid = txid_hash,
-                .index = @intCast(utxo.output_index),
+                .index = std.math.cast(u32, utxo.output_index) orelse return error.InvalidOutputIndex,
             },
             .unlocking_script = .empty(),
             .sequence = input_sequence,
@@ -349,9 +354,13 @@ pub fn estimateCallFee(
         outputs_size += 8 + varIntByteSize(n) + n;
     }
     if (has_change) outputs_size += 34;
-    const total: i64 = @intCast(tx_overhead + input0_size + p2pkh_inputs_size + outputs_size);
+    const total: i64 = std.math.cast(i64, tx_overhead + input0_size + p2pkh_inputs_size + outputs_size) orelse return std.math.maxInt(i64);
     const rate: i64 = if (fee_rate_in > 0) fee_rate_in else 100;
-    return @divTrunc(total * rate + 999, 1000);
+    // F-0639: an estimate that does not fit in i64 saturates rather than
+    // panicking or wrapping; no funding set can cover maxInt(i64), so the
+    // caller's selection then fails closed.
+    const numerator = std.math.mul(i64, total, rate) catch return std.math.maxInt(i64);
+    return @divTrunc(std.math.add(i64, numerator, 999) catch return std.math.maxInt(i64), 1000);
 }
 
 // ---------------------------------------------------------------------------

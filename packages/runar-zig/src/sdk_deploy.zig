@@ -47,11 +47,13 @@ pub fn buildDeployTransaction(
 ) !DeployResult {
     if (utxos.len == 0) return DeployError.NoUtxos;
 
+    // F-0639: checked, because these amounts come from the caller and the
+    // provider; an overflow used to panic (Debug, ReleaseSafe) or wrap.
     var total_input: i64 = 0;
-    for (utxos) |u| total_input += u.satoshis;
+    for (utxos) |u| total_input = std.math.add(i64, total_input, u.satoshis) catch return DeployError.BuildFailed;
 
     const fee = estimateDeployFee(utxos.len, locking_script_hex.len / 2, fee_rate, 0, 0);
-    const change = total_input - satoshis - fee;
+    const change = std.math.sub(i64, std.math.sub(i64, total_input, satoshis) catch return DeployError.BuildFailed, fee) catch return DeployError.BuildFailed;
 
     if (change < 0) return DeployError.InsufficientFunds;
 
@@ -75,7 +77,8 @@ pub fn buildDeployTransaction(
         try builder.addInput(.{
             .previous_outpoint = .{
                 .txid = txid_hash,
-                .index = @intCast(utxo.output_index),
+                // F-0639: a negative output_index was an unchecked cast.
+                .index = std.math.cast(u32, utxo.output_index) orelse return DeployError.BuildFailed,
             },
             .unlocking_script = .empty(),
             .sequence = 0xffffffff,
@@ -163,13 +166,15 @@ pub fn selectUtxos(
         selected.deinit(allocator);
     }
 
-    var total: i64 = 0;
+    // F-0639: i128, so provider-supplied amounts and a saturated fee estimate
+    // cannot overflow the running sums (no i64 count of i64 values can).
+    var total: i128 = 0;
     for (indices) |idx| {
         try selected.append(allocator, try utxos[idx].clone(allocator));
         total += utxos[idx].satoshis;
 
         const fee = estimateDeployFee(selected.items.len, locking_script_byte_len, fee_rate, extra_input_bytes, extra_output_bytes);
-        if (total >= target_satoshis + fee) {
+        if (total >= @as(i128, target_satoshis) + fee) {
             return selected.toOwnedSlice(allocator);
         }
     }
@@ -196,12 +201,20 @@ pub fn estimateDeployFee(
     extra_output_bytes: i64,
 ) i64 {
     const rate: i64 = if (fee_rate_in > 0) fee_rate_in else 100;
-    const inputs_size: i64 = @as(i64, @intCast(num_inputs * p2pkh_input_size)) + extra_input_bytes;
+    const inputs_size: i64 = std.math.add(i64, @as(i64, @intCast(num_inputs * p2pkh_input_size)), extra_input_bytes) catch return std.math.maxInt(i64);
     const contract_output_size: i64 = @intCast(8 + varIntByteSize(locking_script_byte_len) + locking_script_byte_len);
     const change_output_size: i64 = @intCast(p2pkh_output_size);
     const tx_size: i64 = @intCast(tx_overhead);
-    const total = tx_size + inputs_size + contract_output_size + extra_output_bytes + change_output_size;
-    return @divTrunc(total * rate + 999, 1000);
+    // F-0639: an estimate that does not fit in i64 saturates rather than
+    // panicking or wrapping; no funding set can cover maxInt(i64), so the
+    // caller's selection then fails closed.
+    const max = std.math.maxInt(i64);
+    var total = std.math.add(i64, tx_size, inputs_size) catch return max;
+    total = std.math.add(i64, total, contract_output_size) catch return max;
+    total = std.math.add(i64, total, extra_output_bytes) catch return max;
+    total = std.math.add(i64, total, change_output_size) catch return max;
+    const numerator = std.math.mul(i64, total, rate) catch return max;
+    return @divTrunc(std.math.add(i64, numerator, 999) catch return max, 1000);
 }
 
 /// Build a standard P2PKH locking script from a 40-char hex pubkey hash, a
