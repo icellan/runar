@@ -27,6 +27,7 @@ import runar.compiler.passes.Peephole;
 import runar.compiler.passes.PassLocation;
 import runar.compiler.passes.StackLower;
 import runar.compiler.passes.ContinuationBinding;
+import runar.compiler.passes.IRInputLimits;
 import runar.compiler.passes.IrRefScope;
 import runar.compiler.passes.MethodCallTargets;
 import runar.compiler.passes.StatefulScaffold;
@@ -392,6 +393,14 @@ public final class Cli {
         String irPath = parsed.ir;
         String json;
         try {
+            // F-0673: bound the READ, not just the parse. AnfLoader.parse runs the
+            // same guard, but only after the whole file is already on the heap.
+            long size = Files.size(Path.of(irPath));
+            if (size > IRInputLimits.MAX_IR_BYTES) {
+                err.println("runar-java: ir parse error: "
+                    + IRInputLimits.sizeExceededMessage(IRInputLimits.MAX_IR_BYTES, size));
+                return 65;
+            }
             json = Files.readString(Path.of(irPath));
         } catch (IOException e) {
             err.println("runar-java: failed to read " + irPath + ": " + e.getMessage());
