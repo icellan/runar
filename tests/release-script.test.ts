@@ -149,6 +149,108 @@ describe('scripts/release.sh — dry-run command plan', () => {
   });
 });
 
+// F-0735 (CX-BUG-025): the test above checks the tag push with
+// `toContain(`v${VERSION}`)` on the same string that it checks for
+// `compilers/go/v${VERSION}` and `packages/runar-go/v${VERSION}`. Both Go
+// refs CONTAIN the main `v${VERSION}` substring, so a push of the two Go tags
+// alone satisfies all three assertions and the main release tag could go
+// missing unnoticed. It also asserts the Go tags are created, but not that
+// they are created BEFORE the push that publishes them.
+//
+// `tagPushProblems` compares the push's complete ref arguments against the
+// exact expected set and checks the creation order. What this proves: the real
+// plan satisfies it, and synthetic plans that (a) push both Go refs and omit
+// the main ref, (b) push an extra or duplicated ref, (c) create a Go tag after
+// the push, or (d) never create one, are each reported. What it does not
+// prove: that the tags point at the right commit, or that bump-version.sh
+// really creates the main tag (the delegation test above pins that).
+function tagPushProblems(steps: string[], version: string): string[] {
+  const problems: string[] = [];
+  const goTags = [`compilers/go/v${version}`, `packages/runar-go/v${version}`];
+  const expected = [`v${version}`, ...goTags].sort();
+
+  const pushes = steps
+    .map((s, i) => [i, s] as const)
+    .filter(([, s]) => /^git push origin(\s|$)/.test(s));
+  if (pushes.length !== 1) {
+    problems.push(`expected exactly one tag push, found ${pushes.length}`);
+    return problems;
+  }
+  const [pushIdx, pushStep] = pushes[0]!;
+  const refs = pushStep.split(/\s+/).slice(3).sort();
+  if (JSON.stringify(refs) !== JSON.stringify(expected)) {
+    problems.push(`tag push refs [${refs.join(', ')}] != expected [${expected.join(', ')}]`);
+  }
+  for (const tag of goTags) {
+    const created = steps.map((s, i) => (s === `git tag ${tag}` ? i : -1)).filter((i) => i >= 0);
+    if (created.length !== 1) {
+      problems.push(`expected exactly one \`git tag ${tag}\`, found ${created.length}`);
+    } else if (created[0]! >= pushIdx) {
+      problems.push(`\`git tag ${tag}\` (step ${created[0]}) does not precede the tag push (step ${pushIdx})`);
+    }
+  }
+  return problems;
+}
+
+describe('scripts/release.sh — the tag push carries exactly the three release tags (F-0735)', () => {
+  const V = VERSION;
+  const good = [
+    'scripts/bump-version.sh ' + V,
+    `git tag compilers/go/v${V}`,
+    `git tag packages/runar-go/v${V}`,
+    'git push',
+    `git push origin v${V} compilers/go/v${V} packages/runar-go/v${V}`,
+    'scripts/publish-all.sh',
+  ];
+
+  it('the real dry-run plan pushes exactly {v, compilers/go/v, packages/runar-go/v}, after creating both Go tags', () => {
+    const r = plan('--dry-run', V);
+    expect(r.status, r.stdout).toBe(0);
+    expect(tagPushProblems(r.steps, V)).toEqual([]);
+  });
+
+  it('accepts a well-formed plan whatever the ref order', () => {
+    expect(tagPushProblems(good, V)).toEqual([]);
+    const reordered = [...good];
+    reordered[4] = `git push origin packages/runar-go/v${V} v${V} compilers/go/v${V}`;
+    expect(tagPushProblems(reordered, V)).toEqual([]);
+  });
+
+  it('rejects a push of both Go refs that omits the main release ref', () => {
+    const broken = [...good];
+    broken[4] = `git push origin compilers/go/v${V} packages/runar-go/v${V}`;
+    // The old assertions (substring checks on the same string) all pass here.
+    expect(broken[4]).toContain(`v${V}`);
+    expect(broken[4]).toContain(`compilers/go/v${V}`);
+    expect(broken[4]).toContain(`packages/runar-go/v${V}`);
+    const problems = tagPushProblems(broken, V);
+    expect(problems.length).toBeGreaterThan(0);
+    expect(problems.join('\n')).toMatch(/!= expected/);
+  });
+
+  it('rejects a push with an extra or duplicated ref', () => {
+    const extra = [...good];
+    extra[4] = `${good[4]} v0.0.1`;
+    expect(tagPushProblems(extra, V)).not.toEqual([]);
+    const dup = [...good];
+    dup[4] = `${good[4]} compilers/go/v${V}`;
+    expect(tagPushProblems(dup, V)).not.toEqual([]);
+  });
+
+  it('rejects a Go tag created after the push, or never created', () => {
+    const late = [good[0]!, good[2]!, good[3]!, good[4]!, good[1]!, good[5]!];
+    expect(tagPushProblems(late, V).join('\n')).toMatch(/does not precede/);
+    const never = good.filter((s) => s !== `git tag packages/runar-go/v${V}`);
+    expect(tagPushProblems(never, V).join('\n')).toMatch(/exactly one `git tag packages\/runar-go/);
+  });
+
+  it('rejects a plan with no tag push, or two', () => {
+    expect(tagPushProblems(good.filter((s) => !s.startsWith('git push origin')), V)).not.toEqual([]);
+    expect(tagPushProblems([...good, good[4]!], V)).not.toEqual([]);
+  });
+});
+
+
 describe('scripts/release.sh — flags', () => {
   it('--skip-tests drops only the test gate, keeps the rest of the plan, and warns', () => {
     const withTests = plan('--dry-run', VERSION);
