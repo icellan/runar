@@ -507,6 +507,10 @@ module RunarCompiler
     end
     raise CompilationError, type_errors.join("; ") unless type_errors.empty?
 
+    # (e) A FixedArray is baked whole or not at all (F-0755).
+    partial = _find_partially_baked_fixed_arrays(program, args)
+    raise CompilationError, partial.join("; ") unless partial.empty?
+
     # Bake values into ANF property initial_values.
     program.properties.each do |prop|
       prop.initial_value = args[prop.name] if args.key?(prop.name)
@@ -539,6 +543,38 @@ module RunarCompiler
           "Contract '#{program.contract_name}' properties: [#{program.properties.map(&:name).join(', ')}]."
   end
   private_class_method :_assert_constructor_args_record!
+
+  # F-0755: pass 3b expands a FixedArray property into scalar leaves (board__0,
+  # board__1, ...), and constructorArgs is keyed by those leaf names. Supplying
+  # only some leaves of one array passed every other bake check, then artifact
+  # assembly dropped the initialised leaves from the constructor ABI and the
+  # regrouper blamed the IR ("malformed synthetic-array chain"). Refuse it here,
+  # before anything is baked, naming the logical array and the missing leaves.
+  # A leaf already initialised (a source initializer) counts as supplied, so an
+  # array whose other leaves already carry values may be overridden leaf by leaf.
+  #
+  # @return [Array<String>] error messages (empty when valid)
+  def self._find_partially_baked_fixed_arrays(program, args)
+    groups = {}
+    program.properties.each do |prop|
+      chain = _normalise_chain(prop.synthetic_array_chain)
+      next if chain.empty?
+
+      (groups[chain.first[:base]] ||= []) << prop
+    end
+    groups.filter_map do |root, leaves|
+      next unless leaves.any? { |l| args.key?(l.name) }
+
+      missing = leaves.reject { |l| args.key?(l.name) || !l.initial_value.nil? }
+      next if missing.empty?
+
+      supplied = leaves.select { |l| args.key?(l.name) }.map(&:name)
+      "constructorArgs bakes only part of FixedArray '#{root}' (supplied: #{supplied.join(', ')}; " \
+        "missing: #{missing.map(&:name).join(', ')}). A FixedArray is baked whole or not at all: " \
+        "provide a value for every leaf (#{leaves.map(&:name).join(', ')}) or for none."
+    end
+  end
+  private_class_method :_find_partially_baked_fixed_arrays
 
   # F-101: the diagnostic for a constructorArgs value that does not match its
   # property's declared type, or nil when it matches. Stack lowering pushes
