@@ -1522,7 +1522,22 @@ class GoParser extends ParserCore<GoToken> {
         const args: Expression[] = [];
         while (this.current().type !== ')' && this.current().type !== 'eof') {
           args.push(this.parseExpression());
-          if (this.current().type === ',') this.advance();
+          if (this.current().type === ',') {
+            this.advance();
+          } else if (this.current().type === ')' && this.current().line !== this.tokens[this.pos - 1]!.line) {
+            // F-0749: Go inserts a `;` after the last argument when `)` is on a
+            // later line, so that argument needs a trailing `,`.
+            const t = this.current();
+            this.errors.push(makeDiagnostic("missing ',' before newline in argument list", 'error',
+              { file: this.file, line: t.line, column: t.column }));
+          } else if (this.current().type !== ')' && this.current().type !== 'eof') {
+            // F-0749: arguments need a `,` between them, as in Go. `f(x x)`
+            // used to parse as a two-argument call.
+            const t = this.current();
+            this.errors.push(makeDiagnostic("missing ',' in argument list", 'error',
+              { file: this.file, line: t.line, column: t.column }));
+            break;
+          }
         }
         this.expect(')');
         expr = { kind: 'call_expr', callee: expr, args };

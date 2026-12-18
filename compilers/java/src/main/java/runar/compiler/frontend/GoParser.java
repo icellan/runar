@@ -2265,6 +2265,12 @@ public final class GoParser {
                         && check(Tok.LPAREN)) {
                         List<Expression> args = parseCallArgs();
                         if (args.size() == 1) return args.get(0);
+                        // F-0749: a wrong-arity conversion used to become the
+                        // literal 0 with no diagnostic, so
+                        // `runar.Int(x, x) == c.K` compiled to a script that
+                        // never reads K.
+                        addError(LexDiag.at(fileName, tok.line, tok.col,
+                            "runar." + selName + "() expects exactly 1 argument, got " + args.size()));
                         return new BigIntLiteral(BigInteger.ZERO);
                     }
 

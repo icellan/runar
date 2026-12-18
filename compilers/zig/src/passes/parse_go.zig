@@ -2992,7 +2992,16 @@ const Parser = struct {
             locs.append(self.allocator, arg_loc) catch {};
             if (self.current.kind == .comma) {
                 _ = self.bump();
-            } else break;
+            } else {
+                // F-0749: Go inserts a `;` after the last argument when `)` is
+                // on a later line, so that argument needs a trailing `,`.
+                if (self.current.kind == .rparen) {
+                    if (self.prev) |last| {
+                        if (last.line != self.current.line) self.addError("missing ',' before newline in argument list");
+                    }
+                }
+                break;
+            }
         }
         _ = self.expect(.rparen);
         return args.items;

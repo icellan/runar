@@ -2895,6 +2895,14 @@ impl<'a> GoParser<'a> {
                             if args.len() == 1 {
                                 return Some(args.into_iter().next().unwrap());
                             }
+                            // F-0749: a wrong-arity conversion is reported on
+                            // the call. It used to fall through to a bare
+                            // identifier with its arguments already consumed.
+                            self.errors.push(Diagnostic::error(
+                                format!("runar.{}() expects exactly 1 argument, got {}", member_raw, args.len()),
+                                Some(ident_loc.clone()),
+                            ));
+                            return Some(Expression::BigIntLiteral { value: BigInt::from(0) });
                         }
                     }
 
@@ -2921,6 +2929,12 @@ impl<'a> GoParser<'a> {
                                     source_location: None,
                                 });
                             }
+                            // F-0749: wrong arity is reported on the call.
+                            self.errors.push(Diagnostic::error(
+                                format!("runar.{}() expects exactly 2 arguments, got {}", member_raw, args.len()),
+                                Some(ident_loc.clone()),
+                            ));
+                            return Some(Expression::BigIntLiteral { value: BigInt::from(0) });
                         }
                     }
 
@@ -3069,25 +3083,66 @@ impl<'a> GoParser<'a> {
         Expression::ArrayLiteral { elements }
     }
 
+    /// F-0749: arguments are separated by exactly one `,` (a single trailing
+    /// `,` before `)` is Go and is accepted). Adjacent arguments, a leading or
+    /// repeated `,`, and an argument that does not parse are errors located
+    /// at the offending token. They used to be skipped or silently dropped,
+    /// so `f(x x)` and `f(, x)` compiled and `f(a, b +)` lost `b`.
     fn parse_call_args(&mut self) -> Vec<Expression> {
         self.expect_tok(&TokenType::LParen);
         let mut args = Vec::new();
 
         while !matches!(self.current().typ, TokenType::RParen | TokenType::Eof) {
-            if matches!(self.current().typ, TokenType::Comma) {
-                self.advance();
+            let before = self.errors.len();
+            match self.parse_expr() {
+                Some(arg) => args.push(arg),
+                None => {
+                    if self.errors.len() == before {
+                        self.errors.push(Diagnostic::error(
+                            format!("Unexpected token in expression: {:?}", self.current().typ),
+                            Some(self.loc()),
+                        ));
+                    }
+                    self.skip_to_call_close();
+                    break;
+                }
+            }
+            if self.match_tok(&TokenType::Comma) {
                 continue;
             }
-            if let Some(arg) = self.parse_expr() {
-                args.push(arg);
-            } else {
+            // Go inserts a `;` after the last argument when `)` is on a later
+            // line, so that argument needs a trailing `,`.
+            if matches!(self.current().typ, TokenType::RParen)
+                && self.current().line != self.tokens[self.pos.saturating_sub(1)].line
+            {
+                self.errors.push(Diagnostic::error("missing ',' before newline in argument list", Some(self.loc())));
+            }
+            if !matches!(self.current().typ, TokenType::RParen | TokenType::Eof) {
+                self.errors.push(Diagnostic::error("missing ',' in argument list", Some(self.loc())));
+                self.skip_to_call_close();
                 break;
             }
-            self.match_tok(&TokenType::Comma);
         }
 
         self.expect_tok(&TokenType::RParen);
         args
+    }
+
+    /// Advance to the `)` that closes the current argument list (not past it),
+    /// skipping nested brackets, so a malformed argument does not derail the
+    /// rest of the parse.
+    fn skip_to_call_close(&mut self) {
+        let mut depth = 0usize;
+        loop {
+            match self.current().typ {
+                TokenType::Eof => return,
+                TokenType::RParen if depth == 0 => return,
+                TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
+                TokenType::RParen | TokenType::RBracket | TokenType::RBrace => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            self.advance();
+        }
     }
 
     // ---------------------------------------------------------------------------

@@ -2175,6 +2175,13 @@ class _GoParser:
                     args = self._parse_call_args()
                     if len(args) == 1:
                         return args[0]
+                    # F-0749: a wrong-arity conversion used to become the
+                    # literal 0 with no diagnostic, so `runar.Int(x, x) == c.K`
+                    # compiled to a script that never reads K.
+                    self.errors.append(Diagnostic(
+                        message=f"runar.{sel_name}() expects exactly 1 argument, got {len(args)}",
+                        severity=Severity.ERROR,
+                        loc=SourceLocation(file=self.file_name, line=tok.line, column=tok.col)))
                     return BigIntLiteral(value=0)
 
                 # BigintBig operator helper: runar.BigintBigEqual(a, b) is

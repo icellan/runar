@@ -1812,7 +1812,28 @@ module RunarCompiler
             args = []
             while !check(TOK_RPAREN) && !check(TOK_EOF)
               args << parse_expression
-              match_tok(TOK_COMMA)
+              next if match_tok(TOK_COMMA)
+              if check(TOK_RPAREN) && peek.line != @tokens[@pos - 1].line
+                # F-0749: Go inserts a `;` after the last argument when `)` is
+                # on a later line, so that argument needs a trailing `,`.
+                t = peek
+                @errors << Diagnostic.new(
+                  message: "missing ',' before newline in argument list",
+                  severity: Severity::ERROR,
+                  loc: SourceLocation.new(file: @file_name, line: t.line, column: t.col)
+                )
+              end
+              next if check(TOK_RPAREN) || check(TOK_EOF)
+
+              # F-0749: arguments need a `,` between them, as in Go. `f(x x)`
+              # used to parse as a two-argument call.
+              t = peek
+              @errors << Diagnostic.new(
+                message: "missing ',' in argument list",
+                severity: Severity::ERROR,
+                loc: SourceLocation.new(file: @file_name, line: t.line, column: t.col)
+              )
+              break
             end
             expect(TOK_RPAREN)
             expr = CallExpr.new(callee: expr, args: args)
