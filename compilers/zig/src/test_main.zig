@@ -92,6 +92,7 @@ test {
     _ = @import("tests/n007_param_shadow_branch_arm.zig");
     _ = @import("tests/n046_block_scope_alpha_rename.zig");
     _ = @import("tests/r297_lowering_allocation_failures.zig");
+    _ = @import("tests/f0730_dce_oom.zig");
     _ = @import("tests/private_varlen_state_read.zig");
     _ = @import("tests/sig_state_varlen.zig");
     _ = @import("tests/stale_state_unrelated_varlen.zig");
