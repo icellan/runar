@@ -33,6 +33,18 @@
 //   (I4) CANONICITY.  Every field element is 64 lowercase hex chars and < p, and
 //        every vector's point counts are consistent (2 limbs per G1 term, 4 per
 //        G2 term, equal term counts).
+//   (I6) POINT/LABEL ANCHORING.  The labels above are only as good as the points
+//        they sit on, so the points are constrained too: (a) every non-infinity
+//        G1 point must satisfy y^2 = x^3 + 3 (mod p); (b) two records with the
+//        same serialized pairing input must carry the same expected_gt whatever
+//        their `group` labels say; (c) a class counts as multi-member only when
+//        it holds >= 2 DISTINCT inputs (one input spelled twice, e.g. the
+//        trivial k=1 spellings, constrains nothing); (d) classes with different
+//        keys denote different products a*b mod r, so their expected_gt values
+//        must be pairwise distinct.
+//        NOT checked: G2 points are only canonical-limb checked (no twist
+//        equation / subgroup check), and a class label such as `k=6` is not
+//        re-derived from the points (that needs G2 scalar arithmetic).
 //   (I5) COVERAGE FLOOR.  The corpus cannot be quietly emptied: minimum counts
 //        for bilinearity classes, multi-member classes, identity vectors and
 //        negative controls.
@@ -139,6 +151,41 @@ export function checkInvariants(doc) {
     }
   });
 
+  // ---- (I6a) every non-infinity G1 point is on y^2 = x^3 + 3 ---------------
+  vectors.forEach((vec, i) => {
+    const at = `vector[${i}] (${vec.description ?? 'no description'})`;
+    if (!Array.isArray(vec.g1_points)) return;
+    for (let t = 0; t + 1 < vec.g1_points.length; t += 2) {
+      const [xh, yh] = [vec.g1_points[t], vec.g1_points[t + 1]];
+      if (!isCanonicalFieldHex(xh) || !isCanonicalFieldHex(yh)) continue; // already reported by I4
+      const x = BigInt('0x' + xh);
+      const y = BigInt('0x' + yh);
+      if (x === 0n && y === 0n) continue; // point at infinity
+      if ((y * y - x * x * x - 3n) % P !== 0n) {
+        v(`${at}: g1_points term ${t / 2} is not on the curve y^2 = x^3 + 3 (mod p)`);
+      }
+    }
+  });
+
+  // ---- (I6b) same serialized input => same expected_gt, whatever the label --
+  const inputKey = (vec) => `${(vec.g1_points ?? []).join(',')}|${(vec.g2_points ?? []).join(',')}`;
+  const byInput = new Map();
+  vectors.forEach((vec, i) => {
+    const k = inputKey(vec);
+    if (!byInput.has(k)) byInput.set(k, []);
+    byInput.get(k).push({ vec, i });
+  });
+  for (const members of byInput.values()) {
+    const distinct = new Set(members.map((m) => (m.vec.expected_gt ?? []).join(',')));
+    if (distinct.size > 1) {
+      v(
+        `identical pairing inputs carry ${distinct.size} distinct expected_gt values (a pairing is a function ` +
+          `of its inputs, group labels notwithstanding):\n` +
+          members.map((m) => `      - vector[${m.i}] ${m.vec.description} (group ${m.vec.group ?? 'none'})`).join('\n'),
+      );
+    }
+  }
+
   // ---- (I1) bilinearity: one expected_gt per group ------------------------
   const groups = new Map();
   for (const vec of vectors) {
@@ -158,8 +205,23 @@ export function checkInvariants(doc) {
     }
   }
 
+  // ---- (I6d) classes with different keys have different results -----------
+  const groupGt = new Map(); // expected_gt -> first group key that carries it
+  for (const [key, members] of groups) {
+    const gt = (members[0].expected_gt ?? []).join(',');
+    if (groupGt.has(gt) && groupGt.get(gt) !== key) {
+      v(
+        `groups "${groupGt.get(gt)}" and "${key}" carry the same expected_gt although they are different ` +
+          `products a*b mod r; distinct classes cannot share a pairing result`,
+      );
+    } else {
+      groupGt.set(gt, key);
+    }
+  }
+
   // ---- (I3)+(I5) coverage floor ------------------------------------------
-  const multiMember = [...groups.values()].filter((m) => m.length >= 2).length;
+  // A class only constrains anything when it holds >= 2 DISTINCT inputs.
+  const multiMember = [...groups.values()].filter((m) => new Set(m.map(inputKey)).size >= 2).length;
   const identityVectors = vectors.filter((x) => x.is_one === true).length;
   const negativeControls = vectors.filter((x) => x.is_one === false && x.op === 'product_pairing').length;
   const stats = {
@@ -185,55 +247,129 @@ function makeGT(last) {
   );
 }
 const ZERO = '0'.repeat(64);
-function goodDoc() {
-  const vectors = [];
-  for (let g = 0; g < 5; g++) {
-    for (let m = 0; m < 2; m++) {
-      vectors.push({
-        op: 'single_pairing',
-        g1_points: [ZERO, ZERO],
-        g2_points: [ZERO, ZERO, ZERO, ZERO],
-        group: `bilinear:k=${g}`,
-        expected_gt: makeGT(2 + g),
-        is_one: false,
-        description: `class ${g} member ${m}`,
-      });
-    }
+const hex64 = (n) => n.toString(16).padStart(64, '0');
+
+// Real secp-style affine arithmetic on y^2 = x^3 + 3 over Fp, so the self-test
+// corpus carries genuine, distinct, on-curve G1 points (generator (1, 2)).
+const modP = (a) => ((a % P) + P) % P;
+function powMod(b, e, m) {
+  let r = 1n;
+  b %= m;
+  while (e > 0n) {
+    if (e & 1n) r = (r * b) % m;
+    b = (b * b) % m;
+    e >>= 1n;
   }
-  for (let i = 0; i < 5; i++) {
+  return r;
+}
+const invP = (a) => powMod(modP(a), P - 2n, P);
+function g1Add(p, q) {
+  if (p === null) return q;
+  if (q === null) return p;
+  const [x1, y1] = p;
+  const [x2, y2] = q;
+  let lam;
+  if (x1 === x2) {
+    if (modP(y1 + y2) === 0n) return null;
+    lam = modP(3n * x1 * x1 * invP(2n * y1));
+  } else {
+    lam = modP((y2 - y1) * invP(x2 - x1));
+  }
+  const x3 = modP(lam * lam - x1 - x2);
+  return [x3, modP(lam * (x1 - x3) - y1)];
+}
+function g1Mul(k) {
+  let acc = null;
+  let base = [1n, 2n];
+  for (let n = BigInt(k); n > 0n; n >>= 1n) {
+    if (n & 1n) acc = g1Add(acc, base);
+    base = g1Add(base, base);
+  }
+  return acc;
+}
+const g1Limbs = (k) => {
+  const pt = g1Mul(k);
+  return pt === null ? [ZERO, ZERO] : [hex64(pt[0]), hex64(pt[1])];
+};
+// G2 points are only checked for canonical limbs, so any distinct canonical
+// limbs serve as stand-ins; `tag` keeps every vector's input unique.
+const g2Limbs = (tag) => [hex64(BigInt(tag) + 1n), hex64(BigInt(tag) + 2n), hex64(BigInt(tag) + 3n), hex64(BigInt(tag) + 4n)];
+
+/**
+ * A well-formed corpus whose every vector has a distinct, on-curve input.
+ * Each bilinearity class gets its own expected_gt and two distinct spellings.
+ * Counts are parameters so a floor can be broken in isolation.
+ */
+function buildDoc({ multiGroups = 5, singletonGroups = 0, identity = 5, negatives = 5, filler = 0 } = {}) {
+  const vectors = [];
+  let tag = 1;
+  let gt = 2;
+  const single = (group, desc) => {
+    vectors.push({
+      op: 'single_pairing',
+      g1_points: g1Limbs(tag + 10),
+      g2_points: g2Limbs(tag * 10),
+      ...(group ? { group } : {}),
+      expected_gt: makeGT(group ? gtOf.get(group) : gt++),
+      is_one: false,
+      description: desc,
+    });
+    tag++;
+  };
+  const gtOf = new Map();
+  for (let g = 0; g < multiGroups + singletonGroups; g++) gtOf.set(`bilinear:k=${g + 2}`, 100 + g);
+  for (let g = 0; g < multiGroups + singletonGroups; g++) {
+    const key = `bilinear:k=${g + 2}`;
+    const members = g < multiGroups ? 2 : 1;
+    for (let m = 0; m < members; m++) single(key, `class ${g} member ${m}`);
+  }
+  for (let i = 0; i < identity; i++) {
     vectors.push({
       op: 'product_pairing',
-      g1_points: [ZERO, ZERO, ZERO, ZERO],
-      g2_points: [ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO],
+      g1_points: [...g1Limbs(tag + 10), ...g1Limbs(tag + 11)],
+      g2_points: [...g2Limbs(tag * 10), ...g2Limbs(tag * 10 + 5)],
       expected_gt: makeGT(1),
       is_one: true,
       description: `identity ${i}`,
     });
+    tag++;
+  }
+  for (let i = 0; i < negatives; i++) {
     vectors.push({
       op: 'product_pairing',
-      g1_points: [ZERO, ZERO, ZERO, ZERO],
-      g2_points: [ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO],
-      expected_gt: makeGT(7 + i),
+      g1_points: [...g1Limbs(tag + 10), ...g1Limbs(tag + 11)],
+      g2_points: [...g2Limbs(tag * 10), ...g2Limbs(tag * 10 + 5)],
+      expected_gt: makeGT(500 + i),
       is_one: false,
       description: `negative control ${i}`,
     });
+    tag++;
   }
+  for (let i = 0; i < filler; i++) single(null, `filler ${i}`);
   return { field: 'bn254', vectors };
 }
+const goodDoc = () => buildDoc();
 
 function selfTest() {
   const cases = [];
-  const run = (name, mutate, expectFail) => {
-    const doc = goodDoc();
+  // `only`, when given, lists the coverage-floor names that must be the ONLY
+  // violations reported: it proves a floor fires on its own with every other
+  // floor still satisfied, rather than being masked by a broader breakage.
+  const run = (name, mutate, expectFail, { doc = goodDoc(), only = null } = {}) => {
     if (mutate) mutate(doc);
     const { violations } = checkInvariants(doc);
     const failed = violations.length > 0;
-    cases.push({ name, ok: failed === expectFail, expected: expectFail ? 'REJECT' : 'PASS', got: failed ? 'REJECT' : 'PASS', first: violations[0]?.split('\n')[0] ?? '' });
+    let ok = failed === expectFail;
+    if (ok && only) {
+      const got = violations.map((x) => /^coverage floor: (\w+)/.exec(x)?.[1] ?? `other:${x.split('\n')[0]}`).sort();
+      ok = JSON.stringify(got) === JSON.stringify([...only].sort());
+    }
+    cases.push({ name, ok, expected: expectFail ? 'REJECT' : 'PASS', got: failed ? 'REJECT' : 'PASS', first: violations[0]?.split('\n')[0] ?? '' });
   };
 
   run('a) a well-formed corpus', null, false);
   run('b) bilinearity broken (one class member disagrees)', (d) => {
-    const m = d.vectors.find((x) => x.group === 'bilinear:k=1');
+    const m = d.vectors.find((x) => x.group === 'bilinear:k=3');
     m.expected_gt = makeGT(999);
   }, true);
   run('c) is_one=true but GT is not the identity', (d) => {
@@ -254,6 +390,48 @@ function selfTest() {
   run('h) corpus narrowed below the floor', (d) => {
     d.vectors = d.vectors.slice(0, 6);
   }, true);
+  run('i) all groups share one GT', (d) => {
+    for (const x of d.vectors) if (x.group) x.expected_gt = makeGT(77);
+  }, true);
+  run('j) identical pairing inputs, different expected GT, different group labels', (d) => {
+    const [a, b] = [d.vectors.find((x) => x.group === 'bilinear:k=2'), d.vectors.find((x) => x.group === 'bilinear:k=3')];
+    b.g1_points = [...a.g1_points];
+    b.g2_points = [...a.g2_points];
+  }, true);
+  run('k) G1 point off the curve (canonical limbs, y^2 != x^3 + 3)', (d) => {
+    const x = d.vectors.find((v) => v.op === 'single_pairing');
+    x.g1_points = [hex64(5n), hex64(5n)];
+  }, true);
+  run('l) multi-member classes that are the same input twice stop counting', (d) => {
+    // Two classes collapse to one repeated input each: 3 real multi-member
+    // classes remain, below the floor of 4, although all 5 labels still have 2 records.
+    for (const key of ['bilinear:k=2', 'bilinear:k=3']) {
+      const [a, b] = d.vectors.filter((x) => x.group === key);
+      b.g1_points = [...a.g1_points];
+      b.g2_points = [...a.g2_points];
+    }
+  }, true);
+  // Isolated floor regressions: each breaks ONE floor and leaves the others met.
+  run('m) total-vector floor alone', null, true, {
+    doc: buildDoc({ multiGroups: 4, identity: 4, negatives: 4, filler: 3 }),
+    only: ['vectors'],
+  });
+  run('n) multi-member-class floor alone', null, true, {
+    doc: buildDoc({ multiGroups: 3, singletonGroups: 2, identity: 5, negatives: 5, filler: 4 }),
+    only: ['multiMemberGroups'],
+  });
+  run('o) identity-vector floor alone', null, true, {
+    doc: buildDoc({ multiGroups: 5, identity: 3, negatives: 5, filler: 2 }),
+    only: ['identityVectors'],
+  });
+  run('p) negative-control floor alone', null, true, {
+    doc: buildDoc({ multiGroups: 5, identity: 5, negatives: 3, filler: 2 }),
+    only: ['negativeControls'],
+  });
+  run('q) class-count floor (multi-member count can never exceed it, so both fire)', null, true, {
+    doc: buildDoc({ multiGroups: 3, identity: 5, negatives: 5, filler: 6 }),
+    only: ['bilinearGroups', 'multiMemberGroups'],
+  });
 
   console.log('BN254 pairing invariants — self-test (both directions):');
   console.log('');
