@@ -17,6 +17,7 @@ use serde::Deserialize;
 use sha2::{Sha256, Digest as Sha256Digest};
 use ripemd::Ripemd160;
 use k256::ecdsa::{Signature as K256Signature, VerifyingKey, signature::hazmat::PrehashVerifier};
+use super::errors::MAX_SCRIPT_BYTES;
 use super::types::SdkValue;
 
 // ---------------------------------------------------------------------------
@@ -2042,10 +2043,17 @@ fn script_num_shift_bytes(op: &str, val: &[u8], shift: i64) -> Result<Vec<u8>, S
             "OP_RSHIFT: negative shift".to_string()
         });
     }
-    let n = shift as usize;
-    if val.is_empty() || n == 0 {
+    if val.is_empty() || shift == 0 {
         return Ok(val.to_vec());
     }
+    // F-0680: a count at or past the operand's bit length shifts every bit out
+    // (OP_LSHIFT masks back to `val.len()` bytes, OP_RSHIFT drops them), so the
+    // result is all zeros. Without this the BigUint below held `shift` bits, and
+    // the count is caller- or chain-chosen (2^40 asks for ~128 GiB).
+    if shift as u64 >= (val.len() as u64) * 8 {
+        return Ok(vec![0u8; val.len()]);
+    }
+    let n = shift as usize;
     let mut num = num_bigint::BigUint::from(0u32);
     for &byte in val {
         num = (num << 8usize) | num_bigint::BigUint::from(byte);
@@ -2360,7 +2368,11 @@ fn byte_builtin_aborts(func: &str, args: &[Val]) -> bool {
         "num2bin" | "int2str" => {
             let n = args.first().map(|v| v.to_i64()).unwrap_or(0);
             let w = args.get(1).map(|v| v.to_i64()).unwrap_or(0);
-            w < 0 || w < minimal_num_len(n)
+            // F-0680: also refuse a width no script can hold. OP_NUM2BIN pushes
+            // `w` bytes; the SDK's own script-size limit bounds what a spend can
+            // contain, and without a cap `w` (caller- or chain-chosen) decides
+            // how much memory this process allocates.
+            w < 0 || w < minimal_num_len(n) || w > MAX_SCRIPT_BYTES as i64
         }
         _ => false,
     }
