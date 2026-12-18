@@ -88,11 +88,12 @@ inductive ContinuationMode where
 
 /-- A method in a `StatefulContractAST`. -/
 structure SMethodAST where
-  name         : String
-  params       : List ANFParam
-  body         : List SStmt
-  isPublic     : Bool
-  continuation : ContinuationMode := .manual
+  name           : String
+  params         : List ANFParam
+  body           : List SStmt
+  isPublic       : Bool
+  continuation   : ContinuationMode := .manual
+  hasReplayGuard : Bool := false
   deriving Inhabited
 
 /-- A validated/type-checked `StatefulSmartContract` in the core AST. -/
@@ -171,7 +172,13 @@ private def catExprChain (init : SExpr) (names : List String) : SExpr :=
 matching `packages/runar-compiler/src/passes/stateful-scaffold.ts` exact
 evaluation order for both single-output (with optional data outputs) and
 multi-output (`addOutput`/`addRawOutput` + optional data outputs) continuations. -/
-def statefulContinuationEpilogue (includesChange : Bool) (outNames dataNames : List String) : List SStmt :=
+def statefulContinuationEpilogue (includesChange : Bool) (outNames dataNames : List String)
+    (hasReplayGuard : Bool := false) : List SStmt :=
+  let replayStmts : List SStmt :=
+    if hasReplayGuard then
+      [ .updateProp "_spentOutpointHash"
+          (.call "sha256" [.call "extractOutpoint" [.var "txPreimage"]]) ]
+    else []
   match outNames with
   | o0 :: oRest =>
       let chgStmts := if includesChange then statefulChangeStmts else []
@@ -194,7 +201,7 @@ def statefulContinuationEpilogue (includesChange : Bool) (outNames dataNames : L
             (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"]) ]
       let acc0 := catExprChain (.var "___ep_stOut") dataNames
       let allOut := if includesChange then .call "cat" [acc0, .var "___ep_chgOut"] else acc0
-      amtStmts ++ chgStmts ++ stateStmts ++
+      amtStmts ++ chgStmts ++ replayStmts ++ stateStmts ++
       [ .assert
           (.binOp "==="
             (.call "hash256" [allOut])
@@ -214,10 +221,12 @@ def expandStatefulBody (m : SMethodAST) : List SStmt :=
   | .manual => m.body
   | .autoWithChange | .autoMultiOutput =>
       let (body', outNames, dataNames) := tagOutputsStmtsGo 0 0 m.body
-      statefulPrologueStmts none 65 true ++ body' ++ statefulContinuationEpilogue true outNames dataNames
+      statefulPrologueStmts none 65 true ++ body' ++
+        statefulContinuationEpilogue true outNames dataNames m.hasReplayGuard
   | .autoSingleForkId | .autoMultiOutputSingle =>
       let (body', outNames, dataNames) := tagOutputsStmtsGo 0 0 m.body
-      statefulPrologueStmts (some 67) 67 true ++ body' ++ statefulContinuationEpilogue false outNames dataNames
+      statefulPrologueStmts (some 67) 67 true ++ body' ++
+        statefulContinuationEpilogue false outNames dataNames m.hasReplayGuard
   | .autoTerminal =>
       statefulPrologueStmts none 65 true ++ m.body
   | .autoTerminalSingle =>
@@ -630,7 +639,7 @@ def lowerSStmt (ctx : LowerCtx) : SStmt → LowerCtx
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
       let eCtx := lowerSStmts eInit els
       let (thnBs, elsBs, results) :=
-        if reassigned.length ≥ 2 then
+        if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then
           (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned)
         else
           (tCtx.bindings, eCtx.bindings, [])

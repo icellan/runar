@@ -2026,9 +2026,9 @@ theorem evalSStmts_lowerSStmts_eq
           let tCtx := lowerSStmts tInit thn
           let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctxC.params, locals := ctxC.locals, bindings := [] }
           let eCtx := lowerSStmts eInit els
-          let thnBs := if reassigned.length ≥ 2 then tCtx.bindings ++ emitMergeTail reassigned else tCtx.bindings
-          let elsBs := if reassigned.length ≥ 2 then eCtx.bindings ++ emitMergeTail reassigned else eCtx.bindings
-          let results := if reassigned.length ≥ 2 then reassigned else []
+          let thnBs := if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then tCtx.bindings ++ emitMergeTail reassigned else tCtx.bindings
+          let elsBs := if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then eCtx.bindings ++ emitMergeTail reassigned else eCtx.bindings
+          let results := if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then reassigned else []
           have hCtx1P : ctx1.params = ctx.params := by simp [ctx1, hSt, lowerSStmt, LowerCtx.emitFresh, hShC.2.1]
           have hCtx1L : ctx1.locals = ctx.locals := by simp [ctx1, hSt, lowerSStmt, LowerCtx.emitFresh, hShC.2.2.1]
           have hCtx1B : ctx1.bindings = ctxC.bindings ++ [⟨tempName eCtx.nextTemp, .ifVal cRef thnBs elsBs results, none⟩] := by
@@ -2072,7 +2072,7 @@ theorem evalSStmts_lowerSStmts_eq
                       | error err =>
                           simp only [hEvT] at hIHT
                           have hThnErr : evalBindingsPS props uc cp ms anf1 thnBs = .error err := by
-                            by_cases hLen : reassigned.length ≥ 2
+                            by_cases hLen : reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty)
                             · simp only [thnBs, hLen, ↓reduceIte, evalBindingsPS_append]
                               change (do let s1 ← evalBindingsPS props uc cp ms anf1 (lowerSStmts tInit thn).bindings; _) = _
                               rw [hIHT]; rfl
@@ -2097,7 +2097,7 @@ theorem evalSStmts_lowerSStmts_eq
                           have hMergeT : ∃ anfTM,
                               evalBindingsPS props uc cp ms anf1 thnBs = .ok anfTM ∧
                               SStateRefines ctx.params ctx.locals (astT.restoreScope ast) anfTM := by
-                            by_cases hLen : reassigned.length ≥ 2
+                            by_cases hLen : reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty)
                             · simp only [thnBs, hLen, ↓reduceIte]
                               have hBound : ∀ r ∈ reassigned, (anfT.lookupBinding r).isSome = true := by
                                 intro r hr
@@ -2149,7 +2149,7 @@ theorem evalSStmts_lowerSStmts_eq
                       | error err =>
                           simp only [hEvE] at hIHE
                           have hElsErr : evalBindingsPS props uc cp ms anf1 elsBs = .error err := by
-                            by_cases hLen : reassigned.length ≥ 2
+                            by_cases hLen : reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty)
                             · simp only [elsBs, hLen, ↓reduceIte, evalBindingsPS_append]
                               change (do let s1 ← evalBindingsPS props uc cp ms anf1 (lowerSStmts eInit els).bindings; _) = _
                               rw [hIHE]; rfl
@@ -2174,7 +2174,7 @@ theorem evalSStmts_lowerSStmts_eq
                           have hMergeE : ∃ anfEM,
                               evalBindingsPS props uc cp ms anf1 elsBs = .ok anfEM ∧
                               SStateRefines ctx.params ctx.locals (astE.restoreScope ast) anfEM := by
-                            by_cases hLen : reassigned.length ≥ 2
+                            by_cases hLen : reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty)
                             · simp only [elsBs, hLen, ↓reduceIte]
                               have hBound : ∀ r ∈ reassigned, (anfE.lookupBinding r).isSome = true := by
                                 intro r hr

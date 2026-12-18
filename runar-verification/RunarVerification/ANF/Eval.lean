@@ -167,7 +167,7 @@ theorem smoke_bridge_eq_on_noMethodCall :
     evalBindingsP smokeBridgeMethods (default : State) smokeNoMethodCallBody
       = evalBindings (default : State) smokeNoMethodCallBody := by
   exact evalBindingsP_eq_evalBindings_of_noMethodCall smokeBridgeMethods
-    (default : State) smokeNoMethodCallBody (by native_decide)
+    (default : State) smokeNoMethodCallBody (by decide)
 
 /-- A body whose single binding is a `.methodCall` of `h`. -/
 private def smokeMethodCallBody : List ANFBinding :=
@@ -183,13 +183,16 @@ success bits rather than the raw results.) -/
 theorem smoke_bridge_differ_on_methodCall :
     (evalBindingsP smokeBridgeMethods (default : State) smokeMethodCallBody).toOption.isSome
       ≠ (evalBindings (default : State) smokeMethodCallBody).toOption.isSome := by
-  native_decide
+  simp [smokeBridgeMethods, smokeMethodCallBody, evalBindingsP, evalBindings, evalValueP, evalValue,
+    evalMethodCall, lookupMethod, bindCallArgs, State.addBinding, State.lookupBinding,
+    Bind.bind, Except.bind, Except.toOption, Pure.pure, Except.pure]
+  decide
 
 /-- The methodCall body's predicate is genuinely `false` (the bridge's
 hypothesis fails here, confirming the smoke above is non-vacuous). -/
 theorem smoke_methodCallBody_predicate_false :
     noMethodCallBindings smokeMethodCallBody = false := by
-  native_decide
+  simp [noMethodCallBindings, noMethodCallValue, smokeMethodCallBody]
 
 /-! ### Concrete ANF byte / number samples
 
@@ -204,7 +207,15 @@ theorem evalBinOp_XOR_bytes_sample :
         none with
      | .ok (.vBytes out) => out.toList == [0xff]
      | _ => false) = true := by
-  native_decide
+  change (match (match RunarVerification.Stack.zipBytesWith? (· ^^^ ·)
+                        (ByteArray.mk #[0x0f]) (ByteArray.mk #[0xf0]) with
+                 | some out => (Except.ok (.vBytes out) : EvalResult Value)
+                 | none => .error (.typeError "bitwise op length mismatch")) with
+          | .ok (.vBytes out) => out.toList == [0xff]
+          | _ => false) = true
+  simp only [RunarVerification.Stack.zipBytesWith?,
+    RunarVerification.Stack.byteArray_toList_eq_data_toList]
+  decide
 
 theorem evalBinOp_AND_length_mismatch_errors :
     (match evalBinOp "&"
@@ -213,33 +224,53 @@ theorem evalBinOp_AND_length_mismatch_errors :
         none with
      | .error (.typeError _) => true
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_num2bin_sample :
     (match callBuiltin? "num2bin" [.vBigint (-128), .vBigint 4] with
      | .ok (some (.vBytes out)) => out.toList == [0x80, 0x00, 0x00, 0x80]
      | _ => false) = true := by
-  native_decide
+  have h128 : RunarVerification.Stack.absToBytesLE 128 = [128] := by
+    unfold RunarVerification.Stack.absToBytesLE; simp
+    unfold RunarVerification.Stack.absToBytesLE; rfl
+  have hn2b : RunarVerification.Stack.num2binEncode? (-128) 4 =
+      some (ByteArray.mk #[0x80, 0x00, 0x00, 0x80]) := by
+    simp [RunarVerification.Stack.num2binEncode?, RunarVerification.Stack.encodeMinimalLE,
+      h128, RunarVerification.Stack.byteArray_toList_eq_data_toList]
+    decide
+  change (match (match RunarVerification.Stack.num2binEncode? (-128) 4 with
+                 | some out => (Except.ok (some (.vBytes out)) : EvalResult (Option Value))
+                 | none => .error (.typeError "num2bin value does not fit byte length")) with
+          | .ok (some (.vBytes out)) => out.toList == [0x80, 0x00, 0x00, 0x80]
+          | _ => false) = true
+  rw [hn2b]
+  simp only [RunarVerification.Stack.byteArray_toList_eq_data_toList]
+  decide
 
 theorem callBuiltin_bin2num_sample :
     (match callBuiltin? "bin2num" [.vBytes (ByteArray.mk #[0x80, 0x80])] with
      | .ok (some (.vBigint n)) => n == -128
      | _ => false) = true := by
-  native_decide
+  change (RunarVerification.Stack.decodeMinimalLE (ByteArray.mk #[0x80, 0x80]) == -128) = true
+  simp [RunarVerification.Stack.decodeMinimalLE,
+    RunarVerification.Stack.byteArray_toList_eq_data_toList]
+  decide
 
 theorem callBuiltin_substr_sample :
     (match callBuiltin? "substr"
         [.vBytes (ByteArray.mk #[0x01, 0x02, 0x03, 0x04]), .vBigint 1, .vBigint 2] with
      | .ok (some (.vBytes out)) => out.toList == [0x02, 0x03]
      | _ => false) = true := by
-  native_decide
+  change (((ByteArray.mk #[0x01, 0x02, 0x03, 0x04]).extract 1 3).toList == [0x02, 0x03]) = true
+  simp [RunarVerification.Stack.byteArray_toList_eq_data_toList]
 
 theorem callBuiltin_split_returns_suffix_sample :
     (match callBuiltin? "split"
         [.vBytes (ByteArray.mk #[0x01, 0x02, 0x03, 0x04]), .vBigint 2] with
      | .ok (some (.vBytes out)) => out.toList == [0x03, 0x04]
      | _ => false) = true := by
-  native_decide
+  change (((ByteArray.mk #[0x01, 0x02, 0x03, 0x04]).extract 2 4).toList == [0x03, 0x04]) = true
+  simp [RunarVerification.Stack.byteArray_toList_eq_data_toList]
 
 /-- `reverseBytes` reverses an input of exactly 520 bytes (the unroll bound). -/
 theorem callBuiltin_reverseBytes_520_sample :
@@ -248,7 +279,17 @@ theorem callBuiltin_reverseBytes_520_sample :
      | .ok (some (.vBytes out)) =>
          out.toList == ((List.range 520).map (fun i => (i % 256).toUInt8)).reverse
      | _ => false) = true := by
-  native_decide
+  generalize hl : ((List.range 520).map (fun i => (i % 256).toUInt8)) = l
+  have hlen : l.length = 520 := by rw [← hl]; simp
+  have hsz : (ByteArray.mk l.toArray).size = 520 := by
+    show l.toArray.size = 520; simp [hlen]
+  change (match (if (ByteArray.mk l.toArray).size > 520 then
+            (Except.error (.typeError "reverseBytes input exceeds the 520-byte limit") : EvalResult (Option Value))
+          else
+            .ok (some (.vBytes (ByteArray.mk ((ByteArray.mk l.toArray).toList.reverse.toArray))))) with
+     | .ok (some (.vBytes out)) => out.toList == l.reverse
+     | _ => false) = true
+  simp [hsz, RunarVerification.Stack.byteArray_toList_eq_data_toList]
 
 /-- `reverseBytes` on 521 bytes is an error, as the compiled script ABORTS
 there (`OP_0 OP_EQUALVERIFY` after the 520 unrolled iterations, D12 BM-F3). -/
@@ -256,44 +297,54 @@ theorem callBuiltin_reverseBytes_521_errors :
     (match callBuiltin? "reverseBytes" [.vBytes (ByteArray.mk (Array.replicate 521 0))] with
      | .error (.typeError _) => true
      | _ => false) = true := by
-  native_decide
+  generalize ha : (Array.replicate 521 (0 : UInt8)) = a
+  have hsz : (ByteArray.mk a).size = 521 := by
+    show a.size = 521; rw [← ha]; simp
+  change (match (if (ByteArray.mk a).size > 520 then
+            (Except.error (.typeError "reverseBytes input exceeds the 520-byte limit") : EvalResult (Option Value))
+          else
+            .ok (some (.vBytes (ByteArray.mk ((ByteArray.mk a).toList.reverse.toArray))))) with
+     | .error (.typeError _) => true
+     | _ => false) = true
+  simp [hsz]
 
 theorem callBuiltin_abs_sample :
     (match callBuiltin? "abs" [.vBigint (-9)] with
      | .ok (some (.vBigint n)) => n == 9
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_min_sample :
     (match callBuiltin? "min" [.vBigint 7, .vBigint (-3)] with
      | .ok (some (.vBigint n)) => n == -3
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_max_sample :
     (match callBuiltin? "max" [.vBigint 7, .vBigint (-3)] with
      | .ok (some (.vBigint n)) => n == 7
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_within_true_sample :
     (match callBuiltin? "within" [.vBigint 7, .vBigint 3, .vBigint 9] with
      | .ok (some (.vBool b)) => b == true
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_within_false_at_hi_sample :
     (match callBuiltin? "within" [.vBigint 9, .vBigint 3, .vBigint 9] with
      | .ok (some (.vBool b)) => b == false
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem evalValue_call_abs_sample :
     (match evalValue { (default : State) with bindings := [("x", .vBigint (-9))] }
         (.call "abs" ["x"]) with
      | .ok (.vBigint n, _) => n == 9
      | _ => false) = true := by
-  native_decide
+  simp [evalValue, lookupRef, Bind.bind, Except.bind]
+  decide
 
 theorem evalValue_call_min_sample :
     (match evalValue
@@ -301,7 +352,8 @@ theorem evalValue_call_min_sample :
         (.call "min" ["l", "r"]) with
      | .ok (.vBigint n, _) => n == -3
      | _ => false) = true := by
-  native_decide
+  simp [evalValue, lookupRef, Bind.bind, Except.bind]
+  decide
 
 theorem evalValue_call_within_sample :
     (match evalValue
@@ -310,7 +362,8 @@ theorem evalValue_call_within_sample :
         (.call "within" ["x", "lo", "hi"]) with
      | .ok (.vBool b, _) => b == true
      | _ => false) = true := by
-  native_decide
+  simp [evalValue, lookupRef, Bind.bind, Except.bind]
+  decide
 
 /-! ### `method_call` additive-evaluator smoke (Path 2 Tier 1 — A8 bridge)
 
@@ -338,7 +391,10 @@ theorem evalMethodCall_leaf_const_returns_callee_result :
         "this" "helper" [] with
      | .ok (.vBigint n, _) => n == 42
      | _ => false) = true := by
-  native_decide
+  simp [evalMethodCall, smokeLeafProgramMethods, lookupMethod, bindCallArgs,
+    evalBindings, evalValue, State.addBinding, State.lookupBinding,
+    Bind.bind, Except.bind, Pure.pure, Except.pure]
+  decide
 
 /-- The leaf `method_call` evaluates successfully: `.isSome = true`. This
 is precisely the half that `evalValue`'s `.methodCall := .error` arm
@@ -347,14 +403,17 @@ structurally false for any lowering `method_call`. -/
 theorem evalMethodCall_leaf_const_isSome :
     (evalMethodCall smokeLeafProgramMethods (default : State)
       "this" "helper" []).toOption.isSome = true := by
-  native_decide
+  simp [evalMethodCall, smokeLeafProgramMethods, lookupMethod, bindCallArgs,
+    evalBindings, evalValue, State.addBinding, State.lookupBinding,
+    Bind.bind, Except.bind, Except.toOption, Pure.pure, Except.pure]
+  decide
 
 /-- An unresolved method name fails, so callers can distinguish a real
 method-resolution miss from a successful inline. -/
 theorem evalMethodCall_unresolved_errors :
     (evalMethodCall smokeLeafProgramMethods (default : State)
       "this" "nonexistent" []).toOption.isSome = false := by
-  native_decide
+  decide
 
 /-- A callee with one param: `evalMethodCall` binds the call-site arg to
 the param and returns the body's last binding (here the param itself),
@@ -370,7 +429,10 @@ theorem evalMethodCall_identity_returns_arg :
         "this" "ident" ["a"] with
      | .ok (.vBigint n, _) => n == 7
      | _ => false) = true := by
-  native_decide
+  simp [evalMethodCall, smokeIdentityProgramMethods, lookupMethod, bindCallArgs,
+    evalBindings, evalValue, lookupRef, State.addBinding, State.lookupBinding,
+    State.lookupParam, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  decide
 
 /-! ### Compound builtin samples (B11)
 
@@ -378,6 +440,22 @@ Executable samples pin the concrete `buildChangeOutput` /
 `computeStateOutput` / `extractOutputHash` semantics against the
 byte-exact layouts the TypeScript stack lowering emits.
 -/
+
+private theorem absToBytesLE_step_anf (n : Nat) :
+    RunarVerification.Stack.absToBytesLE n =
+      if n = 0 then []
+      else UInt8.ofNat (n &&& 0xff) :: RunarVerification.Stack.absToBytesLE (n >>> 8) := by
+  conv => lhs; unfold RunarVerification.Stack.absToBytesLE
+  split <;> rfl
+
+private theorem absToBytesLE_0_anf : RunarVerification.Stack.absToBytesLE 0 = [] := by
+  rw [absToBytesLE_step_anf]; rfl
+private theorem absToBytesLE_1_anf : RunarVerification.Stack.absToBytesLE 1 = [1] := by
+  rw [absToBytesLE_step_anf]; simp [absToBytesLE_0_anf]
+private theorem absToBytesLE_19_anf : RunarVerification.Stack.absToBytesLE 19 = [19] := by
+  rw [absToBytesLE_step_anf]; simp [absToBytesLE_0_anf]
+private theorem absToBytesLE_5000_anf : RunarVerification.Stack.absToBytesLE 5000 = [0x88, 0x13] := by
+  rw [absToBytesLE_step_anf]; simp [absToBytesLE_19_anf]
 
 /-- `buildChangeOutput pkh amount` produces 34 bytes for a 20-byte
 `pkh` and an 8-byte representable `amount` (matches the on-chain
@@ -394,7 +472,10 @@ theorem buildChangeOutput_p2pkh_layout_sample :
         0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
         0x11, 0x12, 0x13, 0x14,
         0x88, 0xac]) = true := by
-  native_decide
+  simp [Crypto.buildChangeOutput, Crypto.numToBinFixed,
+    RunarVerification.Stack.num2binEncode?, RunarVerification.Stack.encodeMinimalLE,
+    absToBytesLE_5000_anf, RunarVerification.Stack.byteArray_toList_eq_data_toList]
+  decide
 
 /-- `buildChangeOutput` total size is exactly `8 + 4 + pkh.size + 2` —
 the 4-byte prefix is `varint(25) ++ DUP ++ HASH160 ++ PUSH20` and the
@@ -402,7 +483,10 @@ the 4-byte prefix is `varint(25) ++ DUP ++ HASH160 ++ PUSH20` and the
 theorem buildChangeOutput_total_size_sample :
     (Crypto.buildChangeOutput
         (ByteArray.mk (Array.replicate 20 0xab)) 1).size = 34 := by
-  native_decide
+  simp [Crypto.buildChangeOutput, Crypto.numToBinFixed,
+    RunarVerification.Stack.num2binEncode?, RunarVerification.Stack.encodeMinimalLE,
+    absToBytesLE_1_anf, RunarVerification.Stack.byteArray_toList_eq_data_toList]
+  decide
 
 /-- `computeStateOutput preimage stateBytes newAmount` returns the
 amount-prefixed, varint-length-prefixed serialization of
@@ -417,7 +501,10 @@ theorem computeStateOutput_empty_codepart_layout_sample :
        0x03,
        0x6a,
        0xaa, 0xbb]) = true := by
-  native_decide
+  simp [Crypto.computeStateOutput, Crypto.numToBinFixed,
+    RunarVerification.Stack.num2binEncode?, RunarVerification.Stack.encodeMinimalLE,
+    absToBytesLE_1_anf, RunarVerification.Stack.byteArray_toList_eq_data_toList]
+  decide
 
 /-- `extractOutputHash` exposed via `callBuiltin?`: dispatches to the
 concrete `Crypto.extractOutputHash` BIP-143 projection. -/
@@ -449,14 +536,35 @@ theorem callBuiltin_extractOutputHash_sample :
            0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
            0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef]
      | _ => false) = true := by
-  native_decide
+  change ((Crypto.extractOutputHash (ByteArray.mk #[
+           0x02, 0x00, 0x00, 0x00,
+           0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+           0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+           0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+           0,0,0,0,
+           0x01,
+           0x51,
+           0x88, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+           0x00, 0x00, 0x00, 0x00,
+           0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
+           0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
+           0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
+           0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
+           0x00, 0x00, 0x00, 0x00,
+           0x41, 0x00, 0x00, 0x00])).toList == [
+           0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
+           0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
+           0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
+           0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef]) = true
+  simp only [Crypto.extractOutputHash, RunarVerification.Stack.byteArray_toList_eq_data_toList]
+  decide +kernel
 
 /-- `callBuiltin? "super"` returns the `@this` marker. -/
 theorem callBuiltin_super_sample :
     (match callBuiltin? "super" [] with
      | .ok (some .vThis) => true
      | _ => false) = true := by
-  native_decide
+  decide
 
 /-- `callBuiltin? "buildChangeOutput"` dispatches to the concrete spec. -/
 theorem callBuiltin_buildChangeOutput_sample :
@@ -464,7 +572,9 @@ theorem callBuiltin_buildChangeOutput_sample :
         [.vBytes (ByteArray.mk (Array.replicate 20 0xab)), .vBigint 1] with
      | .ok (some (.vBytes out)) => out.size == 34
      | _ => false) = true := by
-  native_decide
+  change ((Crypto.buildChangeOutput (ByteArray.mk (Array.replicate 20 0xab)) 1).size == 34) = true
+  rw [buildChangeOutput_total_size_sample]
+  rfl
 
 /-- `callBuiltin? "computeStateOutput"` dispatches to the concrete spec. -/
 theorem callBuiltin_computeStateOutput_sample :
@@ -477,7 +587,7 @@ theorem callBuiltin_computeStateOutput_sample :
            [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x03, 0x6a, 0xaa, 0xbb]
      | _ => false) = true := by
-  native_decide
+  exact computeStateOutput_empty_codepart_layout_sample
 
 /-! ### A4 / B11 math-builtin smoke samples
 
@@ -490,141 +600,141 @@ theorem callBuiltin_safediv_sample :
     (match callBuiltin? "safediv" [.vBigint 10, .vBigint 3] with
      | .ok (some (.vBigint n)) => n == 3
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_safediv_div_by_zero :
     (match callBuiltin? "safediv" [.vBigint 10, .vBigint 0] with
      | .error .divByZero => true
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_safemod_sample :
     (match callBuiltin? "safemod" [.vBigint 10, .vBigint 3] with
      | .ok (some (.vBigint n)) => n == 1
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_divmod_sample :
     (match callBuiltin? "divmod" [.vBigint 17, .vBigint 5] with
      | .ok (some (.vBigint n)) => n == 3
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_clamp_below_sample :
     (match callBuiltin? "clamp" [.vBigint (-3), .vBigint 0, .vBigint 10] with
      | .ok (some (.vBigint n)) => n == 0
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_clamp_above_sample :
     (match callBuiltin? "clamp" [.vBigint 99, .vBigint 0, .vBigint 10] with
      | .ok (some (.vBigint n)) => n == 10
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_clamp_inside_sample :
     (match callBuiltin? "clamp" [.vBigint 5, .vBigint 0, .vBigint 10] with
      | .ok (some (.vBigint n)) => n == 5
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_sign_neg_sample :
     (match callBuiltin? "sign" [.vBigint (-9)] with
      | .ok (some (.vBigint n)) => n == -1
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_sign_zero_sample :
     (match callBuiltin? "sign" [.vBigint 0] with
      | .ok (some (.vBigint n)) => n == 0
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_sign_pos_sample :
     (match callBuiltin? "sign" [.vBigint 42] with
      | .ok (some (.vBigint n)) => n == 1
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_mulDiv_sample :
     (match callBuiltin? "mulDiv" [.vBigint 7, .vBigint 11, .vBigint 5] with
      | .ok (some (.vBigint n)) => n == 15
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_percentOf_sample :
     -- 5% of 1234 in basis points = (1234 * 500) / 10000 = 61
     (match callBuiltin? "percentOf" [.vBigint 1234, .vBigint 500] with
      | .ok (some (.vBigint n)) => n == 61
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_pow_sample :
     (match callBuiltin? "pow" [.vBigint 2, .vBigint 10] with
      | .ok (some (.vBigint n)) => n == 1024
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_pow_negative_exp :
     (match callBuiltin? "pow" [.vBigint 2, .vBigint (-1)] with
      | .error (.typeError _) => true
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_sqrt_perfect_sample :
     (match callBuiltin? "sqrt" [.vBigint 144] with
      | .ok (some (.vBigint n)) => n == 12
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_sqrt_imperfect_sample :
     (match callBuiltin? "sqrt" [.vBigint 145] with
      | .ok (some (.vBigint n)) => n == 12
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_sqrt_zero_sample :
     (match callBuiltin? "sqrt" [.vBigint 0] with
      | .ok (some (.vBigint n)) => n == 0
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_sqrt_negative_errors :
     (match callBuiltin? "sqrt" [.vBigint (-4)] with
      | .error (.typeError _) => true
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_gcd_sample :
     (match callBuiltin? "gcd" [.vBigint 12, .vBigint 18] with
      | .ok (some (.vBigint n)) => n == 6
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_gcd_negative_sample :
     (match callBuiltin? "gcd" [.vBigint (-12), .vBigint 18] with
      | .ok (some (.vBigint n)) => n == 6
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_log2_sample :
     (match callBuiltin? "log2" [.vBigint 1024] with
      | .ok (some (.vBigint n)) => n == 10
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_log2_non_power_of_two :
     -- ⌊log2(1000)⌋ = 9 (since 2^9 = 512, 2^10 = 1024)
     (match callBuiltin? "log2" [.vBigint 1000] with
      | .ok (some (.vBigint n)) => n == 9
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem callBuiltin_log2_non_positive_errors :
     (match callBuiltin? "log2" [.vBigint 0] with
      | .error (.typeError _) => true
      | _ => false) = true := by
-  native_decide
+  decide
 
 /-! ### Wave 32 Deliverable A — per-binding SUCCESS cons-step (ANF side)
 

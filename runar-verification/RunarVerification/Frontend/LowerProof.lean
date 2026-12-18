@@ -1866,7 +1866,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                       refine ⟨err, ?_⟩
                       simp only [LowerCtx.emitFresh, evalBindingsPFuel_append, hEv1, Bind.bind, Except.bind]
                       have hTBsErr : evalBindingsPFuel fuel (lowerContract c).methods anf1
-                          (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1 = .error err := by
+                          (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1 = .error err := by
                         split
                         · rw [evalBindingsPFuel_append, show evalBindingsPFuel fuel (lowerContract c).methods anf1 tCtx.bindings = .error err from hErrT]; rfl
                         · exact hErrT
@@ -1876,7 +1876,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                       rcases resT with ⟨_, astT⟩
                       rw [hEvT] at hIHt
                       obtain ⟨anfT, hEvAnfT, hRefT, hTmpT, hSfT, _, _⟩ := hIHt
-                      let thnBs := if reassigned.length ≥ 2 then tCtx.bindings ++ emitMergeTail reassigned else tCtx.bindings
+                      let thnBs := if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then tCtx.bindings ++ emitMergeTail reassigned else tCtx.bindings
                       have hThnBsOk :
                           ∃ anfT',
                             evalBindingsPFuel fuel (lowerContract c).methods anf1 thnBs = .ok anfT' ∧
@@ -1884,7 +1884,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                             (∀ x, isSafeUserName x = true → anfT'.lookupBinding x = anfT.lookupBinding x) ∧
                             (∀ k, k < ctx1.nextTemp → anfT'.lookupBinding (tempName k) = anf1.lookupBinding (tempName k)) := by
                         dsimp only [thnBs]
-                        by_cases hLen : reassigned.length ≥ 2
+                        by_cases hLen : reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty)
                         · simp only [hLen, ↓reduceIte, evalBindingsPFuel_append]
                           rw [show evalBindingsPFuel fuel (lowerContract c).methods anf1 tCtx.bindings = .ok anfT from hEvAnfT]
                           simp only [Bind.bind, Except.bind]
@@ -1904,16 +1904,16 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                       let anf2 := anfT'.addBinding (tempName eCtx.nextTemp) resV
                       refine ⟨anf2, ?_, ?_, ?_, ?_, (fun _ h => by cases h), (fun _ ⟨_, h⟩ => by cases h)⟩
                       · simp only [LowerCtx.emitFresh, evalBindingsPFuel_append, hEv1, Bind.bind, Except.bind]
-                        have hEqThn : (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1 = thnBs := by
+                        have hEqThn : (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1 = thnBs := by
                           dsimp only [thnBs]; split <;> rfl
                         have hEvT'' : evalBindingsPFuel fuel (lowerContract c).methods anf1
-                            (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1 = .ok anfT' := by
+                            (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1 = .ok anfT' := by
                           rw [hEqThn]; exact hEvT'
                         have hStep := evalBindingsPFuel_ifVal_true_ok fuel (lowerContract c).methods anf1 anfT'
                           (tempName eCtx.nextTemp) cRef
-                          (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1
-                          (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1
-                          (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.2
+                          (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1
+                          (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1
+                          (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.2
                           hLookC hEvT''
                         exact hStep.trans (by rw [hEqThn])
                       · simp only [LowerCtx.emitFresh, hShC.2.1, hShC.2.2.1]
@@ -1947,7 +1947,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                       refine ⟨err, ?_⟩
                       simp only [LowerCtx.emitFresh, evalBindingsPFuel_append, hEv1, Bind.bind, Except.bind]
                       have hEBsErr : evalBindingsPFuel fuel (lowerContract c).methods anf1
-                          (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1 = .error err := by
+                          (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1 = .error err := by
                         split
                         · rw [evalBindingsPFuel_append, show evalBindingsPFuel fuel (lowerContract c).methods anf1 eCtx.bindings = .error err from hErrE]; rfl
                         · exact hErrE
@@ -1957,7 +1957,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                       rcases resE with ⟨_, astE⟩
                       rw [hEvE] at hIHe
                       obtain ⟨anfE, hEvAnfE, hRefE, hTmpE, hSfE, _, _⟩ := hIHe
-                      let elsBs := if reassigned.length ≥ 2 then eCtx.bindings ++ emitMergeTail reassigned else eCtx.bindings
+                      let elsBs := if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then eCtx.bindings ++ emitMergeTail reassigned else eCtx.bindings
                       have hElsBsOk :
                           ∃ anfE',
                             evalBindingsPFuel fuel (lowerContract c).methods anf1 elsBs = .ok anfE' ∧
@@ -1965,7 +1965,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                             (∀ x, isSafeUserName x = true → anfE'.lookupBinding x = anfE.lookupBinding x) ∧
                             (∀ k, k < ctx1.nextTemp → anfE'.lookupBinding (tempName k) = anf1.lookupBinding (tempName k)) := by
                         dsimp only [elsBs]
-                        by_cases hLen : reassigned.length ≥ 2
+                        by_cases hLen : reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty)
                         · simp only [hLen, ↓reduceIte, evalBindingsPFuel_append]
                           rw [show evalBindingsPFuel fuel (lowerContract c).methods anf1 eCtx.bindings = .ok anfE from hEvAnfE]
                           simp only [Bind.bind, Except.bind]
@@ -1985,16 +1985,16 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                       let anf2 := anfE'.addBinding (tempName eCtx.nextTemp) resV
                       refine ⟨anf2, ?_, ?_, ?_, ?_, (fun _ h => by cases h), (fun _ ⟨_, h⟩ => by cases h)⟩
                       · simp only [LowerCtx.emitFresh, evalBindingsPFuel_append, hEv1, Bind.bind, Except.bind]
-                        have hEqEls : (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1 = elsBs := by
+                        have hEqEls : (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1 = elsBs := by
                           dsimp only [elsBs]; split <;> rfl
                         have hEvE'' : evalBindingsPFuel fuel (lowerContract c).methods anf1
-                            (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1 = .ok anfE' := by
+                            (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1 = .ok anfE' := by
                           rw [hEqEls]; exact hEvE'
                         have hStep := evalBindingsPFuel_ifVal_false_ok fuel (lowerContract c).methods anf1 anfE'
                           (tempName eCtx.nextTemp) cRef
-                          (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1
-                          (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1
-                          (if reassigned.length ≥ 2 then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.2
+                          (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).1
+                          (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.1
+                          (if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned) else (tCtx.bindings, eCtx.bindings, [])).2.2
                           hLookC hEvE''
                         exact hStep.trans (by rw [hEqEls])
                       · simp only [LowerCtx.emitFresh, hShC.2.1, hShC.2.2.1]

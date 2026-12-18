@@ -32,6 +32,10 @@ import {
   computeSideEffectSummary,
   continuationShape,
 } from '../../packages/runar-compiler/src/passes/side-effect-summary.js';
+import {
+  injectContinuationBinding,
+  TWIN_BINDING_FIELD,
+} from '../../packages/runar-compiler/src/passes/continuation-binding.js';
 import type {
   ContractNode,
   Expression,
@@ -107,6 +111,8 @@ function serializeExpr(
   stateful: boolean,
   varTypes: Map<string, string>,
   propTypes: Map<string, string>,
+  sighashFlag?: number,
+  shadowedLocals?: Set<string>,
 ): Record<string, unknown> {
   switch (e.kind) {
     case 'bigint_literal':
@@ -116,10 +122,23 @@ function serializeExpr(
     case 'bytestring_literal':
       return { kind: 'bytesLit', value: e.value };
     case 'identifier':
-      return { kind: 'var', name: e.name };
+      return { kind: 'var', name: shadowedLocals?.has(e.name) ? `${e.name}@local` : e.name };
     case 'property_access':
+      if (stateful && e.property === 'txPreimage') {
+        return { kind: 'var', name: 'txPreimage' };
+      }
       return { kind: 'prop', name: e.property };
     case 'binary_expr': {
+      // Source-level `&&` / `||` desugar to short-circuit ternary in TS 04-anf-lower.ts:2297
+      if (e.op === '&&' || e.op === '||') {
+        const constant = { kind: 'boolLit', value: e.op === '||' };
+        return {
+          kind: 'ternary',
+          cond: serializeExpr(e.left, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
+          thenExpr: e.op === '||' ? constant : serializeExpr(e.right, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
+          elseExpr: e.op === '||' ? serializeExpr(e.right, stateful, varTypes, propTypes, sighashFlag, shadowedLocals) : constant,
+        };
+      }
       const byteOp =
         e.operandType === 'bytes' ||
         isByteExpr(e.left, varTypes, propTypes) ||
@@ -127,8 +146,8 @@ function serializeExpr(
       const out: Record<string, unknown> = {
         kind: 'binOp',
         op: e.op,
-        left: serializeExpr(e.left, stateful, varTypes, propTypes),
-        right: serializeExpr(e.right, stateful, varTypes, propTypes),
+        left: serializeExpr(e.left, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
+        right: serializeExpr(e.right, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
       };
       if (byteOp && (e.op === '===' || e.op === '!==' || e.op === '+' || e.op === '&' ||
           e.op === '|' || e.op === '^' || e.op === '<<' || e.op === '>>')) {
@@ -150,7 +169,7 @@ function serializeExpr(
       const out: Record<string, unknown> = {
         kind: 'unaryOp',
         op: e.op,
-        operand: serializeExpr(e.operand, stateful, varTypes, propTypes),
+        operand: serializeExpr(e.operand, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
       };
       if (byteOp) out.resultType = 'bytes';
       else if (e.op === '-' || e.op === '~') out.resultType = 'bigint';
@@ -159,24 +178,37 @@ function serializeExpr(
     case 'ternary_expr':
       return {
         kind: 'ternary',
-        cond: serializeExpr(e.condition, stateful, varTypes, propTypes),
-        thenExpr: serializeExpr(e.consequent, stateful, varTypes, propTypes),
-        elseExpr: serializeExpr(e.alternate, stateful, varTypes, propTypes),
+        cond: serializeExpr(e.condition, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
+        thenExpr: serializeExpr(e.consequent, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
+        elseExpr: serializeExpr(e.alternate, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
       };
     case 'array_literal':
       return {
         kind: 'arrayLit',
-        elems: e.elements.map((el) => serializeExpr(el, stateful, varTypes, propTypes)),
+        elems: e.elements.map((el) => serializeExpr(el, stateful, varTypes, propTypes, sighashFlag, shadowedLocals)),
       };
     case 'call_expr': {
       if (e.callee.kind === 'identifier') {
         if (e.callee.name === 'toByteString' && e.args.length === 1 && e.args[0]!.kind === 'bytestring_literal') {
           return { kind: 'bytesLit', value: e.args[0]!.value };
         }
+        if (stateful && e.callee.name === 'continuationAmount' && e.args.length === 0) {
+          return { kind: 'var', name: '_newAmount' };
+        }
+        if (stateful && e.callee.name === 'checkPreimage' && e.args.length === 1) {
+          const out: Record<string, unknown> = {
+            kind: 'checkPreimage',
+            preimage: serializeExpr(e.args[0]!, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
+          };
+          if (sighashFlag !== undefined && sighashFlag !== 0x41) {
+            out.sighashFlag = sighashFlag;
+          }
+          return out;
+        }
         return {
           kind: 'call',
           func: e.callee.name,
-          args: e.args.map((a) => serializeExpr(a, stateful, varTypes, propTypes)),
+          args: e.args.map((a) => serializeExpr(a, stateful, varTypes, propTypes, sighashFlag, shadowedLocals)),
         };
       }
       if (e.callee.kind === 'property_access') {
@@ -186,7 +218,7 @@ function serializeExpr(
         return {
           kind: 'methodCall',
           method: e.callee.property,
-          args: e.args.map((a) => serializeExpr(a, stateful, varTypes, propTypes)),
+          args: e.args.map((a) => serializeExpr(a, stateful, varTypes, propTypes, sighashFlag, shadowedLocals)),
         };
       }
       if (e.callee.kind === 'member_expr' && e.callee.object.kind === 'identifier' && e.callee.object.name === 'this') {
@@ -196,7 +228,7 @@ function serializeExpr(
         return {
           kind: 'methodCall',
           method: e.callee.property,
-          args: e.args.map((a) => serializeExpr(a, stateful, varTypes, propTypes)),
+          args: e.args.map((a) => serializeExpr(a, stateful, varTypes, propTypes, sighashFlag, shadowedLocals)),
         };
       }
       throw new Error(`Unsupported call_expr callee kind: ${e.callee.kind}`);
@@ -258,28 +290,76 @@ function extractForBounds(s: Extract<Statement, { kind: 'for_statement' }>): {
   return { iterVar, start, count: Number(countBig), step };
 }
 
+function serializeStmts(
+  stmts: readonly Statement[],
+  stateful: boolean,
+  varTypes: Map<string, string>,
+  propTypes: Map<string, string>,
+  bindsOutpoint = false,
+  sighashFlag?: number,
+  shadowedLocals: Set<string> = new Set(),
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const s of stmts) {
+    if (s.kind === 'variable_decl' &&
+        stateful &&
+        s.init.kind === 'call_expr' &&
+        s.init.callee.kind === 'identifier' &&
+        s.init.callee.name === 'currentBlockHeight' &&
+        s.init.args.length === 0) {
+      const targetName = propTypes.has(s.name) ? `${s.name}@local` : s.name;
+      if (propTypes.has(s.name)) shadowedLocals.add(s.name);
+      varTypes.set(s.name, 'bigint');
+      out.push({
+        kind: 'varDecl',
+        name: targetName,
+        init: { kind: 'call', func: 'extractLocktime', args: [{ kind: 'var', name: 'txPreimage' }] },
+      });
+      out.push({
+        kind: 'assert',
+        cond: {
+          kind: 'binOp',
+          op: '<',
+          left: { kind: 'var', name: targetName },
+          right: { kind: 'intLit', value: '500000000' },
+          resultType: 'bigint',
+        },
+      });
+      continue;
+    }
+    out.push(serializeStmt(s, stateful, varTypes, propTypes, bindsOutpoint, sighashFlag, shadowedLocals));
+  }
+  return out;
+}
+
 function serializeStmt(
   s: Statement,
   stateful: boolean,
   varTypes: Map<string, string>,
   propTypes: Map<string, string>,
+  bindsOutpoint = false,
+  sighashFlag?: number,
+  shadowedLocals: Set<string> = new Set(),
 ): Record<string, unknown> {
   switch (s.kind) {
     case 'variable_decl': {
+      const initJson = serializeExpr(s.init, stateful, varTypes, propTypes, sighashFlag, shadowedLocals);
       if (s.type) varTypes.set(s.name, typeNodeToString(s.type));
       else if (isByteExpr(s.init, varTypes, propTypes)) varTypes.set(s.name, 'ByteString');
+      const declName = propTypes.has(s.name) ? `${s.name}@local` : s.name;
+      if (propTypes.has(s.name)) shadowedLocals.add(s.name);
       return {
         kind: 'varDecl',
-        name: s.name,
-        init: serializeExpr(s.init, stateful, varTypes, propTypes),
+        name: declName,
+        init: initJson,
       };
     }
     case 'assignment': {
       if (s.target.kind === 'identifier') {
         return {
           kind: 'assign',
-          name: s.target.name,
-          value: serializeExpr(s.value, stateful, varTypes, propTypes),
+          name: shadowedLocals.has(s.target.name) ? `${s.target.name}@local` : s.target.name,
+          value: serializeExpr(s.value, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
         };
       }
       if (s.target.kind === 'property_access') {
@@ -289,7 +369,7 @@ function serializeStmt(
         return {
           kind: 'updateProp',
           name: s.target.property,
-          value: serializeExpr(s.value, stateful, varTypes, propTypes),
+          value: serializeExpr(s.value, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
         };
       }
       throw new Error(`Unsupported assignment target kind: ${s.target.kind}`);
@@ -297,9 +377,9 @@ function serializeStmt(
     case 'if_statement':
       return {
         kind: 'ifStmt',
-        cond: serializeExpr(s.condition, stateful, varTypes, propTypes),
-        thenBody: s.then.map((st) => serializeStmt(st, stateful, new Map(varTypes), propTypes)),
-        elseBody: (s.else ?? []).map((st) => serializeStmt(st, stateful, new Map(varTypes), propTypes)),
+        cond: serializeExpr(s.condition, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
+        thenBody: serializeStmts(s.then, stateful, new Map(varTypes), propTypes, bindsOutpoint, sighashFlag, new Set(shadowedLocals)),
+        elseBody: serializeStmts(s.else ?? [], stateful, new Map(varTypes), propTypes, bindsOutpoint, sighashFlag, new Set(shadowedLocals)),
       };
     case 'for_statement': {
       const { iterVar, start, count, step } = extractForBounds(s);
@@ -311,14 +391,14 @@ function serializeStmt(
         start: start.toString(),
         count,
         step: step.toString(),
-        body: s.body.map((st) => serializeStmt(st, stateful, bodyVarTypes, propTypes)),
+        body: serializeStmts(s.body, stateful, bodyVarTypes, propTypes, bindsOutpoint, sighashFlag, new Set(shadowedLocals)),
       };
     }
     case 'return_statement':
       if (!s.value) throw new Error('Empty return statement unsupported');
       return {
         kind: 'returnStmt',
-        expr: serializeExpr(s.value, stateful, varTypes, propTypes),
+        expr: serializeExpr(s.value, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
       };
     case 'expression_statement': {
       const expr = s.expression;
@@ -354,36 +434,44 @@ function serializeStmt(
           expr.args.length === 1) {
         return {
           kind: 'assert',
-          cond: serializeExpr(expr.args[0]!, stateful, varTypes, propTypes),
+          cond: serializeExpr(expr.args[0]!, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
         };
       }
       if (stateful && expr.kind === 'call_expr' && expr.callee.kind === 'property_access') {
         const meth = expr.callee.property;
         if (meth === 'addOutput' && expr.args.length >= 1) {
+          const stateValues = expr.args.slice(1).map((a) => serializeExpr(a, true, varTypes, propTypes, sighashFlag, shadowedLocals));
+          if (bindsOutpoint) {
+            stateValues.push({
+              kind: 'call',
+              func: 'sha256',
+              args: [{ kind: 'call', func: 'extractOutpoint', args: [{ kind: 'var', name: 'txPreimage' }] }],
+            });
+          }
           return {
             kind: 'addOutput',
-            satoshis: serializeExpr(expr.args[0]!, true, varTypes, propTypes),
-            stateValues: expr.args.slice(1).map((a) => serializeExpr(a, true, varTypes, propTypes)),
+            satoshis: serializeExpr(expr.args[0]!, true, varTypes, propTypes, sighashFlag, shadowedLocals),
+            stateValues,
           };
         }
         if (meth === 'addRawOutput' && expr.args.length === 2) {
           return {
             kind: 'addRawOutput',
-            satoshis: serializeExpr(expr.args[0]!, true, varTypes, propTypes),
-            scriptBytes: serializeExpr(expr.args[1]!, true, varTypes, propTypes),
+            satoshis: serializeExpr(expr.args[0]!, true, varTypes, propTypes, sighashFlag, shadowedLocals),
+            scriptBytes: serializeExpr(expr.args[1]!, true, varTypes, propTypes, sighashFlag, shadowedLocals),
           };
         }
         if (meth === 'addDataOutput' && expr.args.length === 2) {
           return {
             kind: 'addDataOutput',
-            satoshis: serializeExpr(expr.args[0]!, true, varTypes, propTypes),
-            scriptBytes: serializeExpr(expr.args[1]!, true, varTypes, propTypes),
+            satoshis: serializeExpr(expr.args[0]!, true, varTypes, propTypes, sighashFlag, shadowedLocals),
+            scriptBytes: serializeExpr(expr.args[1]!, true, varTypes, propTypes, sighashFlag, shadowedLocals),
           };
         }
       }
       return {
         kind: 'exprStmt',
-        expr: serializeExpr(expr, stateful, varTypes, propTypes),
+        expr: serializeExpr(expr, stateful, varTypes, propTypes, sighashFlag, shadowedLocals),
       };
     }
   }
@@ -407,12 +495,65 @@ function serializeProperty(p: PropertyNode): Record<string, unknown> {
   return out;
 }
 
+function exprCallsCheckPreimage(e: Expression): boolean {
+  switch (e.kind) {
+    case 'call_expr':
+      if (e.callee.kind === 'identifier' && e.callee.name === 'checkPreimage') return true;
+      return e.args.some(exprCallsCheckPreimage);
+    case 'binary_expr':
+      return exprCallsCheckPreimage(e.left) || exprCallsCheckPreimage(e.right);
+    case 'unary_expr':
+      return exprCallsCheckPreimage(e.operand);
+    case 'ternary_expr':
+      return exprCallsCheckPreimage(e.condition) ||
+        exprCallsCheckPreimage(e.consequent) ||
+        exprCallsCheckPreimage(e.alternate);
+    case 'array_literal':
+      return e.elements.some(exprCallsCheckPreimage);
+    default:
+      return false;
+  }
+}
+
+function stmtsCallCheckPreimage(stmts: readonly Statement[]): boolean {
+  for (const s of stmts) {
+    switch (s.kind) {
+      case 'variable_decl':
+        if (exprCallsCheckPreimage(s.init)) return true;
+        break;
+      case 'assignment':
+        if (exprCallsCheckPreimage(s.value)) return true;
+        break;
+      case 'if_statement':
+        if (exprCallsCheckPreimage(s.condition) ||
+            stmtsCallCheckPreimage(s.then) ||
+            stmtsCallCheckPreimage(s.else ?? [])) return true;
+        break;
+      case 'for_statement':
+        if (stmtsCallCheckPreimage(s.body)) return true;
+        break;
+      case 'return_statement':
+        if (s.value && exprCallsCheckPreimage(s.value)) return true;
+        break;
+      case 'expression_statement':
+        if (exprCallsCheckPreimage(s.expression)) return true;
+        break;
+    }
+  }
+  return false;
+}
+
 function serializeContractAST(c: ContractNode): { stateful: boolean; json: Record<string, unknown> } {
-  const stateful = c.parentClass === 'StatefulSmartContract';
+  const isStatefulClass = c.parentClass === 'StatefulSmartContract';
+  const usesManualPreimage = !isStatefulClass && c.methods.some((m) => stmtsCallCheckPreimage(m.body));
+  const stateful = isStatefulClass || usesManualPreimage;
   const propTypes = new Map<string, string>();
   for (const p of c.properties) propTypes.set(p.name, typeNodeToString(p.type));
   const hasMutableState = c.properties.some((p) => !p.readonly);
-  const effects = stateful ? computeSideEffectSummary(c) : null;
+  const bindsOutpoint = isStatefulClass && c.properties.some((p) => p.name === TWIN_BINDING_FIELD);
+  const embedAlwaysFields = c.properties.filter((p) => p.readonly && p.embedAlways);
+  let embedInjected = false;
+  const effects = isStatefulClass ? computeSideEffectSummary(c) : null;
 
   return {
     stateful,
@@ -422,13 +563,23 @@ function serializeContractAST(c: ContractNode): { stateful: boolean; json: Recor
       methods: c.methods.map((m: MethodNode) => {
         const varTypes = new Map<string, string>();
         for (const p of m.params) varTypes.set(p.name, typeNodeToString(p.type));
+        const sighashFlag = m.sighashType;
+        const bodyStmts = serializeStmts(m.body, stateful, varTypes, propTypes, bindsOutpoint, sighashFlag, new Set());
+        if (m.visibility === 'public' && !embedInjected && embedAlwaysFields.length > 0) {
+          embedInjected = true;
+          const preserveStmts = embedAlwaysFields.map((f) => ({
+            kind: 'exprStmt',
+            expr: { kind: 'prop', name: f.name },
+          }));
+          bodyStmts.unshift(...preserveStmts);
+        }
         const out: Record<string, unknown> = {
           name: m.name,
           params: m.params.map((p) => ({ name: p.name, type: typeNodeToString(p.type) })),
-          body: m.body.map((st) => serializeStmt(st, stateful, varTypes, propTypes)),
+          body: bodyStmts,
           isPublic: m.visibility === 'public',
         };
-        if (stateful && m.visibility === 'public') {
+        if (isStatefulClass && m.visibility === 'public') {
           const eff = effects!.get(m.name)!;
           const shape = continuationShape(eff, m.sighashType);
           const isSingle = m.sighashType === 0x43;
@@ -442,7 +593,10 @@ function serializeContractAST(c: ContractNode): { stateful: boolean; json: Recor
             out.continuation = isSingle ? 'autoMultiOutputSingle' : 'autoMultiOutput';
           } else {
             out.continuation = isSingle ? 'autoSingleForkId' : 'autoWithChange';
+            if (bindsOutpoint) out.hasReplayGuard = true;
           }
+        } else if (usesManualPreimage && m.visibility === 'public') {
+          out.continuation = 'manual';
         }
         return out;
       }),
@@ -686,30 +840,37 @@ export class TS_AST_StatefulMultiOutput extends StatefulSmartContract {
 ];
 
 /**
- * Wave 17 + Wave 21b Conformance Corpus Suite: 69 real `.runar.ts` conformance
- * fixtures (42 stateless + 27 stateful, including multi-output `addOutput` /
- * `addRawOutput`, `addDataOutput`, P-256, Schnorr ZKP, and SLH-DSA fast)
- * verified BYTE-EXACT (`--hex-file`) AND zero-axiom certified
- * (`ast_to_script_*` / `ast_to_script_stateful*`) from real Pass-3 TS ASTs
- * through Lean's verified Pass 4 → Pass 4.25 → Pass 5 → Pass 6 pipeline.
+ * Wave 17 + Wave 21b + Wave 26a Conformance Corpus Suite: 80 real `.runar.ts`
+ * conformance fixtures (46 stateless + 34 stateful/preimage, including
+ * multi-output `addOutput` / `addRawOutput` / `addDataOutput`, `@embedAlways`,
+ * `@sighash SINGLE|FORKID`, N-016 property shadowing, `currentBlockHeight`,
+ * manual `checkPreimage` covenants, hybrid secp256r1+secp256k1 `r1-k1-wallet`,
+ * P-256, Schnorr ZKP, and SLH-DSA) verified BYTE-EXACT (`--hex-file`) AND
+ * zero-axiom certified (`ast_to_script_*` / `ast_to_script_stateful*`) from
+ * real Pass-3 TS ASTs through Lean's verified Pass 4 → Pass 4.25 → Pass 5 →
+ * Pass 6 pipeline.
  */
 const CORPUS_FIXTURES: string[] = [
-  // 42 stateless conformance fixtures (byte-exact + zero-axiom certified)
+  // 46 stateless conformance fixtures (byte-exact + zero-axiom certified)
   'arithmetic',
   'babybear',
   'babybear-ext4',
   'basic-p2pkh',
   'bitwise-ops',
   'blake3',
+  'boolean-logic',
   'bounded-loop',
   'byte-builtins',
+  'compiler-directives',
   'convergence-proof',
   'countdown-loop',
   'cross-covenant',
+  'embed-always-fixed-array',
   'escrow',
   'fixed-array-index',
   'go-dsl-bytestring-literal',
   'hex-to-bytes-initializer',
+  'if-else',
   'if-without-else',
   'integer-boundary',
   'loop-shapes',
@@ -737,18 +898,25 @@ const CORPUS_FIXTURES: string[] = [
   'shift-ops',
   'sphincs-wallet',
   'ternary-expression',
-  // 27 stateful conformance fixtures (byte-exact + zero-axiom certified)
+  // 34 stateful & manual-preimage conformance fixtures (byte-exact + zero-axiom certified)
+  'add-data-output',
   'add-raw-output',
   'all-readonly-cleanstack',
   'annotated-vault',
+  'auction',
   'branch-merged-locals',
   'cond-write-multi-field',
+  'covenant-vault',
+  'intent-current-block-height',
   'loop-if-merged-locals',
   'math-demo',
   'merge-locals-prop-updates',
   'oversize-bigint-shift',
   'param-shadow-branch-arm',
   'property-initializers',
+  'property-shadow',
+  'r1-k1-wallet',
+  'sighash-single-stateful',
   'state-bigint-edges',
   'state-covenant',
   'state-covenant-mechanics',
@@ -805,7 +973,7 @@ function runBridgeCase(
     console.error(`  FAIL [${name}]: typecheck error:`, tRes.errors);
     return { passed: 0, failed: modes.length };
   }
-  const eRes = expandFixedArrays(pRes.contract);
+  const eRes = expandFixedArrays(injectContinuationBinding(pRes.contract));
   if (eRes.errors.some((e) => e.severity === 'error')) {
     console.error(`  FAIL [${name}]: expandFixedArrays error:`, eRes.errors);
     return { passed: 0, failed: modes.length };

@@ -298,7 +298,11 @@ def decodeSMethodAST (j : Json) : Except String SMethodAST := do
   let params ← (← getArr j "params").mapM (FromJson.fromJson? (α := ANFParam))
   let body ← decodeSStmtsFuel defaultDecodeFuel (← getArr j "body")
   let isPublic ← j.getObjValAs? Bool "isPublic"
-  .ok { name, params, body, isPublic, continuation := decodeContinuationMode j }
+  let hasReplayGuard :=
+    match j.getObjValAs? Bool "hasReplayGuard" with
+    | .ok b => b
+    | .error _ => false
+  .ok { name, params, body, isPublic, continuation := decodeContinuationMode j, hasReplayGuard }
 
 def decodeSContractAST (j : Json) : Except String SContractAST := do
   let contractName ← getStr j "contractName"

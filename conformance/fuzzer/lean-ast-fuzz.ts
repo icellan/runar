@@ -255,7 +255,7 @@ function generateContracts(seed: number, num: number): Array<{ kind: string; src
   const out: Array<{ kind: string; src: string }> = [];
 
   for (let i = 0; i < num; i++) {
-    const shape = i % 5;
+    const shape = i % 7;
     if (shape === 0) {
       const k1 = rng.int(1, 50);
       const k2 = rng.int(1, 50);
@@ -354,7 +354,7 @@ export class FuzzDispatch extends SmartContract {
 }
 `,
       });
-    } else {
+    } else if (shape === 4) {
       const stepA = rng.int(1, 25);
       const stepB = rng.int(1, 25);
       const minFloor = rng.int(0, 10);
@@ -370,6 +370,62 @@ export class FuzzStateful extends StatefulSmartContract {
     assert(delta > ${minFloor}n);
     const adj: bigint = mode > 0n ? delta + ${stepA}n : delta + ${stepB}n;
     this.count = this.count ${op} adj;
+  }
+}
+`,
+      });
+    } else if (shape === 5) {
+      // Wave 26: single-variable if/else merge (exercises reassigned.length == 1 && !else.isEmpty)
+      const c1 = rng.int(1, 40);
+      const c2 = rng.int(1, 40);
+      const c3 = rng.int(1, 40);
+      const op1 = rng.pick(binOps);
+      const op2 = rng.pick(binOps);
+      out.push({
+        kind: 'if-merge1-single',
+        src: `
+import { SmartContract, assert } from 'runar-lang';
+export class FuzzIfSingle extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public check(x: bigint, y: bigint, expected: bigint) {
+    let acc: bigint = x + ${c1}n;
+    if (x > y) {
+      acc = (acc ${op1} this.k) + ${c2}n;
+    } else {
+      acc = (acc ${op2} y) + ${c3}n;
+    }
+    assert(acc === expected);
+  }
+}
+`,
+      });
+    } else {
+      // Wave 26: 2-method stateful dispatch with @sighash SINGLE|FORKID
+      const d1 = rng.int(1, 20);
+      const d2 = rng.int(1, 20);
+      const floor = rng.int(0, 15);
+      out.push({
+        kind: 'stateful-dispatch',
+        src: `
+import { StatefulSmartContract, assert } from 'runar-lang';
+export class FuzzStatefulDispatch extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  /** @sighash SINGLE|FORKID */
+  public bump(n: bigint) {
+    assert(n > ${floor}n);
+    this.count = this.count + n + ${d1}n;
+  }
+  /** @sighash SINGLE|FORKID */
+  public step(flag: boolean) {
+    let delta: bigint = ${d1}n;
+    if (flag) {
+      delta = delta + ${d2}n;
+    } else {
+      delta = delta + 1n;
+    }
+    this.count = this.count + delta;
   }
 }
 `,

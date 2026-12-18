@@ -262,7 +262,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
           if isDispatch then
             compSimDispatchVerifiedB target || compSimDispatchFuelVerifiedB target
           else
-            compSimCFVerifiedB target || compSimCFFuelVerifiedB target || compSimWotsTailVerifiedB target
+            compSimCFVerifiedB target || compSimCFFuelVerifiedB target || compSimWotsTailVerifiedB target || compSimRawScriptVerifiedB target
         let (cert, deployMode) :=
           if certDirect then (true, "direct")
           else
@@ -275,7 +275,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
               (if isDispatch then
                 compSimDispatchVerifiedB targetDep || compSimDispatchFuelVerifiedB targetDep
               else
-                compSimCFVerifiedB targetDep || compSimCFFuelVerifiedB targetDep || compSimWotsTailVerifiedB targetDep)
+                compSimCFVerifiedB targetDep || compSimCFFuelVerifiedB targetDep || compSimWotsTailVerifiedB targetDep || compSimRawScriptVerifiedB targetDep)
             (okDep, "canonical-ctor")
         if !cert then
           IO.eprintln s!"FAIL [{c.contractName}]: stateless CompSim certification = false (pubCount={pubCount})"
