@@ -202,28 +202,12 @@ func main() {
 	fmt.Println(sep)
 	fmt.Println("  6. ARTIFACT  (deployment JSON)  [Go compiler]")
 	fmt.Println(sep)
-	artifact := buildArtifact(program, emitResult)
-	fmt.Printf("  version:       %s\n", artifact.Version)
-	fmt.Printf("  compiler:      %s\n", artifact.CompilerVersion)
-	fmt.Printf("  contract:      %s\n", artifact.ContractName)
-	fmt.Printf("  script length: %d bytes\n", len(artifact.Script)/2)
-	fmt.Println("  ABI:")
-	ctorParams := make([]string, len(artifact.ABI.Constructor.Params))
-	for i, p := range artifact.ABI.Constructor.Params {
-		ctorParams[i] = fmt.Sprintf("%s: %s", p.Name, p.Type)
+	artifactJSON, err := json.MarshalIndent(buildArtifact(program, emitResult), "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Cannot serialize artifact: %v\n", err)
+		os.Exit(1)
 	}
-	fmt.Printf("    constructor(%s)\n", strings.Join(ctorParams, ", "))
-	for _, m := range artifact.ABI.Methods {
-		vis := "private"
-		if m.IsPublic {
-			vis = "public"
-		}
-		mParams := make([]string, len(m.Params))
-		for j, p := range m.Params {
-			mParams[j] = fmt.Sprintf("%s: %s", p.Name, p.Type)
-		}
-		fmt.Printf("    %s %s(%s)\n", vis, m.Name, strings.Join(mParams, ", "))
-	}
+	fmt.Println(string(artifactJSON))
 	fmt.Println()
 
 	// ═════════════════════════════════════════════════════════════════════════
