@@ -341,11 +341,18 @@ assert_script_size_summary() {
   local log="$1" expected="$2"
   local summary fail missing total
 
-  summary=$(sed -e $'s/\033\\[[0-9;]*m//g' "$log" \
-    | grep -E '^Summary: ok=[0-9]+ warn=[0-9]+ fail=[0-9]+ missing=[0-9]+' | tail -1 || true)
+  summary=$(sed -e $'s/\033\\[[0-9;]*m//g' "$log" | grep -E '^Summary:' | tail -1 || true)
 
   if [ -z "$summary" ]; then
     echo "FAIL: the script-size check printed no Summary line — no verdict." >&2
+    return 1
+  fi
+
+  # The whole line must match, total included: a summary that stops at
+  # `missing=N` would leave the unparsed line in $total, and the numeric
+  # comparison below would then error out instead of failing the gate.
+  if ! echo "$summary" | grep -Eq '^Summary: ok=[0-9]+ warn=[0-9]+ fail=[0-9]+ missing=[0-9]+ \(total=[0-9]+\)$'; then
+    echo "FAIL: the script-size check printed a malformed Summary line: $summary" >&2
     return 1
   fi
 

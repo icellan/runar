@@ -703,4 +703,20 @@ describe('scripts/release.sh — the script-size gate runs something', () => {
     expect(silent.status, 'the exact output the broken gate produced must not pass').not.toBe(0);
     expect(silent.out).toMatch(/no Summary line/);
   });
+
+  // F-0825 / CX-BUG-020: the grep stopped at `missing=N`, so a summary with no
+  // `(total=N)` matched, sed left the whole line in $total, `[ "$total" -lt ... ]`
+  // errored (status 2, which `if` reads as false) and the gate echoed "ok".
+  // Proves a malformed summary fails and says so, distinct from a short run.
+  // Does not prove the real checker never emits such a line.
+  it('rejects a malformed summary with no (total=N) instead of passing it', () => {
+    const r = lib(
+      'assert_script_size_summary',
+      logWith('no-total.log', 'Summary: ok=4 warn=0 fail=0 missing=0\n'),
+      '4',
+    );
+    expect(r.status, `a summary with no total was accepted:\n${r.out}`).not.toBe(0);
+    expect(r.out).toMatch(/malformed/);
+    expect(r.out).not.toMatch(/fixtures within the size baseline/);
+  });
 });
