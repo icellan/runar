@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, rmSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, rmSync, renameSync } from 'fs';
 import { join, basename, resolve, dirname, extname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { execSync, spawn } from 'child_process';
@@ -732,6 +732,11 @@ async function runTsCompiler(source: string, sourceFile: string): Promise<Compil
     // parity comparison as if it were this tier's opinion.
     if (scriptHex.trim() === '') {
       throw new Error(`TS artifact ${artifactPath} carries no script hex`);
+    }
+    // F-0732: the same holds for the ANF IR (`--ir` always asks for it). A
+    // script without its IR is a torn artifact, not a tier opinion of ''.
+    if (irOutput === '') {
+      throw new Error(`TS artifact ${artifactPath} carries no ANF IR`);
     }
 
     const durationMs = performance.now() - start;
@@ -3141,6 +3146,12 @@ export async function runAllConformanceTests(
   return Promise.all(tasks);
 }
 
+/** Test seams for `updateGoldenFiles`; production callers pass nothing. */
+export interface UpdateGoldenDeps {
+  runTs?: (source: string, sourceFile: string) => Promise<CompilerOutput>;
+  rename?: (from: string, to: string) => void;
+}
+
 /**
  * Update the golden files for a given test case from the TypeScript compiler
  * output. This is used to establish the initial baseline.
@@ -3149,7 +3160,10 @@ export async function runAllConformanceTests(
  * refused — the comparison modes never check TS output against its golden, so
  * stamping it from TS would replace the verified tiers' bytes with ungated ones.
  */
-export async function updateGoldenFiles(testDir: string): Promise<void> {
+export async function updateGoldenFiles(
+  testDir: string,
+  deps: UpdateGoldenDeps = {},
+): Promise<void> {
   const testName = basename(testDir);
   const allowlist = readFixtureCompilerAllowlist(testDir);
   if (allowlist && !allowlist.has('ts')) {
@@ -3163,16 +3177,64 @@ export async function updateGoldenFiles(testDir: string): Promise<void> {
   const sourceFile = resolveSourceFile(testDir, testName);
   const source = readFileSync(sourceFile, 'utf-8');
 
-  const tsResult = await runTsCompiler(source, sourceFile);
+  const tsResult = await (deps.runTs ?? runTsCompiler)(source, sourceFile);
   if (!tsResult.success) {
     throw new Error(`Cannot update golden files: TS compiler failed: ${tsResult.error}`);
   }
 
-  if (tsResult.irJson) {
-    writeFileSync(join(testDir, 'expected-ir.json'), tsResult.irJson + '\n', 'utf-8');
+  // F-0732: the two goldens are a PAIR. Refuse a result that lacks either half
+  // (or whose IR is not JSON) before touching disk, then stage both files and
+  // commit them together, rolling the first back if the second cannot land.
+  const missing: string[] = [];
+  if (!tsResult.irJson || tsResult.irJson.trim() === '') {
+    missing.push('ANF IR');
+  } else {
+    try {
+      JSON.parse(tsResult.irJson);
+    } catch {
+      missing.push('ANF IR (not valid JSON)');
+    }
   }
-  if (tsResult.scriptHex) {
-    writeFileSync(join(testDir, 'expected-script.hex'), tsResult.scriptHex + '\n', 'utf-8');
+  if (!tsResult.scriptHex || tsResult.scriptHex.trim() === '') missing.push('script hex');
+  if (missing.length > 0) {
+    throw new Error(
+      `conformance fixture '${testName}': cannot update golden files: the TS compiler ` +
+      `reported success but returned no usable ${missing.join(' and ')}; both existing ` +
+      `goldens were left untouched`,
+    );
+  }
+
+  const rename = deps.rename ?? renameSync;
+  const members = [
+    { path: join(testDir, 'expected-ir.json'), data: tsResult.irJson + '\n' },
+    { path: join(testDir, 'expected-script.hex'), data: tsResult.scriptHex + '\n' },
+  ].map((m) => ({
+    ...m,
+    staged: `${m.path}.tmp-${process.pid}-${Date.now()}`,
+    // Original bytes, or null when the golden did not exist yet.
+    original: existsSync(m.path) ? readFileSync(m.path) : null,
+  }));
+  const committed: typeof members = [];
+  try {
+    for (const m of members) writeFileSync(m.staged, m.data, 'utf-8');
+    for (const m of members) {
+      rename(m.staged, m.path);
+      committed.push(m);
+    }
+  } catch (err) {
+    for (const m of committed) {
+      try {
+        if (m.original === null) rmSync(m.path, { force: true });
+        else writeFileSync(m.path, m.original);
+      } catch { /* best effort: the original error below is the one to report */ }
+    }
+    throw new Error(
+      `conformance fixture '${testName}': cannot update golden files: ` +
+      `${err instanceof Error ? err.message : String(err)}; ` +
+      `${committed.length > 0 ? 'the already-replaced golden was restored' : 'no golden was replaced'}`,
+    );
+  } finally {
+    for (const m of members) safeRm(m.staged);
   }
 }
 
