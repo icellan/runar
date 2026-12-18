@@ -24,7 +24,9 @@ import (
 // deliberately rather than left as a default: with it deleted, any handler that
 // forgets to resolve a session fails to compile instead of silently sharing.
 
-const sessionCookieName = "runar_session"
+// The name is per demo: cookies are scoped by host, not port, so two demos on
+// localhost sharing one name would overwrite each other's session (F-0647).
+const sessionCookieName = "runar_pricebet_session"
 
 // sessionTTL bounds how long an idle game is kept. A public endpoint that
 // allocates a GameState per unseen cookie is an unbounded memory sink
