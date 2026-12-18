@@ -4826,7 +4826,7 @@ fn stateValueArrayToAnf(items: []const types.StateValue) anf_interp.ANFValue {
     return .{ .array = out };
 }
 
-fn anfToStateValue(allocator: std.mem.Allocator, av: anf_interp.ANFValue) !types.StateValue {
+fn anfToStateValue(allocator: std.mem.Allocator, av: anf_interp.ANFValue) error{ OutOfMemory, UnresolvedStateValue }!types.StateValue {
     return switch (av) {
         .int => |n| .{ .int = n },
         .boolean => |b| .{ .boolean = b },
@@ -4845,7 +4845,12 @@ fn anfToStateValue(allocator: std.mem.Allocator, av: anf_interp.ANFValue) !types
             }
             return .{ .array_value = out };
         },
-        .none => .{ .int = 0 },
+        // F-0641: the interpreter yields `.none` when the post-state value is
+        // unknown (an unbound `update_prop` ref, an unsupplied param, an
+        // initial value of an unsupported kind). Writing 0 there invented a
+        // state the covenant then rejects; the TS and Go serializers refuse an
+        // undefined / nil value, so refuse it here too.
+        .none => error.UnresolvedStateValue,
     };
 }
 
@@ -7138,4 +7143,22 @@ test "F-0639: funding bookkeeping refuses satoshi overflow instead of panicking"
         error.InvalidSatoshis,
         contract.selectCallFunding(&au, false, max, -1, 25, 100, 0, 0, null),
     );
+}
+
+// F-0641 (part 2): anfToStateValue mapped an interpreter `.none` (unknown
+// post-state value) to `.int = 0`, so the continuation committed a state the
+// method never computed. Proves: `.none`, alone or as an array leaf, is refused
+// with error.UnresolvedStateValue and the partly converted array leaks nothing;
+// known values still convert. Does not prove: which interpreter paths yield
+// `.none` (by reading: unbound update_prop refs, unsupplied params, unsupported
+// initial values).
+test "F-0641: anfToStateValue refuses an unresolved (.none) value instead of writing 0" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.UnresolvedStateValue, anfToStateValue(a, .none));
+
+    const leaves = [_]anf_interp.ANFValue{ .{ .bytes = "aa" }, .none };
+    try std.testing.expectError(error.UnresolvedStateValue, anfToStateValue(a, .{ .array = &leaves }));
+
+    const ok = try anfToStateValue(a, .{ .int = 7 });
+    try std.testing.expectEqual(@as(i64, 7), ok.int);
 }
