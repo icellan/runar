@@ -7,7 +7,7 @@ fi
 
 if [ "$1" == "stop" ]; then
   docker exec bitcoin-sv-regtest bitcoin-cli -conf=/data/bitcoin.conf stop
-  exit 0
+  exit $?
 fi  
 
 if [ "$1" == "start" ]; then
