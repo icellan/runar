@@ -702,6 +702,14 @@ func (p *javaParser) parseClass() *ContractNode {
 	}
 	p.expect(javaTokRBrace)
 
+	// F-0758: one class per file. A stray `;` declares nothing (as in javac).
+	for p.current().kind == javaTokSemi {
+		p.advance()
+	}
+	if p.current().kind != javaTokEOF {
+		p.addError(JavaExtraTopLevelDeclarationMsg)
+	}
+
 	// Synthesise a constructor if the source omitted one.
 	if constructor == nil {
 		ctor := javaSyntheticConstructor(properties, classLoc)

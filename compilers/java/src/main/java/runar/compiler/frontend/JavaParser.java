@@ -137,6 +137,7 @@ public final class JavaParser {
             Unit unit = parseToTree(source, filename);
             if (parseNestingViolation(unit.cu()) != null) throw new SourceNesting.LimitExceeded();
             ClassTree classTree = firstTopLevelClass(unit.cu(), filename);
+            refuseExtraTopLevelDeclarations(classTree, filename, unit);
             return convertClass(classTree, filename, unit);
         }, ParseException::new);
     }
@@ -260,6 +261,25 @@ public final class JavaParser {
             }
         }
         throw new ParseException("no class declaration found in " + filename);
+    }
+
+    /**
+     * F-0758: a .runar.java file declares exactly one class. Every top-level
+     * declaration after the contract class (a second class, an interface, an
+     * enum) used to be silently discarded. javac's empty declaration {@code ;}
+     * declares nothing and stays allowed.
+     */
+    private static void refuseExtraTopLevelDeclarations(ClassTree contract, String filename, Unit cu) {
+        boolean seen = false;
+        for (Tree decl : cu.cu().getTypeDecls()) {
+            if (decl instanceof EmptyStatementTree) continue;
+            if (seen) {
+                SourceLocation loc = locationOf(decl, cu, filename);
+                throw new ParseException(filename + ":" + loc.line() + ":" + loc.column() + ": "
+                    + LexDiag.JAVA_EXTRA_TOP_LEVEL_DECLARATION);
+            }
+            if (decl == contract) seen = true;
+        }
     }
 
     // ---------------------------------------------------------------

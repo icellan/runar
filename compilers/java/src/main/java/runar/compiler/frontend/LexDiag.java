@@ -209,6 +209,14 @@ final class LexDiag {
     static final String JAVA_METHOD_NAMED_CONSTRUCTOR =
         "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 
+    /**
+     * F-0758: a top-level declaration after the contract class. A .runar.java
+     * file declares exactly one class; the extra declaration used to be
+     * silently discarded.
+     */
+    static final String JAVA_EXTRA_TOP_LEVEL_DECLARATION =
+        "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
+
     static String staticField(String name) {
         return "static fields are not allowed in Rúnar contracts; field '" + name + "' is declared static";
     }

@@ -232,6 +232,12 @@ pub const JAVA_FROM_HEX_RECEIVER: &str =
 /// the constructor (Go, Python) or dropped from the method list (TS, Rust,
 /// Ruby, Java) while Zig kept it. The constructor is declared with the class
 /// name.
+/// F-0758: a top-level declaration after the .runar.java contract class. A
+/// .runar.java file declares exactly one class; anything after the contract
+/// class's closing brace used to be silently discarded.
+pub const JAVA_EXTRA_TOP_LEVEL_DECLARATION: &str =
+    "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
+
 pub const JAVA_METHOD_NAMED_CONSTRUCTOR: &str =
     "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 

@@ -49,6 +49,7 @@ import {
   makeDiagnostic,
   staticFieldMessage,
   JAVA_METHOD_NAMED_CONSTRUCTOR,
+  JAVA_EXTRA_TOP_LEVEL_DECLARATION,
   JAVA_FROM_HEX_RECEIVER,
   JAVA_GENERIC_NEW,
   staticMethodMessage,
@@ -547,6 +548,12 @@ class JavaParser {
       }
     }
     this.expect('}');
+
+    // F-0758: one class per file. A stray `;` declares nothing (as in javac).
+    while (this.current().type === ';') this.advance();
+    if (this.current().type !== 'eof') {
+      this.errorAt(this.current(), JAVA_EXTRA_TOP_LEVEL_DECLARATION);
+    }
 
     if (!constructor) {
       constructor = syntheticConstructor(properties, this.file);

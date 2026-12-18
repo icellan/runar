@@ -632,6 +632,13 @@ module RunarCompiler
         end
         expect(TOK_RBRACE, "'}'")
 
+        # F-0758: one class per file. A stray `;` declares nothing (as in javac).
+        advance while check(TOK_SEMI)
+        unless check(TOK_EOF)
+          @errors << Diagnostic.new(message: Frontend::JAVA_EXTRA_TOP_LEVEL_DECLARATION,
+                                    severity: Severity::ERROR, loc: loc)
+        end
+
         constructor = constructor_method || synthetic_constructor(properties)
 
         contract = ContractNode.new(

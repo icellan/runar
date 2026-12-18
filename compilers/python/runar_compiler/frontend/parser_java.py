@@ -49,7 +49,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
 
@@ -676,6 +676,13 @@ class _JavaParser:
                 methods.append(member)
 
         self.expect(TOK_RBRACE, "'}'")
+
+        # F-0758: one class per file. A stray `;` declares nothing (as in javac).
+        while self.check(TOK_SEMI):
+            self.advance()
+        if not self.check(TOK_EOF):
+            self.errors.append(Diagnostic(
+                message=JAVA_EXTRA_TOP_LEVEL_DECLARATION, severity=Severity.ERROR, loc=self.loc()))
 
         if constructor is None:
             constructor = self._synthetic_constructor(properties, class_loc)

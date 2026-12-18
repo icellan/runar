@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -933,6 +933,14 @@ impl<'a> JavaParser<'a> {
 
         // F-0016: `}` is required; end of input does not close the body.
         self.expect_tok(&TokenType::RBrace);
+
+        // F-0758: one class per file. A stray `;` declares nothing (as in javac).
+        while matches!(self.current().typ, TokenType::Semi) {
+            self.advance();
+        }
+        if !matches!(self.current().typ, TokenType::Eof) {
+            self.error(JAVA_EXTRA_TOP_LEVEL_DECLARATION);
+        }
 
         let ctor = constructor.unwrap_or_else(|| synthesize_constructor(&properties, &self.file));
 

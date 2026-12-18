@@ -181,6 +181,14 @@ export const JAVA_GENERIC_NEW =
 export const JAVA_FROM_HEX_RECEIVER =
   'fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")';
 
+/**
+ * F-0758: a top-level declaration after the .runar.java contract class. A
+ * .runar.java file declares exactly one class; anything after the contract
+ * class's closing brace used to be silently discarded.
+ */
+export const JAVA_EXTRA_TOP_LEVEL_DECLARATION =
+  'only one class declaration is allowed in a .runar.java file; nothing may follow the contract class';
+
 export const JAVA_METHOD_NAMED_CONSTRUCTOR =
   "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 

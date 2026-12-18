@@ -781,6 +781,9 @@ const Parser = struct {
                     self.parseMember(contract_name, &properties, &constructor_method, &methods) catch break;
                 }
                 _ = self.expect(.rbrace);
+                // F-0758: one class per file. A stray `;` declares nothing (as in javac).
+                while (self.current.kind == .semicolon) _ = self.bump();
+                if (self.current.kind != .eof) self.addError(lex_diag.JAVA_EXTRA_TOP_LEVEL_DECLARATION);
                 found_class = true;
                 break;
             } else if (self.current.kind == .eof) {
