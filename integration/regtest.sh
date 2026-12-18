@@ -28,6 +28,14 @@ fi
 CMD="$1"
 INSTANCE="${2:-}"
 
+# F-0778: INSTANCE becomes a directory name under regtest-data/ and is handed
+# to `rm -rf` by `clean`, so `..` or `../..` would delete integration/ or the
+# repo root. Accept only a plain name: no separators, no dot segments.
+if [ -n "$INSTANCE" ] && ! [[ "$INSTANCE" =~ ^[A-Za-z0-9_-]+$ ]]; then
+  echo "regtest.sh: invalid instance name '$INSTANCE' (allowed: letters, digits, '_' and '-')" >&2
+  exit 1
+fi
+
 if [ -z "$INSTANCE" ]; then
   CONTAINER_NAME="runar-integration-regtest"
   DATA_SUBDIR="n1"
