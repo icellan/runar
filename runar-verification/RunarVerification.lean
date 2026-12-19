@@ -69,12 +69,15 @@ import RunarVerification.ANF.ConstantFoldPrune
 import RunarVerification.ANF.ConstantFoldPruneInst
 import RunarVerification.ANF.ConstantFoldNested
 import RunarVerification.ANF.ConstantFoldEndToEnd
+import RunarVerification.ANF.EcOptimize
+import RunarVerification.ANF.EcOptimizeProof
 import RunarVerification.Stack.CompSim.ControlFlowSuite
 import RunarVerification.Frontend.AST
 import RunarVerification.Frontend.Eval
 import RunarVerification.Frontend.Lower
 import RunarVerification.Frontend.LowerProof
 import RunarVerification.Frontend.Stateful
+import RunarVerification.Frontend.StatefulLiftProof
 import RunarVerification.Frontend.Json
 import RunarVerification.Frontend.StatefulProof
 import RunarVerification.Frontend.Pass3Verify
@@ -84,6 +87,7 @@ import RunarVerification.Stack.CompSim.DeployWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeCapstone
 import RunarVerification.Stack.CompSim.ContractInvariants
 import RunarVerification.Stack.CompSim.ProductionInvariants
+import RunarVerification.Stack.CompSim.CorpusInvariantBindings
 import RunarVerification.AxiomAuditCmd
 
 /-!

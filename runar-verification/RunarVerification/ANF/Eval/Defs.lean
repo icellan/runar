@@ -3378,6 +3378,181 @@ def runLoopP (methods : List ANFMethod) (count : Nat) (body : List ANFBinding)
 
 end
 
+/-! ## Non-opaque return-value invariants for pure/builtin evaluators -/
+
+private theorem pure_eq_ok_iff {α : Type} {x y : α} :
+    (pure x : EvalResult α) = .ok y ↔ x = y :=
+  iff_of_eq (Except.ok.injEq x y)
+
+private theorem bitwiseBytesBin_not_vOpaque (name : String) (f : UInt8 → UInt8 → UInt8)
+    (l r : Value) {v : Value} (h : bitwiseBytesBin name f l r = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold bitwiseBytesBin at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem shiftBytesBin_not_vOpaque (name : String) (f : ByteArray → Nat → ByteArray)
+    (l r : Value) {v : Value} (h : shiftBytesBin name f l r = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold shiftBytesBin at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem invertBytesValue_not_vOpaque (a : Value) {v : Value}
+    (h : invertBytesValue a = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold invertBytesValue at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+theorem evalBinOp_not_vOpaque (op : String) (l r : Value) (rt : Option String) {v : Value}
+    (h : evalBinOp op l r rt = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold evalBinOp at h
+  split at h
+  all_goals first
+    | exact bitwiseBytesBin_not_vOpaque _ _ _ _ h b rfl
+    | exact shiftBytesBin_not_vOpaque _ _ _ _ h b rfl
+    | ((repeat (any_goals split at h)); all_goals simp only [pure_eq_ok_iff, reduceCtorEq] at h)
+
+theorem evalUnaryOp_not_vOpaque (op : String) (a : Value) (rt : Option String) {v : Value}
+    (h : evalUnaryOp op a rt = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold evalUnaryOp at h
+  split at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · exact invertBytesValue_not_vOpaque a h b rfl
+  · cases h
+
+private theorem evalCat?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalCat? args = some v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalCat? at h
+  repeat (any_goals split at h)
+  all_goals simp only [Option.some.injEq, reduceCtorEq] at h
+
+private theorem evalLen?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalLen? args = some v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalLen? at h
+  cases args with
+  | nil => cases h
+  | cons x rest =>
+      cases rest with
+      | cons _ _ => cases h
+      | nil => cases x.asBytes? <;> simp at h
+
+private theorem evalNum2bin?_not_vOpaque (fn : String) (args : List Value) {v : Value}
+    (h : evalNum2bin? fn args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalNum2bin? at h
+  split at h
+  · cases hN : nonNegativeNatArg fn "byte length" _ with
+    | error _ => rw [hN] at h; cases h
+    | ok _ =>
+        rw [hN] at h; simp only [Bind.bind, Except.bind] at h
+        split at h <;> simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalBin2num?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalBin2num? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalBin2num? at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+
+private theorem evalSubstr?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalSubstr? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalSubstr? at h
+  split at h
+  · split at h
+    · cases h1 : nonNegativeNatArg "substr" "start" _ with
+      | error _ => rw [h1] at h; cases h
+      | ok _ =>
+          rw [h1] at h; dsimp only [Bind.bind, Except.bind] at h
+          cases h2 : nonNegativeNatArg "substr" "length" _ with
+          | error _ => rw [h2] at h; cases h
+          | ok _ =>
+              rw [h2] at h; dsimp only [Bind.bind, Except.bind] at h
+              split at h <;> simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+    · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalLeft?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalLeft? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalLeft? at h
+  split at h
+  · split at h
+    · cases h1 : nonNegativeNatArg "left" "length" _ with
+      | error _ => rw [h1] at h; cases h
+      | ok _ =>
+          rw [h1] at h; simp only [Bind.bind, Except.bind, pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+    · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalRight?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalRight? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalRight? at h
+  split at h
+  · split at h
+    · cases h1 : nonNegativeNatArg "right" "length" _ with
+      | error _ => rw [h1] at h; cases h
+      | ok _ =>
+          rw [h1] at h; simp only [Bind.bind, Except.bind, pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+    · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalSplit?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalSplit? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalSplit? at h
+  split at h
+  · split at h
+    · cases h1 : nonNegativeNatArg "split" "index" _ with
+      | error _ => rw [h1] at h; cases h
+      | ok _ =>
+          rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+          split at h <;> simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+    · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalReverseBytes?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalReverseBytes? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalReverseBytes? at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+
+private theorem evalToByteString?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalToByteString? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalToByteString? at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+
+private theorem evalPack?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalPack? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalPack? at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+
+theorem callBuiltin?_not_vOpaque (fn : String) (args : List Value) {v : Value}
+    (h : callBuiltin? fn args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold callBuiltin? at h
+  split at h
+  · rw [pure_eq_ok_iff] at h; exact evalCat?_not_vOpaque args h b rfl
+  · rw [pure_eq_ok_iff] at h; exact evalLen?_not_vOpaque args h b rfl
+  · exact evalSubstr?_not_vOpaque args h b rfl
+  · exact evalNum2bin?_not_vOpaque _ args h b rfl
+  · exact evalBin2num?_not_vOpaque args h b rfl
+  · exact evalNum2bin?_not_vOpaque _ args h b rfl
+  · exact evalBin2num?_not_vOpaque args h b rfl
+  · exact evalPack?_not_vOpaque args h b rfl
+  · exact evalSplit?_not_vOpaque args h b rfl
+  · exact evalReverseBytes?_not_vOpaque args h b rfl
+  · exact evalLeft?_not_vOpaque args h b rfl
+  · exact evalRight?_not_vOpaque args h b rfl
+  · exact evalToByteString?_not_vOpaque args h b rfl
+  all_goals (
+    repeat (any_goals split at h)
+    all_goals try (dsimp only at h; repeat (any_goals split at h))
+    all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h)
+
 
 end Eval
 end RunarVerification.ANF

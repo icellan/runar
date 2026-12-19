@@ -525,23 +525,12 @@ private theorem counter_ast_accept_implies_invariants
           (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])
       , .assert (.binOp "===" (.call "hash256" [.var "___ep_stOut"])
           (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes")) ] := rfl
-  unfold evalStatefulMethodAST at hOk
+  change (evalSStmts props true codePart astStatefulCounterSingle.methods s0
+      (expandStatefulBody counterIncrementMethod)).isOk = true at hOk
   rw [hExp] at hOk
-  change (evalSStmts props true codePart s0
-      [ .assert (.checkPreimage (.var "txPreimage") (some 67))
-      , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))
-      , .deserializeState (.var "txPreimage")
-      , .updateProp "count" (.binOp "+" (.prop "count") (.intLit 1) (some "bigint"))
-      , .varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])
-      , .assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt"))
-      , .varDecl "___ep_stScr" .getStateScript
-      , .varDecl "___ep_stOut"
-          (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])
-      , .assert (.binOp "===" (.call "hash256" [.var "___ep_stOut"])
-          (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes")) ]).isOk = true at hOk
   -- Step 1: checkPreimage (gives `Crypto.checkPreimage pre = true` and `pre.size ≥ 156`)
   rw [evalSStmts.eq_3] at hOk
-  cases hSt1 : evalSStmt props true codePart s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) with
+  cases hSt1 : evalSStmt props true codePart astStatefulCounterSingle.methods s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) with
   | error e => simp [hSt1, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
   | ok p1 =>
       simp only [hSt1, Bind.bind, Except.bind] at hOk
@@ -568,7 +557,7 @@ private theorem counter_ast_accept_implies_invariants
       rw [hS1Eq] at hOk
       -- Step 2: extractSigHashType === 67
       rw [evalSStmts.eq_3] at hOk
-      cases hSt2 : evalSStmt props true codePart s0
+      cases hSt2 : evalSStmt props true codePart astStatefulCounterSingle.methods s0
           (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))) with
       | error e => simp [hSt2, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
       | ok p2 =>
@@ -595,7 +584,7 @@ private theorem counter_ast_accept_implies_invariants
           rw [hS2Eq] at hOk
           -- Step 3: deserializeState
           rw [evalSStmts.eq_3] at hOk
-          cases hSt3 : evalSStmt props true codePart s0 (.deserializeState (.var "txPreimage")) with
+          cases hSt3 : evalSStmt props true codePart astStatefulCounterSingle.methods s0 (.deserializeState (.var "txPreimage")) with
           | error e => simp [hSt3, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
           | ok p3 =>
               simp only [hSt3, Bind.bind, Except.bind] at hOk
@@ -627,7 +616,7 @@ private theorem counter_ast_accept_implies_invariants
               have hS3Def : [("count", .vBigint oldCount)].foldl (fun st (nm, val) => st.setProp nm val) s0 = s3 := rfl
               rw [hS3Def] at hOk
               rw [evalSStmts.eq_3] at hOk
-              have hSt4 : evalSStmt props true codePart s3
+              have hSt4 : evalSStmt props true codePart astStatefulCounterSingle.methods s3
                   (.updateProp "count" (.binOp "+" (.prop "count") (.intLit 1) (some "bigint"))) =
                   .ok (none, s3.setProp "count" (.vBigint (oldCount + 1))) := by
                 have hLk : s3.lookupProp "count" = some (.vBigint oldCount) := rfl
@@ -636,7 +625,7 @@ private theorem counter_ast_accept_implies_invariants
                 simp only [evalSStmt, evalSExpr, hLk, hAdd, Bind.bind, Except.bind]
               simp only [hSt4, Bind.bind, Except.bind] at hOk
               let s4 := s3.setProp "count" (.vBigint (oldCount + 1))
-              change (evalSStmts props true codePart s4 _).isOk = true at hOk
+              change (evalSStmts props true codePart astStatefulCounterSingle.methods s4 _).isOk = true at hOk
               -- Step 5: varDecl "___ep_inAmt" (extractAmount(txPreimage))
               rw [evalSStmts.eq_3] at hOk
               have hCallA : callBuiltinStateful? codePart "extractAmount" [.vBytes pre] =
@@ -645,7 +634,7 @@ private theorem counter_ast_accept_implies_invariants
                 have hStarts : ("extractAmount" : String).startsWith "extract" = true := by decide +kernel
                 unfold callBuiltinStateful?
                 rw [hStarts]; simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt, ↓reduceIte]
-              have hSt5 : evalSStmt props true codePart s4
+              have hSt5 : evalSStmt props true codePart astStatefulCounterSingle.methods s4
                   (.varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])) =
                   .ok (none, s4.setLocal "___ep_inAmt" (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
                 simp only [evalSStmt, evalSExpr, evalSExprs, s4, s3, s0, SASTState.setProp,
@@ -654,10 +643,10 @@ private theorem counter_ast_accept_implies_invariants
                 rw [hCallA]
               simp only [hSt5, Bind.bind, Except.bind] at hOk
               let s5 := s4.setLocal "___ep_inAmt" (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))
-              change (evalSStmts props true codePart s5 _).isOk = true at hOk
+              change (evalSStmts props true codePart astStatefulCounterSingle.methods s5 _).isOk = true at hOk
               -- Step 6: assert(_newAmount >= ___ep_inAmt)
               rw [evalSStmts.eq_3] at hOk
-              cases hSt6 : evalSStmt props true codePart s5
+              cases hSt6 : evalSStmt props true codePart astStatefulCounterSingle.methods s5
                   (.assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt"))) with
               | error e => simp [hSt6, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p6 =>
@@ -678,7 +667,7 @@ private theorem counter_ast_accept_implies_invariants
                   rw [hS6Eq] at hOk
                   -- Step 7: varDecl "___ep_stScr" getStateScript
                   rw [evalSStmts.eq_3] at hOk
-                  cases hSt7 : evalSStmt props true codePart s5 (.varDecl "___ep_stScr" .getStateScript) with
+                  cases hSt7 : evalSStmt props true codePart astStatefulCounterSingle.methods s5 (.varDecl "___ep_stScr" .getStateScript) with
                   | error e => simp [hSt7, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                   | ok p7 =>
                       simp only [hSt7, Bind.bind, Except.bind] at hOk
@@ -695,10 +684,10 @@ private theorem counter_ast_accept_implies_invariants
                         exact hSerEq
                       rw [hS7Eq] at hOk
                       let s7 := s5.setLocal "___ep_stScr" (.vBytes stateBytes)
-                      change (evalSStmts props true codePart s7 _).isOk = true at hOk
+                      change (evalSStmts props true codePart astStatefulCounterSingle.methods s7 _).isOk = true at hOk
                       -- Step 8: varDecl "___ep_stOut" (computeStateOutput(txPreimage, ___ep_stScr, _newAmount))
                       rw [evalSStmts.eq_3] at hOk
-                      cases hSt8 : evalSStmt props true codePart s7
+                      cases hSt8 : evalSStmt props true codePart astStatefulCounterSingle.methods s7
                           (.varDecl "___ep_stOut"
                             (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])) with
                       | error e => simp [hSt8, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
@@ -725,7 +714,7 @@ private theorem counter_ast_accept_implies_invariants
                           obtain ⟨outBytes, hOutEq, hS8Eq⟩ := hOut
                           rw [hS8Eq] at hOk
                           let s8 := s7.setLocal "___ep_stOut" (.vBytes outBytes)
-                          change (evalSStmts props true codePart s8 _).isOk = true at hOk
+                          change (evalSStmts props true codePart astStatefulCounterSingle.methods s8 _).isOk = true at hOk
                           -- Step 9: assert(hash256(___ep_stOut) === extractOutputHash(txPreimage))
                           rw [evalSStmts.eq_2] at hOk
                           have hCallH : callBuiltinStateful? codePart "hash256" [.vBytes outBytes] =
@@ -772,20 +761,20 @@ theorem counter_compiled_cleanAccept_implies_monotonic_transition
     (initProps : List (String × Value)) (initialStack : StackState)
     (hWF : checkSContractASTWF astStatefulCounterSingle = true)
     (hVer : compSimStatefulLowSVerifiedB (lowerStatefulContract astStatefulCounterSingle) = true)
-    (hSplit : splitStatefulBody (lowerStatefulMethod counterIncrementMethod).body = some sp)
+    (hSplit : splitStatefulBody (lowerStatefulMethodOf astStatefulCounterSingle counterIncrementMethod).body = some sp)
     (hFlag : pushTxFlagByte sp.flag = 67)
     (hClean : checkStatefulCleanStackMethod
       (lowerStatefulContract astStatefulCounterSingle)
-      (lowerStatefulMethod counterIncrementMethod) sp.flag = true)
+      (lowerStatefulMethodOf astStatefulCounterSingle counterIncrementMethod) sp.flag = true)
     (hUses : methodUsesCodePart
       (lowerStatefulContract astStatefulCounterSingle).methods
       astStatefulCounterSingle.properties
-      (lowerStatefulMethod counterIncrementMethod) = true)
+      (lowerStatefulMethodOf astStatefulCounterSingle counterIncrementMethod) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract astStatefulCounterSingle) = .ok bytes)
     (hOracle : PushTxOracleConsistent 67)
     (hEntry : StatefulEntryInv
       (lowerStatefulContract astStatefulCounterSingle)
-      (lowerStatefulMethod counterIncrementMethod)
+      (lowerStatefulMethodOf astStatefulCounterSingle counterIncrementMethod)
       true codePart
       [("_newAmount", .tInt), ("txPreimage", .tBytes)]
       { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
@@ -831,13 +820,13 @@ theorem counter_compiled_cleanAccept_implies_monotonic_transition
 #guard methodUsesCodePart
   (lowerStatefulContract astStatefulCounterSingle).methods
   astStatefulCounterSingle.properties
-  (lowerStatefulMethod counterIncrementMethod) == true
-#guard match splitStatefulBody (lowerStatefulMethod counterIncrementMethod).body with
+  (lowerStatefulMethodOf astStatefulCounterSingle counterIncrementMethod) == true
+#guard match splitStatefulBody (lowerStatefulMethodOf astStatefulCounterSingle counterIncrementMethod).body with
   | some sp =>
       pushTxFlagByte sp.flag == 67 &&
       checkStatefulCleanStackMethod
         (lowerStatefulContract astStatefulCounterSingle)
-        (lowerStatefulMethod counterIncrementMethod) sp.flag
+        (lowerStatefulMethodOf astStatefulCounterSingle counterIncrementMethod) sp.flag
   | none => false
 #guard match Pipeline.compileSafe (lowerStatefulContract astStatefulCounterSingle) with
   | .ok bs => checkMinimalDataBytes bs.toList

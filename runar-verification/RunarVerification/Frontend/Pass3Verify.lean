@@ -35,6 +35,8 @@
 -/
 
 import RunarVerification.Frontend.Eval
+import RunarVerification.Frontend.LowerProof
+import RunarVerification.Stack.CompSim.ConsensusHardening
 import RunarVerification.AxiomAuditCmd
 
 namespace RunarVerification.Frontend.Pass3Verify
@@ -453,7 +455,231 @@ theorem typecheckUnaryOp_sound {op : String} {to tout : BaseType} {rt : Option S
     injection hEval with hV; subst hV; trivial
   · cases hTy
 
-/-- Pass-3 core expression typechecker (pure core fragment). -/
+private def typecheckHashSigBuiltin (fn : String) (argTys : List BaseType) : Option BaseType :=
+  match fn, argTys with
+  | "sha256", [.bytes] => some .bytes
+  | "hash160", [.bytes] => some .bytes
+  | "ripemd160", [.bytes] => some .bytes
+  | "hash256", [.bytes] => some .bytes
+  | "checkSig", [.bytes, .bytes] => some .bool
+  | "verifyECDSA_P256", [.bytes, .bytes, .bytes] => some .bool
+  | "verifyECDSA_P384", [.bytes, .bytes, .bytes] => some .bool
+  | "verifyRabinSig", [.bytes, .bytes, .bytes, .bytes] => some .bool
+  | "merkleRootSha256", [.bytes, .bytes, .bigint, .bigint] => some .bytes
+  | "merkleRootHash256", [.bytes, .bytes, .bigint, .bigint] => some .bytes
+  | "blake3Compress", [.bytes, .bytes] => some .bytes
+  | "blake3Hash", [.bytes] => some .bytes
+  | _, _ => none
+
+private def typecheckMathBuiltin (fn : String) (argTys : List BaseType) : Option BaseType :=
+  match fn, argTys with
+  | "abs", [.bigint] => some .bigint
+  | "sign", [.bigint] => some .bigint
+  | "sqrt", [.bigint] => some .bigint
+  | "log2", [.bigint] => some .bigint
+  | "min", [.bigint, .bigint] => some .bigint
+  | "max", [.bigint, .bigint] => some .bigint
+  | "safediv", [.bigint, .bigint] => some .bigint
+  | "safemod", [.bigint, .bigint] => some .bigint
+  | "divmod", [.bigint, .bigint] => some .bigint
+  | "percentOf", [.bigint, .bigint] => some .bigint
+  | "pow", [.bigint, .bigint] => some .bigint
+  | "gcd", [.bigint, .bigint] => some .bigint
+  | "clamp", [.bigint, .bigint, .bigint] => some .bigint
+  | "mulDiv", [.bigint, .bigint, .bigint] => some .bigint
+  | "within", [.bigint, .bigint, .bigint] => some .bool
+  | "bool", [.bigint] => some .bool
+  | "bool", [.bool] => some .bool
+  | _, _ => none
+
+private def typecheckEcBuiltin (fn : String) (argTys : List BaseType) : Option BaseType :=
+  match fn, argTys with
+  | "ecAdd", [.bytes, .bytes] => some .bytes
+  | "ecMul", [.bytes, .bigint] => some .bytes
+  | "ecMulGen", [.bigint] => some .bytes
+  | "ecNegate", [.bytes] => some .bytes
+  | "ecOnCurve", [.bytes] => some .bool
+  | "ecModReduce", [.bigint, .bigint] => some .bigint
+  | "ecEncodeCompressed", [.bytes] => some .bytes
+  | "ecMakePoint", [.bigint, .bigint] => some .bytes
+  | "ecPointX", [.bytes] => some .bigint
+  | "ecPointY", [.bytes] => some .bigint
+  | "p256Add", [.bytes, .bytes] => some .bytes
+  | "p256Mul", [.bytes, .bigint] => some .bytes
+  | "p256MulGen", [.bigint] => some .bytes
+  | "p256Negate", [.bytes] => some .bytes
+  | "p256OnCurve", [.bytes] => some .bool
+  | "p256EncodeCompressed", [.bytes] => some .bytes
+  | "p384Add", [.bytes, .bytes] => some .bytes
+  | "p384Mul", [.bytes, .bigint] => some .bytes
+  | "p384MulGen", [.bigint] => some .bytes
+  | "p384Negate", [.bytes] => some .bytes
+  | "p384OnCurve", [.bytes] => some .bool
+  | "p384EncodeCompressed", [.bytes] => some .bytes
+  | _, _ => none
+
+/-- Pass-3 builtin call signature table covering Rúnar's core hash, signature,
+math, Merkle, BLAKE3, secp256k1, and NIST P-256/P-384 builtins. -/
+def typecheckBuiltinCall (fn : String) (argTys : List BaseType) : Option BaseType :=
+  typecheckHashSigBuiltin fn argTys <|>
+  typecheckMathBuiltin fn argTys <|>
+  typecheckEcBuiltin fn argTys
+
+private theorem callBuiltin_merkle_bytes {vs : List Value} {out : Value}
+    (h : callBuiltin? "merkleRootSha256" vs = .ok (some out) ∨
+         callBuiltin? "merkleRootHash256" vs = .ok (some out)) :
+    ValueHasType out .bytes := by
+  rcases h with h | h <;> (
+    cases vs with
+    | cons a r1 => cases r1 with
+      | cons b r2 => cases r2 with
+        | cons c r3 => cases r3 with
+          | cons d r4 => cases r4 with
+            | nil =>
+                conv at h => lhs; whnf
+                cases ha : a.asBytes? <;> cases hb : b.asBytes? <;> cases hc : c.asInt? <;> cases hd : d.asInt? <;>
+                  simp only [ha, hb, hc, hd, pure, Except.pure, Except.ok.injEq, reduceCtorEq] at h
+                repeat (any_goals split at h)
+                all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
+            | cons _ _ => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
+          | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
+        | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
+      | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
+    | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h)
+
+private theorem callBuiltin_rabin_bool {vs : List Value} {out : Value}
+    (h : callBuiltin? "verifyRabinSig" vs = .ok (some out)) :
+    ValueHasType out .bool := by
+  cases vs with
+  | cons a r1 => cases r1 with
+    | cons b r2 => cases r2 with
+      | cons c r3 => cases r3 with
+        | cons d r4 => cases r4 with
+          | nil =>
+              conv at h => lhs; whnf
+              cases ha : a.asBytes? <;> cases hb : b.asBytes? <;> cases hc : c.asBytes? <;> cases hd : d.asBytes? <;>
+                simp only [ha, hb, hc, hd, pure, Except.pure, Except.ok.injEq, reduceCtorEq] at h
+              repeat (any_goals split at h)
+              all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
+          | cons _ _ => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
+        | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
+      | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
+    | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
+  | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
+
+private theorem callBuiltin_ok_of_lit {fn : String} {vs : List Value} {out : Value} {τ : BaseType}
+    (h : callBuiltin? fn vs = .ok (some out)) :
+    (fn = "sha256" ∨ fn = "hash160" ∨ fn = "ripemd160" ∨ fn = "hash256" ∨
+     fn = "blake3Compress" ∨ fn = "blake3Hash" ∨
+     fn = "ecAdd" ∨ fn = "ecMul" ∨ fn = "ecMulGen" ∨ fn = "ecNegate" ∨
+     fn = "ecEncodeCompressed" ∨ fn = "ecMakePoint" ∨
+     fn = "p256Add" ∨ fn = "p256Mul" ∨ fn = "p256MulGen" ∨ fn = "p256Negate" ∨ fn = "p256EncodeCompressed" ∨
+     fn = "p384Add" ∨ fn = "p384Mul" ∨ fn = "p384MulGen" ∨ fn = "p384Negate" ∨ fn = "p384EncodeCompressed") →
+    τ = .bytes → ValueHasType out τ := by
+  intro hFn hτ; subst hτ
+  rcases hFn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals
+    conv at h => lhs; whnf
+    repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
+    all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
+
+private theorem callBuiltin_ok_bool {fn : String} {vs : List Value} {out : Value}
+    (h : callBuiltin? fn vs = .ok (some out)) :
+    (fn = "checkSig" ∨ fn = "verifyECDSA_P256" ∨ fn = "verifyECDSA_P384" ∨
+     fn = "within" ∨ fn = "bool" ∨ fn = "ecOnCurve" ∨ fn = "p256OnCurve" ∨ fn = "p384OnCurve") →
+    ValueHasType out .bool := by
+  intro hFn
+  rcases hFn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals
+    conv at h => lhs; whnf
+    repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
+    all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
+
+private theorem callBuiltin_ok_bigint {fn : String} {vs : List Value} {out : Value}
+    (h : callBuiltin? fn vs = .ok (some out)) :
+    (fn = "abs" ∨ fn = "sign" ∨ fn = "sqrt" ∨ fn = "log2" ∨
+     fn = "min" ∨ fn = "max" ∨ fn = "safediv" ∨ fn = "safemod" ∨ fn = "divmod" ∨
+     fn = "percentOf" ∨ fn = "pow" ∨ fn = "gcd" ∨ fn = "clamp" ∨ fn = "mulDiv" ∨
+     fn = "ecModReduce" ∨ fn = "ecPointX" ∨ fn = "ecPointY") →
+    ValueHasType out .bigint := by
+  intro hFn
+  rcases hFn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl
+  all_goals
+    conv at h => lhs; whnf
+    repeat (any_goals split at h)
+    all_goals try (dsimp only [pure, Except.pure] at h)
+    all_goals first
+      | (injection h with h1; injection h1 with h2; subst h2; trivial)
+      | (cases h)
+
+private theorem typecheckHashSigBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
+    {vs : List Value} {out : Value}
+    (hTy : typecheckHashSigBuiltin fn argTys = some tout)
+    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    ValueHasType out tout := by
+  unfold typecheckHashSigBuiltin at hTy
+  split at hTy <;> try cases hTy
+  · exact callBuiltin_ok_of_lit hEval (by simp) rfl
+  · exact callBuiltin_ok_of_lit hEval (by simp) rfl
+  · exact callBuiltin_ok_of_lit hEval (by simp) rfl
+  · exact callBuiltin_ok_of_lit hEval (by simp) rfl
+  · exact callBuiltin_ok_bool hEval (by simp)
+  · exact callBuiltin_ok_bool hEval (by simp)
+  · exact callBuiltin_ok_bool hEval (by simp)
+  · exact callBuiltin_rabin_bool hEval
+  · exact callBuiltin_merkle_bytes (Or.inl hEval)
+  · exact callBuiltin_merkle_bytes (Or.inr hEval)
+  · exact callBuiltin_ok_of_lit hEval (by simp) rfl
+  · exact callBuiltin_ok_of_lit hEval (by simp) rfl
+
+private theorem typecheckMathBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
+    {vs : List Value} {out : Value}
+    (hTy : typecheckMathBuiltin fn argTys = some tout)
+    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    ValueHasType out tout := by
+  unfold typecheckMathBuiltin at hTy
+  split at hTy <;> try cases hTy
+  all_goals first
+    | exact callBuiltin_ok_bigint hEval (by simp)
+    | exact callBuiltin_ok_bool hEval (by simp)
+
+private theorem typecheckEcBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
+    {vs : List Value} {out : Value}
+    (hTy : typecheckEcBuiltin fn argTys = some tout)
+    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    ValueHasType out tout := by
+  unfold typecheckEcBuiltin at hTy
+  split at hTy <;> try cases hTy
+  all_goals first
+    | exact callBuiltin_ok_of_lit hEval (by simp) rfl
+    | exact callBuiltin_ok_bool hEval (by simp)
+    | exact callBuiltin_ok_bigint hEval (by simp)
+
+/-- Soundness of `typecheckBuiltinCall` against `ANF.Eval.callBuiltin?`. -/
+theorem typecheckBuiltinCall_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
+    {vs : List Value} {out : Value}
+    (hTy : typecheckBuiltinCall fn argTys = some tout)
+    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    ValueHasType out tout := by
+  unfold typecheckBuiltinCall at hTy
+  simp only [HOrElse.hOrElse, OrElse.orElse] at hTy
+  cases h1 : typecheckHashSigBuiltin fn argTys with
+  | some τ =>
+      rw [h1] at hTy; injection hTy with hEq; subst hEq
+      exact typecheckHashSigBuiltin_sound h1 hEval
+  | none =>
+      rw [h1] at hTy
+      cases h2 : typecheckMathBuiltin fn argTys with
+      | some τ =>
+          rw [h2] at hTy; injection hTy with hEq; subst hEq
+          exact typecheckMathBuiltin_sound h2 hEval
+      | none =>
+          rw [h2] at hTy
+          exact typecheckEcBuiltin_sound hTy hEval
+
+/-- Pass-3 core expression typechecker (pure core + 45 verified Rúnar builtins). -/
 def typecheckExpr (Γp Γprop Γl : TyCtx) : Expr → Option BaseType
   | .intLit _   => some .bigint
   | .boolLit _  => some .bool
@@ -475,7 +701,10 @@ def typecheckExpr (Γp Γprop Γl : TyCtx) : Expr → Option BaseType
       match typecheckExpr Γp Γprop Γl c, typecheckExpr Γp Γprop Γl t, typecheckExpr Γp Γprop Γl e with
       | some .bool, some tt, some te => if tt == te then some tt else none
       | _, _, _ => none
-  | .call _ _       => none
+  | .call fn args =>
+      match args.mapM (typecheckExpr Γp Γprop Γl) with
+      | some argTys => typecheckBuiltinCall fn argTys
+      | none => none
   | .methodCall _ _ => none
   | .arrayLit _     => none
 
@@ -599,7 +828,27 @@ theorem typecheckExpr_sound (methods : List MethodAST) (fuel : Nat)
                                 simp [ValueHasType] at hcv
                       · have hbeq : (tt == te) = false := beq_false_of_ne hEq
                         simp [hbeq] at hTy
-  | .call _ _, _, _, hTy, _ => by simp [typecheckExpr] at hTy
+  | .call fn args, τ, v, hTy, hEval => by
+      simp only [typecheckExpr] at hTy
+      cases hArgs : args.mapM (typecheckExpr Γp Γprop Γl) with
+      | none => simp [hArgs] at hTy
+      | some argTys =>
+          simp only [hArgs] at hTy
+          rw [evalExprFuel] at hEval
+          simp only [bind, Except.bind] at hEval
+          cases hEvs : evalExprsFuel methods fuel s args with
+          | error _ => rw [hEvs] at hEval; cases hEval
+          | ok vs =>
+              rw [hEvs] at hEval; dsimp only at hEval
+              cases hCall : callBuiltin? fn vs with
+              | error _ => rw [hCall] at hEval; cases hEval
+              | ok optV =>
+                  rw [hCall] at hEval; dsimp only at hEval
+                  cases optV with
+                  | none => cases hEval
+                  | some w =>
+                      injection hEval with hw; subst hw
+                      exact typecheckBuiltinCall_sound hTy hCall
   | .methodCall _ _, _, _, hTy, _ => by simp [typecheckExpr] at hTy
   | .arrayLit _, _, _, hTy, _ => by simp [typecheckExpr] at hTy
 
@@ -1424,6 +1673,227 @@ theorem expandFixedArrayWrite_correct (methods : List MethodAST) (fuel : Nat)
     simp only [hne, and_false, ↓reduceIte] at h
     exact h
 
+/-! ## Part C: Pass-3 Contract Typechecker & End-to-End Pass-3 → Pass-6 Composition (Wave 35) -/
+
+/-- Build the parameter `TyCtx` from an AST method's parameter list. -/
+def paramsToTyCtx (ps : List ANFParam) : TyCtx :=
+  ps.map (fun p => (p.name, anfTypeToBaseType p.type))
+
+/-- Build the property `TyCtx` from a contract's property list. -/
+def propsToTyCtx (ps : List ANFProperty) : TyCtx :=
+  ps.map (fun p => (p.name, anfTypeToBaseType p.type))
+
+/-- Strict Pass-3 typecheck for a single public AST method (no return value). -/
+def typecheckMethodStrict (props : List ANFProperty) (m : MethodAST) : Option TyCtx :=
+  typecheckStmtsStrict (paramsToTyCtx m.params) (propsToTyCtx props) [] none m.body
+
+/-- Strict Pass-3 typecheck for every public method in a `ContractAST`. -/
+def typecheckContractStrict (c : ContractAST) : Bool :=
+  (c.methods.filter (·.isPublic)).all (fun m => (typecheckMethodStrict c.properties m).isSome)
+
+/-- Soundness of `typecheckMethodStrict` over `evalMethodAST`: if a public method
+passes `typecheckMethodStrict` with output local context `Γl'` and evaluates cleanly
+under well-typed parameters and properties, then its final state satisfies
+`TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s'` and it
+produces no spurious return value (`ret = none`). -/
+theorem typecheckMethodStrict_sound
+    (c : ContractAST) (m : MethodAST) (fuel : Nat) (Γl' : TyCtx)
+    (params props : List (String × Value)) (ret : Option Value) (s' : ASTState)
+    (hTy : typecheckMethodStrict c.properties m = some Γl')
+    (hParams : EnvTyped (paramsToTyCtx m.params) params)
+    (hProps : EnvTyped (propsToTyCtx c.properties) props)
+    (hEval : evalMethodAST fuel c m params props = .ok (ret, s')) :
+    TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none := by
+  have hInit : TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) []
+      { params := params, props := props, locals := [] } :=
+    ⟨hParams, hProps, fun _ _ h => by simp [lookupTy] at h, fun _ _ => rfl⟩
+  have ⟨hSt, hRet⟩ := typecheckStmtsStrict_sound c.methods fuel m.body
+    (paramsToTyCtx m.params) (propsToTyCtx c.properties) [] Γl' none
+    { params := params, props := props, locals := [] } s' ret hInit hTy hEval
+  refine ⟨hSt, ?_⟩
+  cases ret with
+  | none => rfl
+  | some v =>
+      rcases hRet with ⟨τ, hNone, _⟩
+      cases hNone
+
+/-- **Wave 35 Headline Theorem 1 (End-to-End Pass-3 → Pass-6, Fold-OFF, Single Public Method):**
+Composes Pass-3 typecheck soundness (`typecheckContractStrict c = true`) with
+Pass-4/5/5.5/6 compiler soundness (`ast_to_script_cf_acceptAgrees`). Any well-typed
+single-method contract enjoys BOTH:
+  1. **Pass-3 type preservation:** every successful AST run produces a well-typed
+     final state `s'` under the inferred local context `Γl'` with no unexpected return value, AND
+  2. **Pass-4 → Pass-6 script equivalence:** compiled Bitcoin Script acceptance matches
+     `evalMethodAST` identically! -/
+theorem pass3_to_script_cf_acceptAgrees
+    (c : ContractAST) (m : MethodAST) (Γ0 : List (String × Stack.CompSim.ValType)) (bytes : ByteArray)
+    (initialAnf : State) (initialStack : Stack.Eval.StackState)
+    (hPass3 : typecheckContractStrict c = true)
+    (hWF : checkContractASTWF c = true)
+    (hPub : c.methods.filter (·.isPublic) = [m])
+    (hVer : Stack.CompSim.compSimCFFuelVerifiedB (lowerContract c) = true)
+    (hΓ0 : Stack.CompSim.initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe (lowerContract c) = .ok bytes)
+    (hInv : Stack.CompSim.StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : Stack.CompSim.TypedEnv Γ0 initialAnf)
+    (hProps : Stack.CompSim.PropsMatch c.properties initialAnf)
+    (hParams : Stack.CompSim.ParamsBound (m.params.map (·.name)) initialAnf)
+    (hTyParams : EnvTyped (paramsToTyCtx m.params) initialAnf.params)
+    (hTyProps : EnvTyped (propsToTyCtx c.properties) initialAnf.props) :
+    (∃ Γl', typecheckMethodStrict c.properties m = some Γl' ∧
+      ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props = .ok (ret, s') →
+        TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
+    Stack.Eval.acceptAgrees
+      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  have hM : (typecheckMethodStrict c.properties m).isSome = true := by
+    unfold typecheckContractStrict at hPass3
+    rw [hPub] at hPass3
+    simpa using hPass3
+  cases hTC : typecheckMethodStrict c.properties m with
+  | none => simp [hTC] at hM
+  | some Γl' =>
+      refine ⟨⟨Γl', rfl, fun ret s' hEv =>
+        typecheckMethodStrict_sound c m Stack.Lower.defaultInlineBudget Γl'
+          initialAnf.params initialAnf.props ret s' hTC hTyParams hTyProps hEv⟩, ?_⟩
+      exact ast_to_script_cf_acceptAgrees c m Γ0 bytes initialAnf initialStack
+        hWF hPub hVer hΓ0 hComp hInv hAlt0 hT hProps hParams
+
+/-- **Wave 35 Headline Theorem 2 (End-to-End Pass-3 → Pass-6, Fold-ON, Single Public Method):**
+Composes Pass-3 typecheck soundness with Pass-4 lowering + Pass-4.25 constant folding &
+DCE + Pass-5/5.5/6 stack lowering, peephole optimization, and Bitcoin Script emission. -/
+theorem pass3_to_script_foldOn_cf_acceptAgrees
+    (c : ContractAST) (m : MethodAST) (Γ0 : List (String × Stack.CompSim.ValType)) (bytes : ByteArray)
+    (initialAnf : State) (initialStack : Stack.Eval.StackState)
+    (hPass3 : typecheckContractStrict c = true)
+    (hWF : checkContractASTWF c = true)
+    (hPub : c.methods.filter (·.isPublic) = [m])
+    (hPrune : ANF.ConstantFold.checkFoldPruneSafeB (lowerContract c) = true)
+    (hVer : Stack.CompSim.compSimCFFuelVerifiedB (ANF.ConstantFold.foldConstantsAndPrune (lowerContract c)) = true)
+    (hΓ0 : Stack.CompSim.initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe (ANF.ConstantFold.foldConstantsAndPrune (lowerContract c)) = .ok bytes)
+    (hInv : Stack.CompSim.StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : Stack.CompSim.TypedEnv Γ0 initialAnf)
+    (hProps : Stack.CompSim.PropsMatch c.properties initialAnf)
+    (hParams : Stack.CompSim.ParamsBound (m.params.map (·.name)) initialAnf)
+    (hTyParams : EnvTyped (paramsToTyCtx m.params) initialAnf.params)
+    (hTyProps : EnvTyped (propsToTyCtx c.properties) initialAnf.props) :
+    (∃ Γl', typecheckMethodStrict c.properties m = some Γl' ∧
+      ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props = .ok (ret, s') →
+        TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
+    Stack.Eval.acceptAgrees
+      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
+  have hM : (typecheckMethodStrict c.properties m).isSome = true := by
+    unfold typecheckContractStrict at hPass3
+    rw [hPub] at hPass3
+    simpa using hPass3
+  cases hTC : typecheckMethodStrict c.properties m with
+  | none => simp [hTC] at hM
+  | some Γl' =>
+      refine ⟨⟨Γl', rfl, fun ret s' hEv =>
+        typecheckMethodStrict_sound c m Stack.Lower.defaultInlineBudget Γl'
+          initialAnf.params initialAnf.props ret s' hTC hTyParams hTyProps hEv⟩, ?_⟩
+      exact ast_to_script_foldOn_cf_acceptAgrees c m Γ0 bytes initialAnf initialStack
+        hWF hPub hPrune hVer hΓ0 hComp hInv hAlt0 hT hProps hParams
+
+/-- **Wave 35 Headline Theorem 3 (End-to-End Pass-3 → Pass-6 with BIP-62 `CLEANSTACK` + `MINIMALDATA`):**
+Composes Pass-3 typecheck soundness with `ast_to_script_cf_cleanStack_acceptAgrees` and
+`compileSafe_minimalData`. -/
+theorem pass3_to_script_cf_cleanStack_acceptAgrees
+    (c : ContractAST) (m : MethodAST) (Γ0 : List (String × Stack.CompSim.ValType)) (bytes : ByteArray)
+    (initialAnf : State) (initialStack : Stack.Eval.StackState)
+    (hPass3 : typecheckContractStrict c = true)
+    (hWF : checkContractASTWF c = true)
+    (hPub : c.methods.filter (·.isPublic) = [m])
+    (hVer : Stack.CompSim.compSimCFFuelVerifiedB (lowerContract c) = true)
+    (hClean : Stack.CompSim.ConsensusHardening.checkCleanStackOps
+      (Stack.CompSim.foldPushRollPick (Pipeline.peepholeMethodOps
+        (Stack.Lower.lowerMethod (lowerContract c).methods (lowerContract c).properties (lowerMethod m)).ops))
+      m.params.length = true)
+    (hMin : Stack.CompSim.ConsensusHardening.programMinimalSafe
+      (Pipeline.peepholeProgram (Stack.Lower.lower (lowerContract c))) = true)
+    (hΓ0 : Stack.CompSim.initialParamTypes? m.params = some Γ0)
+    (hComp : Pipeline.compileSafe (lowerContract c) = .ok bytes)
+    (hInv : Stack.CompSim.StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : Stack.CompSim.TypedEnv Γ0 initialAnf)
+    (hProps : Stack.CompSim.PropsMatch c.properties initialAnf)
+    (hParams : Stack.CompSim.ParamsBound (m.params.map (·.name)) initialAnf)
+    (hTyParams : EnvTyped (paramsToTyCtx m.params) initialAnf.params)
+    (hTyProps : EnvTyped (propsToTyCtx c.properties) initialAnf.props) :
+    (∃ Γl', typecheckMethodStrict c.properties m = some Γl' ∧
+      ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props = .ok (ret, s') →
+        TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
+    Stack.CompSim.ConsensusHardening.acceptAgreesClean
+      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
+    (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
+    Stack.CompSim.ConsensusHardening.checkMinimalDataBytes bytes.toList = true := by
+  have hM : (typecheckMethodStrict c.properties m).isSome = true := by
+    unfold typecheckContractStrict at hPass3
+    rw [hPub] at hPass3
+    simpa using hPass3
+  cases hTC : typecheckMethodStrict c.properties m with
+  | none => simp [hTC] at hM
+  | some Γl' =>
+      have hCleanRes := Stack.CompSim.ConsensusHardening.ast_to_script_cf_cleanStack_acceptAgrees
+        c m Γ0 bytes initialAnf initialStack hWF hPub hVer hClean hΓ0 hComp hInv hAlt0 hT hProps hParams
+      exact ⟨⟨Γl', rfl, fun ret s' hEv =>
+        typecheckMethodStrict_sound c m Stack.Lower.defaultInlineBudget Γl'
+          initialAnf.params initialAnf.props ret s' hTC hTyParams hTyProps hEv⟩,
+        hCleanRes.1, hCleanRes.2,
+        Stack.CompSim.ConsensusHardening.compileSafe_minimalData (lowerContract c) bytes hComp hMin⟩
+
+/-- **Wave 35 Headline Theorem 4 (End-to-End Pass-3 → Pass-6, Multi-Method Dispatch):**
+Composes Pass-3 contract typecheck soundness with `ast_to_script_dispatch_acceptAgrees`
+for every public method index `sel`. -/
+theorem pass3_to_script_dispatch_acceptAgrees
+    (c : ContractAST) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (c.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × Stack.CompSim.ValType))
+    (initialAnf : State) (initialStack : Stack.Eval.StackState)
+    (hPass3 : typecheckContractStrict c = true)
+    (hWF : checkContractASTWF c = true)
+    (hVer : Stack.CompSim.compSimDispatchFuelVerifiedB (lowerContract c) = true)
+    (hComp : Pipeline.compileSafe (lowerContract c) = .ok bytes)
+    (hΓ0 : Stack.CompSim.initialParamTypes? ((c.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hInv : Stack.CompSim.StackInv
+      (((c.methods.filter (·.isPublic))[sel]'hSel).params.map (fun q => some q.name)).reverse
+      initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : Stack.CompSim.TypedEnv Γ0 initialAnf)
+    (hProps : Stack.CompSim.PropsMatch c.properties initialAnf)
+    (hParams : Stack.CompSim.ParamsBound
+      (((c.methods.filter (·.isPublic))[sel]'hSel).params.map (·.name)) initialAnf)
+    (hTyParams : EnvTyped (paramsToTyCtx ((c.methods.filter (·.isPublic))[sel]'hSel).params) initialAnf.params)
+    (hTyProps : EnvTyped (propsToTyCtx c.properties) initialAnf.props) :
+    (∃ Γl', typecheckMethodStrict c.properties ((c.methods.filter (·.isPublic))[sel]'hSel) = some Γl' ∧
+      ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c
+          ((c.methods.filter (·.isPublic))[sel]'hSel) initialAnf.params initialAnf.props = .ok (ret, s') →
+        TypedState (paramsToTyCtx ((c.methods.filter (·.isPublic))[sel]'hSel).params)
+          (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
+    Stack.Eval.acceptAgrees
+      (evalMethodAST Stack.Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
+        initialAnf.params initialAnf.props)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
+  let m := (c.methods.filter (·.isPublic))[sel]'hSel
+  have hMem : m ∈ c.methods.filter (·.isPublic) := List.getElem_mem hSel
+  have hM : (typecheckMethodStrict c.properties m).isSome = true :=
+    (List.all_eq_true.mp hPass3) m hMem
+  cases hTC : typecheckMethodStrict c.properties m with
+  | none => simp [hTC] at hM
+  | some Γl' =>
+      refine ⟨⟨Γl', rfl, fun ret s' hEv =>
+        typecheckMethodStrict_sound c m Stack.Lower.defaultInlineBudget Γl'
+          initialAnf.params initialAnf.props ret s' hTC hTyParams hTyProps hEv⟩, ?_⟩
+      exact ast_to_script_dispatch_acceptAgrees c bytes sel hSel Γ0 initialAnf initialStack
+        hWF hVer hComp hΓ0 hInv hAlt0 hT hProps hParams
+
 /-! ## Compile-Time Witnesses & Zero-Axiom Audits -/
 
 -- Witness 1: Core typechecker accepts well-typed arithmetic + assert + forLoop
@@ -1439,7 +1909,21 @@ private def samplePass3Body : List Stmt :=
 -- Witness 2: Core typechecker rejects ill-typed `bigint + bool`
 #guard (typecheckExpr [] [] [] (.binOp "+" (.intLit 1) (.boolLit true) none)).isNone
 
--- Witness 3: Fixed-array read expansion selects slot 2 of a 4-element array
+-- Witness 3: Contract-level Pass-3 typechecker accepts a real P2PKH contract
+private def samplePass3P2PKH : ContractAST :=
+  { contractName := "Pass3P2PKH"
+    properties := [{ name := "pubKeyHash", type := .ripemd160, readonly := true, initialValue := some (.bytes ByteArray.empty) }]
+    methods :=
+      [ { name := "unlock"
+          params := [{ name := "sig", type := .sig }, { name := "pubKey", type := .pubKey }]
+          body :=
+            [ .assert (.binOp "===" (.call "hash160" [.var "pubKey"]) (.prop "pubKeyHash") (some "bytes"))
+            , .assert (.call "checkSig" [.var "sig", .var "pubKey"]) ]
+          isPublic := true } ] }
+
+#guard typecheckContractStrict samplePass3P2PKH == true
+
+-- Witness 4: Fixed-array read expansion selects slot 2 of a 4-element array
 private def sampleArrState : ASTState :=
   { params := [("idx", .vBigint 2), ("v", .vBigint 99)]
   , props  := []
@@ -1450,7 +1934,7 @@ private def sampleArrState : ASTState :=
   | .ok (.vBigint 30) => true
   | _ => false
 
--- Witness 4: Fixed-array write expansion updates slot 2 to 99 and preserves slots 0, 1, 3
+-- Witness 5: Fixed-array write expansion updates slot 2 to 99 and preserves slots 0, 1, 3
 #guard match evalStmtsFuel [] 0 sampleArrState (expandFixedArrayWrite "a" "idx" "v" 4) with
   | .ok (none, s') =>
       match s'.lookupLocal "a__0", s'.lookupLocal "a__1", s'.lookupLocal "a__2", s'.lookupLocal "a__3" with
@@ -1458,9 +1942,15 @@ private def sampleArrState : ASTState :=
       | _, _, _, _ => false
   | _ => false
 
+#audit_axioms typecheckBuiltinCall_sound
 #audit_axioms typecheckExpr_sound
 #audit_axioms typecheckStmtsStrict_sound
 #audit_axioms wellTyped_assert_no_typeError
+#audit_axioms typecheckMethodStrict_sound
+#audit_axioms pass3_to_script_cf_acceptAgrees
+#audit_axioms pass3_to_script_foldOn_cf_acceptAgrees
+#audit_axioms pass3_to_script_cf_cleanStack_acceptAgrees
+#audit_axioms pass3_to_script_dispatch_acceptAgrees
 #audit_axioms expandFixedArrayRead_correct
 #audit_axioms expandFixedArrayWrite_correct
 
