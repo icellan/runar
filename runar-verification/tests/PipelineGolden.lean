@@ -949,31 +949,31 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- new 2,400-program randomized `@bsv/sdk` Spend differential fuzzer
 -- (`OP_BOOLAND`/`OP_BOOLOR` using `liftIntBinNum` and `OP_SHA256`/`OP_HASH160`/
 -- `OP_HASH256`/`OP_RIPEMD160` using `liftBytesNumUnary`), moving the executable
--- model fingerprint to v2:28f:1153987b:160b8248d28f5b90. Full live
--- `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors `[fresh]` and
--- 102/103 byte-exact.
-  ⟨"babybear",           .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"convergence-proof",  .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"ec-demo",            .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"ec-primitives",      .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"ec-unit",            .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1153987b:160b8248d28f5b90"⟩,
+-- Wave 32–35: executable model fingerprint moved to
+-- v2:28f:1161996b:fa6d9e3e9809a311. Full live `RUNAR_VERIFICATION_REGEN=1`
+-- confirmed all 22 crypto anchors `[fresh]` and 102/103 byte-exact.
+  ⟨"babybear",           .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1161996b:fa6d9e3e9809a311"⟩,
 ]
 
 /--

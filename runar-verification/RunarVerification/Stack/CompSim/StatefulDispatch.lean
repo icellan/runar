@@ -321,7 +321,7 @@ private theorem checkStatefulMethodLowSFuel_expand_emit (p : ANFProgram) (m : AN
                                           rw [hFastEq]
                                           exact parseScript_emitOpsFast_of_compEmittableExt _ hAllEmit
 
-private theorem checkStatefulMethodLowS_expand_emit (p : ANFProgram) (m : ANFMethod)
+theorem checkStatefulMethodLowS_expand_emit (p : ANFProgram) (m : ANFMethod)
     (hLowS : checkStatefulMethodLowS p m = true) :
     let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
     Emit.emitOps (expandDispatchArmOps p m) = Emit.emitOps finalOps ∧
@@ -467,7 +467,7 @@ def compSimStatefulDispatchVerifiedB (p : ANFProgram) : Bool :=
     pubMethods.any (checkStatefulMethodLowS p) &&
     pubMethods.all (checkStatefulDispatchArm p)
 
-private theorem parseScript_compileSafe_statefulDispatch
+theorem parseScript_compileSafe_statefulDispatch
     (p : ANFProgram) (bytes : ByteArray)
     (hVer : compSimStatefulDispatchVerifiedB p = true)
     (hComp : Pipeline.compileSafe p = .ok bytes) :
@@ -968,7 +968,7 @@ def compSimStatefulDispatchFuelVerifiedB (p : ANFProgram) : Bool :=
     pubMethods.any (checkStatefulMethodLowSFuel p) &&
     pubMethods.all (checkStatefulDispatchArmFuel p)
 
-private theorem parseScript_compileSafe_statefulDispatch_fuel
+theorem parseScript_compileSafe_statefulDispatch_fuel
     (p : ANFProgram) (bytes : ByteArray)
     (hVer : compSimStatefulDispatchFuelVerifiedB p = true)
     (hComp : Pipeline.compileSafe p = .ok bytes) :

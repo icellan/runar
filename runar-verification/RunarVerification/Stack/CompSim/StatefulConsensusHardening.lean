@@ -415,6 +415,93 @@ theorem compileSafe_compSim_statefulDispatch_invalid_selector_cleanRejects
       simp only [hR, scriptAccepts] at hRej
       simp [scriptAcceptsClean, hRej]
 
+/-- **Wave 34 Headline Theorem (Multi-Method Stateful Dispatch `CLEANSTACK`):**
+For ANY multi-method stateful contract `p` accepted by `compSimStatefulDispatchVerifiedB`,
+any valid method selector `sel`, passing `checkStatefulCleanStackMethod p m sp.flag = true`,
+and compiled via `Pipeline.compileSafe p = .ok bytes`:
+1. Stateful ANF evaluation agrees with BIP-62 **`scriptAcceptsClean`**;
+2. Every non-failing execution exits with **`sFinal.stack.length = 1 ∧ sFinal.altstack = []`**. -/
+theorem compileSafe_compSim_statefulDispatch_cleanStack_lowS
+    (p : ANFProgram) (bytes : ByteArray)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hVer : compSimStatefulDispatchVerifiedB p = true)
+    (hComp : Pipeline.compileSafe p = .ok bytes)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
+    (hClean : checkStatefulCleanStackMethod p ((p.methods.filter (·.isPublic))[sel]'hSel) sp.flag = true)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+      codePart Γ0 initialAnf initialStack) :
+    acceptAgreesClean
+      (ANF.Eval.evalBindingsPS p.properties
+        (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+        codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+    (∀ sFinal,
+      Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  let pubAnf := p.methods.filter (·.isPublic)
+  let m := pubAnf[sel]'hSel
+  have hBase := compileSafe_compSim_statefulDispatch_acceptAgrees_lowS p bytes sel hSel Γ0 codePart sp
+    initialAnf initialStack hVer hComp hSplit hΓ0 hOracle hEntry
+  obtain ⟨_, _, hParse⟩ := parseScript_compileSafe_statefulDispatch p bytes hVer hComp
+  have hLowS : checkStatefulMethodLowS p m = true := by
+    unfold compSimStatefulDispatchVerifiedB at hVer
+    cases hWF : WF.programIsWF p with
+    | false => simp [hWF] at hVer
+    | true =>
+        simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hVer
+        cases hRng : (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) with
+        | true =>
+            change (if (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = true then false else _) = true at hVer
+            rw [hRng] at hVer; cases hVer
+        | false =>
+            change (if (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = true then false else _) = true at hVer
+            rw [hRng] at hVer
+            simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, List.all_eq_true] at hVer
+            have hArm := hVer.2 m (List.getElem_mem hSel)
+            unfold checkStatefulDispatchArm at hArm
+            have hSplitM : splitStatefulBody m.body = some sp := hSplit
+            rw [hSplitM] at hArm
+            exact hArm
+  have ⟨_, _, hParseArm⟩ := checkStatefulMethodLowS_expand_emit p m hLowS
+  let expandedMs := pubAnf.map (fun x =>
+    { Lower.lowerMethod p.methods p.properties x with ops := expandDispatchArmOps p x })
+  let canonMs := expandedMs.map (fun x => { x with ops := canonOpsExt x.ops })
+  have hSelCanon : sel < canonMs.length := by simp [canonMs, expandedMs]; exact hSel
+  have hRoute :
+      Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } =
+      Pipeline.Soundness.runParsedBytes
+        (Emit.emitOpsFast (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops))
+        initialStack := by
+    unfold Pipeline.Soundness.runParsedBytes
+    rw [hParse, hParseArm]; dsimp only
+    change runOps (dispatchOps 0 canonMs)
+      { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = _
+    have hR := runOps_dispatchOps_valid canonMs 0 sel hSelCanon initialStack.stack initialStack
+    simp only [Nat.zero_add] at hR
+    rw [hR]
+    have hOpsAt : canonMs[sel].ops = canonOpsExt (expandDispatchArmOps p m) := by
+      simp [canonMs, expandedMs, m]
+    rw [hOpsAt]
+  obtain ⟨hDist, hCleanOps⟩ := checkStatefulCleanStackMethod_extract p m Γ0 sp.flag hΓ0 hClean
+  have hMatch0 : StackAltMatch initialStack (statefulInitialTypes Γ0 (methodUsesCodePart p.methods p.properties m), []) :=
+    ⟨stackMatchesTypes_of_statefulEntry hΓ0 hDist hEntry, by simp [hEntry.altEmpty, StackMatchesTypes]⟩
+  obtain ⟨hShape, hCleanEq⟩ := runParsedBytes_statefulCleanStack_shape _ _ sp.flag initialStack
+    hCleanOps hOracle hMatch0
+  rw [← hRoute] at hShape hCleanEq
+  refine ⟨?_, hShape⟩
+  unfold acceptAgreesClean
+  rw [hCleanEq]
+  exact hBase
+
 /-! ## 5. Full-Stack Stateful AST → Script `CLEANSTACK` Theorems (Fold-OFF & Fold-ON) -/
 
 /-- **Wave 21a Headline Theorem 4 (Full-Stack Fold-OFF Stateful AST → Script `CLEANSTACK`):**
@@ -427,18 +514,18 @@ theorem ast_to_script_stateful_cleanStack_lowS
     (hWF : Frontend.checkSContractASTWF c = true)
     (hPub : c.methods.filter (·.isPublic) = [m])
     (hVer : compSimStatefulLowSVerifiedB (Frontend.lowerStatefulContract c) = true)
-    (hSplit : splitStatefulBody (Frontend.lowerStatefulMethod m).body = some sp)
+    (hSplit : splitStatefulBody (Frontend.lowerStatefulMethodOf c m).body = some sp)
     (hClean : checkStatefulCleanStackMethod (Frontend.lowerStatefulContract c)
-      (Frontend.lowerStatefulMethod m) sp.flag = true)
+      (Frontend.lowerStatefulMethodOf c m) sp.flag = true)
     (hΓ0 : initialParamTypes? (Frontend.effectiveStatefulParams m) = some Γ0)
     (hComp : Pipeline.compileSafe (Frontend.lowerStatefulContract c) = .ok bytes)
     (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
-    (hEntry : StatefulEntryInv (Frontend.lowerStatefulContract c) (Frontend.lowerStatefulMethod m)
-      (methodUsesCodePart (Frontend.lowerStatefulContract c).methods c.properties (Frontend.lowerStatefulMethod m))
+    (hEntry : StatefulEntryInv (Frontend.lowerStatefulContract c) (Frontend.lowerStatefulMethodOf c m)
+      (methodUsesCodePart (Frontend.lowerStatefulContract c).methods c.properties (Frontend.lowerStatefulMethodOf c m))
       codePart Γ0 initialAnf initialStack) :
     acceptAgreesClean
       (Frontend.evalStatefulMethodAST c
-        (methodUsesCodePart (Frontend.lowerStatefulContract c).methods c.properties (Frontend.lowerStatefulMethod m))
+        (methodUsesCodePart (Frontend.lowerStatefulContract c).methods c.properties (Frontend.lowerStatefulMethodOf c m))
         codePart m initialAnf.params initialAnf.props initialAnf.outputs)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
     (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
@@ -446,11 +533,11 @@ theorem ast_to_script_stateful_cleanStack_lowS
   have hBase := Frontend.ast_to_script_stateful_acceptAgrees_lowS c m Γ0 codePart bytes sp
     initialAnf initialStack hWF hPub hVer hSplit hΓ0 hComp hOracle hEntry
   let p := Frontend.lowerStatefulContract c
-  let mL := Frontend.lowerStatefulMethod m
+  let mL := Frontend.lowerStatefulMethodOf c m
   have hPubL : p.methods.filter (·.isPublic) = [mL] := by
-    change ((c.methods.map Frontend.lowerStatefulMethod).filter (·.isPublic)) = [Frontend.lowerStatefulMethod m]
+    change ((c.methods.map (Frontend.lowerStatefulMethodOf c)).filter (·.isPublic)) = [Frontend.lowerStatefulMethodOf c m]
     rw [List.filter_map]
-    have hEq : ((fun x : ANFMethod => x.isPublic) ∘ Frontend.lowerStatefulMethod) = (·.isPublic) := rfl
+    have hEq : ((fun x : ANFMethod => x.isPublic) ∘ Frontend.lowerStatefulMethodOf c) = (·.isPublic) := rfl
     rw [hEq, hPub]
     rfl
   have hΓ0L : initialParamTypes? mL.params = some Γ0 := hΓ0

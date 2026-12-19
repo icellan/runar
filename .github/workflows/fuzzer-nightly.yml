@@ -1065,6 +1065,19 @@ jobs:
       - name: Run adversarial Stack/Eval.lean vs @bsv/sdk Spend differential oracle
         working-directory: runar-verification
         run: ./scripts/verify-vm-differential.sh
+      - name: Run Lean Stack/Eval.lean vs @bsv/sdk Spend differential VM fuzzer (PR gate — fixed seed, 1500 programs)
+        if: github.event_name == 'pull_request'
+        working-directory: runar-verification
+        run: ./scripts/fuzz-vm-differential.sh --num 1500 --seed 343434
+      - name: Run Lean Stack/Eval.lean vs @bsv/sdk Spend differential VM fuzzer (push / nightly — 3000 programs)
+        if: github.event_name != 'pull_request'
+        working-directory: runar-verification
+        env:
+          INPUT_SEED: ${{ github.event.inputs.seed }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          SEED="${INPUT_SEED:-$RUN_ID}"
+          ./scripts/fuzz-vm-differential.sh --num 3000 --seed "$SEED"
       - name: Run real TS Pass-3 AST -> Lean verified Pass 4-6 bridge (stateless + stateful)
         working-directory: runar-verification
         run: ./scripts/verify-frontend-ast.sh

@@ -1621,6 +1621,217 @@ theorem nullFail_or_checksig_requires_empty_sig_for_fallback
 #audit_axioms nullFail_rejects_nonempty_invalid_sig
 #audit_axioms nullFail_or_checksig_requires_empty_sig_for_fallback
 
+/-! ## Part 8 (Wave 34): Multi-Method Stateful Dispatch `compileHexSafe` Capstone & Composed Active R-095 Pin Patching -/
+
+/-- **Multi-Method Stateful Dispatch `Pipeline.compileHexSafe` Capstone (BIP-62 `MINIMALDATA` + `CLEANSTACK`):**
+For ANY multi-method stateful contract `p` accepted by `compSimStatefulDispatchVerifiedB p = true`
+whose `Pipeline.compileHexSafe p = .ok hex` runs without injected param gates, hoisted
+`OP_CODESEPARATOR`, or unpatched R-095 pins, the decoded deployment Bitcoin Script `bytes` satisfies:
+1. BIP-62 `MINIMALDATA` (`checkMinimalDataBytes bytes.toList = true`),
+2. Exact stateful BIP-62 `CLEANSTACK` observational agreement (`acceptAgreesClean`) for every
+   valid method selector `sel`,
+3. Exact clean-stack invariant (`sFinal.stack.length = 1 ∧ sFinal.altstack = []`) on every
+   accepting run, and
+4. Clean rejection (`scriptAcceptsClean = false`) of every out-of-range selector
+   (`badSel < 0 ∨ badSel ≥ pubCount`). -/
+theorem compileHexSafe_statefulDispatch_acceptAgreesClean_lowS
+    (p : ANFProgram) (hex : String)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray)
+    (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hNoGates : (p.methods.any fun m => !(Pipeline.paramGatesForMethod p m).isEmpty) = false)
+    (hNoHoist : ((Lower.lower p).methods.any (·.needsCodeSeparator)) = false)
+    (hNoPin : hasCodePartLenPin
+      (Emit.appendBA
+        (Pipeline.r010CodeSeparatorPrologue (peepholeProgram (Lower.lower p)))
+        (Emit.emitFast (peepholeProgram (Lower.lower p)))).toList = false)
+    (hMinSafe : programMinimalSafe (peepholeProgram (Lower.lower p)) = true)
+    (hVer : CompSim.compSimStatefulDispatchVerifiedB p = true)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
+    (hClean : checkStatefulCleanStackMethod p ((p.methods.filter (·.isPublic))[sel]'hSel) sp.flag = true)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+      codePart Γ0 initialAnf initialStack) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties
+          (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+          codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+        (Pipeline.Soundness.runParsedBytes bytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+      (∀ sFinal,
+        Pipeline.Soundness.runParsedBytes bytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
+      (∀ badSel : Int, badSel < 0 ∨ badSel ≥ Int.ofNat (p.methods.filter (·.isPublic)).length →
+        ∀ st : StackState,
+          scriptAcceptsClean
+            (Pipeline.Soundness.runParsedBytes bytes { st with stack := .vBigint badSel :: st.stack }) = false) := by
+  obtain ⟨rawBytes, hCompileSafe, hHex⟩ :=
+    compileHexSafe_eq_compileSafe_bytes_of_unwrapped p hex hCompileHex hNoGates hNoHoist hNoPin
+  let stack := peepholeProgram (Lower.lower p)
+  have hRawEq : rawBytes = Emit.emitFast stack := by
+    unfold Pipeline.compileSafe at hCompileSafe
+    dsimp only [Bind.bind, Except.bind] at hCompileSafe
+    cases hV : Pipeline.validateStackProgram stack with
+    | error e => rw [hV] at hCompileSafe; cases hCompileSafe
+    | ok u =>
+        rw [hV] at hCompileSafe
+        injection hCompileSafe with hEq
+        exact hEq.symm
+  have hSt := compileSafe_compSim_statefulDispatch_cleanStack_lowS
+    p rawBytes sel hSel Γ0 codePart sp initialAnf initialStack
+    hVer hCompileSafe hSplit hClean hΓ0 hOracle hEntry
+  refine ⟨Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) rawBytes, hHex, ?_, ?_, ?_, ?_⟩
+  · rw [hRawEq]; exact compileHexSafe_prePatch_minimalData stack hMinSafe
+  · unfold acceptAgreesClean
+    rw [r010CodeSeparatorPrologue_preserves_scriptAcceptsClean]
+    exact hSt.1
+  · intro sFinal hRun
+    rw [r010CodeSeparatorPrologue_runParsedBytes_eq] at hRun
+    exact hSt.2 sFinal hRun
+  · intro badSel hOut st
+    rw [r010CodeSeparatorPrologue_preserves_scriptAcceptsClean]
+    exact compileSafe_compSim_statefulDispatch_invalid_selector_cleanRejects p rawBytes badSel hOut st hVer hCompileSafe
+
+private theorem patchCodePartLenPins_go_singlePin (b0 b1 b2 b3 : UInt8) (c : UInt8)
+    (hC : (c == 0x9c || c == 0xa2) = true) :
+    ∀ (pre post acc : List UInt8),
+      (∀ k, k < pre.length →
+        match (pre ++ 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: post).drop k with
+        | 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c' :: 0x69 :: _ => (c' == 0x9c || c' == 0xa2) = false
+        | _ => True) →
+      hasCodePartLenPin post = false →
+      Pipeline.patchCodePartLenPins.go b0 b1 b2 b3 0x9c acc
+        (pre ++ 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: post) =
+      acc.reverse ++ pre ++ [0x76, 0x04, b0, b1, b2, b3, 0x81, 0x9c, 0x69] ++ post := by
+  intro pre
+  induction pre with
+  | nil =>
+      intro post acc _ hNoPost
+      simp only [List.nil_append]
+      unfold Pipeline.patchCodePartLenPins.go
+      simp only [hC, ↓reduceIte]
+      rw [patchCodePartLenPins_go_noPin b0 b1 b2 b3 post _ hNoPost]
+      simp [List.reverse_cons, List.append_assoc]
+  | cons x pre' ih =>
+      intro post acc hNoCross hNoPost
+      simp only [List.cons_append]
+      have hHead := hNoCross 0 (by simp)
+      simp only [List.drop_zero] at hHead
+      have hTailCross : ∀ k, k < pre'.length →
+          match (pre' ++ 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: post).drop k with
+          | 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c' :: 0x69 :: _ => (c' == 0x9c || c' == 0xa2) = false
+          | _ => True := by
+        intro k hk
+        simpa using hNoCross (k + 1) (by simp; omega)
+      have hStep := ih post (x :: acc) hTailCross hNoPost
+      unfold Pipeline.patchCodePartLenPins.go
+      split
+      · rename_i c0 r0 hEq
+        have hC0 : (c0 == 0x9c || c0 == 0xa2) = false := by
+          simp only [List.cons_append] at hHead
+          rw [hEq] at hHead
+          exact hHead
+        simp only [hC0, Bool.false_eq_true, ↓reduceIte]
+        injection hEq with hX hRest
+        subst hX
+        have hEqR : (0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c0 :: 0x69 :: r0) =
+            pre' ++ 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: post := hRest.symm
+        rw [hEqR, hStep]
+        simp [List.reverse_cons, List.append_assoc]
+      · rename_i x0 r0 _ hEq
+        injection hEq with hX hRest
+        subst hX
+        have hEqR : r0 = pre' ++ 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: post := hRest.symm
+        rw [hEqR, hStep]
+        simp [List.reverse_cons, List.append_assoc]
+      · rename_i hEq; cases hEq
+
+/-- **Wave 34 Composed Active R-095 Pin-Patching Theorem:**
+For ANY stateful script `bs` containing an active 9-byte R-095 `_codePart` length pin
+`pre ++ [0x76, 0x04, 0x00, 0x00, 0x00, 0x00, 0x81, c, 0x69] ++ post` (with `c ∈ {0x9c, 0xa2}`,
+no pin spanning `pre`, and no pin in `post`), patching via `Pipeline.patchCodePartLenPins bs delta true`:
+1. Rewrites the 9-byte sentinel in place to `[0x76, 0x04, b0, b1, b2, b3, 0x81, 0x9c, 0x69]`
+   encoding the exact 4-byte LE target length `bs.size + delta` (preserving byte length `size`),
+2. Preserves BIP-62 `MINIMALDATA` across the **entire patched script** whenever `pre` and `post`
+   are minimal-data, and
+3. Composes directly with `Pipeline.Soundness.runParsedBytes`: when the patched script parses as
+   `preOps ++ pinOps ++ postOps` and `preOps` reaches `sMid` with `.vBigint n :: rest` on top,
+   executing the patched script runs `postOps` from `sMid` iff `n = decodeMinimalLE #[b0, b1, b2, b3]`,
+   and aborts with `.error .assertFailed` otherwise! -/
+theorem patchCodePartLenPins_active_pin_bytes_minimalData_and_exec
+    (bs : ByteArray) (delta : Nat) (pre post : List UInt8) (c : UInt8)
+    (hC : (c == 0x9c || c == 0xa2) = true)
+    (hDecomp : bs.toList = pre ++ 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: post)
+    (hNoCross : ∀ k, k < pre.length →
+      match bs.toList.drop k with
+      | 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c' :: 0x69 :: _ => (c' == 0x9c || c' == 0xa2) = false
+      | _ => True)
+    (hNoPost : hasCodePartLenPin post = false)
+    (hMinPre : checkMinimalDataBytes pre = true)
+    (hMinPost : checkMinimalDataBytes post = true) :
+    let patched := Pipeline.patchCodePartLenPins bs delta true
+    let totalLen := bs.size + delta
+    let b0 : UInt8 := UInt8.ofNat (totalLen &&& 0xff)
+    let b1 : UInt8 := UInt8.ofNat ((totalLen >>> 8) &&& 0xff)
+    let b2 : UInt8 := UInt8.ofNat ((totalLen >>> 16) &&& 0xff)
+    let b3 : UInt8 := UInt8.ofNat ((totalLen >>> 24) &&& 0xff)
+    let pinOps : List StackOp :=
+      [.dup, .push (.bytes (ByteArray.mk #[b0, b1, b2, b3])),
+       .opcode "OP_BIN2NUM", .opcode "OP_NUMEQUAL", .opcode "OP_VERIFY"]
+    patched.toList = pre ++ [0x76, 0x04, b0, b1, b2, b3, 0x81, 0x9c, 0x69] ++ post ∧
+    patched.size = bs.size ∧
+    checkMinimalDataBytes patched.toList = true ∧
+    (∀ (preOps postOps : List StackOp) (s0 sMid : StackState) (n : Int) (rest : List ANF.Eval.Value),
+      Parse.parseScript patched = .ok (preOps ++ pinOps ++ postOps) →
+      runOps preOps s0 = .ok sMid →
+      sMid.stack = .vBigint n :: rest →
+      Pipeline.Soundness.runParsedBytes patched s0 =
+        if n = decodeMinimalLE (ByteArray.mk #[b0, b1, b2, b3]) then runOps postOps sMid
+        else .error .assertFailed) := by
+  intro patched totalLen b0 b1 b2 b3 pinOps
+  have hNoCross' : ∀ k, k < pre.length →
+      match (pre ++ 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: post).drop k with
+      | 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c' :: 0x69 :: _ => (c' == 0x9c || c' == 0xa2) = false
+      | _ => True := by
+    intro k hk; rw [← hDecomp]; exact hNoCross k hk
+  have hPatchedList : patched.toList = pre ++ [0x76, 0x04, b0, b1, b2, b3, 0x81, 0x9c, 0x69] ++ post := by
+    dsimp only [patched, Pipeline.patchCodePartLenPins]
+    rw [Parse.ByteArray.toList_eq_data_toList, List.toList_toArray]
+    rw [hDecomp]
+    have hGo := patchCodePartLenPins_go_singlePin b0 b1 b2 b3 c hC pre post [] hNoCross' hNoPost
+    simpa [totalLen, b0, b1, b2, b3] using hGo
+  refine ⟨hPatchedList, patchCodePartLenPins_size bs delta true, ?_, ?_⟩
+  · rw [hPatchedList]
+    have hMinPin : checkMinimalDataBytes [0x76, 0x04, b0, b1, b2, b3, 0x81, 0x9c, 0x69] = true := by
+      simp [checkMinimalDataBytes]
+    exact checkMinimalDataBytes_append _ _ (checkMinimalDataBytes_append _ _ hMinPre hMinPin) hMinPost
+  · intro preOps postOps s0 sMid n rest hParse hPre hStk
+    unfold Pipeline.Soundness.runParsedBytes
+    rw [hParse]; dsimp only
+    rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append, hPre]
+    have hPinExec := (r095_patched_pin_minimalData_and_exec b0 b1 b2 b3 n sMid rest hStk).2
+    have hParsePin : Parse.parseScript (ByteArray.mk ([0x76, 0x04, b0, b1, b2, b3, 0x81, 0x9c, 0x69] : List UInt8).toArray) = .ok pinOps := by
+      unfold Parse.parseScript
+      rw [Parse.ByteArray.toList_eq_data_toList]
+      rfl
+    unfold Pipeline.Soundness.runParsedBytes at hPinExec
+    rw [hParsePin] at hPinExec
+    dsimp only at hPinExec
+    dsimp only [Bind.bind, Except.bind]
+    rw [hPinExec]
+    by_cases hEq : n = decodeMinimalLE (ByteArray.mk #[b0, b1, b2, b3]) <;> simp [hEq]
+
+#audit_axioms compileHexSafe_statefulDispatch_acceptAgreesClean_lowS
+#audit_axioms patchCodePartLenPins_active_pin_bytes_minimalData_and_exec
+
 end CompileHexSafeCapstone
 end CompSim
 end RunarVerification.Stack
