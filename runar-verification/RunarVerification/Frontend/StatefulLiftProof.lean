@@ -951,7 +951,7 @@ private theorem checkSStmtsWF_liftUpdates {propNames : List String} {methods : L
   | ((k, p, e), effNm) :: rest, afterEffId, off, locals, tail, hPairs, hLoc, hTail => by
       have h0 := hPairs ((k, p, e), effNm) (.head _)
       have ⟨hNotP, hNotL⟩ := not_contains_luName_of_ge hPar hLoc (Nat.le_refl (afterEffId + off))
-      simp only [List.zipIdx_cons, List.flatMap_cons, List.append_assoc, List.cons_append,
+      simp only [List.zipIdx_cons, List.flatMap_cons, List.cons_append,
         List.nil_append, checkSStmtsWF, Bool.and_eq_true, Bool.not_eq_true']
       have hSub1 : ∀ y, y ∈ locals → y ∈ luName (afterEffId + off) :: locals :=
         fun _ hy => .tail _ hy
@@ -1038,7 +1038,7 @@ private theorem checkSStmtsWF_liftUpdateChainsGo_aux
           rcases hEffSpec with ⟨hEffLen, _, hWFEff⟩
           apply hWFEff
           intro locals2 hSub2 hExt2 hEffsMem hLoc2B
-          simp only [List.cons_append, checkSStmtsWF, Bool.and_eq_true]
+          simp only [checkSStmtsWF, Bool.and_eq_true]
           constructor
           · apply checkSExprWF_orVarChain
             intro nm hnm
@@ -1417,27 +1417,27 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
               | true =>
                   have hIH := evalSStmtsNoCall_congr_props props uc cp thn s1 s2 hEq
                   cases hT : evalSStmtsNoCall props uc cp s2 thn with
-                  | error err => rw [hT] at hIH; simp [Bind.bind, Except.bind, hIH]
+                  | error err => rw [hT] at hIH; simp [hIH]
                   | ok p =>
                       rcases p with ⟨v, s2'⟩; rw [hT] at hIH
                       obtain ⟨s1', h1', hEq'⟩ := hIH
                       let outV := if hasAnyOutputSStmts thn then v.getD (.vBytes ByteArray.empty) else .vBytes ByteArray.empty
                       refine ⟨(s1'.restoreScope s1).setLocal bn outV, ?_,
                         ⟨hEq'.paramsEq, ?_, hEq'.outputsEq, hEq'.propsEq⟩⟩
-                      · simp only [Bind.bind, Except.bind, h1']; rfl
+                      · simp only [h1']; rfl
                       · unfold SASTState.setLocal SASTState.restoreScope SASTState.lookupLocal
                         simp [hEq.localsEq, hEq'.localsEq, outV]
               | false =>
                   have hIH := evalSStmtsNoCall_congr_props props uc cp els s1 s2 hEq
                   cases hE : evalSStmtsNoCall props uc cp s2 els with
-                  | error err => rw [hE] at hIH; simp [Bind.bind, Except.bind, hIH]
+                  | error err => rw [hE] at hIH; simp [hIH]
                   | ok p =>
                       rcases p with ⟨v, s2'⟩; rw [hE] at hIH
                       obtain ⟨s1', h1', hEq'⟩ := hIH
                       let outV := if hasAnyOutputSStmts els then v.getD (.vBytes ByteArray.empty) else .vBytes ByteArray.empty
                       refine ⟨(s1'.restoreScope s1).setLocal bn outV, ?_,
                         ⟨hEq'.paramsEq, ?_, hEq'.outputsEq, hEq'.propsEq⟩⟩
-                      · simp only [Bind.bind, Except.bind, h1']; rfl
+                      · simp only [h1']; rfl
                       · unfold SASTState.setLocal SASTState.restoreScope SASTState.lookupLocal
                         simp [hEq.localsEq, hEq'.localsEq, outV]
           | _ => rfl
@@ -1464,7 +1464,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
               cases deserializeStateChecked props uc cp bytes with
               | error e => rfl
               | ok decoded =>
-                  simp only [Bind.bind, Except.bind]
+                  simp only []
                   have hF1 := foldl_setProp_fields decoded s1
                   have hF2 := foldl_setProp_fields decoded s2
                   exact ⟨_, rfl, ⟨hF1.1.trans (hEq.paramsEq.trans hF2.1.symm),
@@ -1482,7 +1482,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
           cases evalSExprsNoCall props uc cp s2 svs with
           | error e => rfl
           | ok svVals =>
-              simp only [Bind.bind, Except.bind]
+              simp only []
               cases valueAsNum? satV with
               | none => rfl
               | some satI =>
@@ -1490,11 +1490,11 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                   cases serializeAddOutputValsChecked svVals (props.filter (fun p => !p.readonly)) ByteArray.empty with
                   | error e => rfl
                   | ok stateBytes =>
-                      simp only [Bind.bind, Except.bind]
+                      simp only []
                       cases computeStateOutputChecked cp stateBytes satI with
                       | error e => rfl
                       | ok outBytes =>
-                          simp only [Bind.bind, Except.bind]
+                          simp only []
                           cases bn with
                           | none =>
                               exact ⟨_, rfl, ⟨hEq.paramsEq, hEq.localsEq, by simp [hEq.outputsEq], hEq.propsEq⟩⟩
@@ -1511,7 +1511,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
           cases evalSExprNoCall props uc cp s2 sb with
           | error e => rfl
           | ok scrV =>
-              simp only [Bind.bind, Except.bind]
+              simp only []
               cases valueAsNum? satV with
               | none => rfl
               | some satI =>
@@ -1522,7 +1522,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                       cases buildRawOutputChecked satI scrBytes with
                       | error e => rfl
                       | ok outBytes =>
-                          simp only [Bind.bind, Except.bind]
+                          simp only []
                           cases bn with
                           | none =>
                               exact ⟨_, rfl, ⟨hEq.paramsEq, hEq.localsEq, by simp [hEq.outputsEq], hEq.propsEq⟩⟩
@@ -1539,7 +1539,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
           cases evalSExprNoCall props uc cp s2 sb with
           | error e => rfl
           | ok scrV =>
-              simp only [Bind.bind, Except.bind]
+              simp only []
               cases valueAsNum? satV with
               | none => rfl
               | some satI =>
@@ -1550,7 +1550,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                       cases buildRawOutputChecked satI scrBytes with
                       | error e => rfl
                       | ok outBytes =>
-                          simp only [Bind.bind, Except.bind]
+                          simp only []
                           cases bn with
                           | none =>
                               exact ⟨_, rfl, ⟨hEq.paramsEq, hEq.localsEq, by simp [hEq.outputsEq], hEq.propsEq⟩⟩
@@ -1950,7 +1950,7 @@ private theorem evalSStmt_propsBound_pres (props : List ANFProperty) (uc : Bool)
                       | error _ => rw [hB1] at hR; cases hR
                       | ok p =>
                           rcases p with ⟨vB, sB⟩
-                          simp only [Bind.bind, Except.bind, hB1] at hR
+                          simp only [hB1] at hR
                           have hBodyB := ih.2 { stA with params := (iv, .vBigint cur) :: stA.params } body (by simp at hSz; omega) hA vB sB hB1
                           exact ihk _ _ (by simpa [SASTState.restoreScope] using hBodyB) stB hR
                 exact hLoop cnt st0 start h0 _ hL
@@ -2116,7 +2116,7 @@ private theorem evalSStmt_propsBound_pres (props : List ANFProperty) (uc : Bool)
                     | error _ => rw [hB1] at hR; cases hR
                     | ok p =>
                         rcases p with ⟨vB, sB⟩
-                        simp only [Bind.bind, Except.bind, hB1] at hR
+                        simp only [hB1] at hR
                         have hBodyB := ih.2 { stA with params := (iv, .vBigint cur) :: stA.params } body (by simp at hSz; omega) hA vB sB hB1
                         exact ihk _ _ (by simpa [SASTState.restoreScope] using hBodyB) stB hR
               exact hLoop cnt st0 start h0 _ hL
@@ -2409,7 +2409,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
               cases deserializeStateChecked props uc cp bytes with
               | error err => rfl
               | ok decoded =>
-                  simp only [Bind.bind, Except.bind]
+                  simp only []
                   have hF1 := foldl_setProp_fields decoded s1
                   have hF2 := foldl_setProp_fields decoded s2
                   refine ⟨_, rfl, ⟨hF1.1.trans (hEq.paramsEq.trans hF2.1.symm),
@@ -2433,7 +2433,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
           cases evalSExprs props uc cp methods s2 svs with
           | error err => rfl
           | ok svVals =>
-              simp only [Bind.bind, Except.bind]
+              simp only []
               cases valueAsNum? satV with
               | none => rfl
               | some satI =>
@@ -2441,11 +2441,11 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
                   cases serializeAddOutputValsChecked svVals (props.filter (fun p => !p.readonly)) ByteArray.empty with
                   | error err => rfl
                   | ok stateBytes =>
-                      simp only [Bind.bind, Except.bind]
+                      simp only []
                       cases computeStateOutputChecked cp stateBytes satI with
                       | error err => rfl
                       | ok outBytes =>
-                          simp only [Bind.bind, Except.bind]
+                          simp only []
                           have h1 : SASTEqNonLu { s1 with outputs := s1.outputs ++ [.state satI svVals] }
                               { s2 with outputs := s2.outputs ++ [.state satI svVals] } :=
                             ⟨hEq.paramsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.localsEq⟩
@@ -2467,7 +2467,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
           cases evalSExpr props uc cp methods s2 sb with
           | error err => rfl
           | ok scrV =>
-              simp only [Bind.bind, Except.bind]
+              simp only []
               cases valueAsNum? satV with
               | none => rfl
               | some satI =>
@@ -2478,7 +2478,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
                       cases buildRawOutputChecked satI scrBytes with
                       | error err => rfl
                       | ok outBytes =>
-                          simp only [Bind.bind, Except.bind]
+                          simp only []
                           have h1 : SASTEqNonLu { s1 with outputs := s1.outputs ++ [.rawScript satI scrBytes] }
                               { s2 with outputs := s2.outputs ++ [.rawScript satI scrBytes] } :=
                             ⟨hEq.paramsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.localsEq⟩
@@ -2500,7 +2500,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
           cases evalSExpr props uc cp methods s2 sb with
           | error err => rfl
           | ok scrV =>
-              simp only [Bind.bind, Except.bind]
+              simp only []
               cases valueAsNum? satV with
               | none => rfl
               | some satI =>
@@ -2511,7 +2511,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
                       cases buildRawOutputChecked satI scrBytes with
                       | error err => rfl
                       | ok outBytes =>
-                          simp only [Bind.bind, Except.bind]
+                          simp only []
                           have h1 : SASTEqNonLu { s1 with outputs := s1.outputs ++ [.dataOnly satI scrBytes] }
                               { s2 with outputs := s2.outputs ++ [.dataOnly satI scrBytes] } :=
                             ⟨hEq.paramsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.localsEq⟩
@@ -2688,7 +2688,7 @@ private theorem evalBinOp_eq_bigint_cases (vx : Value) (k : Int) (rt : Option St
       cases hEq : (s == "bytes") with
       | false =>
           have : s ≠ "bytes" := hNe
-          simp [this]
+          simp
       | true =>
           have : s = "bytes" := beq_iff_eq.mp hEq
           exact absurd this hNe
@@ -2888,7 +2888,7 @@ private theorem eval_buildLiftEffs_ok (props : List ANFProperty) (uc : Bool) (cp
       (negNames : List String) (s sOrig : SASTState)
       (hiLe : i ≤ allBs.length)
       (hDrop : allBs.drop i = rest)
-      (hBaseLe : condBase + allBs.length ≤ nextId)
+      (_hBaseLe : condBase + allBs.length ≤ nextId)
       (hNegLen : negNames.length = (if i == 0 then 0 else i - 1)),
       (∀ j (hj : j < negNames.length),
         ∃ id < nextId, negNames[j]'hj = luName id ∧
@@ -3311,9 +3311,9 @@ private theorem findFirstMatch_spec (nVal : Int) :
     ∀ (bs : List (Int × String × SExpr)),
       ((bs.map (fun b => decide (nVal = b.1))).any id = false ∧
         ∀ i (hi : i < bs.length), decide (nVal = (bs[i]'hi).1) = false) ∨
-      (∃ (m : Nat) (hm : m < bs.length),
+      (∃ (m : Nat) (_hm : m < bs.length),
         (bs.map (fun b => decide (nVal = b.1))).any id = true ∧
-        ∀ j (hj : j < bs.length), isFirstMatch nVal bs j = decide (j = m))
+        ∀ j (_hj : j < bs.length), isFirstMatch nVal bs j = decide (j = m))
   | [] => Or.inl ⟨rfl, fun _ hi => by cases hi⟩
   | (k, p, e) :: rest => by
       by_cases hEq : nVal = k
@@ -3348,7 +3348,7 @@ private theorem eval_peelUpdateChain_eq (props : List ANFProperty) (uc : Bool) (
       | false => evalSStmts props uc cp methods s els = .error .assertFailed
       | true =>
           ∀ m (hm : m < bs.length),
-            (∀ j (hj : j < bs.length), isFirstMatch nVal bs j = decide (j = m)) →
+            (∀ j (_hj : j < bs.length), isFirstMatch nVal bs j = decide (j = m)) →
             match evalSExpr props uc cp methods s (bs[m]'hm).2.2 with
             | .error err => evalSStmts props uc cp methods s els = .error err
             | .ok vm => evalSStmts props uc cp methods s els = .ok (none, s.setProp (bs[m]'hm).2.1 vm) := by
@@ -3360,7 +3360,7 @@ private theorem eval_peelUpdateChain_eq (props : List ANFProperty) (uc : Bool) (
       | false => evalSStmts props uc cp methods s els = .error .assertFailed
       | true =>
           ∀ m (hm : m < bs.length),
-            (∀ j (hj : j < bs.length), isFirstMatch nVal bs j = decide (j = m)) →
+            (∀ j (_hj : j < bs.length), isFirstMatch nVal bs j = decide (j = m)) →
             match evalSExpr props uc cp methods s (bs[m]'hm).2.2 with
             | .error err => evalSStmts props uc cp methods s els = .error err
             | .ok vm => evalSStmts props uc cp methods s els = .ok (none, s.setProp (bs[m]'hm).2.1 vm))
@@ -3428,11 +3428,11 @@ private theorem eval_peelUpdateChain_eq (props : List ANFProperty) (uc : Bool) (
                                           | _ => simp [matchVarIntEq?] at hM
                                       | _ => simp [matchVarIntEq?] at hM
                                     by_cases hK : nVal = k
-                                    · simp only [List.map_cons, hK, decide_true, List.any_cons, Bool.true_or]
+                                    · simp only [List.map_cons, hK, decide_true, List.any_cons]
                                       intro m hm hFirst
                                       have hM0 : m = 0 := by
                                         have h0 := hFirst 0 (by simp)
-                                        simp [isFirstMatch, hK] at h0; omega
+                                        simp [isFirstMatch] at h0; omega
                                       subst hM0
                                       simp only [List.getElem_cons_zero]
                                       have hRestScope : ∀ v, (s.setProp p v).restoreScope s = s.setProp p v := by
@@ -3448,13 +3448,13 @@ private theorem eval_peelUpdateChain_eq (props : List ANFProperty) (uc : Bool) (
                                       cases hAny : (restBs.map (fun b => decide (nVal = b.1))).any id with
                                       | false =>
                                           rw [hAny] at hIH
-                                          simp only [List.map_cons, decide_eq_true_eq, hK, decide_false,
-                                            List.any_cons, Bool.false_or, hAny]
+                                          simp only [List.map_cons, hK, decide_false,
+                                            List.any_cons, hAny]
                                           simp [evalSStmts, evalSStmt, hEvCond, hK, hIH, Bind.bind, Except.bind]
                                       | true =>
                                           rw [hAny] at hIH
-                                          simp only [List.map_cons, decide_eq_true_eq, hK, decide_false,
-                                            List.any_cons, Bool.false_or, hAny]
+                                          simp only [List.map_cons, hK, decide_false,
+                                            List.any_cons, hAny]
                                           intro m hm hFirst
                                           cases m with
                                           | zero =>

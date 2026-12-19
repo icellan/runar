@@ -320,7 +320,7 @@ private theorem wotsMeta_op_roll : WotsMetaIndep [op "OP_ROLL"] :=
         | none => rfl
         | some d =>
             unfold Stack.Eval.applyRoll
-            by_cases h : d ≥ vs.length <;> simp [h, StackState.push, setMeta, Except.map])
+            by_cases h : d ≥ vs.length <;> simp [h, setMeta, Except.map])
 
 private theorem wotsMeta_op_pick : WotsMetaIndep [op "OP_PICK"] :=
   wotsMetaIndep_opcode "OP_PICK" (fun s base => by
@@ -570,7 +570,7 @@ private theorem applyPairRule_append_size (f : List StackOp → List StackOp)
                 by_cases hM : matchPair a b = true
                 · simp only [hM, ↓reduceIte, List.append_assoc]
                   rw [ih ys (by simp at hLen; omega)]
-                · simp only [hM, ↓reduceIte, List.cons_append]
+                · simp only [hM]
                   exact congrArg (a :: ·) (by simpa [List.cons_append] using ih (b :: ys) (by simp at hLen ⊢; omega))
   exact hAux pre.length pre (Nat.le_refl _)
 
@@ -1051,7 +1051,7 @@ private theorem applyChain4_append_size (f : List StackOp → List StackOp)
                                             cases d with
                                             | opcode c2 =>
                                                 by_cases hm : c1 = code ∧ c2 = code
-                                                · simp only [hm, ↓reduceIte, List.cons_append]
+                                                · simp only [hm]
                                                   exact congrArg (.push (.bigint (x + y)) :: .opcode code :: ·) (ih ys (by simp at hLen; omega))
                                                 · simp only [hm, ↓reduceIte, List.cons_append]
                                                   exact congrArg (_ :: ·) hRec1
@@ -2452,7 +2452,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                         let t0 := bringToTopTags stPre.tags d0 .ref c0
                                                                                         cases hd1 : p0.2.depth? sRef with
                                                                                         | none =>
-                                                                                            simp only [idxW, prefixBs, allArgs, c0, p0, lastUses] at hd1
+                                                                                            simp only [idxW, prefixBs, allArgs, p0, lastUses] at hd1
                                                                                             simp only [hd1] at hChk; cases hChk
                                                                                         | some d1 =>
                                                                                             have hd1' : (Lower.loadRefOperand stPre.sm mRef [mRef, sRef, pkRef] revPref.reverse.length (Lower.computeLastUses m.body) []).2.depth? sRef = some d1 := hd1
@@ -2586,7 +2586,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                       | cons kv kr ihA =>
                                                                                                                           by_cases he : kv.1 = bnW
                                                                                                                           · simp [Lower.lastUsesUpdate, Lower.lastUsesLookup, he]
-                                                                                                                          · simp [Lower.lastUsesUpdate, Lower.lastUsesLookup, he, ihA]
+                                                                                                                          · simp [Lower.lastUsesUpdate, Lower.lastUsesLookup, he]
                                                                                                                     exact hUpd acc
                                                                                                                 | cons x xs ihB =>
                                                                                                                     intro acc k
@@ -2638,7 +2638,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                 (rPref.1 ++ p0.1 ++ p1.1 ++ p2.1 ++ [.rot]) ++ wotsPlusBodyOpsTail := by
                                                                                                               rw [Lower.lowerMethod_of_noShadow p.methods p.properties m hShad]
                                                                                                               unfold Lower.lowerMethodCore
-                                                                                                              simp only [hPub, hSL, hPre, hEndIf, hEndsAssert, Bool.and_true, Bool.true_and,
+                                                                                                              simp only [hPub, hPre, hEndIf, hEndsAssert, Bool.and_true, Bool.true_and,
                                                                                                                 Bool.and_false, Bool.false_eq_true, ↓reduceIte]
                                                                                                               have hRaw' :
                                                                                                                   Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
@@ -2726,7 +2726,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                   have hCallW : ANF.Eval.callBuiltin? "verifyWOTSPlus" [.vBytes msg, .vBytes sig, .vBytes pk] =
                                                                                                                       .ok (some (.vBool (Crypto.WotsPlusSpec.verifyWOTSPlus ANF.Eval.Crypto.sha256 msg sig pk))) := rfl
                                                                                                                   simp only [List.mapM, List.mapM.loop, List.reverse_cons, List.reverse_nil,
-                                                                                                                    List.nil_append, List.cons_append, List.append_assoc,
+                                                                                                                    List.nil_append, List.cons_append,
                                                                                                                     ANF.Eval.lookupRef, hResM, hResS, hResP, hCallW,
                                                                                                                     Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                                                                                   rw [ANF.Eval.evalBindingsP.eq_2, evalValueP_assert]

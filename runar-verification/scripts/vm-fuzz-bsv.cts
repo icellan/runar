@@ -442,6 +442,123 @@ function genVerifyEdgeCase(rng: Rng, idx: number): FuzzCase {
   return { name: `verify_${idx}`, family: 'verify_edge', unlockHex, lockHex };
 }
 
+/** Family 10: Deep OP_NOTIF / OP_IF nesting with edge truthiness & untaken CHECKMULTISIG/CHECKSIG/RETURN. */
+function genNotifNestedCase(rng: Rng, idx: number): FuzzCase {
+  const truthy = ['01', '02', '7f', 'ff', '0001', '8000', '0180', '000001'];
+  const falsy = ['', '00', '80', '0000', '0080', '000080'];
+  const allEdge = [...truthy, ...falsy];
+  const a = randomEdgeInt(rng);
+  const b = randomEdgeInt(rng);
+  const mode = rng.int(0, 2);
+  if (mode === 0) {
+    // Truthy condition into OP_NOTIF: THEN arm is UNTAKEN and may hold CHECKMULTISIG/CHECKSIG/RETURN/VERIFY!
+    const c = rng.pick(truthy);
+    const untaken = rng.pick(['0000ae', '0000af', '0000ac', '0000ad', '0069', '6a', '5251ae']);
+    const taken = pushIntHex(a) + pushIntHex(b) + rng.pick(['93', '94', '9c', '9e', '9f', 'a0']);
+    const unlockHex = pushBytesHex(c);
+    const lockHex = '64' + untaken + '67' + taken + '68';
+    return { name: `notif_${idx}`, family: 'notif_nested', unlockHex, lockHex };
+  }
+  if (mode === 1) {
+    // 2-level OP_NOTIF inside OP_NOTIF with mixed edge truthiness (testing negative-zero 0x80 / 0x0080)
+    const c1 = rng.pick(allEdge);
+    const c2 = rng.pick(allEdge);
+    const unlockHex = pushBytesHex(c2) + pushBytesHex(c1);
+    const inner = '64' + pushIntHex(a) + pushIntHex(b) + '93' + '67' + pushIntHex(a) + pushIntHex(b) + '94' + '68';
+    const els = '75' + pushIntHex(b) + '009e';
+    const lockHex = '64' + inner + '67' + els + '68';
+    return { name: `notif_${idx}`, family: 'notif_nested', unlockHex, lockHex };
+  }
+  // Mode 2: Falsy condition into OP_NOTIF without ELSE vs with ELSE (untaken ELSE holds CHECKMULTISIG/RETURN)
+  const c = rng.pick(falsy);
+  const untaken = rng.pick(['0000ae', '0000af', '6a', '0069']);
+  const unlockHex = pushBytesHex(c);
+  const taken = pushIntHex(a) + pushIntHex(b) + rng.pick(['9c', '9e', 'a1', 'a2']);
+  const lockHex = rng.bool(0.5)
+    ? '64' + taken + '67' + untaken + '68'
+    : '64' + taken + '68';
+  return { name: `notif_${idx}`, family: 'notif_nested', unlockHex, lockHex };
+}
+
+/** Family 11: OP_CHECKMULTISIG / OP_CHECKMULTISIGVERIFY frame-validation edges & untaken multisig guards. */
+function genMultiSigFrameEdgeCase(rng: Rng, idx: number): FuzzCase {
+  const cmsOp = rng.pick(['ae', 'af']); // OP_CHECKMULTISIG or OP_CHECKMULTISIGVERIFY
+  const postOp = cmsOp === 'af' ? '51' : ''; // push 1 after VERIFY so stack wouldn't be empty if it passed
+  const fakePk = () => '02' + '11'.repeat(32); // 33-byte compressed-shaped pubkey bytes
+  const fakeSig = () => '30' + '22'.repeat(35); // DER-shaped bytes
+  const mode = rng.int(0, 6);
+
+  if (mode === 0) {
+    // m > n (signature count exceeds pubkey count)
+    const n = rng.int(0, 3);
+    const m = n + rng.int(1, 3);
+    let unlockHex = '00'; // dummy
+    for (let i = 0; i < m; i++) unlockHex += pushBytesHex(fakeSig());
+    let lockHex = pushIntHex(BigInt(m));
+    for (let i = 0; i < n; i++) lockHex += pushBytesHex(fakePk());
+    lockHex += pushIntHex(BigInt(n)) + cmsOp + postOp;
+    return { name: `cms_${idx}`, family: 'multisig_edge', unlockHex, lockHex };
+  }
+  if (mode === 1) {
+    // Negative m (m < 0)
+    const n = rng.int(1, 3);
+    const negM = rng.pick([-1n, -2n, -16n]);
+    const unlockHex = '00' + pushIntHex(negM);
+    let lockHex = '';
+    for (let i = 0; i < n; i++) lockHex += pushBytesHex(fakePk());
+    lockHex += pushIntHex(BigInt(n)) + cmsOp + postOp;
+    return { name: `cms_${idx}`, family: 'multisig_edge', unlockHex, lockHex };
+  }
+  if (mode === 2) {
+    // Pubkey stack underflow (fewer than n pubkeys present)
+    const n = rng.int(2, 4);
+    const actual = rng.int(0, n - 1);
+    let unlockHex = '';
+    for (let i = 0; i < actual; i++) unlockHex += pushBytesHex(fakePk());
+    const lockHex = pushIntHex(BigInt(n)) + cmsOp + postOp;
+    return { name: `cms_${idx}`, family: 'multisig_edge', unlockHex, lockHex };
+  }
+  if (mode === 3) {
+    // Signature stack underflow (n pubkeys + m, but fewer than m sigs below)
+    const n = rng.int(1, 3);
+    const m = rng.int(1, n);
+    const actualSigs = rng.int(0, m - 1);
+    let unlockHex = '';
+    for (let i = 0; i < actualSigs; i++) unlockHex += pushBytesHex(fakeSig());
+    let lockHex = pushIntHex(BigInt(m));
+    for (let i = 0; i < n; i++) lockHex += pushBytesHex(fakePk());
+    lockHex += pushIntHex(BigInt(n)) + cmsOp + postOp;
+    return { name: `cms_${idx}`, family: 'multisig_edge', unlockHex, lockHex };
+  }
+  if (mode === 4) {
+    // Missing historical dummy element (exact m sigs + m + n pubkeys + n, NO dummy below!)
+    const n = rng.int(1, 3);
+    const m = rng.int(1, n);
+    let unlockHex = '';
+    for (let i = 0; i < m; i++) unlockHex += pushBytesHex(fakeSig());
+    let lockHex = pushIntHex(BigInt(m));
+    for (let i = 0; i < n; i++) lockHex += pushBytesHex(fakePk());
+    lockHex += pushIntHex(BigInt(n)) + cmsOp + postOp;
+    return { name: `cms_${idx}`, family: 'multisig_edge', unlockHex, lockHex };
+  }
+  if (mode === 5) {
+    // Empty stack or n=0 with missing m
+    const unlockHex = '';
+    const lockHex = rng.bool(0.5) ? cmsOp + postOp : '00' + cmsOp + postOp;
+    return { name: `cms_${idx}`, family: 'multisig_edge', unlockHex, lockHex };
+  }
+  // Mode 6: Untaken OP_IF / OP_NOTIF branch containing OP_CHECKMULTISIG / OP_CHECKMULTISIGVERIFY
+  const useNotIf = rng.bool(0.5);
+  const cond = useNotIf ? rng.pick(['01', '02', '8000']) : rng.pick(['', '00', '80', '0080']);
+  const a = randomEdgeInt(rng);
+  const b = randomEdgeInt(rng);
+  const unlockHex = pushBytesHex(cond);
+  const untaken = '00' + pushBytesHex(fakeSig()) + '51' + pushBytesHex(fakePk()) + '51' + cmsOp + postOp;
+  const taken = pushIntHex(a) + pushIntHex(b) + rng.pick(['9c', '9e', 'a0', 'a1']);
+  const lockHex = (useNotIf ? '64' : '63') + untaken + '67' + taken + '68';
+  return { name: `cms_${idx}`, family: 'multisig_edge', unlockHex, lockHex };
+}
+
 function runBsvSpend(unlockHex: string, lockHex: string): { accepted: boolean; error?: string } {
   try {
     const spend = new Spend({
@@ -481,7 +598,7 @@ function main() {
   const rng = makeRng(opts.seed);
   const cases: FuzzCase[] = [];
   for (let i = 0; i < opts.num; i++) {
-    const fam = i % 10;
+    const fam = i % 12;
     if (fam === 0) cases.push(genArithCase(rng, i));
     else if (fam === 1) cases.push(genByteCase(rng, i));
     else if (fam === 2) cases.push(genStackCase(rng, i));
@@ -491,7 +608,9 @@ function main() {
     else if (fam === 6) cases.push(genDeepControlFlowCase(rng, i));
     else if (fam === 7) cases.push(genAltstackControlFlowCase(rng, i));
     else if (fam === 8) cases.push(genPickRollBoundaryCase(rng, i));
-    else cases.push(genVerifyEdgeCase(rng, i));
+    else if (fam === 9) cases.push(genVerifyEdgeCase(rng, i));
+    else if (fam === 10) cases.push(genNotifNestedCase(rng, i));
+    else cases.push(genMultiSigFrameEdgeCase(rng, i));
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-fuzz-'));

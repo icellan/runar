@@ -1894,7 +1894,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                             evalBindingsPFuel_emitMergeTail fuel (lowerContract c).methods reassigned anfT
                               (fun r hr => hLS r (hReassMem r hr)) hBoundR
                           exact ⟨anfM, hEvM, hPM, hPrM, hSfM, fun k hk => (hTmpM k).trans (hTmpT k hk)⟩
-                        · simp only [hLen, ↓reduceIte]
+                        · simp only [hLen]
                           exact ⟨anfT, hEvAnfT, rfl, rfl, fun _ _ => rfl, hTmpT⟩
                       obtain ⟨anfT', hEvT', hPT', hPrT', hSfT', hTmpT'⟩ := hThnBsOk
                       let resV : Value := match thnBs.getLast? with | some lb => (anfT'.lookupBinding lb.name).getD (.vBool true) | none => .vBool true
@@ -1975,7 +1975,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                             evalBindingsPFuel_emitMergeTail fuel (lowerContract c).methods reassigned anfE
                               (fun r hr => hLS r (hReassMem r hr)) hBoundR
                           exact ⟨anfM, hEvM, hPM, hPrM, hSfM, fun k hk => (hTmpM k).trans (hTmpE k (Nat.lt_of_lt_of_le hk hShT.1))⟩
-                        · simp only [hLen, ↓reduceIte]
+                        · simp only [hLen]
                           exact ⟨anfE, hEvAnfE, rfl, rfl, fun _ _ => rfl, fun k hk => hTmpE k (Nat.lt_of_lt_of_le hk hShT.1)⟩
                       obtain ⟨anfE', hEvE', hPE', hPrE', hSfE', hTmpE'⟩ := hElsBsOk
                       let resV : Value := match elsBs.getLast? with | some lb => (anfE'.lookupBinding lb.name).getD (.vBool false) | none => .vBool false

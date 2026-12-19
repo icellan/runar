@@ -690,7 +690,7 @@ theorem runOps_loadArgsLive_2 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                 | some tb' =>
                     simp only [sm1, hDb, hTyb] at hChk
                     by_cases hOkb : (t1[db]? == some .bind && tb' == tb) = true
-                    · simp only [t1, ca, sm1, hOkb, ↓reduceIte, checkSArgsLive, Option.some.injEq, Prod.mk.injEq] at hChk
+                    · simp only [t1, ca, hOkb, ↓reduceIte, checkSArgsLive, Option.some.injEq, Prod.mk.injEq] at hChk
                       obtain ⟨hSmEq, hTagEq⟩ := hChk
                       subst hSmEq; subst hTagEq
                       simp only [Bool.and_eq_true, beq_iff_eq] at hOkb
@@ -704,7 +704,7 @@ theorem runOps_loadArgsLive_2 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                         · subst hab; left
                           unfold Lower.operandConsume
                           have hF : decide (([a, a].filter (· == a)).length ≤ 1) = false := by simp
-                          simp [hF]
+                          simp
                         · right
                           have ⟨_, hAtB⟩ := depth?_some_getElem? hDb
                           have hSm1Eq : sm1 = some a :: (if ca then sm.eraseIdx da else sm) := hLoad1.2.1
@@ -718,10 +718,10 @@ theorem runOps_loadArgsLive_2 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                         bringToTop_preserves_top1_s (Lower.operandConsume lu outerProt b [a, b] ci)
                           hLoad1.2.2 rfl hDb hTagb hLb hSafe
                       refine ⟨va, vb, r1, hLa, hLb, hMa, hMb, ?_, ?_, hInv2⟩
-                      · simp [Lower.lowerArgsLive, sm1]
+                      · simp [Lower.lowerArgsLive]
                       · simp only [Lower.lowerArgsLive, List.append_nil, Lower.loadRefOperand]
                         rw [runOps_append, hLoad1.1]; exact hRun2
-                    · simp only [t1, ca, sm1, hOkb, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+                    · simp only [t1, ca, hOkb, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
           · simp [hOka] at hChk
 
 theorem runOps_loadArgsLive_3 {cp : ByteArray} {ci : Nat} {lu : List (String × Nat)}
@@ -766,7 +766,7 @@ theorem runOps_loadArgsLive_3 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                 | some tb' =>
                     simp only [sm1, hDb, hTyb] at hChk
                     by_cases hOkb : (t1[db]? == some .bind && tb' == tb) = true
-                    · simp only [t1, ca, sm1, hOkb, ↓reduceIte] at hChk
+                    · simp only [t1, ca, hOkb, ↓reduceIte] at hChk
                       simp only [Bool.and_eq_true, beq_iff_eq] at hOkb
                       obtain ⟨hTagb, rfl⟩ := hOkb
                       let cb := Lower.operandConsume lu outerProt b [a, b, c] ci
@@ -781,7 +781,7 @@ theorem runOps_loadArgsLive_3 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                           | some tc' =>
                               simp only [sm1, sm2, hDc, hTyc] at hChk
                               by_cases hOkc : (t2[dc]? == some .bind && tc' == tc) = true
-                              · simp only [t2, cb, t1, ca, sm2, sm1, hOkc, ↓reduceIte, checkSArgsLive, Option.some.injEq, Prod.mk.injEq] at hChk
+                              · simp only [t2, cb, t1, ca, hOkc, ↓reduceIte, checkSArgsLive, Option.some.injEq, Prod.mk.injEq] at hChk
                                 obtain ⟨hSmEq, hTagEq⟩ := hChk
                                 subst hSmEq; subst hTagEq
                                 simp only [Bool.and_eq_true, beq_iff_eq] at hOkc
@@ -799,7 +799,7 @@ theorem runOps_loadArgsLive_3 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                                       cases (c == a) <;> simp <;> omega
                                     have hF : decide (([a, a, c].filter (· == a)).length ≤ 1) = false :=
                                       decide_eq_false (by omega)
-                                    simp [hF]
+                                    simp
                                   · right
                                     have ⟨_, hAtB⟩ := depth?_some_getElem? hDb
                                     have hSm1Eq : sm1 = some a :: (if ca then sm.eraseIdx da else sm) := hLoad1.2.1
@@ -838,7 +838,7 @@ theorem runOps_loadArgsLive_3 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                                       cases (b == a) <;> simp <;> omega
                                     have hF : decide (([a, b, a].filter (· == a)).length ≤ 1) = false :=
                                       decide_eq_false (by omega)
-                                    simp [hF]
+                                    simp
                                   · by_cases hbc : b = c
                                     · subst hbc; left
                                       unfold Lower.operandConsume
@@ -864,12 +864,12 @@ theorem runOps_loadArgsLive_3 {cp : ByteArray} {ci : Nat} {lu : List (String × 
                                   bringToTop_preserves_top2_s (Lower.operandConsume lu outerProt c [a, b, c] ci)
                                     hInv2 rfl hDc hTagc hLc hSafe2
                                 refine ⟨va, vb, vc, r2, hLa, hLb, hLc, hMa, hMb, hMc, ?_, ?_, hInv3⟩
-                                · simp [Lower.lowerArgsLive, sm1, sm2]
+                                · simp [Lower.lowerArgsLive]
                                 · simp only [Lower.lowerArgsLive, List.append_nil, Lower.loadRefOperand]
                                   rw [runOps_append, hLoad1.1]; dsimp only
                                   rw [runOps_append, hRun2]; exact hRun3
-                              · simp only [t2, cb, t1, ca, sm2, sm1, hOkc, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
-                    · simp only [t1, ca, sm1, hOkb, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+                              · simp only [t2, cb, t1, ca, hOkc, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+                    · simp only [t1, ca, hOkb, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
           · simp [hOka] at hChk
 
 /-! ## 5. Fast Per-Constructor `lowerValueP` Bridge Lemmas (Stateful & Builtin) -/
@@ -1189,7 +1189,7 @@ theorem runOps_buildChangeOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags 
         | tInt =>
             simp only [sm2, hD2, hT2] at hChk
             by_cases hTg2 : ((.dead :: t2.drop 2)[damt]? == some .bind) = true
-            · simp only [t2, sm2, hTg2, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
+            · simp only [t2, hTg2, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
               obtain ⟨hSmEq, hTagEq⟩ := hChk; subst hSmEq; subst hTagEq
               obtain ⟨vp, hLp, hMp⟩ := hTB pkh .tBytes hT1
               obtain ⟨va, hLa, hMa⟩ := hTB amount .tInt hT2
@@ -1202,13 +1202,13 @@ theorem runOps_buildChangeOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags 
                           ((Lower.loadRefOperand ((sm2.popN 2).push "_acc") amount [pkh, amount] ci lu outerProt).2.popN 2).push bn := by
                         unfold Lower.lowerBuildChangeOutputOps
                         dsimp only [sm2]
-                        simp only [StackMap.push, StackMap.popN, List.drop_succ_cons, List.drop_zero]
+                        simp only [StackMap.push, StackMap.popN]
                       dsimp only at hRun
                       refine ⟨pkhBs, amtI, hLp, hLa, hSmDef.symm, ?_⟩
                       simpa [hSmDef] using hRun
                   | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMa
               | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMp
-            · simp only [t2, sm2, hTg2, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+            · simp only [t2, hTg2, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
       · simp only [hTg1, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
 
 theorem runOps_addRawOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags tags' : List STag}
@@ -1247,7 +1247,7 @@ theorem runOps_addRawOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags tags'
         | tInt =>
             simp only [sm1, hD2, hT2] at hChk
             by_cases hTg2 : ((.dead :: t1.drop 1)[dsat]? == some .bind) = true
-            · simp only [t1, sm1, hTg2, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
+            · simp only [t1, hTg2, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
               obtain ⟨hSmEq, hTagEq⟩ := hChk; subst hSmEq; subst hTagEq
               obtain ⟨vs, hLs, hMs⟩ := hTB scr .tBytes hT1
               obtain ⟨va, hLa, hMa⟩ := hTB sat .tInt hT2
@@ -1259,7 +1259,7 @@ theorem runOps_addRawOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags tags'
                       exact ⟨satI, scrBs, hLa, hLs, rfl, hRun⟩
                   | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMa
               | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMs
-            · simp only [t1, sm1, hTg2, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+            · simp only [t1, hTg2, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
       · simp only [hTg1, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
 
 theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags tags' : List STag}
@@ -1297,7 +1297,7 @@ theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags
     | tInt =>
         simp only [allOps, smA', hD2, hT2] at hChk
         by_cases hTg2 : (tA'[dAmt]? == some .bind) = true
-        · simp only [tA', allOps, smA', hTg2, ↓reduceIte] at hChk
+        · simp only [tA', allOps, hTg2, ↓reduceIte] at hChk
           let smB' := (Lower.loadRefOperand smA' amtRef allOps ci lu outerProt).2.popN 1
           let tB' := (bringToTopSTags tA' dAmt (Lower.operandConsume lu outerProt amtRef allOps ci)).drop 1
           cases hD3 : smB'.depth? stateRef with | none => simp [allOps, smA', smB', hD3] at hChk | some dState =>
@@ -1307,13 +1307,13 @@ theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags
           | tBytes =>
               simp only [allOps, smA', smB', hD3, hT3] at hChk
               by_cases hTg3 : (tB'[dState]? == some .bind) = true
-              · simp only [tB', tA', allOps, smA', smB', hTg3, ↓reduceIte] at hChk
+              · simp only [tB', tA', allOps, hTg3, ↓reduceIte] at hChk
                 let smC := (Lower.loadRefOperand smB' stateRef allOps ci lu outerProt).2
                 let tC := bringToTopSTags tB' dState (Lower.operandConsume lu outerProt stateRef allOps ci)
                 cases hDCp : smC.depth? "_codePart" with | none => simp [allOps, smA', smB', smC, hDCp] at hChk | some dCp =>
                 simp only [allOps, smA', smB', smC, hDCp] at hChk
                 by_cases hTg4 : (tC[dCp]? == some .codePart) = true
-                · simp only [tC, tB', tA', allOps, smA', smB', smC, hTg4, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
+                · simp only [tC, tB', tA', allOps, hTg4, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
                   obtain ⟨hSmEq, hTagEq⟩ := hChk; subst hSmEq; subst hTagEq
                   obtain ⟨vPre, hLPre, _⟩ := hTB preRef tPre hT1
                   obtain ⟨vAmt, hLAmt, hMAmt⟩ := hTB amtRef .tInt hT2
@@ -1333,15 +1333,15 @@ theorem runOps_computeStateOutput_chk {cp : ByteArray} {sm sm' : StackMap} {tags
                             unfold lowerComputeStateOutputOpsStruct
                             dsimp only [allOps, smA', smB', smC] at hSmD ⊢
                             rw [hSmD]
-                            simp only [StackMap.push, StackMap.popN, List.drop_succ_cons, List.drop_zero]
+                            simp only [StackMap.push, StackMap.popN]
                           dsimp only at hRun
                           refine ⟨vPre, stateBs, amtI, hLPre, hLSt, hLAmt, hSmDef.symm, ?_⟩
                           simpa [hSmDef] using hRun
                       | vBigint _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMSt
                   | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMAmt
-                · simp only [tC, tB', tA', allOps, smA', smB', smC, hTg4, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
-              · simp only [tB', tA', allOps, smA', smB', hTg3, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
-        · simp only [tA', allOps, smA', hTg2, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+                · simp only [tC, tB', tA', allOps, hTg4, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+              · simp only [tB', tA', allOps, hTg3, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+        · simp only [tA', allOps, hTg2, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
   · simp only [hTg1, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
 
 theorem runOps_addOutput_chk {props : List ANFProperty} {cp : ByteArray}
@@ -1387,7 +1387,7 @@ theorem runOps_addOutput_chk {props : List ANFProperty} {cp : ByteArray}
         | tInt =>
             simp only [smS5, hDS, hTS] at hChk
             by_cases hTgS : (tS5[dSat]? == some .bind) = true
-            · simp only [tS5, smS5, hTgS, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
+            · simp only [tS5, hTgS, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hChk
               obtain ⟨hSmEq, hTagEq⟩ := hChk; subst hSmEq; subst hTagEq
               obtain ⟨vSat, hLSat, hMSat⟩ := hTB sat .tInt hTS
               cases vSat with
@@ -1424,7 +1424,7 @@ theorem runOps_addOutput_chk {props : List ANFProperty} {cp : ByteArray}
                   refine ⟨satI, argVs, hLSat, hVsL, hSmDef.symm, ?_⟩
                   rw [← hSmDef]; exact hBody
               | vBytes _ | vBool _ | vOpaque _ | vThis => simp [valMatchesType] at hMSat
-            · simp only [tS5, smS5, hTgS, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
+            · simp only [tS5, hTgS, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
   · simp only [hTCp, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
 
 /-! ## 6b. Extractor Return Type & `callBuiltinStateful?` Alignment -/
@@ -1649,7 +1649,7 @@ private theorem lookupProp_filter_ne (ps : List (String × Value)) (nm : String)
       · simp only [List.filter_cons, hKeep, ↓reduceIte, List.find?_cons]
         cases (p.1 == nm) <;> simp [ih]
       · have hEqPre : p.1 = "txPreimage" := by
-          simp only [bne_iff_ne, ne_eq, decide_eq_true_eq, Classical.not_not] at hKeep
+          simp only [bne_iff_ne, ne_eq, Classical.not_not] at hKeep
           exact hKeep
         have hNeNm : (p.1 == nm) = false := beq_false_of_ne (hEqPre ▸ Ne.symm hNe)
         have hKeepF : (p.1 != "txPreimage") = false := Bool.eq_false_iff.mpr hKeep
@@ -1692,8 +1692,8 @@ private theorem find?_filter_none_of_none {α : Type} (p q : α → Bool) :
       | false =>
           simp only [hp] at h
           cases hq : q x with
-          | true => simp [List.filter_cons, hq, List.find?_cons, hp, find?_filter_none_of_none p q xs h]
-          | false => simp [List.filter_cons, hq, find?_filter_none_of_none p q xs h]
+          | true => simp [hq, hp, find?_filter_none_of_none p q xs h]
+          | false => simp [hq, find?_filter_none_of_none p q xs h]
 
 private theorem find?_filter_self_none (nm : String) :
     ∀ (xs : List (String × Value)), (xs.filter (·.1 != nm)).find? (·.1 == nm) = none
@@ -1702,9 +1702,9 @@ private theorem find?_filter_self_none (nm : String) :
       by_cases h : (x.1 != nm) = true
       · have hEqF : (x.1 == nm) = false := by
           cases h1 : (x.1 == nm) <;> simp_all
-        simp [List.filter_cons, h, List.find?_cons, hEqF, find?_filter_self_none nm xs]
+        simp [h, hEqF, find?_filter_self_none nm xs]
       · have hF : (x.1 != nm) = false := Bool.eq_false_iff.mpr h
-        simp [List.filter_cons, hF, find?_filter_self_none nm xs]
+        simp [hF, find?_filter_self_none nm xs]
 
 private theorem foldl_setProp_params (s : ANF.Eval.State) (xs : List (String × Value)) :
     (xs.foldl (fun st (nm, val) => st.setProp nm val) s).params = s.params := by
@@ -1790,7 +1790,7 @@ private theorem evalValuePSNoCall_params_eq_nonNest (props : List ANFProperty) (
         | false => simp at hEv; rw [← hEv.2]
         | true =>
             simp at hEv
-            cases h3 : ANF.Eval.authCodePartChecked props bs cp <;> simp [h3, Bind.bind, Except.bind] at hEv
+            cases h3 : ANF.Eval.authCodePartChecked props bs cp <;> simp [h3] at hEv
             rw [← hEv.2]
       · simp [hC] at hEv; rw [← hEv.2]
   | deserializeState pre =>
@@ -1798,7 +1798,7 @@ private theorem evalValuePSNoCall_params_eq_nonNest (props : List ANFProperty) (
       cases h1 : ANF.Eval.lookupRef s pre <;> simp [h1, Bind.bind, Except.bind] at hEv
       rename_i pv; cases h2 : pv.asBytes? <;> simp [h2] at hEv
       rename_i bs
-      cases h3 : ANF.Eval.deserializeStateChecked props uc cp bs <;> simp [h3, Bind.bind, Except.bind] at hEv
+      cases h3 : ANF.Eval.deserializeStateChecked props uc cp bs <;> simp [h3] at hEv
       rw [← hEv.2]; exact foldl_setProp_params s _
   | addOutput sats sv _ =>
       unfold ANF.Eval.evalValuePSNoCall at hEv
@@ -2128,7 +2128,7 @@ theorem evalValuePSFuel_lookupProp_eq (props : List ANFProperty) (uc : Bool) (cp
                     simp only [calleeState, calleeProps, ANF.Eval.State.lookupProp]
                     by_cases hEx : (!(props.any (·.name == "txPreimage"))) = true
                     · cases hPre : s.lookupParam "txPreimage" with
-                      | none => simp [hEx, hPre]
+                      | none => simp [hEx]
                       | some preV =>
                           have : addedPreProp = true := by simp [addedPreProp, hEx, hPre]
                           exact absurd this hAdd
@@ -2214,7 +2214,7 @@ theorem runLoopPSFuel_lookupProp_eq (props : List ANFProperty) (uc : Bool) (cp :
               nm ≠ "txPreimage" := by
             intro hEx hSome
             have hEqLP : ({ s with params := (iterVar, .vBigint cur) :: s.params } : ANF.Eval.State).lookupParam "txPreimage" = s.lookupParam "txPreimage" := by
-              unfold ANF.Eval.State.lookupParam; simp [List.find?_cons, beq_false_of_ne hIvNe']
+              unfold ANF.Eval.State.lookupParam; simp [beq_false_of_ne hIvNe']
             rw [hEqLP] at hSome; exact hSafeNm hEx hSome
           have hSafeNext : ((!props.any (·.name == "txPreimage")) = true) →
               (({ sNext with params := sNext.params.filter (·.fst != iterVar) } : ANF.Eval.State).lookupParam "txPreimage").isSome = true →
@@ -3138,8 +3138,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
           · simp only [Option.some.injEq] at hChk; subst hChk
             rw [lowerValueP_loadProp_some _ _ _ _ _ _ _ _ _ _ _ _ _ _ hD]
             refine ⟨rfl, rfl, (Lower.loadRefLiveCopy st.sm n).1, ?_⟩
-            simp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
-              Bool.false_eq_true, ↓reduceIte]
+            simp only [Lower.normalizeRaw]
             exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_loadRefLiveCopy ..)
           · simp at hChk
       | none =>
@@ -3357,8 +3356,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
               simp only [Option.some.injEq] at hChk; subst hChk
               rw [lowerValueP_updateProp_branch]
               refine ⟨rfl, rfl, (Lower.loadRefLive st.sm ref idx lu outerProt).1, ?_⟩
-              simp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
-                Bool.false_eq_true, ↓reduceIte, List.append_nil]
+              simp only [Lower.normalizeRaw, List.append_nil]
               exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_loadRefLive st.sm ref idx lu outerProt)
           | false =>
               simp only [Option.some.injEq] at hChk; subst hChk
@@ -3368,8 +3366,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                  (Lower.removePropEntryOps
                    (match (Lower.loadRefLive st.sm ref idx lu outerProt).2 with
                     | _ :: r => some propName :: r | [] => [some propName]) propName).1, ?_⟩
-              simp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
-                Bool.false_eq_true, ↓reduceIte]
+              simp only [Lower.normalizeRaw]
               have hNoIf : noFlatIfTokens
                   ((Lower.loadRefLive st.sm ref idx lu outerProt).1 ++
                    (Lower.removePropEntryOps
@@ -3501,7 +3498,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                     split at hVs
                                     · exact ih ps _ _ hVs
                                     · simp at hVs
-                        rw [← hA.1]; simp only [smS5, smAcc, hSm3]
+                        rw [← hA.1]; simp only [smAcc, hSm3]
                       · simp at hA
             · simp at hA
           exact ⟨hStruct.2.trans hSmEq.symm, rfl, _, hStruct.1⟩
@@ -3586,7 +3583,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                     · simp at hChk
             | cons _ _ => simp at hChk
         | nil => simp at hChk
-      · simp only [hExt, ↓reduceIte] at hChk
+      · simp only [hExt] at hChk
         by_cases hBCO : (func == "buildChangeOutput") = true
         · simp only [hBCO, ↓reduceIte] at hChk
           have hFunc : func = "buildChangeOutput" := beq_iff_eq.mp hBCO; subst hFunc
@@ -3621,14 +3618,14 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                       simp only [smSuf, hD2, hT2] at hC; split at hC
                                       · simp only [Option.some.injEq, Prod.mk.injEq] at hC
                                         rw [← hC.1]
-                                        simp only [smSuf, StackMap.push, StackMap.popN, List.drop_succ_cons, List.drop_zero]
+                                        simp only [StackMap.push, StackMap.popN]
                                       · simp at hC
                                 · simp at hC
                           exact ⟨hSmEq.symm, rfl, _, structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_lowerBuildChangeOutputOps st.sm bn pkh amount idx lu outerProt)⟩
                   | cons _ _ => simp at hChk
               | nil => simp at hChk
           | nil => simp at hChk
-        · simp only [hBCO, ↓reduceIte] at hChk
+        · simp only [hBCO] at hChk
           by_cases hCSO : (func == "computeStateOutput") = true
           · simp only [hCSO, ↓reduceIte] at hChk
             have hFunc : func = "computeStateOutput" := beq_iff_eq.mp hCSO; subst hFunc
@@ -3677,7 +3674,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                                   rw [← hC.1]
                                                   dsimp only [smA', smB', smC] at hSmD ⊢
                                                   rw [hSmD]
-                                                  simp only [StackMap.push, StackMap.popN, List.drop_succ_cons, List.drop_zero]
+                                                  simp only [StackMap.push, StackMap.popN]
                                                 · simp at hC
                                               · simp at hC
                                         · simp at hC
@@ -3687,7 +3684,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                     | nil => simp at hChk
                 | nil => simp at hChk
             | nil => simp at hChk
-          · simp only [hCSO, ↓reduceIte] at hChk
+          · simp only [hCSO] at hChk
             by_cases hLen : (func == "len") = true
             · simp only [hLen, ↓reduceIte] at hChk
               have hFunc : func = "len" := beq_iff_eq.mp hLen; subst hFunc
@@ -3736,7 +3733,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                           exact ⟨by rw [hSm1], rfl, _, structureFlatIfs_of_noFlatIfTokens hNoIf⟩
                   | cons _ _ => simp at hChk
               | nil => simp at hChk
-            · simp only [hLen, ↓reduceIte] at hChk
+            · simp only [hLen] at hChk
               by_cases hSub : (func == "substr") = true
               · simp only [hSub, ↓reduceIte] at hChk
                 have hFunc : func = "substr" := beq_iff_eq.mp hSub; subst hFunc
@@ -3789,7 +3786,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                         | nil => simp at hChk
                     | nil => simp at hChk
                 | nil => simp at hChk
-              · simp only [hSub, ↓reduceIte] at hChk
+              · simp only [hSub] at hChk
                 cases hSig : simpleBuiltinSig? func with
                 | none =>
                     simp only [hSig] at hChk
@@ -4106,7 +4103,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                                                       · have hPE : pSm = [] := List.eq_nil_of_length_eq_zero (by omega)
                                                                         subst hPE
                                                                         cases hP : sOut with | nil => rw [hP] at hLt; simp at hLt | cons x xs =>
-                                                                        exact ⟨x, xs, rfl, by simp [List.eraseIdx_cons_zero]⟩
+                                                                        exact ⟨x, xs, rfl, by simp⟩
                                                                       · rcases hP : pSm ++ sOut with _ | ⟨x0, _ | ⟨x1, xs⟩⟩
                                                                         · rw [hP] at hLt; simp at hLt
                                                                         · rw [hP] at hLt; simp at hLt
@@ -4183,7 +4180,7 @@ theorem lowerStateful_sm_struct_binding (progMethods : List ANFMethod) (props : 
                                                         · have hBeq : (topName == lastName) = false := beq_false_of_ne hTopEq
                                                           simp only [hBeq, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
                                                           have hNeOpt : some topName ≠ some lastName := fun h => hTopEq (Option.some.inj h)
-                                                          exact ⟨by simp [hNeOpt, hOutSm], rfl, _, by simpa [List.append_assoc] using hStructAll⟩
+                                                          exact ⟨by simp [hNeOpt], rfl, _, by simpa [List.append_assoc] using hStructAll⟩
                             · have hExpF : exposeOk = false := Bool.eq_false_iff.mpr hExpOk
                               have hExpF' := hExpF; dsimp only [exposeOk, exposePre] at hExpF'
                               rw [hExpF'] at hChk; simp at hChk
@@ -4785,7 +4782,7 @@ private theorem sim_statefulMethodCall_post
         (runOps bodyOpsS stkC))
     (hOutCase :
       let exposePre := !(props.any (·.name == "txPreimage")) && (lookupType γP "txPreimage" == some .tBytes)
-      let smTop := stCalleeOut.sm.take h'
+      let _smTop := stCalleeOut.sm.take h'
       let tagsTop := stCalleeOut.tags.take h'
       let γPropOut := if exposePre then stCalleeOut.γProp.filter (·.1 != "txPreimage") else stCalleeOut.γProp
       (match stCalleeOut.sm with
@@ -4994,7 +4991,7 @@ private theorem sim_statefulMethodCall_post
             · have hBF : (topName == lastB.name) = false := beq_false_of_ne hTE
               simp only [hBF, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hOutCase; subst hOutCase
               have hNeOpt : some topName ≠ some lastB.name := fun h => hTE (Option.some.inj h)
-              exact ⟨by simp [hNeOpt, hOutSm], rfl⟩
+              exact ⟨by simp [hNeOpt], rfl⟩
   have hSmMatchGoal :
       (match stCalleeOut.sm with
        | top :: rest => if top = some lastB.name then some bn :: rest else stCalleeOut.sm
@@ -5289,8 +5286,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                   localBindings constInts st.sm bn n [] insideBranch arrayElems hD
                 rw [hLow]
                 refine ⟨rfl, rfl, (Lower.loadRefLiveCopy st.sm n).1, ?_, ?_⟩
-                · simp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
-                    Bool.false_eq_true, ↓reduceIte]
+                · simp only [Lower.normalizeRaw]
                   exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_loadRefLiveCopy ..)
                 · obtain ⟨v, hLook, hMatch⟩ := hInv.tProp n t hTy
                   have hLoad := runOps_loadPropSlot false hInv.stkInv hD hTagEq hLook
@@ -5352,7 +5348,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                               structureFlatIfs_of_noFlatIfTokens (by simp [Lower.emitConst, noFlatIfTokens]), Or.inl ?_⟩
                             refine ⟨anf.addBinding bn (.vBigint i), stk.push (.vBigint i),
                               by rw [evalValuePS_loadProp, hLook]; simp [propDefaultVal, hIv, Bind.bind, Except.bind, Pure.pure, Except.pure],
-                              by simp [Lower.emitConst, runOps, stepNonIf],
+                              by simp [runOps, stepNonIf],
                               sStateInv_addBinding_push hInv bn (.vBigint i) .tInt trivial⟩
                         | bool bv =>
                             simp only [checkSConstVal, Option.some.injEq] at hTy; subst hTy
@@ -5360,7 +5356,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                               structureFlatIfs_of_noFlatIfTokens (by simp [Lower.emitConst, noFlatIfTokens]), Or.inl ?_⟩
                             refine ⟨anf.addBinding bn (.vBool bv), stk.push (.vBool bv),
                               by rw [evalValuePS_loadProp, hLook]; simp [propDefaultVal, hIv, Bind.bind, Except.bind, Pure.pure, Except.pure],
-                              by simp [Lower.emitConst, runOps, stepNonIf],
+                              by simp [runOps, stepNonIf],
                               sStateInv_addBinding_push hInv bn (.vBool bv) .tBool trivial⟩
                         | bytes bs =>
                             simp only [checkSConstVal, Option.some.injEq] at hTy; subst hTy
@@ -5368,10 +5364,10 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                               structureFlatIfs_of_noFlatIfTokens (by simp [Lower.emitConst, noFlatIfTokens]), Or.inl ?_⟩
                             refine ⟨anf.addBinding bn (.vBytes bs), stk.push (.vBytes bs),
                               by rw [evalValuePS_loadProp, hLook]; simp [propDefaultVal, hIv, Bind.bind, Except.bind, Pure.pure, Except.pure],
-                              by simp [Lower.emitConst, runOps, stepNonIf],
+                              by simp [runOps, stepNonIf],
                               sStateInv_addBinding_push hInv bn (.vBytes bs) .tBytes trivial⟩
                         | refAlias _ | thisRef => simp [checkSConstVal] at hTy
-              · simp only [hAllow, ↓reduceIte] at hChk; cases hChk
+              · simp only [hAllow] at hChk; cases hChk
   | loadConst c =>
       cases c with
       | int i =>
@@ -5647,8 +5643,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                 localBindings constInts st.sm bn propName ref [] arrayElems
               rw [hLow]
               refine ⟨rfl, rfl, (Lower.loadRefLive st.sm ref idx lu outerProt).1, ?_, Or.inl ?_⟩
-              · simp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
-                  Bool.false_eq_true, ↓reduceIte, List.append_nil]
+              · simp only [Lower.normalizeRaw, List.append_nil]
                 exact structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_loadRefLive st.sm ref idx lu outerProt)
               · obtain ⟨v, hLr, hMr⟩ := hInv.tBind ref t hTy
                 let c := !Lower.listContains outerProt ref && Lower.isLastUse lu ref idx
@@ -5691,8 +5686,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                   ((Lower.loadRefLive st.sm ref idx lu outerProt).1 ++ (Lower.removePropEntryOps smRenamed propName).1) = true := by
                 rw [noFlatIfTokens_append, noFlatIfTokens_loadRefLive, noFlatIfTokens_removePropEntryOps]; rfl
               refine ⟨rfl, rfl, (Lower.loadRefLive st.sm ref idx lu outerProt).1 ++ (Lower.removePropEntryOps smRenamed propName).1, ?_, Or.inl ?_⟩
-              · simp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
-                  Bool.false_eq_true, ↓reduceIte]
+              · simp only [Lower.normalizeRaw]
                 exact structureFlatIfs_of_noFlatIfTokens hNoIf
               · obtain ⟨v, hLr, hMr⟩ := hInv.tBind ref t hTy
                 let c := !Lower.listContains outerProt ref && Lower.isLastUse lu ref idx
@@ -5716,7 +5710,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                   simpa [smRenamed, sm1, hSm1C, tl0, StackMap.popN] using hP'
                 have hLenTl0 : tl0.length = rest1.length := by
                   have hL := hInvRen.lenEq
-                  simp [smRenamed, hSm1C, tl0, stk1] at hL; exact hL.symm
+                  simp [smRenamed, hSm1C, stk1] at hL; exact hL.symm
                 have hClean := runOps_removePropEntryOps smRenamed propName (some propName) tl0 v rest1 stk1
                   (by simp [smRenamed, hSm1C, tl0]) hLenTl0 rfl
                 dsimp only at hClean
@@ -5742,7 +5736,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                 | some dOld =>
                     rw [hRestD] at hAux
                     have hLtOld : dOld < tl0.length := (depth?_some_getElem? hRestD).1
-                    have hLtRen : dOld + 1 < smRenamed.length := by simp [smRenamed, hSm1C, tl0]; omega
+                    have hLtRen : dOld + 1 < smRenamed.length := by simp [smRenamed, hSm1C]; omega
                     have hInvEr := statefulInv_eraseIdx hInvRen (dOld + 1) hLtRen
                     have hCleanEq : (Lower.removePropEntryOps smRenamed propName).2 = some propName :: tl0.eraseIdx dOld := by
                       rw [hClean.1, hAux.1]
@@ -5974,7 +5968,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                     typedBind_addBinding hInv.tBind bn resV (extractorRetType func) hMatchV,
                                     hInv.tParam, hInv.tProp⟩
                     · simp [hTag] at hChk
-      · simp only [hExt, ↓reduceIte] at hChk
+      · simp only [hExt] at hChk
         by_cases hBCO : (func == "buildChangeOutput") = true
         · simp only [hBCO, ↓reduceIte] at hChk
           have hFunc : func = "buildChangeOutput" := beq_iff_eq.mp hBCO; subst hFunc
@@ -6021,7 +6015,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                   | cons _ _ => simp at hChk
               | nil => simp at hChk
           | nil => simp at hChk
-        · simp only [hBCO, ↓reduceIte] at hChk
+        · simp only [hBCO] at hChk
           by_cases hCSO : (func == "computeStateOutput") = true
           · simp only [hCSO, ↓reduceIte] at hChk
             have hFunc : func = "computeStateOutput" := beq_iff_eq.mp hCSO; subst hFunc
@@ -6072,7 +6066,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                     | nil => simp at hChk
                 | nil => simp at hChk
             | nil => simp at hChk
-          · simp only [hCSO, ↓reduceIte] at hChk
+          · simp only [hCSO] at hChk
             by_cases hLen : (func == "len") = true
             · simp only [hLen, ↓reduceIte] at hChk
               have hFunc : func = "len" := beq_iff_eq.mp hLen; subst hFunc
@@ -6144,7 +6138,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                 hInv.tParam, hInv.tProp⟩
                   | cons _ _ => simp at hChk
               | nil => simp at hChk
-            · simp only [hLen, ↓reduceIte] at hChk
+            · simp only [hLen] at hChk
               by_cases hSub : (func == "substr") = true
               · simp only [hSub, ↓reduceIte] at hChk
                 have hFunc : func = "substr" := beq_iff_eq.mp hSub; subst hFunc
@@ -6220,7 +6214,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                                         simp only [List.filter_cons, beq_self_eq_true, ↓reduceIte, List.length_cons]
                                                         cases (len == data) <;> simp <;> omega
                                                       have hF : decide (([data, data, len].filter (· == data)).length ≤ 1) = false := decide_eq_false (by omega)
-                                                      simp [hF]
+                                                      simp
                                                     · right
                                                       have ⟨_, hAt⟩ := depth?_some_getElem? hD2
                                                       cases d2 with
@@ -6320,7 +6314,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                         | nil => simp at hChk
                     | nil => simp at hChk
                 | nil => simp at hChk
-              · simp only [hSub, ↓reduceIte] at hChk
+              · simp only [hSub] at hChk
                 cases hSig : simpleBuiltinSig? func with
                 | none =>
                     simp only [hSig] at hChk

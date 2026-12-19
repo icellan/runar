@@ -395,7 +395,7 @@ private theorem revBytes_extract_step_local (v acc : ByteArray) (n : Nat) (h : n
     | cons b bs => simp
   rw [hSplit, List.reverse_append, show (v.toList.take 1).reverse = v.toList.take 1 by
     cases hL : v.toList with | nil => rfl | cons b bs => rfl]
-  simp [Nat.add_sub_cancel_right]
+  simp
 
 /-- Parametric byte reversal for any positive width `k` (covers `k = 32` and `k = 48`). -/
 theorem runOps_reverseOps_valid (k : Nat) (hk : 0 < k) (s : StackState) (v : ByteArray)
@@ -413,7 +413,7 @@ theorem runOps_reverseOps_valid (k : Nat) (hk : 0 < k) (s : StackState) (v : Byt
             { stack := .vBytes v :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
           .ok { stack := .vBytes v :: .vBigint 0 :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
         simp [runOps, stepNonIf, runOpcode, StackState.push, applySwap]
-      rw [hInit]; simp only [Bind.bind, Except.bind]
+      rw [hInit]; simp only []
       rw [reverseLoop_eq_emitReverse32Loop (m + 1)]
       unfold Ec.emitReverse32Loop
       rw [Stack.Eval.runOps_append]
@@ -428,12 +428,12 @@ theorem runOps_reverseOps_valid (k : Nat) (hk : 0 < k) (s : StackState) (v : Byt
         have hCat : v.extract 0 1 ++ ByteArray.empty = v.extract 0 1 := ba_append_empty_local _
         simp [Ec.emitReverse32Step, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
           applyRot, applySwap, asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?,
-          liftBytesBin, encodeMinimalLE, h1NN, h1TN, hNotGt, hCat]
-      rw [hStep0]; simp only [Bind.bind, Except.bind]
+          liftBytesBin, h1NN, h1TN, hNotGt, hCat]
+      rw [hStep0]; simp only []
       have hSz1 : m ≤ (v.extract 1 v.size).size := by
         rw [ba_size_extract v 1 v.size (Nat.le_refl _) (by omega)]; omega
       rw [runOps_emitReverse32Loop_valid m _ (v.extract 1 v.size) (v.extract 0 1) rest hSz1 rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hDrop :
           runOps [.drop]
             { stack := .vBytes ((v.extract 1 v.size).extract m (v.extract 1 v.size).size) ::
@@ -489,10 +489,9 @@ private theorem decodeMinimalLE_append_zero_local (bs : ByteArray) :
     rw [ByteArray.size_append]; simp [ba_size_mk]
   have hEmp : (bs ++ ByteArray.mk #[0x00]).isEmpty = false := by
     unfold ByteArray.isEmpty; exact decide_eq_false hNe
-  simp only [hEmp, Bool.false_eq_true, ↓reduceIte, hRev]
+  simp only [hRev]
   simp only [show ((0 : UInt8) &&& 0x80) = 0 by decide,
-    show ((0 : UInt8) &&& 0x7f) = 0 by decide, beq_self_eq_true, Bool.not_true,
-    Bool.false_eq_true, ↓reduceIte, List.reverse_cons, List.reverse_reverse]
+    show ((0 : UInt8) &&& 0x7f) = 0 by decide, List.reverse_reverse]
   rw [decodeMagnitudeLE_append_local]; simp [decodeMagnitudeLE]
 
 private theorem decodeMagnitudeLE_reverse_eq_decodeBEAux_local :
@@ -715,10 +714,9 @@ theorem decodeMinimalLE_byte_mod2 (b : UInt8) :
     unfold ByteArray.isEmpty; simp [ba_size_mk]
   have hRev : (ByteArray.mk #[b]).toList.reverse = [b] := by
     rw [ba_toList_mk]; rfl
-  simp only [hEmp, Bool.false_eq_true, ↓reduceIte, hRev]
+  simp only [hRev]
   by_cases hHigh : (b &&& 0x80) = 0
-  · simp only [hHigh, beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-      List.reverse_cons, List.reverse_nil, List.nil_append]
+  · simp only [hHigh, List.reverse_nil, List.nil_append]
     have hLt128 : b.toNat < 128 := by
       have hTB : (b &&& 0x80).toNat.testBit 7 = (0 : UInt8).toNat.testBit 7 :=
         congrArg (fun x : UInt8 => x.toNat.testBit 7) hHigh
@@ -741,7 +739,7 @@ theorem decodeMinimalLE_byte_mod2 (b : UInt8) :
       exact Nat.mod_eq_of_lt hLt128
     simp [hAnd7f, decodeMagnitudeLE]
   · have hBeq : ((b &&& 0x80) == 0) = false := beq_eq_false_iff_ne.mpr hHigh
-    simp only [hBeq, Bool.not_false, ↓reduceIte, List.reverse_cons, List.reverse_nil,
+    simp only [List.reverse_nil,
       List.nil_append, decodeMagnitudeLE, Nat.mul_zero, Nat.add_zero]
     have h7f : (b &&& 0x7f).toNat = b.toNat % 128 := by
       change (b.toBitVec &&& (0x7f : BitVec 8)).toNat = b.toNat % 128
@@ -790,7 +788,7 @@ theorem runOps_intToBEOps_valid (k : Nat) (hk : 0 < k) (s : StackState) (x : Int
     simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, applyDrop,
       asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?,
       hK1NN, hK1TN, hKNN, hKTN, hEnc, hNotGt]
-  rw [hPre]; simp only [Bind.bind, Except.bind]
+  rw [hPre]; simp only []
   have hExtSz : (enc.extract 0 k).size = k := by
     rw [ba_size_extract enc 0 k (by omega) (by omega)]; omega
   rw [runOps_reverseOps_valid k hk _ (enc.extract 0 k) rest (by omega) rfl]
@@ -1650,7 +1648,7 @@ theorem trackerRunS_cDecomposePoint_valid {t : Tracker} {s0 : StackState} {vals 
                               vals.eraseIdx d) ++ rest, altstack := alt } := by
     rw [Stack.Eval.runOps_append,
         runOps_emitPointLenVerify_valid (c.coordBytes * 2) _ pt (vals.eraseIdx d ++ rest) (by omega) rfl]
-    simp only [Bind.bind, Except.bind, hCK]
+    simp only [hCK]
     have hKNN : ¬ ((k : Int) < 0) := by omega
     have hKTN : (k : Int).toNat = k := by omega
     have hNotGt : ¬ (k > pt.size) := by omega
@@ -1662,7 +1660,7 @@ theorem trackerRunS_cDecomposePoint_valid {t : Tracker} {s0 : StackState} {vals 
   have hNm1 : t1.nm.toList.reverse = t.nm.toList.reverse.eraseIdx d := by
     simp [t1, rawBlock_nm_reverse, hNmTop]
   have hNm2 : t2.nm.toList.reverse = some "_dp_yb" :: some "_dp_xb" :: t.nm.toList.reverse.eraseIdx d := by
-    simp [t2, toList_reverse_push, hNm1]
+    simp [t2, hNm1]
   have hRun2 : TrackerRunS t2 s0
       (.vBytes (pt.extract k pt.size) :: .vBytes (pt.extract 0 k) :: vals.eraseIdx d) rest alt := by
     refine ⟨?_, ?_⟩
@@ -1966,7 +1964,7 @@ theorem trackerRunS_cEmitCanonicityGuard {t : Tracker} {s0 : StackState} {vals r
   refine ⟨trackerRunS_rawBlock hTopY hLenA ?_, ?_⟩
   · have hBool : ∀ a b : Bool, decide ((if a then (1 : Int) else 0) ≠ 0 ∧ (if b then (1 : Int) else 0) ≠ 0) = (a && b) := by
       intro a b; cases a <;> cases b <;> decide
-    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, hBool]
+    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?]
   · rw [rawBlock_nm_reverse, hNmTopY]; rfl
 
 theorem trackerRunS_cEmitCoordCanonVerify_valid {t : Tracker} {s0 : StackState} {vals rest alt : List Value}
@@ -2171,7 +2169,7 @@ theorem trackerRunS_cEmitSigRangeGate {t : Tracker} {s0 : StackState} {vals rest
   let t6 := t5.rawBlock 2 (some "_r_ok") [.opcode "OP_BOOLAND"]
   have hR6 : TrackerRunS t6 s0 (.vBool (decide (r ≠ 0) && decide (r < g.n)) :: vals) rest alt := by
     apply trackerRunS_rawBlock hR5 (by have := hR5.1; simp at this ⊢; omega)
-    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, hBoolAnd]
+    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?]
   have hNm6 : t6.nm.toList.reverse = some "_r_ok" :: t.nm.toList.reverse := by
     rw [rawBlock_nm_reverse, hNm5]; rfl
   let t7 := t6.copyToTop "_s" "_s_nz_in"
@@ -2204,7 +2202,7 @@ theorem trackerRunS_cEmitSigRangeGate {t : Tracker} {s0 : StackState} {vals rest
   let t12 := t11.rawBlock 2 (some "_s_ok") [.opcode "OP_BOOLAND"]
   have hS6 : TrackerRunS t12 s0 (.vBool (decide (s ≠ 0) && decide (s < g.n)) :: .vBool (decide (r ≠ 0) && decide (r < g.n)) :: vals) rest alt := by
     apply trackerRunS_rawBlock hS5 (by have := hS5.1; simp at this ⊢; omega)
-    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, hBoolAnd]
+    simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?]
   have hNm12 : t12.nm.toList.reverse = some "_s_ok" :: some "_r_ok" :: t.nm.toList.reverse := by
     rw [rawBlock_nm_reverse, hNm11]; rfl
   have hS7 : TrackerRunS (t12.rawBlock 2 (some "_range_ok") [.opcode "OP_BOOLAND"]) s0
@@ -2331,8 +2329,8 @@ theorem affineAddDirect_bounds {nc : NistEC.Params} (hP : 0 < nc.p) {px py qx qy
   cases (decide (px = 0) && decide (py = 0)) <;>
   cases (decide (qx = 0) && decide (qy = 0)) <;>
   cases (decide (NistEC.boolToInt (decide (px = qx)) = NistEC.boolToInt (decide (px = qx) && decide (py = qy)))) <;>
-    (simp only [Bool.and_true, Bool.and_false, Bool.true_and, Bool.false_and,
-       Bool.or_true, Bool.or_false, Bool.true_or, Bool.false_or,
+    (simp only [Bool.and_true, Bool.and_false,
+       Bool.or_true, Bool.or_false,
        Bool.not_true, Bool.not_false, Bool.false_eq_true, NistEC.boolToInt, ↓reduceIte,
        Int.mul_zero, Int.mul_one, Int.add_zero, Int.zero_add];
      first
@@ -3424,7 +3422,7 @@ private theorem pfx_check_ok (s : StackState) (b0 : UInt8) (r : List Value)
     · have hb : b0 = 2 := by
         have := congrArg UInt8.ofNat h
         simpa [UInt8.ofNat_toNat] using this
-      simp [hb, h]
+      simp [hb]
     · have hb : b0 ≠ 2 := fun hEq => h (by subst hEq; rfl)
       simp [hb, h]
   have hEq3 : (decide ([b0] = [(3 : UInt8)])) = decide (b0.toNat = 3) := by
@@ -3432,14 +3430,14 @@ private theorem pfx_check_ok (s : StackState) (b0 : UInt8) (r : List Value)
     · have hb : b0 = 3 := by
         have := congrArg UInt8.ofNat h
         simpa [UInt8.ofNat_toNat] using this
-      simp [hb, h]
+      simp [hb]
     · have hb : b0 ≠ 3 := fun hEq => h (by subst hEq; rfl)
       simp [hb, h]
   have hOr : (decide (b0.toNat = 2) || decide (b0.toNat = 3)) = decide (b0.toNat = 2 ∨ b0.toNat = 3) := by
     by_cases h2 : b0.toNat = 2 <;> by_cases h3 : b0.toNat = 3 <;> simp [h2, h3]
   cases s; simp only at hS; subst hS
   simp only [runOps, stepNonIf, runOpcode, applyDup, applySwap, liftIntBinNum, popN, StackState.pop?, StackState.push,
-    asBytes?, asBool?, asNum?, asInt?, ba_toList_singleton, hEq2, hEq3]
+    asBytes?, asNum?, asInt?, ba_toList_singleton, hEq2, hEq3]
   by_cases h2 : b0.toNat = 2 <;> by_cases h3 : b0.toNat = 3 <;> simp [h2, h3]
 
 theorem decompressPubKeySpec_bounds {nc : NistEC.Params}
@@ -3526,8 +3524,8 @@ private theorem trackerRunS_if_drop_nip_dk {t : Tracker} {s0 : StackState}
     rw [Stack.Eval.runOps.eq_2]
     simp only [StackState.pop?, asBool?, List.cons_append]
     cases cond
-    · simp [runOps, stepNonIf, applyNip, StackState.pop?, StackState.push]
-    · simp [runOps, stepNonIf, applyDrop, StackState.pop?, StackState.push]
+    · simp [runOps, stepNonIf, applyNip]
+    · simp [runOps, stepNonIf, applyDrop]
 
 private theorem trackerRunS_splice_mul {t : Tracker} {s0 : StackState} {rest alt : List Value}
     {c : P256P384.CurveParams} {g : P256P384.GroupParams} {nc : NistEC.Params}
@@ -3847,7 +3845,7 @@ theorem runOps_cEmitVerifyECDSAOps_valid {c : P256P384.CurveParams} {g : P256P38
     rw [Stack.Eval.runOps_append, Stack.Eval.runOps_append]
     have hStep1 : runOps [.opcode "OP_SHA256"] s' =
         .ok { s' with stack := .vBytes (ANF.Eval.Crypto.sha256 msg) :: rest' } := by
-      simp [runOps, stepNonIf, runOpcode, liftBytesNumUnary, popN, StackState.pop?, StackState.push, asBytes?, asBytesNum?, hS]
+      simp [runOps, stepNonIf, runOpcode, liftBytesNumUnary, StackState.pop?, StackState.push, asBytes?, asBytesNum?, hS]
     rw [hStep1]
     dsimp only
     rw [runOps_emitReverse32Ops_p256_valid _ (ANF.Eval.Crypto.sha256 msg) rest' hSha rfl]
@@ -4508,7 +4506,7 @@ theorem runOps_cEmitMulOps_abort {c : P256P384.CurveParams} {g : P256P384.GroupP
   peel_ops_prefix
 
 theorem runOps_cEmitVerifyECDSAOps_abort {c : P256P384.CurveParams} {g : P256P384.GroupParams}
-    {nc : NistEC.Params} (hB : CurveBridge c g nc)
+    {nc : NistEC.Params} (_hB : CurveBridge c g nc)
     (s : StackState) (msg sig pk : ByteArray) (rest : List Value)
     (hSha : (ANF.Eval.Crypto.sha256 msg).size < 32)
     (hStk : s.stack = .vBytes pk :: .vBytes sig :: .vBytes msg :: rest) :
@@ -5595,7 +5593,7 @@ private theorem noFlatIfTokens_cDecomposePoint {t : Tracker} {c : P256P384.Curve
   apply noFlatIfTokens_toTop _
   apply noFlatIfTokens_rawBlock _ _ _ _ hConv
   apply noFlatIfTokens_withNm _
-  apply noFlatIfTokens_rawBlock _ _ _ _ (by simp [emitPointLenVerify, noFlatIfTokens_append, noFlatIfTokens])
+  apply noFlatIfTokens_rawBlock _ _ _ _ (by simp [emitPointLenVerify, noFlatIfTokens])
   exact noFlatIfTokens_toTop _ h
 
 private theorem noFlatIfTokens_cComposePoint {t : Tracker} {c : P256P384.CurveParams}
@@ -5847,7 +5845,7 @@ private theorem noFlatIfTokens_cEmitPointGate (onCurveOps : List StackOp) (c : P
 private theorem noFlatIfTokens_cEncodeCompressedOps (k : Nat) :
     noFlatIfTokens (cEncodeCompressedOps k) = true := by
   unfold cEncodeCompressedOps emitPointLenVerify
-  simp [noFlatIfTokens_append, noFlatIfTokens]
+  simp [noFlatIfTokens]
 
 theorem noFlatIfTokens_emitP256Add : noFlatIfTokens emitP256Add = true :=
   noFlatIfTokens_cAddOps p256Bridge

@@ -105,7 +105,7 @@ instance : FromJson ConstValue where
           -- IR change in BUG-001 ("preserve 'n' suffix in golden IR").
           -- `n` is not a hex digit, so this never collides with the
           -- bytestring-literal fallback below.
-          match (s.dropRight 1).toInt? with
+          match (s.dropEnd 1).toString.toInt? with
           | some i => .ok (.int i)
           | none   => .error s!"ConstValue: malformed bigint literal {s}"
         else

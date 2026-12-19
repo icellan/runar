@@ -980,7 +980,7 @@ private theorem paramsAlphaRel_stripIter {props : List ANFProperty} {pNames : Li
             | true =>
                 have hBeq : (kv.fst == n) = false := by
                   simp [bne] at hNe; exact beq_false_of_ne hNe
-                simp [List.find?_cons, hBeq, ih]
+                simp [hBeq, ih]
       rw [hNone, hNone]
     · rw [find?_filter_ne_sd (fun kv : String × Value => kv.fst == n) (fun kv => kv.fst != iterVar) s'.params (fun kv _ hk => by
             have := beq_iff_eq.mp hk; simp [this, hEq]),
@@ -1169,14 +1169,14 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
                   cases h1 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods s thn with
                   | error _ =>
                       cases h2 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods s' (Lower.renameShadowParamsBindings props pNames thn) with
-                      | error _ => simp [Bind.bind, Except.bind]
+                      | error _ => simp
                       | ok _ => simp [h1, h2] at hIH
                   | ok s1 =>
                       cases h2 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods s' (Lower.renameShadowParamsBindings props pNames thn) with
                       | error _ => simp [h1, h2] at hIH
                       | ok s2 =>
                           simp only [h1, h2] at hIH
-                          simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
+                          simp only [Pure.pure, Except.pure]
                           have hGL := renameShadowParamsBindings_getLast? props pNames thn
                           cases hGT : thn.getLast? <;> cases hGT' : (Lower.renameShadowParamsBindings props pNames thn).getLast? <;>
                             simp only [hGT, hGT', Option.map_none, Option.map_some, reduceCtorEq, Option.some.injEq] at hGL
@@ -1188,14 +1188,14 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
                   cases h1 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods s els with
                   | error _ =>
                       cases h2 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods s' (Lower.renameShadowParamsBindings props pNames els) with
-                      | error _ => simp [Bind.bind, Except.bind]
+                      | error _ => simp
                       | ok _ => simp [h1, h2] at hIH
                   | ok s1 =>
                       cases h2 : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods s' (Lower.renameShadowParamsBindings props pNames els) with
                       | error _ => simp [h1, h2] at hIH
                       | ok s2 =>
                           simp only [h1, h2] at hIH
-                          simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
+                          simp only [Pure.pure, Except.pure]
                           have hGL := renameShadowParamsBindings_getLast? props pNames els
                           cases hGE : els.getLast? <;> cases hGE' : (Lower.renameShadowParamsBindings props pNames els).getLast? <;>
                             simp only [hGE, hGE', Option.map_none, Option.map_some, reduceCtorEq, Option.some.injEq] at hGL
@@ -1253,8 +1253,8 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
                   | true =>
                       simp only [↓reduceIte]
                       cases hAuth : ANF.Eval.authCodePartChecked props bs cp with
-                      | error _ => simp [hAuth, Bind.bind, Except.bind]
-                      | ok _ => simp [hAuth, Bind.bind, Except.bind, hRel]
+                      | error _ => simp
+                      | ok _ => simp [hRel]
   | deserializeState pre =>
       simp only [noShadowSlotRefValue, Bool.not_eq_true'] at hNo
       unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall
@@ -1479,7 +1479,7 @@ private theorem find?_append_filterMap_shadow (props : List ANFProperty)
           rcases List.mem_cons.mp hp with rfl | hpR
           · cases hLx : s.lookupParam pn with
             | none => simp [hLx] at hBx
-            | some vx => simp [List.filterMap_cons, hSh, hLx, List.find?_cons]
+            | some vx => simp [hSh, hLx]
           · have hNe : x ≠ pn := fun hEq => hNd.1 (hEq ▸ hpR)
             cases hShX : Lower.shadowsMutableProp props x with
             | false =>
@@ -2243,7 +2243,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                               hInv1 hDPre hTyPre hTagPre hPushTx hScriptLvl hCodeMatch hConsCP
                                                                                                                             rcases hSimCP with ⟨anf2, stk2, hAnf2, hStk2, hInv2⟩ | ⟨e1, e2, hErrA2, hErrS2⟩
                                                                                                                             · dsimp only [s0, s1, sAuthS, sm1]
-                                                                                                                              rw [hAnf2, hStk2]; simp only [Bind.bind, Except.bind]
+                                                                                                                              rw [hAnf2, hStk2]; simp only []
                                                                                                                               -- Phase C: `postBs`.
                                                                                                                               have hPreNone2 : ((!p.properties.any (·.name == "txPreimage")) = true) → lookupType Γ0 "txPreimage" = none → anf2.lookupParam "txPreimage" = none := by
                                                                                                                                 intro hEx hN
@@ -2260,7 +2260,7 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                                 exact Option.some.inj hEq
                                                                                                                               rw [hPostSEq] at hSimPost
                                                                                                                               rcases hSimPost with ⟨anf3, stk3, hAnf3, hStk3, hInv3⟩ | ⟨e1, e2, hErrA3, hErrS3⟩
-                                                                                                                              · rw [hAnf3, hStk3]; simp only [Bind.bind, Except.bind]
+                                                                                                                              · rw [hAnf3, hStk3]; simp only []
                                                                                                                                 -- Phase D: terminal `assert sp.termRef` (elided `OP_VERIFY` + `OP_NIP` cleanup).
                                                                                                                                 obtain ⟨vTerm, hLookTerm, hMatchTerm⟩ := hInv3.tBind sp.termRef .tBool hTyTerm
                                                                                                                                 cases vTerm with
@@ -2290,9 +2290,9 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                                         simp [scriptAccepts, Stack.Eval.topTruthy, Stack.Eval.asBool?, Except.toOption]
                                                                                                                                     | false =>
                                                                                                                                         simp [scriptAccepts, Stack.Eval.topTruthy, Stack.Eval.asBool?, Except.toOption]
-                                                                                                                              · rw [hErrA3, hErrS3]; simp [scriptAccepts, Bind.bind, Except.bind, Except.toOption]
+                                                                                                                              · rw [hErrA3, hErrS3]; simp [scriptAccepts, Except.toOption]
                                                                                                                             · dsimp only [s0, s1, sAuthS, sm1]
-                                                                                                                              rw [hErrA2, hErrS2]; simp [scriptAccepts, Bind.bind, Except.bind, Except.toOption]
+                                                                                                                              rw [hErrA2, hErrS2]; simp [scriptAccepts, Except.toOption]
                                                                                                                           · rw [hErrA1, hErrS1]; simp [scriptAccepts, Bind.bind, Except.bind, Except.toOption]
 
 private theorem initialParamTypes?_map_shadow (props : List ANFProperty) :

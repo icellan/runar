@@ -7,6 +7,7 @@ import RunarVerification.ANF.Eval
 import RunarVerification.ANF.Eval.Stateful
 import RunarVerification.ANF.Eval.NestedCall
 import RunarVerification.Crypto.Secp256k1
+import RunarVerification.Crypto.Secp256k1GroupLaw
 import RunarVerification.Crypto.NistEC
 import RunarVerification.Crypto.WotsPlusSpec
 import RunarVerification.Crypto.Spec
@@ -83,6 +84,7 @@ import RunarVerification.Frontend.StatefulProof
 import RunarVerification.Frontend.Pass3Verify
 import RunarVerification.Frontend.Pass3MethodsVerify
 import RunarVerification.Frontend.StatefulPass3Verify
+import RunarVerification.Frontend.StatefulPass3MethodsVerify
 import RunarVerification.Stack.CompSim.ConsensusHardening
 import RunarVerification.Stack.CompSim.CleanStackParsed
 import RunarVerification.Stack.CompSim.StatefulConsensusHardening
@@ -94,6 +96,9 @@ import RunarVerification.Stack.CompSim.CorpusInvariantBindings
 import RunarVerification.Stack.CompSim.StatefulCorpusInvariants
 import RunarVerification.Stack.CompSim.CompileHexSafeWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers
+import RunarVerification.Stack.CompSim.CompileHexSafeActivePins
+import RunarVerification.Stack.CompSim.CompileHexSafeEcUnified
+import RunarVerification.Stack.CompSim.FlagshipSecurityInvariants
 import RunarVerification.Frontend.FullPipelineCapstone
 import RunarVerification.AxiomAuditCmd
 

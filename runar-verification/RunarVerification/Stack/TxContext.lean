@@ -540,7 +540,7 @@ theorem runOpcode_CHECKSIG_ValidTxContext
     (ctx : TxContext) (sigB pkB : ByteArray) (rest : List Value)
     (stkSt : StackState)
     (_ : ValidTxContext ctx)
-    (hPre : stkSt.preimage = TxContext.buildPreimage ctx)
+    (_hPre : stkSt.preimage = TxContext.buildPreimage ctx)
     (hStk : stkSt.stack = .vBytes pkB :: .vBytes sigB :: rest) :
     Eval.runOpcode "OP_CHECKSIG" stkSt =
     .ok { stkSt with stack := .vBool (authBackend.checkSig sigB pkB) :: rest } := by
@@ -563,7 +563,7 @@ theorem runOpcode_CHECKSIGVERIFY_ValidTxContext
     (ctx : TxContext) (sigB pkB : ByteArray) (rest : List Value)
     (stkSt : StackState)
     (_ : ValidTxContext ctx)
-    (hPre : stkSt.preimage = TxContext.buildPreimage ctx)
+    (_hPre : stkSt.preimage = TxContext.buildPreimage ctx)
     (hStk : stkSt.stack = .vBytes pkB :: .vBytes sigB :: rest)
     (hSig : authBackend.checkSig sigB pkB = true) :
     Eval.runOpcode "OP_CHECKSIGVERIFY" stkSt =

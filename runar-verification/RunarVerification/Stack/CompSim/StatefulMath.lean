@@ -219,7 +219,7 @@ private theorem m_split_int (s : StackState) (ops : List StackOp) (k : Nat) (n :
   rw [Stack.Eval.stepNonIf_opcode, Stack.Sim.runOpcode_SPLIT_def]
   have hNN : ¬((k : Int) < 0) := by omega
   have hNP : ¬((encodeMinimalLE n).size < k) := by omega
-  simp [popN, StackState.pop?, StackState.push, Stack.Eval.asBytesNum?_vBigint, asNonNegativeNat?, asInt?, hNN, hNP]
+  simp [popN, StackState.pop?, StackState.push, Stack.Eval.asBytesNum?_vBigint, hNN, hNP]
 
 /-! ## 2. `pow(base, exp)` (R-169) -/
 
@@ -662,7 +662,7 @@ private theorem absToBytesLE_pos_shape :
           have : m &&& (2 ^ 8 - 1) = m % 2 ^ 8 := Nat.and_two_pow_sub_one_eq_mod m 8
           simpa [Nat.mod_eq_of_lt hSmall] using this
         have hToNat : (UInt8.ofNat (m &&& 0xff)).toNat = m := by
-          rw [hAnd]; simp [UInt8.toNat_ofNat, Nat.mod_eq_of_lt hSmall]
+          rw [hAnd]; simp [Nat.mod_eq_of_lt hSmall]
         refine ⟨[], UInt8.ofNat (m &&& 0xff), hEq, by omega, ?_⟩
         rw [hToNat]; simp
       · have hGe256 : 256 ≤ m := by omega

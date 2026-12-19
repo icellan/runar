@@ -447,6 +447,33 @@ private theorem be32At_append_right (a b : ByteArray) (ha : a.size = 32) :
   · have hOut1 : ¬ (32 + i.val < (a ++ b).size) := by omega
     simp only [Nat.zero_add, hOut1, hIn, ↓reduceIte]
 
+/-- Extract the x-coordinate back from `makePoint x y` for canonical `0 ≤ x < FIELD_P`. -/
+theorem pointX_makePoint (x y : Int) (hx0 : 0 ≤ x) (hx1 : x < Secp256k1.FIELD_P) :
+    Secp256k1.pointX (Secp256k1.makePoint x y) = x := by
+  unfold Secp256k1.pointX Secp256k1.makePoint
+  have hXLt : x.natAbs < 256 ^ 32 := by
+    have hF := fieldP_lt_256_32
+    have hEq : (x.natAbs : Int) = x := Int.natAbs_of_nonneg hx0
+    omega
+  rw [be32OfNat_eq_intToBE32_aux x hx0 hx1, be32At_be32OfNat_append _ hXLt]
+  exact Int.natAbs_of_nonneg hx0
+
+/-- Extract the y-coordinate back from `makePoint x y` for canonical `0 ≤ y < FIELD_P`. -/
+theorem pointY_makePoint (x y : Int) (hy0 : 0 ≤ y) (hy1 : y < Secp256k1.FIELD_P) :
+    Secp256k1.pointY (Secp256k1.makePoint x y) = y := by
+  unfold Secp256k1.pointY Secp256k1.makePoint
+  have hYLt : y.natAbs < 256 ^ 32 := by
+    have hF := fieldP_lt_256_32
+    have hEq : (y.natAbs : Int) = y := Int.natAbs_of_nonneg hy0
+    omega
+  have hSzX : (Secp256k1.intToBE32 x).size = 32 := rfl
+  rw [be32At_append_right _ _ hSzX, be32OfNat_eq_intToBE32_aux y hy0 hy1]
+  have hApp : Secp256k1.be32OfNat y.natAbs = Secp256k1.be32OfNat y.natAbs ++ ByteArray.empty := by
+    apply ByteArray.ext; simp
+  conv => lhs; rw [hApp]
+  rw [be32At_be32OfNat_append _ hYLt]
+  exact Int.natAbs_of_nonneg hy0
+
 private theorem ecNegateRaw_props (p : ByteArray) (_hSz : p.size = 64)
     (hX : Secp256k1.pointX p < Secp256k1.FIELD_P)
     (_hY : Secp256k1.pointY p < Secp256k1.FIELD_P) :

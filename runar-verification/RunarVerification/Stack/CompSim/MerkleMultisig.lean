@@ -62,7 +62,7 @@ theorem lowerValueP_call_checkMultiSig (progMethods : List ANFMethod) (props : L
   unfold Lower.lowerValueP Lower.isExtractor
   simp only [
     show "checkMultiSig".startsWith "extract" = false by decide +kernel,
-    String.reduceEq, decide_false, decide_true, Bool.false_or, Bool.or_false,
+    String.reduceEq, decide_false, Bool.or_false,
     Bool.false_eq_true, ↓reduceIte, hSigs, hPks]
 
 theorem lowerValueP_call_merkleRoot (progMethods : List ANFMethod) (props : List ANFProperty)
@@ -97,15 +97,14 @@ theorem lowerValueP_call_merkleRoot (progMethods : List ANFMethod) (props : List
   · unfold Lower.lowerValueP Lower.isExtractor
     simp only [
       show "merkleRootSha256".startsWith "extract" = false by decide +kernel,
-      String.reduceEq, decide_false, decide_true, Bool.false_or, Bool.or_false,
-      Bool.true_or, Bool.false_eq_true, ↓reduceIte]
+      String.reduceEq, decide_false, decide_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
     unfold Lower.lowerMerkleRootOpsLive
     simp only [hConst, hRange, ↓reduceIte]
     rfl
   · unfold Lower.lowerValueP Lower.isExtractor
     simp only [
       show "merkleRootHash256".startsWith "extract" = false by decide +kernel,
-      String.reduceEq, decide_false, decide_true, Bool.false_or, Bool.or_false,
+      String.reduceEq, decide_false, decide_true, Bool.or_false,
       Bool.or_true, Bool.false_eq_true, ↓reduceIte]
     unfold Lower.lowerMerkleRootOpsLive
     simp only [hConst, hRange, ↓reduceIte]
@@ -264,7 +263,7 @@ theorem runOps_checkMultiSig_body (sigs pks : List ByteArray)
     simp only [StackState.pop?, hNatPks, hPopPks, hNatSigs]
     by_cases hGt : sigs.length > pks.length
     · simp only [hGt, ↓reduceIte]
-    · simp only [hGt, ↓reduceIte, hPopSigs, StackState.pop?, List.reverse_reverse]
+    · simp only [hGt, ↓reduceIte, hPopSigs, List.reverse_reverse]
   by_cases hGt : sigs.length > pks.length
   · right
     simp only [hGt, ↓reduceIte] at hParse ⊢
@@ -314,10 +313,10 @@ private theorem runOps_merkleIndexBound (d : Nat) (idx : Int) (stk : StackState)
   rw [Stack.Eval.runOps_cons_nonIf_eq _ _ _ (by intro _ _ h; cases h)]
   by_cases hIn : 0 ≤ idx ∧ idx < Int.ofNat (2 ^ d)
   · have hDec : decide (0 ≤ idx ∧ idx < Int.ofNat (2 ^ d)) = true := decide_eq_true hIn
-    simp only [hIn, ↓reduceIte, hDec]
+    simp only [hIn]
     simp [stepNonIf, Stack.Eval.runOpcode, StackState.pop?, Stack.Eval.asBool?, Stack.Eval.runOps_nil]
   · have hDec : decide (0 ≤ idx ∧ idx < Int.ofNat (2 ^ d)) = false := decide_eq_false hIn
-    simp only [hIn, ↓reduceIte, hDec]
+    simp only [hIn, ↓reduceIte]
     simp [stepNonIf, Stack.Eval.runOpcode, StackState.pop?, Stack.Eval.asBool?]
 
 private theorem int_ofNat_div_eq (a b : Nat) :
@@ -482,7 +481,7 @@ private theorem runOps_mLevel_step (i : Nat) (hashOp : String)
                 altstack := .vBigint idx :: .vBytes (proof.extract 32 proof.size) :: alt,
                 outputs := out, props := pr, preimage := pre } := by
         rcases hHash with rfl | rfl
-        · simp only [show ("OP_SHA256" = "OP_HASH256") = false by decide, ↓reduceIte]; rfl
+        · simp only [show ("OP_SHA256" = "OP_HASH256") = false by decide]; rfl
         · simp only [↓reduceIte]; rfl
       rw [runOps_nonIf_step_mm _ _ _ _ (by intro _ _ h; cases h) hHashStep]
       rw [runOps_nonIf_step_mm _ _ _ _ (by intro _ _ h; cases h) rfl]
@@ -748,7 +747,7 @@ theorem lowerValueP_call_verifyRabinSig (progMethods : List ANFMethod) (props : 
   unfold Lower.lowerValueP Lower.isExtractor
   simp only [
     show "verifyRabinSig".startsWith "extract" = false by decide +kernel,
-    String.reduceEq, decide_false, decide_true, Bool.false_or, Bool.or_false,
+    String.reduceEq, decide_false, Bool.or_false,
     Bool.false_eq_true, ↓reduceIte]
   unfold Lower.lowerVerifyRabinSigOpsLive Stack.Rabin.rabinBodyOps
   rfl

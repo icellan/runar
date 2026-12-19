@@ -884,7 +884,7 @@ private theorem structureFlatIfsAux_of_noFlatIfTokens :
       | succ f => rfl
   | op :: rest, fuel, hFuel, hNo => by
       cases fuel with
-      | zero => simp [stackOpsNodeCount] at hFuel
+      | zero => simp at hFuel
       | succ f =>
           cases op with
           | opcode code =>

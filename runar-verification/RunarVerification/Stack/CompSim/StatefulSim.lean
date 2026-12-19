@@ -366,7 +366,9 @@ theorem statefulInv_push {cp : ByteArray} {sm : StackMap} {tags : List STag}
     | zero =>
         simp only [StackMap.push, List.getElem?_cons_zero, Option.some.injEq] at hi
         subst hi
-        cases tg <;> simpa [StackState.push] using hTop
+        cases tg with
+        | dead => trivial
+        | _ => simp only [StackState.push, List.getElem?_cons_zero]; exact hTop
     | succ j =>
         exact hInv.slotEq j n hi
 
@@ -522,7 +524,7 @@ theorem runOps_bringToTop_stateful {cp : ByteArray} {sm : StackMap} {tags : List
           | true =>
               rcases sm with _ | ⟨s0, _ | ⟨s1, sr⟩⟩ <;> try (simp at hLt)
               simp [runOps, stepNonIf, applySwap, List.eraseIdx]
-          | false => simp [runOps, stepNonIf, applyOver, StackState.push]
+          | false => simp [runOps, stepNonIf, applyOver]
       | succ d2 =>
           cases d2 with
           | zero =>
@@ -535,7 +537,7 @@ theorem runOps_bringToTop_stateful {cp : ByteArray} {sm : StackMap} {tags : List
                   simp [runOps, stepNonIf, applyRot, List.eraseIdx]
               | false =>
                   have hNotGe : ¬(2 ≥ (v0 :: v1 :: v2 :: r2).length) := by simp
-                  simp [runOps, stepNonIf, applyPickStruct, StackState.push, hNotGe]
+                  simp [runOps, stepNonIf, applyPickStruct, StackState.push]
           | succ d3 =>
               have hNotGe : ¬(d3 + 3 ≥ st.length) := by omega
               have hGetD : st[d3 + 3]?.getD default = v := by rw [hVal]; rfl
@@ -543,7 +545,7 @@ theorem runOps_bringToTop_stateful {cp : ByteArray} {sm : StackMap} {tags : List
               cases consume with
               | true =>
                   simp only [↓reduceIte, hEq3]
-                  simp [runOps, stepNonIf, applyRoll, StackState.push, hNotGe, hGetD]
+                  simp [runOps, stepNonIf, applyRoll, hNotGe, hGetD]
               | false => simp [runOps, stepNonIf, applyPickStruct, StackState.push, hNotGe, hGetD]
 
 theorem runOps_loadBind {cp : ByteArray} {sm : StackMap} {tags : List STag}
@@ -687,7 +689,7 @@ theorem runOps_buildChangeOutput_stateful {cp : ByteArray} {sm : StackMap} {tags
   let tSuf := .dead :: (bringToTopSTags (.dead :: tags) dpkh c1).drop 2
   let c2 := Lower.operandConsume lu outerProt amount [pkh, amount] ci
   have hLoad2 := runOps_loadBind c2 hInvSuf hDamt hTamt hAmtV
-  have hDamtPos : damt ≠ 0 := by intro h0; subst h0; simp [tSuf] at hTamt
+  have hDamtPos : damt ≠ 0 := by intro h0; subst h0; simp at hTamt
   let rest2 := if c2 then rest1.eraseIdx (damt - 1) else rest1
   have hStk2 : (if c2 then (.vBytes (pfx ++ pkhBs ++ sfx) :: rest1).eraseIdx damt
                 else .vBytes (pfx ++ pkhBs ++ sfx) :: rest1) =
@@ -1099,12 +1101,12 @@ theorem runOps_getStateScriptProp_stateful {props : List ANFProperty} {cp : Byte
                       have hPop := statefulInv_popN hLoad.2.2 1
                       have hP := statefulInv_push_dead hPop "_conv" v'
                       cases hNum : Lower.propTypeIsNumeric prop.type
-                      · simp only [hNum, Bool.false_eq_true, ↓reduceIte]
+                      · simp only [Bool.false_eq_true, ↓reduceIte]
                         have hSm1 := hLoad.2.1
                         dsimp only [consume] at hSm1
                         rw [hSm1]
                         simpa [stk1, rest1, hSm1, consume, StackMap.popN, StackMap.push, StackState.push] using hP
-                      · simp only [hNum, ↓reduceIte]
+                      · simp only [↓reduceIte]
                         simpa [stk1, rest1, consume, StackState.push] using hP
       | none =>
           simp only [hD] at hChk ⊢
