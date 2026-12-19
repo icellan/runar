@@ -345,6 +345,114 @@ end
 def patchPinStackProgram (len : Nat) (stack : StackProgram) : StackProgram :=
   { stack with methods := stack.methods.map (fun m => { m with ops := patchPinOps len m.ops }) }
 
+mutual
+/-- O(1)-stack tail-recursive twin of `patchPinOps` for arbitrarily large scripts (up to 2 MB). -/
+def patchPinOpsTRAux (len : Nat) (acc : List StackOp) : List StackOp → List StackOp
+  | a :: b :: c :: d :: e :: rest =>
+      if isZero4Pin a b c d e then
+        patchPinOpsTRAux len ((patchedCodePartLenOps len).reverse ++ acc) rest
+      else
+        patchPinOpsTRAux len (patchPinOpTR len a :: acc) (b :: c :: d :: e :: rest)
+  | a :: rest => patchPinOpsTRAux len (patchPinOpTR len a :: acc) rest
+  | [] => acc.reverse
+termination_by ops => sizeOf ops
+
+def patchPinOptTR (len : Nat) : Option (List StackOp) → Option (List StackOp)
+  | none => none
+  | some xs => some (patchPinOpsTRAux len [] xs)
+termination_by opt => sizeOf opt
+
+def patchPinOpTR (len : Nat) : StackOp → StackOp
+  | .ifOp thn els => .ifOp (patchPinOpsTRAux len [] thn) (patchPinOptTR len els)
+  | op => op
+termination_by op => sizeOf op
+end
+
+def patchPinOpsTR (len : Nat) (ops : List StackOp) : List StackOp :=
+  patchPinOpsTRAux len [] ops
+
+def patchPinStackProgramTR (len : Nat) (stack : StackProgram) : StackProgram :=
+  { stack with methods := stack.methods.map (fun m => { m with ops := patchPinOpsTR len m.ops }) }
+
+private theorem patchPinOpTR_eq_of_list (len : Nat) (a : StackOp)
+    (hList : ∀ xs, sizeOf xs < sizeOf a → patchPinOpsTRAux len [] xs = patchPinOps len xs) :
+    patchPinOpTR len a = patchPinOp len a := by
+  cases a with
+  | ifOp thn els =>
+      unfold patchPinOpTR patchPinOp
+      have hThn : patchPinOpsTRAux len [] thn = patchPinOps len thn :=
+        hList thn (by simp; omega)
+      have hEls : patchPinOptTR len els = patchPinOpt len els := by
+        cases els with
+        | none => unfold patchPinOptTR patchPinOpt; rfl
+        | some e =>
+            unfold patchPinOptTR patchPinOpt
+            exact congrArg some (hList e (by simp; omega))
+      rw [hThn, hEls]
+  | _ => unfold patchPinOpTR patchPinOp; rfl
+
+private theorem patchPinOpsTRAux_eq (len : Nat) :
+    ∀ (ops acc : List StackOp), patchPinOpsTRAux len acc ops = acc.reverse ++ patchPinOps len ops := by
+  intro ops
+  suffices h : ∀ (k : Nat) (ops acc : List StackOp), sizeOf ops = k →
+      patchPinOpsTRAux len acc ops = acc.reverse ++ patchPinOps len ops from
+    fun acc => h (sizeOf ops) ops acc rfl
+  intro k
+  induction k using Nat.strongRecOn with
+  | ind k ih =>
+      intro ops acc hSz
+      match ops with
+      | [] => simp [patchPinOpsTRAux, patchPinOps]
+      | [a] =>
+          unfold patchPinOpsTRAux patchPinOps
+          have hLtA : sizeOf a < k := by rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+          have hOp : patchPinOpTR len a = patchPinOp len a :=
+            patchPinOpTR_eq_of_list len a (fun u hu => by
+              have h := ih (sizeOf u) (Nat.lt_trans hu hLtA) u [] rfl; simpa using h)
+          rw [hOp, patchPinOpsTRAux, patchPinOps, List.reverse_cons]
+      | [a, b] =>
+          unfold patchPinOpsTRAux patchPinOps
+          have hLtA : sizeOf a < k := by rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+          have hLtR : sizeOf [b] < k := by rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+          have hOp := patchPinOpTR_eq_of_list len a (fun u hu => by
+            have h := ih (sizeOf u) (Nat.lt_trans hu hLtA) u [] rfl; simpa using h)
+          rw [hOp, ih (sizeOf [b]) hLtR [b] (patchPinOp len a :: acc) rfl, List.reverse_cons, List.append_assoc]; rfl
+      | [a, b, c] =>
+          unfold patchPinOpsTRAux patchPinOps
+          have hLtA : sizeOf a < k := by rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+          have hLtR : sizeOf [b, c] < k := by rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+          have hOp := patchPinOpTR_eq_of_list len a (fun u hu => by
+            have h := ih (sizeOf u) (Nat.lt_trans hu hLtA) u [] rfl; simpa using h)
+          rw [hOp, ih (sizeOf [b, c]) hLtR [b, c] (patchPinOp len a :: acc) rfl, List.reverse_cons, List.append_assoc]; rfl
+      | [a, b, c, d] =>
+          unfold patchPinOpsTRAux patchPinOps
+          have hLtA : sizeOf a < k := by rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+          have hLtR : sizeOf [b, c, d] < k := by rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+          have hOp := patchPinOpTR_eq_of_list len a (fun u hu => by
+            have h := ih (sizeOf u) (Nat.lt_trans hu hLtA) u [] rfl; simpa using h)
+          rw [hOp, ih (sizeOf [b, c, d]) hLtR [b, c, d] (patchPinOp len a :: acc) rfl, List.reverse_cons, List.append_assoc]; rfl
+      | a :: b :: c :: d :: e :: rest =>
+          unfold patchPinOpsTRAux patchPinOps
+          split
+          · have hLtR : sizeOf rest < k := by rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+            rw [ih (sizeOf rest) hLtR rest _ rfl, List.reverse_append, List.reverse_reverse, List.append_assoc]
+          · have hLtA : sizeOf a < k := by rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+            have hLtR : sizeOf (b :: c :: d :: e :: rest) < k := by
+              rw [← hSz]; simp only [List.cons.sizeOf_spec]; omega
+            have hOp := patchPinOpTR_eq_of_list len a (fun u hu => by
+              have h := ih (sizeOf u) (Nat.lt_trans hu hLtA) u [] rfl; simpa using h)
+            rw [hOp, ih (sizeOf (b :: c :: d :: e :: rest)) hLtR _ _ rfl, List.reverse_cons, List.append_assoc]; rfl
+
+theorem patchPinOpsTR_eq (len : Nat) (ops : List StackOp) :
+    patchPinOpsTR len ops = patchPinOps len ops := by
+  unfold patchPinOpsTR; rw [patchPinOpsTRAux_eq]; rfl
+
+theorem patchPinStackProgramTR_eq (len : Nat) (stack : StackProgram) :
+    patchPinStackProgramTR len stack = patchPinStackProgram len stack := by
+  unfold patchPinStackProgramTR patchPinStackProgram
+  congr 1; apply List.map_congr_left
+  intro m _; congr 1; exact patchPinOpsTR_eq len m.ops
+
 private theorem opsMinimalSafe_append_ap : ∀ (xs ys : List StackOp),
     opsMinimalSafe (xs ++ ys) = (opsMinimalSafe xs && opsMinimalSafe ys)
   | [], ys => by simp [opsMinimalSafe]
@@ -504,7 +612,22 @@ def checkCompileHexPinAligned (p : ANFProgram) : Bool :=
     (Emit.emitFast (patchPinStackProgram (prePatch.size + delta) stack))
   patchedBytes.data == opPatched.data
 
-private theorem compileHexSafe_extract_patched_bytes
+/-- O(1)-stack tail-recursive twin of `checkCompileHexPinAligned` (safe for 2 MB contracts). -/
+def checkCompileHexPinAlignedTR (p : ANFProgram) : Bool :=
+  let stack := compileHexStackOf p
+  let prePatch := Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) (Emit.emitFast stack)
+  let (exact, delta) := Pipeline.pinCodePartLength stack p.properties
+  let patchedBytes := Pipeline.patchCodePartLenPins prePatch delta exact
+  let opPatched := Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack)
+    (Emit.emitFast (patchPinStackProgramTR (prePatch.size + delta) stack))
+  patchedBytes.data == opPatched.data
+
+theorem checkCompileHexPinAlignedTR_eq (p : ANFProgram) :
+    checkCompileHexPinAlignedTR p = checkCompileHexPinAligned p := by
+  unfold checkCompileHexPinAlignedTR checkCompileHexPinAligned
+  simp only [patchPinStackProgramTR_eq]
+
+theorem compileHexSafe_extract_patched_bytes
     (p : ANFProgram) (hex : String)
     (hHex : Pipeline.compileHexSafe p = .ok hex)
     (hAlign : checkCompileHexPinAligned p = true) :
@@ -667,7 +790,7 @@ def PinTopIsCodePartLen (beforePin : List StackOp) (codePart : ByteArray) (sAfte
   ∀ sPin, runOps beforePin sAfterPushTx = .ok sPin →
     ∃ rest, sPin.stack = .vBigint (Int.ofNat codePart.size) :: rest
 
-private theorem runOps_activePin_post_eq
+theorem runOps_activePin_post_eq
     (beforePin afterPin : List StackOp) (len : Nat) (codePart : ByteArray) (sMid : StackState)
     (hLen : len < 2 ^ 31)
     (hCodeLen : codePart.size = len)
@@ -685,7 +808,7 @@ private theorem runOps_activePin_post_eq
       rw [runOps_patchedCodePartLenOps_ok len hLen rest sPin hStk,
           runOps_verifyCodePartLenOps_ap len rest sPin hStk]
 
-private theorem runOps_activePin_post_rejects
+theorem runOps_activePin_post_rejects
     (beforePin afterPin : List StackOp) (len : Nat) (codePart : ByteArray) (sMid : StackState)
     (hLen : len < 2 ^ 31)
     (hMismatch : codePart.size ≠ len)
@@ -707,7 +830,7 @@ private theorem stackMatchesTypes_len_ap :
   | _ :: _, [], h => False.elim h
   | _ :: ts, _ :: vs, ⟨_, hR⟩ => by simp [stackMatchesTypes_len_ap ts vs hR]
 
-private theorem runParsedBytes_statefulCleanStack_exec_eq_ap
+theorem runParsedBytes_statefulCleanStack_exec_eq_ap
     (finalOps : List StackOp) (initTypes : List ValType) (flag : Option Nat)
     (preFin postFin preS postS : List StackOp) (blob : ByteArray)
     (initialStack : StackState)

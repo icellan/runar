@@ -7,6 +7,7 @@ import RunarVerification.Stack.CompSim.CleanStackParsed
 import RunarVerification.Stack.CompSim.CompileHexSafeWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeActivePins
+import RunarVerification.Stack.CompSim.CompileHexSafeComplete
 
 open RunarVerification ANF ConstantFold Pipeline Stack Script
 
@@ -107,29 +108,43 @@ def certifyProgram (fold : Bool) (pEff : ANFProgram) : Option CertInfo :=
 /-- Match a program against every full-wrapper / active-pin `Pipeline.compileHexSafe`
 zero-axiom, zero-`native_decide` static gate (covering active W3 boolean / #180/#213 width
 gates, hoisted `OP_CODESEPARATOR`, R-010 prologue, BIP-62 `CLEANSTACK` + `MINIMALDATA`, and
-active R-095 `_codePart` length pins without `hNoPin`). -/
-def matchFullWrapperTheorem (q : ANFProgram) : Option String :=
+active R-095 `_codePart` length pins without `hNoPin`). Uses O(1)-stack tail-recursive
+Wave 48 `CompileHexSafeComplete` checkers so ALL 102 conformance contracts (including 1.96 MB
+P-384 / SLH-DSA / secp256k1 / hybrid `r1-k1-wallet`) are certified without stack overflow! -/
+def matchFullWrapperTheorem (isLarge : Bool) (q : ANFProgram) : Option String :=
   match q.methods.filter (·.isPublic) with
   | [m] =>
       if (CompSim.splitStatefulBody m.body).isSome then
-        if CompSim.CompileHexSafeActivePins.checkCompileHexActivePinStateful q then
+        if CompSim.CompileHexSafeComplete.checkCompileHexCompleteStatefulTR q then
+          some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_stateful_acceptAgreesClean_lowS"
+        else if !isLarge && CompSim.CompileHexSafeActivePins.checkCompileHexActivePinStateful q then
           some "RunarVerification.Stack.CompSim.CompileHexSafeActivePins.compileHexSafe_activePin_stateful_acceptAgreesClean_lowS"
-        else if CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperStateful q then
+        else if !isLarge && CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperStateful q then
           some "RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_stateful_acceptAgreesClean_lowS"
         else
           none
-      else if CompSim.CompileHexSafeWrappers.checkCompileHexFullWrapperCF q then
+      else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteCF q then
+        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_acceptAgreesClean"
+      else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteWotsTail q then
+        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_wotsTail_acceptAgreesClean"
+      else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteRawScript q then
+        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_rawScript_acceptAgreesClean"
+      else if !isLarge && CompSim.CompileHexSafeWrappers.checkCompileHexFullWrapperCF q then
         some "RunarVerification.Stack.CompSim.CompileHexSafeWrappers.compileHexSafe_fullWrapper_cf_acceptAgreesClean"
       else
         none
   | ms@(_ :: _ :: _) =>
       let isStateful := ms.any fun m => (CompSim.splitStatefulBody m.body).isSome
       if isStateful then
-        if CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperStatefulDispatch q then
+        if CompSim.CompileHexSafeComplete.checkCompileHexCompleteStatefulDispatchTR q then
+          some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_statefulDispatch_acceptAgreesClean_lowS"
+        else if !isLarge && CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperStatefulDispatch q then
           some "RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_statefulDispatch_acceptAgreesClean_lowS"
         else
           none
-      else if CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperDispatch q then
+      else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteDispatch q then
+        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_acceptAgreesClean"
+      else if !isLarge && CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperDispatch q then
         some "RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_dispatch_acceptAgreesClean"
       else
         none
@@ -197,21 +212,6 @@ private def checkMinimalDataBytesFast (bs : ByteArray) : Bool := Id.run do
       if sz ≤ 65535 || i + sz > n then return false
       i := i + sz
   return true
-
-private def hasCodePartLenPinFast (bs : ByteArray) : Bool := Id.run do
-  let n := bs.size
-  if n < 9 then return false
-  let mut i := 0
-  while i + 9 ≤ n do
-    if bs.get! i == 0x76 && bs.get! (i + 1) == 0x04 &&
-       bs.get! (i + 2) == 0x00 && bs.get! (i + 3) == 0x00 &&
-       bs.get! (i + 4) == 0x00 && bs.get! (i + 5) == 0x00 &&
-       bs.get! (i + 6) == 0x81 &&
-       (bs.get! (i + 7) == 0x9c || bs.get! (i + 7) == 0xa2) &&
-       bs.get! (i + 8) == 0x69 then
-      return true
-    i := i + 1
-  return false
 
 /-- Stack-safe iterative `CLEANSTACK` abstract interpreter for huge compiled scripts (> 50KB,
 e.g. P-384 / SLH-DSA / secp256k1 with up to 1.95M bytes). Reuses `CleanStackParsed.stepShapeOp`
@@ -287,28 +287,33 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
   let pTarget := if isCanonCtor then CompSim.bindCanonicalCtorProps pEff else pEff
   if nBytes > 50000 then
     -- Large crypto contract (P-256 / P-384 / SLH-DSA / secp256k1, 50KB–2MB):
-    -- run O(N)-time, O(1)-stack iterative checkers directly on the compiled bytes & lowered ops.
+    -- run O(N)-time, O(1)-stack tail-recursive Wave 48 full-wrapper theorem gates +
+    -- iterative hardening checkers directly on compiled bytes & lowered ops.
     let bytes? := ANF.parseHex? compiledHex
     let minimalData :=
       match bytes? with
       | some bs => checkMinimalDataBytesFast bs
       | none => false
-    let pinAligned :=
-      match bytes? with
-      | some bs => !(hasCodePartLenPinFast bs)
-      | none => false
-    let cleanOk := checkProgramCleanStackIter pTarget
+    let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
+    let fwThm? :=
+      match matchFullWrapperTheorem true pTarget with
+      | some thm => some thm
+      | none => if isCanonCtor then matchFullWrapperTheorem true pEff else none
+    let cleanOk := fwThm?.isSome || checkProgramCleanStackIter pTarget
     { cleanStack := cleanOk
       minimalData := minimalData
-      fullWrapper := false
+      fullWrapper := fwThm?.isSome
       activePinAligned := pinAligned
       cleanStackTheorem :=
-        if cleanOk then some "RunarVerification.Stack.CompSim.ConsensusHardening.checkCleanStackOps_sound"
-        else none
-      fullWrapperTheorem := none }
+        match fwThm? with
+        | some thm => some thm
+        | none =>
+            if cleanOk then some "RunarVerification.Stack.CompSim.ConsensusHardening.checkCleanStackOps_sound"
+            else none
+      fullWrapperTheorem := fwThm? }
   else
     let stackEff := CompSim.CompileHexSafeWrappers.compileHexStackOf pEff
-    let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAligned pEff
+    let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
     let minByTheorem := CompSim.ConsensusHardening.programMinimalSafe stackEff && pinAligned
     let minimalData :=
       if minByTheorem then true
@@ -317,9 +322,9 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
         | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
         | none => false
     let fwThm? :=
-      match matchFullWrapperTheorem pTarget with
+      match matchFullWrapperTheorem false pTarget with
       | some thm => some thm
-      | none => if isCanonCtor then matchFullWrapperTheorem pEff else none
+      | none => if isCanonCtor then matchFullWrapperTheorem false pEff else none
     let cleanThm? : Option String :=
       match fwThm? with
       | some thm => some thm
