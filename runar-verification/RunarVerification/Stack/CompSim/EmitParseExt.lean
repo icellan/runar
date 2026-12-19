@@ -2128,14 +2128,14 @@ private theorem liftIntBin_sound {ta tb : CanonTag} {rest altTags : List CanonTa
 
 private theorem liftIntUnary_sound {t : CanonTag} {rest altTags : List CanonTag}
     {sP sO : StackState} (f : Int → ANF.Eval.Value)
-    (hT : t = .exact ∨ t = .boolAsInt)
+    (_hT : t = .exact ∨ t = .boolAsInt)
     (hRel : CanonStateRel (t :: rest) altTags sP sO) :
     CanonResultRel (.exact :: rest) altTags (liftIntUnary sP f) (liftIntUnary sO f) := by
   obtain ⟨hStk, hAlt, hOut, hProps, hPre⟩ := hRel
   obtain ⟨vp1, rP1, vo1, rO1, hP, hO, hV1, hR1⟩ := canonListRel_cons_elim hStk
-  have hInt := asInt?_eq_of_canonValRel_int hT hV1
-  simp only [liftIntUnary, StackState.pop?, hP, hO, hInt]
-  cases asInt? vo1 with
+  have hNum := asNum?_eq_of_canonValRel hV1
+  simp only [liftIntUnary, StackState.pop?, hP, hO, hNum]
+  cases asNum? vo1 with
   | none => trivial
   | some _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
 

@@ -555,7 +555,7 @@ private theorem opcodeSigTable_all_sound :
   · exact sound_unInt_total "OP_1ADD" (fun a => a + 1) (Or.inl rfl) rfl (fun _ _ _ _ _ _ => rfl)
   · exact sound_unInt_total "OP_1SUB" (fun a => a - 1) (Or.inl rfl) rfl (fun _ _ _ _ _ _ => rfl)
   · exact sound_unInt_total "OP_2MUL" (fun a => 2 * a) (Or.inr rfl) rfl (fun _ _ _ _ _ _ => rfl)
-  · exact sound_unInt_total "OP_2DIV" (fun a => a / 2) (Or.inr rfl) rfl (fun _ _ _ _ _ _ => rfl)
+  · exact sound_unInt_total "OP_2DIV" (fun a => Int.tdiv a 2) (Or.inr rfl) rfl (fun _ _ _ _ _ _ => rfl)
   · -- OP_ADD
     intro ts ts' s hMatch hSig
     rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
@@ -637,7 +637,7 @@ private theorem opcodeSigTable_all_sound :
   · exact sound_OP_LSHIFT
   · exact sound_OP_RSHIFT
   · exact sound_binIntToInt_total "OP_LSHIFTNUM" (fun a b => a * 2 ^ b.toNat) (Or.inr rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
-  · exact sound_binIntToInt_total "OP_RSHIFTNUM" (fun a b => a / 2 ^ b.toNat) (Or.inr rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
+  · exact sound_binIntToInt_total "OP_RSHIFTNUM" (fun a b => Int.tdiv a (2 ^ b.toNat)) (Or.inr rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
   · exact sound_binIntToInt_total "OP_MIN" (fun a b => min a b) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
   · exact sound_binIntToInt_total "OP_MAX" (fun a b => max a b) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
   · exact sound_binIntToBool_total "OP_NUMEQUAL" (fun a b => decide (a = b)) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)

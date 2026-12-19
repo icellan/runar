@@ -345,22 +345,22 @@ private theorem runOps_mShiftBits (i : Nat) (idx : Int) (hNonNeg : 0 ≤ idx)
       exact Stack.Eval.runOps_nil _
   | 1 =>
       unfold mShiftBits mOpc
-      have hDiv : idx / (2 : Int) = Int.ofNat (idx.natAbs / 2 ^ 1) := by
-        rw [hEqNat]; exact int_ofNat_div_eq idx.natAbs 2
+      have hDiv : Int.tdiv idx (2 : Int) = Int.ofNat (idx.natAbs / 2 ^ 1) := by
+        rw [Int.tdiv_eq_ediv_of_nonneg hNonNeg, hEqNat]; exact int_ofNat_div_eq idx.natAbs 2
       have hStep : stepNonIf (.opcode "OP_2DIV")
           { stack := .vBigint idx :: rest, altstack := alt, outputs := out, props := pr, preimage := pre } =
           .ok { stack := .vBigint (Int.ofNat (idx.natAbs / 2 ^ 1)) :: rest,
                 altstack := alt, outputs := out, props := pr, preimage := pre } := by
-        simp [stepNonIf, Stack.Eval.runOpcode, Stack.Eval.liftIntUnary, StackState.pop?,
-              Stack.Eval.asInt?, StackState.push, hDiv]
+        simp only [stepNonIf, Stack.Eval.runOpcode, Stack.Eval.liftIntUnary, StackState.pop?,
+              Stack.Eval.asNum?_vBigint, StackState.push, hDiv]
       rw [runOps_nonIf_step_mm _ _ _ _ (by intro _ _ h; cases h) hStep, Stack.Eval.runOps_nil]
   | n + 2 =>
       unfold mShiftBits mPushI mOpc
       rw [runOps_nonIf_step_mm _ _ _ _ (by intro _ _ h; cases h) rfl]
       dsimp only [StackState.push]
       have hToNat : (Int.ofNat (n + 2)).toNat = n + 2 := rfl
-      have hDiv : idx / ((2 : Int) ^ (Int.ofNat (n + 2)).toNat) = Int.ofNat (idx.natAbs / 2 ^ (n + 2)) := by
-        rw [hEqNat, hToNat, show (2 : Int) = Int.ofNat 2 from rfl, int_pow_ofNat 2 (n + 2)]
+      have hDiv : Int.tdiv idx ((2 : Int) ^ (Int.ofNat (n + 2)).toNat) = Int.ofNat (idx.natAbs / 2 ^ (n + 2)) := by
+        rw [Int.tdiv_eq_ediv_of_nonneg hNonNeg, hEqNat, hToNat, show (2 : Int) = Int.ofNat 2 from rfl, int_pow_ofNat 2 (n + 2)]
         exact int_ofNat_div_eq idx.natAbs (2 ^ (n + 2))
       have hStep : stepNonIf (.opcode "OP_RSHIFTNUM")
           { stack := .vBigint (Int.ofNat (n + 2)) :: .vBigint idx :: rest,

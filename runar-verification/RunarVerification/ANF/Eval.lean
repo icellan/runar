@@ -681,6 +681,12 @@ theorem callBuiltin_pow_negative_exp :
      | _ => false) = true := by
   decide
 
+theorem callBuiltin_pow_exp33_errors :
+    (match callBuiltin? "pow" [.vBigint 2, .vBigint 33] with
+     | .error (.typeError _) => true
+     | _ => false) = true := by
+  decide
+
 theorem callBuiltin_sqrt_perfect_sample :
     (match callBuiltin? "sqrt" [.vBigint 144] with
      | .ok (some (.vBigint n)) => n == 12
@@ -701,6 +707,13 @@ theorem callBuiltin_sqrt_zero_sample :
 
 theorem callBuiltin_sqrt_negative_errors :
     (match callBuiltin? "sqrt" [.vBigint (-4)] with
+     | .error (.typeError _) => true
+     | _ => false) = true := by
+  decide
+
+theorem callBuiltin_sqrt_2pow495_errors :
+    (match callBuiltin? "sqrt"
+      [.vBigint 0x8000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000] with
      | .error (.typeError _) => true
      | _ => false) = true := by
   decide
