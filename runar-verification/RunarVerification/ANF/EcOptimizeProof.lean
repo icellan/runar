@@ -4373,12 +4373,12 @@ private theorem noOpaque64_callBuiltinStateful (cp : ByteArray) (fn : String) (a
             | nil =>
                 dsimp only at h
                 cases h1 : valueAsBytesNum? stateV <;> cases h2 : valueAsNum? amtV <;>
-                  simp only [h1, h2, Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-                obtain ⟨_, _, h3⟩ := bindOk h; simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h3
-            | cons _ _ => simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-          | nil => simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-        | nil => simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-      | nil => simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
+                  simp only [h1, h2] at h <;> try (cases h)
+                obtain ⟨_, _, h3⟩ := bindOk h; cases h3
+            | cons _ _ => cases h
+          | nil => cases h
+        | nil => cases h
+      | nil => cases h
     · intro b hb; subst hb
       cases args with
       | cons pkhV r1 => cases r1 with
@@ -4386,31 +4386,31 @@ private theorem noOpaque64_callBuiltinStateful (cp : ByteArray) (fn : String) (a
           | nil =>
               dsimp only at h
               cases h1 : valueAsBytesNum? pkhV <;> cases h2 : valueAsNum? amtV <;>
-                simp only [h1, h2, Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-              obtain ⟨_, _, h3⟩ := bindOk h; simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h3
-          | cons _ _ => simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-        | nil => simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-      | nil => simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
+                simp only [h1, h2] at h <;> try (cases h)
+              obtain ⟨_, _, h3⟩ := bindOk h; cases h3
+          | cons _ _ => cases h
+        | nil => cases h
+      | nil => cases h
     · intro b hb; subst hb
       repeat (any_goals split at h)
-      all_goals simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
+      all_goals cases h
     · intro b hb; subst hb
       split at h
-      · unfold powStateful at h; split at h <;> simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-      · simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
+      · unfold powStateful at h; split at h <;> cases h
+      · cases h
     · intro b hb; subst hb
       split at h
       · unfold sqrtStateful at h; repeat (any_goals split at h)
-        all_goals simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-      · simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
+        all_goals cases h
+      · cases h
     · intro b hb; subst hb
       split at h
-      · unfold gcdStateful at h; simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-      · simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
+      · unfold gcdStateful at h; cases h
+      · cases h
     · intro b hb; subst hb
       split at h
-      · unfold log2Stateful at h; split at h <;> simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
-      · simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
+      · unfold log2Stateful at h; split at h <;> cases h
+      · cases h
     · exact noOpaque64_callBuiltin fn args h
 
 private theorem noOpaque64_splitFixedStateFields :
