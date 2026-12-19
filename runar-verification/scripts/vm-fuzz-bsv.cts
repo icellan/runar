@@ -559,6 +559,120 @@ function genMultiSigFrameEdgeCase(rng: Rng, idx: number): FuzzCase {
   return { name: `cms_${idx}`, family: 'multisig_edge', unlockHex, lockHex };
 }
 
+/** Family 12 (Wave 51): Wide OP_NUM2BIN / OP_BIN2NUM round-trip, sign-bit padding, negative zero, and width overflow rejections. */
+function genNum2BinWideCase(rng: Rng, idx: number): FuzzCase {
+  const mode = idx % 5;
+  const edgeWideVals = [
+    0n, 1n, -1n, 127n, -127n, 128n, -128n, 255n, -255n, 256n, -256n,
+    32767n, -32767n, 32768n, -32768n, 8388607n, -8388607n, 8388608n, -8388608n,
+    2147483647n, -2147483647n, 2147483648n, -2147483648n,
+    (1n << 63n) - 1n, -((1n << 63n) - 1n), 1n << 63n, -(1n << 63n),
+    (1n << 96n) + 123456789n, -((1n << 96n) + 123456789n),
+  ];
+  const v = rng.pick(edgeWideVals);
+  if (mode === 0) {
+    // Valid wide NUM2BIN (1..16 bytes) -> SIZE check + BIN2NUM round-trip equality
+    const width = BigInt(rng.pick([1, 2, 3, 4, 5, 8, 9, 12, 16]));
+    const unlockHex = pushIntHex(v);
+    // DUP, width, NUM2BIN, SIZE, width, NUMEQUALVERIFY, BIN2NUM, NUMEQUAL
+    const lockHex = '76' + pushIntHex(width) + '80' + '82' + pushIntHex(width) + '9d' + '81' + '9c';
+    return { name: `num2bin_wide_${idx}`, family: 'num2bin_wide', unlockHex, lockHex };
+  }
+  if (mode === 1) {
+    // Deliberate too-small / zero / negative width rejection on NUM2BIN
+    const badWidth = rng.pick([-1n, 0n, 1n, 2n, 3n]);
+    const bigVal = rng.pick([128n, -128n, 32768n, -32768n, 2147483648n, -2147483648n, 1n << 64n]);
+    const unlockHex = pushIntHex(bigVal);
+    const lockHex = pushIntHex(badWidth) + '80' + '81' + '009e';
+    return { name: `num2bin_wide_${idx}`, family: 'num2bin_wide', unlockHex, lockHex };
+  }
+  if (mode === 2) {
+    // Negative-zero / padded-zero BIN2NUM canonicalization
+    const raw = rng.pick(['', '00', '80', '0000', '0080', '00000080', '01000000', '01000080', 'ff0080', '7f000080']);
+    const unlockHex = pushBytesHex(raw);
+    // BIN2NUM, DUP, 0, NUMEQUAL, IF 1 ELSE 0 NUMEQUAL NOT ENDIF (always check against expected sign/zero)
+    const lockHex = '81' + '76' + pushIntHex(BigInt(rng.pick([4, 8]))) + '80' + '81' + '9c';
+    return { name: `num2bin_wide_${idx}`, family: 'num2bin_wide', unlockHex, lockHex };
+  }
+  if (mode === 3) {
+    // Sign-bit extension: NUM2BIN(v, w1) then BIN2NUM then NUM2BIN(w2) then BIN2NUM == v
+    const w1 = BigInt(rng.pick([4, 8, 12, 16]));
+    const w2 = BigInt(rng.pick([4, 8, 12, 16]));
+    const unlockHex = pushIntHex(v);
+    const lockHex = '76' + pushIntHex(w1) + '80' + '81' + pushIntHex(w2) + '80' + '81' + '9c';
+    return { name: `num2bin_wide_${idx}`, family: 'num2bin_wide', unlockHex, lockHex };
+  }
+  // Mode 4: NUM2BIN(0, w) produces w zero bytes; check SIZE == w and BIN2NUM == 0
+  const w = BigInt(rng.pick([0, 1, 2, 4, 8, 16]));
+  const unlockHex = pushIntHex(0n);
+  const lockHex = pushIntHex(w) + '80' + '82' + pushIntHex(w) + '9d' + '81' + '009c';
+  return { name: `num2bin_wide_${idx}`, family: 'num2bin_wide', unlockHex, lockHex };
+}
+
+/** Family 13 (Wave 51): OP_CAT / OP_SPLIT / OP_SIZE boundary slices, empty chunks, and out-of-bounds rejections. */
+function genCatSplitEdgeCase(rng: Rng, idx: number): FuzzCase {
+  const mode = idx % 5;
+  const a = randomBytesHex(rng, 20);
+  const b = randomBytesHex(rng, 20);
+  const aLen = BigInt(a.length / 2);
+  const bLen = BigInt(b.length / 2);
+  if (mode === 0) {
+    // Exact round-trip: (a || b) SPLIT at len(a) -> verify right == b and left == a
+    const unlockHex = pushBytesHex(a) + pushBytesHex(b);
+    const lockHex =
+      '7e' + // CAT -> a||b
+      pushIntHex(aLen) + '7f' + // SPLIT -> a, b
+      pushBytesHex(b) + '88' + // EQUALVERIFY b
+      pushBytesHex(a) + '87'; // EQUAL a
+    return { name: `cat_split_${idx}`, family: 'cat_split_edge', unlockHex, lockHex };
+  }
+  if (mode === 1) {
+    // Boundary split at 0 or total length
+    const atEnd = rng.bool(0.5);
+    const splitPos = atEnd ? aLen + bLen : 0n;
+    const unlockHex = pushBytesHex(a) + pushBytesHex(b);
+    const lockHex =
+      '7e' + // a||b
+      pushIntHex(splitPos) + '7f' + // left, right
+      '82' + pushIntHex(atEnd ? 0n : aLen + bLen) + '9d' + // SIZE(right) == exp
+      '75' + // DROP right
+      '82' + pushIntHex(splitPos) + '9c'; // SIZE(left) == splitPos
+    return { name: `cat_split_${idx}`, family: 'cat_split_edge', unlockHex, lockHex };
+  }
+  if (mode === 2) {
+    // Out-of-bounds SPLIT rejection (negative index or > len)
+    const badPos = rng.bool(0.5) ? -BigInt(rng.int(1, 5)) : aLen + bLen + BigInt(rng.int(1, 5));
+    const unlockHex = pushBytesHex(a) + pushBytesHex(b);
+    const lockHex = '7e' + pushIntHex(badPos) + '7f' + '75' + '82' + '00a2';
+    return { name: `cat_split_${idx}`, family: 'cat_split_edge', unlockHex, lockHex };
+  }
+  if (mode === 3) {
+    // Empty-byte CAT identity: ("" || a) == a and (a || "") == a
+    const unlockHex = pushBytesHex(a);
+    const lockHex =
+      '76' + // DUP
+      '007c7e' + // "" SWAP CAT -> "" || a
+      '007e' + // "" CAT -> a || ""
+      '87'; // EQUAL
+    return { name: `cat_split_${idx}`, family: 'cat_split_edge', unlockHex, lockHex };
+  }
+  // Mode 4: Double split (prefix, mid, suffix) and re-CAT == original
+  const total = aLen + bLen;
+  const p1 = total > 0n ? BigInt(rng.int(0, Number(total))) : 0n;
+  const rem = total - p1;
+  const p2 = rem > 0n ? BigInt(rng.int(0, Number(rem))) : 0n;
+  const unlockHex = pushBytesHex(a) + pushBytesHex(b);
+  const lockHex =
+    '7e' + // orig
+    '76' + // orig, orig
+    pushIntHex(p1) + '7f' + // orig, pref, rest
+    pushIntHex(p2) + '7f' + // orig, pref, mid, suf
+    '7e' + // orig, pref, mid||suf
+    '7e' + // orig, pref||mid||suf
+    '87'; // EQUAL
+  return { name: `cat_split_${idx}`, family: 'cat_split_edge', unlockHex, lockHex };
+}
+
 function runBsvSpend(unlockHex: string, lockHex: string): { accepted: boolean; error?: string } {
   try {
     const spend = new Spend({
@@ -598,7 +712,7 @@ function main() {
   const rng = makeRng(opts.seed);
   const cases: FuzzCase[] = [];
   for (let i = 0; i < opts.num; i++) {
-    const fam = i % 12;
+    const fam = i % 14;
     if (fam === 0) cases.push(genArithCase(rng, i));
     else if (fam === 1) cases.push(genByteCase(rng, i));
     else if (fam === 2) cases.push(genStackCase(rng, i));
@@ -610,7 +724,9 @@ function main() {
     else if (fam === 8) cases.push(genPickRollBoundaryCase(rng, i));
     else if (fam === 9) cases.push(genVerifyEdgeCase(rng, i));
     else if (fam === 10) cases.push(genNotifNestedCase(rng, i));
-    else cases.push(genMultiSigFrameEdgeCase(rng, i));
+    else if (fam === 11) cases.push(genMultiSigFrameEdgeCase(rng, i));
+    else if (fam === 12) cases.push(genNum2BinWideCase(rng, i));
+    else cases.push(genCatSplitEdgeCase(rng, i));
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-fuzz-'));

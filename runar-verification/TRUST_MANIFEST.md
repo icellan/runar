@@ -41,7 +41,9 @@ Script (`Pipeline.Soundness.runParsedBytes`).
 
 The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
 
-* **Full-stack unbroken 7-stage `Pass-3 → AST → Fold → EcOpt → Script` (Waves 9, 17, 21b, 31, 35, 36, 38, 40, 44, 46, `Frontend/{Pass3Verify,Pass3MethodsVerify,StatefulPass3Verify,StatefulPass3MethodsVerify,LowerProof,StatefulProof,FullPipelineCapstone}.lean`, `Crypto/Secp256k1GroupLaw.lean`, `Stack/CompSim/{CompileHexSafeActivePins,CompileHexSafeEcUnified}.lean`):**
+* **Full-stack unbroken 7-stage `Pass-3 → AST → Fold → EcOpt → Script` (Waves 9, 17, 21b, 31, 35, 36, 38, 40, 44, 46, 48–50, `Frontend/{Pass3Verify,Pass3MethodsVerify,StatefulPass3Verify,StatefulPass3MethodsVerify,LowerProof,StatefulProof,FullPipelineCapstone}.lean`, `Crypto/{Secp256k1Primality,Secp256k1GroupLaw,Secp256k1CurveMathProof}.lean`, `Stack/CompSim/{CompileHexSafeActivePins,CompileHexSafeComplete,CompileHexSafeEcUnified,CompileHexSafePass3MUnified}.lean`):**
+  `pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_lowS`,
+  `pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_lowS`,
   `pass3_to_compileHexSafe_foldOn_ecOpt_cf_consensusHardened`,
   `pass3_to_compileHexSafe_foldOn_ecOpt_dispatch_fullWrapper`,
   `pass3_to_compileHexSafe_foldOn_ecOpt_stateful_fullWrapper_lowS`,
@@ -58,11 +60,13 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `ast_to_script_{,_foldOn}_{,_ecOpt_}{cf,dispatch}_acceptAgrees`, and
   `ast_to_script_{,_foldOn}_{stateful,statefulDispatch}_acceptAgrees_lowS`
   (`native_decide in TCB: false`).
-* **Pass 4.5 EC Algebraic Optimizer & Textbook Curve-Math Derivation (Waves 33 & 44a, `ANF/EcOptimizeProof.lean` & `Crypto/Secp256k1GroupLaw.lean`):**
+* **Pass 4.5 EC Algebraic Optimizer & First-Principles Curve-Math Proofs (Waves 33, 44a, & 49, `ANF/EcOptimizeProof.lean`, `Crypto/{Secp256k1Primality,Secp256k1GroupLaw,Secp256k1CurveMathProof}.lean`):**
   `compileSafe_{,_foldOn_}ecOpt_compSim_{straightLine,cf,dispatch,stateful}_acceptAgrees*`
-  (14 `#audit_axioms`-gated theorems) + `secp256k1GroupLaw_of_curveMath` deriving all 5
-  `EcOptimize.Secp256k1GroupLaw` fields from textbook `Secp256k1CurveMath` with zero EC
-  implementation assumptions (18 `#audit_axioms`-gated theorems, `native_decide in TCB: false`).
+  (14 `#audit_axioms`-gated theorems) + unconditional core primality (`prime_fieldP`, `prime_curveN`)
+  and algebraic Weierstrass `affineAdd` associativity (`affineAdd_assoc_of_prime`), reducing
+  `Secp256k1CurveMath` to the single residual `Secp256k1GroupOrder` hypothesis
+  (`secp256k1CurveMath_of_groupOrder`, `secp256k1GroupLaw_of_groupOrder`, 26 `#audit_axioms`-gated
+  theorems, zero EC-implementation assumptions, `native_decide in TCB: false`).
 * **Back-half `ANF → [Fold] → Script` (Waves 1–8, `Stack/CompSim/EndToEnd.lean`
   & `ANF/ConstantFoldEndToEnd.lean`):**
   `compileSafe_compSim_{straightLine,cf,cf_nestedCall,dispatch,dispatch_nestedCall,wotsTail,stateful,stateful_nestedCall,statefulDispatch,statefulDispatch_nestedCall,rawScript}_acceptAgrees`
@@ -70,21 +74,23 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   (all `#audit_axioms`-gated with `native_decide in TCB: false`).
 * **BIP-62 consensus hardening, full-wrapper & active-pin `compileHexSafe` (zero `hNoGates`/`hNoHoist`/`hNoPin`),
   & literal-byte/stateful/flagship corpus invariants
-  (Waves 18, 20b, 21a, 25, 27, 29, 30, 34, 35, 37, 39, 41, 42, 44b, 45, 47a,
-  `Stack/CompSim/{ConsensusHardening,CleanStackParsed,DeployWrappers,StatefulConsensusHardening,CompileHexSafeCapstone,CompileHexSafeWrappers,CompileHexSafeFullWrappers,CompileHexSafeActivePins,ContractInvariants,ProductionInvariants,CorpusInvariantBindings,StatefulCorpusInvariants,FlagshipSecurityInvariants}.lean`):**
+  (Waves 18, 20b, 21a, 25, 27, 29, 30, 34, 35, 37, 39, 41, 42, 44b, 45, 47a, 48, 51,
+  `Stack/CompSim/{ConsensusHardening,CleanStackParsed,DeployWrappers,StatefulConsensusHardening,CompileHexSafeCapstone,CompileHexSafeWrappers,CompileHexSafeFullWrappers,CompileHexSafeActivePins,CompileHexSafeComplete,ContractInvariants,ProductionInvariants,CorpusInvariantBindings,StatefulCorpusInvariants,FlagshipSecurityInvariants,FlagshipSecurityInvariants2}.lean`):**
   Proves `SCRIPT_VERIFY_MINIMALDATA` + `SCRIPT_VERIFY_CLEANSTACK` for stateless,
   dispatch, stateful, stateful-dispatch (`OP_PUSH_TX` low-S), constant-arity
   `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY`, and raw-script contracts (**102/102 = 100%**
   of real conformance fixtures / **228/228 = 100%** of AST runs passing BOTH `cleanStack=true`
-  and `minimalData=true` live, also certified live by `runarVerify --self-test` with active-pin
-  alignment **102/102**), full-wrapper `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`
-  and active-pin `compileHexSafe_activePin_stateful_*` (dropping `hNoPin`, proving R-095/N-051
-  truncated-`_codePart` rejection) with active W3 boolean / #180/#213 width gates and hoisted
-  `OP_CODESEPARATOR` stripping, R-010 prologue preservation, BIP-146 `NULLFAIL`, SDK splicing/state
-  round-trip, and **48 contract-level, literal-byte, & flagship security invariants** including
-  universal HTLC, multi-method stateful counter dispatch, 2-of-3 MultiSig/Escrow, R-122
-  replay-guarded active-pin covenant, Oracle + Merkle-inclusion settlement, and RFC 8391 WOTS+
-  post-quantum wallet (`native_decide in TCB: false`).
+  and `minimalData=true` live, also certified live by `runarVerify --self-test` with **102/102**
+  `fullWrapper` and **102/102** `pinAligned` in both Fold-OFF and Fold-ON via O(1)-stack
+  tail-recursive checkers), full-wrapper `compileHexSafe_fullWrapper_{cf,dispatch,stateful,statefulDispatch}_*`,
+  active-pin `compileHexSafe_activePin_stateful_*`, and complete `compileHexSafe_complete_*`
+  (dropping `hNoPin`, proving R-095/N-051 truncated-`_codePart` rejection) with active W3 boolean /
+  #180/#213 width gates and hoisted `OP_CODESEPARATOR` stripping, R-010 prologue preservation,
+  BIP-146 `NULLFAIL`, SDK splicing/state round-trip, and **56 contract-level, literal-byte, &
+  flagship security invariants** including universal HTLC, multi-method stateful counter dispatch,
+  2-of-3 MultiSig/Escrow, R-122 replay-guarded active-pin covenant, Oracle + Merkle-inclusion
+  settlement, RFC 8391 WOTS+ post-quantum wallet, FIPS 205 `SLH-DSA-SHA2-128s` wallet, Schnorr ZKP,
+  Rabin signature oracle, and NIST P-384 CNSA wallet (`native_decide in TCB: false`).
 
 The trust base is **2 axioms** (drift-gated, `scripts/check-tcb-drift.sh`) —
 **ZERO compiler/codegen axioms** and **ZERO `native_decide` across the entire

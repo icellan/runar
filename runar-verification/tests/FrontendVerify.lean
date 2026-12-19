@@ -28,6 +28,7 @@ import RunarVerification.Frontend.StatefulProof
 import RunarVerification.Frontend.Pass3Verify
 import RunarVerification.Frontend.Pass3MethodsVerify
 import RunarVerification.Frontend.StatefulPass3Verify
+import RunarVerification.Frontend.StatefulPass3MethodsVerify
 import RunarVerification.Frontend.Json
 import RunarVerification.ANF.EcOptimize
 import RunarVerification.Stack.CompSim.ConsensusHardening
@@ -256,7 +257,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             if !minOk then
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
               return 1
-            let pass3Ok := Frontend.StatefulPass3Verify.typecheckSContractStrict c
+            let pass3Ok := Frontend.StatefulPass3MethodsVerify.typecheckSContractStrictM c
             let cleanOk := checkStatefulProgramCleanStack certTarget
             let nBytes := gotHex.length / 2
             let theoremName :=
