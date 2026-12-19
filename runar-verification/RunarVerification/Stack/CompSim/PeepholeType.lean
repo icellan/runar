@@ -275,7 +275,7 @@ private theorem sound_binBoolOrIntToBool_total (code : String) (f : Int → Int 
     OpcodeEntrySound code .binBoolOrIntToBool := by
   intro ts ts' s hMatch hSig
   rcases ts with _ | ⟨t0, _ | ⟨t1, tr⟩⟩ <;> try (simp [applyOpcodeSig] at hSig)
-  cases t0 <;> cases t1 <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig <;>
+  cases t0 <;> cases t1 <;> simp only [Option.some.injEq, reduceCtorEq] at hSig <;>
   (subst hSig; cases s with | mk st alt o p pre =>
    rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
    refine ⟨by rw [hPre]; trivial, by simp [hNeEq], fun s' h => ?_⟩

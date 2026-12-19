@@ -112,7 +112,7 @@ private theorem revBytes_extract_step (v acc : ByteArray) (n : Nat) (h : n + 1 �
     cases hL : v.toList with
     | nil => rfl
     | cons b bs => rfl]
-  simp [Nat.add_sub_cancel_right]
+  simp
 
 theorem runOps_emitReverse32Loop_valid :
     ∀ (n : Nat) (s : StackState) (v acc : ByteArray) (rest : List Value),
@@ -139,7 +139,7 @@ theorem runOps_emitReverse32Loop_valid :
       unfold emitReverse32Loop
       rw [Stack.Eval.runOps_append]
       rw [runOps_emitReverse32Step_valid s v acc rest (by omega) hStk]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hSz1 : n ≤ (v.extract 1 v.size).size := by
         rw [ba_size_extract v 1 v.size (Nat.le_refl _) (by omega)]; omega
       rw [runOps_emitReverse32Loop_valid n _ (v.extract 1 v.size) (v.extract 0 1 ++ acc) rest hSz1 rfl]
@@ -158,7 +158,7 @@ theorem runOps_emitReverse32Loop_abort :
       · obtain ⟨e, hE⟩ := runOps_emitReverse32Step_abort s v acc rest h0 hStk
         rw [hE]; exact ⟨e, rfl⟩
       · rw [runOps_emitReverse32Step_valid s v acc rest (by omega) hStk]
-        simp only [Bind.bind, Except.bind]
+        simp only []
         have hLt1 : (v.extract 1 v.size).size < n := by
           rw [ba_size_extract v 1 v.size (Nat.le_refl _) (by omega)]; omega
         exact runOps_emitReverse32Loop_abort n _ _ _ rest hLt1 rfl
@@ -177,7 +177,7 @@ theorem runOps_emitReverse32Ops_valid (s : StackState) (v : ByteArray) (rest : L
         { stack := .vBytes v :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBytes v :: .vBigint 0 :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [runOps, stepNonIf, runOpcode, StackState.push, applySwap]
-  rw [hInit]; simp only [Bind.bind, Except.bind]
+  rw [hInit]; simp only []
   -- Wait: OP_0 pushes .vBigint 0, whose asBytesNum? = some ByteArray.empty!
   -- Let's step the first iteration directly so acc becomes .vBytes (v.extract 0 1), then run 31 more!
   have hStep0 :
@@ -191,13 +191,13 @@ theorem runOps_emitReverse32Ops_valid (s : StackState) (v : ByteArray) (rest : L
     have hCat : v.extract 0 1 ++ ByteArray.empty = v.extract 0 1 := ba_append_empty _
     simp [emitReverse32Step, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
       applyRot, applySwap, asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?,
-      liftBytesBin, encodeMinimalLE, h1NN, h1TN, hNotGt, hCat]
+      liftBytesBin, h1NN, h1TN, hNotGt, hCat]
   have hLoop32 : emitReverse32Loop 32 = emitReverse32Step ++ emitReverse32Loop 31 := rfl
-  rw [hLoop32, Stack.Eval.runOps_append, hStep0]; simp only [Bind.bind, Except.bind]
+  rw [hLoop32, Stack.Eval.runOps_append, hStep0]; simp only []
   have hSz1 : 31 ≤ (v.extract 1 v.size).size := by
     rw [ba_size_extract v 1 v.size (Nat.le_refl _) (by omega)]; omega
   rw [runOps_emitReverse32Loop_valid 31 _ (v.extract 1 v.size) (v.extract 0 1) rest hSz1 rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   have hDrop :
       runOps [.drop]
         { stack := .vBytes ((v.extract 1 v.size).extract 31 (v.extract 1 v.size).size) ::
@@ -226,7 +226,7 @@ theorem runOps_emitReverse32Ops_abort (s : StackState) (v : ByteArray) (rest : L
         { stack := .vBytes v :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBytes v :: .vBigint 0 :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [runOps, stepNonIf, runOpcode, StackState.push, applySwap]
-  rw [hInit]; simp only [Bind.bind, Except.bind]
+  rw [hInit]; simp only []
   have hLoop32 : emitReverse32Loop 32 = emitReverse32Step ++ emitReverse32Loop 31 := rfl
   rw [hLoop32, Stack.Eval.runOps_append]
   by_cases h0 : v.size = 0
@@ -251,8 +251,8 @@ theorem runOps_emitReverse32Ops_abort (s : StackState) (v : ByteArray) (rest : L
               altstack := alt, outputs := o, props := p, preimage := pre } := by
       simp [emitReverse32Step, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
         applyRot, applySwap, asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?,
-        liftBytesBin, encodeMinimalLE, h1NN, h1TN, hNotGt, hCat]
-    rw [hStep0]; simp only [Bind.bind, Except.bind]
+        liftBytesBin, h1NN, h1TN, hNotGt, hCat]
+    rw [hStep0]; simp only []
     have hLt1 : (v.extract 1 v.size).size < 31 := by
       rw [ba_size_extract v 1 v.size (Nat.le_refl _) (by omega)]; omega
     obtain ⟨e, hE⟩ := runOps_emitReverse32Loop_abort 31
@@ -288,10 +288,9 @@ private theorem decodeMinimalLE_append_zero (bs : ByteArray) :
   have hEmp : (bs ++ ByteArray.mk #[0x00]).isEmpty = false := by
     unfold ByteArray.isEmpty
     exact decide_eq_false hNe
-  simp only [hEmp, Bool.false_eq_true, ↓reduceIte, hRev]
+  simp only [hRev]
   simp only [show ((0 : UInt8) &&& 0x80) = 0 by decide,
-    show ((0 : UInt8) &&& 0x7f) = 0 by decide, beq_self_eq_true, Bool.not_true,
-    Bool.false_eq_true, ↓reduceIte, List.reverse_cons, List.reverse_reverse]
+    show ((0 : UInt8) &&& 0x7f) = 0 by decide, List.reverse_reverse]
   rw [decodeMagnitudeLE_append]
   simp [decodeMagnitudeLE]
 
@@ -491,8 +490,8 @@ private theorem encodeMinimalLE_neg_eq (n : Nat) (hPos : n > 0) :
       by_cases hHigh : (b &&& 0x80) ≠ 0
       · have hEqF : ¬ ((b &&& 0x80) = 0) := hHigh
         refine ⟨revRest.reverse ++ [b], 0x00, ?_, ?_, by decide⟩
-        · simp [hHigh, hEqF, ba_toList_mk, List.append_assoc]
-        · simp [hHigh, hEqF, ba_toList_mk, List.append_assoc,
+        · simp [hHigh, ba_toList_mk, List.append_assoc]
+        · simp [hHigh, ba_toList_mk, List.append_assoc,
             show ((0x00 : UInt8) ||| 0x80) = 0x80 by decide]
       · have hZero : (b &&& 0x80) = 0 := Classical.not_not.mp hHigh
         have hLt128 : b.toNat < 128 := uint8_lt128_of_and80_zero b hZero
@@ -666,7 +665,7 @@ theorem num2binEncode?_signed_none (k : Nat) (x : Int) (hGe : ¬ (x.natAbs < 128
             rw [this, Nat.and_two_pow_sub_one_eq_mod]
           rw [hShr, hAnd, ih (m / 256) (Nat.div_lt_self (by omega) (by omega))]
           have hMod : (UInt8.ofNat (m % 256)).toNat = m % 256 := by
-            simp [UInt8.toNat_ofNat, Nat.mod_mod]
+            simp
           rw [hMod]; omega
   have hSzGt : (encodeMinimalLE x).size > k + 1 := by
     have hSzAbs : (encodeMinimalLE x).size = (encodeMinimalLE (Int.ofNat x.natAbs)).size := by
@@ -794,6 +793,12 @@ theorem be32OfNat_eq_intToBE32 (a : Int) (hLo : 0 ≤ a) (hHi : a < Secp256k1.FI
     rw [hMod256]; rfl
   simp only [hByte]
 
+set_option exponentiation.threshold 512 in
+private theorem pow2_263_eq : 128 * 256 ^ 32 = 2 ^ 263 := by decide
+
+set_option exponentiation.threshold 512 in
+private theorem field_p_lt_pow263 : Secp256k1.FIELD_P < (2 ^ 263 : Int) := by decide
+
 /-- Shared operational lemma for encoding a single integer `x` into 32-byte BE:
 `[push 33, OP_NUM2BIN, push 32, OP_SPLIT, drop] ++ emitReverse32Ops`. -/
 theorem runOps_intToBE32Ops_valid (s : StackState) (x : Int) (rest : List Value)
@@ -806,7 +811,7 @@ theorem runOps_intToBE32Ops_valid (s : StackState) (x : Int) (rest : List Value)
   simp only at hStk; subst hStk
   rw [Stack.Eval.runOps_append]
   have hLt' : x.natAbs < 128 * 256 ^ 32 := by
-    have hEq : 128 * 256 ^ 32 = 2 ^ 263 := by decide
+    have hEq := pow2_263_eq
     omega
   obtain ⟨enc, hEnc, hEncSz, hExt32⟩ := num2binEncode?_signed_ok 32 x hLt'
   have h33NN : ¬ ((33 : Int) < 0) := by decide
@@ -822,7 +827,7 @@ theorem runOps_intToBE32Ops_valid (s : StackState) (x : Int) (rest : List Value)
     simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, applyDrop,
       asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?,
       h33NN, h33TN, h32NN, h32TN, hEnc, hNotGt]
-  rw [hPre]; simp only [Bind.bind, Except.bind]
+  rw [hPre]; simp only []
   have hSz32 : 32 ≤ (enc.extract 0 32).size := by
     rw [ba_size_extract enc 0 32 (by omega) (by omega)]; omega
   rw [runOps_emitReverse32Ops_valid _ (enc.extract 0 32) rest hSz32 rfl]
@@ -842,7 +847,7 @@ theorem runOps_intToBE32Ops_abort (s : StackState) (x : Int) (rest : List Value)
   simp only at hStk; subst hStk
   rw [Stack.Eval.runOps_append]
   have hGe' : ¬ (x.natAbs < 128 * 256 ^ 32) := by
-    have hEq : 128 * 256 ^ 32 = 2 ^ 263 := by decide
+    have hEq := pow2_263_eq
     omega
   have hNone := num2binEncode?_signed_none 32 x hGe'
   have h33NN : ¬ ((33 : Int) < 0) := by decide
@@ -904,10 +909,10 @@ theorem fieldPowNat_add (a : Int) (m n : Nat) :
       cases n with
       | zero => simp [Secp256k1.fieldPowNat]
       | succ k =>
-          simp only [Nat.add_eq_zero_iff, Nat.succ_ne_zero, and_false, ↓reduceIte,
+          simp only [Nat.succ_ne_zero, ↓reduceIte,
             Secp256k1.fieldPowNat, Secp256k1.fieldMul, Int.one_mul, fieldMod_idem]
   | succ m' ih =>
-      simp only [Nat.succ_add, Nat.add_eq_zero_iff, Nat.succ_ne_zero, false_and, ↓reduceIte,
+      simp only [Nat.succ_add, Nat.succ_ne_zero, ↓reduceIte,
         Secp256k1.fieldPowNat]
       rw [ih]
       by_cases h0 : m' + n = 0
@@ -1007,7 +1012,7 @@ theorem runOps_fieldModOps_zero (s : StackState) (a : Int) (rest : List Value)
     runOps fieldModOps s = .error .divByZero := by
   cases s with | mk stk alt o p pre =>
   simp only at hStk; subst hStk
-  simp [fieldModOps, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
+  simp [fieldModOps, runOps, stepNonIf, runOpcode, popN, StackState.pop?,
     applyOver, asNum?, asInt?]
 
 theorem trackerRun_fieldMod {t : Tracker} {s0 : StackState} {vals rest : List Value}
@@ -1307,7 +1312,7 @@ private theorem trackerRun_fieldInvStepSqr {t : Tracker} {s0 : StackState} {rest
 
 private theorem trackerRun_fieldInvStepMul {t : Tracker} {s0 : StackState} {rest tailVals : List Value}
     {tailNm : List (Option String)} {aName : String} {a : Int} {e : Nat}
-    (hNe1 : aName ≠ "_inv_r") (hNe2 : aName ≠ "_inv_a")
+    (hNe1 : aName ≠ "_inv_r") (_hNe2 : aName ≠ "_inv_a")
     (hLkA : lookupSlot tailNm tailVals aName = some (.vBigint a))
     (hRun : TrackerRun t s0 (.vBigint (Secp256k1.fieldPowNat (Secp256k1.fieldMod a) e) :: tailVals) rest)
     (hNm : t.nm.toList.reverse = some "_inv_r" :: tailNm) :
@@ -1451,7 +1456,7 @@ theorem trackerRun_fieldInv {t : Tracker} {s0 : StackState} {vals rest : List Va
     (hRun : TrackerRun t s0 vals rest)
     (hF : Tracker.findDepthAux aName t.nm.toList.reverse = some d)
     (hGet : vals[d]? = some (.vBigint a))
-    (hNoInvR : Tracker.findDepthAux "_inv_r" t.nm.toList.reverse = none) :
+    (_hNoInvR : Tracker.findDepthAux "_inv_r" t.nm.toList.reverse = none) :
     TrackerRun (Ec.fieldInv t aName resultName) s0
       (.vBigint (Secp256k1.fieldInv a) :: vals.eraseIdx d) rest ∧
     (Ec.fieldInv t aName resultName).nm.toList.reverse =
@@ -1725,7 +1730,7 @@ theorem trackerRun_emitCoordCanonVerify_abort {t : Tracker} {s0 : StackState} {v
       (by have hL := h5.1; simp at hL ⊢; omega)
       (by simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   rw [rawBlock_ops_toList, Stack.Eval.runOps_append, h6.2]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   have hFalse : (decide (x < Ec.fieldP) && decide (y < Ec.fieldP)) = false := by
     rw [fieldP_eq]
     by_cases hx : x < Secp256k1.FIELD_P
@@ -1807,7 +1812,7 @@ theorem trackerRun_decomposePoint {t : Tracker} {s0 : StackState} {vals rest : L
     have hYSz : 32 ≤ (pt.extract 32 pt.size).size := by
       rw [ba_size_extract pt 32 pt.size (Nat.le_refl _) (by omega)]; omega
     rw [runOps_emitReverse32Ops_valid _ (pt.extract 32 pt.size) _ hYSz rfl]
-    simp only [Bind.bind, Except.bind]
+    simp only []
     have hExtY : (pt.extract 32 pt.size).extract 0 32 = pt.extract 32 64 := by
       apply byteArray_eq_of_toList_eq
       rw [ba_toList_extract, ba_toList_extract, ba_toList_extract]
@@ -1843,7 +1848,7 @@ theorem trackerRun_decomposePoint {t : Tracker} {s0 : StackState} {vals rest : L
     have hXSz : 32 ≤ (pt.extract 0 32).size := by
       rw [ba_size_extract pt 0 32 (by omega) (by omega)]; omega
     rw [runOps_emitReverse32Ops_valid _ (pt.extract 0 32) _ hXSz rfl]
-    simp only [Bind.bind, Except.bind]
+    simp only []
     have hExtX : (pt.extract 0 32).extract 0 32 = pt.extract 0 32 := by
       apply byteArray_eq_of_toList_eq
       rw [ba_toList_extract, ba_toList_extract]
@@ -1878,7 +1883,7 @@ theorem trackerRun_decomposePoint {t : Tracker} {s0 : StackState} {vals rest : L
 theorem trackerRun_composePoint {t : Tracker} {s0 : StackState} {vals rest : List Value}
     {xName yName resultName : String} {dx dy : Nat} {x y : Int}
     (hx : x.natAbs < 2 ^ 263) (hy : y.natAbs < 2 ^ 263)
-    (hNeY : yName ≠ "_cp_xb")
+    (_hNeY : yName ≠ "_cp_xb")
     (hRun : TrackerRun t s0 vals rest)
     (hFx : Tracker.findDepthAux xName t.nm.toList.reverse = some dx)
     (hGx : vals[dx]? = some (.vBigint x))
@@ -2124,8 +2129,7 @@ theorem affineAddDirect_bounds {px py qx qy : Int}
   cases hpi : (decide (px = 0) && decide (py = 0)) <;>
   cases hqi : (decide (qx = 0) && decide (qy = 0)) <;>
   cases hni : decide ((if decide (px = qx) = true then (1 : Int) else 0) - (if (decide (px = qx) && decide (py = qy)) = true then 1 else 0) = 0) <;>
-  simp only [Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false, Bool.not_true, Bool.not_false,
-    Bool.true_or, Bool.false_or, Bool.or_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+  simp only [Bool.and_true, Bool.and_false, Bool.not_true, Bool.not_false, Bool.or_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
     Int.mul_one, Int.mul_zero, Int.add_zero, Int.zero_add] <;>
   exact ⟨⟨by omega, by omega⟩, ⟨by omega, by omega⟩⟩
 
@@ -2143,19 +2147,19 @@ private theorem runOps_n110Guard_valid (s : StackState) (c : Bool) (px py : Int)
       { stack := .vBool c :: .vBigint py :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool (decide (py = 0)) :: .vBool c :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     by_cases hpy : py = 0 <;> simp [runOps, stepNonIf, runOpcode, applySwap, StackState.pop?, StackState.push, asBool?, hpy]
-  rw [h1]; simp only [Bind.bind, Except.bind]
+  rw [h1]; simp only []
   have h2 : runOps [.opcode "OP_BOOLAND"]
       { stack := .vBool (decide (py = 0)) :: .vBool c :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool (c && decide (py = 0)) :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     cases c <;> cases decide (py = 0) <;>
       simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?]
-  rw [h2]; simp only [Bind.bind, Except.bind]
+  rw [h2]; simp only []
   have h3 : runOps [.opcode "OP_BOOLAND"]
       { stack := .vBool (c && decide (py = 0)) :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool (decide (px ≠ 0) && (c && decide (py = 0))) :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     cases (c && decide (py = 0)) <;> by_cases hpx : px = 0 <;>
       simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, hpx]
-  rw [h3]; simp only [Bind.bind, Except.bind]
+  rw [h3]; simp only []
   have hFalse : (decide (px ≠ 0) && (c && decide (py = 0))) = false := by
     cases c <;> by_cases hpx : px = 0 <;> by_cases hpy : py = 0 <;> simp_all
   rw [hFalse]
@@ -2175,17 +2179,17 @@ private theorem runOps_n110Guard_abort (s : StackState) (px : Int) (rest : List 
       { stack := .vBool true :: .vBigint 0 :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool true :: .vBool true :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [runOps, stepNonIf, runOpcode, applySwap, StackState.pop?, StackState.push, asBool?]
-  rw [h1]; simp only [Bind.bind, Except.bind]
+  rw [h1]; simp only []
   have h2 : runOps [.opcode "OP_BOOLAND"]
       { stack := .vBool true :: .vBool true :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool true :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?]
-  rw [h2]; simp only [Bind.bind, Except.bind]
+  rw [h2]; simp only []
   have h3 : runOps [.opcode "OP_BOOLAND"]
       { stack := .vBool true :: .vBigint px :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBool true :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, hpx]
-  rw [h3]; simp only [Bind.bind, Except.bind]
+  rw [h3]; simp only []
   simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, asBool?]
 
 /-- `Ec.affineAdd` starting from `[qy, qx, py, px]` (top-first) with no vertical tangent
@@ -2622,7 +2626,7 @@ theorem runOps_buildJacobianAddOrDoubleBody (s0 : StackState) (rest : List Value
       (vals' := [.vBool (decide (vH = 0) && decide (vR = 0)), .vBigint vZ3, .vBigint vY3, .vBigint vX3, .vBigint jz, .vBigint jy, .vBigint jx, .vBigint k', .vBigint ay, .vBigint ax])
       (by have hL := hc8.1; simp at hL ⊢; omega)
       (by cases decide (vH = 0) <;> cases decide (vR = 0) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   have nc9 := trackerRun_nm_rawBlock hc9 nc8; dsimp at nc9
   generalize (decide (vH = 0) && decide (vR = 0)) = vCond at hc9 ⊢
   -- Move add result aside, restore saved accumulator, double it
@@ -2790,7 +2794,7 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
   rw [hNmPop]
   refine ⟨⟨by simp, ?_⟩, rfl⟩
   rw [Array.toList_push, Stack.Eval.runOps_append, hTopB.2]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   have hBitIff := tmod2_ne_zero_iff_emod2_ne_zero (k' / (2 ^ bit : Int))
   by_cases hBit : (k' / (2 ^ bit : Int)) % 2 ≠ 0
   · have hBitT : (k' / (2 ^ bit : Int)).tmod 2 ≠ 0 := hBitIff.mpr hBit
@@ -2805,7 +2809,7 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
             { s0 with stack := .vBigint dz :: .vBigint dy :: .vBigint dx ::
                                .vBigint k' :: .vBigint ay :: .vBigint ax :: rest } := by
         rw [runOps]
-        simp only [StackState.pop?, asBool?, decide_eq_true hBitT, ↓reduceIte]
+        simp only [StackState.pop?, asBool?, decide_eq_true hBitT]
         cases hR : runOps (Ec.buildJacobianAddOrDoubleBody #[some "ax", some "ay", some "_k", some "jx", some "jy", some "jz"]) _ <;>
           simp [runOps]
       rw [hIf]
@@ -2819,7 +2823,7 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
             { s0 with stack := .vBigint dz :: .vBigint dy :: .vBigint dx ::
                                .vBigint k' :: .vBigint ay :: .vBigint ax :: rest } := by
         rw [runOps]
-        simp only [StackState.pop?, asBool?, decide_eq_true hBitT, ↓reduceIte]
+        simp only [StackState.pop?, asBool?, decide_eq_true hBitT]
         cases hR : runOps (Ec.buildJacobianAddAffineBody #[some "ax", some "ay", some "_k", some "jx", some "jy", some "jz"]) _ <;>
           simp [runOps]
       rw [hIf]
@@ -2827,8 +2831,7 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
   · have hBitF : ¬ ((k' / (2 ^ bit : Int)).tmod 2 ≠ 0) := fun h => hBit (hBitIff.mp h)
     rw [if_neg hBit]
     rw [runOps]
-    simp only [StackState.pop?, asBool?, decide_eq_false hBitF, Bool.false_eq_true, ↓reduceIte, runOps,
-      Bind.bind, Except.bind]
+    simp only [StackState.pop?, asBool?, decide_eq_false hBitF, runOps]
 
 theorem trackerRun_ecMulIterLoop :
     ∀ (n : Nat) (t : Tracker) (s0 : StackState) (rest : List Value) (jx jy jz k' ay ax : Int),
@@ -2894,7 +2897,7 @@ theorem runOps_emitEcPointX_sim (s : StackState) (pt : ByteArray) (rest : List V
     refine ⟨.vBigint (ANF.Eval.Crypto.ecPointX pt), ?_, ?_, trivial⟩
     · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hSz]; rfl
     · rw [runOps_emitPointLenVerify_valid _ pt 64 rest hSz rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hNotGt : ¬ (32 > pt.size) := by omega
       have hPre :
           runOps [.push (.bigint 32), .opcode "OP_SPLIT", .drop]
@@ -2902,11 +2905,11 @@ theorem runOps_emitEcPointX_sim (s : StackState) (pt : ByteArray) (rest : List V
           .ok { stack := .vBytes (pt.extract 0 32) :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
         simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, applyDrop,
           asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?, h32NN, h32TN, hNotGt]
-      rw [hPre]; simp only [Bind.bind, Except.bind]
+      rw [hPre]; simp only []
       have hXSz : 32 ≤ (pt.extract 0 32).size := by
         rw [ba_size_extract pt 0 32 (by omega) (by omega)]; omega
       rw [runOps_emitReverse32Ops_valid _ (pt.extract 0 32) rest hXSz rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hExt : (pt.extract 0 32).extract 0 32 = pt.extract 0 32 := by
         apply byteArray_eq_of_toList_eq; rw [ba_toList_extract, ba_toList_extract]
         simp only [Nat.sub_zero, List.drop_zero, List.take_take, Nat.min_self]
@@ -2944,7 +2947,7 @@ theorem runOps_emitEcPointY_sim (s : StackState) (pt : ByteArray) (rest : List V
     refine ⟨.vBigint (ANF.Eval.Crypto.ecPointY pt), ?_, ?_, trivial⟩
     · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hSz]; rfl
     · rw [runOps_emitPointLenVerify_valid _ pt 64 rest hSz rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hNotGt : ¬ (32 > pt.size) := by omega
       have hPre :
           runOps [.push (.bigint 32), .opcode "OP_SPLIT", .swap, .drop]
@@ -2952,11 +2955,11 @@ theorem runOps_emitEcPointY_sim (s : StackState) (pt : ByteArray) (rest : List V
           .ok { stack := .vBytes (pt.extract 32 pt.size) :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
         simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, applySwap, applyDrop,
           asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?, h32NN, h32TN, hNotGt]
-      rw [hPre]; simp only [Bind.bind, Except.bind]
+      rw [hPre]; simp only []
       have hYSz : 32 ≤ (pt.extract 32 pt.size).size := by
         rw [ba_size_extract pt 32 pt.size (Nat.le_refl _) (by omega)]; omega
       rw [runOps_emitReverse32Ops_valid _ (pt.extract 32 pt.size) rest hYSz rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hExt : (pt.extract 32 pt.size).extract 0 32 = pt.extract 32 64 := by
         apply byteArray_eq_of_toList_eq
         rw [ba_toList_extract, ba_toList_extract, ba_toList_extract]
@@ -2983,7 +2986,7 @@ private theorem decodeMinimalLE_single_mod2 (b : UInt8) :
   have hNE : (ByteArray.mk #[b]).isEmpty = false := by unfold ByteArray.isEmpty; simp [ba_size_mk]
   have hRev : (ByteArray.mk #[b]).toList.reverse = [b] := by
     rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]; rfl
-  simp only [hNE, Bool.false_eq_true, ↓reduceIte, hRev, List.reverse_nil, List.nil_append,
+  simp only [hRev, List.reverse_nil, List.nil_append,
     decodeMagnitudeLE, Nat.mul_zero, Nat.add_zero]
   have hBLt := UInt8.toNat_lt b
   have hAnd7f : (b &&& 0x7f).toNat = b.toNat % 128 := by
@@ -3027,7 +3030,7 @@ theorem runOps_emitEcEncodeCompressed_sim (s : StackState) (pt : ByteArray) (res
           [ .swap, .opcode "OP_CAT" ] := rfl
       rw [hSplitEq, Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
       rw [runOps_emitPointLenVerify_valid _ pt 64 rest hSz rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       let yBytes := pt.extract 32 pt.size
       have hYSz : yBytes.size = 32 := by
         dsimp only [yBytes]; rw [ba_size_extract pt 32 pt.size (Nat.le_refl _) (by omega)]; omega
@@ -3068,7 +3071,7 @@ theorem runOps_emitEcEncodeCompressed_sim (s : StackState) (pt : ByteArray) (res
         simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push, applyNip,
           asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?,
           h32NN, h32TN, h31NN, h31TN, hNG1, hNG2, hLastByte']
-      rw [hPre]; simp only [Bind.bind, Except.bind]
+      rw [hPre]; simp only []
       have hIf :
           runOps [.ifOp [.push (.bytes (ByteArray.mk #[0x03]))] (some [.push (.bytes (ByteArray.mk #[0x02]))])]
             { stack := .vBigint (Int.tmod (decodeMinimalLE (ByteArray.mk #[pt.get! 63])) 2) ::
@@ -3086,7 +3089,7 @@ theorem runOps_emitEcEncodeCompressed_sim (s : StackState) (pt : ByteArray) (res
         by_cases hEv : (pt.get! 63).toNat % 2 = 0
         · simp [hEv, runOps, stepNonIf, StackState.push]
         · simp [hEv, runOps, stepNonIf, StackState.push]
-      rw [hIf]; simp only [Bind.bind, Except.bind]
+      rw [hIf]; simp only []
       simp [Secp256k1.ecEncodeCompressedRaw, runOps, stepNonIf, runOpcode, applySwap, popN,
         StackState.pop?, StackState.push, liftBytesBin, asBytes?, asBytesNum?]
   · right
@@ -3116,28 +3119,28 @@ theorem runOps_emitEcMakePoint_sim (s : StackState) (x y : Int) (rest : List Val
     simp [Ec.emitEcMakePoint, List.append_assoc]
   rw [hGrp, Stack.Eval.runOps_append, Stack.Eval.runOps_append, Stack.Eval.runOps_append,
       Stack.Eval.runOps_append, Stack.Eval.runOps_append]
-  have hPLt : Secp256k1.FIELD_P < 2 ^ 263 := by decide
+  have hPLt := field_p_lt_pow263
   by_cases hOk : (0 ≤ x ∧ x < Secp256k1.FIELD_P) ∧ (0 ≤ y ∧ y < Secp256k1.FIELD_P)
   · left
     refine ⟨.vBytes (Secp256k1.ecMakePointRaw x y), ?_, ?_, trivial⟩
     · simp [ANF.Eval.callBuiltin?, hOk.1.1, hOk.1.2, hOk.2.1, hOk.2.2]; rfl
     · rw [runOps_emitFieldElementVerify_valid _ y (.vBigint x :: rest) hOk.2.1 hOk.2.2 rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hyAbs : y.natAbs < 2 ^ 263 := by omega
       have hxAbs : x.natAbs < 2 ^ 263 := by omega
       rw [runOps_intToBE32Ops_valid _ y (.vBigint x :: rest) hyAbs rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hSw : runOps [.swap]
           { stack := .vBytes (Secp256k1.be32OfNat y.natAbs) :: .vBigint x :: rest,
             altstack := alt, outputs := o, props := p, preimage := pre } =
           .ok { stack := .vBigint x :: .vBytes (Secp256k1.be32OfNat y.natAbs) :: rest,
                 altstack := alt, outputs := o, props := p, preimage := pre } := by
         simp [runOps, stepNonIf, applySwap]
-      rw [hSw]; simp only [Bind.bind, Except.bind]
+      rw [hSw]; simp only []
       rw [runOps_emitFieldElementVerify_valid _ x (.vBytes (Secp256k1.be32OfNat y.natAbs) :: rest) hOk.1.1 hOk.1.2 rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       rw [runOps_intToBE32Ops_valid _ x (.vBytes (Secp256k1.be32OfNat y.natAbs) :: rest) hxAbs rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       simp [Secp256k1.ecMakePointRaw, runOps, stepNonIf, runOpcode, applySwap, popN,
         StackState.pop?, StackState.push, liftBytesBin, asBytes?, asBytesNum?]
   · right
@@ -3145,16 +3148,16 @@ theorem runOps_emitEcMakePoint_sim (s : StackState) (x y : Int) (rest : List Val
     · have hx : ¬ (0 ≤ x ∧ x < Secp256k1.FIELD_P) := fun h => hOk ⟨h, hy⟩
       have hyAbs : y.natAbs < 2 ^ 263 := by omega
       rw [runOps_emitFieldElementVerify_valid _ y (.vBigint x :: rest) hy.1 hy.2 rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       rw [runOps_intToBE32Ops_valid _ y (.vBigint x :: rest) hyAbs rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hSw : runOps [.swap]
           { stack := .vBytes (Secp256k1.be32OfNat y.natAbs) :: .vBigint x :: rest,
             altstack := alt, outputs := o, props := p, preimage := pre } =
           .ok { stack := .vBigint x :: .vBytes (Secp256k1.be32OfNat y.natAbs) :: rest,
                 altstack := alt, outputs := o, props := p, preimage := pre } := by
         simp [runOps, stepNonIf, applySwap]
-      rw [hSw]; simp only [Bind.bind, Except.bind]
+      rw [hSw]; simp only []
       rw [runOps_emitFieldElementVerify_abort _ x (.vBytes (Secp256k1.be32OfNat y.natAbs) :: rest) hx rfl]
       refine ⟨.assertFailed, .assertFailed, ?_, rfl⟩
       simp only [ANF.Eval.callBuiltin?, if_neg hOk]
@@ -3426,7 +3429,7 @@ theorem runOps_emitEcNegate_sim (s : StackState) (pt : ByteArray) (rest : List V
       have ⟨hyLo, hyHi⟩ := fieldMod_bounds (Secp256k1.FIELD_P - Secp256k1.pointY pt)
       have hyAbs : (Secp256k1.fieldSub Secp256k1.FIELD_P (Secp256k1.pointY pt)).natAbs < 2 ^ 263 := by
         unfold Secp256k1.fieldSub
-        have hP : Secp256k1.FIELD_P < 2 ^ 263 := by decide
+        have hP := field_p_lt_pow263
         omega
       have ⟨hComp, _⟩ := trackerRun_composePoint hxAbs hyAbs (by decide) hSub
         (xName := "_nx") (yName := "_neg_y") (resultName := "_result")
@@ -3508,7 +3511,7 @@ theorem runOps_emitEcOnCurve_total (s : StackState) (pt : ByteArray) (rest : Lis
       (vals' := [.vBool (decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)), .vBigint vy, .vBigint vx, .vBool (decide (pt.size = 64))])
       (by have hL := hTc2.1; simp at hL ⊢; omega)
       (by cases decide (vx < Ec.fieldP) <;> cases decide (vy < Ec.fieldP) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   have hNmCan := trackerRun_nm_rawBlock hCan hNmTc2; dsimp at hNmCan
   -- lhs = y^2, rhs = x^3 + 7
   have ⟨hY2, hNmY2⟩ := trackerRun_fieldSqr hCan (aName := "_y") (resultName := "_y2") (d := 1)
@@ -3539,7 +3542,7 @@ theorem runOps_emitEcOnCurve_total (s : StackState) (pt : ByteArray) (rest : Lis
       (vals' := [.vBool ((decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)) && decide (lhs = rhs)), .vBool (decide (pt.size = 64))])
       (by have hL := hTe2.1; simp at hL ⊢; omega)
       (by cases (decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)) <;> cases decide (lhs = rhs) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   have hNmEqOk := trackerRun_nm_rawBlock hEqOk hNmTe2; dsimp at hNmEqOk
   have ⟨hTl1, hNmTl1⟩ := trackerRun_toTop hEqOk (name := "_len_ok") (d := 1) (by rw [hNmEqOk]; rfl) rfl; rw [hNmEqOk] at hNmTl1; dsimp at hTl1 hNmTl1
   have ⟨hTl2, hNmTl2⟩ := trackerRun_toTop hTl1 (name := "_eq_ok") (d := 1) (by rw [hNmTl1]; rfl) rfl; rw [hNmTl1] at hNmTl2; dsimp at hTl2 hNmTl2
@@ -3547,7 +3550,7 @@ theorem runOps_emitEcOnCurve_total (s : StackState) (pt : ByteArray) (rest : Lis
       (vals' := [.vBool (decide (pt.size = 64) && ((decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)) && decide (lhs = rhs)))])
       (by have hL := hTl2.1; simp at hL ⊢; omega)
       (by cases decide (pt.size = 64) <;> cases ((decide (vx < Ec.fieldP) && decide (vy < Ec.fieldP)) && decide (lhs = rhs)) <;>
-            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?, asBool?])
+            simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?])
   rw [hRes.2]
   simp only [List.cons_append, List.nil_append, fieldP_eq, Secp256k1.ecOnCurve, cp, vx, vy, lhs, rhs]
   rfl
@@ -3773,7 +3776,7 @@ theorem trackerRun_affineAdd_abort {t : Tracker} {s0 : StackState} {rest : List 
   obtain ⟨suf, hSuf⟩ := ops_prefix_affineAdd_from_guard t
   rw [hSuf, Stack.Eval.runOps_append, rawBlock_ops_toList, Stack.Eval.runOps_append, h15.2]
   rcases hTanY0 with ⟨hEqX, hEqY, hpxNe, hpy0⟩
-  simp only [Bind.bind, Except.bind, hEqX, hEqY, hpy0, decide_true, Bool.true_and]
+  simp only [hEqX, hEqY, decide_true, Bool.true_and]
   have hqxNe : qx ≠ 0 := by rw [← hEqX]; exact hpxNe
   have hqy0 : qy = 0 := by rw [← hEqY]; exact hpy0
   rw [hqy0]
@@ -3827,7 +3830,7 @@ theorem runOps_emitEcAdd_sim (s : StackState) (pa pb : ByteArray) (rest : List V
       rcases rpt with ⟨rx, ry⟩
       dsimp only at hAddPair hBnd ⊢
       obtain ⟨hAdd, hNmAdd⟩ := hAddPair
-      have hPLt : Secp256k1.FIELD_P < 2 ^ 263 := by decide
+      have hPLt := field_p_lt_pow263
       have hRxAbs : rx.natAbs < 2 ^ 263 := by omega
       have hRyAbs : ry.natAbs < 2 ^ 263 := by omega
       have ⟨hComp, _⟩ := trackerRun_composePoint hRxAbs hRyAbs (by decide) hAdd
@@ -3921,10 +3924,10 @@ theorem runOps_emitEcAdd_sim (s : StackState) (pa pb : ByteArray) (rest : List V
         refine ⟨.assertFailed, e, ?_, ?_⟩
         · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hValF]
         · rw [hSuf, hDecB_ops, Stack.Eval.runOps_append, Stack.Eval.runOps_append, hDecA.2]
-          simp only [Bind.bind, Except.bind]
+          simp only []
           rw [Stack.Eval.runOps_append]
           simp only [List.cons_append, List.nil_append]
-          rw [hRot]; simp only [Bind.bind, Except.bind, hE]
+          rw [hRot]; simp only [hE]
     · have hDecA_ops : (Ec.decomposePoint (Tracker.init [some "_pa", some "_pb"]) "_pa" "px" "py").ops.toList =
           [.swap] ++ (Ec.decomposePoint (Tracker.init [some "_pt"]) "_pt" "_nx" "_ny").ops.toList := by
         rw [decomposePoint_ops_eq _ "_pa" "px" "py" (by decide),
@@ -3953,7 +3956,7 @@ theorem runOps_emitEcAdd_sim (s : StackState) (pa pb : ByteArray) (rest : List V
       refine ⟨.assertFailed, e, ?_, ?_⟩
       · simp [ANF.Eval.callBuiltin?, ANF.Eval.Value.asBytes?, hValF]
       · rw [hSuf, Stack.Eval.runOps_append, hDecA_ops, Stack.Eval.runOps_append, hSw]
-        simp only [Bind.bind, Except.bind, hE]
+        simp only [hE]
 
 /-! ### 6.9 `ecMul` & `ecMulGen` (Discharging Both Retired Axioms!) -/
 
@@ -3981,9 +3984,9 @@ theorem runOps_emitPointGate_valid (s : StackState) (pt : ByteArray) (k : Int) (
       .ok { stack := .vBytes pt :: .vBool (decide (pt.toList = zeroBlob.toList)) :: .vBigint k :: .vBytes pt :: rest,
             altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [runOps, stepNonIf, runOpcode, applyOver, applyPickStruct, popN, StackState.pop?, StackState.push, asBytes?]
-  rw [hPre]; simp only [Bind.bind, Except.bind]
+  rw [hPre]; simp only []
   rw [runOps_emitEcOnCurve_total _ pt (.vBool (decide (pt.toList = zeroBlob.toList)) :: .vBigint k :: .vBytes pt :: rest) rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   unfold Secp256k1.ecMulValid at hVal
   cases hZ : decide (pt.toList = zeroBlob.toList) <;> cases hOC : Secp256k1.ecOnCurve pt <;>
     simp [zeroBlob, hZ, hOC] at hVal ⊢ <;>
@@ -4004,9 +4007,9 @@ theorem runOps_emitPointGate_abort (s : StackState) (pt : ByteArray) (k : Int) (
       .ok { stack := .vBytes pt :: .vBool (decide (pt.toList = zeroBlob.toList)) :: .vBigint k :: .vBytes pt :: rest,
             altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [runOps, stepNonIf, runOpcode, applyOver, applyPickStruct, popN, StackState.pop?, StackState.push, asBytes?]
-  rw [hPre]; simp only [Bind.bind, Except.bind]
+  rw [hPre]; simp only []
   rw [runOps_emitEcOnCurve_total _ pt (.vBool (decide (pt.toList = zeroBlob.toList)) :: .vBigint k :: .vBytes pt :: rest) rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   unfold Secp256k1.ecMulValid at hBad
   cases hZ : decide (pt.toList = zeroBlob.toList) <;> cases hOC : Secp256k1.ecOnCurve pt <;>
     simp [zeroBlob, hZ, hOC] at hBad ⊢ <;>
@@ -4023,7 +4026,7 @@ theorem emitEcMul_runOps_eq (s : StackState) (pt : ByteArray) (k : Int) (rest : 
   unfold Ec.emitEcMul Ec.ecMulAllBits ANF.Eval.Crypto.ecMul Secp256k1.ecMul
   dsimp only
   rw [Stack.Eval.runOps_append, runOps_emitPointGate_valid s pt k rest hVal hStk]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   have hSz : pt.size = 64 := ecMulValid_size pt hVal
   have hInit : TrackerRun (Tracker.init [some "_pt", some "_k"]) s [.vBigint k, .vBytes pt] rest :=
     ⟨rfl, by cases s; simp only at hStk; subst hStk; simp [Tracker.init, runOps]⟩
@@ -4141,7 +4144,7 @@ theorem emitEcMulGen_runOps_eq (s : StackState) (k : Int) (rest : List Value)
       .ok { stack := .vBigint k :: .vBytes Ec.genPointBytes :: rest,
             altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [runOps, stepNonIf, StackState.push, applySwap]
-  rw [hPre]; simp only [Bind.bind, Except.bind]
+  rw [hPre]; simp only []
   rw [emitEcMul_runOps_eq _ Ec.genPointBytes k rest genPointBytes_ecMulValid rfl, genPointBytes_eq]
   rfl
 
@@ -4161,7 +4164,7 @@ theorem runOps_emitEcMulGen_sim (s : StackState) (k : Int) (rest : List Value)
 private theorem noFlatIfTokens_emitReverse32Loop : ∀ n, noFlatIfTokens (emitReverse32Loop n) = true
   | 0 => by simp [emitReverse32Loop, noFlatIfTokens]
   | n + 1 => by
-      simp [emitReverse32Loop, emitReverse32Step, noFlatIfTokens_append,
+      simp [emitReverse32Loop, emitReverse32Step,
         noFlatIfTokens_emitReverse32Loop n, noFlatIfTokens]
 
 private theorem noFlatIfTokens_emitReverse32Ops : noFlatIfTokens emitReverse32Ops = true := by
@@ -4265,7 +4268,7 @@ private theorem noFlatIfTokens_composePoint {t : Tracker} (x y r : String) (h : 
     noFlatIfTokens (Ec.composePoint t x y r).ops.toList = true := by
   unfold Ec.composePoint
   have hConv : noFlatIfTokens ([.push (.bigint 33), .opcode "OP_NUM2BIN", .push (.bigint 32), .opcode "OP_SPLIT", .drop] ++ emitReverse32Ops) = true := by
-    simp [noFlatIfTokens_append, noFlatIfTokens_emitReverse32Ops, noFlatIfTokens]
+    simp [noFlatIfTokens_emitReverse32Ops, noFlatIfTokens]
   exact noFlatIfTokens_rawBlock _ _ _ (noFlatIfTokens_toTop _ (noFlatIfTokens_toTop _
     (noFlatIfTokens_rawBlock _ _ _ (noFlatIfTokens_toTop _ (noFlatIfTokens_rawBlock _ _ _ (noFlatIfTokens_toTop _ h) hConv)) hConv)))
     (by simp [noFlatIfTokens])

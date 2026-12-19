@@ -48,11 +48,11 @@ open RunarVerification.Stack.Lower (StackMap)
 
 private theorem noFlatIfTokens_b3Roll (d : Nat) : noFlatIfTokens (Blake3.b3Roll d) = true := by
   unfold Blake3.b3Roll
-  split <;> simp [Blake3.b3PushI, Blake3.b3Opc, noFlatIfTokens]
+  split <;> simp [noFlatIfTokens]
 
 private theorem noFlatIfTokens_b3Pick (d : Nat) : noFlatIfTokens (Blake3.b3Pick d) = true := by
   unfold Blake3.b3Pick
-  split <;> simp [Blake3.b3PushI, Blake3.b3Opc, noFlatIfTokens]
+  split <;> simp [noFlatIfTokens]
 
 private theorem noFlatIfTokens_b3ReverseBytes4 : noFlatIfTokens Blake3.b3ReverseBytes4 = true := by
   simp [Blake3.b3ReverseBytes4, Blake3.b3PushI, Blake3.b3Opc, noFlatIfTokens]
@@ -78,7 +78,7 @@ private theorem noFlatIfTokens_b3AddN (n : Nat) : noFlatIfTokens (Blake3.b3AddN 
   split
   · simp [noFlatIfTokens]
   · simp [noFlatIfTokens_append, noFlatIfTokens_b3Le2Num, noFlatIfTokens_b3AddNAux,
-      noFlatIfTokens_b3Num2Le, noFlatIfTokens]
+      noFlatIfTokens_b3Num2Le]
 
 private theorem noFlatIfTokens_b3RotrBE (n : Nat) : noFlatIfTokens (Blake3.b3RotrBE n) = true := by
   simp [Blake3.b3RotrBE, Blake3.b3PushI, Blake3.b3Opc, noFlatIfTokens]
@@ -92,7 +92,7 @@ private theorem noFlatIfTokens_b3Rotr8LE : noFlatIfTokens Blake3.b3Rotr8LE = tru
 private theorem noFlatIfTokens_b3RotrLEGeneral (n : Nat) :
     noFlatIfTokens (Blake3.b3RotrLEGeneral n) = true := by
   simp [Blake3.b3RotrLEGeneral, noFlatIfTokens_append, noFlatIfTokens_b3ReverseBytes4,
-    noFlatIfTokens_b3RotrBE, noFlatIfTokens]
+    noFlatIfTokens_b3RotrBE]
 
 private theorem noFlatIfTokens_b3EmitHalfG (rotD rotB : Nat) :
     noFlatIfTokens (Blake3.b3EmitHalfG rotD rotB) = true := by
@@ -109,17 +109,17 @@ private theorem noFlatIfTokens_b3EmitHalfG (rotD rotB : Nat) :
     hRot, Blake3.b3Opc, noFlatIfTokens]
 
 private theorem noFlatIfTokens_b3EmitG : noFlatIfTokens Blake3.b3EmitG = true := by
-  simp [Blake3.b3EmitG, noFlatIfTokens_append, noFlatIfTokens_b3Pick, noFlatIfTokens_b3Roll,
+  simp [Blake3.b3EmitG, noFlatIfTokens_append,
     noFlatIfTokens_b3EmitHalfG, Blake3.b3Opc, noFlatIfTokens]
 
 private theorem noFlatIfTokens_b3EmitGCall (t : Blake3.StateTracker) (ai bi ci di mx my : Nat) :
     noFlatIfTokens (Blake3.b3EmitGCall t ai bi ci di mx my).1 = true := by
   simp [Blake3.b3EmitGCall, noFlatIfTokens_append, noFlatIfTokens_b3Roll, noFlatIfTokens_b3Pick,
-    noFlatIfTokens_b3EmitG, noFlatIfTokens]
+    noFlatIfTokens_b3EmitG]
 
 private theorem noFlatIfTokens_b3EmitRound (t : Blake3.StateTracker) (s : Array Nat) :
     noFlatIfTokens (Blake3.b3EmitRound t s).1 = true := by
-  simp [Blake3.b3EmitRound, noFlatIfTokens_append, noFlatIfTokens_b3EmitGCall, noFlatIfTokens]
+  simp [Blake3.b3EmitRound, noFlatIfTokens_append, noFlatIfTokens_b3EmitGCall]
 
 private theorem noFlatIfTokens_b3EmitAllRoundsAux (sched : Array (Array Nat)) :
     ∀ r n t ops, noFlatIfTokens ops = true →
@@ -150,19 +150,19 @@ private theorem noFlatIfTokens_b3BeWordsToLEAux1 : ∀ n, noFlatIfTokens (Blake3
 private theorem noFlatIfTokens_b3BeWordsToLEAux2 : ∀ n, noFlatIfTokens (Blake3.b3BeWordsToLEAux2 n) = true
   | 0 => by simp [Blake3.b3BeWordsToLEAux2, noFlatIfTokens]
   | n + 1 => by
-      simp [Blake3.b3BeWordsToLEAux2, noFlatIfTokens_append, noFlatIfTokens_b3BeWordsToLEAux2 n,
+      simp [Blake3.b3BeWordsToLEAux2, noFlatIfTokens_b3BeWordsToLEAux2 n,
         Blake3.b3Opc, noFlatIfTokens]
 
 private theorem noFlatIfTokens_b3Split4N : ∀ n, noFlatIfTokens (Blake3.b3Split4N n) = true
   | 0 => by simp [Blake3.b3Split4N, noFlatIfTokens]
   | n + 1 => by
-      simp [Blake3.b3Split4N, noFlatIfTokens_append, noFlatIfTokens_b3Split4N n,
+      simp [Blake3.b3Split4N, noFlatIfTokens_b3Split4N n,
         Blake3.b3PushI, Blake3.b3Opc, noFlatIfTokens]
 
 private theorem noFlatIfTokens_b3FromAltN : ∀ n, noFlatIfTokens (Blake3.b3FromAltN n) = true
   | 0 => by simp [Blake3.b3FromAltN, noFlatIfTokens]
   | n + 1 => by
-      simp [Blake3.b3FromAltN, noFlatIfTokens_append, noFlatIfTokens_b3FromAltN n,
+      simp [Blake3.b3FromAltN, noFlatIfTokens_b3FromAltN n,
         Blake3.b3Opc, noFlatIfTokens]
 
 private theorem noFlatIfTokens_b3XorPairsAux : ∀ i n, noFlatIfTokens (Blake3.b3XorPairsAux i n) = true
@@ -174,13 +174,13 @@ private theorem noFlatIfTokens_b3XorPairsAux : ∀ i n, noFlatIfTokens (Blake3.b
 private theorem noFlatIfTokens_b3PackOutputAux : ∀ n, noFlatIfTokens (Blake3.b3PackOutputAux n) = true
   | 0 => by simp [Blake3.b3PackOutputAux, noFlatIfTokens]
   | n + 1 => by
-      simp [Blake3.b3PackOutputAux, noFlatIfTokens_append, noFlatIfTokens_b3ReverseBytes4,
+      simp [Blake3.b3PackOutputAux,
         noFlatIfTokens_b3PackOutputAux n, Blake3.b3Opc, noFlatIfTokens]
 
 private theorem noFlatIfTokens_b3DropMessageWords : ∀ n, noFlatIfTokens (Blake3.b3DropMessageWords n) = true
   | 0 => by simp [Blake3.b3DropMessageWords, noFlatIfTokens]
   | n + 1 => by
-      simp [Blake3.b3DropMessageWords, noFlatIfTokens_append, noFlatIfTokens_b3DropMessageWords n,
+      simp [Blake3.b3DropMessageWords, noFlatIfTokens_b3DropMessageWords n,
         noFlatIfTokens]
 
 private theorem noFlatIfTokens_b3CompressOpsGen (fromAlt guardOp : Bool) :
@@ -194,10 +194,9 @@ private theorem noFlatIfTokens_b3CompressOpsGen (fromAlt guardOp : Bool) :
     fun t => noFlatIfTokens_b3CanonicalReorderAux 0 16 t [] (by simp [noFlatIfTokens])
   cases fromAlt <;> cases guardOp <;>
     simp [noFlatIfTokens_append, noFlatIfTokens_b3Split4N, noFlatIfTokens_b3Roll,
-      Blake3.b3BeWordsToLE, noFlatIfTokens_b3BeWordsToLEAux1, noFlatIfTokens_b3BeWordsToLEAux2,
       hAllR, hReord, noFlatIfTokens_b3FromAltN,
       noFlatIfTokens_b3XorPairsAux, noFlatIfTokens_b3PackOutputAux,
-      noFlatIfTokens_b3DropMessageWords, noFlatIfTokens_b3ReverseBytes4,
+      noFlatIfTokens_b3DropMessageWords,
       Blake3.b3PushU32LE, Blake3.b3PushI, Blake3.b3Opc, noFlatIfTokens]
 
 theorem noFlatIfTokens_b3CompressOps : noFlatIfTokens Blake3.b3CompressOps = true :=
@@ -205,7 +204,7 @@ theorem noFlatIfTokens_b3CompressOps : noFlatIfTokens Blake3.b3CompressOps = tru
 
 theorem noFlatIfTokens_b3HashOps : noFlatIfTokens Blake3.b3HashOps = true := by
   unfold Blake3.b3HashOps Blake3.b3CompressOpsHash
-  simp [noFlatIfTokens_append, noFlatIfTokens_b3CompressOpsGen,
+  simp [noFlatIfTokens_b3CompressOpsGen,
     Blake3.b3PushI, Blake3.b3Opc, noFlatIfTokens]
 
 /-! ## Lowering & override helpers for Wave 4d builtins -/

@@ -784,7 +784,7 @@ private theorem runParsedBytes_statefulCleanStack_exec_eq
                               simp only [List.append_assoc] at hRes ⊢
                               exact hRes
 
-private theorem fullWrapperStatefulArm_acceptAgreesClean_lowS
+theorem fullWrapperStatefulArm_acceptAgreesClean_lowS
     (p : ANFProgram) (m : ANFMethod) (sm : StackMethod)
     (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
     (initialAnf : ANF.Eval.State) (initialStack : StackState)

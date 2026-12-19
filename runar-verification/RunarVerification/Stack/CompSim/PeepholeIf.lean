@@ -579,7 +579,7 @@ private theorem applyGuardedDoubleNotAux_append_ifOp (prev : Bool) (pre : List S
       simp only [List.cons_append, applyGuardedDoubleNotAux]
       exact ih
   | case3 prev r hF ih =>
-      simp only [List.cons_append, applyGuardedDoubleNotAux, hF, ↓reduceIte]
+      simp only [List.cons_append, applyGuardedDoubleNotAux, hF]
       exact congrArg (.opcode "OP_NOT" :: ·) ih
   | case4 prev op r hNot ih =>
       simp only [List.cons_append]
@@ -2589,7 +2589,7 @@ private theorem checkStackOpTypeIf_add (ts alt : List ValType) :
       | .tInt :: tr => some (.tInt :: tr, alt)
       | _ => none := by
   have hFind : opcodeSigTable.find? (fun e => e.1 == "OP_ADD") = some ("OP_ADD", .addInt) := by decide
-  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, hFind, applyOpcodeSig]
+  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, applyOpcodeSig]
   cases ts with
   | nil => rfl
   | cons t tr => cases t <;> rfl
@@ -2600,7 +2600,7 @@ private theorem checkStackOpTypeIf_sub (ts alt : List ValType) :
       | .tInt :: tr => some (.tInt :: tr, alt)
       | _ => none := by
   have hFind : opcodeSigTable.find? (fun e => e.1 == "OP_SUB") = some ("OP_SUB", .addInt) := by decide
-  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, hFind, applyOpcodeSig]
+  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, applyOpcodeSig]
   cases ts with
   | nil => rfl
   | cons t tr => cases t <;> rfl

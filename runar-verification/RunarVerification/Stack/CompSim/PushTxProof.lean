@@ -564,7 +564,7 @@ private theorem runOps_pushTxHashOps (pre : ByteArray) (rest : List Value) (s : 
       .ok { s with stack := .vBytes (Crypto.hash256 pre) :: .vBytes pre :: rest } := by
   cases s; simp only at hStk; subst hStk
   simp [pushTxHashOps, runOps, stepNonIf, applyDup, runOpcode, liftBytesNumUnary,
-    StackState.pop?, StackState.push, asBytes?]
+    StackState.pop?, StackState.push]
 
 /-- Stage 2a: `k` copies of `[push 1, OP_SPLIT]` peel `k` single bytes off `bs`. -/
 private theorem runOps_pushTxSplit1Ops :

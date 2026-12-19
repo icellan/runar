@@ -670,7 +670,7 @@ private theorem tokenNft_ast_accept_implies
                                   .ok (.vBool (decide ((Crypto.hash256 outBytes).toList =
                                     (pre.extract (pre.size - 40) (pre.size - 8)).toList))) := rfl
                               have hHashMatch : Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
-                                simp only [evalSStmt, evalSExpr, evalSExprs, s9, s8, s6, s5, s3, s0,
+                                simp only [evalSStmt, evalSExpr, evalSExprs, s8, s6, s5, s3, s0,
                                   SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
                                   List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hOk
                                 rw [hCallH] at hOk; dsimp only at hOk
@@ -1084,7 +1084,7 @@ private theorem auction_ast_accept_implies
                                           .ok (.vBool (decide ((Crypto.hash256 outBytes).toList =
                                             (pre.extract (pre.size - 40) (pre.size - 8)).toList))) := rfl
                                       have hHashMatch : Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
-                                        simp only [evalSStmt, evalSExpr, evalSExprs, s12, s11, s9, s8, s7, s3, s0,
+                                        simp only [evalSStmt, evalSExpr, evalSExprs, s11, s9, s8, s7, s3, s0,
                                           SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
                                           List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hOk
                                         rw [hCallH] at hOk; dsimp only at hOk

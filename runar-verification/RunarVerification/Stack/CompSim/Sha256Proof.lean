@@ -80,14 +80,14 @@ private theorem runOps_ifOp_true (thn els : List StackOp) (s : StackState) (rest
     runOps [.ifOp thn (some els)] s = runOps thn { s with stack := rest } := by
   cases s; simp only at hStk; subst hStk
   simp only [runOps, StackState.pop?, asBool?]
-  cases runOps thn _ <;> simp [runOps]
+  cases runOps thn _ <;> simp
 
 private theorem runOps_ifOp_false (thn els : List StackOp) (s : StackState) (rest : List Value)
     (hStk : s.stack = .vBool false :: rest) :
     runOps [.ifOp thn (some els)] s = runOps els { s with stack := rest } := by
   cases s; simp only at hStk; subst hStk
   simp only [runOps, StackState.pop?, asBool?]
-  cases runOps els _ <;> simp [runOps]
+  cases runOps els _ <;> simp
 
 private theorem runOps_xor_u32BE (s : StackState) (a b : UInt32) (rest : List Value)
     (hStk : s.stack = .vBytes (u32ToBE b) :: .vBytes (u32ToBE a) :: rest) :
@@ -105,20 +105,20 @@ theorem runOps_shaBigSigma0 (s : StackState) (x : UInt32) (rest : List Value)
   unfold shaBigSigma0
   repeat rw [runOps_append]
   rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ x rest rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_dup_dup _ (.vBytes (u32ToBE x)) rest rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_dup_dup _ (.vBytes (u32ToBE x)) rest rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 2 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 13 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_xor_u32BE _ (rotr32 x 2) (rotr32 x 13) (.vBytes (u32ToBE x) :: rest) rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 22 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_xor_u32BE _ (rotr32 x 2 ^^^ rotr32 x 13) (rotr32 x 22) rest rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   exact runOps_reverseBytes4_be2le _ (bigSigma0 x) rest rfl
 
 theorem runOps_shaBigSigma1 (s : StackState) (x : UInt32) (rest : List Value)
@@ -128,20 +128,20 @@ theorem runOps_shaBigSigma1 (s : StackState) (x : UInt32) (rest : List Value)
   unfold shaBigSigma1
   repeat rw [runOps_append]
   rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ x rest rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_dup_dup _ (.vBytes (u32ToBE x)) rest rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_dup_dup _ (.vBytes (u32ToBE x)) rest rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 6 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 11 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_xor_u32BE _ (rotr32 x 6) (rotr32 x 11) (.vBytes (u32ToBE x) :: rest) rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 25 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_xor_u32BE _ (rotr32 x 6 ^^^ rotr32 x 11) (rotr32 x 25) rest rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   exact runOps_reverseBytes4_be2le _ (bigSigma1 x) rest rfl
 
 theorem runOps_shaSmallSigma0 (s : StackState) (x : UInt32) (rest : List Value)
@@ -151,20 +151,20 @@ theorem runOps_shaSmallSigma0 (s : StackState) (x : UInt32) (rest : List Value)
   unfold shaSmallSigma0
   repeat rw [runOps_append]
   rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ x rest rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_dup_dup _ (.vBytes (u32ToBE x)) rest rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_dup_dup _ (.vBytes (u32ToBE x)) rest rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 7 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 18 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_xor_u32BE _ (rotr32 x 7) (rotr32 x 18) (.vBytes (u32ToBE x) :: rest) rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [runOps_shrBE _ x 3 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_xor_u32BE _ (rotr32 x 7 ^^^ rotr32 x 18) (x >>> 3) rest rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   exact runOps_reverseBytes4_be2le _ (smallSigma0 x) rest rfl
 
 theorem runOps_shaSmallSigma1 (s : StackState) (x : UInt32) (rest : List Value)
@@ -174,20 +174,20 @@ theorem runOps_shaSmallSigma1 (s : StackState) (x : UInt32) (rest : List Value)
   unfold shaSmallSigma1
   repeat rw [runOps_append]
   rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ x rest rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_dup_dup _ (.vBytes (u32ToBE x)) rest rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_dup_dup _ (.vBytes (u32ToBE x)) rest rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 17 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [shaRotrBE_eq_b3, runOps_rotrBE _ x 19 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_xor_u32BE _ (rotr32 x 17) (rotr32 x 19) (.vBytes (u32ToBE x) :: rest) rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [runOps_shrBE _ x 10 (by omega) (by omega) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_xor_u32BE _ (rotr32 x 17 ^^^ rotr32 x 19) (x >>> 10) rest rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   exact runOps_reverseBytes4_be2le _ (smallSigma1 x) rest rfl
 
 theorem runOps_shaCh (s : StackState) (e f g : UInt32) (rest : List Value)
@@ -251,7 +251,7 @@ theorem runOps_shaMaj (s : StackState) (a b c : UInt32) (rest : List Value)
         altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBytes (u32ToLE b) :: .vBytes (u32ToLE a) :: .vBytes (u32ToLE b) :: .vBytes (u32ToLE a) :: rest,
             altstack := .vBytes (u32ToLE c) :: alt, outputs := o, props := p, preimage := pre } := by
-    simp [shaOpc, runOps, stepNonIf, runOpcode, applyOver, popN, StackState.pop?, StackState.push]
+    simp [shaOpc, runOps, stepNonIf, runOpcode, applyOver, StackState.pop?]
   rw [h1]; dsimp only
   have hAnd1 : runOps [shaOpc "OP_AND"]
       { stack := .vBytes (u32ToLE b) :: .vBytes (u32ToLE a) :: .vBytes (u32ToLE b) :: .vBytes (u32ToLE a) :: rest,
@@ -303,8 +303,8 @@ private theorem runOps_shaBeWordsToLEAux1 :
       unfold shaBeWordsToLEAux1
       rw [runOps_append, runOps_append, shaReverseBytes4_eq_b3]
       rw [runOps_reverseBytes4_be2le _ w _ rfl]
-      simp only [Bind.bind, Except.bind]
-      rw [runOps_toAlt_1 _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+      simp only []
+      rw [runOps_toAlt_1 _ _ _ rfl]; simp only []
       rw [runOps_shaBeWordsToLEAux1 n _ ws rest (by simp at hLen; omega) rfl]
       simp [List.reverse_cons, List.map_append, List.append_assoc]
 
@@ -320,7 +320,7 @@ private theorem runOps_shaBeWordsToLEAux2 :
       cases s; simp only at hAlt; subst hAlt
       unfold shaBeWordsToLEAux2
       rw [runOps_append]
-      rw [runOps_fromAlt_1 _ x (xs ++ altTail) (by simp)]; simp only [Bind.bind, Except.bind]
+      rw [runOps_fromAlt_1 _ x (xs ++ altTail) (by simp)]; simp only []
       rw [runOps_shaBeWordsToLEAux2 n _ xs altTail (by simp at hLen; omega) rfl]
       simp [List.reverse_cons, List.append_assoc]
 
@@ -332,7 +332,7 @@ theorem runOps_shaBeWordsToLE (n : Nat) (s : StackState) (ws : List UInt32) (res
   unfold shaBeWordsToLE
   rw [runOps_append]
   rw [runOps_shaBeWordsToLEAux1 n s ws rest hLen hStk]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_shaBeWordsToLEAux2 n _ (ws.reverse.map (fun w => .vBytes (u32ToLE w))) s.altstack
         (by simp [hLen]) rfl]
   simp [List.map_reverse]
@@ -349,7 +349,7 @@ private theorem runOps_shaBeWordsToLEReversed8P1 :
       cases s; simp only at hStk; subst hStk
       unfold shaBeWordsToLEReversed8P1
       rw [runOps_append, runOps_append, shaRoll_eq_b3, shaReverseBytes4_eq_b3]
-      simp only [Stack.Blake3.b3Roll, runOps, Bind.bind, Except.bind]
+      simp only [Stack.Blake3.b3Roll, runOps]
       rw [runOps_reverseBytes4_be2le _ w0 rest rfl]
       simp [shaOpc, runOps, stepNonIf, runOpcode, StackState.pop?]
   | n + 1, s, w :: ws, rest, hLen, hStk => by
@@ -363,7 +363,7 @@ private theorem runOps_shaBeWordsToLEReversed8P1 :
       have hStkEq : (w :: ws).reverse.map (fun x => Value.vBytes (u32ToBE x)) ++ rest =
           ws.reverse.map (fun x => Value.vBytes (u32ToBE x)) ++ (.vBytes (u32ToBE w) :: rest) := by
         simp [List.reverse_cons, List.map_append, List.append_assoc]
-      rw [runOps_b3Roll (n + 1) _ (by rw [hStkEq]; simp [hRevLen]; omega)]
+      rw [runOps_b3Roll (n + 1) _ (by rw [hStkEq]; simp; omega)]
       rw [hStkEq]
       have hRollEq : rollList (n + 1) (ws.reverse.map (fun x => Value.vBytes (u32ToBE x)) ++ (.vBytes (u32ToBE w) :: rest)) =
           .vBytes (u32ToBE w) :: (ws.reverse.map (fun x => Value.vBytes (u32ToBE x)) ++ rest) := by
@@ -371,10 +371,10 @@ private theorem runOps_shaBeWordsToLEReversed8P1 :
         rw [List.getElem?_append_right (by omega), hRevLen, Nat.sub_self, List.getElem?_cons_zero]
         rw [List.eraseIdx_append_of_length_le (by omega), hRevLen, Nat.sub_self,
           List.eraseIdx_zero, List.tail_cons]
-      rw [hRollEq]; simp only [Bind.bind, Except.bind]
+      rw [hRollEq]; simp only []
       rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_be2le _ w _ rfl]
-      simp only [Bind.bind, Except.bind]
-      rw [runOps_toAlt_1 _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+      simp only []
+      rw [runOps_toAlt_1 _ _ _ rfl]; simp only []
       rw [runOps_shaBeWordsToLEReversed8P1 n _ ws rest hWL rfl]
       simp [List.reverse_cons, List.map_append, List.append_assoc]
 
@@ -391,7 +391,7 @@ theorem runOps_shaBeWordsToLEReversed8 (s : StackState) (h0 h1 h2 h3 h4 h5 h6 h7
   unfold shaBeWordsToLEReversed8
   rw [runOps_append]
   have hP1 := runOps_shaBeWordsToLEReversed8P1 7 s [h0, h1, h2, h3, h4, h5, h6, h7] rest rfl hStk
-  rw [hP1]; simp only [Bind.bind, Except.bind]
+  rw [hP1]; simp only []
   rw [runOps_shaBeWordsToLEAux2 8 _ ([h0, h1, h2, h3, h4, h5, h6, h7].reverse.map (fun w => .vBytes (u32ToLE w)))
         s.altstack rfl rfl]
   rfl
@@ -440,22 +440,22 @@ theorem runOps_shaWExpandFromTo :
           · simp at hLen
           · simp at hLen
           · simp [runOps, stepNonIf, applyOver]
-        rw [hOver]; simp only [Bind.bind, Except.bind]
+        rw [hOver]; simp only []
         rw [runOps_shaSmallSigma1 _ (w.getD 1 0) _ rfl]
-        simp only [Bind.bind, Except.bind]
+        simp only []
         rw [shaPick_eq_b3, runOps_b3Pick 7 _ (.vBytes (u32ToLE (w.getD 6 0)))
               (by rw [List.getElem?_cons_succ]; exact list_getElem?_map_u32 w rest 6 (by omega))]
-        simp only [Bind.bind, Except.bind]
+        simp only []
         rw [shaPick_eq_b3, runOps_b3Pick 16 _ (.vBytes (u32ToLE (w.getD 14 0)))
               (by rw [List.getElem?_cons_succ, List.getElem?_cons_succ]
                   exact list_getElem?_map_u32 w rest 14 (by omega))]
-        simp only [Bind.bind, Except.bind]
+        simp only []
         rw [runOps_shaSmallSigma0 _ (w.getD 14 0) _ rfl]
-        simp only [Bind.bind, Except.bind]
+        simp only []
         rw [shaPick_eq_b3, runOps_b3Pick 18 _ (.vBytes (u32ToLE (w.getD 15 0)))
               (by rw [List.getElem?_cons_succ, List.getElem?_cons_succ, List.getElem?_cons_succ]
                   exact list_getElem?_map_u32 w rest 15 (by omega))]
-        simp only [Bind.bind, Except.bind]
+        simp only []
         rw [shaAddN_eq_b3, runOps_addN_4 _ (w.getD 15 0) (smallSigma0 (w.getD 14 0))
               (w.getD 6 0) (smallSigma1 (w.getD 1 0)) _ rfl]
         have hSum : w.getD 15 0 + smallSigma0 (w.getD 14 0) + w.getD 6 0 + smallSigma1 (w.getD 1 0) =
@@ -470,7 +470,7 @@ theorem runOps_shaWExpandFromTo :
             _ = (a + b) + (c + d) := by rw [uint32_add_comm b a, uint32_add_comm d c]
             _ = a + b + c + d := by rw [← uint32_add_assoc]
         rw [hSum]
-      rw [hStep]; simp only [Bind.bind, Except.bind]
+      rw [hStep]; simp only []
       exact runOps_shaWExpandFromTo (t + 1) n _ (expandStep w :: w) rest (by simp; omega) rfl
 
 /-! ## Phase 4: 64 compression rounds (`shaEmitRound`, `shaRoundsFromTo`) -/
@@ -497,21 +497,21 @@ theorem runOps_shaEmitRound (t : Nat) (ht : t < 64) (s : StackState)
   have hTailEq : workStack st ++ wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest =
       .vBytes (u32ToLE st.a) :: .vBytes (u32ToLE st.b) :: .vBytes (u32ToLE st.c) :: .vBytes (u32ToLE st.d) ::
       .vBytes (u32ToLE st.e) :: .vBytes (u32ToLE st.f) :: .vBytes (u32ToLE st.g) :: .vBytes (u32ToLE st.h) :: tail := by
-    simp [workStack, tail, List.append_assoc]
+    simp [workStack, tail]
   rw [hTailEq]
   unfold shaEmitRound
   simp only [shaPick_eq_b3, shaRoll_eq_b3]
   repeat rw [runOps_append]
   -- Pick e (depth 4), Σ1(e)
-  rw [runOps_b3Pick 4 _ (.vBytes (u32ToLE st.e)) rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaBigSigma1 _ st.e _ rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_b3Pick 4 _ (.vBytes (u32ToLE st.e)) rfl]; simp only []
+  rw [runOps_shaBigSigma1 _ st.e _ rfl]; simp only []
   -- Pick e (5), f (7), g (9), Ch(e,f,g)
-  rw [runOps_b3Pick 5 _ (.vBytes (u32ToLE st.e)) rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_b3Pick 7 _ (.vBytes (u32ToLE st.f)) rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_b3Pick 9 _ (.vBytes (u32ToLE st.g)) rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaCh _ st.e st.f st.g _ rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_b3Pick 5 _ (.vBytes (u32ToLE st.e)) rfl]; simp only []
+  rw [runOps_b3Pick 7 _ (.vBytes (u32ToLE st.f)) rfl]; simp only []
+  rw [runOps_b3Pick 9 _ (.vBytes (u32ToLE st.g)) rfl]; simp only []
+  rw [runOps_shaCh _ st.e st.f st.g _ rfl]; simp only []
   -- Pick h (9), push K[t], pick W[t] (75 - t)
-  rw [runOps_b3Pick 9 _ (.vBytes (u32ToLE st.h)) rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_b3Pick 9 _ (.vBytes (u32ToLE st.h)) rfl]; simp only []
   have hPushK : runOps [shaPushU32LE (shaK t)]
       { stack := .vBytes (u32ToLE st.h) :: .vBytes (u32ToLE (ch st.e st.f st.g)) ::
                  .vBytes (u32ToLE (bigSigma1 st.e)) ::
@@ -524,7 +524,7 @@ theorem runOps_shaEmitRound (t : Nat) (ht : t < 64) (s : StackState)
                      .vBytes (u32ToLE st.e) :: .vBytes (u32ToLE st.f) :: .vBytes (u32ToLE st.g) :: .vBytes (u32ToLE st.h) :: tail,
             altstack := alt, outputs := o, props := p, preimage := pre } := by
     rw [shaK_eq_K, shaPushU32LE_eq]; simp [runOps, stepNonIf, StackState.push]
-  rw [hPushK]; simp only [Bind.bind, Except.bind]
+  rw [hPushK]; simp only []
   have hPickW :
       (.vBytes (u32ToLE (K t)) :: .vBytes (u32ToLE st.h) ::
        .vBytes (u32ToLE (ch st.e st.f st.g)) :: .vBytes (u32ToLE (bigSigma1 st.e)) ::
@@ -540,7 +540,7 @@ theorem runOps_shaEmitRound (t : Nat) (ht : t < 64) (s : StackState)
       rw [this]; rfl
     rw [h12]
     exact list_getElem?_map_u32 wRev rest (63 - t) (by omega)
-  rw [runOps_b3Pick (75 - t) _ _ hPickW]; simp only [Bind.bind, Except.bind]
+  rw [runOps_b3Pick (75 - t) _ _ hPickW]; simp only []
   -- addN 5 → T1
   rw [shaAddN_eq_b3, runOps_addN_5 _ wt (K t) st.h (ch st.e st.f st.g) (bigSigma1 st.e) _ rfl]
   have hT1Eq : wt + K t + st.h + ch st.e st.f st.g + bigSigma1 st.e = t1 := by
@@ -549,7 +549,7 @@ theorem runOps_shaEmitRound (t : Nat) (ht : t < 64) (s : StackState)
       _ = (u2 + (u1 + u0)) + (u4 + u3) := by rw [uint32_add_comm]
       _ = ((u0 + u1) + u2) + (u3 + u4) := by rw [uint32_add_comm u2, uint32_add_comm u1 u0, uint32_add_comm u4 u3]
       _ = u0 + u1 + u2 + u3 + u4 := by simp [uint32_add_assoc]
-  rw [hT1Eq]; simp only [Bind.bind, Except.bind]
+  rw [hT1Eq]; simp only []
   -- dup, TOALT (save copy of T1 to alt)
   have hSaveT1 : runOps [.dup, shaOpc "OP_TOALTSTACK"]
       { stack := .vBytes (u32ToLE t1) ::
@@ -561,41 +561,41 @@ theorem runOps_shaEmitRound (t : Nat) (ht : t < 64) (s : StackState)
                      .vBytes (u32ToLE st.e) :: .vBytes (u32ToLE st.f) :: .vBytes (u32ToLE st.g) :: .vBytes (u32ToLE st.h) :: tail,
             altstack := .vBytes (u32ToLE t1) :: alt, outputs := o, props := p, preimage := pre } := by
     simp [shaOpc, runOps, stepNonIf, runOpcode, applyDup, StackState.pop?, StackState.push]
-  rw [hSaveT1]; simp only [Bind.bind, Except.bind]
+  rw [hSaveT1]; simp only []
   -- T2 = Σ0(a) + Maj(a,b,c)
-  rw [runOps_b3Pick 1 _ (.vBytes (u32ToLE st.a)) rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaBigSigma0 _ st.a _ rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_b3Pick 2 _ (.vBytes (u32ToLE st.a)) rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_b3Pick 4 _ (.vBytes (u32ToLE st.b)) rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_b3Pick 6 _ (.vBytes (u32ToLE st.c)) rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaMaj _ st.a st.b st.c _ rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_b3Pick 1 _ (.vBytes (u32ToLE st.a)) rfl]; simp only []
+  rw [runOps_shaBigSigma0 _ st.a _ rfl]; simp only []
+  rw [runOps_b3Pick 2 _ (.vBytes (u32ToLE st.a)) rfl]; simp only []
+  rw [runOps_b3Pick 4 _ (.vBytes (u32ToLE st.b)) rfl]; simp only []
+  rw [runOps_b3Pick 6 _ (.vBytes (u32ToLE st.c)) rfl]; simp only []
+  rw [runOps_shaMaj _ st.a st.b st.c _ rfl]; simp only []
   rw [shaAdd32_eq_b3, runOps_add32 _ (bigSigma0 st.a) (maj st.a st.b st.c) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   -- new_a = T1 + T2 (FROMALT, swap, add32)
-  rw [runOps_fromAlt_1 _ _ _ rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_fromAlt_1 _ _ _ rfl]; simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [runOps_add32 _ t1 t2 _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   -- new_e = d + T1 (swap, roll 5, add32)
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [runOps_b3Roll 5 _ (by simp)]; simp only [rollList, List.getElem?_cons_succ, List.getElem?_cons_zero,
-    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons, Bind.bind, Except.bind]
+    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons]
   rw [runOps_add32 _ t1 st.d _ rfl, uint32_add_comm t1 st.d]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   -- drop h (roll 8, drop) + rotate (swap, roll 4, roll 4, roll 4, roll 3)
   rw [runOps_b3Roll 8 _ (by simp)]; simp only [rollList, List.getElem?_cons_succ, List.getElem?_cons_zero,
-    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons, Bind.bind, Except.bind]
-  rw [runOps_drop_1 _ _ _ rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons]
+  rw [runOps_drop_1 _ _ _ rfl]; simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   rw [runOps_b3Roll 4 _ (by simp)]; simp only [rollList, List.getElem?_cons_succ, List.getElem?_cons_zero,
-    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons, Bind.bind, Except.bind]
+    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons]
   rw [runOps_b3Roll 4 _ (by simp)]; simp only [rollList, List.getElem?_cons_succ, List.getElem?_cons_zero,
-    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons, Bind.bind, Except.bind]
+    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons]
   rw [runOps_b3Roll 4 _ (by simp)]; simp only [rollList, List.getElem?_cons_succ, List.getElem?_cons_zero,
-    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons, Bind.bind, Except.bind]
+    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons]
   rw [runOps_b3Roll 3 _ (by simp)]; simp only [rollList, List.getElem?_cons_succ, List.getElem?_cons_zero,
-    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons, Bind.bind, Except.bind]
-  simp [workStack, compressRound, tail, t1, t2, wt, List.append_assoc]
+    List.eraseIdx_cons_succ, List.eraseIdx_zero, List.tail_cons]
+  simp [workStack, compressRound, tail, t1, t2, wt]
 
 theorem runOps_shaRoundsFromTo :
     ∀ (t count : Nat) (s : StackState) (st : WorkState) (wRev : List UInt32) (rest : List Value),
@@ -612,7 +612,7 @@ theorem runOps_shaRoundsFromTo :
       unfold shaRoundsFromTo compressRounds
       rw [runOps_append]
       rw [runOps_shaEmitRound t (by omega) s st wRev rest hWLen hStk]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       exact runOps_shaRoundsFromTo (t + 1) n _ (compressRound t (wRev.getD (63 - t) 0) st) wRev rest
         (by omega) hWLen rfl
 
@@ -666,9 +666,9 @@ theorem runOps_shaFinalAddSeq (s : StackState)
       rw [hML, Nat.sub_self, List.getElem?_cons_zero]
       rw [List.eraseIdx_append_of_length_le (by omega : mid.length ≤ d - 1)]
       rw [hML, Nat.sub_self, List.eraseIdx_zero, List.tail_cons]
-    rw [hRollEq]; simp only [Bind.bind, Except.bind]
+    rw [hRollEq]; simp only []
     rw [shaAdd32_eq_b3, runOps_add32 _ hi wi (mid ++ tail) rfl]
-    simp only [Bind.bind, Except.bind]
+    simp only []
     exact runOps_toAlt_1 _ _ _ rfl
   -- Apply hStep 8 times
   rw [hStep 8 _ h0 fin.a
@@ -677,36 +677,36 @@ theorem runOps_shaFinalAddSeq (s : StackState)
     (.vBytes (u32ToLE fin.b) :: .vBytes (u32ToLE fin.c) :: .vBytes (u32ToLE fin.d) ::
      .vBytes (u32ToLE fin.e) :: .vBytes (u32ToLE fin.f) :: .vBytes (u32ToLE fin.g) ::
      .vBytes (u32ToLE fin.h) :: rest) rfl (by omega) (by simp [workStack])]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 7 _ h1 fin.b
     [.vBytes (u32ToLE h2), .vBytes (u32ToLE h3), .vBytes (u32ToLE h4),
      .vBytes (u32ToLE h5), .vBytes (u32ToLE h6), .vBytes (u32ToLE h7)]
     (.vBytes (u32ToLE fin.c) :: .vBytes (u32ToLE fin.d) :: .vBytes (u32ToLE fin.e) ::
      .vBytes (u32ToLE fin.f) :: .vBytes (u32ToLE fin.g) :: .vBytes (u32ToLE fin.h) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 6 _ h2 fin.c
     [.vBytes (u32ToLE h3), .vBytes (u32ToLE h4), .vBytes (u32ToLE h5),
      .vBytes (u32ToLE h6), .vBytes (u32ToLE h7)]
     (.vBytes (u32ToLE fin.d) :: .vBytes (u32ToLE fin.e) :: .vBytes (u32ToLE fin.f) ::
      .vBytes (u32ToLE fin.g) :: .vBytes (u32ToLE fin.h) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 5 _ h3 fin.d
     [.vBytes (u32ToLE h4), .vBytes (u32ToLE h5), .vBytes (u32ToLE h6), .vBytes (u32ToLE h7)]
     (.vBytes (u32ToLE fin.e) :: .vBytes (u32ToLE fin.f) :: .vBytes (u32ToLE fin.g) ::
      .vBytes (u32ToLE fin.h) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 4 _ h4 fin.e
     [.vBytes (u32ToLE h5), .vBytes (u32ToLE h6), .vBytes (u32ToLE h7)]
     (.vBytes (u32ToLE fin.f) :: .vBytes (u32ToLE fin.g) :: .vBytes (u32ToLE fin.h) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 3 _ h5 fin.f
     [.vBytes (u32ToLE h6), .vBytes (u32ToLE h7)]
     (.vBytes (u32ToLE fin.g) :: .vBytes (u32ToLE fin.h) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 2 _ h6 fin.g
     [.vBytes (u32ToLE h7)]
     (.vBytes (u32ToLE fin.h) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 1 _ h7 fin.h [] rest rfl (by omega) rfl]
   simp
 
@@ -718,8 +718,8 @@ theorem runOps_shaFinalPack_step (s : StackState) (acc : ByteArray) (w : UInt32)
       .ok { s with stack := .vBytes (u32ToBE w ++ acc) :: rest, altstack := altTail } := by
   cases s; simp only at hStk hAlt; subst hStk; subst hAlt
   rw [runOps_append, runOps_append, shaReverseBytes4_eq_b3]
-  rw [runOps_fromAlt_1 _ _ _ rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_reverseBytes4_le2be _ w _ rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_fromAlt_1 _ _ _ rfl]; simp only []
+  rw [runOps_reverseBytes4_le2be _ w _ rfl]; simp only []
   simp [shaOpc, runOps, stepNonIf, runOpcode, applySwap, liftBytesBin, popN,
     StackState.pop?, StackState.push, asBytesNum?, asBytes?]
 
@@ -735,7 +735,7 @@ theorem runOps_shaDropN :
       unfold shaDropN
       rw [runOps_append]
       simp only [List.cons_append]
-      rw [runOps_swap_drop_1 _ top x (xs ++ rest) rfl]; simp only [Bind.bind, Except.bind]
+      rw [runOps_swap_drop_1 _ top x (xs ++ rest) rfl]; simp only []
       exact runOps_shaDropN n _ top xs rest (by simp at hLen; omega) rfl
 
 /-! ## Full compression (`shaCompressOpsGen`, `shaCompressOps`, `shaEmitCompress`) -/
@@ -771,9 +771,9 @@ private theorem runOps_shaPhase5 (s : StackState)
       .ok { stack := .vBytes state :: (workStack fin ++ (wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest)),
             altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [shaOpc, runOps, stepNonIf, runOpcode, StackState.push, List.append_assoc]
-  rw [hFrom2]; simp only [Bind.bind, Except.bind]
+  rw [hFrom2]; simp only []
   rw [runOps_split4N_be 7 _ state (workStack fin ++ (wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest)) hSt rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   have hSt8' :
       ((List.range 8).reverse.map (fun k => Value.vBytes (u32ToBE (beU32At state (4 * k))))) ++
         (workStack fin ++ (wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest)) =
@@ -781,12 +781,12 @@ private theorem runOps_shaPhase5 (s : StackState)
       .vBytes (u32ToBE h3) :: .vBytes (u32ToBE h2) :: .vBytes (u32ToBE h1) :: .vBytes (u32ToBE h0) ::
       (workStack fin ++ (wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest)) := rfl
   rw [runOps_shaBeWordsToLEReversed8 _ h0 h1 h2 h3 h4 h5 h6 h7 _ hSt8']
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_shaFinalAddSeq _ h0 h1 h2 h3 h4 h5 h6 h7 fin (wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest) rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_fromAlt_1 _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_fromAlt_1 _ _ _ rfl]; simp only []
   rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ (h7 + fin.h) _ rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   have hPackDef : shaFinalPack 7 =
       ([shaOpc "OP_FROMALTSTACK"] ++ shaReverseBytes4 ++ [.swap, shaOpc "OP_CAT"]) ++
       ([shaOpc "OP_FROMALTSTACK"] ++ shaReverseBytes4 ++ [.swap, shaOpc "OP_CAT"]) ++
@@ -798,13 +798,13 @@ private theorem runOps_shaPhase5 (s : StackState)
     simp [shaFinalPack, List.append_assoc]
   rw [hPackDef]
   rw [runOps_append, runOps_append, runOps_append, runOps_append, runOps_append, runOps_append]
-  rw [runOps_shaFinalPack_step _ _ (h6 + fin.g) _ _ rfl rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaFinalPack_step _ _ (h5 + fin.f) _ _ rfl rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaFinalPack_step _ _ (h4 + fin.e) _ _ rfl rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaFinalPack_step _ _ (h3 + fin.d) _ _ rfl rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaFinalPack_step _ _ (h2 + fin.c) _ _ rfl rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaFinalPack_step _ _ (h1 + fin.b) _ _ rfl rfl]; simp only [Bind.bind, Except.bind]
-  rw [runOps_shaFinalPack_step _ _ (h0 + fin.a) _ _ rfl rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_shaFinalPack_step _ _ (h6 + fin.g) _ _ rfl rfl]; simp only []
+  rw [runOps_shaFinalPack_step _ _ (h5 + fin.f) _ _ rfl rfl]; simp only []
+  rw [runOps_shaFinalPack_step _ _ (h4 + fin.e) _ _ rfl rfl]; simp only []
+  rw [runOps_shaFinalPack_step _ _ (h3 + fin.d) _ _ rfl rfl]; simp only []
+  rw [runOps_shaFinalPack_step _ _ (h2 + fin.c) _ _ rfl rfl]; simp only []
+  rw [runOps_shaFinalPack_step _ _ (h1 + fin.b) _ _ rfl rfl]; simp only []
+  rw [runOps_shaFinalPack_step _ _ (h0 + fin.a) _ _ rfl rfl]; simp only []
   rw [runOps_shaDropN 64 _ _ (wRev.map (fun x => .vBytes (u32ToLE x))) rest (by simp [hWRevLen]) rfl]
 
 private theorem runOps_shaPhase1to2 (guardOperands : Bool)
@@ -828,31 +828,31 @@ private theorem runOps_shaPhase1to2 (guardOperands : Bool)
     cases guardOperands
     · simp [runOps]
     · simp [shaOpc, shaPushI, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-        asBytesNum?, asBytes?, asInt?, hBlk, Bind.bind, Except.bind]
-  rw [hG1]; simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+        asBytesNum?, asBytes?, asInt?, hBlk]
+  rw [hG1]; simp only []
+  rw [runOps_swap_1 _ _ _ _ rfl]; simp only []
   have hG2 : runOps (if guardOperands then [shaOpc "OP_SIZE", shaPushI 32, shaOpc "OP_EQUALVERIFY"] else [])
       { stack := .vBytes state :: .vBytes block :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBytes state :: .vBytes block :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
     cases guardOperands
     · simp [runOps]
     · simp [shaOpc, shaPushI, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-        asBytesNum?, asBytes?, asInt?, hSt, Bind.bind, Except.bind]
-  rw [hG2]; simp only [Bind.bind, Except.bind]
+        asBytesNum?, asBytes?, asInt?, hSt]
+  rw [hG2]; simp only []
   have hSaveSt : runOps [.dup, shaOpc "OP_TOALTSTACK", shaOpc "OP_TOALTSTACK"]
       { stack := .vBytes state :: .vBytes block :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBytes block :: rest,
             altstack := .vBytes state :: .vBytes state :: alt,
             outputs := o, props := p, preimage := pre } := by
     simp [shaOpc, runOps, stepNonIf, runOpcode, applyDup, StackState.pop?, StackState.push]
-  rw [hSaveSt]; simp only [Bind.bind, Except.bind]
-  rw [runOps_split4N_be 15 _ block rest hBlk rfl]; simp only [Bind.bind, Except.bind]
+  rw [hSaveSt]; simp only []
+  rw [runOps_split4N_be 15 _ block rest hBlk rfl]; simp only []
   let initW : List UInt32 := (List.range 16).reverse.map (fun i => beU32At block (4 * i))
   have hMapEq : ((List.range 16).reverse.map (fun k => Value.vBytes (u32ToBE (beU32At block (4 * k))))) =
       initW.map (fun w => Value.vBytes (u32ToBE w)) := by
     simp [initW, List.map_map, Function.comp_def]
   rw [hMapEq]
-  rw [runOps_shaBeWordsToLE 16 _ initW rest (by simp [initW]) rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_shaBeWordsToLE 16 _ initW rest (by simp [initW]) rfl]; simp only []
   rw [runOps_shaWExpandFromTo 16 48 _ initW rest (by simp [initW]) rfl]
   rfl
 
@@ -874,9 +874,9 @@ private theorem runOps_shaPhase3to4 (s : StackState)
   cases s with | mk stk alt0 o p pre =>
   simp only at hStk hAlt; subst hStk; subst hAlt
   repeat rw [runOps_append]
-  rw [runOps_fromAlt_1 _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+  rw [runOps_fromAlt_1 _ _ _ rfl]; simp only []
   rw [runOps_split4N_be 7 _ state (wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest) hSt rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   let h0 := beU32At state 0; let h1 := beU32At state 4
   let h2 := beU32At state 8; let h3 := beU32At state 12
   let h4 := beU32At state 16; let h5 := beU32At state 20
@@ -888,14 +888,14 @@ private theorem runOps_shaPhase3to4 (s : StackState)
       .vBytes (u32ToBE h3) :: .vBytes (u32ToBE h2) :: .vBytes (u32ToBE h1) :: .vBytes (u32ToBE h0) ::
       (wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest) := rfl
   rw [runOps_shaBeWordsToLEReversed8 _ h0 h1 h2 h3 h4 h5 h6 h7 _ hSt8]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   let st0 : WorkState := ⟨h0, h1, h2, h3, h4, h5, h6, h7⟩
   have hWork0 :
       .vBytes (u32ToLE h0) :: .vBytes (u32ToLE h1) :: .vBytes (u32ToLE h2) :: .vBytes (u32ToLE h3) ::
       .vBytes (u32ToLE h4) :: .vBytes (u32ToLE h5) :: .vBytes (u32ToLE h6) :: .vBytes (u32ToLE h7) ::
       (wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest) =
       workStack st0 ++ wRev.map (fun x => .vBytes (u32ToLE x)) ++ rest := by
-    simp [workStack, st0, List.append_assoc]
+    simp [workStack, st0]
   rw [runOps_shaRoundsFromTo 0 64 _ st0 wRev rest (by omega) hWRevLen hWork0]
 
 private theorem scheduleRev_length (block : ByteArray) :
@@ -926,10 +926,10 @@ theorem runOps_shaCompressOpsGen_valid (guardOperands : Bool)
     unfold shaCompressOpsGen; simp only [List.append_assoc]
   rw [hSplitPhases, runOps_append, runOps_append]
   rw [runOps_shaPhase1to2 guardOperands _ state block rest hSt hBlk rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   have hWRevLen : (scheduleRev block).length = 64 := scheduleRev_length block
   rw [runOps_shaPhase3to4 _ state (scheduleRev block) rest (.vBytes state :: alt) hSt hWRevLen rfl rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   unfold Crypto.HashBackend.Sha256.sha256Compress
   dsimp only
   generalize compressRounds (scheduleRev block) 0 64
@@ -957,7 +957,7 @@ theorem runOps_shaEmitCompress_abort (s : StackState) (state block : ByteArray) 
           { stack := .vBytes block :: .vBytes state :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
         .error .assertFailed := by
       simp only [shaOpc, shaPushI, runOps, stepNonIf, runOpcode, applySwap, popN, StackState.pop?, StackState.push,
-        asBytesNum?, asBytes?, asInt?, hBlk, Bind.bind, Except.bind, List.cons_append, List.nil_append]
+        asBytesNum?, asBytes?, asInt?, hBlk, List.cons_append, List.nil_append]
       have hNe : ¬ ((state.size : Int) = 32) := by omega
       simp [hNe]
     simp only [↓reduceIte]
@@ -986,7 +986,7 @@ theorem runOps_shaEmitCompress_abort (s : StackState) (state block : ByteArray) 
         { stack := .vBytes block :: .vBytes state :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
         .error .assertFailed := by
       simp only [shaOpc, shaPushI, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-        asBytesNum?, asBytes?, asInt?, Bind.bind, Except.bind]
+        asBytesNum?, asBytes?, asInt?]
       have hNe : ¬ ((block.size : Int) = 64) := by omega
       simp [hNe]
     simp only [↓reduceIte]
@@ -1061,7 +1061,7 @@ private theorem noFlatIfTokens_shaRoll (d : Nat) : noFlatIfTokens (shaRoll d) = 
 private theorem noFlatIfTokens_shaReverseBytes4 : noFlatIfTokens shaReverseBytes4 = true := by
   simp [shaReverseBytes4, shaPushI, shaOpc, noFlatIfTokens]
 private theorem noFlatIfTokens_shaLe2Num : noFlatIfTokens shaLe2Num = true := by
-  simp [shaLe2Num, shaPushI, shaOpc, noFlatIfTokens]
+  simp [shaLe2Num, shaOpc, noFlatIfTokens]
 private theorem noFlatIfTokens_shaNum2Le : noFlatIfTokens shaNum2Le = true := by
   simp [shaNum2Le, shaPushI, shaOpc, noFlatIfTokens]
 private theorem noFlatIfTokens_shaAdd32 : noFlatIfTokens shaAdd32 = true := by
@@ -1101,7 +1101,7 @@ private theorem noFlatIfTokens_shaAddN (n : Nat) : noFlatIfTokens (shaAddN n) = 
 private theorem noFlatIfTokens_shaSplit4N : ∀ n, noFlatIfTokens (shaSplit4N n) = true
   | 0 => by simp [shaSplit4N, noFlatIfTokens]
   | n + 1 => by
-      simp [shaSplit4N, noFlatIfTokens_append, noFlatIfTokens_shaSplit4N n, shaPushI, shaOpc, noFlatIfTokens]
+      simp [shaSplit4N, noFlatIfTokens_shaSplit4N n, shaPushI, shaOpc, noFlatIfTokens]
 
 private theorem noFlatIfTokens_shaBeWordsToLEAux1 : ∀ n, noFlatIfTokens (shaBeWordsToLEAux1 n) = true
   | 0 => by simp [shaBeWordsToLEAux1, noFlatIfTokens]
@@ -1112,7 +1112,7 @@ private theorem noFlatIfTokens_shaBeWordsToLEAux1 : ∀ n, noFlatIfTokens (shaBe
 private theorem noFlatIfTokens_shaBeWordsToLEAux2 : ∀ n, noFlatIfTokens (shaBeWordsToLEAux2 n) = true
   | 0 => by simp [shaBeWordsToLEAux2, noFlatIfTokens]
   | n + 1 => by
-      simp [shaBeWordsToLEAux2, noFlatIfTokens_append, noFlatIfTokens_shaBeWordsToLEAux2 n, shaOpc, noFlatIfTokens]
+      simp [shaBeWordsToLEAux2, noFlatIfTokens_shaBeWordsToLEAux2 n, shaOpc, noFlatIfTokens]
 
 private theorem noFlatIfTokens_shaBeWordsToLEReversed8P1 : ∀ n, noFlatIfTokens (shaBeWordsToLEReversed8P1 n) = true
   | 0 => by simp [shaBeWordsToLEReversed8P1, noFlatIfTokens_append, noFlatIfTokens_shaRoll,
@@ -1149,7 +1149,7 @@ private theorem noFlatIfTokens_shaFinalPack : ∀ n, noFlatIfTokens (shaFinalPac
 private theorem noFlatIfTokens_shaDropN : ∀ n, noFlatIfTokens (shaDropN n) = true
   | 0 => by simp [shaDropN, noFlatIfTokens]
   | n + 1 => by
-      simp [shaDropN, noFlatIfTokens_append, noFlatIfTokens_shaDropN n, noFlatIfTokens]
+      simp [shaDropN, noFlatIfTokens_shaDropN n, noFlatIfTokens]
 
 theorem noFlatIfTokens_shaCompressOpsGen (g : Bool) : noFlatIfTokens (shaCompressOpsGen g) = true := by
   unfold shaCompressOpsGen shaBeWordsToLE shaBeWordsToLEReversed8 shaFinalAddSeq
@@ -1216,7 +1216,7 @@ theorem noFlatIfTokens_shaFinPrefix : noFlatIfTokens shaFinPrefix = true := by
   simp [shaFinPrefix, noFlatIfTokens_append, noFlatIfTokens_shaReverseBytes4, shaPushI, shaOpc, noFlatIfTokens]
 
 theorem noFlatIfTokens_shaFinThen : noFlatIfTokens shaFinThen = true := by
-  simp [shaFinThen, noFlatIfTokens_append, noFlatIfTokens_shaCompressOps, shaPushI, shaOpc, noFlatIfTokens]
+  simp [shaFinThen, noFlatIfTokens_shaCompressOps, shaPushI, shaOpc, noFlatIfTokens]
 
 theorem noFlatIfTokens_shaFinElse : noFlatIfTokens shaFinElse = true := by
   simp [shaFinElse, noFlatIfTokens_append, noFlatIfTokens_shaCompressOps, shaPushI, shaOpc, noFlatIfTokens]
@@ -1280,20 +1280,20 @@ private theorem runOps_shaFinPrefix_valid (s : StackState) (state rem : ByteArra
       simpa [u32ToLE_size, hSz8] using byteArray_append_extract_right lo hi
     dsimp only [lo, hi] at hSz9 hSz8 hExt8L hExt8R hExt4L hExt4R
     simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-      asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?, Bind.bind, Except.bind,
+      asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?,
       h9NotNeg, h8NotNeg, h4NotNeg, ↓reduceIte, h9ToNat, h8ToNat, h4ToNat, hEnc9,
       hSz9, show ¬ (8 > 9) by omega, hExt8L, hExt8R, decide_true, hSz8,
       show ¬ (4 > 8) by omega, hExt4L, hExt4R]
     rfl
-  rw [hS1a]; simp only [Bind.bind, Except.bind]
+  rw [hS1a]; simp only []
   -- reverseBytes4, swap, reverseBytes4, CAT, TOALT
   rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ (UInt32.ofNat (bits.toNat / 2 ^ 32))
         (.vBytes (u32ToLE (UInt32.ofNat bits.toNat)) :: .vBytes rem :: .vBytes state :: rest) rfl]
-  simp only [Bind.bind, Except.bind]
-  rw [runOps_swap_1 _ _ _ (.vBytes rem :: .vBytes state :: rest) rfl]; simp only [Bind.bind, Except.bind]
+  simp only []
+  rw [runOps_swap_1 _ _ _ (.vBytes rem :: .vBytes state :: rest) rfl]; simp only []
   rw [runOps_reverseBytes4_le2be _ (UInt32.ofNat bits.toNat)
         (.vBytes (u32ToBE (UInt32.ofNat (bits.toNat / 2 ^ 32))) :: .vBytes rem :: .vBytes state :: rest) rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   have hCatAlt : runOps [shaOpc "OP_CAT", shaOpc "OP_TOALTSTACK"]
       { stack := .vBytes (u32ToBE (UInt32.ofNat bits.toNat)) ::
                  .vBytes (u32ToBE (UInt32.ofNat (bits.toNat / 2 ^ 32))) :: .vBytes rem :: .vBytes state :: rest,
@@ -1303,7 +1303,7 @@ private theorem runOps_shaFinPrefix_valid (s : StackState) (state rem : ByteArra
             outputs := o, props := p, preimage := pre } := by
     simp [shaOpc, runOps, stepNonIf, runOpcode, liftBytesBin, popN, StackState.pop?, StackState.push,
       asBytesNum?, asBytes?, u64ToBE]
-  rw [hCatAlt]; simp only [Bind.bind, Except.bind]
+  rw [hCatAlt]; simp only []
   -- Check state.size == 32
   have hStCheck : runOps [.swap, shaOpc "OP_SIZE", shaPushI 32, shaOpc "OP_EQUALVERIFY", .swap]
       { stack := .vBytes rem :: .vBytes state :: rest,
@@ -1311,11 +1311,11 @@ private theorem runOps_shaFinPrefix_valid (s : StackState) (state rem : ByteArra
       .ok { stack := .vBytes rem :: .vBytes state :: rest,
             altstack := .vBytes (u64ToBE bits.toNat) :: alt, outputs := o, props := p, preimage := pre } := by
     simp [shaOpc, shaPushI, runOps, stepNonIf, runOpcode, applySwap, popN, StackState.pop?, StackState.push,
-      asBytesNum?, asBytes?, asInt?, hSt, Bind.bind, Except.bind]
-  rw [hStCheck]; simp only [Bind.bind, Except.bind]
+      asBytesNum?, asBytes?, asInt?, hSt]
+  rw [hStCheck]; simp only []
   -- Pad with 0x80, OP_SIZE, dup, push 57, OP_LESSTHAN
   simp [shaOpc, shaPushI, runOps, stepNonIf, runOpcode, applyDup, liftBytesBin, liftIntBinNum, popN,
-    StackState.pop?, StackState.push, asBytesNum?, asBytes?, asNum?, asInt?, Bind.bind, Except.bind]
+    StackState.pop?, StackState.push, asBytesNum?, asBytes?, asNum?, asInt?]
 
 theorem runOps_shaEmitFinalizeStructured_valid (s : StackState)
     (state rem : ByteArray) (bits : Int) (rest : List Value)
@@ -1326,7 +1326,7 @@ theorem runOps_shaEmitFinalizeStructured_valid (s : StackState)
   unfold shaEmitFinalizeStructured
   rw [runOps_append]
   rw [runOps_shaFinPrefix_valid s state rem bits rest hSt hBitsLo hBitsHi hStk]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   let withMarker := rem ++ ByteArray.mk #[0x80]
   have hWmSize : withMarker.size = rem.size + 1 := by
     simp [withMarker, ByteArray.size_append, ba_size_mk]
@@ -1351,7 +1351,7 @@ theorem runOps_shaEmitFinalizeStructured_valid (s : StackState)
         .ok { s with
               stack := .vBytes (withMarker ++ padZeros ++ u64ToBE bits.toNat) :: .vBytes state :: rest } := by
       simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, applySwap, liftIntBinNum, liftBytesBin, popN,
-        StackState.pop?, StackState.push, asNum?, asInt?, asBytes?, asBytesNum?, Bind.bind, Except.bind]
+        StackState.pop?, StackState.push, asNum?, asInt?, asBytes?, asBytesNum?]
       have hSub : (56 : Int) - Int.ofNat withMarker.size = Int.ofNat (56 - withMarker.size) := by
         rw [Int.ofNat_eq_natCast, Int.ofNat_eq_natCast]; omega
       rw [hSub]
@@ -1359,7 +1359,7 @@ theorem runOps_shaEmitFinalizeStructured_valid (s : StackState)
       have hToNatSub : (Int.ofNat (56 - withMarker.size)).toNat = 56 - withMarker.size := rfl
       simp only [hNotNeg, ↓reduceIte, hToNatSub, num2binEncode?_zero_eq]
       rfl
-    rw [hPadStep]; simp only [Bind.bind, Except.bind]
+    rw [hPadStep]; simp only []
     have hBlkSize : (withMarker ++ padZeros ++ u64ToBE bits.toNat).size = 64 := by
       have hPadSz : padZeros.size = 56 - withMarker.size := Array.size_replicate
       simp only [ByteArray.size_append, hPadSz, hBitLenSize]
@@ -1394,8 +1394,7 @@ theorem runOps_shaEmitFinalizeStructured_valid (s : StackState)
               stack := .vBytes (twoBlocks.extract 0 64) :: .vBytes state :: rest
               altstack := .vBytes (twoBlocks.extract 64 twoBlocks.size) :: s.altstack } := by
       simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, applySwap, liftIntBinNum, liftBytesBin, popN,
-        StackState.pop?, StackState.push, asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?,
-        Bind.bind, Except.bind]
+        StackState.pop?, StackState.push, asNum?, asInt?, asBytes?, asBytesNum?, asNonNegativeNatNum?]
       have hSub : (120 : Int) - Int.ofNat withMarker.size = Int.ofNat (120 - withMarker.size) := by
         rw [Int.ofNat_eq_natCast, Int.ofNat_eq_natCast]; omega
       rw [hSub]
@@ -1406,15 +1405,15 @@ theorem runOps_shaEmitFinalizeStructured_valid (s : StackState)
       have hTwoSize' : (withMarker ++ { data := Array.replicate (120 - withMarker.size) 0 } ++ u64ToBE bits.toNat).size = 128 := hTwoSize
       simp only [hNotNeg, ↓reduceIte, hToNatSub, num2binEncode?_zero_eq, h64NN, h64TN,
         hTwoSize', show ¬ (64 > 128) by omega, twoBlocks, padZeros]
-    rw [hPadStep]; simp only [Bind.bind, Except.bind]
+    rw [hPadStep]; simp only []
     have hB1Size : (twoBlocks.extract 0 64).size = 64 := by
       rw [ba_size_extract _ _ _ (by omega) (by omega)]
     have hB2Size : (twoBlocks.extract 64 twoBlocks.size).size = 64 := by
       rw [ba_size_extract _ _ _ (Nat.le_refl _) (by omega), hTwoSize]
     unfold shaCompressOps
     rw [runOps_shaCompressOpsGen_valid false _ state (twoBlocks.extract 0 64) rest hSt hB1Size rfl]
-    simp only [Bind.bind, Except.bind]
-    rw [runOps_fromAlt_1 _ _ _ rfl]; simp only [Bind.bind, Except.bind]
+    simp only []
+    rw [runOps_fromAlt_1 _ _ _ rfl]; simp only []
     have hMidStSize : (Crypto.HashBackend.Sha256.sha256Compress state (twoBlocks.extract 0 64)).size = 32 := by
       unfold Crypto.HashBackend.Sha256.sha256Compress
       simp [ByteArray.size_append, u32ToBE_size]
@@ -1438,7 +1437,7 @@ theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
       have hRemGt : rem.size > 119 := by omega
       rw [runOps_append]
       rw [runOps_shaFinPrefix_valid _ state rem bits rest hSt hBits.1 hBits.2 rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       let withMarker := rem ++ ByteArray.mk #[0x80]
       have hWmSize : withMarker.size = rem.size + 1 := by simp [withMarker, ByteArray.size_append, ba_size_mk]
       have hCond : decide (Int.ofNat withMarker.size < 57) = false := by simp; omega
@@ -1456,7 +1455,7 @@ theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
               altstack := .vBytes (u64ToBE bits.toNat) :: alt, outputs := o, props := p, preimage := pre } =
           .error (.typeError "OP_NUM2BIN expects non-negative size") := by
         simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, applySwap, liftIntBinNum, popN,
-          StackState.pop?, StackState.push, asNum?, asInt?, Bind.bind, Except.bind]
+          StackState.pop?, StackState.push, asNum?, asInt?]
         have hNeg : (120 : Int) - (withMarker.size : Int) < 0 := by omega
         simp [hNeg]
       rw [hFail]
@@ -1503,17 +1502,17 @@ theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
             simpa [u32ToLE_size, hSz8] using byteArray_append_extract_right lo hi
           dsimp only [lo, hi] at hSz9 hSz8 hExt8L hExt8R hExt4L hExt4R
           simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-            asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?, Bind.bind, Except.bind,
+            asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?,
             h9NotNeg, h8NotNeg, h4NotNeg, ↓reduceIte, h9ToNat, h8ToNat, h4ToNat, hEnc9,
             hSz9, show ¬ (8 > 9) by omega, hExt8L, hExt8R, decide_true, hSz8,
             show ¬ (4 > 8) by omega, hExt4L, hExt4R]
           rfl
-        rw [hS1a]; simp only [Bind.bind, Except.bind]
+        rw [hS1a]; simp only []
         rw [shaReverseBytes4_eq_b3, runOps_reverseBytes4_le2be _ (UInt32.ofNat (bits.toNat / 2 ^ 32)) _ rfl]
-        simp only [Bind.bind, Except.bind]
-        rw [runOps_swap_1 _ _ _ (.vBytes rem :: .vBytes state :: rest) rfl]; simp only [Bind.bind, Except.bind]
+        simp only []
+        rw [runOps_swap_1 _ _ _ (.vBytes rem :: .vBytes state :: rest) rfl]; simp only []
         rw [runOps_reverseBytes4_le2be _ (UInt32.ofNat bits.toNat) _ rfl]
-        simp only [Bind.bind, Except.bind]
+        simp only []
         have hCatAlt : runOps [shaOpc "OP_CAT", shaOpc "OP_TOALTSTACK"]
             { stack := .vBytes (u32ToBE (UInt32.ofNat bits.toNat)) ::
                        .vBytes (u32ToBE (UInt32.ofNat (bits.toNat / 2 ^ 32))) :: .vBytes rem :: .vBytes state :: rest,
@@ -1523,13 +1522,13 @@ theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
                   outputs := o, props := p, preimage := pre } := by
           simp [shaOpc, runOps, stepNonIf, runOpcode, liftBytesBin, popN, StackState.pop?, StackState.push,
             asBytesNum?, asBytes?, u64ToBE]
-        rw [hCatAlt]; simp only [Bind.bind, Except.bind]
+        rw [hCatAlt]; simp only []
         have hStFail : runOps [.swap, shaOpc "OP_SIZE", shaPushI 32, shaOpc "OP_EQUALVERIFY", .swap]
             { stack := .vBytes rem :: .vBytes state :: rest,
               altstack := .vBytes (u64ToBE bits.toNat) :: alt, outputs := o, props := p, preimage := pre } =
             .error .assertFailed := by
           simp only [shaOpc, shaPushI, runOps, stepNonIf, runOpcode, applySwap, popN, StackState.pop?, StackState.push,
-            asBytesNum?, asBytes?, asInt?, Bind.bind, Except.bind]
+            asBytesNum?, asBytes?, asInt?]
           have hNe : ¬ ((state.size : Int) = 32) := by omega
           simp [hNe]
         rw [hStFail]
@@ -1552,8 +1551,8 @@ theorem runOps_shaEmitFinalizeStructured_abort (s : StackState)
         have h8NotNeg : ¬ ((8 : Int) < 0) := by decide
         have h8ToNat : (8 : Int).toNat = 8 := rfl
         simp only [shaPushI, shaOpc, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-          asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?, Bind.bind, Except.bind,
-          h9NotNeg, h8NotNeg, ↓reduceIte, h9ToNat, h8ToNat]
+          asNum?, asInt?, asBytesNum?, asBytes?, asNonNegativeNatNum?,
+          h9NotNeg, ↓reduceIte, h9ToNat]
         cases hEnc : num2binEncode? bits 9 with
         | none => exact ⟨_, rfl⟩
         | some bs =>

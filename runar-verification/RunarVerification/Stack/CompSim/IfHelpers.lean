@@ -1088,21 +1088,21 @@ theorem ifWithoutElseCopyPad_snd_eq (smThn : StackMap) :
       dsimp only
       cases hSlot : smThn[r]? with
       | none =>
-          simp only [hSlot]
+          simp only []
           exact ifWithoutElseCopyPad_snd_eq smThn r smEls.pushAnon (.dead :: tagsEls)
       | some optNm =>
           cases optNm with
           | none =>
-              simp only [hSlot]
+              simp only []
               exact ifWithoutElseCopyPad_snd_eq smThn r smEls.pushAnon (.dead :: tagsEls)
           | some nm =>
-              simp only [hSlot]
+              simp only []
               cases hDep : smEls.depth? nm with
               | none =>
-                  simp only [hDep]
+                  simp only []
                   exact ifWithoutElseCopyPad_snd_eq smThn r smEls.pushAnon (.dead :: tagsEls)
               | some vd =>
-                  simp only [hDep]
+                  simp only []
                   cases vd with
                   | zero => exact ifWithoutElseCopyPad_snd_eq smThn r (smEls.push nm) _
                   | succ vd1 =>

@@ -265,7 +265,7 @@ private theorem sTypedState_weaken_locals {Γp Γprop Γl Γl' : TyCtx} {s : SAS
   intro nm τ hnm
   exact hSt.localsOk nm τ (hPres nm τ hnm)
 
-private inductive AllPairwise {α β : Type} (R : α → β → Prop) : List α → List β → Prop
+inductive AllPairwise {α β : Type} (R : α → β → Prop) : List α → List β → Prop
   | nil : AllPairwise R [] []
   | cons {a : α} {b : β} {as : List α} {bs : List β} : R a b → AllPairwise R as bs → AllPairwise R (a :: as) (b :: bs)
 

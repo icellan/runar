@@ -920,7 +920,7 @@ theorem runOpcode_WITHIN_intIntInt
       .ok ({ s with stack := rest }.push (.vBool (decide (lo ≤ x ∧ x < hi)))) := by
   rw [runOpcode_WITHIN_def]
   rw [popN_three_local s _ _ _ rest hStk]
-  simp [asInt?]
+  simp
 
 /-! #### Comparison ops (`liftIntBin`-shaped, return `vBool`) -/
 
@@ -1070,7 +1070,7 @@ theorem runOpcode_CAT_bytesBytes
   rw [runOpcode_CAT_def]
   unfold liftBytesBin
   rw [popN_two_local s _ _ rest hStk]
-  simp [asBytes?]
+  simp
 
 theorem runOpcode_SPLIT_bytesNat
     (s : StackState) (bs : ByteArray) (idx : Nat) (rest : List Value)
@@ -1084,7 +1084,7 @@ theorem runOpcode_SPLIT_bytesNat
   have hNonneg : ¬ ((idx : Int) < 0) :=
     Int.not_lt.2 (Int.natCast_nonneg idx)
   have hNotPast : ¬ bs.size < idx := Nat.not_lt_of_ge hLe
-  simp [asBytes?, asNonNegativeNat?, asInt?, hNonneg, hNotPast]
+  simp [hNonneg, hNotPast]
 
 theorem runOpcode_SIZE_bytes
     (s : StackState) (b : ByteArray) (rest : List Value)
@@ -1092,7 +1092,7 @@ theorem runOpcode_SIZE_bytes
     runOpcode "OP_SIZE" s = .ok (s.push (.vBigint b.size)) := by
   rw [runOpcode_SIZE_def]
   rw [hStk]
-  simp [asBytes?]
+  simp
 
 theorem runOpcode_INVERT_bytes
     (s : StackState) (b : ByteArray) (rest : List Value)
@@ -1122,7 +1122,7 @@ theorem runOpcode_NUM2BIN_intNat
       .ok ({ s with stack := rest }.push (.vBytes encoded)) := by
   rw [runOpcode_NUM2BIN_def]
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?, hEnc]
+  simp [hEnc]
 
 theorem runOpcode_EQUAL_bytesBytes
     (s : StackState) (a b : ByteArray) (rest : List Value)

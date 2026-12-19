@@ -390,8 +390,8 @@ theorem runOps_dispatchOps_valid :
 /-- **Invalid selector rejection:** running `dispatchOps i ms` on any selector outside
 `[i, i + ms.length)` fails immediately with `.error .assertFailed`. -/
 theorem runOps_dispatchOps_invalid :
-    ∀ (ms : List StackMethod) (i : Nat) (hNe : ms ≠ []) (sel : Int)
-      (hOut : sel < Int.ofNat i ∨ sel ≥ Int.ofNat (i + ms.length))
+    ∀ (ms : List StackMethod) (i : Nat) (_hNe : ms ≠ []) (sel : Int)
+      (_hOut : sel < Int.ofNat i ∨ sel ≥ Int.ofNat (i + ms.length))
       (argStk : List Value) (s : StackState),
       runOps (dispatchOps i ms) { s with stack := .vBigint sel :: argStk } =
       .error .assertFailed

@@ -155,13 +155,13 @@ private theorem lookupType_filter_self_ext (Γ : List (String × ValType)) (ban 
   unfold lookupType
   induction Γ with
   | nil => rfl
-  | cons p rest ih =>
+  | cons p rest _ =>
       rcases p with ⟨k, t⟩
       by_cases hk : k = ban
-      · subst hk; simpa using ih
+      · subst hk; simp
       · have hbne : (k != ban) = true := bne_iff_ne.mpr hk
         have hbeq : (k == ban) = false := beq_false_of_ne hk
-        simpa [hbne, hbeq] using ih
+        simp [hbne, hbeq]
 
 private theorem typedEnv_addBinding_filter_ext {Γ : List (String × ValType)} {anf : ANF.Eval.State}
     (hT : TypedEnv Γ anf) (bn : String) (v : Value) :
@@ -573,7 +573,7 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
                                     | nil => simp [hS] at hDLtStk
                                     | cons x1 r2 =>
                                         simp only [hS, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hGetStk; subst hGetStk
-                                        cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applySwap, Stack.Eval.applyOver, StackState.push, hS] at hRun1; cases hRun1; simp [hS])
+                                        cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applySwap, Stack.Eval.applyOver, hS] at hRun1; cases hRun1; simp)
                         | succ d2 => cases d2 with
                           | zero =>
                               cases hS : stk.stack with
@@ -585,7 +585,7 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
                                   | cons x2 r3 =>
                                       simp only [hS, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hGetStk; subst hGetStk
                                       have hNotGe : ¬(2 ≥ stk.stack.length) := by omega
-                                      cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applyRot, Stack.Eval.applyPickStruct, StackState.push, hNotGe, hBang, hS] at hRun1; cases hRun1; simp [hS])
+                                      cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applyRot, Stack.Eval.applyPickStruct, StackState.push, hS] at hRun1; cases hRun1; simp)
                           | succ d3 =>
                               have hNotGe : ¬(d3 + 3 ≥ stk.stack.length) := by omega
                               cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applyRoll, Stack.Eval.applyPickStruct, StackState.push, hNotGe, hBang] at hRun1; cases hRun1; simp)
@@ -925,7 +925,7 @@ private theorem evalValueP_pure_state_eq (progMethods : List ANFMethod) (anf : A
       unfold ANF.Eval.evalValueP at hEv; simp at hEv; exact hEv.2.symm
   | arrayLiteral elems =>
       unfold ANF.Eval.evalValueP at hEv
-      simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at hEv
+      simp only [Bind.bind, Except.bind] at hEv
       cases h1 : elems.mapM (ANF.Eval.lookupRef anf) <;> rw [h1] at hEv <;> simp at hEv
       split at hEv <;> simp at hEv <;> exact hEv.2.symm
   | rawScript bytes _ _ =>
@@ -1533,7 +1533,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                       anf.resolveRef padding = some (.vBytes bsPad) ∧
                                       anf.resolveRef pubKey = some (.vBytes bsPk) := by
                                     simp only [List.mapM_cons, List.mapM_nil, Bind.bind, Option.bind,
-                                      Pure.pure, Option.some.injEq, List.cons.injEq] at hMapA
+                                      Pure.pure] at hMapA
                                     cases h1 : anf.resolveRef msg with
                                     | none => simp [h1] at hMapA
                                     | some x1 =>
@@ -1716,7 +1716,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                               exact stackInvLive_push hMask bn .ref vRes (resolveRef_addBinding_eq_ext anf bn vRes)
                           · right
                             refine ⟨e1, e2, ?_, ?_⟩
-                            · simp [hLookupMap, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                            · simp [hLookupMap, hAnfErr, Bind.bind, Except.bind]
                             · dsimp only
                               rw [Stack.Eval.runOps_append]
                               change (match runOps (Lower.lowerArgsLive idx lastUses outerProtected args ([] ++ sm) args).1 stk with
