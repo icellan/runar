@@ -1159,7 +1159,7 @@ theorem trackerRun_fieldMulConst2 {t : Tracker} {s0 : StackState} {vals rest : L
   have hRaw : TrackerRun ((t.toTop aName).rawBlock 1 (some "_fmc_prod") [.opcode "OP_2MUL"]) s0
       (.vBigint (2 * a) :: vals.eraseIdx d) rest := by
     apply trackerRun_rawBlock hTop (by simp at hLen ⊢; omega)
-    simp [runOps, stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push, asInt?]
+    simp [runOps, stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push]
   have hNmRaw : ((t.toTop aName).rawBlock 1 (some "_fmc_prod") [.opcode "OP_2MUL"]).nm.toList.reverse =
       some "_fmc_prod" :: t.nm.toList.reverse.eraseIdx d := by
     rw [rawBlock_nm_reverse, hNmTop]; rfl
@@ -2717,6 +2717,7 @@ theorem trackerRun_jacobianToAffine {t : Tracker} {s0 : StackState} {rest : List
 /-- One iteration `Ec.ecMulIter t bit` preserves the 6-slot layout and computes `ecMulIterSpec`. -/
 theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest : List Value}
     {jx jy jz k' ay ax : Int}
+    (hk : 0 ≤ k')
     (hRun : TrackerRun t s0 [.vBigint jz, .vBigint jy, .vBigint jx, .vBigint k', .vBigint ay, .vBigint ax] rest)
     (hNm : t.nm.toList.reverse = [some "jz", some "jy", some "jx", some "_k", some "ay", some "ax"]) :
     let (nx, ny, nz) := Secp256k1.ecMulIterSpec k' ax ay bit jx jy jz
@@ -2748,14 +2749,16 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
     · subst h1
       simp only [↓reduceIte, Int.pow_one]
       refine ⟨trackerRun_rawBlock hCk (by have hL := hCk.1; simp at hL ⊢; omega) ?_, ?_⟩
-      · simp [runOps, stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push, asInt?]
+      · simp [runOps, stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push,
+              Int.tdiv_eq_ediv_of_nonneg hk]
       · rw [rawBlock_nm_reverse, hNmCk]; rfl
     · by_cases hGt : bit > 1
       · simp only [h1, hGt, ↓reduceIte]
         have hP := trackerRun_pushInt "_shift" (Int.ofNat bit) hCk
         have hNmP := tracker_nm_pushInt "_shift" (Int.ofNat bit) hNmCk
         refine ⟨trackerRun_rawBlock hP (by have hL := hP.1; simp at hL ⊢; omega) ?_, ?_⟩
-        · simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push, asNum?, asInt?]
+        · simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push,
+                Int.tdiv_eq_ediv_of_nonneg hk]
         · rw [rawBlock_nm_reverse, hNmP]; rfl
       · have h0 : bit = 0 := by omega
         subst h0
@@ -2835,6 +2838,7 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
 
 theorem trackerRun_ecMulIterLoop :
     ∀ (n : Nat) (t : Tracker) (s0 : StackState) (rest : List Value) (jx jy jz k' ay ax : Int),
+      0 ≤ k' →
       TrackerRun t s0 [.vBigint jz, .vBigint jy, .vBigint jx, .vBigint k', .vBigint ay, .vBigint ax] rest →
       t.nm.toList.reverse = [some "jz", some "jy", some "jx", some "_k", some "ay", some "ax"] →
       let (nx, ny, nz) := Secp256k1.ecMulIterLoopSpec k' ax ay n (jx, jy, jz)
@@ -2842,15 +2846,15 @@ theorem trackerRun_ecMulIterLoop :
         [.vBigint nz, .vBigint ny, .vBigint nx, .vBigint k', .vBigint ay, .vBigint ax] rest ∧
       (Ec.ecMulIterLoop n t).nm.toList.reverse =
         [some "jz", some "jy", some "jx", some "_k", some "ay", some "ax"]
-  | 0, t, s0, rest, jx, jy, jz, k', ay, ax, hRun, hNm =>
-      trackerRun_ecMulIter 0 hRun hNm
-  | n + 1, t, s0, rest, jx, jy, jz, k', ay, ax, hRun, hNm => by
+  | 0, t, s0, rest, jx, jy, jz, k', ay, ax, hk, hRun, hNm =>
+      trackerRun_ecMulIter 0 hk hRun hNm
+  | n + 1, t, s0, rest, jx, jy, jz, k', ay, ax, hk, hRun, hNm => by
       unfold Ec.ecMulIterLoop Secp256k1.ecMulIterLoopSpec
-      have hStepPair := trackerRun_ecMulIter (n + 1) hRun hNm
+      have hStepPair := trackerRun_ecMulIter (n + 1) hk hRun hNm
       generalize Secp256k1.ecMulIterSpec k' ax ay (n + 1) jx jy jz = p1 at hStepPair ⊢
       rcases p1 with ⟨x1, y1, z1⟩
       dsimp only at hStepPair ⊢
-      exact trackerRun_ecMulIterLoop n (Ec.ecMulIter t (n + 1)) s0 rest x1 y1 z1 k' ay ax hStepPair.1 hStepPair.2
+      exact trackerRun_ecMulIterLoop n (Ec.ecMulIter t (n + 1)) s0 rest x1 y1 z1 k' ay ax hk hStepPair.1 hStepPair.2
 
 /-! ## 6. Full Operational Theorems for All 10 secp256k1 Builtins -/
 
@@ -4062,9 +4066,13 @@ theorem emitEcMul_runOps_eq (s : StackState) (pt : ByteArray) (k : Int) (rest : 
   have ⟨hJy, hNmJy⟩ := trackerRun_copyToTop (name := "ay") (newName := "jy") (v := .vBigint (Secp256k1.pointY pt)) hJx (by rw [hNmJx]; rfl); rw [hNmJx] at hNmJy
   have hJz := trackerRun_pushInt "jz" 1 hJy; have hNmJz := tracker_nm_pushInt "jz" 1 hNmJy
   -- 257 iterations (abstract loop result before jacobianToAffine so kernel never reduces 257 iterations!)
+  have hKNonNeg : 0 ≤ kr + Ec.curveN + Ec.curveN + Ec.curveN := by
+    have hKr : 0 ≤ kr := Int.emod_nonneg _ (by decide)
+    have hCn : 0 < Ec.curveN := by decide
+    omega
   have hLoopPair := trackerRun_ecMulIterLoop 256 _ s rest
     (Secp256k1.pointX pt) (Secp256k1.pointY pt) 1 (kr + Ec.curveN + Ec.curveN + Ec.curveN)
-    (Secp256k1.pointY pt) (Secp256k1.pointX pt) hJz hNmJz
+    (Secp256k1.pointY pt) (Secp256k1.pointX pt) hKNonNeg hJz hNmJz
   rw [curveN_eq] at hLoopPair
   generalize Secp256k1.ecMulIterLoopSpec (kr + Secp256k1.CURVE_N + Secp256k1.CURVE_N + Secp256k1.CURVE_N)
     (Secp256k1.pointX pt) (Secp256k1.pointY pt) 256 (Secp256k1.pointX pt, Secp256k1.pointY pt, 1) = jFin at hLoopPair ⊢

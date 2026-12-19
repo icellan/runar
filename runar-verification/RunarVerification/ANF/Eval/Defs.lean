@@ -2239,16 +2239,19 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
   | "pow" =>
       match args with
       | [.vBigint base, .vBigint exp] =>
-          if exp < 0 then
-            .error (.typeError "pow expects non-negative exponent")
+          if exp < 0 || exp > 32 then
+            .error (.typeError "pow: exponent out of domain [0, 32]")
           else
             return some (.vBigint (powNat base exp.toNat))
       | _ => return none
   | "sqrt" =>
       match args with
       | [.vBigint n] =>
-          if n < 0 then
-            .error (.typeError "sqrt expects non-negative input")
+          -- Exact R-169 domain bound: `0 ≤ n < 2^495` (minimal Script-number encoding < 63 bytes).
+          let sqrtDomainLimit : Int :=
+            0x8000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+          if n < 0 || n ≥ sqrtDomainLimit then
+            .error (.typeError "sqrt: input out of domain")
           else
             return some (.vBigint (Int.ofNat (sqrtNat n.toNat)))
       | _ => return none

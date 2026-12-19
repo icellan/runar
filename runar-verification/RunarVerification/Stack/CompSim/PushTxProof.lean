@@ -772,7 +772,7 @@ private theorem runOps_pushTxToZPlus1 (h : ByteArray) (rest : List Value) (s : S
   cases s; simp only at hStk; subst hStk
   simp [pushTxToZPlus1Ops, beUnsignedInt, runOps, stepNonIf, runOpcode,
     liftBytesBin, liftIntUnary, popN, StackState.pop?, StackState.push,
-    asBytesNum?, asBytes?, asInt?]
+    asBytesNum?, asBytes?]
 
 /-- Stage 4: branchless `(x % CURVE_N)` and low-S reduction. -/
 private theorem runOps_pushTxLowSReduce (x : Int) (hx : 0 ≤ x) (rest : List Value) (s : StackState)

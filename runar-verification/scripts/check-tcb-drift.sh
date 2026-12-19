@@ -1312,6 +1312,33 @@ else:
     if not missing and not nonexistent:
         print(f"OK   : mfExecutableModelFiles covers full executable closure ({len(closure)} modules)")
 
+# --- Ratchet 4: zero unproved `@[implemented_by]` compiler twins (Wave 52) ---
+# Only the 2 permanent oracle axioms (`authBackend`, `preimageBackend` in
+# `RunarVerification/ANF/Eval/Defs.lean`) may use `implemented_by`; all
+# runtime optimizations must use kernel-proved `@[csimp]` theorems.
+MAX_IMPLEMENTED_BY = 2
+IMPLEMENTED_BY_ALLOWLIST = {"RunarVerification/ANF/Eval/Defs.lean"}
+ib_count = 0
+ib_unexpected = []
+for sub in ("RunarVerification", "tests"):
+    for path in sorted(glob.glob(f"{sub}/**/*.lean", recursive=True)):
+        code = strip_comments_and_strings(open(path, encoding="utf-8").read())
+        hits = re.findall(r"\bimplemented_by\b", code)
+        ib_count += len(hits)
+        if hits and path not in IMPLEMENTED_BY_ALLOWLIST:
+            ib_unexpected.append((path, len(hits)))
+
+if ib_count > MAX_IMPLEMENTED_BY:
+    print(f"DRIFT: implemented_by count = {ib_count} (ceiling {MAX_IMPLEMENTED_BY}; use kernel-proved @[csimp])", file=sys.stderr)
+    drift = 1
+else:
+    print(f"OK   : implemented_by = {ib_count} (<= {MAX_IMPLEMENTED_BY}, oracle axioms only; 0 unproved compiler twins)")
+
+if ib_unexpected:
+    for p, cnt in ib_unexpected:
+        print(f"DRIFT: unproved implemented_by ({cnt}) in {p} (migrate to @[csimp])", file=sys.stderr)
+    drift = 1
+
 sys.exit(drift)
 PY
 then

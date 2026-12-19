@@ -534,7 +534,7 @@ theorem liftIntUnary_bigint_local
     liftIntUnary s f = .ok ({ s with stack := rest }.push (f a)) := by
   unfold liftIntUnary StackState.pop?
   rw [hStk]
-  simp only [asInt?]
+  simp only [asNum?_vBigint]
 
 /-- The three emittable arith opcodes each reduce to a bigint push on a
 bigint top-two (`a` second-from-top, `b` top).  The pushed result is the

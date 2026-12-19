@@ -139,7 +139,7 @@ private theorem liftIntUnary_frame (f : Int → Value)
     (hRun : Stack.Eval.liftIntUnary { stack := v :: (ts ++ bot), altstack := alt, outputs := o, props := p, preimage := pre } f = .ok s') :
     ∃ top', top'.length = ts.length + 1 ∧ s'.stack = top' ++ bot := by
   unfold Stack.Eval.liftIntUnary StackState.pop? at hRun
-  cases h : Stack.Eval.asInt? v with
+  cases h : Stack.Eval.asNum? v with
   | none => simp [h] at hRun
   | some i =>
       simp only [h, Except.ok.injEq] at hRun

@@ -403,7 +403,7 @@ private theorem liftIntUnary_shape {a : Option Nat} {r : List (Option Nat)} {alt
   | nil => simp [StateShapeRel, StackSlotsRel, hS] at hRel
   | cons v1 r1 =>
       simp only [liftIntUnary, StackState.pop?, hS] at hOk
-      cases h1 : asInt? v1 <;> simp [h1] at hOk
+      cases h1 : asNum? v1 <;> simp [h1] at hOk
       subst hOk
       have hR := hRel.1; rw [hS] at hR
       exact ⟨⟨trivial, hR.2⟩, hRel.2⟩

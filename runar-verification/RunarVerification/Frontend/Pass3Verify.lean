@@ -799,7 +799,7 @@ private theorem callBuiltin_ok_bigint {fn : String} {vs : List Value} {out : Val
     rfl | rfl | rfl | rfl | rfl
   all_goals
     conv at h => lhs; whnf
-    repeat (any_goals split at h)
+    repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
     all_goals try (dsimp only [pure, Except.pure] at h)
     all_goals first
       | (injection h with h1; injection h1 with h2; subst h2; trivial)
