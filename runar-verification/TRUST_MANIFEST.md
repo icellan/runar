@@ -40,9 +40,13 @@ Script (`Pipeline.Soundness.runParsedBytes`).
 
 The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
 
-* **Full-stack `Pass-3 → AST → Script` (Waves 9, 17, 21b, 31, 35, `Frontend/{Pass3Verify,LowerProof,StatefulProof}.lean`):**
+* **Full-stack unbroken 7-stage `Pass-3 → AST → Fold → EcOpt → Script` (Waves 9, 17, 21b, 31, 35, 36, 38, `Frontend/{Pass3Verify,StatefulPass3Verify,LowerProof,StatefulProof,FullPipelineCapstone}.lean`):**
+  `pass3_to_script_foldOn_ecOpt_cf_consensusHardened`,
+  `pass3_to_script_foldOn_ecOpt_dispatch_acceptAgrees`,
   `pass3_to_script_{cf,foldOn_cf,cf_cleanStack,dispatch}_acceptAgrees`,
-  `ast_to_script_{,_foldOn}_{cf,dispatch}_acceptAgrees`, and
+  `pass3_to_script_{,_foldOn_}{stateful,statefulDispatch}_acceptAgrees_lowS`,
+  `pass3_to_script_stateful_cleanStack_lowS`,
+  `ast_to_script_{,_foldOn}_{,_ecOpt_}{cf,dispatch}_acceptAgrees`, and
   `ast_to_script_{,_foldOn}_{stateful,statefulDispatch}_acceptAgrees_lowS`
   (`native_decide in TCB: false`).
 * **Pass 4.5 EC Algebraic Optimizer (Wave 33, `ANF/EcOptimizeProof.lean`):**
@@ -53,15 +57,18 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `compileSafe_compSim_{straightLine,cf,cf_nestedCall,dispatch,dispatch_nestedCall,wotsTail,stateful,stateful_nestedCall,statefulDispatch,statefulDispatch_nestedCall,rawScript}_acceptAgrees`
   and their Fold-ON counterparts `compileSafe_foldOn_compSim_*_acceptAgrees`
   (all `#audit_axioms`-gated with `native_decide in TCB: false`).
-* **BIP-62 consensus hardening, deployment wrappers, & literal-byte corpus invariants
-  (Waves 18, 20b, 21a, 25, 27, 29, 30, 34, 35,
-  `Stack/CompSim/{ConsensusHardening,DeployWrappers,StatefulConsensusHardening,CompileHexSafeCapstone,ContractInvariants,ProductionInvariants,CorpusInvariantBindings}.lean`):**
+* **BIP-62 consensus hardening, full-wrapper `compileHexSafe` (no `hNoGates`/`hNoHoist`),
+  & literal-byte corpus invariants
+  (Waves 18, 20b, 21a, 25, 27, 29, 30, 34, 35, 37, 39,
+  `Stack/CompSim/{ConsensusHardening,DeployWrappers,StatefulConsensusHardening,CompileHexSafeCapstone,CompileHexSafeWrappers,ContractInvariants,ProductionInvariants,CorpusInvariantBindings}.lean`):**
   Proves `SCRIPT_VERIFY_MINIMALDATA` + `SCRIPT_VERIFY_CLEANSTACK` for stateless,
-  dispatch, stateful, and stateful-dispatch contracts (`OP_PUSH_TX` low-S), plus
-  `compileHexSafe` boolean/width param gates (W3 / #180 / #213), R-010
-  `OP_CODESEPARATOR` prologue preservation, active R-095 patched-pin `MINIMALDATA`
-  + execution, BIP-146 `NULLFAIL`, SDK splicing/state round-trip, and 27
-  contract-level & literal-byte security invariants (`native_decide in TCB: false`).
+  dispatch, stateful, and stateful-dispatch contracts (`OP_PUSH_TX` low-S; **99/102 = 97.1%**
+  of real conformance fixtures = **100%** of all non-`OP_CHECKMULTISIG`, non-raw-asm contracts
+  passing `cleanStack=true` live), full-wrapper `compileHexSafe_fullWrapper_cf_acceptAgreesClean`
+  + `compileHexSafe_fullWrapper_cf_rejects_bad_gate` with active W3 boolean / #180/#213 width
+  gates and hoisted `OP_CODESEPARATOR` stripping, R-010 prologue preservation, active R-095
+  patched-pin `MINIMALDATA` + execution, BIP-146 `NULLFAIL`, SDK splicing/state round-trip, and
+  27 contract-level & literal-byte security invariants (`native_decide in TCB: false`).
 
 The trust base is **2 axioms** (drift-gated, `scripts/check-tcb-drift.sh`) —
 **ZERO compiler/codegen axioms** and **ZERO `native_decide` across the entire
