@@ -81,13 +81,20 @@ import RunarVerification.Frontend.StatefulLiftProof
 import RunarVerification.Frontend.Json
 import RunarVerification.Frontend.StatefulProof
 import RunarVerification.Frontend.Pass3Verify
+import RunarVerification.Frontend.Pass3MethodsVerify
+import RunarVerification.Frontend.StatefulPass3Verify
 import RunarVerification.Stack.CompSim.ConsensusHardening
+import RunarVerification.Stack.CompSim.CleanStackParsed
 import RunarVerification.Stack.CompSim.StatefulConsensusHardening
 import RunarVerification.Stack.CompSim.DeployWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeCapstone
 import RunarVerification.Stack.CompSim.ContractInvariants
 import RunarVerification.Stack.CompSim.ProductionInvariants
 import RunarVerification.Stack.CompSim.CorpusInvariantBindings
+import RunarVerification.Stack.CompSim.StatefulCorpusInvariants
+import RunarVerification.Stack.CompSim.CompileHexSafeWrappers
+import RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers
+import RunarVerification.Frontend.FullPipelineCapstone
 import RunarVerification.AxiomAuditCmd
 
 /-!

@@ -26,9 +26,13 @@
 import RunarVerification.Frontend.LowerProof
 import RunarVerification.Frontend.StatefulProof
 import RunarVerification.Frontend.Pass3Verify
+import RunarVerification.Frontend.Pass3MethodsVerify
+import RunarVerification.Frontend.StatefulPass3Verify
 import RunarVerification.Frontend.Json
 import RunarVerification.ANF.EcOptimize
 import RunarVerification.Stack.CompSim.ConsensusHardening
+import RunarVerification.Stack.CompSim.CleanStackParsed
+import RunarVerification.Stack.CompSim.StatefulConsensusHardening
 
 open RunarVerification
 open RunarVerification.ANF
@@ -175,6 +179,25 @@ private def bindCanonicalCtorPropsSAST (c : SContractAST) : SContractAST :=
           if p.readonly then { p with initialValue := CompSim.canonicalConstForType p.type }
           else p }
 
+private def checkStatelessProgramCleanStack (p : ANFProgram) : Bool :=
+  let pubs := p.methods.filter (·.isPublic)
+  !pubs.isEmpty && pubs.all fun m =>
+    CompSim.ConsensusHardening.checkCleanStackOps
+      (CompSim.foldPushRollPick (Pipeline.peepholeMethodOps
+        (Stack.Lower.lowerMethod p.methods p.properties m).ops))
+      m.params.length
+
+private def checkStatefulProgramCleanStack (p : ANFProgram) : Bool :=
+  let pubs := p.methods.filter (·.isPublic)
+  !pubs.isEmpty && pubs.all fun m =>
+    match CompSim.splitStatefulBody m.body with
+    | some sp => CompSim.ConsensusHardening.checkStatefulCleanStackMethod p m sp.flag
+    | none =>
+        CompSim.ConsensusHardening.checkCleanStackOps
+          (CompSim.foldPushRollPick (Pipeline.peepholeMethodOps
+            (Stack.Lower.lowerMethod p.methods p.properties m).ops))
+          m.params.length
+
 private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedHex? : Option String) : IO UInt32 := do
   let raw ← IO.FS.readFile jsonPath
   if stateful then
@@ -202,8 +225,8 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             compSimStatefulDispatchVerifiedB target || compSimStatefulDispatchFuelVerifiedB target
           else
             compSimStatefulLowSVerifiedB target || compSimStatefulLowSFuelVerifiedB target
-        let (cert, deployMode) :=
-          if certDirect then (true, "direct")
+        let (cert, deployMode, certTarget) :=
+          if certDirect then (true, "direct", target)
           else
             let cDep := bindCanonicalCtorPropsSAST c
             let anfDep := lowerStatefulContract cDep
@@ -217,7 +240,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                 compSimStatefulDispatchVerifiedB targetDep || compSimStatefulDispatchFuelVerifiedB targetDep
               else
                 compSimStatefulLowSVerifiedB targetDep || compSimStatefulLowSFuelVerifiedB targetDep)
-            (okDep, "canonical-ctor")
+            (okDep, "canonical-ctor", targetDep)
         if !cert then
           IO.eprintln s!"FAIL [{c.contractName}]: stateful CompSim certification = false (pubCount={pubCount})"
           return 1
@@ -233,6 +256,8 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             if !minOk then
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
               return 1
+            let pass3Ok := Frontend.StatefulPass3Verify.typecheckSContractStrict c
+            let cleanOk := checkStatefulProgramCleanStack certTarget
             let nBytes := gotHex.length / 2
             let theoremName :=
               match fold, isDispatch with
@@ -245,10 +270,10 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                 if gotHex.toLower != expHex.toLower then
                   IO.eprintln s!"FAIL [{c.contractName}]: byte mismatch (lean={nBytes}B, ts={expHex.length / 2}B)"
                   return 1
-                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
+                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true pass3={pass3Ok} cert=true cleanStack={cleanOk} minimalData=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
                 return 0
             | none =>
-                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
+                IO.println s!"OK [STATEFUL] {c.contractName}: WF=true pass3={pass3Ok} cert=true cleanStack={cleanOk} minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
                 return 0
   else
     match ContractAST.fromJsonString raw with
@@ -275,8 +300,8 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             compSimDispatchVerifiedB target || compSimDispatchFuelVerifiedB target
           else
             compSimCFVerifiedB target || compSimCFFuelVerifiedB target || compSimWotsTailVerifiedB target || compSimRawScriptVerifiedB target
-        let (cert, deployMode) :=
-          if certDirect then (true, "direct")
+        let (cert, deployMode, certTarget) :=
+          if certDirect then (true, "direct", target)
           else
             let cDep := bindCanonicalCtorPropsAST c
             let anfDep := lowerContract cDep
@@ -290,7 +315,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                 compSimDispatchVerifiedB targetDep || compSimDispatchFuelVerifiedB targetDep
               else
                 compSimCFVerifiedB targetDep || compSimCFFuelVerifiedB targetDep || compSimWotsTailVerifiedB targetDep || compSimRawScriptVerifiedB targetDep)
-            (okDep, "canonical-ctor")
+            (okDep, "canonical-ctor", targetDep)
         if !cert then
           IO.eprintln s!"FAIL [{c.contractName}]: stateless CompSim certification = false (pubCount={pubCount})"
           return 1
@@ -306,7 +331,11 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             if !minOk then
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
               return 1
-            let pass3Ok := Frontend.Pass3Verify.typecheckContractStrict c
+            let pass3Ok := Frontend.Pass3MethodsVerify.typecheckContractStrictM c
+            let cleanOk := checkStatelessProgramCleanStack certTarget ||
+              (match target.methods.filter (·.isPublic), ANF.parseHex? gotHex with
+               | [m], some bs => CompSim.CleanStackParsed.checkCleanStackBytes bs m.params.length
+               | _, _ => false)
             let nBytes := gotHex.length / 2
             let theoremName :=
               match fold, isDispatch with
@@ -321,10 +350,10 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                   IO.eprintln s!"  lean={gotHex.take 200}"
                   IO.eprintln s!"  ts  ={expHex.toLower.take 200}"
                   return 1
-                IO.println s!"OK [STATELESS] {c.contractName}: WF=true pass3={pass3Ok} cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true pass3={pass3Ok} cert=true cleanStack={cleanOk} minimalData=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
                 return 0
             | none =>
-                IO.println s!"OK [STATELESS] {c.contractName}: WF=true pass3={pass3Ok} cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true pass3={pass3Ok} cert=true cleanStack={cleanOk} minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
                 return 0
 
 private def parseCliArgs : List String → Option String × Bool × Bool × Option String × Option String

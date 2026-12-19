@@ -67,8 +67,7 @@ theorem p2pkh_universal_pass3_wellTyped (pkh : ByteArray) :
     typecheckContractStrict (p2pkhContract pkh) = true := by
   simp only [typecheckContractStrict, typecheckMethodStrict, p2pkhContract, p2pkhUnlockMethod,
     paramsToTyCtx, propsToTyCtx, anfTypeToBaseType, List.filter, List.all, List.map,
-    typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr,
-    List.mapM, List.mapM.loop, Option.bind, pure, Bind.bind,
+    typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr, typecheckExprs,
     lookupTy, List.find?, Option.map, String.reduceBEq,
     typecheckBuiltinCall, typecheckBinOp, HOrElse.hOrElse, OrElse.orElse,
     Option.isSome, Bool.and_true]
@@ -78,16 +77,15 @@ theorem p2pkh_universal_wf (pkh : ByteArray) :
     checkContractASTWF (p2pkhContract pkh) = true := by
   simp only [checkContractASTWF, checkMethodASTWF, checkStmtsWF, checkExprWF,
     p2pkhContract, p2pkhUnlockMethod,
-    List.all, List.map, List.contains, List.elem, List.eraseDups, List.length,
-    String.reduceBEq, Bool.and_true, Bool.not_false, ↓reduceIte]
+    List.all, List.map, List.eraseDups, List.length,
+    Bool.and_true, ↓reduceIte]
   decide +kernel
 
 theorem dualAuth_universal_pass3_wellTyped (ownerKey backupKey : ByteArray) :
     typecheckContractStrict (dualAuthContract ownerKey backupKey) = true := by
   simp only [typecheckContractStrict, typecheckMethodStrict, dualAuthContract,
     paramsToTyCtx, propsToTyCtx, anfTypeToBaseType, List.filter, List.all, List.map,
-    typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr,
-    List.mapM, List.mapM.loop, Option.bind, pure, Bind.bind,
+    typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr, typecheckExprs,
     lookupTy, List.find?, Option.map, String.reduceBEq,
     typecheckBuiltinCall, HOrElse.hOrElse, OrElse.orElse,
     Option.isSome, Bool.and_true]
@@ -97,16 +95,15 @@ theorem dualAuth_universal_wf (ownerKey backupKey : ByteArray) :
     checkContractASTWF (dualAuthContract ownerKey backupKey) = true := by
   simp only [checkContractASTWF, checkMethodASTWF, checkStmtsWF, checkExprWF,
     dualAuthContract,
-    List.all, List.map, List.contains, List.elem, List.eraseDups, List.length,
-    String.reduceBEq, Bool.and_true, Bool.not_false, ↓reduceIte]
+    List.all, List.map, List.eraseDups, List.length,
+    Bool.and_true, ↓reduceIte]
   decide +kernel
 
 theorem hybridP256Wallet_universal_pass3_wellTyped (ecdsaPkh p256Pkh : ByteArray) :
     typecheckContractStrict (hybridP256WalletContract ecdsaPkh p256Pkh) = true := by
   simp only [typecheckContractStrict, typecheckMethodStrict, hybridP256WalletContract,
     hybridP256SpendMethod, paramsToTyCtx, propsToTyCtx, anfTypeToBaseType, List.filter, List.all,
-    List.map, typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr,
-    List.mapM, List.mapM.loop, Option.bind, pure, Bind.bind,
+    List.map, typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr, typecheckExprs,
     lookupTy, List.find?, Option.map, String.reduceBEq,
     typecheckBuiltinCall, typecheckBinOp, HOrElse.hOrElse, OrElse.orElse,
     Option.isSome, Bool.and_true]
@@ -137,12 +134,7 @@ private def p2pkhLoweredANF (pkh : ByteArray) : ANFProgram :=
     methods := [p2pkhUnlockANF] }
 
 private theorem lowerMethod_p2pkh_eq :
-    lowerMethod p2pkhUnlockMethod = p2pkhUnlockANF := by
-  simp only [lowerMethod, p2pkhUnlockMethod, p2pkhUnlockANF,
-    lowerStmts, lowerStmt, lowerExpr, lowerExprs, LowerCtx.emitFresh, tempName,
-    List.map, List.append, List.nil_append, List.cons_append,
-    List.contains, List.elem, String.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-  rfl
+    lowerMethod p2pkhUnlockMethod = p2pkhUnlockANF := rfl
 
 private theorem lowerContract_p2pkh_eq (pkh : ByteArray) :
     lowerContract (p2pkhContract pkh) = p2pkhLoweredANF pkh := by
