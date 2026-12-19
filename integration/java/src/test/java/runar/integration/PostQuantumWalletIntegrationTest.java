@@ -50,10 +50,10 @@ class PostQuantumWalletIntegrationTest extends IntegrationBase {
     void compile() {
         RunarArtifact a = ContractCompiler.compileRelative(SOURCE);
         assertEquals("PostQuantumWallet", a.contractName());
-        // Hybrid ECDSA+WOTS scripts are roughly 10 KB.
+        // Hybrid ECDSA+WOTS scripts are roughly 20 KB.
         int scriptBytes = a.scriptHex().length() / 2;
         assert scriptBytes > 5_000 && scriptBytes < 50_000
-            : "expected PostQuantumWallet script ~10KB, got " + scriptBytes;
+            : "expected PostQuantumWallet script ~20KB, got " + scriptBytes;
     }
 
     @Test

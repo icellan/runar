@@ -18,7 +18,7 @@ use runar::prelude::*;
 /// only on SHA-256 collision resistance, not on any number-theoretic
 /// assumption vulnerable to Shor's algorithm.
 ///
-/// # Locking Script Layout (~10 KB)
+/// # Locking Script Layout (~20 KB)
 ///
 /// ```text
 /// Unlocking: <wotsSig(2144B)> <wotsPubKey(64B)> <ecdsaSig(~72B)> <ecdsaPubKey(33B)>
@@ -31,7 +31,7 @@ use runar::prelude::*;
 ///   OP_DUP OP_HASH160 <wotsPubKeyHash(20B)> OP_EQUALVERIFY
 ///   // --- WOTS+ verification ---
 ///   OP_FROMALTSTACK OP_ROT OP_ROT   // bring ecdsaSig back as WOTS message
-///   <verifyWOTS ~10KB inline>        // verify WOTS+(ecdsaSig, wotsSig, wotsPubKey)
+///   <verifyWOTS ~20KB inline>        // verify WOTS+(ecdsaSig, wotsSig, wotsPubKey)
 /// ```
 ///
 /// # Stack Trace

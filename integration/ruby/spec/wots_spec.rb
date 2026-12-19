@@ -48,7 +48,7 @@ RSpec.describe 'verifyWOTS' do # rubocop:disable RSpec/DescribeClass
     expect(artifact.script.length).to be > 0
   end
 
-  it 'produces a ~10 KB WOTS+ verification script' do
+  it 'produces a ~20 KB WOTS+ verification script' do
     artifact = compile_source_wots(WOTS_INLINE_SOURCE, 'WotsVerify.runar.ts')
     script_bytes = artifact.script.length / 2
     expect(script_bytes).to be > 5_000

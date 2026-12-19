@@ -39,7 +39,7 @@ class TestWOTS:
         assert len(artifact.script) > 0
 
     def test_script_size_in_range(self):
-        """Hybrid ECDSA+WOTS+ scripts are ~10 KB."""
+        """Hybrid ECDSA+WOTS+ scripts are ~20 KB."""
         artifact = compile_contract(CONTRACT_PATH)
         script_bytes = len(artifact.script) // 2
         assert 5_000 < script_bytes < 50_000, (

@@ -35,7 +35,7 @@ test "WOTS_Compile" {
     defer artifact.deinit();
 
     try std.testing.expectEqualStrings("PostQuantumWOTSNaiveInsecure", artifact.contract_name);
-    // WOTS+ verify inlined script is large (~10 KB).
+    // WOTS+ verify inlined script is large (~20 KB).
     try std.testing.expect(artifact.script.len / 2 > 5000);
     std.log.info("PostQuantumWOTSNaiveInsecure compiled: {d} bytes", .{artifact.script.len / 2});
 }

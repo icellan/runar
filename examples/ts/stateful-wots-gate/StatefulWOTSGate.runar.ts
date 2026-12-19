@@ -6,7 +6,7 @@ import type { ByteString } from 'runar-lang';
 // so anyone can advance the counter; it exists to exercise stateful covenant +
 // WOTS+ verify composition (GAP-407).
 // It composes the auto-injected stateful covenant (checkPreimage + 0x41
-// sighash pin + state continuation) with a ~10 KB post-quantum verify in one
+// sighash pin + state continuation) with a ~20 KB post-quantum verify in one
 // script.
 class StatefulWOTSGate extends StatefulSmartContract {
   count: bigint;
