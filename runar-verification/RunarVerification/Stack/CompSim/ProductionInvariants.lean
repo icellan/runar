@@ -378,10 +378,10 @@ private theorem lookupProp_setProp_ne (s : SASTState) (k nm : String) (v : Value
           | false => simp [ih]
 
 private theorem step1_checkPreimage_ok (props : List ANFProperty) (codePart pre : ByteArray)
-    (s0 : SASTState) (p1 : Option Value × SASTState)
+    (sMethods : List SMethodAST) (s0 : SASTState) (p1 : Option Value × SASTState)
     (hLoc : s0.lookupLocal "txPreimage" = none)
     (hPar : s0.lookupParam "txPreimage" = some (.vBytes pre))
-    (hSt1 : evalSStmt props true codePart s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) = .ok p1) :
+    (hSt1 : evalSStmt props true codePart sMethods s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) = .ok p1) :
     pre.size ≥ 156 ∧ Crypto.checkPreimage pre = true ∧ p1.2 = s0 := by
   simp only [evalSStmt, evalSExpr, hLoc, hPar, Value.asBytes?, Bind.bind, Except.bind] at hSt1
   cases hCP : Crypto.checkPreimage pre
@@ -402,11 +402,11 @@ private theorem step1_checkPreimage_ok (props : List ANFProperty) (codePart pre 
         · simp [hCast] at hSt1; exact ⟨hSz156, rfl, by rw [← hSt1]⟩
 
 private theorem step2_sighash67_ok (props : List ANFProperty) (codePart pre : ByteArray)
-    (s0 : SASTState) (p2 : Option Value × SASTState)
+    (sMethods : List SMethodAST) (s0 : SASTState) (p2 : Option Value × SASTState)
     (hSz156 : pre.size ≥ 156)
     (hLoc : s0.lookupLocal "txPreimage" = none)
     (hPar : s0.lookupParam "txPreimage" = some (.vBytes pre))
-    (hSt2 : evalSStmt props true codePart s0
+    (hSt2 : evalSStmt props true codePart sMethods s0
       (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))) = .ok p2) :
     unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧ p2.2 = s0 := by
   have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] =
@@ -480,6 +480,7 @@ private theorem tokenNft_ast_accept_implies
       computeStateOutputChecked codePart stateBytes newAmount = .ok outBytes ∧
       Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
   let props := tokenNftContract.properties
+  let sMethods := tokenNftContract.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("newOwner", .vBytes newOwner),
                  ("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)]
@@ -497,30 +498,30 @@ private theorem tokenNft_ast_accept_implies
           (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])
       , .assert (.binOp "===" (.call "hash256" [.var "___ep_stOut"])
           (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes")) ] := rfl
-  change (evalSStmts props true codePart s0 (expandStatefulBody tokenNftTransferMethod)).isOk = true at hOk
+  change (evalSStmts props true codePart sMethods s0 (expandStatefulBody tokenNftTransferMethod)).isOk = true at hOk
   rw [hExp] at hOk
   -- Step 1: assert(checkPreimage(txPreimage, 67))
   rw [evalSStmts.eq_3] at hOk
-  cases hSt1 : evalSStmt props true codePart s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) with
+  cases hSt1 : evalSStmt props true codePart sMethods s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) with
   | error e => simp [hSt1, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
   | ok p1 =>
       simp only [hSt1, Bind.bind, Except.bind] at hOk
       obtain ⟨hSz156, hCheckPre, hS1Eq⟩ :=
-        step1_checkPreimage_ok props codePart pre s0 p1 rfl rfl hSt1
+        step1_checkPreimage_ok props codePart pre sMethods s0 p1 rfl rfl hSt1
       rw [hS1Eq] at hOk
       -- Step 2: assert(extractSigHashType(txPreimage) === 67)
       rw [evalSStmts.eq_3] at hOk
-      cases hSt2 : evalSStmt props true codePart s0
+      cases hSt2 : evalSStmt props true codePart sMethods s0
           (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))) with
       | error e => simp [hSt2, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
       | ok p2 =>
           simp only [hSt2, Bind.bind, Except.bind] at hOk
           obtain ⟨hSH67, hS2Eq⟩ :=
-            step2_sighash67_ok props codePart pre s0 p2 hSz156 rfl rfl hSt2
+            step2_sighash67_ok props codePart pre sMethods s0 p2 hSz156 rfl rfl hSt2
           rw [hS2Eq] at hOk
           -- Step 3: deserializeState(txPreimage)
           rw [evalSStmts.eq_3] at hOk
-          cases hSt3 : evalSStmt props true codePart s0 (.deserializeState (.var "txPreimage")) with
+          cases hSt3 : evalSStmt props true codePart sMethods s0 (.deserializeState (.var "txPreimage")) with
           | error e => simp [hSt3, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
           | ok p3 =>
               simp only [hSt3, Bind.bind, Except.bind] at hOk
@@ -536,10 +537,10 @@ private theorem tokenNft_ast_accept_implies
               subst hDecShape
               rw [hS3Eq] at hOk
               let s3 := s0.setProp "owner" (.vBytes oldOwner)
-              change (evalSStmts props true codePart s3 _).isOk = true at hOk
+              change (evalSStmts props true codePart sMethods s3 _).isOk = true at hOk
               -- Step 4: assert(checkSig(sig, this.owner))
               rw [evalSStmts.eq_3] at hOk
-              cases hSt4 : evalSStmt props true codePart s3
+              cases hSt4 : evalSStmt props true codePart sMethods s3
                   (.assert (.call "checkSig" [.var "sig", .prop "owner"])) with
               | error e => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
@@ -560,7 +561,7 @@ private theorem tokenNft_ast_accept_implies
                   rw [hS4Eq] at hOk
                   -- Step 5: updateProp "owner" (.var "newOwner")
                   rw [evalSStmts.eq_3] at hOk
-                  have hSt5 : evalSStmt props true codePart s3 (.updateProp "owner" (.var "newOwner")) =
+                  have hSt5 : evalSStmt props true codePart sMethods s3 (.updateProp "owner" (.var "newOwner")) =
                       .ok (none, s3.setProp "owner" (.vBytes newOwner)) := by
                     simp only [evalSStmt, evalSExpr, s3, s0, SASTState.setProp,
                       SASTState.lookupLocal, SASTState.lookupParam,
@@ -575,7 +576,7 @@ private theorem tokenNft_ast_accept_implies
                     have hStarts : ("extractAmount" : String).startsWith "extract" = true := by decide +kernel
                     unfold callBuiltinStateful?
                     rw [hStarts]; simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt52, ↓reduceIte]
-                  have hSt6 : evalSStmt props true codePart s5
+                  have hSt6 : evalSStmt props true codePart sMethods s5
                       (.varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])) =
                       .ok (none, s5.setLocal "___ep_inAmt"
                         (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
@@ -586,10 +587,10 @@ private theorem tokenNft_ast_accept_implies
                   rw [hSt6] at hOk; dsimp only [Bind.bind, Except.bind] at hOk
                   let s6 := s5.setLocal "___ep_inAmt"
                     (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))
-                  change (evalSStmts props true codePart s6 _).isOk = true at hOk
+                  change (evalSStmts props true codePart sMethods s6 _).isOk = true at hOk
                   -- Step 7: assert(_newAmount >= ___ep_inAmt)
                   rw [evalSStmts.eq_3] at hOk
-                  cases hSt7 : evalSStmt props true codePart s6
+                  cases hSt7 : evalSStmt props true codePart sMethods s6
                       (.assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt"))) with
                   | error e => simp [hSt7, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                   | ok p7 =>
@@ -606,7 +607,7 @@ private theorem tokenNft_ast_accept_implies
                       rw [hS7Eq] at hOk
                       -- Step 8: varDecl "___ep_stScr" getStateScript
                       rw [evalSStmts.eq_3] at hOk
-                      cases hSt8 : evalSStmt props true codePart s6 (.varDecl "___ep_stScr" .getStateScript) with
+                      cases hSt8 : evalSStmt props true codePart sMethods s6 (.varDecl "___ep_stScr" .getStateScript) with
                       | error e => simp [hSt8, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                       | ok p8 =>
                           simp only [hSt8, Bind.bind, Except.bind] at hOk
@@ -623,10 +624,10 @@ private theorem tokenNft_ast_accept_implies
                             exact hSerEq
                           rw [hS8Eq] at hOk
                           let s8 := s6.setLocal "___ep_stScr" (.vBytes stateBytes)
-                          change (evalSStmts props true codePart s8 _).isOk = true at hOk
+                          change (evalSStmts props true codePart sMethods s8 _).isOk = true at hOk
                           -- Step 9: varDecl "___ep_stOut" (computeStateOutput(...))
                           rw [evalSStmts.eq_3] at hOk
-                          cases hSt9 : evalSStmt props true codePart s8
+                          cases hSt9 : evalSStmt props true codePart sMethods s8
                               (.varDecl "___ep_stOut"
                                 (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])) with
                           | error e => simp [hSt9, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
@@ -692,20 +693,20 @@ theorem tokenNft_compiled_cleanAccept_implies_owner_transfer
     (initProps : List (String × Value)) (initialStack : StackState)
     (hWF : checkSContractASTWF tokenNftContract = true)
     (hVer : compSimStatefulLowSVerifiedB (lowerStatefulContract tokenNftContract) = true)
-    (hSplit : splitStatefulBody (lowerStatefulMethod tokenNftTransferMethod).body = some sp)
+    (hSplit : splitStatefulBody (lowerStatefulMethodOf tokenNftContract tokenNftTransferMethod).body = some sp)
     (hFlag : pushTxFlagByte sp.flag = 67)
     (hClean : checkStatefulCleanStackMethod
       (lowerStatefulContract tokenNftContract)
-      (lowerStatefulMethod tokenNftTransferMethod) sp.flag = true)
+      (lowerStatefulMethodOf tokenNftContract tokenNftTransferMethod) sp.flag = true)
     (hUses : methodUsesCodePart
       (lowerStatefulContract tokenNftContract).methods
       tokenNftContract.properties
-      (lowerStatefulMethod tokenNftTransferMethod) = true)
+      (lowerStatefulMethodOf tokenNftContract tokenNftTransferMethod) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract tokenNftContract) = .ok bytes)
     (hOracle : PushTxOracleConsistent 67)
     (hEntry : StatefulEntryInv
       (lowerStatefulContract tokenNftContract)
-      (lowerStatefulMethod tokenNftTransferMethod)
+      (lowerStatefulMethodOf tokenNftContract tokenNftTransferMethod)
       true codePart
       [("sig", .tBytes), ("newOwner", .tBytes), ("_newAmount", .tInt), ("txPreimage", .tBytes)]
       { params := [("sig", .vBytes sig), ("newOwner", .vBytes newOwner),
@@ -819,6 +820,7 @@ private theorem auction_ast_accept_implies
       computeStateOutputChecked codePart stateBytes newAmount = .ok outBytes ∧
       Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
   let props := (auctionContract deadline).properties
+  let sMethods := (auctionContract deadline).methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("bidder", .vBytes bidder), ("bidAmount", .vBigint bidAmount),
                  ("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)]
@@ -839,30 +841,30 @@ private theorem auction_ast_accept_implies
           (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])
       , .assert (.binOp "===" (.call "hash256" [.var "___ep_stOut"])
           (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes")) ] := rfl
-  change (evalSStmts props true codePart s0 (expandStatefulBody auctionBidMethod)).isOk = true at hOk
+  change (evalSStmts props true codePart sMethods s0 (expandStatefulBody auctionBidMethod)).isOk = true at hOk
   rw [hExp] at hOk
   -- Step 1: checkPreimage
   rw [evalSStmts.eq_3] at hOk
-  cases hSt1 : evalSStmt props true codePart s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) with
+  cases hSt1 : evalSStmt props true codePart sMethods s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) with
   | error e => simp [hSt1, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
   | ok p1 =>
       simp only [hSt1, Bind.bind, Except.bind] at hOk
       obtain ⟨hSz156, hCheckPre, hS1Eq⟩ :=
-        step1_checkPreimage_ok props codePart pre s0 p1 rfl rfl hSt1
+        step1_checkPreimage_ok props codePart pre sMethods s0 p1 rfl rfl hSt1
       rw [hS1Eq] at hOk
       -- Step 2: extractSigHashType === 67
       rw [evalSStmts.eq_3] at hOk
-      cases hSt2 : evalSStmt props true codePart s0
+      cases hSt2 : evalSStmt props true codePart sMethods s0
           (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))) with
       | error e => simp [hSt2, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
       | ok p2 =>
           simp only [hSt2, Bind.bind, Except.bind] at hOk
           obtain ⟨hSH67, hS2Eq⟩ :=
-            step2_sighash67_ok props codePart pre s0 p2 hSz156 rfl rfl hSt2
+            step2_sighash67_ok props codePart pre sMethods s0 p2 hSz156 rfl rfl hSt2
           rw [hS2Eq] at hOk
           -- Step 3: deserializeState
           rw [evalSStmts.eq_3] at hOk
-          cases hSt3 : evalSStmt props true codePart s0 (.deserializeState (.var "txPreimage")) with
+          cases hSt3 : evalSStmt props true codePart sMethods s0 (.deserializeState (.var "txPreimage")) with
           | error e => simp [hSt3, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
           | ok p3 =>
               simp only [hSt3, Bind.bind, Except.bind] at hOk
@@ -878,10 +880,10 @@ private theorem auction_ast_accept_implies
               subst hDecShape
               rw [hS3Eq] at hOk
               let s3 := (s0.setProp "highestBidder" (.vBytes oldBidder)).setProp "highestBid" (.vBigint oldBid)
-              change (evalSStmts props true codePart s3 _).isOk = true at hOk
+              change (evalSStmts props true codePart sMethods s3 _).isOk = true at hOk
               -- Step 4: assert(checkSig(sig, bidder))
               rw [evalSStmts.eq_3] at hOk
-              cases hSt4 : evalSStmt props true codePart s3
+              cases hSt4 : evalSStmt props true codePart sMethods s3
                   (.assert (.call "checkSig" [.var "sig", .var "bidder"])) with
               | error e => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
@@ -902,7 +904,7 @@ private theorem auction_ast_accept_implies
                   rw [hS4Eq] at hOk
                   -- Step 5: assert(bidAmount > this.highestBid)
                   rw [evalSStmts.eq_3] at hOk
-                  cases hSt5 : evalSStmt props true codePart s3
+                  cases hSt5 : evalSStmt props true codePart sMethods s3
                       (.assert (.binOp ">" (.var "bidAmount") (.prop "highestBid"))) with
                   | error e => simp [hSt5, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                   | ok p5 =>
@@ -919,7 +921,7 @@ private theorem auction_ast_accept_implies
                       rw [hS5Eq] at hOk
                       -- Step 6: assert(extractLocktime(txPreimage) < this.deadline)
                       rw [evalSStmts.eq_3] at hOk
-                      cases hSt6 : evalSStmt props true codePart s3
+                      cases hSt6 : evalSStmt props true codePart sMethods s3
                           (.assert (.binOp "<" (.call "extractLocktime" [.var "txPreimage"]) (.prop "deadline"))) with
                       | error e => simp [hSt6, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                       | ok p6 =>
@@ -948,7 +950,7 @@ private theorem auction_ast_accept_implies
                           rw [hS6Eq] at hOk
                           -- Step 7 & 8: updateProp highestBidder & highestBid
                           rw [evalSStmts.eq_3] at hOk
-                          have hSt7 : evalSStmt props true codePart s3 (.updateProp "highestBidder" (.var "bidder")) =
+                          have hSt7 : evalSStmt props true codePart sMethods s3 (.updateProp "highestBidder" (.var "bidder")) =
                               .ok (none, s3.setProp "highestBidder" (.vBytes bidder)) := by
                             simp only [evalSStmt, evalSExpr, s3, s0, SASTState.setProp,
                               SASTState.lookupLocal, SASTState.lookupParam,
@@ -956,7 +958,7 @@ private theorem auction_ast_accept_implies
                           rw [hSt7] at hOk; dsimp only [Bind.bind, Except.bind] at hOk
                           let s7 := s3.setProp "highestBidder" (.vBytes bidder)
                           rw [evalSStmts.eq_3] at hOk
-                          have hSt8 : evalSStmt props true codePart s7 (.updateProp "highestBid" (.var "bidAmount")) =
+                          have hSt8 : evalSStmt props true codePart sMethods s7 (.updateProp "highestBid" (.var "bidAmount")) =
                               .ok (none, s7.setProp "highestBid" (.vBigint bidAmount)) := by
                             simp only [evalSStmt, evalSExpr, s7, s3, s0, SASTState.setProp,
                               SASTState.lookupLocal, SASTState.lookupParam,
@@ -971,7 +973,7 @@ private theorem auction_ast_accept_implies
                             have hStarts : ("extractAmount" : String).startsWith "extract" = true := by decide +kernel
                             unfold callBuiltinStateful?
                             rw [hStarts]; simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt52, ↓reduceIte]
-                          have hSt9 : evalSStmt props true codePart s8
+                          have hSt9 : evalSStmt props true codePart sMethods s8
                               (.varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])) =
                               .ok (none, s8.setLocal "___ep_inAmt"
                                 (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
@@ -982,10 +984,10 @@ private theorem auction_ast_accept_implies
                           rw [hSt9] at hOk; dsimp only [Bind.bind, Except.bind] at hOk
                           let s9 := s8.setLocal "___ep_inAmt"
                             (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))
-                          change (evalSStmts props true codePart s9 _).isOk = true at hOk
+                          change (evalSStmts props true codePart sMethods s9 _).isOk = true at hOk
                           -- Step 10: assert(_newAmount >= ___ep_inAmt)
                           rw [evalSStmts.eq_3] at hOk
-                          cases hSt10 : evalSStmt props true codePart s9
+                          cases hSt10 : evalSStmt props true codePart sMethods s9
                               (.assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt"))) with
                           | error e => simp [hSt10, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                           | ok p10 =>
@@ -1002,7 +1004,7 @@ private theorem auction_ast_accept_implies
                               rw [hS10Eq] at hOk
                               -- Step 11: ___ep_stScr
                               rw [evalSStmts.eq_3] at hOk
-                              cases hSt11 : evalSStmt props true codePart s9 (.varDecl "___ep_stScr" .getStateScript) with
+                              cases hSt11 : evalSStmt props true codePart sMethods s9 (.varDecl "___ep_stScr" .getStateScript) with
                               | error e => simp [hSt11, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                               | ok p11 =>
                                   simp only [hSt11, Bind.bind, Except.bind] at hOk
@@ -1036,10 +1038,10 @@ private theorem auction_ast_accept_implies
                                     rw [← hEqSer]; exact hSerEq
                                   rw [hS11Eq] at hOk
                                   let s11 := s9.setLocal "___ep_stScr" (.vBytes stateBytes)
-                                  change (evalSStmts props true codePart s11 _).isOk = true at hOk
+                                  change (evalSStmts props true codePart sMethods s11 _).isOk = true at hOk
                                   -- Step 12: ___ep_stOut
                                   rw [evalSStmts.eq_3] at hOk
-                                  cases hSt12 : evalSStmt props true codePart s11
+                                  cases hSt12 : evalSStmt props true codePart sMethods s11
                                       (.varDecl "___ep_stOut"
                                         (.call "computeStateOutput" [.var "txPreimage", .var "___ep_stScr", .var "_newAmount"])) with
                                   | error e => simp [hSt12, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
@@ -1107,20 +1109,20 @@ theorem auction_bid_compiled_cleanAccept_implies_monotone_bid_and_deadline
     (sp : StatefulBodySplit) (initProps : List (String × Value)) (initialStack : StackState)
     (hWF : checkSContractASTWF (auctionContract deadline) = true)
     (hVer : compSimStatefulLowSVerifiedB (lowerStatefulContract (auctionContract deadline)) = true)
-    (hSplit : splitStatefulBody (lowerStatefulMethod auctionBidMethod).body = some sp)
+    (hSplit : splitStatefulBody (lowerStatefulMethodOf (auctionContract deadline) auctionBidMethod).body = some sp)
     (hFlag : pushTxFlagByte sp.flag = 67)
     (hClean : checkStatefulCleanStackMethod
       (lowerStatefulContract (auctionContract deadline))
-      (lowerStatefulMethod auctionBidMethod) sp.flag = true)
+      (lowerStatefulMethodOf (auctionContract deadline) auctionBidMethod) sp.flag = true)
     (hUses : methodUsesCodePart
       (lowerStatefulContract (auctionContract deadline)).methods
       (auctionContract deadline).properties
-      (lowerStatefulMethod auctionBidMethod) = true)
+      (lowerStatefulMethodOf (auctionContract deadline) auctionBidMethod) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract (auctionContract deadline)) = .ok bytes)
     (hOracle : PushTxOracleConsistent 67)
     (hEntry : StatefulEntryInv
       (lowerStatefulContract (auctionContract deadline))
-      (lowerStatefulMethod auctionBidMethod)
+      (lowerStatefulMethodOf (auctionContract deadline) auctionBidMethod)
       true codePart
       [("sig", .tBytes), ("bidder", .tBytes), ("bidAmount", .tInt),
        ("_newAmount", .tInt), ("txPreimage", .tBytes)]
@@ -1248,6 +1250,7 @@ private theorem tokenFt_split_ast_accept_implies
       computeStateOutputChecked codePart stChange outSats = .ok outChange ∧
       Crypto.hash256 (outRecip ++ outChange) = pre.extract (pre.size - 40) (pre.size - 8) := by
   let props := tokenFtSplitContract.properties
+  let sMethods := tokenFtSplitContract.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("to", .vBytes to), ("amount", .vBigint amount),
                  ("outSats", .vBigint outSats), ("txPreimage", .vBytes pre)]
@@ -1265,30 +1268,30 @@ private theorem tokenFt_split_ast_accept_implies
       , .assert (.binOp "==="
           (.call "hash256" [.call "cat" [.var "___ep_out_0", .var "___ep_out_1"]])
           (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes")) ] := rfl
-  change (evalSStmts props true codePart s0 (expandStatefulBody tokenFtSplitMethod)).isOk = true at hOk
+  change (evalSStmts props true codePart sMethods s0 (expandStatefulBody tokenFtSplitMethod)).isOk = true at hOk
   rw [hExp] at hOk
   -- Step 1: checkPreimage
   rw [evalSStmts.eq_3] at hOk
-  cases hSt1 : evalSStmt props true codePart s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) with
+  cases hSt1 : evalSStmt props true codePart sMethods s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) with
   | error e => simp [hSt1, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
   | ok p1 =>
       simp only [hSt1, Bind.bind, Except.bind] at hOk
       obtain ⟨hSz156, hCheckPre, hS1Eq⟩ :=
-        step1_checkPreimage_ok props codePart pre s0 p1 rfl rfl hSt1
+        step1_checkPreimage_ok props codePart pre sMethods s0 p1 rfl rfl hSt1
       rw [hS1Eq] at hOk
       -- Step 2: extractSigHashType === 67
       rw [evalSStmts.eq_3] at hOk
-      cases hSt2 : evalSStmt props true codePart s0
+      cases hSt2 : evalSStmt props true codePart sMethods s0
           (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))) with
       | error e => simp [hSt2, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
       | ok p2 =>
           simp only [hSt2, Bind.bind, Except.bind] at hOk
           obtain ⟨hSH67, hS2Eq⟩ :=
-            step2_sighash67_ok props codePart pre s0 p2 hSz156 rfl rfl hSt2
+            step2_sighash67_ok props codePart pre sMethods s0 p2 hSz156 rfl rfl hSt2
           rw [hS2Eq] at hOk
           -- Step 3: deserializeState
           rw [evalSStmts.eq_3] at hOk
-          cases hSt3 : evalSStmt props true codePart s0 (.deserializeState (.var "txPreimage")) with
+          cases hSt3 : evalSStmt props true codePart sMethods s0 (.deserializeState (.var "txPreimage")) with
           | error e => simp [hSt3, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
           | ok p3 =>
               simp only [hSt3, Bind.bind, Except.bind] at hOk
@@ -1308,10 +1311,10 @@ private theorem tokenFt_split_ast_accept_implies
                 simp [s3, SASTState.setProp, SASTState.lookupProp, List.find?, String.reduceBEq]
               have hLkBal : s3.lookupProp "balance" = some (.vBigint oldBalance) := by
                 simp [s3, SASTState.setProp, SASTState.lookupProp]
-              change (evalSStmts props true codePart s3 _).isOk = true at hOk
+              change (evalSStmts props true codePart sMethods s3 _).isOk = true at hOk
               -- Step 4: assert(checkSig(sig, this.owner))
               rw [evalSStmts.eq_3] at hOk
-              cases hSt4 : evalSStmt props true codePart s3
+              cases hSt4 : evalSStmt props true codePart sMethods s3
                   (.assert (.call "checkSig" [.var "sig", .prop "owner"])) with
               | error e => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
@@ -1332,7 +1335,7 @@ private theorem tokenFt_split_ast_accept_implies
                   rw [hS4Eq] at hOk
                   -- Step 5: assert(outSats >= 1)
                   rw [evalSStmts.eq_3] at hOk
-                  cases hSt5 : evalSStmt props true codePart s3
+                  cases hSt5 : evalSStmt props true codePart sMethods s3
                       (.assert (.binOp ">=" (.var "outSats") (.intLit 1))) with
                   | error e => simp [hSt5, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                   | ok p5 =>
@@ -1349,7 +1352,7 @@ private theorem tokenFt_split_ast_accept_implies
                       rw [hS5Eq] at hOk
                       -- Step 6: assert(amount > 0)
                       rw [evalSStmts.eq_3] at hOk
-                      cases hSt6 : evalSStmt props true codePart s3
+                      cases hSt6 : evalSStmt props true codePart sMethods s3
                           (.assert (.binOp ">" (.var "amount") (.intLit 0))) with
                       | error e => simp [hSt6, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                       | ok p6 =>
@@ -1366,7 +1369,7 @@ private theorem tokenFt_split_ast_accept_implies
                           rw [hS6Eq] at hOk
                           -- Step 7: assert(amount < this.balance)
                           rw [evalSStmts.eq_3] at hOk
-                          cases hSt7 : evalSStmt props true codePart s3
+                          cases hSt7 : evalSStmt props true codePart sMethods s3
                               (.assert (.binOp "<" (.var "amount") (.prop "balance"))) with
                           | error e => simp [hSt7, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                           | ok p7 =>
@@ -1383,7 +1386,7 @@ private theorem tokenFt_split_ast_accept_implies
                               rw [hS7Eq] at hOk
                               -- Step 8: addOutput(outSats, [to, amount]) -> ___ep_out_0
                               rw [evalSStmts.eq_3] at hOk
-                              cases hSt8 : evalSStmt props true codePart s3
+                              cases hSt8 : evalSStmt props true codePart sMethods s3
                                   (.addOutput (.var "outSats") [.var "to", .var "amount"] (some "___ep_out_0")) with
                               | error e => simp [hSt8, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                               | ok p8 =>
@@ -1412,10 +1415,10 @@ private theorem tokenFt_split_ast_accept_implies
                                   rw [hS8Eq] at hOk
                                   let s8 := ({ s3 with outputs := s3.outputs ++ [Output.state outSats [.vBytes to, .vBigint amount]] }).setLocal
                                     "___ep_out_0" (.vBytes outRecip)
-                                  change (evalSStmts props true codePart s8 _).isOk = true at hOk
+                                  change (evalSStmts props true codePart sMethods s8 _).isOk = true at hOk
                                   -- Step 9: addOutput(outSats, [this.owner, this.balance - amount]) -> ___ep_out_1
                                   rw [evalSStmts.eq_3] at hOk
-                                  cases hSt9 : evalSStmt props true codePart s8
+                                  cases hSt9 : evalSStmt props true codePart sMethods s8
                                       (.addOutput (.var "outSats")
                                         [.prop "owner", .binOp "-" (.prop "balance") (.var "amount")]
                                         (some "___ep_out_1")) with
@@ -1450,7 +1453,7 @@ private theorem tokenFt_split_ast_accept_implies
                                       rw [hS9Eq] at hOk
                                       let s9 := ({ s8 with outputs := s8.outputs ++ [Output.state outSats [.vBytes oldOwner, .vBigint (oldBalance - amount)]] }).setLocal
                                         "___ep_out_1" (.vBytes outChange)
-                                      change (evalSStmts props true codePart s9 _).isOk = true at hOk
+                                      change (evalSStmts props true codePart sMethods s9 _).isOk = true at hOk
                                       -- Step 10: assert(hash256(cat(___ep_out_0, ___ep_out_1)) === extractOutputHash(txPreimage))
                                       rw [evalSStmts.eq_2] at hOk
                                       have hCallCat : callBuiltinStateful? codePart "cat" [.vBytes outRecip, .vBytes outChange] =
@@ -1500,20 +1503,20 @@ theorem tokenFt_split_compiled_cleanAccept_implies_supply_conservation
     (initProps : List (String × Value)) (initialStack : StackState)
     (hWF : checkSContractASTWF tokenFtSplitContract = true)
     (hVer : compSimStatefulLowSVerifiedB (lowerStatefulContract tokenFtSplitContract) = true)
-    (hSplit : splitStatefulBody (lowerStatefulMethod tokenFtSplitMethod).body = some sp)
+    (hSplit : splitStatefulBody (lowerStatefulMethodOf tokenFtSplitContract tokenFtSplitMethod).body = some sp)
     (hFlag : pushTxFlagByte sp.flag = 67)
     (hClean : checkStatefulCleanStackMethod
       (lowerStatefulContract tokenFtSplitContract)
-      (lowerStatefulMethod tokenFtSplitMethod) sp.flag = true)
+      (lowerStatefulMethodOf tokenFtSplitContract tokenFtSplitMethod) sp.flag = true)
     (hUses : methodUsesCodePart
       (lowerStatefulContract tokenFtSplitContract).methods
       tokenFtSplitContract.properties
-      (lowerStatefulMethod tokenFtSplitMethod) = true)
+      (lowerStatefulMethodOf tokenFtSplitContract tokenFtSplitMethod) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract tokenFtSplitContract) = .ok bytes)
     (hOracle : PushTxOracleConsistent 67)
     (hEntry : StatefulEntryInv
       (lowerStatefulContract tokenFtSplitContract)
-      (lowerStatefulMethod tokenFtSplitMethod)
+      (lowerStatefulMethodOf tokenFtSplitContract tokenFtSplitMethod)
       true codePart
       [("sig", .tBytes), ("to", .tBytes), ("amount", .tInt),
        ("outSats", .tInt), ("txPreimage", .tBytes)]
@@ -1581,16 +1584,16 @@ private def sampleP256Pkh  : ByteArray := ByteArray.mk (Array.replicate 20 0x22)
 -- Anti-vacuity witness 2: TokenNFT passes AST WF + CompSim + CLEANSTACK + compileSafe + MINIMALDATA
 #guard checkSContractASTWF tokenNftContract == true
 #guard compSimStatefulLowSVerifiedB (lowerStatefulContract tokenNftContract) == true
-#guard (splitStatefulBody (lowerStatefulMethod tokenNftTransferMethod).body).isSome == true
+#guard (splitStatefulBody (lowerStatefulMethodOf tokenNftContract tokenNftTransferMethod).body).isSome == true
 #guard
-  match splitStatefulBody (lowerStatefulMethod tokenNftTransferMethod).body with
+  match splitStatefulBody (lowerStatefulMethodOf tokenNftContract tokenNftTransferMethod).body with
   | some sp =>
       pushTxFlagByte sp.flag == 67 &&
       checkStatefulCleanStackMethod (lowerStatefulContract tokenNftContract)
-        (lowerStatefulMethod tokenNftTransferMethod) sp.flag
+        (lowerStatefulMethodOf tokenNftContract tokenNftTransferMethod) sp.flag
   | none => false
 #guard methodUsesCodePart (lowerStatefulContract tokenNftContract).methods
-  tokenNftContract.properties (lowerStatefulMethod tokenNftTransferMethod) == true
+  tokenNftContract.properties (lowerStatefulMethodOf tokenNftContract tokenNftTransferMethod) == true
 #guard
   match Pipeline.compileSafe (lowerStatefulContract tokenNftContract) with
   | .ok bs => checkMinimalDataBytes bs.toList
@@ -1600,14 +1603,14 @@ private def sampleP256Pkh  : ByteArray := ByteArray.mk (Array.replicate 20 0x22)
 #guard checkSContractASTWF (auctionContract 850000) == true
 #guard compSimStatefulLowSVerifiedB (lowerStatefulContract (auctionContract 850000)) == true
 #guard
-  match splitStatefulBody (lowerStatefulMethod auctionBidMethod).body with
+  match splitStatefulBody (lowerStatefulMethodOf (auctionContract 850000) auctionBidMethod).body with
   | some sp =>
       pushTxFlagByte sp.flag == 67 &&
       checkStatefulCleanStackMethod (lowerStatefulContract (auctionContract 850000))
-        (lowerStatefulMethod auctionBidMethod) sp.flag
+        (lowerStatefulMethodOf (auctionContract 850000) auctionBidMethod) sp.flag
   | none => false
 #guard methodUsesCodePart (lowerStatefulContract (auctionContract 850000)).methods
-  (auctionContract 850000).properties (lowerStatefulMethod auctionBidMethod) == true
+  (auctionContract 850000).properties (lowerStatefulMethodOf (auctionContract 850000) auctionBidMethod) == true
 #guard
   match Pipeline.compileSafe (lowerStatefulContract (auctionContract 850000)) with
   | .ok bs => checkMinimalDataBytes bs.toList
@@ -1617,14 +1620,14 @@ private def sampleP256Pkh  : ByteArray := ByteArray.mk (Array.replicate 20 0x22)
 #guard checkSContractASTWF tokenFtSplitContract == true
 #guard compSimStatefulLowSVerifiedB (lowerStatefulContract tokenFtSplitContract) == true
 #guard
-  match splitStatefulBody (lowerStatefulMethod tokenFtSplitMethod).body with
+  match splitStatefulBody (lowerStatefulMethodOf tokenFtSplitContract tokenFtSplitMethod).body with
   | some sp =>
       pushTxFlagByte sp.flag == 67 &&
       checkStatefulCleanStackMethod (lowerStatefulContract tokenFtSplitContract)
-        (lowerStatefulMethod tokenFtSplitMethod) sp.flag
+        (lowerStatefulMethodOf tokenFtSplitContract tokenFtSplitMethod) sp.flag
   | none => false
 #guard methodUsesCodePart (lowerStatefulContract tokenFtSplitContract).methods
-  tokenFtSplitContract.properties (lowerStatefulMethod tokenFtSplitMethod) == true
+  tokenFtSplitContract.properties (lowerStatefulMethodOf tokenFtSplitContract tokenFtSplitMethod) == true
 #guard
   match Pipeline.compileSafe (lowerStatefulContract tokenFtSplitContract) with
   | .ok bs => checkMinimalDataBytes bs.toList

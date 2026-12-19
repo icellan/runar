@@ -25,7 +25,9 @@
 
 import RunarVerification.Frontend.LowerProof
 import RunarVerification.Frontend.StatefulProof
+import RunarVerification.Frontend.Pass3Verify
 import RunarVerification.Frontend.Json
+import RunarVerification.ANF.EcOptimize
 import RunarVerification.Stack.CompSim.ConsensusHardening
 
 open RunarVerification
@@ -188,7 +190,11 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
         if fold && !checkFoldPruneSafeB anf then
           IO.eprintln s!"FAIL [{c.contractName}]: checkFoldPruneSafeB = false"
           return 1
-        let target := if fold then foldConstantsAndPrune anf else anf
+        let folded := if fold then foldConstantsAndPrune anf else anf
+        if !ANF.EcOptimize.checkEcOptSafeB folded then
+          IO.eprintln s!"FAIL [{c.contractName}]: checkEcOptSafeB = false"
+          return 1
+        let target := ANF.EcOptimize.optimizeEcProgram folded
         let pubCount := (target.methods.filter (·.isPublic)).length
         let isDispatch : Bool := decide (pubCount ≥ 2)
         let certDirect :=
@@ -201,10 +207,12 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
           else
             let cDep := bindCanonicalCtorPropsSAST c
             let anfDep := lowerStatefulContract cDep
-            let targetDep := if fold then foldConstantsAndPrune anfDep else anfDep
+            let foldedDep := if fold then foldConstantsAndPrune anfDep else anfDep
+            let targetDep := ANF.EcOptimize.optimizeEcProgram foldedDep
             let okDep :=
               checkSContractASTWF cDep &&
               (!fold || checkFoldPruneSafeB anfDep) &&
+              ANF.EcOptimize.checkEcOptSafeB foldedDep &&
               (if isDispatch then
                 compSimStatefulDispatchVerifiedB targetDep || compSimStatefulDispatchFuelVerifiedB targetDep
               else
@@ -255,7 +263,11 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
         if fold && !checkFoldPruneSafeB anf then
           IO.eprintln s!"FAIL [{c.contractName}]: checkFoldPruneSafeB = false"
           return 1
-        let target := if fold then foldConstantsAndPrune anf else anf
+        let folded := if fold then foldConstantsAndPrune anf else anf
+        if !ANF.EcOptimize.checkEcOptSafeB folded then
+          IO.eprintln s!"FAIL [{c.contractName}]: checkEcOptSafeB = false"
+          return 1
+        let target := ANF.EcOptimize.optimizeEcProgram folded
         let pubCount := (target.methods.filter (·.isPublic)).length
         let isDispatch : Bool := decide (pubCount ≥ 2)
         let certDirect :=
@@ -268,10 +280,12 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
           else
             let cDep := bindCanonicalCtorPropsAST c
             let anfDep := lowerContract cDep
-            let targetDep := if fold then foldConstantsAndPrune anfDep else anfDep
+            let foldedDep := if fold then foldConstantsAndPrune anfDep else anfDep
+            let targetDep := ANF.EcOptimize.optimizeEcProgram foldedDep
             let okDep :=
               checkContractASTWF cDep &&
               (!fold || checkFoldPruneSafeB anfDep) &&
+              ANF.EcOptimize.checkEcOptSafeB foldedDep &&
               (if isDispatch then
                 compSimDispatchVerifiedB targetDep || compSimDispatchFuelVerifiedB targetDep
               else
@@ -292,6 +306,7 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             if !minOk then
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
               return 1
+            let pass3Ok := Frontend.Pass3Verify.typecheckContractStrict c
             let nBytes := gotHex.length / 2
             let theoremName :=
               match fold, isDispatch with
@@ -306,10 +321,10 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
                   IO.eprintln s!"  lean={gotHex.take 200}"
                   IO.eprintln s!"  ts  ={expHex.toLower.take 200}"
                   return 1
-                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true pass3={pass3Ok} cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B [byte-exact]"
                 return 0
             | none =>
-                IO.println s!"OK [STATELESS] {c.contractName}: WF=true cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
+                IO.println s!"OK [STATELESS] {c.contractName}: WF=true pass3={pass3Ok} cert=true minimalData=true ({theoremName}, {deployMode}) {nBytes}B"
                 return 0
 
 private def parseCliArgs : List String → Option String × Bool × Bool × Option String × Option String

@@ -310,6 +310,138 @@ function genMixedCase(rng: Rng, idx: number): FuzzCase {
   return { name: `mixed_${idx}`, family: 'mixed', unlockHex, lockHex };
 }
 
+/** Family 6: 3-level nested OP_IF / OP_NOTIF / OP_ELSE / OP_ENDIF with edge truthiness & untaken VERIFY/RETURN. */
+function genDeepControlFlowCase(rng: Rng, idx: number): FuzzCase {
+  const edgeBools = ['', '00', '80', '0000', '0080', '01', '02', 'ff', '0001', '8000', '0180'];
+  const c1 = rng.pick(edgeBools);
+  const c2 = rng.pick(edgeBools);
+  const c3 = rng.pick(edgeBools);
+  const a = randomEdgeInt(rng);
+  const b = randomEdgeInt(rng);
+  const unlockHex = pushBytesHex(c3) + pushBytesHex(c2) + pushBytesHex(c1);
+  const op1 = rng.pick(['63', '64']);
+  const op2 = rng.pick(['63', '64']);
+  const op3 = rng.pick(['63', '64']);
+  // Innermost 3rd level: mix arithmetic, OP_VERIFY, and occasional OP_RETURN in branches
+  const leafA = rng.bool(0.2)
+    ? pushIntHex(a) + '69' + pushIntHex(1n) // VERIFY(a) then 1
+    : pushIntHex(a) + pushIntHex(b) + rng.pick(['93', '94', '9c', '9f', 'a0']);
+  const leafB = rng.bool(0.15)
+    ? '6a' // OP_RETURN
+    : pushIntHex(b) + pushIntHex(a) + rng.pick(['93', '94', '9e', 'a1', 'a2']);
+  const lvl3 = op3 + leafA + (rng.bool(0.8) ? '67' + leafB : '') + '68';
+  // Level 2: if lvl2 else drops c3 and computes a constant/verify
+  const els2 = '75' + (rng.bool(0.25) ? pushIntHex(a) + '6951' : pushIntHex(b));
+  const lvl2 = op2 + lvl3 + (rng.bool(0.8) ? '67' + els2 : '') + '68';
+  // Level 1: else drops c2 and c3
+  const els1 = '7575' + pushIntHex(a) + (rng.bool(0.25) ? '6951' : '');
+  const lockHex = op1 + lvl2 + (rng.bool(0.8) ? '67' + els1 : '') + '68';
+  return { name: `deep_cf_${idx}`, family: 'deep_cf', unlockHex, lockHex };
+}
+
+/** Family 7: Altstack choreography across OP_IF/OP_ELSE branches + empty-altstack underflow. */
+function genAltstackControlFlowCase(rng: Rng, idx: number): FuzzCase {
+  const c = rng.pick(['', '00', '80', '0080', '01', '02', '8000']);
+  const a = randomEdgeInt(rng);
+  const b = randomEdgeInt(rng);
+  const d = randomEdgeInt(rng);
+  const unlockHex = pushIntHex(a) + pushIntHex(b) + pushIntHex(d) + pushBytesHex(c);
+  const ifOp = rng.pick(['63', '64']);
+  let lockHex = '';
+  if (rng.bool(0.15)) {
+    // Deliberate empty-altstack underflow test (inside taken or untaken branch)
+    lockHex = ifOp + '6c' + '67' + '6b756c' + '68' + '93';
+  } else {
+    // Push d to altstack before branch, manipulate inside both branches, restore after ENDIF
+    const thenBody = '6b' + '93' + '6c' + rng.pick(['93', '94']); // TOALT(b), a+..., FROMALT, op
+    const elseBody = '6b' + '7c' + '6c' + rng.pick(['93', '94']); // TOALT, SWAP, FROMALT, op
+    lockHex =
+      '7c' + // SWAP (d on top of c? no, c was top, d below -> now d on top, c below)
+      '6b' + // TOALTSTACK(d)
+      ifOp +
+        '6c' + '93' + (rng.bool(0.5) ? '6b76936c93' : '93') +
+      '67' +
+        '6c' + '94' + (rng.bool(0.5) ? '6b756c' : '7c94') +
+      '68';
+    // Avoid unused warning by using thenBody/elseBody variant half the time
+    if (rng.bool(0.5)) {
+      lockHex = ifOp + '6b' + '93' + '6c' + '93' + '67' + '6b' + '94' + '6c' + '94' + '68';
+    } else if (rng.bool(0.2)) {
+      // Nested TOALT/FROMALT pair
+      lockHex = '7c6b' + ifOp + thenBody + '67' + elseBody + '68' + '6c93';
+    }
+  }
+  return { name: `alt_cf_${idx}`, family: 'altstack_cf', unlockHex, lockHex };
+}
+
+/** Family 8: OP_PICK / OP_ROLL exact stack-depth boundary indices (-1, 0, depth-1, depth, depth+1). */
+function genPickRollBoundaryCase(rng: Rng, idx: number): FuzzCase {
+  const depth = rng.int(1, 6);
+  let unlockHex = '';
+  for (let k = 0; k < depth; k++) {
+    unlockHex += pushIntHex(randomEdgeInt(rng));
+  }
+  const boundaryOffsets = [-1, 0, 1, depth - 1, depth, depth + 1];
+  const pickIdx = BigInt(rng.pick(boundaryOffsets));
+  const op = rng.pick(['79', '7a']); // OP_PICK or OP_ROLL
+  let lockHex = '';
+  if (rng.bool(0.25)) {
+    // Verify OP_DEPTH matches expected depth, then exercise a boundary PICK/ROLL
+    const expectedDepth = BigInt(depth + (rng.bool(0.8) ? 0 : 1));
+    lockHex = '74' + pushIntHex(expectedDepth) + '9d' + pushIntHex(pickIdx) + op;
+  } else {
+    lockHex = pushIntHex(pickIdx) + op;
+  }
+  // Follow with a second boundary PICK/ROLL or equality check
+  if (rng.bool(0.5)) {
+    const idx2 = BigInt(rng.pick([0, Math.max(0, depth - 2), depth - 1, depth]));
+    lockHex += pushIntHex(idx2) + rng.pick(['79', '7a']) + rng.pick(['93', '9c', '87']);
+  } else {
+    lockHex += '009e'; // != 0
+  }
+  return { name: `pickroll_${idx}`, family: 'pick_roll_edge', unlockHex, lockHex };
+}
+
+/** Family 9: OP_VERIFY / OP_EQUALVERIFY / OP_NUMEQUALVERIFY / untaken-branch guard & CLEANSTACK shapes. */
+function genVerifyEdgeCase(rng: Rng, idx: number): FuzzCase {
+  const a = randomEdgeInt(rng);
+  const b = rng.bool(0.6) ? a : randomEdgeInt(rng);
+  const x = randomBytesHex(rng, 8);
+  const y = rng.bool(0.6) ? x : randomBytesHex(rng, 8);
+  const mode = rng.int(0, 4);
+  if (mode === 0) {
+    // OP_EQUALVERIFY on bytes then final bool
+    const unlockHex = pushBytesHex(x) + pushBytesHex(y);
+    const lockHex = '88' + pushIntHex(rng.bool(0.75) ? 1n : 0n);
+    return { name: `verify_${idx}`, family: 'verify_edge', unlockHex, lockHex };
+  }
+  if (mode === 1) {
+    // OP_NUMEQUALVERIFY on ints then arithmetic
+    const unlockHex = pushIntHex(a) + pushIntHex(b);
+    const lockHex = '9d' + pushIntHex(a) + '009e';
+    return { name: `verify_${idx}`, family: 'verify_edge', unlockHex, lockHex };
+  }
+  if (mode === 2) {
+    // OP_VERIFY on edge truthiness values ('', '00', '80', '0080', '01', '8000')
+    const tv = rng.pick(['', '00', '80', '0080', '01', '8000', 'ff']);
+    const unlockHex = pushBytesHex(tv);
+    const lockHex = '69' + pushIntHex(1n);
+    return { name: `verify_${idx}`, family: 'verify_edge', unlockHex, lockHex };
+  }
+  if (mode === 3) {
+    // Untaken OP_IF branch containing OP_VERIFY / OP_EQUALVERIFY / OP_RETURN / OP_CHECKSIG must NOT abort
+    const c = rng.pick(['', '00', '80', '0080']); // all falsy in Bitcoin Script
+    const unlockHex = pushBytesHex(c);
+    const badOp = rng.pick(['0069', '515288', '6a', '0000ac', '0000ad']);
+    const lockHex = '63' + badOp + '67' + pushIntHex(a) + pushIntHex(b) + '9c' + '68';
+    return { name: `verify_${idx}`, family: 'verify_edge', unlockHex, lockHex };
+  }
+  // Mode 4: chained OP_NUMEQUALVERIFY + OP_EQUALVERIFY + OP_VERIFY (mimics compiled assert sequences)
+  const unlockHex = pushBytesHex(x) + pushIntHex(a);
+  const lockHex = pushIntHex(b) + '9d' + pushBytesHex(y) + '88' + pushIntHex(1n) + '69' + '51';
+  return { name: `verify_${idx}`, family: 'verify_edge', unlockHex, lockHex };
+}
+
 function runBsvSpend(unlockHex: string, lockHex: string): { accepted: boolean; error?: string } {
   try {
     const spend = new Spend({
@@ -349,13 +481,17 @@ function main() {
   const rng = makeRng(opts.seed);
   const cases: FuzzCase[] = [];
   for (let i = 0; i < opts.num; i++) {
-    const fam = i % 6;
+    const fam = i % 10;
     if (fam === 0) cases.push(genArithCase(rng, i));
     else if (fam === 1) cases.push(genByteCase(rng, i));
     else if (fam === 2) cases.push(genStackCase(rng, i));
     else if (fam === 3) cases.push(genControlFlowCase(rng, i));
     else if (fam === 4) cases.push(genHashCase(rng, i));
-    else cases.push(genMixedCase(rng, i));
+    else if (fam === 5) cases.push(genMixedCase(rng, i));
+    else if (fam === 6) cases.push(genDeepControlFlowCase(rng, i));
+    else if (fam === 7) cases.push(genAltstackControlFlowCase(rng, i));
+    else if (fam === 8) cases.push(genPickRollBoundaryCase(rng, i));
+    else cases.push(genVerifyEdgeCase(rng, i));
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-fuzz-'));
