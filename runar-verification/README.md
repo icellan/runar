@@ -25,19 +25,22 @@ The package serves three roles:
 | ANF parse + well-formedness (`goldenLoad`) | 103/103 |
 | ANF JSON round-trip | 103/103 |
 | Default byte-exact gate (`pipelineGolden`) | 102/103 byte-exact (80 baseline + 1 Go-only + 22 crypto-pending; all 22 crypto anchors live-regenerated, 0 inherited, 0 inert; 1/103 DEFERRED `bn254-pairing`) |
-| Formal-evidence gate (`pipelineConformance`) | **102/103 VERIFIED-modulo-crypto-axioms** (0 compiler/codegen axioms, 0 `native_decide` in TCB), 1/103 DEFERRED (`bn254-pairing`, Go-only) |
-| Fold-ON verification (`foldParity`, `runarVerify --self-test`) | **102/103 certified** in both Fold-OFF and Fold-ON (`ConstantFoldEndToEnd.lean`) |
+| Formal-evidence gate (`pipelineConformance`) | **102/103 VERIFIED** (0 compiler/codegen axioms, 0 `native_decide` repo-wide; modulo ONLY `authBackend` & `preimageBackend`), 1/103 DEFERRED (`bn254-pairing`, Go-only) |
+| Full-wrapper & Fold-ON verification (`foldParity`, `runarVerify --self-test`) | **102/102 certified** in both Fold-OFF & Fold-ON (**102/102** `fullWrapper`, **102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `pinAligned`) |
 | Complex control flow & chained private helpers (`controlFlowVerify`, `verify-control-flow-suite.sh`) | **142 concrete runs + 14/14 TS-to-Lean certified** + Bug B negative anti-regression guards |
-| Front-end Pass 4 AST → ANF lowering (`Frontend/LowerProof.lean`, `frontendVerify`) | **4 `#audit_axioms`-gated `AST → Script` theorems** (`native_decide in TCB: false`), 36 kernel `#guard`s, 31/31 concrete 3-way checks |
-| Project axioms (`scripts/check-tcb-drift.sh`) | **40** (was 125; **0 compiler/codegen axioms** — 4 VM/crypto backends + 36 pure crypto specs in `Crypto/Spec.lean`) |
-| Opaque executable defaults / `partial def` / `sorry` / `admit` | **0 / 0 / 0 / 0** |
-| `native_decide` in headline `CompSim` / `ConstantFold` / `Frontend` theorems | **0 (`native_decide in TCB: false`)** |
-| Crypto codegen-to-spec proofs (0 axioms, 0 `native_decide`) | **13 primitive families** (SHA-256 compress/finalize, RIPEMD-160, hash160, hash256, BLAKE3, secp256k1 10/10 incl. `ecMul`/`ecMulGen`, P-256 & P-384 14/14, ECDSA, BabyBear + ext4, Merkle, WOTS+ & RFC 8391 WOTS+, SLH-DSA 6/6, Rabin) |
+| Front-end Pass 3 + Pass 4 + Pass 4.5 EC opt (`Frontend/*`, `verify-frontend-ast.sh --include-large`) | **101/102** Pass-3 typed, **102/102 (228/228 checks)** byte-exact TS AST → Lean `compileHexSafe` parity, **56** compiled-byte security invariants |
+| Project axioms (`scripts/check-tcb-drift.sh`) | **2** (was 125 → 40 → 2; **0 compiler/codegen axioms** — ONLY `authBackend` & `preimageBackend` in `ANF/Eval/Defs.lean`) |
+| Unproved `@[implemented_by]` compiler twins (Ratchet 4) | **0** (all 33 fast-path twins migrated to kernel-proved `@[csimp]` in Wave 52; `implemented_by = 2`, oracle axioms only) |
+| Opaque defaults / `partial def` / `sorry` / `native_decide` / Lean warnings | **0 / 0 / 0 / 0 / 0** (across all 146 tracked modules, `RUNAR_LEAN_STRICT=1`) |
+| VM differential assurance (`verify-vm-differential.sh`, `fuzz-vm-differential.sh`) | **130/130** adversarial vectors + **4,200/4,200** random programs across 14 opcode families vs `@bsv/sdk` `Spend` (**0 drifts**) |
+| Crypto codegen-to-spec proofs (0 axioms, 0 `native_decide`) | **13 primitive families** + **1,408 external KATs** (`tests/CryptoSpecKat.lean`) |
 
 All 103 discovered fixtures in the 103-fixture corpus (currently 103) parse and
-round-trip cleanly; 102/103 are byte-exact and
-**102/103 VERIFIED-modulo-crypto-axioms** with zero compiler axioms, while
-1/103 DEFERRED (`bn254-pairing`) is Go-only and awaits a Lean lowering port.
+round-trip cleanly; 102/103 are byte-exact and **102/103 VERIFIED** with zero
+compiler axioms, zero `native_decide`, zero unproved `@[implemented_by]` compiler
+twins, and zero Lean warnings (modulo only the 2 external VM oracle axioms
+`authBackend` and `preimageBackend`), while 1/103 DEFERRED (`bn254-pairing`) is
+Go-only and awaits a Lean lowering port.
 
 ## Commands
 
@@ -107,16 +110,14 @@ CI integration points:
 project ships seven independent compiler implementations (TypeScript,
 Go, Rust, Python, Zig, Ruby, Java). For every fixture in
 `conformance/tests/` without a `"compilers"` allowlist in its
-`source.json`, all seven must produce byte-identical Stack IR and
+`source.json`, all seven must produce byte-identical ANF IR and
 byte-identical Bitcoin Script hex. Frontend parity (parse-only) holds
 across all nine surface formats with no per-fixture opt-out. This is
 enforced in repository CI by `conformance/runner/runner.ts`
-(`runAllParserOnlyChecks` plus the Stack-IR / hex parity matrix) and is
-the empirical source of the codegen-soundness assumption that
-`TRUST_MANIFEST.md` records as an axiom inventory. The seven-way
-agreement on the entire corpus is what makes those axioms credible;
-formal discharge of those axioms (Path 2) would replace this anchor with
-a proof.
+(`runAllParserOnlyChecks` plus the ANF-IR / hex parity matrix) and
+provides the empirical bridge between the verified Lean compiler model
+and the seven production compiler implementations (all former Lean
+codegen-soundness axioms were discharged in Waves 1–24).
 
 **2. Lean-side conformance + external BSV diff (CI wiring).**
 
@@ -200,13 +201,14 @@ predicate + Decidable (E1), `extractVersion_buildPreimage_eq` and
 
 Phase F complete: `tests/PipelineConformance.lean` harness runs all
 103 fixtures (discovered dynamically via `readDir`); current report is
-**102/103 VERIFIED-modulo-crypto-axioms** (+ 1/103 DEFERRED, `bn254-pairing`)
-with **0 compiler/codegen axioms** and **0 `native_decide` in TCB** (sound
-conditional only on the 40 pure crypto/VM axioms in `TRUST_MANIFEST.md`). Every
-domain predicate the harness checks (`AreRunarEmittableWithIf`,
-`peepholePassAllFlat_preconditions`, `ValidTxContext`, and the `CompSim` /
-`ConstantFold` / `Frontend` structural predicates) is `Decidable` in the
-canonical Boolean-checker style.
+**102/103 VERIFIED** (+ 1/103 DEFERRED, `bn254-pairing`)
+with **0 compiler/codegen axioms**, **0 `native_decide` repo-wide**, and
+**0 unproved `@[implemented_by]` compiler twins** (sound conditional only on
+the 2 permanent VM oracle axioms `authBackend` and `preimageBackend` in
+`TRUST_MANIFEST.md`). Every domain predicate the harness checks
+(`AreRunarEmittableWithIf`, `peepholePassAllFlat_preconditions`,
+`ValidTxContext`, and the `CompSim` / `ConstantFold` / `Frontend` structural
+predicates) is `Decidable` in the canonical Boolean-checker style.
 
 Phase B + Waves 1–5 complete (zero-axiom codegen-to-spec for all 13 crypto
 primitive families): SHA-256 compress/finalize, RIPEMD-160, hash160, hash256,
@@ -303,43 +305,58 @@ is stated over `compileSafe` bytes for the structural-const fragment.
 ## What This Verification Delivers
 
 For every in-scope fixture in `conformance/tests/`, the Lean 4 kernel
-mechanically derives observational correctness from Core AST (Pass 4) and ANF
-IR through constant folding, stack lowering, peephole optimization, script
-emission, script parsing, and Bitcoin Script VM execution — modulo only the
-documented 40-axiom pure crypto/VM trust base (**0 compiler/codegen axioms**,
-**0 `native_decide` in TCB**; see `TRUST_MANIFEST.md` §"v1 Trust Boundary"),
-backed by the project's 7-tier cross-compiler conformance suite. The result is:
+mechanically derives observational consensus acceptance (`acceptAgrees` /
+`acceptAgreesClean`) from Pass-3 typechecked Core AST (Pass 3–4.5) and ANF
+IR through constant folding, EC algebraic optimization, stack lowering,
+peephole optimization, script emission, script parsing, and Bitcoin Script VM
+execution — modulo only the documented **2-axiom** external VM oracle trust base
+(`authBackend`, `preimageBackend`; **0 compiler/codegen axioms**,
+**0 `native_decide` repo-wide**, **0 unproved `@[implemented_by]` compiler twins**;
+see `TRUST_MANIFEST.md` §"v1 Trust Boundary"), backed by the project's 7-tier
+cross-compiler conformance suite and `@bsv/sdk` VM differential fuzzer. The result is:
 
-102/103 fixtures (discovered dynamically) classified
-**102/103 VERIFIED-modulo-crypto-axioms** (1/103 DEFERRED `bn254-pairing`) by
-`tests/PipelineConformance.lean`, gated in CI on every PR.
+102/103 fixtures (discovered dynamically) classified **102/103 VERIFIED**
+(1/103 DEFERRED `bn254-pairing`) by `tests/PipelineConformance.lean` and
+**102/102** certified (`fullWrapper`, `cleanStack`, `minimalData`, `pinAligned`)
+by `runarVerify --self-test`, gated in CI on every PR.
 
 Concretely:
 
-* **Full-stack `AST → Script` theorems** (`Frontend/LowerProof.lean`, Wave 9):
-  4 `#audit_axioms`-gated theorems (`ast_to_script_{,_foldOn}_{cf,dispatch}_acceptAgrees`,
-  `native_decide in TCB: false`) composing Pass 4 AST→ANF lowering with both
-  Fold-OFF and Fold-ON back-half `CompSim` pipelines.
+* **Full-stack unbroken 7-stage `Pass-3 → AST → Fold → EcOpt → compileHexSafe` theorems**
+  (`Frontend/{Pass3Verify,Pass3MethodsVerify,StatefulPass3Verify,StatefulPass3MethodsVerify,LowerProof,StatefulProof,FullPipelineCapstone}.lean`,
+  `Stack/CompSim/{CompileHexSafeFullWrappers,CompileHexSafeActivePins,CompileHexSafeComplete,CompileHexSafeEcUnified,CompileHexSafePass3MUnified}.lean`):
+  `#audit_axioms`-gated capstones (`native_decide in TCB: false`) composing Pass 3
+  typechecking (stateless & stateful, arbitrary-depth private helpers), Pass 4 AST→ANF
+  lowering, Pass 4.25 constant folding, Pass 4.5 EC algebraic optimization, full-wrapper
+  and active-pin `compileHexSafe`, and BIP-62 `CLEANSTACK` + `MINIMALDATA`.
 * **Zero-compiler-axiom `ANF → [Fold] → Script` capstones**
-  (`Stack/CompSim/EndToEnd.lean`, `ANF/ConstantFoldEndToEnd.lean`, Waves 1–8):
+  (`Stack/CompSim/EndToEnd.lean`, `ANF/ConstantFoldEndToEnd.lean`):
   straight-line, arbitrary-depth control-flow & chained private helper calls,
-  multi-method dispatch, stateful contracts, WOTS+ tails, and `asm-raw-script`.
-* **13 crypto primitive families proved directly** (0 codegen axioms): SHA-256,
-  RIPEMD-160, hash160, hash256, BLAKE3, secp256k1 (10/10), NIST P-256 / P-384
-  (14/14), ECDSA, BabyBear field + degree-4 extension, Merkle root, WOTS+ &
-  RFC 8391 WOTS+, SLH-DSA (all 6 FIPS 205 SHA-2 parameter sets), and Rabin.
-* **Mechanically checked, minimal trust footprint.** All 40 remaining axioms
-  in `TRUST_MANIFEST.md` (reduced from 125; **0 compiler/codegen axioms**) are
-  pure cryptographic / VM-backend specs with literature citations (FIPS, SEC,
-  RFC, Plonky3) and ratchet-enforced via `scripts/check-tcb-drift.sh`.
-* **On-demand translation validator & fuzzer integration** (`runarVerify`,
-  `scripts/verify-with-lean.sh`, `scripts/fuzz-verify-lean.sh`,
-  `scripts/verify-control-flow-suite.sh`, Waves 7–8) verifying real compiler
-  outputs in both Fold-OFF and Fold-ON modes.
-* **CI integration** — every PR runs `scripts/lean-verify.sh`,
+  multi-method dispatch, stateful `OP_PUSH_TX` low-S contracts, WOTS+ tails, and
+  `asm-raw-script`.
+* **56 compiled-byte security invariants** (`Stack/CompSim/{ContractInvariants,ProductionInvariants,CorpusInvariantBindings,StatefulCorpusInvariants,FlagshipSecurityInvariants,FlagshipSecurityInvariants2}.lean`):
+  P2PKH, dual-key escrow, Counter/HTLC dispatch, hybrid P-256/k1 wallet, TokenNFT,
+  Auction, TokenFT split conservation, 2-of-3 MultiSig, R-122 replay-guarded active-pin
+  covenant, Oracle+Merkle, RFC 8391 WOTS+, FIPS 205 SLH-DSA-128s, Schnorr ZKP, Rabin
+  oracle, and NIST P-384 wallet.
+* **13 crypto primitive families proved directly** (0 codegen axioms) + **1,408 external KATs**
+  (`tests/CryptoSpecKat.lean`): SHA-256, RIPEMD-160, hash160, hash256, BLAKE3, secp256k1
+  (10/10), NIST P-256 / P-384 (14/14), ECDSA, BabyBear field + degree-4 extension, Merkle
+  root, WOTS+ & RFC 8391 WOTS+, SLH-DSA (all 6 FIPS 205 SHA-2 parameter sets), and Rabin.
+* **Mechanically checked, minimal trust footprint.** Only **2 axioms** remain in
+  `TRUST_MANIFEST.md` (reduced from 125 → 40 → 2; **0 compiler/codegen axioms**,
+  **0 `native_decide` repo-wide**, **0 unproved `@[implemented_by]` compiler twins**),
+  ratchet-enforced via `scripts/check-tcb-drift.sh` (Ratchets 1–4) and
+  `RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh` (**0 warnings** across 146 modules).
+* **On-demand translation validator & differential fuzzers** (`runarVerify`,
+  `scripts/verify-with-lean.sh`, `scripts/verify-frontend-ast.sh`,
+  `scripts/verify-vm-differential.sh`, `scripts/fuzz-vm-differential.sh`,
+  `scripts/fuzz-ast-lean.sh`, `scripts/verify-control-flow-suite.sh`) certifying real
+  compiler outputs in both Fold-OFF and Fold-ON modes and fuzzing the VM against `@bsv/sdk`.
+* **CI integration** — every PR runs `RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`,
   `scripts/check-tcb-drift.sh`, `goldenLoad`, `roundtrip`, `pipelineGolden`
   (102/103 byte-exact), `scripts/run-pipeline-conformance.sh`, `foldParity`,
-  `runarVerify --self-test`, `controlFlowVerify`, `frontendVerify`, and
+  `runarVerify --self-test`, `controlFlowVerify`, `frontendVerify`, `cryptoSpecKat`, and
   `wotsPlusKat`.
 
 ## Active References

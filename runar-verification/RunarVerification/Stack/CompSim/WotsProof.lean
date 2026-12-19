@@ -199,7 +199,7 @@ private theorem runOps_wOneChainStep (s0 : StackState) (chainIndex j : Nat)
   · rw [if_pos hd]
     unfold wOneChainStep wOneChainSkipBranch wOpc
     simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applyDup,
-      asInt?, decide_eq_true hd, asBool?, liftIntUnary]
+      asNum?, asInt?, decide_eq_true hd, asBool?, liftIntUnary]
   · rw [if_neg hd]
     have hd0 : d = 0 := Classical.byContradiction hd
     subst hd0

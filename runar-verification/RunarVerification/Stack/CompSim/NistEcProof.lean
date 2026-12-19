@@ -1131,7 +1131,7 @@ theorem trackerRunS_cFieldMulConst2 {t : Tracker} {s0 : StackState} {vals rest a
   have hRaw : TrackerRunS ((t.toTop aName).rawBlock 1 (some "_fmc_prod") [.opcode "OP_2MUL"]) s0
       (.vBigint (2 * a) :: vals.eraseIdx d) rest alt := by
     apply trackerRunS_rawBlock hTop hLen'
-    simp [runOps, stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push, asInt?]
+    simp [runOps, stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push]
   have hNmRaw : ((t.toTop aName).rawBlock 1 (some "_fmc_prod") [.opcode "OP_2MUL"]).nm.toList.reverse =
       some "_fmc_prod" :: t.nm.toList.reverse.eraseIdx d := by
     rw [rawBlock_nm_reverse, hNmTop]; rfl
@@ -3196,6 +3196,7 @@ theorem trackerRunS_cMulIter {t : Tracker} {s0 : StackState} {rest alt : List Va
     {c : P256P384.CurveParams} {g : P256P384.GroupParams} {nc : NistEC.Params}
     {bit : Nat} {ax ay kVal jx jy jz : Int}
     (hB : CurveBridge c g nc)
+    (hk : 0 ≤ kVal)
     (hRun : TrackerRunS t s0 [.vBigint jz, .vBigint jy, .vBigint jx, .vBigint kVal, .vBigint ay, .vBigint ax] rest alt)
     (hNm : t.nm.toList.reverse = [some "jz", some "jy", some "jx", some "_k", some "ay", some "ax"]) :
     let (nx, ny, nz) := NistEC.mulStep nc ax ay kVal bit jx jy jz
@@ -3221,7 +3222,8 @@ theorem trackerRunS_cMulIter {t : Tracker} {s0 : StackState} {rest alt : List Va
     by_cases h1 : bit = 1
     · simp only [tShift, shifted, h1, ↓reduceIte]
       exact trackerRunS_rawBlock_un (prod := "_shifted") hKc nKc
-        (by simp [runOps, stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push, asInt?])
+        (by simp [runOps, stepNonIf, runOpcode, liftIntUnary, StackState.pop?, StackState.push,
+                  Int.tdiv_eq_ediv_of_nonneg hk])
     · by_cases hgt : bit > 1
       · simp only [tShift, shifted, h1, hgt, ↓reduceIte]
         have hP := trackerRunS_pushInt "_shift" (Int.ofNat bit) hKc
@@ -3229,7 +3231,7 @@ theorem trackerRunS_cMulIter {t : Tracker} {s0 : StackState} {rest alt : List Va
         exact trackerRunS_rawBlock_bin (prod := "_shifted") hP nP
           (by have hTN : (bit : Int).toNat = bit := by omega
               simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push,
-                asNum?, asInt?, hTN])
+                hTN, Int.tdiv_eq_ediv_of_nonneg hk])
       · simp only [tShift, shifted, h1, hgt, ↓reduceIte]
         exact ⟨trackerRunS_rename "_shifted" hKc, tracker_nm_rename "_shifted" nKc⟩
   have hTwo := trackerRunS_pushInt "_two" 2 hShift.1
@@ -3280,6 +3282,7 @@ theorem trackerRunS_cMulIterLoop :
       (c : P256P384.CurveParams) (g : P256P384.GroupParams) (nc : NistEC.Params)
       (ax ay kVal jx jy jz : Int),
       CurveBridge c g nc →
+      0 ≤ kVal →
       TrackerRunS t s0 [.vBigint jz, .vBigint jy, .vBigint jx, .vBigint kVal, .vBigint ay, .vBigint ax] rest alt →
       t.nm.toList.reverse = [some "jz", some "jy", some "jx", some "_k", some "ay", some "ax"] →
       let (fx, fy, fz) := NistEC.mulIterLoop nc ax ay kVal n (jx, jy, jz)
@@ -3287,12 +3290,12 @@ theorem trackerRunS_cMulIterLoop :
         [.vBigint fz, .vBigint fy, .vBigint fx, .vBigint kVal, .vBigint ay, .vBigint ax] rest alt ∧
       (cMulIterLoop n t c).nm.toList.reverse =
         [some "jz", some "jy", some "jx", some "_k", some "ay", some "ax"]
-  | 0, t, s0, rest, alt, c, g, nc, ax, ay, kVal, jx, jy, jz, hB, hRun, hNm =>
-      trackerRunS_cMulIter hB hRun hNm
-  | n + 1, t, s0, rest, alt, c, g, nc, ax, ay, kVal, jx, jy, jz, hB, hRun, hNm => by
+  | 0, t, s0, rest, alt, c, g, nc, ax, ay, kVal, jx, jy, jz, hB, hk, hRun, hNm =>
+      trackerRunS_cMulIter hB hk hRun hNm
+  | n + 1, t, s0, rest, alt, c, g, nc, ax, ay, kVal, jx, jy, jz, hB, hk, hRun, hNm => by
       unfold cMulIterLoop NistEC.mulIterLoop
-      have ⟨hStep, nStep⟩ := trackerRunS_cMulIter (bit := n + 1) hB hRun hNm
-      exact trackerRunS_cMulIterLoop n (cMulIter t (n + 1) c) s0 rest alt c g nc ax ay kVal _ _ _ hB hStep nStep
+      have ⟨hStep, nStep⟩ := trackerRunS_cMulIter (bit := n + 1) hB hk hRun hNm
+      exact trackerRunS_cMulIterLoop n (cMulIter t (n + 1) c) s0 rest alt c g nc ax ay kVal _ _ _ hB hk hStep nStep
 
 /-- Operational simulation of `cEmitMulOps` on valid `2 * coordBytes`-byte point + scalar. -/
 theorem runOps_cEmitMulOps_valid {c : P256P384.CurveParams} {g : P256P384.GroupParams}
@@ -3330,7 +3333,10 @@ theorem runOps_cEmitMulOps_valid {c : P256P384.CurveParams} {g : P256P384.GroupP
   have hSB := hB.startBit_eq
   generalize computeStartBit g = startBit at hSB ⊢
   -- Run loop
-  have ⟨h14, n14⟩ := trackerRunS_cMulIterLoop startBit _ s rest s.altstack c g nc _ _ _ _ _ _ hB h13 n13
+  have hKNonNeg : 0 ≤ NistEC.modP g.n k + g.n + g.n + g.n := by
+    have hKr := (modP_bounds hN k).1
+    omega
+  have ⟨h14, n14⟩ := trackerRunS_cMulIterLoop startBit _ s rest s.altstack c g nc _ _ _ _ _ _ hB hKNonNeg h13 n13
   -- Jacobian to affine
   have ⟨h15, n15⟩ := trackerRunS_cJacobianToAffine (rxName := "_rx") (ryName := "_ry") hB (by decide) (by decide) h14 n14
   -- Drop ax, ay, _k

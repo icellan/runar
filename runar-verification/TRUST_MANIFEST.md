@@ -13,6 +13,8 @@ counts:
 | Opaque executable defaults | 0 | No executable bodies hidden from proofs |
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` |
+| Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
+| Lean compiler warnings | 0 | Across all 146 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -157,11 +159,18 @@ are **zero** `sorry`/`admit` in the tree.
   Lean pipeline and runs concrete 3-way `AST == ANF == Script[Off] == Script[On]`
   differential checks.
 * **Machine-enforced axiom & TCB drift gates (`AxiomAuditCmd.lean`,
-  `scripts/check-tcb-drift.sh`).**
+  `scripts/check-tcb-drift.sh`, Wave 52 Ratchet 4).**
   Enforces `axioms = 2`, `opaques = 0`, `partial defs = 0`, per-file inventory
   sums, **zero `native_decide` repo-wide** (`MAX_ND_LIB = 0`, `MAX_ND_TESTS = 0`),
-  `maxHeartbeats > 400000 = 0`, and full
-  `mfExecutableModelFiles` executable closure coverage.
+  `maxHeartbeats > 400000 = 0`, full `mfExecutableModelFiles` executable closure
+  coverage, and **zero unproved `@[implemented_by]` compiler twins** (`MAX_IMPLEMENTED_BY = 2`,
+  allowing only `authBackend` and `preimageBackend` in `ANF/Eval/Defs.lean`; all 33
+  fast-path peephole/emitter/pipeline twins in `Stack/Peephole/Defs.lean` (28),
+  `Script/Emit/Defs.lean` (2), and `Pipeline/Defs.lean` (3) are kernel-proved `@[csimp]`
+  theorems). Wave 52 also aligned `Stack/Eval/Defs.lean` `liftIntUnary` to `asNum?`,
+  switched `OP_2DIV` / `OP_RSHIFTNUM` to truncating-toward-zero `Int.tdiv`, and enforced
+  R-169 upper bounds (`0 ≤ exp ≤ 32`, `0 ≤ n < 2^495`) in stateless `ANF/Eval/Defs.lean`
+  `pow` and `sqrt`.
 
 ### AXIOMATIZE — permanent pure VM/crypto oracle assumptions (2 axioms)
 
@@ -174,6 +183,9 @@ interface (0 compiler/codegen axioms):
   retired in Wave 22: SHA-256 and RIPEMD-160 are now concrete executable defs
   in `Crypto/HashBackend.lean`, and `sha256_compose` is a zero-axiom theorem.
   All 36 unused legacy axioms in `Crypto/Spec.lean` were retired in Wave 24.)
+  See §"External Auth Backend" below for the exact calibrated modeling boundary
+  of `OP_CHECKSIG` / `OP_CHECKSIGVERIFY`, `OP_CODESEPARATOR`, `SIGHASH_FORKID`,
+  and BIP-146 `SCRIPT_VERIFY_NULLFAIL`.
 
 ### DEFER / OUT OF SCOPE (explicit boundaries)
 
@@ -236,6 +248,35 @@ interface (0 compiler/codegen axioms):
   re-compiles its ANF in the verified Lean pipeline, verifies byte-exact match
   against the real compiler's output hex, and checks the decidable zero-axiom
   `CompSim` verifier predicate in both Fold-OFF and Fold-ON).
+* **`OP_CHECKSIG` / `OP_CHECKSIGVERIFY` fixed-transaction oracle & BIP-146 `NULLFAIL`
+  boundary.** Base `Stack/Eval/Defs.lean` models `OP_CHECKSIG` and `OP_CHECKSIGVERIFY`
+  via the shared fixed-transaction 2-argument oracle `authBackend.checkSig sig pk`
+  (matching `ANF/Eval/Defs.lean`'s `checkSig`). In this base VM layer:
+  1. `OP_CODESEPARATOR` is a stack no-op (script-suffix semantics are modeled at the
+     BIP-143 `TxContext` and full-wrapper / active-pin `compileHexSafe` layers in
+     `Stack/TxContext.lean`, `Stack/CompSim/DeployWrappers.lean`,
+     `Stack/CompSim/CompileHexSafeFullWrappers.lean`, and
+     `Stack/CompSim/CompileHexSafeActivePins.lean`, including R-095 `_codePart`
+     anti-truncation);
+  2. `SIGHASH_FORKID` flag enforcement is modeled at the `OP_PUSH_TX` preimage-binding
+     layer (`Stack/SighashFlagGuard.lean`, `Stack/CompSim/PushTxProof.lean`,
+     `PushTxOracleConsistent`), not parsed from DER signature trailing bytes inside
+     `authBackend.checkSig`; and
+  3. BIP-146 `SCRIPT_VERIFY_NULLFAIL` is proved as a dedicated wrapper layer in
+     `Stack/CompSim/CompileHexSafeCapstone.lean`
+     (`nullFail_agrees_with_checkSig_on_valid_or_empty`,
+     `nullFail_rejects_nonempty_invalid_sig`,
+     `nullFail_or_checksig_requires_empty_sig_for_fallback`) rather than inside base
+     `Stack/Eval/Defs.lean` `OP_CHECKSIG` (which pushes `.vBool false` on invalid
+     non-empty signatures so both pre-NULLFAIL semantics and explicit NULLFAIL
+     hardening are cleanly separated).
+* **Zero unproved `@[implemented_by]` compiler twins (Wave 52).** All 33 fast-path
+  runtime implementations across `Stack/Peephole/Defs.lean` (28),
+  `Script/Emit/Defs.lean` (2), and `Pipeline/Defs.lean` (3) were migrated from
+  unproved `@[implemented_by]` to kernel-proved `@[csimp]` theorems, eliminating the
+  verified-spec-vs-compiled-binary divergence gap for the Lean compiler model. Ratchet 4
+  in `scripts/check-tcb-drift.sh` permanently enforces `implemented_by ≤ 2` (only the
+  2 fail-fast oracle stubs `authBackend` and `preimageBackend` in `ANF/Eval/Defs.lean`).
 
 ### What this verification does and does not guarantee
 
@@ -1111,17 +1152,16 @@ branch and fall through the omnibus dispatch to
 `True`). The omnibus remains a `theorem`, total and exhaustive over all
 inputs.
 
-## External Hash Backend
+## External Hash Backend (RETIRED in Wave 22 — concrete `def`)
 
-`Crypto.HashBackend` supplies SHA-256 and RIPEMD-160 to the Lean model.
-Lean does not prove or implement those algorithms; proofs quantify over
-the backend. `Crypto.hash160` and `Crypto.hash256` remain concrete
-definitions over that backend, so their linking lemmas are `rfl`.
-Lean code generation uses a fail-fast backend via `implemented_by`; if a
-Lean executable reaches these hashes without an external backend model,
-it aborts instead of producing a placeholder digest.
+As of Wave 22 (2026-12-17), `ANF.Eval.Crypto.hashBackend` is **no longer an
+axiom and no longer uses `@[implemented_by]`**: `Crypto/HashBackend.lean`
+implements FIPS 180-4 SHA-256 and ISO 10118-3 RIPEMD-160 directly as concrete
+Lean `def`s (validated against external FIPS/ISO vectors in `tests/CryptoSpecKat.lean`),
+and `Crypto.hash160`, `Crypto.hash256`, and `sha256_compose` are zero-axiom
+concrete definitions/theorems over that implementation.
 
-Runtime confidence for the Runar implementations is handled outside
+Runtime confidence for the Runar implementations is additionally checked outside
 Lean: `conformance/runtime-vectors/hashes.json` carries fixed vectors
 for `sha256`, `ripemd160`, `hash160`, and `hash256`, and
 `packages/runar-testing/src/__tests__/runtime-vectors.test.ts` checks
@@ -1131,9 +1171,30 @@ those vectors against Node.js `crypto` plus the Runar runtime.
 
 `Crypto.AuthBackend` supplies `checkSig`, `checkMultiSig`, and the
 legacy single-payload `checkMultiSigStack` fallback used by existing
-peephole abstractions. Lean does not implement ECDSA or multisig
-verification here; proofs quantify over the backend. Lean code
-generation uses a fail-fast backend via `implemented_by`, so
+peephole abstractions. Lean does not implement transaction-context ECDSA
+sighash verification inside base `Stack/Eval/Defs.lean`; proofs quantify over
+the fixed-transaction 2-argument oracle `authBackend.checkSig sig pk` shared
+between `ANF/Eval/Defs.lean` and `Stack/Eval/Defs.lean`:
+
+* **`OP_CODESEPARATOR`:** a stack no-op in `Stack/Eval/Defs.lean`; script-suffix
+  code-separator slicing and R-095 `_codePart` length-pin anti-truncation are
+  modeled and proved in `Stack/TxContext.lean`, `Stack/CompSim/DeployWrappers.lean`,
+  `Stack/CompSim/CompileHexSafeFullWrappers.lean`, and
+  `Stack/CompSim/CompileHexSafeActivePins.lean`.
+* **`SIGHASH_FORKID`:** enforced at the `OP_PUSH_TX` preimage-binding layer
+  (`Stack/SighashFlagGuard.lean`, `Stack/CompSim/PushTxProof.lean`,
+  `PushTxOracleConsistent`), not parsed from DER signature trailing bytes inside
+  `authBackend.checkSig`.
+* **BIP-146 `SCRIPT_VERIFY_NULLFAIL`:** modeled and proved as a dedicated wrapper
+  layer in `Stack/CompSim/CompileHexSafeCapstone.lean`
+  (`nullFail_agrees_with_checkSig_on_valid_or_empty`,
+  `nullFail_rejects_nonempty_invalid_sig`,
+  `nullFail_or_checksig_requires_empty_sig_for_fallback`) rather than baked into
+  base `Stack/Eval/Defs.lean` `OP_CHECKSIG` (which pushes `.vBool false` on invalid
+  non-empty signatures).
+
+Lean code generation uses a fail-fast backend via `implemented_by` (one of the
+only two permitted `implemented_by` declarations under Ratchet 4), so
 authentication execution aborts unless a real backend model is supplied.
 
 ## External Preimage Backend
@@ -1858,42 +1919,39 @@ These are active proof obligations, not historical notes:
 
 ## Differential Assurance
 
-The Lean verification's codegen-soundness assumptions are not floating
-in isolation — they are anchored to a seven-way differential check
-maintained outside this directory.
+The Lean verification's model-to-real-compiler link is anchored to a seven-way
+differential check maintained outside this directory (note: all former Lean
+codegen-soundness axioms were retired across Waves 1–24, leaving **0 compiler
+axioms** and only the 2 permanent VM oracle axioms `authBackend` and
+`preimageBackend`).
 
 * **Seven-tier cross-compiler conformance.** The repository ships seven
   independent compiler implementations (TypeScript, Go, Rust, Python,
   Zig, Ruby, Java). For every fixture in `conformance/tests/` whose
   `source.json` does not declare a per-fixture `"compilers"` allowlist,
-  all seven must produce **byte-identical Stack IR** and
+  all seven must produce **byte-identical ANF IR** and
   **byte-identical Bitcoin Script hex**. Frontend (parse-only) parity
   holds across all nine surface formats for every fixture with no
   per-fixture opt-out. This is enforced in CI by
   `conformance/runner/runner.ts` — specifically `runAllParserOnlyChecks`
-  for frontend parity and the Stack-IR / hex parity matrix for the
+  for frontend parity and the ANF-IR / hex parity matrix for the
   codegen layer. The check is a true 7-way agreement on byte output, not
   a pairwise spot check.
-* **Empirical backing for the codegen-soundness axioms.** The
-  per-primitive codegen-soundness axioms (Group B of the v1 Trust
-  Boundary) plus the `crypto_call` structural fallback encode the
-  assumption that the Lean spec faithfully
-  models what the Rúnar compiler actually emits for the corresponding
-  intrinsics. The seven-tier suite gives that assumption seven
-  independent implementations agreeing on byte-level output across the
-  full corpus. Any silent drift in the codegen would break the 7-way
-  agreement before it reached the Lean side, so the axioms inherit
-  seven-way empirical validation by construction.
-* **Formal proof layered on top, not in place of.** The Lean
-  verification adds the formal proof layer — observational equivalence
-  for the structural-const fragment today, with the lifting roadmap in
-  `HANDOFF.md` widening that fragment over time. Differential agreement
-  is assurance alongside the proofs, not a substitute for them.
-* **Path 2 would remove this dependency entirely.** Discharging the
-  codegen-soundness axioms in Lean (Path 2 of the project roadmap)
-  would replace the empirical anchor with a proved-from-first-principles
-  obligation. Until then, the differential check is the load-bearing
-  empirical input.
+* **Empirical bridge between the verified Lean model and the 7 real compilers.**
+  All per-primitive codegen-soundness axioms and the former `crypto_call`
+  fallback have been discharged as zero-axiom Lean proofs (`Stack/CompSim/*`).
+  The remaining empirical trust link is that the 7 real-tier compiler
+  implementations emit the same Bitcoin Script bytes as the verified Lean
+  compiler model — checked per-fixture by 102/102 live byte-exact golden
+  parity (`tests/PipelineGolden.lean`), 7-tier cross-compiler parity
+  (`conformance/runner/runner.ts`), 228/228 TS Pass-3 AST → Lean byte-exact
+  checks (`scripts/verify-frontend-ast.sh --include-large`), and on-demand
+  translation validation (`runarVerify` / `scripts/verify-with-lean.sh`).
+* **VM-model differential assurance.** `Stack/Eval/Defs.lean` is checked
+  against the production `@bsv/sdk` `Spend` interpreter via 130/130
+  hand-crafted adversarial vectors (`scripts/verify-vm-differential.sh`) and
+  4,200/4,200 randomized programs across 14 adversarial opcode families
+  (`scripts/fuzz-vm-differential.sh`), with 0 drifts.
 
 ## Policy
 

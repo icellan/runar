@@ -4181,7 +4181,7 @@ private theorem scalar_liftIntUnary {d : Nat} {s s' : StackState} {f : Int → V
   | nil => simp [liftIntUnary, StackState.pop?, hs] at hRun
   | cons v0 r =>
       simp only [liftIntUnary, StackState.pop?, hs] at hRun
-      cases hI : asInt? v0 with
+      cases hI : asNum? v0 with
       | none => simp [hI] at hRun
       | some i =>
           simp only [hI, Except.ok.injEq] at hRun; subst hRun

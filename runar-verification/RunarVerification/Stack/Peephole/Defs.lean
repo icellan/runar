@@ -3,7 +3,7 @@ import RunarVerification.Stack.Syntax
 /-!
 # Stack IR — Peephole Optimizer Definitions (Executable Core)
 
-Pure executable definitions and `@[implemented_by]` tail-recursive runtime twins
+Pure executable definitions and kernel-proved `@[csimp]` tail-recursive runtime twins
 for all peephole passes (`peepholePassAll`, `peepholePostFold`,
 `peepholeChainFold`, `peepholeRollPickFold`).
 
@@ -281,52 +281,64 @@ per-thread stack on op lists with tens of thousands of entries (e.g.
 SHA-256 partial-block codegen produces ~70K-op lists).
 
 We provide a tail-recursive runtime twin for each `apply*` rule and
-attach it via `@[implemented_by]`. Both compiled native code AND the
-Lean bytecode interpreter (`lean --run`) use the TR implementation,
-while definitional unfolding, `simp`, and proof-side reasoning still
-see the original structural definition. The TR implementations are
-provably equal to the originals, but we don't need the equality at the
-proof level — only at runtime.
+attach it via a kernel-proved `@[csimp]` equality theorem (`@f = @f.tr`).
+Both compiled native code AND the Lean bytecode interpreter use the TR
+implementation, while definitional unfolding, `simp`, and proof-side
+reasoning still see the original structural definition — with zero
+unproved `@[implemented_by]` trust assumptions.
 
 Each TR shadow uses the standard accumulator-then-reverse pattern:
 walk the input list with a tail call, prepending to an accumulator,
 and reverse the accumulator on the empty tail.
 
-These shadows are placed BEFORE `peepholePassAllFlat` (and any caller
-of the rules) so that when the compiler emits C code for the chain, it
-substitutes the TR implementation at each call site. Placing the
-attribute declarations after `peepholePassAllFlat` would leave the
-already-emitted C code calling the structural-recursive original. -/
+These shadows and `@[csimp]` theorems are placed BEFORE `peepholePassAllFlat`
+(and any caller of the rules) so that when the compiler emits C code for the
+chain, it substitutes the proved-equal TR implementation at each call site. -/
 
 private def applyDropAfterPush.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
   | (.push _) :: .drop :: rest, acc => applyDropAfterPush.tr.go rest acc
   | op :: rest, acc => applyDropAfterPush.tr.go rest (op :: acc)
 
-@[inline] private def applyDropAfterPush.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyDropAfterPush.tr (ops : List StackOp) : List StackOp :=
   applyDropAfterPush.tr.go ops []
 
-attribute [implemented_by applyDropAfterPush.tr] applyDropAfterPush
+private theorem applyDropAfterPush_tr_go_eq (ops acc : List StackOp) :
+    applyDropAfterPush.tr.go ops acc = acc.reverse ++ applyDropAfterPush ops := by
+  fun_induction applyDropAfterPush.tr.go ops acc <;> simp_all [applyDropAfterPush]
+
+@[csimp] theorem applyDropAfterPush_eq_tr : @applyDropAfterPush = @applyDropAfterPush.tr := by
+  funext ops; simpa [applyDropAfterPush.tr] using (applyDropAfterPush_tr_go_eq ops []).symm
 
 private def applyDupDrop.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
   | .dup :: .drop :: rest, acc => applyDupDrop.tr.go rest acc
   | op :: rest, acc => applyDupDrop.tr.go rest (op :: acc)
 
-@[inline] private def applyDupDrop.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyDupDrop.tr (ops : List StackOp) : List StackOp :=
   applyDupDrop.tr.go ops []
 
-attribute [implemented_by applyDupDrop.tr] applyDupDrop
+private theorem applyDupDrop_tr_go_eq (ops acc : List StackOp) :
+    applyDupDrop.tr.go ops acc = acc.reverse ++ applyDupDrop ops := by
+  fun_induction applyDupDrop.tr.go ops acc <;> simp_all [applyDupDrop]
+
+@[csimp] theorem applyDupDrop_eq_tr : @applyDupDrop = @applyDupDrop.tr := by
+  funext ops; simpa [applyDupDrop.tr] using (applyDupDrop_tr_go_eq ops []).symm
 
 private def applyDoubleSwap.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
   | .swap :: .swap :: rest, acc => applyDoubleSwap.tr.go rest acc
   | op :: rest, acc => applyDoubleSwap.tr.go rest (op :: acc)
 
-@[inline] private def applyDoubleSwap.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyDoubleSwap.tr (ops : List StackOp) : List StackOp :=
   applyDoubleSwap.tr.go ops []
 
-attribute [implemented_by applyDoubleSwap.tr] applyDoubleSwap
+private theorem applyDoubleSwap_tr_go_eq (ops acc : List StackOp) :
+    applyDoubleSwap.tr.go ops acc = acc.reverse ++ applyDoubleSwap ops := by
+  fun_induction applyDoubleSwap.tr.go ops acc <;> simp_all [applyDoubleSwap]
+
+@[csimp] theorem applyDoubleSwap_eq_tr : @applyDoubleSwap = @applyDoubleSwap.tr := by
+  funext ops; simpa [applyDoubleSwap.tr] using (applyDoubleSwap_tr_go_eq ops []).symm
 
 private def applyEqualVerifyFuse.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -334,10 +346,15 @@ private def applyEqualVerifyFuse.tr.go : List StackOp → List StackOp → List 
       applyEqualVerifyFuse.tr.go rest (.opcode "OP_EQUALVERIFY" :: acc)
   | op :: rest, acc => applyEqualVerifyFuse.tr.go rest (op :: acc)
 
-@[inline] private def applyEqualVerifyFuse.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyEqualVerifyFuse.tr (ops : List StackOp) : List StackOp :=
   applyEqualVerifyFuse.tr.go ops []
 
-attribute [implemented_by applyEqualVerifyFuse.tr] applyEqualVerifyFuse
+private theorem applyEqualVerifyFuse_tr_go_eq (ops acc : List StackOp) :
+    applyEqualVerifyFuse.tr.go ops acc = acc.reverse ++ applyEqualVerifyFuse ops := by
+  fun_induction applyEqualVerifyFuse.tr.go ops acc <;> simp_all [applyEqualVerifyFuse]
+
+@[csimp] theorem applyEqualVerifyFuse_eq_tr : @applyEqualVerifyFuse = @applyEqualVerifyFuse.tr := by
+  funext ops; simpa [applyEqualVerifyFuse.tr] using (applyEqualVerifyFuse_tr_go_eq ops []).symm
 
 private def applyCheckSigVerifyFuse.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -345,10 +362,16 @@ private def applyCheckSigVerifyFuse.tr.go : List StackOp → List StackOp → Li
       applyCheckSigVerifyFuse.tr.go rest (.opcode "OP_CHECKSIGVERIFY" :: acc)
   | op :: rest, acc => applyCheckSigVerifyFuse.tr.go rest (op :: acc)
 
-@[inline] private def applyCheckSigVerifyFuse.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyCheckSigVerifyFuse.tr (ops : List StackOp) : List StackOp :=
   applyCheckSigVerifyFuse.tr.go ops []
 
-attribute [implemented_by applyCheckSigVerifyFuse.tr] applyCheckSigVerifyFuse
+private theorem applyCheckSigVerifyFuse_tr_go_eq (ops acc : List StackOp) :
+    applyCheckSigVerifyFuse.tr.go ops acc = acc.reverse ++ applyCheckSigVerifyFuse ops := by
+  fun_induction applyCheckSigVerifyFuse.tr.go ops acc <;> simp_all [applyCheckSigVerifyFuse]
+
+@[csimp] theorem applyCheckSigVerifyFuse_eq_tr :
+    @applyCheckSigVerifyFuse = @applyCheckSigVerifyFuse.tr := by
+  funext ops; simpa [applyCheckSigVerifyFuse.tr] using (applyCheckSigVerifyFuse_tr_go_eq ops []).symm
 
 private def applyNumEqualVerifyFuse.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -356,40 +379,61 @@ private def applyNumEqualVerifyFuse.tr.go : List StackOp → List StackOp → Li
       applyNumEqualVerifyFuse.tr.go rest (.opcode "OP_NUMEQUALVERIFY" :: acc)
   | op :: rest, acc => applyNumEqualVerifyFuse.tr.go rest (op :: acc)
 
-@[inline] private def applyNumEqualVerifyFuse.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyNumEqualVerifyFuse.tr (ops : List StackOp) : List StackOp :=
   applyNumEqualVerifyFuse.tr.go ops []
 
-attribute [implemented_by applyNumEqualVerifyFuse.tr] applyNumEqualVerifyFuse
+private theorem applyNumEqualVerifyFuse_tr_go_eq (ops acc : List StackOp) :
+    applyNumEqualVerifyFuse.tr.go ops acc = acc.reverse ++ applyNumEqualVerifyFuse ops := by
+  fun_induction applyNumEqualVerifyFuse.tr.go ops acc <;> simp_all [applyNumEqualVerifyFuse]
+
+@[csimp] theorem applyNumEqualVerifyFuse_eq_tr :
+    @applyNumEqualVerifyFuse = @applyNumEqualVerifyFuse.tr := by
+  funext ops; simpa [applyNumEqualVerifyFuse.tr] using (applyNumEqualVerifyFuse_tr_go_eq ops []).symm
 
 private def applyDoubleNot.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
   | .opcode "OP_NOT" :: .opcode "OP_NOT" :: rest, acc => applyDoubleNot.tr.go rest acc
   | op :: rest, acc => applyDoubleNot.tr.go rest (op :: acc)
 
-@[inline] private def applyDoubleNot.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyDoubleNot.tr (ops : List StackOp) : List StackOp :=
   applyDoubleNot.tr.go ops []
 
-attribute [implemented_by applyDoubleNot.tr] applyDoubleNot
+private theorem applyDoubleNot_tr_go_eq (ops acc : List StackOp) :
+    applyDoubleNot.tr.go ops acc = acc.reverse ++ applyDoubleNot ops := by
+  fun_induction applyDoubleNot.tr.go ops acc <;> simp_all [applyDoubleNot]
+
+@[csimp] theorem applyDoubleNot_eq_tr : @applyDoubleNot = @applyDoubleNot.tr := by
+  funext ops; simpa [applyDoubleNot.tr] using (applyDoubleNot_tr_go_eq ops []).symm
 
 private def applyDoubleNegate.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
   | .opcode "OP_NEGATE" :: .opcode "OP_NEGATE" :: rest, acc => applyDoubleNegate.tr.go rest acc
   | op :: rest, acc => applyDoubleNegate.tr.go rest (op :: acc)
 
-@[inline] private def applyDoubleNegate.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyDoubleNegate.tr (ops : List StackOp) : List StackOp :=
   applyDoubleNegate.tr.go ops []
 
-attribute [implemented_by applyDoubleNegate.tr] applyDoubleNegate
+private theorem applyDoubleNegate_tr_go_eq (ops acc : List StackOp) :
+    applyDoubleNegate.tr.go ops acc = acc.reverse ++ applyDoubleNegate ops := by
+  fun_induction applyDoubleNegate.tr.go ops acc <;> simp_all [applyDoubleNegate]
+
+@[csimp] theorem applyDoubleNegate_eq_tr : @applyDoubleNegate = @applyDoubleNegate.tr := by
+  funext ops; simpa [applyDoubleNegate.tr] using (applyDoubleNegate_tr_go_eq ops []).symm
 
 private def applyAddZero.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
   | .push (.bigint 0) :: .opcode "OP_ADD" :: rest, acc => applyAddZero.tr.go rest acc
   | op :: rest, acc => applyAddZero.tr.go rest (op :: acc)
 
-@[inline] private def applyAddZero.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyAddZero.tr (ops : List StackOp) : List StackOp :=
   applyAddZero.tr.go ops []
 
-attribute [implemented_by applyAddZero.tr] applyAddZero
+private theorem applyAddZero_tr_go_eq (ops acc : List StackOp) :
+    applyAddZero.tr.go ops acc = acc.reverse ++ applyAddZero ops := by
+  fun_induction applyAddZero.tr.go ops acc <;> simp_all [applyAddZero]
+
+@[csimp] theorem applyAddZero_eq_tr : @applyAddZero = @applyAddZero.tr := by
+  funext ops; simpa [applyAddZero.tr] using (applyAddZero_tr_go_eq ops []).symm
 
 private def applyOneAdd.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -397,20 +441,30 @@ private def applyOneAdd.tr.go : List StackOp → List StackOp → List StackOp
       applyOneAdd.tr.go rest (.opcode "OP_1ADD" :: acc)
   | op :: rest, acc => applyOneAdd.tr.go rest (op :: acc)
 
-@[inline] private def applyOneAdd.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyOneAdd.tr (ops : List StackOp) : List StackOp :=
   applyOneAdd.tr.go ops []
 
-attribute [implemented_by applyOneAdd.tr] applyOneAdd
+private theorem applyOneAdd_tr_go_eq (ops acc : List StackOp) :
+    applyOneAdd.tr.go ops acc = acc.reverse ++ applyOneAdd ops := by
+  fun_induction applyOneAdd.tr.go ops acc <;> simp_all [applyOneAdd]
+
+@[csimp] theorem applyOneAdd_eq_tr : @applyOneAdd = @applyOneAdd.tr := by
+  funext ops; simpa [applyOneAdd.tr] using (applyOneAdd_tr_go_eq ops []).symm
 
 private def applySubZero.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
   | .push (.bigint 0) :: .opcode "OP_SUB" :: rest, acc => applySubZero.tr.go rest acc
   | op :: rest, acc => applySubZero.tr.go rest (op :: acc)
 
-@[inline] private def applySubZero.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applySubZero.tr (ops : List StackOp) : List StackOp :=
   applySubZero.tr.go ops []
 
-attribute [implemented_by applySubZero.tr] applySubZero
+private theorem applySubZero_tr_go_eq (ops acc : List StackOp) :
+    applySubZero.tr.go ops acc = acc.reverse ++ applySubZero ops := by
+  fun_induction applySubZero.tr.go ops acc <;> simp_all [applySubZero]
+
+@[csimp] theorem applySubZero_eq_tr : @applySubZero = @applySubZero.tr := by
+  funext ops; simpa [applySubZero.tr] using (applySubZero_tr_go_eq ops []).symm
 
 private def applyDoubleSha256.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -418,10 +472,15 @@ private def applyDoubleSha256.tr.go : List StackOp → List StackOp → List Sta
       applyDoubleSha256.tr.go rest (.opcode "OP_HASH256" :: acc)
   | op :: rest, acc => applyDoubleSha256.tr.go rest (op :: acc)
 
-@[inline] private def applyDoubleSha256.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyDoubleSha256.tr (ops : List StackOp) : List StackOp :=
   applyDoubleSha256.tr.go ops []
 
-attribute [implemented_by applyDoubleSha256.tr] applyDoubleSha256
+private theorem applyDoubleSha256_tr_go_eq (ops acc : List StackOp) :
+    applyDoubleSha256.tr.go ops acc = acc.reverse ++ applyDoubleSha256 ops := by
+  fun_induction applyDoubleSha256.tr.go ops acc <;> simp_all [applyDoubleSha256]
+
+@[csimp] theorem applyDoubleSha256_eq_tr : @applyDoubleSha256 = @applyDoubleSha256.tr := by
+  funext ops; simpa [applyDoubleSha256.tr] using (applyDoubleSha256_tr_go_eq ops []).symm
 
 private def applyOneSub.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -429,10 +488,15 @@ private def applyOneSub.tr.go : List StackOp → List StackOp → List StackOp
       applyOneSub.tr.go rest (.opcode "OP_1SUB" :: acc)
   | op :: rest, acc => applyOneSub.tr.go rest (op :: acc)
 
-@[inline] private def applyOneSub.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyOneSub.tr (ops : List StackOp) : List StackOp :=
   applyOneSub.tr.go ops []
 
-attribute [implemented_by applyOneSub.tr] applyOneSub
+private theorem applyOneSub_tr_go_eq (ops acc : List StackOp) :
+    applyOneSub.tr.go ops acc = acc.reverse ++ applyOneSub ops := by
+  fun_induction applyOneSub.tr.go ops acc <;> simp_all [applyOneSub]
+
+@[csimp] theorem applyOneSub_eq_tr : @applyOneSub = @applyOneSub.tr := by
+  funext ops; simpa [applyOneSub.tr] using (applyOneSub_tr_go_eq ops []).symm
 
 private def applyDoubleOver.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -440,10 +504,15 @@ private def applyDoubleOver.tr.go : List StackOp → List StackOp → List Stack
       applyDoubleOver.tr.go rest (.opcode "OP_2DUP" :: acc)
   | op :: rest, acc => applyDoubleOver.tr.go rest (op :: acc)
 
-@[inline] private def applyDoubleOver.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyDoubleOver.tr (ops : List StackOp) : List StackOp :=
   applyDoubleOver.tr.go ops []
 
-attribute [implemented_by applyDoubleOver.tr] applyDoubleOver
+private theorem applyDoubleOver_tr_go_eq (ops acc : List StackOp) :
+    applyDoubleOver.tr.go ops acc = acc.reverse ++ applyDoubleOver ops := by
+  fun_induction applyDoubleOver.tr.go ops acc <;> simp_all [applyDoubleOver]
+
+@[csimp] theorem applyDoubleOver_eq_tr : @applyDoubleOver = @applyDoubleOver.tr := by
+  funext ops; simpa [applyDoubleOver.tr] using (applyDoubleOver_tr_go_eq ops []).symm
 
 private def applyDoubleDrop.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -451,10 +520,15 @@ private def applyDoubleDrop.tr.go : List StackOp → List StackOp → List Stack
       applyDoubleDrop.tr.go rest (.opcode "OP_2DROP" :: acc)
   | op :: rest, acc => applyDoubleDrop.tr.go rest (op :: acc)
 
-@[inline] private def applyDoubleDrop.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyDoubleDrop.tr (ops : List StackOp) : List StackOp :=
   applyDoubleDrop.tr.go ops []
 
-attribute [implemented_by applyDoubleDrop.tr] applyDoubleDrop
+private theorem applyDoubleDrop_tr_go_eq (ops acc : List StackOp) :
+    applyDoubleDrop.tr.go ops acc = acc.reverse ++ applyDoubleDrop ops := by
+  fun_induction applyDoubleDrop.tr.go ops acc <;> simp_all [applyDoubleDrop]
+
+@[csimp] theorem applyDoubleDrop_eq_tr : @applyDoubleDrop = @applyDoubleDrop.tr := by
+  funext ops; simpa [applyDoubleDrop.tr] using (applyDoubleDrop_tr_go_eq ops []).symm
 
 private def applyZeroNumEqual.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -465,10 +539,15 @@ private def applyZeroNumEqual.tr.go : List StackOp → List StackOp → List Sta
       applyZeroNumEqual.tr.go rest (.opcode "OP_NOT" :: acc)
   | op :: rest, acc => applyZeroNumEqual.tr.go rest (op :: acc)
 
-@[inline] private def applyZeroNumEqual.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyZeroNumEqual.tr (ops : List StackOp) : List StackOp :=
   applyZeroNumEqual.tr.go ops []
 
-attribute [implemented_by applyZeroNumEqual.tr] applyZeroNumEqual
+private theorem applyZeroNumEqual_tr_go_eq (ops acc : List StackOp) :
+    applyZeroNumEqual.tr.go ops acc = acc.reverse ++ applyZeroNumEqual ops := by
+  fun_induction applyZeroNumEqual.tr.go ops acc <;> simp_all [applyZeroNumEqual]
+
+@[csimp] theorem applyZeroNumEqual_eq_tr : @applyZeroNumEqual = @applyZeroNumEqual.tr := by
+  funext ops; simpa [applyZeroNumEqual.tr] using (applyZeroNumEqual_tr_go_eq ops []).symm
 
 private def applyPushPushAdd.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -476,10 +555,15 @@ private def applyPushPushAdd.tr.go : List StackOp → List StackOp → List Stac
       applyPushPushAdd.tr.go rest (.push (.bigint (a + b)) :: acc)
   | op :: rest, acc => applyPushPushAdd.tr.go rest (op :: acc)
 
-@[inline] private def applyPushPushAdd.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyPushPushAdd.tr (ops : List StackOp) : List StackOp :=
   applyPushPushAdd.tr.go ops []
 
-attribute [implemented_by applyPushPushAdd.tr] applyPushPushAdd
+private theorem applyPushPushAdd_tr_go_eq (ops acc : List StackOp) :
+    applyPushPushAdd.tr.go ops acc = acc.reverse ++ applyPushPushAdd ops := by
+  fun_induction applyPushPushAdd.tr.go ops acc <;> simp_all [applyPushPushAdd]
+
+@[csimp] theorem applyPushPushAdd_eq_tr : @applyPushPushAdd = @applyPushPushAdd.tr := by
+  funext ops; simpa [applyPushPushAdd.tr] using (applyPushPushAdd_tr_go_eq ops []).symm
 
 private def applyPushPushSub.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -487,10 +571,15 @@ private def applyPushPushSub.tr.go : List StackOp → List StackOp → List Stac
       applyPushPushSub.tr.go rest (.push (.bigint (a - b)) :: acc)
   | op :: rest, acc => applyPushPushSub.tr.go rest (op :: acc)
 
-@[inline] private def applyPushPushSub.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyPushPushSub.tr (ops : List StackOp) : List StackOp :=
   applyPushPushSub.tr.go ops []
 
-attribute [implemented_by applyPushPushSub.tr] applyPushPushSub
+private theorem applyPushPushSub_tr_go_eq (ops acc : List StackOp) :
+    applyPushPushSub.tr.go ops acc = acc.reverse ++ applyPushPushSub ops := by
+  fun_induction applyPushPushSub.tr.go ops acc <;> simp_all [applyPushPushSub]
+
+@[csimp] theorem applyPushPushSub_eq_tr : @applyPushPushSub = @applyPushPushSub.tr := by
+  funext ops; simpa [applyPushPushSub.tr] using (applyPushPushSub_tr_go_eq ops []).symm
 
 private def applyPushPushMul.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -498,10 +587,15 @@ private def applyPushPushMul.tr.go : List StackOp → List StackOp → List Stac
       applyPushPushMul.tr.go rest (.push (.bigint (a * b)) :: acc)
   | op :: rest, acc => applyPushPushMul.tr.go rest (op :: acc)
 
-@[inline] private def applyPushPushMul.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyPushPushMul.tr (ops : List StackOp) : List StackOp :=
   applyPushPushMul.tr.go ops []
 
-attribute [implemented_by applyPushPushMul.tr] applyPushPushMul
+private theorem applyPushPushMul_tr_go_eq (ops acc : List StackOp) :
+    applyPushPushMul.tr.go ops acc = acc.reverse ++ applyPushPushMul ops := by
+  fun_induction applyPushPushMul.tr.go ops acc <;> simp_all [applyPushPushMul]
+
+@[csimp] theorem applyPushPushMul_eq_tr : @applyPushPushMul = @applyPushPushMul.tr := by
+  funext ops; simpa [applyPushPushMul.tr] using (applyPushPushMul_tr_go_eq ops []).symm
 
 private def applyPushAddPushAdd.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -511,10 +605,15 @@ private def applyPushAddPushAdd.tr.go : List StackOp → List StackOp → List S
         (.opcode "OP_ADD" :: .push (.bigint (a + b)) :: acc)
   | op :: rest, acc => applyPushAddPushAdd.tr.go rest (op :: acc)
 
-@[inline] private def applyPushAddPushAdd.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyPushAddPushAdd.tr (ops : List StackOp) : List StackOp :=
   applyPushAddPushAdd.tr.go ops []
 
-attribute [implemented_by applyPushAddPushAdd.tr] applyPushAddPushAdd
+private theorem applyPushAddPushAdd_tr_go_eq (ops acc : List StackOp) :
+    applyPushAddPushAdd.tr.go ops acc = acc.reverse ++ applyPushAddPushAdd ops := by
+  fun_induction applyPushAddPushAdd.tr.go ops acc <;> simp_all [applyPushAddPushAdd]
+
+@[csimp] theorem applyPushAddPushAdd_eq_tr : @applyPushAddPushAdd = @applyPushAddPushAdd.tr := by
+  funext ops; simpa [applyPushAddPushAdd.tr] using (applyPushAddPushAdd_tr_go_eq ops []).symm
 
 private def applyPushAddPushSub.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -524,10 +623,15 @@ private def applyPushAddPushSub.tr.go : List StackOp → List StackOp → List S
         (.opcode "OP_SUB" :: .push (.bigint (a + b)) :: acc)
   | op :: rest, acc => applyPushAddPushSub.tr.go rest (op :: acc)
 
-@[inline] private def applyPushAddPushSub.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyPushAddPushSub.tr (ops : List StackOp) : List StackOp :=
   applyPushAddPushSub.tr.go ops []
 
-attribute [implemented_by applyPushAddPushSub.tr] applyPushAddPushSub
+private theorem applyPushAddPushSub_tr_go_eq (ops acc : List StackOp) :
+    applyPushAddPushSub.tr.go ops acc = acc.reverse ++ applyPushAddPushSub ops := by
+  fun_induction applyPushAddPushSub.tr.go ops acc <;> simp_all [applyPushAddPushSub]
+
+@[csimp] theorem applyPushAddPushSub_eq_tr : @applyPushAddPushSub = @applyPushAddPushSub.tr := by
+  funext ops; simpa [applyPushAddPushSub.tr] using (applyPushAddPushSub_tr_go_eq ops []).symm
 
 private def applyCheckMultiSigVerifyFuse.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -535,10 +639,17 @@ private def applyCheckMultiSigVerifyFuse.tr.go : List StackOp → List StackOp �
       applyCheckMultiSigVerifyFuse.tr.go rest (.opcode "OP_CHECKMULTISIGVERIFY" :: acc)
   | op :: rest, acc => applyCheckMultiSigVerifyFuse.tr.go rest (op :: acc)
 
-@[inline] private def applyCheckMultiSigVerifyFuse.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyCheckMultiSigVerifyFuse.tr (ops : List StackOp) : List StackOp :=
   applyCheckMultiSigVerifyFuse.tr.go ops []
 
-attribute [implemented_by applyCheckMultiSigVerifyFuse.tr] applyCheckMultiSigVerifyFuse
+private theorem applyCheckMultiSigVerifyFuse_tr_go_eq (ops acc : List StackOp) :
+    applyCheckMultiSigVerifyFuse.tr.go ops acc = acc.reverse ++ applyCheckMultiSigVerifyFuse ops := by
+  fun_induction applyCheckMultiSigVerifyFuse.tr.go ops acc <;> simp_all [applyCheckMultiSigVerifyFuse]
+
+@[csimp] theorem applyCheckMultiSigVerifyFuse_eq_tr :
+    @applyCheckMultiSigVerifyFuse = @applyCheckMultiSigVerifyFuse.tr := by
+  funext ops
+  simpa [applyCheckMultiSigVerifyFuse.tr] using (applyCheckMultiSigVerifyFuse_tr_go_eq ops []).symm
 
 /-! The Phase 7.1 `[push N, OP_1ADD]` / `[push N, OP_1SUB]` consolidation
 rules were added after the block above and never got their TR twins, so
@@ -558,10 +669,15 @@ private def applyPushOneAdd.tr.go : List StackOp → List StackOp → List Stack
       applyPushOneAdd.tr.go rest (.push (.bigint (a + 1)) :: acc)
   | op :: rest, acc => applyPushOneAdd.tr.go rest (op :: acc)
 
-@[inline] private def applyPushOneAdd.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyPushOneAdd.tr (ops : List StackOp) : List StackOp :=
   applyPushOneAdd.tr.go ops []
 
-attribute [implemented_by applyPushOneAdd.tr] applyPushOneAdd
+private theorem applyPushOneAdd_tr_go_eq (ops acc : List StackOp) :
+    applyPushOneAdd.tr.go ops acc = acc.reverse ++ applyPushOneAdd ops := by
+  fun_induction applyPushOneAdd.tr.go ops acc <;> simp_all [applyPushOneAdd]
+
+@[csimp] theorem applyPushOneAdd_eq_tr : @applyPushOneAdd = @applyPushOneAdd.tr := by
+  funext ops; simpa [applyPushOneAdd.tr] using (applyPushOneAdd_tr_go_eq ops []).symm
 
 private def applyPushOneSub.tr.go : List StackOp → List StackOp → List StackOp
   | [], acc => acc.reverse
@@ -569,10 +685,15 @@ private def applyPushOneSub.tr.go : List StackOp → List StackOp → List Stack
       applyPushOneSub.tr.go rest (.push (.bigint (a - 1)) :: acc)
   | op :: rest, acc => applyPushOneSub.tr.go rest (op :: acc)
 
-@[inline] private def applyPushOneSub.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyPushOneSub.tr (ops : List StackOp) : List StackOp :=
   applyPushOneSub.tr.go ops []
 
-attribute [implemented_by applyPushOneSub.tr] applyPushOneSub
+private theorem applyPushOneSub_tr_go_eq (ops acc : List StackOp) :
+    applyPushOneSub.tr.go ops acc = acc.reverse ++ applyPushOneSub ops := by
+  fun_induction applyPushOneSub.tr.go ops acc <;> simp_all [applyPushOneSub]
+
+@[csimp] theorem applyPushOneSub_eq_tr : @applyPushOneSub = @applyPushOneSub.tr := by
+  funext ops; simpa [applyPushOneSub.tr] using (applyPushOneSub_tr_go_eq ops []).symm
 
 private def applyGuardedDoubleNotAux.tr.go (prevCanonBool : Bool) :
     List StackOp → List StackOp → List StackOp
@@ -585,16 +706,30 @@ private def applyGuardedDoubleNotAux.tr.go (prevCanonBool : Bool) :
   | op :: rest, acc =>
       applyGuardedDoubleNotAux.tr.go (producesCanonicalBool op) rest (op :: acc)
 
-@[inline] private def applyGuardedDoubleNotAux.tr (prevCanonBool : Bool)
+@[inline] def applyGuardedDoubleNotAux.tr (prevCanonBool : Bool)
     (ops : List StackOp) : List StackOp :=
   applyGuardedDoubleNotAux.tr.go prevCanonBool ops []
 
-attribute [implemented_by applyGuardedDoubleNotAux.tr] applyGuardedDoubleNotAux
+private theorem applyGuardedDoubleNotAux_tr_go_eq (prevCanonBool : Bool)
+    (ops acc : List StackOp) :
+    applyGuardedDoubleNotAux.tr.go prevCanonBool ops acc =
+      acc.reverse ++ applyGuardedDoubleNotAux prevCanonBool ops := by
+  fun_induction applyGuardedDoubleNotAux.tr.go prevCanonBool ops acc <;>
+    simp_all [applyGuardedDoubleNotAux]
 
-@[inline] private def applyGuardedDoubleNot.tr (ops : List StackOp) : List StackOp :=
+@[csimp] theorem applyGuardedDoubleNotAux_eq_tr :
+    @applyGuardedDoubleNotAux = @applyGuardedDoubleNotAux.tr := by
+  funext b ops
+  simpa [applyGuardedDoubleNotAux.tr] using (applyGuardedDoubleNotAux_tr_go_eq b ops []).symm
+
+@[inline] def applyGuardedDoubleNot.tr (ops : List StackOp) : List StackOp :=
   applyGuardedDoubleNotAux.tr.go false ops []
 
-attribute [implemented_by applyGuardedDoubleNot.tr] applyGuardedDoubleNot
+@[csimp] theorem applyGuardedDoubleNot_eq_tr :
+    @applyGuardedDoubleNot = @applyGuardedDoubleNot.tr := by
+  funext ops
+  simpa [applyGuardedDoubleNot, applyGuardedDoubleNot.tr] using
+    (applyGuardedDoubleNotAux_tr_go_eq false ops []).symm
 
 /-! ## End of tail-recursive runtime implementations. -/
 
@@ -772,7 +907,7 @@ The fix is to apply `peepholePassAllFlat` ONCE to the
 forward-ordered op list (after `.ifOp` branch preprocessing). Each
 of the 19 `apply*` rules inside `peepholePassAllFlat` already does
 its own left-to-right scan via the `op :: applyX rest` pattern; the
-runtime is tail-recursive via the `[implemented_by ... .tr]`
+runtime is tail-recursive via the `@[csimp]`-proved `*.tr`
 attributes (see `applyDoubleDrop.tr` etc.), so stack depth remains
 bounded even for ~100K-op fixtures.
 
@@ -970,10 +1105,20 @@ private def applyRollPickFold.tr.go : List StackOp → List StackOp → List Sta
   | op :: rest, acc =>
       applyRollPickFold.tr.go rest ((rollPickRewriteOne op).reverseAux acc)
 
-@[inline] private def applyRollPickFold.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyRollPickFold.tr (ops : List StackOp) : List StackOp :=
   applyRollPickFold.tr.go ops []
 
-attribute [implemented_by applyRollPickFold.tr] applyRollPickFold
+private theorem applyRollPickFold_tr_go_eq :
+    ∀ (ops acc : List StackOp),
+      applyRollPickFold.tr.go ops acc = acc.reverse ++ applyRollPickFold ops
+  | [], acc => by simp [applyRollPickFold.tr.go, applyRollPickFold]
+  | op :: rest, acc => by
+      rw [applyRollPickFold.tr.go, applyRollPickFold,
+          applyRollPickFold_tr_go_eq rest ((rollPickRewriteOne op).reverseAux acc)]
+      simp [List.reverseAux_eq]
+
+@[csimp] theorem applyRollPickFold_eq_tr : @applyRollPickFold = @applyRollPickFold.tr := by
+  funext ops; simpa [applyRollPickFold.tr] using (applyRollPickFold_tr_go_eq ops []).symm
 
 
 def applyRot3Elim : List StackOp → List StackOp
@@ -989,10 +1134,15 @@ private def applyRot3Elim.tr.go : List StackOp → List StackOp → List StackOp
   | .rot :: .rot :: .rot :: rest, acc => applyRot3Elim.tr.go rest acc
   | op :: rest, acc => applyRot3Elim.tr.go rest (op :: acc)
 
-@[inline] private def applyRot3Elim.tr (ops : List StackOp) : List StackOp :=
+@[inline] def applyRot3Elim.tr (ops : List StackOp) : List StackOp :=
   applyRot3Elim.tr.go ops []
 
-attribute [implemented_by applyRot3Elim.tr] applyRot3Elim
+private theorem applyRot3Elim_tr_go_eq (ops acc : List StackOp) :
+    applyRot3Elim.tr.go ops acc = acc.reverse ++ applyRot3Elim ops := by
+  fun_induction applyRot3Elim.tr.go ops acc <;> simp_all [applyRot3Elim]
+
+@[csimp] theorem applyRot3Elim_eq_tr : @applyRot3Elim = @applyRot3Elim.tr := by
+  funext ops; simpa [applyRot3Elim.tr] using (applyRot3Elim_tr_go_eq ops []).symm
 
 
 def rollPickFixpointFlat (_fuel : Nat) (ops : List StackOp) :

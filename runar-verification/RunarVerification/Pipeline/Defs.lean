@@ -120,10 +120,18 @@ private def collectPlaceholderIndices.go (acc : Array Nat) : List StackOp → Ar
       collectPlaceholderIndices.go acc2 rest
   | _ :: rest => collectPlaceholderIndices.go acc rest
 
-private def collectPlaceholderIndices.fast (ops : List StackOp) : List Nat :=
+def collectPlaceholderIndices.fast (ops : List StackOp) : List Nat :=
   (collectPlaceholderIndices.go #[] ops).toList
 
-attribute [implemented_by collectPlaceholderIndices.fast] collectPlaceholderIndices
+private theorem collectPlaceholderIndices_go_eq (acc : Array Nat) (ops : List StackOp) :
+    (collectPlaceholderIndices.go acc ops).toList = acc.toList ++ collectPlaceholderIndices ops := by
+  fun_induction collectPlaceholderIndices.go acc ops <;>
+    simp_all +zetaDelta [collectPlaceholderIndices, List.append_assoc]
+
+@[csimp] theorem collectPlaceholderIndices_eq_fast :
+    @collectPlaceholderIndices = @collectPlaceholderIndices.fast := by
+  funext ops
+  simpa [collectPlaceholderIndices.fast] using (collectPlaceholderIndices_go_eq #[] ops).symm
 
 /-- R-095 `pinCodePartLength`: `(exact, delta)` from the placeholders
 that public methods actually emit. Unknown-width slots demote `exact`. -/
@@ -173,37 +181,206 @@ def patchCodePartLenPins (bs : ByteArray) (delta : Nat) (_exact : Bool) :
   ByteArray.mk (go [] bs.toList).toArray
 
 /-- Zero-list O(n) runtime implementation of `patchCodePartLenPins`: scans `bs`
-directly by index and overwrites matching 9-byte pins in place without ever
-allocating a `List UInt8`. -/
-private def patchCodePartLenPins.fast (bs : ByteArray) (delta : Nat) (_exact : Bool) :
-    ByteArray := Id.run do
-  let n := bs.size
-  if n < 9 then return bs
-  let len := n + delta
+directly by index into a pre-allocated output `ByteArray` without allocating a
+`List UInt8`, attached via a kernel-proved `@[csimp]` theorem. -/
+private def patchPinMatchAt (bs : ByteArray) (i : Nat) : Bool :=
+  i + 9 ≤ bs.size &&
+  bs.get! i == 0x76 && bs.get! (i + 1) == 0x04 &&
+  bs.get! (i + 2) == 0x00 && bs.get! (i + 3) == 0x00 &&
+  bs.get! (i + 4) == 0x00 && bs.get! (i + 5) == 0x00 &&
+  bs.get! (i + 6) == 0x81 &&
+  (bs.get! (i + 7) == 0x9c || bs.get! (i + 7) == 0xa2) &&
+  bs.get! (i + 8) == 0x69
+
+private def patchCodePartLenPins.goIdx (bs : ByteArray) (b0 b1 b2 b3 : UInt8)
+    (i : Nat) (acc : ByteArray) : ByteArray :=
+  if h : i < bs.size then
+    if patchPinMatchAt bs i then
+      let acc' :=
+        ((((((((acc.push 0x76).push 0x04).push b0).push b1).push b2).push b3).push 0x81).push 0x9c).push 0x69
+      patchCodePartLenPins.goIdx bs b0 b1 b2 b3 (i + 9) acc'
+    else
+      patchCodePartLenPins.goIdx bs b0 b1 b2 b3 (i + 1) (acc.push (bs.get! i))
+  else acc
+termination_by bs.size - i
+
+def patchCodePartLenPins.fast (bs : ByteArray) (delta : Nat) (_exact : Bool) :
+    ByteArray :=
+  let len := bs.size + delta
   let b0 : UInt8 := UInt8.ofNat (len &&& 0xff)
   let b1 : UInt8 := UInt8.ofNat ((len >>> 8) &&& 0xff)
   let b2 : UInt8 := UInt8.ofNat ((len >>> 16) &&& 0xff)
   let b3 : UInt8 := UInt8.ofNat ((len >>> 24) &&& 0xff)
-  let mut out := bs
-  let mut i : Nat := 0
-  while i + 9 ≤ n do
-    if out.get! i == 0x76 && out.get! (i + 1) == 0x04 &&
-       out.get! (i + 2) == 0x00 && out.get! (i + 3) == 0x00 &&
-       out.get! (i + 4) == 0x00 && out.get! (i + 5) == 0x00 &&
-       out.get! (i + 6) == 0x81 &&
-       (out.get! (i + 7) == 0x9c || out.get! (i + 7) == 0xa2) &&
-       out.get! (i + 8) == 0x69 then
-      out := out.set! (i + 2) b0
-      out := out.set! (i + 3) b1
-      out := out.set! (i + 4) b2
-      out := out.set! (i + 5) b3
-      out := out.set! (i + 7) 0x9c
-      i := i + 9
-    else
-      i := i + 1
-  return out
+  patchCodePartLenPins.goIdx bs b0 b1 b2 b3 0 (ByteArray.emptyWithCapacity bs.size)
 
-attribute [implemented_by patchCodePartLenPins.fast] patchCodePartLenPins
+private theorem pipe_byteArray_get!_eq (bs : ByteArray) (k : Nat) (h : k < bs.size) :
+    bs.get! k = bs.data[k] := by
+  show bs.data[k]! = bs.data[k]
+  exact getElem!_pos bs.data k h
+
+private theorem pipe_byteArray_toList_loop_eq (b : ByteArray) (i : Nat) (acc : List UInt8) :
+    ByteArray.toList.loop b i acc = acc.reverse ++ b.data.toList.drop i := by
+  unfold ByteArray.toList.loop
+  split
+  · next h =>
+    have hSz : i < b.data.toList.length := by rw [Array.length_toList]; exact h
+    have hDrop : b.data.toList.drop i = b.data[i] :: b.data.toList.drop (i + 1) := by
+      rw [List.drop_eq_getElem_cons hSz]; rfl
+    have hGet := pipe_byteArray_get!_eq b i h
+    rw [pipe_byteArray_toList_loop_eq b (i + 1) (b.get! i :: acc), hDrop, hGet]
+    simp only [List.reverse_cons, List.append_assoc, List.singleton_append]
+    rfl
+  · next h =>
+    have hGe : b.data.toList.length ≤ i := by
+      rw [Array.length_toList]; exact Nat.le_of_not_lt h
+    rw [List.drop_eq_nil_of_le hGe, List.append_nil]
+termination_by b.size - i
+
+private theorem pipe_byteArray_toList_eq (b : ByteArray) : b.toList = b.data.toList := by
+  simpa [ByteArray.toList] using pipe_byteArray_toList_loop_eq b 0 []
+
+private theorem pipe_drop_cons (bs : ByteArray) (k : Nat) (h : k < bs.size) :
+    bs.data.toList.drop k = bs.data[k] :: bs.data.toList.drop (k + 1) := by
+  have hSz : k < bs.data.toList.length := by rw [Array.length_toList]; exact h
+  rw [List.drop_eq_getElem_cons hSz]; rfl
+
+private theorem patchCodePartLenPins_go_step_noMatch
+    (b0 b1 b2 b3 : UInt8) (acc : List UInt8) (x : UInt8) (rest : List UInt8)
+    (hNo : ∀ c rest',
+      x :: rest = 0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: rest' →
+      (c == 0x9c || c == 0xa2) = false) :
+    patchCodePartLenPins.go b0 b1 b2 b3 0x9c acc (x :: rest) =
+      patchCodePartLenPins.go b0 b1 b2 b3 0x9c (x :: acc) rest := by
+  conv => lhs; unfold patchCodePartLenPins.go
+  split
+  · next c rest' hEq =>
+    have hF := hNo c rest' hEq
+    simp only [hF, Bool.false_eq_true, ↓reduceIte]
+    injection hEq with hx hr
+    subst hx; rw [hr]
+  · next x' rest' hEq =>
+    injection hEq with hx hr
+    subst hx; subst hr; rfl
+  · next hEq => cases hEq
+
+private theorem patchCodePartLenPins_goIdx_eq
+    (bs : ByteArray) (b0 b1 b2 b3 : UInt8) (i : Nat) (acc : ByteArray) :
+    (patchCodePartLenPins.goIdx bs b0 b1 b2 b3 i acc).data.toList =
+      patchCodePartLenPins.go b0 b1 b2 b3 0x9c acc.data.toList.reverse (bs.data.toList.drop i) := by
+  unfold patchCodePartLenPins.goIdx
+  split
+  · next h =>
+    cases hM : patchPinMatchAt bs i with
+    | true =>
+      simp only [↓reduceIte]
+      have hM' := hM
+      unfold patchPinMatchAt at hM'
+      simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hM'
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨h9, hb0⟩, hb1⟩, hb2⟩, hb3⟩, hb4⟩, hb5⟩, hb6⟩, hb7⟩, hb8⟩ := hM'
+      have h9d : i + 9 ≤ bs.data.size := h9
+      have hg0 := pipe_byteArray_get!_eq bs i (by omega)
+      have hg1 := pipe_byteArray_get!_eq bs (i + 1) (by omega)
+      have hg2 := pipe_byteArray_get!_eq bs (i + 2) (by omega)
+      have hg3 := pipe_byteArray_get!_eq bs (i + 3) (by omega)
+      have hg4 := pipe_byteArray_get!_eq bs (i + 4) (by omega)
+      have hg5 := pipe_byteArray_get!_eq bs (i + 5) (by omega)
+      have hg6 := pipe_byteArray_get!_eq bs (i + 6) (by omega)
+      have hg7 := pipe_byteArray_get!_eq bs (i + 7) (by omega)
+      have hg8 := pipe_byteArray_get!_eq bs (i + 8) (by omega)
+      have hDrop9 : bs.data.toList.drop i =
+          0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: bs.data[i + 7]'(by omega) :: 0x69 ::
+            bs.data.toList.drop (i + 9) := by
+        rw [pipe_drop_cons bs i (by omega), pipe_drop_cons bs (i + 1) (by omega),
+            pipe_drop_cons bs (i + 2) (by omega), pipe_drop_cons bs (i + 3) (by omega),
+            pipe_drop_cons bs (i + 4) (by omega), pipe_drop_cons bs (i + 5) (by omega),
+            pipe_drop_cons bs (i + 6) (by omega), pipe_drop_cons bs (i + 7) (by omega),
+            pipe_drop_cons bs (i + 8) (by omega)]
+        rw [← hg0, hb0, ← hg1, hb1, ← hg2, hb2, ← hg3, hb3, ← hg4, hb4,
+            ← hg5, hb5, ← hg6, hb6, ← hg8, hb8]
+        rfl
+      have hcOk : (bs.data[i + 7]'(by omega) == 0x9c || bs.data[i + 7]'(by omega) == 0xa2) = true := by
+        simpa only [hg7] using hb7
+      rw [hDrop9, patchCodePartLenPins.go]
+      simp only [hcOk, ↓reduceIte]
+      rw [patchCodePartLenPins_goIdx_eq bs b0 b1 b2 b3 (i + 9)]
+      simp [ByteArray.push]
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [pipe_drop_cons bs i h, patchCodePartLenPins_go_step_noMatch]
+      · rw [patchCodePartLenPins_goIdx_eq bs b0 b1 b2 b3 (i + 1), pipe_byteArray_get!_eq bs i h]
+        simp [ByteArray.push]
+      · intro c rest' hEq
+        cases hC : (c == 0x9c || c == 0xa2) with
+        | false => rfl
+        | true =>
+          exfalso
+          have hLen : (bs.data.toList.drop i).length =
+              (0x76 :: 0x04 :: 0x00 :: 0x00 :: 0x00 :: 0x00 :: 0x81 :: c :: 0x69 :: rest').length := by
+            rw [pipe_drop_cons bs i h, hEq]
+          simp only [List.length_drop, Array.length_toList, List.length_cons] at hLen
+          have h9d : i + 9 ≤ bs.data.size := by omega
+          have h9 : i + 9 ≤ bs.size := h9d
+          have hDrop9 : bs.data.toList.drop i =
+              bs.data[i]'(by omega) :: bs.data[i + 1]'(by omega) :: bs.data[i + 2]'(by omega) ::
+              bs.data[i + 3]'(by omega) :: bs.data[i + 4]'(by omega) :: bs.data[i + 5]'(by omega) ::
+              bs.data[i + 6]'(by omega) :: bs.data[i + 7]'(by omega) :: bs.data[i + 8]'(by omega) ::
+              bs.data.toList.drop (i + 9) := by
+            rw [pipe_drop_cons bs i (by omega), pipe_drop_cons bs (i + 1) (by omega),
+                pipe_drop_cons bs (i + 2) (by omega), pipe_drop_cons bs (i + 3) (by omega),
+                pipe_drop_cons bs (i + 4) (by omega), pipe_drop_cons bs (i + 5) (by omega),
+                pipe_drop_cons bs (i + 6) (by omega), pipe_drop_cons bs (i + 7) (by omega),
+                pipe_drop_cons bs (i + 8) (by omega)]
+            rfl
+          rw [pipe_drop_cons bs i h] at hDrop9
+          rw [hEq] at hDrop9
+          injection hDrop9 with he0 hDrop8
+          injection hDrop8 with he1 hDrop7
+          injection hDrop7 with he2 hDrop6
+          injection hDrop6 with he3 hDrop5
+          injection hDrop5 with he4 hDrop4
+          injection hDrop4 with he5 hDrop3
+          injection hDrop3 with he6 hDrop2
+          injection hDrop2 with he7 hDrop1
+          injection hDrop1 with he8 _
+          have hMTrue : patchPinMatchAt bs i = true := by
+            unfold patchPinMatchAt
+            rw [pipe_byteArray_get!_eq bs i (by omega),
+                pipe_byteArray_get!_eq bs (i + 1) (by omega),
+                pipe_byteArray_get!_eq bs (i + 2) (by omega),
+                pipe_byteArray_get!_eq bs (i + 3) (by omega),
+                pipe_byteArray_get!_eq bs (i + 4) (by omega),
+                pipe_byteArray_get!_eq bs (i + 5) (by omega),
+                pipe_byteArray_get!_eq bs (i + 6) (by omega),
+                pipe_byteArray_get!_eq bs (i + 7) (by omega),
+                pipe_byteArray_get!_eq bs (i + 8) (by omega)]
+            have hC' : c = 0x9c ∨ c = 0xa2 := by
+              simpa only [Bool.or_eq_true, beq_iff_eq] using hC
+            simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq]
+            exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨h9, he0.symm⟩, he1.symm⟩, he2.symm⟩, he3.symm⟩, he4.symm⟩,
+                he5.symm⟩, he6.symm⟩, he7 ▸ hC'⟩, he8.symm⟩
+          rw [hMTrue] at hM; cases hM
+  · next h =>
+    have hGe : bs.data.toList.length ≤ i := by
+      rw [Array.length_toList]; exact Nat.le_of_not_lt h
+    rw [List.drop_eq_nil_of_le hGe, patchCodePartLenPins.go, List.reverse_reverse]
+termination_by bs.size - i
+
+@[csimp] theorem patchCodePartLenPins_eq_fast :
+    @patchCodePartLenPins = @patchCodePartLenPins.fast := by
+  funext bs delta exact
+  apply ByteArray.ext
+  apply Array.ext'
+  simp only [patchCodePartLenPins, patchCodePartLenPins.fast, List.toList_toArray,
+             pipe_byteArray_toList_eq]
+  have h := patchCodePartLenPins_goIdx_eq bs
+    (UInt8.ofNat ((bs.size + delta) &&& 0xff))
+    (UInt8.ofNat (((bs.size + delta) >>> 8) &&& 0xff))
+    (UInt8.ofNat (((bs.size + delta) >>> 16) &&& 0xff))
+    (UInt8.ofNat (((bs.size + delta) >>> 24) &&& 0xff))
+    0 (ByteArray.emptyWithCapacity bs.size)
+  have hEmp : (ByteArray.emptyWithCapacity bs.size).data.toList = [] := rfl
+  rw [hEmp, List.reverse_nil, List.drop_zero] at h
+  exact h.symm
 
 /-- Copy-to-top at depth `d`. Mirrors `Tracker.pick` / TS `bringToTop(_, false)`. -/
 def copyAtDepth : Nat → StackOp
@@ -487,7 +664,7 @@ private def validateStackOpFlat (methodName : String) : StackOp → Except Compi
         | none => .error (.unknownOpcode methodName name)
   | _ => .ok ()
 
-private def validateStackOps.fast (methodName : String) :
+def validateStackOps.fast (methodName : String) :
     List StackOp → Except CompileError Unit
   | [] => .ok ()
   | .ifOp thn els :: rest =>
@@ -505,7 +682,44 @@ private def validateStackOps.fast (methodName : String) :
       | .error e => .error e
       | .ok () => validateStackOps.fast methodName rest
 
-attribute [implemented_by validateStackOps.fast] validateStackOps
+private theorem validateStackOpFlat_eq (methodName : String) (op : StackOp)
+    (hNoIf : ∀ thn els, op ≠ .ifOp thn els) :
+    validateStackOpFlat methodName op = validateStackOp methodName op := by
+  cases op with
+  | ifOp thn els => exact absurd rfl (hNoIf thn els)
+  | opcode name => simp [validateStackOpFlat, validateStackOp]
+  | push _ | dup | swap | nip | over | rot | tuck | drop | roll _ | pick _
+  | pickStruct _ | placeholder _ _ | pushCodesepIndex | rawBytes _ =>
+      simp [validateStackOpFlat, validateStackOp]
+
+private theorem validateStackOps_fast_eq (methodName : String) (ops : List StackOp) :
+    validateStackOps.fast methodName ops = validateStackOps methodName ops := by
+  fun_induction validateStackOps.fast methodName ops with
+  | case1 => rw [validateStackOps]
+  | case2 thn els rest e hThn ihThn =>
+      rw [validateStackOps]; unfold validateStackOp
+      simp only [Bind.bind, Except.bind, ← ihThn, hThn]
+  | case3 thn rest hThn ihThn ihRest =>
+      rw [validateStackOps]; unfold validateStackOp
+      simp only [Bind.bind, Except.bind, ← ihThn, hThn, ihRest]
+  | case4 thn rest hThn eops e hEls ihThn ihEls =>
+      rw [validateStackOps]; unfold validateStackOp
+      simp only [Bind.bind, Except.bind, ← ihThn, hThn, ← ihEls, hEls]
+  | case5 thn rest hThn eops hEls ihThn ihEls ihRest =>
+      rw [validateStackOps]; unfold validateStackOp
+      simp only [Bind.bind, Except.bind, ← ihThn, hThn, ← ihEls, hEls, ihRest]
+  | case6 op rest hNotIf e hOp =>
+      rw [validateStackOps]
+      have hFlat := validateStackOpFlat_eq methodName op (fun t el h => hNotIf t el (by rw [h]))
+      simp only [Bind.bind, Except.bind, ← hFlat, hOp]
+  | case7 op rest hNotIf hOp ihRest =>
+      rw [validateStackOps]
+      have hFlat := validateStackOpFlat_eq methodName op (fun t el h => hNotIf t el (by rw [h]))
+      simp only [Bind.bind, Except.bind, ← hFlat, hOp, ihRest]
+
+@[csimp] theorem validateStackOps_eq_fast : @validateStackOps = @validateStackOps.fast := by
+  funext methodName ops
+  exact (validateStackOps_fast_eq methodName ops).symm
 
 def validateStackMethod (m : StackMethod) : Except CompileError Unit :=
   validateStackOps m.name m.ops

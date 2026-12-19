@@ -1005,7 +1005,7 @@ theorem runOpcode_NEGATE_int
   rw [runOpcode_NEGATE_def]
   unfold liftIntUnary StackState.pop?
   rw [hStk]
-  simp [asInt?]
+  simp
 
 theorem runOpcode_ABS_int
     (s : StackState) (i : Int) (rest : List Value)
@@ -1014,7 +1014,7 @@ theorem runOpcode_ABS_int
   rw [runOpcode_ABS_def]
   unfold liftIntUnary StackState.pop?
   rw [hStk]
-  simp [asInt?]
+  simp
 
 theorem runOpcode_1ADD_int
     (s : StackState) (i : Int) (rest : List Value)
@@ -1023,7 +1023,7 @@ theorem runOpcode_1ADD_int
   rw [runOpcode_1ADD_def]
   unfold liftIntUnary StackState.pop?
   rw [hStk]
-  simp [asInt?]
+  simp
 
 theorem runOpcode_1SUB_int
     (s : StackState) (i : Int) (rest : List Value)
@@ -1032,7 +1032,7 @@ theorem runOpcode_1SUB_int
   rw [runOpcode_1SUB_def]
   unfold liftIntUnary StackState.pop?
   rw [hStk]
-  simp [asInt?]
+  simp
 
 /-! #### Unary boolean op -/
 

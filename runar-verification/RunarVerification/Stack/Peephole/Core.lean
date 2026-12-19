@@ -721,7 +721,7 @@ theorem runOpcode_negate_vBigint (s : StackState) (i : Int) :
     = .ok (s.push (.vBigint (-i))) := by
   rw [runOpcode_NEGATE_def]
   unfold liftIntUnary StackState.pop? StackState.push
-  simp [asInt?]
+  simp
 
 /-- `runOps [OP_NEGATE, OP_NEGATE]` is the identity on any state with `.vBigint i` on top. -/
 private theorem run_two_negates_pushed (s' : StackState) (i : Int) :
@@ -840,7 +840,7 @@ theorem runOpcode_1add_vBigint (s : StackState) (i : Int) :
     = .ok (s.push (.vBigint (i + 1))) := by
   rw [runOpcode_1ADD_def]
   unfold liftIntUnary StackState.pop? StackState.push
-  simp [asInt?]
+  simp
 
 private theorem run_pushOne_then_add_int
     (s : StackState) (a : Int) (rest : List ANF.Eval.Value)
@@ -872,7 +872,7 @@ private theorem run_one_add_int
   rw [runOpcode_1ADD_def]
   unfold liftIntUnary StackState.pop?
   rw [hs]
-  simp [asInt?]
+  simp
   show runOps [] _ = _
   rw [runOps_nil]
 
@@ -1514,7 +1514,7 @@ theorem oneAdd_extends (s : StackState) (a : Int) (rest_stack : List ANF.Eval.Va
   rw [runOpcode_1ADD_def]
   unfold liftIntUnary StackState.pop?
   rw [hs]
-  simp [asInt?]
+  simp
   -- Both sides should now reduce to runOps rest applied to {state with stack := .vBigint (a + 1) :: rest_stack}
   cases s
   simp_all [StackState.push]
@@ -2425,7 +2425,7 @@ theorem stepNonIf_OPNEGATE_vBigint (s : StackState) (i : Int) (rest_top : List A
   rw [stepNonIf_opcode, runOpcode_NEGATE_def]
   unfold liftIntUnary StackState.pop?
   rw [hs]
-  simp [asInt?, StackState.push]
+  simp [StackState.push]
 
 /-- Two `OP_NEGATE`s return the state to its original form. -/
 theorem stepNonIf_OPNEGATE_OPNEGATE_vBigint
@@ -2844,7 +2844,7 @@ theorem oneAdd_pass_sound :
         rw [stepNonIf_opcode, runOpcode_1ADD_def]
         unfold liftIntUnary StackState.pop?
         rw [hSStack]
-        simp [asInt?, StackState.push]
+        simp [StackState.push]
       have hSEq : s' = ({ s with stack := rest_stack } : StackState).push (.vBigint (a + 1)) := by
         rw [hStepDef] at hStep1ADD
         exact ((Except.ok.injEq _ _).mp hStep1ADD).symm
@@ -4533,7 +4533,7 @@ theorem applyOneAdd_preserves_wellTypedRun :
         rw [stepNonIf_opcode, runOpcode_1ADD_def]
         unfold liftIntUnary StackState.pop?
         rw [hSStack]
-        simp [asInt?, StackState.push]
+        simp [StackState.push]
       have hSEq : s' = ({ s with stack := rest_stack } : StackState).push (.vBigint (a + 1)) := by
         rw [hStepDef] at hStep1ADD
         exact ((Except.ok.injEq _ _).mp hStep1ADD).symm

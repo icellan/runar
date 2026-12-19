@@ -599,7 +599,7 @@ theorem oneSub_extends (s : StackState) (a : Int) (rest_stack : List ANF.Eval.Va
   rw [runOpcode_1SUB_def]
   unfold liftIntUnary StackState.pop?
   rw [hs]
-  simp [asInt?]
+  simp
   cases s
   simp_all [StackState.push]
 
@@ -649,7 +649,7 @@ theorem oneSub_pass_sound :
         rw [stepNonIf_opcode, runOpcode_1SUB_def]
         unfold liftIntUnary StackState.pop?
         rw [hSStack]
-        simp [asInt?, StackState.push]
+        simp [StackState.push]
       have hSEq : s' = ({ s with stack := rest_stack } : StackState).push (.vBigint (a - 1)) := by
         rw [hStepDef] at hStep1SUB
         exact ((Except.ok.injEq _ _).mp hStep1SUB).symm
@@ -2197,7 +2197,7 @@ theorem applyOneSub_preserves_wellTypedRun :
         rw [stepNonIf_opcode, runOpcode_1SUB_def]
         unfold liftIntUnary StackState.pop?
         rw [hSStack]
-        simp [asInt?, StackState.push]
+        simp [StackState.push]
       have hSEq : s' = ({ s with stack := rest_stack } : StackState).push (.vBigint (a - 1)) := by
         rw [hStepDef] at hStep1SUB
         exact ((Except.ok.injEq _ _).mp hStep1SUB).symm
@@ -2876,7 +2876,7 @@ private theorem pushOneAdd_extends (s : StackState) (a : Int)
   rw [runOps_cons_PUSHbigint]
   rw [runOps_cons_opcode_eq, stepNonIf_opcode, runOpcode_1ADD_def]
   unfold liftIntUnary StackState.pop?
-  simp [asInt?]
+  simp
   rw [runOps_cons_PUSHbigint]
   cases s
   simp [StackState.push]
@@ -2888,7 +2888,7 @@ private theorem pushOneSub_extends (s : StackState) (a : Int)
   rw [runOps_cons_PUSHbigint]
   rw [runOps_cons_opcode_eq, stepNonIf_opcode, runOpcode_1SUB_def]
   unfold liftIntUnary StackState.pop?
-  simp [asInt?]
+  simp
   rw [runOps_cons_PUSHbigint]
   cases s
   simp [StackState.push]

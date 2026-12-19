@@ -9,8 +9,12 @@ ultimate authority.
 **Status:** **2 axioms** (`authBackend`, `preimageBackend` ONLY; **0 compiler/codegen
 axioms**; down from 125 → 38 → 2 in Wave 24), **0 `sorry`**, **0 `opaque`**,
 **0 `partial def`**, **0 `native_decide` repository-wide** (down from 121 → 0 in
-Wave 24; `native_decide in TCB: false` on every headline theorem), and **0 Lean compiler warnings** across all 135 library modules and verifier executables (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`). **102/102**
-in-scope conformance fixtures are directly `VERIFIED` (both Fold-OFF and Fold-ON,
+Wave 24; `native_decide in TCB: false` on every headline theorem), **0 unproved
+`@[implemented_by]` compiler twins** (all 33 fast-path peephole/emit/pipeline twins
+migrated to kernel-proved `@[csimp]` in Wave 52; Ratchet 4 in `scripts/check-tcb-drift.sh`
+enforces `implemented_by ≤ 2`, oracle axioms only), and **0 Lean compiler warnings** across
+all 146 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
+**102/102** in-scope conformance fixtures are directly `VERIFIED` (both Fold-OFF and Fold-ON,
 **102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `fullWrapper`, **102/102** `pinAligned`)
 and **102/102** are live byte-exact (`tests/PipelineGolden.lean`; only Go-only
 `bn254-pairing` is deferred). Every headline theorem is machine-checked via
@@ -424,6 +428,21 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
   - Wave 24 retired all 36 obsolete/inconsistent axioms in `Crypto/Spec.lean` (38 → 2
     axioms) and eliminated all 121 remaining `native_decide` occurrences across the
     entire repository (`0` `native_decide` in both `RunarVerification/` and `tests/`).
+  - Wave 52 migrated all 33 unproved `@[implemented_by]` fast-path compiler twins
+    (`Stack/Peephole/Defs.lean` ×28, `Script/Emit/Defs.lean` ×2, `Pipeline/Defs.lean` ×3)
+    to kernel-proved `@[csimp]` theorems (enforced by Ratchet 4: `implemented_by ≤ 2`,
+    oracle axioms only), aligned `Stack/Eval/Defs.lean` `liftIntUnary` to `asNum?`,
+    switched `OP_2DIV` / `OP_RSHIFTNUM` to truncating-toward-zero `Int.tdiv`, and
+    enforced R-169 upper bounds (`0 ≤ exp ≤ 32`, `0 ≤ n < 2^495`) in stateless
+    `ANF/Eval/Defs.lean` `pow` and `sqrt`.
+  - **Calibrated `OP_CHECKSIG` / `NULLFAIL` oracle boundary:** base `Stack/Eval/Defs.lean`
+    models `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` via the shared fixed-tx 2-argument
+    oracle `authBackend.checkSig sig pk` (with `OP_CODESEPARATOR` as a base stack no-op,
+    script-suffix / R-095 `_codePart` length-pin semantics modeled in `Stack/TxContext.lean`
+    and `CompileHexSafe{FullWrappers,ActivePins}.lean`, `SIGHASH_FORKID` modeled at the
+    `OP_PUSH_TX` layer in `Stack/SighashFlagGuard.lean` / `PushTxProof.lean`, and BIP-146
+    `SCRIPT_VERIFY_NULLFAIL` proved as a dedicated wrapper layer in
+    `Stack/CompSim/CompileHexSafeCapstone.lean`).
 
 ---
 
