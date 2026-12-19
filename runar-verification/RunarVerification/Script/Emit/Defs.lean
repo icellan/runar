@@ -50,22 +50,68 @@ def byteToHex (b : UInt8) : String :=
 def bytesToHex (b : ByteArray) : String :=
   b.toList.foldl (fun acc x => acc ++ byteToHex x) ""
 
-/-- O(n) zero-list runtime implementation of `bytesToHex`: pre-allocates a
-single `2 * b.size` ASCII byte buffer and converts once via `String.fromUTF8!`.
-Attached via `@[implemented_by]` so proof-side unfolding of `bytesToHex` is
-unchanged. -/
-private def bytesToHex.fast (b : ByteArray) : String := Id.run do
-  let n := b.size
-  let mut out := ByteArray.emptyWithCapacity (2 * n)
-  for i in [0:n] do
-    let x := b.get! i
-    let hi := (x >>> 4) &&& 0x0f
-    let lo := x &&& 0x0f
-    out := out.push (if hi < 10 then hi + 48 else hi + 87)
-    out := out.push (if lo < 10 then lo + 48 else lo + 87)
-  return String.fromUTF8! out
+/-- O(n) zero-list runtime implementation of `bytesToHex`: pushes ASCII hex digits
+directly into a uniquely-owned UTF-8 `String` buffer via tail recursion.
+Attached via a kernel-proved `@[csimp]` theorem so proof-side unfolding of
+`bytesToHex` is unchanged with zero `@[implemented_by]` trust assumptions. -/
+private def bytesToHex.go (b : ByteArray) (i : Nat) (acc : String) : String :=
+  if h : i < b.size then
+    let x := b[i]
+    bytesToHex.go b (i + 1) ((acc.push (nibbleToHex (x >>> 4))).push (nibbleToHex x))
+  else acc
+termination_by b.size - i
 
-attribute [implemented_by bytesToHex.fast] bytesToHex
+def bytesToHex.fast (b : ByteArray) : String :=
+  bytesToHex.go b 0 ""
+
+private theorem push_push_eq_append_byteToHex (acc : String) (x : UInt8) :
+    (acc.push (nibbleToHex (x >>> 4))).push (nibbleToHex x) = acc ++ byteToHex x := by
+  apply String.ext
+  simp [byteToHex]
+
+private theorem byteArray_toList_loop_eq (b : ByteArray) (i : Nat) (acc : List UInt8) :
+    ByteArray.toList.loop b i acc = acc.reverse ++ b.data.toList.drop i := by
+  unfold ByteArray.toList.loop
+  split
+  · next h =>
+    have hSz : i < b.data.toList.length := by rw [Array.length_toList]; exact h
+    have hDrop : b.data.toList.drop i = b.data[i] :: b.data.toList.drop (i + 1) := by
+      rw [List.drop_eq_getElem_cons hSz]; rfl
+    have hGet : b.get! i = b.data[i] := by
+      have h1 : b.get! i = b[i] := by
+        show b.data[i]! = b.data[i]
+        exact getElem!_pos b.data i h
+      exact h1
+    rw [byteArray_toList_loop_eq b (i + 1) (b.get! i :: acc), hDrop, hGet]
+    simp
+  · next h =>
+    have hGe : b.data.toList.length ≤ i := by
+      rw [Array.length_toList]; exact Nat.le_of_not_lt h
+    rw [List.drop_eq_nil_of_le hGe, List.append_nil]
+termination_by b.size - i
+
+private theorem byteArray_toList_eq_data (b : ByteArray) : b.toList = b.data.toList := by
+  simpa [ByteArray.toList] using byteArray_toList_loop_eq b 0 []
+
+private theorem bytesToHex_go_eq (b : ByteArray) (i : Nat) (acc : String) :
+    bytesToHex.go b i acc = (b.data.toList.drop i).foldl (fun a x => a ++ byteToHex x) acc := by
+  unfold bytesToHex.go
+  split
+  · next h =>
+    have hSz : i < b.data.toList.length := by rw [Array.length_toList]; exact h
+    have hDrop : b.data.toList.drop i = b.data[i] :: b.data.toList.drop (i + 1) := by
+      rw [List.drop_eq_getElem_cons hSz]; rfl
+    rw [hDrop, List.foldl_cons, ← push_push_eq_append_byteToHex]
+    exact bytesToHex_go_eq b (i + 1) _
+  · next h =>
+    have hGe : b.data.toList.length ≤ i := by
+      rw [Array.length_toList]; exact Nat.le_of_not_lt h
+    rw [List.drop_eq_nil_of_le hGe, List.foldl_nil]
+termination_by b.size - i
+
+@[csimp] theorem bytesToHex_eq_fast : @bytesToHex = @bytesToHex.fast := by
+  funext b
+  simpa [bytesToHex, bytesToHex.fast, byteArray_toList_eq_data] using (bytesToHex_go_eq b 0 "").symm
 
 /-! ## Script-number encoding (sign-magnitude little-endian)
 
@@ -294,12 +340,15 @@ end
 
 /-- Accumulator-threaded runtime twin of `emitOpsFastAux`: writes nested
 `.ifOp` branches directly into `acc` without allocating/copying intermediate
-`ByteArray`s, and uses tail-recursive `for` loops over flat op lists. -/
-private def pushBytesAcc (acc bs : ByteArray) : ByteArray := Id.run do
-  let mut a := acc
-  for i in [0:bs.size] do
-    a := a.push (bs.get! i)
-  return a
+`ByteArray`s, attached via a kernel-proved `@[csimp]` theorem. -/
+private def pushBytesAcc.go (bs : ByteArray) (i : Nat) (acc : ByteArray) : ByteArray :=
+  if h : i < bs.size then
+    pushBytesAcc.go bs (i + 1) (acc.push bs[i])
+  else acc
+termination_by bs.size - i
+
+private def pushBytesAcc (acc bs : ByteArray) : ByteArray :=
+  pushBytesAcc.go bs 0 acc
 
 mutual
 
@@ -331,14 +380,159 @@ private def emitStackOpAcc (acc : ByteArray) : StackOp → ByteArray
   | .pushCodesepIndex => acc.push 0x00
   | .rawBytes b      => pushBytesAcc acc b
 
-private def emitOpsFastAux.fast (acc : ByteArray) (ops : List StackOp) : ByteArray :=
+def emitOpsFastAux.fast (acc : ByteArray) (ops : List StackOp) : ByteArray :=
   match ops with
   | [] => acc
   | op :: rest => emitOpsFastAux.fast (emitStackOpAcc acc op) rest
 
 end
 
-attribute [implemented_by emitOpsFastAux.fast] emitOpsFastAux
+private theorem foldl_loop_eq_append_extract
+    (bs acc : ByteArray) (i j : Nat) (hij : j + i = bs.size) :
+    ByteArray.foldlM.loop (m := Id)
+        (fun a b => pure (a.push b)) bs bs.size (Nat.le_refl _) i j acc
+      = acc ++ bs.extract j bs.size := by
+  induction i generalizing j acc with
+  | zero =>
+    have hj_eq : j = bs.size := by omega
+    unfold ByteArray.foldlM.loop
+    by_cases hjlt : j < bs.size
+    · omega
+    · simp only [hjlt, ↓reduceDIte]
+      have hempty : bs.extract j bs.size = ByteArray.empty := by
+        apply ByteArray.ext; simp [hj_eq]
+      rw [hempty]
+      show acc = acc ++ ByteArray.empty
+      rw [ByteArray.append_empty]
+  | succ i ih =>
+    have hjlt : j < bs.size := by omega
+    unfold ByteArray.foldlM.loop
+    simp only [hjlt, ↓reduceDIte]
+    show (Id.run do
+      let b ← (pure (acc.push bs[j]) : Id ByteArray)
+      ByteArray.foldlM.loop (m := Id)
+        (fun a b' => pure (a.push b')) bs bs.size (Nat.le_refl _) i (j + 1) b
+      ) = acc ++ bs.extract j bs.size
+    simp only [Id.run, pure_bind]
+    rw [ih (acc.push bs[j]) (j + 1) (by omega)]
+    have hsplit : bs.extract j bs.size = bs.extract j (j + 1) ++ bs.extract (j + 1) bs.size :=
+      ByteArray.extract_eq_extract_append_extract (j + 1) (Nat.le_succ j) (by omega)
+    rw [hsplit, ← ByteArray.append_assoc, ByteArray.extract_add_one (by omega),
+        ByteArray.append_toByteArray_singleton]
+    rfl
+
+private theorem byteArray_foldl_push_eq_append (bs acc : ByteArray) :
+    bs.foldl (init := acc) (fun a b => a.push b) = acc ++ bs := by
+  show (Id.run <| ByteArray.foldlM (m := Id)
+        (fun a b => pure (a.push b)) acc bs 0 bs.size) = acc ++ bs
+  unfold ByteArray.foldlM
+  simp only [Nat.le_refl, ↓reduceDIte, Id.run]
+  have h := foldl_loop_eq_append_extract bs acc bs.size 0 (by omega)
+  show ByteArray.foldlM.loop (m := Id)
+        (fun a b => pure (a.push b)) bs bs.size (Nat.le_refl _) (bs.size - 0) 0 acc
+      = acc ++ bs
+  rw [Nat.sub_zero, h, ByteArray.extract_zero_size]
+
+private theorem pushBytesAcc_go_eq (bs : ByteArray) (i : Nat) (acc : ByteArray) :
+    pushBytesAcc.go bs i acc = acc ++ bs.extract i bs.size := by
+  unfold pushBytesAcc.go
+  split
+  · next h =>
+    rw [pushBytesAcc_go_eq bs (i + 1)]
+    have hsplit : bs.extract i bs.size = bs.extract i (i + 1) ++ bs.extract (i + 1) bs.size :=
+      ByteArray.extract_eq_extract_append_extract (i + 1) (Nat.le_succ i) (by omega)
+    rw [hsplit, ← ByteArray.append_assoc, ByteArray.extract_add_one h,
+        ByteArray.append_toByteArray_singleton]
+  · next h =>
+    have hGe : bs.size ≤ i := Nat.le_of_not_lt h
+    have hempty : bs.extract i bs.size = ByteArray.empty := by
+      apply ByteArray.ext
+      simp [hGe]
+    rw [hempty, ByteArray.append_empty]
+termination_by bs.size - i
+
+private theorem pushBytesAcc_eq_append (acc bs : ByteArray) :
+    pushBytesAcc acc bs = acc ++ bs := by
+  rw [pushBytesAcc, pushBytesAcc_go_eq, ByteArray.extract_zero_size]
+
+private theorem byteArray_push_eq_append_singleton (acc : ByteArray) (b : UInt8) :
+    acc.push b = acc ++ ByteArray.mk #[b] := by
+  have h : acc ++ [b].toByteArray = acc.push b := ByteArray.append_toByteArray_singleton
+  exact h.symm
+
+private theorem emitOpsFastAux_append_local (acc1 acc2 : ByteArray) (ops : List StackOp) :
+    emitOpsFastAux (acc1 ++ acc2) ops = acc1 ++ emitOpsFastAux acc2 ops := by
+  induction ops generalizing acc2 with
+  | nil => simp [emitOpsFastAux]
+  | cons op rest ih =>
+      simp only [emitOpsFastAux, byteArray_foldl_push_eq_append, ByteArray.append_assoc]
+      exact ih (acc2 ++ emitStackOpFast op)
+
+private theorem emitOpsFastAux_eq_append_local (acc : ByteArray) (ops : List StackOp) :
+    emitOpsFastAux acc ops = acc ++ emitOpsFast ops := by
+  simpa [emitOpsFast, ByteArray.append_empty] using
+    emitOpsFastAux_append_local acc ByteArray.empty ops
+
+mutual
+
+private theorem emitStackOpAcc_eq (acc : ByteArray) (op : StackOp) :
+    emitStackOpAcc acc op = acc ++ emitStackOpFast op := by
+  cases op with
+  | push v => rw [emitStackOpAcc, emitStackOpFast, pushBytesAcc_eq_append]
+  | dup => rw [emitStackOpAcc, emitStackOpFast]; exact byteArray_push_eq_append_singleton acc 0x76
+  | swap => rw [emitStackOpAcc, emitStackOpFast]; exact byteArray_push_eq_append_singleton acc 0x7c
+  | nip => rw [emitStackOpAcc, emitStackOpFast]; exact byteArray_push_eq_append_singleton acc 0x77
+  | over => rw [emitStackOpAcc, emitStackOpFast]; exact byteArray_push_eq_append_singleton acc 0x78
+  | rot => rw [emitStackOpAcc, emitStackOpFast]; exact byteArray_push_eq_append_singleton acc 0x7b
+  | tuck => rw [emitStackOpAcc, emitStackOpFast]; exact byteArray_push_eq_append_singleton acc 0x7d
+  | drop => rw [emitStackOpAcc, emitStackOpFast]; exact byteArray_push_eq_append_singleton acc 0x75
+  | roll d =>
+      rw [emitStackOpAcc, emitStackOpFast, pushBytesAcc_eq_append,
+          byteArray_push_eq_append_singleton, ByteArray.append_assoc]
+  | pick d =>
+      rw [emitStackOpAcc, emitStackOpFast, pushBytesAcc_eq_append,
+          byteArray_push_eq_append_singleton, ByteArray.append_assoc]
+  | pickStruct d =>
+      rw [emitStackOpAcc, emitStackOpFast, pushBytesAcc_eq_append,
+          byteArray_push_eq_append_singleton, ByteArray.append_assoc]
+  | opcode name =>
+      rw [emitStackOpAcc, emitStackOpFast]
+      cases opcodeByName? name with
+      | none => exact (@ByteArray.append_empty acc).symm
+      | some b => exact byteArray_push_eq_append_singleton acc b
+  | ifOp thn els =>
+      unfold emitStackOpAcc emitStackOpFast
+      dsimp only
+      rw [emitOpsFastAux_fast_eq (acc.push 0x63) thn, emitOpsFastAux_eq_append_local]
+      cases els with
+      | none =>
+          simp only [byteArray_push_eq_append_singleton, ByteArray.append_empty, ByteArray.append_assoc]
+      | some eops =>
+          cases eops with
+          | nil =>
+              simp only [byteArray_push_eq_append_singleton, ByteArray.append_empty, ByteArray.append_assoc]
+          | cons e es =>
+              dsimp only
+              rw [emitOpsFastAux_fast_eq _ (e :: es), emitOpsFastAux_eq_append_local]
+              simp only [byteArray_push_eq_append_singleton, ByteArray.append_assoc]
+  | placeholder _ _ => rw [emitStackOpAcc, emitStackOpFast]; exact byteArray_push_eq_append_singleton acc 0x00
+  | pushCodesepIndex => rw [emitStackOpAcc, emitStackOpFast]; exact byteArray_push_eq_append_singleton acc 0x00
+  | rawBytes b => rw [emitStackOpAcc, emitStackOpFast, pushBytesAcc_eq_append]
+
+private theorem emitOpsFastAux_fast_eq (acc : ByteArray) (ops : List StackOp) :
+    emitOpsFastAux.fast acc ops = emitOpsFastAux acc ops := by
+  cases ops with
+  | nil => rw [emitOpsFastAux.fast, emitOpsFastAux]
+  | cons op rest =>
+      rw [emitOpsFastAux.fast, emitOpsFastAux, byteArray_foldl_push_eq_append]
+      rw [emitStackOpAcc_eq acc op]
+      exact emitOpsFastAux_fast_eq (acc ++ emitStackOpFast op) rest
+
+end
+
+@[csimp] theorem emitOpsFastAux_eq_fast : @emitOpsFastAux = @emitOpsFastAux.fast := by
+  funext acc ops
+  exact (emitOpsFastAux_fast_eq acc ops).symm
 
 /-! ## Method emission (Phase 3w-d)
 

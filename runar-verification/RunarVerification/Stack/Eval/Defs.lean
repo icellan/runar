@@ -360,7 +360,7 @@ def liftIntUnary (s : StackState) (f : Int → Value) : EvalResult StackState :=
   match s.pop? with
   | none => .error (.unsupported "unary op: empty stack")
   | some (v, s') =>
-      match asInt? v with
+      match asNum? v with
       | some i => .ok (s'.push (f i))
       | none   => .error (.typeError "unary numeric op expects int")
 
@@ -649,7 +649,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_1ADD"    => liftIntUnary s (fun i => .vBigint (i + 1))
   | "OP_1SUB"    => liftIntUnary s (fun i => .vBigint (i - 1))
   | "OP_2MUL"    => liftIntUnary s (fun i => .vBigint (2 * i))
-  | "OP_2DIV"    => liftIntUnary s (fun i => .vBigint (i / 2))
+  | "OP_2DIV"    => liftIntUnary s (fun i => .vBigint (Int.tdiv i 2))
   | "OP_LSHIFT" =>
       match popN s 2 with
       | .error e => .error e
@@ -675,7 +675,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
               | _, _ => .error (.typeError "OP_RSHIFT expects bytes/int and int")
           | _ => .error (.unsupported "OP_RSHIFT popN bug")
   | "OP_LSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a * (2 ^ b.toNat)))
-  | "OP_RSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a / (2 ^ b.toNat)))
+  | "OP_RSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (Int.tdiv a (2 ^ b.toNat)))
   -- ---------------------------------------------------------------- comparison
   -- Consensus CScriptNum coercion (see `asNum?`): parsed numeric pushes
   -- above OP_16 re-enter as `vBytes`; the comparison + numeric-select
