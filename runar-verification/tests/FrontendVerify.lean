@@ -26,10 +26,12 @@
 import RunarVerification.Frontend.LowerProof
 import RunarVerification.Frontend.StatefulProof
 import RunarVerification.Frontend.Pass3Verify
+import RunarVerification.Frontend.Pass3MethodsVerify
 import RunarVerification.Frontend.StatefulPass3Verify
 import RunarVerification.Frontend.Json
 import RunarVerification.ANF.EcOptimize
 import RunarVerification.Stack.CompSim.ConsensusHardening
+import RunarVerification.Stack.CompSim.CleanStackParsed
 import RunarVerification.Stack.CompSim.StatefulConsensusHardening
 
 open RunarVerification
@@ -329,8 +331,11 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
             if !minOk then
               IO.eprintln s!"FAIL [{c.contractName}]: BIP-62 MINIMALDATA check failed"
               return 1
-            let pass3Ok := Frontend.Pass3Verify.typecheckContractStrict c
-            let cleanOk := checkStatelessProgramCleanStack certTarget
+            let pass3Ok := Frontend.Pass3MethodsVerify.typecheckContractStrictM c
+            let cleanOk := checkStatelessProgramCleanStack certTarget ||
+              (match target.methods.filter (·.isPublic), ANF.parseHex? gotHex with
+               | [m], some bs => CompSim.CleanStackParsed.checkCleanStackBytes bs m.params.length
+               | _, _ => false)
             let nBytes := gotHex.length / 2
             let theoremName :=
               match fold, isDispatch with

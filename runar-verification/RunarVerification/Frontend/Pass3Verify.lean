@@ -258,15 +258,30 @@ def typecheckBinOp (op : String) (tl tr : BaseType) (rt : Option String) : Optio
   | "||", .bool,   .bool   => some .bool
   | "===", .bytes, .bytes  => some .bool
   | "===", .bigint, .bigint => if rt == some "bytes" then none else some .bool
+  | "===", .bytes,  .bigint => if rt == some "bytes" then none else some .bool
+  | "===", .bigint, .bytes  => if rt == some "bytes" then none else some .bool
   | "===", .bool,   .bool   => if rt == some "bytes" then none else some .bool
   | "!==", .bytes, .bytes  => some .bool
   | "!==", .bigint, .bigint => if rt == some "bytes" then none else some .bool
+  | "!==", .bytes,  .bigint => if rt == some "bytes" then none else some .bool
+  | "!==", .bigint, .bytes  => if rt == some "bytes" then none else some .bool
   | "!==", .bool,   .bool   => if rt == some "bytes" then none else some .bool
   | "&",  .bytes,  .bytes  => some .bytes
+  | "&",  .bigint, .bigint => some .bytes
+  | "&",  .bytes,  .bigint => some .bytes
+  | "&",  .bigint, .bytes  => some .bytes
   | "|",  .bytes,  .bytes  => some .bytes
+  | "|",  .bigint, .bigint => some .bytes
+  | "|",  .bytes,  .bigint => some .bytes
+  | "|",  .bigint, .bytes  => some .bytes
   | "^",  .bytes,  .bytes  => some .bytes
+  | "^",  .bigint, .bigint => some .bytes
+  | "^",  .bytes,  .bigint => some .bytes
+  | "^",  .bigint, .bytes  => some .bytes
   | "<<", .bytes,  .bigint => some .bytes
+  | "<<", .bigint, .bigint => some .bytes
   | ">>", .bytes,  .bigint => some .bytes
+  | ">>", .bigint, .bigint => some .bytes
   | _,    _,       _       => none
 
 /-- Pass-3 unary operator type rule matching `03-typecheck.ts` and `ANF.Eval.evalUnaryOp`. -/
@@ -275,6 +290,7 @@ def typecheckUnaryOp (op : String) (to : BaseType) : Option BaseType :=
   | "!", .bool   => some .bool
   | "-", .bigint => some .bigint
   | "~", .bytes  => some .bytes
+  | "~", .bigint => some .bytes
   | _,   _       => none
 
 private theorem evalBinOp_eq_bool_of_eq (a b : Value) (rt : Option String) (out : Value)
@@ -367,6 +383,14 @@ theorem typecheckBinOp_sound {op : String} {tl tr tout : BaseType} {rt : Option 
     split at hTy
     · cases hTy
     · injection hTy with hO; subst hO; exact evalBinOp_eq_bool_of_eq lv rv rt out hEval
+  · -- "===" bytes/bigint
+    split at hTy
+    · cases hTy
+    · injection hTy with hO; subst hO; exact evalBinOp_eq_bool_of_eq lv rv rt out hEval
+  · -- "===" bigint/bytes
+    split at hTy
+    · cases hTy
+    · injection hTy with hO; subst hO; exact evalBinOp_eq_bool_of_eq lv rv rt out hEval
   · -- "===" bool
     split at hTy
     · cases hTy
@@ -378,11 +402,19 @@ theorem typecheckBinOp_sound {op : String} {tl tr tout : BaseType} {rt : Option 
     split at hTy
     · cases hTy
     · injection hTy with hO; subst hO; exact evalBinOp_neq_bool_of_neq lv rv rt out hEval
+  · -- "!==" bytes/bigint
+    split at hTy
+    · cases hTy
+    · injection hTy with hO; subst hO; exact evalBinOp_neq_bool_of_neq lv rv rt out hEval
+  · -- "!==" bigint/bytes
+    split at hTy
+    · cases hTy
+    · injection hTy with hO; subst hO; exact evalBinOp_neq_bool_of_neq lv rv rt out hEval
   · -- "!==" bool
     split at hTy
     · cases hTy
     · injection hTy with hO; subst hO; exact evalBinOp_neq_bool_of_neq lv rv rt out hEval
-  · -- "&"
+  · -- "&" bytes/bytes
     injection hTy with hO; subst hO
     cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
     rename_i ba bb
@@ -392,7 +424,37 @@ theorem typecheckBinOp_sound {op : String} {tl tr tout : BaseType} {rt : Option 
     cases hz : RunarVerification.Stack.zipBytesWith? (· &&& ·) ba bb <;> rw [hz] at hEval
     · cases hEval
     · injection hEval with hV; subst hV; trivial
-  · -- "|"
+  · -- "&" bigint/bigint
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ia ib
+    change (match RunarVerification.Stack.zipBytesWith? (· &&& ·) (RunarVerification.Stack.encodeMinimalLE ia) (RunarVerification.Stack.encodeMinimalLE ib) with
+            | some o => Except.ok (Value.vBytes o)
+            | none => Except.error (EvalError.typeError "bin_op & expects equal-length byte values")) = .ok out at hEval
+    cases hz : RunarVerification.Stack.zipBytesWith? (· &&& ·) (RunarVerification.Stack.encodeMinimalLE ia) (RunarVerification.Stack.encodeMinimalLE ib) <;> rw [hz] at hEval
+    · cases hEval
+    · injection hEval with hV; subst hV; trivial
+  · -- "&" bytes/bigint
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ba ib
+    change (match RunarVerification.Stack.zipBytesWith? (· &&& ·) ba (RunarVerification.Stack.encodeMinimalLE ib) with
+            | some o => Except.ok (Value.vBytes o)
+            | none => Except.error (EvalError.typeError "bin_op & expects equal-length byte values")) = .ok out at hEval
+    cases hz : RunarVerification.Stack.zipBytesWith? (· &&& ·) ba (RunarVerification.Stack.encodeMinimalLE ib) <;> rw [hz] at hEval
+    · cases hEval
+    · injection hEval with hV; subst hV; trivial
+  · -- "&" bigint/bytes
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ia bb
+    change (match RunarVerification.Stack.zipBytesWith? (· &&& ·) (RunarVerification.Stack.encodeMinimalLE ia) bb with
+            | some o => Except.ok (Value.vBytes o)
+            | none => Except.error (EvalError.typeError "bin_op & expects equal-length byte values")) = .ok out at hEval
+    cases hz : RunarVerification.Stack.zipBytesWith? (· &&& ·) (RunarVerification.Stack.encodeMinimalLE ia) bb <;> rw [hz] at hEval
+    · cases hEval
+    · injection hEval with hV; subst hV; trivial
+  · -- "|" bytes/bytes
     injection hTy with hO; subst hO
     cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
     rename_i ba bb
@@ -402,7 +464,37 @@ theorem typecheckBinOp_sound {op : String} {tl tr tout : BaseType} {rt : Option 
     cases hz : RunarVerification.Stack.zipBytesWith? (· ||| ·) ba bb <;> rw [hz] at hEval
     · cases hEval
     · injection hEval with hV; subst hV; trivial
-  · -- "^"
+  · -- "|" bigint/bigint
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ia ib
+    change (match RunarVerification.Stack.zipBytesWith? (· ||| ·) (RunarVerification.Stack.encodeMinimalLE ia) (RunarVerification.Stack.encodeMinimalLE ib) with
+            | some o => Except.ok (Value.vBytes o)
+            | none => Except.error (EvalError.typeError "bin_op | expects equal-length byte values")) = .ok out at hEval
+    cases hz : RunarVerification.Stack.zipBytesWith? (· ||| ·) (RunarVerification.Stack.encodeMinimalLE ia) (RunarVerification.Stack.encodeMinimalLE ib) <;> rw [hz] at hEval
+    · cases hEval
+    · injection hEval with hV; subst hV; trivial
+  · -- "|" bytes/bigint
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ba ib
+    change (match RunarVerification.Stack.zipBytesWith? (· ||| ·) ba (RunarVerification.Stack.encodeMinimalLE ib) with
+            | some o => Except.ok (Value.vBytes o)
+            | none => Except.error (EvalError.typeError "bin_op | expects equal-length byte values")) = .ok out at hEval
+    cases hz : RunarVerification.Stack.zipBytesWith? (· ||| ·) ba (RunarVerification.Stack.encodeMinimalLE ib) <;> rw [hz] at hEval
+    · cases hEval
+    · injection hEval with hV; subst hV; trivial
+  · -- "|" bigint/bytes
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ia bb
+    change (match RunarVerification.Stack.zipBytesWith? (· ||| ·) (RunarVerification.Stack.encodeMinimalLE ia) bb with
+            | some o => Except.ok (Value.vBytes o)
+            | none => Except.error (EvalError.typeError "bin_op | expects equal-length byte values")) = .ok out at hEval
+    cases hz : RunarVerification.Stack.zipBytesWith? (· ||| ·) (RunarVerification.Stack.encodeMinimalLE ia) bb <;> rw [hz] at hEval
+    · cases hEval
+    · injection hEval with hV; subst hV; trivial
+  · -- "^" bytes/bytes
     injection hTy with hO; subst hO
     cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
     rename_i ba bb
@@ -412,7 +504,37 @@ theorem typecheckBinOp_sound {op : String} {tl tr tout : BaseType} {rt : Option 
     cases hz : RunarVerification.Stack.zipBytesWith? (· ^^^ ·) ba bb <;> rw [hz] at hEval
     · cases hEval
     · injection hEval with hV; subst hV; trivial
-  · -- "<<"
+  · -- "^" bigint/bigint
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ia ib
+    change (match RunarVerification.Stack.zipBytesWith? (· ^^^ ·) (RunarVerification.Stack.encodeMinimalLE ia) (RunarVerification.Stack.encodeMinimalLE ib) with
+            | some o => Except.ok (Value.vBytes o)
+            | none => Except.error (EvalError.typeError "bin_op ^ expects equal-length byte values")) = .ok out at hEval
+    cases hz : RunarVerification.Stack.zipBytesWith? (· ^^^ ·) (RunarVerification.Stack.encodeMinimalLE ia) (RunarVerification.Stack.encodeMinimalLE ib) <;> rw [hz] at hEval
+    · cases hEval
+    · injection hEval with hV; subst hV; trivial
+  · -- "^" bytes/bigint
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ba ib
+    change (match RunarVerification.Stack.zipBytesWith? (· ^^^ ·) ba (RunarVerification.Stack.encodeMinimalLE ib) with
+            | some o => Except.ok (Value.vBytes o)
+            | none => Except.error (EvalError.typeError "bin_op ^ expects equal-length byte values")) = .ok out at hEval
+    cases hz : RunarVerification.Stack.zipBytesWith? (· ^^^ ·) ba (RunarVerification.Stack.encodeMinimalLE ib) <;> rw [hz] at hEval
+    · cases hEval
+    · injection hEval with hV; subst hV; trivial
+  · -- "^" bigint/bytes
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ia bb
+    change (match RunarVerification.Stack.zipBytesWith? (· ^^^ ·) (RunarVerification.Stack.encodeMinimalLE ia) bb with
+            | some o => Except.ok (Value.vBytes o)
+            | none => Except.error (EvalError.typeError "bin_op ^ expects equal-length byte values")) = .ok out at hEval
+    cases hz : RunarVerification.Stack.zipBytesWith? (· ^^^ ·) (RunarVerification.Stack.encodeMinimalLE ia) bb <;> rw [hz] at hEval
+    · cases hEval
+    · injection hEval with hV; subst hV; trivial
+  · -- "<<" bytes/bigint
     injection hTy with hO; subst hO
     cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
     rename_i ba bi
@@ -421,12 +543,30 @@ theorem typecheckBinOp_sound {op : String} {tl tr tout : BaseType} {rt : Option 
     by_cases hneg : bi < 0
     · rw [if_pos hneg] at hEval; cases hEval
     · rw [if_neg hneg] at hEval; injection hEval with hV; subst hV; trivial
-  · -- ">>"
+  · -- "<<" bigint/bigint
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ia bi
+    change (if bi < 0 then Except.error (EvalError.typeError "bin_op << negative shift")
+            else Except.ok (Value.vBytes (RunarVerification.Stack.lshiftBytes (RunarVerification.Stack.encodeMinimalLE ia) bi.toNat))) = .ok out at hEval
+    by_cases hneg : bi < 0
+    · rw [if_pos hneg] at hEval; cases hEval
+    · rw [if_neg hneg] at hEval; injection hEval with hV; subst hV; trivial
+  · -- ">>" bytes/bigint
     injection hTy with hO; subst hO
     cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
     rename_i ba bi
     change (if bi < 0 then Except.error (EvalError.typeError "bin_op >> negative shift")
             else Except.ok (Value.vBytes (RunarVerification.Stack.rshiftBytes ba bi.toNat))) = .ok out at hEval
+    by_cases hneg : bi < 0
+    · rw [if_pos hneg] at hEval; cases hEval
+    · rw [if_neg hneg] at hEval; injection hEval with hV; subst hV; trivial
+  · -- ">>" bigint/bigint
+    injection hTy with hO; subst hO
+    cases lv <;> cases rv <;> simp only [ValueHasType] at hl hr <;> try exact False.elim hl <;> try exact False.elim hr
+    rename_i ia bi
+    change (if bi < 0 then Except.error (EvalError.typeError "bin_op >> negative shift")
+            else Except.ok (Value.vBytes (RunarVerification.Stack.rshiftBytes (RunarVerification.Stack.encodeMinimalLE ia) bi.toNat))) = .ok out at hEval
     by_cases hneg : bi < 0
     · rw [if_pos hneg] at hEval; cases hEval
     · rw [if_neg hneg] at hEval; injection hEval with hV; subst hV; trivial
@@ -452,6 +592,11 @@ theorem typecheckUnaryOp_sound {op : String} {to tout : BaseType} {rt : Option S
     cases ov <;> simp only [ValueHasType] at ho <;> try exact False.elim ho
     rename_i bs
     change Except.ok (.vBytes (ByteArray.mk ((bs.toList.map (fun b => ~~~ b)).toArray))) = .ok out at hEval
+    injection hEval with hV; subst hV; trivial
+  · injection hTy with hO; subst hO
+    cases ov <;> simp only [ValueHasType] at ho <;> try exact False.elim ho
+    rename_i i
+    change Except.ok (.vBytes (ByteArray.mk (((RunarVerification.Stack.encodeMinimalLE i).toList.map (fun b => ~~~ b)).toArray))) = .ok out at hEval
     injection hEval with hV; subst hV; trivial
   · cases hTy
 
@@ -518,12 +663,58 @@ private def typecheckEcBuiltin (fn : String) (argTys : List BaseType) : Option B
   | "p384EncodeCompressed", [.bytes] => some .bytes
   | _, _ => none
 
-/-- Pass-3 builtin call signature table covering Rúnar's core hash, signature,
-math, Merkle, BLAKE3, secp256k1, and NIST P-256/P-384 builtins. -/
+private def typecheckCryptoExtBuiltin (fn : String) (argTys : List BaseType) : Option BaseType :=
+  match fn, argTys with
+  | "verifyWOTS", [.bytes, .bytes, .bytes] => some .bool
+  | "verifyWOTSPlus", [.bytes, .bytes, .bytes] => some .bool
+  | "verifySLHDSA_SHA2_128s", [.bytes, .bytes, .bytes] => some .bool
+  | "verifySLHDSA_SHA2_128f", [.bytes, .bytes, .bytes] => some .bool
+  | "verifySLHDSA_SHA2_192s", [.bytes, .bytes, .bytes] => some .bool
+  | "verifySLHDSA_SHA2_192f", [.bytes, .bytes, .bytes] => some .bool
+  | "verifySLHDSA_SHA2_256s", [.bytes, .bytes, .bytes] => some .bool
+  | "verifySLHDSA_SHA2_256f", [.bytes, .bytes, .bytes] => some .bool
+  | "sha256Compress", [.bytes, .bytes] => some .bytes
+  | "sha256Finalize", [.bytes, .bytes, .bigint] => some .bytes
+  | "bbFieldAdd", [.bigint, .bigint] => some .bigint
+  | "bbFieldSub", [.bigint, .bigint] => some .bigint
+  | "bbFieldMul", [.bigint, .bigint] => some .bigint
+  | "bbFieldInv", [.bigint] => some .bigint
+  | "bbExt4Mul0", [.bigint, .bigint, .bigint, .bigint, .bigint, .bigint, .bigint, .bigint] => some .bigint
+  | "bbExt4Mul1", [.bigint, .bigint, .bigint, .bigint, .bigint, .bigint, .bigint, .bigint] => some .bigint
+  | "bbExt4Mul2", [.bigint, .bigint, .bigint, .bigint, .bigint, .bigint, .bigint, .bigint] => some .bigint
+  | "bbExt4Mul3", [.bigint, .bigint, .bigint, .bigint, .bigint, .bigint, .bigint, .bigint] => some .bigint
+  | "bbExt4Inv0", [.bigint, .bigint, .bigint, .bigint] => some .bigint
+  | "bbExt4Inv1", [.bigint, .bigint, .bigint, .bigint] => some .bigint
+  | "bbExt4Inv2", [.bigint, .bigint, .bigint, .bigint] => some .bigint
+  | "bbExt4Inv3", [.bigint, .bigint, .bigint, .bigint] => some .bigint
+  | _, _ => none
+
+/-- Pass-3 builtin call signature table covering Rúnar's 67 core hash, signature,
+math, Merkle, BLAKE3, secp256k1, NIST P-256/P-384, WOTS/WOTS+, SLH-DSA,
+SHA-256 compression/finalization, and Baby Bear / Ext4 field builtins. -/
 def typecheckBuiltinCall (fn : String) (argTys : List BaseType) : Option BaseType :=
   typecheckHashSigBuiltin fn argTys <|>
   typecheckMathBuiltin fn argTys <|>
-  typecheckEcBuiltin fn argTys
+  typecheckEcBuiltin fn argTys <|>
+  typecheckCryptoExtBuiltin fn argTys
+
+/-- Pass-3 byte-manipulation builtin signature table (13 builtins). -/
+def typecheckCoreBytesBuiltin (fn : String) (argTys : List BaseType) : Option BaseType :=
+  match fn, argTys with
+  | "cat",          [.bytes, .bytes] => some .bytes
+  | "len",          [.bytes] => some .bigint
+  | "substr",       [.bytes, .bigint, .bigint] => some .bytes
+  | "num2bin",      [.bigint, .bigint] => some .bytes
+  | "int2str",      [.bigint, .bigint] => some .bytes
+  | "bin2num",      [.bytes] => some .bigint
+  | "unpack",       [.bytes] => some .bigint
+  | "pack",         [.bigint] => some .bytes
+  | "split",        [.bytes, .bigint] => some .bytes
+  | "reverseBytes", [.bytes] => some .bytes
+  | "left",         [.bytes, .bigint] => some .bytes
+  | "right",        [.bytes, .bigint] => some .bytes
+  | "toByteString", [.bytes] => some .bytes
+  | _, _ => none
 
 private theorem callBuiltin_merkle_bytes {vs : List Value} {out : Value}
     (h : callBuiltin? "merkleRootSha256" vs = .ok (some out) ∨
@@ -657,6 +848,56 @@ private theorem typecheckEcBuiltin_sound {fn : String} {argTys : List BaseType} 
     | exact callBuiltin_ok_bool hEval (by simp)
     | exact callBuiltin_ok_bigint hEval (by simp)
 
+private theorem callBuiltin_ok_cryptoExt_bool {fn : String} {vs : List Value} {out : Value}
+    (h : callBuiltin? fn vs = .ok (some out)) :
+    (fn = "verifyWOTS" ∨ fn = "verifyWOTSPlus" ∨
+     fn = "verifySLHDSA_SHA2_128s" ∨ fn = "verifySLHDSA_SHA2_128f" ∨
+     fn = "verifySLHDSA_SHA2_192s" ∨ fn = "verifySLHDSA_SHA2_192f" ∨
+     fn = "verifySLHDSA_SHA2_256s" ∨ fn = "verifySLHDSA_SHA2_256f") →
+    ValueHasType out .bool := by
+  intro hFn
+  rcases hFn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals
+    conv at h => lhs; whnf
+    repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
+    all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
+
+private theorem callBuiltin_ok_cryptoExt_bytes {fn : String} {vs : List Value} {out : Value}
+    (h : callBuiltin? fn vs = .ok (some out)) :
+    (fn = "sha256Compress" ∨ fn = "sha256Finalize") →
+    ValueHasType out .bytes := by
+  intro hFn
+  rcases hFn with rfl | rfl
+  all_goals
+    conv at h => lhs; whnf
+    repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
+    all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
+
+private theorem callBuiltin_ok_cryptoExt_bigint {fn : String} {vs : List Value} {out : Value}
+    (h : callBuiltin? fn vs = .ok (some out)) :
+    (fn = "bbFieldAdd" ∨ fn = "bbFieldSub" ∨ fn = "bbFieldMul" ∨ fn = "bbFieldInv" ∨
+     fn = "bbExt4Mul0" ∨ fn = "bbExt4Mul1" ∨ fn = "bbExt4Mul2" ∨ fn = "bbExt4Mul3" ∨
+     fn = "bbExt4Inv0" ∨ fn = "bbExt4Inv1" ∨ fn = "bbExt4Inv2" ∨ fn = "bbExt4Inv3") →
+    ValueHasType out .bigint := by
+  intro hFn
+  rcases hFn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals
+    conv at h => lhs; whnf
+    repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
+    all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
+
+private theorem typecheckCryptoExtBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
+    {vs : List Value} {out : Value}
+    (hTy : typecheckCryptoExtBuiltin fn argTys = some tout)
+    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    ValueHasType out tout := by
+  unfold typecheckCryptoExtBuiltin at hTy
+  split at hTy <;> try cases hTy
+  all_goals first
+    | exact callBuiltin_ok_cryptoExt_bool hEval (by simp)
+    | exact callBuiltin_ok_cryptoExt_bytes hEval (by simp)
+    | exact callBuiltin_ok_cryptoExt_bigint hEval (by simp)
+
 /-- Soundness of `typecheckBuiltinCall` against `ANF.Eval.callBuiltin?`. -/
 theorem typecheckBuiltinCall_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
     {vs : List Value} {out : Value}
@@ -677,9 +918,169 @@ theorem typecheckBuiltinCall_sound {fn : String} {argTys : List BaseType} {tout 
           exact typecheckMathBuiltin_sound h2 hEval
       | none =>
           rw [h2] at hTy
-          exact typecheckEcBuiltin_sound hTy hEval
+          cases h3 : typecheckEcBuiltin fn argTys with
+          | some τ =>
+              rw [h3] at hTy; injection hTy with hEq; subst hEq
+              exact typecheckEcBuiltin_sound h3 hEval
+          | none =>
+              rw [h3] at hTy
+              exact typecheckCryptoExtBuiltin_sound hTy hEval
 
-/-- Pass-3 core expression typechecker (pure core + 45 verified Rúnar builtins). -/
+/-- Pairwise typing relation between evaluated argument values and inferred types. -/
+inductive AllPairwiseP {α β : Type} (R : α → β → Prop) : List α → List β → Prop
+  | nil : AllPairwiseP R [] []
+  | cons {a : α} {b : β} {as : List α} {bs : List β} : R a b → AllPairwiseP R as bs → AllPairwiseP R (a :: as) (b :: bs)
+
+/-- Soundness of `typecheckCoreBytesBuiltin` against `ANF.Eval.callBuiltin?`. -/
+theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
+    {vs : List Value} {out : Value}
+    (hTy : typecheckCoreBytesBuiltin fn argTys = some tout)
+    (hArgsTy : AllPairwiseP ValueHasType vs argTys)
+    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    ValueHasType out tout := by
+  unfold typecheckCoreBytesBuiltin at hTy
+  split at hTy <;> try cases hTy
+  · -- cat : [.bytes, .bytes] → .bytes
+    match vs, hArgsTy with
+    | [a, b], .cons ha (.cons hb .nil) =>
+        cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
+        rename_i ba bb
+        change Except.ok (some (.vBytes (ba ++ bb))) = .ok (some out) at hEval
+        injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- len : [.bytes] → .bigint
+    match vs, hArgsTy with
+    | [a], .cons ha .nil =>
+        cases a <;> simp only [ValueHasType] at ha <;> try exact False.elim ha
+        rename_i bs
+        change Except.ok (some (.vBigint bs.size)) = .ok (some out) at hEval
+        injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- substr : [.bytes, .bigint, .bigint] → .bytes
+    match vs, hArgsTy with
+    | [a, b, c], .cons ha (.cons hb (.cons hc .nil)) =>
+        cases a <;> cases b <;> cases c <;> simp only [ValueHasType] at ha hb hc <;>
+          try exact False.elim ha <;> try exact False.elim hb <;> try exact False.elim hc
+        rename_i bs st ln
+        rw [Stack.CompSim.callBuiltin_substr_eq] at hEval
+        repeat (any_goals split at hEval)
+        all_goals first | (injection hEval with h1; injection h1 with h2; subst h2; trivial) | cases hEval
+  · -- num2bin : [.bigint, .bigint] → .bytes
+    match vs, hArgsTy with
+    | [a, b], .cons ha (.cons hb .nil) =>
+        cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
+        rename_i n sz
+        have hEq : callBuiltin? "num2bin" [.vBigint n, .vBigint sz] =
+            ((if sz < 0 then .error (.typeError "num2bin expects non-negative byte length") else .ok sz.toNat) >>=
+              fun size => match Stack.num2binEncode? n size with
+                | some o => .ok (some (.vBytes o))
+                | none => .error (.typeError "num2bin value does not fit byte length")) := rfl
+        rw [hEq] at hEval
+        by_cases hNeg : sz < 0
+        · simp [hNeg, Bind.bind, Except.bind] at hEval
+        · simp only [hNeg, ↓reduceIte, Bind.bind, Except.bind] at hEval
+          cases hEnc : Stack.num2binEncode? n sz.toNat with
+          | none => rw [hEnc] at hEval; cases hEval
+          | some o => rw [hEnc] at hEval; injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- int2str : [.bigint, .bigint] → .bytes
+    match vs, hArgsTy with
+    | [a, b], .cons ha (.cons hb .nil) =>
+        cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
+        rename_i n sz
+        have hEq : callBuiltin? "int2str" [.vBigint n, .vBigint sz] =
+            ((if sz < 0 then .error (.typeError "int2str expects non-negative byte length") else .ok sz.toNat) >>=
+              fun size => match Stack.num2binEncode? n size with
+                | some o => .ok (some (.vBytes o))
+                | none => .error (.typeError "int2str value does not fit byte length")) := rfl
+        rw [hEq] at hEval
+        by_cases hNeg : sz < 0
+        · simp [hNeg, Bind.bind, Except.bind] at hEval
+        · simp only [hNeg, ↓reduceIte, Bind.bind, Except.bind] at hEval
+          cases hEnc : Stack.num2binEncode? n sz.toNat with
+          | none => rw [hEnc] at hEval; cases hEval
+          | some o => rw [hEnc] at hEval; injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- bin2num : [.bytes] → .bigint
+    match vs, hArgsTy with
+    | [a], .cons ha .nil =>
+        cases a <;> simp only [ValueHasType] at ha <;> try exact False.elim ha
+        rename_i bs
+        change Except.ok (some (.vBigint (Stack.decodeMinimalLE bs))) = .ok (some out) at hEval
+        injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- unpack : [.bytes] → .bigint
+    match vs, hArgsTy with
+    | [a], .cons ha .nil =>
+        cases a <;> simp only [ValueHasType] at ha <;> try exact False.elim ha
+        rename_i bs
+        change Except.ok (some (.vBigint (Stack.decodeMinimalLE bs))) = .ok (some out) at hEval
+        injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- pack : [.bigint] → .bytes
+    match vs, hArgsTy with
+    | [a], .cons ha .nil =>
+        cases a <;> simp only [ValueHasType] at ha <;> try exact False.elim ha
+        rename_i n
+        change Except.ok (some (.vBytes (Stack.encodeMinimalLE n))) = .ok (some out) at hEval
+        injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- split : [.bytes, .bigint] → .bytes
+    match vs, hArgsTy with
+    | [a, b], .cons ha (.cons hb .nil) =>
+        cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
+        rename_i bs idx
+        rw [Stack.CompSim.callBuiltin_split_eq] at hEval
+        repeat (any_goals split at hEval)
+        all_goals first | (injection hEval with h1; injection h1 with h2; subst h2; trivial) | cases hEval
+  · -- reverseBytes : [.bytes] → .bytes
+    match vs, hArgsTy with
+    | [a], .cons ha .nil =>
+        cases a <;> simp only [ValueHasType] at ha <;> try exact False.elim ha
+        rename_i bs
+        have hEq : callBuiltin? "reverseBytes" [.vBytes bs] =
+            (if bs.size > 520 then .error (.typeError "reverseBytes input exceeds the 520-byte limit")
+             else .ok (some (.vBytes (ByteArray.mk (bs.toList.reverse.toArray))))) := rfl
+        rw [hEq] at hEval
+        split at hEval
+        · cases hEval
+        · injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- left : [.bytes, .bigint] → .bytes
+    match vs, hArgsTy with
+    | [a, b], .cons ha (.cons hb .nil) =>
+        cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
+        rename_i bs ln
+        have hEq : callBuiltin? "left" [.vBytes bs, .vBigint ln] =
+            ((if ln < 0 then .error (.typeError "left expects non-negative length") else .ok ln.toNat) >>=
+              fun len' => .ok (some (.vBytes (bs.extract 0 (0 + len'))))) := rfl
+        rw [hEq] at hEval
+        by_cases hNeg : ln < 0
+        · simp [hNeg, Bind.bind, Except.bind] at hEval
+        · simp only [hNeg, ↓reduceIte, Bind.bind, Except.bind] at hEval
+          injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- right : [.bytes, .bigint] → .bytes
+    match vs, hArgsTy with
+    | [a, b], .cons ha (.cons hb .nil) =>
+        cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
+        rename_i bs ln
+        have hEq : callBuiltin? "right" [.vBytes bs, .vBigint ln] =
+            ((if ln < 0 then .error (.typeError "right expects non-negative length") else .ok ln.toNat) >>=
+              fun len' => .ok (some (.vBytes (bs.extract (bs.size - len') bs.size)))) := rfl
+        rw [hEq] at hEval
+        by_cases hNeg : ln < 0
+        · simp [hNeg, Bind.bind, Except.bind] at hEval
+        · simp only [hNeg, ↓reduceIte, Bind.bind, Except.bind] at hEval
+          injection hEval with h1; injection h1 with h2; subst h2; trivial
+  · -- toByteString : [.bytes] → .bytes
+    match vs, hArgsTy with
+    | [a], .cons ha .nil =>
+        cases a <;> simp only [ValueHasType] at ha <;> try exact False.elim ha
+        rename_i bs
+        change Except.ok (some (.vBytes bs)) = .ok (some out) at hEval
+        injection hEval with h1; injection h1 with h2; subst h2; trivial
+
+theorem callBuiltin_checkMultiSig_bool {vs : List Value} {out : Value}
+    (h : callBuiltin? "checkMultiSig" vs = .ok (some out)) :
+    ValueHasType out .bool := by
+  conv at h => lhs; whnf
+  repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
+  all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
+
+mutual
+/-- Pass-3 core expression typechecker (pure core + 80 verified Rúnar builtins + `checkMultiSig`). -/
 def typecheckExpr (Γp Γprop Γl : TyCtx) : Expr → Option BaseType
   | .intLit _   => some .bigint
   | .boolLit _  => some .bool
@@ -702,12 +1103,30 @@ def typecheckExpr (Γp Γprop Γl : TyCtx) : Expr → Option BaseType
       | some .bool, some tt, some te => if tt == te then some tt else none
       | _, _, _ => none
   | .call fn args =>
-      match args.mapM (typecheckExpr Γp Γprop Γl) with
-      | some argTys => typecheckBuiltinCall fn argTys
-      | none => none
+      match fn, args with
+      | "checkMultiSig", [.arrayLit sigs, .arrayLit pks] =>
+          match typecheckExprs Γp Γprop Γl sigs, typecheckExprs Γp Γprop Γl pks with
+          | some sigTys, some pkTys =>
+              if sigTys.all (· == .bytes) && pkTys.all (· == .bytes) then some .bool else none
+          | _, _ => none
+      | fn', args' =>
+          match typecheckExprs Γp Γprop Γl args' with
+          | some argTys => typecheckBuiltinCall fn' argTys <|> typecheckCoreBytesBuiltin fn' argTys
+          | none => none
   | .methodCall _ _ => none
   | .arrayLit _     => none
+termination_by e => sizeOf e
 
+def typecheckExprs (Γp Γprop Γl : TyCtx) : List Expr → Option (List BaseType)
+  | [] => some []
+  | e :: es =>
+      match typecheckExpr Γp Γprop Γl e, typecheckExprs Γp Γprop Γl es with
+      | some τ, some τs => some (τ :: τs)
+      | _, _ => none
+termination_by es => sizeOf es
+end
+
+mutual
 /-- Soundness of `typecheckExpr`: if `typecheckExpr Γp Γprop Γl e = some τ`
 under a well-typed `ASTState`, and `evalExprFuel methods fuel s e = .ok v`,
 then `ValueHasType v τ`. -/
@@ -829,28 +1248,81 @@ theorem typecheckExpr_sound (methods : List MethodAST) (fuel : Nat)
                       · have hbeq : (tt == te) = false := beq_false_of_ne hEq
                         simp [hbeq] at hTy
   | .call fn args, τ, v, hTy, hEval => by
-      simp only [typecheckExpr] at hTy
-      cases hArgs : args.mapM (typecheckExpr Γp Γprop Γl) with
-      | none => simp [hArgs] at hTy
-      | some argTys =>
-          simp only [hArgs] at hTy
-          rw [evalExprFuel] at hEval
-          simp only [bind, Except.bind] at hEval
-          cases hEvs : evalExprsFuel methods fuel s args with
-          | error _ => rw [hEvs] at hEval; cases hEval
-          | ok vs =>
-              rw [hEvs] at hEval; dsimp only at hEval
-              cases hCall : callBuiltin? fn vs with
-              | error _ => rw [hCall] at hEval; cases hEval
-              | ok optV =>
-                  rw [hCall] at hEval; dsimp only at hEval
-                  cases optV with
-                  | none => cases hEval
-                  | some w =>
-                      injection hEval with hw; subst hw
-                      exact typecheckBuiltinCall_sound hTy hCall
+      rw [typecheckExpr.eq_def] at hTy; dsimp only at hTy
+      rw [evalExprFuel] at hEval
+      simp only [bind, Except.bind] at hEval
+      cases hEvs : evalExprsFuel methods fuel s args with
+      | error _ => rw [hEvs] at hEval; cases hEval
+      | ok vs =>
+          rw [hEvs] at hEval; dsimp only at hEval
+          cases hCall : callBuiltin? fn vs with
+          | error _ => rw [hCall] at hEval; cases hEval
+          | ok optV =>
+              rw [hCall] at hEval; dsimp only at hEval
+              cases optV with
+              | none => cases hEval
+              | some w =>
+                  injection hEval with hw; subst hw
+                  split at hTy
+                  · -- checkMultiSig [.arrayLit sigs, .arrayLit pks]
+                    split at hTy
+                    · split at hTy
+                      · injection hTy with hEq; subst hEq
+                        exact callBuiltin_checkMultiSig_bool hCall
+                      · cases hTy
+                    · cases hTy
+                  · -- general builtin call
+                    cases hArgs : typecheckExprs Γp Γprop Γl args with
+                    | none => rw [hArgs] at hTy; cases hTy
+                    | some argTys =>
+                        rw [hArgs] at hTy
+                        simp only [HOrElse.hOrElse, OrElse.orElse] at hTy
+                        cases h1 : typecheckBuiltinCall fn argTys with
+                        | some τ1 =>
+                            rw [h1] at hTy; injection hTy with hEq; subst hEq
+                            exact typecheckBuiltinCall_sound h1 hCall
+                        | none =>
+                            rw [h1] at hTy
+                            have hArgsTy := typecheckExprs_sound methods fuel hState args argTys vs hArgs hEvs
+                            exact typecheckCoreBytesBuiltin_sound hTy hArgsTy hCall
   | .methodCall _ _, _, _, hTy, _ => by simp [typecheckExpr] at hTy
   | .arrayLit _, _, _, hTy, _ => by simp [typecheckExpr] at hTy
+termination_by e _ _ => sizeOf e
+
+theorem typecheckExprs_sound (methods : List MethodAST) (fuel : Nat)
+    {Γp Γprop Γl : TyCtx} {s : ASTState}
+    (hState : TypedState Γp Γprop Γl s) :
+    ∀ (es : List Expr) (argTys : List BaseType) (vs : List Value),
+      typecheckExprs Γp Γprop Γl es = some argTys →
+      evalExprsFuel methods fuel s es = .ok vs →
+      AllPairwiseP ValueHasType vs argTys
+  | [], argTys, vs, hTy, hEval => by
+      simp [typecheckExprs] at hTy; subst hTy
+      simp [evalExprsFuel] at hEval; subst hEval; exact .nil
+  | e :: es, argTys, vs, hTy, hEval => by
+      simp only [typecheckExprs] at hTy
+      cases hTe : typecheckExpr Γp Γprop Γl e with
+      | none => simp [hTe] at hTy
+      | some τ =>
+          cases hTr : typecheckExprs Γp Γprop Γl es with
+          | none => simp [hTe, hTr] at hTy
+          | some τs =>
+              simp only [hTe, hTr, Option.some.injEq] at hTy; subst hTy
+              rw [evalExprsFuel] at hEval
+              simp only [bind, Except.bind] at hEval
+              cases hEv : evalExprFuel methods fuel s e with
+              | error _ => rw [hEv] at hEval; cases hEval
+              | ok v =>
+                  rw [hEv] at hEval
+                  cases hEvr : evalExprsFuel methods fuel s es with
+                  | error _ => rw [hEvr] at hEval; cases hEval
+                  | ok vs' =>
+                      rw [hEvr] at hEval; injection hEval with hV; subst hV
+                      exact .cons
+                        (typecheckExpr_sound methods fuel hState e τ v hTe hEv)
+                        (typecheckExprs_sound methods fuel hState es τs vs' hTr hEvr)
+termination_by es _ _ => sizeOf es
+end
 
 /-- Extension preservation: every local typed in `Γl` retains its exact
 `BaseType` in `Γl'`. Holds unconditionally because `typecheckStmtStrict`

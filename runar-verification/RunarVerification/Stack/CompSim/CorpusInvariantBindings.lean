@@ -67,8 +67,7 @@ theorem p2pkh_universal_pass3_wellTyped (pkh : ByteArray) :
     typecheckContractStrict (p2pkhContract pkh) = true := by
   simp only [typecheckContractStrict, typecheckMethodStrict, p2pkhContract, p2pkhUnlockMethod,
     paramsToTyCtx, propsToTyCtx, anfTypeToBaseType, List.filter, List.all, List.map,
-    typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr,
-    List.mapM, List.mapM.loop, Option.bind, pure, Bind.bind,
+    typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr, typecheckExprs,
     lookupTy, List.find?, Option.map, String.reduceBEq,
     typecheckBuiltinCall, typecheckBinOp, HOrElse.hOrElse, OrElse.orElse,
     Option.isSome, Bool.and_true]
@@ -86,8 +85,7 @@ theorem dualAuth_universal_pass3_wellTyped (ownerKey backupKey : ByteArray) :
     typecheckContractStrict (dualAuthContract ownerKey backupKey) = true := by
   simp only [typecheckContractStrict, typecheckMethodStrict, dualAuthContract,
     paramsToTyCtx, propsToTyCtx, anfTypeToBaseType, List.filter, List.all, List.map,
-    typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr,
-    List.mapM, List.mapM.loop, Option.bind, pure, Bind.bind,
+    typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr, typecheckExprs,
     lookupTy, List.find?, Option.map, String.reduceBEq,
     typecheckBuiltinCall, HOrElse.hOrElse, OrElse.orElse,
     Option.isSome, Bool.and_true]
@@ -105,8 +103,7 @@ theorem hybridP256Wallet_universal_pass3_wellTyped (ecdsaPkh p256Pkh : ByteArray
     typecheckContractStrict (hybridP256WalletContract ecdsaPkh p256Pkh) = true := by
   simp only [typecheckContractStrict, typecheckMethodStrict, hybridP256WalletContract,
     hybridP256SpendMethod, paramsToTyCtx, propsToTyCtx, anfTypeToBaseType, List.filter, List.all,
-    List.map, typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr,
-    List.mapM, List.mapM.loop, Option.bind, pure, Bind.bind,
+    List.map, typecheckStmtsStrict, typecheckStmtStrict, typecheckExpr, typecheckExprs,
     lookupTy, List.find?, Option.map, String.reduceBEq,
     typecheckBuiltinCall, typecheckBinOp, HOrElse.hOrElse, OrElse.orElse,
     Option.isSome, Bool.and_true]
