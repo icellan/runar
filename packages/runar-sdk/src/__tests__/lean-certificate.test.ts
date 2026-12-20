@@ -5,6 +5,7 @@ import {
   computeArtifactScriptSha256,
   createVerifiedContract,
   deployVerifiedContract,
+  verifyContractInstance,
   verifyDeployedLockingScript,
   verifyLeanCertificate,
 } from '../lean-certificate.js';
@@ -196,5 +197,57 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
     expect(() =>
       createVerifiedContract(splicedArtifact, [pkh], { requireExactLockingScript: true }),
     ).toThrow(/differs from certified template/);
+  });
+
+  it('Wave 60 (R6): classifies coverageLevel explicitly (deployed-exact, direct-stateful-prefix, direct-stateless, template) and catches post-construction inscription mutation', () => {
+    // 1. Stateless exact match -> deployed-exact
+    const directArtifact = makeFullCertifiedArtifact({ deployment: 'direct' });
+    const exactRes = verifyDeployedLockingScript(directArtifact, []);
+    expect(exactRes.coverageLevel).toBe('deployed-exact');
+
+    // 2. Stateful direct contract with OP_RETURN <state> suffix -> direct-stateful-prefix
+    const statefulArtifact: RunarArtifact = {
+      ...makeFullCertifiedArtifact({ deployment: 'direct' }),
+      abi: {
+        constructor: { params: [{ name: 'count', type: 'bigint' }] },
+        methods: [{ name: 'increment', params: [], isPublic: true }],
+      },
+      stateFields: [{ name: 'count', type: 'bigint', index: 0 }],
+    };
+    const sfRes = verifyDeployedLockingScript(statefulArtifact, [42n]);
+    expect(sfRes.valid).toBe(true);
+    expect(sfRes.coverageLevel).toBe('direct-stateful-prefix');
+    expect(sfRes.exactLockingScriptCovered).toBe(false);
+    expect(sfRes.finalLockingScript?.startsWith(`${statefulArtifact.script}6a`)).toBe(true);
+
+    // Fails strict exact unless allowStatefulOpReturnSuffix is explicitly opted in
+    expect(
+      verifyDeployedLockingScript(statefulArtifact, [42n], {
+        requireExactLockingScript: true,
+      }).valid,
+    ).toBe(false);
+    expect(
+      verifyDeployedLockingScript(statefulArtifact, [42n], {
+        requireExactLockingScript: true,
+        allowStatefulOpReturnSuffix: true,
+      }).valid,
+    ).toBe(true);
+
+    // 3. Post-construction inscription mutation caught by verifyContractInstance
+    const contract = createVerifiedContract(statefulArtifact, [42n], {
+      requireExactLockingScript: true,
+      allowStatefulOpReturnSuffix: true,
+    });
+    expect(verifyContractInstance(contract, {
+      requireExactLockingScript: true,
+      allowStatefulOpReturnSuffix: true,
+    }).valid).toBe(true);
+    contract.withInscription({ contentType: 'text/plain', data: '68656c6c6f' });
+    const mutatedRes = verifyContractInstance(contract, {
+      requireExactLockingScript: true,
+      allowStatefulOpReturnSuffix: true,
+    });
+    expect(mutatedRes.valid).toBe(false);
+    expect(mutatedRes.coverageLevel).toBe('direct-stateless');
   });
 });

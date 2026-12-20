@@ -164,12 +164,14 @@ export type {
 export {
   verifyLeanCertificate,
   verifyDeployedLockingScript,
+  verifyContractInstance,
   assertValidLeanCertificate,
   computeArtifactScriptSha256,
   createVerifiedContract,
   deployVerifiedContract,
 } from './lean-certificate.js';
 export type {
+  DeployedCoverageLevel,
   VerifyLeanCertificateOptions,
   LeanCertificateVerificationResult,
   DeployedLockingScriptVerificationResult,
