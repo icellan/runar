@@ -55,6 +55,7 @@ const FORBIDDEN: Array<[RegExp, string]> = [
   [/blockLen is hardcoded to 64/i, 'blake3Hash uses the real message length'],
   [/blockLen = 64 \(full block, even if the message is shorter\)/i, 'blake3Hash uses the real message length'],
   [/output of a previous compression/i, 'blake3Compress cannot continue a previous compression'],
+  [/Equivalent to:\s*blake3Compress\(BLAKE3_IV, zeroPad\(message, 64\)\)/i, 'blake3Hash passes the real length as blockLen, blake3Compress always 64'],
 ];
 
 describe('F-0860: blake3 example prose', () => {
@@ -73,6 +74,12 @@ describe('F-0860: blake3 example prose', () => {
   it('docs/formats/typescript.md does not offer blake3Compress for a caller-driven block schedule', () => {
     const t = flat(readFileSync(join(ROOT, 'docs/formats/typescript.md'), 'utf8'));
     expect(t).not.toMatch(/drive their own block schedule/);
+  });
+
+  it('packages/runar-go/README.md does not equate Blake3Hash with a 64-byte Blake3Compress or call the digest big-endian', () => {
+    const t = flat(readFileSync(join(ROOT, 'packages/runar-go/README.md'), 'utf8'));
+    expect(t).not.toMatch(/Blake3Hash` is `Blake3Compress\(IV, zero-pad\(message, 64\)\)`/);
+    expect(t).not.toMatch(/32-byte big-endian digest that matches the on-chain codegen/);
   });
 
   it('docs/compiler-architecture.md does not say blake3Hash hardcodes blockLen=64', () => {

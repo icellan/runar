@@ -125,8 +125,8 @@ class Blake3Test extends SmartContract {
    * provides the preimage (message) and the script verifies it hashes to
    * the expected digest baked into the locking script.
    *
-   * Equivalent to:
-   *   blake3Compress(BLAKE3_IV, zeroPad(message, 64))
+   * Equals blake3Compress(BLAKE3_IV, message) only for a 64-byte message;
+   * a shorter message uses its own length as blockLen.
    *
    * Note: the real message length is used as blockLen, so for messages of 0
    * to 64 bytes the digest equals the standard BLAKE3 digest and can be

@@ -744,7 +744,7 @@ func Blake3Compress(chainingValue, block ByteString) ByteString
 func Blake3Hash(message ByteString) ByteString
 ```
 
-Real BLAKE3 helpers. `Blake3Compress` runs the BLAKE3 single-block compression with `blockLen=64`, `counter=0`, `flags=11` over a 32-byte chaining value and 64-byte block. `Blake3Hash` is `Blake3Compress(IV, zero-pad(message, 64))` for messages up to 64 bytes. Both produce a 32-byte big-endian digest that matches the on-chain codegen byte-for-byte. The compiled Script emits the equivalent ~10,000-opcode BLAKE3 verifier. [runar.go](runar.go).
+Real BLAKE3 helpers. `Blake3Compress` runs the BLAKE3 single-block compression with `blockLen=64`, `counter=0`, `flags=11` over a 32-byte chaining value and 64-byte block. `Blake3Hash` zero-pads a message of up to 64 bytes and uses the real message length as `blockLen` (with the BLAKE3 IV, `counter=0`, `flags=11`), so it matches standard BLAKE3 for those lengths and equals `Blake3Compress(IV, message)` only for a 64-byte message. Both produce a 32-byte little-endian digest that matches the on-chain codegen byte-for-byte. The compiled Script emits the equivalent ~10,000-opcode BLAKE3 verifier. [runar.go](runar.go).
 
 #### `Bn254FieldAdd` / `Sub` / `Mul` / `Inv` / `Neg` / `NegP` (and `*P` byte-array variants)
 
