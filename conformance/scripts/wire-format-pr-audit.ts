@@ -1375,6 +1375,25 @@ interface CliArgs {
   warnOnly?: boolean;
 }
 
+/**
+ * The repository top level for `dir`. `git diff --name-only` yields repo-root
+ * relative paths and the content access joins them onto `root`, so a root that
+ * is a subdirectory (cwd, or an explicit `--root <repo>/conformance`) made every
+ * evidence file look absent. Outside a git work tree the directory is used as is.
+ */
+function repoTopLevel(dir: string): string {
+  try {
+    const top = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (top) return top;
+  } catch {
+    /* not a git work tree */
+  }
+  return dir;
+}
+
 function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
     root: process.cwd(),
@@ -1394,6 +1413,7 @@ function parseArgs(argv: string[]): CliArgs {
       process.exit(2);
     }
   }
+  args.root = repoTopLevel(args.root);
   return args;
 }
 
