@@ -6,10 +6,10 @@ pragma runar ^0.1.0;
 /// The buyer deposits funds by sending to this contract's locking script.
 /// Two spending paths allow funds to move depending on the transaction outcome:
 ///
-///   - release — seller + arbiter both sign to release funds to the seller
-///     (e.g., goods delivered successfully).
-///   - refund  — buyer + arbiter both sign to refund funds to the buyer
-///     (e.g., dispute resolved in buyer's favor).
+///   - release — seller + arbiter both sign to authorize a spend intended for the seller
+///     (e.g., goods delivered successfully); the contract does not enforce the seller as payee.
+///   - refund  — buyer + arbiter both sign to authorize a spend intended for the buyer
+///     (e.g., dispute resolved in buyer's favor); the contract does not enforce the buyer as payee.
 ///
 /// The arbiter serves as the trust anchor — no single party can act alone.
 /// Both paths require two signatures (dual-sig), ensuring the arbiter must
@@ -36,7 +36,7 @@ contract Escrow is SmartContract {
         arbiter = _arbiter;
     }
 
-    /// @notice Release escrowed funds to the seller.
+    /// @notice Authorize a spend intended for the seller; the contract does not enforce the payee, the signers build and verify the payout transaction.
     /// @param sellerSig Seller's signature
     /// @param arbiterSig Arbiter's signature
     function release(Sig sellerSig, Sig arbiterSig) public {
@@ -44,7 +44,7 @@ contract Escrow is SmartContract {
         require(checkSig(arbiterSig, this.arbiter));
     }
 
-    /// @notice Refund escrowed funds to the buyer.
+    /// @notice Authorize a spend intended for the buyer; the contract does not enforce the payee, the signers build and verify the payout transaction.
     /// @param buyerSig Buyer's signature
     /// @param arbiterSig Arbiter's signature
     function refund(Sig buyerSig, Sig arbiterSig) public {

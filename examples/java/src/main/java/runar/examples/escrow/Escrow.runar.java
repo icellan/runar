@@ -18,10 +18,10 @@ import static runar.lang.Builtins.checkSig;
  * outcome:
  *
  * <ul>
- *   <li>{@link #release} -- seller + arbiter both sign to release funds
- *       to the seller (e.g., goods delivered successfully).</li>
- *   <li>{@link #refund} -- buyer + arbiter both sign to refund funds to
- *       the buyer (e.g., dispute resolved in buyer's favor).</li>
+ *   <li>{@link #release} -- seller + arbiter both sign to authorize a spend
+ *       intended for the seller (e.g., goods delivered successfully); the contract does not enforce the seller as payee.</li>
+ *   <li>{@link #refund} -- buyer + arbiter both sign to authorize a spend
+ *       intended for the buyer (e.g., dispute resolved in buyer's favor); the contract does not enforce the buyer as payee.</li>
  * </ul>
  *
  * <p>The arbiter serves as the trust anchor -- no single party can act
@@ -54,8 +54,8 @@ class Escrow extends SmartContract {
     }
 
     /**
-     * Release escrowed funds to the seller. Requires both the seller's
-     * and arbiter's signatures.
+     * Authorize a spend intended for the seller (payee not enforced by the contract).
+     * Requires both signatures; the signers build and verify the payout transaction.
      */
     @Public
     void release(Sig sellerSig, Sig arbiterSig) {
@@ -64,8 +64,8 @@ class Escrow extends SmartContract {
     }
 
     /**
-     * Refund escrowed funds to the buyer. Requires both the buyer's and
-     * arbiter's signatures.
+     * Authorize a spend intended for the buyer (payee not enforced by the contract).
+     * Requires both signatures; the signers build and verify the payout transaction.
      */
     @Public
     void refund(Sig buyerSig, Sig arbiterSig) {

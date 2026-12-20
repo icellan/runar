@@ -7,10 +7,10 @@ import { SmartContract, assert, PubKey, Sig, checkSig } from 'runar-lang';
  * deposits funds by sending to this contract's locking script. Two spending
  * paths allow funds to move depending on the transaction outcome:
  *
- * - {@link release} — seller + arbiter both sign to release funds to the seller
- *   (e.g., goods delivered successfully).
- * - {@link refund}  — buyer + arbiter both sign to refund funds to the buyer
- *   (e.g., dispute resolved in buyer's favor).
+ * - {@link release} — seller + arbiter both sign to authorize a spend intended for the seller
+ *   (e.g., goods delivered successfully); the contract does not enforce the seller as payee.
+ * - {@link refund}  — buyer + arbiter both sign to authorize a spend intended for the buyer
+ *   (e.g., dispute resolved in buyer's favor); the contract does not enforce the buyer as payee.
  *
  * The arbiter serves as the trust anchor — no single party can act alone.
  * Both paths require two signatures (dual-sig), ensuring the arbiter must
@@ -41,8 +41,8 @@ class Escrow extends SmartContract {
   }
 
   /**
-   * Release escrowed funds to the seller.
-   * Requires both the seller's and arbiter's signatures.
+   * Authorize a spend intended for the seller (payee not enforced by the contract).
+   * Requires both signatures; the signers build and verify the payout transaction.
    */
   public release(sellerSig: Sig, arbiterSig: Sig) {
     assert(checkSig(sellerSig, this.seller));
@@ -50,8 +50,8 @@ class Escrow extends SmartContract {
   }
 
   /**
-   * Refund escrowed funds to the buyer.
-   * Requires both the buyer's and arbiter's signatures.
+   * Authorize a spend intended for the buyer (payee not enforced by the contract).
+   * Requires both signatures; the signers build and verify the payout transaction.
    */
   public refund(buyerSig: Sig, arbiterSig: Sig) {
     assert(checkSig(buyerSig, this.buyer));

@@ -8,10 +8,10 @@ class Escrow(SmartContract):
     deposits funds by sending to this contract's locking script. Two spending
     paths allow funds to move depending on the transaction outcome:
 
-    - release -- seller + arbiter both sign to release funds to the seller
-      (e.g., goods delivered successfully).
-    - refund  -- buyer + arbiter both sign to refund funds to the buyer
-      (e.g., dispute resolved in buyer's favor).
+    - release -- seller + arbiter both sign to authorize a spend intended for the seller
+      (e.g., goods delivered successfully); the contract does not enforce the seller as payee.
+    - refund  -- buyer + arbiter both sign to authorize a spend intended for the buyer
+      (e.g., dispute resolved in buyer's favor); the contract does not enforce the buyer as payee.
 
     The arbiter serves as the trust anchor -- no single party can act alone.
     Both paths require two signatures (dual-sig), ensuring the arbiter must
@@ -41,9 +41,9 @@ class Escrow(SmartContract):
 
     @public
     def release(self, seller_sig: Sig, arbiter_sig: Sig):
-        """Release escrowed funds to the seller.
+        """Authorize a spend intended for the seller (payee not enforced by the contract).
 
-        Requires both the seller's and arbiter's signatures.
+        Requires both signatures; the signers build and verify the payout transaction.
 
         Args:
             seller_sig: Seller's signature.
@@ -54,9 +54,9 @@ class Escrow(SmartContract):
 
     @public
     def refund(self, buyer_sig: Sig, arbiter_sig: Sig):
-        """Refund escrowed funds to the buyer.
+        """Authorize a spend intended for the buyer (payee not enforced by the contract).
 
-        Requires both the buyer's and arbiter's signatures.
+        Requires both signatures; the signers build and verify the payout transaction.
 
         Args:
             buyer_sig: Buyer's signature.
