@@ -48,4 +48,39 @@ class F0749GoCommentNewlineTest {
         assertDoesNotThrow(() -> ParserDispatch.parse(src("runar.Assert(c.add(x, x /* a */) == c.K)"), FILE));
         assertDoesNotThrow(() -> ParserDispatch.parse(src("runar.Assert(c.add(x, x, /* a\nb */) == c.K)"), FILE));
     }
+
+    // Round 4 (review): Go inserts a `;` at a line break (or a comment that
+    // spans lines) only after an identifier, a literal, break, continue,
+    // fallthrough, return, ++, --, ), ] or }. The round-3 change also
+    // inserted one after a multi-line comment that follows a keyword, which
+    // refused valid Go such as `if /* a\nb */ x > 5 {`.
+    private static final String KW_BASE =
+        "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n"
+        + "type A struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n"
+        + "func (c *A) Unlock(x runar.Bigint) {\n\ty := x\n"
+        + "\tif x > 5 {\n\t\ty = x - 1\n\t} else if x > 2 {\n\t\ty = x + 2\n\t} else {\n\t\ty = x + 1\n\t}\n"
+        + "\tfor i := 0; i < 2; i++ {\n\t\ty = y + 1\n\t}\n"
+        + "\tvar z runar.Bigint = y\n\trunar.Assert(z == c.K)\n}\n";
+    private static final String C = "/* a\nb */";
+
+    @Test
+    void multilineCommentAfterAKeywordIsNotALineBreak() {
+        String[][] shapes = {
+            {"\tif x > 5 {", "\tif " + C + " x > 5 {"},
+            {"\t} else {", "\t} else " + C + " {"},
+            {"\t} else if", "\t} else " + C + " if"},
+            {"\tfor i", "\tfor " + C + " i"},
+            {"func (c *A)", "func " + C + " (c *A)"},
+            {"type A struct", "type " + C + " A struct"},
+            {"A struct {", "A struct " + C + " {"},
+            {"package contract", "package " + C + " contract"},
+            {"\tvar z", "\tvar " + C + " z"},
+        };
+        assertDoesNotThrow(() -> ParserDispatch.parse(KW_BASE, FILE));
+        for (String[] sh : shapes) {
+            String src = KW_BASE.replaceFirst(java.util.regex.Pattern.quote(sh[0]), java.util.regex.Matcher.quoteReplacement(sh[1]));
+            String msg = refusal(src);
+            org.junit.jupiter.api.Assertions.assertNull(msg, sh[1] + ": " + msg);
+        }
+    }
 }

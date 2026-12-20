@@ -336,6 +336,15 @@ class _GoDirective:
 _GO_SIGHASH_ARGS_RE = re.compile(r"[ \t][A-Za-z0-9_| \t]*")
 
 
+# F-0749: Go keywords after which a line break inserts no `;` (the spec's
+# rule names only break, continue, fallthrough and return among keywords).
+_GO_KEYWORDS_WITHOUT_SEMICOLON = frozenset({
+    "case", "chan", "const", "default", "defer", "else", "for", "func", "go",
+    "goto", "if", "import", "interface", "map", "package", "range", "select",
+    "struct", "switch", "type", "var",
+})
+
+
 def _tokenize_go(
     source: str,
     lex: list | None = None,
@@ -440,8 +449,16 @@ def _tokenize_go(
                 lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col))
             # F-0749: a general comment that contains a line break acts like a
             # newline in Go, so the usual `;` insertion applies after it. It
-            # used to be skipped, and `c.add(x, x /* a\nb */)` compiled.
-            if closed and line != open_line:
+            # used to be skipped, and `c.add(x, x /* a\nb */)` compiled. Go
+            # inserts no `;` after a keyword other than break / continue /
+            # fallthrough / return, which this lexer keeps as identifiers, so
+            # `if /* a\nb */ x > 5 {` stays one statement.
+            last_tok = next((t for t in reversed(tokens) if t.kind != TOK_NEWLINE), None)
+            after_keyword = (
+                last_tok is not None and last_tok.kind == TOK_IDENT
+                and last_tok.value in _GO_KEYWORDS_WITHOUT_SEMICOLON
+            )
+            if closed and line != open_line and not after_keyword:
                 last = _last_significant_kind()
                 if last in (
                     TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_BACKTICK_STRING,

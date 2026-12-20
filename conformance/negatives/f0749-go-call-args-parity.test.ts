@@ -35,6 +35,13 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // inside a general comment as a line break, so `c.add(x, x /* a\nb */)`
 // compiled there; they now insert the `;` after such a comment.
 //
+// Round 4 (review): the Python and Java comment rule also fired after a
+// keyword, which Go does not do, so valid programs such as
+// `if /* a\nb */ x > 5 {` (and the else / for / func / type / struct /
+// package / var forms) were refused by those two tiers only. The rule now
+// skips a keyword other than break / continue / fallthrough / return; the
+// call-argument case above is still refused.
+//
 // What this proves, per tier, fold ON and fold OFF: every shape above is
 // refused by a diagnostic (not a crash), and `c.add(x, x)`, its Go
 // trailing-comma spelling `c.add(x, x,)` and `runar.Int(x) == c.K` compile
@@ -113,6 +120,44 @@ const CONTROLS = [
   ['runar.Assert(runar.BigintBigEqual(x, c.K))', 'runar.Assert(runar.BigintBigEqual(\n\t\tx,\n\t\tc.K,\n\t))'],
 ];
 
+const KW_BASE = `package contract
+
+import runar "github.com/icellan/runar/packages/runar-go"
+
+type A struct {
+\trunar.SmartContract
+\tK runar.Bigint \`runar:"readonly"\`
+}
+
+func (c *A) Unlock(x runar.Bigint) {
+\ty := x
+\tif x > 5 {
+\t\ty = x - 1
+\t} else if x > 2 {
+\t\ty = x + 2
+\t} else {
+\t\ty = x + 1
+\t}
+\tfor i := 0; i < 2; i++ {
+\t\ty = y + 1
+\t}
+\tvar z runar.Bigint = y
+\trunar.Assert(z == c.K)
+}
+`;
+const CMT = '/* a\nb */';
+const KW_SHAPES: Array<[string, string, string]> = [
+  ['if', '\tif x > 5 {', `\tif ${CMT} x > 5 {`],
+  ['else {', '\t} else {', `\t} else ${CMT} {`],
+  ['else if', '\t} else if', `\t} else ${CMT} if`],
+  ['for', '\tfor i', `\tfor ${CMT} i`],
+  ['func', 'func (c *A)', `func ${CMT} (c *A)`],
+  ['type', 'type A struct', `type ${CMT} A struct`],
+  ['struct', 'A struct {', `A struct ${CMT} {`],
+  ['package', 'package contract', `package ${CMT} contract`],
+  ['var', '\tvar z', `\tvar ${CMT} z`],
+];
+
 describe('F-0749: malformed .runar.go call arguments are refused in every tier', () => {
   it('has all seven tiers', () => {
     expect(TIERS.filter((t) => t.cmd === null).map((t) => t.id)).toEqual([]);
@@ -121,6 +166,22 @@ describe('F-0749: malformed .runar.go call arguments are refused in every tier',
   for (const group of CONTROLS) {
     it(`control compiles to one hex across tiers: ${group.join(' / ')}`, () => {
       const paths = group.map((s) => write(src(s)));
+      for (const off of [false, true]) {
+        const hexes = TIERS.flatMap((tier) => paths.map((p) => compileHex(off ? foldOff(tier) : tier, p)));
+        expect(new Set(hexes).size, `fold ${off ? 'off' : 'on'}: ${hexes.join(' ')}`).toBe(1);
+      }
+    }, 900_000);
+  }
+
+  // Round 4 (review): a multi-line comment after a keyword is not a line
+  // break for `;` insertion (Go inserts one only after an identifier, a
+  // literal, break, continue, fallthrough, return, ++, --, ), ] or }). The
+  // round-3 Python and Java change refused these valid programs; each must
+  // compile to the hex of the same program without the comment, in every tier.
+  for (const [name, from, to] of KW_SHAPES) {
+    it(`a multi-line comment after a keyword compiles like none: ${name}`, () => {
+      expect(KW_BASE.includes(from), name).toBe(true);
+      const paths = [write(KW_BASE), write(KW_BASE.replace(from, to))];
       for (const off of [false, true]) {
         const hexes = TIERS.flatMap((tier) => paths.map((p) => compileHex(off ? foldOff(tier) : tier, p)));
         expect(new Set(hexes).size, `fold ${off ? 'off' : 'on'}: ${hexes.join(' ')}`).toBe(1);

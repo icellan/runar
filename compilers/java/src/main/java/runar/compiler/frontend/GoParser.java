@@ -530,8 +530,14 @@ public final class GoParser {
                 // F-0749: a general comment that contains a line break acts
                 // like a newline in Go, so the usual `;` insertion applies
                 // after it. It used to be skipped, and
-                // `c.add(x, x /* a\nb */)` compiled.
-                if (closed && line != openLine) {
+                // `c.add(x, x /* a\nb */)` compiled. Go inserts no `;` after a
+                // keyword other than break / continue / fallthrough / return,
+                // which this lexer keeps as identifiers, so
+                // `if /* a\nb */ x > 5 {` stays one statement.
+                Token lastTok = tokens.isEmpty() ? null : tokens.get(tokens.size() - 1);
+                boolean afterKeyword = lastTok != null && lastTok.kind == Tok.IDENT
+                    && GO_KEYWORDS_WITHOUT_SEMICOLON.contains(lastTok.value);
+                if (closed && line != openLine && !afterKeyword) {
                     Tok last = lastSignificantKind(tokens);
                     if (last == Tok.IDENT || last == Tok.NUMBER || last == Tok.STRING
                         || last == Tok.BACKTICK_STRING || last == Tok.RPAREN
@@ -661,6 +667,16 @@ public final class GoParser {
         tokens.add(new Token(Tok.EOF, "", line, col));
         return tokens;
     }
+
+    /**
+     * F-0749: Go keywords after which a line break inserts no {@code ;} (the
+     * spec's rule names only break, continue, fallthrough and return among
+     * keywords).
+     */
+    private static final java.util.Set<String> GO_KEYWORDS_WITHOUT_SEMICOLON = java.util.Set.of(
+        "case", "chan", "const", "default", "defer", "else", "for", "func", "go",
+        "goto", "if", "import", "interface", "map", "package", "range", "select",
+        "struct", "switch", "type", "var");
 
     private static Tok lastSignificantKind(List<Token> tokens) {
         for (int j = tokens.size() - 1; j >= 0; j--) {
