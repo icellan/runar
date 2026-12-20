@@ -81,6 +81,172 @@ def test_merge_rejects_noncanonical_fd_output_count():
         c.merge(ALICE.test_sig, 12, all_prevouts, parent, 546)
 
 
+# ---------------------------------------------------------------------------
+# F-0863: the merge parent-input walker. merge_fixture above uses ONE parent
+# input with an EMPTY unlocking script, so the `1 < in_count` / `2 < in_count`
+# cursor advances, the `sl < 253` unlocking-script guard and the companion
+# identity asserts had no row that isolates them. Every rejection below is
+# derived from an accepted baseline by changing exactly ONE thing.
+# ---------------------------------------------------------------------------
+
+_BODY_PRIMARY = 7
+_BODY_MERGE = 5
+
+
+def _companion_body(primary: int = _BODY_PRIMARY, merge: int = _BODY_MERGE, code_byte: int = 0x51) -> bytes:
+    return (
+        bytes([code_byte]) * 204
+        + ALICE.pub_key
+        + primary.to_bytes(8, 'little')
+        + merge.to_bytes(8, 'little')
+    )
+
+
+def _parent_with_inputs(script_sig_lens, script: bytes) -> bytes:
+    ins = b''.join(
+        b'\x00' * 36 + compact_size(n) + b'\x00' * n + b'\xff' * 4 for n in script_sig_lens
+    )
+    return (
+        (2).to_bytes(4, 'little') + compact_size(len(script_sig_lens)) + ins
+        + b'\x01'
+        + (1).to_bytes(8, 'little') + compact_size(len(script)) + script
+        + b'\x00' * 4
+    )
+
+
+def _merge_args_from_parent(parent: bytes, vout: int = 0):
+    body = _companion_body()
+    mine = b'a' * 36
+    all_prevouts = mine + hash256(parent) + vout.to_bytes(4, 'little')
+    script_code = compact_size(len(body)) + body
+    preimage = (
+        (2).to_bytes(4, 'little') + hash256(all_prevouts) + b'\x00' * 32 + mine
+        + script_code + b'\x00' * 8 + b'\xff' * 4 + b'\x00' * 32
+        + b'\x00' * 4 + (0x41).to_bytes(4, 'little')
+    )
+    return all_prevouts, preimage
+
+
+def _run_merge(parent: bytes, other_balance: int = _BODY_PRIMARY + _BODY_MERGE, vout: int = 0, contract=None):
+    cls = contract or FungibleToken
+    c = cls(owner=ALICE.pub_key, balance=50, merge_balance=0, token_id=b'\xab' * 16)
+    all_prevouts, c.tx_preimage = _merge_args_from_parent(parent, vout)
+    c.merge(ALICE.test_sig, other_balance, all_prevouts, parent, 546)
+    return c
+
+
+def _honest_parent(script_sig_lens):
+    return _parent_with_inputs(script_sig_lens, b'\x61\xab' + _companion_body())
+
+
+@pytest.mark.parametrize(
+    "script_sig_lens",
+    [
+        [0],
+        [0, 107],
+        [107, 0],
+        [71, 0, 107],
+        [252],
+        [252, 252, 252],
+        [0, 252, 0],
+    ],
+)
+def test_merge_accepts_parents_with_one_to_three_inputs_up_to_252_byte_unlocking_scripts(script_sig_lens):
+    c = _run_merge(_honest_parent(script_sig_lens))
+    assert c._outputs[0]["values"] == [ALICE.pub_key, 50, _BODY_PRIMARY + _BODY_MERGE]
+
+
+@pytest.mark.parametrize(
+    "script_sig_lens",
+    [[253], [253, 0], [0, 253], [0, 0, 253], [300]],
+)
+def test_merge_rejects_unlocking_script_one_past_the_supported_length(script_sig_lens):
+    # Baseline: the same shape with every script clamped to 252 is accepted, so
+    # the ONLY change is the length that trips `assert_(sl < 253)`.
+    _run_merge(_honest_parent([min(n, 252) for n in script_sig_lens]))
+    with pytest.raises(AssertionError):
+        _run_merge(_honest_parent(script_sig_lens))
+
+
+def test_merge_rejects_a_parent_with_four_inputs():
+    _run_merge(_honest_parent([0, 0, 0]))
+    with pytest.raises(AssertionError):
+        _run_merge(_honest_parent([0, 0, 0, 0]))
+
+
+def test_merge_rejects_a_companion_whose_code_differs_by_one_byte():
+    _run_merge(_honest_parent([0]))
+    other_code = _parent_with_inputs([0], b'\x61\xab' + _companion_body(code_byte=0x52))
+    with pytest.raises(AssertionError):
+        _run_merge(other_code)
+
+
+def test_merge_rejects_a_non_token_companion_utxo():
+    p2pkh = b'\x76\xa9\x14' + b'\x11' * 20 + b'\x88\xac'
+    with pytest.raises(AssertionError):
+        _run_merge(_parent_with_inputs([0], p2pkh))
+
+
+def test_merge_rejects_a_companion_outpoint_with_vout_one():
+    _run_merge(_honest_parent([0]), vout=0)
+    with pytest.raises(AssertionError):
+        _run_merge(_honest_parent([0]), vout=1)
+
+
+def test_merge_rejects_a_forged_other_parent_tx():
+    parent = _honest_parent([0])
+    all_prevouts, preimage = _merge_args_from_parent(parent)
+    forged = bytearray(parent)
+    forged[-1] ^= 0xff  # locktime byte: same shape, different hash
+    c = FungibleToken(owner=ALICE.pub_key, balance=50, merge_balance=0, token_id=b'\xab' * 16)
+    c.tx_preimage = preimage
+    with pytest.raises(AssertionError):
+        c.merge(ALICE.test_sig, _BODY_PRIMARY + _BODY_MERGE, all_prevouts, bytes(forged), 546)
+
+
+def test_merge_rejects_an_other_balance_that_is_not_the_companion_state_tail_sum():
+    _run_merge(_honest_parent([0]))
+    with pytest.raises(AssertionError):
+        _run_merge(_honest_parent([0]), other_balance=_BODY_PRIMARY + _BODY_MERGE + 1)
+
+
+def test_merge_sl_guard_stops_a_fake_output_list_hidden_in_a_long_unlocking_script(tmp_path):
+    """The attack `assert_(sl < 253)` exists for.
+
+    The walker reads ONE byte as the unlocking-script length. A real >=253-byte
+    script has a 0xfd + LE16 varint, so the walker reads 253 and skips
+    1 + 253 + 4 bytes, landing INSIDE the script data, which the parent's
+    builder controls. Planting `outCount | amount | varint | forged token
+    script` there lets the builder claim any companion balance. The mutation
+    half strips the guard from a copy of the contract source and shows the
+    forged balance is then ACCEPTED, so the rejection is attributable to the
+    guard and not to the misparse.
+    """
+    forged_primary = 1_000_000
+    forged_script = b'\x61\xab' + _companion_body(primary=forged_primary, merge=0)
+    forged_outputs = b'\x01' + (1).to_bytes(8, 'little') + compact_size(len(forged_script)) + forged_script
+    landing = (5 + 36 + 1 + 253 + 4) - (5 + 36 + 3)  # walker landing offset inside the script data
+    data = b'\x00' * landing + forged_outputs + b'\x00' * 10
+    p2pkh = b'\x76\xa9\x14' + b'\x11' * 20 + b'\x88\xac'
+    parent = (
+        (2).to_bytes(4, 'little') + b'\x01' + b'\x00' * 36 + compact_size(len(data)) + data + b'\xff' * 4
+        + b'\x01' + (1).to_bytes(8, 'little') + compact_size(len(p2pkh)) + p2pkh + b'\x00' * 4
+    )
+
+    with pytest.raises(AssertionError):
+        _run_merge(parent, other_balance=forged_primary)
+
+    src = (Path(__file__).parent / "FungibleTokenExample.runar.py").read_text()
+    assert "assert_(sl < 253)" in src
+    mutated_dir = tmp_path / "mutated"
+    mutated_dir.mkdir()
+    mutated_path = mutated_dir / "FungibleTokenExample.runar.py"
+    mutated_path.write_text(src.replace("assert_(sl < 253)", "pass"))
+    mutated = load_contract(str(mutated_path)).FungibleToken
+    c = _run_merge(parent, other_balance=forged_primary, contract=mutated)
+    assert c._outputs[0]["values"] == [ALICE.pub_key, 50, forged_primary]
+
+
 def test_merge_negative_other_balance_fails():
     c = FungibleToken(owner=ALICE.pub_key, balance=100, merge_balance=0, token_id=b'\xab' * 16)
     all_prevouts = b'\x00' * 72

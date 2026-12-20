@@ -231,6 +231,251 @@ describe('FungibleToken', () => {
     });
   });
 
+  // F-0863: the merge parent-input walker. The single positive row above uses
+  // ONE parent input with an EMPTY unlocking script, so the `1n < inCount` and
+  // `2n < inCount` cursor advances, the sl < 253 scriptSig guard and every
+  // companion-identity assert had no row that isolates them. Every row below is
+  // derived from one baseline (accepted) by changing exactly ONE thing, so a
+  // rejection is attributable to that change and not to a harness fault.
+  describe('merge parent-input walker', () => {
+    const OTHER_PRIMARY = 70n;
+    const OTHER_MERGE = 0n;
+    const POST_CODE_SEP_LEN = 300;
+
+    function buildParentTxWithInputs(
+      scriptSigLens: number[],
+      outCount: number,
+      output0ScriptHex: string,
+    ): string {
+      const version = '01000000';
+      const inputs = scriptSigLens
+        .map((n) => '00'.repeat(36) + compactSizeHex(n) + '00'.repeat(n) + 'ffffffff')
+        .join('');
+      const dummyOut = '00'.repeat(8) + '00';
+      const out0 = u64le(1n) + compactSizeHex(output0ScriptHex.length / 2) + output0ScriptHex;
+      return (
+        version +
+        compactSizeHex(scriptSigLens.length) +
+        inputs +
+        compactSizeHex(outCount) +
+        out0 +
+        dummyOut.repeat(outCount - 1) +
+        '00000000'
+      );
+    }
+
+    interface Case {
+      scriptSigLens: number[];
+      outCount: number;
+      /** flip one byte of the companion's code part (a different tokenId / contract) */
+      differentCode: boolean;
+      /** replace the companion output-0 script with a 25-byte P2PKH (a non-token UTXO) */
+      nonTokenCompanion: boolean;
+      companionVout: number;
+      /** corrupt the supplied parent AFTER the outpoint was derived from the honest one */
+      forgeParent: boolean;
+      otherBalanceDelta: bigint;
+    }
+    const BASE: Case = {
+      scriptSigLens: [0],
+      outCount: 2,
+      differentCode: false,
+      nonTokenCompanion: false,
+      companionVout: 0,
+      forgeParent: false,
+      otherBalanceDelta: 0n,
+    };
+
+    function runMerge(over: Partial<Case>) {
+      const c = { ...BASE, ...over };
+      const filler = '51'.repeat(POST_CODE_SEP_LEN - 49);
+      const tail = ALICE.pubKey + u64le(OTHER_PRIMARY) + u64le(OTHER_MERGE);
+      const postCodeSep = filler + tail;
+      expect(postCodeSep.length / 2).toBe(POST_CODE_SEP_LEN);
+      // My own scriptCode is always the honest one.
+      const scriptCodeHex = compactSizeHex(POST_CODE_SEP_LEN) + postCodeSep;
+
+      let companionBodyHex = postCodeSep;
+      if (c.differentCode) {
+        // flip the first code byte: 0x51 -> 0x52
+        companionBodyHex = '52' + postCodeSep.slice(2);
+      }
+      let companionScript = '61ab' + companionBodyHex;
+      if (c.nonTokenCompanion) companionScript = '76a914' + '11'.repeat(20) + '88ac';
+
+      const honestParentHex = buildParentTxWithInputs(c.scriptSigLens, c.outCount, companionScript);
+      const companionTxid = Buffer.from(hash256(honestParentHex)).toString('hex');
+      const myOutpoint = '11'.repeat(36);
+      const companionOutpoint = companionTxid + u32le(c.companionVout);
+      const allPrevouts = myOutpoint + companionOutpoint;
+
+      let parentHex = honestParentHex;
+      if (c.forgeParent) {
+        // change one byte of output 0's satoshi amount: same shape, different hash
+        const idx = parentHex.length - 2 * 4 - 2 * (c.outCount - 1) * 9 - 2 * (companionScript.length / 2) - 2 * 8 - 2 * 3;
+        const b = (parseInt(parentHex.slice(idx, idx + 2), 16) ^ 0xff).toString(16).padStart(2, '0');
+        parentHex = parentHex.slice(0, idx) + b + parentHex.slice(idx + 2);
+        expect(parentHex).not.toBe(honestParentHex);
+      }
+
+      const token = makeToken(ALICE.pubKey, 30n);
+      token.setMockPreimageBytes({
+        hashPrevouts: hash256(allPrevouts),
+        outpoint: hexToBytes(myOutpoint),
+        scriptCode: hexToBytes(scriptCodeHex),
+      });
+      return token.call('merge', {
+        sig: ALICE_SIG,
+        otherBalance: OTHER_PRIMARY + OTHER_MERGE + c.otherBalanceDelta,
+        allPrevouts,
+        otherParentTx: parentHex,
+        outputSatoshis: SATS,
+      });
+    }
+
+    function u32le(n: number): string {
+      const buf = Buffer.alloc(4);
+      buf.writeUInt32LE(n);
+      return buf.toString('hex');
+    }
+
+    it('baseline: one parent input, empty unlocking script, is accepted', () => {
+      const r = runMerge({});
+      expect(r.success, r.error).toBe(true);
+      expect(r.outputs[0]!.mergeBalance).toBe(70n);
+    });
+
+    it.each([
+      ['two inputs, distinct unlocking-script lengths [0, 107]', [0, 107]],
+      ['two inputs [107, 0]', [107, 0]],
+      ['three inputs [71, 0, 107]', [71, 0, 107]],
+      ['three inputs at the supported upper length (252 bytes each)', [252, 252, 252]],
+      ['one input at the supported upper length (252 bytes)', [252]],
+      ['three inputs [0, 252, 0] (boundary in the middle cursor advance)', [0, 252, 0]],
+    ] as Array<[string, number[]]>)('accepts a parent with %s', (_name, scriptSigLens) => {
+      const r = runMerge({ scriptSigLens });
+      expect(r.success, r.error).toBe(true);
+      expect(r.outputs).toHaveLength(1);
+      expect(r.outputs[0]!.mergeBalance).toBe(70n);
+    });
+
+    it.each([
+      ['the only input', [253]],
+      ['the first of two inputs', [253, 0]],
+      ['the second of two inputs', [0, 253]],
+      ['the third of three inputs', [0, 0, 253]],
+      ['a longer script (300 bytes, 0xfd 0x2c 0x01 varint)', [300]],
+    ] as Array<[string, number[]]>)(
+      'rejects an unlocking script one past the supported length (253) in %s',
+      (_name, scriptSigLens) => {
+        // Baseline accepted with the same shape one byte shorter, so the ONLY
+        // change is the length that trips `assert(sl < 253n)`.
+        const ok = runMerge({ scriptSigLens: scriptSigLens.map((n) => Math.min(n, 252)) });
+        expect(ok.success, ok.error).toBe(true);
+        const r = runMerge({ scriptSigLens });
+        expect(r.success).toBe(false);
+      },
+    );
+
+    it('the sl < 253 guard stops a parent that hides a FAKE output list inside a >=253-byte unlocking script', () => {
+      // The attack the guard exists for. The walker reads ONE byte as the
+      // unlocking-script length. A real >=253-byte script has a 0xfd + LE16
+      // varint, so the walker reads 253 and skips 1 + 253 + 4 bytes — landing
+      // INSIDE the script data. The parent's builder controls that data, so it
+      // can plant `outCount | amount | varint | forged token script` exactly
+      // where the walker lands and claim any balance for the companion. Only
+      // `assert(sl < 253n)` refuses that. The mutation half strips the guard
+      // from the same source and shows the forged balance is then ACCEPTED, so
+      // the rejection is attributable to the guard and not to the misparse.
+      const FORGED_PRIMARY = 1_000_000n;
+      const filler = '51'.repeat(POST_CODE_SEP_LEN - 49);
+      const forgedTail = ALICE.pubKey + u64le(FORGED_PRIMARY) + u64le(0n);
+      const forgedBody = filler + forgedTail;
+      const forgedScript = '61ab' + forgedBody;
+      const forgedOutputs =
+        '01' + u64le(1n) + compactSizeHex(forgedScript.length / 2) + forgedScript; // outCount|amount|varint|script
+      // walker lands at 5 + 36 + 1 + 253 + 4 = 299; script data starts at 5 + 36 + 3 = 44
+      const landing = 299 - 44;
+      const scriptSigData = '00'.repeat(landing) + forgedOutputs + '00'.repeat(10);
+      const L = scriptSigData.length / 2;
+      const p2pkh = '76a914' + '11'.repeat(20) + '88ac';
+      const parentHex =
+        '01000000' +
+        '01' +
+        '00'.repeat(36) +
+        compactSizeHex(L) + // fd + LE16: the real encoding of a >=253-byte script
+        scriptSigData +
+        'ffffffff' +
+        '01' + u64le(1n) + compactSizeHex(p2pkh.length / 2) + p2pkh +
+        '00000000';
+
+      const honestTail = ALICE.pubKey + u64le(OTHER_PRIMARY) + u64le(OTHER_MERGE);
+      const scriptCodeHex = compactSizeHex(POST_CODE_SEP_LEN) + filler + honestTail;
+      const myOutpoint = '11'.repeat(36);
+      const allPrevouts = myOutpoint + Buffer.from(hash256(parentHex)).toString('hex') + '00000000';
+      const call = (src: string) => {
+        const token = TestContract.fromSource(src, {
+          owner: ALICE.pubKey,
+          balance: 30n,
+          mergeBalance: 0n,
+          tokenId: TOKEN_ID,
+        });
+        token.setMockPreimageBytes({
+          hashPrevouts: hash256(allPrevouts),
+          outpoint: hexToBytes(myOutpoint),
+          scriptCode: hexToBytes(scriptCodeHex),
+        });
+        return token.call('merge', {
+          sig: ALICE_SIG,
+          otherBalance: FORGED_PRIMARY,
+          allPrevouts,
+          otherParentTx: parentHex,
+          outputSatoshis: SATS,
+        });
+      };
+
+      const guarded = call(source);
+      expect(guarded.success, 'the guard must refuse the forged companion balance').toBe(false);
+
+      const unguarded = source.replaceAll('assert(sl < 253n);', '');
+      expect(unguarded).not.toBe(source);
+      const attacked = call(unguarded);
+      expect(attacked.success, attacked.error).toBe(true);
+      expect(attacked.outputs[0]!.mergeBalance).toBe(FORGED_PRIMARY);
+    });
+
+    it('rejects a parent with four inputs (inCount <= 3)', () => {
+      const ok = runMerge({ scriptSigLens: [0, 0, 0] });
+      expect(ok.success, ok.error).toBe(true);
+      expect(runMerge({ scriptSigLens: [0, 0, 0, 0] }).success).toBe(false);
+    });
+
+    it('rejects a companion whose code differs by one byte (a different tokenId or contract)', () => {
+      expect(runMerge({}).success).toBe(true);
+      expect(runMerge({ differentCode: true }).success).toBe(false);
+    });
+
+    it('rejects a non-token companion UTXO (P2PKH in output 0)', () => {
+      expect(runMerge({}).success).toBe(true);
+      expect(runMerge({ nonTokenCompanion: true }).success).toBe(false);
+    });
+
+    it('rejects a companion outpoint with vout != 0', () => {
+      expect(runMerge({}).success).toBe(true);
+      expect(runMerge({ companionVout: 1 }).success).toBe(false);
+    });
+
+    it('rejects a forged otherParentTx whose hash is not the companion txid', () => {
+      expect(runMerge({}).success).toBe(true);
+      expect(runMerge({ forgeParent: true }).success).toBe(false);
+    });
+
+    it('rejects an otherBalance that is not the companion state-tail sum', () => {
+      expect(runMerge({}).success).toBe(true);
+      expect(runMerge({ otherBalanceDelta: 1n }).success).toBe(false);
+    });
+  });
+
   describe('edge cases', () => {
     it('transfer of exact balance succeeds with no change output', () => {
       const token = makeToken(ALICE.pubKey, 100n);
