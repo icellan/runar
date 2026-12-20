@@ -135,7 +135,7 @@ PropertyAssignment
 
 - The constructor MUST call `super(...)` as its first statement.
 - The `super(...)` call MUST pass **all** declared properties that have no declaration initializer, in declaration order.
-- Every property that has no declaration initializer MUST be assigned exactly once in the constructor body (via `this.x = ...`). A property with an initializer (§4) is neither passed to `super(...)` nor assigned.
+- Every property that has no declaration initializer MUST be assigned exactly once in the constructor body (via `this.x = ...`). A property with an initializer (§4) need not be passed to `super(...)` or assigned: the initializer is its value. The compilers do not yet reject passing it or assigning it anyway; a constructor assignment to such a property is dropped without a diagnostic, so do not write one.
 - The constructor defines the contract's deployment parameters -- the values passed become the locking script.
 
 ---
@@ -167,7 +167,7 @@ MethodBody
 
 - Public methods are **entry points** -- they correspond to spending paths in the locking script.
 - Public methods MUST return `void`.
-- A public method of a `SmartContract` MUST end with an `assert(...)` call as its final statement, or with an `if`/`else` whose branches both end with one. This assert encodes the spending condition: if it fails, the transaction is invalid. Two base classes differ: a public method of an `UnsafeSmartContract` may instead end with a terminal `asm({...})` whose `out_arity` is 1 (an `if`/`else` whose branches each end in an `assert(...)` or such an `asm` also counts); and a public method of a `StatefulSmartContract` has no final-`assert` requirement, because the compiler injects the `checkPreimage` assertion at entry and the state-continuation check at exit, so such a method may end in a state assignment (for example `this.count++;`).
+- A public method of a `SmartContract` MUST end with an `assert(...)` call as its final statement, or with an `if`/`else` whose branches both end with one. This assert encodes the spending condition: if it fails, the transaction is invalid. Two base classes differ: a public method of an `UnsafeSmartContract` may instead end with a terminal `asm({...})` whose `out_arity` is 1 (an `if`/`else` whose branches each end in an `assert(...)` or such an `asm` also counts); and a public method of a `StatefulSmartContract` that changes state or emits an output (`addOutput`, `addRawOutput` or `addDataOutput`, directly or through a private helper) has no final-`assert` requirement, because the compiler appends the state-continuation check after its body, so such a method may end in a state assignment (for example `this.count++;`). A terminal stateful method, one that neither changes state nor emits an output, gets no continuation check and MUST still end with `assert(...)`; the compiler rejects it otherwise.
 - Public methods MUST NOT contain a `return` statement, in either spelling. This is a consequence of the two rules above and of the fact that `return` has no early-exit semantics (see §9, Statement Restrictions): `return e;` would return a value from a `void` method, and `return;` would let the method terminate without reaching the `assert` that encodes its spending condition. Restructure the guard as an `if`/`else`, or move the logic into a private helper, where `return` is allowed.
 - Parameters of public methods form part of the **unlocking script** (scriptSig).
 

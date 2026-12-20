@@ -59,7 +59,7 @@ describe('F-0872: grammar / semantics / format-guide rules', () => {
     const src = read('examples/ts/countdown-loop/CountdownLoop.runar.ts');
     expect(src).toMatch(/for \(let i = \d+n; i > 1n; i--\)/);
     const r: any = compile(src, { fileName: 'CountdownLoop.runar.ts' } as any);
-    expect(r.success, JSON.stringify(r.errors ?? r.diagnostics)).not.toBe(false);
+    expect(r.success, JSON.stringify(r.diagnostics)).toBe(true);
   });
 
   it('Statement has an increment/decrement form', () => {
@@ -89,7 +89,41 @@ class C extends StatefulSmartContract {
   public inc(sig: Sig) { assert(checkSig(sig, this.owner)); this.count++; }
 }`;
     const r: any = compile(src, { fileName: 'C.runar.ts' } as any);
-    expect((r.errors ?? []).filter((e: any) => e.severity !== 'warning')).toEqual([]);
+    expect(r.success, JSON.stringify(r.diagnostics)).toBe(true);
+  });
+
+  const statefulProbe = (body: string) => `import { StatefulSmartContract, assert } from 'runar-lang';
+class T extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  ${body}
+}`;
+
+  it('a TERMINAL stateful method (no state change, no output) must still end with assert(); a mutating one need not', () => {
+    // Probed in TS, Go and Rust (the other buildable tiers reject it too per the
+    // seven-tier negatives): IR validation refuses a terminal method with no final assert.
+    const terminal: any = compile(statefulProbe('public finish(x: bigint) { const y = x + 1n; }'), { fileName: 'T.runar.ts' } as any);
+    expect(terminal.success).toBe(false);
+    expect(JSON.stringify(terminal.diagnostics)).toMatch(/must end with an assert\(\)/);
+    const terminalAsserted: any = compile(statefulProbe('public finish(x: bigint) { const y = x + 1n; assert(y > 0n); }'), { fileName: 'T.runar.ts' } as any);
+    expect(terminalAsserted.success, JSON.stringify(terminalAsserted.diagnostics)).toBe(true);
+    const mutating: any = compile(statefulProbe('public inc(x: bigint) { this.count = this.count + x; }'), { fileName: 'T.runar.ts' } as any);
+    expect(mutating.success, JSON.stringify(mutating.diagnostics)).toBe(true);
+  });
+
+  it('the spec scopes the stateful exemption to methods that change state or emit outputs', () => {
+    for (const rule of [bullet(grammar, /^- .*[Pp]ublic methods? .*MUST end with/), bullet(semantics, /The `assert` built-in is central/)]) {
+      expect(rule).toMatch(/terminal/i);
+      expect(rule).toMatch(/addOutput|state output|mutat|assign/i);
+    }
+  });
+
+  it('the initializer sentence does not state an unenforced rule as fact', () => {
+    // super(owner, 0n) with a defaulted `count` and `this.count = 5n` in the
+    // constructor are both accepted by the compilers (the assignment is dropped),
+    // so the spec may say they need not be passed/assigned, not that they are not.
+    expect(grammar).not.toMatch(/is neither passed to `super\(\.\.\.\)` nor assigned/);
+    expect(bullet(grammar, /^- Every property .*MUST be assigned exactly once/)).toMatch(/need not|not required|compilers? (do|does) not (yet )?(reject|enforce)/i);
   });
 
   it('constructor rules are stated for properties WITHOUT a declaration initializer', () => {
