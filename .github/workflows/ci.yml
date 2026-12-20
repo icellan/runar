@@ -1288,7 +1288,9 @@ jobs:
         # exits non-zero on any SKIP (F-0096), and this step keeps failing on
         # any SKIP row as well: all seven compilers are downloaded in this job
         # and must actually have run.
-        run: out=$(mktemp) && npx tsx conformance/source-map/run.ts > "$out" 2>&1; rc=$?; cat "$out"; test $rc -eq 0 && ! grep -Eq ' SKIP( |$)' "$out"
+        # F-0830: `|| rc=$?` keeps a failing runner from ending the shell under
+        # bash -e before `cat "$out"` prints its table.
+        run: out=$(mktemp); rc=0; npx tsx conformance/source-map/run.ts > "$out" 2>&1 || rc=$?; cat "$out"; test $rc -eq 0 && ! grep -Eq ' SKIP( |$)' "$out"
       - name: Derived-artifact freshness
         # Analyzer reports, sdk-output input.json / locking hex, source-map
         # goldens, decompiler templates + coverage, and the script-size
