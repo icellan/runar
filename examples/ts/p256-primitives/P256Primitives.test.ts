@@ -9,8 +9,8 @@ const source = readFileSync(join(__dirname, 'P256Primitives.runar.ts'), 'utf8');
 
 // P256Primitives.runar.ts exercises NIST P-256 builtins (p256Mul, p256Add,
 // p256MulGen). Constructing real P-256 points from native TS duplicates work
-// covered by the runar-sdk tier — peer Zig/Go suites also keep this fixture
-// at frontend coverage. TestContract.fromSource itself is the compile-check
+// covered by the runar-sdk tier. The Zig suite keeps this fixture at frontend
+// coverage; the Go suite runs real P-256 scalars. TestContract.fromSource itself is the compile-check
 // (parse → validate → typecheck → ANF → stack → emit).
 const ZERO_PT_HEX = '00'.repeat(64);
 

@@ -8,8 +8,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'P384Primitives.runar.ts'), 'utf8');
 
 // See examples/ts/p256-primitives for the rationale; TestContract.fromSource
-// is the compile-check, and the interpreter's P-384 ops are mocked to zero
-// bytes so we can also exercise the call path with an all-zero expectedPoint.
+// is the compile-check. The interpreter's P-384 ops are real (not mocks), but
+// this test only constructs the contract with an all-zero placeholder
+// expectedPoint and calls no method.
 const ZERO_PT_HEX = '00'.repeat(96); // 96-byte P384Point
 
 describe('P384Primitives', () => {

@@ -18,7 +18,7 @@ import type { P384Point, ByteString } from 'runar-lang';
  * between the two spellings. The fix (verify the width, read parity from
  * offset 47 of y) had no fixture standing on it until this one.
  *
- * `conformance/p384_encode_negate_execution_test.go` spends this fixture's
+ * `conformance/p256_p384_encode_negate_execution_test.go` spends this fixture's
  * real locking script against a P-384 implementation written independently in
  * Go, at the boundaries that matter:
  *
