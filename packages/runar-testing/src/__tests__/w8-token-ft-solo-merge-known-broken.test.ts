@@ -127,10 +127,10 @@ interface SoloMergeResult {
 async function runSoloMerge(
   /**
    * What the successor UTXO is told to carry in `mergeBalance`. Equal to the
-   * `otherBalance` argument on the exploit path. Made a knob purely so the
-   * negative control can set it to a DIFFERENT value and prove the covenant's
-   * own hashOutputs binding is live — without that control, a pass here could
-   * just mean the harness never reached a real check.
+   * `otherBalance` argument on the exploit path. The harness control sets it to
+   * a DIFFERENT value to show the refusal is still the script's own verdict.
+   * It does NOT exercise the covenant's hashOutputs binding: a one-input spend
+   * is refused by the companion walk before hashOutputs is evaluated.
    */
   successorMergeBalance: bigint = PHANTOM_BALANCE,
 ): Promise<SoloMergeResult> {
@@ -372,20 +372,17 @@ describe('W8 / SoloMerge: token-ft merge authenticates a companion parent', () =
     expect(accepted).toBe(false);
   });
 
-  it('NEGATIVE CONTROL: the covenant still rejects a successor it did not compute', async () => {
+  it('harness control: a different successor mergeBalance is refused at the same script point as the exploit', async () => {
     // Same single-input spend, same `otherBalance` argument, but the successor
-    // UTXO is built with a mergeBalance one off from what the script computes.
-    // The on-chain hashOutputs binding must catch it. If this ever passes, the
-    // test above is proving nothing — the harness would be accepting any
-    // transaction at all, rather than reporting a real Spend verdict.
+    // UTXO is built with a mergeBalance one off. The spend is refused at the
+    // same point as the exploit above (the companion walk), so this only shows
+    // that the harness surfaces the Spend verdict. It does NOT show that the
+    // hashOutputs binding is live: that needs a passing two-input merge whose
+    // successor is off by one (tracked as a follow-up).
     const res = await runSoloMerge(PHANTOM_BALANCE + 1n);
 
     expect(res.accepted).toBe(false);
-    // F-0881: a script verdict, not an SDK/harness throw. NOTE this control
-    // fails at the SAME script point as the exploit above (the companion walk
-    // refuses a one-input spend before hashOutputs is ever evaluated), so it
-    // proves the harness reports real Spend verdicts, not that the hashOutputs
-    // binding itself is live.
+    // F-0881: a script verdict, not an SDK/harness throw.
     expect(res.error, 'the control must be refused by the covenant script').toMatch(SCRIPT_REJECTED);
   });
 
