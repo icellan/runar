@@ -337,7 +337,9 @@ module RunarCompiler
   # them, so +--parse-only+ ran the validator and discarded everything it had
   # to say). An empty array means "parser ok, nothing to report".
   def self.parse_and_validate_only(source_path)
-    source = File.read(source_path)
+    # F-0810: the shared reader, so a failed read is the same
+    # CompilationError ("reading source file: ...") as on every other entry.
+    source = _read_file(source_path)
     parse_result = _parse_source(source, source_path)
     if parse_result.errors && !parse_result.errors.empty?
       raise CompilationError, "parse errors:\n  " + parse_result.error_strings.join("\n  ")
