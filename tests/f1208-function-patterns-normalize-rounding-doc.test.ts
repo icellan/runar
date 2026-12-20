@@ -60,6 +60,16 @@ describe('F-1208: normalize on a negative balance rounds toward zero (executed)'
     expect(c.state.balance).toBe(-32n);
   });
 
+  // Review round 2: every number in the helper comment is executed. 7777 gives 7000 only at
+  // step 1000; at step 16 it gives 7776.
+  it('7777 gives 7000 at step 1000 and 7776 at step 16', () => {
+    for (const [step, want] of [[1000n, 7000n], [16n, 7776n]] as const) {
+      const c = make(7777n);
+      c.call('normalize', { sig, lo: 0n, hi: 10000n, step });
+      expect(c.state.balance, `step ${step}`).toBe(want);
+    }
+  });
+
   it('a positive balance still rounds down: 7777 with step 1000 gives 7000', () => {
     const c = make(7777n);
     c.call('normalize', { sig, lo: 0n, hi: 10000n, step: 1000n });
@@ -85,7 +95,7 @@ describe('F-1208: the sources describe rounding toward zero with the signed exam
       if (!NO_HELPER_PROSE.includes(file)) {
         it('describes the helper the same way', () => {
           expect(text).toMatch(
-            /[Rr]ound(s a value)? toward zero to a multiple of a positive step: 7777 gives 7000, -40 gives -32 \(step 16\)/,
+            /[Rr]ound(s a value)? toward zero to a multiple of a positive step: 7777 gives 7000 \(step 1000\), -40 gives -32 \(step 16\)/,
           );
         });
       }

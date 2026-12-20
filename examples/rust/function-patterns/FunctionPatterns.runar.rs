@@ -104,7 +104,7 @@ impl FunctionPatterns {
         clamp(value, lo, hi)
     }
 
-    /// Round toward zero to a multiple of a positive step: 7777 gives 7000, -40 gives -32 (step 16).
+    /// Round toward zero to a multiple of a positive step: 7777 gives 7000 (step 1000), -40 gives -32 (step 16).
     fn round_down(&self, value: Bigint, step: Bigint) -> Bigint {
         let remainder = safemod(value, step);
         value - remainder

@@ -123,7 +123,7 @@ class FunctionPatterns extends StatefulSmartContract {
     return clamp(value, lo, hi);
   }
 
-  /** Round toward zero to a multiple of a positive step: 7777 gives 7000, -40 gives -32 (step 16). */
+  /** Round toward zero to a multiple of a positive step: 7777 gives 7000 (step 1000), -40 gives -32 (step 16). */
   private roundDown(value: bigint, step: bigint): bigint {
     const remainder = safemod(value, step);
     return value - remainder;

@@ -127,7 +127,7 @@ class FunctionPatterns extends StatefulSmartContract {
         return Bigint.of(clamp(value.value(), lo.value(), hi.value()));
     }
 
-    /** Round toward zero to a multiple of a positive step: 7777 gives 7000, -40 gives -32 (step 16). */
+    /** Round toward zero to a multiple of a positive step: 7777 gives 7000 (step 1000), -40 gives -32 (step 16). */
     Bigint roundDown(Bigint value, Bigint step) {
         Bigint remainder = Bigint.of(safemod(value.value(), step.value()));
         return value.minus(remainder);

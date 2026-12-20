@@ -142,7 +142,7 @@ func clampValue(value runar.Bigint, lo runar.Bigint, hi runar.Bigint) runar.Bigi
 	return runar.Clamp(value, lo, hi)
 }
 
-// roundDown rounds a value toward zero to a multiple of a positive step: 7777 gives 7000, -40 gives -32 (step 16).
+// roundDown rounds a value toward zero to a multiple of a positive step: 7777 gives 7000 (step 1000), -40 gives -32 (step 16).
 // Demonstrates a standalone helper with arithmetic: value - (value % step).
 func roundDown(value runar.Bigint, step runar.Bigint) runar.Bigint {
 	remainder := runar.Safemod(value, step)
