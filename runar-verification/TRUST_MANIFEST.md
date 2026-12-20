@@ -14,7 +14,7 @@ counts:
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all 147 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
+| Lean compiler warnings | 0 | Across all 151 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -303,6 +303,29 @@ interface (0 compiler/codegen axioms):
   `ProductionInvariants.lean` now proves `TokenFT` split supply conservation under
   consensus-valid `SIGHASH_ALL | FORKID` (`65`, `.autoMultiOutput`) together with a
   constructive non-vacuous spendability witness directly on compiled Bitcoin Script bytes.
+* **BSV consensus VM semantics, BIP-143 tx derivation, & bound-deployment typing (Wave 55, F3/F4/F6/D1–D3/D6).**
+  `Stack/Eval/Defs.lean` aligns `OP_0NOTEQUAL` to `asNum?` (matching `@bsv/sdk` `Spend` across
+  **175/175** differential vectors including `01 11 92` and `OP_BIN2NUM` minimalization).
+  `Stack/CompSim/BsvConsensusSemantics.lean` proves post-Genesis `OP_RETURN` stateful suffix
+  isolation (`postGenesis_opReturn_terminates_clean`, `postGenesis_stateful_suffix_irrelevant`),
+  universal numeric `MINIMALDATA` + `OP_BIN2NUM` normalization, the `01 11 92` kernel proof,
+  and transaction-bound `OP_CHECKSIG`/`OP_CODESEPARATOR`/BIP-146 `NULLFAIL`.
+  `Stack/CompSim/Bip143TxDerivation.lean` models concrete `SpendingTx → ValidTxContext` BIP-143
+  derivation (`validTxContext_of_spendingTx`, `extractOutputHash_buildPreimage`), derives
+  `PushTxOracleConsistent` constructively from transaction-bound ECDSA (`pushTxOracleConsistent_of_ecdsaVerify`),
+  strengthens stateful agreement with output commitments (`acceptAgreesWithOutputs_of_tx_all`),
+  and discharges `hPinTop` from `OP_SIZE` (`pinTop_derived_from_codePart_opSize`).
+  `Stack/CompSim/BoundDeploymentTyping.lean` separates unbound templates from deployed typed
+  contracts (`deployedProps_satisfies_envTyped_and_propsMatch`, `p2pkh_deployed_25B_full_capstone`).
+* **Shipped production contract invariants & BSV resource profiling (Wave 56, F7/F9).**
+  `Stack/CompSim/ShippedContractInvariants.lean` proves independent transaction-level semantic
+  specifications directly over compiled multi-method Bitcoin Script bytes for exact shipped
+  `Auction` (`bid` incl. N-027 pot payment + `close`), `SimpleNFT` (`transfer` + `burn`), and
+  `FungibleToken` (`transfer` covering both 1-output full transfer and 2-output partial split
+  with exact supply conservation + `send`), all 6 gated by `#audit_axioms` (`native_decide in TCB: false`).
+  `tests/RunarVerify.lean` (`ResourceProfile`) and `scripts/report-resource-profile.sh` report
+  script byte size, stack/altstack depth, opcode counts, estimated BSV fee (1 sat/KB), and 10 MB
+  post-Genesis spendability compliance across all 13 flagship contracts.
 * **Stateful `PushTxOracleConsistent` & output-commitment boundary.** Stateful theorems
   prove accept/reject equivalence under the abstract `PushTxOracleConsistent` preimage
   oracle hypothesis; semantic output-byte commitments (e.g., `hash256(outputs) == extractOutputHash(txPreimage)`)
@@ -1980,10 +2003,11 @@ axioms** and only the 2 permanent VM oracle axioms `authBackend` and
   checks (`scripts/verify-frontend-ast.sh --include-large`), and on-demand
   translation validation (`runarVerify` / `scripts/verify-with-lean.sh`).
 * **VM-model differential assurance.** `Stack/Eval/Defs.lean` is checked
-  against the production `@bsv/sdk` `Spend` interpreter via 166/166
+  against the production `@bsv/sdk` `Spend` interpreter via 175/175
   hand-crafted adversarial vectors (`scripts/verify-vm-differential.sh`, including
   Wave 53b unary ops on parsed `vBytes` pushdata, truncating `OP_2DIV` /
-  `OP_RSHIFTNUM`, and negative shift rejection in `OP_LSHIFTNUM` / `OP_RSHIFTNUM`)
+  `OP_RSHIFTNUM`, negative shift rejection in `OP_LSHIFTNUM` / `OP_RSHIFTNUM`,
+  and Wave 55a `OP_0NOTEQUAL` `asNum?` / `01 11 92` / `OP_BIN2NUM` minimalization)
   and 4,500/4,500 randomized programs across 15 adversarial opcode families
   (`scripts/fuzz-vm-differential.sh`), with 0 drifts.
 

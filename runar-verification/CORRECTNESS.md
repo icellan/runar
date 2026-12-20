@@ -14,7 +14,7 @@ standalone CLI/test drivers live under `tests/`), **0 `native_decide` repository
 **0 unproved `@[implemented_by]` compiler twins** (all 33 fast-path peephole/emit/pipeline
 twins migrated to kernel-proved `@[csimp]` in Wave 52; Ratchet 4 in `scripts/check-tcb-drift.sh`
 enforces `implemented_by ≤ 2`, oracle axioms only), and **0 Lean compiler warnings** across
-all 147 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
+all 151 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
 **102/102** in-scope conformance fixtures are directly `VERIFIED` (both Fold-OFF and Fold-ON,
 **102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `fullWrapper`, **102/102** `pinAligned`)
 and **102/102** are live byte-exact in BOTH `tests/PipelineGolden.lean` AND `runarVerify --self-test`
@@ -464,8 +464,13 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    validated empirically by differential testing against both the legacy Python
    reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
    engine — both hand-crafted adversarial vectors (`tests/VmOracle.lean` +
-   `scripts/verify-vm-differential.sh`, **166/166 exact consensus matches, 0 drifts**,
-   plus **103/103 conformance scripts BIP-62 `MINIMALDATA`**) AND randomized differential
+   `scripts/verify-vm-differential.sh`, **175/175 exact consensus matches, 0 drifts**,
+   plus **103/103 conformance scripts BIP-62 `MINIMALDATA`**; Wave 55a also aligned
+   `OP_0NOTEQUAL` in `Stack/Eval/Defs.lean` to `asNum?`, matching `@bsv/sdk` on
+   `01 11 92` and `OP_BIN2NUM` minimalization, and proved post-Genesis `OP_RETURN`
+   stateful suffix isolation, universal numeric `MINIMALDATA`, and tx-bound
+   `OP_CHECKSIG`/`OP_CODESEPARATOR`/BIP-146 `NULLFAIL` in
+   `Stack/CompSim/BsvConsensusSemantics.lean`) AND randomized differential
    fuzzing (`scripts/vm-fuzz-bsv.cts` + `scripts/fuzz-vm-differential.sh`, Waves 29, 34, 47b, 51, & 53b,
    gated in nightly CI `.github/workflows/fuzzer-nightly.yml`:
    **4,500/4,500 random programs across 15 adversarial opcode families** — including nested
@@ -499,11 +504,22 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    `Stack/CompSim/DeploymentSplicing.lean` (`spliceConstructorSlots_tree_eq_directEmit`,
    `spliceConstructorSlots_tree_minimalData`) proves exact byte-equivalence and BIP-62
    `MINIMALDATA` preservation of constructor-slot splicing.
-7. **Stateful `PushTxOracleConsistent` & output commitments:** Stateful end-to-end
-   theorems prove accept/reject equivalence under the abstract `PushTxOracleConsistent`
-   preimage oracle hypothesis; semantic output-byte commitments (e.g., `hash256(outputs)
+7. **Stateful `PushTxOracleConsistent`, BIP-143 derivation, output commitments & shipped contracts:**
+   Stateful end-to-end theorems prove accept/reject equivalence under the abstract
+   `PushTxOracleConsistent` preimage oracle hypothesis. Wave 55b
+   (`Stack/CompSim/Bip143TxDerivation.lean`) constructs concrete `SpendingTx → ValidTxContext`
+   BIP-143 derivation (`validTxContext_of_spendingTx`, `extractOutputHash_buildPreimage`),
+   derives `PushTxOracleConsistent` constructively from transaction-bound ECDSA verification
+   (`pushTxOracleConsistent_of_ecdsaVerify`), strengthens agreement with output commitments
+   (`acceptAgreesWithOutputs_of_tx_all`), and discharges `hPinTop` from `OP_SIZE`
+   (`pinTop_derived_from_codePart_opSize`), while `Stack/CompSim/BoundDeploymentTyping.lean`
+   separates unbound templates from deployed typed contracts (`deployedProps_satisfies_envTyped_and_propsMatch`,
+   `p2pkh_deployed_25B_full_capstone`). Semantic output-byte commitments (e.g., `hash256(outputs)
    == extractOutputHash(txPreimage)`) are enforced by the contract's on-chain assertions
-   and proved per-contract in `ProductionInvariants.lean` (including Wave 54's `TokenFT`
-   supply conservation under consensus-valid `SIGHASH_ALL | FORKID` = `65` + constructive
-   non-vacuous spendability witness), `StatefulCorpusInvariants.lean`, and
-   `FlagshipSecurityInvariants*.lean`.
+   and proved per-contract in `ShippedContractInvariants.lean` (Wave 56: exact shipped multi-method
+   `Auction` `bid`+`close` incl. N-027 pot payment, `SimpleNFT` `transfer`+`burn`, and `FungibleToken`
+   `transfer` 1-output + 2-output + `send` against independent specifications),
+   `ProductionInvariants.lean`, `StatefulCorpusInvariants.lean`, and
+   `FlagshipSecurityInvariants*.lean`. Wave 56 also adds BSV post-Genesis resource & spendability
+   profiling (`ResourceProfile` in `tests/RunarVerify.lean` + `scripts/report-resource-profile.sh`,
+   13/13 flagship contracts profiled against the 10 MB BSV policy limit).

@@ -242,6 +242,17 @@ const VECTORS: Vector[] = [
   { name: 'lshiftnum-bytes-128-by-2', unlockHex: '02800052', lockHex: 'b60200029c', expectAccept: true },
   { name: 'lshiftnum-neg-shift-rejects', unlockHex: '574f', lockHex: 'b6', expectAccept: false },
   { name: 'rshiftnum-neg-shift-rejects', unlockHex: '574f', lockHex: 'b7', expectAccept: false },
+
+  // Wave 55 (audit finding F3 + D6): OP_0NOTEQUAL on byte-vector script numbers & OP_BIN2NUM normalization
+  { name: '0notequal-bytes-17-f3', unlockHex: '', lockHex: '011192', expectAccept: true },
+  { name: '0notequal-bytes-neg0', unlockHex: '', lockHex: '018092', expectAccept: false },
+  { name: '0notequal-bytes-0080', unlockHex: '', lockHex: '02008092', expectAccept: false },
+  { name: '0notequal-bytes-0100', unlockHex: '', lockHex: '02010092', expectAccept: true },
+  { name: '0notequal-bytes-128', unlockHex: '', lockHex: '02800092', expectAccept: true },
+  { name: '0notequal-bytes-neg1', unlockHex: '', lockHex: '018192', expectAccept: true },
+  { name: 'bin2num-normalizes-00', unlockHex: '0100', lockHex: '81009c', expectAccept: true },
+  { name: 'bin2num-normalizes-80', unlockHex: '0180', lockHex: '81009c', expectAccept: true },
+  { name: 'bin2num-normalizes-0100', unlockHex: '020100', lockHex: '81519c', expectAccept: true },
 ];
 
 /** Exact BIP-62 Rule 3 (SCRIPT_VERIFY_MINIMALDATA) check on raw script bytes. */

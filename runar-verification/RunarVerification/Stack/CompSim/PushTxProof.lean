@@ -894,7 +894,7 @@ private theorem runOps_pushTxMinSplitOps_bigint (k : Nat) (v : Int) (rest : List
     have hV : asBytesNum? (.vBigint v) = some (encodeMinimalLE v) := asBytesNum_vBigint v
     have hB : asBytesNum? (.vBytes (encodeMinimalLE v)) = some (encodeMinimalLE v) := rfl
     simp only [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-      asInt?, hV, hB]
+      asNum?, asInt?, hV, hB]
   rw [hFirst]
 
 /-- Folding `minSplitList bs off k` onto `bs.extract (minSplitRemOff bs off k) bs.size`
