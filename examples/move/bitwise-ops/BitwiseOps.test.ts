@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TestContract } from 'runar-testing';
+import { TestContract, runStatelessSigned } from 'runar-testing';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'BitwiseOps.runar.move'), 'utf8');
@@ -75,5 +75,41 @@ describe('BitwiseOps (Move)', () => {
     const c = TestContract.fromSource(source, { a: 0n, b: 0n }, FILE_NAME);
     const r = c.call('testBitwise', { expectedAnd: 0n, expectedOr: 0n, expectedXor: 0n });
     expect(r.success).toBe(true);
+  });
+});
+
+// F-1031: emitted-script verdicts. The interpreter tests above run on host integer
+// arithmetic; OP_AND / OP_OR / OP_XOR actually keep the operands' byte length, so a
+// zero-valued result is the NON-minimal [0x00] and the numeric `===` that consumes it
+// aborts under fRequireMinimal. These rows compile the example and run the emitted
+// locking script on @bsv/sdk's consensus `Spend` (runStatelessSigned: real engine,
+// ANF interpreter cross-checked), with verdicts taken from the engine and from the
+// worked-out reasoning in the comments rather than from the host model:
+//   (42,17): 42 & 17 = 0 -> [0x00] non-minimal -> the spend is impossible whatever the
+//            caller supplies, even the integer-correct tuple (0, 59, 59)  => REJECT
+//   (1,1)  : 1 ^ 1 = 0 -> [0x00] non-minimal                                => REJECT
+//   (0,0)  : every result is 0 but a = b = 0 is the empty element; accepted   => ACCEPT
+//   (3,1)  : (1, 3, 2), all minimal one-byte results                          => ACCEPT
+// Proves the emitted bytes' verdict for these four operand pairs only. It does not
+// cover signed or mixed-width operands or shifts reaching a sign/width boundary.
+describe('BitwiseOps emitted-script verdicts (F-1031)', () => {
+  const rows: Array<[string, bigint, bigint, [bigint, bigint, bigint], boolean]> = [
+    ['(42,17) integer-correct tuple is unspendable', 42n, 17n, [0n, 59n, 59n], false],
+    ['(1,1) integer-correct tuple is unspendable', 1n, 1n, [1n, 1n, 0n], false],
+    ['(0,0) control is accepted', 0n, 0n, [0n, 0n, 0n], true],
+    ['(3,1) control is accepted', 3n, 1n, [1n, 3n, 2n], true],
+  ];
+  it.each(rows)('testBitwise %s', (_name, a, b, expected, accept) => {
+    const r = runStatelessSigned({
+      source,
+      fileName: FILE_NAME,
+      method: 'testBitwise',
+      args: [...expected],
+      constructorArgs: { a, b },
+    });
+    expect(r.reachedEngine).toBe(true);
+    expect(r.vmAccepted).toBe(accept);
+    // Attribute every rejection to the non-minimal operand, not to some unrelated failure.
+    if (!accept) expect(r.vmError).toContain('non-minimally encoded script number');
   });
 });
