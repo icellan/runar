@@ -1665,11 +1665,24 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // own F-0182 `ctorParamIndex` edits replaced when main was merged in, so the
     // pins no longer matched and the entries suppressed nothing; the artifact
     // goldens move in the same change, which is what the gate asks for.
+    // 2026-12-20 — three entries for the bip143-sighash-preimage family, none of
+    // which moves a preimage byte: `packages/runar-py/runar/sdk/local_signer.py`
+    // (F-0074 address network, F-0226 key range, F-0332 shared raw-tx parser
+    // with the same output shape, F-0321 index refusals),
+    // `packages/runar-rb/lib/runar/sdk/bip143.rb` (F-0321 index / satoshi
+    // refusals before serialization) and `packages/runar-rs/src/sdk/signer.rs`
+    // (F-0074 address version byte only). Byte-identity is evidenced by
+    // conformance/sdk-bip143/fixtures.json, replayed through each file by
+    // test_bip143_interop.py, bip143_interop_spec.rb and bip143_interop.rs; the
+    // fixture did not move because no byte did. Each is spent, and must be
+    // deleted, on the next edit to its file.
     const entries = loadExceptions(REPO_ROOT);
     const zigReviewer =
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
     const smallmiscReviewer =
       'fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)';
+    const wiregateReviewer =
+      'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': {
         expires: '2027-06-16',
@@ -1681,6 +1694,9 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       'packages/runar-zig/src/sdk_contract.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_state.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_types.zig': { expires: '2027-06-16', reviewer: zigReviewer },
+      'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
+      'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
+      'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
