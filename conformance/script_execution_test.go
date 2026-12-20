@@ -2480,7 +2480,7 @@ func TestSLHDSA_ScriptExecution_WrongMessage(t *testing.T) {
 //   128s: neither bug (digestLen<=32, lucky a=12 alignment)      -> always worked
 //   128f: bug 1 only (digestLen=34>32, a=6<=8)                   -> was broken, now fixed
 //   192f: bug 1 only (digestLen=42>32, a=8, max offset+a=15<=16) -> was broken, now fixed
-//   256f: bug 1 only (digestLen=44>32, a=8, max offset+a=15<=16) -> was broken, now fixed
+//   256f: bug 1 only (digestLen=49>32, a=9, max offset+a=16<=16) -> was broken, now fixed
 //   192s: bug 1 AND bug 2 (digestLen=39>32, a=14, unlucky align) -> was broken, now fixed
 //   256s: bug 1 AND bug 2 (digestLen=47>32, a=14, unlucky align) -> was broken, now fixed
 //
