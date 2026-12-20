@@ -1275,6 +1275,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/tests/**/expected-*                  (compiler golden)');
     lines.push('        conformance/anf-interpreter/expected*/*.json     (cross-tier post-state + outputs)');
     lines.push('        conformance/sdk-bip143/fixtures.json             (cross-tier sighash preimage)');
+    lines.push('        conformance/sdk-multi-contract/vectors.json      (TS multi-contract call vector)');
     lines.push('        conformance/sdk-wots-plus-wallet/fixture.json    (cross-SDK WOTS+ wallet helper)');
     lines.push('        conformance/witnesses/real-crypto/*.json         (spends + expectedState)');
     lines.push('');
@@ -1323,6 +1324,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/sdk-vertical/cases/*/expected-*          (compiler↔SDK vertical pin)');
   lines.push('        conformance/anf-interpreter/expected*/*.json         (cross-tier post-state + outputs)');
   lines.push('        conformance/sdk-bip143/fixtures.json                 (cross-tier sighash preimage)');
+  lines.push('        conformance/sdk-multi-contract/vectors.json          (TS multi-contract call vector)');
   lines.push('        conformance/sdk-wots-plus-wallet/fixture.json        (cross-SDK WOTS+ wallet helper)');
   lines.push('        conformance/witnesses/real-crypto/*.json             (spends + expectedState)');
   lines.push('      An `input.json`, a runner, a generator or a note is NOT a pin, and a');
