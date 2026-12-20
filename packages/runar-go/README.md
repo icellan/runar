@@ -183,7 +183,7 @@ func TestCounter_Compile(t *testing.T) {
 }
 ```
 
-`CompileCheck` only verifies the contract is **valid Rúnar** (i.e. that it would compile). To produce a `RunarArtifact` for deployment, drive the full pipeline through `compilers/go`'s public packages — see [`compilers/go/compiler`](../../compilers/go/compiler) and the integration helper [`integration/go/helpers/compiler.go`](../../integration/go/helpers/compiler.go) for the canonical invocation. The conformance suite in [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all seven SDK implementations agree byte-for-byte on the deployed locking script for the same artifact + constructor args.
+`CompileCheck` only verifies the contract is **valid Rúnar** (i.e. that it would compile). To produce a `RunarArtifact` for deployment, call `compiler.CompileFromSource(path)` from [`compilers/go/compiler`](../../compilers/go/compiler), which runs the whole pipeline (parse, validate, typecheck, fixed-array expansion, ANF lowering, constant folding, stack lowering, emit). It returns the compiler's own `*compiler.Artifact`; serialize it with `compiler.ArtifactToJSON` and unmarshal into `runar.RunarArtifact` to hand it to the SDK, as [`integration/go/helpers/compiler.go`](../../integration/go/helpers/compiler.go) does. The conformance suite in [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all seven SDK implementations agree byte-for-byte on the deployed locking script for the same artifact + constructor args.
 
 ---
 
@@ -914,10 +914,10 @@ func ComputeNewStateAndDataOutputs(
 	currentState map[string]interface{},
 	args map[string]interface{},
 	constructorArgs []interface{},
-) (map[string]interface{}, []ContractOutput, error)
+) (map[string]interface{}, []ContractOutput, []ContractOutput, []OrderedOutput, error)
 ```
 
-Run the artifact's ANF IR interpreter to derive the post-call state (and any `addDataOutput` entries) without round-tripping through the chain. Used internally by `PrepareCall`; useful for off-chain dry-runs. Returns `error` if the method name is not found in the ANF. [anf_interpreter.go](anf_interpreter.go).
+Run the artifact's ANF IR interpreter to derive the post-call state without round-tripping through the chain. `ComputeNewStateAndDataOutputs` returns, in order: the new state, the `addDataOutput` entries, the `addRawOutput` entries, the ordered list of state-continuation and raw outputs in source order (`[]OrderedOutput`, which keeps how the two kinds interleave), and an error. Used internally by `PrepareCall`; useful for off-chain dry-runs. Returns `error` if the method name is not found in the ANF. [anf_interpreter.go](anf_interpreter.go).
 
 #### `ComputeOpPushTx` / `ComputeOpPushTxWithCodeSep`
 
@@ -1061,14 +1061,17 @@ func NewExternalSigner(pubKeyHex, address string, signFn SignFunc) *ExternalSign
 ```go
 func ExtractAmount(p SigHashPreimage) int64
 func ExtractHashPrevouts(p SigHashPreimage) Sha256Digest
+func ExtractHashSequence(p SigHashPreimage) Sha256Digest
 func ExtractLocktime(p SigHashPreimage) int64
 func ExtractOutpoint(p SigHashPreimage) ByteString
 func ExtractOutputHash(p SigHashPreimage) Sha256Digest
+func ExtractPrevOutputScript(inputIndex int64, expectedScriptHash ByteString, prefixLen ...int64) ByteString
+func ExtractScriptCode(p SigHashPreimage) ByteString
 func ExtractSequence(p SigHashPreimage) int64
 func ExtractVersion(p SigHashPreimage) int64
 ```
 
-Test-mode preimage accessors. Return deterministic mock values. The compiled Script implements the real BIP-143 substring extractions. [runar.go](runar.go).
+Test-mode preimage accessors. They ignore the preimage and return fixed mock values (`ExtractAmount` 10000, `ExtractVersion` 1, `ExtractLocktime` 0, `ExtractSequence` 0xfffffffe, `ExtractOutpoint` 36 zero bytes, `ExtractScriptCode` and `ExtractPrevOutputScript` empty, and fixed hashes for `ExtractHashPrevouts` / `ExtractHashSequence`), with one exception: `ExtractOutputHash` reads the 32-byte hashOutputs field from the end of the preimage you pass, and returns 32 zero bytes when the preimage is shorter than 40 bytes. The compiled Script implements the real BIP-143 substring extractions. [runar.go](runar.go).
 
 #### `ExtractConstructorArgs`
 
@@ -1716,7 +1719,7 @@ Common error messages you will see (all string-matched, no exported sentinel err
 
 ### Programmer-error panics
 
-Four functions panic instead of returning an error. These conditions only happen when calling code passes obviously-wrong arguments — they are not recoverable failure modes you should handle dynamically.
+Several functions panic instead of returning an error; the table lists the SDK entry points. These conditions only happen when calling code passes obviously-wrong arguments — they are not recoverable failure modes you should handle dynamically. The mock contract-surface helpers in [`runar.go`](runar.go) and the EC / BN254 / P-256 / P-384 helpers also panic on malformed operands (see their API-reference entries), and so does the ANF interpreter on a script-level failure; `RunarContract.BuildUnlockingScript` and the state encoder `SerializeState` panic as listed below.
 
 | Function | Panic condition | Panic message format |
 |---|---|---|
@@ -1724,8 +1727,10 @@ Four functions panic instead of returning an error. These conditions only happen
 | `RunarContract.BuildUnlockingScript` | method name is not a public method | `buildUnlockingScript: public method 'name' not found` |
 | `InsertUnlockingScript` | input index is out of range for the raw transaction | `insertUnlockingScript: input index N out of range (M inputs)` |
 | `BuildP2PKHScript` | address is not valid 40/66/130-char hex and not a valid Base58Check address | `BuildP2PKHScript: invalid address "...": ...` |
+| `NewGroth16WAContract` | nil artifact, or an artifact with no `Groth16WA` metadata | `NewGroth16WAContract: nil artifact` / `NewGroth16WAContract: artifact has no Groth16WA metadata ...` |
+| `SerializeState` | a state value that cannot be encoded for its field type (a non-boolean for a `bool` field, a bigint that does not fit a fixed-width field) | `runar: SerializeState: state field "..." ...` |
 
-`NewGroth16WAContract` and `Sha256Compress` / `Sha256Finalize` also panic on programmer errors — see their entries in the API reference.
+`NewRunarContract` also panics (with an `InvalidConstructorArgError`) when a constructor arg has the wrong type or shape for its ABI parameter. `Sha256Compress` / `Sha256Finalize` also panic on programmer errors — see their entries in the API reference.
 
 ---
 
@@ -1796,8 +1801,8 @@ The `MockSignerImpl` name (rather than `MockSigner` as in the other SDKs) is pre
 > operated outside this git tree — no source for either is checked in, so their
 > behaviour cannot be verified against this repository and does not move with it.
 > The webapp under `examples/end2end-example/webapp/` is a DIFFERENT thing: a
-> PriceBet demo whose playground pane compiles a pasted snippet to script hex and
-> ASM. It has no gallery, no share links, no source-map view and no debugger.
+> PriceBet demo whose playground pane compiles a pasted snippet and shows the
+> script hex, the ASM and a collapsed ANF IR view. It has no gallery, no share links, no source-map view and no debugger.
 > (R-228)
 
 ---
