@@ -208,6 +208,58 @@ fn test_rejects_wrong_pre_state_root() {
     );
 }
 
+/// Isolates the state-root equality check (F-1144). The older wrong-root case
+/// swaps the root but keeps the digest built for the original one, so the
+/// hash256 binding fails too. Here the arguments, digest included, are built for
+/// the supplied 32-byte root; only the stored root differs. The accepted control
+/// runs the SAME arguments against a covenant that holds that root, and the
+/// panic message must name the equality assertion.
+#[test]
+fn test_rejects_mismatched_pre_state_root_with_consistent_digest() {
+    let leaves = make_leaves();
+    let tree = build_merkle_tree(&leaves);
+    let mismatched = vec![0xffu8; 32];
+    let mk = |tree: &MerkleTree| build_advance_args(tree, &mismatched, 1);
+
+    let a = mk(&tree);
+    let mut control = StateCovenant {
+        state_root: mismatched.clone(),
+        block_number: 0,
+        verifying_key_hash: tree.root.clone(),
+    };
+    control.advance_state(
+        a.new_state_root, a.new_block_number, a.batch_data_hash, a.pre_state_root,
+        a.proof_field_a, a.proof_field_b, a.proof_field_c,
+        a.merkle_leaf, a.merkle_proof, a.merkle_index,
+    );
+
+    let a = mk(&tree);
+    let mut c = StateCovenant {
+        state_root: genesis_state_root(),
+        block_number: 0,
+        verifying_key_hash: tree.root.clone(),
+    };
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        c.advance_state(
+            a.new_state_root, a.new_block_number, a.batch_data_hash, a.pre_state_root,
+            a.proof_field_a, a.proof_field_b, a.proof_field_c,
+            a.merkle_leaf, a.merkle_proof, a.merkle_index,
+        );
+    }))
+    .expect_err("expected a mismatched pre-state root to be rejected");
+    let msg = err
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| err.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default();
+    assert!(
+        msg.contains("pre_state_root == self.state_root"),
+        "rejection must come from the state-root equality assertion, got: {msg:?}"
+    );
+    assert_eq!(c.state_root, genesis_state_root());
+    assert_eq!(c.block_number, 0);
+}
+
 #[test]
 #[should_panic]
 fn test_rejects_non_increasing_block_number() {
