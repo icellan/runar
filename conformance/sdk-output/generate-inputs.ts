@@ -818,6 +818,22 @@ const TEST_SPECS: TestSpec[] = [
       { type: 'bigint', value: '9999999999' },
     ],
   },
+  // F-0145: the Java static deploy builder (TransactionBuilder.
+  // buildDeployTransaction) used to render a stateful artifact with no state
+  // section. The Java driver now deploys every plain fixture through it; this
+  // one is the contract and args of the builder's own TS-reference vector
+  // (packages/runar-java/src/test/resources/artifacts/
+  // f0145-stateful-bytes.ts-locking.hex): bigint + ByteString + PubKey state.
+  {
+    name: 'f0145-stateful-bytes',
+    source: 'conformance/sdk-output/contracts/F0145StatefulBytes.runar.ts',
+    constructorArgs: [
+      { type: 'PubKey', value: '02' + '11'.repeat(32) },
+      { type: 'bigint', value: '7' },
+      { type: 'ByteString', value: 'deadbeefcafe' },
+      { type: 'PubKey', value: '03' + '22'.repeat(32) },
+    ],
+  },
 ];
 
 const TMP_DIR = join(__dirname, '.tmp');

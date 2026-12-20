@@ -4058,6 +4058,15 @@
       "reviewer": "fix-session: X-0044 verifyRabinSig; independent review: remediation/reviews/X-0044.md (Fable, 2 rounds)",
       "date": "2026-12-17",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-output/tests/f0145-stateful-bytes/expected-locking.hex",
+      "sha256": "732ee303e67791629668532e8e1d5f315393638bcda6aedc4b3b3f16d6f099f7",
+      "verified-against": "second-implementation",
+      "reason": "F-0145 wiregate-pins: NEW sdk-output fixture, no existing golden moved. Promoted byte-for-byte from packages/runar-java/src/test/resources/artifacts/f0145-stateful-bytes.ts-locking.hex (the TS-SDK reference vector of F0145StatefulDeployBuilderTest). The fixture's input.json was written by generate-inputs.ts from conformance/sdk-output/contracts/F0145StatefulBytes.runar.ts, whose compiled script is identical to the Java test resource artifact's (848 B); the TS sdk-output tool reproduces the hex, and the sdk-output runner (--filter f0145) reproduces it in the TS, Go, Rust, Python, Ruby and Java SDKs (Zig not built: host Zig 0.17). The Java driver also deploys it through TransactionBuilder.buildDeployTransaction and compares lockingScriptHex and output 0; reverting the builder to renderLockingScript(..., null) fails this fixture (bare 6a, no bigint/ByteString/PubKey state tail).",
+      "reviewer": "fix-session: wiregate-pins (independent review pending)",
+      "date": "2026-12-20",
+      "review-status": "pending"
     }
   ]
 }
