@@ -1952,7 +1952,9 @@ function encodeAsmArrayBody(
   for (const elem of arrayLit.getElements()) {
     if (elem.isKind(SyntaxKind.Identifier)) {
       const name = elem.getText();
-      const byte = OPCODES[name];
+      // F-0796: own keys only. OPCODES is a plain object, so `constructor`,
+      // `toString` or `__proto__` used to resolve to Object.prototype members.
+      const byte = Object.prototype.hasOwnProperty.call(OPCODES, name) ? OPCODES[name] : undefined;
       if (byte === undefined) {
         errors.push(makeDiagnostic(
           `Unknown opcode '${name}' in asm() body array. Expected an OP_* identifier (e.g. OP_DUP, OP_HASH160) or a push(...) call.`,
