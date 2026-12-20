@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"regexp"
 	"strings"
@@ -278,5 +280,68 @@ func TestDumpCompiledCancelTraceReplaysTheEmittedPath(t *testing.T) {
 	}
 	if !strings.Contains(out, "scriptSig: <aliceSig> <bobSig> 1 ") {
 		t.Error("section 8 TX 2b does not show scriptSig <aliceSig> <bobSig> 1")
+	}
+}
+
+// onSecp256k1 reports whether the 33-byte compressed point (02|03 || x) decodes
+// to a point on secp256k1: x < p and x^3 + 7 is a quadratic residue mod p
+// (Euler's criterion), so a y exists.
+func onSecp256k1(compressed string) bool {
+	b, err := hex.DecodeString(compressed)
+	if err != nil || len(b) != 33 || (b[0] != 0x02 && b[0] != 0x03) {
+		return false
+	}
+	p, _ := new(big.Int).SetString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F", 16)
+	x := new(big.Int).SetBytes(b[1:])
+	if x.Cmp(p) >= 0 {
+		return false
+	}
+	rhs := new(big.Int).Exp(x, big.NewInt(3), p)
+	rhs.Add(rhs, big.NewInt(7)).Mod(rhs, p)
+	if rhs.Sign() == 0 {
+		return true
+	}
+	exp := new(big.Int).Rsh(new(big.Int).Sub(p, big.NewInt(1)), 1)
+	return new(big.Int).Exp(rhs, exp, p).Cmp(big.NewInt(1)) == 0
+}
+
+// F-1008: the dump labelled "real pubkeys" and "33-byte compressed pubkey" for
+// 02 || bb*32, whose x has no y on secp256k1, so no private key exists for it.
+//
+// Proves: the two public keys the dump bakes into the script decode as
+// compressed secp256k1 points (the check itself is exercised against the old
+// value and a known-good key), both appear in the printed script hex, and the
+// walkthrough prints the same Bob key it bakes.
+// Does not prove: that a private key for either point is known to the reader
+// (they are the runar.Alice / runar.Bob test keys the native PriceBet tests use).
+func TestDumpCompiledBakedPubKeysAreValidCompressedPoints(t *testing.T) {
+	if onSecp256k1("02" + strings.Repeat("bb", 32)) {
+		t.Fatal("test oracle broken: the old placeholder 02||bb*32 must not decode")
+	}
+	if !onSecp256k1("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798") {
+		t.Fatal("test oracle broken: the secp256k1 generator must decode")
+	}
+	for name, k := range map[string]string{"alicePubKey": alicePubKeyHex, "bobPubKey": bobPubKeyHex} {
+		if !onSecp256k1(k) {
+			t.Errorf("%s = %s does not decode as a compressed secp256k1 public key", name, k)
+		}
+	}
+
+	out := captureMain(t)
+	i5 := regexp.MustCompile(`(?m)^  5\. `).FindStringIndex(out)
+	i6 := regexp.MustCompile(`(?m)^  6\. `).FindStringIndex(out)
+	if i5 == nil || i6 == nil {
+		t.Fatal("section 5 or 6 header not found")
+	}
+	s5 := out[i5[0]:i6[0]]
+	flat := regexp.MustCompile(`(?m)^  [0-9a-f]{4}: `).ReplaceAllString(s5, "")
+	flat = strings.ReplaceAll(flat, "\n", "")
+	for name, k := range map[string]string{"alicePubKey": alicePubKeyHex, "bobPubKey": bobPubKeyHex} {
+		if !strings.Contains(flat, k) {
+			t.Errorf("%s is not baked into the printed script hex", name)
+		}
+	}
+	if strings.Contains(out, strings.Repeat("bb", 8)) {
+		t.Error("the walkthrough still prints the invalid bb... placeholder")
 	}
 }

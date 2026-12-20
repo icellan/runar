@@ -25,14 +25,17 @@ import (
 	"github.com/icellan/runar/compilers/go/codegen"
 	"github.com/icellan/runar/compilers/go/frontend"
 	"github.com/icellan/runar/compilers/go/ir"
+	runar "github.com/icellan/runar/packages/runar-go"
 )
 
 const sep = "══════════════════════════════════════════════════════════════════════════════"
 
-// Constructor arguments baked into the compiled script for the walkthrough.
-const (
-	alicePubKeyHex = "02" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	bobPubKeyHex   = "02" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+// Constructor public keys baked into the compiled script for the walkthrough:
+// the runar.Alice / runar.Bob test keys that PriceBet_test.go uses, so both are
+// valid compressed secp256k1 points.
+var (
+	alicePubKeyHex = hex.EncodeToString([]byte(runar.Alice.PubKey))
+	bobPubKeyHex   = hex.EncodeToString([]byte(runar.Bob.PubKey))
 )
 
 func main() {
@@ -417,8 +420,8 @@ selector pushed by the spending transaction:
   selector = 1  →  cancel()
 
 CONSTRUCTOR ARGS ARE BAKED IN:
-  alicePubKey  = 02aaaaaaaaaaaaaa...  (33-byte compressed pubkey)
-  bobPubKey    = 02bbbbbbbbbbbbbb...  (33-byte compressed pubkey)
+  alicePubKey  = 03a34b99f22c790c...  (runar.Alice.PubKey, 33-byte compressed pubkey)
+  bobPubKey    = 03d6bfe100d1600c...  (runar.Bob.PubKey, 33-byte compressed pubkey)
   oraclePubKey = 12345  (Rabin public key, integer)
   strikePrice  = 50000  (price threshold)
 
