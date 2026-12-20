@@ -1,15 +1,20 @@
 /**
  * BLAKE3 compression codegen for Bitcoin Script.
  *
- * emitBlake3Compress: [chainingValue(32 BE), block(64 BE)] → [hash(32 BE)]
- * emitBlake3Hash:     [message(≤64 BE)]                    → [hash(32 BE)]
+ * emitBlake3Compress: [chainingValue(32 LE), block(64 LE)] → [hash(32 LE)]
+ * emitBlake3Hash:     [message(≤64 bytes)]                 → [hash(32 LE)]
+ *
+ * BLAKE3 is little-endian: message and chaining value are loaded as
+ * little-endian 32-bit words and the digest is output as little-endian bytes.
+ * A 4-byte Bitcoin Script byte-string IS a little-endian value, so raw 4-byte
+ * chunks are already the LE words — no per-word byte reversal at I/O.
  *
  * Architecture (same as sha256-codegen.ts):
  *   - All 32-bit words stored as 4-byte little-endian during computation.
  *   - LE additions via BIN2NUM/NUM2BIN (13 ops per add32).
  *   - Byte-aligned rotations (16, 8) via SPLIT/SWAP/CAT on LE (4 ops).
  *   - Non-byte-aligned rotations (12, 7) via LE→BE→rotrBE→BE→LE (31 ops).
- *   - BE↔LE conversion only at input unpack and output pack.
+ *   - BE↔LE conversion only inside the 12/7 rotations.
  *
  * Stack layout during rounds:
  *   [m0..m15, v0..v15]  (all LE 4-byte values)
@@ -233,8 +238,8 @@ function emitGCall(
 
 /**
  * Generate BLAKE3 compression ops.
- * Stack entry: [..., chainingValue(32 BE), block(64 BE)] — 2 items
- * Stack exit:  [..., hash(32 BE)] — 1 item
+ * Stack entry: [..., chainingValue(32 LE), block(64 LE)] — 2 items
+ * Stack exit:  [..., hash(32 LE)] — 1 item
  * Net depth: -1
  */
 /** @internal Generate just the setup ops (for debugging). Returns ops that leave 32 items on stack. */
