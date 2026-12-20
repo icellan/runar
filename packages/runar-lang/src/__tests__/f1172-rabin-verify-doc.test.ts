@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// @ts-expect-error vitest resolves this via alias (runar-testing is not a tsc dep of runar-lang)
 import { rabinSign, rabinVerify, RABIN_TEST_KEY } from 'runar-testing';
 
 const here = dirname(fileURLToPath(import.meta.url));

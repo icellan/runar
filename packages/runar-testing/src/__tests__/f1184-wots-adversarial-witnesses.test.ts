@@ -89,12 +89,12 @@ describe('F-1184: verifyWOTS adversarial witnesses (compiled script on @bsv/sdk 
     });
     it('rejects a 64-byte key with the wrong public seed (right root)', () => {
       const bad = Uint8Array.from(pk);
-      bad[0] ^= 0xff;
+      bad[0] = bad[0]! ^ 0xff;
       expect(run(MSG, sig, bad)).toBe(false);
     });
     it('rejects a 64-byte key with the wrong root (right seed)', () => {
       const bad = Uint8Array.from(pk);
-      bad[N] ^= 0xff;
+      bad[N] = bad[N]! ^ 0xff;
       expect(run(MSG, sig, bad)).toBe(false);
     });
   });
