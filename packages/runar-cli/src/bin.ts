@@ -49,7 +49,8 @@ program
   .option('--hex', 'print only the script hex to stdout (no artifact JSON)')
   .option('--parse-only', 'stop after parse + validate; print "parser ok" on success (requires source input)')
   .option('--emit-source-map <path>', 'after a successful compile, write artifact.sourceMap JSON to <path>')
-  .option('--verify-lean', 'certify compiled Bitcoin Script bytes via Lean 4 runarVerify (zero-axiom CompSim/ConstantFold)')
+  .option('--verify-lean', 'certify compiled Bitcoin Script bytes via Lean 4 runarVerify (zero-axiom CompSim/ConstantFold/EcOptimize)')
+  .option('--verify-lean-direct', 'with --verify-lean, require direct certification (forbid canonical-ctor template fallback)')
   .action(compileCommand);
 
 program
