@@ -11,13 +11,13 @@ import type { ByteString, Sha256 } from 'runar-lang';
  *
  * How it works:
  * 1. The unlocking script passes the referenced output data as a parameter
- * 2. The covenant hashes it and compares against a known script hash
- * 3. If the hash matches, the data is authentic — extract fields from it
+ * 2. The covenant hashes it and compares against a digest fixed at construction
+ * 3. A match is byte authentication against that digest only; it does not show where the bytes came from
  *
  * This is NOT introspection of the current transaction (which OP_PUSH_TX
  * handles). It's verification of external data passed into the contract.
  *
- * Use cases:
+ * Use cases (each also needs the digest bound to a real output, which this contract cannot check):
  * - Bridge covenant reading state covenant's state root
  * - Side-chain anchor verifying main-chain commitments
  * - Oracle covenant referencing price feed covenant's data
@@ -45,7 +45,7 @@ class CrossCovenantRef extends SmartContract {
     stateRootOffset: bigint,
   ) {
     // Step 1: Hash the referenced output and verify it matches the known script hash.
-    // This proves the output data is authentic (came from the expected covenant).
+    // This authenticates the bytes only; whether they came from the expected covenant, the origin depends on how the digest was obtained.
     const outputHash = hash256(referencedOutput);
     assert(outputHash === this.sourceScriptHash);
 

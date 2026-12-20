@@ -25,13 +25,13 @@ import static runar.lang.Builtins.substr;
  * <ol>
  *   <li>The unlocking script passes the referenced output data as a
  *       parameter.</li>
- *   <li>The covenant hashes it and compares against a known script
- *       hash.</li>
- *   <li>If the hash matches, the data is authentic -- extract fields from
- *       it.</li>
+ *   <li>The covenant hashes it and compares against a digest fixed at
+ *       construction.</li>
+ *   <li>A match is byte authentication against that digest only; it does not
+ *       show where the bytes came from.</li>
  * </ol>
  *
- * <h2>Use cases</h2>
+ * <h2>Use cases (each also needs the digest bound to a real output, which this contract cannot check)</h2>
  * <ul>
  *   <li>Bridge covenant reading state covenant's state root.</li>
  *   <li>Side-chain anchor verifying main-chain commitments.</li>
