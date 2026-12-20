@@ -211,7 +211,7 @@ RSpec.describe ECDemo do
   end
 
   describe 'check_mul_gen_on_curve' do
-    it 'any scalar multiple of G lies on the curve' do
+    it 'a scalar multiple of G (k not divisible by n) lies on the curve' do
       c = ECDemo.new(pt)
       expect { c.check_mul_gen_on_curve(12_345) }.not_to raise_error
     end

@@ -289,7 +289,7 @@ All seven produce byte-identical Bitcoin Script on the shared conformance corpus
 
 EC built-in functions (`ecAdd`, `ecMul`, `ecMulGen`, `ecNegate`, `ecOnCurve`, `ecModReduce`, `ecEncodeCompressed`, `ecMakePoint`, `ecPointX`, `ecPointY`) are handled by a dedicated codegen module, following the same pattern as SLH-DSA:
 
-- **EC codegen** (`ec-codegen.ts`): Synthesizes secp256k1 field arithmetic from base opcodes (`OP_ADD`, `OP_MUL`, `OP_MOD`, etc.). The most complex operations are `ecMul` and `ecMulGen`, which emit a 256-iteration double-and-add loop using Jacobian projective coordinates internally. Each scalar multiplication generates ~50-100 KB of Bitcoin Script.
+- **EC codegen** (`ec-codegen.ts`): Synthesizes secp256k1 field arithmetic from base opcodes (`OP_ADD`, `OP_MUL`, `OP_MOD`, etc.). The most complex operations are `ecMul` and `ecMulGen`, which emit a 257-iteration double-and-add loop using Jacobian projective coordinates internally. Each scalar multiplication generates roughly 424 KB of Bitcoin Script.
 
 The EC codegen is replicated across all seven maintained compilers:
 - TypeScript: `packages/runar-compiler/src/passes/ec-codegen.ts`

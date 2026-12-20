@@ -1166,7 +1166,7 @@ func ecEmitScalarReduce(t *ECTracker, kName, resultName string, n *big.Int) {
 // Stack in: [point, scalar] (scalar on top)
 // Stack out: [result_point]
 //
-// Uses 256-iteration double-and-add with Jacobian coordinates.
+// Uses a 257-iteration double-and-add ladder with Jacobian coordinates.
 // ecEmitPointGate --
 // R-157 -- gate a Point operand of the scalar ladder: it must be ON the curve, or
 // be the point at infinity. ABORTS otherwise. Raw ops, straight-line, run before

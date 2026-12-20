@@ -196,7 +196,7 @@ def test_check_mul_gen_on_curve():
 
 
 def test_check_mul_gen_on_curve_large_scalar():
-    """Even very large scalars produce valid curve points."""
+    """A very large scalar (n - 1) produces a valid curve point."""
     c = ECDemo(pt=PT)
     c.check_mul_gen_on_curve(EC_N - 1)
 

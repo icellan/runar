@@ -82,7 +82,7 @@ RSpec.describe ECPrimitives do
     expect { c.check_add_on_curve(pt2) }.not_to raise_error
   end
 
-  it 'verifies that any scalar multiple of G lies on the curve' do
+  it 'verifies that a scalar multiple of G (k not divisible by n) lies on the curve' do
     c = ECPrimitives.new(pt)
     expect { c.check_mul_gen_on_curve(12_345) }.not_to raise_error
   end

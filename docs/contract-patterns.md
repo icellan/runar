@@ -497,7 +497,7 @@ In the Bitcoin contract context, the spender provides only `(R, s)` in the unloc
 - `ecAdd(rPoint, eP)` -- computes `R + e*P` (point addition)
 - `ecPointX` / `ecPointY` -- extracts coordinates for comparison
 
-> **Note:** Each `ecMul`/`ecMulGen` call generates ~50-100 KB of Bitcoin Script due to the 256-iteration double-and-add loop. This contract's compiled script is substantial but well within BSV's limits (no opcode count limit, 32 MB stack memory limit).
+> **Note:** Each `ecMul`/`ecMulGen` call generates roughly 424 KB of Bitcoin Script due to the 257-iteration double-and-add loop. This contract's compiled script is substantial but well within BSV's limits (no opcode count limit, 32 MB stack memory limit).
 
 ---
 
