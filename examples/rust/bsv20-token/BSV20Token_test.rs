@@ -272,8 +272,9 @@ fn test_deploy_and_mint_envelopes_strictly_parse_to_expected_objects() {
 
 #[test]
 fn test_strict_decoder_rejects_what_the_lossy_one_swallowed() {
-    // Control for the decoder itself: each of these decoded to *something* under
-    // the old filter_map/from_utf8_lossy helper.
+    // Control for the decoder itself: the old helper decoded "7bzz7d" and "ff7d" to *something* (dropped pair,
+    // replacement character); "7b7" (odd length) made it panic with an
+    // out-of-range slice instead of a clear refusal. All three must be refused here.
     for bad in ["7b7", "7bzz7d", "ff7d"] {
         assert!(
             std::panic::catch_unwind(|| hex_to_utf8(bad)).is_err(),
