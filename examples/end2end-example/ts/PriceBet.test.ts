@@ -176,6 +176,31 @@ describe('PriceBet', () => {
     expect(result.success).toBe(false);
   });
 
+  // F-0893: cancel checks each participant's signature on its own, but the only
+  // cancel test supplied both valid ones, so dropping either check stayed green.
+  // Each case keeps one participant's authorization valid and breaks the other,
+  // once with the empty signature and once with the other participant's valid
+  // signature in the wrong slot (a signature by the wrong key).
+  //
+  // Proves: cancel needs BOTH signatures. Does not prove: anything about the
+  // settle path, or signature binding to a transaction (TestContract signs a
+  // fixed message).
+  describe('cancel rejects when either participant authorization is invalid', () => {
+    const cases: Array<{ name: string; aliceSig: string; bobSig: string }> = [
+      { name: 'Alice empty, Bob valid', aliceSig: '', bobSig: BOB_SIG },
+      { name: 'Bob empty, Alice valid', aliceSig: ALICE_SIG, bobSig: '' },
+      { name: 'Alice slot holds Bob signature, Bob valid', aliceSig: BOB_SIG, bobSig: BOB_SIG },
+      { name: 'Bob slot holds Alice signature, Alice valid', aliceSig: ALICE_SIG, bobSig: ALICE_SIG },
+    ];
+
+    for (const { name, aliceSig, bobSig } of cases) {
+      it(name, () => {
+        const result = makeBet().call('cancel', { aliceSig, bobSig });
+        expect(result.success).toBe(false);
+      });
+    }
+  });
+
   it('cancel succeeds with both signatures', () => {
     const bet = makeBet();
     const result = bet.call('cancel', {
