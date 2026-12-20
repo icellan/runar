@@ -71,9 +71,12 @@ class MathDemoTest {
     void withdrawRejectsOverdraft() {
         MathDemo c = new MathDemo(BigInteger.valueOf(100));
         ContractSimulator sim = ContractSimulator.stateful(c);
-        assertThrows(
+        AssertionError err = assertThrows(
             AssertionError.class,
             () -> sim.call("withdrawWithFee", BigInteger.valueOf(200), BigInteger.valueOf(100))
         );
+        // Builtins.assertThat raises exactly this message; any other AssertionError is not the contract's check.
+        assertEquals("Rúnar contract assertion failed", err.getMessage());
+        assertEquals(BigInteger.valueOf(100), c.value);
     }
 }
