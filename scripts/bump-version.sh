@@ -65,7 +65,7 @@ sync_locks() {
   echo "Syncing all Cargo.lock files..."
   for d in "${RUST_LOCK_DIRS[@]}"; do
     if [ -f "$d/Cargo.lock" ]; then
-      (cd "$d" && cargo update --workspace 2>/dev/null)
+      (cd "$d" && cargo update --workspace)
       echo "  ✓ $(echo "$d" | sed "s|$ROOT/||")/Cargo.lock"
     fi
   done
@@ -78,11 +78,16 @@ sync_locks() {
 # check_exact FILE ERE...  (called from check_versions; reads $expected, sets $ok)
 # Each ERE has exactly one capture group around the version. Every value any of
 # them captures in FILE must equal $expected exactly, and at least one must be
-# captured. A missing FILE is skipped, as everywhere else in this check.
+# captured. A missing FILE fails the check (F-0828): a listed file that was
+# deleted or renamed must not quietly leave the gate.
 check_exact() {
   local f="$1"; shift
-  [ -f "$f" ] || return 0
   local rel="${f#"$ROOT"/}" found=0 ere v matches
+  if [ ! -f "$f" ]; then
+    echo "  ✗ $rel: file missing"
+    ok=false
+    return 0
+  fi
   for ere in "$@"; do
     # Here-string, not `< <(sed ...)`: bash 3.2 (macOS's /bin/bash) leaks the
     # process-substitution pipe fd rather than closing it once the loop ends,
@@ -132,11 +137,14 @@ check_versions() {
   for f in "${TS_FILES[@]}"; do
     if [ -f "$f" ]; then
       local v
-      v=$(grep '"version"' "$f" | head -1 | sed 's/.*"version": "\([^"]*\)".*/\1/')
+      v=$(grep '"version"' "$f" | head -1 | sed 's/.*"version": "\([^"]*\)".*/\1/' || true)
       if [ "$v" != "$expected" ]; then
-        echo "  ✗ $(echo "$f" | sed "s|$ROOT/||"): $v"
+        echo "  ✗ $(echo "$f" | sed "s|$ROOT/||"): ${v:-no version string found}"
         ok=false
       fi
+    else
+      echo "  ✗ ${f#"$ROOT"/}: file missing"
+      ok=false
     fi
   done
 
@@ -144,11 +152,14 @@ check_versions() {
   for f in "${RUST_TOMLS[@]}"; do
     if [ -f "$f" ]; then
       local v
-      v=$(grep '^version' "$f" | head -1 | sed 's/version = "\([^"]*\)".*/\1/')
+      v=$(grep '^version' "$f" | head -1 | sed 's/version = "\([^"]*\)".*/\1/' || true)
       if [ "$v" != "$expected" ] && [ "$v" != "${expected#v}" ]; then
-        echo "  ✗ $(echo "$f" | sed "s|$ROOT/||"): $v"
+        echo "  ✗ $(echo "$f" | sed "s|$ROOT/||"): ${v:-no version string found}"
         ok=false
       fi
+    else
+      echo "  ✗ ${f#"$ROOT"/}: file missing"
+      ok=false
     fi
   done
 
@@ -158,8 +169,14 @@ check_versions() {
     # Anchor on the dependency line. An unanchored match also picks up prose
     # comments that mention the crate, which makes $v multi-line and the
     # comparison below permanently false.
-    v=$(grep "^$dep = " "$ROOT/packages/runar-rs/Cargo.toml" | sed 's/.*version = "\([^"]*\)".*/\1/')
-    if [ -n "$v" ] && [ "$v" != "$expected" ]; then
+    # `|| true`: under `set -euo pipefail` a grep that matches nothing would
+    # abort the whole check with no diagnostic (F-0828); an empty $v is
+    # reported below instead.
+    v=$(grep "^$dep = " "$ROOT/packages/runar-rs/Cargo.toml" 2>/dev/null | sed 's/.*version = "\([^"]*\)".*/\1/' || true)
+    if [ -z "$v" ]; then
+      echo "  ✗ packages/runar-rs/Cargo.toml dep $dep: no \`$dep = { version = ... }\` line found"
+      ok=false
+    elif [ "$v" != "$expected" ]; then
       echo "  ✗ packages/runar-rs/Cargo.toml dep $dep: $v"
       ok=false
     fi
@@ -183,11 +200,14 @@ check_versions() {
   for f in "${PY_FILES[@]}"; do
     if [ -f "$f" ]; then
       local v
-      v=$(grep '^version' "$f" | head -1 | sed 's/version = "\([^"]*\)".*/\1/')
+      v=$(grep '^version' "$f" | head -1 | sed 's/version = "\([^"]*\)".*/\1/' || true)
       if [ "$v" != "$expected" ]; then
-        echo "  ✗ $(echo "$f" | sed "s|$ROOT/||"): $v"
+        echo "  ✗ $(echo "$f" | sed "s|$ROOT/||"): ${v:-no version string found}"
         ok=false
       fi
+    else
+      echo "  ✗ ${f#"$ROOT"/}: file missing"
+      ok=false
     fi
   done
 
@@ -284,20 +304,32 @@ check_versions() {
   # released, on a field the conformance suite compares across tiers.
   if [ -f "$ZIG_ZON" ]; then
     local zv
-    zv=$(grep '\.version' "$ZIG_ZON" | head -1 | sed 's/.*\.version = "\([^"]*\)".*/\1/')
-    if [ -n "$zv" ] && [ "$zv" != "$expected" ]; then
+    zv=$(grep '\.version' "$ZIG_ZON" | head -1 | sed 's/.*\.version = "\([^"]*\)".*/\1/' || true)
+    if [ -z "$zv" ]; then
+      echo "  ✗ packages/runar-zig/build.zig.zon: no version string found"
+      ok=false
+    elif [ "$zv" != "$expected" ]; then
       echo "  ✗ packages/runar-zig/build.zig.zon: $zv"
       ok=false
     fi
+  else
+    echo "  ✗ packages/runar-zig/build.zig.zon: file missing"
+    ok=false
   fi
 
   if [ -f "$RUBY_GEMSPEC" ]; then
     local gv
-    gv=$(grep 'spec\.version' "$RUBY_GEMSPEC" | head -1 | sed "s/.*'\([^']*\)'.*/\1/")
-    if [ -n "$gv" ] && [ "$gv" != "$expected" ]; then
+    gv=$(grep 'spec\.version' "$RUBY_GEMSPEC" | head -1 | sed "s/.*'\([^']*\)'.*/\1/" || true)
+    if [ -z "$gv" ]; then
+      echo "  ✗ packages/runar-rb/runar.gemspec: no version string found"
+      ok=false
+    elif [ "$gv" != "$expected" ]; then
       echo "  ✗ packages/runar-rb/runar.gemspec: $gv"
       ok=false
     fi
+  else
+    echo "  ✗ packages/runar-rb/runar.gemspec: file missing"
+    ok=false
   fi
 
   # Ruby Gemfile.lock files (path gem version). N-080: `--check` read none of
@@ -315,8 +347,12 @@ check_versions() {
     "$ROOT/integration/ruby/Gemfile.lock" \
     "$ROOT/examples/ruby/Gemfile.lock" \
     "$ROOT/examples/end2end-example/ruby/Gemfile.lock"; do
-    [ -f "$lockfile" ] || continue
     local rel="${lockfile#"$ROOT"/}" found=0 v matches
+    if [ ! -f "$lockfile" ]; then
+      echo "  ✗ $rel: file missing"
+      ok=false
+      continue
+    fi
     # Here-string, not `< <(sed ...)`: see the N-172 note above the sv_list
     # loop — a bash-3.2 leaked-fd issue, not specific to any one call site.
     matches="$(sed -nE "s/.*runar-lang \(([^)]*)\).*/\1/p" "$lockfile" || true)"
@@ -378,7 +414,11 @@ check_versions() {
   # tier stamps an unsuffixed DEFAULT_COMPILER_VERSION that no token matched.
   # ($semver is declared once, near the top of this function.)
   for f in "${COMPILER_VERSION_FILES[@]}"; do
-    [ -f "$f" ] || continue
+    if [ ! -f "$f" ]; then
+      echo "  ✗ ${f#"$ROOT"/}: file missing"
+      ok=false
+      continue
+    fi
     local found=0 bad matches
     # Here-string, not `< <(...)`: see the N-172 note above the sv_list loop
     # — a bash-3.2 leaked-fd issue, not specific to any one call site. The
@@ -420,6 +460,23 @@ check_versions() {
 bump_version() {
   # Strip leading 'v' — Cargo.toml and pyproject.toml require plain semver.
   local NEW="${1#v}"
+  # F-0828: NEW is spliced into sed expressions, a git tag and a commit message.
+  # Anything that is not a semver (`1.0`, or a value holding `/`, `&` or a
+  # space) must be refused before the first rewrite.
+  # The semver.org grammar: no leading zeros in numeric identifiers, hyphens
+  # allowed inside prerelease/build identifiers. release.sh carries the same
+  # SEMVER_ERE (tests/f0828-bump-version-diagnostics.test.ts pins that they
+  # match), so `release.sh --check` cannot pass a version this refuses. A
+  # newline is refused separately: grep matches line by line.
+  local SEMVER_ERE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+  case "$NEW" in
+    *$'\n'*) NEW_HAS_NEWLINE=1 ;;
+    *) NEW_HAS_NEWLINE= ;;
+  esac
+  if [ -n "$NEW_HAS_NEWLINE" ] || ! printf '%s\n' "$NEW" | grep -Eq "$SEMVER_ERE"; then
+    echo "Error: '$1' is not a valid semver version (expected X.Y.Z, optionally -prerelease and +build)."
+    exit 1
+  fi
   local OLD
   OLD=$(get_current_version)
   if [ -z "$OLD" ]; then

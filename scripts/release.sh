@@ -447,7 +447,16 @@ fi
 
 # Plain semver (optional -prerelease / +build), as Cargo.toml and
 # pyproject.toml require. Rejects `vv1.2.3` (still prefixed after the strip).
-if ! printf '%s\n' "$NEW" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+# The semver.org grammar, identical to bump-version.sh's SEMVER_ERE (a test pins
+# that they match): no leading zeros in numeric identifiers, hyphens allowed
+# inside identifiers. A newline is refused separately (grep is line-based), so
+# `--check` cannot pass a version the real release then dies on (F-0828).
+SEMVER_ERE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+case "$NEW" in
+  *$'\n'*) NEW_HAS_NEWLINE=1 ;;
+  *) NEW_HAS_NEWLINE= ;;
+esac
+if [ -n "$NEW_HAS_NEWLINE" ] || ! printf '%s\n' "$NEW" | grep -Eq "$SEMVER_ERE"; then
   echo "Error: '$NEW' is not a version (expected e.g. 1.2.3 or 1.2.3-rc.1)." >&2
   usage >&2
   exit 1
