@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Script 21 — Provably Fair Blackjack</title>
+<title>Script 21 — Blackjack Demo</title>
 <script defer src="/static/alpine-3.17.5.min.js"></script>
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -533,7 +533,7 @@
 <div class="container" x-data="blackjack()">
   <header>
     <h1>SCRIPT 21</h1>
-    <div class="sub">Provably Fair Blackjack on Bitcoin Script</div>
+    <div class="sub">Blackjack on Bitcoin Script (commit-reveal demo, house-operated oracle)</div>
   </header>
 
   <!-- Welcome Screen -->
@@ -711,7 +711,8 @@
       <template x-if="showVerify">
         <div class="modal-overlay" @click.self="showVerify = false">
           <div class="modal">
-            <h2>Deck Integrity Verification</h2>
+            <h2>Deck Commitment Check</h2>
+            <div style="font-size:0.65rem;color:var(--dim);margin-bottom:8px;">These checks read the audit data and the commit transaction from the same server that shuffled the deck and holds the house and oracle keys. A match shows the revealed deck is the one the house committed to. It does not prove the shuffle was fair.</div>
             <div style="font-size:0.75rem;line-height:2;">
               <template x-for="(step, si) in verifySteps" :key="si">
                 <div style="padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.05);">
@@ -729,7 +730,7 @@
               </template>
               <div style="margin-top:16px;padding:12px;border-radius:6px;text-align:center;font-weight:bold;letter-spacing:0.1em;"
                    :style="{ background: verifyAllPass ? 'rgba(0,255,136,0.1)' : 'rgba(255,51,85,0.1)', color: verifyAllPass ? 'var(--green)' : 'var(--red)', border: '1px solid ' + (verifyAllPass ? 'var(--green)' : 'var(--red)') }"
-                   x-text="verifyAllPass ? 'DECK INTEGRITY VERIFIED' : 'VERIFICATION FAILED'">
+                   x-text="verifyAllPass ? 'DECK MATCHES COMMITMENT' : 'VERIFICATION FAILED'">
               </div>
             </div>
             <div style="margin-top:12px;">
@@ -941,7 +942,7 @@ function blackjack() {
 
       steps.push({
         title: 'Compare computed hash with on-chain commitment',
-        description: 'Verify the SHA-256 output matches the hash stored on the blockchain BEFORE cards were dealt. This proves the deck order was locked in before the game started.',
+        description: 'Verify the SHA-256 output matches the hash stored on the blockchain BEFORE cards were dealt. A match shows the revealed deck is the one the house committed to before dealing.',
         detail: 'On-chain:  ' + (onChainHash || 'N/A') + '\nComputed:  ' + (computedHash || 'N/A') + '\nMatch: ' + (chainMatch ? 'YES' : 'NO'),
         pass: chainMatch
       });
