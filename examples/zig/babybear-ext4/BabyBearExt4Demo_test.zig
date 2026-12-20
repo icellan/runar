@@ -53,3 +53,19 @@ test "checkInv: x * inv(x) = (1,0,0,0)" {
     try std.testing.expectEqual(@as(i64, 0), p3);
     c.checkInv(x0, x1, x2, x3, inv0, inv1, inv2, inv3);
 }
+
+// F-1028 / F-1030: independently computed vectors (see probeBabyBearExt4Mul /
+// probeBabyBearExt4Fold in assert_probe.zig for provenance). The control probes must
+// exit 0 and each single-coordinate mutation must abort with a Rúnar assertion, so
+// dropping any one of the four per-coordinate asserts leaves exactly one case green.
+// Native Zig run only; not emitted Script. Not run locally (host Zig 0.17 vs repo 0.16).
+test "checkFriFold accepts the Plonky3 reference tuple" {
+    try root.expectProbeSucceeds("babybear-ext4-fold-control");
+}
+
+test "checkFriFold rejects each single-coordinate mutation of the reference tuple" {
+    try root.expectAssertFailure("babybear-ext4-fold-mut-0");
+    try root.expectAssertFailure("babybear-ext4-fold-mut-1");
+    try root.expectAssertFailure("babybear-ext4-fold-mut-2");
+    try root.expectAssertFailure("babybear-ext4-fold-mut-3");
+}

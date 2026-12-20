@@ -34,3 +34,53 @@ describe('BabyBearExt4Demo (Move)', () => {
     expect(r.success).toBe(false);
   });
 });
+
+// F-1028 / F-1030: independently computed Ext4 vectors (BabyBear p = 2013265921,
+// quartic extension x^4 = 11). The identity-only tests above cannot catch a wrong
+// reduction (x^4 = 11), a missing coefficient term, or a missing output comparison.
+//
+// Reference values: the mul vector below was computed with a plain-Python
+// schoolbook product + reduction (4x4 convolution, x^(4+k) -> 11*x^k) that shares no
+// code with the repo; the same reference reproduces all 226 vectors of
+// tests/vectors/babybear_ext4_mul.json. The fold vector is the Plonky3-generated
+// "generator power: x = g^1" row of tests/vectors/fri_colinearity.json (x = 31, distinct
+// f(x) / f(-x), non-scalar alpha), re-derived by the same Python reference.
+//
+// Each tuple is accepted as a control, then every single expected coordinate is
+// mutated alone (+1 mod p) and must be rejected, so removing ANY one of the four
+// per-coordinate assertions makes exactly one row fail. Interpreter-level only:
+// this proves the contract's assertion structure + builtin semantics against the
+// reference, not emitted-Script behaviour.
+const FOLD_X = 31n;
+const FOLD_FX = [1082605915n, 1318806220n, 797456116n, 1030451475n];
+const FOLD_FNX = [1911913n, 1095584267n, 552172615n, 686283703n];
+const FOLD_ALPHA = [151366831n, 679764828n, 1591477843n, 518711627n];
+const FOLD_EG = [1199941803n, 1032289871n, 927308593n, 1013705011n];
+
+const FIELD_P = 2013265921n;
+// [row name, mutated coordinate index, or -1 for the unmodified control]
+const MUTATIONS: Array<[string, number]> = [
+  ['control (valid tuple)', -1],
+  ['coordinate 0 + 1', 0],
+  ['coordinate 1 + 1', 1],
+  ['coordinate 2 + 1', 2],
+  ['coordinate 3 + 1', 3],
+];
+function mutate(e: bigint[], i: number): bigint[] {
+  return e.map((v, k) => (k === i ? (v + 1n) % FIELD_P : v));
+}
+
+describe('BabyBearExt4Demo (Move) independent Ext4 vectors', () => {
+  it.each(MUTATIONS)('checkFriFold Plonky3 vector: %s', (_name, i) => {
+    const c = TestContract.fromSource(source, {}, FILE_NAME);
+    const eg = mutate(FOLD_EG, i);
+    const r = c.call('checkFriFold', {
+      x: FOLD_X,
+      fx0: FOLD_FX[0], fx1: FOLD_FX[1], fx2: FOLD_FX[2], fx3: FOLD_FX[3],
+      fnx0: FOLD_FNX[0], fnx1: FOLD_FNX[1], fnx2: FOLD_FNX[2], fnx3: FOLD_FNX[3],
+      a0: FOLD_ALPHA[0], a1: FOLD_ALPHA[1], a2: FOLD_ALPHA[2], a3: FOLD_ALPHA[3],
+      eg0: eg[0], eg1: eg[1], eg2: eg[2], eg3: eg[3],
+    });
+    expect(r.success).toBe(i === -1);
+  });
+});

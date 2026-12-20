@@ -3,6 +3,7 @@ const runar = @import("runar");
 
 const Auction = @import("auction/Auction.runar.zig").Auction;
 const BitwiseOps = @import("bitwise-ops/BitwiseOps.runar.zig").BitwiseOps;
+const BabyBearExt4Demo = @import("babybear-ext4/BabyBearExt4Demo.runar.zig").BabyBearExt4Demo;
 const Blake3Test = @import("blake3/Blake3Test.runar.zig").Blake3Test;
 const BSV20Token = @import("bsv20-token/BSV20Token.runar.zig").BSV20Token;
 const BSV21Token = @import("bsv21-token/BSV21Token.runar.zig").BSV21Token;
@@ -98,6 +99,11 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "bsv21-token-wrong-sig")) return probeBSV21TokenWrongSig();
     if (std.mem.eql(u8, probe_case, "ordinal-nft-wrong-pubkey")) return probeOrdinalNFTWrongPubkey();
     if (std.mem.eql(u8, probe_case, "ordinal-nft-wrong-sig")) return probeOrdinalNFTWrongSig();
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-control")) return probeBabyBearExt4Fold(4);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-0")) return probeBabyBearExt4Fold(0);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-1")) return probeBabyBearExt4Fold(1);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-2")) return probeBabyBearExt4Fold(2);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-3")) return probeBabyBearExt4Fold(3);
     if (std.mem.eql(u8, probe_case, "bitwise-ops-wrong-shift")) return probeBitwiseOpsWrongShift();
     if (std.mem.eql(u8, probe_case, "bitwise-ops-wrong-bitwise")) return probeBitwiseOpsWrongBitwise();
     if (std.mem.eql(u8, probe_case, "shift-ops-wrong-left")) return probeShiftOpsWrongLeft();
@@ -626,6 +632,30 @@ fn probeAuctionCloseWrongSig() !void {
     const auction = Auction.init(runar.ALICE.pubKey, runar.BOB.pubKey, 150, 500);
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{ .locktime = 500 }));
     auction.close(ctx, runar.signTestMessage(runar.BOB));
+}
+
+// F-1028 / F-1030: independently computed BabyBear Ext4 vectors (p = 2013265921,
+// quartic extension x^4 = 11). The mul vector comes from a plain-Python schoolbook
+// product + reduction that shares no code with the repo (the same reference
+// reproduces all 226 vectors of tests/vectors/babybear_ext4_mul.json); the fold
+// vector is the Plonky3-generated "generator power: x = g^1" row of
+// tests/vectors/fri_colinearity.json. `mutated` 0..3 adds one to that single expected
+// coordinate (mod p); 4 leaves the tuple unmodified (the control, which must exit 0).
+fn probeBabyBearExt4Fold(mutated: usize) !void {
+    const p: i64 = 2013265921;
+    const fx = [_]i64{ 1082605915, 1318806220, 797456116, 1030451475 };
+    const fnx = [_]i64{ 1911913, 1095584267, 552172615, 686283703 };
+    const alpha = [_]i64{ 151366831, 679764828, 1591477843, 518711627 };
+    var eg = [_]i64{ 1199941803, 1032289871, 927308593, 1013705011 };
+    if (mutated < 4) eg[mutated] = @mod(eg[mutated] + 1, p);
+    const c = BabyBearExt4Demo.init();
+    c.checkFriFold(
+        31,
+        fx[0], fx[1], fx[2], fx[3],
+        fnx[0], fnx[1], fnx[2], fnx[3],
+        alpha[0], alpha[1], alpha[2], alpha[3],
+        eg[0], eg[1], eg[2], eg[3],
+    );
 }
 
 fn probeCovenantVaultWrongOutput() !void {
