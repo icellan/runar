@@ -13,10 +13,10 @@ import type { PubKey, Sig, ByteString } from 'runar-lang';
  *
  * Design rules that make the attributes verifiable:
  *
- *  - **Attributes travel in the code part.** `attestor`, `category`, and
- *    `batchId` are readonly and baked at deploy; every child produced by a
- *    split inherits them byte-for-byte because the children reuse the same
- *    code part.
+ *  - **Attributes travel in the code part.** `attestor` and `category` are
+ *    readonly and baked at deploy; every child produced by a split inherits
+ *    them byte-for-byte because the children reuse the same code part.
+ *    (`batchId` is NOT one: no method reads it, so it is not on-chain.)
  *  - **An attribute only exists on-chain if the contract references it.**
  *    Unreferenced readonly props are eliminated by the compiler. `revoke`
  *    references `attestor` (checkSig) and `category` (enum floor assert)
@@ -66,7 +66,7 @@ class AttributedToken extends StatefulSmartContract {
   /** ATTRIBUTE SLOT #2: category enum (1..16 is a deployer precondition -- see above).
    *  Readonly, baked as a single OP_N opcode byte. */
   readonly category: bigint;
-  /** Batch identity -- hash of genesis metadata. Readonly, inherited by all children. */
+  /** Batch identity -- genesis-metadata hash. Constructor metadata only: unreferenced, so eliminated (NOT on-chain). */
   readonly batchId: ByteString;
 
   constructor(
@@ -97,7 +97,7 @@ class AttributedToken extends StatefulSmartContract {
 
   /**
    * Split: 1 UTXO -> 2 UTXOs. Recipient gets `splitAmount`, owner keeps the
-   * remainder. Amount is conserved; attestor/category/batchId are inherited
+   * remainder. Amount is conserved; attestor/category are inherited
    * automatically because both children reuse this same code part.
    */
   public split(sig: Sig, to: PubKey, splitAmount: bigint, outputSatoshis: bigint) {
@@ -150,3 +150,8 @@ class AttributedToken extends StatefulSmartContract {
 //   finds ('op-0' for 0, 'op-n' for 1..16, 'scriptnum-push' for 17 and up)
 //   rather than refusing a value. Only 1..16 bake as the single OP_N byte that
 //   CompanionVerifier's fixed offsets assume.
+// - batchId. Constructor metadata only. No method reads it, so the compiler
+//   eliminates it: it is not in the locking script, children do not inherit
+//   it on-chain, and no verifier can read it. The committed attributes are
+//   exactly the constructor slots `attestor` and `category`. To make a batch
+//   identity verifiable, a method must reference it (which commits it).
