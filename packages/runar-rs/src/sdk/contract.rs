@@ -2258,13 +2258,13 @@ impl RunarContract {
         signatures: &HashMap<usize, String>,
         late_args: &HashMap<usize, String>,
     ) -> Result<(String, TransactionData), String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
+        let mut provider = self.connected_provider.take().ok_or_else(|| {
             "No provider connected. Call connect() first.".to_string()
         })?;
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        unsafe {
-            self.finalize_call_with_late_args(prepared, signatures, late_args, &mut *provider_ptr)
-        }
+        let result =
+            self.finalize_call_with_late_args(prepared, signatures, late_args, &mut *provider);
+        self.connected_provider = Some(provider);
+        result
     }
 
     /// `finalize_call` plus late arguments: a map from user-arg index to hex,
@@ -5027,6 +5027,22 @@ mod tests {
 
         let (txid, _tx) = contract
             .finalize_call_connected(&prepared, &HashMap::new())
+            .unwrap();
+        assert_eq!(txid.len(), 64);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+    }
+
+    /// Guard: prepare + finalize with late arguments over the connected
+    /// provider, and the pair is still connected afterwards.
+    #[test]
+    fn f0005_finalize_with_late_args_connected_keeps_the_connection() {
+        let mut contract = f0005_connected_contract();
+        contract.deploy_connected(&f0005_deploy_options()).unwrap();
+
+        let prepared = contract.prepare_call_connected("spend", &[], None).unwrap();
+        let (txid, _tx) = contract
+            .finalize_call_with_late_args_connected(&prepared, &HashMap::new(), &HashMap::new())
             .unwrap();
         assert_eq!(txid.len(), 64);
         assert!(contract.connected_provider.is_some());
