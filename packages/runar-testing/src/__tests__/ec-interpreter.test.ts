@@ -271,11 +271,13 @@ describe('ecEncodeCompressed', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Schnorr ZKP verifier (integration test using interpreter)
+// Schnorr equation s*G = R + e*P as an EC-primitive integration check (interpreter).
+// NOT the shipped examples/ts/schnorr-zkp verifier (F-1166): that one takes
+// (rPoint, s) only, bounds s, asserts ecOnCurve and derives e with hash256.
 // ---------------------------------------------------------------------------
 
-const SCHNORR_ZKP_SOURCE = `
-class SchnorrZKP extends SmartContract {
+const EC_SCHNORR_EQUATION_SOURCE = `
+class SchnorrEquationCheck extends SmartContract {
   readonly pubKey: Point;
 
   constructor(pubKey: Point) {
@@ -283,7 +285,7 @@ class SchnorrZKP extends SmartContract {
     this.pubKey = pubKey;
   }
 
-  public verify(rPoint: Point, s: bigint, e: bigint) {
+  public checkEquation(rPoint: Point, s: bigint, e: bigint) {
     // Schnorr verification: s*G = R + e*P
     // Check: ecMulGen(s) === ecAdd(rPoint, ecMul(pubKey, e))
     const sG = ecMulGen(s);
@@ -295,7 +297,7 @@ class SchnorrZKP extends SmartContract {
 }
 `;
 
-describe('Schnorr ZKP verifier (interpreter)', () => {
+describe('EC primitive check: Schnorr equation (interpreter)', () => {
   it('verifies a valid Schnorr proof', () => {
     // Generate a proof: private key k, R = r*G, e = challenge, s = r + e*k mod n
     const privKey = 42n;
@@ -317,8 +319,8 @@ describe('Schnorr ZKP verifier (interpreter)', () => {
     // s = r + e * privKey mod n
     const s = ((r + e * privKey) % EC_N + EC_N) % EC_N;
 
-    const c = TestContract.fromSource(SCHNORR_ZKP_SOURCE, { pubKey: pubKeyHex });
-    const result = c.call('verify', { rPoint: rHex, s, e });
+    const c = TestContract.fromSource(EC_SCHNORR_EQUATION_SOURCE, { pubKey: pubKeyHex });
+    const result = c.call('checkEquation', { rPoint: rHex, s, e });
     expect(result.success).toBe(true);
   });
 
@@ -340,8 +342,8 @@ describe('Schnorr ZKP verifier (interpreter)', () => {
     // Tamper with s
     const badS = s + 1n;
 
-    const c = TestContract.fromSource(SCHNORR_ZKP_SOURCE, { pubKey: pubKeyHex });
-    const result = c.call('verify', { rPoint: rHex, s: badS, e });
+    const c = TestContract.fromSource(EC_SCHNORR_EQUATION_SOURCE, { pubKey: pubKeyHex });
+    const result = c.call('checkEquation', { rPoint: rHex, s: badS, e });
     expect(result.success).toBe(false);
   });
 });

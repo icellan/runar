@@ -108,11 +108,17 @@ class MakePoint extends SmartContract {
 }
 `;
 
-const SCHNORR_ZKP = `
-class SchnorrZKP extends SmartContract {
+// NOT the shipped Schnorr verifier (F-1166). examples/ts/schnorr-zkp takes
+// (rPoint, s) only, bounds s to [1, n), asserts ecOnCurve on both points and
+// derives the challenge with hash256. This contract takes e from the caller and
+// does none of that, so these cases cross-check the EC PRIMITIVES (ecMulGen,
+// ecMul, ecAdd, ecPointX/Y) on an honest triple. They do not lock the verifier
+// that ships.
+const EC_SCHNORR_EQUATION = `
+class SchnorrEquationCheck extends SmartContract {
   readonly pubKey: Point;
   constructor(pubKey: Point) { super(pubKey); this.pubKey = pubKey; }
-  public verify(rPoint: Point, s: bigint, e: bigint) {
+  public checkEquation(rPoint: Point, s: bigint, e: bigint) {
     const sG = ecMulGen(s);
     const eP = ecMul(this.pubKey, e);
     const rhs = ecAdd(rPoint, eP);
@@ -324,9 +330,9 @@ describe('EC cross-verification against @bsv/sdk', () => {
     }
   });
 
-  // ---------- Schnorr ZKP verification against @bsv/sdk ---------------------
+  // ---------- Schnorr equation (s*G = R + e*P) primitives vs @bsv/sdk -------
 
-  describe('Schnorr ZKP end-to-end', () => {
+  describe('EC primitive cross-check: Schnorr equation s*G = R + e*P', () => {
     it('verifies proof with k=42, r=12345, e=7', () => {
       const privKey = 42n;
       const r = 12345n;
@@ -344,8 +350,8 @@ describe('EC cross-verification against @bsv/sdk', () => {
       expect(sG.eq(rhs)).toBe(true); // sanity: @bsv/sdk agrees
 
       // Now verify via Rúnar interpreter
-      const c = TestContract.fromSource(SCHNORR_ZKP, { pubKey: bsvPointToHex(pubRef) });
-      const result = c.call('verify', { rPoint: bsvPointToHex(rRef), s, e });
+      const c = TestContract.fromSource(EC_SCHNORR_EQUATION, { pubKey: bsvPointToHex(pubRef) });
+      const result = c.call('checkEquation', { rPoint: bsvPointToHex(rRef), s, e });
       expect(result.success).toBe(true);
     });
 
@@ -365,8 +371,8 @@ describe('EC cross-verification against @bsv/sdk', () => {
       expect(sG.eq(rhs)).toBe(true);
 
       // Verify via Rúnar
-      const c = TestContract.fromSource(SCHNORR_ZKP, { pubKey: bsvPointToHex(pubRef) });
-      const result = c.call('verify', { rPoint: bsvPointToHex(rRef), s, e });
+      const c = TestContract.fromSource(EC_SCHNORR_EQUATION, { pubKey: bsvPointToHex(pubRef) });
+      const result = c.call('checkEquation', { rPoint: bsvPointToHex(rRef), s, e });
       expect(result.success).toBe(true);
     });
 
@@ -379,8 +385,8 @@ describe('EC cross-verification against @bsv/sdk', () => {
       const s = ((r + e * privKey) % EC_N + EC_N) % EC_N;
       const badS = s + 1n;
 
-      const c = TestContract.fromSource(SCHNORR_ZKP, { pubKey: bsvPointToHex(pubRef) });
-      const result = c.call('verify', { rPoint: bsvPointToHex(rRef), s: badS, e });
+      const c = TestContract.fromSource(EC_SCHNORR_EQUATION, { pubKey: bsvPointToHex(pubRef) });
+      const result = c.call('checkEquation', { rPoint: bsvPointToHex(rRef), s: badS, e });
       expect(result.success).toBe(false);
     });
 
@@ -392,8 +398,8 @@ describe('EC cross-verification against @bsv/sdk', () => {
       const rRef = G_BSV.mul(new BigNumber(r.toString(16), 16));
       const s = ((r + e * privKey) % EC_N + EC_N) % EC_N;
 
-      const c = TestContract.fromSource(SCHNORR_ZKP, { pubKey: bsvPointToHex(pubRef) });
-      const result = c.call('verify', { rPoint: bsvPointToHex(rRef), s, e: e + 1n });
+      const c = TestContract.fromSource(EC_SCHNORR_EQUATION, { pubKey: bsvPointToHex(pubRef) });
+      const result = c.call('checkEquation', { rPoint: bsvPointToHex(rRef), s, e: e + 1n });
       expect(result.success).toBe(false);
     });
   });
