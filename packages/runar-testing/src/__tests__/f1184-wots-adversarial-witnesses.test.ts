@@ -163,7 +163,6 @@ describe('F-1184: verifyWOTS adversarial witnesses (compiled script on @bsv/sdk 
       // Stateless verifier: nothing in the script spends or marks the key. Replay
       // protection is the covenant's job (one UTXO, one spend), not the verifier's.
       const sig = wotsSign(MSG, sk, pubSeed);
-      const first = new ScriptExecutionContract; void first;
       expect(run(MSG, sig)).toBe(true);
       expect(run(MSG, sig)).toBe(true);
     });
