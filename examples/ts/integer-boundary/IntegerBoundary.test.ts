@@ -71,3 +71,40 @@ describe('IntegerBoundary (bigint is arbitrary precision, not int64)', () => {
     expect(r.vmAccepted, 'the compiled script must accept on ScriptVM').toBe(true);
   });
 });
+
+// F-1260: the accepting cases above use delta 0 and +12345 only, and the first
+// negative delta appears solely in a rejecting call. These accept a matching
+// target with a NEGATIVE runtime delta, including one whose magnitude (2^70)
+// exceeds the signed 64-bit range, through BOTH the interpreter and the compiled
+// script on ScriptVM. Proves signed and wider-than-i64 runtime arguments are
+// handled in the TS tier; does not cover the Zig tier, whose `verify(delta: i64)`
+// cannot express a wide delta (and whose test is a frontend compile check only).
+describe('IntegerBoundary — negative and wider-than-i64 runtime deltas are accepted', () => {
+  const cases: [string, bigint][] = [
+    ['a small negative delta', -12345n],
+    ['a negative delta below -2^63', -(2n ** 70n)],
+    ['a positive delta above 2^63', 2n ** 70n],
+  ];
+
+  it.each(cases)('accepts %s against the matching target (interpreter)', (_name, delta) => {
+    const c = TestContract.fromSource(source, { target: SUM + delta }, FILE);
+    const r = c.call('verify', { delta });
+    expect(r.success, r.error).toBe(true);
+    // The same delta against the UNSHIFTED target must still fail.
+    const other = TestContract.fromSource(source, { target: SUM }, FILE);
+    expect(other.call('verify', { delta }).success).toBe(false);
+  });
+
+  it.each(cases)('interpreter and ScriptVM both accept %s', (_name, delta) => {
+    const r = runDifferentialExecution({
+      source,
+      fileName: FILE,
+      method: 'verify',
+      args: [delta],
+      constructorArgs: { target: SUM + delta },
+    });
+    expect(r.agrees, `interpreter=${r.interpreterAccepted} vm=${r.vmAccepted}`).toBe(true);
+    expect(r.interpreterAccepted, 'the interpreter must accept').toBe(true);
+    expect(r.vmAccepted, 'the compiled script must accept on ScriptVM').toBe(true);
+  });
+});
