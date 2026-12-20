@@ -114,7 +114,7 @@ class T extends StatefulSmartContract {
   it('the spec scopes the stateful exemption to methods that change state or emit outputs', () => {
     for (const rule of [bullet(grammar, /^- .*[Pp]ublic methods? .*MUST end with/), bullet(semantics, /The `assert` built-in is central/)]) {
       expect(rule).toMatch(/terminal/i);
-      expect(rule).toMatch(/addOutput|state output|mutat|assign/i);
+      expect(rule).toMatch(/changes state|emits an output/i);
     }
   });
 
