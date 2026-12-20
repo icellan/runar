@@ -292,6 +292,66 @@ def test_transfer_zero_amount_fails():
         c.transfer(ALICE.test_sig, BOB.pub_key, 0, 546)
 
 
+# ---------------------------------------------------------------------------
+# F-1152: merge from BOTH input perspectives. Every merge success above puts
+# the spending input's outpoint FIRST in all_prevouts, so the `else` arm of the
+# final `if my_outpoint == first_outpoint` never ran. Two independent token
+# UTXOs with DISTINCT totals are built here, each with a continuation script
+# derived from its own state and its own parent transaction:
+#   A: balance 30, merge_balance 0  (total 30)
+#   B: balance 50, merge_balance 20 (total 70)
+# Python harness: the preimage is a hand-built byte string and the contract is
+# run natively; this is not a real spend.
+# ---------------------------------------------------------------------------
+
+
+def _pair_side(primary: int, merge: int) -> dict:
+    body = bytes([0x51]) * 204 + ALICE.pub_key + primary.to_bytes(8, 'little') + merge.to_bytes(8, 'little')
+    parent = _parent_with_inputs([0], b'\x61\xab' + body)
+    return dict(primary=primary, merge=merge, body=body, parent=parent, outpoint=hash256(parent) + b'\x00' * 4)
+
+
+def _run_pair_merge(me: dict, other: dict, me_first: bool):
+    mine = me['outpoint']
+    all_prevouts = mine + other['outpoint'] if me_first else other['outpoint'] + mine
+    script_code = compact_size(len(me['body'])) + me['body']
+    preimage = (
+        (2).to_bytes(4, 'little') + hash256(all_prevouts) + b'\x00' * 32 + mine
+        + script_code + b'\x00' * 8 + b'\xff' * 4 + b'\x00' * 32
+        + b'\x00' * 4 + (0x41).to_bytes(4, 'little')
+    )
+    c = FungibleToken(owner=ALICE.pub_key, balance=me['primary'], merge_balance=me['merge'], token_id=b'\xab' * 16)
+    c.tx_preimage = preimage
+    c.merge(ALICE.test_sig, other['primary'] + other['merge'], all_prevouts, other['parent'], 546)
+    assert len(c._outputs) == 1
+    return c._outputs[0]["values"]
+
+
+def test_merge_first_and_second_input_perspectives_yield_identical_tuple():
+    a = _pair_side(30, 0)
+    b = _pair_side(50, 20)
+    total_a = a['primary'] + a['merge']
+    total_b = b['primary'] + b['merge']
+    assert total_a != total_b
+    assert a['body'] != b['body']
+
+    from_first = _run_pair_merge(a, b, me_first=True)
+    from_second = _run_pair_merge(b, a, me_first=False)
+    # The first input's total is the primary slot, the second's the secondary
+    # slot, whichever input is the one spending.
+    assert from_first == [ALICE.pub_key, total_a, total_b]
+    assert from_second == from_first
+
+
+def test_merge_swapped_assignment_yields_swapped_identical_tuple():
+    a = _pair_side(30, 0)
+    b = _pair_side(50, 20)
+    from_first = _run_pair_merge(b, a, me_first=True)
+    from_second = _run_pair_merge(a, b, me_first=False)
+    assert from_first == [ALICE.pub_key, 70, 30]
+    assert from_second == from_first
+
+
 def test_compile():
     from pathlib import Path
     from runar import compile_check

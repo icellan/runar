@@ -528,3 +528,127 @@ describe('FungibleToken', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Paired merge fixture: BOTH input perspectives (F-1152, F-1154, F-1156, F-1157)
+// ---------------------------------------------------------------------------
+//
+// Every merge success above sets the spending input's outpoint to the FIRST of
+// the two token prevouts, so the `else` arm of the contract's final
+// `if (myOutpoint === firstOutpoint)` (the second input putting the companion
+// total in the primary slot and its own total in the secondary slot) never ran.
+//
+// The pair below is two independent token UTXOs with DISTINCT totals:
+//   A: balance 30, mergeBalance 0   (total 30)
+//   B: balance 50, mergeBalance 20  (total 70)
+// Each one's continuation locking script is derived from ITS OWN state (shared
+// code part, then its own 49-byte tail), its parent transaction carries that
+// script as output 0, and its outpoint is hash256(parent):0. So the script code
+// each side sees differs from the companion's script only in the state tail,
+// instead of reusing the companion's body for both sides.
+//
+// This is the interpreter (mock preimage bytes), not a real spend; see the
+// header for where on-chain spendability is covered.
+
+const PAIR_POST_CODE_SEP_LEN = 300;
+const PAIR_CODE_FILLER = '51'.repeat(PAIR_POST_CODE_SEP_LEN - 49);
+
+function pairTail(primary: bigint, merge: bigint): string {
+  return ALICE.pubKey + u64le(primary) + u64le(merge);
+}
+
+/** The continuation locking script for a token UTXO in state (primary, merge). */
+function pairLockingScript(primary: bigint, merge: bigint, codeFiller = PAIR_CODE_FILLER): string {
+  return '61ab' + codeFiller + pairTail(primary, merge);
+}
+
+/** BIP-143 scriptCode (CompactSize + body after the OP_CODESEPARATOR) of that UTXO. */
+function pairScriptCode(primary: bigint, merge: bigint): string {
+  return compactSizeHex(PAIR_POST_CODE_SEP_LEN) + PAIR_CODE_FILLER + pairTail(primary, merge);
+}
+
+interface PairSide {
+  primary: bigint;
+  merge: bigint;
+}
+
+const PAIR_A: PairSide = { primary: 30n, merge: 0n };
+const PAIR_B: PairSide = { primary: 50n, merge: 20n };
+const total = (s: PairSide) => s.primary + s.merge;
+
+interface PairOverrides {
+  /** the companion's code part differs from mine (a different token contract) */
+  companionCodeFiller?: string;
+  sig?: string;
+  outputSatoshis?: bigint;
+  /** the contract source to run (default: the shipped one) */
+  src?: string;
+}
+
+/**
+ * Run merge from `me`'s perspective against `other` as the companion. `meFirst`
+ * says whether my outpoint is first in allPrevouts. Both parents are built
+ * independently from their own state.
+ */
+function runPairMerge(me: PairSide, other: PairSide, meFirst: boolean, over: PairOverrides = {}) {
+  const myParent = buildParentTx(2, pairLockingScript(me.primary, me.merge));
+  const otherParent = buildParentTx(
+    2,
+    pairLockingScript(other.primary, other.merge, over.companionCodeFiller),
+  );
+  const myOutpoint = Buffer.from(hash256(myParent)).toString('hex') + '00000000';
+  const otherOutpoint = Buffer.from(hash256(otherParent)).toString('hex') + '00000000';
+  const allPrevouts = meFirst ? myOutpoint + otherOutpoint : otherOutpoint + myOutpoint;
+
+  const token = TestContract.fromSource(over.src ?? source, {
+    owner: ALICE.pubKey,
+    balance: me.primary,
+    mergeBalance: me.merge,
+    tokenId: TOKEN_ID,
+  });
+  token.setMockPreimageBytes({
+    hashPrevouts: hash256(allPrevouts),
+    outpoint: hexToBytes(myOutpoint),
+    scriptCode: hexToBytes(pairScriptCode(me.primary, me.merge)),
+  });
+  return token.call('merge', {
+    sig: over.sig ?? ALICE_SIG,
+    otherBalance: total(other),
+    allPrevouts,
+    otherParentTx: otherParent,
+    outputSatoshis: over.outputSatoshis ?? SATS,
+  });
+}
+
+describe('merge from both input perspectives (F-1152)', () => {
+  it('the two fixture sides have distinct totals and distinct state tails', () => {
+    expect(total(PAIR_A)).not.toBe(total(PAIR_B));
+    expect(pairScriptCode(PAIR_A.primary, PAIR_A.merge)).not.toBe(pairScriptCode(PAIR_B.primary, PAIR_B.merge));
+  });
+
+  it('the first-input and second-input perspectives yield the identical ordered continuation tuple', () => {
+    // A is first in allPrevouts, B is second; the same prevout list both times.
+    const fromFirst = runPairMerge(PAIR_A, PAIR_B, true);
+    const fromSecond = runPairMerge(PAIR_B, PAIR_A, false);
+    expect(fromFirst.success, fromFirst.error).toBe(true);
+    expect(fromSecond.success, fromSecond.error).toBe(true);
+    expect(fromFirst.outputs).toHaveLength(1);
+    expect(fromSecond.outputs).toHaveLength(1);
+
+    const tuple = (r: typeof fromFirst) => [r.outputs[0]!.owner, r.outputs[0]!.balance, r.outputs[0]!.mergeBalance];
+    // The first input's total goes in the primary slot, the second's in the
+    // secondary slot, whichever input is the one spending.
+    expect(tuple(fromFirst)).toEqual([ALICE.pubKey, total(PAIR_A), total(PAIR_B)]);
+    expect(tuple(fromSecond)).toEqual(tuple(fromFirst));
+  });
+
+  it('the swapped assignment (B first, A second) yields the swapped, but again identical, tuple', () => {
+    const fromFirst = runPairMerge(PAIR_B, PAIR_A, true);
+    const fromSecond = runPairMerge(PAIR_A, PAIR_B, false);
+    expect(fromFirst.success, fromFirst.error).toBe(true);
+    expect(fromSecond.success, fromSecond.error).toBe(true);
+    const tuple = (r: typeof fromFirst) => [r.outputs[0]!.balance, r.outputs[0]!.mergeBalance];
+    expect(tuple(fromFirst)).toEqual([total(PAIR_B), total(PAIR_A)]);
+    expect(tuple(fromSecond)).toEqual(tuple(fromFirst));
+  });
+});

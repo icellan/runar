@@ -3,6 +3,7 @@ const std = @import("std");
 const root = @import("../examples_test.zig");
 const runar = @import("runar");
 const FungibleTokenExample = @import("FungibleTokenExample.runar.zig").FungibleToken;
+const pair = @import("pair_fixture.zig");
 
 const contract_source = @embedFile("FungibleTokenExample.runar.zig");
 
@@ -142,4 +143,51 @@ test "fungible token rejects invalid transfers and prevout mismatches" {
     try root.expectAssertFailure("token-ft-transfer-too-much");
     try root.expectAssertFailure("token-ft-transfer-wrong-sig");
     try root.expectAssertFailure("token-ft-merge-prevouts-mismatch");
+}
+
+// F-1152: merge from BOTH input perspectives. The merge test above puts the
+// spending input first in allPrevouts, so the `else` arm of the contract's final
+// `if (myOutpoint == firstOutpoint)` never ran. The pair below is two
+// independent token UTXOs with DISTINCT totals (30 and 70), each continuation
+// script derived from its own state (see pair_fixture.zig); the first input's
+// total must land in the primary slot and the second's in the secondary slot
+// whichever input is spending.
+fn expectPairMerge(
+    me_primary: i64,
+    me_merge: i64,
+    other_primary: i64,
+    other_merge: i64,
+    me_first: bool,
+    want_primary: i64,
+    want_merge: i64,
+) !void {
+    var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
+    defer runtime.deinit();
+    try runtime.setContinuationEnvelope("ft:", ":script");
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, me_primary, me_merge, "token");
+    const p = pair.prepare(me_primary, me_merge, other_primary, other_merge, me_first, false);
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
+        .hashPrevouts = runar.hash256(p.all_prevouts[0..]),
+        .outpoint = p.my_outpoint[0..],
+        .scriptCode = p.my_script[2..],
+    }));
+
+    token.merge(ctx, runar.signTestMessage(runar.ALICE), p.other_total, p.all_prevouts[0..], p.other_parent[0..], 1);
+
+    try std.testing.expectEqual(@as(usize, 1), ctx.outputs().len);
+    try expectBytes(ctx.outputs()[0].values[0], runar.ALICE.pubKey);
+    try expectBigint(ctx.outputs()[0].values[1], want_primary);
+    try expectBigint(ctx.outputs()[0].values[2], want_merge);
+}
+
+test "fungible token merge yields the identical ordered tuple from the first and the second input" {
+    // A = (30, 0) total 30, B = (50, 20) total 70. A first, B second.
+    try expectPairMerge(30, 0, 50, 20, true, 30, 70);
+    try expectPairMerge(50, 20, 30, 0, false, 30, 70);
+}
+
+test "fungible token merge swapped assignment yields the swapped, identical tuple" {
+    // B first, A second.
+    try expectPairMerge(50, 20, 30, 0, true, 70, 30);
+    try expectPairMerge(30, 0, 50, 20, false, 70, 30);
 }
