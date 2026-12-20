@@ -5,7 +5,7 @@
  *   3. Stack IR (stack machine ops)
  *   4. Bitcoin Script ASM (human-readable opcodes)
  *   5. Bitcoin Script Hex (raw bytes)
- *   6. Artifact JSON (deployment bundle)
+ *   6. Artifact summary (version, compiler, contract, script size, ABI signatures)
  *   7. Annotated walkthrough of the locking + unlocking scripts
  *   8. Transaction structure explanation
  *
@@ -167,10 +167,10 @@ for (let i = 0; i < hex.length; i += 64) {
 console.log();
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//  6. ARTIFACT  (deployment bundle)
+//  6. ARTIFACT SUMMARY  (fields and ABI of the deployable artifact)
 // ═══════════════════════════════════════════════════════════════════════════════
 console.log('═'.repeat(78));
-console.log('  6. ARTIFACT  (deployment JSON)');
+console.log('  6. ARTIFACT SUMMARY  (selected fields and ABI signatures only)');
 console.log('═'.repeat(78));
 console.log(`  version:       ${artifact.version}`);
 console.log(`  compiler:      ${artifact.compilerVersion}`);
