@@ -67,7 +67,9 @@ describe('ParamShadowBranchArm — source semantics (interpreter)', () => {
 
   it('set(7, true) with state 5 is refused (the argument 7 != 5)', () => {
     const c = TestContract.fromSource(source, { count: 5n }, FILE);
-    expect(c.call('set', { count: 7n, flag: true }).success).toBe(false);
+    const r = c.call('set', { count: 7n, flag: true });
+    expect(r.success).toBe(false);
+    expect(r.error).toBe('assert failed');
   });
 });
 
@@ -75,6 +77,13 @@ describe('ParamShadowBranchArm — compiled script on the Spend engine', () => {
   it('set(7, true) with state 5 is REJECTED (the pre-fix TS script accepted it)', async () => {
     const v = await spend(5n, 7n, true);
     expect(v.ok).toBe(false);
+    // F-1276: `ok === false` alone also accepts ANY exception from contract.call (a
+    // provider, signer or SDK error before the script ever runs). The rejection
+    // that matters is the Spend engine evaluating the contract input and failing it,
+    // which MockProvider reports as a C8 'Script evaluation error' on input 0. The
+    // paired set(5, true) row below makes the same call through the same harness and
+    // succeeds, so the call shape is not what failed.
+    expect(v.error).toMatch(/\(C8\): input 0: Script evaluation error/);
   });
 
   it('set(5, true) with state 5 is ACCEPTED and commits count 5', async () => {
