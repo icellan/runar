@@ -1514,32 +1514,44 @@ class GoParser extends ParserCore<GoToken> {
    * Rúnar AST convention (e.g., c.PubKeyHash → this.pubKeyHash).
    * Non-self member accesses also get camelCase conversion.
    */
+  /**
+   * F-0749: one call-argument list, from `(` through `)`, for every call form
+   * (ordinary calls, type conversions and the BigintBig helpers). Arguments
+   * are separated by one `,`; a single trailing `,` is Go; a `)` on a later
+   * line than the last argument needs that trailing `,`, because Go inserts a
+   * `;` at the line break.
+   */
+  private parseGoCallArgs(): Expression[] {
+    this.expect('(');
+    const args: Expression[] = [];
+    while (this.current().type !== ')' && this.current().type !== 'eof') {
+      args.push(this.parseExpression());
+      if (this.current().type === ',') {
+        this.advance();
+      } else if (this.current().type === ')' && this.current().line !== this.tokens[this.pos - 1]!.line) {
+        // Go inserts a `;` after the last argument when `)` is on a later
+        // line, so that argument needs a trailing `,`.
+        const t = this.current();
+        this.errors.push(makeDiagnostic("missing ',' before newline in argument list", 'error',
+          { file: this.file, line: t.line, column: t.column }));
+      } else if (this.current().type !== ')' && this.current().type !== 'eof') {
+        // Arguments need a `,` between them, as in Go. `f(x x)` used to
+        // parse as a two-argument call.
+        const t = this.current();
+        this.errors.push(makeDiagnostic("missing ',' in argument list", 'error',
+          { file: this.file, line: t.line, column: t.column }));
+        break;
+      }
+    }
+    this.expect(')');
+    return args;
+  }
+
   protected parsePostfixChain(expr: Expression, selfNames: Set<string>): Expression {
     while (true) {
       if (this.current().type === '(') {
         // Function call
-        this.advance();
-        const args: Expression[] = [];
-        while (this.current().type !== ')' && this.current().type !== 'eof') {
-          args.push(this.parseExpression());
-          if (this.current().type === ',') {
-            this.advance();
-          } else if (this.current().type === ')' && this.current().line !== this.tokens[this.pos - 1]!.line) {
-            // F-0749: Go inserts a `;` after the last argument when `)` is on a
-            // later line, so that argument needs a trailing `,`.
-            const t = this.current();
-            this.errors.push(makeDiagnostic("missing ',' before newline in argument list", 'error',
-              { file: this.file, line: t.line, column: t.column }));
-          } else if (this.current().type !== ')' && this.current().type !== 'eof') {
-            // F-0749: arguments need a `,` between them, as in Go. `f(x x)`
-            // used to parse as a two-argument call.
-            const t = this.current();
-            this.errors.push(makeDiagnostic("missing ',' in argument list", 'error',
-              { file: this.file, line: t.line, column: t.column }));
-            break;
-          }
-        }
-        this.expect(')');
+        const args = this.parseGoCallArgs();
         expr = { kind: 'call_expr', callee: expr, args };
       } else if (this.current().type === '.') {
         this.advance();
@@ -1757,10 +1769,16 @@ class GoParser extends ParserCore<GoToken> {
 
         // Check for type cast: runar.Bigint(expr), runar.Bool(expr), etc.
         if (GO_CAST_TYPES.has(memberName) && this.current().type === '(') {
-          this.advance(); // '('
-          const inner = this.parseExpression();
-          this.expect(')');
-          return inner; // unwrap type cast
+          // F-0749: the shared argument loop, then the count, as the other
+          // tiers do. A hand-written `(` expr `)` here skipped the newline
+          // rule and refused a valid trailing comma.
+          const args = this.parseGoCallArgs();
+          if (args.length !== 1) {
+            this.errors.push(makeDiagnostic(`runar.${memberName}() expects exactly 1 argument, got ${args.length}`,
+              'error', { file: this.file, line: t.line, column: t.column }));
+            return { kind: 'bigint_literal', value: 0n };
+          }
+          return args[0]!; // unwrap type cast
         }
 
         // BigintBig operator helper: runar.BigintBigEqual(a, b) === a === b.
@@ -1769,12 +1787,14 @@ class GoParser extends ParserCore<GoToken> {
         // inherited Object.prototype.toString and emit it as the operator).
         const bigOp = Object.hasOwn(GO_BIGINTBIG_OPS, memberName) ? GO_BIGINTBIG_OPS[memberName] : undefined;
         if (bigOp !== undefined && this.current().type === '(') {
-          this.advance(); // '('
-          const left = this.parseExpression();
-          this.expect(',');
-          const right = this.parseExpression();
-          this.expect(')');
-          return { kind: 'binary_expr', op: bigOp, left, right } as Expression;
+          // F-0749: the shared argument loop, then the count.
+          const args = this.parseGoCallArgs();
+          if (args.length !== 2) {
+            this.errors.push(makeDiagnostic(`runar.${memberName}() expects exactly 2 arguments, got ${args.length}`,
+              'error', { file: this.file, line: t.line, column: t.column }));
+            return { kind: 'bigint_literal', value: 0n };
+          }
+          return { kind: 'binary_expr', op: bigOp, left: args[0]!, right: args[1]! } as Expression;
         }
 
         // Map to builtin name

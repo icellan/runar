@@ -438,6 +438,22 @@ def _tokenize_go(
             # Go does. Go block comments do not nest.
             if not closed and lex is not None:
                 lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col))
+            # F-0749: a general comment that contains a line break acts like a
+            # newline in Go, so the usual `;` insertion applies after it. It
+            # used to be skipped, and `c.add(x, x /* a\nb */)` compiled.
+            if closed and line != open_line:
+                last = _last_significant_kind()
+                if last in (
+                    TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_BACKTICK_STRING,
+                    TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE,
+                    TOK_PLUSPLUS, TOK_MINUSMINUS,
+                ):
+                    for d in directives:
+                        if d.token_index == len(tokens):
+                            d.token_index += 1
+                    semi = Token(TOK_SEMICOLON, ";", open_line, open_col)
+                    semi.inserted = True
+                    tokens.append(semi)
             continue
 
         start_col = col

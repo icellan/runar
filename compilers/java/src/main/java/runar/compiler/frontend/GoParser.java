@@ -527,6 +527,21 @@ public final class GoParser {
                 if (!closed) {
                     lex.add(LexDiag.at(filename, openLine, openCol, LexDiag.UNTERMINATED_BLOCK_COMMENT));
                 }
+                // F-0749: a general comment that contains a line break acts
+                // like a newline in Go, so the usual `;` insertion applies
+                // after it. It used to be skipped, and
+                // `c.add(x, x /* a\nb */)` compiled.
+                if (closed && line != openLine) {
+                    Tok last = lastSignificantKind(tokens);
+                    if (last == Tok.IDENT || last == Tok.NUMBER || last == Tok.STRING
+                        || last == Tok.BACKTICK_STRING || last == Tok.RPAREN
+                        || last == Tok.RBRACKET || last == Tok.RBRACE
+                        || last == Tok.PLUSPLUS || last == Tok.MINUSMINUS) {
+                        Token semi = new Token(Tok.SEMICOLON, ";", openLine, openCol);
+                        semi.inserted = true;
+                        tokens.add(semi);
+                    }
+                }
                 continue;
             }
 

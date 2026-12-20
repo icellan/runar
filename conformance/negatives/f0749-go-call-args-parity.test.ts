@@ -27,6 +27,14 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // Rust, Ruby and Zig accepted it (767c93009c). Those four now report that
 // sentence at the `)`; the multi-line call with a trailing `,` is a control.
 //
+// Round 3 (review): the TS and Ruby conversion (`runar.Int(...)`,
+// `runar.Bool(...)`) and BigintBig-helper forms parsed their arguments by
+// hand, so `runar.Int(\n x\n)` compiled there and the valid `runar.Int(\n
+// x,\n)` was refused; they now use the shared call-argument loop and then
+// check the count. The Python and Java lexers did not treat a line break
+// inside a general comment as a line break, so `c.add(x, x /* a\nb */)`
+// compiled there; they now insert the `;` after such a comment.
+//
 // What this proves, per tier, fold ON and fold OFF: every shape above is
 // refused by a diagnostic (not a crash), and `c.add(x, x)`, its Go
 // trailing-comma spelling `c.add(x, x,)` and `runar.Int(x) == c.K` compile
@@ -85,6 +93,13 @@ const BAD = [
   'runar.Assert(runar.Bigint(x, x) == c.K)',
   // Round 2 (review): `)` on a later line than the last argument.
   'runar.Assert(c.add(\n\t\tx,\n\t\tx\n\t) == c.K)',
+  // Round 3 (review): the conversion and BigintBig forms (TS and Ruby
+  // compiled these, dc2b14), and a line break inside a general comment before
+  // `)` (Python and Java compiled it, 2d552d).
+  'runar.Assert(runar.Int(\n\t\tx\n\t) == c.K)',
+  'runar.Assert(runar.Bool(\n\t\tx == c.K\n\t))',
+  'runar.Assert(runar.BigintBigEqual(\n\t\tx,\n\t\tc.K\n\t))',
+  'runar.Assert(c.add(x, x /* a\nb */) == c.K)',
 ];
 
 const CONTROLS = [
@@ -93,7 +108,9 @@ const CONTROLS = [
     'runar.Assert(c.add(x, x,) == c.K)',
     'runar.Assert(c.add(\n\t\tx,\n\t\tx,\n\t) == c.K)',
   ],
-  ['runar.Assert(runar.Int(x) == c.K)'],
+  // Round 3: the trailing-comma spellings TS and Ruby refused.
+  ['runar.Assert(runar.Int(x) == c.K)', 'runar.Assert(runar.Int(\n\t\tx,\n\t) == c.K)'],
+  ['runar.Assert(runar.BigintBigEqual(x, c.K))', 'runar.Assert(runar.BigintBigEqual(\n\t\tx,\n\t\tc.K,\n\t))'],
 ];
 
 describe('F-0749: malformed .runar.go call arguments are refused in every tier', () => {

@@ -44,4 +44,20 @@ class TestF0749GoCallArgsSeparator < Minitest::Test
     assert_empty errors_of('runar.Assert(c.add(x, x,) == c.K)')
     assert_empty errors_of("runar.Assert(c.add(\n\t\tx,\n\t\tx,\n\t) == c.K)")
   end
+
+  # Round 3 (review): the conversion and BigintBig call forms parsed their
+  # arguments by hand, so the newline rule was missing there (these compiled)
+  # and a valid trailing comma was refused.
+  def test_conversion_forms_follow_the_call_argument_rules
+    ["runar.Assert(runar.Int(\n\t\tx\n\t) == c.K)",
+     "runar.Assert(runar.Bool(\n\t\tx == c.K\n\t))",
+     "runar.Assert(runar.BigintBigEqual(\n\t\tx,\n\t\tc.K\n\t))"].each do |stmt|
+      assert errors_of(stmt).any? { |m| m.include?("missing ',' before newline in argument list") }, stmt
+    end
+    assert_empty errors_of("runar.Assert(runar.Int(\n\t\tx,\n\t) == c.K)")
+    assert_empty errors_of("runar.Assert(runar.BigintBigEqual(\n\t\tx,\n\t\tc.K,\n\t))")
+    assert_empty errors_of('runar.Assert(runar.Int(x) == c.K)')
+    assert errors_of('runar.Assert(runar.Int(x, x) == c.K)').any? { |m| m.include?('runar.Int() expects exactly 1 argument, got 2') }
+    assert errors_of('runar.Assert(runar.BigintBigEqual(x))').any? { |m| m.include?('runar.BigintBigEqual() expects exactly 2 arguments, got 1') }
+  end
 end

@@ -54,6 +54,35 @@ describe("F-0749: .runar.go call arguments need ','", () => {
     ]);
   });
 
+  // Round 3 (review): the conversion and BigintBig call forms parsed their
+  // arguments by hand, so the newline rule was missing there (these compiled)
+  // and a valid trailing comma was refused.
+  for (const stmt of [
+    'runar.Assert(runar.Int(\n\t\tx\n\t) == c.K)',
+    'runar.Assert(runar.Bool(\n\t\tx == c.K\n\t))',
+    'runar.Assert(runar.BigintBigEqual(\n\t\tx,\n\t\tc.K\n\t))',
+  ]) {
+    it(`refuses the conversion / helper form without a trailing comma: ${JSON.stringify(stmt)}`, () => {
+      const errs = errorsOf(stmt);
+      expect(errs.map((e) => e[0])).toContain("missing ',' before newline in argument list");
+    });
+  }
+
+  it('accepts the conversion / helper forms with a trailing comma (round 3 controls)', () => {
+    expect(errorsOf('runar.Assert(runar.Int(\n\t\tx,\n\t) == c.K)')).toEqual([]);
+    expect(errorsOf('runar.Assert(runar.BigintBigEqual(\n\t\tx,\n\t\tc.K,\n\t))')).toEqual([]);
+    expect(errorsOf('runar.Assert(runar.Int(x) == c.K)')).toEqual([]);
+  });
+
+  it('refuses a wrong-arity conversion on the call (round 3)', () => {
+    expect(errorsOf('runar.Assert(runar.Int(x, x) == c.K)').map((e) => e[0])).toContain(
+      'runar.Int() expects exactly 1 argument, got 2',
+    );
+    expect(errorsOf('runar.Assert(runar.BigintBigEqual(x))').map((e) => e[0])).toContain(
+      'runar.BigintBigEqual() expects exactly 2 arguments, got 1',
+    );
+  });
+
   it('accepts c.add(x, x), the trailing-comma spelling and a multi-line call with one (controls)', () => {
     expect(errorsOf('runar.Assert(c.add(x, x) == c.K)')).toEqual([]);
     expect(errorsOf('runar.Assert(c.add(x, x,) == c.K)')).toEqual([]);

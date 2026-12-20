@@ -1804,38 +1804,46 @@ module RunarCompiler
         expr
       end
 
+      # F-0749: one call-argument list, from `(` through `)`, for every call
+      # form (ordinary calls, type conversions and the BigintBig helpers).
+      # Arguments are separated by one `,`; a single trailing `,` is Go; a `)`
+      # on a later line than the last argument needs that trailing `,`,
+      # because Go inserts a `;` at the line break.
+      def parse_go_call_args
+        expect(TOK_LPAREN)
+        args = []
+        while !check(TOK_RPAREN) && !check(TOK_EOF)
+          args << parse_expression
+          next if match_tok(TOK_COMMA)
+          if check(TOK_RPAREN) && peek.line != @tokens[@pos - 1].line
+            t = peek
+            @errors << Diagnostic.new(
+              message: "missing ',' before newline in argument list",
+              severity: Severity::ERROR,
+              loc: SourceLocation.new(file: @file_name, line: t.line, column: t.col)
+            )
+          end
+          next if check(TOK_RPAREN) || check(TOK_EOF)
+
+          # Arguments need a `,` between them, as in Go. `f(x x)` used to
+          # parse as a two-argument call.
+          t = peek
+          @errors << Diagnostic.new(
+            message: "missing ',' in argument list",
+            severity: Severity::ERROR,
+            loc: SourceLocation.new(file: @file_name, line: t.line, column: t.col)
+          )
+          break
+        end
+        expect(TOK_RPAREN)
+        args
+      end
+
       def parse_postfix_chain(expr)
         loop do
           if check(TOK_LPAREN)
             # Function call
-            advance
-            args = []
-            while !check(TOK_RPAREN) && !check(TOK_EOF)
-              args << parse_expression
-              next if match_tok(TOK_COMMA)
-              if check(TOK_RPAREN) && peek.line != @tokens[@pos - 1].line
-                # F-0749: Go inserts a `;` after the last argument when `)` is
-                # on a later line, so that argument needs a trailing `,`.
-                t = peek
-                @errors << Diagnostic.new(
-                  message: "missing ',' before newline in argument list",
-                  severity: Severity::ERROR,
-                  loc: SourceLocation.new(file: @file_name, line: t.line, column: t.col)
-                )
-              end
-              next if check(TOK_RPAREN) || check(TOK_EOF)
-
-              # F-0749: arguments need a `,` between them, as in Go. `f(x x)`
-              # used to parse as a two-argument call.
-              t = peek
-              @errors << Diagnostic.new(
-                message: "missing ',' in argument list",
-                severity: Severity::ERROR,
-                loc: SourceLocation.new(file: @file_name, line: t.line, column: t.col)
-              )
-              break
-            end
-            expect(TOK_RPAREN)
+            args = parse_go_call_args
             expr = CallExpr.new(callee: expr, args: args)
           elsif match_tok(TOK_DOT)
             raw_prop = peek.value
@@ -2035,21 +2043,35 @@ module RunarCompiler
 
             # Check for type cast: runar.Bigint(expr), runar.Bool(expr), etc.
             if GO_CAST_TYPES.include?(member_name) && check(TOK_LPAREN)
-              advance # '('
-              inner = parse_expression
-              expect(TOK_RPAREN)
-              return inner # unwrap type cast
+              # F-0749: the shared argument loop, then the count, as the other
+              # tiers do. A hand-written `(` expr `)` here skipped the newline
+              # rule and refused a valid trailing comma.
+              args = parse_go_call_args
+              unless args.length == 1
+                @errors << Diagnostic.new(
+                  message: "runar.#{member_name}() expects exactly 1 argument, got #{args.length}",
+                  severity: Severity::ERROR,
+                  loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+                )
+                return BigIntLiteral.new(value: 0)
+              end
+              return args[0] # unwrap type cast
             end
 
             # BigintBig operator helper: runar.BigintBigEqual(a, b) is `a === b`.
             big_op = GO_BIGINTBIG_OPS[member_name]
             if big_op && check(TOK_LPAREN)
-              advance # '('
-              left = parse_expression
-              expect(TOK_COMMA)
-              right = parse_expression
-              expect(TOK_RPAREN)
-              return BinaryExpr.new(op: big_op, left: left, right: right)
+              # F-0749: the shared argument loop, then the count.
+              args = parse_go_call_args
+              unless args.length == 2
+                @errors << Diagnostic.new(
+                  message: "runar.#{member_name}() expects exactly 2 arguments, got #{args.length}",
+                  severity: Severity::ERROR,
+                  loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+                )
+                return BigIntLiteral.new(value: 0)
+              end
+              return BinaryExpr.new(op: big_op, left: args[0], right: args[1])
             end
 
             # Map to builtin name
