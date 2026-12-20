@@ -972,28 +972,34 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- moving the executable model fingerprint to v2:28f:1193490b:5df31dd944865c1f.
 -- Full live `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors
 -- `[fresh]` (0ms–439ms) and 102/103 byte-exact.
-  ⟨"babybear",           .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"convergence-proof",  .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"ec-demo",            .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"ec-primitives",      .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"ec-unit",            .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+-- Wave 55a (2026-12-20): aligned `OP_0NOTEQUAL` in `Stack/Eval/Defs.lean` to
+-- use `asNum?` (matching `@bsv/sdk` `Spend` on `01 11 92` and all 175/175 VM
+-- differential vectors, Audit Finding F3), moving the executable model
+-- fingerprint to v2:28f:1193671b:0ea8e030c801386f. Full live
+-- `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors `[fresh]`
+-- (0ms–575ms) and 102/103 byte-exact.
+  ⟨"babybear",           .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1193671b:0ea8e030c801386f"⟩,
 ]
 
 /--

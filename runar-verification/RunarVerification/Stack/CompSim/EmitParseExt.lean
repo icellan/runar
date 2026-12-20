@@ -2261,7 +2261,7 @@ private theorem runOpcode_mod_two (s : StackState) (a b : ANF.Eval.Value) (r : L
 private theorem runOpcode_0notequal_one (s : StackState) (v : ANF.Eval.Value) (r : List ANF.Eval.Value)
     (h : s.stack = v :: r) :
     runOpcode "OP_0NOTEQUAL" s =
-      match asInt? v with
+      match asNum? v with
       | some i => .ok ({ s with stack := r }.push (.vBool (decide (i ≠ 0))))
       | none => .error (.typeError "OP_0NOTEQUAL: not int") := by
   cases s; simp only at h; subst h; rfl
@@ -2565,8 +2565,8 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                             · exact liftIntUnary_sound _ hTag ⟨hStk, hAlt, hOut, hProps, hPre⟩
                             · obtain ⟨vp1, rP1, vo1, rO1, hP, hO, hV1, hR1⟩ := canonListRel_cons_elim hStk
                               rw [runOpcode_0notequal_one sP vp1 rP1 hP, runOpcode_0notequal_one sO vo1 rO1 hO,
-                                  asInt?_eq_of_canonValRel_int hTag hV1]
-                              cases asInt? vo1 with
+                                  asNum?_eq_of_canonValRel hV1]
+                              cases asNum? vo1 with
                               | none => trivial
                               | some _ => exact ⟨⟨rfl, hR1⟩, hAlt, hOut, hProps, hPre⟩
                   | false =>

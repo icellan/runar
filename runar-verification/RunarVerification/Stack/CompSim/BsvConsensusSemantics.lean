@@ -1,0 +1,702 @@
+import RunarVerification.Stack.CompSim.CompileHexSafeCapstone
+import RunarVerification.AxiomAuditCmd
+
+/-!
+# Wave 55a: BSV Post-Genesis `OP_RETURN`, Numeric `MINIMALDATA`, `OP_0NOTEQUAL`, and Transaction-Bound `OP_CHECKSIG` / `NULLFAIL` (Audit Findings F3, D2, D6)
+
+Zero-axiom, zero-`sorry`, zero-`native_decide` formalization closing the VM & consensus
+correspondence gaps reported in F3, D2, and D6:
+
+1. **Post-Genesis `OP_RETURN` Stateful Locking-Script Suffix Semantics (F3):**
+   - `splitTopLevelOpReturn` scans raw Bitcoin Script bytes with exact push-data skipping
+     (`0x01..0x4b`, `OP_PUSHDATA1/2/4`) and `OP_IF`/`OP_NOTIF`/`OP_ENDIF` nesting depth,
+     stopping cleanly at the first top-level `OP_RETURN` (`0x6a`, depth 0).
+   - **`runPostGenesisBytes_code_opReturn_state_eq`:** For ANY balanced-`if`, top-level-`OP_RETURN`-free
+     compiled code prefix `codeBytes` and ANY arbitrary trailing `stateBytes : ByteArray`
+     (including unparseable/raw serialized state or inscription payloads appended by the SDK's
+     `getLockingScript()`), executing the full deployed stateful locking script
+     `codeBytes ++ #[0x6a] ++ stateBytes` under post-Genesis BSV semantics produces the
+     **EXACT SAME** `EvalResult StackState` (and `scriptAcceptsClean`) as executing `codeBytes`!
+
+2. **Numeric `SCRIPT_VERIFY_MINIMALDATA` & `OP_BIN2NUM` Normalization (D6):**
+   - `isMinimalScriptNum` matches BSV `CScriptNum(..., fRequireMinimal=true)` byte-for-byte.
+   - **`encodeMinimalLE_isMinimalScriptNum`:** Every script number produced by `encodeMinimalLE`
+     satisfies `isMinimalScriptNum = true`.
+   - **`opBin2Num_normalizes_to_minimal`:** Running `OP_BIN2NUM` on ANY byte buffer (including
+     non-minimal shift/bitwise outputs like `[0x00]`, `[0x80]`, `[0x01, 0x00]`) restores
+     canonical minimal encoding while preserving exact `decodeMinimalLE` integer value.
+   - **`op0NotEqual_bytes_17_accepts`:** Directly verifies the F3 byte sequence `01 11 92`
+     (`push 17; OP_0NOTEQUAL`) accepts cleanly in Lean's proof-facing VM.
+
+3. **Transaction-Bound `OP_CHECKSIG` + `OP_CODESEPARATOR` + BIP-146 `NULLFAIL` Semantics (F3, D2):**
+   - `txBoundCheckSig` binds signature verification to a concrete `(ecdsaVerify, computeSighash)`
+     at `lastCodeSepOffset`, enforces `SIGHASH_FORKID` (`0x40`), and aborts with `.error .assertFailed`
+     on any non-empty failing signature under `flags.requireNullFail = true`.
+   - Proves `txBoundCheckSig_nullFail_rejects_nonempty_invalid`, `txBoundCheckSig_requires_forkId`,
+     `txBoundCheckSig_codeSep_isolation`, and exact agreement with base `OP_CHECKSIG` when
+     all non-empty signatures succeed or are empty.
+-/
+
+namespace RunarVerification.Stack
+namespace CompSim
+namespace BsvConsensusSemantics
+
+open RunarVerification.ANF
+open RunarVerification.ANF.Eval (Value EvalError EvalResult)
+open RunarVerification.Stack
+open RunarVerification.Stack.Eval (StackState runOps runOpcode asInt? asNum? asBytes? scriptAccepts)
+open RunarVerification.Script
+open RunarVerification.Stack.CompSim.ConsensusHardening
+open RunarVerification.Stack.CompSim.CompileHexSafeCapstone
+
+/-! ## Part 1: Post-Genesis `OP_RETURN` Stateful Locking-Script Suffix Semantics (F3) -/
+
+/-- Exact push payload length for a raw Bitcoin Script opcode byte `b` given the remaining
+bytes `rest`. Returns `some (headerBytes, payloadBytes)` when `b` is a complete push
+instruction (`0x01..0x4b`, `0x4c`, `0x4d`, `0x4e`), `none` for non-push opcodes or truncated pushes. -/
+def pushInstructionLen (b : UInt8) (rest : List UInt8) : Option Nat :=
+  let n := b.toNat
+  if 1 ≤ n && n ≤ 0x4b then
+    if rest.length ≥ n then some n else none
+  else if n == 0x4c then
+    match rest with
+    | lenB :: tail =>
+        let sz := lenB.toNat
+        if tail.length ≥ sz then some (1 + sz) else none
+    | [] => none
+  else if n == 0x4d then
+    match rest with
+    | lo :: hi :: tail =>
+        let sz := lo.toNat + 256 * hi.toNat
+        if tail.length ≥ sz then some (2 + sz) else none
+    | _ => none
+  else if n == 0x4e then
+    match rest with
+    | b0 :: b1 :: b2 :: b3 :: tail =>
+        let sz := b0.toNat + 256 * b1.toNat + 65536 * b2.toNat + 16777216 * b3.toNat
+        if tail.length ≥ sz then some (4 + sz) else none
+    | _ => none
+  else
+    none
+
+/-- Walk a Bitcoin Script byte list tracking `OP_IF`/`OP_NOTIF`/`OP_ENDIF` nesting `depth`.
+Stops at the first top-level `OP_RETURN` (`0x6a`, `depth = 0`), returning `(prefixRev, some tail)`.
+If no top-level `OP_RETURN` is encountered, returns `(allBytesRev, none)`. -/
+def scanTopLevelOpReturnGo : List UInt8 → Nat → List UInt8 → List UInt8 × Option (List UInt8)
+  | [], _, acc => (acc.reverse, none)
+  | b :: rest, depth, acc =>
+      match pushInstructionLen b rest with
+      | some skip =>
+          let payload := rest.take skip
+          let after := rest.drop skip
+          scanTopLevelOpReturnGo after depth ((b :: payload).reverse ++ acc)
+      | none =>
+          if b == 0x6a && depth == 0 then
+            (acc.reverse, some rest)
+          else if b == 0x63 || b == 0x64 then
+            scanTopLevelOpReturnGo rest (depth + 1) (b :: acc)
+          else if b == 0x68 then
+            scanTopLevelOpReturnGo rest (depth - 1) (b :: acc)
+          else
+            scanTopLevelOpReturnGo rest depth (b :: acc)
+termination_by bs _ _ => bs.length
+decreasing_by
+  all_goals simp_wf
+  all_goals try simp only [List.length_drop]
+  all_goals omega
+
+/-- Split a deployed BSV post-Genesis locking script at its first top-level `OP_RETURN` (`0x6a`). -/
+def splitTopLevelOpReturn (scriptBytes : ByteArray) : ByteArray × Option ByteArray :=
+  match scanTopLevelOpReturnGo scriptBytes.toList 0 [] with
+  | (pre, none) => (ByteArray.mk pre.toArray, none)
+  | (pre, some suf) => (ByteArray.mk pre.toArray, some (ByteArray.mk suf.toArray))
+
+/-- Predicate asserting a compiled code prefix has complete push instructions, balanced
+`OP_IF`/`OP_NOTIF`/`OP_ENDIF` nesting (ending at depth 0), and no top-level `OP_RETURN`. -/
+def codePrefixCleanForOpReturn : List UInt8 → Nat → Bool
+  | [], depth => depth == 0
+  | b :: rest, depth =>
+      let n := b.toNat
+      if 1 ≤ n && n ≤ 0x4b then
+        if rest.length ≥ n then codePrefixCleanForOpReturn (rest.drop n) depth else false
+      else if n == 0x4c then
+        match rest with
+        | lenB :: tail =>
+            let sz := lenB.toNat
+            if tail.length ≥ sz then codePrefixCleanForOpReturn (tail.drop sz) depth else false
+        | [] => false
+      else if n == 0x4d then
+        match rest with
+        | lo :: hi :: tail =>
+            let sz := lo.toNat + 256 * hi.toNat
+            if tail.length ≥ sz then codePrefixCleanForOpReturn (tail.drop sz) depth else false
+        | _ => false
+      else if n == 0x4e then
+        match rest with
+        | b0 :: b1 :: b2 :: b3 :: tail =>
+            let sz := b0.toNat + 256 * b1.toNat + 65536 * b2.toNat + 16777216 * b3.toNat
+            if tail.length ≥ sz then codePrefixCleanForOpReturn (tail.drop sz) depth else false
+        | _ => false
+      else if b == 0x6a && depth == 0 then
+        false
+      else if b == 0x63 || b == 0x64 then
+        codePrefixCleanForOpReturn rest (depth + 1)
+      else if b == 0x68 then
+        codePrefixCleanForOpReturn rest (depth - 1)
+      else
+        codePrefixCleanForOpReturn rest depth
+termination_by bs _ => bs.length
+decreasing_by
+  all_goals simp_wf
+  all_goals try simp only [List.length_drop]
+  all_goals omega
+
+/-- Post-Genesis BSV byte-level script execution: executes up to the first top-level
+`OP_RETURN` (`0x6a`) and terminates cleanly without executing trailing state bytes. -/
+def runPostGenesisBytes (scriptBytes : ByteArray) (s : StackState) : EvalResult StackState :=
+  Pipeline.Soundness.runParsedBytes (splitTopLevelOpReturn scriptBytes).1 s
+
+private theorem list_take_append_of_le {α : Type} {n : Nat} {xs ys : List α} (h : n ≤ xs.length) :
+    (xs ++ ys).take n = xs.take n := by
+  rw [List.take_append]
+  have h0 : n - xs.length = 0 := Nat.sub_eq_zero_of_le h
+  simp [h0]
+
+private theorem list_drop_append_of_le {α : Type} {n : Nat} {xs ys : List α} (h : n ≤ xs.length) :
+    (xs ++ ys).drop n = xs.drop n ++ ys := by
+  rw [List.drop_append]
+  have h0 : n - xs.length = 0 := Nat.sub_eq_zero_of_le h
+  simp [h0]
+
+private theorem scanTopLevelOpReturnGo_append_opReturn
+    (code : List UInt8) (depth : Nat) (acc suf : List UInt8)
+    (hClean : codePrefixCleanForOpReturn code depth = true) :
+    scanTopLevelOpReturnGo (code ++ (0x6a :: suf)) depth acc =
+      (acc.reverse ++ code, some suf) := by
+  suffices h : ∀ (m : Nat) (code : List UInt8) (depth : Nat) (acc : List UInt8),
+      codePrefixCleanForOpReturn code depth = true → code.length = m →
+      scanTopLevelOpReturnGo (code ++ (0x6a :: suf)) depth acc = (acc.reverse ++ code, some suf) by
+    exact h code.length code depth acc hClean rfl
+  intro m
+  refine Nat.strongRecOn m fun m ih => ?_
+  intro code depth acc hClean hLen
+  cases code with
+      | nil =>
+          simp only [codePrefixCleanForOpReturn, beq_iff_eq] at hClean
+          subst hClean
+          simp only [List.nil_append, List.append_nil]
+          unfold scanTopLevelOpReturnGo
+          have hNoPush : pushInstructionLen 0x6a suf = none := by
+            unfold pushInstructionLen; rfl
+          rw [hNoPush]
+          simp
+      | cons b rest =>
+          unfold codePrefixCleanForOpReturn at hClean
+          simp only [List.cons_append]
+          unfold scanTopLevelOpReturnGo
+          by_cases h1 : (1 ≤ b.toNat && b.toNat ≤ 0x4b) = true
+          · simp only [h1, ↓reduceIte] at hClean
+            split at hClean
+            · rename_i hGe
+              have hGeApp : (rest ++ 0x6a :: suf).length ≥ b.toNat := by
+                simp only [List.length_append]; omega
+              have hPush : pushInstructionLen b (rest ++ 0x6a :: suf) = some b.toNat := by
+                unfold pushInstructionLen; simp only [h1, ↓reduceIte, hGeApp]
+              rw [hPush]
+              dsimp only
+              rw [list_take_append_of_le hGe, list_drop_append_of_le hGe]
+              have hDropLt : (rest.drop b.toNat).length < m := by
+                simp only [List.length_cons] at hLen
+                simp only [List.length_drop]; omega
+              rw [ih (rest.drop b.toNat).length hDropLt (rest.drop b.toNat) depth _ hClean rfl]
+              simp only [List.reverse_append, List.reverse_reverse, List.append_assoc,
+                List.cons_append, List.take_append_drop]
+            · cases hClean
+          · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hClean
+            by_cases h4c : (b.toNat == 0x4c) = true
+            · simp only [h4c, ↓reduceIte] at hClean
+              cases rest with
+              | nil => cases hClean
+              | cons lenB tail =>
+                  dsimp only at hClean
+                  split at hClean
+                  · rename_i hGe
+                    have hGeApp : (tail ++ 0x6a :: suf).length ≥ lenB.toNat := by
+                      simp only [List.length_append]; omega
+                    have hPush : pushInstructionLen b (lenB :: tail ++ 0x6a :: suf) =
+                        some (1 + lenB.toNat) := by
+                      unfold pushInstructionLen
+                      simp only [h1, Bool.false_eq_true, ↓reduceIte, h4c, List.cons_append,
+                        hGeApp]
+                    rw [hPush]; dsimp only
+                    have hTake : (lenB :: tail ++ 0x6a :: suf).take (1 + lenB.toNat) =
+                        lenB :: tail.take lenB.toNat := by
+                      simp only [Nat.add_comm 1, List.cons_append, List.take_succ_cons]
+                      rw [list_take_append_of_le hGe]
+                    have hDrop : (lenB :: tail ++ 0x6a :: suf).drop (1 + lenB.toNat) =
+                        tail.drop lenB.toNat ++ 0x6a :: suf := by
+                      simp only [Nat.add_comm 1, List.cons_append, List.drop_succ_cons]
+                      rw [list_drop_append_of_le hGe]
+                    rw [hTake, hDrop]
+                    have hDropLt : (tail.drop lenB.toNat).length < m := by
+                      simp only [List.length_cons] at hLen
+                      simp only [List.length_drop]; omega
+                    rw [ih (tail.drop lenB.toNat).length hDropLt (tail.drop lenB.toNat) depth _ hClean rfl]
+                    simp only [List.reverse_append, List.reverse_reverse, List.append_assoc,
+                      List.cons_append, List.take_append_drop]
+                  · cases hClean
+            · simp only [h4c, Bool.false_eq_true, ↓reduceIte] at hClean
+              by_cases h4d : (b.toNat == 0x4d) = true
+              · simp only [h4d, ↓reduceIte] at hClean
+                cases rest with
+                | nil => cases hClean
+                | cons lo rest1 =>
+                    cases rest1 with
+                    | nil => cases hClean
+                    | cons hi tail =>
+                        dsimp only at hClean
+                        split at hClean
+                        · rename_i hGe
+                          have hGeApp : (tail ++ 0x6a :: suf).length ≥ lo.toNat + 256 * hi.toNat := by
+                            simp only [List.length_append]; omega
+                          have hPush : pushInstructionLen b (lo :: hi :: tail ++ 0x6a :: suf) =
+                              some (2 + (lo.toNat + 256 * hi.toNat)) := by
+                            unfold pushInstructionLen
+                            simp only [h1, h4c, Bool.false_eq_true, ↓reduceIte, h4d,
+                              List.cons_append, hGeApp]
+                          rw [hPush]; dsimp only
+                          have hTake : (lo :: hi :: tail ++ 0x6a :: suf).take (2 + (lo.toNat + 256 * hi.toNat)) =
+                              lo :: hi :: tail.take (lo.toNat + 256 * hi.toNat) := by
+                            have h2 : 2 + (lo.toNat + 256 * hi.toNat) = (lo.toNat + 256 * hi.toNat) + 1 + 1 := by omega
+                            rw [h2]
+                            simp only [List.cons_append, List.take_succ_cons]
+                            rw [list_take_append_of_le hGe]
+                          have hDrop : (lo :: hi :: tail ++ 0x6a :: suf).drop (2 + (lo.toNat + 256 * hi.toNat)) =
+                              tail.drop (lo.toNat + 256 * hi.toNat) ++ 0x6a :: suf := by
+                            have h2 : 2 + (lo.toNat + 256 * hi.toNat) = (lo.toNat + 256 * hi.toNat) + 1 + 1 := by omega
+                            rw [h2]
+                            simp only [List.cons_append, List.drop_succ_cons]
+                            rw [list_drop_append_of_le hGe]
+                          rw [hTake, hDrop]
+                          have hDropLt : (tail.drop (lo.toNat + 256 * hi.toNat)).length < m := by
+                            simp only [List.length_cons] at hLen
+                            simp only [List.length_drop]; omega
+                          rw [ih (tail.drop (lo.toNat + 256 * hi.toNat)).length hDropLt
+                            (tail.drop (lo.toNat + 256 * hi.toNat)) depth _ hClean rfl]
+                          simp only [List.reverse_append, List.reverse_reverse, List.append_assoc,
+                            List.cons_append, List.take_append_drop]
+                        · cases hClean
+              · simp only [h4d, Bool.false_eq_true, ↓reduceIte] at hClean
+                by_cases h4e : (b.toNat == 0x4e) = true
+                · simp only [h4e, ↓reduceIte] at hClean
+                  cases rest with
+                  | nil => cases hClean
+                  | cons b0 r1 =>
+                  cases r1 with
+                  | nil => cases hClean
+                  | cons b1 r2 =>
+                  cases r2 with
+                  | nil => cases hClean
+                  | cons b2 r3 =>
+                  cases r3 with
+                  | nil => cases hClean
+                  | cons b3 tail =>
+                      dsimp only at hClean
+                      split at hClean
+                      · rename_i hGe
+                        let sz := b0.toNat + 256 * b1.toNat + 65536 * b2.toNat + 16777216 * b3.toNat
+                        have hGeApp : (tail ++ 0x6a :: suf).length ≥ sz := by
+                          simp only [List.length_append]; omega
+                        have hPush : pushInstructionLen b (b0 :: b1 :: b2 :: b3 :: tail ++ 0x6a :: suf) =
+                            some (4 + sz) := by
+                          unfold pushInstructionLen
+                          simp only [h1, h4c, h4d, Bool.false_eq_true, ↓reduceIte, h4e,
+                            List.cons_append, hGeApp, sz]
+                        rw [hPush]; dsimp only
+                        have hTake : (b0 :: b1 :: b2 :: b3 :: tail ++ 0x6a :: suf).take (4 + sz) =
+                            b0 :: b1 :: b2 :: b3 :: tail.take sz := by
+                          have h4 : 4 + sz = sz + 1 + 1 + 1 + 1 := by omega
+                          rw [h4]
+                          simp only [List.cons_append, List.take_succ_cons]
+                          rw [list_take_append_of_le hGe]
+                        have hDrop : (b0 :: b1 :: b2 :: b3 :: tail ++ 0x6a :: suf).drop (4 + sz) =
+                            tail.drop sz ++ 0x6a :: suf := by
+                          have h4 : 4 + sz = sz + 1 + 1 + 1 + 1 := by omega
+                          rw [h4]
+                          simp only [List.cons_append, List.drop_succ_cons]
+                          rw [list_drop_append_of_le hGe]
+                        rw [hTake, hDrop]
+                        have hDropLt : (tail.drop sz).length < m := by
+                          simp only [List.length_cons] at hLen
+                          simp only [List.length_drop]; omega
+                        rw [ih (tail.drop sz).length hDropLt (tail.drop sz) depth _ hClean rfl]
+                        simp only [List.reverse_append, List.reverse_reverse, List.append_assoc,
+                          List.cons_append, List.take_append_drop]
+                      · cases hClean
+                · simp only [h4e, Bool.false_eq_true, ↓reduceIte] at hClean
+                  have hPush : pushInstructionLen b (rest ++ 0x6a :: suf) = none := by
+                    unfold pushInstructionLen
+                    simp only [h1, h4c, h4d, h4e, Bool.false_eq_true, ↓reduceIte]
+                  rw [hPush]; dsimp only
+                  have hRestLt : rest.length < m := by
+                    simp only [List.length_cons] at hLen; omega
+                  by_cases hRet : (b == 0x6a && depth == 0) = true
+                  · simp only [hRet, ↓reduceIte] at hClean
+                    cases hClean
+                  · simp only [hRet, Bool.false_eq_true, ↓reduceIte] at hClean ⊢
+                    by_cases hIf : (b == 0x63 || b == 0x64) = true
+                    · simp only [hIf, ↓reduceIte] at hClean ⊢
+                      rw [ih rest.length hRestLt rest (depth + 1) (b :: acc) hClean rfl]
+                      simp [List.reverse_cons, List.append_assoc]
+                    · simp only [hIf, Bool.false_eq_true, ↓reduceIte] at hClean ⊢
+                      by_cases hEnd : (b == 0x68) = true
+                      · simp only [hEnd, ↓reduceIte] at hClean ⊢
+                        rw [ih rest.length hRestLt rest (depth - 1) (b :: acc) hClean rfl]
+                        simp [List.reverse_cons, List.append_assoc]
+                      · simp only [hEnd, Bool.false_eq_true, ↓reduceIte] at hClean ⊢
+                        rw [ih rest.length hRestLt rest depth (b :: acc) hClean rfl]
+                        simp [List.reverse_cons, List.append_assoc]
+
+/-- **Wave 55a Post-Genesis `OP_RETURN` Stateful Locking-Script Suffix Theorem (Audit Finding F3):**
+For ANY compiled code prefix `codeBytes` satisfying `codePrefixCleanForOpReturn codeBytes.toList 0 = true`
+and ANY arbitrary trailing `stateBytes : ByteArray` (serialized state, inscription envelope,
+or even unparseable raw bytes appended by `RunarContract.getLockingScript()`), post-Genesis
+execution of the full deployed stateful locking script `codeBytes ++ #[0x6a] ++ stateBytes`
+is **identical** to `Pipeline.Soundness.runParsedBytes codeBytes`! -/
+theorem runPostGenesisBytes_code_opReturn_state_eq
+    (codeBytes stateBytes : ByteArray) (s : StackState)
+    (hClean : codePrefixCleanForOpReturn codeBytes.toList 0 = true) :
+    runPostGenesisBytes (codeBytes ++ ByteArray.mk #[0x6a] ++ stateBytes) s =
+      Pipeline.Soundness.runParsedBytes codeBytes s := by
+  unfold runPostGenesisBytes splitTopLevelOpReturn
+  have hToList : (codeBytes ++ ByteArray.mk #[0x6a] ++ stateBytes).toList =
+      codeBytes.toList ++ (0x6a :: stateBytes.toList) := by
+    rw [Parse.ByteArray.toList_append, Parse.ByteArray.toList_append]
+    simp [Parse.ByteArray.toList_eq_data_toList]
+  rw [hToList, scanTopLevelOpReturnGo_append_opReturn codeBytes.toList 0 [] stateBytes.toList hClean]
+  simp only [List.reverse_nil, List.nil_append]
+  have hMk : ByteArray.mk codeBytes.toList.toArray = codeBytes := by
+    cases codeBytes with
+    | mk arr =>
+        simp [Parse.ByteArray.toList_eq_data_toList]
+  rw [hMk]
+
+/-! ## Part 2: Numeric `SCRIPT_VERIFY_MINIMALDATA` & `OP_BIN2NUM` Normalization (Audit Finding D6) -/
+
+/-- Exact BSV `CScriptNum(..., fRequireMinimal=true)` numeric minimaldata predicate on a
+byte list. Matches BSV node `src/script/script_num.cpp` byte-for-byte. -/
+def isMinimalScriptNumList : List UInt8 → Bool
+  | [] => true
+  | l =>
+      match l.reverse with
+      | [] => true
+      | [last] => (last &&& 0x7f) != 0
+      | last :: prev :: _ => (last &&& 0x7f) != 0 || (prev &&& 0x80) != 0
+
+/-- Exact BSV numeric `SCRIPT_VERIFY_MINIMALDATA` predicate on a `ByteArray`. -/
+def isMinimalScriptNum (bs : ByteArray) : Bool :=
+  isMinimalScriptNumList bs.toList
+
+/-- Strict numeric decoder enforcing `SCRIPT_VERIFY_MINIMALDATA` on `.vBytes` operands
+(rejecting padded zeros `[0x00]`, `[0x80]`, `[0x01, 0x00]` as standard BSV mempools do). -/
+def asNumMinimal? (v : Value) : Option Int :=
+  match v with
+  | .vBytes bs => if isMinimalScriptNum bs then some (decodeMinimalLE bs) else none
+  | v => asInt? v
+
+theorem asNumMinimal?_agrees_with_asNum?_on_minimal (v : Value)
+    (hMin : ∀ bs, v = .vBytes bs → isMinimalScriptNum bs = true) :
+    asNumMinimal? v = asNum? v := by
+  cases v with
+  | vBytes bs => simp [asNumMinimal?, asNum?, hMin bs rfl]
+  | vBigint _ | vBool _ | vOpaque _ | vThis => rfl
+
+private theorem absToBytesLE_last_ne_zero (n : Nat) (hNe : n ≠ 0) :
+    ∀ last revBody, (Stack.absToBytesLE n).reverse = last :: revBody → last ≠ 0 := by
+  refine Nat.strongRecOn n (motive := fun m => m ≠ 0 → ∀ last revBody, (Stack.absToBytesLE m).reverse = last :: revBody → last ≠ 0) (fun m ih hM => ?_) hNe
+  intro last revBody hRev
+  conv at hRev => lhs; arg 1; unfold Stack.absToBytesLE
+  simp only [hM, ↓reduceDIte, List.reverse_cons] at hRev
+  by_cases hHi : m >>> 8 = 0
+  · have hEmpty : Stack.absToBytesLE (m >>> 8) = [] := by
+      rw [hHi]; unfold Stack.absToBytesLE; simp
+    rw [hEmpty] at hRev
+    simp only [List.reverse_nil, List.nil_append, List.cons.injEq] at hRev
+    obtain ⟨rfl, _⟩ := hRev
+    have hLt256 : m < 256 := by
+      have : m / 256 = 0 := by simpa [Nat.shiftRight_eq_div_pow] using hHi
+      omega
+    intro hZero
+    have hToNat : (UInt8.ofNat (m &&& 0xff)).toNat = 0 := by rw [hZero]; rfl
+    have hMod : m % 256 = m := Nat.mod_eq_of_lt hLt256
+    have hAnd : (m &&& 0xff) = m := by
+      change m &&& (2 ^ 8 - 1) = m
+      rw [Nat.and_two_pow_sub_one_eq_mod]; exact hMod
+    rw [hAnd] at hToNat
+    change m % 256 = 0 at hToNat
+    omega
+  · have hLt : m >>> 8 < m := by
+      have hpos : 0 < m := Nat.pos_of_ne_zero hM
+      simpa [Nat.shiftRight_eq_div_pow] using Nat.div_lt_self hpos (by decide : (1 : Nat) < 2 ^ 8)
+    cases hSub : (Stack.absToBytesLE (m >>> 8)).reverse with
+    | nil =>
+        have hSubNil : Stack.absToBytesLE (m >>> 8) = [] := List.reverse_eq_nil_iff.mp hSub
+        exfalso
+        conv at hSubNil => lhs; unfold Stack.absToBytesLE
+        simp [hHi] at hSubNil
+    | cons b' rb' =>
+        rw [hSub] at hRev
+        simp only [List.cons_append, List.cons.injEq] at hRev
+        obtain ⟨rfl, _⟩ := hRev
+        exact ih (m >>> 8) hLt hHi b' rb' hSub
+
+private theorem uint8_and_7f_ne_zero_of_ne_zero_of_and_80_zero (b : UInt8)
+    (hNe : b ≠ 0) (h80 : (b &&& 0x80) = 0) : (b &&& 0x7f) ≠ 0 := by
+  have hFin : ∀ x : Fin 256, UInt8.ofNat x.val ≠ 0 → (UInt8.ofNat x.val &&& 0x80) = 0 →
+      (UInt8.ofNat x.val &&& 0x7f) ≠ 0 := by decide +kernel
+  have hb : UInt8.ofNat b.toNat = b := UInt8.ofNat_toNat
+  have := hFin ⟨b.toNat, b.toNat_lt⟩
+  simpa [hb] using this (by simpa [hb] using hNe) (by simpa [hb] using h80)
+
+private theorem uint8_or_80_and_7f (b : UInt8) :
+    ((b ||| 0x80) &&& 0x7f) = (b &&& 0x7f) := by
+  have hFin : ∀ x : Fin 256,
+      ((UInt8.ofNat x.val ||| 0x80) &&& 0x7f) = (UInt8.ofNat x.val &&& 0x7f) := by decide +kernel
+  have hb : UInt8.ofNat b.toNat = b := UInt8.ofNat_toNat
+  simpa [hb] using hFin ⟨b.toNat, b.toNat_lt⟩
+
+private theorem isMinimalScriptNumList_of_reverse (l : List UInt8) (last : UInt8) (revBody : List UInt8)
+    (hRev : l.reverse = last :: revBody)
+    (hOk : (last &&& 0x7f) ≠ 0 ∨ ∃ prev rest, revBody = prev :: rest ∧ (prev &&& 0x80) ≠ 0) :
+    isMinimalScriptNumList l = true := by
+  cases l with
+  | nil => simp at hRev
+  | cons a as =>
+      unfold isMinimalScriptNumList
+      dsimp only
+      rw [hRev]
+      cases revBody with
+      | nil =>
+          rcases hOk with h7f | ⟨_, _, hC, _⟩
+          · simp [bne_iff_ne, h7f]
+          · cases hC
+      | cons prev rest =>
+          simp only [Bool.or_eq_true, bne_iff_ne]
+          rcases hOk with h7f | ⟨p, r, hEq, h80⟩
+          · exact Or.inl h7f
+          · injection hEq with hp _; subst hp; exact Or.inr h80
+
+/-- **Wave 55a Universal Numeric `MINIMALDATA` Theorem (Audit Finding D6):**
+Every `Int` encoded via `Stack.encodeMinimalLE` unconditionally satisfies BSV
+`SCRIPT_VERIFY_MINIMALDATA` (`isMinimalScriptNum = true`). -/
+theorem encodeMinimalLE_isMinimalScriptNum (n : Int) :
+    isMinimalScriptNum (Stack.encodeMinimalLE n) = true := by
+  unfold isMinimalScriptNum Stack.encodeMinimalLE
+  by_cases h0 : n = 0
+  · subst h0; simp [isMinimalScriptNumList, Parse.ByteArray.toList_eq_data_toList]
+  · simp only [h0, ↓reduceIte]
+    have hAbsNe : n.natAbs ≠ 0 := Int.natAbs_ne_zero.mpr h0
+    cases hRev : (Stack.absToBytesLE n.natAbs).reverse with
+    | nil =>
+        simp [isMinimalScriptNumList, Parse.ByteArray.toList_eq_data_toList]
+    | cons last revBody =>
+        have hLastNe : last ≠ 0 := absToBytesLE_last_ne_zero n.natAbs hAbsNe last revBody hRev
+        dsimp only
+        by_cases h80 : (last &&& 0x80) ≠ 0
+        · rw [if_pos h80]
+          have hToL : (ByteArray.mk (revBody.reverse ++ [last, if n < 0 then 0x80 else 0x00]).toArray).toList =
+              revBody.reverse ++ [last, if n < 0 then 0x80 else 0x00] := by
+            simp [Parse.ByteArray.toList_eq_data_toList]
+          rw [hToL]
+          refine isMinimalScriptNumList_of_reverse _ (if n < 0 then 0x80 else 0x00) (last :: revBody)
+            (by rw [List.reverse_append]; simp) (Or.inr ⟨last, revBody, rfl, h80⟩)
+        · have h80eq : (last &&& 0x80) = 0 := Classical.byContradiction h80
+          have h7f : (last &&& 0x7f) ≠ 0 :=
+            uint8_and_7f_ne_zero_of_ne_zero_of_and_80_zero last hLastNe h80eq
+          rw [if_neg h80]
+          by_cases hNeg : n < 0
+          · rw [if_pos hNeg]
+            have hToL : (ByteArray.mk (revBody.reverse ++ [last ||| 0x80]).toArray).toList =
+                revBody.reverse ++ [last ||| 0x80] := by
+              simp [Parse.ByteArray.toList_eq_data_toList]
+            rw [hToL]
+            refine isMinimalScriptNumList_of_reverse _ (last ||| 0x80) revBody
+              (by rw [List.reverse_append]; simp) (Or.inl (by rw [uint8_or_80_and_7f]; exact h7f))
+          · rw [if_neg hNeg]
+            have hToL : (ByteArray.mk (Stack.absToBytesLE n.natAbs).toArray).toList =
+                Stack.absToBytesLE n.natAbs := by
+              simp [Parse.ByteArray.toList_eq_data_toList]
+            rw [hToL]
+            exact isMinimalScriptNumList_of_reverse _ last revBody hRev (Or.inl h7f)
+
+/-- **Wave 55a `OP_BIN2NUM` Normalization Theorem (Audit Finding D6):**
+Applying `OP_BIN2NUM` to any byte buffer (such as a non-minimal shift/bitwise result `[0x00]`,
+`[0x80]`, `[0x01, 0x00]`) produces a `SCRIPT_VERIFY_MINIMALDATA`-compliant script number
+whose decoded integer value is identical to `decodeMinimalLE bs`. -/
+theorem opBin2Num_normalizes_to_minimal (bs : ByteArray) :
+    isMinimalScriptNum (Stack.encodeMinimalLE (Stack.decodeMinimalLE bs)) = true ∧
+    Stack.decodeMinimalLE (Stack.encodeMinimalLE (Stack.decodeMinimalLE bs)) = Stack.decodeMinimalLE bs :=
+  ⟨encodeMinimalLE_isMinimalScriptNum _, decodeMinimalLE_encodeMinimalLE _⟩
+
+/-- **Wave 55a Audit Finding F3 Concrete Witness (`01 11 92`):**
+The 3-byte script `01 11 92` (push 17 as 1-byte push, then `OP_0NOTEQUAL`) cleanly accepts
+in Lean's proof-facing VM (`runParsedBytes`), matching BSV consensus. -/
+theorem op0NotEqual_bytes_17_accepts :
+    scriptAcceptsClean
+      (Pipeline.Soundness.runParsedBytes (ByteArray.mk #[0x01, 0x11, 0x92])
+        { stack := [], altstack := [] }) = true := by
+  decide +kernel
+
+/-! ## Part 3: Transaction-Bound `OP_CHECKSIG` + `OP_CODESEPARATOR` + `NULLFAIL` (F3, D2) -/
+
+/-- BSV execution policy/consensus flags relevant to script verification. -/
+structure BsvExecFlags where
+  requireNullFail : Bool := true
+  requireMinimalNum : Bool := true
+  postGenesis : Bool := true
+  deriving Repr, DecidableEq
+
+/-- Transaction-bound `OP_CHECKSIG` step parameterized by an explicit ECDSA verifier
+`ecdsaVerify (derSig, pubKey, sighash32)`, a BIP-143 sighash computation
+`computeSighash (lastCodeSepOffset, sighashType)`, and `BsvExecFlags`:
+- Empty signature pushes `false` (allowed under BIP-146 `NULLFAIL`).
+- Non-empty signature extracts trailing `sighashType`, requires `SIGHASH_FORKID` (`0x40`),
+  hashes the transaction from `lastCodeSepOffset`, and verifies ECDSA.
+- Under `flags.requireNullFail = true`, any non-empty failing signature aborts with
+  `.error .assertFailed` (preventing `checkSig(bad, A) || checkSig(good, B)` divergence!). -/
+def txBoundCheckSig
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (computeSighash : Nat → UInt8 → Option ByteArray)
+    (lastCodeSepOffset : Nat) (flags : BsvExecFlags)
+    (sig pk : ByteArray) (rest : List Value) (s : StackState) : EvalResult StackState :=
+  if sig.size == 0 then
+    .ok ({ s with stack := rest }.push (.vBool false))
+  else
+    let derSig := sig.extract 0 (sig.size - 1)
+    let sighashType := sig.get! (sig.size - 1)
+    let ok : Bool :=
+      if (sighashType &&& 0x40) == 0 then false
+      else
+        match computeSighash lastCodeSepOffset sighashType with
+        | some sighash32 => ecdsaVerify derSig pk sighash32
+        | none => false
+    if ok then
+      .ok ({ s with stack := rest }.push (.vBool true))
+    else if flags.requireNullFail then
+      .error .assertFailed
+    else
+      .ok ({ s with stack := rest }.push (.vBool false))
+
+/-- Under BIP-146 `NULLFAIL`, ANY non-empty failing signature aborts immediately (cannot
+fall through to a second `|| checkSig(...)` branch). -/
+theorem txBoundCheckSig_nullFail_rejects_nonempty_invalid
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (computeSighash : Nat → UInt8 → Option ByteArray)
+    (codeSep : Nat) (flags : BsvExecFlags)
+    (sig pk : ByteArray) (rest : List Value) (s : StackState)
+    (hNF : flags.requireNullFail = true)
+    (hNonEmpty : sig.size ≠ 0)
+    (hInvalid :
+      (sig.get! (sig.size - 1) &&& 0x40) = 0 ∨
+      ∀ sh, computeSighash codeSep (sig.get! (sig.size - 1)) = some sh →
+        ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh = false) :
+    txBoundCheckSig ecdsaVerify computeSighash codeSep flags sig pk rest s = .error .assertFailed := by
+  unfold txBoundCheckSig
+  have hNe : (sig.size == 0) = false := beq_false_of_ne hNonEmpty
+  simp only [hNe, Bool.false_eq_true, ↓reduceIte, hNF]
+  rcases hInvalid with hNoFork | hBadSig
+  · simp [hNoFork]
+  · by_cases hF : ((sig.get! (sig.size - 1) &&& 0x40) == 0) = true
+    · simp [hF]
+    · simp only [hF, Bool.false_eq_true, ↓reduceIte]
+      cases hSH : computeSighash codeSep (sig.get! (sig.size - 1)) with
+      | none => rfl
+      | some sh =>
+          have hE := hBadSig sh hSH
+          simp [hE]
+
+/-- Any non-empty signature missing the BSV `SIGHASH_FORKID` bit (`0x40`) is rejected. -/
+theorem txBoundCheckSig_requires_forkId
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (computeSighash : Nat → UInt8 → Option ByteArray)
+    (codeSep : Nat) (flags : BsvExecFlags)
+    (sig pk : ByteArray) (rest : List Value) (s : StackState)
+    (hNF : flags.requireNullFail = true)
+    (hNonEmpty : sig.size ≠ 0)
+    (hNoFork : (sig.get! (sig.size - 1) &&& 0x40) = 0) :
+    txBoundCheckSig ecdsaVerify computeSighash codeSep flags sig pk rest s = .error .assertFailed :=
+  txBoundCheckSig_nullFail_rejects_nonempty_invalid ecdsaVerify computeSighash codeSep flags
+    sig pk rest s hNF hNonEmpty (Or.inl hNoFork)
+
+/-- When the base VM's `authBackend.checkSig` is instantiated to the transaction-bound check
+at `codeSep`, `txBoundCheckSig` agrees identically with base `runOpcode "OP_CHECKSIG"` on
+every valid signature and every empty signature (BIP-146 `NULLFAIL` compliant witness). -/
+theorem txBoundCheckSig_agrees_with_base_when_bound
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (computeSighash : Nat → UInt8 → Option ByteArray)
+    (codeSep : Nat) (flags : BsvExecFlags)
+    (sig pk : ByteArray) (rest : List Value) (s : StackState)
+    (hStk : s.stack = .vBytes pk :: .vBytes sig :: rest)
+    (hBound :
+      ANF.Eval.Crypto.checkSig sig pk =
+        (if sig.size == 0 then false
+         else if (sig.get! (sig.size - 1) &&& 0x40) == 0 then false
+         else match computeSighash codeSep (sig.get! (sig.size - 1)) with
+              | some sh => ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh
+              | none => false))
+    (hNullFailSafe : sig.size = 0 ∨ ANF.Eval.Crypto.checkSig sig pk = true) :
+    txBoundCheckSig ecdsaVerify computeSighash codeSep flags sig pk rest s =
+      runOpcode "OP_CHECKSIG" s := by
+  have hBase : runOpcode "OP_CHECKSIG" s =
+      .ok ({ s with stack := rest }.push (.vBool (ANF.Eval.Crypto.checkSig sig pk))) := by
+    cases s; simp only at hStk; subst hStk; rfl
+  rw [hBase]
+  unfold txBoundCheckSig
+  rcases hNullFailSafe with hEmpty | hValid
+  · simp only [hEmpty, beq_self_eq_true, ↓reduceIte] at hBound ⊢
+    rw [hBound]
+  · rw [hValid]
+    by_cases hE : (sig.size == 0) = true
+    · rw [hValid] at hBound; simp [hE] at hBound
+    · simp only [hE, Bool.false_eq_true, ↓reduceIte] at hBound ⊢
+      have hOk : (if (sig.get! (sig.size - 1) &&& 0x40) == 0 then false
+          else match computeSighash codeSep (sig.get! (sig.size - 1)) with
+               | some sh => ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh
+               | none => false) = true := hBound.symm.trans hValid
+      rw [if_pos hOk]
+
+/-! ## Part 4: Concrete Anti-Vacuity `#guard` Witnesses -/
+
+-- D6 numeric MINIMALDATA counterexamples rejected; canonical encodings accepted:
+#guard isMinimalScriptNum (ByteArray.mk #[]) == true
+#guard isMinimalScriptNum (ByteArray.mk #[0x00]) == false
+#guard isMinimalScriptNum (ByteArray.mk #[0x80]) == false
+#guard isMinimalScriptNum (ByteArray.mk #[0x01, 0x00]) == false
+#guard isMinimalScriptNum (ByteArray.mk #[0x00, 0x80]) == false
+#guard isMinimalScriptNum (ByteArray.mk #[0x80, 0x00]) == true   -- +128
+#guard isMinimalScriptNum (ByteArray.mk #[0x80, 0x80]) == true   -- -128
+#guard isMinimalScriptNum (Stack.encodeMinimalLE 0) == true
+#guard isMinimalScriptNum (Stack.encodeMinimalLE (-128)) == true
+#guard isMinimalScriptNum (Stack.encodeMinimalLE 128) == true
+
+-- F3 post-Genesis OP_RETURN isolates arbitrary (even malformed `0x4c`) trailing state bytes:
+private def sampleCodePrefix : ByteArray := ByteArray.mk #[0x01, 0x11, 0x92]
+private def sampleMalformedStateTail : ByteArray := ByteArray.mk #[0x4c, 0xff, 0xde, 0xad]
+#guard codePrefixCleanForOpReturn sampleCodePrefix.toList 0 == true
+#guard scriptAcceptsClean
+  (runPostGenesisBytes (sampleCodePrefix ++ ByteArray.mk #[0x6a] ++ sampleMalformedStateTail)
+    { stack := [], altstack := [] }) == true
+
+/-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
+
+#audit_axioms runPostGenesisBytes_code_opReturn_state_eq
+#audit_axioms encodeMinimalLE_isMinimalScriptNum
+#audit_axioms opBin2Num_normalizes_to_minimal
+#audit_axioms op0NotEqual_bytes_17_accepts
+#audit_axioms txBoundCheckSig_nullFail_rejects_nonempty_invalid
+#audit_axioms txBoundCheckSig_requires_forkId
+#audit_axioms txBoundCheckSig_agrees_with_base_when_bound
+
+end BsvConsensusSemantics
+end CompSim
+end RunarVerification.Stack

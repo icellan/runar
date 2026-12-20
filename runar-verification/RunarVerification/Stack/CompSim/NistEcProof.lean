@@ -2149,7 +2149,7 @@ theorem trackerRunS_cEmitSigRangeGate {t : Tracker} {s0 : StackState} {vals rest
   let t2 := t1.rawBlock 1 (some "_r_nz") [.opcode "OP_0NOTEQUAL"]
   have hR2 : TrackerRunS t2 s0 (.vBool (decide (r ≠ 0)) :: vals) rest alt := by
     apply trackerRunS_rawBlock hR1 (by have := hR1.1; simp at this ⊢; omega)
-    simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, asInt?]
+    simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push]
   have hNm2 : t2.nm.toList.reverse = some "_r_nz" :: t.nm.toList.reverse := by
     rw [rawBlock_nm_reverse, hNm1]; rfl
   let t3 := t2.copyToTop "_r" "_r_lt_in"
@@ -2181,7 +2181,7 @@ theorem trackerRunS_cEmitSigRangeGate {t : Tracker} {s0 : StackState} {vals rest
   let t8 := t7.rawBlock 1 (some "_s_nz") [.opcode "OP_0NOTEQUAL"]
   have hS2 : TrackerRunS t8 s0 (.vBool (decide (s ≠ 0)) :: .vBool (decide (r ≠ 0) && decide (r < g.n)) :: vals) rest alt := by
     apply trackerRunS_rawBlock hS1 (by have := hS1.1; simp at this ⊢; omega)
-    simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, asInt?]
+    simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push]
   have hNm8 : t8.nm.toList.reverse = some "_s_nz" :: some "_r_ok" :: t.nm.toList.reverse := by
     rw [rawBlock_nm_reverse, hNm7]; rfl
   let t9 := t8.copyToTop "_s" "_s_lt_in"
