@@ -334,7 +334,8 @@ class Auction extends StatefulSmartContract {
 
   // StatefulSmartContract automatically injects:
   // - checkPreimage at method entry
-  // - state continuation (hash256(getStateScript()) === extractOutputHash)
+  // - state continuation (hash256 of the continuation output, built from
+  //   getStateScript() plus the code part, === extractOutputHash)
   //   at method exit for any method that mutates state
   // The developer only writes the business logic.
 

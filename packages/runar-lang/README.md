@@ -214,7 +214,7 @@ These are methods on the base classes that the compiler maps to inline Bitcoin S
 
 | Method | Available On | Signature | Description |
 |---|---|---|---|
-| `this.getStateScript()` | `SmartContract`, `StatefulSmartContract` | `() => ByteString` | Returns the serialized locking script with current state values. Used to construct expected outputs for state continuation. |
+| `this.getStateScript()` | `SmartContract`, `StatefulSmartContract` | `() => ByteString` | Returns the serialized state tail: the current values of the mutable (non-readonly) properties in declaration order (bigint 8 bytes, boolean 1 byte), without the code part or OP_RETURN. A `StatefulSmartContract` builds its own continuation output from it, so contract code does not need to. |
 | `this.buildP2PKH(addr)` | `SmartContract`, `StatefulSmartContract` | `(addr: Addr) => ByteString` | Builds a standard P2PKH output script (OP_DUP OP_HASH160 \<addr\> OP_EQUALVERIFY OP_CHECKSIG). Useful for enforcing payment to a specific address. |
 | `this.addOutput(satoshis, ...stateValues)` | `StatefulSmartContract` | `(satoshis: bigint, ...stateValues: unknown[]) => void` | Registers a transaction output with the given satoshi amount and state values. State values correspond to mutable properties in declaration order. At method exit, the compiler verifies all registered outputs match the transaction's hashOutputs. |
 

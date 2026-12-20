@@ -267,22 +267,28 @@ export abstract class SmartContract {
   // -----------------------------------------------------------------------
 
   /**
-   * Generate the locking script for the current contract state.
-   *
-   * Used in stateful contracts to propagate state: the contract constructs
-   * a new output whose script is `this.getStateScript()` with updated
-   * property values, then enforces that the spending transaction contains
-   * that output.
+   * Return the serialized STATE TAIL of the contract: the current values of
+   * the mutable (non-readonly) properties, in declaration order, concatenated.
+   * It is NOT the locking script: it carries no code part and no OP_RETURN.
+   * A bigint is 8 bytes, a boolean 1 byte, a fixed-width byte type (PubKey,
+   * Sha256, ...) is taken as-is and a variable-length ByteString gets a
+   * push-data length prefix. A contract with no mutable property gets the
+   * empty ByteString.
    *
    * ```ts
-   * // Inside a public method:
-   * this.counter++;
-   * const output = num2bin(amount, 8n) + this.getStateScript();
-   * assert(hash256(output) === extractOutputHash(preimage));
+   * // One bigint field, so the state tail is 8 bytes:
+   * assert(len(this.getStateScript()) === 8n);
    * ```
    *
-   * Compiles to: an inline reconstruction of the locking script with the
-   * updated state values substituted.
+   * A `StatefulSmartContract` does not need to call this to continue its
+   * state: for every method that changes a mutable property the compiler
+   * builds the continuation output itself,
+   * `amount || varint(scriptLen) || codePart || OP_RETURN || <this state tail>`,
+   * and checks its hash256 against the preimage's hashOutputs. Do not rebuild
+   * that output by hand from `getStateScript()`.
+   *
+   * Compiles to: an inline concatenation of the serialized mutable
+   * properties.
    */
   protected getStateScript(): ByteString {
     throw new Error(
@@ -325,9 +331,11 @@ export abstract class SmartContract {
  *    spending transaction.
  *
  * 2. **State continuation** — for methods that modify mutable (non-readonly)
- *    properties, `assert(hash256(this.getStateScript()) ===
- *    extractOutputHash(txPreimage))` at method exit, ensuring the
- *    spending transaction carries the updated state forward.
+ *    properties, at method exit an assertion that the hash256 of the
+ *    continuation output (`amount || varint(scriptLen) || codePart ||
+ *    OP_RETURN ||` the serialized mutable properties, which is what
+ *    `this.getStateScript()` returns) equals the hashOutputs in `txPreimage`,
+ *    ensuring the spending transaction carries the updated state forward.
  *
  * Contract methods can access preimage fields via the implicit
  * `this.txPreimage` property and the `extract*` helpers:
@@ -471,11 +479,12 @@ export abstract class UnsafeSmartContract {
   }
 
   /**
-   * Generate the locking script for the current contract state.
+   * Return the serialized state tail (the mutable properties, not the locking
+   * script).
    *
    * Mirrors {@link SmartContract.getStateScript}; exposed here so
-   * unsafe contracts can still build state-continuation outputs by
-   * hand when they wrap them in `asm`.
+   * unsafe contracts can still build the state part of a continuation output
+   * by hand when they wrap it in `asm`.
    */
   protected getStateScript(): ByteString {
     throw new Error(
