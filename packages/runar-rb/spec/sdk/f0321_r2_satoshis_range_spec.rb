@@ -34,7 +34,8 @@ RSpec.describe 'F-0321 round 2: satoshis range and LocalSigner index' do
     expect(Runar::SDK.compute_op_push_tx_preimage(tx2, 0, '51ab5152', (2**63) - 1, -1, 0x41)).not_to be_empty
   end
 
-  it 'refuses index == inputs.length on the bsv backend with ArgumentError' do
+  it 'refuses index == inputs.length on the bsv backend with ArgumentError',
+     skip: (Runar::SDK::LocalSigner::BSV_SDK_AVAILABLE ? false : 'no bsv-sdk gem is published for Ruby; this path cannot run here') do
     signer = Runar::SDK::LocalSigner.allocate
     signer.instance_variable_set(:@backend, :bsv)
     expect { signer.sign(tx2, 2, '51', 1000) }.to raise_error(ArgumentError, /input index 2/)

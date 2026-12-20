@@ -34,8 +34,8 @@ RSpec.describe 'C19 — PreparedCall#sighash is the double-SHA256 BIP-143 digest
     Runar::SDK::RunarArtifact.from_hash(
       'version' => 'runar-v0.1.0',
       'contractName' => 'SigCounter',
-      'script' => '51',
-      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0 }],
+      'script' => 'ab51',
+      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0, 'ctorParamIndex' => 0 }],
       'codeSeparatorIndex' => 0,
       'abi' => {
         'constructor' => { 'params' => [{ 'name' => 'count', 'type' => 'bigint' }] },

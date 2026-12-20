@@ -56,7 +56,9 @@ RSpec.describe 'F-0161: the SDK ANF interpreter refuses what it does not model' 
     expect { run(body) }.to raise_error(/does not model the builtin 'ecAdd'/)
   end
 
-  %w[verifyWOTS blake3Hash blake3Compress verifySLHDSA_SHA2_128s
+  # verifyWOTS is not listed: F-0712 gave every interpreter an arm for it, pinned
+  # by the wots-verdict-probe and wots-verdict-abort cross-interpreter vectors.
+  %w[blake3Hash blake3Compress verifySLHDSA_SHA2_128s
      p256Add p384Mul verifyECDSA_P256 merkleRootHash256 ecMulGen].each do |func|
     it "refuses the unmodelled builtin #{func}" do
       body = [const('a', '01'), b('r', { 'kind' => 'call', 'func' => func, 'args' => %w[a] }), update('r')]
