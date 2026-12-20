@@ -463,8 +463,21 @@ public final class JavaParser {
         // SmartContract<X>` used to resolve to a plain SmartContract. The
         // other six tiers refuse it at the `<` with this sentence.
         if (parent instanceof ParameterizedTypeTree pt) {
-            SourceLocation at = endOf(pt.getType(), cu, filename);
+            SourceLocation at = angleAfter(pt.getType(), cu, filename);
             throw new ParseException(filename + ":" + at.line() + ":" + at.column() + ": expected '{', got '<'");
+        }
+        // F-0811 round 2: a parameterized type nested under a member select
+        // (`extends Outer<X>.SmartContract`) was erased the same way. TS, Go
+        // and Ruby refuse it at the `<` naming the identifier before it.
+        // Iterative walk down the qualifier chain (no recursion).
+        for (Tree t = parent; t instanceof MemberSelectTree ms; ) {
+            t = ms.getExpression();
+            if (t instanceof ParameterizedTypeTree inner) {
+                SourceLocation at = angleAfter(inner.getType(), cu, filename);
+                throw new ParseException(filename + ":" + at.line() + ":" + at.column()
+                    + ": unknown parent class: '" + typeSimpleName(inner.getType())
+                    + "', expected SmartContract, StatefulSmartContract, or UnsafeSmartContract");
+            }
         }
         String name = typeSimpleName(parent);
         return switch (name) {
@@ -1547,13 +1560,38 @@ public final class JavaParser {
         return new SourceLocation(filename, (int) line, (int) Math.max(0, start - lineStart));
     }
 
-    /** The location just past {@code t}'s last character. */
-    private static SourceLocation endOf(Tree t, Unit cu, String filename) {
+    /**
+     * The location of the {@code <} that follows {@code t}: the first
+     * character after {@code t}'s end that is not whitespace or inside a
+     * comment (F-0811 round 2: `SmartContract <X>`, a newline or a comment
+     * before the `<` used to be reported at the end of the raw type).
+     */
+    private static SourceLocation angleAfter(Tree t, Unit cu, String filename) {
         long end = cu.positions().getEndPosition(cu.cu(), t);
         LineMap lineMap = cu.cu().getLineMap();
         if (end == Diagnostic.NOPOS || end < 0 || lineMap == null) return new SourceLocation(filename, 0, 0);
-        long line = lineMap.getLineNumber(end);
-        return new SourceLocation(filename, (int) line, (int) (end - lineMap.getStartPosition(line)));
+        CharSequence text;
+        try {
+            text = cu.cu().getSourceFile().getCharContent(true);
+        } catch (IOException e) {
+            text = "";
+        }
+        int i = (int) end;
+        while (i < text.length() && text.charAt(i) != '<') {
+            char c = text.charAt(i);
+            if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '*') {
+                int close = text.toString().indexOf("*/", i + 2);
+                i = close < 0 ? text.length() : close + 2;
+            } else if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '/') {
+                while (i < text.length() && text.charAt(i) != '\n') i++;
+            } else if (Character.isWhitespace(c)) {
+                i++;
+            } else {
+                break;
+            }
+        }
+        long line = lineMap.getLineNumber(i);
+        return new SourceLocation(filename, (int) line, (int) (i - lineMap.getStartPosition(line)));
     }
 
     // ---------------------------------------------------------------

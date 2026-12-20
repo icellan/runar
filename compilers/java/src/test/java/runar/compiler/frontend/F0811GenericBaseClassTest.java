@@ -48,6 +48,37 @@ class F0811GenericBaseClassTest {
         }
     }
 
+    /**
+     * Round 2 (review): the `<` is located where it really is (not at the end
+     * of the raw type), matching the five peers' line:column, and a
+     * parameterized type nested in the extends clause is refused too.
+     */
+    private static void refused(String base, String where) {
+        JavaParser.ParseException e = assertThrows(JavaParser.ParseException.class,
+            () -> JavaParser.parse(src(base), "P2.runar.java"), base);
+        assertTrue(e.getMessage().contains("P2.runar.java:" + where), base + ": wrong diagnostic: " + e.getMessage());
+    }
+
+    @Test
+    void whitespaceOrCommentBeforeTheAngleBracketIsLocatedAtTheAngleBracket() {
+        // peers (ts, go, rust, python): 7:31, 8:4 and 7:37 respectively
+        refused("SmartContract <Bigint>", "7:31: expected '{', got '<'");
+        refused("SmartContract\n    <Bigint>", "8:4: expected '{', got '<'");
+        refused("SmartContract /*c*/ <Bigint>", "7:37: expected '{', got '<'");
+    }
+
+    @Test
+    void parameterizedOuterTypeIsRefused() {
+        // `extends Outer<Bigint>.SmartContract` used to compile (009c): javac
+        // nests the ParameterizedTypeTree under a MemberSelectTree and
+        // typeSimpleName took the last identifier. Go and Rust refuse it at
+        // the `<` (7:22 here) with this sentence; TS, Python, Ruby with the
+        // same sentence.
+        refused("Outer<Bigint>.SmartContract",
+            "7:22: unknown parent class: 'Outer', expected SmartContract, StatefulSmartContract, or UnsafeSmartContract");
+        refused("a.Outer<Bigint>.SmartContract", "7:24: unknown parent class: 'Outer'"); // ts, go, ruby (rust, python: 'a')
+    }
+
     @Test
     void plainBaseStillParses() {
         JavaParser.parse(src("SmartContract"), "P2.runar.java");
