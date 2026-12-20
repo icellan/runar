@@ -21,15 +21,17 @@
 #     SDK from packages/runar-rb/lib and runs the native Ruby compiler,
 #     compilers/ruby/bin/runar-compiler-ruby (stdlib only), with the `ruby` on PATH.
 #   - A BSV regtest node running on localhost:18332 with the wallet loaded and funded
-#     (mine some blocks first). Start it with `integration/regtest.sh start`, or give
-#     your own node the same bitcoin.conf, because the demo needs two things of it:
-#       * txindex=1: it calls getrawtransaction with a txid and no block hash, which
-#         only finds transactions on a node that indexes all of them;
+#     (mine some blocks first). `integration/regtest.sh start` starts such a node, and
+#     the demo needs two things of it:
+#       * txindex=1 (integration/regtest.sh sets it): the demo calls getrawtransaction
+#         with a txid and no block hash, which only finds transactions on a node that
+#         indexes all of them;
 #       * acceptance of zero-fee transactions: the funding and spend transactions pay
-#         no fee (inputs equal outputs), so the node's minimum relay fee must allow
-#         that. integration/regtest.sh sets minminingtxfee=0.00000001 and
-#         acceptnonstdtxn=0; check that sendrawtransaction accepts the funding
-#         transaction before relying on a different configuration.
+#         no fee (inputs equal outputs), so the node's fee floor must allow that.
+#         UNCONFIRMED for integration/regtest.sh: it sets minminingtxfee=0.00000001
+#         (BSV/kB, i.e. 1 satoshi per kB, not zero) and this demo has not been run
+#         against it. If sendrawtransaction rejects the funding transaction for its
+#         fee, lower the node's fee floor; no other setting in that profile is about fees.
 #
 # Run:
 #   cd examples/end2end-example/ruby && bundle exec ruby regtest_demo.rb

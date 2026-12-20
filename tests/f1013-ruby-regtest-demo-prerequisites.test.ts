@@ -74,9 +74,22 @@ describe('F-1013: regtest_demo.rb header states the prerequisites', () => {
     expect(header).toMatch(/No pnpm install or pnpm run build is needed/);
   });
 
-  it('states the node requirements and the known-good profile', () => {
+  it('states the node requirements and does not present a fee profile as known-good', () => {
     expect(header).toMatch(/txindex=1/);
     expect(header).toMatch(/pay no fee/);
     expect(header).toMatch(/integration\/regtest\.sh/);
+    // Round 2: the repo's profile sets a non-zero fee floor and nobody ran the demo against it.
+    expect(header).toMatch(/UNCONFIRMED for integration\/regtest\.sh/);
+    expect(header).toMatch(/minminingtxfee=0\.00000001 \(BSV\/kB, i\.e\. 1 satoshi per kB, not zero\)/);
+    expect(header).not.toMatch(/acceptnonstdtxn/);
+    expect(header).not.toMatch(/same bitcoin\.conf/);
+    expect(header).not.toMatch(/before relying on a different configuration/);
+  });
+
+  it('integration/regtest.sh sets a non-zero minminingtxfee and no minrelaytxfee', () => {
+    const conf = readFileSync(join(ROOT, 'integration/regtest.sh'), 'utf8');
+    expect(conf).toMatch(/^minminingtxfee=0\.00000001$/m);
+    expect(conf).toMatch(/^txindex=1$/m);
+    expect(conf).not.toMatch(/minrelaytxfee/);
   });
 });
