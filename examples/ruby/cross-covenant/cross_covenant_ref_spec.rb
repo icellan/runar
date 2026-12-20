@@ -26,16 +26,27 @@ RSpec.describe CrossCovenantRef do
       expect { c.verify_and_extract(referenced_output, state_root, 16) }.not_to raise_error
     end
 
+    # F-1252: each row mismatches exactly ONE of the two conditions the contract
+    # checks (the hash256 digest, the extracted root) and keeps the other valid,
+    # established here from the bytes. Both raise 'runar: assertion failed', so the
+    # message pins the contract assertion (a bare RuntimeError matches any other
+    # runtime error) and the preconditions pin which condition is broken.
     it 'rejects tampered output (wrong hash)' do
       c = CrossCovenantRef.new(output_hash)
       tampered = 'ff' + referenced_output[2..]
-      expect { c.verify_and_extract(tampered, state_root, 16) }.to raise_error(RuntimeError)
+      expect(hash256_for_test(tampered)).not_to eq(output_hash)
+      expect(tampered[32, 64]).to eq(state_root)
+      expect { c.verify_and_extract(tampered, state_root, 16) }
+        .to raise_error(RuntimeError, 'runar: assertion failed')
     end
 
     it 'rejects wrong state root expectation' do
       c = CrossCovenantRef.new(output_hash)
       wrong_root = '0000000000000000000000000000000000000000000000000000000000000000'
-      expect { c.verify_and_extract(referenced_output, wrong_root, 16) }.to raise_error(RuntimeError)
+      expect(hash256_for_test(referenced_output)).to eq(output_hash)
+      expect(referenced_output[32, 64]).not_to eq(wrong_root)
+      expect { c.verify_and_extract(referenced_output, wrong_root, 16) }
+        .to raise_error(RuntimeError, 'runar: assertion failed')
     end
   end
 end

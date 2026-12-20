@@ -39,17 +39,27 @@ def test_verify_and_extract():
     c.verify_and_extract(REFERENCED_OUTPUT, STATE_ROOT, 16)
 
 
+# F-1252: each row mismatches exactly ONE of the two conditions verify_and_extract
+# checks (the hash256 digest, the extracted root) and keeps the other valid. Both
+# are evaluated here from the bytes, without calling the contract, so a row cannot
+# pass because both were broken. Both conditions raise the same
+# "runar: assertion failed", so the match pins the contract assertion (not a
+# TypeError / IndexError from a malformed call) and the preconditions pin which one.
 def test_verify_and_extract_tampered():
     c = CrossCovenantRef(source_script_hash=OUTPUT_HASH)
     tampered = b"\xff" + REFERENCED_OUTPUT[1:]
-    with pytest.raises(AssertionError):
+    assert hash256(tampered) != OUTPUT_HASH
+    assert tampered[16:48] == STATE_ROOT
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
         c.verify_and_extract(tampered, STATE_ROOT, 16)
 
 
 def test_verify_and_extract_wrong_root():
     c = CrossCovenantRef(source_script_hash=OUTPUT_HASH)
     wrong_root = b"\x00" * 32
-    with pytest.raises(AssertionError):
+    assert hash256(REFERENCED_OUTPUT) == OUTPUT_HASH
+    assert REFERENCED_OUTPUT[16:48] != wrong_root
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
         c.verify_and_extract(REFERENCED_OUTPUT, wrong_root, 16)
 
 

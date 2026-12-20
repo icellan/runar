@@ -48,8 +48,13 @@ fn test_verify_and_extract() {
     c.verify_and_extract(output.clone(), test_state_root(), 16);
 }
 
+// F-1252: the two rejections are told apart by the assert! text. The tampered
+// output leaves the root bytes intact (offset 16 is untouched), so only the
+// digest comparison can fire; the wrong-root case keeps the digest matching, so
+// only the root comparison can fire. A bare #[should_panic] would also pass on
+// a fixture panic or an unrelated panic inside the contract.
 #[test]
-#[should_panic]
+#[should_panic(expected = "output_hash == self.source_script_hash")]
 fn test_verify_and_extract_tampered() {
     let mut output = test_referenced_output();
     let output_hash = hash256(&output);
@@ -59,7 +64,7 @@ fn test_verify_and_extract_tampered() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "state_root == expected_state_root")]
 fn test_verify_and_extract_wrong_root() {
     let output = test_referenced_output();
     let output_hash = hash256(&output);

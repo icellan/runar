@@ -8,6 +8,7 @@ const Blake3Test = @import("blake3/Blake3Test.runar.zig").Blake3Test;
 const BSV20Token = @import("bsv20-token/BSV20Token.runar.zig").BSV20Token;
 const BSV21Token = @import("bsv21-token/BSV21Token.runar.zig").BSV21Token;
 const ConvergenceProof = @import("convergence-proof/ConvergenceProof.runar.zig").ConvergenceProof;
+const CrossCovenantRef = @import("cross-covenant/CrossCovenantRef.runar.zig").CrossCovenantRef;
 const CovenantVault = @import("covenant-vault/CovenantVault.runar.zig").CovenantVault;
 const ECDemo = @import("ec-demo/ECDemo.runar.zig").ECDemo;
 const FunctionPatterns = @import("function-patterns/FunctionPatterns.runar.zig").FunctionPatterns;
@@ -117,6 +118,9 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "blake3-compress-mismatch")) return probeBlake3CompressMismatch();
     if (std.mem.eql(u8, probe_case, "sha256-compress-mismatch")) return probeSha256CompressMismatch();
     if (std.mem.eql(u8, probe_case, "sha256-finalize-mismatch")) return probeSha256FinalizeMismatch();
+    if (std.mem.eql(u8, probe_case, "cross-covenant-valid-control")) return probeCrossCovenant(xc_output_hex, xc_root_hex, true, true);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-tampered-output")) return probeCrossCovenant(xc_tampered_hex, xc_root_hex, false, true);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-wrong-root")) return probeCrossCovenant(xc_output_hex, xc_wrong_root_hex, true, false);
     if (std.mem.eql(u8, probe_case, "function-patterns-wrong-owner")) return probeFunctionPatternsWrongOwner();
     if (std.mem.eql(u8, probe_case, "function-patterns-overdraw")) return probeFunctionPatternsOverdraw();
     if (std.mem.eql(u8, probe_case, "math-demo-overdraw")) return probeMathDemoOverdraw();
@@ -1233,4 +1237,32 @@ fn probeStateCovenantWrongBatchHash() !void {
     var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
     const wrong_batch_hash = "zz" ** 32;
     c.advanceState(w.newStateRoot, w.newBlockNumber, wrong_batch_hash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+}
+
+// F-1252: CrossCovenantRef.verifyAndExtract checks two independent conditions,
+// the hash256 digest of the whole argument and the extracted root. Each probe
+// breaks exactly one and keeps the other valid, and `digest_matches` /
+// `root_matches` state which; the probe evaluates both from the bytes BEFORE it
+// calls the contract and returns error.FixtureError (no assertion marker, so
+// expectAssertFailure fails and expectProbeSucceeds fails) when the fixture
+// does not have that shape. Both contract asserts print the same marker, so the
+// isolation comes from these preconditions, not from the abort text.
+const xc_root_hex = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+const xc_output_hex = "aabbccddee0011223344556677889900" ++ xc_root_hex ++ "0102030405060708";
+const xc_tampered_hex = "ffbbccddee0011223344556677889900" ++ xc_root_hex ++ "0102030405060708";
+const xc_wrong_root_hex = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn probeCrossCovenant(
+    comptime output_hex: []const u8,
+    comptime expected_root_hex: []const u8,
+    comptime digest_matches: bool,
+    comptime root_matches: bool,
+) !void {
+    const digest = runar.hash256(runar.hexToBytes(xc_output_hex));
+    const output = runar.hexToBytes(output_hex);
+    const expected_root = runar.hexToBytes(expected_root_hex);
+    if (runar.bytesEq(runar.hash256(output), digest) != digest_matches) return error.FixtureError;
+    if (runar.bytesEq(runar.substr(output, 16, 32), expected_root) != root_matches) return error.FixtureError;
+    const contract = CrossCovenantRef.init(digest);
+    contract.verifyAndExtract(output, expected_root, 16);
 }
