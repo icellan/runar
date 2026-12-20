@@ -44,7 +44,7 @@ import static runar.lang.Builtins.substr;
  * </ul>
  *
  * <h2>Companion-parent merge (W8 / SoloMerge)</h2>
- * <p>{@code merge} authenticates the companion via {@code otherParentTx}.
+ * <p>{@code merge} authenticates the companion via {@code otherParentTx} (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk).
  * Input count is not identity. Pin:
  * {@code packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts}.
  *

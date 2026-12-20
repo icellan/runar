@@ -23,7 +23,7 @@ class FungibleToken(StatefulSmartContract):
         merge    -- Merge: 2 UTXOs -> 1 UTXO. Companion-parent merge (W8).
 
     Companion-parent merge (W8 / SoloMerge):
-        authenticates the companion via other_parent_tx. Input count is not
+        authenticates the companion via other_parent_tx (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk). Input count is not
         identity. Pin:
         packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts.
 
@@ -92,7 +92,7 @@ class FungibleToken(StatefulSmartContract):
     def merge(self, sig: Sig, other_balance: Bigint, all_prevouts: ByteString, other_parent_tx: ByteString, output_satoshis: Bigint):
         """Merge: 2 UTXOs -> 1 UTXO. Companion-parent merge (W8).
 
-        Authenticates the companion via other_parent_tx. Pin:
+        Authenticates the companion via other_parent_tx (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk). Pin:
         packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts.
         """
         assert_(check_sig(sig, self.owner))

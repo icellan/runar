@@ -39,6 +39,13 @@ const SOURCES = [
   'examples/ts/token-ft/FungibleTokenExample.runar.ts',
   'examples/sol/token-ft/FungibleTokenExample.runar.sol',
   'examples/zig/token-ft/FungibleTokenExample.runar.zig',
+  // Round 2: the six other ports implement the same walk and carry the same clause.
+  'examples/go/token-ft/FungibleTokenExample.runar.go',
+  'examples/rust/token-ft/FungibleTokenExample.runar.rs',
+  'examples/python/token-ft/FungibleTokenExample.runar.py',
+  'examples/ruby/token-ft/FungibleTokenExample.runar.rb',
+  'examples/move/token-ft/FungibleTokenExample.runar.move',
+  'examples/java/src/main/java/runar/examples/token-ft/FungibleTokenExample.runar.java',
 ];
 
 describe('F-1016: FungibleToken merge documents the supported parent profile', () => {
@@ -48,6 +55,29 @@ describe('F-1016: FungibleToken merge documents the supported parent profile', (
     expect(merge).toMatch(/assert\(inCount >= 1n\)/);
     expect(merge).toMatch(/assert\(inCount <= 3n\)/);
     expect(merge.match(/assert\(sl < 253n\)/g)).toHaveLength(3);
+  });
+
+  // The same limits hold in every port: each walks the parent with inCount 1..3 and sl < 253.
+  for (const [path, lang] of [
+    ['examples/go/token-ft/FungibleTokenExample.runar.go', 'go'],
+    ['examples/rust/token-ft/FungibleTokenExample.runar.rs', 'rs'],
+    ['examples/python/token-ft/FungibleTokenExample.runar.py', 'py'],
+    ['examples/ruby/token-ft/FungibleTokenExample.runar.rb', 'rb'],
+    ['examples/move/token-ft/FungibleTokenExample.runar.move', 'move'],
+  ] as const) {
+    it(`${path}: the walk asserts the documented 1..3 / < 253 bounds (${lang})`, () => {
+      const src = read(path);
+      expect(src).toMatch(/inCount\b[^\n]*>=[^\n]*\b1\b|in_count\b[^\n]*>=[^\n]*\b1\b|InCount\b[^\n]*>=[^\n]*\b1\b/);
+      expect(src).toMatch(/(inCount|in_count|InCount)\b[^\n]*<=[^\n]*\b3\b/);
+      expect(src.match(/\b(sl|script_len|sl_)\b[^\n]*<[^\n]*\b253\b|\b(sl|slen)\b[^\n]*<[^\n]*253/g)?.length ?? 0).toBeGreaterThanOrEqual(1);
+    });
+  }
+
+  it('the Java walk asserts the documented bounds', () => {
+    const src = read('examples/java/src/main/java/runar/examples/token-ft/FungibleTokenExample.runar.java');
+    expect(src).toMatch(/inCount\.ge\(Bigint\.ONE\)/);
+    expect(src).toMatch(/inCount\.le\(Bigint\.of\(3\)\)/);
+    expect(src.match(/sl\.lt\(Bigint\.of\(253\)\)/g)).toHaveLength(3);
   });
 
   for (const path of SOURCES) {
