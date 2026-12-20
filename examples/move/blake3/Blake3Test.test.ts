@@ -93,3 +93,44 @@ describe('Blake3Test short-message verifyHash on emitted Script (F-1032)', () =>
     expect(wrong.call('verifyHash', { message: '00'.repeat(33) }).success).toBe(false);
   });
 });
+
+// F-1033: malformed input sizes, on the EMITTED script. The suites above only ever
+// supply well-formed operands (32-byte chaining value, 64-byte block, <= 64-byte
+// message) and vary the expected digest, so a missing operand-size guard would never
+// show. Each malformed row is paired with a control that uses a MATCHING digest, so a
+// rejection cannot be blamed on a wrong fixture:
+//   verifyCompress controls: 32-byte cv + 64-byte block against the zero-input digest
+//   verifyHash control:      the 64-byte zero message against its standard digest
+// and the malformed rows reuse the SAME expected digest (compress) or the standard
+// digest of the actual malformed message (65 bytes, from an independent implementation:
+// lukechampine.com/blake3 v1.4.1), so only the operand size differs from a valid spend.
+// Proves the emitted script refuses these lengths (cv 31/33, block 63/65, message 65);
+// does not prove every other length, nor the native-tier behaviour.
+const COMPRESS_EXPECTED = '3c523e448860d92eefcfadcebd1873a4c2b22bd0acb7276b78e5ff58fcbd43f2'; // compress(0^32, 0^64)
+const HASH_64_ZEROS_DIGEST = '4d006976636a8696d909a630a4081aad4d7c50f81afdee04020bf05086ab6a55';
+const HASH_65_ZEROS_DIGEST = 'a6f791da7707e3a05a7742248eefe43f9ad4626fc21b63675367c3d1d69ec91c';
+
+describe('Blake3Test malformed operand sizes on emitted Script (F-1033)', () => {
+  const compressRows: Array<[string, number, number, boolean]> = [
+    ['control: 32-byte chaining value, 64-byte block', 32, 64, true],
+    ['31-byte chaining value', 31, 64, false],
+    ['33-byte chaining value', 33, 64, false],
+    ['63-byte block', 32, 63, false],
+    ['65-byte block', 32, 65, false],
+  ];
+  it.each(compressRows)('verifyCompress %s', (_name, cvLen, blockLen, accept) => {
+    const contract = ScriptExecutionContract.fromSource(source, { expected: COMPRESS_EXPECTED }, FILE_NAME);
+    const r = contract.execute('verifyCompress', ['00'.repeat(cvLen), '00'.repeat(blockLen)]);
+    expect(r.success).toBe(accept);
+  });
+
+  const hashRows: Array<[string, number, string, boolean]> = [
+    ['control: 64-byte message', 64, HASH_64_ZEROS_DIGEST, true],
+    ['65-byte message against its own standard digest', 65, HASH_65_ZEROS_DIGEST, false],
+    ['65-byte message against the 64-byte digest', 65, HASH_64_ZEROS_DIGEST, false],
+  ];
+  it.each(hashRows)('verifyHash %s', (_name, msgLen, expected, accept) => {
+    const contract = ScriptExecutionContract.fromSource(source, { expected }, FILE_NAME);
+    expect(contract.execute('verifyHash', ['00'.repeat(msgLen)]).success).toBe(accept);
+  });
+});
