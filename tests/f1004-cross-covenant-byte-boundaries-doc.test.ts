@@ -77,4 +77,21 @@ describe('F-1004: CrossCovenantRef states one byte representation, digest covera
       expect(text).toMatch(/Byte offset from byte 0 of the hashed bytes \(not script-relative\)(?! where)/);
     });
   }
+
+  // Round 2: go, java, python and zig carry no parameter docs, so the two statements ride on the step comments.
+  for (const p of [path('go', 'go'), path('python', 'py'), path('zig', 'zig'), JAVA]) {
+    it(`${p}: step comments state digest coverage and offset origin`, () => {
+      const text = normalize(read(p));
+      expect(text).toMatch(/The digest is the hash256 of the whole argument, every byte of it/);
+      expect(text).toMatch(/Offsets count from byte 0 of the hashed bytes \(not script-relative\); no output framing is parsed/);
+    });
+  }
+
+  it('docs/cross-covenant-pattern.md: hash covers the whole argument, offset counts from byte 0', () => {
+    const text = normalize(read('docs/cross-covenant-pattern.md'));
+    expect(text).not.toMatch(/stores the hash of the source covenant's output script/);
+    expect(text).not.toMatch(/at a known offset in the output script/);
+    expect(text).toMatch(/hash256 of the complete serialized source output/);
+    expect(text).toMatch(/counted from byte 0 of referencedOutput/);
+  });
 });
