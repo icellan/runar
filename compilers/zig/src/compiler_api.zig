@@ -303,6 +303,39 @@ pub fn parseSource(work: std.mem.Allocator, source: []const u8, file_name: []con
 /// `--emit-ir` after the ANF optimizers. Stopping early is not just a speed
 /// question — running stack lowering under `--emit-ir` would let a
 /// stack-lowering refusal fail a command that only asked for the IR.
+/// F-0864 (CL-GAP-415, CX-GAP-338): the error diagnostics a FAILED compile
+/// collected, handed back on the caller's allocator.
+///
+/// `compileSourceWithOptions` can only return an error NAME, and logs the pass
+/// diagnostics at warning level; a library caller that suppresses logging lost
+/// the message and its `file:line:col:` coordinates even though the pipeline
+/// had collected them. Pass a `*CompileDiagnostics` to
+/// `compileSourceWithDiagnostics` to receive them. Each line is the fully
+/// formatted text the CLI prints, pass prefix included (for example
+/// `"  type error: C.runar.ts:7:4: ..."`). Free with `deinit`.
+pub const CompileDiagnostics = struct {
+    errors: []const []const u8 = &.{},
+
+    pub fn deinit(self: CompileDiagnostics, allocator: std.mem.Allocator) void {
+        for (self.errors) |line| allocator.free(line);
+        allocator.free(self.errors);
+    }
+};
+
+fn dupeLines(allocator: std.mem.Allocator, lines: []const []const u8) error{OutOfMemory}![]const []const u8 {
+    const out = try allocator.alloc([]const u8, lines.len);
+    var copied: usize = 0;
+    errdefer {
+        for (out[0..copied]) |line| allocator.free(line);
+        allocator.free(out);
+    }
+    for (lines, 0..) |line, i| {
+        out[i] = try allocator.dupe(u8, line);
+        copied = i + 1;
+    }
+    return out;
+}
+
 pub const StopAfter = enum { validate, anf, full };
 
 pub const PipelineOptions = struct {
@@ -608,17 +641,40 @@ pub fn compileSourceWithOptions(
     file_name: []const u8,
     disable_constant_folding: bool,
 ) CompileError!CompileResult {
+    return compileSourceWithDiagnostics(allocator, source, file_name, disable_constant_folding, null);
+}
+
+/// As `compileSourceWithOptions`, with an optional caller-owned diagnostics
+/// out-parameter (F-0864). The typed `CompileError` is unchanged. When the
+/// compile fails and `diagnostics_out` is non-null, the collected error lines
+/// are copied onto `allocator` and stored in `diagnostics_out.*`; the caller
+/// frees them with `CompileDiagnostics.deinit`. On success `diagnostics_out.*`
+/// is left untouched. Copying is best-effort: running out of memory while
+/// copying never masks the compile error being reported.
+pub fn compileSourceWithDiagnostics(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    file_name: []const u8,
+    disable_constant_folding: bool,
+    diagnostics_out: ?*CompileDiagnostics,
+) CompileError!CompileResult {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const work = arena.allocator();
 
     var diag: Diagnostics = .{};
-    // The refusal detail is logged here rather than handed back, because
-    // `work` is the arena this frame tears down on return.
+    // `work` is the arena this frame tears down on return, so the refusal
+    // detail is logged here and, when the caller asked for it, copied onto the
+    // caller's allocator.
     const pipeline = runPipeline(work, source, file_name, .{
         .disable_constant_folding = disable_constant_folding,
     }, &diag) catch |err| {
         for (diag.errors.items) |line| std.log.warn("{s}", .{line});
+        if (diagnostics_out) |out| {
+            if (dupeLines(allocator, diag.errors.items)) |lines| {
+                out.* = .{ .errors = lines };
+            } else |_| {}
+        }
         return err;
     };
 
@@ -761,6 +817,71 @@ test "compile returns error for invalid contract" {
         error.ParseFailed,
         compileSourceToHex(std.testing.allocator, source, "bad.runar.zig"),
     );
+}
+
+// F-0864: with logging off, a failed compile's located message still reaches
+// the caller through the diagnostics out-parameter, and the typed error is the
+// one the plain entry point returns.
+test "compileSourceWithDiagnostics hands the type error line back to the caller" {
+    // Expected refusal: keep its warning-level log off stderr (see build.zig).
+    std.testing.log_level = .err;
+    defer std.testing.log_level = .warn;
+    const source =
+        \\class C extends SmartContract {
+        \\  readonly pk: PubKey;
+        \\  constructor(pk: PubKey) { super(pk); this.pk = pk; }
+        \\  private h(s: Sig): void { assert(checkSig(s, this.pk)); }
+        \\  public m(sig: Sig) {
+        \\    this.h(sig);
+        \\    this.h(sig);
+        \\    assert(true);
+        \\  }
+        \\}
+    ;
+    var diagnostics: CompileDiagnostics = .{};
+    defer diagnostics.deinit(std.testing.allocator);
+    try std.testing.expectError(
+        error.TypeCheckFailed,
+        compileSourceWithDiagnostics(std.testing.allocator, source, "Affine.runar.ts", false, &diagnostics),
+    );
+    var found = false;
+    for (diagnostics.errors) |line| {
+        if (std.mem.indexOf(u8, line, "type error: ") != null and
+            std.mem.indexOf(u8, line, "affine value 'sig' has already been consumed") != null) found = true;
+    }
+    try std.testing.expect(found);
+
+    // The plain entry point reports the same typed error and needs no out-parameter.
+    try std.testing.expectError(
+        error.TypeCheckFailed,
+        compileSourceWithOptions(std.testing.allocator, source, "Affine.runar.ts", false),
+    );
+}
+
+test "compileSourceWithDiagnostics leaves the out-parameter empty on success" {
+    const source =
+        \\const runar = @import("runar");
+        \\
+        \\pub const P2PKH = struct {
+        \\    pub const Contract = runar.SmartContract;
+        \\
+        \\    pubKeyHash: runar.Addr,
+        \\
+        \\    pub fn init(pubKeyHash: runar.Addr) P2PKH {
+        \\        return .{ .pubKeyHash = pubKeyHash };
+        \\    }
+        \\
+        \\    pub fn unlock(self: *const P2PKH, sig: runar.Sig, pubKey: runar.PubKey) void {
+        \\        runar.assert(runar.hash160(pubKey) == self.pubKeyHash);
+        \\        runar.assert(runar.checkSig(sig, pubKey));
+        \\    }
+        \\};
+    ;
+    var diagnostics: CompileDiagnostics = .{};
+    defer diagnostics.deinit(std.testing.allocator);
+    const result = try compileSourceWithDiagnostics(std.testing.allocator, source, "P2PKH.runar.zig", false, &diagnostics);
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), diagnostics.errors.len);
 }
 
 test "addDataOutput produces add_data_output ANF node" {
