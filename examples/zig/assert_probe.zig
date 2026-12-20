@@ -42,6 +42,7 @@ const p256_vectors = @import("p256-encode-negate/vectors.zig");
 const P384EncodeNegate = @import("p384-encode-negate/P384EncodeNegate.runar.zig").P384EncodeNegate;
 const p384_vectors = @import("p384-encode-negate/vectors.zig");
 const Counter = @import("stateful-counter/Counter.runar.zig").Counter;
+const Stateful = @import("stateful/Stateful.runar.zig").Stateful;
 const AnnotatedVault = @import("annotated-vault/AnnotatedVault.runar.zig").AnnotatedVault;
 const CountdownLoop = @import("countdown-loop/CountdownLoop.runar.zig").CountdownLoop;
 const LoopShapes = @import("loop-shapes/LoopShapes.runar.zig").LoopShapes;
@@ -198,6 +199,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "r1-k1-wallet-wrong-k1-sig")) return probeR1K1WrongSig();
     if (std.mem.eql(u8, probe_case, "selector-out-of-range")) return probeSelectorOutOfRange();
     if (std.mem.eql(u8, probe_case, "sighash-single-stateful-reset-zero")) return probeSingleCounterResetZero();
+    if (std.mem.eql(u8, probe_case, "stateful-increment-at-ceiling-control")) return probeStatefulIncrementAtCeilingControl();
+    if (std.mem.eql(u8, probe_case, "stateful-increment-past-ceiling")) return probeStatefulIncrementPastCeiling();
     if (std.mem.eql(u8, probe_case, "stateful-wots-gate-tampered-sig")) return probeStatefulWOTSGateTamperedSig();
     if (std.mem.eql(u8, probe_case, "terminal-varlen-read-too-short")) return probeTerminalVarlenReadTooShort();
     if (std.mem.eql(u8, probe_case, "token-wallet-transfer-wrong-sig")) return probeWalletTokenTransferWrongSig();
@@ -443,6 +446,21 @@ fn probeWOTSNaiveWrongMessage() !void {
     const wots_sig = runar.testing.wotsSignDeterministic("naive-wots-spend", &seed, &pub_seed);
     const c = PostQuantumWOTSNaiveInsecure.init(&wots_pub_key);
     c.spend("a-different-message", &wots_sig);
+}
+
+/// F-1148 control: the ceiling is inclusive, so reaching maxCount exactly runs
+/// to completion. Pairs with `probeStatefulIncrementPastCeiling`, which differs
+/// only by one unit of `amount`.
+fn probeStatefulIncrementAtCeilingControl() !void {
+    var c = Stateful.init(0, 10);
+    c.increment(10);
+}
+
+/// F-1148: from (count = 10, maxCount = 10) `increment(1)` must abort through
+/// `runar.assert(self.count <= self.maxCount)`.
+fn probeStatefulIncrementPastCeiling() !void {
+    var c = Stateful.init(10, 10);
+    c.increment(1);
 }
 
 fn probeStatefulWOTSGateTamperedSig() !void {
