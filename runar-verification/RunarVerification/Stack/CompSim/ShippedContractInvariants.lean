@@ -1,9 +1,10 @@
 import RunarVerification.Stack.CompSim.ProductionInvariants
 import RunarVerification.Stack.CompSim.Bip143TxDerivation
+import RunarVerification.Stack.CompSim.CompileHexSafeComplete
 import RunarVerification.AxiomAuditCmd
 
 /-!
-# Wave 56: Shipped Production Contract Invariants with Independent Specifications (Audit Finding F7)
+# Wave 56 / Wave 59: Shipped Production Contract Invariants with Independent Specifications (Audit Findings F7, R2)
 
 Zero-compiler-axiom, zero-`sorry`, zero-`native_decide` formal proofs connecting the **exact
 shipped multi-method production contracts** (`examples/ts/auction/Auction.runar.ts`,
@@ -12,9 +13,9 @@ shipped multi-method production contracts** (`examples/ts/auction/Auction.runar.
 transaction-level semantic specifications** (stated directly over BIP-143 preimage fields,
 deserialized state, signatures, and serialized outputs — NOT sharing `expandStatefulBodyWith`!).
 
-Closes every F7 divergence between legacy `ProductionInvariants.lean` and shipped examples:
+Closes every F7 & R2 divergence between legacy `ProductionInvariants.lean` and shipped examples:
 
-1. **Shipped `Auction` (`shippedAuctionContract` — `bid` + `close`):**
+1. **Shipped `Auction` (`shippedAuctionContract` — 2 methods: `bid` + `close`):**
    - Properties: `readonly auctioneer: PubKey`, `highestBidder: PubKey`, `highestBid: bigint`,
      `readonly deadline: bigint`.
    - `bid(sig, bidder, bidAmount)` (`sel = 0`, `SIGHASH_SINGLE | FORKID = 67`):
@@ -25,29 +26,38 @@ Closes every F7 divergence between legacy `ProductionInvariants.lean` and shippe
    - `close(sig)` (`sel = 1`, `SIGHASH_ALL | FORKID = 65`, terminal):
      - Proves `checkSig sig auctioneer = true`, **`extractLocktime pre ≥ deadline`**,
        **`extractLocktime pre < 500000000`**, **`extractSequence pre ≠ 0xffffffff`**,
-       and terminal spend (no continuation output required).
+       and terminal spend (no continuation output enforced by the contract).
 
-2. **Shipped `SimpleNFT` (`shippedSimpleNftContract` — `transfer` + `burn`):**
+2. **Shipped `SimpleNFT` (`shippedSimpleNftContract` — 2 methods: `transfer` + `burn`):**
    - Properties: `owner: PubKey`, `readonly tokenId: ByteString`, `readonly metadata: ByteString`.
    - `transfer(sig, newOwner, outputSatoshis)` (`sel = 0`, `SIGHASH_ALL | FORKID = 65`):
      - Proves `checkSig sig oldOwner = true`, `outputSatoshis ≥ 1`, explicit
        `addOutput(outputSatoshis, [newOwner])` plus optional P2PKH change output committed to
        `extractOutputHash pre` under `65`.
    - `burn(sig)` (`sel = 1`, `SIGHASH_ALL | FORKID = 65`, terminal):
-     - Proves `checkSig sig oldOwner = true` and terminal burn (no continuation output).
+     - Proves valid preimage under `65` and current-owner authorization (`checkSig sig oldOwner = true`),
+       with no continuation output enforced by the contract (spending transaction outputs are unconstrained
+       by the contract, matching `examples/ts/token-nft/NFTExample.runar.ts`).
 
-3. **Shipped `FungibleToken` (`shippedFungibleTokenContract` — `transfer` + `send`):**
+3. **Shipped `FungibleToken` (`shippedFungibleTokenContract` — exact 3-method dispatcher: `transfer` + `send` + `merge`, Wave 59 R2):**
    - Properties: `owner: PubKey`, `balance: bigint`, `mergeBalance: bigint`, `readonly tokenId: ByteString`.
    - `transfer(sig, to, amount, outputSatoshis)` (`sel = 0`, `SIGHASH_ALL | FORKID = 65`):
      - Covers **BOTH** full-balance 1-output (`amount = oldBalance + oldMergeBalance`) AND
        partial-split 2-output (`amount < oldBalance + oldMergeBalance`) branches via conditional
-       `addOutput` (`ifOutput`)!
-     - Proves `checkSig sig oldOwner = true`, `outputSatoshis ≥ 1`,
-       `0 < amount ≤ oldBalance + oldMergeBalance`, exact `SIGHASH_ALL | FORKID` output
-       commitment, and **exact token supply conservation** across both 1-output and 2-output paths!
+       `addOutput` (`ifOutput`) with exact token supply conservation!
    - `send(sig, to, outputSatoshis)` (`sel = 1`, `SIGHASH_ALL | FORKID = 65`):
      - Proves `checkSig sig oldOwner = true`, `outputSatoshis ≥ 1`, and full-balance
        (`oldBalance + oldMergeBalance`) single-output ownership transfer under `65`!
+   - `merge(sig, otherBalance, allPrevouts, otherParentTx, outputSatoshis)` (`sel = 2`, `SIGHASH_ALL | FORKID = 65`):
+     - Proves owner authorization, `outputSatoshis ≥ 1`, `otherBalance ≥ 0`, `tokenId.size > 0`,
+       `hash256(allPrevouts) = extractHashPrevouts pre`, `allPrevouts.size ≥ 72`, outpoint positioning
+       (`myOutpoint = firstOutpoint ∨ myOutpoint = secondOutpoint`), companion parent tx verification
+       (`companionVout = 0`, `hash256(otherParentTx) = companionTxid`, companion code-prefix match,
+       `otherPrimary + otherMerge = otherBalance`), and **exact joint input/output balance conservation**
+       across both outpoint orderings (`(oldBal + oldMerge) + otherBalance`) committed under `65`!
+
+All 7 shipped method invariants are ALSO lifted directly onto **`Pipeline.compileHexSafe` +
+BIP-62 `scriptAcceptsClean` (`CLEANSTACK` + `MINIMALDATA`)** via `CompileHexSafeComplete`!
 -/
 
 namespace RunarVerification.Stack
@@ -62,6 +72,11 @@ open RunarVerification.Script
 open RunarVerification.Frontend
 open RunarVerification.Stack.CompSim
 open RunarVerification.Stack.CompSim.ConsensusHardening
+open RunarVerification.Stack.CompSim.DeployWrappers
+open RunarVerification.Stack.CompSim.CompileHexSafeCapstone
+open RunarVerification.Stack.CompSim.CompileHexSafeWrappers
+open RunarVerification.Stack.CompSim.CompileHexSafeActivePins
+open RunarVerification.Stack.CompSim.CompileHexSafeComplete
 open RunarVerification.Stack.CompSim.ProductionInvariants
 open RunarVerification.Stack.CompSim.Bip143TxDerivation
 
@@ -1350,6 +1365,54 @@ def shippedFtTransferMethod : SMethodAST :=
     isPublic := true
     continuation := .autoMultiOutput }
 
+/-- Independent semantic specification of shipped `FungibleToken.merge` (`SIGHASH_ALL | FORKID = 65`, Wave 59 R2):
+- Valid preimage (`65`), owner authorization (`checkSig sig oldOwner = true`), `outputSatoshis ≥ 1`,
+  `otherBalance ≥ 0`, `tokenId.size > 0`
+- `allPrevouts` bound to transaction via `Crypto.hash256 allPrevouts = extractHashPrevouts pre`
+  and `allPrevouts.size ≥ 72` (at least 2 inputs)
+- Current input outpoint (`extractOutpoint pre`) is either `firstOutpoint = allPrevouts[0..36]` or
+  `secondOutpoint = allPrevouts[36..72]`, and the companion outpoint is the other of those two
+- Companion outpoint has `vout = 0` and `Crypto.hash256 otherParentTx = companionTxid`
+- Companion output-0 locking script parses cleanly from `otherParentTx` (1..3 inputs, `0xfd` varint,
+  `scriptLen > 49`), shares the exact code prefix with `extractScriptCode pre`, and has state-tail
+  balances summing to `otherPrimary + otherMerge = otherBalance`
+- Single merged continuation output `[oldOwner, slot1, slot2]` (where `(slot1, slot2)` is
+  `(oldBal + oldMerge, otherBalance)` when first, or `(otherBalance, oldBal + oldMerge)` when second),
+  preserving **exact joint input/output balance conservation** `slot1 + slot2 = (oldBal + oldMerge) + otherBalance`
+  and committing `outMerged ++ chgBytes` to `extractOutputHash pre` under `65`! -/
+def ShippedFtMergeSpec
+    (props : List ANFProperty) (tokenId codePart pre sig allPrevouts otherParentTx changePkh : ByteArray)
+    (otherBalance outputSatoshis changeAmount : Int) : Prop :=
+  pre.size ≥ 156 ∧
+  Crypto.checkPreimage pre = true ∧
+  unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 65 ∧
+  outputSatoshis ≥ 1 ∧
+  otherBalance ≥ 0 ∧
+  tokenId.size > 0 ∧
+  Crypto.hash256 allPrevouts = pre.extract 4 36 ∧
+  allPrevouts.size ≥ 72 ∧
+  ∃ (oldOwner : ByteArray) (oldBal oldMerge : Int)
+    (slot1 slot2 : Int) (stMerged outMerged chgBytes : ByteArray),
+    deserializeStateChecked props true codePart pre =
+      .ok [("owner", .vBytes oldOwner), ("balance", .vBigint oldBal), ("mergeBalance", .vBigint oldMerge)] ∧
+    Crypto.checkSig sig oldOwner = true ∧
+    let myOutpoint := pre.extract 68 104
+    let firstOutpoint := allPrevouts.extract 0 36
+    let secondOutpoint := allPrevouts.extract 36 72
+    let companionOutpoint := if myOutpoint = firstOutpoint then secondOutpoint else firstOutpoint
+    (myOutpoint = firstOutpoint ∨ myOutpoint = secondOutpoint) ∧
+    decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) = 0 ∧
+    Crypto.hash256 otherParentTx = companionOutpoint.extract 0 32 ∧
+    ((myOutpoint = firstOutpoint ∧ slot1 = oldBal + oldMerge ∧ slot2 = otherBalance) ∨
+     (myOutpoint ≠ firstOutpoint ∧ myOutpoint = secondOutpoint ∧ slot1 = otherBalance ∧ slot2 = oldBal + oldMerge)) ∧
+    slot1 + slot2 = (oldBal + oldMerge) + otherBalance ∧
+    serializeAddOutputValsChecked [.vBytes oldOwner, .vBigint slot1, .vBigint slot2]
+      (props.filter (fun p => !p.readonly)) ByteArray.empty = .ok stMerged ∧
+    computeStateOutputChecked codePart stMerged outputSatoshis = .ok outMerged ∧
+    ((changeAmount = 0 ∧ chgBytes = ByteArray.empty) ∨
+     (changeAmount ≠ 0 ∧ buildChangeOutputChecked changePkh changeAmount = .ok chgBytes)) ∧
+    Crypto.hash256 (outMerged ++ chgBytes) = pre.extract (pre.size - 40) (pre.size - 8)
+
 /-- Shipped `FungibleToken.send` matching `examples/ts/token-ft/FungibleTokenExample.runar.ts`. -/
 def shippedFtSendMethod : SMethodAST :=
   { name := "send"
@@ -1365,7 +1428,107 @@ def shippedFtSendMethod : SMethodAST :=
     isPublic := true
     continuation := .autoMultiOutput }
 
-/-- Shipped multi-method `FungibleToken` contract matching `examples/ts/token-ft/FungibleTokenExample.runar.ts`. -/
+/-- Shipped `FungibleToken.merge` matching `examples/ts/token-ft/FungibleTokenExample.runar.ts:110-213`
+(exact 3rd public method of the shipped `token-ft` contract, Wave 59 R2). -/
+def shippedFtMergeMethod : SMethodAST :=
+  let u8At (e : SExpr) (off : SExpr) : SExpr :=
+    .call "bin2num" [.call "cat" [.call "substr" [e, off, .intLit 1], .var "pad00"]]
+  let u16At (e : SExpr) (off : SExpr) : SExpr :=
+    .call "bin2num" [.call "cat" [.call "substr" [e, off, .intLit 2], .var "pad00"]]
+  let u32At (e : SExpr) (off : SExpr) : SExpr :=
+    .call "bin2num" [.call "cat" [.call "substr" [e, off, .intLit 4], .var "pad00"]]
+  let u64At (e : SExpr) (off : SExpr) : SExpr :=
+    .call "bin2num" [.call "cat" [.call "substr" [e, off, .intLit 8], .var "pad00"]]
+  let skipInput (idx : Int) : SStmt :=
+    .ifStmt (.binOp "<" (.intLit idx) (.var "inCount"))
+      [ .varDecl s!"sl_{idx}" (u8At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 36)))
+      , .assert (.binOp "<" (.var s!"sl_{idx}") (.intLit 253))
+      , .assign "off" (.binOp "+" (.binOp "+" (.binOp "+" (.binOp "+" (.var "off") (.intLit 36)) (.intLit 1)) (.var s!"sl_{idx}")) (.intLit 4)) ]
+      []
+  { name := "merge"
+    params :=
+      [ { name := "sig", type := .sig }
+      , { name := "otherBalance", type := .bigint }
+      , { name := "allPrevouts", type := .byteString }
+      , { name := "otherParentTx", type := .byteString }
+      , { name := "outputSatoshis", type := .bigint } ]
+    body :=
+      [ .assert (.call "checkSig" [.var "sig", .prop "owner"])
+      , .assert (.binOp ">=" (.var "outputSatoshis") (.intLit 1))
+      , .assert (.binOp ">=" (.var "otherBalance") (.intLit 0))
+      , .assert (.binOp ">" (.call "len" [.prop "tokenId"]) (.intLit 0))
+      , .varDecl "pad00" (.call "num2bin" [.intLit 0, .intLit 1])
+      , .assert (.binOp "===" (.call "hash256" [.var "allPrevouts"])
+          (.call "extractHashPrevouts" [.var "txPreimage"]) (some "bytes"))
+      , .assert (.binOp ">=" (.call "len" [.var "allPrevouts"]) (.intLit 72))
+      , .varDecl "myOutpoint" (.call "extractOutpoint" [.var "txPreimage"])
+      , .varDecl "firstOutpoint" (.call "substr" [.var "allPrevouts", .intLit 0, .intLit 36])
+      , .varDecl "secondOutpoint" (.call "substr" [.var "allPrevouts", .intLit 36, .intLit 36])
+      , .varDecl "companionOutpoint" (.var "firstOutpoint")
+      , .ifStmt (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
+          [ .assign "companionOutpoint" (.var "secondOutpoint") ]
+          [ .assert (.binOp "===" (.var "myOutpoint") (.var "secondOutpoint") (some "bytes")) ]
+      , .varDecl "companionTxid" (.call "substr" [.var "companionOutpoint", .intLit 0, .intLit 32])
+      , .varDecl "companionVout" (u32At (.var "companionOutpoint") (.intLit 32))
+      , .assert (.binOp "===" (.var "companionVout") (.intLit 0))
+      , .assert (.binOp "===" (.call "hash256" [.var "otherParentTx"]) (.var "companionTxid") (some "bytes"))
+      , .varDecl "inCount" (u8At (.var "otherParentTx") (.intLit 4))
+      , .assert (.binOp ">=" (.var "inCount") (.intLit 1))
+      , .assert (.binOp "<=" (.var "inCount") (.intLit 3))
+      , .varDecl "off" (.intLit 5)
+      , skipInput 0
+      , skipInput 1
+      , skipInput 2
+      , .varDecl "outCountMarker" (u8At (.var "otherParentTx") (.var "off"))
+      , .varDecl "outCount" (.var "outCountMarker")
+      , .varDecl "outCountSize" (.intLit 1)
+      , .ifStmt (.binOp "===" (.var "outCountMarker") (.intLit 253))
+          [ .assign "outCount" (u16At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 1)))
+          , .assert (.binOp ">=" (.var "outCount") (.intLit 253))
+          , .assign "outCountSize" (.intLit 3) ]
+          []
+      , .ifStmt (.binOp "===" (.var "outCountMarker") (.intLit 254))
+          [ .assign "outCount" (u32At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 1)))
+          , .assert (.binOp ">" (.var "outCount") (.intLit 65535))
+          , .assign "outCountSize" (.intLit 5) ]
+          []
+      , .ifStmt (.binOp "===" (.var "outCountMarker") (.intLit 255))
+          [ .assign "outCount" (u64At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 1)))
+          , .assert (.binOp ">" (.var "outCount") (.intLit 4294967295))
+          , .assign "outCountSize" (.intLit 9) ]
+          []
+      , .assert (.binOp ">=" (.var "outCount") (.intLit 1))
+      , .assign "off" (.binOp "+" (.var "off") (.var "outCountSize"))
+      , .varDecl "marker" (u8At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 8)))
+      , .assert (.binOp "===" (.var "marker") (.intLit 253))
+      , .varDecl "scriptLen" (u16At (.var "otherParentTx") (.binOp "+" (.var "off") (.intLit 9)))
+      , .varDecl "scriptStart" (.binOp "+" (.var "off") (.intLit 11))
+      , .assert (.binOp ">=" (.call "len" [.var "otherParentTx"]) (.binOp "+" (.var "scriptStart") (.var "scriptLen")))
+      , .varDecl "companionScript" (.call "substr" [.var "otherParentTx", .var "scriptStart", .var "scriptLen"])
+      , .assert (.binOp ">" (.var "scriptLen") (.intLit 49))
+      , .varDecl "sc" (.call "extractScriptCode" [.var "txPreimage"])
+      , .varDecl "scMarker" (u8At (.var "sc") (.intLit 0))
+      , .assert (.binOp "===" (.var "scMarker") (.intLit 253))
+      , .varDecl "myBody" (.call "substr" [.var "sc", .intLit 3, .binOp "-" (.call "len" [.var "sc"]) (.intLit 3)])
+      , .varDecl "companionBody" (.call "substr" [.var "companionScript", .intLit 2, .binOp "-" (.var "scriptLen") (.intLit 2)])
+      , .assert (.binOp "===" (.call "len" [.var "myBody"]) (.call "len" [.var "companionBody"]))
+      , .assert (.binOp ">" (.call "len" [.var "myBody"]) (.intLit 49))
+      , .assert (.binOp "==="
+          (.call "substr" [.var "myBody", .intLit 0, .binOp "-" (.call "len" [.var "myBody"]) (.intLit 49)])
+          (.call "substr" [.var "companionBody", .intLit 0, .binOp "-" (.call "len" [.var "companionBody"]) (.intLit 49)])
+          (some "bytes"))
+      , .varDecl "otherPrimary" (u64At (.var "companionScript") (.binOp "-" (.var "scriptLen") (.intLit 16)))
+      , .varDecl "otherMerge" (u64At (.var "companionScript") (.binOp "-" (.var "scriptLen") (.intLit 8)))
+      , .assert (.binOp "===" (.binOp "+" (.var "otherPrimary") (.var "otherMerge")) (.var "otherBalance"))
+      , .varDecl "myBalance" (.binOp "+" (.prop "balance") (.prop "mergeBalance"))
+      , .ifStmt (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
+          [ .addOutput (.var "outputSatoshis") [.prop "owner", .var "myBalance", .var "otherBalance"] none ]
+          [ .addOutput (.var "outputSatoshis") [.prop "owner", .var "otherBalance", .var "myBalance"] none ] ]
+    isPublic := true
+    continuation := .autoMultiOutput }
+
+/-- Shipped 3-method `FungibleToken` contract matching `examples/ts/token-ft/FungibleTokenExample.runar.ts`
+and `conformance/tests/token-ft/expected-ir.json` (`[transfer, send, merge]`). -/
 def shippedFungibleTokenContract (tokenId : ByteArray) : SContractAST :=
   { contractName := "FungibleToken"
     properties :=
@@ -1374,7 +1537,7 @@ def shippedFungibleTokenContract (tokenId : ByteArray) : SContractAST :=
       , { name := "mergeBalance", type := .bigint, readonly := false }
       , { name := "tokenId", type := .byteString, readonly := true,
           initialValue := some (.bytes tokenId) } ]
-    methods := [shippedFtTransferMethod, shippedFtSendMethod] }
+    methods := [shippedFtTransferMethod, shippedFtSendMethod, shippedFtMergeMethod] }
 
 private theorem deserializeFixed_shippedFt_shape
     (tokenId codePart pre : ByteArray) (decoded : List (String × Value))
@@ -1439,7 +1602,7 @@ theorem shippedFt_send_compiled_accept_implies_spec
     ShippedFtSendSpec (shippedFungibleTokenContract tokenId).properties
       codePart pre sig to changePkh outputSatoshis changeAmount := by
   let c := shippedFungibleTokenContract tokenId
-  have hSel : 1 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod]
+  have hSel : 1 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod, shippedFtMergeMethod]
   have hUses' : methodUsesCodePart (lowerStatefulContract c).methods c.properties
       (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[1]'hSel)) = true := hUses
   have hMain := ast_to_script_statefulDispatch_acceptAgrees_lowS
@@ -1621,7 +1784,7 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
     ShippedFtTransferSpec (shippedFungibleTokenContract tokenId).properties
       codePart pre sig to changePkh amount outputSatoshis changeAmount := by
   let c := shippedFungibleTokenContract tokenId
-  have hSel : 0 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod]
+  have hSel : 0 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod, shippedFtMergeMethod]
   have hUses' : methodUsesCodePart (lowerStatefulContract c).methods c.properties
       (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[0]'hSel)) = true := hUses
   have hMain := ast_to_script_statefulDispatch_acceptAgrees_lowS
@@ -1903,6 +2066,1152 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
                                           hDecRaw, hSigOk.1, hLeOk.1, hSer0Eq, hCso0Eq, hChgSpec,
                                           Or.inl ⟨hEqBal, hHashEq⟩⟩
 
+/-! ### Wave 59 (Audit Finding R2): Shipped `FungibleToken.merge` (`sel = 2`) & `compileHexSafe` Clean-Stack Upgrades -/
+
+/-- Decidable check that a statement list touches ONLY pure local variables disjoint from `protectedLocals`
+(no property updates, no deserialization, no outputs, no method calls). -/
+private def stmtsPreservePropsAndLocals (protectedLocals : List String) : List SStmt → Bool
+  | [] => true
+  | s :: rest =>
+      (match s with
+       | .assert e => noMethodCallSExpr e
+       | .exprStmt e => noMethodCallSExpr e
+       | .varDecl nm e => !protectedLocals.contains nm && noMethodCallSExpr e
+       | .assign nm e => !protectedLocals.contains nm && noMethodCallSExpr e
+       | .ifStmt c thn els =>
+           noMethodCallSExpr c &&
+           stmtsPreservePropsAndLocals protectedLocals thn &&
+           stmtsPreservePropsAndLocals protectedLocals els
+       | _ => false) &&
+      stmtsPreservePropsAndLocals protectedLocals rest
+termination_by ss => sizeOf ss
+decreasing_by
+  all_goals simp_wf; omega
+
+private theorem lookupLocal_setLocal_ne (s : SASTState) (k1 k2 : String) (v : Value)
+    (hNe : k1 ≠ k2) :
+    (s.setLocal k1 v).lookupLocal k2 = s.lookupLocal k2 := by
+  unfold SASTState.setLocal SASTState.lookupLocal
+  simp only [List.find?_cons]
+  have hB : (k1 == k2) = false := beq_false_of_ne hNe
+  rw [hB]
+
+private theorem lookupProp_setProp_ne (s : SASTState) (k1 k2 : String) (v : Value)
+    (hNe : k1 ≠ k2) :
+    (s.setProp k1 v).lookupProp k2 = s.lookupProp k2 := by
+  have hGo : ∀ (ps : List (String × Value)),
+      (ps.filter (fun kv => kv.1 != k1)).find? (·.1 == k2) = ps.find? (·.1 == k2) := by
+    intro ps
+    induction ps with
+    | nil => rfl
+    | cons kv rest ih =>
+        simp only [List.filter_cons, List.find?_cons]
+        by_cases h1 : (kv.1 != k1) = true
+        · rw [h1]; simp only [↓reduceIte, List.find?_cons]
+          cases (kv.1 == k2) <;> simp [ih]
+        · have h1F : (kv.1 != k1) = false := Bool.eq_false_iff.mpr h1
+          have hEq1 : kv.1 = k1 := by
+            simp only [bne_eq_false_iff_eq] at h1F; exact h1F
+          have hNe2 : (kv.1 == k2) = false := by
+            rw [hEq1]; exact beq_false_of_ne hNe
+          rw [h1F, hNe2]; simp [ih]
+  unfold SASTState.setProp SASTState.lookupProp
+  simp only [List.find?_cons]
+  have hB : (k1 == k2) = false := beq_false_of_ne hNe
+  rw [hB, hGo]
+
+private theorem restoreScope_preserves_local_of_preserved
+    (s2 s : SASTState) (nm : String)
+    (hEq : s2.lookupLocal nm = s.lookupLocal nm) :
+    (SASTState.restoreScope s2 s).lookupLocal nm = s.lookupLocal nm := by
+  have hGo : ∀ (ls : List (String × Value)) (keep : Bool),
+      (s.lookupLocal nm).isSome = keep →
+      (ls.filter (fun kv => (s.lookupLocal kv.1).isSome)).find? (·.1 == nm) =
+      if keep then ls.find? (·.1 == nm) else none := by
+    intro ls keep hKeep
+    induction ls with
+    | nil => cases keep <;> rfl
+    | cons kv rest ih =>
+        simp only [List.filter_cons, List.find?_cons]
+        by_cases hM : (kv.1 == nm) = true
+        · have hNm : kv.1 = nm := beq_iff_eq.mp hM
+          subst hNm
+          rw [hKeep]
+          cases keep <;> simp [ih]
+        · have hMF : (kv.1 == nm) = false := Bool.eq_false_iff.mpr hM
+          cases (s.lookupLocal kv.1).isSome <;> simp [hMF, ih]
+  cases hL : s.lookupLocal nm with
+  | none =>
+      change ((s2.locals.filter (fun kv => (s.lookupLocal kv.1).isSome)).find? (·.1 == nm)).map Prod.snd = none
+      rw [hGo s2.locals false (by simp [hL])]
+      rfl
+  | some v =>
+      change ((s2.locals.filter (fun kv => (s.lookupLocal kv.1).isSome)).find? (·.1 == nm)).map Prod.snd = some v
+      rw [hGo s2.locals true (by simp [hL])]
+      exact hEq.trans hL
+
+private theorem evalSStmts_preserve_props_and_locals
+    (props : List ANFProperty) (usesCP : Bool) (codePart : ByteArray)
+    (sMethods : List SMethodAST) (protectedLocals : List String) :
+    ∀ (ss : List SStmt) (s s' : SASTState) (ret : Option Value),
+      stmtsPreservePropsAndLocals protectedLocals ss = true →
+      evalSStmts props usesCP codePart sMethods s ss = .ok (ret, s') →
+      s'.params = s.params ∧ s'.props = s.props ∧ s'.outputs = s.outputs ∧
+      (∀ nm, protectedLocals.contains nm = true → s'.lookupLocal nm = s.lookupLocal nm) := by
+  intro ss
+  suffices h : ∀ (n : Nat) (ss : List SStmt) (s s' : SASTState) (ret : Option Value),
+      sizeOf ss ≤ n →
+      stmtsPreservePropsAndLocals protectedLocals ss = true →
+      evalSStmts props usesCP codePart sMethods s ss = .ok (ret, s') →
+      s'.params = s.params ∧ s'.props = s.props ∧ s'.outputs = s.outputs ∧
+      (∀ nm, protectedLocals.contains nm = true → s'.lookupLocal nm = s.lookupLocal nm) by
+    exact fun s s' ret hP hEv => h (sizeOf ss) ss s s' ret (Nat.le_refl _) hP hEv
+  intro n
+  refine Nat.strongRecOn n fun n ih => ?_
+  intro ss s s' ret hSz hP hEv
+  cases ss with
+  | nil =>
+      rw [evalSStmts.eq_1] at hEv; injection hEv with hEq
+      have hS : s' = s := by cases hEq; rfl
+      subst hS; exact ⟨rfl, rfl, rfl, fun _ _ => rfl⟩
+  | cons st rest =>
+      unfold stmtsPreservePropsAndLocals at hP
+      simp only [Bool.and_eq_true] at hP
+      have hRestLt : sizeOf rest < n := by
+        simp only [List.cons.sizeOf_spec] at hSz; omega
+      have hOne : ∀ (s1 : SASTState) (r1 : Option Value),
+          evalSStmt props usesCP codePart sMethods s st = .ok (r1, s1) →
+          s1.params = s.params ∧ s1.props = s.props ∧ s1.outputs = s.outputs ∧
+          (∀ nm, protectedLocals.contains nm = true → s1.lookupLocal nm = s.lookupLocal nm) := by
+        intro s1 r1 hStEv
+        have hStP := hP.1
+        cases st with
+        | assert e =>
+            unfold evalSStmt at hStEv
+            cases hE : evalSExpr props usesCP codePart sMethods s e with
+            | error _ => rw [hE] at hStEv; cases hStEv
+            | ok v =>
+                rw [hE] at hStEv; dsimp only [Bind.bind, Except.bind] at hStEv
+                cases v with
+                | vBool b =>
+                    cases b with
+                    | false => cases hStEv
+                    | true =>
+                        injection hStEv with hEq; have hS : s1 = s := by cases hEq; rfl
+                        subst hS; exact ⟨rfl, rfl, rfl, fun _ _ => rfl⟩
+                | vBigint _ | vBytes _ | vOpaque _ | vThis => cases hStEv
+        | exprStmt e =>
+            unfold evalSStmt at hStEv
+            cases hE : evalSExpr props usesCP codePart sMethods s e with
+            | error _ => rw [hE] at hStEv; cases hStEv
+            | ok _ =>
+                rw [hE] at hStEv; dsimp only [Bind.bind, Except.bind] at hStEv
+                injection hStEv with hEq; have hS : s1 = s := by cases hEq; rfl
+                subst hS; exact ⟨rfl, rfl, rfl, fun _ _ => rfl⟩
+        | varDecl nm e =>
+            simp only [Bool.and_eq_true, Bool.not_eq_true'] at hStP
+            unfold evalSStmt at hStEv
+            cases hE : evalSExpr props usesCP codePart sMethods s e with
+            | error _ => rw [hE] at hStEv; cases hStEv
+            | ok v =>
+                rw [hE] at hStEv; dsimp only [Bind.bind, Except.bind] at hStEv
+                injection hStEv with hEq; have hS : s1 = s.setLocal nm v := by cases hEq; rfl
+                subst hS
+                refine ⟨rfl, rfl, rfl, fun k hK => ?_⟩
+                have hNe : nm ≠ k := fun hEq => by subst hEq; rw [hK] at hStP; cases hStP.1
+                exact lookupLocal_setLocal_ne s nm k v hNe
+        | assign nm e =>
+            simp only [Bool.and_eq_true, Bool.not_eq_true'] at hStP
+            unfold evalSStmt at hStEv
+            cases hE : evalSExpr props usesCP codePart sMethods s e with
+            | error _ => rw [hE] at hStEv; cases hStEv
+            | ok v =>
+                rw [hE] at hStEv; dsimp only [Bind.bind, Except.bind] at hStEv
+                injection hStEv with hEq; have hS : s1 = s.setLocal nm v := by cases hEq; rfl
+                subst hS
+                refine ⟨rfl, rfl, rfl, fun k hK => ?_⟩
+                have hNe : nm ≠ k := fun hEq => by subst hEq; rw [hK] at hStP; cases hStP.1
+                exact lookupLocal_setLocal_ne s nm k v hNe
+        | ifStmt c thn els =>
+            simp only [Bool.and_eq_true] at hStP
+            have hThnLt : sizeOf thn < n := by
+              simp only [List.cons.sizeOf_spec, SStmt.ifStmt.sizeOf_spec] at hSz; omega
+            have hElsLt : sizeOf els < n := by
+              simp only [List.cons.sizeOf_spec, SStmt.ifStmt.sizeOf_spec] at hSz; omega
+            unfold evalSStmt at hStEv
+            cases hE : evalSExpr props usesCP codePart sMethods s c with
+            | error _ => rw [hE] at hStEv; cases hStEv
+            | ok v =>
+                rw [hE] at hStEv; dsimp only [Bind.bind, Except.bind] at hStEv
+                cases v with
+                | vBool b =>
+                    cases b with
+                    | true =>
+                        cases hT : evalSStmts props usesCP codePart sMethods s thn with
+                        | error _ => rw [hT] at hStEv; cases hStEv
+                        | ok pair =>
+                            rw [hT] at hStEv; dsimp only [Bind.bind, Except.bind] at hStEv
+                            injection hStEv with hEq
+                            have hS : s1 = SASTState.restoreScope pair.2 s := by cases hEq; rfl
+                            subst hS
+                            obtain ⟨hPa, hPr, hOu, hLo⟩ := ih _ hThnLt thn s pair.2 pair.1 (Nat.le_refl _) hStP.1.2 hT
+                            exact ⟨hPa, hPr, hOu, fun k hK => restoreScope_preserves_local_of_preserved pair.2 s k (hLo k hK)⟩
+                    | false =>
+                        cases hF : evalSStmts props usesCP codePart sMethods s els with
+                        | error _ => rw [hF] at hStEv; cases hStEv
+                        | ok pair =>
+                            rw [hF] at hStEv; dsimp only [Bind.bind, Except.bind] at hStEv
+                            injection hStEv with hEq
+                            have hS : s1 = SASTState.restoreScope pair.2 s := by cases hEq; rfl
+                            subst hS
+                            obtain ⟨hPa, hPr, hOu, hLo⟩ := ih _ hElsLt els s pair.2 pair.1 (Nat.le_refl _) hStP.2 hF
+                            exact ⟨hPa, hPr, hOu, fun k hK => restoreScope_preserves_local_of_preserved pair.2 s k (hLo k hK)⟩
+                | vBigint _ | vBytes _ | vOpaque _ | vThis => cases hStEv
+        | updateProp _ _ | deserializeState _ | addOutput _ _ _ | addRawOutput _ _ _
+        | addDataOutput _ _ _ | ifOutput _ _ _ _ | forLoop _ _ _ _ _ | callMethod _ _
+        | returnStmt _ => cases hStP
+      cases rest with
+      | nil =>
+          rw [evalSStmts.eq_2] at hEv
+          exact hOne s' ret hEv
+      | cons st2 rest2 =>
+          rw [evalSStmts.eq_3] at hEv
+          cases hSt1 : evalSStmt props usesCP codePart sMethods s st with
+          | error _ => rw [hSt1] at hEv; cases hEv
+          | ok p1 =>
+              rw [hSt1] at hEv; dsimp only [Bind.bind, Except.bind] at hEv
+              obtain ⟨hPa1, hPr1, hOu1, hLo1⟩ := hOne p1.2 p1.1 hSt1
+              obtain ⟨hPa2, hPr2, hOu2, hLo2⟩ := ih _ hRestLt (st2 :: rest2) p1.2 s' ret (Nat.le_refl _) hP.2 hEv
+              exact ⟨hPa2.trans hPa1, hPr2.trans hPr1, hOu2.trans hOu1,
+                     fun k hK => (hLo2 k hK).trans (hLo1 k hK)⟩
+
+private theorem evalSStmts_append_ok
+    (props : List ANFProperty) (usesCP : Bool) (codePart : ByteArray) (sMethods : List SMethodAST) :
+    ∀ (xs ys : List SStmt) (s : SASTState) (ret : Option Value) (s' : SASTState),
+      xs ≠ [] → ys ≠ [] →
+      evalSStmts props usesCP codePart sMethods s (xs ++ ys) = .ok (ret, s') →
+      ∃ r1 s1, evalSStmts props usesCP codePart sMethods s xs = .ok (r1, s1) ∧
+        evalSStmts props usesCP codePart sMethods s1 ys = .ok (ret, s')
+  | [], _, _, _, _, hNe, _, _ => absurd rfl hNe
+  | [x], y :: ys, s, ret, s', _, _, hEv => by
+      simp only [List.cons_append, List.nil_append] at hEv
+      rw [evalSStmts.eq_3] at hEv
+      cases h1 : evalSStmt props usesCP codePart sMethods s x with
+      | error _ => rw [h1] at hEv; cases hEv
+      | ok p1 =>
+          rw [h1] at hEv; dsimp only [Bind.bind, Except.bind] at hEv
+          exact ⟨p1.1, p1.2, by rw [evalSStmts.eq_2]; exact h1, hEv⟩
+  | x1 :: x2 :: xs, ys, s, ret, s', _, hYs, hEv => by
+      simp only [List.cons_append] at hEv
+      rw [evalSStmts.eq_3] at hEv
+      cases h1 : evalSStmt props usesCP codePart sMethods s x1 with
+      | error _ => rw [h1] at hEv; cases hEv
+      | ok p1 =>
+          rw [h1] at hEv; dsimp only [Bind.bind, Except.bind] at hEv
+          obtain ⟨r2, s2, hX2, hY⟩ := evalSStmts_append_ok props usesCP codePart sMethods (x2 :: xs) ys p1.2 ret s' (by simp) hYs hEv
+          exact ⟨r2, s2, by rw [evalSStmts.eq_3, h1]; exact hX2, hY⟩
+
+private theorem evalSStmt_extractHashPrevouts (codePart pre : ByteArray) (hSz : pre.size ≥ 156) :
+    callBuiltinStateful? codePart "extractHashPrevouts" [.vBytes pre] =
+      .ok (some (.vBytes (pre.extract 4 36))) := by
+  have hNotLt : ¬ (pre.size < 36) := by omega
+  have hStarts : ("extractHashPrevouts" : String).startsWith "extract" = true := by decide +kernel
+  unfold callBuiltinStateful?; rw [hStarts]
+  simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt, ↓reduceIte]
+
+private theorem evalSStmt_extractOutpoint (codePart pre : ByteArray) (hSz : pre.size ≥ 156) :
+    callBuiltinStateful? codePart "extractOutpoint" [.vBytes pre] =
+      .ok (some (.vBytes (pre.extract 68 104))) := by
+  have hNotLt : ¬ (pre.size < 104) := by omega
+  have hStarts : ("extractOutpoint" : String).startsWith "extract" = true := by decide +kernel
+  unfold callBuiltinStateful?; rw [hStarts]
+  simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt, ↓reduceIte]
+
+private theorem callBuiltin_len (codePart bs : ByteArray) :
+    callBuiltinStateful? codePart "len" [.vBytes bs] = .ok (some (.vBigint (bs.size : Int))) := by
+  have hNS : ("len" : String).startsWith "extract" = false := by decide +kernel
+  unfold callBuiltinStateful?; rw [hNS]; rfl
+
+private theorem callBuiltin_substr (codePart bs : ByteArray) (start len : Nat) (hBound : start + len ≤ bs.size) :
+    callBuiltinStateful? codePart "substr" [.vBytes bs, .vBigint (start : Int), .vBigint (len : Int)] =
+      .ok (some (.vBytes (bs.extract start (start + len)))) := by
+  have hNS : ("substr" : String).startsWith "extract" = false := by decide +kernel
+  have hNotOob : ¬ (start + len > bs.size) := Nat.not_lt.mpr hBound
+  unfold callBuiltinStateful?
+  rw [hNS]
+  change (if start + len > bs.size then Except.error (EvalError.typeError "substr out of bounds")
+          else Except.ok (some (Value.vBytes (bs.extract start (start + len))))) = _
+  rw [if_neg hNotOob]
+
+private theorem callBuiltin_num2bin_0_1 (codePart : ByteArray) :
+    callBuiltinStateful? codePart "num2bin" [.vBigint 0, .vBigint 1] =
+      .ok (some (.vBytes (ByteArray.mk #[0x00]))) := by
+  have hNS : ("num2bin" : String).startsWith "extract" = false := by decide +kernel
+  unfold callBuiltinStateful?; rw [hNS]; rfl
+
+private theorem callBuiltin_bin2num (codePart bs : ByteArray) :
+    callBuiltinStateful? codePart "bin2num" [.vBytes bs] =
+      .ok (some (.vBigint (decodeMinimalLE bs))) := by
+  have hNS : ("bin2num" : String).startsWith "extract" = false := by decide +kernel
+  unfold callBuiltinStateful?; rw [hNS]; rfl
+
+/-- Core AST-level proof of `ShippedFtMergeSpec` for `shippedFungibleTokenContract.merge` (`sel = 2`),
+reused by BOTH `shippedFt_merge_compiled_accept_implies_spec` (`compileSafe`) and
+`shippedFt_merge_compileHexSafe_clean_implies_spec` (`compileHexSafe` + `scriptAcceptsClean`). -/
+private theorem shippedFt_merge_ast_ok_implies_spec
+    (tokenId codePart pre sig allPrevouts otherParentTx changePkh : ByteArray)
+    (otherBalance outputSatoshis changeAmount : Int)
+    (initProps : List (String × Value))
+    (hTokProp : (initProps.find? (·.1 == "tokenId")).map Prod.snd = some (.vBytes tokenId))
+    (hOk : (evalStatefulMethodAST (shippedFungibleTokenContract tokenId) true codePart shippedFtMergeMethod
+      [("sig", .vBytes sig), ("otherBalance", .vBigint otherBalance),
+       ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
+       ("outputSatoshis", .vBigint outputSatoshis),
+       ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
+       ("txPreimage", .vBytes pre)] initProps []).isOk = true) :
+    ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
+      tokenId codePart pre sig allPrevouts otherParentTx changePkh
+      otherBalance outputSatoshis changeAmount := by
+  let c := shippedFungibleTokenContract tokenId
+  let props := c.properties
+  let sMethods := c.methods
+  let params0 : List (String × Value) :=
+    [("sig", .vBytes sig), ("otherBalance", .vBigint otherBalance),
+     ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
+     ("outputSatoshis", .vBigint outputSatoshis),
+     ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
+     ("txPreimage", .vBytes pre)]
+  let s0 : SASTState := { params := params0, props := initProps, locals := [], outputs := [] }
+  -- Decompose expanded `merge` into (prologue + header checks 1..16) ++ (parent-tx walker) ++ (balance + output + epilogue)
+  let tailStart : List SStmt :=
+    [ .varDecl "myBalance" (.binOp "+" (.prop "balance") (.prop "mergeBalance"))
+    , .ifOutput (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
+        [ .addOutput (.var "outputSatoshis") [.prop "owner", .var "myBalance", .var "otherBalance"] none ]
+        [ .addOutput (.var "outputSatoshis") [.prop "owner", .var "otherBalance", .var "myBalance"] none ]
+        "___ep_out_0"
+    , .varDecl "___ep_chgPKH" (.var "_changePKH")
+    , .varDecl "___ep_chgAmt" (.var "_changeAmount")
+    , .varDecl "___ep_chgOut"
+        (.ternary
+          (.binOp "!==" (.var "___ep_chgAmt") (.intLit 0))
+          (.call "buildChangeOutput" [.var "___ep_chgPKH", .var "___ep_chgAmt"])
+          (.bytesLit ByteArray.empty))
+    , .assert (.binOp "==="
+        (.call "hash256" [.call "cat" [.var "___ep_out_0", .var "___ep_chgOut"]])
+        (.call "extractOutputHash" [.var "txPreimage"]) (some "bytes")) ]
+  let walkerStmts : List SStmt := (shippedFtMergeMethod.body.drop 16).take 33
+  have hWalkPreserve : stmtsPreservePropsAndLocals ["myOutpoint", "firstOutpoint"] walkerStmts = true := by
+    decide +kernel
+  have hExpDecomp : expandStatefulBodyWith sMethods shippedFtMergeMethod =
+      ([ .assert (.checkPreimage (.var "txPreimage") none)
+       , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))
+       , .deserializeState (.var "txPreimage") ] ++ shippedFtMergeMethod.body.take 16) ++
+      (walkerStmts ++ tailStart) := rfl
+  change (evalSStmts props true codePart sMethods s0 (expandStatefulBodyWith sMethods shippedFtMergeMethod)).isOk = true at hOk
+  rw [hExpDecomp] at hOk
+  cases hRes : evalSStmts props true codePart sMethods s0
+      (([ .assert (.checkPreimage (.var "txPreimage") none)
+        , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))
+        , .deserializeState (.var "txPreimage") ] ++ shippedFtMergeMethod.body.take 16) ++
+       (walkerStmts ++ tailStart)) with
+  | error _ => rw [hRes] at hOk; cases hOk
+  | ok finalP =>
+      obtain ⟨_, sMid1, hPrefix, hRest1⟩ :=
+        evalSStmts_append_ok props true codePart sMethods _ (walkerStmts ++ tailStart) s0 finalP.1 finalP.2
+          (by simp) (by simp [walkerStmts, tailStart]) hRes
+      obtain ⟨_, sAfterWalk, hWalkEv, hTailEv⟩ :=
+        evalSStmts_append_ok props true codePart sMethods walkerStmts tailStart sMid1 finalP.1 finalP.2
+          (by decide) (by simp [tailStart]) hRest1
+      obtain ⟨hWParams, hWProps, hWOuts, hWLocs⟩ :=
+        evalSStmts_preserve_props_and_locals props true codePart sMethods ["myOutpoint", "firstOutpoint"]
+          walkerStmts sMid1 sAfterWalk _ hWalkPreserve hWalkEv
+      -- Step through the 19-statement prefix (prologue + auth + prevouts + outpoint + companion txid/vout)!
+      have hPreOk : (evalSStmts props true codePart sMethods s0
+          ([ .assert (.checkPreimage (.var "txPreimage") none)
+           , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))
+           , .deserializeState (.var "txPreimage") ] ++ shippedFtMergeMethod.body.take 16)).isOk = true := by
+        rw [hPrefix]; rfl
+      -- Step 1..3: checkPreimage, sighash=65, deserializeState
+      simp only [List.cons_append, List.nil_append, List.take, shippedFtMergeMethod] at hPrefix
+      rw [evalSStmts.eq_3] at hPrefix
+      cases hSt1 : evalSStmt props true codePart sMethods s0 (.assert (.checkPreimage (.var "txPreimage") none)) with
+      | error _ => rw [hSt1] at hPrefix; cases hPrefix
+      | ok p1 =>
+          rw [hSt1] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+          obtain ⟨hSz156, hCheckPre, hS1Eq⟩ := step1_checkPreimage_s props codePart pre none sMethods s0 p1 rfl rfl hSt1
+          rw [hS1Eq] at hPrefix
+          rw [evalSStmts.eq_3] at hPrefix
+          cases hSt2 : evalSStmt props true codePart sMethods s0
+              (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))) with
+          | error _ => rw [hSt2] at hPrefix; cases hPrefix
+          | ok p2 =>
+              rw [hSt2] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+              obtain ⟨hSH65, hS2Eq⟩ := step2_sighash_s props true codePart pre 65 sMethods s0 p2 rfl rfl hSt2
+              rw [hS2Eq] at hPrefix
+              rw [evalSStmts.eq_3] at hPrefix
+              cases hSt3 : evalSStmt props true codePart sMethods s0 (.deserializeState (.var "txPreimage")) with
+              | error _ => rw [hSt3] at hPrefix; cases hPrefix
+              | ok p3 =>
+                  rw [hSt3] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                  obtain ⟨decoded, hDecRaw, hS3Eq⟩ := step3_deserialize_s props true codePart pre sMethods s0 p3 rfl rfl hSt3
+                  obtain ⟨oldOwner, oldBal, oldMerge, hDecShape⟩ :=
+                    deserializeFixed_shippedFt_shape tokenId codePart pre decoded hSz156 hDecRaw
+                  subst hDecShape
+                  rw [hS3Eq] at hPrefix
+                  let s3 := ((s0.setProp "owner" (.vBytes oldOwner)).setProp "balance" (.vBigint oldBal)).setProp "mergeBalance" (.vBigint oldMerge)
+                  have hLkOwn : s3.lookupProp "owner" = some (.vBytes oldOwner) := by
+                    simp [s3, SASTState.setProp, SASTState.lookupProp, String.reduceBEq]
+                  have hLkBal : s3.lookupProp "balance" = some (.vBigint oldBal) := by
+                    simp [s3, SASTState.setProp, SASTState.lookupProp, String.reduceBEq]
+                  have hLkMrg : s3.lookupProp "mergeBalance" = some (.vBigint oldMerge) := by
+                    simp [s3, SASTState.setProp, SASTState.lookupProp]
+                  have hLkTok : s3.lookupProp "tokenId" = some (.vBytes tokenId) := by
+                    dsimp only [s3]
+                    rw [lookupProp_setProp_ne _ _ _ _ (by decide),
+                        lookupProp_setProp_ne _ _ _ _ (by decide),
+                        lookupProp_setProp_ne _ _ _ _ (by decide)]
+                    exact hTokProp
+                  -- Step 4: checkSig(sig, owner)
+                  change evalSStmts props true codePart sMethods s3 _ = _ at hPrefix
+                  rw [evalSStmts.eq_3] at hPrefix
+                  cases hSt4 : evalSStmt props true codePart sMethods s3 (.assert (.call "checkSig" [.var "sig", .prop "owner"])) with
+                  | error _ => rw [hSt4] at hPrefix; cases hPrefix
+                  | ok p4 =>
+                      rw [hSt4] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                      have hSigOk : Crypto.checkSig sig oldOwner = true ∧ p4.2 = s3 := by
+                        have hLkSig : s3.lookupLocal "sig" = none ∧ s3.lookupParam "sig" = some (.vBytes sig) := ⟨rfl, rfl⟩
+                        have hCallSig := callBuiltin_checkSig codePart sig oldOwner
+                        simp only [evalSStmt, evalSExpr, evalSExprs, hLkSig.1, hLkSig.2,
+                          hLkOwn, hCallSig, Bind.bind, Except.bind] at hSt4
+                        cases hCs : Crypto.checkSig sig oldOwner
+                        · rw [hCs] at hSt4; cases hSt4
+                        · rw [hCs] at hSt4; simp only [Except.ok.injEq] at hSt4; exact ⟨rfl, by rw [← hSt4]⟩
+                      rw [hSigOk.2] at hPrefix
+                      -- Step 5: outputSatoshis >= 1
+                      rw [evalSStmts.eq_3] at hPrefix
+                      cases hSt5 : evalSStmt props true codePart sMethods s3
+                          (.assert (.binOp ">=" (.var "outputSatoshis") (.intLit 1))) with
+                      | error _ => rw [hSt5] at hPrefix; cases hPrefix
+                      | ok p5 =>
+                          rw [hSt5] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                          have hSatsOk : outputSatoshis ≥ 1 ∧ p5.2 = s3 := by
+                            have hLkOS : s3.lookupLocal "outputSatoshis" = none ∧ s3.lookupParam "outputSatoshis" = some (.vBigint outputSatoshis) := ⟨rfl, rfl⟩
+                            simp only [evalSStmt, evalSExpr, hLkOS.1, hLkOS.2, evalBinOp,
+                              Pure.pure, Except.pure, Bind.bind, Except.bind] at hSt5
+                            cases hG : decide (outputSatoshis ≥ 1)
+                            · rw [hG] at hSt5; cases hSt5
+                            · rw [hG] at hSt5; simp only [Except.ok.injEq] at hSt5
+                              exact ⟨of_decide_eq_true hG, by rw [← hSt5]⟩
+                          rw [hSatsOk.2] at hPrefix
+                          -- Step 6: otherBalance >= 0
+                          rw [evalSStmts.eq_3] at hPrefix
+                          cases hSt6 : evalSStmt props true codePart sMethods s3
+                              (.assert (.binOp ">=" (.var "otherBalance") (.intLit 0))) with
+                          | error _ => rw [hSt6] at hPrefix; cases hPrefix
+                          | ok p6 =>
+                              rw [hSt6] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                              have hOBOk : otherBalance ≥ 0 ∧ p6.2 = s3 := by
+                                have hLkOB : s3.lookupLocal "otherBalance" = none ∧ s3.lookupParam "otherBalance" = some (.vBigint otherBalance) := ⟨rfl, rfl⟩
+                                simp only [evalSStmt, evalSExpr, hLkOB.1, hLkOB.2, evalBinOp,
+                                  Pure.pure, Except.pure, Bind.bind, Except.bind] at hSt6
+                                cases hG : decide (otherBalance ≥ 0)
+                                · rw [hG] at hSt6; cases hSt6
+                                · rw [hG] at hSt6; simp only [Except.ok.injEq] at hSt6
+                                  exact ⟨of_decide_eq_true hG, by rw [← hSt6]⟩
+                              rw [hOBOk.2] at hPrefix
+                              -- Step 7: len(tokenId) > 0
+                              rw [evalSStmts.eq_3] at hPrefix
+                              cases hSt7 : evalSStmt props true codePart sMethods s3
+                                  (.assert (.binOp ">" (.call "len" [.prop "tokenId"]) (.intLit 0))) with
+                              | error _ => rw [hSt7] at hPrefix; cases hPrefix
+                              | ok p7 =>
+                                  rw [hSt7] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                  have hTokOk : tokenId.size > 0 ∧ p7.2 = s3 := by
+                                    have hCL := callBuiltin_len codePart tokenId
+                                    simp only [evalSStmt, evalSExpr, evalSExprs, hLkTok, hCL, evalBinOp,
+                                      Pure.pure, Except.pure, Bind.bind, Except.bind] at hSt7
+                                    cases hG : decide ((tokenId.size : Int) > 0)
+                                    · rw [hG] at hSt7; cases hSt7
+                                    · rw [hG] at hSt7; simp only [Except.ok.injEq] at hSt7
+                                      exact ⟨by have := of_decide_eq_true hG; omega, by rw [← hSt7]⟩
+                                  rw [hTokOk.2] at hPrefix
+                                  -- Step 8: varDecl pad00 = num2bin(0, 1)
+                                  rw [evalSStmts.eq_3] at hPrefix
+                                  have hSt8 : evalSStmt props true codePart sMethods s3
+                                      (.varDecl "pad00" (.call "num2bin" [.intLit 0, .intLit 1])) =
+                                      .ok (none, s3.setLocal "pad00" (.vBytes (ByteArray.mk #[0x00]))) := by
+                                    have hN2B := callBuiltin_num2bin_0_1 codePart
+                                    simp only [evalSStmt, evalSExpr, evalSExprs, hN2B, Bind.bind, Except.bind]
+                                  rw [hSt8] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                  let s8 := s3.setLocal "pad00" (.vBytes (ByteArray.mk #[0x00]))
+                                  -- Step 9: assert(hash256(allPrevouts) === extractHashPrevouts(txPreimage))
+                                  rw [evalSStmts.eq_3] at hPrefix
+                                  cases hSt9 : evalSStmt props true codePart sMethods s8
+                                      (.assert (.binOp "===" (.call "hash256" [.var "allPrevouts"])
+                                        (.call "extractHashPrevouts" [.var "txPreimage"]) (some "bytes"))) with
+                                  | error _ => rw [hSt9] at hPrefix; cases hPrefix
+                                  | ok p9 =>
+                                      rw [hSt9] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                      have hHPOk : Crypto.hash256 allPrevouts = pre.extract 4 36 ∧ p9.2 = s8 := by
+                                        have hLkAP : s8.lookupLocal "allPrevouts" = none ∧ s8.lookupParam "allPrevouts" = some (.vBytes allPrevouts) := ⟨rfl, rfl⟩
+                                        have hLkPre : s8.lookupLocal "txPreimage" = none ∧ s8.lookupParam "txPreimage" = some (.vBytes pre) := ⟨rfl, rfl⟩
+                                        have hH256 := callBuiltin_hash256 codePart allPrevouts
+                                        have hEHP := evalSStmt_extractHashPrevouts codePart pre hSz156
+                                        simp only [evalSStmt, evalSExpr, evalSExprs, hLkAP.1, hLkAP.2, hLkPre.1, hLkPre.2,
+                                          hH256, hEHP, Bind.bind, Except.bind] at hSt9
+                                        have hBinEq : evalBinOp "===" (.vBytes (Crypto.hash256 allPrevouts))
+                                            (.vBytes (pre.extract 4 36)) (some "bytes") =
+                                            .ok (.vBool (decide ((Crypto.hash256 allPrevouts).toList = (pre.extract 4 36).toList))) := rfl
+                                        rw [hBinEq] at hSt9; dsimp only at hSt9
+                                        cases hEqH : decide ((Crypto.hash256 allPrevouts).toList = (pre.extract 4 36).toList)
+                                        · rw [hEqH] at hSt9; cases hSt9
+                                        · rw [hEqH] at hSt9; simp only [Except.ok.injEq] at hSt9
+                                          exact ⟨(byteArray_toList_eq_iff_s _ _).mp (of_decide_eq_true hEqH), by rw [← hSt9]⟩
+                                      rw [hHPOk.2] at hPrefix
+                                      -- Step 10: assert(len(allPrevouts) >= 72)
+                                      rw [evalSStmts.eq_3] at hPrefix
+                                      cases hSt10 : evalSStmt props true codePart sMethods s8
+                                          (.assert (.binOp ">=" (.call "len" [.var "allPrevouts"]) (.intLit 72))) with
+                                      | error _ => rw [hSt10] at hPrefix; cases hPrefix
+                                      | ok p10 =>
+                                          rw [hSt10] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                          have hLen72 : allPrevouts.size ≥ 72 ∧ p10.2 = s8 := by
+                                            have hLkAP : s8.lookupLocal "allPrevouts" = none ∧ s8.lookupParam "allPrevouts" = some (.vBytes allPrevouts) := ⟨rfl, rfl⟩
+                                            have hCL := callBuiltin_len codePart allPrevouts
+                                            simp only [evalSStmt, evalSExpr, evalSExprs, hLkAP.1, hLkAP.2, hCL, evalBinOp,
+                                              Pure.pure, Except.pure, Bind.bind, Except.bind] at hSt10
+                                            cases hG : decide ((allPrevouts.size : Int) ≥ 72)
+                                            · rw [hG] at hSt10; cases hSt10
+                                            · rw [hG] at hSt10; simp only [Except.ok.injEq] at hSt10
+                                              exact ⟨by have := of_decide_eq_true hG; omega, by rw [← hSt10]⟩
+                                          rw [hLen72.2] at hPrefix
+                                          -- Step 11..13: myOutpoint, firstOutpoint, secondOutpoint
+                                          let myOutpoint := pre.extract 68 104
+                                          let firstOutpoint := allPrevouts.extract 0 36
+                                          let secondOutpoint := allPrevouts.extract 36 72
+                                          rw [evalSStmts.eq_3] at hPrefix
+                                          have hSt11 : evalSStmt props true codePart sMethods s8
+                                              (.varDecl "myOutpoint" (.call "extractOutpoint" [.var "txPreimage"])) =
+                                              .ok (none, s8.setLocal "myOutpoint" (.vBytes myOutpoint)) := by
+                                            have hEO := evalSStmt_extractOutpoint codePart pre hSz156
+                                            have hLkPre : s8.lookupLocal "txPreimage" = none ∧ s8.lookupParam "txPreimage" = some (.vBytes pre) := ⟨rfl, rfl⟩
+                                            simp only [evalSStmt, evalSExpr, evalSExprs, hLkPre.1, hLkPre.2, hEO, Bind.bind, Except.bind]; rfl
+                                          rw [hSt11] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                          let s11 := s8.setLocal "myOutpoint" (.vBytes myOutpoint)
+                                          rw [evalSStmts.eq_3] at hPrefix
+                                          have hSt12 : evalSStmt props true codePart sMethods s11
+                                              (.varDecl "firstOutpoint" (.call "substr" [.var "allPrevouts", .intLit 0, .intLit 36])) =
+                                              .ok (none, s11.setLocal "firstOutpoint" (.vBytes firstOutpoint)) := by
+                                            have hSub : callBuiltinStateful? codePart "substr" [.vBytes allPrevouts, .vBigint 0, .vBigint 36] =
+                                                .ok (some (.vBytes (allPrevouts.extract 0 36))) :=
+                                              callBuiltin_substr codePart allPrevouts 0 36 (by omega)
+                                            have hLkAP : s11.lookupLocal "allPrevouts" = none ∧ s11.lookupParam "allPrevouts" = some (.vBytes allPrevouts) := ⟨rfl, rfl⟩
+                                            simp only [evalSStmt, evalSExpr, evalSExprs, hLkAP.1, hLkAP.2, hSub, Bind.bind, Except.bind]; rfl
+                                          rw [hSt12] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                          let s12 := s11.setLocal "firstOutpoint" (.vBytes firstOutpoint)
+                                          rw [evalSStmts.eq_3] at hPrefix
+                                          have hSt13 : evalSStmt props true codePart sMethods s12
+                                              (.varDecl "secondOutpoint" (.call "substr" [.var "allPrevouts", .intLit 36, .intLit 36])) =
+                                              .ok (none, s12.setLocal "secondOutpoint" (.vBytes secondOutpoint)) := by
+                                            have hSub : callBuiltinStateful? codePart "substr" [.vBytes allPrevouts, .vBigint 36, .vBigint 36] =
+                                                .ok (some (.vBytes (allPrevouts.extract 36 72))) :=
+                                              callBuiltin_substr codePart allPrevouts 36 36 (by omega)
+                                            have hLkAP : s12.lookupLocal "allPrevouts" = none ∧ s12.lookupParam "allPrevouts" = some (.vBytes allPrevouts) := ⟨rfl, rfl⟩
+                                            simp only [evalSStmt, evalSExpr, evalSExprs, hLkAP.1, hLkAP.2, hSub, Bind.bind, Except.bind]; rfl
+                                          rw [hSt13] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                          let s13 := s12.setLocal "secondOutpoint" (.vBytes secondOutpoint)
+                                          -- Step 14: companionOutpoint = firstOutpoint
+                                          rw [evalSStmts.eq_3] at hPrefix
+                                          have hSt14 : evalSStmt props true codePart sMethods s13
+                                              (.varDecl "companionOutpoint" (.var "firstOutpoint")) =
+                                              .ok (none, s13.setLocal "companionOutpoint" (.vBytes firstOutpoint)) := by
+                                            have hLkFO : s13.lookupLocal "firstOutpoint" = some (.vBytes firstOutpoint) := by
+                                              simp [s13, s12, SASTState.setLocal, SASTState.lookupLocal, String.reduceBEq]
+                                            simp only [evalSStmt, evalSExpr, hLkFO, Bind.bind, Except.bind]
+                                          rw [hSt14] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                          let s14 := s13.setLocal "companionOutpoint" (.vBytes firstOutpoint)
+                                          -- Step 15: if (myOutpoint === firstOutpoint) { companionOutpoint = secondOutpoint } else { assert(myOutpoint === secondOutpoint) }
+                                          rw [evalSStmts.eq_3] at hPrefix
+                                          cases hSt15 : evalSStmt props true codePart sMethods s14
+                                              (.ifStmt (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
+                                                [ .assign "companionOutpoint" (.var "secondOutpoint") ]
+                                                [ .assert (.binOp "===" (.var "myOutpoint") (.var "secondOutpoint") (some "bytes")) ]) with
+                                          | error _ => rw [hSt15] at hPrefix; cases hPrefix
+                                          | ok p15 =>
+                                              rw [hSt15] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                              let companionOutpoint := if myOutpoint = firstOutpoint then secondOutpoint else firstOutpoint
+                                              have hCompPos :
+                                                  (myOutpoint = firstOutpoint ∨ myOutpoint = secondOutpoint) ∧
+                                                  p15.2.params = s14.params ∧ p15.2.props = s14.props ∧ p15.2.outputs = s14.outputs ∧
+                                                  p15.2.lookupLocal "myOutpoint" = some (.vBytes myOutpoint) ∧
+                                                  p15.2.lookupLocal "firstOutpoint" = some (.vBytes firstOutpoint) ∧
+                                                  p15.2.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) ∧
+                                                  p15.2.lookupLocal "companionOutpoint" = some (.vBytes companionOutpoint) := by
+                                                have hLkMO : s14.lookupLocal "myOutpoint" = some (.vBytes myOutpoint) := by
+                                                  simp [s14, s13, s12, s11, SASTState.setLocal, SASTState.lookupLocal, String.reduceBEq]
+                                                have hLkFO : s14.lookupLocal "firstOutpoint" = some (.vBytes firstOutpoint) := by
+                                                  simp [s14, s13, s12, SASTState.setLocal, SASTState.lookupLocal, String.reduceBEq]
+                                                have hLkSO : s14.lookupLocal "secondOutpoint" = some (.vBytes secondOutpoint) := by
+                                                  simp [s14, s13, SASTState.setLocal, SASTState.lookupLocal, String.reduceBEq]
+                                                have hLkPad : s14.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
+                                                  simp [s14, s13, s12, s11, s8, SASTState.setLocal, SASTState.lookupLocal, String.reduceBEq]
+                                                have hLkCO : s14.lookupLocal "companionOutpoint" = some (.vBytes firstOutpoint) := by
+                                                  simp [s14, SASTState.setLocal, SASTState.lookupLocal]
+                                                unfold evalSStmt at hSt15
+                                                simp only [evalSExpr, hLkMO, hLkFO, Bind.bind, Except.bind] at hSt15
+                                                have hBin1 : evalBinOp "===" (.vBytes myOutpoint) (.vBytes firstOutpoint) (some "bytes") =
+                                                    .ok (.vBool (decide (myOutpoint.toList = firstOutpoint.toList))) := rfl
+                                                rw [hBin1] at hSt15; dsimp only at hSt15
+                                                by_cases hEq1 : myOutpoint = firstOutpoint
+                                                · have hDT : decide (myOutpoint.toList = firstOutpoint.toList) = true :=
+                                                    decide_eq_true ((byteArray_toList_eq_iff_s _ _).mpr hEq1)
+                                                  rw [hDT] at hSt15; dsimp only at hSt15
+                                                  rw [evalSStmts.eq_2] at hSt15
+                                                  simp only [evalSStmt, evalSExpr, hLkSO, Bind.bind, Except.bind, Except.ok.injEq] at hSt15
+                                                  have hP15Eq : p15.2 = SASTState.restoreScope (s14.setLocal "companionOutpoint" (.vBytes secondOutpoint)) s14 := by
+                                                    rw [← hSt15]
+                                                  rw [hP15Eq]
+                                                  refine ⟨Or.inl hEq1, rfl, rfl, rfl, ?_, ?_, ?_, ?_⟩
+                                                  · rw [restoreScope_preserves_local_of_preserved _ s14 "myOutpoint" (lookupLocal_setLocal_ne s14 "companionOutpoint" "myOutpoint" _ (by decide))]; exact hLkMO
+                                                  · rw [restoreScope_preserves_local_of_preserved _ s14 "firstOutpoint" (lookupLocal_setLocal_ne s14 "companionOutpoint" "firstOutpoint" _ (by decide))]; exact hLkFO
+                                                  · rw [restoreScope_preserves_local_of_preserved _ s14 "pad00" (lookupLocal_setLocal_ne s14 "companionOutpoint" "pad00" _ (by decide))]; exact hLkPad
+                                                  · simp [companionOutpoint, hEq1, s14, SASTState.restoreScope, SASTState.setLocal, SASTState.lookupLocal]
+                                                · have hDF : decide (myOutpoint.toList = firstOutpoint.toList) = false :=
+                                                    decide_eq_false (fun h => hEq1 ((byteArray_toList_eq_iff_s _ _).mp h))
+                                                  rw [hDF] at hSt15; dsimp only at hSt15
+                                                  rw [evalSStmts.eq_2] at hSt15
+                                                  simp only [evalSStmt, evalSExpr, hLkMO, hLkSO, Bind.bind, Except.bind] at hSt15
+                                                  have hBin2 : evalBinOp "===" (.vBytes myOutpoint) (.vBytes secondOutpoint) (some "bytes") =
+                                                      .ok (.vBool (decide (myOutpoint.toList = secondOutpoint.toList))) := rfl
+                                                  rw [hBin2] at hSt15; dsimp only at hSt15
+                                                  cases hEq2 : decide (myOutpoint.toList = secondOutpoint.toList)
+                                                  · rw [hEq2] at hSt15; cases hSt15
+                                                  · rw [hEq2] at hSt15; simp only [Except.ok.injEq] at hSt15
+                                                    have hP15Eq : p15.2 = SASTState.restoreScope s14 s14 := by rw [← hSt15]
+                                                    rw [hP15Eq]
+                                                    refine ⟨Or.inr ((byteArray_toList_eq_iff_s _ _).mp (of_decide_eq_true hEq2)), rfl, rfl, rfl, ?_, ?_, ?_, ?_⟩
+                                                    · rw [restoreScope_preserves_local_of_preserved s14 s14 "myOutpoint" rfl]; exact hLkMO
+                                                    · rw [restoreScope_preserves_local_of_preserved s14 s14 "firstOutpoint" rfl]; exact hLkFO
+                                                    · rw [restoreScope_preserves_local_of_preserved s14 s14 "pad00" rfl]; exact hLkPad
+                                                    · simp only [companionOutpoint, hEq1, ↓reduceIte]
+                                                      rw [restoreScope_preserves_local_of_preserved s14 s14 "companionOutpoint" rfl]; exact hLkCO
+                                              obtain ⟨hMyPos, hP15Par, hP15Prop, hP15Out, hP15MO, hP15FO, hP15Pad, hP15CO⟩ := hCompPos
+                                              have hCompSz : companionOutpoint.size = 36 := by
+                                                dsimp only [companionOutpoint, firstOutpoint, secondOutpoint]
+                                                split <;> simp [ByteArray.size_extract] <;> omega
+                                              -- Step 16..19: companionTxid, companionVout, assert(companionVout === 0), assert(hash256(otherParentTx) === companionTxid)
+                                              rw [evalSStmts.eq_3] at hPrefix
+                                              have hSt16 : evalSStmt props true codePart sMethods p15.2
+                                                  (.varDecl "companionTxid" (.call "substr" [.var "companionOutpoint", .intLit 0, .intLit 32])) =
+                                                  .ok (none, p15.2.setLocal "companionTxid" (.vBytes (companionOutpoint.extract 0 32))) := by
+                                                have hSub : callBuiltinStateful? codePart "substr" [.vBytes companionOutpoint, .vBigint 0, .vBigint 32] =
+                                                    .ok (some (.vBytes (companionOutpoint.extract 0 32))) :=
+                                                  callBuiltin_substr codePart companionOutpoint 0 32 (by omega)
+                                                simp only [evalSStmt, evalSExpr, evalSExprs, hP15CO, hSub, Bind.bind, Except.bind]
+                                              rw [hSt16] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                              let s16 := p15.2.setLocal "companionTxid" (.vBytes (companionOutpoint.extract 0 32))
+                                              rw [evalSStmts.eq_3] at hPrefix
+                                              have hSt17 : evalSStmt props true codePart sMethods s16
+                                                  (.varDecl "companionVout" (.call "bin2num" [.call "cat" [.call "substr" [.var "companionOutpoint", .intLit 32, .intLit 4], .var "pad00"]])) =
+                                                  .ok (none, s16.setLocal "companionVout" (.vBigint (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00])))) := by
+                                                have hLkCO16 : s16.lookupLocal "companionOutpoint" = some (.vBytes companionOutpoint) := by
+                                                  rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hP15CO
+                                                have hLkPad16 : s16.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
+                                                  rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hP15Pad
+                                                have hSub : callBuiltinStateful? codePart "substr" [.vBytes companionOutpoint, .vBigint 32, .vBigint 4] =
+                                                    .ok (some (.vBytes (companionOutpoint.extract 32 36))) :=
+                                                  callBuiltin_substr codePart companionOutpoint 32 4 (by omega)
+                                                have hCat := callBuiltin_cat codePart (companionOutpoint.extract 32 36) (ByteArray.mk #[0x00])
+                                                have hB2N := callBuiltin_bin2num codePart (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00])
+                                                simp only [evalSStmt, evalSExpr, evalSExprs, hLkCO16, hLkPad16, hSub, hCat, hB2N, Bind.bind, Except.bind]
+                                              rw [hSt17] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                              let s17 := s16.setLocal "companionVout" (.vBigint (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00])))
+                                              rw [evalSStmts.eq_3] at hPrefix
+                                              cases hSt18 : evalSStmt props true codePart sMethods s17
+                                                  (.assert (.binOp "===" (.var "companionVout") (.intLit 0))) with
+                                              | error _ => rw [hSt18] at hPrefix; cases hPrefix
+                                              | ok p18 =>
+                                                  rw [hSt18] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
+                                                  have hVout0 : decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) = 0 ∧ p18.2 = s17 := by
+                                                    have hLkV : s17.lookupLocal "companionVout" = some (.vBigint (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]))) := by
+                                                      simp [s17, SASTState.setLocal, SASTState.lookupLocal]
+                                                    simp only [evalSStmt, evalSExpr, hLkV, evalBinOp, Pure.pure, Except.pure, Bind.bind, Except.bind] at hSt18
+                                                    cases hZ : decide (decodeMinimalLE (companionOutpoint.extract 32 36 ++ ByteArray.mk #[0x00]) = 0)
+                                                    · rw [hZ] at hSt18; cases hSt18
+                                                    · rw [hZ] at hSt18; simp only [Except.ok.injEq] at hSt18
+                                                      exact ⟨of_decide_eq_true hZ, by rw [← hSt18]⟩
+                                                  rw [hVout0.2] at hPrefix
+                                                  rw [evalSStmts.eq_2] at hPrefix
+                                                  have hParentHash : Crypto.hash256 otherParentTx = companionOutpoint.extract 0 32 ∧ sMid1 = s17 := by
+                                                    have hLkOPT : s17.lookupLocal "otherParentTx" = none ∧ s17.lookupParam "otherParentTx" = some (.vBytes otherParentTx) := by
+                                                      refine ⟨?_, ?_⟩
+                                                      · rw [lookupLocal_setLocal_ne _ _ _ _ (by decide), lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                        have h14 : s14.lookupLocal "otherParentTx" = none := rfl
+                                                        have hEq15 : p15.2.lookupLocal "otherParentTx" = none := by
+                                                          have hP := hSt15
+                                                          have hPres := evalSStmts_preserve_props_and_locals props true codePart sMethods ["otherParentTx"]
+                                                            [.ifStmt (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
+                                                              [ .assign "companionOutpoint" (.var "secondOutpoint") ]
+                                                              [ .assert (.binOp "===" (.var "myOutpoint") (.var "secondOutpoint") (some "bytes")) ]]
+                                                            s14 p15.2 p15.1 (by decide +kernel) (by rw [evalSStmts.eq_2]; exact hSt15)
+                                                          rw [hPres.2.2.2 "otherParentTx" (by decide)]; exact h14
+                                                        exact hEq15
+                                                      · change (p15.2.params.find? (·.1 == "otherParentTx")).map Prod.snd = _
+                                                        rw [hP15Par]; rfl
+                                                    have hLkCT : s17.lookupLocal "companionTxid" = some (.vBytes (companionOutpoint.extract 0 32)) := by
+                                                      rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                      simp [s16, SASTState.setLocal, SASTState.lookupLocal]
+                                                    have hH256 := callBuiltin_hash256 codePart otherParentTx
+                                                    simp only [evalSStmt, evalSExpr, evalSExprs, hLkOPT.1, hLkOPT.2, hLkCT, hH256, Bind.bind, Except.bind] at hPrefix
+                                                    have hBinEq : evalBinOp "===" (.vBytes (Crypto.hash256 otherParentTx))
+                                                        (.vBytes (companionOutpoint.extract 0 32)) (some "bytes") =
+                                                        .ok (.vBool (decide ((Crypto.hash256 otherParentTx).toList = (companionOutpoint.extract 0 32).toList))) := rfl
+                                                    rw [hBinEq] at hPrefix; dsimp only at hPrefix
+                                                    cases hEqH : decide ((Crypto.hash256 otherParentTx).toList = (companionOutpoint.extract 0 32).toList)
+                                                    · rw [hEqH] at hPrefix; cases hPrefix
+                                                    · rw [hEqH] at hPrefix; simp only [Except.ok.injEq, Prod.mk.injEq] at hPrefix
+                                                      exact ⟨(byteArray_toList_eq_iff_s _ _).mp (of_decide_eq_true hEqH), hPrefix.2.symm⟩
+                                                  obtain ⟨hParentEq, hSMid1Eq⟩ := hParentHash
+                                                  -- Now transport `props`, `params`, `myOutpoint`, `firstOutpoint` across `walkerStmts` into `tailStart`!
+                                                  have hAWParams : sAfterWalk.params = params0 := by
+                                                    rw [hWParams, hSMid1Eq]; exact hP15Par
+                                                  have hAWProps : sAfterWalk.props = s3.props := by
+                                                    rw [hWProps, hSMid1Eq]; exact hP15Prop
+                                                  have hAWMO : sAfterWalk.lookupLocal "myOutpoint" = some (.vBytes myOutpoint) := by
+                                                    rw [hWLocs "myOutpoint" (by decide), hSMid1Eq,
+                                                        lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                        lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                    exact hP15MO
+                                                  have hAWFO : sAfterWalk.lookupLocal "firstOutpoint" = some (.vBytes firstOutpoint) := by
+                                                    rw [hWLocs "firstOutpoint" (by decide), hSMid1Eq,
+                                                        lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                        lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                    exact hP15FO
+                                                  have hAWLkOwn : sAfterWalk.lookupProp "owner" = some (.vBytes oldOwner) := by
+                                                    unfold SASTState.lookupProp; rw [hAWProps]; exact hLkOwn
+                                                  have hAWLkBal : sAfterWalk.lookupProp "balance" = some (.vBigint oldBal) := by
+                                                    unfold SASTState.lookupProp; rw [hAWProps]; exact hLkBal
+                                                  have hAWLkMrg : sAfterWalk.lookupProp "mergeBalance" = some (.vBigint oldMerge) := by
+                                                    unfold SASTState.lookupProp; rw [hAWProps]; exact hLkMrg
+                                                  -- Step through `tailStart`: myBalance, ifOutput, change epilogue!
+                                                  have hTailOk : (evalSStmts props true codePart sMethods sAfterWalk tailStart).isOk = true := by
+                                                    rw [hTailEv]; rfl
+                                                  dsimp only [tailStart] at hTailOk
+                                                  rw [evalSStmts.eq_3] at hTailOk
+                                                  have hStBal : evalSStmt props true codePart sMethods sAfterWalk
+                                                      (.varDecl "myBalance" (.binOp "+" (.prop "balance") (.prop "mergeBalance"))) =
+                                                      .ok (none, sAfterWalk.setLocal "myBalance" (.vBigint (oldBal + oldMerge))) := by
+                                                    simp only [evalSStmt, evalSExpr, hAWLkBal, hAWLkMrg, evalBinOp, Bind.bind, Except.bind]; rfl
+                                                  rw [hStBal] at hTailOk; dsimp only [Bind.bind, Except.bind] at hTailOk
+                                                  let sMB := sAfterWalk.setLocal "myBalance" (.vBigint (oldBal + oldMerge))
+                                                  change (evalSStmts props true codePart sMethods sMB _).isOk = true at hTailOk
+                                                  -- Helper for parameters absent from locals in `sMB`
+                                                  have hParamNoLoc : ∀ nm,
+                                                      ["outputSatoshis", "otherBalance", "_changePKH", "_changeAmount", "txPreimage"].contains nm = true →
+                                                      sAfterWalk.lookupLocal nm = none := by
+                                                    intro nm hIn
+                                                    have hPAll : stmtsPreservePropsAndLocals
+                                                        ["outputSatoshis", "otherBalance", "_changePKH", "_changeAmount", "txPreimage"]
+                                                        (shippedFtMergeMethod.body.take 43) = true := by decide +kernel
+                                                    -- Prove directly from `s0` → `sAfterWalk` using `stmtsPreservePropsAndLocals` on `body.take 43`:
+                                                    have hWalkP : stmtsPreservePropsAndLocals
+                                                        ["outputSatoshis", "otherBalance", "_changePKH", "_changeAmount", "txPreimage"]
+                                                        walkerStmts = true := by decide +kernel
+                                                    have hPreP : stmtsPreservePropsAndLocals
+                                                        ["outputSatoshis", "otherBalance", "_changePKH", "_changeAmount", "txPreimage"]
+                                                        (shippedFtMergeMethod.body.take 16) = true := by decide +kernel
+                                                    have h1 := (evalSStmts_preserve_props_and_locals props true codePart sMethods _
+                                                      walkerStmts sMid1 sAfterWalk _ hWalkP hWalkEv).2.2.2 nm hIn
+                                                    rw [h1, hSMid1Eq]
+                                                    have hNe1 : "companionVout" ≠ nm := by
+                                                      intro h; subst h; simp at hIn
+                                                    have hNe2 : "companionTxid" ≠ nm := by
+                                                      intro h; subst h; simp at hIn
+                                                    rw [lookupLocal_setLocal_ne _ _ _ _ hNe1, lookupLocal_setLocal_ne _ _ _ _ hNe2]
+                                                    have hP15 := (evalSStmts_preserve_props_and_locals props true codePart sMethods _
+                                                      [.ifStmt (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
+                                                        [ .assign "companionOutpoint" (.var "secondOutpoint") ]
+                                                        [ .assert (.binOp "===" (.var "myOutpoint") (.var "secondOutpoint") (some "bytes")) ]]
+                                                      s14 p15.2 p15.1 (by decide +kernel) (by rw [evalSStmts.eq_2]; exact hSt15)).2.2.2 nm hIn
+                                                    rw [hP15]
+                                                    have hNe3 : "companionOutpoint" ≠ nm := by intro h; subst h; simp at hIn
+                                                    have hNe4 : "secondOutpoint" ≠ nm := by intro h; subst h; simp at hIn
+                                                    have hNe5 : "firstOutpoint" ≠ nm := by intro h; subst h; simp at hIn
+                                                    have hNe6 : "myOutpoint" ≠ nm := by intro h; subst h; simp at hIn
+                                                    have hNe7 : "pad00" ≠ nm := by intro h; subst h; simp at hIn
+                                                    rw [lookupLocal_setLocal_ne _ _ _ _ hNe3,
+                                                        lookupLocal_setLocal_ne _ _ _ _ hNe4,
+                                                        lookupLocal_setLocal_ne _ _ _ _ hNe5,
+                                                        lookupLocal_setLocal_ne _ _ _ _ hNe6,
+                                                        lookupLocal_setLocal_ne _ _ _ _ hNe7]
+                                                    rfl
+                                                  -- Step `ifOutput`: branches on `myOutpoint === firstOutpoint`
+                                                  rw [evalSStmts.eq_3] at hTailOk
+                                                  cases hStOut : evalSStmt props true codePart sMethods sMB
+                                                      (.ifOutput (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes"))
+                                                        [ .addOutput (.var "outputSatoshis") [.prop "owner", .var "myBalance", .var "otherBalance"] none ]
+                                                        [ .addOutput (.var "outputSatoshis") [.prop "owner", .var "otherBalance", .var "myBalance"] none ]
+                                                        "___ep_out_0") with
+                                                  | error _ => simp [hStOut, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hTailOk
+                                                  | ok pOut =>
+                                                      simp only [hStOut, Bind.bind, Except.bind] at hTailOk
+                                                      have hLkMO_MB : sMB.lookupLocal "myOutpoint" = some (.vBytes myOutpoint) := by
+                                                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hAWMO
+                                                      have hLkFO_MB : sMB.lookupLocal "firstOutpoint" = some (.vBytes firstOutpoint) := by
+                                                        rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hAWFO
+                                                      have hLkOS_MB : sMB.lookupLocal "outputSatoshis" = none ∧ sMB.lookupParam "outputSatoshis" = some (.vBigint outputSatoshis) := by
+                                                        refine ⟨by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hParamNoLoc "outputSatoshis" (by decide), ?_⟩
+                                                        unfold SASTState.lookupParam; simp only [sMB, SASTState.setLocal, hAWParams]; rfl
+                                                      have hLkOB_MB : sMB.lookupLocal "otherBalance" = none ∧ sMB.lookupParam "otherBalance" = some (.vBigint otherBalance) := by
+                                                        refine ⟨by rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hParamNoLoc "otherBalance" (by decide), ?_⟩
+                                                        unfold SASTState.lookupParam; simp only [sMB, SASTState.setLocal, hAWParams]; rfl
+                                                      have hLkMB_MB : sMB.lookupLocal "myBalance" = some (.vBigint (oldBal + oldMerge)) := by
+                                                        simp [sMB, SASTState.setLocal, SASTState.lookupLocal]
+                                                      have hLkOwn_MB : sMB.lookupProp "owner" = some (.vBytes oldOwner) := hAWLkOwn
+                                                      have hCondMB : evalSExpr props true codePart sMethods sMB
+                                                          (.binOp "===" (.var "myOutpoint") (.var "firstOutpoint") (some "bytes")) =
+                                                          .ok (.vBool (decide (myOutpoint.toList = firstOutpoint.toList))) := by
+                                                        simp only [evalSExpr, hLkMO_MB, hLkFO_MB, Bind.bind, Except.bind]; rfl
+                                                      let slot1 : Int := if myOutpoint = firstOutpoint then oldBal + oldMerge else otherBalance
+                                                      let slot2 : Int := if myOutpoint = firstOutpoint then otherBalance else oldBal + oldMerge
+                                                      have hOutRes : ∃ stMerged outMerged,
+                                                          serializeAddOutputValsChecked [.vBytes oldOwner, .vBigint slot1, .vBigint slot2]
+                                                            (props.filter (fun p => !p.readonly)) ByteArray.empty = .ok stMerged ∧
+                                                          computeStateOutputChecked codePart stMerged outputSatoshis = .ok outMerged ∧
+                                                          pOut.2.params = params0 ∧
+                                                          pOut.2.lookupLocal "___ep_out_0" = some (.vBytes outMerged) ∧
+                                                          pOut.2.lookupLocal "_changePKH" = none ∧
+                                                          pOut.2.lookupLocal "_changeAmount" = none ∧
+                                                          pOut.2.lookupLocal "txPreimage" = none := by
+                                                        by_cases hEq1 : myOutpoint = firstOutpoint
+                                                        · have hDT : decide (myOutpoint.toList = firstOutpoint.toList) = true :=
+                                                            decide_eq_true ((byteArray_toList_eq_iff_s _ _).mpr hEq1)
+                                                          simp only [evalSStmt, hCondMB, hDT, Bind.bind, Except.bind] at hStOut
+                                                          rw [evalSStmts.eq_2] at hStOut
+                                                          simp only [evalSStmt, evalSExpr, evalSExprs, hLkOS_MB.1, hLkOS_MB.2,
+                                                            hLkOwn_MB, hLkMB_MB, hLkOB_MB.1, hLkOB_MB.2, valueAsNum?,
+                                                            Bind.bind, Except.bind] at hStOut
+                                                          cases hSer : serializeAddOutputValsChecked [.vBytes oldOwner, .vBigint (oldBal + oldMerge), .vBigint otherBalance]
+                                                              (props.filter (fun p => !p.readonly)) ByteArray.empty with
+                                                          | error _ => rw [hSer] at hStOut; cases hStOut
+                                                          | ok sb =>
+                                                              rw [hSer] at hStOut; dsimp only at hStOut
+                                                              cases hCso : computeStateOutputChecked codePart sb outputSatoshis with
+                                                              | error _ => rw [hCso] at hStOut; cases hStOut
+                                                              | ok ob =>
+                                                                  rw [hCso] at hStOut
+                                                                  have hHas : hasAnyOutputSStmts
+                                                                      [.addOutput (.var "outputSatoshis") [.prop "owner", .var "myBalance", .var "otherBalance"] none] = true := rfl
+                                                                  simp only [hHas, ↓reduceIte, Option.getD_some, Except.ok.injEq] at hStOut
+                                                                  have hPOutEq : pOut.2 = (SASTState.restoreScope { sMB with outputs := sMB.outputs ++ [Output.state outputSatoshis [.vBytes oldOwner, .vBigint (oldBal + oldMerge), .vBigint otherBalance]] } sMB).setLocal "___ep_out_0" (.vBytes ob) := by
+                                                                    rw [← hStOut]
+                                                                  refine ⟨sb, ob, by simp [slot1, slot2, hEq1, hSer], hCso, ?_, ?_, ?_, ?_, ?_⟩
+                                                                  · rw [hPOutEq]; exact hAWParams
+                                                                  · rw [hPOutEq]; simp [SASTState.setLocal, SASTState.lookupLocal]
+                                                                  · rw [hPOutEq, lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                                    exact (restoreScope_preserves_local_of_preserved _ sMB "_changePKH" rfl).trans
+                                                                      ((lookupLocal_setLocal_ne _ _ _ _ (by decide)).trans (hParamNoLoc "_changePKH" (by decide)))
+                                                                  · rw [hPOutEq, lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                                    exact (restoreScope_preserves_local_of_preserved _ sMB "_changeAmount" rfl).trans
+                                                                      ((lookupLocal_setLocal_ne _ _ _ _ (by decide)).trans (hParamNoLoc "_changeAmount" (by decide)))
+                                                                  · rw [hPOutEq, lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                                    exact (restoreScope_preserves_local_of_preserved _ sMB "txPreimage" rfl).trans
+                                                                      ((lookupLocal_setLocal_ne _ _ _ _ (by decide)).trans (hParamNoLoc "txPreimage" (by decide)))
+                                                        · have hDF : decide (myOutpoint.toList = firstOutpoint.toList) = false :=
+                                                            decide_eq_false (fun h => hEq1 ((byteArray_toList_eq_iff_s _ _).mp h))
+                                                          simp only [evalSStmt, hCondMB, hDF, Bind.bind, Except.bind] at hStOut
+                                                          rw [evalSStmts.eq_2] at hStOut
+                                                          simp only [evalSStmt, evalSExpr, evalSExprs, hLkOS_MB.1, hLkOS_MB.2,
+                                                            hLkOwn_MB, hLkMB_MB, hLkOB_MB.1, hLkOB_MB.2, valueAsNum?,
+                                                            Bind.bind, Except.bind] at hStOut
+                                                          cases hSer : serializeAddOutputValsChecked [.vBytes oldOwner, .vBigint otherBalance, .vBigint (oldBal + oldMerge)]
+                                                              (props.filter (fun p => !p.readonly)) ByteArray.empty with
+                                                          | error _ => rw [hSer] at hStOut; cases hStOut
+                                                          | ok sb =>
+                                                              rw [hSer] at hStOut; dsimp only at hStOut
+                                                              cases hCso : computeStateOutputChecked codePart sb outputSatoshis with
+                                                              | error _ => rw [hCso] at hStOut; cases hStOut
+                                                              | ok ob =>
+                                                                  rw [hCso] at hStOut
+                                                                  have hHas : hasAnyOutputSStmts
+                                                                      [.addOutput (.var "outputSatoshis") [.prop "owner", .var "otherBalance", .var "myBalance"] none] = true := rfl
+                                                                  simp only [hHas, ↓reduceIte, Option.getD_some, Except.ok.injEq] at hStOut
+                                                                  have hPOutEq : pOut.2 = (SASTState.restoreScope { sMB with outputs := sMB.outputs ++ [Output.state outputSatoshis [.vBytes oldOwner, .vBigint otherBalance, .vBigint (oldBal + oldMerge)]] } sMB).setLocal "___ep_out_0" (.vBytes ob) := by
+                                                                    rw [← hStOut]
+                                                                  refine ⟨sb, ob, by simp [slot1, slot2, hEq1, hSer], hCso, ?_, ?_, ?_, ?_, ?_⟩
+                                                                  · rw [hPOutEq]; exact hAWParams
+                                                                  · rw [hPOutEq]; simp [SASTState.setLocal, SASTState.lookupLocal]
+                                                                  · rw [hPOutEq, lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                                    exact (restoreScope_preserves_local_of_preserved _ sMB "_changePKH" rfl).trans
+                                                                      ((lookupLocal_setLocal_ne _ _ _ _ (by decide)).trans (hParamNoLoc "_changePKH" (by decide)))
+                                                                  · rw [hPOutEq, lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                                    exact (restoreScope_preserves_local_of_preserved _ sMB "_changeAmount" rfl).trans
+                                                                      ((lookupLocal_setLocal_ne _ _ _ _ (by decide)).trans (hParamNoLoc "_changeAmount" (by decide)))
+                                                                  · rw [hPOutEq, lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                                    exact (restoreScope_preserves_local_of_preserved _ sMB "txPreimage" rfl).trans
+                                                                      ((lookupLocal_setLocal_ne _ _ _ _ (by decide)).trans (hParamNoLoc "txPreimage" (by decide)))
+                                                      obtain ⟨stMerged, outMerged, hSerM, hCsoM, hPOPar, hPOOut0, hPOChgP, hPOChgA, hPOPre⟩ := hOutRes
+                                                      obtain ⟨chgBytes, hChgSpec, hHashEq⟩ :=
+                                                        step_change_epilogue_ok props codePart pre changePkh outMerged changeAmount sMethods pOut.2
+                                                          (.var "___ep_out_0")
+                                                          ⟨hPOChgP, by unfold SASTState.lookupParam; rw [hPOPar]; rfl⟩
+                                                          ⟨hPOChgA, by unfold SASTState.lookupParam; rw [hPOPar]; rfl⟩
+                                                          ⟨hPOPre, by unfold SASTState.lookupParam; rw [hPOPar]; rfl⟩
+                                                          hSz156
+                                                          (fun chgB => by
+                                                            have hLkOut0 : ((((pOut.2.setLocal "___ep_chgPKH" (.vBytes changePkh)).setLocal "___ep_chgAmt" (.vBigint changeAmount)).setLocal "___ep_chgOut" (.vBytes chgB)).lookupLocal "___ep_out_0") = some (.vBytes outMerged) := by
+                                                              rw [lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                                  lookupLocal_setLocal_ne _ _ _ _ (by decide),
+                                                                  lookupLocal_setLocal_ne _ _ _ _ (by decide)]
+                                                              exact hPOOut0
+                                                            simp [evalSExpr, hLkOut0])
+                                                          hTailOk
+                                                      have hSlotsOrd :
+                                                          (myOutpoint = firstOutpoint ∧ slot1 = oldBal + oldMerge ∧ slot2 = otherBalance) ∨
+                                                          (myOutpoint ≠ firstOutpoint ∧ myOutpoint = secondOutpoint ∧ slot1 = otherBalance ∧ slot2 = oldBal + oldMerge) := by
+                                                        by_cases hEq1 : myOutpoint = firstOutpoint
+                                                        · exact Or.inl ⟨hEq1, by simp [slot1, hEq1], by simp [slot2, hEq1]⟩
+                                                        · rcases hMyPos with h1 | h2
+                                                          · exact absurd h1 hEq1
+                                                          · exact Or.inr ⟨hEq1, h2, by simp [slot1, hEq1], by simp [slot2, hEq1]⟩
+                                                      have hConserve : slot1 + slot2 = (oldBal + oldMerge) + otherBalance := by
+                                                        rcases hSlotsOrd with ⟨_, h1, h2⟩ | ⟨_, _, h1, h2⟩ <;> rw [h1, h2] <;> omega
+                                                      exact ⟨hSz156, hCheckPre, hSH65, hSatsOk.1, hOBOk.1, hTokOk.1,
+                                                        hHPOk.1, hLen72.1,
+                                                        oldOwner, oldBal, oldMerge, slot1, slot2, stMerged, outMerged, chgBytes,
+                                                        hDecRaw, hSigOk.1, hMyPos, hVout0.1, hParentEq, hSlotsOrd, hConserve,
+                                                        hSerM, hCsoM, hChgSpec, hHashEq⟩
+
+/-- **Wave 59 Theorem 3c (Shipped `FungibleToken.merge`, `sel = 2`, Audit Finding R2):**
+Universal over ALL `tokenId`, `codePart`, `sig`, `otherBalance`, `allPrevouts`, `otherParentTx`,
+`outputSatoshis`, `changePkh`, `changeAmount`, `pre`: any accepted spend of the compiled 3-method
+`FungibleToken` Bitcoin Script on selector `2` satisfies `ShippedFtMergeSpec` — including
+companion outpoint & parent-tx verification and **exact joint input/output balance conservation**! -/
+theorem shippedFt_merge_compiled_accept_implies_spec
+    (tokenId codePart bytes : ByteArray) (sp : StatefulBodySplit)
+    (sig allPrevouts otherParentTx changePkh pre : ByteArray)
+    (otherBalance outputSatoshis changeAmount : Int)
+    (initProps : List (String × Value)) (initialStack : StackState)
+    (hWF : checkSContractASTWF (shippedFungibleTokenContract tokenId) = true)
+    (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = true)
+    (hComp : Pipeline.compileSafe (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = .ok bytes)
+    (hSplit : splitStatefulBody (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod).body = some sp)
+    (hUses : methodUsesCodePart (lowerStatefulContract (shippedFungibleTokenContract tokenId)).methods
+      (shippedFungibleTokenContract tokenId).properties
+      (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) = true)
+    (hFlag : pushTxFlagByte sp.flag = 65)
+    (hOracle : PushTxOracleConsistent 65)
+    (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
+      (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) true codePart
+      [("sig", .tBytes), ("otherBalance", .tInt), ("allPrevouts", .tBytes),
+       ("otherParentTx", .tBytes), ("outputSatoshis", .tInt),
+       ("_changePKH", .tBytes), ("_changeAmount", .tInt), ("txPreimage", .tBytes)]
+      { params := [("sig", .vBytes sig), ("otherBalance", .vBigint otherBalance),
+                   ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
+                   ("outputSatoshis", .vBigint outputSatoshis),
+                   ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
+                   ("txPreimage", .vBytes pre)],
+        props := initProps }
+      initialStack)
+    (hTokProp : (initProps.find? (·.1 == "tokenId")).map Prod.snd = some (.vBytes tokenId))
+    (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
+      { initialStack with stack := .vBigint 2 :: initialStack.stack }) = true) :
+    ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
+      tokenId codePart pre sig allPrevouts otherParentTx changePkh
+      otherBalance outputSatoshis changeAmount := by
+  let c := shippedFungibleTokenContract tokenId
+  have hSel : 2 < (c.methods.filter (·.isPublic)).length := by
+    simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod, shippedFtMergeMethod]
+  have hUses' : methodUsesCodePart (lowerStatefulContract c).methods c.properties
+      (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[2]'hSel)) = true := hUses
+  have hMain := ast_to_script_statefulDispatch_acceptAgrees_lowS
+    c bytes 2 hSel
+    [("sig", .tBytes), ("otherBalance", .tInt), ("allPrevouts", .tBytes),
+     ("otherParentTx", .tBytes), ("outputSatoshis", .tInt),
+     ("_changePKH", .tBytes), ("_changeAmount", .tInt), ("txPreimage", .tBytes)]
+    codePart sp
+    { params := [("sig", .vBytes sig), ("otherBalance", .vBigint otherBalance),
+                 ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
+                 ("outputSatoshis", .vBigint outputSatoshis),
+                 ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
+                 ("txPreimage", .vBytes pre)],
+      props := initProps }
+    initialStack
+    hWF hVer hComp hSplit rfl (by rw [hFlag]; exact hOracle) (by rw [hUses']; exact hEntry)
+  unfold acceptAgrees at hMain
+  rw [hUses', toOption_isSome_eq_isOk_s] at hMain
+  exact shippedFt_merge_ast_ok_implies_spec tokenId codePart pre sig allPrevouts otherParentTx
+    changePkh otherBalance outputSatoshis changeAmount initProps hTokProp (hMain.mpr hAccept)
+
+/-- **Wave 59 `compileHexSafe` + `scriptAcceptsClean` Bridge for Shipped Contracts (Audit Finding R2):**
+Upgrades any `evalStatefulMethodAST` specification theorem directly onto `Pipeline.compileHexSafe`
+deployment hex bytes + BIP-62 `scriptAcceptsClean` (`CLEANSTACK` + `MINIMALDATA`), covering active
+parameter gates, hoisted `OP_CODESEPARATOR`, R-010 prologue, and active R-095 `_codePart` pins! -/
+theorem compileHexSafe_statefulDispatch_clean_implies_ast_ok
+    (c : SContractAST) (hex : String)
+    (sel : Nat) (hSel : sel < (c.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hWF : checkSContractASTWF c = true)
+    (hVer : checkCompileHexCompleteStatefulDispatch (lowerStatefulContract c) = true)
+    (hCompileHex : Pipeline.compileHexSafe (lowerStatefulContract c) = .ok hex)
+    (hSplit : splitStatefulBody (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)).body = some sp)
+    (hΓ0 : initialParamTypes? (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)) = some Γ0)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv (lowerStatefulContract c)
+      (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel))
+      (methodUsesCodePart (lowerStatefulContract c).methods c.properties
+        (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)))
+      codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates (lowerStatefulContract c)
+      (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)) initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen (lowerStatefulContract c))
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      (Emit.publicMethodsOf (compileHexStackOf (lowerStatefulContract c)))[sel]? = some sm →
+      peelParamGates (lowerStatefulContract c)
+        (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)) sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hPropsBound : ∀ p ∈ c.properties, (initialAnf.lookupProp p.name).isSome = true) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      (scriptAcceptsClean (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) = true →
+       (evalStatefulMethodAST c
+          (methodUsesCodePart (lowerStatefulContract c).methods c.properties
+            (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)))
+          codePart ((c.methods.filter (·.isPublic))[sel]'hSel)
+          initialAnf.params initialAnf.props initialAnf.outputs).isOk = true) := by
+  let p0 := lowerStatefulContract c
+  have hPubFilter : p0.methods.filter (·.isPublic) =
+      (c.methods.filter (·.isPublic)).map (lowerStatefulMethodOf c) := by
+    unfold p0 lowerStatefulContract
+    have hGo : ∀ (ms : List SMethodAST),
+        (ms.map (lowerStatefulMethodIn (c.properties.map (·.name)) c.methods)).filter (·.isPublic) =
+        (ms.filter (·.isPublic)).map (lowerStatefulMethodOf c) := by
+      intro ms; induction ms with
+      | nil => rfl
+      | cons x xs ih =>
+          simp only [List.map_cons, List.filter_cons]
+          have hP : (lowerStatefulMethodIn (c.properties.map (·.name)) c.methods x).isPublic = x.isPublic := rfl
+          rw [hP]; cases x.isPublic <;> simp [ih, lowerStatefulMethodOf]
+    exact hGo c.methods
+  have hSel0 : sel < (p0.methods.filter (·.isPublic)).length := by
+    rw [hPubFilter, List.length_map]; exact hSel
+  have hGet0 : (p0.methods.filter (·.isPublic))[sel]'hSel0 =
+      lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel) := by
+    simp only [hPubFilter, List.getElem_map]
+  obtain ⟨bytes, hHex, hMin, hClean, _, _⟩ :=
+    compileHexSafe_complete_statefulDispatch_acceptAgreesClean_lowS
+      p0 hex sel hSel0 Γ0 codePart sp initialAnf initialStack
+      hCompileHex hVer (by rw [hGet0]; exact hSplit) (by rw [hGet0]; exact hΓ0)
+      hOracle (by rw [hGet0]; exact hEntry) (by rw [hGet0]; exact hGates)
+      hCodeLen (fun sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid hSm hPeel =>
+        hPinTop sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid hSm (by rw [← hGet0]; exact hPeel))
+  refine ⟨bytes, hHex, hMin, fun hAccClean => ?_⟩
+  unfold acceptAgreesClean at hClean
+  have hAnfSome : (ANF.Eval.evalBindingsPS p0.properties
+      (methodUsesCodePart p0.methods p0.properties ((p0.methods.filter (·.isPublic))[sel]'hSel0))
+      codePart p0.methods initialAnf ((p0.methods.filter (·.isPublic))[sel]'hSel0).body).toOption.isSome = true :=
+    hClean.mpr hAccClean
+  have hPubMem : (c.methods.filter (·.isPublic))[sel]'hSel ∈ c.methods.filter (·.isPublic) := List.getElem_mem hSel
+  have hAstEq := evalStatefulMethodAST_lowerStatefulContract_toOption_isSome_eq c hWF
+    ((c.methods.filter (·.isPublic))[sel]'hSel)
+    (List.mem_filter.mp hPubMem).1 (List.mem_filter.mp hPubMem).2
+    (methodUsesCodePart p0.methods c.properties (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)))
+    codePart initialAnf hPropsBound
+  rw [← toOption_isSome_eq_isOk_s, hAstEq]
+  simpa only [p0, hGet0] using hAnfSome
+
+/-- **Wave 59 `compileHexSafe` + `scriptAcceptsClean` Shipped `FungibleToken.merge` Theorem (Audit Finding R2):**
+End-to-end guarantee directly on `Pipeline.compileHexSafe` hex bytes + BIP-62 `MINIMALDATA` +
+`scriptAcceptsClean` (`CLEANSTACK`) for the 3-method `shippedFungibleTokenContract`! -/
+theorem shippedFt_merge_compileHexSafe_clean_implies_spec
+    (tokenId codePart : ByteArray) (hex : String) (sp : StatefulBodySplit)
+    (sig allPrevouts otherParentTx changePkh pre : ByteArray)
+    (otherBalance outputSatoshis changeAmount : Int)
+    (initProps : List (String × Value)) (initialStack : StackState)
+    (hWF : checkSContractASTWF (shippedFungibleTokenContract tokenId) = true)
+    (hVer : checkCompileHexCompleteStatefulDispatch (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = true)
+    (hCompileHex : Pipeline.compileHexSafe (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = .ok hex)
+    (hSplit : splitStatefulBody (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod).body = some sp)
+    (hUses : methodUsesCodePart (lowerStatefulContract (shippedFungibleTokenContract tokenId)).methods
+      (shippedFungibleTokenContract tokenId).properties
+      (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) = true)
+    (hFlag : pushTxFlagByte sp.flag = 65)
+    (hOracle : PushTxOracleConsistent 65)
+    (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
+      (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) true codePart
+      [("sig", .tBytes), ("otherBalance", .tInt), ("allPrevouts", .tBytes),
+       ("otherParentTx", .tBytes), ("outputSatoshis", .tInt),
+       ("_changePKH", .tBytes), ("_changeAmount", .tInt), ("txPreimage", .tBytes)]
+      { params := [("sig", .vBytes sig), ("otherBalance", .vBigint otherBalance),
+                   ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
+                   ("outputSatoshis", .vBigint outputSatoshis),
+                   ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
+                   ("txPreimage", .vBytes pre)],
+        props := initProps }
+      initialStack)
+    (hGates : ParamsSatisfyGates (lowerStatefulContract (shippedFungibleTokenContract tokenId))
+      (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen (lowerStatefulContract (shippedFungibleTokenContract tokenId)))
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      (Emit.publicMethodsOf (compileHexStackOf (lowerStatefulContract (shippedFungibleTokenContract tokenId))))[2]? = some sm →
+      peelParamGates (lowerStatefulContract (shippedFungibleTokenContract tokenId))
+        (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hPropsBound : ∀ p ∈ (shippedFungibleTokenContract tokenId).properties,
+      (ANF.Eval.State.lookupProp { params := [("sig", .vBytes sig), ("otherBalance", .vBigint otherBalance),
+        ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
+        ("outputSatoshis", .vBigint outputSatoshis), ("_changePKH", .vBytes changePkh),
+        ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)], props := initProps } p.name).isSome = true)
+    (hTokProp : (initProps.find? (·.1 == "tokenId")).map Prod.snd = some (.vBytes tokenId)) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      (scriptAcceptsClean (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint 2 :: initialStack.stack }) = true →
+       ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
+         tokenId codePart pre sig allPrevouts otherParentTx changePkh
+         otherBalance outputSatoshis changeAmount) := by
+  let c := shippedFungibleTokenContract tokenId
+  have hSel : 2 < (c.methods.filter (·.isPublic)).length := by
+    simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod, shippedFtMergeMethod]
+  obtain ⟨bytes, hHex, hMin, hImp⟩ :=
+    compileHexSafe_statefulDispatch_clean_implies_ast_ok c hex 2 hSel
+      [("sig", .tBytes), ("otherBalance", .tInt), ("allPrevouts", .tBytes),
+       ("otherParentTx", .tBytes), ("outputSatoshis", .tInt),
+       ("_changePKH", .tBytes), ("_changeAmount", .tInt), ("txPreimage", .tBytes)]
+      codePart sp
+      { params := [("sig", .vBytes sig), ("otherBalance", .vBigint otherBalance),
+                   ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
+                   ("outputSatoshis", .vBigint outputSatoshis),
+                   ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
+                   ("txPreimage", .vBytes pre)],
+        props := initProps }
+      initialStack hWF hVer hCompileHex hSplit rfl (by rw [hFlag]; exact hOracle)
+      (by rw [show methodUsesCodePart (lowerStatefulContract c).methods c.properties
+        (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[2]'hSel)) = true from hUses]; exact hEntry)
+      hGates hCodeLen hPinTop hPropsBound
+  refine ⟨bytes, hHex, hMin, fun hClean => ?_⟩
+  have hOk := hImp hClean
+  rw [show methodUsesCodePart (lowerStatefulContract c).methods c.properties
+    (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[2]'hSel)) = true from hUses] at hOk
+  exact shippedFt_merge_ast_ok_implies_spec tokenId codePart pre sig allPrevouts otherParentTx
+    changePkh otherBalance outputSatoshis changeAmount initProps hTokProp hOk
+
 /-! ## Part 4: Concrete Anti-Vacuity Compilation, Gate, & BIP-143 Spendability `#guard` Suite -/
 
 private def samplePk33A : ByteArray := ByteArray.mk (#[0x02] ++ Array.replicate 32 0x11)
@@ -1955,6 +3264,22 @@ private def sampleMetadata : ByteArray := ByteArray.mk #[0x6e, 0x66, 0x74]
   (shippedFungibleTokenContract sampleTokenId).properties
   (lowerStatefulMethodOf (shippedFungibleTokenContract sampleTokenId) shippedFtSendMethod) == true
 
+#guard methodUsesCodePart
+  (lowerStatefulContract (shippedFungibleTokenContract sampleTokenId)).methods
+  (shippedFungibleTokenContract sampleTokenId).properties
+  (lowerStatefulMethodOf (shippedFungibleTokenContract sampleTokenId) shippedFtMergeMethod) == true
+
+-- 3. Wave 59 (R2): All 3 shipped contracts (including 3-method FungibleToken) pass FULL
+--    `checkCompileHexCompleteStatefulDispatchTR` and `Pipeline.compileHexSafe`!
+#guard checkCompileHexCompleteStatefulDispatchTR (lowerStatefulContract (shippedAuctionContract samplePk33A 1000)) == true
+#guard (Pipeline.compileHexSafe (lowerStatefulContract (shippedAuctionContract samplePk33A 1000))).isOk == true
+
+#guard checkCompileHexCompleteStatefulDispatchTR (lowerStatefulContract (shippedSimpleNftContract sampleTokenId sampleMetadata)) == true
+#guard (Pipeline.compileHexSafe (lowerStatefulContract (shippedSimpleNftContract sampleTokenId sampleMetadata))).isOk == true
+
+#guard checkCompileHexCompleteStatefulDispatchTR (lowerStatefulContract (shippedFungibleTokenContract sampleTokenId)) == true
+#guard (Pipeline.compileHexSafe (lowerStatefulContract (shippedFungibleTokenContract sampleTokenId))).isOk == true
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms shippedAuction_bid_compiled_accept_implies_spec
@@ -1963,6 +3288,9 @@ private def sampleMetadata : ByteArray := ByteArray.mk #[0x6e, 0x66, 0x74]
 #audit_axioms shippedSimpleNft_burn_compiled_accept_implies_spec
 #audit_axioms shippedFt_send_compiled_accept_implies_spec
 #audit_axioms shippedFt_transfer_compiled_accept_implies_spec
+#audit_axioms shippedFt_merge_compiled_accept_implies_spec
+#audit_axioms compileHexSafe_statefulDispatch_clean_implies_ast_ok
+#audit_axioms shippedFt_merge_compileHexSafe_clean_implies_spec
 
 end ShippedContractInvariants
 end CompSim

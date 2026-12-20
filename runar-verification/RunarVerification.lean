@@ -108,6 +108,7 @@ import RunarVerification.Stack.CompSim.CompileHexSafeActivePins
 import RunarVerification.Stack.CompSim.CompileHexSafeComplete
 import RunarVerification.Stack.CompSim.VerifierSoundness
 import RunarVerification.Stack.CompSim.PreDeserializeEntry
+import RunarVerification.Stack.CompSim.StatefulOutputCapstones
 import RunarVerification.Stack.CompSim.CompileHexSafeEcUnified
 import RunarVerification.Stack.CompSim.CompileHexSafePass3MUnified
 import RunarVerification.Stack.CompSim.FlagshipSecurityInvariants
