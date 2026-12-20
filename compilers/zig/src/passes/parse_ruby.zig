@@ -2854,10 +2854,13 @@ const Parser = struct {
             return Expression{ .identifier = "assert" };
         }
 
-        // self keyword
+        // self keyword. F-0252: kept as `self`, not rewritten to the receiver
+        // `this`: the six peer tiers treat `self` in a .runar.rb expression as
+        // an undefined name, and the type checker accepts only `this` as the
+        // contract, so `hash160(self.pk)` is refused instead of reading @pk.
         if (tok.kind == .kw_self) {
             _ = self.bump();
-            return Expression{ .identifier = "this" };
+            return Expression{ .identifier = "self" };
         }
 
         // Identifier or function call
