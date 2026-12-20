@@ -68,11 +68,11 @@ import static runar.lang.Builtins.verifyWOTS;
  *   <li>{@code ecdsaPubKey}: 33 bytes (compressed secp256k1 public key).</li>
  * </ul>
  *
- * <p><strong>Note:</strong> WOTS+ is a one-time signature. Re-using the
- * same WOTS keypair to sign two different ECDSA-sig messages leaks
- * enough information to forge further signatures. For multi-spend wallets,
- * see the SLH-DSA-based {@link runar.examples.sphincswallet.SPHINCSWallet}
- * which uses the same hybrid pattern with a stateless many-time signature.
+ * <p><strong>Note (one-time key):</strong> a WOTS+ keypair may authorize only ONE distinct message (here, one ECDSA signature).
+ * Signing a second different message with the same keypair leaks enough of the secret to forge further signatures, so use
+ * a fresh WOTS+ key (new wotsPubKeyHash) for every UTXO. For many-time use see the SLH-DSA-based
+ * {@link runar.examples.sphincswallet.SPHINCSWallet}, which uses the same hybrid pattern with a stateless many-time
+ * signature.
  */
 class PostQuantumWallet extends SmartContract {
 

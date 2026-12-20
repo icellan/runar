@@ -11,11 +11,11 @@ classical ECDSA with WOTS+ (Winternitz One-Time Signature):
  2. WOTS+ proves the ECDSA signature was authorized by the WOTS key
     holder -- the ECDSA signature bytes ARE the message that WOTS signs.
 
-A quantum attacker who can break ECDSA could forge a valid ECDSA
-signature, but they cannot produce a valid WOTS+ signature over their
-forged sig without knowing the WOTS secret key. WOTS+ security relies
-only on SHA-256 collision resistance, not on any number-theoretic
-assumption vulnerable to Shor's algorithm.
+A quantum attacker who can break ECDSA could forge a valid ECDSA signature, but cannot produce a valid WOTS+
+signature over the forged sig without the WOTS secret key. WOTS+ relies only on SHA-256 collision resistance, not Shor-vulnerable math.
+ONE-TIME KEY: a WOTS+ keypair may authorize only ONE distinct message (here, one ECDSA signature). Signing a second
+different message with the same keypair leaks enough of the secret to forge further signatures, so use a fresh WOTS+ key
+(new wotsPubKeyHash) for every UTXO. For many-time use see the SLH-DSA wallet (the sphincs-wallet example).
 
 Locking Script Layout (~10 KB)
 ==============================
