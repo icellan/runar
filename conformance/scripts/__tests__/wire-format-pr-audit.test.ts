@@ -1734,3 +1734,61 @@ describe('wire-format-pr-audit — CI wiring (P0-4: the audit must run on the pa
     expect(wiring).toContain('${{ github.event.pull_request.base.ref }}');
   });
 });
+
+describe('wire-format-pr-audit — F-0834: exception grant date and duplicate paths', () => {
+  const STATE = 'packages/runar-sdk/src/state.ts';
+  const content = () => stubContent({ sha: { [STATE]: STATE_TS_SHA } });
+
+  it('control: a well-formed exception granted today still applies', () => {
+    const res = auditChangedPaths([STATE], { exceptions: [exception()], content: content(), now: NOW });
+    expect(res.ok).toBe(true);
+    expect(res.exceptionsUsed).toHaveLength(1);
+  });
+
+  it('a future-dated grant cannot stretch the 180-day cap (date must not be after now)', () => {
+    const res = auditChangedPaths([STATE], {
+      exceptions: [exception({ date: '2031-01-01', expires: '2031-06-01' })],
+      content: content(),
+      now: NOW,
+    });
+    expect(res.ok, 'a grant dated 5 years ahead was accepted').toBe(false);
+    expect(res.exceptionsUsed).toEqual([]);
+    expect(res.problems.join('\n')).toMatch(/"date".*(future|after)/i);
+  });
+
+  it('a grant dated tomorrow is refused, today is fine', () => {
+    const tomorrow = auditChangedPaths([STATE], {
+      exceptions: [exception({ date: '2026-08-06', expires: '2026-09-05' })],
+      content: content(),
+      now: NOW,
+    });
+    expect(tomorrow.ok).toBe(false);
+    const today = auditChangedPaths([STATE], {
+      exceptions: [exception({ date: '2026-08-05' })],
+      content: content(),
+      now: NOW,
+    });
+    expect(today.ok).toBe(true);
+  });
+
+  it('two entries for one path are a problem, and neither silently shadows the other', () => {
+    const res = auditChangedPaths([STATE], {
+      exceptions: [exception(), exception({ reason: 'a second, different justification for the same file' })],
+      content: content(),
+      now: NOW,
+    });
+    expect(res.ok, 'a duplicated exception path was accepted').toBe(false);
+    expect(res.problems.join('\n')).toMatch(/duplicate/i);
+    expect(res.exceptionsUsed).toEqual([]);
+  });
+
+  it('distinct paths are not duplicates', () => {
+    const other = 'packages/runar-rb/lib/runar/sdk/state.rb';
+    const res = auditChangedPaths([STATE, other], {
+      exceptions: [exception(), exception({ path: other })],
+      content: stubContent({ sha: { [STATE]: STATE_TS_SHA, [other]: STATE_TS_SHA } }),
+      now: NOW,
+    });
+    expect(res.problems.filter((p) => /duplicate/i.test(p))).toEqual([]);
+  });
+});

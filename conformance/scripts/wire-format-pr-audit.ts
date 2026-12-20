@@ -832,7 +832,15 @@ function exceptionProblems(entry: WireFormatException, index: number, now: Date)
     );
   }
   const granted = typeof entry?.date === 'string' ? parseIsoDate(entry.date) : null;
-  if (!granted) problems.push(`${at}: missing/invalid "date" (must be YYYY-MM-DD)`);
+  if (!granted) {
+    problems.push(`${at}: missing/invalid "date" (must be YYYY-MM-DD)`);
+  } else if (granted.getTime() > now.getTime()) {
+    // A grant dated in the future would let "expires" sit years out while still
+    // passing the 180-day-after-"date" cap (F-0834).
+    problems.push(
+      `${at}: "date" ${entry.date} is in the future — a grant cannot be dated after the day it is reviewed`,
+    );
+  }
   const expires = typeof entry?.expires === 'string' ? parseIsoDate(entry.expires) : null;
   if (!expires) {
     problems.push(
@@ -1013,9 +1021,25 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
   const exceptions = opts.exceptions ?? [];
   const validated = exceptions.map((e, i) => ({ entry: e, problems: exceptionProblems(e, i, now) }));
   const problems = validated.flatMap((v) => v.problems);
+  // Two entries for one path would let the later one silently replace the
+  // earlier in the lookup below. Report it, and let NEITHER apply (F-0834).
+  const pathCounts = new Map<string, number>();
+  for (const v of validated) {
+    if (typeof v.entry?.path === 'string') pathCounts.set(v.entry.path, (pathCounts.get(v.entry.path) ?? 0) + 1);
+  }
+  for (const [path, n] of pathCounts) {
+    if (n > 1) {
+      problems.push(
+        `${EXCEPTIONS_REL}: duplicate entries for "${path}" (${n}) — one path may have one exception; ` +
+          'merge them or remove the stale one',
+      );
+    }
+  }
   // A malformed entry never justifies anything.
   const exceptionByPath = new Map(
-    validated.filter((v) => v.problems.length === 0).map((v) => [v.entry.path, v.entry]),
+    validated
+      .filter((v) => v.problems.length === 0 && (pathCounts.get(v.entry.path) ?? 0) === 1)
+      .map((v) => [v.entry.path, v.entry]),
   );
 
   const allWireHits = paths.filter((p) => wireFamilyOf(p) !== null);
