@@ -297,6 +297,64 @@ describe('RED-PROOF 3: codeSeparatorIndex/Indices shifted by one, script unchang
 });
 
 // ---------------------------------------------------------------------------
+// RED-PROOF 5 (F-1187) — a `SIZE(_codePart)` equality pin whose codePartLenSlot
+// descriptor was dropped
+// ---------------------------------------------------------------------------
+//
+// T9 used to check only that every DECLARED codePartLenSlot lands on a pin. The
+// converse was unchecked: if a compiler emitted a pin and omitted its
+// codePartLenSlots entry, the reference left the compile-time length in place
+// exactly as every SDK does, the derived code part equalled every tier's output,
+// and the gate stayed green — while any deployment whose constructor args change
+// the code-part length fails OP_NUMEQUALVERIFY on every spend. The corruption
+// is applied to an in-memory copy.
+
+describe('RED-PROOF 5: a codePartLenSlots entry deleted while its pin stays in the script', () => {
+  const lenSlotCases = CASES.filter((c) => (loadCase(c).artifact.codePartLenSlots ?? []).length > 0);
+
+  it('the matrix contains `_codePart` length pins (this block is not vacuous)', () => {
+    expect(lenSlotCases.length).toBeGreaterThan(0);
+  });
+
+  it('GREEN control: the unmodified artifacts report no T9 violation', () => {
+    for (const name of lenSlotCases) {
+      const input = loadCase(name);
+      expect(codes(deriveVertical(input.artifact, input.constructorArgs).violations)).not.toContain(
+        'T9-codepart-len-slot-missing',
+      );
+    }
+  });
+
+  it('deleting codePartLenSlots[1] from the pushdata1 CodeSep artifact reports a T9 violation', () => {
+    const input = clone(loadCase('codesep-tag-pushdata1'));
+    expect(input.artifact.codePartLenSlots!.length).toBeGreaterThanOrEqual(2);
+    expect(deriveVertical(input.artifact, input.constructorArgs).violations).toEqual([]);
+
+    input.artifact.codePartLenSlots!.splice(1, 1);
+
+    const v = deriveVertical(input.artifact, input.constructorArgs).violations;
+    expect(codes(v)).toContain('T9-codepart-len-slot-missing');
+  });
+
+  it.each(lenSlotCases)('%s: deleting any single codePartLenSlots entry reports a T9 violation', (name) => {
+    const base = loadCase(name);
+    for (let i = 0; i < base.artifact.codePartLenSlots!.length; i++) {
+      const input = clone(base);
+      input.artifact.codePartLenSlots!.splice(i, 1);
+      const v = deriveVertical(input.artifact, input.constructorArgs).violations;
+      expect(codes(v), `entry ${i} deleted`).toContain('T9-codepart-len-slot-missing');
+    }
+  });
+
+  it('deleting every entry (the field absent) reports a T9 violation too', () => {
+    const input = clone(loadCase('codesep-tag-zero'));
+    delete input.artifact.codePartLenSlots;
+    const v = deriveVertical(input.artifact, input.constructorArgs).violations;
+    expect(codes(v)).toContain('T9-codepart-len-slot-missing');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // RED-PROOF 4 — the script's OP_CODESEPARATOR moves, artifact untouched
 // ---------------------------------------------------------------------------
 
