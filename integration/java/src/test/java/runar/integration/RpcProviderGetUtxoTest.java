@@ -148,8 +148,8 @@ class RpcProviderGetUtxoTest {
     }
 
     @Test
-    @DisplayName("F-0586: an output the node reports as spent (gettxout null) is not a UTXO")
-    void spentOutputIsNull() throws IOException {
+    @DisplayName("F-0586: an outpoint gettxout reports as absent from the UTXO set (null) is not a UTXO")
+    void outpointAbsentFromUtxoSetIsNull() throws IOException {
         // getrawtransaction still knows the tx and its vout, but gettxout answers
         // null: the outpoint is spent (or unknown to the UTXO set). Proves the
         // spentness check; does not prove it against a real node.
