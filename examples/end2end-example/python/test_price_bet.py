@@ -50,13 +50,13 @@ def _bet(strike_price: int) -> "PriceBet":
     )
 
 
-def test_settle_above_strike_pays_alice():
+def test_settle_above_strike_authorizes_alice():
     """price > strike → alice wins, alice_sig is checked, bob_sig ignored."""
     bet = _bet(strike_price=50_000)
     bet.settle(60_000, _RABIN_SIG_60000, _RABIN_PAD_60000, ALICE.test_sig, b"\x00" * 72)
 
 
-def test_settle_at_or_below_strike_pays_bob():
+def test_settle_below_strike_authorizes_bob():
     """price <= strike → bob wins, bob_sig is checked."""
     bet = _bet(strike_price=70_000)
     bet.settle(60_000, _RABIN_SIG_60000, _RABIN_PAD_60000, b"\x00" * 72, BOB.test_sig)
@@ -127,7 +127,7 @@ def test_cancel_rejects_when_bobs_signature_is_invalid(bad_kind):
 # existing "at or below strike" row uses a price strictly below. At exactly the
 # strike Bob wins: his signature is the one checked, Alice's is ignored, and
 # Alice's valid signature alone must not be enough.
-def test_settle_exactly_at_strike_pays_bob():
+def test_settle_exactly_at_strike_authorizes_bob():
     bet = _bet(strike_price=60_000)
     bet.settle(60_000, _RABIN_SIG_60000, _RABIN_PAD_60000, b"\x00" * 72, BOB.test_sig)
 
