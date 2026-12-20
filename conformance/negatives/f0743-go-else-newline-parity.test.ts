@@ -31,7 +31,13 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 // on the next line, and `else` after a trailing line comment, are refused by
 // a diagnostic (not a crash); the six non-Go tiers give the shared sentence;
 // `} else {` on one line compiles to one hex in all seven (control).
-// What it does NOT prove: a shared sentence on the `};` row.
+// Round 3 (review): `}; else if` is refused at parse in Ruby (and in Zig, by
+// reading) too: a statement that starts with `else` is now an error with the
+// shared sentence there. Before, Ruby refused it only in the type checker as
+// "Undefined variable 'else'", and compiled it when a parameter was named
+// `else` (Ruby, Python and Java accept that parameter name).
+//
+// What it does NOT prove: a shared sentence on the `;` rows.
 //
 // Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is
 // rebuilt from this source (CI pins Zig 0.16.0; the host Zig cannot build
@@ -86,6 +92,15 @@ const BAD = [
   { name: 'else if on the next line', text: src('\n\t', ELSE_IF), shared: true },
   { name: 'else after a trailing line comment', text: src(' // done\n\t', ELSE_BLOCK), shared: true },
   { name: '}; else { on one line (round 2)', text: src('; ', ELSE_BLOCK), shared: false },
+  // Round 3 (review): Ruby read `else` here as an identifier statement and the
+  // if as a separate statement; refused only by its type checker, and with a
+  // parameter named `else` it compiled (78527955a063...).
+  { name: '}; else if (round 3)', text: src('; ', ELSE_IF), shared: false },
+  {
+    name: '}; else if with a parameter named else (round 3)',
+    text: src('; ', ELSE_IF).replace('Unlock(x runar.Bigint)', 'Unlock(x runar.Bigint, else runar.Bigint)'),
+    shared: false,
+  },
 ];
 
 describe('F-0743: a .runar.go else on a later line is refused in every tier', () => {

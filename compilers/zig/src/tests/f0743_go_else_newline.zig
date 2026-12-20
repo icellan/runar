@@ -45,6 +45,20 @@ test "F-0743 an else on the line after the if block's } is refused" {
     try expectRefused(src(" // done\n\t", ELSE_BLOCK));
 }
 
+// Round 3 (review): `}; else if ...` reached the statement parser as an
+// identifier statement `else`; a statement that starts with `else` is now a
+// parse error with the shared sentence (14:4 = the `else`).
+test "F-0743 an else after }; is refused at the else" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const r = compiler_api.parseSource(arena_state.allocator(), src("; ", ELSE_IF), FILE);
+    const want = FILE ++ ":14:4: " ++ MSG;
+    for (r.errors) |e| if (std.mem.eql(u8, e, want)) return;
+    std.debug.print("want \"{s}\"; got:\n", .{want});
+    for (r.errors) |e| std.debug.print("  {s}\n", .{e});
+    return error.MissingDiagnostic;
+}
+
 test "F-0743 } else { on one line parses" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

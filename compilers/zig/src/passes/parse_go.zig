@@ -2005,6 +2005,15 @@ const Parser = struct {
     }
 
     fn parseStatementInner(self: *Parser) ?Statement {
+        // F-0743: an `else` cannot start a statement. One that does was cut
+        // off from its if by a `;` (`}; else if ...`), and used to be read as
+        // an identifier expression statement followed by a separate if.
+        if (self.checkIdent("else")) {
+            self.addError(go_else_newline_msg);
+            _ = self.bump();
+            return self.parseStatement();
+        }
+
         // if statement (Go: no parens around condition)
         if (self.checkIdent("if")) return self.parseIfStmt();
 

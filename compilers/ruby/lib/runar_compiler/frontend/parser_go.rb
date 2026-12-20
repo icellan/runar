@@ -1337,6 +1337,20 @@ module RunarCompiler
       def parse_statement_inner
         location = loc
 
+        # F-0743: an `else` cannot start a statement. One that does was cut off
+        # from its if by a `;` (`}; else if ...`), and used to be read as an
+        # identifier statement `else` followed by a separate if.
+        if check_ident("else")
+          else_tok = peek
+          @errors << Diagnostic.new(
+            message: Frontend.go_else_newline_message,
+            severity: Severity::ERROR,
+            loc: SourceLocation.new(file: @file_name, line: else_tok.line, column: else_tok.col)
+          )
+          advance
+          return parse_statement
+        end
+
         # N-153: a `{` cannot start a statement (no block statement, and not a
         # brace composite literal). Refuse it, as the TS reference does, and
         # skip the balanced braces.

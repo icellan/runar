@@ -39,6 +39,17 @@ class TestF0743GoElseNewline < Minitest::Test
     end
   end
 
+  # Round 3 (review): `}; else if ...` reached the statement parser as an
+  # identifier statement `else` followed by a separate if, and was refused only
+  # by the type checker ("Undefined variable 'else'"); with a parameter named
+  # `else` it compiled. A statement that starts with `else` is now a parse
+  # error with the shared sentence.
+  def test_else_if_after_explicit_semicolon_is_refused
+    assert_includes parse(src('; ', ELSE_IF)).errors.map(&:format_message), "#{FILE}:14:4: #{MSG}"
+    with_param = src('; ', ELSE_IF).sub('Unlock(x runar.Bigint)', 'Unlock(x runar.Bigint, else runar.Bigint)')
+    assert_includes parse(with_param).errors.map(&:format_message), "#{FILE}:14:4: #{MSG}"
+  end
+
   def test_else_on_same_line_is_accepted
     assert_empty parse(src(' ', ELSE_BLOCK)).errors.map(&:format_message)
   end
