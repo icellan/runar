@@ -36,7 +36,8 @@ theorem valueAsNum?_eq_asNum? (v : Value) : valueAsNum? v = asNum? v := by
 theorem valueAsBytesNum?_eq_asBytesNum? (v : Value) : valueAsBytesNum? v = asBytesNum? v := by
   cases v with
   | vBigint i => simp [valueAsBytesNum?, asBytesNum?_vBigint]
-  | vBytes _ | vOpaque _ | vBool _ | vThis => rfl
+  | vBool b => cases b <;> rfl
+  | vBytes _ | vOpaque _ | vThis => rfl
 
 private theorem runOps_ifOp_true (thn : List StackOp) (els : Option (List StackOp))
     (rest : List Value) (s : StackState) (hStk : s.stack = .vBool true :: rest) :

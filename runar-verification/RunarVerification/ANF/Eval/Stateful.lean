@@ -102,6 +102,7 @@ def valueAsBytesNum? : Value → Option ByteArray
   | .vBytes b => some b
   | .vOpaque b => some b
   | .vBigint i => some (encodeMinimalLE i)
+  | .vBool b => some (if b then ByteArray.mk #[0x01] else ByteArray.empty)
   | _ => none
 
 /-! ## CompactSize VarInt & PushData Encoding/Decoding (Exact Stack Semantics) -/

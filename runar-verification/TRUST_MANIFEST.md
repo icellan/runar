@@ -14,7 +14,7 @@ counts:
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all 151 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
+| Lean compiler warnings | 0 | Across all 156 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -2003,13 +2003,21 @@ axioms** and only the 2 permanent VM oracle axioms `authBackend` and
   checks (`scripts/verify-frontend-ast.sh --include-large`), and on-demand
   translation validation (`runarVerify` / `scripts/verify-with-lean.sh`).
 * **VM-model differential assurance.** `Stack/Eval/Defs.lean` is checked
-  against the production `@bsv/sdk` `Spend` interpreter via 175/175
+  against the production `@bsv/sdk` `Spend` interpreter via 182/182
   hand-crafted adversarial vectors (`scripts/verify-vm-differential.sh`, including
   Wave 53b unary ops on parsed `vBytes` pushdata, truncating `OP_2DIV` /
   `OP_RSHIFTNUM`, negative shift rejection in `OP_LSHIFTNUM` / `OP_RSHIFTNUM`,
-  and Wave 55a `OP_0NOTEQUAL` `asNum?` / `01 11 92` / `OP_BIN2NUM` minimalization)
-  and 4,500/4,500 randomized programs across 15 adversarial opcode families
-  (`scripts/fuzz-vm-differential.sh`), with 0 drifts.
+  Wave 55a `OP_0NOTEQUAL` `asNum?` / `01 11 92` / `OP_BIN2NUM` minimalization,
+  and Wave 58 `OP_0NOTEQUAL → OP_SIZE → OP_NIP` `.vBool` coercion + non-minimal
+  numeric rejection) and 4,500/4,500 randomized programs across 15 adversarial
+  opcode families (`scripts/fuzz-vm-differential.sh`), with 0 drifts. Wave 58
+  (`Stack/CompSim/BsvConsensusLifting.lean`) wires the unified BSV consensus VM
+  (`runBsvConsensusBytes`: post-Genesis `OP_RETURN`, strict numeric `MINIMALDATA`,
+  tx-bound `SIGHASH_FORKID` + BIP-146 `NULLFAIL`, BIP-147 `NULLDUMMY`) directly
+  into the `CompileHexSafeComplete` capstones; Waves 57–60 also add
+  `VerifierSoundness.lean`, `PreDeserializeEntry.lean`,
+  `StatefulOutputCapstones.lean`, and `DeployedLockingScriptCapstone.lean`
+  (all 0 compiler axioms, 0 `sorry`, `native_decide in TCB: false`).
 
 ## Policy
 

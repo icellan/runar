@@ -1692,7 +1692,7 @@ private theorem oe_size_equalverify (bs : ByteArray) (target : Nat)
                   simp [asBytesNum?, asBytes?_vBigint_ne_zero hi0]
               rw [hsz]
               exact hAfterSize (encodeMinimalLE i).size s0
-          | vBool _ => rfl
+          | vBool b => cases b <;> exact hAfterSize _ _
           | vThis => rfl
 
 private theorem oe_chainStep (step : Nat) :

@@ -14,10 +14,13 @@ standalone CLI/test drivers live under `tests/`), **0 `native_decide` repository
 **0 unproved `@[implemented_by]` compiler twins** (all 33 fast-path peephole/emit/pipeline
 twins migrated to kernel-proved `@[csimp]` in Wave 52; Ratchet 4 in `scripts/check-tcb-drift.sh`
 enforces `implemented_by ≤ 2`, oracle axioms only), and **0 Lean compiler warnings** across
-all 151 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
-**102/102** in-scope conformance fixtures are directly `VERIFIED` (both Fold-OFF and Fold-ON,
-**102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `fullWrapper`, **102/102** `pinAligned`)
-and **102/102** are live byte-exact in BOTH `tests/PipelineGolden.lean` AND `runarVerify --self-test`
+all 156 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
+**102/102** in-scope conformance fixtures are directly `VERIFIED` (102/102 in Fold-OFF via
+`pipelineConformance`, and 102/102 in BOTH Fold-OFF and Fold-ON via `foldParity` and
+`runarVerify --self-test` using the kernel-proved `VerifierSoundness.checkStrictVerifyKind`
+dispatcher with **102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `fullWrapper`,
+**102/102** `pinAligned`) and **102/102** are live byte-exact in BOTH `tests/PipelineGolden.lean`
+(default mode live-compiles all 22 crypto anchors) AND `runarVerify --self-test`
 (no 100 KB cutoff — all 17 multi-MB crypto anchors are live-compiled and byte-compared; only Go-only
 `bn254-pairing` is deferred). Every headline theorem is machine-checked via
 `#audit_axioms` and drift-gated by `scripts/check-tcb-drift.sh`.
@@ -497,29 +500,47 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 6. **Template (`artifact.script`) vs deployed locking script (`getLockingScript()`):**
    `artifact.leanCertificate` binds `scriptSha256` to `artifact.script` (the compiled
    template before SDK constructor-slot splicing or stateful `OP_RETURN` state-tail
-   appending). `packages/runar-sdk` (`verifyLeanCertificate`, `verifyDeployedLockingScript`)
-   explicitly reports `scope: 'direct' | 'template'` and lets callers enforce
-   `requireDirect` / `requireExactLockingScript` (`--verify-lean-direct` / `--require-direct`).
-   For arbitrary nested `.ifOp` trees (dispatch, control flow, stateful),
-   `Stack/CompSim/DeploymentSplicing.lean` (`spliceConstructorSlots_tree_eq_directEmit`,
-   `spliceConstructorSlots_tree_minimalData`) proves exact byte-equivalence and BIP-62
-   `MINIMALDATA` preservation of constructor-slot splicing.
-7. **Stateful `PushTxOracleConsistent`, BIP-143 derivation, output commitments & shipped contracts:**
+   appending). `packages/runar-sdk` (`verifyLeanCertificate`, `verifyDeployedLockingScript`,
+   `verifyContractInstance`, Wave 60) explicitly classifies `coverageLevel`
+   (`'deployed-exact' | 'direct-stateful-prefix' | 'direct-stateless' | 'template'`),
+   verifies the EXACT returned `RunarContract` instance's `getLockingScript()` in
+   `createVerifiedContract` / `deployVerifiedContract` (catching post-construction inscription
+   or state mutations), and lets callers enforce `requireDirect` / `requireExactLockingScript`
+   (`--verify-lean-direct` / `--require-direct`). In Lean, `Stack/CompSim/DeploymentSplicing.lean`
+   and `Stack/CompSim/DeployedLockingScriptCapstone.lean` (Waves 54 & 60) prove arbitrary
+   nested `.ifOp` constructor-slot + `codeSepIndexSlots` splicing equivalence and BIP-62
+   `MINIMALDATA` preservation (`spliceDeployTemplate_tree_eq_directEmit`,
+   `spliceDeployTemplate_tree_minimalData`), compose the full deployed locking script
+   (including post-Genesis `OP_RETURN <stateTail>`) directly into the unified BSV consensus VM
+   (`deployedLockingScript_complete_statefulDispatch_bsvConsensus_acceptAgreesClean_lowS`),
+   bridge SDK unlocking-script witness wire bytes to `StackInv` + `ParamsSatisfyGates`
+   (`runUnlockingOps_establishes_stackInv_and_gates`, `unlockingScript_bool_wire_satisfies_gate`),
+   and constructively discharge `hPinTop` from `Lower.emitCodePartAuthentication`'s actual
+   emitted prefix (`emittedCodePartAuthPrefix_derives_pinTop`).
+7. **Stateful `PushTxOracleConsistent`, BIP-143 derivation, output commitments, pre-deserialization entry & shipped contracts:**
    Stateful end-to-end theorems prove accept/reject equivalence under the abstract
    `PushTxOracleConsistent` preimage oracle hypothesis. Wave 55b
    (`Stack/CompSim/Bip143TxDerivation.lean`) constructs concrete `SpendingTx → ValidTxContext`
-   BIP-143 derivation (`validTxContext_of_spendingTx`, `extractOutputHash_buildPreimage`),
-   derives `PushTxOracleConsistent` constructively from transaction-bound ECDSA verification
-   (`pushTxOracleConsistent_of_ecdsaVerify`), strengthens agreement with output commitments
-   (`acceptAgreesWithOutputs_of_tx_all`), and discharges `hPinTop` from `OP_SIZE`
-   (`pinTop_derived_from_codePart_opSize`), while `Stack/CompSim/BoundDeploymentTyping.lean`
-   separates unbound templates from deployed typed contracts (`deployedProps_satisfies_envTyped_and_propsMatch`,
-   `p2pkh_deployed_25B_full_capstone`). Semantic output-byte commitments (e.g., `hash256(outputs)
-   == extractOutputHash(txPreimage)`) are enforced by the contract's on-chain assertions
-   and proved per-contract in `ShippedContractInvariants.lean` (Wave 56: exact shipped multi-method
-   `Auction` `bid`+`close` incl. N-027 pot payment, `SimpleNFT` `transfer`+`burn`, and `FungibleToken`
-   `transfer` 1-output + 2-output + `send` against independent specifications),
-   `ProductionInvariants.lean`, `StatefulCorpusInvariants.lean`, and
-   `FlagshipSecurityInvariants*.lean`. Wave 56 also adds BSV post-Genesis resource & spendability
-   profiling (`ResourceProfile` in `tests/RunarVerify.lean` + `scripts/report-resource-profile.sh`,
-   13/13 flagship contracts profiled against the 10 MB BSV policy limit).
+   BIP-143 derivation (`validTxContext_of_spendingTx`, `extractOutputHash_buildPreimage`) and
+   proves the conditional implication `pushTxOracleConsistent_of_ecdsaVerify` (IF `authBackend`
+   and `preimageBackend` are instantiated as tx-bound ECDSA verification against a real BIP-143
+   preimage, THEN `PushTxOracleConsistent` follows and is non-vacuous). Wave 57
+   (`Stack/CompSim/PreDeserializeEntry.lean`) separates pre-deserialization readonly typing
+   from post-deserialization full state typing (`typecheckSMethodStrictM_preDeserialize_sound`,
+   `pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_preDeserialize_unconditional_lowS`)
+   with concrete entry existence proofs for `Auction`, `SimpleNFT`, and `FungibleToken`.
+   Wave 58 (`Stack/CompSim/BsvConsensusLifting.lean`) fixes `.vBool` byte-coercion parity
+   (`51 92 82 77`) and wires `runBsvConsensusBytes` (post-Genesis `OP_RETURN`, strict numeric
+   `MINIMALDATA`, tx-bound `SIGHASH_FORKID` + BIP-146 `NULLFAIL`, BIP-147 `NULLDUMMY`) directly
+   into all four `CompileHexSafeComplete` capstones (182/182 adversarial vectors + 4,500/4,500
+   fuzz programs with 0 drifts). Wave 59 upgrades `ShippedContractInvariants.lean` to the exact
+   3-method `FungibleToken` (`transfer` + `send` + `merge` with joint balance conservation &
+   companion parent-tx verification, lifted onto `compileHexSafe` + `scriptAcceptsClean`, while
+   honestly documenting `SimpleNFT.burn`'s unconstrained spending outputs), and wires concrete
+   `SpendingTx` output-commitment capstones directly into `CompileHexSafeComplete` + 4 live
+   end-to-end `SpendingTx` realizability witnesses (`StatefulOutputCapstones.lean`: `Auction.bid`,
+   `SimpleNFT.transfer`, `FungibleToken.transfer` split, and `FungibleToken.merge` 2-input merge).
+   Waves 56–57 also provide BSV post-Genesis resource & spendability profiling (`ResourceProfile`
+   in `tests/RunarVerify.lean` + `scripts/report-resource-profile.sh`, 13/13 flagship contracts
+   profiled with accurate multisig `sigOpCount`, `maxStackEstimate`, and deploy + spending-tx fee
+   estimates against the 10 MB BSV policy limit).
