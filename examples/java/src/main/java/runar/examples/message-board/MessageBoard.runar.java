@@ -23,17 +23,17 @@ import static runar.lang.Builtins.checkSig;
  * <ul>
  *   <li>{@code checkPreimage} at each public method entry -- verifies
  *       the spending transaction matches the sighash preimage.</li>
- *   <li>State continuation at each public method exit -- serializes
- *       updated state into the new output script.</li>
+ *   <li>State continuation at the exit of each non-terminal method (post) --
+ *       serializes updated state into the new output script. burn is terminal and gets no continuation.</li>
  * </ul>
  *
  * <p><strong>Script layout (on-chain):</strong>
  * <pre>
- * Locking: &lt;contract logic&gt; OP_RETURN &lt;message&gt; &lt;owner&gt;
+ * Locking: &lt;contract logic, owner baked in&gt; OP_RETURN &lt;message&gt;
  * </pre>
- * The state ({@code message}) is serialized as push data after
- * OP_RETURN. The {@code owner} is readonly and baked into the locking
- * script. When spent, the compiler-injected preimage check ensures the
+ * Only the state ({@code message}) is serialized as push data after
+ * OP_RETURN. The {@code owner} is readonly: baked into the contract logic,
+ * not in the state. When spent, the compiler-injected preimage check ensures the
  * new output carries the correct updated state.
  *
  * <p><strong>Authorization:</strong> The {@link #post} method has no

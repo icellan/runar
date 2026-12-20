@@ -11,15 +11,15 @@ import type { PubKey, Sig, ByteString } from 'runar-lang';
  * the compiler automatically injects:
  *   - `checkPreimage` at each public method entry -- verifies the spending
  *     transaction matches the sighash preimage.
- *   - State continuation at each public method exit -- serializes updated
- *     state into the new output script.
+ *   - State continuation at the exit of each non-terminal method (post) --
+ *     serializes updated state into the new output script. burn is terminal and gets no continuation.
  *
  * **Script layout (on-chain):**
  * ```
- * Locking: <contract logic> OP_RETURN <message> <owner>
+ * Locking: <contract logic, owner baked in> OP_RETURN <message>
  * ```
- * The state (`message`) is serialized as push data after OP_RETURN. The
- * `owner` is readonly and baked into the locking script. When spent,
+ * Only the state (`message`) is serialized as push data after OP_RETURN. The
+ * `owner` is readonly: baked into the contract logic, not in the state. When spent,
  * the compiler-injected preimage check ensures the new output carries the
  * correct updated state.
  *
