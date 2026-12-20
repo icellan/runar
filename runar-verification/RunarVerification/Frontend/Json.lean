@@ -147,6 +147,11 @@ def decodeStmtFuel : Nat → Json → Except String Stmt
           .ok (.exprStmt (← decodeExprFuel defaultDecodeFuel (← j.getObjVal? "expr")))
       | "returnStmt" =>
           .ok (.returnStmt (← decodeExprFuel defaultDecodeFuel (← j.getObjVal? "expr")))
+      | "rawScript" =>
+          let bytes ← parseBytesVal j "bytes"
+          let inA ← getNatVal j "inArity"
+          let outA ← getNatVal j "outArity"
+          .ok (.rawScript bytes inA outA)
       | other => .error s!"unknown Stmt kind: {other}"
 
 def decodeStmtsFuel (fuel : Nat) : List Json → Except String (List Stmt)
@@ -203,6 +208,10 @@ def decodeSExprFuel : Nat → Json → Except String SExpr
           let fn ← getStr j "func"
           let args ← decodeSExprsFuel fuel (← getArr j "args")
           .ok (.call fn args)
+      | "methodCall" =>
+          let m ← getStr j "method"
+          let args ← decodeSExprsFuel fuel (← getArr j "args")
+          .ok (.methodCall m args)
       | "ternary" =>
           let c ← decodeSExprFuel fuel (← j.getObjVal? "cond")
           let t ← decodeSExprFuel fuel (← j.getObjVal? "thenExpr")
@@ -215,6 +224,12 @@ def decodeSExprFuel : Nat → Json → Except String SExpr
           let p ← decodeSExprFuel fuel (← j.getObjVal? "preimage")
           .ok (.checkPreimage p (getOptNatVal j "sighashFlag"))
       | "getStateScript" => .ok .getStateScript
+      | "currentBlockHeight" =>
+          let useProp :=
+            match j.getObjValAs? Bool "usePropPreimage" with
+            | .ok b => b
+            | .error _ => false
+          .ok (.currentBlockHeight useProp)
       | other => .error s!"unknown SExpr kind: {other}"
 
 def decodeSExprsFuel (fuel : Nat) : List Json → Except String (List SExpr)
@@ -265,6 +280,10 @@ def decodeSStmtFuel : Nat → Json → Except String SStmt
           let sats ← decodeSExprFuel defaultDecodeFuel (← j.getObjVal? "satoshis")
           let sb ← decodeSExprFuel defaultDecodeFuel (← j.getObjVal? "scriptBytes")
           .ok (.addDataOutput sats sb)
+      | "callMethod" =>
+          let m ← getStr j "method"
+          let args ← decodeSExprsFuel defaultDecodeFuel (← getArr j "args")
+          .ok (.callMethod m args)
       | "exprStmt" =>
           .ok (.exprStmt (← decodeSExprFuel defaultDecodeFuel (← j.getObjVal? "expr")))
       | "returnStmt" =>
@@ -286,6 +305,11 @@ private def decodeContinuationMode (j : Json) : ContinuationMode :=
   match getOptStr j "continuation" with
   | some "autoWithChange" => .autoWithChange
   | some "autoSingleForkId" => .autoSingleForkId
+  | some "autoMultiOutput" => .autoMultiOutput
+  | some "autoMultiOutputSingle" => .autoMultiOutputSingle
+  | some "autoTerminal" => .autoTerminal
+  | some "autoTerminalSingle" => .autoTerminalSingle
+  | some "autoTerminalNoState" => .autoTerminalNoState
   | _ => .manual
 
 def decodeSMethodAST (j : Json) : Except String SMethodAST := do
@@ -293,7 +317,15 @@ def decodeSMethodAST (j : Json) : Except String SMethodAST := do
   let params ← (← getArr j "params").mapM (FromJson.fromJson? (α := ANFParam))
   let body ← decodeSStmtsFuel defaultDecodeFuel (← getArr j "body")
   let isPublic ← j.getObjValAs? Bool "isPublic"
-  .ok { name, params, body, isPublic, continuation := decodeContinuationMode j }
+  let hasReplayGuard :=
+    match j.getObjValAs? Bool "hasReplayGuard" with
+    | .ok b => b
+    | .error _ => false
+  let extraParams ←
+    match j.getObjVal? "extraParams" with
+    | .ok (.arr xs) => xs.toList.mapM (FromJson.fromJson? (α := ANFParam))
+    | _ => .ok []
+  .ok { name, params, body, isPublic, continuation := decodeContinuationMode j, hasReplayGuard, extraParams }
 
 def decodeSContractAST (j : Json) : Except String SContractAST := do
   let contractName ← getStr j "contractName"

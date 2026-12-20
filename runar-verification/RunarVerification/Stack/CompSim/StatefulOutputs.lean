@@ -1277,9 +1277,9 @@ private theorem runOps_assertStateConsumedOps (rem : ByteArray) (rest : List Val
     rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]; rfl
   by_cases hEmpty : rem.toList = []
   · simp [hEmpty, Lower.assertStateConsumedOps, runOps, stepNonIf, runOpcode, popN,
-      StackState.push, StackState.pop?, asBytes?, asInt?, hEnc0]
+      StackState.push, StackState.pop?, asBytes?]
   · simp [hEmpty, Lower.assertStateConsumedOps, runOps, stepNonIf, runOpcode, popN,
-      StackState.push, StackState.pop?, asBytes?, asInt?, hEnc0]
+      StackState.push, StackState.pop?, asBytes?]
 
 /-- Exact stack execution of `deserializeVarFieldsStruct` matching
 `ANF.Eval.splitVarStateFields` on any non-empty property list. -/
@@ -1358,7 +1358,7 @@ theorem runOps_deserializeVarFieldsStruct :
               show Int.ofNat (statePropFixedSize p.type) = (statePropFixedSize p.type : Int) from rfl, hSp]
             dsimp only; rw [hAsc]; dsimp only
             cases hNum : statePropIsNumeric p.type <;>
-              simp [s0, fld, hNum, runOps, stepNonIf, runOpcode, StackState.push, StackState.pop?, asBytes?]
+              simp [s0, fld, runOps, stepNonIf, runOpcode, StackState.push, StackState.pop?, asBytes?]
           · simp only [rem, ne_eq, hEmpty, not_false_eq_true, ↓reduceIte] at hAsc ⊢
             refine ⟨.assertFailed, ?_⟩
             rw [runOps_append, runOps_append,

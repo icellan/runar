@@ -168,6 +168,8 @@ def evalStmtFuel (methods : List MethodAST) :
   | fuel, s, .returnStmt e => do
       let v ← evalExprFuel methods fuel s e
       .ok (some v, s)
+  | _, s, .rawScript _ _ _ =>
+      .ok (none, s)
 termination_by fuel _ st => (fuel, sizeOf st, 0)
 decreasing_by
   all_goals (simp_wf; first

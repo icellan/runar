@@ -74,12 +74,12 @@ private theorem liftBytesUnary_cons_eq
     (s : StackState) (bytes : ByteArray) (rest : List Value)
     (f : ByteArray → Value)
     (hStk : s.stack = .vBytes bytes :: rest) :
-    liftBytesUnary s f
+    liftBytesNumUnary s f
     = .ok ({ s with stack := rest }.push (f bytes)) := by
-  unfold liftBytesUnary
+  unfold liftBytesNumUnary
   unfold StackState.pop?
   rw [hStk]
-  -- `asBytes?` on `.vBytes bytes` reduces to `some bytes`.
+  -- `asBytesNum?` on `.vBytes bytes` reduces to `some bytes`.
   rfl
 
 /-! ## Phase B1 — `OP_SHA256` -/
@@ -106,7 +106,7 @@ theorem runOps_sha256Ops_eq
         | Except.ok s'   => runOps [] s') = _
   have hLift :
       runOpcode "OP_SHA256" s
-      = liftBytesUnary s (fun b => .vBytes (sha256 b)) := rfl
+      = liftBytesNumUnary s (fun b => .vBytes (sha256 b)) := rfl
   rw [hLift,
       liftBytesUnary_cons_eq s bytes rest
         (fun b => .vBytes (sha256 b)) hStk]
@@ -131,7 +131,7 @@ theorem runOps_ripemd160Ops_eq
         | Except.ok s'   => runOps [] s') = _
   have hLift :
       runOpcode "OP_RIPEMD160" s
-      = liftBytesUnary s (fun b => .vBytes (ripemd160 b)) := rfl
+      = liftBytesNumUnary s (fun b => .vBytes (ripemd160 b)) := rfl
   rw [hLift,
       liftBytesUnary_cons_eq s bytes rest
         (fun b => .vBytes (ripemd160 b)) hStk]
@@ -158,7 +158,7 @@ theorem runOps_hash160Ops_eq
         | Except.ok s'   => runOps [] s') = _
   have hLift :
       runOpcode "OP_HASH160" s
-      = liftBytesUnary s (fun b => .vBytes (hash160 b)) := rfl
+      = liftBytesNumUnary s (fun b => .vBytes (hash160 b)) := rfl
   rw [hLift,
       liftBytesUnary_cons_eq s bytes rest
         (fun b => .vBytes (hash160 b)) hStk]
@@ -197,7 +197,7 @@ theorem runOps_hash256Ops_eq
         | Except.ok s'   => runOps [] s') = _
   have hLift :
       runOpcode "OP_HASH256" s
-      = liftBytesUnary s (fun b => .vBytes (hash256 b)) := rfl
+      = liftBytesNumUnary s (fun b => .vBytes (hash256 b)) := rfl
   rw [hLift,
       liftBytesUnary_cons_eq s bytes rest
         (fun b => .vBytes (hash256 b)) hStk]
@@ -334,36 +334,30 @@ public entry point), not a conclusion restatement — see
 `PATH2_PLAN.md` §2.1. -/
 theorem runOps_sha256CompressOps_eq
     (state block : ByteArray)
+    (hState : state.size = 64)
+    (hBlock : block.size < 64)
     (_hBody : sha256CompressOps
               = (Lower.lowerSha256CompressOps
                     ["_block", "_state"] "_out" "_state" "_block").1) :
     sha256 (state ++ block)
       = sha256Finalize
           (sha256Compress sha256Init state) block
-          (Int.ofNat (8 * block.size)) :=
-  sha256_compose state block
+          (Int.ofNat ((state.size + block.size) * 8)) :=
+  sha256_compose state block hState hBlock
 
-/-- **Codegen-to-spec scaffolding for `sha256Finalize` (B1 follow-up).**
+/-- **Codegen-to-spec scaffolding for `sha256Finalize` (B1 follow-up, tightened Wave 22).**
 
 Same role as `runOps_sha256CompressOps_eq` but at the
-`sha256Finalize(state, remaining, msgBitLen)` codegen entry. Given any
-prefix `state` and suffix `remaining`, the full hash of the
-concatenation decomposes as `sha256Finalize` over the IV-seeded
-compression of the prefix. The on-chain `msgBitLen` argument is the
-big-endian 64-bit encoding of `8 * remaining.size` (see
-`Stack.Lower.shaEmitFinalize` Step 1); this scaffolding states the
-identity at the bit-length form, matching the
-`Crypto.sha256Finalize` `Int` signature.
+`sha256Finalize(state, remaining, msgBitLen)` codegen entry. Given a 64-byte
+prefix block `state` and `< 64`-byte suffix `remaining`, the full hash of the
+concatenation decomposes as `sha256Finalize` over the IV-seeded compression of
+the prefix with total message bit length `Int.ofNat ((state.size + remaining.size) * 8)`.
 
-The proof is the same `Crypto.sha256_compose` instance as the compress
-companion above — both codegen entry points reduce to the same FIPS
-composition law at the spec layer. The two theorems are kept distinct
-because the future B1-b discharges will compose them differently
-against the per-opcode reductions in `Stack.Lower.shaEmitCompress` and
-`Stack.Lower.shaEmitFinalize` respectively (the former has no `OP_IF`
-branching; the latter has the 1-block-vs-2-block padding branch). -/
+The proof is the zero-axiom kernel-checked `Crypto.sha256_compose` theorem. -/
 theorem runOps_sha256FinalizeOps_eq
     (state remaining : ByteArray)
+    (hState : state.size = 64)
+    (hRem : remaining.size < 64)
     (_hBody : sha256FinalizeOps
               = (Lower.lowerSha256FinalizeOps
                     ["_msgBits", "_rem", "_state"]
@@ -371,8 +365,8 @@ theorem runOps_sha256FinalizeOps_eq
     sha256 (state ++ remaining)
       = sha256Finalize
           (sha256Compress sha256Init state) remaining
-          (Int.ofNat (8 * remaining.size)) :=
-  sha256_compose state remaining
+          (Int.ofNat ((state.size + remaining.size) * 8)) :=
+  sha256_compose state remaining hState hRem
 
 end HashOps
 end RunarVerification.Stack

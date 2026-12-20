@@ -6,13 +6,19 @@ trust boundary and drift-checked axiom inventory live in
 [`TRUST_MANIFEST.md`](./TRUST_MANIFEST.md); the Lean proofs themselves are the
 ultimate authority.
 
-**Status:** **40 axioms** (**0 compiler/codegen axioms**; down from 125),
-**0 `sorry`**, **0 `opaque`**, **0 `partial def`**, **`native_decide in TCB:
-false`** on every headline theorem. **102/102** in-scope conformance fixtures
-are directly `VERIFIED` (both Fold-OFF and Fold-ON) and **102/102** are
-live byte-exact (`tests/PipelineGolden.lean`; only Go-only `bn254-pairing` is
-deferred). Every headline theorem is machine-checked via `#audit_axioms` and
-drift-gated by `scripts/check-tcb-drift.sh`.
+**Status:** **2 axioms** (`authBackend`, `preimageBackend` ONLY; **0 compiler/codegen
+axioms**; down from 125 → 38 → 2 in Wave 24), **0 `sorry`**, **0 `opaque`**,
+**0 `partial def`**, **0 `native_decide` repository-wide** (down from 121 → 0 in
+Wave 24; `native_decide in TCB: false` on every headline theorem), **0 unproved
+`@[implemented_by]` compiler twins** (all 33 fast-path peephole/emit/pipeline twins
+migrated to kernel-proved `@[csimp]` in Wave 52; Ratchet 4 in `scripts/check-tcb-drift.sh`
+enforces `implemented_by ≤ 2`, oracle axioms only), and **0 Lean compiler warnings** across
+all 146 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
+**102/102** in-scope conformance fixtures are directly `VERIFIED` (both Fold-OFF and Fold-ON,
+**102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `fullWrapper`, **102/102** `pinAligned`)
+and **102/102** are live byte-exact (`tests/PipelineGolden.lean`; only Go-only
+`bn254-pairing` is deferred). Every headline theorem is machine-checked via
+`#audit_axioms` and drift-gated by `scripts/check-tcb-drift.sh`.
 
 ---
 
@@ -35,15 +41,43 @@ acceptAgrees
 `PushTxOracleConsistent`, and `{ initialStack with stack := .vBigint sel :: initialStack.stack }`
 for multi-method dispatch, plus invalid-selector rejection).
 
-### 1.2 Full-stack `Core AST → ANF → [ConstantFold] → Stack → Peephole → Emit → Parse → Execute`
+### 1.2 Full-stack `Pass-3 Typecheck → Core AST → ANF → [ConstantFold + EcOptimize] → Stack → Peephole → Emit → Parse → Execute`
 
-In `RunarVerification/Frontend/LowerProof.lean` (stateless) and
-`RunarVerification/Frontend/StatefulProof.lean` (stateful `OP_PUSH_TX`), eight
-`#audit_axioms`-gated theorems
-(`ast_to_script_{,_foldOn}_{cf,dispatch}_acceptAgrees` and
-`ast_to_script_{,_foldOn}_{stateful,statefulDispatch}_acceptAgrees_lowS`) extend
-the proof into the front end (Pass 4: AST → ANF lowering, including automatic
-stateful prologue/epilogue expansion):
+In `RunarVerification/Frontend/Pass3Verify.lean`, `RunarVerification/Frontend/Pass3MethodsVerify.lean`,
+`RunarVerification/Frontend/StatefulPass3Verify.lean`,
+`RunarVerification/Frontend/StatefulPass3MethodsVerify.lean`,
+`RunarVerification/Frontend/LowerProof.lean` (stateless),
+`RunarVerification/Frontend/StatefulProof.lean` (stateful `OP_PUSH_TX`),
+`RunarVerification/Crypto/Secp256k1GroupLaw.lean` (textbook curve-math derivation of `Secp256k1GroupLaw`),
+`RunarVerification/ANF/EcOptimizeProof.lean` (Pass 4.5 EC algebraic optimizer),
+`RunarVerification/Frontend/FullPipelineCapstone.lean` (unbroken 7-stage pipeline),
+`RunarVerification/Stack/CompSim/CompileHexSafeFullWrappers.lean` (full-wrapper `compileHexSafe`
+with active param gates & hoisted `OP_CODESEPARATOR`),
+`RunarVerification/Stack/CompSim/CompileHexSafeActivePins.lean` (active R-095 `_codePart` length pins, zero `hNoPin`), and
+`RunarVerification/Stack/CompSim/CompileHexSafeEcUnified.lean` (unified Pass-3 → Fold → EcOpt → full-wrapper / active-pin `compileHexSafe`), `#audit_axioms`-gated theorems
+(`pass3_to_compileHexSafe_foldOn_ecOpt_cf_consensusHardened`,
+`pass3_to_compileHexSafe_foldOn_ecOpt_dispatch_fullWrapper`,
+`pass3_to_compileHexSafe_foldOn_ecOpt_stateful_fullWrapper_lowS`,
+`pass3_to_compileHexSafe_foldOn_ecOpt_stateful_activePin_lowS`,
+`compileHexSafe_foldOn_ecOpt_statefulDispatch_fullWrapper_lowS`,
+`pass3_to_compileHexSafe_activePin_stateful_lowS`,
+`pass3_to_compileHexSafe_stateful_consensusHardened_lowS`,
+`pass3_to_script_foldOn_ecOpt_cf_consensusHardened`,
+`pass3_to_script_foldOn_ecOpt_dispatch_acceptAgrees`,
+`pass3M_to_script_{cf,dispatch}_acceptAgrees`,
+`pass3_to_script_{cf,foldOn_cf,cf_cleanStack,dispatch}_acceptAgrees`,
+`pass3_to_script_{,_foldOn_}{stateful,statefulDispatch}_acceptAgrees_lowS`,
+`pass3_to_script_stateful_cleanStack_lowS`,
+`ast_to_script_{,_foldOn}_{,_ecOpt_}{cf,dispatch}_acceptAgrees`,
+`ast_to_script_{,_foldOn}_{stateful,statefulDispatch}_acceptAgrees_lowS`, and
+`compileSafe_{,_foldOn_}ecOpt_compSim_*_acceptAgrees`) extend the proof across
+Pass 3 stateless & stateful typechecking (all 80 builtins + `checkMultiSig` + arbitrary-depth
+private helpers + bitwise/shift ops + `deserializeState` type preservation — **101/102 = 99.0%**
+of conformance fixtures passing `pass3=true`: **100%** of stateless 55/55, **100%** of TS AST 12/12,
+and **97.9%** of stateful 46/47, with only intentional NEW-008 `oversize-bigint-shift` excluded),
+Pass 4 AST → ANF lowering (including automatic stateful prologue/epilogue expansion),
+Pass 4.25 constant folding, and Pass 4.5 EC algebraic optimization (all 12 rules + N-113 subsumed
+call removal):
 
 ```lean
 acceptAgrees
@@ -74,12 +108,97 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   tails, bounded `for` loops, ternaries, array literals, arbitrary-depth private
   helper calls, single-output and change-output stateful continuations,
   `addOutput`/`addRawOutput`/`addDataOutput`, and multi-method stateful
-  dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks)
-  and end-to-end against real TypeScript Pass 1–3 AST JSON via
-  `scripts/verify-frontend-ast.sh` (22/22 checks across 11 `.runar.ts`
-  contracts, including byte-exact TS-vs-Lean script parity on stateless
-  contracts and full zero-axiom stateful certification in both Fold-OFF and
+  dispatch. Verified concretely in `tests/FrontendVerify.lean` (35/35 checks),
+  end-to-end against real TypeScript Pass 1–3 AST JSON via
+  `scripts/verify-frontend-ast.sh` (**220/220 default checks**: 12 inline contracts +
+  **98 real conformance `.runar.ts` fixtures** — plus **4 multi-MB EC/P-384 fixtures**
+  under `--include-large`, totaling **102/102 in-scope = 100%** / **228/228 byte-exact
+  checks** in Wave 32, including `asm(rawScript)`, multi-method helpers, multi-temp
+  empty-`else` merges, `requireOutputP2PKH`, `extractPrevOutputScript`, multi-output
+  `addOutput`/`addRawOutput`/`addDataOutput`, `@embedAlways`, `@sighash SINGLE|FORKID`,
+  R-122 `_spentOutpointHash` replay guard, N-016 property shadowing, `currentBlockHeight`,
+  manual `checkPreimage` covenants, hybrid secp256r1+secp256k1 `r1-k1-wallet`, P-256,
+  P-384, Schnorr ZKP, SLH-DSA, BabyBear/Ext4, BLAKE3, WOTS+, and all EC fixtures with
+  default TypeScript Pass 4.5 EC optimization enabled — across both Fold-OFF and Fold-ON,
+  byte-exact TS-vs-Lean `compileHexSafe` parity), and under randomized Pass-3 AST
+  differential fuzzing via `scripts/fuzz-ast-lean.sh` (`conformance/fuzzer/lean-ast-fuzz.ts`,
+  **9 stateless+stateful contract shapes**, including multi-method private helpers and
+  nested empty-`else` merges, 100% byte-exact + zero-axiom certified in both Fold-OFF and
   Fold-ON).
+* **Front-end Pass 3 core, multi-method & stateful typechecker soundness (all 80 Rúnar builtins +
+  `checkMultiSig`), Pass-3b `expandFixedArrays` equivalence, & Unbroken 7-Stage Pass-3 → Pass-6
+  Composition (`Frontend/{Pass3Verify,Pass3MethodsVerify,StatefulPass3Verify,FullPipelineCapstone}.lean`,
+  Waves 31, 35, 36, 38, 40 — 41 `#audit_axioms`-gated theorems):**
+  - Stateless (`Pass3Verify.lean` + `Pass3MethodsVerify.lean`, Waves 31, 35, 40, 17 theorems): proves
+    `typecheckBuiltinCall_sound` across **all 80 core/byte/crypto-ext builtins** (hash, signature,
+    math, secp256k1, NIST P-256/P-384, Rabin, Merkle, BLAKE3, WOTS+, all 6 FIPS 205 SLH-DSA SHA-2
+    parameter sets, SHA-256 compress/finalize, BabyBear/Ext4, and 13 byte ops), `checkMultiSig`
+    array-literal call typing, bitwise (`&`/`|`/`^`/`~`), shifts (`<<`/`>>`), mixed numeric/bytes
+    equality, fuel-bounded arbitrary-depth stateless private helper calls (`typecheckExprM_sound`,
+    `typecheckStmtsStrictM_sound`, `typecheckHelperRetM_sound`, `typecheckMethodStrictM_sound`),
+    `wellTyped_assert_no_typeError`, `expandFixedArrayRead_correct`, `expandFixedArrayWrite_correct`,
+    and six Pass-3 → Pass-6 capstones (`pass3_to_script_{cf,foldOn_cf,cf_cleanStack,dispatch}_acceptAgrees`
+    + `pass3M_to_script_{cf,dispatch}_acceptAgrees`), achieving **55/55 = 100%** of stateless
+    conformance fixtures and **12/12 = 100%** of TS AST bridge fixtures passing `pass3=true`.
+  - Stateful (`StatefulPass3Verify.lean` + `StatefulPass3MethodsVerify.lean`, Waves 38, 40, & 46a, 19 theorems): proves `deserializeStateChecked_typed`
+    (unconditional type preservation across both fixed-width and variable-length state fields),
+    `typecheckStatefulBuiltinCall_sound` (all 13 BIP-143 preimage extractors + 7 stateful overrides +
+    all 80 core/byte/crypto-ext builtins), `typecheckSExprNoCall_sound` /
+    `typecheckSStmtsNoCall_sound` / `typecheckSStmtsReturnNoCall_sound`, `typecheckSExpr_sound` /
+    `typecheckSStmtsStrict_sound`, fuel-bounded arbitrary-depth stateful private helper call chains
+    (`tcHelperCallFuel_sound`, `typecheckSExprM_sound`, `typecheckSStmtsM_sound`,
+    `typecheckSMethodStrictM_sound`, `wellTyped_stateful_methodCall_no_typeError` covering both
+    value-returning `.methodCall` and void/value-returning `.callMethod` private helpers with
+    automatic `txPreimage` forwarding, default fuel `Lower.defaultInlineBudget = 8`), `ifOutput`,
+    `addOutput`/`addRawOutput`/`addDataOutput`, `currentBlockHeight`, `checkPreimage`,
+    `getStateScript`, bounded `forLoop`, `wellTyped_stateful_assert_no_typeError`, and
+    5 end-to-end stateful Pass-3 → Pass-6 (`OP_PUSH_TX` low-S) capstones
+    (`pass3_to_script_{,_foldOn_}{stateful,statefulDispatch}_acceptAgrees_lowS` +
+    `pass3_to_script_stateful_cleanStack_lowS` with BIP-62 `CLEANSTACK` + `MINIMALDATA`), wired into
+    `tests/FrontendVerify.lean` (**46/47 = 97.9%** of stateful conformance fixtures and
+    **101/102 = 99.0%** overall passing `pass3=true`; only NEW-008 `oversize-bigint-shift` intentionally
+    writes non-minimal `.vBytes` into a `bigint` property).
+  - Unbroken 7-stage pipeline (`FullPipelineCapstone.lean` + `CompileHexSafeEcUnified.lean` + `CompileHexSafePass3MUnified.lean`, Waves 36, 46b, 50, & 53a, 18 theorems): composes
+    Pass 3 (including Wave 46a/50 `StatefulPass3MethodsVerify.typecheckSContractStrictM` arbitrary-depth stateful private helpers, wired live into `tests/FrontendVerify.lean`, **228/228** passing under `verify-frontend-ast.sh --include-large`) + Pass 4 + Pass 4.25 (`foldConstantsAndPrune`) + Pass 4.5 (`optimizeEcProgram`, discharged
+    unconditionally in pure Lean 4 core via Wave 44a + Wave 49 + Wave 53a `secp256k1GroupLaw_unconditional`, ZERO EC/group-order hypotheses) + Pass 5/5.5/6 full-wrapper & active-pin
+    `Pipeline.compileHexSafe` (`CompileHexSafeComplete.lean`, Wave 48) + BIP-62 `CLEANSTACK` + `MINIMALDATA` in unified capstones
+    (`pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS`,
+    `pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS`,
+    `pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_lowS`,
+    `pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_lowS`,
+    `pass3_to_script_foldOn_ecOpt_cf_consensusHardened`,
+    `pass3_to_script_foldOn_ecOpt_dispatch_acceptAgrees`,
+    `pass3_to_compileHexSafe_foldOn_ecOpt_dispatch_fullWrapper`,
+    `pass3_to_compileHexSafe_foldOn_ecOpt_stateful_fullWrapper_lowS`,
+    `pass3_to_compileHexSafe_foldOn_ecOpt_stateful_activePin_lowS`,
+    `compileHexSafe_foldOn_ecOpt_statefulDispatch_fullWrapper_lowS`,
+    `ast_to_script_{,_foldOn_}ecOpt_{cf,dispatch,stateful}_acceptAgrees*`), automatically discharging
+    `EcOptimize.NoOpaque64State` from `ScalarInitialState` (`noOpaque64State_of_scalarInitial`), with
+    a live kernel `#guard` proving Pass 4.5 genuinely shrinks the compiled script while preserving
+    `MINIMALDATA` and `CLEANSTACK`.
+* **Pass 4.5 EC Algebraic Optimizer & Unconditional First-Principles Curve-Math Proofs (`ANF/EcOptimize.lean`, `ANF/EcOptimizeProof.lean`, `Crypto/Secp256k1Primality.lean`, `Crypto/Secp256k1GroupLaw.lean`, `Crypto/Secp256k1CurveMathProof.lean`,
+  Waves 33, 44a, 49, & 53a — 43 `#audit_axioms`-gated theorems):**
+  Formalizes all 12 secp256k1 algebraic rewrite rules (identity `INFINITY`, negation
+  involution, inverse cancellation, generator specialization, scalar 0/1/sum identities,
+  point-at-infinity short-circuits) plus N-113 subsumed call pruning matching TypeScript
+  `04b-ec-optimize.ts`; proves `FIELD_P` and `CURVE_N` primality unconditionally in Lean 4 core
+  (`prime_fieldP`, `prime_curveN`), proves Weierstrass `affineAdd` associativity algebraically
+  from first principles (`affineAdd_assoc_of_prime`), AND unconditionally proves `Secp256k1GroupOrder`
+  (`∀ P ∈ E(F_p), CURVE_N · P = O`) in pure Lean 4 core (`secp256k1GroupOrder`,
+  `secp256k1CurveMath_unconditional`, `secp256k1GroupLaw_unconditional`, via checked 254-bit
+  Jacobian scalar multiplication + 3-coset `Fin (2p + 1)` pigeonhole, ZERO hypotheses, ZERO Mathlib),
+  deriving all 5 fields of `EcOptimize.Secp256k1GroupLaw` unconditionally (including direct
+  zero-assumption proofs `ecMul_zero_direct`, `ecMul_one_direct`, `ecAdd_negRight_direct`,
+  `ecAdd_negLeft_direct`), proves each algebraic identity
+  (`rule1_ecAdd_zeroRight`, `rule2_ecAdd_zeroLeft`, `rule7_ecNegate_involutive`,
+  `rule8_ecAdd_negRight`, `rule8r_ecAdd_negLeft`, `rule12_ecMul_G`), proves whole-program ANF
+  preservation (`evalBindingsP_optimizeEcProgram_single_public`,
+  `evalBindingsP_optimizeEcProgram_public_getElem`), and composes end-to-end with
+  `CompSim`, `ConstantFoldEndToEnd`, and `CompileHexSafeFullWrappers`/`CompileHexSafeActivePins`/`CompileHexSafeComplete`
+  across straight-line, control flow, dispatch, and stateful `OP_PUSH_TX` contracts
+  (`compileSafe_{,_foldOn_}ecOpt_compSim_*_acceptAgrees`), wired into `tests/FrontendVerify.lean`
+  and `scripts/frontend-ast-bridge.cts` (default TS Pass 4.5 enabled, 8/8 byte-exact on
+  `ec-chained-rewrite`, `ec-unit`, `ec-primitives`, `ec-demo`).
 * **Constant folding & dead-binding pruning (`ANF/ConstantFold*.lean`):**
   Proves `foldConstantsAndPrune` preserves ANF evaluation semantics across
   straight-line, control flow, arbitrary-depth nested helpers, and stateful
@@ -100,12 +219,13 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   state deserialization, conditional change outputs, `addOutput` /
   `addRawOutput` / `addDataOutput`, and stateful multi-method dispatch without
   any codegen-to-runtime binding axiom.
-* **All 13 cryptographic primitive families (zero codegen axioms):**
+* **All 13 cryptographic primitive families (zero codegen axioms + 1,408 external KATs):**
   - SHA-256 single-block compress & finalize (`CompSim/Sha256Proof.lean`)
   - BLAKE3 compress & hash (`CompSim/Blake3Proof.lean`)
   - `sha256`, `ripemd160`, `hash160`, `hash256` (`Stack/HashOps.lean`)
   - secp256k1 10/10 builtins including full 257-iter Jacobian `ecMul`/`ecMulGen`
-    and 254-iter Fermat `fieldInv` (`CompSim/EcProof.lean`)
+    and 254-iter Fermat `fieldInv` (`CompSim/EcProof.lean`, executable via
+    kernel-proved `@[csimp] fieldInv_eq_fieldInvFast`)
   - NIST P-256 & P-384 14/14 builtins (`CompSim/NistEcProof.lean`)
   - BabyBear & BabyBear ext4 (`CompSim/BabyBearProof.lean`)
   - Legacy WOTS+ (`CompSim/WotsProof.lean`) and RFC 8391 WOTS+ (`Stack/WotsPlusCompile.lean`,
@@ -113,10 +233,163 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
   - FIPS 205 SHA-2 SLH-DSA all 6 parameter sets (`CompSim/SlhDsa{,Top}Proof.lean`)
   - Merkle root verification, `checkSig` / `checkMultiSig` (incl. `OP_CHECKMULTISIGVERIFY`
     peephole fusion), and Rabin signatures (`CompSim/MerkleMultisig.lean`, `Stack/Rabin.lean`).
-* **Peephole optimization, script emission, and script parsing
-  (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse}.lean`, `Script/EmitCorrect.lean`):**
-  Proves peephole passes preserve `runOps`, `parseScript (emitOpsFast ops) = .ok ops`,
-  and canonical-opcode equivalence.
+  - **External Crypto Spec KAT Suite (`tests/CryptoSpecKat.lean`, Wave 16):**
+    Validates Lean's executable crypto specs directly against 1,408 authoritative
+    external test vectors (FIPS 180-4 SHA-256, ISO 10118-3 RIPEMD-160, official
+    BLAKE3-team `test_vectors.json`, 1,124 Plonky3 BabyBear/Ext4 vectors, 111
+    Merkle vectors, SEC 2 v2 / `@bsv/sdk` secp256k1, RFC 6979 P-256 & P-384,
+    official NIST ACVP FIPS 205 `SLH-DSA-SHA2-128s`, cross-tier 192s/192f/256s +
+    SHA-512 rejection, third-party PyPI `slh-dsa 0.2.5` `256f`, Rabin, and
+    legacy WOTS+), closing the shared spec-vs-compiler bug blind spot.
+* **Peephole optimization, script emission, script parsing, deployment wrappers,
+  and BIP-62 consensus hardening (`Stack/CompSim/{PeepholeIf,PeepholeType,EmitParse,ConsensusHardening,DeployWrappers,StatefulConsensusHardening}.lean`,
+  `Script/EmitCorrect.lean`):**
+  Proves peephole passes preserve `runOps` (Wave 20a aligned F-001 rules:
+  removed `applyAddZero`/`applySubZero`/`applyDoubleNegate` and gated
+  `applyGuardedDoubleNot` on `producesCanonicalBool`, enabling strict
+  differential fuzzing by default with `0` F-001 diffs), `parseScript (emitOpsFast ops) = .ok ops`,
+  and canonical-opcode equivalence. Waves 18, 20b, and 21a prove 34 `#audit_axioms`-gated
+  (`native_decide in TCB: false`) consensus-hardening & deployment-wrapper theorems:
+  - **BIP-62 `MINIMALDATA` (`SCRIPT_VERIFY_MINIMALDATA`):** `encodePushBool_minimalData`,
+    `encodePushBytes_minimalData`, `encodePushBigInt_minimalData`, `emitOpsFast_minimalData`,
+    `emitFast_minimalData`, `compileSafe_minimalData` (single-method + multi-method
+    dispatch), and `compileHexSafe_prePatch_minimalData` (including R-095 patched
+    constructor pins), plus kernel `#guard`s on both 422-byte low-S `OP_PUSH_TX`
+    blobs (`0x41`/`0x43`) and 103/103 checked-in conformance `expected-script.hex` scripts.
+  - **Deployment Wrappers (`Stack/CompSim/DeployWrappers.lean`, Wave 20b):**
+    Proves W3 / BoolBamboozle `booleanParamGateOps` (`OP_DUP OP_0NOTEQUAL OP_EQUALVERIFY`)
+    accepts canonical booleans and rejects non-canonical bytes, #180/#213
+    `widthParamGateOps` enforces exact byte width, and R-010
+    `r010CodeSeparatorPrologue` (`OP_NOP OP_CODESEPARATOR`) preserves parsed-byte
+    execution and both `scriptAccepts` and `scriptAcceptsClean`.
+  - **BIP-62 `CLEANSTACK` (`SCRIPT_VERIFY_CLEANSTACK`, Waves 18, 21a, 39, & 42a):**
+    Stateless & dispatch (`compileSafe_compSim_{cf,cf_fuel,dispatch}_cleanStack_acceptAgrees`,
+    `ast_to_script_{,_foldOn}_cf_cleanStack_acceptAgrees`, `compileSafe_compSim_cf_consensusHardened`),
+    stateful `OP_PUSH_TX` low-S (`compileSafe_compSim_stateful_cleanStack_lowS`,
+    `compileSafe_compSim_stateful_consensusHardened_lowS`,
+    `compileSafe_compSim_statefulDispatch_cleanStack_lowS`,
+    `compileSafe_compSim_statefulDispatch_invalid_selector_cleanRejects`,
+    `ast_to_script_{,_foldOn}_stateful_cleanStack_lowS`), AND parsed-bytecode constant-arity
+    `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY` + raw-script certification
+    (`Stack/CompSim/CleanStackParsed.lean`, Wave 42a: `runOps_checkCleanStackParsed_shape`,
+    `runParsedBytes_cleanStackParsed_shape`) proving exact `sFinal.stack.length = 1 ∧ sFinal.altstack = []`
+    on every accepting path; wired live into `tests/FrontendVerify.lean` across all 102 conformance
+    fixtures (**102/102 = 100%** of all conformance fixtures / **228/228 = 100%** of AST runs pass
+    BOTH `cleanStack=true` and `minimalData=true`, including `asm-raw-script`, `multisig`,
+    `multisig-verify-fused`, 1.33 MB `ECDemo`/`ECPrimitives`, 1.96 MB `P384Wallet`, and 956 KB `R1K1Wallet`).
+  - **Unified Full-Wrapper & Active-Pin `Pipeline.compileHexSafe` Capstones — Zero `hNoGates` / `hNoHoist` / `hNoPin`
+    Restrictions (`Stack/CompSim/{CompileHexSafeWrappers,CompileHexSafeFullWrappers,CompileHexSafeActivePins}.lean`,
+    Waves 37, 41, 44b, & 45 — 20 `#audit_axioms`-gated theorems):**
+    Proves `runOps_stripCodeSeparators_eq` (operational identity of hoisted `OP_CODESEPARATOR`
+    stripping across nested `.ifOp` blocks), `runOps_paramGatesForMethod_eq_ok` and
+    `runOps_paramGatesForMethod_rejects_violation` (exact preservation under `ParamsSatisfyGates`
+    and fail-closed `.error .assertFailed` on any W3 boolean or #180/#213 byte-width gate
+    violation), full-wrapper `Pipeline.compileHexSafe` capstones **without `hNoGates` or
+    `hNoHoist`** across single-method CF (`compileHexSafe_fullWrapper_cf_{acceptAgreesClean,rejects_bad_gate}`),
+    multi-method dispatch (`compileHexSafe_fullWrapper_dispatch_{acceptAgreesClean,rejects_bad_gate}`),
+    single-method stateful `OP_PUSH_TX` low-S (`compileHexSafe_fullWrapper_stateful_{acceptAgreesClean_lowS,rejects_bad_gate}`),
+    multi-method stateful dispatch (`compileHexSafe_fullWrapper_statefulDispatch_acceptAgreesClean_lowS`),
+    active-pin stateful `Pipeline.compileHexSafe` **without `hNoPin`** composing live
+    `Pipeline.patchCodePartLenPins` (`compileHexSafe_activePin_stateful_acceptAgreesClean_lowS`,
+    `compileHexSafe_activePin_stateful_rejects_bad_gate`,
+    `compileHexSafe_activePin_stateful_rejects_truncated_codePart` proving formal R-095/N-051
+    anti-truncation rejection whenever `codePart.size ≠ compileHexPinLen p`, and
+    `pass3_to_compileHexSafe_activePin_stateful_lowS`), unbroken 7-stage stateless
+    (`pass3_to_compileHexSafe_foldOn_ecOpt_cf_consensusHardened`), and unbroken stateful
+    (`pass3_to_compileHexSafe_stateful_consensusHardened_lowS`), plus O(1)-stack tail-recursive
+    complete full-wrapper & active-pin stateful/dispatch checkers (`Stack/CompSim/CompileHexSafeComplete.lean`,
+    Wave 48, 13 `#audit_axioms`-gated theorems), certified live in `tests/RunarVerify.lean`
+    (**102/102** `cleanStack`, **102/102** `minimalData`, **102/102** active-pin aligned, **102/102**
+    full-wrapper certified in both Fold-OFF and Fold-ON, including the 956 KB hybrid stateful+stateless
+    `r1-k1-wallet`).
+  - **End-to-End `Pipeline.compileHexSafe` Capstone, Active R-095 Pin Patching,
+    BIP-146 `NULLFAIL`, & SDK Splicing / State Round-Trip
+    (`Stack/CompSim/CompileHexSafeCapstone.lean`, Waves 25, 29, 34 — 22 `#audit_axioms`-gated theorems):**
+    Proves exact hex round-trip (`hexToBytes_bytesToHex`), R-095 pin-free identity
+    (`patchCodePartLenPins_eq_self_of_noPin`), active R-095 pin-patching length invariance
+    (`patchCodePartLenPins_size`) and patched 9-byte pin `MINIMALDATA` + exact runtime
+    semantics (`r095_patched_pin_minimalData_and_exec`,
+    `patchCodePartLenPins_active_pin_bytes_minimalData_and_exec`), end-to-end `compileHexSafe`
+    `MINIMALDATA` + `CLEANSTACK` across single-method (`compileHexSafe_cf_acceptAgreesClean`),
+    multi-method dispatch (`compileHexSafe_dispatch_acceptAgreesClean`), stateful
+    `OP_PUSH_TX` low-S (`compileHexSafe_stateful_acceptAgreesClean_lowS`), and stateful
+    multi-method dispatch (`compileHexSafe_statefulDispatch_acceptAgreesClean_lowS`), BIP-146
+    `SCRIPT_VERIFY_NULLFAIL` agreement, non-empty bad-sig rejection, and Issue #106
+    OR-CHECKSIG `EMPTY_SIG` necessity (`nullFail_agrees_with_checkSig_on_valid_or_empty`,
+    `nullFail_rejects_nonempty_invalid_sig`, `nullFail_or_checksig_requires_empty_sig_for_fallback`),
+    gated deploy wrapper preservation and bad-witness rejection
+    (`gated_deploy_script_preserves_and_enforces_cleanStack`,
+    `gated_deploy_script_rejects_bad_witness`), SDK constructor-slot splicing equivalence
+    and `MINIMALDATA` (`spliceConstructorSlots_eq_directEmit`, `spliceConstructorSlots_minimalData`),
+    universal BSV script-number round-trips (`decodeMinimalLE_encodeMinimalLE`,
+    `decodeMinimalLE_num2binEncode?`), and SDK state-tail round-trip + C28 fail-closed
+    trailing/truncated rejection (`deserializeStateFields_serializeStateFields`,
+    `deserializeStateFields_rejects_trailing`, `deserializeStateFields_rejects_truncated`).
+* **Contract-Level, Production, Literal-Corpus, & Flagship Security Invariants Over Compiled
+  Bitcoin Script Bytes & Runtime SDK Deployment Gate
+  (`Stack/CompSim/{ContractInvariants,ProductionInvariants,CorpusInvariantBindings,StatefulCorpusInvariants,FlagshipSecurityInvariants,FlagshipSecurityInvariants2}.lean` +
+  `packages/runar-sdk/src/lean-certificate.ts`, Waves 27, 30, 31, 35, 42b, 47a, 51):**
+  Proves **56 `#audit_axioms`-gated security invariants** directly over verified compiled
+  Bitcoin Script bytes under BIP-62 `CLEANSTACK` + `MINIMALDATA`:
+  - Core families (`ContractInvariants.lean`, 7 theorems): universal P2PKH authorization
+    (`p2pkh_compiled_cleanAccept_iff_authorized`, wrong-pubkey and bad-sig rejection),
+    universal 2-method dual-key escrow dispatch selector safety and branch authorization
+    (`dualAuth_invalid_selector_cleanRejects`, `dualAuth_sel0_cleanAccept_iff_owner`,
+    `dualAuth_sel1_cleanAccept_iff_backup`), and stateful Counter monotonicity & covenant
+    transition (`counter_compiled_cleanAccept_implies_monotonic_transition`: `checkPreimage`,
+    `SINGLE|FORKID` lock, F-024 value preservation, and strict `count ↦ count + 1`
+    `hashOutputs` commitment).
+  - Production contract families (`ProductionInvariants.lean`, Wave 30, 5 theorems): hybrid
+    secp256k1 + NIST P-256 dual-layer wallet authorization & defense-in-depth rejection
+    (`hybrid_p256_wallet_compiled_cleanAccept_iff_dual_authorized`,
+    `hybrid_p256_wallet_rejects_broken_p256`), stateful `TokenNFT` owner-only transfer
+    & output commitment (`tokenNft_compiled_cleanAccept_implies_owner_transfer`), stateful
+    `Auction` strict monotone bidding & locktime deadline enforcement
+    (`auction_bid_compiled_cleanAccept_implies_monotone_bid_and_deadline`), and stateful
+    `TokenFT` multi-output split supply conservation (`amount + (oldBalance - amount) = oldBalance`)
+    & owner-auth (`tokenFt_split_compiled_cleanAccept_implies_supply_conservation`).
+  - Zero-hypothesis literal-byte & universal corpus bindings (`CorpusInvariantBindings.lean`,
+    Wave 35, 15 theorems + kernel compiler-output `#guard`s): proves universal Pass-3
+    well-typing & AST WF (`p2pkh_universal_pass3_wellTyped`, `dualAuth_universal_pass3_wellTyped`,
+    `hybridP256Wallet_universal_pass3_wellTyped`), BIP-62 `MINIMALDATA` on exact emitted bytes,
+    and zero-hypothesis authorization directly over the literal Bitcoin Script byte streams for
+    `conformance/tests/basic-p2pkh/expected-script.hex` (`76a90088ac`,
+    `basicP2PKH_conformance_bytes_cleanAccept_iff_authorized`), every 25-byte mainnet P2PKH
+    (`76a914<pkh>88ac`, `p2pkh_standard20_bytes_cleanAccept_iff_authorized`), and every
+    79-byte 2-method dual-key escrow dispatch script
+    (`dualAuth33_invalid_selector_cleanRejects`, `dualAuth33_sel0_cleanAccept_iff_owner`,
+    `dualAuth33_sel1_cleanAccept_iff_backup`).
+  - HTLC dispatch, multi-method stateful counter dispatch, & full `HybridP256Wallet` capstone
+    (`StatefulCorpusInvariants.lean`, Wave 42b, 10 theorems + 10 kernel `#guard`s): proves
+    universal HTLC Pass-3 well-typing & WF, out-of-range selector rejection, `claim` preimage +
+    receiver auth (`htlc_compiled_sel0_cleanAccept_iff_preimage_and_receiver`), `refund` timelock +
+    sender auth (`htlc_compiled_sel1_cleanAccept_iff_timelock_and_sender`), multi-method stateful
+    counter dispatch invalid-selector rejection, `increment` monotone transition
+    (`statefulCounterDispatch_increment_compiled_cleanAccept_implies_monotone`), `decrement`
+    **no-underflow positivity guard (`oldCount > 0`)** + decremented transition
+    (`statefulCounterDispatch_decrement_compiled_cleanAccept_implies_positive_and_decremented`),
+    and the unified universal `HybridP256Wallet` Pass-3 + `CLEANSTACK` + `MINIMALDATA` capstone
+    (`hybridP256Wallet_full_pass3_cleanStack_minimalData_capstone`).
+  - Flagship compiled-byte security invariants (`FlagshipSecurityInvariants.lean`, Wave 47a, 11 theorems):
+    proves (1) **2-of-3 MultiSig / Escrow** (`multisig2of3_minimalData`, `multisig2of3_cleanStackBytes`,
+    `multisig2of3_compiled_cleanAccept_iff`, `multisig2of3_rejects_forged_sigs`), (2) **R-122 Replay-Guarded
+    Stateful Active-Pin Covenant** with zero `hNoPin` (`replayGuard_activePin_compiled_cleanAccept_implies_monotonic_nonce`,
+    `replayGuard_activePin_rejects_replay`, `replayGuard_activePin_rejects_truncated_codePart`),
+    (3) **Oracle + Merkle-Inclusion Settlement** (`merkleOracle_compiled_cleanAccept_iff_valid_proof_and_oracle`,
+    `merkleOracle_rejects_invalid_merkle_proof`), and (4) **RFC 8391 WOTS+ Post-Quantum Wallet**
+    (`wotsWallet_compiled_accept_iff_valid_wots`, `wotsWallet_rejects_forged_wots`).
+  - Additional flagship crypto compiled-byte invariants (`FlagshipSecurityInvariants2.lean`, Wave 51, 8 theorems + 2 kernel `#guard`s):
+    proves (1) **FIPS 205 `SLH-DSA-SHA2-128s` Post-Quantum Wallet** (`slhDsaWallet_compileHexSafe_iff`,
+    `slhDsaWallet_rejects_forgery`), (2) **Schnorr Zero-Knowledge Proof (`s·G = R + e·P`)**
+    (`schnorrZkp_compileHexSafe_iff`, `schnorrZkp_rejects_bad_proof`), (3) **Rabin Signature Oracle**
+    with BUG-010 padding range gate and F-368 reduced-signature gate (`rabinOracle_compileHexSafe_iff`,
+    `rabinOracle_rejects_forgery_or_bad_bounds`, plus concrete kernel `#guard`s), and (4) **NIST P-384
+    CNSA Wallet** (`p384Wallet_compileHexSafe_iff`, `p384Wallet_rejects_forgery`).
+  - Fail-closed runtime SDK deployment gate (`packages/runar-sdk/src/lean-certificate.ts`,
+    Waves 27 & 31): `verifyLeanCertificate`, `assertValidLeanCertificate`,
+    `createVerifiedContract`, and `deployVerifiedContract` enforce SHA-256 parity between
+    `leanCertificate.scriptSha256` and the deployed locking script before any provider or
+    signer broadcast call (browser-bundleable via `@bsv/sdk` `Hash.sha256`).
 
 ---
 
@@ -138,17 +411,42 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    validator **automatically rejected** the miscompilation (`cert=false`), and
    permanent negative anti-regression guards live in `ControlFlowSuite.lean`,
    `tests/ControlFlowVerify.lean`, and `scripts/verify-control-flow-suite.sh`.
+5. **VM-Fidelity Drifts (`OP_BOOLAND`/`OP_BOOLOR` & `OP_SHA256`/`OP_HASH160`/`OP_HASH256`/`OP_RIPEMD160`)** (Wave 29):
+   The new randomized `@bsv/sdk` `Spend` vs Lean `Stack/Eval.lean` differential fuzzer
+   (`scripts/fuzz-vm-differential.sh`, 2,400 random programs across 6 opcode families)
+   caught 23 drifts on its first run: `OP_BOOLAND`/`OP_BOOLOR` rejected multi-byte numeric
+   pushes (`liftIntBin` → `liftIntBinNum`) and the four hash opcodes rejected small-integer
+   pushes (`liftBytesUnary` → `liftBytesNumUnary`). Fixed in `Stack/Eval/Defs.lean` and
+   aligned across all `CompSim` proofs (**2,400/2,400 random programs, 0 drifts**).
 
 ---
 
-## 4. Trusted Base (40 Pure Crypto/VM Axioms — 0 Compiler Axioms)
+## 4. Trusted Base (2 Pure Crypto/VM Axioms — 0 Compiler Axioms, 0 `native_decide`)
 
 * **Standard Lean 4 kernel axioms:** `propext`, `Classical.choice`, `Quot.sound`.
-* **External VM/crypto backends (`RunarVerification/ANF/Eval/Defs.lean`, 4 axioms):**
-  `hashBackend`, `authBackend`, `preimageBackend`, `sha256_compose`.
-* **Cryptographic algebraic & EUF-CMA specs (`RunarVerification/Crypto/Spec.lean`, 36 axioms):**
-  10 secp256k1 group laws, 5 P-256 group laws, 5 P-384 group laws, 5
-  key-derivation symbols, and 11 EUF-CMA signature verification companions.
+* **External VM/crypto backends (`RunarVerification/ANF/Eval/Defs.lean`, 2 axioms):**
+  `authBackend` (`OP_CHECKSIG` / `OP_CHECKMULTISIG`), `preimageBackend` (`OP_PUSH_TX`
+  BIP-143 sighash preimage verification).
+  - Wave 22 retired `hashBackend` as a concrete FIPS 180-4 / ISO 10118-3 `def` and
+    proved the true FIPS 180-4 §6.2 `sha256_compose` theorem without axioms.
+  - Wave 24 retired all 36 obsolete/inconsistent axioms in `Crypto/Spec.lean` (38 → 2
+    axioms) and eliminated all 121 remaining `native_decide` occurrences across the
+    entire repository (`0` `native_decide` in both `RunarVerification/` and `tests/`).
+  - Wave 52 migrated all 33 unproved `@[implemented_by]` fast-path compiler twins
+    (`Stack/Peephole/Defs.lean` ×28, `Script/Emit/Defs.lean` ×2, `Pipeline/Defs.lean` ×3)
+    to kernel-proved `@[csimp]` theorems (enforced by Ratchet 4: `implemented_by ≤ 2`,
+    oracle axioms only), aligned `Stack/Eval/Defs.lean` `liftIntUnary` to `asNum?`,
+    switched `OP_2DIV` / `OP_RSHIFTNUM` to truncating-toward-zero `Int.tdiv`, and
+    enforced R-169 upper bounds (`0 ≤ exp ≤ 32`, `0 ≤ n < 2^495`) in stateless
+    `ANF/Eval/Defs.lean` `pow` and `sqrt`.
+  - **Calibrated `OP_CHECKSIG` / `NULLFAIL` oracle boundary:** base `Stack/Eval/Defs.lean`
+    models `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` via the shared fixed-tx 2-argument
+    oracle `authBackend.checkSig sig pk` (with `OP_CODESEPARATOR` as a base stack no-op,
+    script-suffix / R-095 `_codePart` length-pin semantics modeled in `Stack/TxContext.lean`
+    and `CompileHexSafe{FullWrappers,ActivePins}.lean`, `SIGHASH_FORKID` modeled at the
+    `OP_PUSH_TX` layer in `Stack/SighashFlagGuard.lean` / `PushTxProof.lean`, and BIP-146
+    `SCRIPT_VERIFY_NULLFAIL` proved as a dedicated wrapper layer in
+    `Stack/CompSim/CompileHexSafeCapstone.lean`).
 
 ---
 
@@ -163,13 +461,24 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 3. **Script VM model vs BSV consensus:** `Stack/Eval.lean` is a trusted model
    validated empirically by differential testing against both the legacy Python
    reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
-   engine (`tests/VmOracle.lean` + `scripts/verify-vm-differential.sh`, 110
-   adversarial vectors: **110/110 exact consensus matches, 0 drifts** — Wave 15
-   closed all 9 drifts originally identified in Wave 13: `CastToBool` on
-   negative/padded zero `0x80`/`0x0000`/`0x0080`, truncating-toward-zero
-   `OP_DIV`/`OP_MOD` (`Int.tdiv`/`Int.tmod`), negative shift count rejection in
+   engine — both hand-crafted adversarial vectors (`tests/VmOracle.lean` +
+   `scripts/verify-vm-differential.sh`, **166/166 exact consensus matches, 0 drifts**,
+   plus **103/103 conformance scripts BIP-62 `MINIMALDATA`**) AND randomized differential
+   fuzzing (`scripts/vm-fuzz-bsv.cts` + `scripts/fuzz-vm-differential.sh`, Waves 29, 34, 47b, 51, & 53b,
+   gated in nightly CI `.github/workflows/fuzzer-nightly.yml`:
+   **4,500/4,500 random programs across 15 adversarial opcode families** — including nested
+   `OP_NOTIF`/`OP_IF`, `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY` edge frames, wide `OP_NUM2BIN`
+   widths (`num2bin_wide`), `OP_CAT`/`OP_SPLIT` boundary vectors (`cat_split_edge`), and unary-on-`vBytes` /
+   truncating `OP_2DIV` / `OP_LSHIFTNUM` / `OP_RSHIFTNUM` edge vectors (`unary_shift_edge`, Wave 53b also
+   aligned negative shift rejection in `OP_LSHIFTNUM`/`OP_RSHIFTNUM`) — **0 drifts**; Wave 15 closed all
+   9 drifts originally identified in Wave 13: `CastToBool` on negative/padded zero
+   `0x80`/`0x0000`/`0x0080`, truncating-toward-zero `OP_DIV`/`OP_MOD`
+   (`Int.tdiv`/`Int.tmod`), negative shift count rejection in
    `OP_LSHIFT`/`OP_RSHIFT`, and structured `OP_NOTIF` (`0x64`) parsing in
-   `Script/Parse.lean`).
+   `Script/Parse.lean`; Wave 16 added live `OP_SHA256`, `OP_RIPEMD160`,
+   `OP_HASH160`, and `OP_HASH256` differential checks; Wave 18 added BIP-62
+   `MINIMALDATA` push-boundary & `CLEANSTACK` discipline vectors; Wave 29 fixed
+   `OP_BOOLAND`/`OP_BOOLOR` and hash-opcode numeric-push coercion drifts).
 4. **Model vs 7 real-tier compilers:** Linked empirically per-fixture via
    102/102 live byte-exact golden parity (`tests/PipelineGolden.lean`), 7-tier
    cross-compiler parity (`conformance/runner.ts`), and on-demand translation

@@ -139,7 +139,7 @@ private theorem liftIntUnary_frame (f : Int → Value)
     (hRun : Stack.Eval.liftIntUnary { stack := v :: (ts ++ bot), altstack := alt, outputs := o, props := p, preimage := pre } f = .ok s') :
     ∃ top', top'.length = ts.length + 1 ∧ s'.stack = top' ++ bot := by
   unfold Stack.Eval.liftIntUnary StackState.pop? at hRun
-  cases h : Stack.Eval.asInt? v with
+  cases h : Stack.Eval.asNum? v with
   | none => simp [h] at hRun
   | some i =>
       simp only [h, Except.ok.injEq] at hRun
@@ -305,10 +305,10 @@ private theorem runOpcode_frame_11 (code : String) (h11 : isArity11 code = true)
   · exact liftIntUnary_frame _ v0 ts bot alt o p pre s' hRun
   · exact liftIntUnary_frame _ v0 ts bot alt o p pre s' hRun
   · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
-  · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
-  · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
-  · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
-  · exact liftBytesUnary_frame _ v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
+  · exact liftBytesNumUnary_frame _ v0 ts bot alt o p pre s' hRun
   · cases v0 with
     | vBytes b =>
         have hEq : runOpcode "OP_BIN2NUM" { stack := Value.vBytes b :: (ts ++ bot), altstack := alt, outputs := o, props := p, preimage := pre } =
@@ -401,6 +401,32 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
           by_cases hNeg : bi < 0
           · simp [ha, hb, hNeg] at hRun
           · simp only [ha, hb, hNeg, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
+  · change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1 with
+      | some ai, some bi =>
+          if bi < 0 then Except.error _
+          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (ai * (2 ^ bi.toNat))))
+      | _, _ => Except.error _) = .ok s' at hRun
+    cases ha : Stack.Eval.asNum? v0 with
+    | none => simp [ha] at hRun
+    | some ai => cases hb : Stack.Eval.asNum? v1 with
+      | none => simp [ha, hb] at hRun
+      | some bi =>
+          by_cases hNeg : bi < 0
+          · simp [ha, hb, hNeg] at hRun
+          · simp only [ha, hb, hNeg, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
+  · change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1 with
+      | some ai, some bi =>
+          if bi < 0 then Except.error _
+          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (Int.tdiv ai (2 ^ bi.toNat))))
+      | _, _ => Except.error _) = .ok s' at hRun
+    cases ha : Stack.Eval.asNum? v0 with
+    | none => simp [ha] at hRun
+    | some ai => cases hb : Stack.Eval.asNum? v1 with
+      | none => simp [ha, hb] at hRun
+      | some bi =>
+          by_cases hNeg : bi < 0
+          · simp [ha, hb, hNeg] at hRun
+          · simp only [ha, hb, hNeg, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
@@ -409,8 +435,6 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBin_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · change Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push _) = .ok s' at hRun

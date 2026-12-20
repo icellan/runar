@@ -569,6 +569,37 @@ private theorem applyRot3Elim_append_ifOp (pre : List StackOp)
       exact congrArg (op :: ·) ih
 
 
+private theorem applyGuardedDoubleNotAux_append_ifOp (prev : Bool) (pre : List StackOp)
+    (thn : List StackOp) (els : Option (List StackOp)) (rest : List StackOp) :
+    applyGuardedDoubleNotAux prev (pre ++ .ifOp thn els :: rest) =
+      applyGuardedDoubleNotAux prev pre ++ .ifOp thn els :: applyGuardedDoubleNot rest := by
+  induction prev, pre using applyGuardedDoubleNotAux.induct with
+  | case1 prev => rfl
+  | case2 r ih =>
+      simp only [List.cons_append, applyGuardedDoubleNotAux]
+      exact ih
+  | case3 prev r hF ih =>
+      simp only [List.cons_append, applyGuardedDoubleNotAux, hF]
+      exact congrArg (.opcode "OP_NOT" :: ·) ih
+  | case4 prev op r hNot ih =>
+      simp only [List.cons_append]
+      rw [applyGuardedDoubleNotAux.eq_3 prev op (r ++ .ifOp thn els :: rest) (by
+            intro s h1 h2
+            cases r with
+            | nil => cases h2
+            | cons op2 r2 =>
+                simp only [List.cons_append, List.cons.injEq] at h2
+                exact hNot r2 h1 (by rw [h2.1])),
+          applyGuardedDoubleNotAux.eq_3 prev op r hNot, List.cons_append]
+      exact congrArg (op :: ·) ih
+
+private theorem applyGuardedDoubleNot_append_ifOp (pre : List StackOp)
+    (thn : List StackOp) (els : Option (List StackOp)) (rest : List StackOp) :
+    applyGuardedDoubleNot (pre ++ .ifOp thn els :: rest) =
+      applyGuardedDoubleNot pre ++ .ifOp thn els :: applyGuardedDoubleNot rest :=
+  applyGuardedDoubleNotAux_append_ifOp false pre thn els rest
+
+
 /-! ## Composed Flat-Pass Barrier-Splitting Theorems -/
 
 theorem passAllInner15_append_ifOp (pre : List StackOp)
@@ -578,8 +609,7 @@ theorem passAllInner15_append_ifOp (pre : List StackOp)
   simp only [passAllInner15_def, passStage4_def, passStage3_def, passStage2_def, passStage1_def]
   rw [applyDropAfterPush_append_ifOp, applyDupDrop_append_ifOp, applyDoubleSwap_append_ifOp,
       applyPushPushAdd_append_ifOp, applyPushPushSub_append_ifOp, applyPushPushMul_append_ifOp,
-      applyAddZero_append_ifOp, applySubZero_append_ifOp, applyOneAdd_append_ifOp,
-      applyOneSub_append_ifOp, applyDoubleNegate_append_ifOp, applyDoubleNot_append_ifOp,
+      applyOneAdd_append_ifOp, applyOneSub_append_ifOp, applyGuardedDoubleNot_append_ifOp,
       applyDoubleOver_append_ifOp, applyDoubleDrop_append_ifOp, applyDoubleSha256_append_ifOp,
       applyCheckMultiSigVerifyFuse_append_ifOp]
 
@@ -2002,13 +2032,7 @@ private theorem inner16_sound_and_preserves (ops : List StackOp) (hNoIf : noIfOp
     have s2 := pushPushMul_pass_sound _ n1 s w1
     have n2 := applyPushPushMul_preserves_noIfOp _ n1
     have w2 := applyPushPushMul_preserves_wellTypedRun _ n1 s w1
-    have s3 := addZero_pass_sound _ n2 s w2
-    have n3 := applyAddZero_preserves_noIfOp _ n2
-    have w3 := applyAddZero_preserves_wellTypedRun _ n2 s w2
-    have s4 := subZero_pass_sound _ n3 s w3
-    have n4 := applySubZero_preserves_noIfOp _ n3
-    have w4 := applySubZero_preserves_wellTypedRun _ n3 s w3
-    exact ⟨n4, w4, s4.trans (s3.trans (s2.trans s1))⟩
+    exact ⟨n2, w2, s2.trans s1⟩
   have stage3 : noIfOp (passStage3 (passStage2 (passStage1 ops))) ∧
       wellTypedRun (passStage3 (passStage2 (passStage1 ops))) s ∧
       runOps (passStage3 (passStage2 (passStage1 ops))) s = runOps (passStage2 (passStage1 ops)) s := by
@@ -2019,13 +2043,10 @@ private theorem inner16_sound_and_preserves (ops : List StackOp) (hNoIf : noIfOp
     have s2 := oneSub_pass_sound _ n1 s w1
     have n2 := applyOneSub_preserves_noIfOp _ n1
     have w2 := applyOneSub_preserves_wellTypedRun _ n1 s w1
-    have s3 := doubleNegate_pass_sound _ n2 s w2
-    have n3 := applyDoubleNegate_preserves_noIfOp _ n2
-    have w3 := applyDoubleNegate_preserves_wellTypedRun _ n2 s w2
-    have s4 := doubleNot_pass_sound _ n3 s w3
-    have n4 := applyDoubleNot_preserves_noIfOp _ n3
-    have w4 := applyDoubleNot_preserves_wellTypedRun _ n3 s w3
-    exact ⟨n4, w4, s4.trans (s3.trans (s2.trans s1))⟩
+    have s3 := guardedDoubleNot_pass_sound _ n2 s w2
+    have n3 := applyGuardedDoubleNot_preserves_noIfOp _ n2
+    have w3 := applyGuardedDoubleNot_preserves_wellTypedRun _ n2 s w2
+    exact ⟨n3, w3, s3.trans (s2.trans s1)⟩
   have stage4 : noIfOp (passStage4 (passStage3 (passStage2 (passStage1 ops)))) ∧
       wellTypedRun (passStage4 (passStage3 (passStage2 (passStage1 ops)))) s ∧
       runOps (passStage4 (passStage3 (passStage2 (passStage1 ops)))) s =
@@ -2568,7 +2589,7 @@ private theorem checkStackOpTypeIf_add (ts alt : List ValType) :
       | .tInt :: tr => some (.tInt :: tr, alt)
       | _ => none := by
   have hFind : opcodeSigTable.find? (fun e => e.1 == "OP_ADD") = some ("OP_ADD", .addInt) := by decide
-  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, hFind, applyOpcodeSig]
+  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, applyOpcodeSig]
   cases ts with
   | nil => rfl
   | cons t tr => cases t <;> rfl
@@ -2579,7 +2600,7 @@ private theorem checkStackOpTypeIf_sub (ts alt : List ValType) :
       | .tInt :: tr => some (.tInt :: tr, alt)
       | _ => none := by
   have hFind : opcodeSigTable.find? (fun e => e.1 == "OP_SUB") = some ("OP_SUB", .addInt) := by decide
-  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, hFind, applyOpcodeSig]
+  simp only [checkStackOpTypeIf, checkNonIfOpTypeAlt, checkStackOpTypeAlt, checkStackOpType, applyOpcodeSig]
   cases ts with
   | nil => rfl
   | cons t tr => cases t <;> rfl
@@ -4160,7 +4181,7 @@ private theorem scalar_liftIntUnary {d : Nat} {s s' : StackState} {f : Int → V
   | nil => simp [liftIntUnary, StackState.pop?, hs] at hRun
   | cons v0 r =>
       simp only [liftIntUnary, StackState.pop?, hs] at hRun
-      cases hI : asInt? v0 with
+      cases hI : asNum? v0 with
       | none => simp [hI] at hRun
       | some i =>
           simp only [hI, Except.ok.injEq] at hRun; subst hRun
@@ -4464,16 +4485,16 @@ private theorem stepScalarDepth_preserves (op : StackOp) (d d' : Nat) (s s' : St
                 | _ => cases hRun
       · by_cases hGe : d ≥ 1 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftBytesUnary (t := .tBytes) hLen hSc hRun (fun _ => trivial)
+        exact scalar_liftBytesNumUnary (t := .tBytes) hLen hSc hRun (fun _ => trivial)
       · by_cases hGe : d ≥ 1 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftBytesUnary (t := .tBytes) hLen hSc hRun (fun _ => trivial)
+        exact scalar_liftBytesNumUnary (t := .tBytes) hLen hSc hRun (fun _ => trivial)
       · by_cases hGe : d ≥ 1 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftBytesUnary (t := .tBytes) hLen hSc hRun (fun _ => trivial)
+        exact scalar_liftBytesNumUnary (t := .tBytes) hLen hSc hRun (fun _ => trivial)
       · by_cases hGe : d ≥ 1 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftBytesUnary (t := .tBytes) hLen hSc hRun (fun _ => trivial)
+        exact scalar_liftBytesNumUnary (t := .tBytes) hLen hSc hRun (fun _ => trivial)
       · by_cases hGe : d ≥ 1 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
         cases hs : s.stack with
@@ -4611,10 +4632,10 @@ private theorem stepScalarDepth_preserves (op : StackOp) (d d' : Nat) (s s' : St
         exact scalar_liftIntBinNum (t := .tInt) hGe hLen hSc hRun (fun _ _ => trivial)
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftIntBin (t := .tBool) hGe hLen hSc hRun (fun _ _ => trivial)
+        exact scalar_liftIntBinNum (t := .tBool) hGe hLen hSc hRun (fun _ _ => trivial)
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
-        exact scalar_liftIntBin (t := .tBool) hGe hLen hSc hRun (fun _ _ => trivial)
+        exact scalar_liftIntBinNum (t := .tBool) hGe hLen hSc hRun (fun _ _ => trivial)
       · by_cases hGe : d ≥ 2 <;> (try rw [if_neg hGe] at hStep; try cases hStep)
         rw [if_pos hGe] at hStep; injection hStep with hD; subst hD
         cases hs : s.stack with

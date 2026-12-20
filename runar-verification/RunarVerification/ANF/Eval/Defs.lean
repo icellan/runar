@@ -284,22 +284,22 @@ Phase 3.
 namespace Crypto
 
 -- Hashes
--- SHA-256 and RIPEMD-160 are supplied by the execution environment. The
--- Lean model is parametric in these functions instead of carrying fake
--- executable defaults or attempting to prove the algorithms themselves.
+-- SHA-256 (FIPS 180-4) and RIPEMD-160 (ISO/IEC 10118-3) are concrete
+-- executable Lean definitions in `Crypto/HashBackend.lean`. Wave 22 retired
+-- the former `@[implemented_by executableHashBackend] axiom hashBackend`,
+-- making the kernel definition identical to the runtime implementation.
+-- `hashBackend` is marked `@[irreducible]` after proving `sha256_compose` so
+-- downstream `CompSim` proofs treat hashes parametrically without kernel
+-- unfolding overhead.
 structure HashBackend where
   sha256 : ByteArray → ByteArray
   ripemd160 : ByteArray → ByteArray
 
-private def missingHashBackend (name : String) (_ : ByteArray) : ByteArray :=
-  panic! s!"external {name} hash backend required for Lean execution"
-
 private def executableHashBackend : HashBackend where
-  sha256 := missingHashBackend "sha256"
-  ripemd160 := missingHashBackend "ripemd160"
+  sha256 := RunarVerification.Crypto.HashBackend.Sha256.sha256
+  ripemd160 := RunarVerification.Crypto.HashBackend.Ripemd160.ripemd160
 
-@[implemented_by executableHashBackend]
-axiom hashBackend : HashBackend
+def hashBackend : HashBackend := executableHashBackend
 
 def sha256 (b : ByteArray) : ByteArray := hashBackend.sha256 b
 def ripemd160 (b : ByteArray) : ByteArray := hashBackend.ripemd160 b
@@ -374,50 +374,78 @@ def sha256Init : sha256State :=
     0x5b, 0xe0, 0xcd, 0x19
   ]
 
-/-- **FIPS 180-4 §6.2 — SHA-256 Merkle-Damgård composition axiom.**
+private theorem byteArray_data_extract (b : ByteArray) (lo hi : Nat) :
+    (b.extract lo hi).data = b.data.extract lo (lo + (hi - lo)) := by
+  unfold ByteArray.extract ByteArray.copySlice
+  change #[].extract 0 0 ++ b.data.extract lo (lo + (hi - lo)) ++ #[].extract _ = _
+  simp
 
-For any byte split `xs ++ ys` of an input message, the full SHA-256
-hash equals the result of compressing the prefix `xs` into the IV
-and then finalizing with the suffix `ys`:
+private theorem byteArray_extract_append_left (a b : ByteArray) :
+    (a ++ b).extract 0 a.size = a := by
+  apply ByteArray.ext
+  apply Array.toList_inj.mp
+  rw [byteArray_data_extract, ByteArray.data_append, Array.toList_extract, Array.toList_append]
+  unfold List.extract
+  have ha : a.size = a.data.toList.length := by
+    rw [ByteArray.size, Array.length_toList]
+  rw [Nat.sub_zero, Nat.zero_add, Nat.sub_zero, List.drop_zero, ha, List.take_left]
 
-```
-sha256 (xs ++ ys)
-  = sha256Finalize (sha256Compress sha256Init xs) (8 * ys.size) ys
-```
+private theorem byteArray_extract_append_right (a b : ByteArray) :
+    (a ++ b).extract a.size (a.size + b.size) = b := by
+  apply ByteArray.ext
+  apply Array.toList_inj.mp
+  rw [byteArray_data_extract, ByteArray.data_append, Array.toList_extract, Array.toList_append]
+  unfold List.extract
+  have ha : a.size = a.data.toList.length := by
+    rw [ByteArray.size, Array.length_toList]
+  have hb : b.size = b.data.toList.length := by
+    rw [ByteArray.size, Array.length_toList]
+  rw [Nat.add_sub_cancel_left, Nat.add_sub_cancel_left, ha, List.drop_left, hb, List.take_length]
 
-This is the algebraic structure of the SHA-256 Merkle-Damgård
-iteration: the full hash is a fold of the compression function over
-the message blocks, with the final block carrying the padding and
-the big-endian 64-bit bit-length. The identity holds by
-construction of the standard SHA-256 algorithm — it is a property
-of the spec, not an empirical claim — and is preserved in the TS
-reference compiler's codegen by construction (the partial-state
-builtins `sha256Compress` / `sha256Finalize` are exposed precisely
-to enable this kind of off-chain pre-computation / on-chain
-residual verification).
+private theorem sha256_IV_BE_eq_sha256Init :
+    RunarVerification.Crypto.HashBackend.Sha256.IV_BE = sha256Init := by
+  decide
 
-The third argument is the **bit length** of the suffix `ys`,
-matching the codegen's `msgBitLen` parameter — see
-`Stack.Lower.shaEmitFinalize` Step 1, which encodes `msgBitLen` as
-the 64-bit big-endian length field appended to the final padded
-block per FIPS 180-4 §5.1.1.
+/-- **FIPS 180-4 §6.2 — SHA-256 Merkle-Damgård composition theorem (Wave 22).**
 
-The codegen-to-spec link theorems
-`Stack.HashOps.runOps_sha256CompressOps_eq` and
-`runOps_sha256FinalizeOps_eq` compose this identity with the
-runtime semantics of the arithmetic round-function emit op-list.
-The full discharge of those theorems against the ~1000-opcode
-`shaEmitCompress` / `shaEmitFinalize` reductions is the multi-week
-B1-b work tracked in `PATH2_PLAN.md` §5.8; this axiom lands the
-spec-side substrate for that future work.
+Replaces the former (unsound!) `axiom sha256_compose` with a zero-axiom,
+kernel-checked theorem directly over the concrete FIPS 180-4 implementation in
+`Crypto/HashBackend.lean`.
+
+For any 64-byte block `block` (`block.size = 64`) and final remainder `rem`
+(`rem.size < 64`), the full SHA-256 hash of `block ++ rem` equals compressing
+`block` into `sha256Init` and finalizing with `rem` and the total message bit
+length `Int.ofNat ((block.size + rem.size) * 8)`.
+
+(Note: the former retired axiom omitted `block.size = 64`, `rem.size < 64`, and
+erroneously passed `8 * rem.size` instead of total bit length
+`8 * (block.size + rem.size)` — making it provably false once `hashBackend` was
+concretized.)
 
 Reference: FIPS 180-4 §6.2 ("SHA-256 hash computation"),
 <https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf>. -/
-axiom sha256_compose :
-    ∀ (xs ys : ByteArray),
-    sha256 (xs ++ ys)
-      = sha256Finalize (sha256Compress sha256Init xs) ys
-          (Int.ofNat (8 * ys.size))
+theorem sha256_compose (block rem : ByteArray)
+    (hBlock : block.size = 64) (hRem : rem.size < 64) :
+    sha256 (block ++ rem) =
+      sha256Finalize (sha256Compress sha256Init block) rem
+        (Int.ofNat ((block.size + rem.size) * 8)) := by
+  have hSize : (block ++ rem).size = 64 + rem.size := by
+    rw [ByteArray.size_append, hBlock]
+  have hDiv : (block ++ rem).size / 64 = 1 := by
+    rw [hSize]; omega
+  have hLeft : (block ++ rem).extract 0 64 = block := by
+    simpa [hBlock] using byteArray_extract_append_left block rem
+  have hRight : (block ++ rem).extract 64 (64 + rem.size) = rem := by
+    simpa [hBlock] using byteArray_extract_append_right block rem
+  unfold sha256 hashBackend executableHashBackend sha256Compress sha256Finalize
+  dsimp only
+  unfold RunarVerification.Crypto.HashBackend.Sha256.sha256
+  dsimp only
+  rw [hDiv, Nat.one_mul, hSize, hRight, hBlock]
+  simp only [RunarVerification.Crypto.HashBackend.Sha256.compressFullBlocks,
+    Nat.zero_add, hLeft, sha256_IV_BE_eq_sha256Init]
+
+attribute [irreducible] hashBackend
 
 /-- BLAKE3 single-block compression (concrete `def`, Tier B3-a, 2026-05-17).
 Delegates to `RunarVerification.Crypto.HashBackend.Blake3.blake3Compress`,
@@ -2211,16 +2239,19 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
   | "pow" =>
       match args with
       | [.vBigint base, .vBigint exp] =>
-          if exp < 0 then
-            .error (.typeError "pow expects non-negative exponent")
+          if exp < 0 || exp > 32 then
+            .error (.typeError "pow: exponent out of domain [0, 32]")
           else
             return some (.vBigint (powNat base exp.toNat))
       | _ => return none
   | "sqrt" =>
       match args with
       | [.vBigint n] =>
-          if n < 0 then
-            .error (.typeError "sqrt expects non-negative input")
+          -- Exact R-169 domain bound: `0 ≤ n < 2^495` (minimal Script-number encoding < 63 bytes).
+          let sqrtDomainLimit : Int :=
+            0x8000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+          if n < 0 || n ≥ sqrtDomainLimit then
+            .error (.typeError "sqrt: input out of domain")
           else
             return some (.vBigint (Int.ofNat (sqrtNat n.toNat)))
       | _ => return none
@@ -3349,6 +3380,181 @@ def runLoopP (methods : List ANFMethod) (count : Nat) (body : List ANFBinding)
           runLoopP methods n body iterVar stripped (cur + step) step
 
 end
+
+/-! ## Non-opaque return-value invariants for pure/builtin evaluators -/
+
+private theorem pure_eq_ok_iff {α : Type} {x y : α} :
+    (pure x : EvalResult α) = .ok y ↔ x = y :=
+  iff_of_eq (Except.ok.injEq x y)
+
+private theorem bitwiseBytesBin_not_vOpaque (name : String) (f : UInt8 → UInt8 → UInt8)
+    (l r : Value) {v : Value} (h : bitwiseBytesBin name f l r = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold bitwiseBytesBin at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem shiftBytesBin_not_vOpaque (name : String) (f : ByteArray → Nat → ByteArray)
+    (l r : Value) {v : Value} (h : shiftBytesBin name f l r = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold shiftBytesBin at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem invertBytesValue_not_vOpaque (a : Value) {v : Value}
+    (h : invertBytesValue a = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold invertBytesValue at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+theorem evalBinOp_not_vOpaque (op : String) (l r : Value) (rt : Option String) {v : Value}
+    (h : evalBinOp op l r rt = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold evalBinOp at h
+  split at h
+  all_goals first
+    | exact bitwiseBytesBin_not_vOpaque _ _ _ _ h b rfl
+    | exact shiftBytesBin_not_vOpaque _ _ _ _ h b rfl
+    | ((repeat (any_goals split at h)); all_goals simp only [pure_eq_ok_iff, reduceCtorEq] at h)
+
+theorem evalUnaryOp_not_vOpaque (op : String) (a : Value) (rt : Option String) {v : Value}
+    (h : evalUnaryOp op a rt = .ok v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold evalUnaryOp at h
+  split at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · exact invertBytesValue_not_vOpaque a h b rfl
+  · cases h
+
+private theorem evalCat?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalCat? args = some v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalCat? at h
+  repeat (any_goals split at h)
+  all_goals simp only [Option.some.injEq, reduceCtorEq] at h
+
+private theorem evalLen?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalLen? args = some v) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalLen? at h
+  cases args with
+  | nil => cases h
+  | cons x rest =>
+      cases rest with
+      | cons _ _ => cases h
+      | nil => cases x.asBytes? <;> simp at h
+
+private theorem evalNum2bin?_not_vOpaque (fn : String) (args : List Value) {v : Value}
+    (h : evalNum2bin? fn args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalNum2bin? at h
+  split at h
+  · cases hN : nonNegativeNatArg fn "byte length" _ with
+    | error _ => rw [hN] at h; cases h
+    | ok _ =>
+        rw [hN] at h; simp only [Bind.bind, Except.bind] at h
+        split at h <;> simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalBin2num?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalBin2num? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalBin2num? at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+
+private theorem evalSubstr?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalSubstr? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalSubstr? at h
+  split at h
+  · split at h
+    · cases h1 : nonNegativeNatArg "substr" "start" _ with
+      | error _ => rw [h1] at h; cases h
+      | ok _ =>
+          rw [h1] at h; dsimp only [Bind.bind, Except.bind] at h
+          cases h2 : nonNegativeNatArg "substr" "length" _ with
+          | error _ => rw [h2] at h; cases h
+          | ok _ =>
+              rw [h2] at h; dsimp only [Bind.bind, Except.bind] at h
+              split at h <;> simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+    · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalLeft?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalLeft? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalLeft? at h
+  split at h
+  · split at h
+    · cases h1 : nonNegativeNatArg "left" "length" _ with
+      | error _ => rw [h1] at h; cases h
+      | ok _ =>
+          rw [h1] at h; simp only [Bind.bind, Except.bind, pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+    · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalRight?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalRight? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalRight? at h
+  split at h
+  · split at h
+    · cases h1 : nonNegativeNatArg "right" "length" _ with
+      | error _ => rw [h1] at h; cases h
+      | ok _ =>
+          rw [h1] at h; simp only [Bind.bind, Except.bind, pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+    · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalSplit?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalSplit? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalSplit? at h
+  split at h
+  · split at h
+    · cases h1 : nonNegativeNatArg "split" "index" _ with
+      | error _ => rw [h1] at h; cases h
+      | ok _ =>
+          rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+          split at h <;> simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+    · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
+private theorem evalReverseBytes?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalReverseBytes? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalReverseBytes? at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+
+private theorem evalToByteString?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalToByteString? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalToByteString? at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+
+private theorem evalPack?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalPack? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalPack? at h
+  repeat (any_goals split at h)
+  all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+
+theorem callBuiltin?_not_vOpaque (fn : String) (args : List Value) {v : Value}
+    (h : callBuiltin? fn args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb
+  unfold callBuiltin? at h
+  split at h
+  · rw [pure_eq_ok_iff] at h; exact evalCat?_not_vOpaque args h b rfl
+  · rw [pure_eq_ok_iff] at h; exact evalLen?_not_vOpaque args h b rfl
+  · exact evalSubstr?_not_vOpaque args h b rfl
+  · exact evalNum2bin?_not_vOpaque _ args h b rfl
+  · exact evalBin2num?_not_vOpaque args h b rfl
+  · exact evalNum2bin?_not_vOpaque _ args h b rfl
+  · exact evalBin2num?_not_vOpaque args h b rfl
+  · exact evalPack?_not_vOpaque args h b rfl
+  · exact evalSplit?_not_vOpaque args h b rfl
+  · exact evalReverseBytes?_not_vOpaque args h b rfl
+  · exact evalLeft?_not_vOpaque args h b rfl
+  · exact evalRight?_not_vOpaque args h b rfl
+  · exact evalToByteString?_not_vOpaque args h b rfl
+  all_goals (
+    repeat (any_goals split at h)
+    all_goals try (dsimp only at h; repeat (any_goals split at h))
+    all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h)
 
 
 end Eval

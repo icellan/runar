@@ -55,4 +55,19 @@ for path in "${lean_files[@]}"; do
 done
 
 echo "==> lean-verify.sh: building ${#modules[@]} tracked Lean modules"
-lake build "${modules[@]}"
+build_log="$(mktemp "${TMPDIR:-/tmp}/runar-lean-verify.XXXXXX")"
+trap 'rm -f "$build_log"' EXIT
+
+if ! lake build "${modules[@]}" 2>&1 | tee "$build_log"; then
+  exit 1
+fi
+
+# Wave 50 zero-warning CI ratchet: fail if Lean emits ANY warning in RunarVerification/ or tests/.
+warn_lines="$(grep -E '^warning: (RunarVerification|tests)/' "$build_log" || true)"
+if [ -n "$warn_lines" ]; then
+  echo "" >&2
+  echo "lean-verify.sh: FAIL — zero-warning ratchet violated:" >&2
+  echo "$warn_lines" >&2
+  exit 1
+fi
+echo "==> lean-verify.sh: 0 warnings across ${#modules[@]} modules"

@@ -573,10 +573,10 @@ def programWellTypedBool (p : ANFProgram) : Bool :=
 end RunarVerification.ANF.TypeCheck
 
 -- Smoke tests (elaborated by `lake build`)
-example : RunarVerification.ANF.TypeCheck.builtinSig "sha256" = some ([.byteString], .sha256) := by native_decide
-example : RunarVerification.ANF.TypeCheck.builtinSig "ecMul" = some ([.point, .bigint], .point) := by native_decide
-example : RunarVerification.ANF.TypeCheck.builtinSig "within" = some ([.bigint, .bigint, .bigint], .bool) := by native_decide
-example : RunarVerification.ANF.TypeCheck.builtinSig "not_a_builtin" = none := by native_decide
+example : RunarVerification.ANF.TypeCheck.builtinSig "sha256" = some ([.byteString], .sha256) := by decide
+example : RunarVerification.ANF.TypeCheck.builtinSig "ecMul" = some ([.point, .bigint], .point) := by decide
+example : RunarVerification.ANF.TypeCheck.builtinSig "within" = some ([.bigint, .bigint, .bigint], .bool) := by decide
+example : RunarVerification.ANF.TypeCheck.builtinSig "not_a_builtin" = none := by decide
 
 /-! ## Whole-program checker smoke tests -/
 
@@ -603,8 +603,28 @@ def smokeIllTyped : ANFProgram :=
         , body := [ANFBinding.mk "t" (.binOp "+" "f" "a" none)]
         , isPublic := true } ] }
 
-example : RunarVerification.ANF.TypeCheck.programWellTypedBool smokeWellTyped = true := by native_decide
-example : RunarVerification.ANF.TypeCheck.programWellTypedBool smokeIllTyped = false := by native_decide
+example : RunarVerification.ANF.TypeCheck.programWellTypedBool smokeWellTyped = true := by
+  simp [RunarVerification.ANF.TypeCheck.programWellTypedBool,
+    RunarVerification.ANF.TypeCheck.programReturnEnv,
+    RunarVerification.ANF.TypeCheck.methodWellTypedBool,
+    RunarVerification.ANF.TypeCheck.methodResultType,
+    RunarVerification.ANF.TypeCheck.bodyWellTypedBool,
+    RunarVerification.ANF.TypeCheck.checkBody,
+    RunarVerification.ANF.TypeCheck.typeOfValue,
+    RunarVerification.ANF.TypeCheck.TypeEnv.ofParamsProps,
+    smokeWellTyped]
+  decide
+example : RunarVerification.ANF.TypeCheck.programWellTypedBool smokeIllTyped = false := by
+  simp [RunarVerification.ANF.TypeCheck.programWellTypedBool,
+    RunarVerification.ANF.TypeCheck.programReturnEnv,
+    RunarVerification.ANF.TypeCheck.methodWellTypedBool,
+    RunarVerification.ANF.TypeCheck.methodResultType,
+    RunarVerification.ANF.TypeCheck.bodyWellTypedBool,
+    RunarVerification.ANF.TypeCheck.checkBody,
+    RunarVerification.ANF.TypeCheck.typeOfValue,
+    RunarVerification.ANF.TypeCheck.TypeEnv.ofParamsProps,
+    smokeIllTyped]
+  decide
 
 open RunarVerification.ANF in
 /-- A program with a `constructor` that calls `super(...)` with an in-scope
@@ -622,10 +642,20 @@ def smokeSuper : ANFProgram :=
             , ANFBinding.mk "t1" (.call "super" ["t0"]) ]
         , isPublic := true } ] }
 
-example : RunarVerification.ANF.TypeCheck.programWellTypedBool smokeSuper = true := by native_decide
+example : RunarVerification.ANF.TypeCheck.programWellTypedBool smokeSuper = true := by
+  simp [RunarVerification.ANF.TypeCheck.programWellTypedBool,
+    RunarVerification.ANF.TypeCheck.programReturnEnv,
+    RunarVerification.ANF.TypeCheck.methodWellTypedBool,
+    RunarVerification.ANF.TypeCheck.methodResultType,
+    RunarVerification.ANF.TypeCheck.bodyWellTypedBool,
+    RunarVerification.ANF.TypeCheck.checkBody,
+    RunarVerification.ANF.TypeCheck.typeOfValue,
+    RunarVerification.ANF.TypeCheck.TypeEnv.ofParamsProps,
+    smokeSuper]
+  decide
 -- `super` with an out-of-scope argument is rejected (the arg-in-scope check,
 -- the analog of the TS `inferExprType(arg)`, fails).
 example :
     RunarVerification.ANF.TypeCheck.typeOfValue []
       RunarVerification.ANF.Typed.TypeEnv.empty
-      (.call "super" ["nope"]) = none := by native_decide
+      (.call "super" ["nope"]) = none := by decide

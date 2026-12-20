@@ -238,6 +238,18 @@ export interface PqPubKeyParam {
   length: number;
 }
 
+/**
+ * Proof-carrying compilation certificate attached by `runar compile --verify-lean`.
+ */
+export interface LeanCertificate {
+  theorem: string;
+  deployment: string;
+  fold: string;
+  compilerAxioms: number;
+  nativeDecideInTCB: boolean;
+  scriptSha256?: string;
+}
+
 export interface RunarArtifact {
   /** Schema version, e.g. "runar-v0.1.0" */
   version: string;
@@ -326,4 +338,10 @@ export interface RunarArtifact {
    * when there are none.
    */
   pqPubKeyParams?: PqPubKeyParam[];
+
+  /**
+   * Proof-carrying Lean 4 translation-validation certificate attached when
+   * compiled with `runar compile --verify-lean`.
+   */
+  leanCertificate?: LeanCertificate;
 }

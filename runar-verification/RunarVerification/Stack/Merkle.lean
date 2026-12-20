@@ -420,38 +420,36 @@ private theorem mlevel_stepNonIf_mod
   unfold StackState.push
   rfl
 
-/-- `OP_2DIV`: pops top bigint, pushes `top / 2`. -/
+/-- `OP_2DIV`: pops top bigint, pushes `top / 2` (for `0 ≤ a`, `Int.tdiv = ediv`). -/
 private theorem mlevel_stepNonIf_2div
     (s : StackState) (a : Int) (rest : List Value)
+    (hNonNeg : 0 ≤ a)
     (hStk : s.stack = .vBigint a :: rest) :
     stepNonIf (.opcode "OP_2DIV") s
     = Except.ok { s with stack := .vBigint (a / 2) :: rest } := by
   show runOpcode "OP_2DIV" s = _
   unfold runOpcode
-  show liftIntUnary s (fun i => .vBigint (i / 2)) = _
-  unfold liftIntUnary
-  unfold StackState.pop?
+  show liftIntUnary s (fun i => .vBigint (Int.tdiv i 2)) = _
+  unfold liftIntUnary StackState.pop?
   rw [hStk]
-  show Except.ok (({ s with stack := rest } : StackState).push (.vBigint (a / 2))) = _
+  show Except.ok (({ s with stack := rest } : StackState).push (.vBigint (Int.tdiv a 2))) = _
   unfold StackState.push
-  rfl
+  rw [Int.tdiv_eq_ediv_of_nonneg hNonNeg]
 
-/-- `OP_RSHIFTNUM` on two bigints: pops top (shift) and below (value),
-pushes `value / 2^shift`. -/
+/-- `OP_RSHIFTNUM` on two bigints: pops top (shift ≥ 0) and below (value ≥ 0),
+pushes `value / 2^shift` (for `0 ≤ a`, `Int.tdiv = ediv`). -/
 private theorem mlevel_stepNonIf_rshiftnum
     (s : StackState) (a : Int) (b : Int) (rest : List Value)
+    (hNonNeg : 0 ≤ a) (hBNonNeg : 0 ≤ b)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     stepNonIf (.opcode "OP_RSHIFTNUM") s
     = Except.ok { s with stack := .vBigint (a / (2 ^ b.toNat)) :: rest } := by
   show runOpcode "OP_RSHIFTNUM" s = _
   unfold runOpcode
-  show liftIntBinNum s (fun a b => .vBigint (a / (2 ^ b.toNat))) = _
-  unfold liftIntBinNum
   rw [popN_two_cons s (.vBigint b) (.vBigint a) rest hStk]
-  show Except.ok (({ s with stack := rest } : StackState).push
-        (.vBigint (a / (2 ^ b.toNat)))) = _
-  unfold StackState.push
-  rfl
+  have hNotNeg : ¬ (b < 0) := by omega
+  simp only [asNum?, asInt?, hNotNeg, ↓reduceIte, StackState.push]
+  rw [Int.tdiv_eq_ediv_of_nonneg hNonNeg]
 
 /-- `OP_CAT`: pops top (bytes b) and below (bytes a), pushes `a ++ b`. -/
 private theorem mlevel_stepNonIf_cat
@@ -477,8 +475,8 @@ private theorem mlevel_stepNonIf_sha256
     = Except.ok { s with stack := .vBytes (ANF.Eval.Crypto.sha256 a) :: rest } := by
   show runOpcode "OP_SHA256" s = _
   unfold runOpcode
-  show liftBytesUnary s (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) = _
-  unfold liftBytesUnary
+  show liftBytesNumUnary s (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) = _
+  unfold liftBytesNumUnary
   unfold StackState.pop?
   rw [hStk]
   show Except.ok (({ s with stack := rest } : StackState).push
@@ -493,8 +491,8 @@ private theorem mlevel_stepNonIf_hash256
     = Except.ok { s with stack := .vBytes (ANF.Eval.Crypto.hash256 a) :: rest } := by
   show runOpcode "OP_HASH256" s = _
   unfold runOpcode
-  show liftBytesUnary s (fun b => .vBytes (ANF.Eval.Crypto.hash256 b)) = _
-  unfold liftBytesUnary
+  show liftBytesNumUnary s (fun b => .vBytes (ANF.Eval.Crypto.hash256 b)) = _
+  unfold liftBytesNumUnary
   unfold StackState.pop?
   rw [hStk]
   show Except.ok (({ s with stack := rest } : StackState).push
@@ -524,6 +522,7 @@ regardless of `i`.  We prove this uniformly via case analysis on `i`. -/
 private theorem runOps_mShiftBits_eq
     (s : StackState) (index : Int) (sibling current : ByteArray)
     (rest : List Value) (rest_ops : List StackOp) (i : Nat)
+    (hNonNeg : 0 ≤ index)
     (hStk : s.stack = .vBigint index :: .vBigint index
                       :: .vBytes sibling :: .vBytes current :: rest) :
     runOps (mShiftBits i ++ rest_ops) s
@@ -556,7 +555,7 @@ private theorem runOps_mShiftBits_eq
                                   :: .vBytes sibling :: .vBytes current :: rest }
                 (fun _ _ h => StackOp.noConfusion h)
                 (mlevel_stepNonIf_2div s index
-                  (.vBigint index :: .vBytes sibling :: .vBytes current :: rest) hStk)]
+                  (.vBigint index :: .vBytes sibling :: .vBytes current :: rest) hNonNeg hStk)]
           -- 2 ^ 1 = 2 def-equal.
           show runOps rest_ops _ = runOps rest_ops _
           rfl
@@ -590,7 +589,7 @@ private theorem runOps_mShiftBits_eq
                 (mlevel_stepNonIf_rshiftnum (s.push (.vBigint (Int.ofNat (m + 2))))
                   index (Int.ofNat (m + 2))
                   (.vBigint index :: .vBytes sibling :: .vBytes current :: rest)
-                  hStk2)]
+                  hNonNeg (Int.natCast_nonneg _) hStk2)]
           -- (Int.ofNat (m+2)).toNat = m + 2.
           have hToNat : (Int.ofNat (m + 2)).toNat = m + 2 := rfl
           rw [hToNat]
@@ -697,6 +696,7 @@ private theorem runOps_mLevel_state_eq
     (s : StackState) (index : Int) (proof current : ByteArray)
     (rest : List Value) (i : Nat) (hashOp : String)
     (hHash : hashOp = "OP_SHA256" ∨ hashOp = "OP_HASH256")
+    (hNonNeg : 0 ≤ index)
     (hStk : s.stack
             = .vBigint index :: .vBytes proof :: .vBytes current :: rest)
     (hSize : 32 ≤ proof.size) :
@@ -808,7 +808,7 @@ private theorem runOps_mLevel_state_eq
   -- runOps (mShiftBits i) s6 = runOps [] s7 (via List.append_nil).
   have hShift : runOps (mShiftBits i) s6 = .ok s7 := by
     have := runOps_mShiftBits_eq s6 index (proof.extract 0 32) current rest []
-              i rfl
+              i hNonNeg rfl
     rw [List.append_nil] at this
     rw [this, runOps_nil]
   -- Use it via match-on-Except.ok reduction.
@@ -1114,6 +1114,7 @@ private theorem runOps_mLevel_eq
     (s : StackState) (index : Int) (proof current : ByteArray)
     (rest : List Value) (rest_ops : List StackOp) (i : Nat) (hashOp : String)
     (hHash : hashOp = "OP_SHA256" ∨ hashOp = "OP_HASH256")
+    (hNonNeg : 0 ≤ index)
     (hStk : s.stack
             = .vBigint index :: .vBytes proof :: .vBytes current :: rest)
     (hSize : 32 ≤ proof.size) :
@@ -1128,7 +1129,7 @@ private theorem runOps_mLevel_eq
                     (mCombined current (proof.extract 0 32) index i))
                 :: rest } := by
   rw [runOps_append,
-      runOps_mLevel_state_eq s index proof current rest i hashOp hHash hStk hSize]
+      runOps_mLevel_state_eq s index proof current rest i hashOp hHash hNonNeg hStk hSize]
 
 /-- Inductive lemma: chains `d` levels of `mAllLevelsAux` against
 `Crypto.Spec.merkleVerifyPathFrom`. -/
@@ -1180,7 +1181,7 @@ private theorem runOps_mAllLevelsAux_eq
       have hSize32 : 32 ≤ proof.size := by
         rw [hSize]; omega
       rw [runOps_mLevel_eq s index proof current rest
-            (mAllLevelsAux hashOp (base + 1) k ++ rest_ops) base hashOp hHash hStk hSize32]
+            (mAllLevelsAux hashOp (base + 1) k ++ rest_ops) base hashOp hHash hNonNeg hStk hSize32]
       have hSize' : (proof.extract 32 proof.size).size = 32 * k := by
         rw [ByteArray.size_extract]
         rw [hSize]

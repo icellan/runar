@@ -738,37 +738,37 @@ private theorem evalBinOp_eq_ne_num (lv rv : Value) (tl tr : ValType)
     refine ⟨a, b, rfl, rfl, ?_, ?_⟩
     · cases rt with
       | none => rfl
-      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp]; rfl
     · cases rt with
       | none => rfl
-      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp]; rfl
   · rcases lv with a | _ | _ | _ | _ <;> try exact False.elim hL
     rcases rv with _ | _ | b | _ | _ <;> try exact False.elim hR
     refine ⟨a, Stack.decodeMinimalLE b, rfl, rfl, ?_, ?_⟩
     · cases rt with
       | none => rfl
-      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp]; rfl
     · cases rt with
       | none => rfl
-      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp]; rfl
   · rcases lv with _ | _ | a | _ | _ <;> try exact False.elim hL
     rcases rv with b | _ | _ | _ | _ <;> try exact False.elim hR
     refine ⟨Stack.decodeMinimalLE a, b, rfl, rfl, ?_, ?_⟩
     · cases rt with
       | none => rfl
-      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp]; rfl
     · cases rt with
       | none => rfl
-      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp]; rfl
   · rcases lv with _ | _ | a | _ | _ <;> try exact False.elim hL
     rcases rv with _ | _ | b | _ | _ <;> try exact False.elim hR
     refine ⟨Stack.decodeMinimalLE a, Stack.decodeMinimalLE b, rfl, rfl, ?_, ?_⟩
     · cases rt with
       | none => rfl
-      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp]; rfl
     · cases rt with
       | none => rfl
-      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp, hne]; rfl
+      | some s => have hne : s ≠ "bytes" := fun h => hrt (congrArg some h); simp [ANF.Eval.evalBinOp]; rfl
 
 private theorem evalBinOp_eq_ne_bytes_bool (a b : Bool) (rt : Option String) (hrt : rt ≠ some "bytes") :
     ANF.Eval.evalBinOp "===" (.vBool a) (.vBool b) rt = .ok (.vBool (decide (a = b))) ∧
@@ -777,7 +777,7 @@ private theorem evalBinOp_eq_ne_bytes_bool (a b : Bool) (rt : Option String) (hr
   | none => exact ⟨rfl, rfl⟩
   | some s =>
       have hne : s ≠ "bytes" := fun h => hrt (congrArg some h)
-      exact ⟨by simp [ANF.Eval.evalBinOp, hne]; rfl, by simp [ANF.Eval.evalBinOp, hne]; rfl⟩
+      exact ⟨by simp [ANF.Eval.evalBinOp]; rfl, by simp [ANF.Eval.evalBinOp]; rfl⟩
 
 private theorem val_bytes_or_int (v : Value) (t : ValType) (hM : valMatchesType v t)
     (hT : t = .tBytes ∨ t = .tInt) :

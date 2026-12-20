@@ -469,7 +469,7 @@ private theorem runOpcode_CAT_bytes
   rw [h]
   unfold liftBytesBin
   rw [popN_two_local s _ _ rest hStk]
-  simp [asBytes?]
+  simp
 
 /-- `OP_BIN2NUM` on a bytes top: pushes `decodeMinimalLE b`. This is the step
 that makes the BUG-011 comparison NUMERIC — the digest bytes are read as a
@@ -535,7 +535,7 @@ private theorem runOpcode_NUMEQUAL_ints
   rw [h]
   unfold liftIntBinNum
   rw [popN_two_local s _ _ rest hStk]
-  simp [asInt?]
+  simp
 
 /-- `OP_SHA256` on a 1-bytes prefix. -/
 private theorem runOpcode_SHA256_bytes
@@ -545,10 +545,10 @@ private theorem runOpcode_SHA256_bytes
     = Except.ok ({ s with stack := rest }.push
               (.vBytes (RunarVerification.ANF.Eval.Crypto.sha256 bs))) := by
   have h : runOpcode "OP_SHA256" s
-      = liftBytesUnary s
+      = liftBytesNumUnary s
           (fun b => .vBytes (RunarVerification.ANF.Eval.Crypto.sha256 b)) := rfl
   rw [h]
-  unfold liftBytesUnary StackState.pop?
+  unfold liftBytesNumUnary StackState.pop?
   rw [hStk]
   rfl
 

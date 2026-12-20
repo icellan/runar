@@ -87,7 +87,7 @@ theorem runOps_b3Pick (d : Nat) (s : StackState) (v : Value) (hGet : s.stack[d]?
       simp [b3Pick, runOps, stepNonIf, applyDup, StackState.push]
   | 1, x0 :: x1 :: xs, h =>
       simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at h; subst h
-      simp [b3Pick, runOps, stepNonIf, applyOver, StackState.push]
+      simp [b3Pick, runOps, stepNonIf, applyOver]
   | n + 2, st, h =>
       have hLt : n + 2 < st.length := (List.getElem?_eq_some_iff.mp h).1
       have hNotGe : ¬ (n + 2 ≥ st.length) := by omega
@@ -166,7 +166,7 @@ theorem runOps_b3EmitHalfG (s : StackState) (rotD rotB : Nat)
     rcases hD with rfl | rfl
     · simp only [↓reduceIte]; exact runOps_rotr16LE _ (d ^^^ a') _ rfl
     · simp only [show (8 : Nat) ≠ 16 by omega, ↓reduceIte]; exact runOps_rotr8LE _ (d ^^^ a') _ rfl
-  rw [hStep2b]; simp only [Bind.bind, Except.bind]
+  rw [hStep2b]; simp only []
   -- Step 3a: dup, roll 3
   have hStep3a : runOps [.dup, .roll 3]
       { stack := .vBytes (u32ToLE d') :: .vBytes (u32ToLE a') :: .vBytes (u32ToLE c) :: rest,
@@ -193,11 +193,11 @@ theorem runOps_b3EmitHalfG (s : StackState) (rotD rotB : Nat)
         .ok { stack := .vBytes (u32ToLE c') :: .vBytes (u32ToLE b) :: .vBytes (u32ToLE c') ::
                        .vBytes (u32ToLE d') :: .vBytes (u32ToLE a') :: rest,
               altstack := alt, outputs := o, props := p, preimage := pre } := by
-      simp [b3Opc, runOps, stepNonIf, runOpcode, applyOver, StackState.pop?, StackState.push]
+      simp [b3Opc, runOps, stepNonIf, runOpcode, applyOver, StackState.push]
     have hSplit4 : [b3Opc "OP_FROMALTSTACK", .over, b3Opc "OP_XOR"] =
         [b3Opc "OP_FROMALTSTACK", .over] ++ [b3Opc "OP_XOR"] := rfl
     rw [hSplit4, runOps_append, h4a1]
-    simp only [Bind.bind, Except.bind, b3Opc, runOps, stepNonIf]
+    simp only [b3Opc, runOps, stepNonIf]
     rw [runOpcode_XOR_u32LE _ b c' (.vBytes (u32ToLE c') :: .vBytes (u32ToLE d') :: .vBytes (u32ToLE a') :: rest) rfl]
   rw [hStep4a]; dsimp only
   -- Step 4b: rotrLEGeneral rotB → b'
@@ -252,7 +252,7 @@ theorem runOps_b3EmitG (s : StackState) (a b c d mx my : UInt32) (rest : List Va
                      .vBytes (u32ToLE (a + b + mx)) :: rest,
             altstack := alt, outputs := o, props := p, preimage := pre } := by
     simp [b3Opc, runOps, stepNonIf, runOpcode, StackState.push]
-  rw [hFrom]; simp only [Bind.bind, Except.bind]
+  rw [hFrom]; simp only []
   exact runOps_b3EmitHalfG _ 8 7 (Or.inr rfl) (by omega) (by omega) _ _ _ _ my rest rfl
 
 /-! ## Permutation-tracked `b3EmitGCall`, `b3EmitRound`, `b3EmitAllRounds`, `b3CanonicalReorder` -/
@@ -427,7 +427,7 @@ private theorem array_getD_set!_ne (arr : Array UInt32) (i j : Nat) (v : UInt32)
 
 private theorem arrayInt_getElem!_set!_eq (arr : Array Int) (i : Nat) (v : Int) (hi : i < arr.size) :
     (arr.set! i v)[i]! = v := by
-  simp [Array.getElem!_eq_getD, Array.getD, Array.set!, Array.setIfInBounds, hi]
+  simp [Array.set!, Array.setIfInBounds, hi]
 
 private theorem arrayInt_getElem!_set!_ne (arr : Array Int) (i j : Nat) (v : Int)
     (hi : i < arr.size) (hne : j ≠ i) :
@@ -605,10 +605,10 @@ theorem runOps_b3EmitGCall (s : StackState) (t : StateTracker) (perm : List Nat)
       ← List.append_assoc]
     unfold stateStack
     rw [rollList_map _ d l (by omega)]
-  rw [hRoll d0 perm s hPermLen hd0' hStk]; simp only [Bind.bind, Except.bind]
-  rw [hRoll d1 p1 _ hp1Len hd1' rfl]; simp only [Bind.bind, Except.bind]
-  rw [hRoll d2 p2 _ hp2Len hd2' rfl]; simp only [Bind.bind, Except.bind]
-  rw [hRoll d3 p3 _ hp3Len hd3' rfl]; simp only [Bind.bind, Except.bind]
+  rw [hRoll d0 perm s hPermLen hd0' hStk]; simp only []
+  rw [hRoll d1 p1 _ hp1Len hd1' rfl]; simp only []
+  rw [hRoll d2 p2 _ hp2Len hd2' rfl]; simp only []
+  rw [hRoll d3 p3 _ hp3Len hd3' rfl]; simp only []
   -- Pick mx at depth 16 + (15 - mxIdx)
   have hPickMx : (stateStack p4 st ++ msgStack m ++ rest)[16 + (15 - mxIdx)]? =
       some (.vBytes (u32ToLE (m.getD mxIdx 0))) := by
@@ -617,7 +617,7 @@ theorem runOps_b3EmitGCall (s : StackState) (t : StateTracker) (perm : List Nat)
     rw [hL1, Nat.add_sub_cancel_left]
     rw [List.getElem?_append_left (by rw [msgStack_length]; omega)]
     exact msgStack_getElem? m mxIdx hmx
-  rw [runOps_b3Pick (16 + (15 - mxIdx)) _ _ hPickMx]; simp only [Bind.bind, Except.bind]
+  rw [runOps_b3Pick (16 + (15 - mxIdx)) _ _ hPickMx]; simp only []
   -- Pick my at depth 16 + (15 - myIdx) + 1
   have hPickMy : (.vBytes (u32ToLE (m.getD mxIdx 0)) :: (stateStack p4 st ++ msgStack m ++ rest))[16 + (15 - myIdx) + 1]? =
       some (.vBytes (u32ToLE (m.getD myIdx 0))) := by
@@ -627,7 +627,7 @@ theorem runOps_b3EmitGCall (s : StackState) (t : StateTracker) (perm : List Nat)
     rw [hL1, Nat.add_sub_cancel_left]
     rw [List.getElem?_append_left (by rw [msgStack_length]; omega)]
     exact msgStack_getElem? m myIdx hmy
-  rw [runOps_b3Pick (16 + (15 - myIdx) + 1) _ _ hPickMy]; simp only [Bind.bind, Except.bind]
+  rw [runOps_b3Pick (16 + (15 - myIdx) + 1) _ _ hPickMy]; simp only []
   have hStkSplit :
       .vBytes (u32ToLE (m.getD myIdx 0)) :: .vBytes (u32ToLE (m.getD mxIdx 0)) ::
         (stateStack p4 st ++ msgStack m ++ rest) =
@@ -716,7 +716,7 @@ theorem runOps_b3EmitRound (s : StackState) (t : StateTracker) (sched : Array Na
         .ok { s with stack := stateStack perm' (Crypto.HashBackend.Blake3.round st m sched) ++
                               msgStack m ++ rest } := by
   have hGetD : ∀ i < 16, sched.getD i 0 = sched[i]! := fun i hi => by
-    simp [Array.getD, Array.getElem!_eq_getD, hSchedSz, hi]
+    simp [Array.getD, hSchedSz, hi]
   unfold b3EmitRound
   dsimp only
   let st1 := gMix st  0 4  8 12 (m.getD sched[0]!  0) (m.getD sched[1]!  0)
@@ -783,13 +783,13 @@ theorem runOps_b3EmitRound (s : StackState) (t : StateTracker) (sched : Array Na
       hGetD 12 (by omega), hGetD 13 (by omega), hGetD 14 (by omega), hGetD 15 (by omega)]
   rw [← hRoundEq]
   repeat rw [runOps_append]
-  rw [hR1]; simp only [Bind.bind, Except.bind]
-  rw [hR2]; simp only [Bind.bind, Except.bind]
-  rw [hR3]; simp only [Bind.bind, Except.bind]
-  rw [hR4]; simp only [Bind.bind, Except.bind]
-  rw [hR5]; simp only [Bind.bind, Except.bind]
-  rw [hR6]; simp only [Bind.bind, Except.bind]
-  rw [hR7]; simp only [Bind.bind, Except.bind]
+  rw [hR1]; simp only []
+  rw [hR2]; simp only []
+  rw [hR3]; simp only []
+  rw [hR4]; simp only []
+  rw [hR5]; simp only []
+  rw [hR6]; simp only []
+  rw [hR7]; simp only []
   exact hR8
 
 private theorem round_size (st m : Array UInt32) (sched : Array Nat) (hSz : st.size = 16) :
@@ -929,12 +929,12 @@ theorem runOps_b3EmitAllRounds (s : StackState) (st m : Array UInt32) (rest : Li
   have hRun : runRounds 0 st m = rs7 := by simp [runRounds, rs7, rs6, rs5, rs4, rs3, rs2, rs1]
   rw [hRun]
   repeat rw [runOps_append]
-  rw [hR1]; simp only [Bind.bind, Except.bind]
-  rw [hR2]; simp only [Bind.bind, Except.bind]
-  rw [hR3]; simp only [Bind.bind, Except.bind]
-  rw [hR4]; simp only [Bind.bind, Except.bind]
-  rw [hR5]; simp only [Bind.bind, Except.bind]
-  rw [hR6]; simp only [Bind.bind, Except.bind]
+  rw [hR1]; simp only []
+  rw [hR2]; simp only []
+  rw [hR3]; simp only []
+  rw [hR4]; simp only []
+  rw [hR5]; simp only []
+  rw [hR6]; simp only []
   exact hR7
 
 /-! ## Canonical reorder (`b3CanonicalReorder` + `b3FromAltN 16`) -/
@@ -1015,7 +1015,7 @@ private theorem runOps_b3CanonicalReorderStep (s : StackState) (t : StateTracker
     rw [rollList_append d (stateStack perm st) tail (by omega)]
     unfold stateStack
     rw [rollList_map _ d perm hdLt, hRollEq, List.map_cons, List.cons_append]
-  rw [hRolled]; simp only [Bind.bind, Except.bind]
+  rw [hRolled]; simp only []
   simp [b3Opc, runOps, stepNonIf, runOpcode, StackState.pop?]
   rfl
 
@@ -1054,7 +1054,7 @@ private theorem runOps_b3CanonicalReorderAux :
       rw [b3CanonicalReorderAux_acc (k + 1) n _ _, runOps_append]
       obtain ⟨hLenR, hMemR, hVTPR, hStep⟩ :=
         runOps_b3CanonicalReorderStep s t perm n st tail hVTP hiMem hStk
-      rw [hStep]; simp only [Bind.bind, Except.bind]
+      rw [hStep]; simp only []
       have hMemNext : ∀ y, y ∈ perm.eraseIdx (stDepth t n) ↔ y < n := by
         intro y; rw [hMemR y, hMem y]; omega
       rw [runOps_b3CanonicalReorderAux n (k + 1) _ _ _ st tail (by omega) (by omega) hMemNext hVTPR rfl]
@@ -1162,7 +1162,7 @@ theorem runOps_b3XorPairs (s : StackState) (st : Array UInt32) (rest : List Valu
          .vBytes (u32ToLE (st.getD 4 0)) :: .vBytes (u32ToLE (st.getD 3 0)) ::
          .vBytes (u32ToLE (st.getD 2 0)) :: .vBytes (u32ToLE (st.getD 1 0)) ::
          .vBytes (u32ToLE (st.getD 0 0)) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 7 _ (st.getD 14 0) (st.getD 6 0)
         [.vBytes (u32ToLE (st.getD 13 0)), .vBytes (u32ToLE (st.getD 12 0)),
          .vBytes (u32ToLE (st.getD 11 0)), .vBytes (u32ToLE (st.getD 10 0)),
@@ -1170,7 +1170,7 @@ theorem runOps_b3XorPairs (s : StackState) (st : Array UInt32) (rest : List Valu
         (.vBytes (u32ToLE (st.getD 5 0)) :: .vBytes (u32ToLE (st.getD 4 0)) ::
          .vBytes (u32ToLE (st.getD 3 0)) :: .vBytes (u32ToLE (st.getD 2 0)) ::
          .vBytes (u32ToLE (st.getD 1 0)) :: .vBytes (u32ToLE (st.getD 0 0)) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 6 _ (st.getD 13 0) (st.getD 5 0)
         [.vBytes (u32ToLE (st.getD 12 0)), .vBytes (u32ToLE (st.getD 11 0)),
          .vBytes (u32ToLE (st.getD 10 0)), .vBytes (u32ToLE (st.getD 9 0)),
@@ -1178,27 +1178,27 @@ theorem runOps_b3XorPairs (s : StackState) (st : Array UInt32) (rest : List Valu
         (.vBytes (u32ToLE (st.getD 4 0)) :: .vBytes (u32ToLE (st.getD 3 0)) ::
          .vBytes (u32ToLE (st.getD 2 0)) :: .vBytes (u32ToLE (st.getD 1 0)) ::
          .vBytes (u32ToLE (st.getD 0 0)) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 5 _ (st.getD 12 0) (st.getD 4 0)
         [.vBytes (u32ToLE (st.getD 11 0)), .vBytes (u32ToLE (st.getD 10 0)),
          .vBytes (u32ToLE (st.getD 9 0)),  .vBytes (u32ToLE (st.getD 8 0))]
         (.vBytes (u32ToLE (st.getD 3 0)) :: .vBytes (u32ToLE (st.getD 2 0)) ::
          .vBytes (u32ToLE (st.getD 1 0)) :: .vBytes (u32ToLE (st.getD 0 0)) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 4 _ (st.getD 11 0) (st.getD 3 0)
         [.vBytes (u32ToLE (st.getD 10 0)), .vBytes (u32ToLE (st.getD 9 0)),
          .vBytes (u32ToLE (st.getD 8 0))]
         (.vBytes (u32ToLE (st.getD 2 0)) :: .vBytes (u32ToLE (st.getD 1 0)) ::
          .vBytes (u32ToLE (st.getD 0 0)) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 3 _ (st.getD 10 0) (st.getD 2 0)
         [.vBytes (u32ToLE (st.getD 9 0)), .vBytes (u32ToLE (st.getD 8 0))]
         (.vBytes (u32ToLE (st.getD 1 0)) :: .vBytes (u32ToLE (st.getD 0 0)) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 2 _ (st.getD 9 0) (st.getD 1 0)
         [.vBytes (u32ToLE (st.getD 8 0))]
         (.vBytes (u32ToLE (st.getD 0 0)) :: rest) rfl (by omega) rfl]
-  simp only [Bind.bind, Except.bind, List.cons_append, List.nil_append]
+  simp only [List.cons_append, List.nil_append]
   rw [hStep 1 _ (st.getD 8 0) (st.getD 0 0) [] rest rfl (by omega) rfl]
   simp only [List.nil_append]
   have hR8 : List.range 8 = [0, 1, 2, 3, 4, 5, 6, 7] := rfl
@@ -1219,7 +1219,7 @@ theorem runOps_b3PackOutput (s : StackState) (ws : Array UInt32) (rest : List Va
   cases s; simp only at hStk; subst hStk
   simp only [b3PackOutput, b3PackOutputAux, b3Opc, List.cons_append, List.nil_append,
     runOps, stepNonIf, runOpcode, liftBytesBin, popN, StackState.pop?, StackState.push,
-    asBytesNum?, asBytes?, wordsToLE32, Bind.bind, Except.bind]
+    asBytesNum?, asBytes?, wordsToLE32]
   have hAssoc :
       u32ToLE (ws.getD 0 0) ++ (u32ToLE (ws.getD 1 0) ++ (u32ToLE (ws.getD 2 0) ++
         (u32ToLE (ws.getD 3 0) ++ (u32ToLE (ws.getD 4 0) ++ (u32ToLE (ws.getD 5 0) ++
@@ -1278,11 +1278,11 @@ theorem runOps_b3CompressOpsGen_valid (blockLenFromAlt guardOperands : Bool)
     cases guardOperands
     · simp [runOps]
     · simp [b3Opc, b3PushI, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-        asBytesNum?, asBytes?, asInt?, hBlk, Bind.bind, Except.bind]
-  rw [hG1]; simp only [Bind.bind, Except.bind]
+        asBytesNum?, asBytes?, asInt?, hBlk]
+  rw [hG1]; simp only []
   -- Phase 1: split block into 16 LE words
   rw [runOps_split4N_le 15 _ block (.vBytes cv :: rest) hBlk rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   have hMsgEq : ((List.range 16).reverse.map (fun k => Value.vBytes (u32ToLE (leU32At block (4 * k))))) =
       msgStack (blockToWords block) := by
     unfold msgStack blockToWords
@@ -1302,7 +1302,7 @@ theorem runOps_b3CompressOpsGen_valid (blockLenFromAlt guardOperands : Bool)
       List.getElem?_cons_zero]
     rw [List.eraseIdx_append_of_length_le (by rw [msgStack_length]; exact Nat.le_refl 16), msgStack_length, Nat.sub_self,
       List.eraseIdx_zero, List.tail_cons]
-  rw [hRoll16]; simp only [Bind.bind, Except.bind]
+  rw [hRoll16]; simp only []
   -- Optional guard 2: cv.size == 32
   have hG2 : runOps (if guardOperands then [b3Opc "OP_SIZE", b3PushI 32, b3Opc "OP_EQUALVERIFY"] else [])
       { stack := .vBytes cv :: (msgStack (blockToWords block) ++ rest),
@@ -1312,26 +1312,26 @@ theorem runOps_b3CompressOpsGen_valid (blockLenFromAlt guardOperands : Bool)
     cases guardOperands
     · simp [runOps]
     · simp [b3Opc, b3PushI, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-        asBytesNum?, asBytes?, asInt?, hCv, Bind.bind, Except.bind]
-  rw [hG2]; simp only [Bind.bind, Except.bind]
+        asBytesNum?, asBytes?, asInt?, hCv]
+  rw [hG2]; simp only []
   -- TOALT + FROMALT (round-trip cv through alt)
   have hAltTo : runOps [b3Opc "OP_TOALTSTACK"]
       { stack := .vBytes cv :: (msgStack (blockToWords block) ++ rest),
         altstack := alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := msgStack (blockToWords block) ++ rest,
             altstack := .vBytes cv :: alt, outputs := o, props := p, preimage := pre } := by
-    simp [b3Opc, runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push]
+    simp [b3Opc, runOps, stepNonIf, runOpcode, StackState.pop?]
   have hAltFrom : runOps [b3Opc "OP_FROMALTSTACK"]
       { stack := msgStack (blockToWords block) ++ rest,
         altstack := .vBytes cv :: alt, outputs := o, props := p, preimage := pre } =
       .ok { stack := .vBytes cv :: (msgStack (blockToWords block) ++ rest),
             altstack := alt, outputs := o, props := p, preimage := pre } := by
-    simp [b3Opc, runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push]
-  rw [hAltTo]; simp only [Bind.bind, Except.bind]
-  rw [hAltFrom]; simp only [Bind.bind, Except.bind]
+    simp [b3Opc, runOps, stepNonIf, runOpcode, StackState.push]
+  rw [hAltTo]; simp only []
+  rw [hAltFrom]; simp only []
   -- Split cv into 8 LE words
   rw [runOps_split4N_le 7 _ cv (msgStack (blockToWords block) ++ rest) hCv rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   -- Push IV[0..3], 0, 0, blockLen, flags
   let st0 := initState (cvToWords cv) blockLen FULL_FLAGS
   have hInitPushes : runOps (b3IVPushes ++ [b3PushU32LE 0] ++ [b3PushU32LE 0] ++
@@ -1350,25 +1350,23 @@ theorem runOps_b3CompressOpsGen_valid (blockLenFromAlt guardOperands : Bool)
       have hBL64 := hBL rfl
       subst hBL64
       simp only [b3IVPushes, b3PushU32LE_eq, b3FullFlags, FULL_FLAGS, BLOCK_LEN,
-        runOps, stepNonIf, Bind.bind, Except.bind, List.append_assoc, List.cons_append,
+        runOps, stepNonIf, List.append_assoc, List.cons_append,
         List.nil_append, stateStack, initPerm, st0, initState, IV, b3IV]
-      simp only [List.range_succ, List.range_zero, List.reverse_append, List.reverse_singleton,
-        List.reverse_nil, List.map_append, List.map_singleton, List.map_nil, List.nil_append,
+      simp only [List.range_succ, List.range_zero, List.nil_append,
         List.cons_append, Array.getD, hCvW 0 (by omega), hCvW 1 (by omega), hCvW 2 (by omega),
         hCvW 3 (by omega), hCvW 4 (by omega), hCvW 5 (by omega), hCvW 6 (by omega), hCvW 7 (by omega)]
       rfl
     · simp only [↓reduceIte] at hAlt ⊢
       subst hAlt
       simp only [b3IVPushes, b3PushU32LE_eq, b3FullFlags, FULL_FLAGS, b3Opc,
-        runOps, stepNonIf, runOpcode, Bind.bind, Except.bind, List.append_assoc, List.cons_append,
+        runOps, stepNonIf, runOpcode, List.append_assoc, List.cons_append,
         List.nil_append, stateStack, initPerm, st0, initState, IV, b3IV]
-      simp only [List.range_succ, List.range_zero, List.reverse_append, List.reverse_singleton,
-        List.reverse_nil, List.map_append, List.map_singleton, List.map_nil, List.nil_append,
+      simp only [List.range_succ, List.range_zero, List.nil_append,
         List.cons_append, Array.getD, hCvW 0 (by omega), hCvW 1 (by omega), hCvW 2 (by omega),
         hCvW 3 (by omega), hCvW 4 (by omega), hCvW 5 (by omega), hCvW 6 (by omega), hCvW 7 (by omega)]
       rfl
   rw [← runOps_append, ← runOps_append, ← runOps_append, ← runOps_append]
-  rw [hInitPushes]; simp only [Bind.bind, Except.bind]
+  rw [hInitPushes]; simp only []
   -- Phase 3: 7 rounds + canonical reorder + 16×FROMALT
   have hSt0Sz : st0.size = 16 := rfl
   have hP3 : runOps (b3EmitAllRounds.1 ++ (b3CanonicalReorder b3EmitAllRounds.2).1 ++ b3FromAltN 16)
@@ -1383,26 +1381,26 @@ theorem runOps_b3CompressOpsGen_valid (blockLenFromAlt guardOperands : Bool)
         { stack := stateStack initPerm st0 ++ msgStack (blockToWords block) ++ rest,
           altstack := altTail, outputs := o, props := p, preimage := pre }
         st0 (blockToWords block) rest hSt0Sz rfl
-    rw [hAllR]; simp only [Bind.bind, Except.bind]
+    rw [hAllR]; simp only []
     rw [List.append_assoc]
     rw [runOps_b3CanonicalReorder _ b3EmitAllRounds.2 permEnd
           (runRounds 0 st0 (blockToWords block)) (msgStack (blockToWords block) ++ rest)
           hPermEndLen hPermEndFull hVEnd rfl]
-    simp only [Bind.bind, Except.bind]
+    simp only []
     rw [runOps_b3FromAltN 16 _
           (stateStack (List.range 16) (runRounds 0 st0 (blockToWords block))) altTail
           (by simp [stateStack]) rfl]
     simp only [stateStack, ← List.map_reverse, initPerm, List.append_assoc]
-  rw [hP3]; simp only [Bind.bind, Except.bind]
+  rw [hP3]; simp only []
   -- Phase 5: XOR pairs + 8×FROMALT
   let stF := runRounds 0 st0 (blockToWords block)
   rw [List.append_assoc]
   rw [runOps_b3XorPairs _ stF (msgStack (blockToWords block) ++ rest) rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_b3FromAltN 8 _
         ((List.range 8).map (fun i => Value.vBytes (u32ToLE ((outputMix stF).getD i 0)))) altTail
         (by simp) rfl]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   -- Phase 6: Pack output + drop 16 message words
   have hPackIn :
       ((List.range 8).map (fun i => Value.vBytes (u32ToLE ((outputMix stF).getD i 0)))).reverse ++
@@ -1413,7 +1411,7 @@ theorem runOps_b3CompressOpsGen_valid (blockLenFromAlt guardOperands : Bool)
       .vBytes (u32ToLE ((outputMix stF).getD 1 0)) :: .vBytes (u32ToLE ((outputMix stF).getD 0 0)) ::
       (msgStack (blockToWords block) ++ rest) := rfl
   rw [runOps_b3PackOutput _ (outputMix stF) (msgStack (blockToWords block) ++ rest) hPackIn]
-  simp only [Bind.bind, Except.bind]
+  simp only []
   rw [runOps_b3DropMessageWords 16 _ _ (msgStack (blockToWords block)) rest (msgStack_length _) rfl]
   rfl
 
@@ -1437,12 +1435,12 @@ theorem runOps_b3CompressOps_abort (s : StackState) (cv block : ByteArray) (rest
           { stack := .vBytes block :: .vBytes cv :: rest, altstack := alt, outputs := o, props := p, preimage := pre } =
           .ok { stack := .vBytes block :: .vBytes cv :: rest, altstack := alt, outputs := o, props := p, preimage := pre } := by
         simp [b3Opc, b3PushI, runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
-          asBytesNum?, asBytes?, asInt?, hBlk, Bind.bind, Except.bind]
-      rw [hG1]; simp only [Bind.bind, Except.bind]
+          asBytesNum?, asBytes?, asInt?, hBlk]
+      rw [hG1]; simp only []
       rw [runOps_split4N_le 15 _ block (.vBytes cv :: rest) hBlk rfl]
-      simp only [Bind.bind, Except.bind]
+      simp only []
       have hLen16 : ((List.range 16).reverse.map (fun k => Value.vBytes (u32ToLE (leU32At block (4 * k))))).length = 16 := by simp
-      rw [runOps_b3Roll 16 _ (by simp [hLen16])]
+      rw [runOps_b3Roll 16 _ (by simp)]
       unfold rollList
       rw [List.getElem?_append_right (by rw [hLen16]; exact Nat.le_refl 16), hLen16, Nat.sub_self, List.getElem?_cons_zero]
       rw [List.eraseIdx_append_of_length_le (by rw [hLen16]; exact Nat.le_refl 16), hLen16, Nat.sub_self, List.eraseIdx_zero, List.tail_cons]

@@ -61,7 +61,9 @@ theorem runOpcode_BIN2NUM_sample :
          | [.vBigint n] => n == -128
          | _ => false
      | .error _ => false) = true := by
-  native_decide
+  change (decodeMinimalLE (ByteArray.mk #[0x80, 0x80]) == -128) = true
+  simp only [decodeMinimalLE, byteArray_toList_eq_data_toList]
+  decide
 
 theorem runOpcode_NUM2BIN_sample :
     (match runOpcode "OP_NUM2BIN"
@@ -71,7 +73,22 @@ theorem runOpcode_NUM2BIN_sample :
          | [.vBytes out] => out.toList == [0x80, 0x00, 0x00, 0x80]
          | _ => false
      | .error _ => false) = true := by
-  native_decide
+  have h128 : absToBytesLE 128 = [128] := by
+    unfold absToBytesLE; simp; unfold absToBytesLE; rfl
+  have hn2b : num2binEncode? (-128) 4 = some (ByteArray.mk #[0x80, 0x00, 0x00, 0x80]) := by
+    simp [num2binEncode?, encodeMinimalLE, h128, byteArray_toList_eq_data_toList]
+    decide
+  change (match (match num2binEncode? (-128) 4 with
+                 | some encoded => (Except.ok { stack := [.vBytes encoded] } : EvalResult StackState)
+                 | none => .error (.unsupported "OP_NUM2BIN: value does not fit target size")) with
+          | .ok s =>
+              match s.stack with
+              | [.vBytes out] => out.toList == [0x80, 0x00, 0x00, 0x80]
+              | _ => false
+          | .error _ => false) = true
+  rw [hn2b]
+  simp only [byteArray_toList_eq_data_toList]
+  decide
 
 theorem runOpcode_XOR_sample :
     (match runOpcode "OP_XOR"
@@ -82,7 +99,11 @@ theorem runOpcode_XOR_sample :
          | [.vBytes out] => out.toList == [0xff]
          | _ => false
      | .error _ => false) = true := by
-  native_decide
+  change (match zipBytesWith? (· ^^^ ·) (ByteArray.mk #[0xf0]) (ByteArray.mk #[0x0f]) with
+          | some out => out.toList == [0xff]
+          | none => false) = true
+  simp only [zipBytesWith?, byteArray_toList_eq_data_toList]
+  decide
 
 theorem runOpcode_SPLIT_sample :
     (match runOpcode "OP_SPLIT"
@@ -94,7 +115,10 @@ theorem runOpcode_SPLIT_sample :
              suffix.toList == [0xcc] && pref.toList == [0xaa, 0xbb]
          | _ => false
      | .error _ => false) = true := by
-  native_decide
+  change (((ByteArray.mk #[0xaa, 0xbb, 0xcc]).extract 2 3).toList == [0xcc]
+      && ((ByteArray.mk #[0xaa, 0xbb, 0xcc]).extract 0 2).toList == [0xaa, 0xbb]) = true
+  simp only [byteArray_toList_eq_data_toList]
+  decide
 
 theorem runOpcode_ROLL_sample :
     (match runOpcode "OP_ROLL"
@@ -106,7 +130,10 @@ theorem runOpcode_ROLL_sample :
          | [.vBytes a, .vBytes b] => a.toList == [0xbb] && b.toList == [0xaa]
          | _ => false
      | .error _ => false) = true := by
-  native_decide
+  change ((ByteArray.mk #[0xbb]).toList == [0xbb]
+      && (ByteArray.mk #[0xaa]).toList == [0xaa]) = true
+  simp only [byteArray_toList_eq_data_toList]
+  decide
 
 theorem runOpcode_PICK_sample :
     (match runOpcode "OP_PICK"
@@ -119,7 +146,11 @@ theorem runOpcode_PICK_sample :
              a.toList == [0xbb] && b.toList == [0xaa] && c.toList == [0xbb]
          | _ => false
      | .error _ => false) = true := by
-  native_decide
+  change ((ByteArray.mk #[0xbb]).toList == [0xbb]
+      && (ByteArray.mk #[0xaa]).toList == [0xaa]
+      && (ByteArray.mk #[0xbb]).toList == [0xbb]) = true
+  simp only [byteArray_toList_eq_data_toList]
+  decide
 
 theorem runOpcode_AND_length_mismatch_errors :
     (match runOpcode "OP_AND"
@@ -127,7 +158,7 @@ theorem runOpcode_AND_length_mismatch_errors :
                     .vBytes (ByteArray.mk #[0xf0, 0x00])] } with
      | .error (.typeError _) => true
      | _ => false) = true := by
-  native_decide
+  decide
 
 theorem parseCheckMultiSigFrame_sample :
     (match parseCheckMultiSigFrame
@@ -147,7 +178,11 @@ theorem parseCheckMultiSigFrame_sample :
                | [.vBigint 99] => true
                | _ => false)
      | .error _ => false) = true := by
-  native_decide
+  change ([(ByteArray.mk #[0xaa])].map ByteArray.toList == [[0xaa]]
+      && [ByteArray.mk #[0x01], ByteArray.mk #[0x02]].map ByteArray.toList == [[0x01], [0x02]]
+      && true) = true
+  simp only [List.map, byteArray_toList_eq_data_toList]
+  decide
 
 
 /-! ## Reduction lemmas (Phase 3c)
@@ -499,7 +534,7 @@ theorem liftIntUnary_bigint_local
     liftIntUnary s f = .ok ({ s with stack := rest }.push (f a)) := by
   unfold liftIntUnary StackState.pop?
   rw [hStk]
-  simp only [asInt?]
+  simp only [asNum?_vBigint]
 
 /-- The three emittable arith opcodes each reduce to a bigint push on a
 bigint top-two (`a` second-from-top, `b` top).  The pushed result is the

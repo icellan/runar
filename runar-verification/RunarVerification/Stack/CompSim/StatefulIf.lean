@@ -294,21 +294,21 @@ theorem noFlatIfTokens_restoreRollsGo (target : List Nat) :
       dsimp only
       cases hTi : target[i]? with
       | none =>
-          simp only [hTi]
+          simp only []
           exact noFlatIfTokens_restoreRollsGo target is order ops sm hOps
       | some slot =>
-          simp only [hTi]
+          simp only []
           cases hIdx : order.findIdx? (· == slot) with
           | none =>
-              simp only [hIdx]
+              simp only []
               exact noFlatIfTokens_restoreRollsGo target is order ops sm hOps
           | some d =>
               cases d with
               | zero =>
-                  simp only [hIdx]
+                  simp only []
                   exact noFlatIfTokens_restoreRollsGo target is order ops sm hOps
               | succ d' =>
-                  simp only [hIdx]
+                  simp only []
                   exact noFlatIfTokens_restoreRollsGo target is _ _ _ (by
                     rw [noFlatIfTokens_append, hOps]; simp [noFlatIfTokens])
 
@@ -384,17 +384,17 @@ theorem noFlatIfTokens_ifWithoutElseCopyPad (smThn : StackMap) :
       dsimp only
       rw [noFlatIfTokens_append, noFlatIfTokens_ifWithoutElseCopyPad smThn d _]
       cases hS : smThn[d]? with
-      | none => simp [hS, noFlatIfTokens]
+      | none => simp [noFlatIfTokens]
       | some s =>
           cases s with
-          | none => simp [hS, noFlatIfTokens]
+          | none => simp [noFlatIfTokens]
           | some nm =>
               cases hD : smEls.depth? nm with
-              | none => simp [hS, hD, noFlatIfTokens]
+              | none => simp [hD, noFlatIfTokens]
               | some vd =>
                   cases vd with
-                  | zero => simp [hS, hD, noFlatIfTokens]
-                  | succ vd1 => cases vd1 <;> simp [hS, hD, noFlatIfTokens]
+                  | zero => simp [hD, noFlatIfTokens]
+                  | succ vd1 => cases vd1 <;> simp [hD, noFlatIfTokens]
 
 /-! ## 2. Stateful Slot-Tag Merging & Environment Helpers -/
 
@@ -441,7 +441,9 @@ theorem statefulInv_merge_left {cp : ByteArray} {smOut smA smB : StackMap}
     | none => simp [Option.getD]
     | some t =>
         simp only [hTA] at hSlot
-        cases t <;> simpa [Option.getD] using hSlot
+        cases t with
+        | dead => trivial
+        | _ => simp only [Option.getD]; exact hSlot
   · simp [hCond]
 
 theorem statefulInv_merge_right {cp : ByteArray} {smOut smA smB : StackMap}
@@ -474,7 +476,9 @@ theorem statefulInv_merge_right {cp : ByteArray} {smOut smA smB : StackMap}
     | none => simp [Option.getD]
     | some t =>
         simp only [hTB] at hSlot
-        cases t <;> simpa [Option.getD] using hSlot
+        cases t with
+        | dead => trivial
+        | _ => simp only [Option.getD]; exact hSlot
   · simp [hCond]
 
 theorem propsInv_intersect_left {props : List ANFProperty} {uA uB : List String}
@@ -1694,20 +1698,20 @@ theorem ifWithoutElseCopyPadSTags_sm_eq (smThn : StackMap) :
       unfold Lower.ifWithoutElseCopyPad ifWithoutElseCopyPadSTags
       dsimp only
       cases hS : smThn[d]? with
-      | none => simp only [hS]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
+      | none => simp only []; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
       | some s =>
           cases s with
-          | none => simp only [hS]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
+          | none => simp only []; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
           | some nm =>
               cases hD : smEls.depth? nm with
-              | none => simp only [hS, hD]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
+              | none => simp only [hD]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
               | some vd =>
                   cases vd with
-                  | zero => simp only [hS, hD]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
+                  | zero => simp only [hD]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
                   | succ vd1 =>
                       cases vd1 with
-                      | zero => simp only [hS, hD]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
-                      | succ _ => simp only [hS, hD]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
+                      | zero => simp only [hD]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
+                      | succ _ => simp only [hD]; exact ifWithoutElseCopyPadSTags_sm_eq smThn d _ _
 
 theorem runOps_ifWithoutElseCopyPadS {cp : ByteArray} (smThn : StackMap) :
     ∀ (deficit : Nat) (smEls : StackMap) (tagsEls : List STag)
@@ -1727,7 +1731,7 @@ theorem runOps_ifWithoutElseCopyPadS {cp : ByteArray} (smThn : StackMap) :
       dsimp only
       cases hSlot : smThn[d]? with
       | none =>
-          simp only [hSlot]
+          simp only []
           have hInv1 := statefulInv_pushAnon hInv (.vBytes ByteArray.empty)
           have ⟨hSmR, stkF, hRunR, hAltR, hInvF⟩ :=
             runOps_ifWithoutElseCopyPadS smThn d smEls.pushAnon (.dead :: tagsEls)
@@ -1740,7 +1744,7 @@ theorem runOps_ifWithoutElseCopyPadS {cp : ByteArray} (smThn : StackMap) :
       | some s =>
           cases s with
           | none =>
-              simp only [hSlot]
+              simp only []
               have hInv1 := statefulInv_pushAnon hInv (.vBytes ByteArray.empty)
               have ⟨hSmR, stkF, hRunR, hAltR, hInvF⟩ :=
                 runOps_ifWithoutElseCopyPadS smThn d smEls.pushAnon (.dead :: tagsEls)
@@ -1753,7 +1757,7 @@ theorem runOps_ifWithoutElseCopyPadS {cp : ByteArray} (smThn : StackMap) :
           | some nm =>
               cases hDep : smEls.depth? nm with
               | none =>
-                  simp only [hSlot, hDep]
+                  simp only [hDep]
                   have hInv1 := statefulInv_pushAnon hInv (.vBytes ByteArray.empty)
                   have ⟨hSmR, stkF, hRunR, hAltR, hInvF⟩ :=
                     runOps_ifWithoutElseCopyPadS smThn d smEls.pushAnon (.dead :: tagsEls)
@@ -1764,7 +1768,7 @@ theorem runOps_ifWithoutElseCopyPadS {cp : ByteArray} (smThn : StackMap) :
                     simp [runOps, stepNonIf]
                   rw [hP]; exact hRunR
               | some vd =>
-                  simp only [hSlot, hDep]
+                  simp only [hDep]
                   have ⟨hVdLt, _⟩ := depth?_some_getElem? hDep
                   have hVdT : vd < tagsEls.length := by rw [hInv.tagsLenEq]; exact hVdLt
                   have hTagEq : tagsEls[vd]? = some (tagsEls[vd]?.getD .dead) := by
@@ -2046,7 +2050,7 @@ theorem lowerStateful_ifValPost_sm_struct
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
       cases hElsRm : removeConsumedSTags stEls.sm stEls.tags dropsForEls with
-      | none => simp only [dropsForEls, dropsForThn, hElsRm] at hChk; cases hChk
+      | none => simp only [dropsForEls, hElsRm] at hChk; cases hChk
       | some pEls =>
           rcases pEls with ⟨smElsAfter, tagsElsAfter⟩
           cases hThnRm : removeConsumedSTags stThn.sm stThn.tags dropsForThn with
@@ -2261,7 +2265,7 @@ theorem lowerStateful_ifValPost_sm_struct
                           let smParentTrimmed := Lower.removeNames smBranch parentConsumedTrim
                           let stillHeldTrim := pTP.1.names
                           cases hRestT : restoreInheritedLayoutSTags smParentTrimmed stillHeldTrim pTP.1 pTP.2 with
-                          | none => simp only [pEP, pTP, parentConsumedTrim, smParentTrimmed, stillHeldTrim, hRestT] at hChk; cases hChk
+                          | none => simp only [pTP, parentConsumedTrim, smParentTrimmed, stillHeldTrim, hRestT] at hChk; cases hChk
                           | some pRT =>
                               rcases pRT with ⟨smThnRest, tagsThnRest⟩
                               cases hRestE : restoreInheritedLayoutSTags smParentTrimmed stillHeldTrim pEP.1 pEP.2 with
@@ -2440,8 +2444,8 @@ theorem sim_statefulIfValPost
                           · rw [evalValuePSFuel_ifVal]
                             simp only [hLkCond, hAT, valT, Bind.bind, Except.bind, Pure.pure, Except.pure]
                             cases hL : thn.getLast? with
-                            | none => simp [hL]
-                            | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hL, hB]
+                            | none => simp
+                            | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hB]
                           · exact ⟨statefulInv_addBinding_mask hInvMerge bn valT,
                               hInvT.altEmpty,
                               propsInv_addBinding_s (propsInv_intersect_left hInvT.propsInv) bn valT,
@@ -2468,7 +2472,7 @@ theorem sim_statefulIfValPost
                         left
                         refine ⟨anf.addBinding bn (.vBool false),
                           { stkE with stack := stkE.stack.eraseIdx (d' + 1) },
-                          by rw [evalValuePSFuel_ifVal]; simp [hLkCond, ANF.Eval.evalBindingsPSFuel, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                          by rw [evalValuePSFuel_ifVal]; simp [hLkCond, ANF.Eval.evalBindingsPSFuel, Bind.bind, Except.bind],
                           by rw [hRunE]; exact hCleanRun,
                           ⟨statefulInv_addBinding_mask hInvMerge bn (.vBool false),
                            by simpa [stkBranch, hAlt1] using hAltE,
@@ -2482,7 +2486,7 @@ theorem sim_statefulIfValPost
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
       cases hElsRm : removeConsumedSTags stEls.sm stEls.tags dropsForEls with
-      | none => simp only [dropsForEls, dropsForThn, hElsRm] at hChk; cases hChk
+      | none => simp only [dropsForEls, hElsRm] at hChk; cases hChk
       | some pEls =>
           rcases pEls with ⟨smElsAfter, tagsElsAfter⟩
           cases hThnRm : removeConsumedSTags stThn.sm stThn.tags dropsForThn with
@@ -2580,16 +2584,16 @@ theorem sim_statefulIfValPost
                                          typedProp_addBinding_s (typedProp_intersect_left hInvT.tProp) bn valT⟩⟩
                                       · rw [evalValuePSFuel_ifVal]
                                         simp only [hLkCond, hAT, valT, Bind.bind, Except.bind, Pure.pure, Except.pure]
-                                        cases hL : thn.getLast? with | none => simp [hL] | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hL, hB]
+                                        cases hL : thn.getLast? with | none => simp | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hB]
                                       · have hBrRun : runOps thnBranchS { stk1 with stack := rest } = .ok stkT2 := by
                                           simp only [thnBranchS, Stack.Eval.runOps_append]
                                           rw [hST]; dsimp only; rw [hRunRmT]; exact hRunPadT
-                                        simp only [↓reduceIte, Bind.bind, Except.bind, hBrRun]
+                                        simp only [↓reduceIte, hBrRun]
                                         exact hRunAd
                                     · right
                                       refine ⟨e1, e2, ?_, ?_⟩
                                       · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                      · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                      · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                                 | false =>
                                     rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
                                     · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
@@ -2605,16 +2609,16 @@ theorem sim_statefulIfValPost
                                          typedBind_addBinding_filter (typedBind_intersect_right hInvE.tBind) bn (.vBool false),
                                          typedParam_addBinding_s hInvE.tParam bn (.vBool false),
                                          typedProp_addBinding_s (typedProp_intersect_right hInvE.tProp) bn (.vBool false)⟩⟩
-                                      · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                      · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
                                       · have hBrRun : runOps elsBranchS { stk1 with stack := rest } = .ok stkE2 := by
                                           simp only [elsBranchS, Stack.Eval.runOps_append]
                                           rw [hSE]; dsimp only; rw [hRunRmE]; exact hRunCopyE
-                                        simp only [Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind, hBrRun]
+                                        simp only [Bool.false_eq_true, ↓reduceIte, hBrRun]
                                         exact hRunAd
                                     · right
                                       refine ⟨e1, e2, ?_, ?_⟩
                                       · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                      · simp only [Bool.false_eq_true, ↓reduceIte, elsBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                      · simp only [Bool.false_eq_true, ↓reduceIte, elsBranchS, Stack.Eval.runOps_append, hSE]
                           · rw [if_neg hLenOk] at hChk; cases hChk
                       | none =>
                           dsimp only [smParentRec, smThnPad, pTP, inhModel] at hMulti
@@ -2715,16 +2719,16 @@ theorem sim_statefulIfValPost
                                                  typedProp_addBinding_s (typedProp_intersect_left hInvT.tProp) bn valT⟩⟩
                                               · rw [evalValuePSFuel_ifVal]
                                                 simp only [hLkCond, hAT, valT, Bind.bind, Except.bind, Pure.pure, Except.pure]
-                                                cases hL : thn.getLast? with | none => simp [hL] | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hL, hB]
+                                                cases hL : thn.getLast? with | none => simp | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hB]
                                               · have hBrRun : runOps thnBranchS { stk1 with stack := rest } = .ok stkT2 := by
                                                   simp only [thnBranchS, Stack.Eval.runOps_append]
                                                   rw [hST]; dsimp only; rw [hRunRmT]; exact hRunPadT
-                                                simp only [↓reduceIte, Bind.bind, Except.bind, hBrRun]
+                                                simp only [↓reduceIte, hBrRun]
                                                 exact hRunClean stkT2 hStaleLtT
                                             · right
                                               refine ⟨e1, e2, ?_, ?_⟩
                                               · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                              · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                              · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                                         | false =>
                                             rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
                                             · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
@@ -2745,16 +2749,16 @@ theorem sim_statefulIfValPost
                                                  typedBind_addBinding_filter (typedBind_intersect_right hInvE.tBind) bn (.vBool false),
                                                  typedParam_addBinding_s hInvE.tParam bn (.vBool false),
                                                  typedProp_addBinding_s (typedProp_intersect_right hInvE.tProp) bn (.vBool false)⟩⟩
-                                              · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                              · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
                                               · have hBrRun : runOps elsBranchS { stk1 with stack := rest } = .ok stkE2 := by
                                                   simp only [elsBranchS, Stack.Eval.runOps_append]
                                                   rw [hSE]; dsimp only; rw [hRunRmE]; exact hRunCopyE
-                                                simp only [Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind, hBrRun]
+                                                simp only [Bool.false_eq_true, ↓reduceIte, hBrRun]
                                                 exact hRunClean stkE2 hStaleLtE
                                             · right
                                               refine ⟨e1, e2, ?_, ?_⟩
                                               · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                              · simp only [Bool.false_eq_true, ↓reduceIte, elsBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                              · simp only [Bool.false_eq_true, ↓reduceIte, elsBranchS, Stack.Eval.runOps_append, hSE]
                                       · rw [if_neg hC] at hChk; cases hChk
                           | none =>
                               dsimp only [smParentRec, smThnPad, pTP, inhModel] at hCopy
@@ -2810,13 +2814,13 @@ theorem sim_statefulIfValPost
                                          typedProp_addBinding_s (typedProp_intersect_left hInvT.tProp) bn valT⟩⟩
                                       · rw [evalValuePSFuel_ifVal]
                                         simp only [hLkCond, hAT, valT, Bind.bind, Except.bind, Pure.pure, Except.pure]
-                                        cases hL : thn.getLast? with | none => simp [hL] | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hL, hB]
+                                        cases hL : thn.getLast? with | none => simp | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hB]
                                       · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append]
                                         rw [hST]; dsimp only; rw [hRunRmT]; exact hRunPadT
                                     · right
                                       refine ⟨e1, e2, ?_, ?_⟩
                                       · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                      · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                      · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                                 | false =>
                                     rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
                                     · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
@@ -2842,7 +2846,7 @@ theorem sim_statefulIfValPost
                                           exact hFullRun
                                       left
                                       refine ⟨anfE.addBinding bn (.vBool false), stkE2,
-                                        by rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                        by rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind],
                                         by simp only [Bool.false_eq_true, ↓reduceIte]; exact hBrRun,
                                         ⟨statefulInv_addBinding_mask hInvMerge bn (.vBool false),
                                          by rw [hAltPadE, hAltRmE, hInvE.altEmpty],
@@ -2865,8 +2869,7 @@ theorem sim_statefulIfValPost
                                             simp [Stack.Eval.runOps_nil] at hSE
                                       refine ⟨e1, e2, ?_, ?_⟩
                                       · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                      · simp only [Bool.false_eq_true, ↓reduceIte, elseOptS, hNotEmpty,
-                                          Option.getD_some, elsBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                      · simp only [Bool.false_eq_true, ↓reduceIte, elseOptS, hNotEmpty, elsBranchS, Stack.Eval.runOps_append, hSE]
                               · rw [if_neg hC] at hChk; cases hChk
                   | cons e0 es =>
                       dsimp only at hChk ⊢
@@ -2988,7 +2991,7 @@ theorem sim_statefulIfValPost
                                 · right
                                   refine ⟨e1, e2, ?_, ?_⟩
                                   · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                  · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                  · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                             | false =>
                                 rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
                                 · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
@@ -3063,8 +3066,7 @@ theorem sim_statefulIfValPost
                                         simp [Stack.Eval.runOps_nil] at hSE
                                   refine ⟨e1, e2, ?_, ?_⟩
                                   · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                  · simp only [Bool.false_eq_true, ↓reduceIte, elseOptS, hNotEmpty,
-                                      Option.getD_some, elsBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                  · simp only [Bool.false_eq_true, ↓reduceIte, elseOptS, hNotEmpty, elsBranchS, Stack.Eval.runOps_append, hSE]
                           · rw [if_neg hTEq] at hChk; cases hChk
                         · rw [if_neg hC1] at hChk; cases hChk
                       · rw [if_neg hGt] at hChk ⊢
@@ -3098,13 +3100,13 @@ theorem sim_statefulIfValPost
                                    typedProp_addBinding_s (typedProp_intersect_left hInvT.tProp) bn valT⟩⟩
                                 · rw [evalValuePSFuel_ifVal]
                                   simp only [hLkCond, hAT, valT, Bind.bind, Except.bind, Pure.pure, Except.pure]
-                                  cases hL : thn.getLast? with | none => simp [hL] | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hL, hB]
+                                  cases hL : thn.getLast? with | none => simp | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hB]
                                 · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append]
                                   rw [hST]; dsimp only; rw [hRunRmT]; exact hRunPadT
                               · right
                                 refine ⟨e1, e2, ?_, ?_⟩
                                 · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                           | false =>
                               rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
                               · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
@@ -3143,7 +3145,7 @@ theorem sim_statefulIfValPost
                                    typedProp_addBinding_s (typedProp_intersect_right hInvE.tProp) bn valE⟩⟩
                                 · rw [evalValuePSFuel_ifVal]
                                   simp only [hLkCond, hAE, valE, Bind.bind, Except.bind, Pure.pure, Except.pure]
-                                  cases hL : (e0 :: es).getLast? with | none => simp [hL] | some b0 => cases hB : anfE.lookupBinding b0.name <;> simp [hL, hB]
+                                  cases hL : (e0 :: es).getLast? with | none => simp | some b0 => cases hB : anfE.lookupBinding b0.name <;> simp [hB]
                               · right
                                 have hNotEmpty : elsRaw.isEmpty = false := by
                                   cases hE : elsRaw.isEmpty with
@@ -3159,8 +3161,7 @@ theorem sim_statefulIfValPost
                                       simp [Stack.Eval.runOps_nil] at hSE
                                 refine ⟨e1, e2, ?_, ?_⟩
                                 · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                · simp only [Bool.false_eq_true, ↓reduceIte, elseOptS, hNotEmpty,
-                                    Option.getD_some, elsBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                · simp only [Bool.false_eq_true, ↓reduceIte, elseOptS, hNotEmpty, elsBranchS, Stack.Eval.runOps_append, hSE]
                         · rw [if_neg hEqL] at hChk; cases hChk
               | cons r0 rs =>
                   dsimp only at hChk ⊢
@@ -3186,7 +3187,7 @@ theorem sim_statefulIfValPost
                           let smParentTrimmed := Lower.removeNames smBranch parentConsumedTrim
                           let stillHeldTrim := pTP.1.names
                           cases hRestT : restoreInheritedLayoutSTags smParentTrimmed stillHeldTrim pTP.1 pTP.2 with
-                          | none => simp only [pEP, pTP, parentConsumedTrim, smParentTrimmed, stillHeldTrim, hRestT] at hChk; cases hChk
+                          | none => simp only [pTP, parentConsumedTrim, smParentTrimmed, stillHeldTrim, hRestT] at hChk; cases hChk
                           | some pRT =>
                               rcases pRT with ⟨smThnRest, tagsThnRest⟩
                               cases hRestE : restoreInheritedLayoutSTags smParentTrimmed stillHeldTrim pEP.1 pEP.2 with
@@ -3278,16 +3279,16 @@ theorem sim_statefulIfValPost
                                                  typedProp_addBinding_s (typedProp_intersect_left hInvT.tProp) bn valT⟩⟩
                                               · rw [evalValuePSFuel_ifVal]
                                                 simp only [hLkCond, hAT, valT, Bind.bind, Except.bind, Pure.pure, Except.pure]
-                                                cases hL : thn.getLast? with | none => simp [hL] | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hL, hB]
+                                                cases hL : thn.getLast? with | none => simp | some b0 => cases hB : anfT.lookupBinding b0.name <;> simp [hB]
                                               · have hBrRun : runOps thnBranchS { stk1 with stack := rest } = .ok stkT4 := by
                                                   simp only [thnBranchS, Stack.Eval.runOps_append]
                                                   rw [hST]; dsimp only; rw [hRunRmT]; dsimp only; rw [hRunTrimT]; dsimp only; rw [hRunPadT]; exact hRunRestT
-                                                simp only [↓reduceIte, Bind.bind, Except.bind, hBrRun]
+                                                simp only [↓reduceIte, hBrRun]
                                                 exact hRunAd
                                             · right
                                               refine ⟨e1, e2, ?_, ?_⟩
                                               · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                              · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                              · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                                         | false =>
                                             rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
                                             · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
@@ -3328,7 +3329,7 @@ theorem sim_statefulIfValPost
                                                  typedProp_addBinding_s (typedProp_intersect_right hInvE.tProp) bn valE⟩⟩
                                               · rw [evalValuePSFuel_ifVal]
                                                 simp only [hLkCond, hAE, valE, Bind.bind, Except.bind, Pure.pure, Except.pure]
-                                                cases hL : els.getLast? with | none => simp [hL] | some b0 => cases hB : anfE.lookupBinding b0.name <;> simp [hL, hB]
+                                                cases hL : els.getLast? with | none => simp | some b0 => cases hB : anfE.lookupBinding b0.name <;> simp [hB]
                                               · simp only [Bool.false_eq_true, ↓reduceIte]
                                                 cases hEO : elseOptS with
                                                 | none => rw [hEO] at hBrRun; injection hBrRun with hEqS; rw [hEqS]; exact hRunAd
@@ -3349,8 +3350,7 @@ theorem sim_statefulIfValPost
                                                     simp [Stack.Eval.runOps_nil] at hSE
                                               refine ⟨e1, e2, ?_, ?_⟩
                                               · rw [evalValuePSFuel_ifVal]; simp [hLkCond, hAE, Bind.bind, Except.bind]
-                                              · simp only [Bool.false_eq_true, ↓reduceIte, elseOptS, hNotEmpty,
-                                                  Option.getD_some, elsBranchS, Stack.Eval.runOps_append, hSE, Bind.bind, Except.bind]
+                                              · simp only [Bool.false_eq_true, ↓reduceIte, elseOptS, hNotEmpty, elsBranchS, Stack.Eval.runOps_append, hSE]
                                   · rw [if_neg hC] at hChk; cases hChk
 
 end CompSim

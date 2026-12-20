@@ -20,7 +20,37 @@ cd "$(dirname "$0")/.."
 # |partial def) ` keys on declaration position; in practice the
 # false-positive rate is low because Lean docstrings indent.
 
-TARGET_AXIOMS=40        # -3 net (2026-12-12 — Wave 5b ZERO COMPILER AXIOMS:
+TARGET_AXIOMS=2         # -36 net (2026-12-18 — Wave 24 2-AXIOM, ZERO-NATIVE_DECIDE REPO:
+                        # RETIRED all 36 unused & provably inconsistent axioms in
+                        # `Crypto/Spec.lean` (10 secp256k1 group laws, 10 P-256/P-384
+                        # group laws, 5 key-derivation symbols, 11 EUF-CMA companions;
+                        # zero callers repo-wide, and several unconditional group laws
+                        # were provably `False` against concrete `Crypto/Secp256k1.lean`
+                        # and `Crypto/NistEC.lean` defs on malformed/empty inputs).
+                        # ALSO eliminated all 121 remaining `native_decide` occurrences
+                        # across all 8 legacy allowlisted library files (`MAX_ND_LIB = 0`,
+                        # `MAX_ND_TESTS = 0`, `ND_ALLOWLIST = set()`).
+                        # ONLY 2 project axioms remain in the entire repository:
+                        # `authBackend` and `preimageBackend` in `ANF/Eval/Defs.lean`.
+                        # 0 compiler axioms, 0 `native_decide` repo-wide! 38 → 2.)
+                        # Previous: 38 (-2 net, 2026-12-17 — Wave 22 HASH BACKEND & SHA256_COMPOSE RETIRED:
+                        # RETIRED 2 more axioms in `ANF/Eval/Defs.lean`:
+                        #   1. `ANF.Eval.Crypto.hashBackend` (-1, replaced `@[implemented_by
+                        #      executableHashBackend] axiom hashBackend` with concrete
+                        #      `def hashBackend := executableHashBackend`, marked `@[irreducible]`
+                        #      after proving `sha256_compose`, closing the `@[implemented_by]`
+                        #      trust gap for SHA-256 & RIPEMD-160; removed `"hashBackend"` from
+                        #      `AxiomAuditCmd.allowedSubstrings`);
+                        #   2. `ANF.Eval.Crypto.sha256_compose` (-1, retired the former UNSOUND
+                        #      axiom — which omitted `block.size = 64`, `rem.size < 64`, and
+                        #      passed `8 * rem.size` instead of total bit length
+                        #      `8 * (block.size + rem.size)` — and proved the true FIPS 180-4
+                        #      §6.2 Merkle-Damgård theorem directly over `Crypto.HashBackend.Sha256`
+                        #      with zero axioms and zero `native_decide`).
+                        # All 38 remaining axioms are 100% pure crypto/VM primitive assumptions
+                        # (2 in `ANF/Eval/Defs.lean`: `authBackend`, `preimageBackend` + 36 in
+                        # `Crypto/Spec.lean`). 0 compiler axioms! 40 → 38.)
+                        # Previous: 40 (-3 net, 2026-12-12 — Wave 5b ZERO COMPILER AXIOMS:
                         # RETIRED the final 3 compiler/codegen axioms in the entire
                         # repository:
                         #   1. `Stack/AgreesStateful.lean`: `runOps_checkPreimageBindingRaw_eq`
@@ -1176,18 +1206,9 @@ def strip_comments_and_strings(src):
 drift = 0
 
 # --- Ratchet 1: native_decide ---
-MAX_ND_LIB = 121
+MAX_ND_LIB = 0
 MAX_ND_TESTS = 0
-ND_ALLOWLIST = {
-    "RunarVerification/ANF/Eval.lean",
-    "RunarVerification/ANF/TypeCheck.lean",
-    "RunarVerification/Script/Emit.lean",
-    "RunarVerification/Script/Parse.lean",
-    "RunarVerification/Stack/Eval.lean",
-    "RunarVerification/Stack/Eval/Defs.lean",
-    "RunarVerification/Stack/NumEncoding.lean",
-    "RunarVerification/Stack/TxContext.lean",
-}
+ND_ALLOWLIST: set[str] = set()
 
 nd_lib, nd_tests = 0, 0
 nd_unexpected = []
@@ -1290,6 +1311,33 @@ else:
         drift = 1
     if not missing and not nonexistent:
         print(f"OK   : mfExecutableModelFiles covers full executable closure ({len(closure)} modules)")
+
+# --- Ratchet 4: zero unproved `@[implemented_by]` compiler twins (Wave 52) ---
+# Only the 2 permanent oracle axioms (`authBackend`, `preimageBackend` in
+# `RunarVerification/ANF/Eval/Defs.lean`) may use `implemented_by`; all
+# runtime optimizations must use kernel-proved `@[csimp]` theorems.
+MAX_IMPLEMENTED_BY = 2
+IMPLEMENTED_BY_ALLOWLIST = {"RunarVerification/ANF/Eval/Defs.lean"}
+ib_count = 0
+ib_unexpected = []
+for sub in ("RunarVerification", "tests"):
+    for path in sorted(glob.glob(f"{sub}/**/*.lean", recursive=True)):
+        code = strip_comments_and_strings(open(path, encoding="utf-8").read())
+        hits = re.findall(r"\bimplemented_by\b", code)
+        ib_count += len(hits)
+        if hits and path not in IMPLEMENTED_BY_ALLOWLIST:
+            ib_unexpected.append((path, len(hits)))
+
+if ib_count > MAX_IMPLEMENTED_BY:
+    print(f"DRIFT: implemented_by count = {ib_count} (ceiling {MAX_IMPLEMENTED_BY}; use kernel-proved @[csimp])", file=sys.stderr)
+    drift = 1
+else:
+    print(f"OK   : implemented_by = {ib_count} (<= {MAX_IMPLEMENTED_BY}, oracle axioms only; 0 unproved compiler twins)")
+
+if ib_unexpected:
+    for p, cnt in ib_unexpected:
+        print(f"DRIFT: unproved implemented_by ({cnt}) in {p} (migrate to @[csimp])", file=sys.stderr)
+    drift = 1
 
 sys.exit(drift)
 PY

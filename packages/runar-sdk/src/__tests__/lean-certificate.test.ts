@@ -1,0 +1,152 @@
+import { describe, it, expect, vi } from 'vitest';
+import type { LeanCertificate, RunarArtifact } from 'runar-ir-schema';
+import {
+  assertValidLeanCertificate,
+  computeArtifactScriptSha256,
+  createVerifiedContract,
+  deployVerifiedContract,
+  verifyLeanCertificate,
+} from '../lean-certificate.js';
+
+function makeCertifiedArtifact(overrides: Partial<LeanCertificate> = {}): Pick<RunarArtifact, 'script' | 'leanCertificate'> {
+  // Canonical P2PKH locking script hex: OP_DUP OP_HASH160 <20-byte placeholder> OP_EQUALVERIFY OP_CHECKSIG
+  const script = '76a90088ac';
+  const scriptSha256 = computeArtifactScriptSha256(script);
+  return {
+    script,
+    leanCertificate: {
+      theorem: 'RunarVerification.Stack.CompSim.EndToEnd.compileSafe_compSim_cf_acceptAgrees',
+      deployment: 'direct',
+      fold: 'fold-on',
+      compilerAxioms: 0,
+      nativeDecideInTCB: false,
+      scriptSha256,
+      ...overrides,
+    },
+  };
+}
+
+describe('verifyLeanCertificate / assertValidLeanCertificate', () => {
+  it('accepts a well-formed zero-axiom, zero-native_decide certificate matching artifact.script', () => {
+    const artifact = makeCertifiedArtifact();
+    const res = verifyLeanCertificate(artifact);
+    expect(res.valid).toBe(true);
+    expect(res.reasons).toEqual([]);
+    expect(res.computedScriptSha256).toBe(artifact.leanCertificate!.scriptSha256);
+
+    const cert = assertValidLeanCertificate(artifact, { expectedFold: 'fold-on' });
+    expect(cert.theorem).toContain('RunarVerification.');
+  });
+
+  it('accepts fold-off + canonical-ctor deployment certificates', () => {
+    const artifact = makeCertifiedArtifact({
+      deployment: 'canonical-ctor',
+      fold: 'fold-off',
+    });
+    expect(verifyLeanCertificate(artifact, { expectedFold: 'fold-off' }).valid).toBe(true);
+  });
+
+  it('rejects artifacts with missing leanCertificate', () => {
+    const res = verifyLeanCertificate({ script: '51' });
+    expect(res.valid).toBe(false);
+    expect(res.reasons[0]).toMatch(/missing/i);
+    expect(() => assertValidLeanCertificate({ script: '51' })).toThrow(/Invalid Lean 4 certificate/);
+  });
+
+  it('rejects tampered artifact.script (SHA-256 mismatch)', () => {
+    const artifact = makeCertifiedArtifact();
+    const tampered = { ...artifact, script: '76a95188ac' };
+    const res = verifyLeanCertificate(tampered);
+    expect(res.valid).toBe(false);
+    expect(res.reasons.some((r) => r.includes('scriptSha256 mismatch'))).toBe(true);
+    expect(() => assertValidLeanCertificate(tampered)).toThrow(/scriptSha256 mismatch/);
+  });
+
+  it('rejects missing scriptSha256 by default, but allows it when requireScriptSha256=false', () => {
+    const artifact = makeCertifiedArtifact({ scriptSha256: undefined });
+    expect(verifyLeanCertificate(artifact).valid).toBe(false);
+    expect(verifyLeanCertificate(artifact, { requireScriptSha256: false }).valid).toBe(true);
+  });
+
+  it('rejects nonzero compilerAxioms and nativeDecideInTCB=true', () => {
+    const artifact = makeCertifiedArtifact({
+      compilerAxioms: 1,
+      nativeDecideInTCB: true,
+    });
+    const res = verifyLeanCertificate(artifact);
+    expect(res.valid).toBe(false);
+    expect(res.reasons.some((r) => r.includes('compilerAxioms must be 0'))).toBe(true);
+    expect(res.reasons.some((r) => r.includes('nativeDecideInTCB must be false'))).toBe(true);
+  });
+
+  it('rejects non-RunarVerification theorem names and invalid deployment/fold values', () => {
+    const artifact = makeCertifiedArtifact({
+      theorem: 'Fake.Theorem',
+      deployment: 'unknown',
+      fold: 'fold-maybe',
+    });
+    const res = verifyLeanCertificate(artifact);
+    expect(res.valid).toBe(false);
+    expect(res.reasons.some((r) => r.includes('must start with "RunarVerification."'))).toBe(true);
+    expect(res.reasons.some((r) => r.includes('deployment'))).toBe(true);
+    expect(res.reasons.some((r) => r.includes('fold'))).toBe(true);
+  });
+
+  it('rejects expectedFold mismatch', () => {
+    const artifact = makeCertifiedArtifact({ fold: 'fold-off' });
+    const res = verifyLeanCertificate(artifact, { expectedFold: 'fold-on' });
+    expect(res.valid).toBe(false);
+    expect(res.reasons.some((r) => r.includes('expected "fold-on"'))).toBe(true);
+  });
+});
+
+function makeFullCertifiedArtifact(overrides: Partial<LeanCertificate> = {}): RunarArtifact {
+  const base = makeCertifiedArtifact(overrides);
+  return {
+    version: 'runar-v0.4.4',
+    compilerVersion: '1.0.0-rc.1',
+    contractName: 'P2PKH',
+    abi: {
+      constructor: { params: [] },
+      methods: [{ name: 'unlock', params: [], isPublic: true }],
+    },
+    script: base.script,
+    asm: 'OP_DUP OP_HASH160 OP_0 OP_EQUALVERIFY OP_CHECKSIG',
+    buildTimestamp: '2026-12-18T00:00:00.000Z',
+    leanCertificate: base.leanCertificate,
+  };
+}
+
+describe('createVerifiedContract / deployVerifiedContract', () => {
+  it('instantiates RunarContract when leanCertificate is valid', () => {
+    const artifact = makeFullCertifiedArtifact();
+    const contract = createVerifiedContract(artifact, []);
+    expect(contract.getLockingScript()).toBe(artifact.script);
+  });
+
+  it('refuses to instantiate RunarContract when certificate is tampered or missing', () => {
+    const tampered = { ...makeFullCertifiedArtifact(), script: '51' };
+    expect(() => createVerifiedContract(tampered, [])).toThrow(/scriptSha256 mismatch/);
+
+    const uncertified = makeFullCertifiedArtifact();
+    delete uncertified.leanCertificate;
+    expect(() => createVerifiedContract(uncertified, [])).toThrow(/missing/);
+  });
+
+  it('deployVerifiedContract rejects tampered artifact BEFORE calling provider or signer', async () => {
+    const tampered = { ...makeFullCertifiedArtifact(), script: '51' };
+    const getAddress = vi.fn();
+    const getFeeRate = vi.fn();
+    const getUtxos = vi.fn();
+    const fakeProvider = { getFeeRate, getUtxos } as never;
+    const fakeSigner = { getAddress } as never;
+
+    await expect(
+      deployVerifiedContract(tampered, [], fakeProvider, fakeSigner, { satoshis: 1000 }),
+    ).rejects.toThrow(/scriptSha256 mismatch/);
+
+    expect(getAddress).not.toHaveBeenCalled();
+    expect(getFeeRate).not.toHaveBeenCalled();
+    expect(getUtxos).not.toHaveBeenCalled();
+  });
+});

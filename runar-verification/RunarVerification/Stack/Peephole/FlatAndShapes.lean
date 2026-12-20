@@ -33,6 +33,127 @@ The 17-rule WT-preserving chain (from innermost to outermost in
 14. doubleDrop, 15. doubleSha256, 17. numEqualVerifyFuse,
 18. checkSigVerifyFuse. -/
 
+/-! ## Wave 20a — `applyGuardedDoubleNot` (F-001) soundness, `noIfOp`, and `wellTypedRun` -/
+
+private theorem noIfOp_cons_nonIf (op : StackOp) (rest : List StackOp)
+    (hOp : ∀ t e, op ≠ .ifOp t e) :
+    noIfOp (op :: rest) ↔ noIfOp rest := by
+  cases op with
+  | ifOp t e => exact False.elim (hOp t e rfl)
+  | _ => rfl
+
+private theorem runOps_cons_nonIf_cong (op : StackOp) (r1 r2 : List StackOp) (s : StackState)
+    (hOp : ∀ t e, op ≠ .ifOp t e)
+    (hEq : ∀ s', stepNonIf op s = .ok s' → runOps r1 s' = runOps r2 s') :
+    runOps (op :: r1) s = runOps (op :: r2) s := by
+  rw [Eval.runOps_cons_nonIf_eq op r1 s hOp, Eval.runOps_cons_nonIf_eq op r2 s hOp]
+  cases hs : stepNonIf op s with
+  | error e => rfl
+  | ok s' => exact hEq s' hs
+
+theorem applyGuardedDoubleNotAux_preserves_noIfOp :
+    ∀ (prev : Bool) (ops : List StackOp), noIfOp ops →
+      noIfOp (applyGuardedDoubleNotAux prev ops) := by
+  intro prev ops
+  induction prev, ops using applyGuardedDoubleNotAux.induct with
+  | case1 prev => intro _; exact True.intro
+  | case2 rest' ih =>
+      intro hNoIf
+      change noIfOp (applyGuardedDoubleNotAux true rest')
+      exact ih hNoIf
+  | case3 prev rest' hF ih =>
+      intro hNoIf
+      simp only [applyGuardedDoubleNotAux, hF]
+      change noIfOp (applyGuardedDoubleNotAux true (.opcode "OP_NOT" :: rest'))
+      exact ih hNoIf
+  | case4 prev op rest' h_no_match ih =>
+      intro hNoIf
+      have hNotIf : ∀ t e, op ≠ .ifOp t e := by
+        intro t e hEq; subst hEq; exact absurd hNoIf (by simp [noIfOp])
+      have hRest : noIfOp rest' := (noIfOp_cons_nonIf op rest' hNotIf).mp hNoIf
+      rw [applyGuardedDoubleNotAux.eq_3 prev op rest' h_no_match]
+      exact (noIfOp_cons_nonIf op _ hNotIf).mpr (ih hRest)
+
+theorem applyGuardedDoubleNot_preserves_noIfOp (ops : List StackOp) (h : noIfOp ops) :
+    noIfOp (applyGuardedDoubleNot ops) :=
+  applyGuardedDoubleNotAux_preserves_noIfOp false ops h
+
+theorem applyGuardedDoubleNotAux_preserves_wellTypedRun :
+    ∀ (prev : Bool) (ops : List StackOp), noIfOp ops →
+      ∀ (s : StackState), wellTypedRun ops s →
+        wellTypedRun (applyGuardedDoubleNotAux prev ops) s := by
+  intro prev ops
+  induction prev, ops using applyGuardedDoubleNotAux.induct with
+  | case1 prev => intro _ _ _; exact True.intro
+  | case2 rest' ih =>
+      intro hNoIf s hWT
+      have ⟨hPrecond, hCont⟩ := (wellTypedRun_cons _ _ _).mp hWT
+      obtain ⟨b, rest_top, hStack⟩ := precondMet_bool_extract s hPrecond
+      obtain ⟨s1, hStep1, hStep2⟩ := stepNonIf_OPNOT_OPNOT_vBool s b rest_top hStack
+      have ⟨_, hCont1⟩ := (wellTypedRun_cons _ _ _).mp (hCont s1 hStep1)
+      show wellTypedRun (applyGuardedDoubleNotAux true rest') s
+      exact ih hNoIf s (hCont1 s hStep2)
+  | case3 prev rest' hF ih =>
+      intro hNoIf s hWT
+      simp only [applyGuardedDoubleNotAux, hF]
+      exact wellTypedRun_cons_via_ih (.opcode "OP_NOT") (.opcode "OP_NOT" :: rest')
+        (applyGuardedDoubleNotAux true (.opcode "OP_NOT" :: rest')) s hWT
+        (fun s' _ hWTRest => ih hNoIf s' hWTRest)
+  | case4 prev op rest' h_no_match ih =>
+      intro hNoIf s hWT
+      have hNotIf : ∀ t e, op ≠ .ifOp t e := by
+        intro t e hEq; subst hEq; exact absurd hNoIf (by simp [noIfOp])
+      have hRest : noIfOp rest' := (noIfOp_cons_nonIf op rest' hNotIf).mp hNoIf
+      rw [applyGuardedDoubleNotAux.eq_3 prev op rest' h_no_match]
+      exact wellTypedRun_cons_via_ih op rest'
+        (applyGuardedDoubleNotAux (producesCanonicalBool op) rest') s hWT
+        (fun s' _ hWTRest => ih hRest s' hWTRest)
+
+theorem applyGuardedDoubleNot_preserves_wellTypedRun (ops : List StackOp) (hNoIf : noIfOp ops)
+    (s : StackState) (hWT : wellTypedRun ops s) :
+    wellTypedRun (applyGuardedDoubleNot ops) s :=
+  applyGuardedDoubleNotAux_preserves_wellTypedRun false ops hNoIf s hWT
+
+theorem guardedDoubleNotAux_pass_sound :
+    ∀ (prev : Bool) (ops : List StackOp), noIfOp ops →
+      ∀ (s : StackState), wellTypedRun ops s →
+        runOps (applyGuardedDoubleNotAux prev ops) s = runOps ops s := by
+  intro prev ops
+  induction prev, ops using applyGuardedDoubleNotAux.induct with
+  | case1 prev => intro _ _ _; rfl
+  | case2 rest' ih =>
+      intro hNoIf s hWT
+      have ⟨hPrecond, hCont⟩ := (wellTypedRun_cons _ _ _).mp hWT
+      obtain ⟨b, rest_top, hStack⟩ := precondMet_bool_extract s hPrecond
+      obtain ⟨s1, hStep1, hStep2⟩ := stepNonIf_OPNOT_OPNOT_vBool s b rest_top hStack
+      have ⟨_, hCont1⟩ := (wellTypedRun_cons _ _ _).mp (hCont s1 hStep1)
+      show runOps (applyGuardedDoubleNotAux true rest') s = _
+      rw [ih hNoIf s (hCont1 s hStep2)]
+      exact (doubleNot_extends s b rest_top rest' hStack).symm
+  | case3 prev rest' hF ih =>
+      intro hNoIf s hWT
+      have ⟨_, hCont⟩ := (wellTypedRun_cons _ _ _).mp hWT
+      simp only [applyGuardedDoubleNotAux, hF]
+      exact runOps_cons_nonIf_cong (.opcode "OP_NOT")
+        (applyGuardedDoubleNotAux true (.opcode "OP_NOT" :: rest'))
+        (.opcode "OP_NOT" :: rest') s (by intro _ _ h; cases h)
+        (fun s' hStep => ih hNoIf s' (hCont s' hStep))
+  | case4 prev op rest' h_no_match ih =>
+      intro hNoIf s hWT
+      have hNotIf : ∀ t e, op ≠ .ifOp t e := by
+        intro t e hEq; subst hEq; exact absurd hNoIf (by simp [noIfOp])
+      have hRest : noIfOp rest' := (noIfOp_cons_nonIf op rest' hNotIf).mp hNoIf
+      have ⟨_, hCont⟩ := (wellTypedRun_cons _ _ _).mp hWT
+      rw [applyGuardedDoubleNotAux.eq_3 prev op rest' h_no_match]
+      exact runOps_cons_nonIf_cong op
+        (applyGuardedDoubleNotAux (producesCanonicalBool op) rest') rest' s hNotIf
+        (fun s' hStep => ih hRest s' (hCont s' hStep))
+
+theorem guardedDoubleNot_pass_sound (ops : List StackOp) (hNoIf : noIfOp ops)
+    (s : StackState) (hWT : wellTypedRun ops s) :
+    runOps (applyGuardedDoubleNot ops) s = runOps ops s :=
+  guardedDoubleNotAux_pass_sound false ops hNoIf s hWT
+
 private theorem passStage1_preserves_noIfOp (ops : List StackOp) (h : noIfOp ops) :
     noIfOp (passStage1 ops) := by
   rw [passStage1_def]
@@ -44,18 +165,15 @@ private theorem passStage1_preserves_noIfOp (ops : List StackOp) (h : noIfOp ops
 private theorem passStage2_preserves_noIfOp (ops : List StackOp) (h : noIfOp ops) :
     noIfOp (passStage2 ops) := by
   rw [passStage2_def]
-  exact applySubZero_preserves_noIfOp _
-    (applyAddZero_preserves_noIfOp _
-      (applyPushPushMul_preserves_noIfOp _
-        (applyPushPushSub_preserves_noIfOp _ h)))
+  exact applyPushPushMul_preserves_noIfOp _
+    (applyPushPushSub_preserves_noIfOp _ h)
 
 private theorem passStage3_preserves_noIfOp (ops : List StackOp) (h : noIfOp ops) :
     noIfOp (passStage3 ops) := by
   rw [passStage3_def]
-  exact applyDoubleNot_preserves_noIfOp _
-    (applyDoubleNegate_preserves_noIfOp _
-      (applyOneSub_preserves_noIfOp _
-        (applyOneAdd_preserves_noIfOp _ h)))
+  exact applyGuardedDoubleNot_preserves_noIfOp _
+    (applyOneSub_preserves_noIfOp _
+      (applyOneAdd_preserves_noIfOp _ h))
 
 private theorem passStage4_preserves_noIfOp (ops : List StackOp) (h : noIfOp ops) :
     noIfOp (passStage4 ops) := by
@@ -83,11 +201,7 @@ private theorem passStage2_preserves_wellTypedRun (ops : List StackOp) (hNoIf : 
   rw [passStage2_def]
   have h1 := applyPushPushSub_preserves_noIfOp ops hNoIf
   have w1 := applyPushPushSub_preserves_wellTypedRun ops hNoIf s hWT
-  have h2 := applyPushPushMul_preserves_noIfOp _ h1
-  have w2 := applyPushPushMul_preserves_wellTypedRun _ h1 s w1
-  have h3 := applyAddZero_preserves_noIfOp _ h2
-  have w3 := applyAddZero_preserves_wellTypedRun _ h2 s w2
-  exact applySubZero_preserves_wellTypedRun _ h3 s w3
+  exact applyPushPushMul_preserves_wellTypedRun _ h1 s w1
 
 private theorem passStage3_preserves_wellTypedRun (ops : List StackOp) (hNoIf : noIfOp ops)
     (s : StackState) (hWT : wellTypedRun ops s) :
@@ -97,9 +211,7 @@ private theorem passStage3_preserves_wellTypedRun (ops : List StackOp) (hNoIf : 
   have w1 := applyOneAdd_preserves_wellTypedRun ops hNoIf s hWT
   have h2 := applyOneSub_preserves_noIfOp _ h1
   have w2 := applyOneSub_preserves_wellTypedRun _ h1 s w1
-  have h3 := applyDoubleNegate_preserves_noIfOp _ h2
-  have w3 := applyDoubleNegate_preserves_wellTypedRun _ h2 s w2
-  exact applyDoubleNot_preserves_wellTypedRun _ h3 s w3
+  exact applyGuardedDoubleNot_preserves_wellTypedRun _ h2 s w2
 
 private theorem passStage4_preserves_wellTypedRun (ops : List StackOp) (hNoIf : noIfOp ops)
     (s : StackState) (hWT : wellTypedRun ops s) :
@@ -137,13 +249,7 @@ private theorem passStage2_sound (ops : List StackOp) (hNoIf : noIfOp ops)
   have n1 := applyPushPushSub_preserves_noIfOp ops hNoIf
   have w1 := applyPushPushSub_preserves_wellTypedRun ops hNoIf s hWT
   have s2 := pushPushMul_pass_sound _ n1 s w1
-  have n2 := applyPushPushMul_preserves_noIfOp _ n1
-  have w2 := applyPushPushMul_preserves_wellTypedRun _ n1 s w1
-  have s3 := addZero_pass_sound _ n2 s w2
-  have n3 := applyAddZero_preserves_noIfOp _ n2
-  have w3 := applyAddZero_preserves_wellTypedRun _ n2 s w2
-  have s4 := subZero_pass_sound _ n3 s w3
-  exact s4.trans (s3.trans (s2.trans s1))
+  exact s2.trans s1
 
 private theorem passStage3_sound (ops : List StackOp) (hNoIf : noIfOp ops)
     (s : StackState) (hWT : wellTypedRun ops s) :
@@ -155,11 +261,8 @@ private theorem passStage3_sound (ops : List StackOp) (hNoIf : noIfOp ops)
   have s2 := oneSub_pass_sound _ n1 s w1
   have n2 := applyOneSub_preserves_noIfOp _ n1
   have w2 := applyOneSub_preserves_wellTypedRun _ n1 s w1
-  have s3 := doubleNegate_pass_sound _ n2 s w2
-  have n3 := applyDoubleNegate_preserves_noIfOp _ n2
-  have w3 := applyDoubleNegate_preserves_wellTypedRun _ n2 s w2
-  have s4 := doubleNot_pass_sound _ n3 s w3
-  exact s4.trans (s3.trans (s2.trans s1))
+  have s3 := guardedDoubleNot_pass_sound _ n2 s w2
+  exact s3.trans (s2.trans s1)
 
 private theorem passStage4_sound (ops : List StackOp) (hNoIf : noIfOp ops)
     (s : StackState) (hWT : wellTypedRun ops s) :
@@ -1828,19 +1931,25 @@ private theorem applyDoubleOver_eq_self_of_arithEmit :
       | opcode c => simp only [applyDoubleOver, ih hRest]
       | _ => exact absurd hOp (by simp only [isArithEmitOp]; decide)
 
-private theorem applyDoubleNot_eq_self_of_arithEmit :
-    ∀ (ops : List StackOp), arithEmitNoFuse ops = true → applyDoubleNot ops = ops := by
+private theorem applyGuardedDoubleNot_eq_self_of_arithEmit :
+    ∀ (ops : List StackOp), arithEmitNoFuse ops = true → applyGuardedDoubleNot ops = ops := by
   intro ops
-  induction ops with
+  suffices ∀ (prev : Bool) (xs : List StackOp), arithEmitNoFuse xs = true →
+      applyGuardedDoubleNotAux prev xs = xs from this false ops
+  intro prev xs
+  induction xs generalizing prev with
   | nil => intro _; rfl
   | cons op rest ih =>
       intro h
       obtain ⟨hOp, hRest⟩ := arithEmitNoFuse_cons_tail op rest h
       cases op with
-      | swap => simp only [applyDoubleNot, ih hRest]
+      | swap =>
+          rw [show applyGuardedDoubleNotAux prev (.swap :: rest) =
+                .swap :: applyGuardedDoubleNotAux false rest from rfl, ih false hRest]
       | opcode c =>
           rcases arithEmitOpcode_cases c hOp with hc | hc | hc | hc <;> subst hc <;>
-            simp [applyDoubleNot, ih hRest]
+            (rw [show applyGuardedDoubleNotAux prev (.opcode _ :: rest) =
+                  .opcode _ :: applyGuardedDoubleNotAux false rest from rfl, ih false hRest])
       | _ => exact absurd hOp (by simp only [isArithEmitOp]; decide)
 
 private theorem applyDoubleNegate_eq_self_of_arithEmit :
@@ -2015,12 +2124,9 @@ theorem peepholePassAllFlat_eq_self_of_arithEmit
       applyPushPushAdd_eq_self_of_arithEmit ops h,
       applyPushPushSub_eq_self_of_arithEmit ops h,
       applyPushPushMul_eq_self_of_arithEmit ops h,
-      applyAddZero_eq_self_of_arithEmit ops h,
-      applySubZero_eq_self_of_arithEmit ops h,
       applyOneAdd_eq_self_of_arithEmit ops h,
       applyOneSub_eq_self_of_arithEmit ops h,
-      applyDoubleNegate_eq_self_of_arithEmit ops h,
-      applyDoubleNot_eq_self_of_arithEmit ops h,
+      applyGuardedDoubleNot_eq_self_of_arithEmit ops h,
       applyDoubleOver_eq_self_of_arithEmit ops h,
       applyDoubleDrop_eq_self_of_arithEmit ops h,
       applyDoubleSha256_eq_self_of_arithEmit ops h,
@@ -2079,13 +2185,7 @@ private theorem peepholePassAllFlat_singleton_ifOp
     (thn : List StackOp) (els : Option (List StackOp)) :
     peepholePassAllFlat [.ifOp thn els] = [.ifOp thn els] := by
   unfold peepholePassAllFlat passAllInner15 passStage4 passStage3 passStage2 passStage1
-  simp only [applyDropAfterPush, applyDupDrop, applyDoubleSwap,
-    applyPushPushAdd, applyPushPushSub, applyPushPushMul, applyAddZero,
-    applySubZero, applyOneAdd, applyOneSub, applyDoubleNegate,
-    applyDoubleNot, applyDoubleOver, applyDoubleDrop, applyDoubleSha256,
-    applyCheckMultiSigVerifyFuse,
-    applyZeroNumEqual, applyNumEqualVerifyFuse, applyCheckSigVerifyFuse,
-    applyEqualVerifyFuse]
+  rfl
 
 /-- `preprocessOp` on an `.ifOp` rebuilds the node from `peepholePassAll`
 applied to each branch (the `.ifOp` arm runs the same flat-pass-after-
@@ -2439,20 +2539,13 @@ theorem peepholePassAllFlat_eq_self_of_mathByteEmit
         (by intro c rest _; rfl) (dupId applyPushPushSub (by intro rest; rfl)) ops h,
       mathByteFlatRule_id applyPushPushMul rfl
         (by intro c rest _; rfl) (dupId applyPushPushMul (by intro rest; rfl)) ops h,
-      mathByteFlatRule_id applyAddZero rfl
-        (by intro c rest _; rfl) (dupId applyAddZero (by intro rest; rfl)) ops h,
-      mathByteFlatRule_id applySubZero rfl
-        (by intro c rest _; rfl) (dupId applySubZero (by intro rest; rfl)) ops h,
       mathByteFlatRule_id applyOneAdd rfl
         (by intro c rest _; rfl) (dupId applyOneAdd (by intro rest; rfl)) ops h,
       mathByteFlatRule_id applyOneSub rfl
         (by intro c rest _; rfl) (dupId applyOneSub (by intro rest; rfl)) ops h,
-      mathByteFlatRule_id applyDoubleNegate rfl
+      mathByteFlatRule_id applyGuardedDoubleNot rfl
         (by intro c rest hc; rcases hc with h|h|h|h <;> subst h <;> rfl)
-        (dupId applyDoubleNegate (by intro rest; rfl)) ops h,
-      mathByteFlatRule_id applyDoubleNot rfl
-        (by intro c rest hc; rcases hc with h|h|h|h <;> subst h <;> rfl)
-        (dupId applyDoubleNot (by intro rest; rfl)) ops h,
+        (dupId applyGuardedDoubleNot (by intro rest; rfl)) ops h,
       mathByteFlatRule_id applyDoubleOver rfl
         (by intro c rest _; rfl) (dupId applyDoubleOver (by intro rest; rfl)) ops h,
       mathByteFlatRule_id applyDoubleDrop rfl

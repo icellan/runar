@@ -227,38 +227,41 @@ def samplePostSeparatorScript : ByteArray :=
 
 theorem extractVersion_buildPreimage_sample :
     Crypto.extractVersion (buildPreimage sampleCtx) = 2 := by
-  native_decide
+  decide +kernel
 
 theorem extractHashPrevouts_buildPreimage_sample :
     (Crypto.extractHashPrevouts (buildPreimage sampleCtx)).toList
       = sampleCtx.hashPrevouts.toList := by
-  native_decide
+  rw [byteArray_toList_eq_data_toList, byteArray_toList_eq_data_toList]
+  decide +kernel
 
 theorem extractScriptCode_buildPreimage_sample :
     (Crypto.extractScriptCode (buildPreimage sampleCtx)).toList
       = sampleCtx.scriptCode.toList := by
-  native_decide
+  rw [byteArray_toList_eq_data_toList, byteArray_toList_eq_data_toList]
+  decide +kernel
 
 theorem extractAmount_buildPreimage_sample :
     Crypto.extractAmount (buildPreimage sampleCtx) = 5000 := by
-  native_decide
+  decide +kernel
 
 theorem extractSequence_buildPreimage_sample :
     Crypto.extractSequence (buildPreimage sampleCtx) = 0xfffffffe := by
-  native_decide
+  decide +kernel
 
 theorem extractOutputHash_buildPreimage_sample :
     (Crypto.extractOutputHash (buildPreimage sampleCtx)).toList
       = sampleCtx.hashOutputs.toList := by
-  native_decide
+  rw [byteArray_toList_eq_data_toList, byteArray_toList_eq_data_toList]
+  decide +kernel
 
 theorem extractLocktime_buildPreimage_sample :
     Crypto.extractLocktime (buildPreimage sampleCtx) = 9 := by
-  native_decide
+  decide +kernel
 
 theorem extractSigHashType_buildPreimage_sample :
     Crypto.extractSigHashType (buildPreimage sampleCtx) = 0x41 := by
-  native_decide
+  decide +kernel
 
 /--
 `extractInputIndex` is intentionally zero: BIP-143 signs the outpoint,
@@ -267,13 +270,14 @@ callers, but it is not serialized into `buildPreimage`.
 -/
 theorem extractInputIndex_notSerialized_sample :
     Crypto.extractInputIndex (buildPreimage sampleCtx) = 0 := by
-  native_decide
+  decide +kernel
 
 theorem afterCodeSeparator_extractScriptCode_sample :
     (Crypto.extractScriptCode
         (preimageAfterCodeSeparator sampleCtx samplePostSeparatorScript)).toList
       = samplePostSeparatorScript.toList := by
-  native_decide
+  rw [byteArray_toList_eq_data_toList, byteArray_toList_eq_data_toList]
+  decide +kernel
 
 end TxContext
 
@@ -359,7 +363,7 @@ theorem hashOutputs_size (ctx : TxContext) (h : ValidTxContext ctx) :
 
 /-- The sample context satisfies `ValidTxContext`. -/
 theorem sampleCtx_valid : ValidTxContext TxContext.sampleCtx := by
-  native_decide
+  decide
 
 end ValidTxContext
 
@@ -536,7 +540,7 @@ theorem runOpcode_CHECKSIG_ValidTxContext
     (ctx : TxContext) (sigB pkB : ByteArray) (rest : List Value)
     (stkSt : StackState)
     (_ : ValidTxContext ctx)
-    (hPre : stkSt.preimage = TxContext.buildPreimage ctx)
+    (_hPre : stkSt.preimage = TxContext.buildPreimage ctx)
     (hStk : stkSt.stack = .vBytes pkB :: .vBytes sigB :: rest) :
     Eval.runOpcode "OP_CHECKSIG" stkSt =
     .ok { stkSt with stack := .vBool (authBackend.checkSig sigB pkB) :: rest } := by
@@ -559,7 +563,7 @@ theorem runOpcode_CHECKSIGVERIFY_ValidTxContext
     (ctx : TxContext) (sigB pkB : ByteArray) (rest : List Value)
     (stkSt : StackState)
     (_ : ValidTxContext ctx)
-    (hPre : stkSt.preimage = TxContext.buildPreimage ctx)
+    (_hPre : stkSt.preimage = TxContext.buildPreimage ctx)
     (hStk : stkSt.stack = .vBytes pkB :: .vBytes sigB :: rest)
     (hSig : authBackend.checkSig sigB pkB = true) :
     Eval.runOpcode "OP_CHECKSIGVERIFY" stkSt =

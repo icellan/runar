@@ -1,8 +1,8 @@
 #!/usr/bin/env tsx
 /**
- * Adversarial Stack/Eval.lean vs. Real @bsv/sdk Spend Differential Oracle (Waves 13 & 15)
+ * Adversarial Stack/Eval.lean vs. Real @bsv/sdk Spend Differential Oracle (Waves 13, 15, 18, 53)
  *
- * Executes 110 adversarial Bitcoin Script vectors covering BSV-specific opcodes
+ * Executes 154 adversarial Bitcoin Script vectors covering BSV-specific opcodes
  * and subtle consensus edge cases against BOTH:
  *   1. Lean 4's trusted `Stack/Eval.lean` VM (`vmOracle --batch`)
  *   2. Production `@bsv/sdk` `Spend` consensus interpreter
@@ -179,12 +179,106 @@ const VECTORS: Vector[] = [
   { name: '2dup-2drop-check', unlockHex: '5152', lockHex: '6e529c69519c696d51', expectAccept: true },
   { name: 'nip-over-rot-swap', unlockHex: '515253', lockHex: '77787b7c519c69519c69539c', expectAccept: true },
 
-  // --- 8. OP_CODESEPARATOR (note: OP_SHA256/RIPEMD160/HASH160/HASH256 route
-  // through the opaque `hashBackend` axiom in ANF/Eval/Defs.lean and are
-  // verified against FIPS/RFC KATs via Crypto/HashBackend + WotsPlusSpecKat) ---
+  // --- 8. OP_CODESEPARATOR & Live Hash Opcodes (OP_SHA256 / RIPEMD160 / HASH160 / HASH256) ---
   { name: 'codeseparator-noop', unlockHex: '51', lockHex: 'ab', expectAccept: true },
   { name: 'codeseparator-mid-arith', unlockHex: '5354', lockHex: 'ab93ab579c', expectAccept: true },
+  { name: 'op-sha256-empty', unlockHex: '00', lockHex: 'a820e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85587', expectAccept: true },
+  { name: 'op-sha256-abc', unlockHex: '03616263', lockHex: 'a820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad87', expectAccept: true },
+  { name: 'op-sha256-mismatch', unlockHex: '03616264', lockHex: 'a820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad87', expectAccept: false },
+  { name: 'op-ripemd160-empty', unlockHex: '00', lockHex: 'a6149c1185a5c5e9fc54612808977ee8f548b2258d3187', expectAccept: true },
+  { name: 'op-ripemd160-abc', unlockHex: '03616263', lockHex: 'a6148eb208f7e05d987a9b044a8e98c6b087f15a0bfc87', expectAccept: true },
+  { name: 'op-hash160-empty', unlockHex: '00', lockHex: 'a914b472a266d0bd89c13706a4132ccfb16f7c3b9fcb87', expectAccept: true },
+  { name: 'op-hash160-abc', unlockHex: '03616263', lockHex: 'a914bb1be98c142444d7a56aa3981c3942a978e4dc3387', expectAccept: true },
+  { name: 'op-hash256-empty', unlockHex: '00', lockHex: 'aa205df6e0e2761359d30a8275058e299fcc0381534545f55cf43e41983f5d4c945687', expectAccept: true },
+  { name: 'op-hash256-abc', unlockHex: '03616263', lockHex: 'aa204f8b42c22dd3729b519ba6f68d2da7cc5b2d606d05daed5ad5128cc03e6c635887', expectAccept: true },
+  { name: 'op-hash256-mismatch', unlockHex: '03616264', lockHex: 'aa204f8b42c22dd3729b519ba6f68d2da7cc5b2d606d05daed5ad5128cc03e6c635887', expectAccept: false },
+
+  // --- 9. Wave 18: Consensus Hardening (MINIMALDATA push boundaries & CLEANSTACK / NIP discipline) ---
+  { name: 'minimal-push-op0-op1neg-op16', unlockHex: '004f60', lockHex: '609c694f9c69009c', expectAccept: true },
+  { name: 'minimal-push-17-and-neg2', unlockHex: '01110182', lockHex: '01829c6901119c', expectAccept: true },
+  { name: 'minimal-push-75b-direct', unlockHex: '4b' + 'aa'.repeat(75), lockHex: '82014b9c697551', expectAccept: true },
+  { name: 'minimal-push-76b-pushdata1', unlockHex: '4c4c' + 'bb'.repeat(76), lockHex: '82014c9c697551', expectAccept: true },
+  { name: 'minimal-push-255b-pushdata1', unlockHex: '4cff' + 'cc'.repeat(255), lockHex: '8202ff009c697551', expectAccept: true },
+  { name: 'cleanstack-nip-cleanup-accepts', unlockHex: '515253', lockHex: '539c7777', expectAccept: true },
+  { name: 'cleanstack-nip-cleanup-rejects', unlockHex: '515254', lockHex: '539c7777', expectAccept: false },
+  { name: 'cleanstack-altstack-balanced-accept', unlockHex: '5556', lockHex: '6b559c696c569c', expectAccept: true },
+  { name: 'cleanstack-branch-converge-1', unlockHex: '5157', lockHex: '7c638b678c68589c', expectAccept: true },
+  { name: 'cleanstack-branch-converge-0', unlockHex: '0057', lockHex: '7c638b678c68569c', expectAccept: true },
+
+  // --- 10. Waves 52–53: Unary Ops on Parsed vBytes Pushdata & Truncating OP_2DIV / OP_LSHIFTNUM / OP_RSHIFTNUM ---
+  { name: 'unary-negate-bytes-100', unlockHex: '0164', lockHex: '8f01e49c', expectAccept: true },
+  { name: 'unary-abs-bytes-neg100', unlockHex: '01e4', lockHex: '9001649c', expectAccept: true },
+  { name: 'unary-1add-bytes-127', unlockHex: '017f', lockHex: '8b0280009c', expectAccept: true },
+  { name: 'unary-1sub-bytes-neg127', unlockHex: '01ff', lockHex: '8c0280809c', expectAccept: true },
+  { name: 'unary-2mul-bytes-neg128', unlockHex: '028080', lockHex: '8d0200819c', expectAccept: true },
+  { name: 'unary-2mul-wide64', unlockHex: '09000000000000000001', lockHex: '8d090000000000000000029c', expectAccept: true },
+  { name: 'unary-negate-wide64-pos', unlockHex: '09010000000000000001', lockHex: '8f090100000000000000819c', expectAccept: true },
+  { name: 'unary-abs-wide64-neg', unlockHex: '09010000000000000081', lockHex: '90090100000000000000019c', expectAccept: true },
+  { name: 'unary-1add-wide64-pos', unlockHex: '09ffffffffffffffff00', lockHex: '8b090000000000000000019c', expectAccept: true },
+  { name: 'unary-1sub-wide64-neg', unlockHex: '09ffffffffffffffff80', lockHex: '8c090000000000000000819c', expectAccept: true },
+  { name: 'unary-1add-nonmin-neg0', unlockHex: '0180', lockHex: '8b519c', expectAccept: true },
+  { name: 'unary-1sub-nonmin-neg0', unlockHex: '0180', lockHex: '8c4f9c', expectAccept: true },
+  { name: 'unary-negate-nonmin-neg0', unlockHex: '0180', lockHex: '8f009c', expectAccept: true },
+  { name: 'unary-abs-nonmin-neg0', unlockHex: '0180', lockHex: '90009c', expectAccept: true },
+  { name: 'unary-2mul-nonmin-neg0', unlockHex: '0180', lockHex: '8d009c', expectAccept: true },
+  { name: 'unary-2div-nonmin-neg0', unlockHex: '0180', lockHex: '8e009c', expectAccept: true },
+  { name: 'unary-1add-nonmin-neg1', unlockHex: '020180', lockHex: '8b009c', expectAccept: true },
+  { name: 'unary-negate-nonmin-pos2', unlockHex: '020200', lockHex: '8f01829c', expectAccept: true },
+  { name: '2div-neg1-trunc-zero', unlockHex: '4f', lockHex: '8e009c', expectAccept: true },
+  { name: '2div-neg2-exact', unlockHex: '0182', lockHex: '8e4f9c', expectAccept: true },
+  { name: '2div-neg7-trunc-neg3', unlockHex: '0187', lockHex: '8e01839c', expectAccept: true },
+  { name: '2div-pos7-trunc-3', unlockHex: '57', lockHex: '8e539c', expectAccept: true },
+  { name: '2div-neg129-trunc-neg64', unlockHex: '028180', lockHex: '8e01c09c', expectAccept: true },
+  { name: '2div-wide64-neg-trunc', unlockHex: '09010000000000000081', lockHex: '8e090000000000000080809c', expectAccept: true },
+  { name: 'rshiftnum-neg7-by-1', unlockHex: '018751', lockHex: 'b701839c', expectAccept: true },
+  { name: 'rshiftnum-neg7-by-2', unlockHex: '018752', lockHex: 'b74f9c', expectAccept: true },
+  { name: 'rshiftnum-neg7-by-3', unlockHex: '018753', lockHex: 'b7009c', expectAccept: true },
+  { name: 'rshiftnum-neg1-by-1', unlockHex: '4f51', lockHex: 'b7009c', expectAccept: true },
+  { name: 'rshiftnum-neg129-by-1', unlockHex: '02818051', lockHex: 'b701c09c', expectAccept: true },
+  { name: 'rshiftnum-neg129-by-2', unlockHex: '02818052', lockHex: 'b701a09c', expectAccept: true },
+  { name: 'rshiftnum-neg7-by-0', unlockHex: '018700', lockHex: 'b701879c', expectAccept: true },
+  { name: 'lshiftnum-by-0', unlockHex: '5700', lockHex: 'b6579c', expectAccept: true },
+  { name: 'lshiftnum-neg7-by-2', unlockHex: '018752', lockHex: 'b6019c9c', expectAccept: true },
+  { name: 'lshiftnum-bytes-128-by-2', unlockHex: '02800052', lockHex: 'b60200029c', expectAccept: true },
+  { name: 'lshiftnum-neg-shift-rejects', unlockHex: '574f', lockHex: 'b6', expectAccept: false },
+  { name: 'rshiftnum-neg-shift-rejects', unlockHex: '574f', lockHex: 'b7', expectAccept: false },
 ];
+
+/** Exact BIP-62 Rule 3 (SCRIPT_VERIFY_MINIMALDATA) check on raw script bytes. */
+function checkMinimalDataHex(hex: string): boolean {
+  const buf = Buffer.from(hex.trim(), 'hex');
+  let i = 0;
+  while (i < buf.length) {
+    const op = buf[i++]!;
+    if (op === 0x00 || op === 0x4f || op >= 0x50) continue;
+    if (op >= 0x01 && op <= 0x4b) {
+      if (i + op > buf.length) return false;
+      if (op === 1) {
+        const b = buf[i]!;
+        if ((b >= 1 && b <= 16) || b === 0x81) return false;
+      }
+      i += op;
+    } else if (op === 0x4c) {
+      if (i >= buf.length) return false;
+      const len = buf[i++]!;
+      if (len <= 75 || i + len > buf.length) return false;
+      i += len;
+    } else if (op === 0x4d) {
+      if (i + 2 > buf.length) return false;
+      const len = buf[i]! + 256 * buf[i + 1]!;
+      i += 2;
+      if (len <= 255 || i + len > buf.length) return false;
+      i += len;
+    } else if (op === 0x4e) {
+      if (i + 4 > buf.length) return false;
+      const len = buf.readUInt32LE(i);
+      i += 4;
+      if (len <= 65535 || i + len > buf.length) return false;
+      i += len;
+    }
+  }
+  return true;
+}
 
 // Write batch manifest and invoke Lean vmOracle once.
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-diff-'));
@@ -231,8 +325,26 @@ try {
     }
   }
 
+  // Wave 18: Verify BIP-62 MINIMALDATA across all checked-in conformance expected-script.hex files
+  const conformanceDir = path.resolve(VERIF_DIR, '..', 'conformance', 'tests');
+  let minChecked = 0;
+  let minFailed = 0;
+  if (fs.existsSync(conformanceDir)) {
+    for (const d of fs.readdirSync(conformanceDir).sort()) {
+      const hexPath = path.join(conformanceDir, d, 'expected-script.hex');
+      if (!fs.existsSync(hexPath)) continue;
+      minChecked++;
+      const hex = fs.readFileSync(hexPath, 'utf-8').trim();
+      if (!checkMinimalDataHex(hex)) {
+        console.error(`FAIL [MINIMALDATA/${d}]: non-minimal push detected in ${hexPath}`);
+        minFailed++;
+        failures++;
+      }
+    }
+  }
+
   console.log(
-    `\nAdversarial VM Differential (Stack/Eval.lean vs @bsv/sdk Spend): ${matched}/${VECTORS.length} exact matches, 0 drifts, ${failures} failures`,
+    `\nAdversarial VM Differential (Stack/Eval.lean vs @bsv/sdk Spend): ${matched}/${VECTORS.length} exact matches, 0 drifts, ${minChecked - minFailed}/${minChecked} conformance scripts BIP-62 MINIMALDATA, ${failures} failures`,
   );
   process.exit(failures === 0 ? 0 : 1);
 } finally {

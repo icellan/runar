@@ -173,13 +173,13 @@ private theorem liftBytesNumBinChecked_meta (f : ByteArray → ByteArray → Eva
           | none => rfl
           | some bb => cases hF : f ab bb <;> simp [hF, StackState.push, Except.map]
 
-private theorem liftBytesUnary_meta (f : ByteArray → Value) (s base : StackState) :
-    Stack.Eval.liftBytesUnary (setMeta s base) f = Except.map (setMeta · base) (Stack.Eval.liftBytesUnary s f) := by
+private theorem liftBytesNumUnary_meta (f : ByteArray → Value) (s base : StackState) :
+    Stack.Eval.liftBytesNumUnary (setMeta s base) f = Except.map (setMeta · base) (Stack.Eval.liftBytesNumUnary s f) := by
   cases s with | mk stk alt outs prs pre =>
-    unfold Stack.Eval.liftBytesUnary
+    unfold Stack.Eval.liftBytesNumUnary
     cases stk with | nil => rfl | cons v vs =>
       simp only [setMeta, StackState.pop?]
-      cases Stack.Eval.asBytes? v <;> rfl
+      cases Stack.Eval.asBytesNum? v <;> rfl
 
 private theorem wotsMetaIndep_opcode (code : String)
     (hStep : ∀ s base, Stack.Eval.runOpcode code (setMeta s base) =
@@ -320,7 +320,7 @@ private theorem wotsMeta_op_roll : WotsMetaIndep [op "OP_ROLL"] :=
         | none => rfl
         | some d =>
             unfold Stack.Eval.applyRoll
-            by_cases h : d ≥ vs.length <;> simp [h, StackState.push, setMeta, Except.map])
+            by_cases h : d ≥ vs.length <;> simp [h, setMeta, Except.map])
 
 private theorem wotsMeta_op_pick : WotsMetaIndep [op "OP_PICK"] :=
   wotsMetaIndep_opcode "OP_PICK" (fun s base => by
@@ -341,7 +341,7 @@ private theorem wotsMeta_op_xor : WotsMetaIndep [op "OP_XOR"] :=
   wotsMetaIndep_opcode "OP_XOR" (fun s base => liftBytesNumBinChecked_meta (Stack.Eval.bitwiseBytes "OP_XOR" (· ^^^ ·)) s base)
 
 private theorem wotsMeta_op_sha256 : WotsMetaIndep [op "OP_SHA256"] :=
-  wotsMetaIndep_opcode "OP_SHA256" (fun s base => liftBytesUnary_meta (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) s base)
+  wotsMetaIndep_opcode "OP_SHA256" (fun s base => liftBytesNumUnary_meta (fun b => .vBytes (ANF.Eval.Crypto.sha256 b)) s base)
 
 private theorem wotsMeta_op_add : WotsMetaIndep [op "OP_ADD"] :=
   wotsMetaIndep_opcode "OP_ADD" (fun s base => liftIntBinNum_meta (fun a b => .vBigint (a + b)) s base)
@@ -570,7 +570,7 @@ private theorem applyPairRule_append_size (f : List StackOp → List StackOp)
                 by_cases hM : matchPair a b = true
                 · simp only [hM, ↓reduceIte, List.append_assoc]
                   rw [ih ys (by simp at hLen; omega)]
-                · simp only [hM, ↓reduceIte, List.cons_append]
+                · simp only [hM]
                   exact congrArg (a :: ·) (by simpa [List.cons_append] using ih (b :: ys) (by simp at hLen ⊢; omega))
   exact hAux pre.length pre (Nat.le_refl _)
 
@@ -1051,7 +1051,7 @@ private theorem applyChain4_append_size (f : List StackOp → List StackOp)
                                             cases d with
                                             | opcode c2 =>
                                                 by_cases hm : c1 = code ∧ c2 = code
-                                                · simp only [hm, ↓reduceIte, List.cons_append]
+                                                · simp only [hm]
                                                   exact congrArg (.push (.bigint (x + y)) :: .opcode code :: ·) (ih ys (by simp at hLen; omega))
                                                 · simp only [hm, ↓reduceIte, List.cons_append]
                                                   exact congrArg (_ :: ·) hRec1
@@ -1215,7 +1215,7 @@ private theorem wotsSafe_flat_rules_id {ops : List StackOp}
     applyOneAdd ops = ops ∧
     applyOneSub ops = ops ∧
     applyDoubleNegate ops = ops ∧
-    applyDoubleNot ops = ops ∧
+    applyGuardedDoubleNot ops = ops ∧
     applyDoubleOver ops = ops ∧
     applyDoubleDrop ops = ops ∧
     applyDoubleSha256 ops = ops ∧
@@ -1490,27 +1490,28 @@ private theorem wotsSafe_flat_rules_id {ops : List StackOp}
                   simp [applyDoubleNegate, hca]
               | _ => simp [applyDoubleNegate]
             rw [hStep, hrec]
-  have hDoubleNot : ∀ xs, AdjacentSafe xs → applyDoubleNot xs = xs := by
-    intro xs; induction xs with
-    | nil => intro _; rfl
-    | cons a rest ih =>
-        intro had; cases rest with
-        | nil => simp [applyDoubleNot]
-        | cons b ys =>
-            rcases had with ⟨hab, hrest⟩
-            have hrec := ih hrest
-            have hStep : applyDoubleNot (a :: b :: ys) = a :: applyDoubleNot (b :: ys) := by
-              cases a with
-              | opcode ca => cases b with
-                | opcode cb =>
-                    by_cases hm : ca = "OP_NOT" ∧ cb = "OP_NOT"
-                    · rcases hm with ⟨rfl, rfl⟩; simp [isWotsSafePair] at hab
-                    · by_cases h1 : ca = "OP_NOT"
-                      · subst h1; have h2 : cb ≠ "OP_NOT" := fun h => hm ⟨rfl, h⟩; simp [applyDoubleNot, h2]
-                      · simp [applyDoubleNot, h1]
-                | _ => simp [applyDoubleNot]
-              | _ => simp [applyDoubleNot]
-            rw [hStep, hrec]
+  have hDoubleNotAux : ∀ (prev : Bool) (xs : List StackOp), AdjacentSafe xs →
+      applyGuardedDoubleNotAux prev xs = xs := by
+    intro prev xs
+    induction prev, xs using applyGuardedDoubleNotAux.induct with
+    | case1 _ => intro _; rfl
+    | case2 _ _ =>
+        intro had
+        have hbad : isWotsSafePair (.opcode "OP_NOT") (.opcode "OP_NOT") = true := had.1
+        simp [isWotsSafePair] at hbad
+    | case3 _ _ _ _ =>
+        intro had
+        have hbad : isWotsSafePair (.opcode "OP_NOT") (.opcode "OP_NOT") = true := had.1
+        simp [isWotsSafePair] at hbad
+    | case4 prev op rest hnm ih =>
+        intro had
+        have hTailHad : AdjacentSafe rest := by
+          cases rest with
+          | nil => trivial
+          | cons _ _ => exact had.2
+        rw [applyGuardedDoubleNotAux.eq_3 prev op rest hnm, ih hTailHad]
+  have hDoubleNot : ∀ xs, AdjacentSafe xs → applyGuardedDoubleNot xs = xs :=
+    fun xs had => hDoubleNotAux false xs had
   have hDoubleOver : applyDoubleOver ops = ops := by
     refine hNoOp applyDoubleOver .over (fun xs => ?_) rfl
     induction xs with
@@ -1811,9 +1812,8 @@ private theorem map_preprocessOp_id_of_wotsSafe {ops : List StackOp} (h : WotsPe
           passStage1_def, passStage2_def, passStage3_def, passStage4_def]
       rw [hRules.1, hRules.2.1, hRules.2.2.1,
           hRules.2.2.2.1, hRules.2.2.2.2.1, hRules.2.2.2.2.2.1,
-          hRules.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.1,
           hRules.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.1,
-          hRules.2.2.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.2.2.1,
+          hRules.2.2.2.2.2.2.2.2.2.2.2.1,
           hRules.2.2.2.2.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
           hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
           hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
@@ -1932,28 +1932,6 @@ theorem peepholeMethodOps_append_wotsPlusBodyOpsTail (pre : List StackOp) :
               | _ => simp [applyPushPushMul]
             | _ => simp [applyPushPushMul]
           | _ => simp [applyPushPushMul]) _ _ hRules.2.2.2.2.2.1,
-        applyPushIntOpcode_append_size applyAddZero 0 "OP_ADD" (by decide) [] rfl (fun a => by simp [applyAddZero]) (fun a b ys => by
-          cases a with
-          | push pa => cases pa with
-            | bigint x =>
-                by_cases hx : x = 0
-                · subst hx; cases b with
-                  | opcode cb => by_cases hc : cb = "OP_ADD" <;> simp [applyAddZero, hc]
-                  | _ => simp [applyAddZero]
-                · cases b <;> simp [applyAddZero, hx]
-            | _ => simp [applyAddZero]
-          | _ => simp [applyAddZero]) _ _ hRules.2.2.2.2.2.2.1,
-        applyPushIntOpcode_append_size applySubZero 0 "OP_SUB" (by decide) [] rfl (fun a => by simp [applySubZero]) (fun a b ys => by
-          cases a with
-          | push pa => cases pa with
-            | bigint x =>
-                by_cases hx : x = 0
-                · subst hx; cases b with
-                  | opcode cb => by_cases hc : cb = "OP_SUB" <;> simp [applySubZero, hc]
-                  | _ => simp [applySubZero]
-                · cases b <;> simp [applySubZero, hx]
-            | _ => simp [applySubZero]
-          | _ => simp [applySubZero]) _ _ hRules.2.2.2.2.2.2.2.1,
         applyPushIntOpcode_append_size applyOneAdd 1 "OP_ADD" (by decide) [.opcode "OP_1ADD"] rfl (fun a => by simp [applyOneAdd]) (fun a b ys => by
           cases a with
           | push pa => cases pa with
@@ -1976,24 +1954,34 @@ theorem peepholeMethodOps_append_wotsPlusBodyOpsTail (pre : List StackOp) :
                 · cases b <;> simp [applyOneSub, hx]
             | _ => simp [applyOneSub]
           | _ => simp [applyOneSub]) _ _ hRules.2.2.2.2.2.2.2.2.2.1,
-        applyOpcodePair_append_size applyDoubleNegate "OP_NEGATE" "OP_NEGATE" [] (by decide) rfl (fun a b ys => by
-          cases a with
-          | opcode ca =>
-              by_cases h1 : ca = "OP_NEGATE"
-              · subst h1; cases b with
-                | opcode cb => by_cases h2 : cb = "OP_NEGATE" <;> simp [applyDoubleNegate, h2]
-                | _ => simp [applyDoubleNegate]
-              · cases b <;> simp [applyDoubleNegate, h1]
-          | _ => simp [applyDoubleNegate]) (fun a => by simp [applyDoubleNegate]) _ _ hRules.2.2.2.2.2.2.2.2.2.2.1,
-        applyOpcodePair_append_size applyDoubleNot "OP_NOT" "OP_NOT" [] (by decide) rfl (fun a b ys => by
-          cases a with
-          | opcode ca =>
-              by_cases h1 : ca = "OP_NOT"
-              · subst h1; cases b with
-                | opcode cb => by_cases h2 : cb = "OP_NOT" <;> simp [applyDoubleNot, h2]
-                | _ => simp [applyDoubleNot]
-              · cases b <;> simp [applyDoubleNot, h1]
-          | _ => simp [applyDoubleNot]) (fun a => by simp [applyDoubleNot]) _ _ hRules.2.2.2.2.2.2.2.2.2.2.2.1,
+        (show ∀ (xs : List StackOp), applyGuardedDoubleNot (xs ++ .opcode "OP_SIZE" :: tailRest) =
+            applyGuardedDoubleNot xs ++ .opcode "OP_SIZE" :: tailRest from fun xs => by
+          have hAux : ∀ (prev : Bool) (pre : List StackOp),
+              applyGuardedDoubleNotAux prev (pre ++ .opcode "OP_SIZE" :: tailRest) =
+                applyGuardedDoubleNotAux prev pre ++ .opcode "OP_SIZE" :: tailRest := by
+            intro prev pre
+            induction prev, pre using applyGuardedDoubleNotAux.induct with
+            | case1 prev =>
+                simp only [List.nil_append]
+                exact hRules.2.2.2.2.2.2.2.2.2.2.2.1
+            | case2 r ih =>
+                simp only [List.cons_append, applyGuardedDoubleNotAux]
+                exact ih
+            | case3 prev r hF ih =>
+                simp only [List.cons_append, applyGuardedDoubleNotAux, hF]
+                exact congrArg (.opcode "OP_NOT" :: ·) ih
+            | case4 prev op r hNot ih =>
+                simp only [List.cons_append]
+                rw [applyGuardedDoubleNotAux.eq_3 prev op (r ++ .opcode "OP_SIZE" :: tailRest) (by
+                      intro s h1 h2
+                      cases r with
+                      | nil => simp at h2
+                      | cons op2 r2 =>
+                          simp only [List.cons_append, List.cons.injEq] at h2
+                          exact hNot r2 h1 (by rw [h2.1])),
+                    applyGuardedDoubleNotAux.eq_3 prev op r hNot, List.cons_append]
+                exact congrArg (op :: ·) ih
+          exact hAux false xs) _,
         applyDoubleOver_append_size _ _ hRules.2.2.2.2.2.2.2.2.2.2.2.2.1,
         applyDoubleDrop_append_size _ _ hRules.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
         applyOpcodePair_append_size applyDoubleSha256 "OP_SHA256" "OP_SHA256" [.opcode "OP_HASH256"] (by decide) rfl (fun a b ys => by
@@ -2464,7 +2452,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                         let t0 := bringToTopTags stPre.tags d0 .ref c0
                                                                                         cases hd1 : p0.2.depth? sRef with
                                                                                         | none =>
-                                                                                            simp only [idxW, prefixBs, allArgs, c0, p0, lastUses] at hd1
+                                                                                            simp only [idxW, prefixBs, allArgs, p0, lastUses] at hd1
                                                                                             simp only [hd1] at hChk; cases hChk
                                                                                         | some d1 =>
                                                                                             have hd1' : (Lower.loadRefOperand stPre.sm mRef [mRef, sRef, pkRef] revPref.reverse.length (Lower.computeLastUses m.body) []).2.depth? sRef = some d1 := hd1
@@ -2598,7 +2586,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                       | cons kv kr ihA =>
                                                                                                                           by_cases he : kv.1 = bnW
                                                                                                                           · simp [Lower.lastUsesUpdate, Lower.lastUsesLookup, he]
-                                                                                                                          · simp [Lower.lastUsesUpdate, Lower.lastUsesLookup, he, ihA]
+                                                                                                                          · simp [Lower.lastUsesUpdate, Lower.lastUsesLookup, he]
                                                                                                                     exact hUpd acc
                                                                                                                 | cons x xs ihB =>
                                                                                                                     intro acc k
@@ -2650,7 +2638,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                 (rPref.1 ++ p0.1 ++ p1.1 ++ p2.1 ++ [.rot]) ++ wotsPlusBodyOpsTail := by
                                                                                                               rw [Lower.lowerMethod_of_noShadow p.methods p.properties m hShad]
                                                                                                               unfold Lower.lowerMethodCore
-                                                                                                              simp only [hPub, hSL, hPre, hEndIf, hEndsAssert, Bool.and_true, Bool.true_and,
+                                                                                                              simp only [hPub, hPre, hEndIf, hEndsAssert, Bool.and_true, Bool.true_and,
                                                                                                                 Bool.and_false, Bool.false_eq_true, ↓reduceIte]
                                                                                                               have hRaw' :
                                                                                                                   Lower.lowerBindingsP p.methods p.properties Lower.defaultInlineBudget
@@ -2738,7 +2726,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                   have hCallW : ANF.Eval.callBuiltin? "verifyWOTSPlus" [.vBytes msg, .vBytes sig, .vBytes pk] =
                                                                                                                       .ok (some (.vBool (Crypto.WotsPlusSpec.verifyWOTSPlus ANF.Eval.Crypto.sha256 msg sig pk))) := rfl
                                                                                                                   simp only [List.mapM, List.mapM.loop, List.reverse_cons, List.reverse_nil,
-                                                                                                                    List.nil_append, List.cons_append, List.append_assoc,
+                                                                                                                    List.nil_append, List.cons_append,
                                                                                                                     ANF.Eval.lookupRef, hResM, hResS, hResP, hCallW,
                                                                                                                     Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                                                                                   rw [ANF.Eval.evalBindingsP.eq_2, evalValueP_assert]

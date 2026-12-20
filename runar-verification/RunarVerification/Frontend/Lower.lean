@@ -72,8 +72,8 @@ def lowerExpr (ctx : LowerCtx) : Expr → String × LowerCtx
       let (argRefs, ctx1) := lowerExprs ctx args
       ctx1.emitFresh (.call func argRefs)
   | .methodCall method args =>
-      let (thisRef, ctx1) := ctx.emitFresh (.loadConst .thisRef)
-      let (argRefs, ctx2) := lowerExprs ctx1 args
+      let (argRefs, ctx1) := lowerExprs ctx args
+      let (thisRef, ctx2) := ctx1.emitFresh (.loadConst .thisRef)
       ctx2.emitFresh (.methodCall thisRef method argRefs)
   | .ternary c t e =>
       let (cRef, ctx1) := lowerExpr ctx c
@@ -118,14 +118,14 @@ def lowerStmt (ctx : LowerCtx) : Stmt → LowerCtx
   | .ifStmt cond thn els =>
       let (cRef, ctx1) := lowerExpr ctx cond
       let reassigned :=
-        (dedupStringsOrder [] (assignedNamesStmts thn ++ assignedNamesStmts els)).filter
+        (dedupStringsOrder [] (directAssignedNamesStmts thn ++ directAssignedNamesStmts els)).filter
           (ctx1.locals.contains ·)
       let tInit : LowerCtx := { nextTemp := ctx1.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
       let tCtx := lowerStmts tInit thn
       let eInit : LowerCtx := { nextTemp := tCtx.nextTemp, params := ctx1.params, locals := ctx1.locals, bindings := [] }
       let eCtx := lowerStmts eInit els
       let (thnBs, elsBs, results) :=
-        if reassigned.length ≥ 2 then
+        if reassigned.length ≥ 2 || (reassigned.length ≥ 1 && !eCtx.bindings.isEmpty) then
           (tCtx.bindings ++ emitMergeTail reassigned, eCtx.bindings ++ emitMergeTail reassigned, reassigned)
         else
           (tCtx.bindings, eCtx.bindings, [])
@@ -142,6 +142,8 @@ def lowerStmt (ctx : LowerCtx) : Stmt → LowerCtx
       let (rRef, ctx1) := lowerExpr ctx e
       if ctx1.nextTemp > ctx.nextTemp then ctx1
       else (ctx1.emitFresh (.loadConst (.refAlias rRef))).2
+  | .rawScript bytes inA outA =>
+      (ctx.emitFresh (.rawScript bytes inA outA)).2
 
 /-- Lower a sequence of AST statements into `LowerCtx`. -/
 def lowerStmts (ctx : LowerCtx) : List Stmt → LowerCtx

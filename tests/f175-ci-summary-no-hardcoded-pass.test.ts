@@ -102,7 +102,7 @@ describe('F-175: the verification summary never prints a hardcoded pass count', 
       'Parse \\+ WF',
       'ANF JSON round-trip',
       'Byte-exact vs\\. TS reference',
-      'pipelineConformance \\(modulo codegen axioms\\)',
+      'pipelineConformance \\(0 compiler axioms, 2 VM oracle axioms\\)',
     ]) {
       const re = new RegExp(`printf '\\|\\s*${label}\\s*\\|[^']*'[^\\n]*`, 'm');
       const m = re.exec(script);

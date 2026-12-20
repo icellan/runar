@@ -199,7 +199,7 @@ private theorem runOps_wOneChainStep (s0 : StackState) (chainIndex j : Nat)
   · rw [if_pos hd]
     unfold wOneChainStep wOneChainSkipBranch wOpc
     simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applyDup,
-      asInt?, decide_eq_true hd, asBool?, liftIntUnary]
+      asNum?, asInt?, decide_eq_true hd, asBool?, liftIntUnary]
   · rw [if_neg hd]
     have hd0 : d = 0 := Classical.byContradiction hd
     subst hd0
@@ -207,7 +207,7 @@ private theorem runOps_wOneChainStep (s0 : StackState) (chainIndex j : Nat)
     simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applyDup,
       applySwap, applyPick, popN, asInt?, asBytes?, asBytesNum?, asNonNegativeNat?_2,
       ne_eq, not_true_eq_false, decide_false, asBool?,
-      liftBytesBin, liftBytesUnary, List.getElem?_cons_zero, List.getElem?_cons_succ]
+      liftBytesBin, liftBytesNumUnary]
     rfl
 
 private theorem wOneChainSteps_go_acc (chainIndex : Nat) :
@@ -387,7 +387,7 @@ private theorem runOps_wOneByte_lt (s0 : StackState) (byteIdx : Nat) (hLt : byte
             altstack := .vBytes (hashRem.extract 1 hashRem.size) ::
                         .vBigint (wotsByteNibbles (hashRem.extract 0 1)).2 :: alt
             outputs := outs, props := props, preimage := pre } := by
-    simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applySwap]
+    simp [runOps, stepNonIf, runOpcode, StackState.pop?, applySwap]
   rw [hSave]; dsimp only
   rw [runOps_wOneChain _ (byteIdx * 2) _ csum endptVal endptAcc sigRest pubSeed tail _ rfl rfl hEndpt (by omega)]
   dsimp only
@@ -452,7 +452,7 @@ private theorem runOps_wOneByte_last (s0 : StackState)
                      endptVal :: .vBigint csum :: .vBytes sigRest :: .vBytes pubSeed :: tail
             altstack := .vBigint (wotsByteNibbles hashRem).2 :: alt
             outputs := outs, props := props, preimage := pre } := by
-    simp [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push]
+    simp [runOps, stepNonIf, runOpcode, StackState.pop?]
   rw [hSave]; dsimp only
   rw [runOps_wOneChain _ 62 _ csum endptVal endptAcc sigRest pubSeed tail _ rfl rfl hEndpt (by omega)]
   dsimp only
@@ -656,7 +656,7 @@ private theorem runOps_wChecksumChain (s0 : StackState) (ci : Nat)
   rw [hPre]; dsimp only
   rw [runOps_wOneChain _ (64 + ci) d 0 (.vBytes endptAcc) endptAcc sigRest pubSeed tail alt rfl rfl rfl hSig]
   dsimp only
-  simp [runOps, stepNonIf, runOpcode, StackState.pop?, applySwap, applyDrop]
+  simp [runOps, stepNonIf, applySwap, applyDrop]
 
 private theorem runOps_wotsPreamble_valid (s0 : StackState) (msg sig pk : ByteArray) (tail alt : List Value)
     (hS : s0.stack = .vBytes pk :: .vBytes sig :: .vBytes msg :: tail)
@@ -693,8 +693,8 @@ private theorem runOps_wotsPreamble_valid (s0 : StackState) (msg sig pk : ByteAr
   have hAsBytesV : ∀ b, asBytes? (.vBytes b) = some b := fun _ => rfl
   unfold wOpc wPushI
   simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applySwap,
-    applyRot, applyRoll, popN, asBytesNum?_vBytes, hAsBytesSig, hAsBytesLen, hAsBytesV,
-    asNonNegativeNatNum?_32, asNonNegativeNat?_3, asInt?, liftBytesUnary, hGt32,
+    applyRot, applyRoll, popN, asBytesNum?_vBytes, hAsBytesLen,
+    asNonNegativeNatNum?_32, asNonNegativeNat?_3, asInt?, liftBytesNumUnary, hGt32,
     ↓reduceIte, hSigEq, decide_true, List.length_cons,
     show ¬ (3 ≥ (List.length tail + 1 + 1 + 1 + 1 + 1)) by omega,
     getElem!_3, List.eraseIdx_cons_succ, List.eraseIdx_cons_zero]
@@ -757,7 +757,7 @@ theorem runOps_wotsBodyOps_valid (s0 : StackState) (msg sig pk : ByteArray) (tai
                         .vBytes (pk.extract 32 pk.size) :: alt
             outputs := outs, props := props, preimage := pre } := by
     unfold wOpc wPushI
-    simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applyDup, applySwap,
+    simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applyDup,
       popN, asNum?, asInt?, show ((16 : Int) == 0) = false by decide,
       show ((256 : Int) == 0) = false by decide, Bool.false_eq_true, ↓reduceIte]
   rw [hCsumOps]; dsimp only
@@ -795,7 +795,7 @@ theorem runOps_wotsBodyOps_valid (s0 : StackState) (msg sig pk : ByteArray) (tai
   dsimp only
   unfold wOpc
   simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applySwap, applyDrop,
-    popN, liftBytesUnary, asBytes?]
+    popN, liftBytesNumUnary, asBytesNum?, asBytes?]
 
 theorem runOps_wotsBodyOps_abort (s0 : StackState) (msg sig pk : ByteArray) (tail alt : List Value)
     (hS : s0.stack = .vBytes pk :: .vBytes sig :: .vBytes msg :: tail)
@@ -855,14 +855,14 @@ theorem runOps_wotsBodyOps_abort (s0 : StackState) (msg sig pk : ByteArray) (tai
         · have hBytes0 : asBytes? (.vBigint (sig.size : Int)) = some ByteArray.empty := by
             rw [hSz0]; rfl
           simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applySwap,
-            applyRot, popN, asBytesNum?_vBytes, hBytes0, hAsBytesLen, hAsBytesV,
-            asNonNegativeNatNum?_32, asInt?, liftBytesUnary, hGt32, ↓reduceIte,
+            applyRot, popN, asBytesNum?_vBytes, hBytes0, hAsBytesLen,
+            asNonNegativeNatNum?_32, asInt?, liftBytesNumUnary, hGt32, ↓reduceIte,
             decide_eq_false hSigNe, Bool.false_eq_true]
         · have hAsBytesSig : asBytes? (.vBigint (sig.size : Int)) = none :=
             asBytes?_vBigint_ne_zero (by omega)
           simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applySwap,
-            applyRot, popN, asBytesNum?_vBytes, hAsBytesSig, hAsBytesLen, hAsBytesV,
-            asNonNegativeNatNum?_32, asInt?, liftBytesUnary, hGt32, ↓reduceIte,
+            applyRot, popN, asBytesNum?_vBytes, hAsBytesSig, hAsBytesLen,
+            asNonNegativeNatNum?_32, asInt?, liftBytesNumUnary, hGt32, ↓reduceIte,
             decide_eq_false hSigNe, Bool.false_eq_true]
       rw [hPreErr]
       exact ⟨.assertFailed, rfl⟩
@@ -921,7 +921,7 @@ private theorem wotsRunChainSteps_eq_runChainFrom (pubSeed : ByteArray) (chainId
       simp only [Nat.add_zero]
       by_cases hGe : j ≥ 15
       · simp [hGe]
-      · simp only [hGe, ↓reduceIte, Int.ofNat_zero, ne_eq, not_true_eq_false]
+      · simp only [hGe, ↓reduceIte, ne_eq]
         have hStep : wotsChainStep pubSeed chainIdx j x =
             Crypto.Spec.WotsImpl.chainStep pubSeed chainIdx j x := rfl
         rw [hStep]
@@ -933,7 +933,7 @@ private theorem wotsRunChainSteps_eq_runChainFrom (pubSeed : ByteArray) (chainId
       have hNe : (Int.ofNat (d + 1)) ≠ 0 := by
         intro h; exact Nat.succ_ne_zero d (Int.ofNat.inj h)
       unfold wotsRunChainSteps
-      simp only [hNotGe, hNe, ↓reduceIte]
+      simp only [hNotGe, ↓reduceIte]
       have hSub : Int.ofNat (d + 1) - 1 = Int.ofNat d := by
         change ((d + 1 : Nat) : Int) - 1 = (d : Int); omega
       rw [hSub]
@@ -967,7 +967,7 @@ private theorem concatMsgEndpoints_acc (pubSeed sig msgHash : ByteArray) :
         apply ba_ext_toList
         have h0 : ByteArray.empty.toList = [] := by
           rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]; rfl
-        simp [ba_toList_append, h0, List.append_assoc]
+        simp [ba_toList_append, List.append_assoc]
 termination_by i _ => 64 - i
 
 private theorem wotsMsgBytesGo_eq_spec (pubSeed sig msgHash : ByteArray)
@@ -1147,7 +1147,7 @@ private theorem wotsMsgBytesGo_eq_spec (pubSeed sig msgHash : ByteArray)
           apply ba_ext_toList
           have h0 : ByteArray.empty.toList = [] := by
             rw [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]; rfl
-          simp [ba_toList_append, h0, List.append_assoc]
+          simp [ba_toList_append, List.append_assoc]
         rw [hCsumStep, hGo64Step]
         refine Prod.ext rfl (Prod.ext rfl ?_)
         apply ba_ext_toList

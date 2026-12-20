@@ -1839,7 +1839,7 @@ theorem lowerIfValPost_sm_eq (condOps : List StackOp) (smBranch : StackMap)
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
       cases hElsRm : removeConsumedTags stEls.sm stEls.tags dropsForEls with
-      | none => simp only [dropsForEls, dropsForThn, hElsRm] at hChk; cases hChk
+      | none => simp only [dropsForEls, hElsRm] at hChk; cases hChk
       | some pEls =>
           rcases pEls with ⟨smElsAfter, tagsElsAfter⟩
           cases hThnRm : removeConsumedTags stThn.sm stThn.tags dropsForThn with
@@ -2085,7 +2085,7 @@ theorem lowerIfValPost_sm_eq (condOps : List StackOp) (smBranch : StackMap)
                           let stillHeldTrim := pTP.1.names
                           cases hRT : restoreInheritedLayoutTags smParentTrimmed stillHeldTrim pTP.1 pTP.2 with
                           | none =>
-                              simp only [pTP, pEP, parentConsumedTrim, smParentTrimmed, stillHeldTrim, hRT] at hChk
+                              simp only [pTP, parentConsumedTrim, smParentTrimmed, stillHeldTrim, hRT] at hChk
                               cases hChk
                           | some pRT =>
                               rcases pRT with ⟨smThnRest, tagsThnRest⟩
@@ -2789,12 +2789,12 @@ theorem lowerValueP_sm_eq_of_checkCF (progMethods : List ANFMethod) (props : Lis
                                             cases hSmC : stCallee.sm with
                                             | nil =>
                                                 simp only [hSmC, Option.some.injEq] at hChk; subst hChk
-                                                simp [innerLocalBindings]
+                                                simp
                                             | cons topOpt smAfterRest =>
                                                 cases topOpt with
                                                 | none =>
                                                     simp only [hSmC, Option.some.injEq] at hChk; subst hChk
-                                                    simp [innerLocalBindings]
+                                                    simp
                                                 | some topName =>
                                                     simp only [hSmC] at hChk
                                                     by_cases hTop : (topName == lastName) = true
@@ -2802,11 +2802,11 @@ theorem lowerValueP_sm_eq_of_checkCF (progMethods : List ANFMethod) (props : Lis
                                                       have hTopEq : topName = lastName := beq_iff_eq.mp hTop
                                                       by_cases hG : (decide (h' ≥ 1) && (stCallee.tags[0]? == some .ref)) = true
                                                       · simp only [hG, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
-                                                        simp [hTopEq, innerLocalBindings]
+                                                        simp [hTopEq]
                                                       · simp [hG] at hChk
                                                     · simp only [hTop, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hChk; subst hChk
                                                       have hTopNe : topName ≠ lastName := fun h => hTop (beq_iff_eq.mpr h)
-                                                      simp [hTopNe, innerLocalBindings]
+                                                      simp [hTopNe]
                                           · simp only [hDrop, Bool.false_eq_true, ↓reduceIte] at hChk; cases hChk
       | updateProp _ _ | getStateScript
       | checkPreimage _ _ _ | deserializeState _ | addOutput _ _ _ | addRawOutput _ _
@@ -3101,7 +3101,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
       cases hElsRm : removeConsumedTags stEls.sm stEls.tags dropsForEls with
-      | none => simp only [dropsForEls, dropsForThn, hElsRm] at hChk; cases hChk
+      | none => simp only [dropsForEls, hElsRm] at hChk; cases hChk
       | some pEls =>
           rcases pEls with ⟨smElsAfter, tagsElsAfter⟩
           cases hThnRm : removeConsumedTags stThn.sm stThn.tags dropsForThn with
@@ -3667,7 +3667,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                                                 simp only [hStkP, List.getElem?_cons_zero, hResT, Option.some.injEq] at hTop0
                                                                 have hP' := stackInvLive_addBinding_push hInvTail bn vT
                                                                 have hStkEq : ({ stkP with stack := stkP.stack.drop 1 }.push vT) = stkP := by
-                                                                  cases stkP; simp only [StackState.push, List.drop_succ_cons, List.drop_zero] at hStkP ⊢; simp [hStkP, hTop0]
+                                                                  cases stkP; simp only [StackState.push] at hStkP ⊢; simp [hStkP, hTop0]
                                                                 rw [hStkEq] at hP'; exact hP'
                                                           left
                                                           refine ⟨anfT.addBinding bn vT, stkP, ?_, ?_, hInvOut,
@@ -3714,7 +3714,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                                                 simp only [hStkP, List.getElem?_cons_zero, hResE, Option.some.injEq] at hTop0
                                                                 have hP' := stackInvLive_addBinding_push hInvTail bn vE
                                                                 have hStkEq : ({ stkP with stack := stkP.stack.drop 1 }.push vE) = stkP := by
-                                                                  cases stkP; simp only [StackState.push, List.drop_succ_cons, List.drop_zero] at hStkP ⊢; simp [hStkP, hTop0]
+                                                                  cases stkP; simp only [StackState.push] at hStkP ⊢; simp [hStkP, hTop0]
                                                                 rw [hStkEq] at hP'; exact hP'
                                                           left
                                                           refine ⟨anfE.addBinding bn vE, stkP, ?_, ?_, hInvOut,
@@ -3844,7 +3844,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                           let stillHeldTrim := pTP.1.names
                           cases hRT : restoreInheritedLayoutTags smParentTrimmed stillHeldTrim pTP.1 pTP.2 with
                           | none =>
-                              simp only [pTP, pEP, parentConsumedTrim, smParentTrimmed, stillHeldTrim, hRT] at hChk
+                              simp only [pTP, parentConsumedTrim, smParentTrimmed, stillHeldTrim, hRT] at hChk
                               cases hChk
                           | some pRT =>
                               rcases pRT with ⟨smThnRest, tagsThnRest⟩
@@ -4077,7 +4077,7 @@ private theorem bringToTop_live_preserves_top0 {sm : StackMap} {tags : List Slot
                         subst hGetSm
                         refine ⟨{ stk with stack := v1 :: top0 :: r2 }, r2, ?_, rfl, rfl, rfl, rfl, rfl, ?_⟩
                         · simp [runOps, stepNonIf, Stack.Eval.applySwap, hStk0]
-                        · have hRoll := stackInvLive_roll_to_top hInv name .ref 1 v1 (by simpa [hSm] using hLt) hv
+                        · have hRoll := stackInvLive_roll_to_top hInv name .ref 1 v1 (by simp [hSm]) hv
                           simp only [hSm, hStk0, bringToTopTags, StackMap.removeAtDepth, StackMap.push,
                             List.eraseIdx_cons_succ, List.eraseIdx_cons_zero] at hRoll ⊢
                           exact hRoll
@@ -5051,7 +5051,7 @@ private theorem sim_methodCallArgs (idx : Nat) (lastUses : List (String × Nat))
                                     | nil => simp [hS] at hDLtStk
                                     | cons x1 r2 =>
                                         simp only [hS, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hGetStk; subst hGetStk
-                                        cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applySwap, Stack.Eval.applyOver, StackState.push, hS] at hRun1; cases hRun1; simp [hS])
+                                        cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applySwap, Stack.Eval.applyOver, hS] at hRun1; cases hRun1; simp)
                         | succ d2 => cases d2 with
                           | zero =>
                               cases hS : stk.stack with
@@ -5063,7 +5063,7 @@ private theorem sim_methodCallArgs (idx : Nat) (lastUses : List (String × Nat))
                                   | cons x2 r3 =>
                                       simp only [hS, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hGetStk; subst hGetStk
                                       have hNotGe : ¬(2 ≥ stk.stack.length) := by omega
-                                      cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applyRot, Stack.Eval.applyPickStruct, StackState.push, hNotGe, hBang, hS] at hRun1; cases hRun1; simp [hS])
+                                      cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applyRot, Stack.Eval.applyPickStruct, StackState.push, hS] at hRun1; cases hRun1; simp)
                           | succ d3 =>
                               have hNotGe : ¬(d3 + 3 ≥ stk.stack.length) := by omega
                               cases hc : c <;> (simp [hc, runOps, stepNonIf, Stack.Eval.applyRoll, Stack.Eval.applyPickStruct, StackState.push, hNotGe, hBang] at hRun1; cases hRun1; simp)
@@ -5172,7 +5172,7 @@ private theorem callee_entry_invs (props : List ANFProperty) (anf : ANF.Eval.Sta
           cases i with
           | zero =>
               simp only [List.getElem?_cons_zero, Option.some.injEq] at hi; subst hi
-              simp [List.find?_cons]
+              simp
           | succ j =>
               simp only [List.getElem?_cons_succ] at hi
               have hMem : k ∈ pr.map Prod.fst := List.mem_map.mpr ⟨(k, v), List.mem_of_getElem? hi, rfl⟩
@@ -5438,7 +5438,7 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                         paramsBound_addBinding hParams bn (.vBigint 0) hNotParam,
                         rfl, rfl, rfl, rfl⟩
                       · simp [hPropM, Bind.bind, Except.bind]
-                      · simp [hIV, runOps, stepNonIf, StackState.push]
+                      · simp [runOps, stepNonIf, StackState.push]
                   | some iv =>
                       simp only [hIV] at hChk
                       rw [hIV] at hPropM
@@ -5448,7 +5448,7 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                       | some t =>
                           simp only [hCv, hCt, Option.some.injEq] at hChk
                           subst hChk
-                          refine ⟨by simp [hIV], by simp [hIV], Or.inl ?_⟩
+                          refine ⟨by simp, by simp, Or.inl ?_⟩
                           have hMatch := constVal?_matches_type hCv hCt
                           have hRunConst : runOps (Lower.emitConst iv) stk = .ok (stk.push val) := by
                             cases iv with
@@ -5901,7 +5901,7 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                                                     have hTy1 : ta1 = ty1 := beq_iff_eq.mp hC1.1
                                                                     have hTag1 : t0[d1]? = some .ref := beq_iff_eq.mp hC1.2
                                                                     subst hTy1
-                                                                    refine ⟨by simp [Lower.lowerArgsLive, p0], rfl, ?_⟩
+                                                                    refine ⟨by simp [Lower.lowerArgsLive], rfl, ?_⟩
                                                                     obtain ⟨v0, hRes0, hMatch0⟩ := hT a0 ta0 ht0
                                                                     obtain ⟨v1, hRes1, hMatch1⟩ := hT a1 ta1 ht1
                                                                     have hCntEq : a0 = a1 → 2 ≤ ([a0, a1] : List String).count a0 := by
@@ -6000,9 +6000,9 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                                                                 | some ta2 =>
                                                                                     simp only [p0, p1, hd2, ht2] at hArgs
                                                                                     cases hC2 : ((ta2 == ty2) && (t1'[d2]? == some .ref)) with
-                                                                                    | false => simp [p0, p1, t0, t1', hC2] at hArgs
+                                                                                    | false => simp [t0, t1', hC2] at hArgs
                                                                                     | true =>
-                                                                                        simp only [p0, p1, t0, t1', hC2, ↓reduceIte, checkArgsLiveTags, Option.some.injEq, Prod.mk.injEq] at hArgs
+                                                                                        simp only [t0, t1', hC2, ↓reduceIte, checkArgsLiveTags, Option.some.injEq, Prod.mk.injEq] at hArgs
                                                                                         obtain ⟨hSm1Eq, hT1Eq⟩ := hArgs
                                                                                         subst hSm1Eq; subst hT1Eq
                                                                                         rw [Bool.and_eq_true] at hC2

@@ -149,6 +149,7 @@ export type { DataOutputEntry, RawOutputEntry, ExecutionResult, OnChainCryptoCon
 // Re-export artifact types from runar-ir-schema for convenience
 export type {
   RunarArtifact,
+  LeanCertificate,
   ABI,
   ABIMethod,
   ABIParam,
@@ -160,6 +161,19 @@ export type {
   SourceMap,
   SourceMapping,
 } from 'runar-ir-schema';
+
+// Lean 4 proof-certificate runtime guard & fail-closed deployment wrappers
+export {
+  verifyLeanCertificate,
+  assertValidLeanCertificate,
+  computeArtifactScriptSha256,
+  createVerifiedContract,
+  deployVerifiedContract,
+} from './lean-certificate.js';
+export type {
+  VerifyLeanCertificateOptions,
+  LeanCertificateVerificationResult,
+} from './lean-certificate.js';
 
 // R-062: deploy-time gate on builtins the compiler does not claim are sound.
 export { assertUnsoundPrimitivesAcknowledged } from './unsound-primitives.js';

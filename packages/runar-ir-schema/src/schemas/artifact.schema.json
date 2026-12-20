@@ -104,6 +104,10 @@
       "items": { "$ref": "#/$defs/PqPubKeyParam" },
       "description": "PQ-F1: constructor params passed directly as a post-quantum verifier's public key, with the exact byte length it needs; sorted by (index, scheme); absent when empty"
     },
+    "leanCertificate": {
+      "$ref": "#/$defs/LeanCertificate",
+      "description": "Proof-carrying Lean 4 translation-validation certificate attached by `runar compile --verify-lean`"
+    },
     "buildTimestamp": {
       "type": "string",
       "description": "ISO-8601 date-time string",
@@ -116,6 +120,19 @@
     }
   },
   "$defs": {
+    "LeanCertificate": {
+      "type": "object",
+      "required": ["theorem", "deployment", "fold", "compilerAxioms", "nativeDecideInTCB"],
+      "additionalProperties": false,
+      "properties": {
+        "theorem": { "type": "string", "minLength": 1 },
+        "deployment": { "type": "string", "enum": ["direct", "canonical-ctor"] },
+        "fold": { "type": "string", "enum": ["fold-off", "fold-on"] },
+        "compilerAxioms": { "type": "integer", "minimum": 0 },
+        "nativeDecideInTCB": { "type": "boolean" },
+        "scriptSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
     "PqPubKeyParam": {
       "type": "object",
       "required": ["index", "name", "scheme", "length"],

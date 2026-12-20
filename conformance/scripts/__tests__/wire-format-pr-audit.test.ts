@@ -1658,6 +1658,13 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // num2bin/int2str width above 4 MiB is refused). The interpreter evaluates,
     // it does not splice, so no pinned byte can move. Both are spent, and must be
     // deleted or re-pinned, on the next edit to their file.
+    // 2026-12-20 — SPENT and deleted (user decision): main's four PR #300
+    // entries (`runar-ir-schema` artifact.ts and artifact.schema.json,
+    // `runar-compiler` assembler.ts and ir/artifact.ts, the optional
+    // `leanCertificate` field) were pinned to file versions that this branch's
+    // own F-0182 `ctorParamIndex` edits replaced when main was merged in, so the
+    // pins no longer matched and the entries suppressed nothing; the artifact
+    // goldens move in the same change, which is what the gate asks for.
     const entries = loadExceptions(REPO_ROOT);
     const zigReviewer =
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';

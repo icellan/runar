@@ -2062,7 +2062,10 @@ private theorem emitOps_toList_push_bool_true_then_dup :
 private theorem emitOps_toList_push_bytes_17_then_dup :
     (Emit.emitOps [.push (.bytes (ByteArray.mk #[0x17])), .dup]).toList
       = emitOpsL [.push (.bytes (ByteArray.mk #[0x17])), .dup] := by
-  native_decide
+  simp [Emit.emitOps, Emit.emitStackOp, Emit.encodePushVal, Emit.encodePushBytes,
+    emitOpsL, emitStackOpL, encodePushValL, encodePushBytesL,
+    ByteArray.toList_eq_data_toList]
+  decide
 
 theorem parseScript_emit_push_bigint_two_then_dup :
     parseScript (Emit.emitOps [.push (.bigint 2), .dup])
@@ -3240,7 +3243,9 @@ theorem normalizedPush_bytes_empty :
     subst b
     exact ⟨by decide, by decide⟩
   emit_toList := by
-    native_decide
+    simp [Emit.emitStackOp, Emit.encodePushVal, Emit.encodePushBytes,
+      emitStackOpL, encodePushValL, encodePushBytesL, ByteArray.toList_eq_data_toList]
+    decide
   parse_normalized := by
     intro fuel rest hRest
     cases rest with
@@ -3351,8 +3356,32 @@ theorem normalizedPush_bigint_small
     rw [normalizePushVal_bigint_small_eq i h]
     exact parseStackOpFuel_push_bigint_small_normalized fuel rest i h hRest
 
+private theorem absToBytesLEL_step (n : Nat) :
+    absToBytesLEL n =
+      if n = 0 then [] else UInt8.ofNat (n &&& 0xff) :: absToBytesLEL (n >>> 8) := by
+  conv => lhs; unfold absToBytesLEL
+  split <;> rfl
+
+private theorem emit_absToBytesLE_step (n : Nat) :
+    Emit.absToBytesLE n =
+      if n = 0 then [] else UInt8.ofNat (n &&& 0xff) :: Emit.absToBytesLE (n >>> 8) := by
+  conv => lhs; unfold Emit.absToBytesLE
+  split <;> rfl
+
+private theorem absToBytesLEL_0 : absToBytesLEL 0 = [] := by rw [absToBytesLEL_step]; rfl
+private theorem absToBytesLEL_17 : absToBytesLEL 17 = [0x11] := by
+  rw [absToBytesLEL_step]; simp [absToBytesLEL_0]
+private theorem absToBytesLEL_128 : absToBytesLEL 128 = [0x80] := by
+  rw [absToBytesLEL_step]; simp [absToBytesLEL_0]
+
+private theorem emit_absToBytesLE_0 : Emit.absToBytesLE 0 = [] := by rw [emit_absToBytesLE_step]; rfl
+private theorem emit_absToBytesLE_17 : Emit.absToBytesLE 17 = [0x11] := by
+  rw [emit_absToBytesLE_step]; simp [emit_absToBytesLE_0]
+private theorem emit_absToBytesLE_128 : Emit.absToBytesLE 128 = [0x80] := by
+  rw [emit_absToBytesLE_step]; simp [emit_absToBytesLE_0]
+
 private theorem encodeScriptNumberL_17 : encodeScriptNumberL 17 = [0x11] := by
-  native_decide
+  simp [encodeScriptNumberL, absToBytesLEL_17]; decide
 
 private theorem normalizePushVal_bigint_17_eq :
     normalizePushVal (.bigint 17) = .bytes (byteArrayOfList [0x11]) := by
@@ -3360,7 +3389,8 @@ private theorem normalizePushVal_bigint_17_eq :
 
 private theorem emitStackOpL_push_bigint_17_eq :
     emitStackOpL (.push (.bigint 17)) = 0x01 :: [0x11] := by
-  native_decide
+  simp [emitStackOpL, encodePushValL, encodePushBigIntL, encodeScriptNumberL_17]
+  decide
 
 theorem normalizedPush_bigint_17 : NormalizedPushEmittable (.bigint 17) where
   emitted_cons := ⟨0x01, [0x11], emitStackOpL_push_bigint_17_eq⟩
@@ -3371,7 +3401,10 @@ theorem normalizedPush_bigint_17 : NormalizedPushEmittable (.bigint 17) where
     subst hb
     exact ⟨by decide, by decide⟩
   emit_toList := by
-    native_decide
+    rw [emitStackOpL_push_bigint_17_eq, ByteArray.toList_eq_data_toList]
+    simp [Emit.emitStackOp, Emit.encodePushVal, Emit.encodePushBigInt, Emit.encodeScriptNumber,
+      Emit.absNat, emit_absToBytesLE_17]
+    decide
   parse_normalized := by
     intro fuel rest hRest
     cases rest with
@@ -3386,7 +3419,7 @@ theorem normalizedPush_bigint_17 : NormalizedPushEmittable (.bigint 17) where
         simp [Bind.bind, Except.bind, takeBytes, byteArrayOfList, hRest.1, hRest.2]
 
 private theorem encodeScriptNumberL_128 : encodeScriptNumberL 128 = [0x80, 0x00] := by
-  native_decide
+  simp [encodeScriptNumberL, absToBytesLEL_128]
 
 private theorem normalizePushVal_bigint_128_eq :
     normalizePushVal (.bigint 128) = .bytes (byteArrayOfList [0x80, 0x00]) := by
@@ -3394,7 +3427,8 @@ private theorem normalizePushVal_bigint_128_eq :
 
 private theorem emitStackOpL_push_bigint_128_eq :
     emitStackOpL (.push (.bigint 128)) = 0x02 :: [0x80, 0x00] := by
-  native_decide
+  simp [emitStackOpL, encodePushValL, encodePushBigIntL, encodeScriptNumberL_128]
+  decide
 
 theorem normalizedPush_bigint_128 : NormalizedPushEmittable (.bigint 128) where
   emitted_cons := ⟨0x02, [0x80, 0x00], emitStackOpL_push_bigint_128_eq⟩
@@ -3405,7 +3439,10 @@ theorem normalizedPush_bigint_128 : NormalizedPushEmittable (.bigint 128) where
     subst hb
     exact ⟨by decide, by decide⟩
   emit_toList := by
-    native_decide
+    rw [emitStackOpL_push_bigint_128_eq, ByteArray.toList_eq_data_toList]
+    simp [Emit.emitStackOp, Emit.encodePushVal, Emit.encodePushBigInt, Emit.encodeScriptNumber,
+      Emit.absNat, emit_absToBytesLE_128]
+    decide
   parse_normalized := by
     intro fuel rest hRest
     cases rest with
@@ -3428,7 +3465,8 @@ private theorem normalizePushVal_bytes_aa_bb_eq :
 private theorem emitStackOpL_push_bytes_aa_bb_eq :
     emitStackOpL (.push (.bytes (ByteArray.mk #[0xaa, 0xbb])))
       = 0x02 :: [0xaa, 0xbb] := by
-  native_decide
+  simp [emitStackOpL, encodePushValL, encodePushBytesL, ByteArray.toList_eq_data_toList]
+  decide
 
 theorem normalizedPush_bytes_aa_bb :
     NormalizedPushEmittable (.bytes (ByteArray.mk #[0xaa, 0xbb])) where
@@ -3440,7 +3478,9 @@ theorem normalizedPush_bytes_aa_bb :
     subst hb
     exact ⟨by decide, by decide⟩
   emit_toList := by
-    native_decide
+    rw [emitStackOpL_push_bytes_aa_bb_eq, ByteArray.toList_eq_data_toList]
+    simp [Emit.emitStackOp, Emit.encodePushVal, Emit.encodePushBytes]
+    decide
   parse_normalized := by
     intro fuel rest hRest
     cases rest with
@@ -5195,7 +5235,8 @@ theorem parseScript_emitDispatch_n2_smoke :
         (parseScript (Emit.emitDispatch
           [{ name := "a", ops := [.dup] }, { name := "b", ops := [.swap] }]))
         (dispatchReconL 0 [[.dup], [.swap]]) = true := by
-  native_decide
+  simp only [parseScript, ByteArray.toList_eq_data_toList]
+  decide
 
 /-- **n=3 dispatch parseScript round-trip (concrete).** Three single-op
 methods; exercises one non-last head + recursive ELSE chain + last head. -/
@@ -5205,7 +5246,8 @@ theorem parseScript_emitDispatch_n3_smoke :
           [{ name := "a", ops := [.dup] }, { name := "b", ops := [.swap] },
            { name := "c", ops := [.nip] }]))
         (dispatchReconL 0 [[.dup], [.swap], [.nip]]) = true := by
-  native_decide
+  simp only [parseScript, ByteArray.toList_eq_data_toList]
+  decide
 
 /-! ### Deliverable 2 — bridge to ByteArray and the top-level `parseScript`
 

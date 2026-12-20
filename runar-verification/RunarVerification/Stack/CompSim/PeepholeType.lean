@@ -269,18 +269,18 @@ private theorem sound_binBoolOrIntToBool_total (code : String) (f : Int → Int 
     (hNeEq : isOpEqual (.opcode code) = false)
     (hRun : ∀ v0 v1 sr alt o p pre,
       runOpcode code { stack := v0 :: v1 :: sr, altstack := alt, outputs := o, props := p, preimage := pre } =
-      match asInt? v1, asInt? v0 with
+      match asNum? v1, asNum? v0 with
       | some a, some b => .ok { stack := .vBool (f a b) :: sr, altstack := alt, outputs := o, props := p, preimage := pre }
-      | _, _ => .error (.typeError "binary numeric op expects two ints")) :
+      | _, _ => .error (.typeError "binary numeric op expects two numbers")) :
     OpcodeEntrySound code .binBoolOrIntToBool := by
   intro ts ts' s hMatch hSig
   rcases ts with _ | ⟨t0, _ | ⟨t1, tr⟩⟩ <;> try (simp [applyOpcodeSig] at hSig)
-  cases t0 <;> cases t1 <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig <;>
+  cases t0 <;> cases t1 <;> simp only [Option.some.injEq, reduceCtorEq] at hSig <;>
   (subst hSig; cases s with | mk st alt o p pre =>
    rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
    refine ⟨by rw [hPre]; trivial, by simp [hNeEq], fun s' h => ?_⟩
    change runOpcode code _ = _ at h; rw [hRun] at h
-   cases h1 : asInt? v1 <;> cases h0 : asInt? v0 <;> simp only [h1, h0] at h <;> try cases h
+   cases h1 : asNum? v1 <;> cases h0 : asNum? v0 <;> simp only [h1, h0] at h <;> try cases h
    exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩)
 
 private theorem sound_binIntToBool_total (code : String) (f : Int → Int → Bool)
@@ -445,6 +445,34 @@ private theorem sound_OP_RSHIFT : OpcodeEntrySound "OP_RSHIFT" .shift := by
     · simp only [hNeg, ↓reduceIte] at h
       injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
 
+private theorem sound_OP_LSHIFTNUM : OpcodeEntrySound "OP_LSHIFTNUM" .binIntToInt := by
+  intro ts ts' s hMatch hSig
+  rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
+  subst hSig; cases s with | mk st alt o p pre =>
+  rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+  rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
+  rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
+  refine ⟨trivial, trivial, fun s' h => ?_⟩
+  simp only [stepNonIf, runOpcode, popN, StackState.pop?, asNum?_vBigint, StackState.push] at h
+  by_cases hNeg : b < 0
+  · simp only [hNeg, ↓reduceIte] at h; cases h
+  · simp only [hNeg, ↓reduceIte] at h
+    injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+
+private theorem sound_OP_RSHIFTNUM : OpcodeEntrySound "OP_RSHIFTNUM" .binIntToInt := by
+  intro ts ts' s hMatch hSig
+  rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
+  subst hSig; cases s with | mk st alt o p pre =>
+  rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+  rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
+  rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
+  refine ⟨trivial, trivial, fun s' h => ?_⟩
+  simp only [stepNonIf, runOpcode, popN, StackState.pop?, asNum?_vBigint, StackState.push] at h
+  by_cases hNeg : b < 0
+  · simp only [hNeg, ↓reduceIte] at h; cases h
+  · simp only [hNeg, ↓reduceIte] at h
+    injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+
 private theorem opcodeSigTable_all_sound :
     ∀ e ∈ opcodeSigTable, OpcodeEntrySound e.1 e.2 := by
   intro e hMem
@@ -555,7 +583,7 @@ private theorem opcodeSigTable_all_sound :
   · exact sound_unInt_total "OP_1ADD" (fun a => a + 1) (Or.inl rfl) rfl (fun _ _ _ _ _ _ => rfl)
   · exact sound_unInt_total "OP_1SUB" (fun a => a - 1) (Or.inl rfl) rfl (fun _ _ _ _ _ _ => rfl)
   · exact sound_unInt_total "OP_2MUL" (fun a => 2 * a) (Or.inr rfl) rfl (fun _ _ _ _ _ _ => rfl)
-  · exact sound_unInt_total "OP_2DIV" (fun a => a / 2) (Or.inr rfl) rfl (fun _ _ _ _ _ _ => rfl)
+  · exact sound_unInt_total "OP_2DIV" (fun a => Int.tdiv a 2) (Or.inr rfl) rfl (fun _ _ _ _ _ _ => rfl)
   · -- OP_ADD
     intro ts ts' s hMatch hSig
     rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
@@ -636,8 +664,8 @@ private theorem opcodeSigTable_all_sound :
     · injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
   · exact sound_OP_LSHIFT
   · exact sound_OP_RSHIFT
-  · exact sound_binIntToInt_total "OP_LSHIFTNUM" (fun a b => a * 2 ^ b.toNat) (Or.inr rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
-  · exact sound_binIntToInt_total "OP_RSHIFTNUM" (fun a b => a / 2 ^ b.toNat) (Or.inr rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
+  · exact sound_OP_LSHIFTNUM
+  · exact sound_OP_RSHIFTNUM
   · exact sound_binIntToInt_total "OP_MIN" (fun a b => min a b) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
   · exact sound_binIntToInt_total "OP_MAX" (fun a b => max a b) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
   · exact sound_binIntToBool_total "OP_NUMEQUAL" (fun a b => decide (a = b)) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)

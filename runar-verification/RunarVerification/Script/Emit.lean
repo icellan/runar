@@ -485,6 +485,38 @@ theorem emitWithCodeSepPatches_single_public_empty_ops_bytes_eq_emitFast
   rw [hPublic]
   simp [hOps, emitOpsFast, emitOpsFastAux, PatchState.finish]
 
+private theorem emit_ba_toList_loop_eq (bs : ByteArray) :
+    ∀ (k i : Nat) (acc : List UInt8),
+      bs.size - i = k →
+      ByteArray.toList.loop bs i acc =
+        acc.reverse ++ bs.data.toList.drop i := by
+  intro k
+  induction k with
+  | zero =>
+      intro i acc hk
+      have hi : bs.size ≤ i := by omega
+      unfold ByteArray.toList.loop
+      rw [if_neg (Nat.not_lt.mpr hi)]
+      have hlen : bs.data.toList.length ≤ i := hi
+      rw [List.drop_eq_nil_of_le hlen, List.append_nil]
+  | succ k ih =>
+      intro i acc hk
+      have hi : i < bs.size := by omega
+      unfold ByteArray.toList.loop
+      rw [if_pos hi]
+      rw [ih (i + 1) (bs.get! i :: acc) (by omega)]
+      have hidx : i < bs.data.toList.length := hi
+      have hgetEq : bs.get! i = bs.data.toList[i]'hidx := by
+        show bs.data[i]! = _
+        rw [getElem!_pos bs.data i hi]
+        rfl
+      rw [List.drop_eq_getElem_cons hidx, ← hgetEq, List.reverse_cons, List.append_assoc]
+      rfl
+
+private theorem emit_ba_toList_eq (bs : ByteArray) : bs.toList = bs.data.toList := by
+  unfold ByteArray.toList
+  simpa using emit_ba_toList_loop_eq bs bs.size 0 [] (by omega)
+
 theorem emitOpsWithCodeSepPatches_sample :
     (match emitOpsWithCodeSepPatches
         [.push (.bigint 7), .opcode "OP_CODESEPARATOR", .pushCodesepIndex] with
@@ -494,7 +526,10 @@ theorem emitOpsWithCodeSepPatches_sample :
            && r.codeSepIndexSlots ==
                 [{ offset := 2, codeSeparatorOffset := 1, encodedSize := 1 }]
      | .error _ => false) = true := by
-  native_decide
+  simp [emitOpsWithCodeSepPatches, emitOpsPatchedAuxChecked, emitStackOpPatchedChecked,
+    PatchState.finish, PatchState.append, PatchState.appendByte, emitStackOp,
+    encodePushVal, encodePushBigInt, appendBA, Bind.bind, Except.bind, emit_ba_toList_eq]
+  decide
 
 theorem emitOpsWithCodeSepPatches_constructorSlot_sample :
     (match emitOpsWithCodeSepPatches
@@ -506,7 +541,10 @@ theorem emitOpsWithCodeSepPatches_constructorSlot_sample :
            && r.codeSepIndexSlots ==
                 [{ offset := 2, codeSeparatorOffset := 1, encodedSize := 1 }]
      | .error _ => false) = true := by
-  native_decide
+  simp [emitOpsWithCodeSepPatches, emitOpsPatchedAuxChecked, emitStackOpPatchedChecked,
+    PatchState.finish, PatchState.append, PatchState.appendByte,
+    encodePushBigInt, appendBA, Bind.bind, Except.bind, emit_ba_toList_eq]
+  decide
 
 theorem emitWithCodeSepPatches_dispatchOffset_sample :
     (let p : StackProgram :=
@@ -524,7 +562,9 @@ theorem emitWithCodeSepPatches_dispatchOffset_sample :
           && r.codeSepIndexSlots ==
               [{ offset := 6, codeSeparatorOffset := 5, encodedSize := 1 }]
      | .error _ => false) = true := by
-  native_decide
+  simp [emitWithCodeSepPatches, publicMethodsOf, PatchState.finish,
+    Bind.bind, Except.bind, emit_ba_toList_eq]
+  decide
 
 theorem emitWithCodeSepPatches_dispatchBranchReset_sample :
     (let p : StackProgram :=
@@ -544,7 +584,9 @@ theorem emitWithCodeSepPatches_dispatchBranchReset_sample :
           && r.codeSepIndexSlots ==
               [{ offset := 9, codeSeparatorOffset := 0, encodedSize := 1 }]
     | .error _ => false) = true := by
-  native_decide
+  simp [emitWithCodeSepPatches, publicMethodsOf, PatchState.finish,
+    Bind.bind, Except.bind, emit_ba_toList_eq]
+  decide
 
 theorem emitOpsWithCodeSepPatches_branchLocalElse_sample :
     (match emitOpsWithCodeSepPatches
@@ -554,14 +596,19 @@ theorem emitOpsWithCodeSepPatches_branchLocalElse_sample :
            && r.codeSepIndexSlots ==
                 [{ offset := 3, codeSeparatorOffset := 0, encodedSize := 1 }]
      | .error _ => false) = true := by
-  native_decide
+  simp [emitOpsWithCodeSepPatches, emitOpsPatchedAuxChecked, emitStackOpPatchedChecked,
+    PatchState.finish, PatchState.append, PatchState.appendByte,
+    encodePushBigInt, appendBA, Bind.bind, Except.bind, emit_ba_toList_eq]
+  decide
 
 theorem emitOpsWithCodeSepPatches_ambiguousJoin_sample :
     (match emitOpsWithCodeSepPatches
         [.ifOp [.opcode "OP_CODESEPARATOR"] none, .pushCodesepIndex] with
      | .error (.ambiguousCodeSepIndex 3 [1, 0]) => true
      | _ => false) = true := by
-  native_decide
+  simp [emitOpsWithCodeSepPatches, emitOpsPatchedAuxChecked, emitStackOpPatchedChecked,
+    PatchState.appendByte, natListUnion, Bind.bind, Except.bind]
+  decide
 
 end Emit
 end RunarVerification.Script

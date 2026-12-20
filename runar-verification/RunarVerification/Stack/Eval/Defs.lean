@@ -360,7 +360,7 @@ def liftIntUnary (s : StackState) (f : Int → Value) : EvalResult StackState :=
   match s.pop? with
   | none => .error (.unsupported "unary op: empty stack")
   | some (v, s') =>
-      match asInt? v with
+      match asNum? v with
       | some i => .ok (s'.push (f i))
       | none   => .error (.typeError "unary numeric op expects int")
 
@@ -649,7 +649,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_1ADD"    => liftIntUnary s (fun i => .vBigint (i + 1))
   | "OP_1SUB"    => liftIntUnary s (fun i => .vBigint (i - 1))
   | "OP_2MUL"    => liftIntUnary s (fun i => .vBigint (2 * i))
-  | "OP_2DIV"    => liftIntUnary s (fun i => .vBigint (i / 2))
+  | "OP_2DIV"    => liftIntUnary s (fun i => .vBigint (Int.tdiv i 2))
   | "OP_LSHIFT" =>
       match popN s 2 with
       | .error e => .error e
@@ -674,8 +674,30 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
                   else .ok (s'.push (.vBytes (rshiftBytes ab bi.toNat)))
               | _, _ => .error (.typeError "OP_RSHIFT expects bytes/int and int")
           | _ => .error (.unsupported "OP_RSHIFT popN bug")
-  | "OP_LSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a * (2 ^ b.toNat)))
-  | "OP_RSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a / (2 ^ b.toNat)))
+  | "OP_LSHIFTNUM" =>
+      match popN s 2 with
+      | .error e => .error e
+      | .ok (vs, s') =>
+          match vs with
+          | [b, a] =>
+              match asNum? a, asNum? b with
+              | some ai, some bi =>
+                  if bi < 0 then .error (.typeError "OP_LSHIFTNUM negative shift")
+                  else .ok (s'.push (.vBigint (ai * (2 ^ bi.toNat))))
+              | _, _ => .error (.typeError "OP_LSHIFTNUM expects ints")
+          | _ => .error (.unsupported "OP_LSHIFTNUM popN bug")
+  | "OP_RSHIFTNUM" =>
+      match popN s 2 with
+      | .error e => .error e
+      | .ok (vs, s') =>
+          match vs with
+          | [b, a] =>
+              match asNum? a, asNum? b with
+              | some ai, some bi =>
+                  if bi < 0 then .error (.typeError "OP_RSHIFTNUM negative shift")
+                  else .ok (s'.push (.vBigint (Int.tdiv ai (2 ^ bi.toNat))))
+              | _, _ => .error (.typeError "OP_RSHIFTNUM expects ints")
+          | _ => .error (.unsupported "OP_RSHIFTNUM popN bug")
   -- ---------------------------------------------------------------- comparison
   -- Consensus CScriptNum coercion (see `asNum?`): parsed numeric pushes
   -- above OP_16 re-enter as `vBytes`; the comparison + numeric-select
@@ -687,8 +709,8 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_GREATERTHANOREQUAL" => liftIntBinNum s (fun a b => .vBool (decide (a ≥ b)))
   | "OP_NUMEQUAL"           => liftIntBinNum s (fun a b => .vBool (decide (a = b)))
   | "OP_NUMNOTEQUAL"        => liftIntBinNum s (fun a b => .vBool (decide (a ≠ b)))
-  | "OP_BOOLAND"            => liftIntBin s (fun a b => .vBool (decide (a ≠ 0 ∧ b ≠ 0)))
-  | "OP_BOOLOR"             => liftIntBin s (fun a b => .vBool (decide (a ≠ 0 ∨ b ≠ 0)))
+  | "OP_BOOLAND"            => liftIntBinNum s (fun a b => .vBool (decide (a ≠ 0 ∧ b ≠ 0)))
+  | "OP_BOOLOR"             => liftIntBinNum s (fun a b => .vBool (decide (a ≠ 0 ∨ b ≠ 0)))
   | "OP_MIN"                => liftIntBinNum s (fun a b => .vBigint (min a b))
   | "OP_MAX"                => liftIntBinNum s (fun a b => .vBigint (max a b))
   | "OP_WITHIN" =>
@@ -805,10 +827,10 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
   | "OP_OR"     => liftBytesNumBinChecked s (bitwiseBytes "OP_OR" (· ||| ·))
   | "OP_XOR"    => liftBytesNumBinChecked s (bitwiseBytes "OP_XOR" (· ^^^ ·))
   -- ---------------------------------------------------------------- crypto (delegated to Eval.Crypto)
-  | "OP_SHA256"    => liftBytesUnary s (fun b => .vBytes (sha256 b))
-  | "OP_HASH160"   => liftBytesUnary s (fun b => .vBytes (hash160 b))
-  | "OP_HASH256"   => liftBytesUnary s (fun b => .vBytes (hash256 b))
-  | "OP_RIPEMD160" => liftBytesUnary s (fun b => .vBytes (ripemd160 b))
+  | "OP_SHA256"    => liftBytesNumUnary s (fun b => .vBytes (sha256 b))
+  | "OP_HASH160"   => liftBytesNumUnary s (fun b => .vBytes (hash160 b))
+  | "OP_HASH256"   => liftBytesNumUnary s (fun b => .vBytes (hash256 b))
+  | "OP_RIPEMD160" => liftBytesNumUnary s (fun b => .vBytes (ripemd160 b))
   | "OP_CHECKSIG" =>
       match popN s 2 with
       | .error e => .error e
@@ -1033,7 +1055,7 @@ theorem runOpsPc_codeSeparator_sample :
                | [.vBigint idx, .vBigint value] => idx == 1 && value == 7
                | _ => false)
      | .error _ => false) = true := by
-  native_decide
+  simp [runOpsPc, stepNonIfPc, stepNonIf, StackState.push]
 
 
 end Eval

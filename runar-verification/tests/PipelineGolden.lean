@@ -928,28 +928,72 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- `@bsv/sdk` `Spend`, 0 drifts), moving the executable model fingerprint to
 -- v2:28f:1149283b:fa34fb4aa369fb0e. Full live `RUNAR_VERIFICATION_REGEN=1`
 -- confirmed all 22 crypto anchors `[fresh]` and 102/103 byte-exact.
-  ⟨"babybear",           .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"convergence-proof",  .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"ec-demo",            .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"ec-primitives",      .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"ec-unit",            .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1149283b:fa34fb4aa369fb0e"⟩,
+-- Wave 16 (2026-12-17): added pure-Lean FIPS 180-4 SHA-256 and ISO 10118-3
+-- RIPEMD-160 in `Crypto/HashBackend.lean` (wired into `ANF/Eval/Defs.lean`'s
+-- `executableHashBackend`) and kernel-proved `@[csimp] fieldInv_eq_fieldInvFast`
+-- in `Crypto/Secp256k1.lean`, validating 1,408 external crypto spec KATs in
+-- `tests/CryptoSpecKat.lean` and 120/120 VM differential checks, moving the
+-- executable model fingerprint to v2:28f:1158401b:1d6aeb37063d15a6. Full live
+-- `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors `[fresh]` and
+-- 102/103 byte-exact.
+-- Waves 20a + 22 (2026-12-17): aligned F-001 peephole rules in
+-- `Stack/Peephole/Defs.lean` (removed `applyAddZero`/`applySubZero`/
+-- `applyDoubleNegate`, gated `applyGuardedDoubleNot` on `producesCanonicalBool`)
+-- and retired `axiom hashBackend` + unsound `axiom sha256_compose` in
+-- `ANF/Eval/Defs.lean` (total axioms 40 → 38, 0 compiler axioms), moving the
+-- executable model fingerprint to v2:28f:1163196b:4b2af5e890f848e0. Full live
+-- `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors `[fresh]` and
+-- 102/103 byte-exact.
+--
+-- Wave 29 fixed two VM-fidelity drifts in `Stack/Eval/Defs.lean` caught by the
+-- new 2,400-program randomized `@bsv/sdk` Spend differential fuzzer
+-- (`OP_BOOLAND`/`OP_BOOLOR` using `liftIntBinNum` and `OP_SHA256`/`OP_HASH160`/
+-- `OP_HASH256`/`OP_RIPEMD160` using `liftBytesNumUnary`), moving the executable
+-- Wave 32–35: executable model fingerprint moved to
+-- v2:28f:1161996b:fa6d9e3e9809a311. Full live `RUNAR_VERIFICATION_REGEN=1`
+-- confirmed all 22 crypto anchors `[fresh]` and 102/103 byte-exact.
+-- Wave 47c (2026-12-19): replaced deprecated `String.dropRight 1` with
+-- `(s.dropEnd 1).toString` in `ANF/Json.lean`, moving the executable model
+-- fingerprint to v2:28f:1162003b:a971b8e6709c790e. Full live
+-- `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors `[fresh]`
+-- and 102/103 byte-exact.
+-- Wave 52 (2026-12-19): migrated all 33 `@[implemented_by]` compiler twins
+-- (`Stack/Peephole/Defs.lean` ×28, `Script/Emit/Defs.lean` ×2,
+-- `Pipeline/Defs.lean` ×3) to kernel-proved `@[csimp]` theorems and aligned
+-- `liftIntUnary` (`asNum?`), `OP_2DIV`/`OP_RSHIFTNUM` (`Int.tdiv`), and
+-- stateless `pow`/`sqrt` R-169 upper bounds, moving the executable model
+-- fingerprint to v2:28f:1192693b:0e68837211e9fdf0. Full live
+-- `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors `[fresh]`
+-- (141ms–441ms) and 102/103 byte-exact.
+-- Wave 53b (2026-12-20): aligned `OP_LSHIFTNUM`/`OP_RSHIFTNUM` in
+-- `Stack/Eval/Defs.lean` to reject negative shift counts (`b < 0`), matching
+-- `@bsv/sdk` `Spend` consensus (caught while adding 36 adversarial unary/shift
+-- VM differential vectors and the 15th `unary_shift_edge` fuzzer family),
+-- moving the executable model fingerprint to v2:28f:1193490b:5df31dd944865c1f.
+-- Full live `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors
+-- `[fresh]` (0ms–439ms) and 102/103 byte-exact.
+  ⟨"babybear",           .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1193490b:5df31dd944865c1f"⟩,
 ]
 
 /--
