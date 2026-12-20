@@ -5,6 +5,7 @@ import {
   computeArtifactScriptSha256,
   createVerifiedContract,
   deployVerifiedContract,
+  verifyDeployedLockingScript,
   verifyLeanCertificate,
 } from '../lean-certificate.js';
 
@@ -148,5 +149,52 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
     expect(getAddress).not.toHaveBeenCalled();
     expect(getFeeRate).not.toHaveBeenCalled();
     expect(getUtxos).not.toHaveBeenCalled();
+  });
+
+  it('Wave 54 (F1/D4): distinguishes direct exact-locking-script coverage from template canonical-ctor & post-splice deployments', async () => {
+    // 1. Direct artifact with zero constructor slots: exactLockingScriptCovered === true
+    const directArtifact = makeFullCertifiedArtifact({ deployment: 'direct' });
+    const directRes = verifyDeployedLockingScript(directArtifact, [], {
+      requireExactLockingScript: true,
+    });
+    expect(directRes.valid).toBe(true);
+    expect(directRes.scope).toBe('direct');
+    expect(directRes.templateMatched).toBe(true);
+    expect(directRes.exactLockingScriptCovered).toBe(true);
+    expect(directRes.finalLockingScript).toBe(directArtifact.script);
+
+    // 2. Template canonical-ctor certificate: rejected when requireDirect or requireExactLockingScript is true
+    const canonArtifact = makeFullCertifiedArtifact({ deployment: 'canonical-ctor' });
+    expect(verifyLeanCertificate(canonArtifact).scope).toBe('template');
+    expect(verifyLeanCertificate(canonArtifact, { requireDirect: true }).valid).toBe(false);
+    expect(() =>
+      createVerifiedContract(canonArtifact, [], { requireExactLockingScript: true }),
+    ).toThrow(/canonical-ctor/);
+
+    // 3. Direct template with constructor slot spliced at deploy time: finalLockingScript != artifact.script
+    const splicedArtifact: RunarArtifact = {
+      ...makeFullCertifiedArtifact({ deployment: 'direct' }),
+      abi: {
+        constructor: { params: [{ name: 'pubKeyHash', type: 'Addr' }] },
+        methods: [{ name: 'unlock', params: [], isPublic: true }],
+      },
+      constructorSlots: [{ paramIndex: 0, byteOffset: 2 }],
+    };
+    const pkh = '11'.repeat(20);
+    const splicedRes = verifyDeployedLockingScript(splicedArtifact, [pkh]);
+    expect(splicedRes.valid).toBe(true);
+    expect(splicedRes.templateMatched).toBe(true);
+    expect(splicedRes.exactLockingScriptCovered).toBe(false);
+    expect(splicedRes.finalLockingScript).toBe(`76a914${pkh}88ac`);
+
+    // Fail-closed under requireExactLockingScript: true
+    const strictSplicedRes = verifyDeployedLockingScript(splicedArtifact, [pkh], {
+      requireExactLockingScript: true,
+    });
+    expect(strictSplicedRes.valid).toBe(false);
+    expect(strictSplicedRes.reasons.some((r) => r.includes('differs from certified template'))).toBe(true);
+    expect(() =>
+      createVerifiedContract(splicedArtifact, [pkh], { requireExactLockingScript: true }),
+    ).toThrow(/differs from certified template/);
   });
 });

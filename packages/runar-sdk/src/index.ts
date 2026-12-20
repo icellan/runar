@@ -163,6 +163,7 @@ export type {
 // Lean 4 proof-certificate runtime guard & fail-closed deployment wrappers
 export {
   verifyLeanCertificate,
+  verifyDeployedLockingScript,
   assertValidLeanCertificate,
   computeArtifactScriptSha256,
   createVerifiedContract,
@@ -171,6 +172,7 @@ export {
 export type {
   VerifyLeanCertificateOptions,
   LeanCertificateVerificationResult,
+  DeployedLockingScriptVerificationResult,
 } from './lean-certificate.js';
 
 // R-062: deploy-time gate on builtins the compiler does not claim are sound.

@@ -1031,6 +1031,115 @@ theorem compileHexSafe_complete_cf_acceptAgreesClean
                 simp [scriptAcceptsClean, scriptAccepts, hS1, hS2]
           rw [hCleanEq]; exact hBaseAcc
 
+/-- **Wave 54 Headline Theorem 1a-fuel (Complete Single-Method Stateless Full-Wrapper `compileHexSafe`
+with Arbitrary-Depth Private Helper Calls — Audit Finding F5):**
+Matches the `compSimCFFuelVerifiedB p = true` branch of `checkCompileHexCompleteCF`, eliminating
+the non-fuel/fuel prerequisite gap reported in F5. -/
+theorem compileHexSafe_complete_cf_nestedCall_acceptAgreesClean
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (hex : String) (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hCF : compSimCFFuelVerifiedB p = true)
+    (hVer : checkCompileHexCompleteCF p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf m.body)
+        (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
+      (∀ sFinal,
+        Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  have hBaseComp : Pipeline.compileSafe p = .ok (Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p))) := by
+    unfold Pipeline.compileHexSafe at hCompileHex
+    dsimp only [Bind.bind, Except.bind] at hCompileHex
+    cases hVal : Pipeline.validateStackProgram (Pipeline.peepholeProgram (Lower.lower p)) with
+    | error _ => rw [hVal] at hCompileHex; cases hCompileHex
+    | ok _ => unfold Pipeline.compileSafe; dsimp only; rw [hVal]; rfl
+  have hBaseAcc := compileSafe_compSim_cf_nestedCall_acceptAgrees p m Γ0 _ initialAnf initialStack
+    hCF hPub hΓ0 hBaseComp hInv hAlt0 hT hProps hParams
+  have hNameNe : m.name ≠ "constructor" := by
+    unfold compSimCFFuelVerifiedB at hCF
+    cases hWF : WF.programIsWF p with
+    | false => simp [hWF] at hCF
+    | true =>
+        simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub] at hCF
+        cases hC : (m.name == "constructor") with
+        | true => simp [hC] at hCF
+        | false => intro heq; rw [heq] at hC; cases hC
+  have ⟨hPubBase, _⟩ := Pipeline.Soundness.peepholeProgram_single_public_shape p m hPub hNameNe
+  let baseFinal := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+  have hEmitBase : Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) = Emit.emitOpsFast baseFinal := by
+    unfold Emit.emitFast; rw [hPubBase]; rfl
+  rw [hEmitBase] at hBaseAcc
+  unfold checkCompileHexCompleteCF at hVer
+  simp only [hCF, Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hPub] at hVer
+  cases hPubS : Emit.publicMethodsOf (compileHexStackOf p) with
+  | nil => rw [hPubS] at hVer; cases hVer
+  | cons sm restS =>
+      cases restS with
+      | cons _ _ => rw [hPubS] at hVer; cases hVer
+      | nil =>
+          rw [hPubS] at hVer
+          simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hVer
+          obtain ⟨⟨⟨⟨⟨⟨hLen, hSmEqB⟩, hNotPR⟩, hEmTR⟩, hCleanC⟩, hMinC⟩, hNoPin⟩ := hVer
+          have hSmEq : sm.ops = Pipeline.paramGatesForMethod p m ++ baseFinal :=
+            stackOpsEqC_sound _ _ hSmEqB
+          have hEmBase : compEmittableOpsExt (foldPushRollPick baseFinal) = true := by
+            rw [← compEmittableOpsTR_eq, foldPushRollPick_eq_fast]; exact hEmTR
+          have hBaseParse : Parse.parseScript (Emit.emitOpsFast baseFinal) =
+              .ok (canonOpsExt (foldPushRollPick baseFinal)) := by
+            rw [← emitOpsFast_foldPushRollPick baseFinal]
+            exact parseScript_emitOpsFast_of_compEmittableExt _ hEmBase
+          have hHexBytes := compileHexSafe_extract_pinFree_bytes p hex hCompileHex hNoPin
+          let stack := compileHexStackOf p
+          let bytes := Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) (Emit.emitFast stack)
+          have hEmitHex : Emit.emitFast stack = Emit.emitOpsFast sm.ops := by
+            unfold Emit.emitFast; rw [hPubS]
+          have hMin : checkMinimalDataBytes bytes.toList = true := by
+            have hMinStd : programMinimalSafe stack = true := by
+              rw [← programMinimalSafeC_eq]; exact hMinC
+            exact compileHexSafe_prePatch_minimalData stack hMinStd
+          have hRunEq : Pipeline.Soundness.runParsedBytes bytes initialStack =
+              Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast baseFinal) initialStack := by
+            change Pipeline.Soundness.runParsedBytes
+              (Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) (Emit.emitFast stack)) initialStack = _
+            rw [r010CodeSeparatorPrologue_runParsedBytes_eq, hEmitHex, hSmEq]
+            exact runParsedBytes_paramGates_append_ok p m baseFinal _ initialStack
+              hLen hNotPR hBaseParse hGates
+          have hLen0 : initialStack.stack.length = m.params.length := by
+            rw [hInv.lenEq]; simp
+          have hCleanBase : checkCleanStackParsed (canonOpsExt (foldPushRollPick baseFinal)) m.params.length = true := by
+            rw [← checkCleanStackParsedC_eq, ← canonOpsExtFast_eq, foldPushRollPick_eq_fast]; exact hCleanC
+          have hShape : ∀ sFinal,
+              Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
+              sFinal.stack.length = 1 ∧ sFinal.altstack = [] := by
+            intro sFinal hOk
+            rw [hRunEq] at hOk
+            unfold Pipeline.Soundness.runParsedBytes at hOk
+            rw [hBaseParse] at hOk; dsimp only at hOk
+            exact runOps_checkCleanStackParsed_shape _ m.params.length initialStack sFinal
+              hCleanBase hLen0 hAlt0 hOk
+          refine ⟨bytes, hHexBytes, hMin, ?_, hShape⟩
+          unfold acceptAgreesClean
+          rw [hRunEq]
+          have hCleanEq : scriptAcceptsClean (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast baseFinal) initialStack) =
+              scriptAccepts (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast baseFinal) initialStack) := by
+            cases hR : Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast baseFinal) initialStack with
+            | error _ => rfl
+            | ok sF =>
+                have ⟨hS1, hS2⟩ := hShape sF (by rw [hRunEq, hR])
+                simp [scriptAcceptsClean, scriptAccepts, hS1, hS2]
+          rw [hCleanEq]; exact hBaseAcc
+
 /-- **Wave 48 Headline Theorem 1b (Bad Parameter Gate Rejection on Complete Single-Method CF):** -/
 theorem compileHexSafe_complete_cf_rejects_bad_gate
     (p : ANFProgram) (m : ANFMethod) (hex : String) (badStack : StackState)
@@ -1595,6 +1704,262 @@ theorem compileHexSafe_complete_dispatch_acceptAgreesClean
           intro x hx heq
           have hCx := hDisp x hx
           unfold checkDispatchPublicMethod at hCx
+          simp [heq] at hCx
+    let basePub := pubAnf.map fun x =>
+      let sm := Lower.lowerMethod p.methods p.properties x
+      { sm with ops := Pipeline.peepholeMethodOps sm.ops }
+    let basePubF := pubAnf.map fun x =>
+      let sm := Lower.lowerMethod p.methods p.properties x
+      { sm with ops := foldPushRollPick (Pipeline.peepholeMethodOps sm.ops) }
+    have hPubEq : Emit.publicMethodsOf (Pipeline.peepholeProgram (Lower.lower p)) = basePub :=
+      peepholeProgram_publicMethodsOf_eq p hNoCtor
+    have hBLen : basePub.length = basePubF.length := by simp [basePub, basePubF]
+    have hBEmitEq : Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) =
+        Emit.emitOpsFast (dispatchOps 0 basePubF) := by
+      have hD := dispatchOps_emitFast_eq_of_arms_eq basePub basePubF hBLen (fun k hk => by
+        simp only [basePub, basePubF, List.getElem_map]
+        exact (emitOpsFast_foldPushRollPick _).symm) 0
+      have hEmM : Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p)) = Emit.emitOpsFast (dispatchOps 0 basePub) := by
+        rw [← Emit.emit_eq_emitFast, ← Emit.EmitFastProof.emitOps_eq_emitOpsFast]
+        unfold Emit.emit
+        rw [hPubEq]
+        cases hB : basePub with
+        | nil =>
+            have hL := congrArg List.length hB
+            simp only [basePub, List.length_map, List.length_nil] at hL; omega
+        | cons a rest =>
+            cases rest with
+            | nil =>
+                have hL := congrArg List.length hB
+                simp only [basePub, List.length_map, List.length_cons, List.length_nil] at hL; omega
+            | cons b rest' =>
+                dsimp only
+                rw [← hB]
+                exact (emitOps_dispatchOps_eq_emitDispatch basePub (by
+                  intro hN; have hL := congrArg List.length hN
+                  simp only [basePub, List.length_map, List.length_nil] at hL; omega)).symm
+      rw [hEmM]; exact hD
+    have hBAllEm : ∀ sm ∈ basePubF, compEmittableOpsExt sm.ops = true := by
+      intro sm hMem
+      rw [List.mem_iff_getElem] at hMem
+      obtain ⟨k, hk, rfl⟩ := hMem
+      have hkA : k < pubAnf.length := by simp [basePubF] at hk; exact hk
+      have hArm := zipAll_getElem_c (checkCompileHexCompleteStatelessArm p) pubAnf pubStack k hkA hLenEq hAllArms
+      unfold checkCompileHexCompleteStatelessArm at hArm
+      simp only [Bool.and_eq_true] at hArm
+      simp only [basePubF, List.getElem_map]
+      rw [← compEmittableOpsTR_eq, foldPushRollPick_eq_fast]; exact hArm.1.2
+    have hBEmDisp : compEmittableOpsExt (dispatchOps 0 basePubF) = true :=
+      compEmittableOpsExt_dispatchOps basePubF 0 (by simp [basePubF]; omega) hBAllEm
+    unfold Pipeline.Soundness.runParsedBytes
+    rw [hBEmitEq, parseScript_emitOpsFast_of_compEmittableExt _ hBEmDisp,
+        canonOpsExt_dispatchOps basePubF 0 (by simp [basePubF]; omega)]
+    dsimp only
+    have hSelBF : sel < (basePubF.map fun sm => { sm with ops := canonOpsExt sm.ops }).length := by
+      rw [List.length_map]; simp only [basePubF, List.length_map]; exact hSel
+    have hValB := runOps_dispatchOps_valid
+      (basePubF.map fun sm => { sm with ops := canonOpsExt sm.ops })
+      0 sel hSelBF initialStack.stack initialStack
+    simp only [Nat.zero_add] at hValB
+    rw [hValB]
+    simp [basePubF, foldedBase, baseFinal, m]
+  have hLen0 : initialStack.stack.length = m.params.length := by
+    rw [hInv.lenEq]; simp [m, pubAnf]
+  have hCleanBase : checkCleanStackParsed (canonOpsExt foldedBase) m.params.length = true := by
+    rw [← checkCleanStackParsedC_eq, ← canonOpsExtFast_eq]; simp only [foldedBase, foldPushRollPick_eq_fast]; exact hCleanC
+  have hShape : ∀ sFinal,
+      Pipeline.Soundness.runParsedBytes bytes sSel = .ok sFinal →
+      sFinal.stack.length = 1 ∧ sFinal.altstack = [] := by
+    intro sFinal hOk
+    rw [hRunDispSel] at hOk
+    exact runOps_checkCleanStackParsed_shape _ m.params.length initialStack sFinal
+      hCleanBase hLen0 hAlt0 hOk
+  refine ⟨bytes, hHexBytes, hMin, ?_, hShape⟩
+  unfold acceptAgreesClean
+  have hCleanEq : scriptAcceptsClean (Pipeline.Soundness.runParsedBytes bytes sSel) =
+      scriptAccepts (Pipeline.Soundness.runParsedBytes bytes sSel) := by
+    cases hR : Pipeline.Soundness.runParsedBytes bytes sSel with
+    | error _ => rfl
+    | ok sF =>
+        have ⟨hS1, hS2⟩ := hShape sF hR
+        simp [scriptAcceptsClean, scriptAccepts, hS1, hS2]
+  rw [hCleanEq, hRunDispSel, ← hBaseRunEq]
+  exact hBaseAcc
+
+/-- **Wave 54 Headline Theorem 4-fuel (Complete Multi-Method Stateless Dispatch Full-Wrapper
+`compileHexSafe` with Arbitrary-Depth Private Helper Calls — Audit Finding F5):**
+Matches the `compSimDispatchFuelVerifiedB p = true` branch of `checkCompileHexCompleteDispatch`,
+eliminating the non-fuel/fuel prerequisite gap reported in F5. -/
+theorem compileHexSafe_complete_dispatch_nestedCall_acceptAgreesClean
+    (p : ANFProgram) (hex : String)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType))
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hDisp : compSimDispatchFuelVerifiedB p = true)
+    (hVer : checkCompileHexCompleteDispatch p = true)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hInv : StackInv (((p.methods.filter (·.isPublic))[sel]'hSel).params.map (fun q => some q.name)).reverse
+              initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (((p.methods.filter (·.isPublic))[sel]'hSel).params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p ((p.methods.filter (·.isPublic))[sel]'hSel) initialStack) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPFuel Lower.defaultInlineBudget p.methods initialAnf
+          ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+        (Pipeline.Soundness.runParsedBytes bytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+      (∀ sFinal,
+        Pipeline.Soundness.runParsedBytes bytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  let pubAnf := p.methods.filter (·.isPublic)
+  let m := pubAnf[sel]'hSel
+  let stack := compileHexStackOf p
+  let pubStack := Emit.publicMethodsOf stack
+  unfold checkCompileHexCompleteDispatch at hVer
+  simp only [hDisp, Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hVer
+  simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hVer
+  obtain ⟨⟨⟨⟨⟨hGe2, hLe17⟩, hLenEq⟩, hAllArms⟩, hMinC⟩, hNoPin⟩ := hVer
+  change 2 ≤ pubAnf.length at hGe2
+  change pubAnf.length ≤ 17 at hLe17
+  change pubAnf.length = pubStack.length at hLenEq
+  have hHexBytes := compileHexSafe_extract_pinFree_bytes p hex hCompileHex hNoPin
+  let bytes := Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) (Emit.emitFast stack)
+  have hMin : checkMinimalDataBytes bytes.toList = true := by
+    have hMinStd : programMinimalSafe stack = true := by
+      rw [← programMinimalSafeC_eq]; exact hMinC
+    exact compileHexSafe_prePatch_minimalData stack hMinStd
+  let pubStackFolded : List StackMethod := (pubAnf.zip pubStack).map fun pair =>
+    let baseFinal := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties pair.1).ops
+    { pair.2 with ops := Pipeline.paramGatesForMethod p pair.1 ++ foldPushRollPick baseFinal }
+  have hPubFoldLenA : pubStackFolded.length = pubAnf.length := by
+    simp only [pubStackFolded, List.length_map, List.length_zip]; omega
+  have hFoldLen : pubStack.length = pubStackFolded.length := by omega
+  have hArmsEmitEq : ∀ k (hk : k < pubStack.length),
+      Emit.emitOpsFast (pubStack[k]'hk).ops = Emit.emitOpsFast (pubStackFolded[k]'(hFoldLen ▸ hk)).ops := by
+    intro k hk
+    have hkA : k < pubAnf.length := hLenEq ▸ hk
+    have hArm := zipAll_getElem_c (checkCompileHexCompleteStatelessArm p) pubAnf pubStack k hkA hLenEq hAllArms
+    unfold checkCompileHexCompleteStatelessArm at hArm
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hArm
+    obtain ⟨⟨⟨hMLen, hSmEqB⟩, hEmTR⟩, _⟩ := hArm
+    have hSmEq := stackOpsEqC_sound _ _ hSmEqB
+    have hEmBase : compEmittableOpsExt (foldPushRollPick (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties (pubAnf[k]'hkA)).ops)) = true := by
+      rw [← compEmittableOpsTR_eq, foldPushRollPick_eq_fast]; exact hEmTR
+    have hPair := compEmittableOpsExt_foldPushRollPick_paramGates_append p (pubAnf[k]'hkA) _ hMLen hEmBase
+    let smk := pubStack[k]'hk
+    have hGetF : pubStackFolded[k]'(hFoldLen ▸ hk) =
+        { smk with ops := Pipeline.paramGatesForMethod p (pubAnf[k]'hkA) ++
+            foldPushRollPick (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties (pubAnf[k]'hkA)).ops) } := by
+      simp [pubStackFolded, List.getElem_zip, smk]
+    rw [hGetF]; dsimp only
+    rw [hSmEq]; exact hPair.2
+  have hAllEmF : ∀ sm ∈ pubStackFolded, compEmittableOpsExt sm.ops = true := by
+    intro sm hMem
+    rw [List.mem_iff_getElem] at hMem
+    obtain ⟨k, hkF, rfl⟩ := hMem
+    have hkA : k < pubAnf.length := hPubFoldLenA ▸ hkF
+    have hArm := zipAll_getElem_c (checkCompileHexCompleteStatelessArm p) pubAnf pubStack k hkA hLenEq hAllArms
+    unfold checkCompileHexCompleteStatelessArm at hArm
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hArm
+    obtain ⟨⟨⟨hMLen, _⟩, hEmTR⟩, _⟩ := hArm
+    have hEmBase : compEmittableOpsExt (foldPushRollPick (Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties (pubAnf[k]'hkA)).ops)) = true := by
+      rw [← compEmittableOpsTR_eq, foldPushRollPick_eq_fast]; exact hEmTR
+    have hPair := compEmittableOpsExt_foldPushRollPick_paramGates_append p (pubAnf[k]'hkA) _ hMLen hEmBase
+    simp only [pubStackFolded, List.getElem_map, List.getElem_zip]
+    exact hPair.1
+  have hEmitDisp : Emit.emitFast stack = Emit.emitOpsFast (dispatchOps 0 pubStackFolded) := by
+    have hDispEq := dispatchOps_emitFast_eq_of_arms_eq pubStack pubStackFolded hFoldLen hArmsEmitEq 0
+    have hEmitEq : Emit.emitFast stack = Emit.emitOpsFast (dispatchOps 0 pubStack) := by
+      rw [← Emit.emit_eq_emitFast, ← Emit.EmitFastProof.emitOps_eq_emitOpsFast]
+      unfold Emit.emit
+      cases hP : Emit.publicMethodsOf stack with
+      | nil => have hL : pubStack.length = 0 := congrArg List.length hP; omega
+      | cons a rest =>
+          cases rest with
+          | nil => have hL : pubStack.length = 1 := congrArg List.length hP; omega
+          | cons b rest' =>
+              dsimp only
+              have hEqP : a :: b :: rest' = pubStack := hP.symm
+              rw [hEqP]
+              exact (emitOps_dispatchOps_eq_emitDispatch pubStack (by
+                intro hN; have hL := congrArg List.length hN
+                simp only [List.length_nil] at hL; omega)).symm
+    rw [hEmitEq]; exact hDispEq
+  have hEmDisp : compEmittableOpsExt (dispatchOps 0 pubStackFolded) = true :=
+    compEmittableOpsExt_dispatchOps pubStackFolded 0 (by omega) hAllEmF
+  have hParseDisp : Parse.parseScript (Emit.emitFast stack) =
+      .ok (dispatchOps 0 (pubStackFolded.map fun sm => { sm with ops := canonOpsExt sm.ops })) := by
+    rw [hEmitDisp, parseScript_emitOpsFast_of_compEmittableExt _ hEmDisp]
+    rw [canonOpsExt_dispatchOps pubStackFolded 0 (by omega)]
+  let sSel : StackState := { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }
+  have hArmSel := zipAll_getElem_c (checkCompileHexCompleteStatelessArm p) pubAnf pubStack sel hSel hLenEq hAllArms
+  unfold checkCompileHexCompleteStatelessArm at hArmSel
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hArmSel
+  obtain ⟨⟨⟨hMLen, _⟩, _⟩, hCleanC⟩ := hArmSel
+  let baseFinal := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
+  let foldedBase := foldPushRollPick baseFinal
+  have hRunDispSel :
+      Pipeline.Soundness.runParsedBytes bytes sSel =
+      runOps (canonOpsExt foldedBase) initialStack := by
+    change Pipeline.Soundness.runParsedBytes
+      (Emit.appendBA (Pipeline.r010CodeSeparatorPrologue stack) (Emit.emitFast stack)) sSel = _
+    rw [r010CodeSeparatorPrologue_runParsedBytes_eq]
+    unfold Pipeline.Soundness.runParsedBytes
+    rw [hParseDisp]; dsimp only
+    have hSelMap : sel < (pubStackFolded.map fun sm => { sm with ops := canonOpsExt sm.ops }).length := by
+      rw [List.length_map, hPubFoldLenA]; exact hSel
+    have hValid := runOps_dispatchOps_valid
+      (pubStackFolded.map fun sm => { sm with ops := canonOpsExt sm.ops })
+      0 sel hSelMap initialStack.stack initialStack
+    simp only [Nat.zero_add] at hValid
+    rw [hValid]
+    let sm0 := pubStack[sel]'(hLenEq ▸ hSel)
+    have hGetM : (pubStackFolded.map fun sm => { sm with ops := canonOpsExt sm.ops })[sel]'hSelMap =
+        { sm0 with ops := canonOpsExt (Pipeline.paramGatesForMethod p m ++ foldedBase) } := by
+      simp [pubStackFolded, List.getElem_zip, sm0, m, foldedBase, baseFinal]
+    rw [hGetM]; dsimp only
+    rw [canonOpsExt_append, Stack.Eval.runOps_append]
+    have ⟨_, hCanonG⟩ := paramGatesForMethod_emittable_and_canonRun p m hMLen
+    have hOkG := runOps_paramGatesForMethod_eq_ok p m initialStack hGates
+    have hCanonOk : runOps (canonOpsExt (Pipeline.paramGatesForMethod p m)) initialStack = .ok initialStack := by
+      have hC := hCanonG initialStack
+      rw [hOkG] at hC
+      cases h1 : runOps (canonOpsExt (Pipeline.paramGatesForMethod p m)) initialStack with
+      | error _ => simp [h1, Except.toOption] at hC
+      | ok s' => simp [h1, Except.toOption] at hC; subst hC; rfl
+    rw [hCanonOk]
+  have hBaseComp : Pipeline.compileSafe p = .ok (Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p))) := by
+    unfold Pipeline.compileHexSafe at hCompileHex
+    dsimp only [Bind.bind, Except.bind] at hCompileHex
+    cases hVal : Pipeline.validateStackProgram (Pipeline.peepholeProgram (Lower.lower p)) with
+    | error _ => rw [hVal] at hCompileHex; cases hCompileHex
+    | ok _ => unfold Pipeline.compileSafe; dsimp only; rw [hVal]; rfl
+  have hBaseAcc := compileSafe_compSim_dispatch_nestedCall_acceptAgrees p _ sel hSel Γ0 initialAnf initialStack
+    hDisp hBaseComp hΓ0 hInv hAlt0 hT hProps hParams
+  have hBaseRunEq :
+      Pipeline.Soundness.runParsedBytes (Emit.emitFast (Pipeline.peepholeProgram (Lower.lower p))) sSel =
+      runOps (canonOpsExt foldedBase) initialStack := by
+    have hNoCtor : ∀ x ∈ pubAnf, x.name ≠ "constructor" := by
+      unfold compSimDispatchFuelVerifiedB at hDisp
+      cases hWF : WF.programIsWF p with
+      | false => simp [hWF] at hDisp
+      | true =>
+          simp only [hWF, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hDisp
+          have hRng : (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = false := by
+            simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]; omega
+          change (if (decide (pubAnf.length < 2) || decide (pubAnf.length > 17)) = true then false else _) = true at hDisp
+          rw [hRng] at hDisp
+          simp only [Bool.false_eq_true, ↓reduceIte, List.all_eq_true] at hDisp
+          intro x hx heq
+          have hCx := hDisp x hx
+          unfold checkDispatchPublicMethodFuel at hCx
           simp [heq] at hCx
     let basePub := pubAnf.map fun x =>
       let sm := Lower.lowerMethod p.methods p.properties x
@@ -3283,10 +3648,12 @@ theorem checkCompileHexCompleteStatefulDispatchTR_eq (p : ANFProgram) :
 #audit_axioms paramGatesForMethod_emittable_and_canonRun
 #audit_axioms runParsedBytes_paramGates_append
 #audit_axioms compileHexSafe_complete_cf_acceptAgreesClean
+#audit_axioms compileHexSafe_complete_cf_nestedCall_acceptAgreesClean
 #audit_axioms compileHexSafe_complete_cf_rejects_bad_gate
 #audit_axioms compileHexSafe_complete_wotsTail_acceptAgreesClean
 #audit_axioms compileHexSafe_complete_rawScript_acceptAgreesClean
 #audit_axioms compileHexSafe_complete_dispatch_acceptAgreesClean
+#audit_axioms compileHexSafe_complete_dispatch_nestedCall_acceptAgreesClean
 #audit_axioms compileHexSafe_complete_stateful_acceptAgreesClean_lowS
 #audit_axioms pinTopIsCodePartLen_of_opSize
 #audit_axioms compileHexSafe_complete_statefulDispatch_acceptAgreesClean_lowS

@@ -12,9 +12,9 @@ counts:
 | Project axioms | 2 | Named assumptions in Lean code (`authBackend`, `preimageBackend` ONLY; **0 compiler/codegen axioms**, **0 `native_decide` repo-wide**) |
 | Opaque executable defaults | 0 | No executable bodies hidden from proofs |
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
-| `partial def` | 0 | No partial definitions under `RunarVerification/` |
+| `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all 146 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
+| Lean compiler warnings | 0 | Across all 147 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -28,7 +28,8 @@ document disagrees with this section, **this section is correct**.
 The verified pipeline covers the **front-end stateless & stateful typechecker
 (Pass 3: all 80 builtins + `checkMultiSig` + arbitrary-depth private helpers +
 `expandFixedArrays` + `deserializeState` typing; 101/102 = 99.0% conformance fixtures
-passing `pass3=true`)**, **ANF lowering pass (Pass 4: core post-typecheck AST → ANF)**,
+passing `pass3=true`, with only intentional NEW-008 `oversize-bigint-shift` excluded)**,
+**ANF lowering pass (Pass 4: core post-typecheck AST → ANF)**,
 **constant folding & pruning (Pass 4.25)**, and **EC algebraic optimization
 (Pass 4.5: all 12 rules + N-113 subsumed call pruning)** composed end-to-end with the
 **full back half** (ANF IR → `[ConstantFold + Prune]` → `[EcOptimize]` → Stack IR →
@@ -279,6 +280,34 @@ interface (0 compiler/codegen axioms):
   verified-spec-vs-compiled-binary divergence gap for the Lean compiler model. Ratchet 4
   in `scripts/check-tcb-drift.sh` permanently enforces `implemented_by ≤ 2` (only the
   2 fail-fast oracle stubs `authBackend` and `preimageBackend` in `ANF/Eval/Defs.lean`).
+* **Template vs deployed locking-script certificate scope & arbitrary-tree slot splicing (Wave 54, F1/D4).**
+  `artifact.leanCertificate` binds `scriptSha256` to `artifact.script` (the compiled
+  locking-script template before SDK constructor-slot splicing or stateful `OP_RETURN`
+  state-tail appending). `packages/runar-sdk` (`verifyLeanCertificate`,
+  `verifyDeployedLockingScript`) explicitly distinguishes `scope: 'direct'` vs
+  `scope: 'template'` (`canonical-ctor`) and enforces `requireDirect` /
+  `requireExactLockingScript` when callers require deployed-script coverage.
+  `RunarVerification/Stack/CompSim/DeploymentSplicing.lean` generalizes exact
+  constructor-slot splicing byte-equivalence (`spliceConstructorSlots_tree_eq_directEmit`)
+  and BIP-62 `MINIMALDATA` preservation (`spliceConstructorSlots_tree_minimalData`) to
+  arbitrary nested `.ifOp` trees (removing the legacy `flatNoIfOps` restriction).
+* **Verifier soundness, Pass 4.5 CLI wiring, and full 102/102 live anchors (Wave 54, F2/F5/F8/D5).**
+  `tests/RunarVerify.lean` kernel-checks every emitted Lean theorem identifier at compile
+  time (`theoremExistenceChecks`), matches Fuel vs non-Fuel gates 1-to-1 (via new
+  `compileHexSafe_complete_{cf,dispatch}_nestedCall_acceptAgreesClean`), enforces all four
+  hardening gates (`cleanStack`, `minimalData`, `fullWrapper`, `activePinAligned`) in strict
+  mode, supports `--ec-opt` (Pass 4.5 `optimizeEcProgram` + `checkEcOptSafeB`) and
+  `--require-direct`, and live-compiles & byte-compares ALL 102/102 in-scope conformance
+  fixtures in `--self-test` with no 100 KB size cutoff. `runar compile --verify-lean`
+  always exports pre-Pass-4.25/4.5 unoptimized ANF and passes `--fold` / `--ec-opt`.
+  `ProductionInvariants.lean` now proves `TokenFT` split supply conservation under
+  consensus-valid `SIGHASH_ALL | FORKID` (`65`, `.autoMultiOutput`) together with a
+  constructive non-vacuous spendability witness directly on compiled Bitcoin Script bytes.
+* **Stateful `PushTxOracleConsistent` & output-commitment boundary.** Stateful theorems
+  prove accept/reject equivalence under the abstract `PushTxOracleConsistent` preimage
+  oracle hypothesis; semantic output-byte commitments (e.g., `hash256(outputs) == extractOutputHash(txPreimage)`)
+  are checked by the contract's on-chain assertions and proved per-contract in
+  `ProductionInvariants.lean` / `StatefulCorpusInvariants.lean` / `FlagshipSecurityInvariants*.lean`.
 
 ### What this verification does and does not guarantee
 
@@ -1677,9 +1706,10 @@ The base-field defs (`bbMod`, `bbAdd`, `bbSub`, `bbMul`, `bbSqr`,
 `bbNeg`, `bbMulConst`, `bbPowNat`, `bbInv`) and the degree-4
 extension defs (`bbExt4Mul0..3`, `bbExt4Inv0..3`, plus the shared
 `bbExt4Norm0/1`, `bbExt4Det`, `bbExt4Scalar`, `bbExt4InvN0/1`
-helpers) are pure `def`s and contribute zero axioms. Per project
-policy (CLAUDE.md "EVM/STARK proof-system primitives are Go-only")
-BabyBear codegen ships in the Go tier only.
+helpers) are pure `def`s and contribute zero axioms. (Historical note: at
+the time of Phase B6 BabyBear was initially Go-only; BabyBear and degree-4
+extension codegen now ship across compilers and are formally verified in
+Lean in `Stack/CompSim/BabyBearProof.lean`.)
 
 **Discharge technique (2026-05-17).** The four bare
 `axiom bbFieldAdd / Sub / Mul / Inv` declarations in `ANF/Eval.lean`

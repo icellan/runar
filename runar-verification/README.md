@@ -26,12 +26,12 @@ The package serves three roles:
 | ANF JSON round-trip | 103/103 |
 | Default byte-exact gate (`pipelineGolden`) | 102/103 byte-exact (80 baseline + 1 Go-only + 22 crypto-pending; all 22 crypto anchors live-regenerated, 0 inherited, 0 inert; 1/103 DEFERRED `bn254-pairing`) |
 | Formal-evidence gate (`pipelineConformance`) | **102/103 VERIFIED** (0 compiler/codegen axioms, 0 `native_decide` repo-wide; modulo ONLY `authBackend` & `preimageBackend`), 1/103 DEFERRED (`bn254-pairing`, Go-only) |
-| Full-wrapper & Fold-ON verification (`foldParity`, `runarVerify --self-test`) | **102/102 certified** in both Fold-OFF & Fold-ON (**102/102** `fullWrapper`, **102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `pinAligned`) |
+| Full-wrapper & Fold-ON verification (`foldParity`, `runarVerify --self-test`) | **102/102 certified** in both Fold-OFF & Fold-ON (**102/102** live byte-exact with no 100 KB cutoff, **102/102** `fullWrapper`, **102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `pinAligned`) |
 | Complex control flow & chained private helpers (`controlFlowVerify`, `verify-control-flow-suite.sh`) | **142 concrete runs + 14/14 TS-to-Lean certified** + Bug B negative anti-regression guards |
-| Front-end Pass 3 + Pass 4 + Pass 4.5 EC opt (`Frontend/*`, `verify-frontend-ast.sh --include-large`) | **101/102** Pass-3 typed, **102/102 (228/228 checks)** byte-exact TS AST → Lean `compileHexSafe` parity, **unconditional** secp256k1 group-order & 7-stage capstones (Wave 53a), **56** compiled-byte security invariants |
+| Front-end Pass 3 + Pass 4 + Pass 4.5 EC opt (`Frontend/*`, `verify-frontend-ast.sh --include-large`) | **101/102** Pass-3 typed (only intentional NEW-008 `oversize-bigint-shift` excluded), **102/102 (228/228 checks)** byte-exact TS AST → Lean `compileHexSafe` parity, **unconditional** secp256k1 group-order & 7-stage capstones (Wave 53a), **56** compiled-byte security invariants + arbitrary-tree slot splicing (`DeploymentSplicing.lean`, Wave 54) |
 | Project axioms (`scripts/check-tcb-drift.sh`) | **2** (was 125 → 40 → 2; **0 compiler/codegen axioms** — ONLY `authBackend` & `preimageBackend` in `ANF/Eval/Defs.lean`) |
 | Unproved `@[implemented_by]` compiler twins (Ratchet 4) | **0** (all 33 fast-path twins migrated to kernel-proved `@[csimp]` in Wave 52; `implemented_by = 2`, oracle axioms only) |
-| Opaque defaults / `partial def` / `sorry` / `native_decide` / Lean warnings | **0 / 0 / 0 / 0 / 0** (across all 146 tracked modules, `RUNAR_LEAN_STRICT=1`) |
+| Opaque defaults / `partial def` (`RunarVerification/`) / `sorry` / `native_decide` / Lean warnings | **0 / 0 / 0 / 0 / 0** (across all 147 tracked modules, `RUNAR_LEAN_STRICT=1`) |
 | VM differential assurance (`verify-vm-differential.sh`, `fuzz-vm-differential.sh`) | **166/166** adversarial vectors + **4,500/4,500** random programs across 15 opcode families vs `@bsv/sdk` `Spend` (**0 drifts**) |
 | Crypto codegen-to-spec proofs (0 axioms, 0 `native_decide`) | **13 primitive families** + **1,408 external KATs** (`tests/CryptoSpecKat.lean`) |
 

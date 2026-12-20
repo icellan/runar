@@ -8,15 +8,17 @@ ultimate authority.
 
 **Status:** **2 axioms** (`authBackend`, `preimageBackend` ONLY; **0 compiler/codegen
 axioms**; down from 125 → 38 → 2 in Wave 24), **0 `sorry`**, **0 `opaque`**,
-**0 `partial def`**, **0 `native_decide` repository-wide** (down from 121 → 0 in
-Wave 24; `native_decide in TCB: false` on every headline theorem), **0 unproved
-`@[implemented_by]` compiler twins** (all 33 fast-path peephole/emit/pipeline twins
-migrated to kernel-proved `@[csimp]` in Wave 52; Ratchet 4 in `scripts/check-tcb-drift.sh`
+**0 `partial def` under `RunarVerification/`** (library proofs & compiler model;
+standalone CLI/test drivers live under `tests/`), **0 `native_decide` repository-wide**
+(down from 121 → 0 in Wave 24; `native_decide in TCB: false` on every headline theorem),
+**0 unproved `@[implemented_by]` compiler twins** (all 33 fast-path peephole/emit/pipeline
+twins migrated to kernel-proved `@[csimp]` in Wave 52; Ratchet 4 in `scripts/check-tcb-drift.sh`
 enforces `implemented_by ≤ 2`, oracle axioms only), and **0 Lean compiler warnings** across
-all 146 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
+all 147 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
 **102/102** in-scope conformance fixtures are directly `VERIFIED` (both Fold-OFF and Fold-ON,
 **102/102** `cleanStack`, **102/102** `minimalData`, **102/102** `fullWrapper`, **102/102** `pinAligned`)
-and **102/102** are live byte-exact (`tests/PipelineGolden.lean`; only Go-only
+and **102/102** are live byte-exact in BOTH `tests/PipelineGolden.lean` AND `runarVerify --self-test`
+(no 100 KB cutoff — all 17 multi-MB crypto anchors are live-compiled and byte-compared; only Go-only
 `bn254-pairing` is deferred). Every headline theorem is machine-checked via
 `#audit_axioms` and drift-gated by `scripts/check-tcb-drift.sh`.
 
@@ -487,3 +489,21 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 5. **Go-only `bn254-pairing` (1/103 fixtures) and `@bindingVariant all` runtime
    acceptance:** Explicitly out of Lean scope (lowering & parse round-trip of
    `.all` are proved; runtime requires `nVersion > 1`).
+6. **Template (`artifact.script`) vs deployed locking script (`getLockingScript()`):**
+   `artifact.leanCertificate` binds `scriptSha256` to `artifact.script` (the compiled
+   template before SDK constructor-slot splicing or stateful `OP_RETURN` state-tail
+   appending). `packages/runar-sdk` (`verifyLeanCertificate`, `verifyDeployedLockingScript`)
+   explicitly reports `scope: 'direct' | 'template'` and lets callers enforce
+   `requireDirect` / `requireExactLockingScript` (`--verify-lean-direct` / `--require-direct`).
+   For arbitrary nested `.ifOp` trees (dispatch, control flow, stateful),
+   `Stack/CompSim/DeploymentSplicing.lean` (`spliceConstructorSlots_tree_eq_directEmit`,
+   `spliceConstructorSlots_tree_minimalData`) proves exact byte-equivalence and BIP-62
+   `MINIMALDATA` preservation of constructor-slot splicing.
+7. **Stateful `PushTxOracleConsistent` & output commitments:** Stateful end-to-end
+   theorems prove accept/reject equivalence under the abstract `PushTxOracleConsistent`
+   preimage oracle hypothesis; semantic output-byte commitments (e.g., `hash256(outputs)
+   == extractOutputHash(txPreimage)`) are enforced by the contract's on-chain assertions
+   and proved per-contract in `ProductionInvariants.lean` (including Wave 54's `TokenFT`
+   supply conservation under consensus-valid `SIGHASH_ALL | FORKID` = `65` + constructive
+   non-vacuous spendability witness), `StatefulCorpusInvariants.lean`, and
+   `FlagshipSecurityInvariants*.lean`.

@@ -47,6 +47,12 @@ if (!ir || !ir.contractName || !hex || !/^[0-9a-f]+$/i.test(hex)) {
 }
 const payload = ${JSON.stringify(jsonPayload)};
 payload.sawFoldFlag = args.includes('--fold');
+payload.sawEcOptFlag = args.includes('--ec-opt');
+payload.sawRequireDirectFlag = args.includes('--require-direct');
+const seenPath = process.env['RUNAR_VERIFY_STUB_CAPTURE'];
+if (seenPath) {
+  fs.writeFileSync(seenPath, JSON.stringify({ args, ir, hex }), 'utf-8');
+}
 process.stdout.write(JSON.stringify(payload) + '\\n');
 process.exit(${exitCode});
 `;
@@ -57,10 +63,13 @@ process.exit(${exitCode});
 describe('runar compile --verify-lean', () => {
   let tmpDir: string;
   let origEnv: string | undefined;
+  let origCaptureEnv: string | undefined;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-cli-verify-lean-'));
     origEnv = process.env['RUNAR_VERIFY_BIN'];
+    origCaptureEnv = process.env['RUNAR_VERIFY_STUB_CAPTURE'];
+    delete process.env['RUNAR_VERIFY_STUB_CAPTURE'];
     process.exitCode = undefined;
   });
 
@@ -69,6 +78,11 @@ describe('runar compile --verify-lean', () => {
       delete process.env['RUNAR_VERIFY_BIN'];
     } else {
       process.env['RUNAR_VERIFY_BIN'] = origEnv;
+    }
+    if (origCaptureEnv === undefined) {
+      delete process.env['RUNAR_VERIFY_STUB_CAPTURE'];
+    } else {
+      process.env['RUNAR_VERIFY_STUB_CAPTURE'] = origCaptureEnv;
     }
     process.exitCode = undefined;
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -195,5 +209,167 @@ describe('runar compile --verify-lean', () => {
 
     await compileCommand([srcPath], { output: outDir, verifyLean: true });
     expect(process.exitCode).toBe(1);
+  });
+
+  it('passes true pre-Pass-4.25/4.5 unoptimized ANF, --fold, --ec-opt, and --require-direct to runarVerify (Wave 54 F8)', async () => {
+    const srcPath = path.join(tmpDir, 'FoldCheck.runar.ts');
+    const outDir = path.join(tmpDir, 'out');
+    const capturePath = path.join(tmpDir, 'captured.json');
+    const foldableContract = `
+import { SmartContract, assert } from 'runar-lang';
+
+export class FoldCheck extends SmartContract {
+  readonly target: bigint;
+
+  constructor(target: bigint) {
+    super(target);
+    this.target = target;
+  }
+
+  public check(x: bigint) {
+    const k = 1n + 2n;
+    assert(x + k === this.target);
+  }
+}
+`;
+    fs.writeFileSync(srcPath, foldableContract, 'utf-8');
+
+    const stub = makeStubVerifier(tmpDir, 'stub-flags.js', {
+      name: 'FoldCheck',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      compiledBytes: 20,
+      certificate: {
+        theorem: 'RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees',
+        deployment: 'canonical-ctor',
+        fold: 'fold-on',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+      },
+      error: null,
+    });
+    process.env['RUNAR_VERIFY_BIN'] = stub;
+    process.env['RUNAR_VERIFY_STUB_CAPTURE'] = capturePath;
+
+    await compileCommand([srcPath], {
+      output: outDir,
+      verifyLean: true,
+      verifyLeanDirect: true,
+    });
+    expect(process.exitCode).toBeUndefined();
+
+    const captured = JSON.parse(fs.readFileSync(capturePath, 'utf-8')) as {
+      args: string[];
+      ir: { methods: Array<{ name: string; body: Array<{ value: { kind: string; op?: string } }> }> };
+    };
+    expect(captured.args).toContain('--fold');
+    expect(captured.args).toContain('--ec-opt');
+    expect(captured.args).toContain('--require-direct');
+    // Pre-optimization ANF must still contain BOTH '+' bin_ops (1n + 2n was NOT pre-folded)!
+    const checkMethod = captured.ir.methods.find(m => m.name === 'check');
+    expect(checkMethod).toBeDefined();
+    const plusOps = checkMethod!.body.filter(b => b.value.kind === 'bin_op' && b.value.op === '+');
+    expect(plusOps.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('still fetches pre-Pass-4.5 ANF when --disable-constant-folding is set but EC optimizer is enabled (Wave 54 F8)', async () => {
+    const srcPath = path.join(tmpDir, 'EcOptCheck.runar.ts');
+    const outDir = path.join(tmpDir, 'out');
+    const capturePath = path.join(tmpDir, 'captured-ec.json');
+    const ecContract = `
+import { SmartContract, assert, Point, ecMul, ecPointX } from 'runar-lang';
+
+export class EcOptCheck extends SmartContract {
+  readonly expectedX: bigint;
+
+  constructor(expectedX: bigint) {
+    super(expectedX);
+    this.expectedX = expectedX;
+  }
+
+  public check(p: Point) {
+    const r = ecMul(p, 1n);
+    assert(ecPointX(r) === this.expectedX);
+  }
+}
+`;
+    fs.writeFileSync(srcPath, ecContract, 'utf-8');
+
+    const stub = makeStubVerifier(tmpDir, 'stub-ec-opt.js', {
+      name: 'EcOptCheck',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      compiledBytes: 20,
+      certificate: {
+        theorem: 'RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees',
+        deployment: 'canonical-ctor',
+        fold: 'fold-off',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+      },
+      error: null,
+    });
+    process.env['RUNAR_VERIFY_BIN'] = stub;
+    process.env['RUNAR_VERIFY_STUB_CAPTURE'] = capturePath;
+
+    await compileCommand([srcPath], {
+      output: outDir,
+      verifyLean: true,
+      disableConstantFolding: true,
+    });
+    expect(process.exitCode).toBeUndefined();
+
+    const captured = JSON.parse(fs.readFileSync(capturePath, 'utf-8')) as {
+      args: string[];
+      ir: { methods: Array<{ name: string; body: Array<{ value: { kind: string; func?: string } }> }> };
+    };
+    expect(captured.args).not.toContain('--fold');
+    expect(captured.args).toContain('--ec-opt');
+    // Pre-Pass-4.5 ANF must STILL contain the `ecMul` call before Pass 4.5 rewrites `ecMul(p, 1n) -> p`!
+    const checkMethod = captured.ir.methods.find(m => m.name === 'check');
+    expect(checkMethod).toBeDefined();
+    const hasEcMul = checkMethod!.body.some(b => b.value.kind === 'call' && b.value.func === 'ecMul');
+    expect(hasEcMul).toBe(true);
+  });
+
+  it('fails closed if runarVerify reports any hardening gate false (Wave 54 F5/F8)', async () => {
+    const srcPath = path.join(tmpDir, 'P2PKH.runar.ts');
+    const outDir = path.join(tmpDir, 'out');
+    fs.writeFileSync(srcPath, P2PKH_CONTRACT, 'utf-8');
+
+    const stub = makeStubVerifier(tmpDir, 'stub-hardening-fail.js', {
+      name: 'P2PKH',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      cleanStack: false,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      compiledBytes: 25,
+      certificate: {
+        theorem: 'RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees',
+        deployment: 'canonical-ctor',
+        fold: 'fold-on',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+      },
+      error: null,
+    });
+    process.env['RUNAR_VERIFY_BIN'] = stub;
+
+    await compileCommand([srcPath], { output: outDir, verifyLean: true });
+    expect(process.exitCode).toBe(1);
+    expect(fs.existsSync(path.join(outDir, 'P2PKH.runar.json'))).toBe(false);
   });
 });
