@@ -4,12 +4,12 @@ require_relative '../spec_helper'
 require_relative 'P2Blake3PKH.runar'
 
 RSpec.describe P2Blake3PKH do
-  # blake3_hash is mocked -- always returns 32 zero bytes as hex.
-  # Construct contracts with pub_key_hash = '00' * 32 so the hash check passes.
+  # blake3_hash is real (standard BLAKE3 for messages of up to 64 bytes), not a
+  # mock. Construct contracts with pub_key_hash = blake3_hash(pk) so the hash check passes.
   let(:alice)          { Runar::TestKeys::ALICE }
   let(:pk)             { alice.pub_key }
   let(:sig)            { alice.test_sig }
-  let(:mock_hash)      { blake3_hash(pk) }  # '00' * 32 in test mode
+  let(:mock_hash)      { blake3_hash(pk) }  # real BLAKE3 digest of the public key
 
   describe '#unlock' do
     it 'unlocks with a valid signature when pub_key_hash matches mock blake3_hash' do

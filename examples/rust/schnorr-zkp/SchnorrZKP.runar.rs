@@ -62,3 +62,13 @@ impl SchnorrZKP {
         assert!(ec_point_y(&s_g) == ec_point_y(&rhs));
     }
 }
+
+// WARNING — this is a proof of KNOWLEDGE, not a spend authorization, and it
+// is REPLAYABLE. The challenge e = hash256(R || P) binds the witness to the
+// commitment and public key but NOT to the spending transaction. A valid
+// (rPoint, s) pair is therefore a bearer credential: once it appears
+// on-chain, any observer can replay the same (rPoint, s) to satisfy any
+// other UTXO that carries an identical SchnorrZKP locking script (same
+// pubKey). Do NOT use this contract as a standalone spend gate. To bind a
+// proof to a particular spend, fold the sighash/preimage into the challenge
+// (e = hash256(R || P || sighash)) so a witness is valid for exactly one tx.
