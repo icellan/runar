@@ -18,6 +18,7 @@ import {
   SyntaxKind,
   Node,
   ts,
+  type VariableDeclaration,
 } from 'ts-morph';
 import type {
   CallExpression,
@@ -1125,6 +1126,7 @@ function parseVariableStatement(
 
   // We only handle single-declaration variable statements
   const decl = decls[0]!;
+  refuseBindingPattern(decl, file, errors); // F-0804
   const name = decl.getName();
 
   const flags = declList.getFlags();
@@ -1271,6 +1273,7 @@ function parseForStatement(
     }
     if (decls.length > 0) {
       const decl = decls[0]!;
+      refuseBindingPattern(decl, file, errors); // F-0804
       const name = decl.getName();
       const initExpr = decl.getInitializer();
 
@@ -2351,6 +2354,23 @@ function firstNonAsciiOutsideLiterals(src: string): number {
     }
   }
   return -1;
+}
+
+/**
+ * F-0804: a destructuring declaration (`const [a, b] = ...`, `const { a } =
+ * ...`) is not supported. `getName()` on a binding pattern returns the
+ * pattern's text, so it used to bind one variable literally named "[a, b]".
+ * The wording is the Rust tier's; every native tier refuses at parse.
+ */
+function refuseBindingPattern(decl: VariableDeclaration, file: string, errors: CompilerDiagnostic[]): void {
+  const nameNode = decl.getNameNode();
+  if (!Node.isIdentifier(nameNode)) {
+    errors.push(makeDiagnostic(
+      'Destructuring patterns are not supported in variable declarations',
+      'error',
+      locFromNode(nameNode, file),
+    ));
+  }
 }
 
 function locFromNode(node: Node, file: string): SourceLocation {
