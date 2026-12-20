@@ -446,6 +446,30 @@ check_versions() {
     fi
   done
 
+  # F-1169: the SDK READMEs' "Versioning and stability" sections once said
+  # "the crate version is `0.5.x`" and promised a `0.x.y` stability line while
+  # the packages were at 1.0.0-rc.1. Their prose is not rewritten by
+  # bump_version, so --check flags a 0.x version claim instead of letting it
+  # drift again. Matched shapes: version is `0.<n>`, `0.<n>.x`, `0.x.y`, and
+  # "Pre-1.0 stability".
+  local readme_stale_re='version is `0\.|`0\.[0-9]+\.x`|`0\.x\.y`|[Pp]re-1\.0 stability'
+  local sdk_readme
+  for sdk_readme in \
+    "$ROOT/packages/runar-rs/README.md" \
+    "$ROOT/packages/runar-rb/README.md" \
+    "$ROOT/packages/runar-py/README.md"; do
+    # A missing README is skipped, not failed: the throwaway trees the
+    # r211/N-080/N-172 tests build hold only the files those tests are about.
+    [ -f "$sdk_readme" ] || continue
+    local stale_hits
+    stale_hits="$(grep -nE "$readme_stale_re" "$sdk_readme" || true)"
+    if [ -n "$stale_hits" ]; then
+      echo "  ✗ ${sdk_readme#"$ROOT"/}: stale 0.x version claim (expected $expected):"
+      echo "$stale_hits" | sed 's/^/      /'
+      ok=false
+    fi
+  done
+
   if $ok; then
     echo "  All versions consistent."
   else

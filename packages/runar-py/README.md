@@ -1751,11 +1751,11 @@ Subclass `WalletClient` to bridge to your wallet's API, then use `WalletProvider
 
 ## Versioning and stability
 
-`runar` follows semantic versioning. The current version (see [pyproject.toml](pyproject.toml)) tracks the wider Rúnar release train — minor versions add features and may change ABI; patch versions are backward-compatible.
+`runar` follows semantic versioning. The current version (see [pyproject.toml](pyproject.toml)) is `1.0.0-rc.1`, the first release candidate for the Rúnar `1.0.0` line, and tracks the wider Rúnar release train.
 
 The compiled artifact JSON format (`RunarArtifact`) is part of the cross-SDK conformance contract and is stable across all 7 SDKs at any given version. See [conformance/sdk-output/](../../conformance/sdk-output/) for byte-identity proofs.
 
-The `runar.sdk` API surface is considered stable; deprecations are signaled in the changelog one minor release before removal.
+Until `1.0.0` ships, the `runar.sdk` API may still change between release candidates. No deprecation window is promised: a breaking change can land without a prior deprecation. Breaking changes are listed in [`CHANGELOG.md`](../../CHANGELOG.md) under a `BREAKING` entry (for example, `PreparedCall.op_push_tx_sig` was removed outright).
 
 ---
 

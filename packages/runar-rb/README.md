@@ -1519,11 +1519,11 @@ A: Stateful contracts have implicit compiler-injected params (`_changePKH`, `_ch
 
 `runar-lang` follows semantic versioning. The current version is `1.0.0-rc.1` (see [`runar.gemspec`](runar.gemspec)), the first release candidate for the Rúnar `1.0.0` line.
 
-**Pre-1.0 stability promise:** within a `0.x.y` series, patch releases (`0.x.y → 0.x.(y+1)`) are bug-fix-only and do not change the public API. Minor releases (`0.x.y → 0.(x+1).0`) may introduce breaking changes; check the release notes.
+**Release-candidate status:** until `1.0.0` ships, the public API may still change between release candidates, and no deprecation window is promised: a breaking change can land without a prior deprecation. Breaking changes are listed in [`CHANGELOG.md`](../../CHANGELOG.md) under a `BREAKING` entry (for example, `PreparedCall#op_push_tx_sig` was removed outright).
 
-The artifact JSON format is the canonical cross-SDK contract: any change to the schema bumps the minor version and is coordinated across all seven SDKs. The on-chain script-emission rules are stabilised by the conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output/) — a change to `RunarContract#get_locking_script` that breaks one of those tests will not be released.
+The artifact JSON format is the canonical cross-SDK contract: a change to the schema is made in all seven SDKs together. The artifact's `version` field (`runar-v<compiler version>`) is not read by any SDK tier, so it does not gate compatibility. The on-chain script-emission rules are stabilised by the conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output/) — a change to `RunarContract#get_locking_script` that breaks one of those tests will not be released.
 
-The following are not yet stable and may evolve before 1.0:
+The following are not yet stable and may evolve before `1.0.0`:
 
 - The exact constructor signature of `WalletProvider` (`arc_url:`, `overlay_url:`, `funding_tag:`).
 - The cross-target codegen API (`generate_typescript`, `generate_go`, etc.) is being unified across the seven SDKs.

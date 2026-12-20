@@ -380,8 +380,8 @@ The final output of compilation is a JSON artifact (specified in `spec/artifact-
 
 ```json
 {
-  "version": "runar-v0.1.0",
-  "compilerVersion": "0.1.0",
+  "version": "runar-v1.0.0-rc.1",
+  "compilerVersion": "1.0.0-rc.1",
   "contractName": "P2PKH",
   "abi": {
     "constructor": { "params": [{ "name": "pubKeyHash", "type": "Addr" }] },

@@ -2028,28 +2028,25 @@ provider; the SDK doesn't poll.
 
 ## 16. Versioning and Stability
 
-The Rúnar Rust SDK follows semantic versioning. As of this README the crate
-version is `0.5.x`; the `0.x` line carries the **unstable** marker — minor
-bumps may break public APIs. We do however commit to the following:
+The Rúnar Rust SDK follows semantic versioning. The crate version is
+`1.0.0-rc.1` (see [`Cargo.toml`](Cargo.toml)), the first release candidate for
+the `1.0.0` line. Until `1.0.0` ships, public APIs may still change between
+release candidates, and no deprecation window is promised: a breaking change
+can land without a prior deprecation. Breaking changes are listed in
+[`CHANGELOG.md`](../../CHANGELOG.md) under a `BREAKING` entry (for example,
+`PreparedCall.op_push_tx_sig` was removed outright).
 
-- `RunarContract::deploy` / `::call` / `::prepare_call` / `::finalize_call`
-  signatures are frozen for the `0.5.x` line. Optional `CallOptions` fields
-  may be added in patch releases (additive change, default value preserves
-  behaviour).
-- `Provider` and `Signer` trait methods are frozen for the `0.5.x` line.
-- Wire formats (artifact JSON, `SdkValue`'s mapping to script bytes) are
-  governed by the `version` field on the artifact and validated by the
-  cross-SDK conformance suite — they will not change incompatibly within a
-  language version.
+The artifact JSON carries a `version` field (`runar-v<compiler version>`), but
+no SDK tier reads or checks it (see "Backward Compatibility" in
+[`spec/artifact-format.md`](../../spec/artifact-format.md)), so it does not
+govern compatibility. What holds the wire formats (artifact JSON, `SdkValue`'s
+mapping to script bytes) steady across SDKs is the cross-SDK conformance suite.
 
-**Cross-SDK byte identity** — every `0.5.x` release of the seven Rúnar SDKs
+**Cross-SDK byte identity** — every release of the seven Rúnar SDKs
 (TS, Go, Rust, Python, Zig, Ruby, Java) produces byte-identical deployed
 locking scripts for the same artifact + constructor args. This is verified
 by [`conformance/sdk-output/`](../../conformance/sdk-output/) on every CI
 run. If you observe a divergence, please file an issue.
-
-When the language reaches `1.0` the SDK will follow with the same
-guarantees, locking the trait surface for the entire `1.x` line.
 
 ---
 

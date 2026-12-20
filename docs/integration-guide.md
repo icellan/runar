@@ -184,7 +184,7 @@ console.log(artifact.stateFields);    // [{ name: "count", type: "bigint", index
 
 ```json
 {
-  "version": "runar-v0.1.0",
+  "version": "runar-v1.0.0-rc.1",
   "contractName": "Counter",
   "abi": {
     "constructor": { "params": [{ "name": "count", "type": "bigint" }] },
