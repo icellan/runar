@@ -21,7 +21,7 @@ The package serves three roles:
 
 | Area | Status |
 |---|---:|
-| Conformance fixtures discovered (Lean-recognised) | 103/103 (dynamic `readDir`) |
+| Conformance fixtures discovered (Lean-recognised) | 104/104 (dynamic `readDir`) |
 | ANF parse + well-formedness (`goldenLoad`) | 103/103 |
 | ANF JSON round-trip | 103/103 |
 | Default byte-exact gate (`pipelineGolden`) | 102/103 byte-exact (80 baseline + 1 Go-only + 22 crypto-pending; all 22 crypto anchors live-regenerated, 0 inherited, 0 inert; 1/103 DEFERRED `bn254-pairing`) |
