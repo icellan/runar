@@ -1166,3 +1166,107 @@ func TestBBExt4Inv_Script_WrongResult(t *testing.T) {
 		t.Error("expected script failure with wrong expected value but execution succeeded")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// BabyBear base-field script tests (F-1174)
+// ---------------------------------------------------------------------------
+//
+// The integration tests under integration/{go,ts}/babybear-vectors* run only a
+// representative subset on regtest and say the rest "runs in
+// codegen/script_correctness_test.go". Until now nothing here did: the emitted
+// base-field script (EmitBBFieldAdd/Sub/Mul/Inv) ran offline only against the
+// r119 canonicity cases, never against the Plonky3 vectors. These execute every
+// vector in tests/vectors/babybear_{add,sub,mul,inv}.json through the go-sdk
+// interpreter, mirroring the KoalaBear loops above.
+//
+// What they prove: the emitted Bitcoin Script computes the vector's expected
+// value for every vector of the four operations. What they do not prove: that
+// the vector files themselves are right (they come from Plonky3), or the
+// non-canonical-input behaviour (r119 covers that).
+
+// bbVectorCounts pins the size of each vector file so a truncated file or a
+// loop that silently runs fewer vectors cannot pass. The total, 829, is the
+// figure integration/ts/babybear-vectors.test.ts quotes.
+var bbVectorCounts = map[string]int{
+	"babybear_add.json": 187,
+	"babybear_sub.json": 226,
+	"babybear_mul.json": 253,
+	"babybear_inv.json": 163,
+}
+
+func requireBBVectorCount(t *testing.T, filename string, got int) {
+	t.Helper()
+	if want := bbVectorCounts[filename]; got != want {
+		t.Fatalf("%s holds %d vectors, expected %d: the vector file changed or was truncated", filename, got, want)
+	}
+}
+
+func TestBBFieldAdd_Script(t *testing.T) {
+	requireBBVectorCount(t, "babybear_add.json", len(loadKBVectors(t, "babybear_add.json")))
+	testKBBinaryOp(t, "babybear_add.json", EmitBBFieldAdd)
+}
+
+func TestBBFieldSub_Script(t *testing.T) {
+	requireBBVectorCount(t, "babybear_sub.json", len(loadKBVectors(t, "babybear_sub.json")))
+	testKBBinaryOp(t, "babybear_sub.json", EmitBBFieldSub)
+}
+
+func TestBBFieldMul_Script(t *testing.T) {
+	requireBBVectorCount(t, "babybear_mul.json", len(loadKBVectors(t, "babybear_mul.json")))
+	testKBBinaryOp(t, "babybear_mul.json", EmitBBFieldMul)
+}
+
+// TestBBFieldInv_Script runs all 163 vectors of babybear_inv.json through
+// EmitBBFieldInv on the go-sdk interpreter.
+func TestBBFieldInv_Script(t *testing.T) {
+	vecs := loadKBVectors(t, "babybear_inv.json")
+	requireBBVectorCount(t, "babybear_inv.json", len(vecs))
+	opOps := gatherOps(EmitBBFieldInv)
+
+	for _, v := range vecs {
+		t.Run(v.Desc, func(t *testing.T) {
+			var ops []StackOp
+			ops = append(ops, pushInt64(v.A))
+			ops = append(ops, opOps...)
+			ops = append(ops, pushInt64(v.Expected))
+			ops = append(ops, opcode("OP_EQUALVERIFY"))
+			ops = append(ops, opcode("OP_1"))
+
+			if err := buildAndExecute(t, ops); err != nil {
+				t.Errorf("script failed: %v", err)
+			}
+		})
+	}
+}
+
+// TestBBField_Script_WrongResult is the reject-path near-miss for the loops
+// above: a deliberately wrong expected value must fail script execution, so the
+// loops cannot pass vacuously.
+func TestBBField_Script_WrongResult(t *testing.T) {
+	cases := []struct {
+		name string
+		emit func(func(StackOp))
+		args []int64
+		want int64 // deliberately wrong
+	}{
+		{"add 2+3 != 6", EmitBBFieldAdd, []int64{2, 3}, 6},
+		{"sub 5-3 != 3", EmitBBFieldSub, []int64{5, 3}, 3},
+		{"mul 4*5 != 21", EmitBBFieldMul, []int64{4, 5}, 21},
+		{"inv(2) != 2", EmitBBFieldInv, []int64{2}, 2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var ops []StackOp
+			for _, a := range c.args {
+				ops = append(ops, pushInt64(a))
+			}
+			ops = append(ops, gatherOps(c.emit)...)
+			ops = append(ops, pushInt64(c.want))
+			ops = append(ops, opcode("OP_EQUALVERIFY"))
+			ops = append(ops, opcode("OP_1"))
+			if err := buildAndExecute(t, ops); err == nil {
+				t.Error("a wrong expected value must fail script execution")
+			}
+		})
+	}
+}

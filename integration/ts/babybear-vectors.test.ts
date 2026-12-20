@@ -110,7 +110,8 @@ async function mapConcurrent<T, R>(items: T[], limit: number, fn: (item: T, idx:
  * - One power-of-2 case
  * - 5 random values (general case)
  *
- * Full vector coverage runs in codegen/script_correctness_test.go (go-sdk interpreter).
+ * Every vector runs in compilers/go/codegen/script_correctness_test.go
+ * (TestBBFieldAdd/Sub/Mul/Inv_Script, go-sdk interpreter).
  * Integration tests just prove the compiled Script works on a real node.
  */
 function selectRepresentative(vectors: TestVector[]): TestVector[] {
@@ -211,7 +212,7 @@ async function runUnaryVectors(source: string, fileName: string, vectors: TestVe
 describe('Baby Bear Vectors — Addition', () => {
   const vf = loadVectors('babybear_add.json');
 
-  it(`validates ${vf.vectors.length} addition vectors on regtest`, async () => {
+  it(`validates a representative ${selectRepresentative(vf.vectors).length} of ${vf.vectors.length} addition vectors on regtest`, async () => {
     await runBinaryVectors(bbAddSource, 'BBAddVec.runar.ts', vf.vectors);
   }, 600_000);
 });
@@ -219,7 +220,7 @@ describe('Baby Bear Vectors — Addition', () => {
 describe('Baby Bear Vectors — Subtraction', () => {
   const vf = loadVectors('babybear_sub.json');
 
-  it(`validates ${vf.vectors.length} subtraction vectors on regtest`, async () => {
+  it(`validates a representative ${selectRepresentative(vf.vectors).length} of ${vf.vectors.length} subtraction vectors on regtest`, async () => {
     await runBinaryVectors(bbSubSource, 'BBSubVec.runar.ts', vf.vectors);
   }, 600_000);
 });
@@ -227,7 +228,7 @@ describe('Baby Bear Vectors — Subtraction', () => {
 describe('Baby Bear Vectors — Multiplication', () => {
   const vf = loadVectors('babybear_mul.json');
 
-  it(`validates ${vf.vectors.length} multiplication vectors on regtest`, async () => {
+  it(`validates a representative ${selectRepresentative(vf.vectors).length} of ${vf.vectors.length} multiplication vectors on regtest`, async () => {
     await runBinaryVectors(bbMulSource, 'BBMulVec.runar.ts', vf.vectors);
   }, 600_000);
 });
@@ -235,7 +236,7 @@ describe('Baby Bear Vectors — Multiplication', () => {
 describe('Baby Bear Vectors — Inverse', () => {
   const vf = loadVectors('babybear_inv.json');
 
-  it(`validates ${vf.vectors.length} inverse vectors on regtest`, async () => {
+  it(`validates a representative ${selectRepresentative(vf.vectors).length} of ${vf.vectors.length} inverse vectors on regtest`, async () => {
     await runUnaryVectors(bbInvSource, 'BBInvVec.runar.ts', vf.vectors);
   }, 600_000);
 });
