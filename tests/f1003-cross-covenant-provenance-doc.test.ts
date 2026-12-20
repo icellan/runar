@@ -10,7 +10,7 @@
  * output depends on how the digest was obtained and bound to that output,
  * which this contract neither checks nor can check.
  *
- * Proves: in the eight formats that carry the introduction (Zig has none), the
+ * Proves (round 2 adds the Zig trailer and docs/cross-covenant-pattern.md): in the eight formats that carry the introduction (Zig has none), the
  * "data is authentic" claim is gone, a hash match is described as byte
  * authentication against a digest fixed at construction, and the use-case list
  * is flagged as needing the digest bound to a real output. The TypeScript step-1
@@ -64,6 +64,25 @@ describe('F-1003: CrossCovenantRef describes a hash match as byte authentication
   it('TypeScript step-1 comment makes provenance conditional on the digest origin', () => {
     const text = normalize(read('examples/ts/cross-covenant/CrossCovenantRef.runar.ts'));
     expect(text).not.toMatch(/This proves the output data is authentic/);
-    expect(text).toMatch(/origin depends on how the digest was obtained/);
+    expect(text).toMatch(/whether they came from the expected covenant depends on how the digest was obtained/);
+    expect(text).not.toMatch(/the expected covenant, the origin depends/);
+  });
+
+  // Round 2: the Zig port has no introduction, so it carries a trailer after its last line of code.
+  it('Zig port: trailer states byte authentication and the provenance condition', () => {
+    const text = normalize(read('examples/zig/cross-covenant/CrossCovenantRef.runar.zig'));
+    expect(text).toMatch(/byte authentication against a digest fixed at construction/);
+    expect(text).toMatch(/whether they came from a particular output depends on how the digest was obtained/);
+  });
+
+  // Round 2: the pattern guide made the same claim the examples no longer make.
+  it('docs/cross-covenant-pattern.md: a hash match is byte authentication, provenance is conditional', () => {
+    const text = normalize(read('docs/cross-covenant-pattern.md'));
+    expect(text).not.toMatch(/verifies authenticity by hashing/);
+    expect(text).not.toMatch(/\/\/ verify authenticity/);
+    expect(text).not.toMatch(/Verify the output came from the expected covenant/);
+    expect(text).not.toMatch(/proves the output data matches the expected covenant script/);
+    expect(text).toMatch(/byte authentication only/);
+    expect(text).toMatch(/does NOT show those bytes came from any particular transaction output/);
   });
 });

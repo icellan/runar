@@ -8,24 +8,28 @@ another transaction's output requires a different approach.
 
 ## Solution
 
-Pass the referenced output data as a method parameter. The covenant verifies
-authenticity by hashing it and comparing against a known script hash.
+Pass the referenced output data as a method parameter. The covenant hashes the
+supplied bytes and compares the result against a digest fixed at construction.
+That is byte authentication only: whether the bytes are a particular
+transaction's output depends on how the digest was obtained (see Security
+Properties).
 
 ```
 Unlocking Script (provided by the spender):
   [referencedOutput] [other args...] [method selector]
 
 Covenant Logic:
-  1. hash256(referencedOutput) === this.expectedScriptHash  // verify authenticity
+  1. hash256(referencedOutput) === this.expectedDigest  // byte-authenticate against the precommitted digest
   2. stateRoot = substr(referencedOutput, offset, 32)       // extract data
   3. ... use stateRoot in business logic ...
 ```
 
 ## How It Works
 
-### Step 1: Store the expected script hash
+### Step 1: Store the expected digest
 
-The covenant stores the hash of the source covenant's output script at
+The covenant stores the hash256 of the complete serialized source output (the
+exact bytes the spender will later supply, not only its locking script) at
 construction time (as a `readonly` property):
 
 ```typescript
@@ -52,19 +56,21 @@ public withdraw(
 ### Step 3: Verify and extract
 
 ```typescript
-// Verify the output came from the expected covenant
+// Byte-authenticate the supplied bytes against the precommitted digest
 const outputHash = hash256(referencedOutput);
 assert(outputHash === this.stateCovenantScriptHash);
 
-// Extract the state root (at a known offset in the output script)
+// Extract the state root (at a known offset, counted from byte 0 of referencedOutput)
 const stateRoot = substr(referencedOutput, stateRootOffset, 32n);
 ```
 
 ## Security Properties
 
-- **Authenticity**: The hash comparison proves the output data matches the
-  expected covenant script. An attacker cannot forge output data without
-  finding a hash collision.
+- **Byte authentication**: The hash comparison proves the supplied bytes equal
+  the bytes the digest was computed over. An attacker cannot substitute
+  different bytes without finding a hash collision. It does NOT show those
+  bytes came from any particular transaction output: that holds only if the
+  digest was obtained from, and bound to, that output by some separate means.
 
 - **Freshness**: This pattern does NOT guarantee the referenced output is
   from the latest transaction. For freshness, combine with a block height
@@ -78,13 +84,15 @@ const stateRoot = substr(referencedOutput, stateRootOffset, 32n);
 - The spender must provide the referenced output data in the unlocking
   script. This increases transaction size.
 
-- The covenant must know the offset where data is located within the
-  referenced output script. This is determined by the source covenant's
-  script structure.
+- The covenant must know the offset where data is located within the hashed
+  argument, counted from byte 0 of it (for a serialized output that includes
+  the 8-byte amount and the script-length varint; the contract parses no
+  output framing). This is determined by the source covenant's script
+  structure.
 
-- This verifies a *specific output script hash*, not a *specific UTXO*, and not
-  even that any UTXO with that script is being spent by this transaction. All it
-  proves is that the spender could produce bytes with that hash — and locking
+- This verifies a *specific digest of the supplied bytes*, not a *specific UTXO*,
+  and not even that any UTXO with that script is being spent by this transaction.
+  All it proves is that the spender could produce bytes with that hash — and locking
   scripts are public, so that is free. Multiple UTXOs with the same script would
   all pass verification, and so would a transaction spending none of them.
 

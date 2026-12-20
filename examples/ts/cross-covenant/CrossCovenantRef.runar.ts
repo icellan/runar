@@ -45,7 +45,7 @@ class CrossCovenantRef extends SmartContract {
     stateRootOffset: bigint,
   ) {
     // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
-    // This authenticates the bytes only; whether they came from the expected covenant, the origin depends on how the digest was obtained.
+    // This authenticates the bytes only; whether they came from the expected covenant depends on how the digest was obtained.
     const outputHash = hash256(referencedOutput);
     assert(outputHash === this.sourceScriptHash);
 
