@@ -1564,8 +1564,24 @@ public final class JavaParser {
         private final String content;
 
         StringSource(String name, String content) {
-            super(URI.create("mem:///" + name), Kind.SOURCE);
+            super(memUri(name), Kind.SOURCE);
             this.content = content;
+        }
+
+        /**
+         * F-0813: the URI is built from the file's base name, quoted by the
+         * multi-argument URI constructor. Concatenating the caller's path
+         * unescaped threw IllegalArgumentException for a legal path with a
+         * space (or {@code %}, {@code #}). javac reads only the base name
+         * (the public-class check); diagnostics name the caller's path.
+         */
+        private static URI memUri(String name) {
+            String base = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1);
+            try {
+                return new URI("mem", null, "/" + base, null);
+            } catch (java.net.URISyntaxException e) {
+                throw new ParseException("cannot represent source file name " + name + ": " + e.getMessage());
+            }
         }
 
         @Override
