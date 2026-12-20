@@ -16,8 +16,10 @@
 //! value, including truncation toward zero for negative operands, the lo > hi
 //! clamp order, and sqrt's exact floor.
 //! Does NOT prove: native aborts. An `abort` vector ends in a Zig panic, which
-//! a test cannot observe in-process; those are replayed out-of-process through
-//! the examples/zig assert_probe (MathDemo_test.zig / FunctionPatterns_test.zig).
+//! a test cannot observe in-process; the abort CLASSES are replayed
+//! out-of-process through the examples/zig assert_probe (MathDemo_test.zig /
+//! FunctionPatterns_test.zig) with the contracts' own operands, not row by row
+//! (F-0897: log2 of zero and of a negative are MathDemo abort vectors).
 //! Values are limited to i64, the native Bigint.
 
 const std = @import("std");

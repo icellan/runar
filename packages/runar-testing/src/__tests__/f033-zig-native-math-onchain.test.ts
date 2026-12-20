@@ -256,6 +256,21 @@ describe('F-033: examples/zig math contracts — compiled script verdict on Spen
     }
   }, 120_000);
 
+  // F-0897: the abort rows of f033-math-builtins-onchain.json are only
+  // replayed by class through the examples/zig assert_probe (the in-process
+  // builtins test cannot observe a panic). log2 had no MathDemo abort vector,
+  // so its abort class (log2 of zero and of a negative) was not replayed
+  // natively at all. Proves: the MathDemo vector file carries both rows; the
+  // verdict test above then pins that the script rejects them and
+  // MathDemo_test.zig replays every abort row natively. Does not prove: the
+  // native Zig abort itself (Zig is read and ast-checked only locally).
+  it('F-0897: MathDemo vectors cover the log2 abort class (zero and negative init)', () => {
+    const { cases } = readVectors<{ cases: ExampleCase[] }>('examples/zig/math-demo/onchain-vectors.json');
+    const log2Aborts = cases.filter((c) => c.method === 'computeLog2' && c.expect === 'abort');
+    expect(log2Aborts.some((c) => c.init === 0n), 'log2(0) abort vector').toBe(true);
+    expect(log2Aborts.some((c) => c.init < 0n), 'log2(negative) abort vector').toBe(true);
+  });
+
   it('FunctionPatterns.runar.zig: every vector matches the on-chain verdict', async () => {
     const rel = 'examples/zig/function-patterns/FunctionPatterns.runar.zig';
     const source = readFileSync(resolve(REPO, rel), 'utf8');
