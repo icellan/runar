@@ -191,3 +191,12 @@ test "fungible token merge swapped assignment yields the swapped, identical tupl
     try expectPairMerge(50, 20, 30, 0, true, 70, 30);
     try expectPairMerge(30, 0, 50, 20, false, 70, 30);
 }
+
+// F-1154: identity mismatch, isolated. The accepted baseline is the pair merge
+// above (independently derived scripts that differ only in the state tail); the
+// probe is the same fixture with one byte of the companion's code body changed,
+// and must die with the Runar assertion marker.
+test "fungible token merge refuses a companion whose code body differs by one byte" {
+    try expectPairMerge(30, 0, 50, 20, true, 30, 70);
+    try root.expectAssertFailure("token-ft-merge-companion-code-differs");
+}

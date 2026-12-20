@@ -652,3 +652,41 @@ describe('merge from both input perspectives (F-1152)', () => {
     expect(tuple(fromSecond)).toEqual(tuple(fromFirst));
   });
 });
+
+describe('merge companion identity is derived independently (F-1154)', () => {
+  const CODE_PREFIX_GUARD =
+    'assert(substr(myBody, 0n, len(myBody) - 49n) === substr(companionBody, 0n, len(companionBody) - 49n));';
+  // A different token contract: one code byte of the shared body differs.
+  const OTHER_CODE_FILLER = '52' + PAIR_CODE_FILLER.slice(2);
+
+  it('the two continuation scripts are derived independently and agree only on the code part', () => {
+    const scriptA = pairLockingScript(PAIR_A.primary, PAIR_A.merge);
+    const scriptB = pairLockingScript(PAIR_B.primary, PAIR_B.merge);
+    expect(scriptA).not.toBe(scriptB);
+    // Same code part (everything before the 49-byte tail), different state tails.
+    expect(scriptA.slice(0, -98)).toBe(scriptB.slice(0, -98));
+    expect(scriptA.slice(-98)).not.toBe(scriptB.slice(-98));
+  });
+
+  it('a valid same-token baseline reaches an output from either side', () => {
+    expect(runPairMerge(PAIR_A, PAIR_B, true).success).toBe(true);
+    expect(runPairMerge(PAIR_B, PAIR_A, false).success).toBe(true);
+  });
+
+  it('rejects a companion whose code part differs by one byte, and only the code-prefix guard does it', () => {
+    const rejected = runPairMerge(PAIR_A, PAIR_B, true, { companionCodeFiller: OTHER_CODE_FILLER });
+    expect(rejected.success).toBe(false);
+    const rejectedSecond = runPairMerge(PAIR_B, PAIR_A, false, { companionCodeFiller: OTHER_CODE_FILLER });
+    expect(rejectedSecond.success).toBe(false);
+
+    // The interpreter reports a bare "assert failed", so attribute the rejection
+    // by stripping exactly that one assertion from the contract: the same inputs
+    // are then accepted, so nothing else was refusing them.
+    expect(source).toContain(CODE_PREFIX_GUARD);
+    const stripped = source.replace(CODE_PREFIX_GUARD, '');
+    const accepted = runPairMerge(PAIR_A, PAIR_B, true, { companionCodeFiller: OTHER_CODE_FILLER, src: stripped });
+    expect(accepted.success, accepted.error).toBe(true);
+    const acceptedSecond = runPairMerge(PAIR_B, PAIR_A, false, { companionCodeFiller: OTHER_CODE_FILLER, src: stripped });
+    expect(acceptedSecond.success, acceptedSecond.error).toBe(true);
+  });
+});

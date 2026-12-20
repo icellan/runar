@@ -352,6 +352,36 @@ def test_merge_swapped_assignment_yields_swapped_identical_tuple():
     assert from_second == from_first
 
 
+def _pair_side_with_code(primary: int, merge: int, code_byte: int) -> dict:
+    body = bytes([code_byte]) * 204 + ALICE.pub_key + primary.to_bytes(8, 'little') + merge.to_bytes(8, 'little')
+    parent = _parent_with_inputs([0], b'\x61\xab' + body)
+    return dict(primary=primary, merge=merge, body=body, parent=parent, outpoint=hash256(parent) + b'\x00' * 4)
+
+
+def test_merge_pair_scripts_are_independent_and_share_only_the_code_part():
+    # F-1154: each continuation script is derived from its own state, so the two
+    # bodies differ in the 49-byte state tail and agree before it.
+    a = _pair_side(30, 0)
+    b = _pair_side(50, 20)
+    assert a['body'] != b['body']
+    assert a['body'][:-49] == b['body'][:-49]
+    assert a['body'][-49:] != b['body'][-49:]
+    assert _run_pair_merge(a, b, me_first=True) == [ALICE.pub_key, 30, 70]
+    assert _run_pair_merge(b, a, me_first=False) == [ALICE.pub_key, 30, 70]
+
+
+def test_merge_rejects_companion_whose_code_part_differs_by_one_byte():
+    # F-1154: the same valid pair as the baseline above, except the companion's
+    # code body is 0x52 instead of 0x51. Only the code-prefix identity check can
+    # refuse it (lengths, outpoints, hashes and totals are all consistent).
+    a = _pair_side(30, 0)
+    b_other_code = _pair_side_with_code(50, 20, 0x52)
+    with pytest.raises(AssertionError):
+        _run_pair_merge(a, b_other_code, me_first=True)
+    with pytest.raises(AssertionError):
+        _run_pair_merge(b_other_code, a, me_first=False)
+
+
 def test_compile():
     from pathlib import Path
     from runar import compile_check
