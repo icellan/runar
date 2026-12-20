@@ -820,3 +820,146 @@ fn test_chained_rules_12_then_5() {
         other => panic!("expected t2 to be the INFINITY load_const, got: {other:?}"),
     }
 }
+
+// ---------------------------------------------------------------------------
+// F-0880: degenerate scalars for the three scalar-fusing rules.
+//
+// The rows above only fuse small scalars (3+4, 5*7, 5+7). These pin the cases
+// where the fused scalar wraps to 0 or 1 (identity, generator), where k1 == k2
+// (a doubling) and where the product is 0 mod n. Expectations are the
+// TypeScript reference tier's rewrite values for the same inputs, so a Rust
+// divergence is a cross-tier hex divergence. Nothing here executes a script;
+// the execution check lives in
+// packages/runar-testing/src/__tests__/f0880-ec-optimizer-degenerate-execution.test.ts.
+// ---------------------------------------------------------------------------
+
+const CURVE_N_DEC: &str =
+    "115792089237316195423570985008687907852837564279074904382605163141518161494337";
+
+/// `n - d` as a decimal-BigInt load_const (`"<digits>n"`), the form the IR uses for big scalars.
+fn const_n_minus(name: &str, d: u32) -> ANFBinding {
+    let n: num_bigint::BigInt = CURVE_N_DEC.parse().unwrap();
+    let v = n - num_bigint::BigInt::from(d);
+    ANFBinding {
+        name: name.to_string(),
+        value: ANFValue::LoadConst {
+            value: serde_json::Value::String(format!("{v}n")),
+        },
+        source_loc: None,
+    }
+}
+
+fn const_curve_n(name: &str) -> ANFBinding {
+    ANFBinding {
+        name: name.to_string(),
+        value: ANFValue::LoadConst {
+            value: serde_json::Value::String(format!("{CURVE_N_DEC}n")),
+        },
+        source_loc: None,
+    }
+}
+
+fn expect_const_hex(body: &[ANFBinding], name: &str, want: &str, what: &str) {
+    let b = find_binding(body, name).unwrap_or_else(|| panic!("{what}: binding {name} missing"));
+    match &b.value {
+        ANFValue::LoadConst { value } => assert_eq!(
+            value.as_str(),
+            Some(want),
+            "{what}: expected {name} to be the constant {want}, got {value}"
+        ),
+        other => panic!("{what}: expected {name} to be a load_const, got {other:?}"),
+    }
+}
+
+fn mulgen_add(k1: ANFBinding, k2: ANFBinding) -> ANFProgram {
+    let (n1, n2) = (k1.name.clone(), k2.name.clone());
+    optimize_ec(make_program(vec![
+        k1,
+        k2,
+        call("t0", "ecMulGen", vec![n1.as_str()]),
+        call("t1", "ecMulGen", vec![n2.as_str()]),
+        call("t2", "ecAdd", vec!["t0", "t1"]),
+        assert_binding("t3", "t2"),
+    ]))
+}
+
+fn same_point_add(k1: ANFBinding, k2: ANFBinding) -> ANFProgram {
+    let (n1, n2) = (k1.name.clone(), k2.name.clone());
+    optimize_ec(make_program(vec![
+        load_param("p", "pt"),
+        k1,
+        k2,
+        call("m1", "ecMul", vec!["p", n1.as_str()]),
+        call("m2", "ecMul", vec!["p", n2.as_str()]),
+        call("t", "ecAdd", vec!["m1", "m2"]),
+        assert_binding("a", "t"),
+    ]))
+}
+
+#[test]
+fn test_f0880_rule10_sum_n_wraps_to_identity() {
+    let result = mulgen_add(const_n_minus("k1", 5), const_int("k2", 5));
+    expect_const_hex(get_body(&result), "t2", INFINITY_HEX, "(n-5)G + 5G");
+}
+
+#[test]
+fn test_f0880_rule10_sum_n_plus_one_wraps_to_generator() {
+    let result = mulgen_add(const_n_minus("k1", 1), const_int("k2", 2));
+    expect_const_hex(get_body(&result), "t2", G_HEX, "(n-1)G + 2G");
+}
+
+#[test]
+fn test_f0880_rule10_equal_scalars_fuse_to_double() {
+    let result = mulgen_add(const_int("k1", 5), const_int("k2", 5));
+    let body = get_body(&result);
+    let t2 = find_binding(body, "t2").expect("t2 present");
+    match &t2.value {
+        ANFValue::Call { func, args } => {
+            assert_eq!(func, "ecMulGen", "5G + 5G must fuse to ecMulGen");
+            let scalar = find_binding(body, &args[0]).expect("fused scalar binding present");
+            match &scalar.value {
+                ANFValue::LoadConst { value } => assert_eq!(value.as_i64(), Some(10), "5 + 5 = 10, got {value}"),
+                other => panic!("expected LoadConst(10), got {other:?}"),
+            }
+        }
+        other => panic!("expected Call(ecMulGen), got {other:?}"),
+    }
+}
+
+#[test]
+fn test_f0880_rule11_equal_scalars_fuse_to_double_over_one_point() {
+    let result = same_point_add(const_int("k1", 5), const_int("k2", 5));
+    let body = get_body(&result);
+    let t = find_binding(body, "t").expect("t present");
+    match &t.value {
+        ANFValue::Call { func, args } => {
+            assert_eq!(func, "ecMul");
+            assert_eq!(args[0], "p", "shared point must stay in slot 0");
+            let scalar = find_binding(body, &args[1]).expect("fused scalar binding present");
+            match &scalar.value {
+                ANFValue::LoadConst { value } => assert_eq!(value.as_i64(), Some(10), "5 + 5 = 10, got {value}"),
+                other => panic!("expected LoadConst(10), got {other:?}"),
+            }
+        }
+        other => panic!("expected Call(ecMul), got {other:?}"),
+    }
+}
+
+#[test]
+fn test_f0880_rule11_sum_n_wraps_to_identity() {
+    let result = same_point_add(const_n_minus("k1", 5), const_int("k2", 5));
+    expect_const_hex(get_body(&result), "t", INFINITY_HEX, "ecMul(p, n-5) + ecMul(p, 5)");
+}
+
+#[test]
+fn test_f0880_rule9_product_zero_mod_n_is_identity() {
+    let result = optimize_ec(make_program(vec![
+        load_param("p", "pt"),
+        const_curve_n("k1"),
+        const_int("k2", 3),
+        call("m1", "ecMul", vec!["p", "k1"]),
+        call("t", "ecMul", vec!["m1", "k2"]),
+        assert_binding("a", "t"),
+    ]));
+    expect_const_hex(get_body(&result), "t", INFINITY_HEX, "ecMul(ecMul(p, n), 3)");
+}
