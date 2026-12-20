@@ -92,3 +92,31 @@ describe('F-1173: stale EC documentation is gone', () => {
     expect(read('compilers/rust/src/codegen/ec.rs')).not.toMatch(/Uses 256-iteration double-and-add/);
   });
 });
+
+// Round 2: the same stale claims in the sibling tiers' codegen docstrings, the
+// ANF EC optimizer headers, the decompiler fingerprint note and the builtin docs.
+describe('F-1173 round 2: sibling-tier and optimizer comments', () => {
+  const files = [
+    'compilers/python/runar_compiler/codegen/ec.py',
+    'compilers/ruby/lib/runar_compiler/codegen/ec.rb',
+    'packages/runar-compiler/src/optimizer/anf-ec.ts',
+    'compilers/rust/src/frontend/anf_optimize.rs',
+    'packages/decompiler/src/fingerprints.ts',
+    'packages/runar-lang/src/builtins.ts',
+    'packages/runar-lang/README.md',
+    'docs/language-reference.md',
+  ];
+  const stale = [
+    /Uses 256-iteration double-and-add/,
+    /saves ~1500 bytes/,
+    /saves ~800 bytes/,
+    /`ecMul` is ~1500 bytes/,
+    /256-iteration double-and-add/,
+  ];
+  for (const rel of files) {
+    it(`${rel} carries none of the stale ladder-size claims`, () => {
+      const text = read(rel).replace(/\s*\n\s*(\*|\/\/\/?|#|\/\/!)?\s*/g, ' ');
+      for (const re of stale) expect(text, `${rel} ${re}`).not.toMatch(re);
+    });
+  }
+});

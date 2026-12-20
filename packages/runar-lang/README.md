@@ -335,7 +335,7 @@ On-chain elliptic curve arithmetic over the secp256k1 curve. All operations are 
 | Function | Signature | Description |
 |---|---|---|
 | `ecAdd` | `(a: Point, b: Point) => Point` | Affine point addition |
-| `ecMul` | `(p: Point, k: bigint) => Point` | Scalar multiplication (256-iteration double-and-add) |
+| `ecMul` | `(p: Point, k: bigint) => Point` | Scalar multiplication (257-iteration double-and-add) |
 | `ecMulGen` | `(k: bigint) => Point` | Scalar mult by hardcoded generator G |
 | `ecNegate` | `(p: Point) => Point` | Point negation: (x, p - y) |
 | `ecOnCurve` | `(p: Point) => boolean` | Verify y^2 === x^3 + 7 (mod p) |

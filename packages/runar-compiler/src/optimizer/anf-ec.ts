@@ -1,8 +1,9 @@
 /**
  * ANF EC Optimizer (Pass 4.5) — algebraic simplification of EC operations.
  *
- * Runs on ANF IR BEFORE stack lowering. Each eliminated ecMul saves ~1500 bytes,
- * each eliminated ecAdd saves ~800 bytes. Always-on.
+ * Runs on ANF IR BEFORE stack lowering. Each eliminated ecMul saves roughly 424 KB,
+ * each eliminated ecAdd roughly 25 KB (measured as the size of a contract with
+ * one such call). Always-on.
  *
  * Rules are defined in optimizer/ec-rules.json and implemented procedurally here
  * because they require resolving ANF binding references (not simple pattern matching).

@@ -1,7 +1,8 @@
 //! ANF EC Optimizer (Pass 4.5) — algebraic simplification of EC operations.
 //!
-//! Runs on ANF IR BEFORE stack lowering. Each eliminated ecMul saves ~1500 bytes,
-//! each eliminated ecAdd saves ~800 bytes. Always-on.
+//! Runs on ANF IR BEFORE stack lowering. Each eliminated ecMul saves roughly 424 KB,
+//! each eliminated ecAdd roughly 25 KB (measured as the size of a contract with
+//! one such call). Always-on.
 //!
 //! Mirrors the TypeScript optimizer in `packages/runar-compiler/src/optimizer/anf-ec.ts`.
 

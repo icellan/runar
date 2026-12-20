@@ -586,7 +586,7 @@ export function ecAdd(_a: Point, _b: Point): Point {
 
 /**
  * Scalar multiplication of a point by an integer.
- * Compiled to 256-iteration double-and-add using Jacobian coordinates.
+ * Compiled to a 257-iteration double-and-add ladder using Jacobian coordinates.
  */
 export function ecMul(_p: Point, _k: bigint): Point {
   return compilerStub('ecMul');

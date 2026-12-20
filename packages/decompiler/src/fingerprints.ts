@@ -3,7 +3,7 @@
  *
  * The DB is generated at test time by `scripts/build-fingerprints.ts` and
  * checked into the repo as `fingerprints.json`. It maps EC builtin templates
- * (large opcode sequences with stable shapes — e.g. `ecMul` is ~1500 bytes
+ * (large opcode sequences with stable shapes — e.g. `ecMul` is roughly 424 KB
  * of Jacobian arithmetic) to their builtin name and arity, so the matcher
  * can replace a span of raw opcodes with a single `BuiltinCall` marker
  * before symbolic execution.
