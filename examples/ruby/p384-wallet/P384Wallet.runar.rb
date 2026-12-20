@@ -4,8 +4,8 @@
 #
 # This contract binds a spend to two independent keys:
 #
-#  1. secp256k1 OP_CHECKSIG proves the signature commits to this specific
-#     transaction (via the Bitcoin sighash preimage).
+#  1. secp256k1 OP_CHECKSIG proves the signature commits to the transaction fields its sighash type covers
+#     (SIGHASH_ALL|FORKID 0x41: every input outpoint and every output); the contract does not restrict the type byte.
 #  2. P-384 ECDSA verifies the secp256k1 sig bytes -- proving the transaction
 #     was also authorized by the P-384 (NIST / high-assurance) key holder.
 #
@@ -56,7 +56,7 @@
 #  - p384_pub_key_hash:  20 bytes (HASH160 of 49-byte compressed P-384 public key)
 #  - ecdsa_sig:          ~72 bytes (DER-encoded secp256k1 signature + sighash flag)
 #  - ecdsa_pub_key:      33 bytes (compressed secp256k1 public key)
-#  - p384_sig:           96 bytes (raw r[48] || s[48] P-384 signature)
+#  - p384_sig:           96 bytes (raw big-endian r[48] || s[48], not DER)
 #  - p384_pub_key:       49 bytes (compressed P-384 public key: 02/03 prefix + x[48])
 #
 # The compiled wallet locking script is 1,958,727 bytes (the P-256 wallet:

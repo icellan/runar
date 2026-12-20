@@ -20,8 +20,8 @@ import static runar.lang.Builtins.verifyECDSA_P384;
  * <p>This contract binds a spend to two independent keys living on
  * different elliptic curves:
  * <ol>
- *   <li>secp256k1 {@code OP_CHECKSIG} proves the signature commits to this
- *       specific transaction (via the Bitcoin sighash preimage).</li>
+ *   <li>secp256k1 {@code OP_CHECKSIG} proves the signature commits to the transaction fields its sighash type covers
+ *       (SIGHASH_ALL|FORKID 0x41: every input outpoint and every output); the contract does not restrict the type byte.</li>
  *   <li>P-384 ECDSA verifies the secp256k1 signature bytes -- proving the
  *       transaction was also authorized by the P-384 (NIST / high-
  *       assurance HSM) key holder.</li>
@@ -87,7 +87,7 @@ import static runar.lang.Builtins.verifyECDSA_P384;
  *
  * <h2>Parameter sizes</h2>
  * <ul>
- *   <li>{@code p384Sig}: 96 bytes (raw r[48] || s[48]).</li>
+ *   <li>{@code p384Sig}: 96 bytes (raw big-endian r[48] || s[48], not DER).</li>
  *   <li>{@code p384PubKey}: 49 bytes (02/03 prefix + x[48]).</li>
  *   <li>{@code ecdsaSig}: ~72 bytes.</li>
  *   <li>{@code ecdsaPubKey}: 33 bytes.</li>

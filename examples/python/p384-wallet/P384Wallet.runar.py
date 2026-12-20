@@ -5,8 +5,8 @@ Security Model: Two-Layer Authentication
 
 This contract binds a spend to two independent keys:
 
- 1. secp256k1 OP_CHECKSIG proves the signature commits to this specific
-    transaction (via the Bitcoin sighash preimage).
+ 1. secp256k1 OP_CHECKSIG proves the signature commits to the transaction fields its sighash type covers
+    (SIGHASH_ALL|FORKID 0x41: every input outpoint and every output); the contract does not restrict the type byte.
  2. P-384 ECDSA verifies the secp256k1 sig bytes -- proving the transaction
     was also authorized by the P-384 (NIST / high-assurance) key holder.
 
@@ -59,7 +59,7 @@ Parameter Sizes
 - p384PubKeyHash: 20 bytes (HASH160 of 49-byte compressed P-384 public key)
 - ecdsaSig: ~72 bytes (DER-encoded secp256k1 signature + sighash flag)
 - ecdsaPubKey: 33 bytes (compressed secp256k1 public key)
-- p384Sig: 96 bytes (raw r[48] || s[48] P-384 signature)
+- p384Sig: 96 bytes (raw big-endian r[48] || s[48], not DER)
 - p384PubKey: 49 bytes (compressed P-384 public key: 02/03 prefix + x[48])
 
 The compiled wallet locking script is 1,958,727 bytes (the P-256 wallet:
