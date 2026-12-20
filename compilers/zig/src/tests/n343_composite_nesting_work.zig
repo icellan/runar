@@ -54,7 +54,8 @@ test "N-343: D=8 x 120 compiles to Go's bytes with work linear in the script siz
     std.crypto.hash.sha2.Sha256.hash(hex, &digest, .{});
     const got = std.fmt.bytesToHex(digest, .lower);
     // N-216 (2026-10-21): re-pinned; the branch-reconcile rolls now fold (`<k> OP_ROLL` -> OP_SWAP / OP_ROT), opcode diff vs the old pin is folds only (Go agrees).
-    try std.testing.expectEqualStrings("774fd304ca86e62cc9d0ebb59694c5ea8c8245f536c9ac039d3f2d52268526ac", &got);
+    // X-0004/X-0005 (c23deb24d) re-pin: inlined helpers no longer share the caller's stack namespace (x, r, tN collide); D=8 7629 -> 7615 B, D=32 30525 -> 30463 B, D=127 121155 -> 120903 B; the opcode diff is residue-cleanup placement only (ROT/DROP/NIP/DUP); Go, Rust and TS moved identically, and old and new scripts execute as the source on @bsv/sdk Spend. Regenerate: build compilers/go, then `runar-go --source compDk120.runar.ts --hex | tr -d '\n' | shasum -a 256`, with comp(D, 120) as the n264 tests generate it.
+    try std.testing.expectEqualStrings("0a54c18e82659c0703c9d40d1d8cf56d3324dab5c5eb086cc5569224d11e049d", &got);
 
     const script_bytes = hex.len / 2;
     if (visited > visit_factor * script_bytes or spliced > splice_factor * script_bytes) {

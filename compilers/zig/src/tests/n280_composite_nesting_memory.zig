@@ -18,7 +18,7 @@
 //! Proves: the CLI compiles D=8 x 120 (960 nested ifs after inlining) at a
 //! peak RSS below `rss_bound`, and the script is byte-identical to the one
 //! the Go compiler prints for the same source (sha256 of
-//! remediation-logs/N-264/go-oracle-8.hex, which all seven tiers agreed on).
+//! the script hex, pinned below and regenerated as described there; all seven tiers agree).
 //! Does not prove: D=127. The fixed ReleaseSafe CLI compiles it to Go's bytes
 //! (conformance/negatives/n264-composite-nesting-parity.test.ts pins the
 //! digest), but the Debug CLI this suite usually builds is too slow for it.
@@ -90,7 +90,8 @@ test "N-280: D=8 x 120 compiles to Go's bytes within a bounded peak RSS" {
     std.crypto.hash.sha2.Sha256.hash(std.mem.trimEnd(u8, hex, "\r\n"), &digest, .{});
     const got = std.fmt.bytesToHex(digest, .lower);
     // N-216 (2026-10-21): re-pinned; the branch-reconcile rolls now fold (`<k> OP_ROLL` -> OP_SWAP / OP_ROT), opcode diff vs the old pin is folds only (Go agrees).
-    try std.testing.expectEqualStrings("774fd304ca86e62cc9d0ebb59694c5ea8c8245f536c9ac039d3f2d52268526ac", &got);
+    // X-0004/X-0005 (c23deb24d) re-pin: inlined helpers no longer share the caller's stack namespace (x, r, tN collide); D=8 7629 -> 7615 B, D=32 30525 -> 30463 B, D=127 121155 -> 120903 B; the opcode diff is residue-cleanup placement only (ROT/DROP/NIP/DUP); Go, Rust and TS moved identically, and old and new scripts execute as the source on @bsv/sdk Spend. Regenerate: build compilers/go, then `runar-go --source compDk120.runar.ts --hex | tr -d '\n' | shasum -a 256`, with comp(D, 120) as the n264 tests generate it.
+    try std.testing.expectEqualStrings("0a54c18e82659c0703c9d40d1d8cf56d3324dab5c5eb086cc5569224d11e049d", &got);
 
     if (rss > rss_bound) {
         std.debug.print("N-280: D=8 x 120 peaked at {d} bytes RSS (bound {d})\n", .{ rss, rss_bound });
