@@ -5,8 +5,8 @@ from runar import (
 
 
 class IntentCurrentBlockHeight(StatefulSmartContract):
-    """Exercises the current_block_height shorthand, which is pure
-    source-level sugar for extract_locktime(self.tx_preimage)."""
+    """Exercises the current_block_height shorthand: extract_locktime(self.tx_preimage)
+    plus an asserted `< 500000000` height-domain pin."""
 
     deadline: Readonly[Bigint]
     count: Bigint

@@ -1,8 +1,8 @@
 use runar::prelude::*;
 
 /// IntentCurrentBlockHeight -- exercises the `current_block_height`
-/// shorthand, which is pure source-level sugar for
-/// `extract_locktime(self.tx_preimage)`.
+/// shorthand: `extract_locktime(self.tx_preimage)` plus an asserted
+/// `< 500000000` height-domain pin.
 #[runar::contract]
 pub struct IntentCurrentBlockHeight {
     #[readonly]
