@@ -18,22 +18,22 @@ module CrossCovenantRef {
     use runar::bytes::{substr, bin2num};
 
     struct CrossCovenantRef {
-        // Hash of the expected source covenant's locking script.
+        // hash256 digest of the complete referenced-output bytes (not of the locking script alone).
         source_script_hash: Sha256,
     }
 
     // Verify a referenced output and extract a 32-byte state root from it.
     //
-    // referencedOutput: The full serialized output from the source covenant
+    // referencedOutput: The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
     // expectedStateRoot: The state root we expect to find in the referenced output
-    // stateRootOffset: Byte offset within the script where the state root starts
+    // stateRootOffset: Byte offset from byte 0 of the hashed bytes (not script-relative) where the state root starts
     public fun verify_and_extract(
         contract: &CrossCovenantRef,
         referenced_output: ByteString,
         expected_state_root: ByteString,
         state_root_offset: bigint
     ) {
-        // Step 1: Hash the referenced output and verify it matches the known script hash.
+        // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
         let output_hash: Sha256 = hash256(referenced_output);
         assert!(output_hash == contract.source_script_hash, 0);
 
@@ -46,9 +46,9 @@ module CrossCovenantRef {
 
     // Verify a referenced output and extract a numeric value from it.
     //
-    // referencedOutput: The full serialized output from the source covenant
+    // referencedOutput: The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
     // expectedValue: The numeric value we expect to find
-    // valueOffset: Byte offset within the script
+    // valueOffset: Byte offset from byte 0 of the hashed bytes (not script-relative)
     // valueLen: Length in bytes of the numeric value
     public fun verify_and_extract_numeric(
         contract: &CrossCovenantRef,

@@ -23,7 +23,7 @@ import type { ByteString, Sha256 } from 'runar-lang';
  * - Oracle covenant referencing price feed covenant's data
  */
 class CrossCovenantRef extends SmartContract {
-  /** Hash of the expected source covenant's locking script. */
+  /** hash256 digest of the complete referenced-output bytes (not of the locking script alone). */
   readonly sourceScriptHash: Sha256;
 
   constructor(sourceScriptHash: Sha256) {
@@ -34,17 +34,17 @@ class CrossCovenantRef extends SmartContract {
   /**
    * Verify a referenced output and extract a 32-byte state root from it.
    *
-   * @param referencedOutput - The full serialized output from the source covenant
-   *                           (8-byte LE amount + varint + script bytes)
+   * @param referencedOutput - The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
+   *                           (a serialized output, amount + varint + script, is hashed whole, amount included)
    * @param expectedStateRoot - The state root we expect to find in the referenced output
-   * @param stateRootOffset - Byte offset within the script where the state root starts
+   * @param stateRootOffset - Byte offset from byte 0 of the hashed bytes (not script-relative) where the state root starts
    */
   public verifyAndExtract(
     referencedOutput: ByteString,
     expectedStateRoot: ByteString,
     stateRootOffset: bigint,
   ) {
-    // Step 1: Hash the referenced output and verify it matches the known script hash.
+    // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
     // This authenticates the bytes only; whether they came from the expected covenant, the origin depends on how the digest was obtained.
     const outputHash = hash256(referencedOutput);
     assert(outputHash === this.sourceScriptHash);
@@ -60,9 +60,9 @@ class CrossCovenantRef extends SmartContract {
   /**
    * Verify a referenced output and extract a numeric value from it.
    *
-   * @param referencedOutput - The full serialized output from the source covenant
+   * @param referencedOutput - The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
    * @param expectedValue - The numeric value we expect to find
-   * @param valueOffset - Byte offset within the script
+   * @param valueOffset - Byte offset from byte 0 of the hashed bytes (not script-relative)
    * @param valueLen - Length in bytes of the numeric value
    */
   public verifyAndExtractNumeric(

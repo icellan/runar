@@ -37,7 +37,7 @@ class CrossCovenantRef(SmartContract):
         state_root_offset: Bigint,
     ):
         """Verify a referenced output and extract a 32-byte state root."""
-        # Step 1: Hash the referenced output and verify it matches the known script hash.
+        # Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
         output_hash = hash256(referenced_output)
         assert_(output_hash == self.source_script_hash)
 

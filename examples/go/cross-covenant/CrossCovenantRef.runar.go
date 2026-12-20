@@ -23,7 +23,7 @@ type CrossCovenantRef struct {
 
 // VerifyAndExtract verifies a referenced output and extracts a 32-byte state root.
 func (c *CrossCovenantRef) VerifyAndExtract(referencedOutput, expectedStateRoot runar.ByteString, stateRootOffset runar.Bigint) {
-	// Step 1: Hash the referenced output and verify it matches the known script hash.
+	// Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
 	outputHash := runar.Hash256(referencedOutput)
 	runar.Assert(outputHash == c.SourceScriptHash)
 

@@ -16,7 +16,7 @@ pub const CrossCovenantRef = struct {
         expectedStateRoot: runar.ByteString,
         stateRootOffset: i64,
     ) void {
-        // Step 1: Hash the referenced output and verify it matches the known script hash.
+        // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
         const outputHash = runar.hash256(referencedOutput);
         runar.assert(runar.bytesEq(outputHash, self.sourceScriptHash));
 

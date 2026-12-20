@@ -15,7 +15,7 @@ pragma runar ^0.1.0;
 /// - Side-chain anchor verifying main-chain commitments
 /// - Oracle covenant referencing price feed covenant's data
 contract CrossCovenantRef is SmartContract {
-    /// @notice Hash of the expected source covenant's locking script.
+    /// @notice hash256 digest of the complete referenced-output bytes (not of the locking script alone).
     Sha256 immutable sourceScriptHash;
 
     constructor(Sha256 _sourceScriptHash) {
@@ -23,15 +23,15 @@ contract CrossCovenantRef is SmartContract {
     }
 
     /// @notice Verify a referenced output and extract a 32-byte state root from it.
-    /// @param referencedOutput The full serialized output from the source covenant
+    /// @param referencedOutput The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
     /// @param expectedStateRoot The state root we expect to find in the referenced output
-    /// @param stateRootOffset Byte offset within the script where the state root starts
+    /// @param stateRootOffset Byte offset from byte 0 of the hashed bytes (not script-relative) where the state root starts
     function verifyAndExtract(
         ByteString referencedOutput,
         ByteString expectedStateRoot,
         bigint stateRootOffset
     ) public {
-        // Step 1: Hash the referenced output and verify it matches the known script hash.
+        // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
         Sha256 outputHash = hash256(referencedOutput);
         require(outputHash == this.sourceScriptHash);
 
@@ -43,9 +43,9 @@ contract CrossCovenantRef is SmartContract {
     }
 
     /// @notice Verify a referenced output and extract a numeric value from it.
-    /// @param referencedOutput The full serialized output from the source covenant
+    /// @param referencedOutput The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
     /// @param expectedValue The numeric value we expect to find
-    /// @param valueOffset Byte offset within the script
+    /// @param valueOffset Byte offset from byte 0 of the hashed bytes (not script-relative)
     /// @param valueLen Length in bytes of the numeric value
     function verifyAndExtractNumeric(
         ByteString referencedOutput,

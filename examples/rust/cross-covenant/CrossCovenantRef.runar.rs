@@ -16,7 +16,7 @@ use runar::prelude::*;
 /// - Oracle covenant referencing price feed covenant's data
 #[runar::contract]
 pub struct CrossCovenantRef {
-    /// Hash of the expected source covenant's locking script.
+    /// hash256 digest of the complete referenced-output bytes (not of the locking script alone).
     #[readonly]
     pub source_script_hash: Sha256,
 }
@@ -29,7 +29,7 @@ impl CrossCovenantRef {
         expected_state_root: ByteString,
         state_root_offset: Bigint,
     ) {
-        // Step 1: Hash the referenced output and verify it matches the known script hash.
+        // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
         let output_hash = hash256(&referenced_output);
         assert!(output_hash == self.source_script_hash);
 

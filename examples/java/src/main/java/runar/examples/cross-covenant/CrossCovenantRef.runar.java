@@ -54,7 +54,7 @@ class CrossCovenantRef extends SmartContract {
         ByteString expectedStateRoot,
         Bigint stateRootOffset
     ) {
-        // Step 1: Hash the referenced output and verify it matches the known script hash.
+        // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
         ByteString outputHash = hash256(referencedOutput);
         assertThat(outputHash.equals(this.sourceScriptHash));
 
