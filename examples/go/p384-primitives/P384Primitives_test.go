@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"crypto/elliptic"
 	"math/big"
 	"testing"
 
@@ -24,11 +25,12 @@ func TestP384Primitives_Compile(t *testing.T) {
 	}
 }
 
-// wideScalar is a 384-bit scalar below the curve order. Written out rather
-// than derived so it cannot quietly become small.
+// wideScalar is a 384-bit scalar below the curve order (96 hex digits, top bit
+// set; F-1274 — the previous literal had only 367 significant bits). Written out
+// rather than derived so it cannot quietly become small.
 func wideScalar(t *testing.T) *big.Int {
 	t.Helper()
-	k, ok := new(big.Int).SetString("4C1D3F5A7B9D0E2C4A6F8B0D2E4C6A8F0B2D4E6C8A0F2B4D6E8C0A2F4B6D8E0C2A4F6B8D0E2C4A6F8B0D2E4C6A8F", 16)
+	k, ok := new(big.Int).SetString("A5B34C1D3F5A7B9D0E2C4A6F8B0D2E4C6A8F0B2D4E6C8A0F2B4D6E8C0A2F4B6D8E0C2A4F6B8D0E2C4A6F8B0D2E4C6A8F", 16)
 	if !ok {
 		t.Fatal("bad scalar literal")
 	}
@@ -36,6 +38,20 @@ func wideScalar(t *testing.T) *big.Int {
 		t.Fatalf("the scalar is %d bits — an int64 parameter would have taken it", k.BitLen())
 	}
 	return k
+}
+
+// F-1274: the fixture is described as 384 bits wide, but the guard above only
+// required "wider than 64", so a literal with its top 17 bits clear passed. Pin
+// the exact width, and that the scalar is a valid in-range one (below the curve
+// order N, taken from the standard library rather than the SDK).
+func TestP384Primitives_WideScalarIsExactly384BitsAndInRange(t *testing.T) {
+	k := wideScalar(t)
+	if k.BitLen() != 384 {
+		t.Fatalf("wideScalar has %d significant bits, want exactly 384", k.BitLen())
+	}
+	if k.Cmp(elliptic.P384().Params().N) >= 0 {
+		t.Fatal("wideScalar is not below the P-384 group order")
+	}
 }
 
 func TestP384Primitives_VerifyMulGen(t *testing.T) {
