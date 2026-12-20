@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compile } from 'runar-compiler';
+import { RunarContract, resolveSlotLayout } from 'runar-sdk';
 
 /**
  * R-209 — `@embedAlways` and `@sighash` are real compiler features that had
@@ -123,5 +124,64 @@ describe('compiler directives', () => {
     expect(() => abiMethod(dropped, 'spendSingle')).toThrow(/no method 'spendSingle'/);
     // And the mixed-mode case's check on the surviving method still holds.
     expect(abiMethod(dropped, 'spendAll').sigHashType).toBeUndefined();
+  });
+});
+
+// F-1246: the tests above reduce `constructorSlots` to names and check
+// `deployTag` membership, which a missing or reordered `pubKeyHash` slot, or a
+// `deployTag` slot at the wrong offset, would still satisfy. Here the FULL
+// ordered slot lists of both builds are pinned (the sequences documented in
+// Directives.runar.ts), and deployment values are spliced in through the SDK
+// so the bytes at each resolved slot offset can be read back: the annotated
+// build must carry a distinctive tag marker exactly at the `deployTag` slot,
+// and the stripped build must carry it nowhere.
+// Not proved here: that the slot offsets are right for any other tier (the
+// conformance fixtures own cross-tier bytes).
+describe('compiler directives — documented slot layout', () => {
+  const TAG = 'cafe0123456789'; // distinctive, 7 bytes, not a prefix of the pkh
+  const PKH = '11'.repeat(20);
+  const args = [PKH, TAG];
+
+  const slotView = (r: ReturnType<typeof build>) =>
+    (r.artifact!.constructorSlots ?? []).map((s) => `${s.name}@${s.paramIndex}`);
+
+  /** Hex of the deployed script at each resolved slot value, in slot order. */
+  function deployed(r: ReturnType<typeof build>) {
+    const artifact = r.artifact as never;
+    const script = (new RunarContract(artifact, args).getLockingScript() as string).toLowerCase();
+    const layout = resolveSlotLayout(artifact, args);
+    return {
+      script,
+      values: layout.slots.map((sl) => ({
+        name: sl.name,
+        hex: script.slice(sl.valueByteOffset * 2, (sl.valueByteOffset + sl.valueByteLength) * 2),
+      })),
+    };
+  }
+
+  it('annotated build: [deployTag, pubKeyHash, pubKeyHash], the tag at its own offset', () => {
+    const r = build(source);
+    // Order matters: the offsets are script positions, ascending.
+    expect(slotView(r)).toEqual(['deployTag@1', 'pubKeyHash@0', 'pubKeyHash@0']);
+    const offsets = (r.artifact!.constructorSlots ?? []).map((s) => s.byteOffset);
+    expect([...offsets].sort((a, b) => a - b)).toEqual(offsets);
+
+    const d = deployed(r);
+    expect(d.values.map((v) => v.name)).toEqual(['deployTag', 'pubKeyHash', 'pubKeyHash']);
+    expect(d.values[0]!.hex).toBe(TAG);
+    expect(d.values[1]!.hex).toBe(PKH);
+    expect(d.values[2]!.hex).toBe(PKH);
+  });
+
+  it('stripped build: [pubKeyHash, pubKeyHash] and the tag never reaches the script', () => {
+    const stripped = source.replace('  /** @embedAlways */\n', '');
+    expect(stripped, 'the directive line did not match, so this case is stale').not.toBe(source);
+    const r = compile(stripped, { fileName: FILE });
+    expect(r.success).toBe(true);
+
+    expect(slotView(r)).toEqual(['pubKeyHash@0', 'pubKeyHash@0']);
+    const d = deployed(r);
+    expect(d.values.map((v) => v.hex)).toEqual([PKH, PKH]);
+    expect(d.script, 'the deployTag value was spliced in without the directive').not.toContain(TAG);
   });
 });
