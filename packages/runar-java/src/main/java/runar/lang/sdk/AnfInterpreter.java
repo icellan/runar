@@ -1818,10 +1818,15 @@ public final class AnfInterpreter {
                     ? HEX.formatHex(witness.mockBytes("scriptCode", new byte[0]))
                     : "";
 
+            // F-0712: the legacy (non-RFC) WOTS+ verify, as the compiled
+            // script computes it. It has no state effect, but refusing it
+            // refused every stateful method that calls it.
+            case "verifyWOTS":
+                return verifyWots(args);
+
             // Post-quantum / proof-system primitives — delegate to MockCrypto
             // so they raise UnsupportedOperationException loudly. Never silently
             // truthy.
-            case "verifyWOTS":
             case "verifySLHDSA_SHA2_128s":
             case "verifySLHDSA_SHA2_128f":
             case "verifySLHDSA_SHA2_192s":
@@ -1859,6 +1864,41 @@ public final class AnfInterpreter {
     // ------------------------------------------------------------------
     // Hash / number helpers
     // ------------------------------------------------------------------
+
+    /**
+     * F-0712: {@code verifyWOTS(msg, sig, pubkey)} as the compiled script
+     * ({@code wots-codegen.ts} and its Java peer {@code Wots.java}) computes
+     * it. Where the script ABORTS this throws instead of answering false, so
+     * {@code !verifyWOTS(..)} or an any-of-N {@code ||} can never report a
+     * spend the chain rejects: the key is OP_SPLIT at 32 (shorter aborts) and
+     * the signature size is pinned to 2144 by OP_SIZE / OP_EQUALVERIFY
+     * (R-135). Otherwise the verdict is OP_EQUAL of the recomputed root
+     * against pk[32..], so a key of any other length (at least 32) is a plain
+     * false, which is what {@link MockCrypto#verifyWOTS} answers for it.
+     */
+    private static boolean verifyWots(List<Object> args) {
+        if (args.size() != 3) {
+            throw new InterpreterException("verifyWOTS: expected 3 operands, got " + args.size());
+        }
+        byte[] msg = toBytes(args.get(0));
+        byte[] sig = toBytes(args.get(1));
+        byte[] pk = toBytes(args.get(2));
+        if (msg == null) throw new InterpreterException("verifyWOTS: msg must be hex-encoded bytes");
+        if (sig == null) throw new InterpreterException("verifyWOTS: sig must be hex-encoded bytes");
+        if (pk == null) throw new InterpreterException("verifyWOTS: pubkey must be hex-encoded bytes");
+        if (pk.length < 32) {
+            throw new InterpreterException("verifyWOTS: public key is " + pk.length
+                + " bytes, shorter than the 32-byte pubSeed split, the script aborts here (OP_SPLIT)");
+        }
+        if (sig.length != 67 * 32) {
+            throw new InterpreterException("verifyWOTS: signature is " + sig.length
+                + " bytes, not 2144, the script aborts here (OP_EQUALVERIFY)");
+        }
+        return MockCrypto.verifyWOTS(
+            new runar.lang.types.ByteString(msg),
+            new runar.lang.types.ByteString(sig),
+            new runar.lang.types.ByteString(pk));
+    }
 
     /**
      * D16: {@code sha256Compress(state, block)} as the compiled script computes

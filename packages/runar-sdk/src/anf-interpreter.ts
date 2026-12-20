@@ -1474,6 +1474,11 @@ function evalCall(
       return current;
     }
 
+    // F-0712: the legacy (non-RFC) WOTS+ verify, as the compiled script
+    // (`wots-codegen.ts`) computes it. It has no state effect, but without
+    // this arm every stateful method calling it was refused.
+    case 'verifyWOTS': return verifyWotsFn(args[0], args[1], args[2]);
+
     // Preimage intrinsics — return dummy values in simulation
     case 'extractAmount':
       // F-024 (R14): the spent UTXO's satoshis when the caller supplied them.
@@ -1578,8 +1583,9 @@ function evalCall(
       throw new Error(
         `ANF interpreter does not model the builtin '${func}'. Its result cannot be ` +
           'computed off-chain, so any state field or data output derived from it would ' +
-          'be silently wrong. Pass an explicit `newState` to `call()` if you know the ' +
-          "post-state, or add an arm for this builtin to `evalCall` in " +
+          'be silently wrong. `RunarContract.call()` refuses such a method even when an ' +
+          'explicit `newState` is passed (NEW-006: the interpreter also derives the ' +
+          "method's data outputs), so the fix is an arm for this builtin in `evalCall` in " +
           'packages/runar-sdk/src/anf-interpreter.ts.',
       );
   }
@@ -1749,6 +1755,70 @@ function hashFn(
     case 'ripemd160': result = Hash.ripemd160(bytes); break;
   }
   return Utils.toHex(result);
+}
+
+// ---------------------------------------------------------------------------
+// F-0712: verifyWOTS (legacy simplified WOTS+, w=16, n=32, len=67), the same
+// algorithm as runar-testing/src/crypto/wots.ts and the compiled script
+// (packages/runar-compiler/src/passes/wots-codegen.ts). Where the script
+// ABORTS this throws instead of answering false, so `!verifyWOTS(..)` or an
+// any-of-N `||` can never report a spend the chain rejects:
+//   - the public key is OP_SPLIT at 32: shorter than 32 bytes aborts;
+//   - the signature size is pinned by OP_SIZE <2144> OP_EQUALVERIFY (R-135).
+// Otherwise the verdict is OP_EQUAL of the recomputed root against pk[32..],
+// so a key of any other length (>= 32) is a plain false.
+// ---------------------------------------------------------------------------
+
+const WOTS_W = 16;
+const WOTS_N = 32;
+const WOTS_LEN1 = 64;
+const WOTS_LEN2 = 3;
+const WOTS_LEN = WOTS_LEN1 + WOTS_LEN2;
+
+function wotsOperandBytes(v: unknown, what: string): number[] {
+  if (typeof v !== 'string' || v.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(v)) {
+    throw new Error(`verifyWOTS: ${what} must be hex-encoded bytes`);
+  }
+  return Utils.toArray(v, 'hex');
+}
+
+function verifyWotsFn(msgArg: unknown, sigArg: unknown, pkArg: unknown): boolean {
+  const msg = wotsOperandBytes(msgArg, 'msg');
+  const sig = wotsOperandBytes(sigArg, 'sig');
+  const pk = wotsOperandBytes(pkArg, 'pubkey');
+  if (pk.length < WOTS_N) {
+    throw new Error(
+      `verifyWOTS: public key is ${pk.length} bytes, shorter than the ${WOTS_N}-byte pubSeed split, the script aborts here (OP_SPLIT)`,
+    );
+  }
+  if (sig.length !== WOTS_LEN * WOTS_N) {
+    throw new Error(
+      `verifyWOTS: signature is ${sig.length} bytes, not ${WOTS_LEN * WOTS_N}, the script aborts here (OP_EQUALVERIFY)`,
+    );
+  }
+  const pubSeed = pk.slice(0, WOTS_N);
+  const pkRoot = pk.slice(WOTS_N);
+  const msgHash = Hash.sha256(msg);
+  const digits: number[] = [];
+  for (const b of msgHash) digits.push((b >> 4) & 0x0f, b & 0x0f);
+  let csum = 0;
+  for (const d of digits) csum += WOTS_W - 1 - d;
+  const csumDigits: number[] = [];
+  for (let i = WOTS_LEN2 - 1; i >= 0; i--) {
+    csumDigits[i] = csum % WOTS_W;
+    csum = Math.floor(csum / WOTS_W);
+  }
+  digits.push(...csumDigits);
+  const endpoints: number[] = [];
+  for (let i = 0; i < WOTS_LEN; i++) {
+    let x = sig.slice(i * WOTS_N, (i + 1) * WOTS_N);
+    for (let j = digits[i]!; j < WOTS_W - 1; j++) {
+      x = Hash.sha256([...pubSeed, i, j, ...x]);
+    }
+    endpoints.push(...x);
+  }
+  const root = Hash.sha256(endpoints);
+  return root.length === pkRoot.length && root.every((b, i) => b === pkRoot[i]);
 }
 
 // ---------------------------------------------------------------------------
