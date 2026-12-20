@@ -35,7 +35,12 @@ describe('ECPrimitives', () => {
 
   it('checkX rejects wrong value', () => {
     const c = TestContract.fromSource(source, { pt: mockPt });
-    expect(c.call('checkX', { expectedX: 1n }).success).toBe(false);
+    const r = c.call('checkX', { expectedX: 1n });
+    // F-1254: `success === false` alone also accepts any setup or interpreter
+    // failure; the interpreter reports a failed assert() as exactly 'assert failed'.
+    expect(GxN).not.toBe(1n);
+    expect(r.success).toBe(false);
+    expect(r.error).toBe('assert failed');
   });
 
   it('checkY extracts y of G', () => {

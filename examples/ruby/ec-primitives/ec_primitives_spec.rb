@@ -89,6 +89,10 @@ RSpec.describe ECPrimitives do
 
   it 'fails when the wrong x coordinate is supplied' do
     c = ECPrimitives.new(pt)
-    expect { c.check_x(pt_x + 1) }.to raise_error(RuntimeError)
+    # F-1254: the wrong value is built before the refusal boundary and the error
+    # must be the contract's own assertion; a bare RuntimeError matches any failure.
+    wrong_x = pt_x + 1
+    expect(wrong_x).not_to eq(pt_x)
+    expect { c.check_x(wrong_x) }.to raise_error(RuntimeError, 'runar: assertion failed')
   end
 end

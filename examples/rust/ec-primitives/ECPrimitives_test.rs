@@ -52,8 +52,11 @@ fn test_check_x_and_y() {
     c.check_y(y);
 }
 
+// F-1254: a bare #[should_panic] also passes when the fixture (point, ec_point_x)
+// panics before the contract runs. `expected` pins the contract's own X-coordinate
+// comparison, whose assert! text a fixture or setup panic does not carry.
 #[test]
-#[should_panic]
+#[should_panic(expected = "ec_point_x(&self.pt) == expected_x")]
 fn test_check_x_wrong() {
     let pt = point(7);
     let x = ec_point_x(&pt);

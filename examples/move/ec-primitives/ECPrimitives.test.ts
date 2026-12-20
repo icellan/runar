@@ -94,4 +94,54 @@ describe('ECPrimitives (Move)', () => {
     const c = TestContract.fromSource(source, { pt: mockPt }, FILE_NAME);
     expect(c.call('checkModReduce', { value: 17n, modulus: 5n, expected: 2n }).success).toBe(true);
   });
+
+  // F-1254: this suite had 14 rows asserting success === true and no row that
+  // makes a comparison fail, so a contract method that ignored its argument
+  // passed every one of them. Each case below pairs a call with a deliberately
+  // incorrect expectation (rejected, and only by the contract's own assert(),
+  // which the interpreter reports as exactly 'assert failed') with the
+  // neighbouring call using the correct expectation through the same harness
+  // (accepted), so the rejection cannot come from the call shape.
+  describe('rejects a deliberately incorrect expectation', () => {
+    const cases: { method: string; good: Record<string, unknown>; bad: Record<string, unknown> }[] = [
+      { method: 'checkX', good: { expectedX: GxN }, bad: { expectedX: GxN + 1n } },
+      { method: 'checkY', good: { expectedY: GyN }, bad: { expectedY: GyN + 1n } },
+      { method: 'checkNegateY', good: { expectedNegY: EC_P - GyN }, bad: { expectedNegY: GyN } },
+      {
+        method: 'checkAdd',
+        good: { other: otherPt, expectedX: G3xN, expectedY: G3yN },
+        bad: { other: otherPt, expectedX: G3xN, expectedY: G3yN + 1n },
+      },
+      {
+        method: 'checkMul',
+        good: { scalar: 2n, expectedX: G2xN, expectedY: G2yN },
+        bad: { scalar: 2n, expectedX: G2xN + 1n, expectedY: G2yN },
+      },
+      {
+        method: 'checkMulGen',
+        good: { scalar: 2n, expectedX: G2xN, expectedY: G2yN },
+        bad: { scalar: 2n, expectedX: G2xN, expectedY: G2yN + 1n },
+      },
+      {
+        method: 'checkMakePoint',
+        good: { x: GxN, y: GyN, expectedX: GxN, expectedY: GyN },
+        bad: { x: GxN, y: GyN, expectedX: GxN, expectedY: GyN + 1n },
+      },
+      // Gy is even, so the compressed prefix is 02; 03 is the wrong parity.
+      { method: 'checkEncodeCompressed', good: { expected: '02' + Gx }, bad: { expected: '03' + Gx } },
+      {
+        method: 'checkModReduce',
+        good: { value: 17n, modulus: 5n, expected: 2n },
+        bad: { value: 17n, modulus: 5n, expected: 3n },
+      },
+    ];
+
+    it.each(cases)('$method', ({ method, good, bad }) => {
+      const c = TestContract.fromSource(source, { pt: mockPt }, FILE_NAME);
+      expect(c.call(method, good).success).toBe(true);
+      const r = c.call(method, bad);
+      expect(r.success).toBe(false);
+      expect(r.error).toBe('assert failed');
+    });
+  });
 });
