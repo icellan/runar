@@ -1,8 +1,8 @@
 #!/usr/bin/env tsx
 /**
- * Wave 29: Randomized Bitcoin Script VM Differential Fuzzer (`vm-fuzz-bsv.cts`)
+ * Wave 29–53: Randomized Bitcoin Script VM Differential Fuzzer (`vm-fuzz-bsv.cts`)
  *
- * Generates N deterministic seeded random Bitcoin Script programs across 6
+ * Generates N deterministic seeded random Bitcoin Script programs across 15
  * adversarial opcode families and executes every single one through BOTH:
  *   1. Lean 4's trusted `Stack/Eval.lean` VM (`vmOracle --batch`)
  *   2. Production `@bsv/sdk` `Spend` consensus interpreter
@@ -673,6 +673,63 @@ function genCatSplitEdgeCase(rng: Rng, idx: number): FuzzCase {
   return { name: `cat_split_${idx}`, family: 'cat_split_edge', unlockHex, lockHex };
 }
 
+/**
+ * Family 14 (Wave 53): Unary ops on multi-byte vBytes pushdata + truncating
+ * OP_2DIV / OP_LSHIFTNUM / OP_RSHIFTNUM (including negative operands, non-minimal
+ * zero/sign encodings, wide BigInts, and negative shift rejections).
+ */
+function genUnaryShiftEdgeCase(rng: Rng, idx: number): FuzzCase {
+  const mode = rng.int(0, 3);
+  const unaryOps = ['8b', '8c', '8d', '8e', '8f', '90'] as const; // 1ADD, 1SUB, 2MUL, 2DIV, NEGATE, ABS
+  if (mode === 0) {
+    // Chain 1–3 unary ops directly on a parsed vBytes push (wide or non-minimal)
+    const rawHex = rng.bool(0.35)
+      ? rng.pick(['80', '0080', '0180', '0200', '7f', 'ff', '8000', '8080', '8180', 'ffff00', 'ffff80'])
+      : encodeScriptNum(randomEdgeInt(rng));
+    const unlockHex = pushBytesHex(rawHex);
+    const steps = rng.int(1, 3);
+    let lockHex = '';
+    for (let s = 0; s < steps; s++) lockHex += rng.pick(unaryOps);
+    if (rng.bool(0.5)) {
+      lockHex += pushIntHex(randomEdgeInt(rng)) + rng.pick(['9c', '9e', '9f', 'a0', 'a1', 'a2']);
+    }
+    return { name: `unary_shift_${idx}`, family: 'unary_shift_edge', unlockHex, lockHex };
+  }
+  if (mode === 1) {
+    // OP_2DIV == 1 OP_RSHIFTNUM and OP_2MUL == 1 OP_LSHIFTNUM on arbitrary signed BigInts
+    const a = randomEdgeInt(rng);
+    const unlockHex = pushIntHex(a);
+    const lockHex = rng.bool(0.5)
+      ? '768e7c51b79c' // DUP 2DIV SWAP 1 RSHIFTNUM NUMEQUAL
+      : '768d7c51b69c'; // DUP 2MUL SWAP 1 LSHIFTNUM NUMEQUAL
+    return { name: `unary_shift_${idx}`, family: 'unary_shift_edge', unlockHex, lockHex };
+  }
+  if (mode === 2) {
+    // OP_LSHIFTNUM / OP_RSHIFTNUM with signed operand and edge shift (including negative shifts -> reject)
+    const a = randomEdgeInt(rng);
+    const shift = rng.bool(0.22)
+      ? BigInt(rng.int(-8, -1))
+      : rng.pick([0n, 1n, 2n, 3n, 7n, 8n, 15n, 16n, 31n, 32n, 63n, 64n]);
+    const op = rng.bool(0.5) ? 'b6' : 'b7';
+    const unlockHex = pushIntHex(a) + pushIntHex(shift);
+    let lockHex = op;
+    if (rng.bool(0.5)) lockHex += rng.pick(unaryOps);
+    return { name: `unary_shift_${idx}`, family: 'unary_shift_edge', unlockHex, lockHex };
+  }
+  // Mode 3: Negative truncation check: OP_RSHIFTNUM by k == OP_DIV by 2^k (exact Int.tdiv identity)
+  const a = -((randomEdgeInt(rng) < 0n ? -randomEdgeInt(rng) : randomEdgeInt(rng)) | 1n);
+  const k = rng.int(0, 12);
+  const pow2k = 1n << BigInt(k);
+  const unlockHex = pushIntHex(a);
+  const lockHex =
+    '76' + // DUP
+    pushIntHex(BigInt(k)) + 'b7' + // k OP_RSHIFTNUM
+    '7c' + // SWAP
+    pushIntHex(pow2k) + '96' + // 2^k OP_DIV
+    '9c'; // OP_NUMEQUAL
+  return { name: `unary_shift_${idx}`, family: 'unary_shift_edge', unlockHex, lockHex };
+}
+
 function runBsvSpend(unlockHex: string, lockHex: string): { accepted: boolean; error?: string } {
   try {
     const spend = new Spend({
@@ -712,7 +769,7 @@ function main() {
   const rng = makeRng(opts.seed);
   const cases: FuzzCase[] = [];
   for (let i = 0; i < opts.num; i++) {
-    const fam = i % 14;
+    const fam = i % 15;
     if (fam === 0) cases.push(genArithCase(rng, i));
     else if (fam === 1) cases.push(genByteCase(rng, i));
     else if (fam === 2) cases.push(genStackCase(rng, i));
@@ -726,7 +783,8 @@ function main() {
     else if (fam === 10) cases.push(genNotifNestedCase(rng, i));
     else if (fam === 11) cases.push(genMultiSigFrameEdgeCase(rng, i));
     else if (fam === 12) cases.push(genNum2BinWideCase(rng, i));
-    else cases.push(genCatSplitEdgeCase(rng, i));
+    else if (fam === 13) cases.push(genCatSplitEdgeCase(rng, i));
+    else cases.push(genUnaryShiftEdgeCase(rng, i));
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-fuzz-'));

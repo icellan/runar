@@ -423,10 +423,212 @@ theorem pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_lowS
         acceptAgreesClean_of_isSome_eq_pm (by rw [hAstToAnf, hAnfToFold, hFoldToOpt]) hAccOpt',
         hShape, fun badSel hBad st => hBadSel badSel (by rw [hLenEq]; exact hBad) st⟩
 
-/-! ## 3. Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
+/-! ## 3. Wave 53a Unconditional Zero-Hypothesis 7-Stage Capstones (ZERO `hOrd` / `hMath` / `hGL`!) -/
+
+/-- **Wave 53a Unconditional Headline Theorem 1 (`pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS`):**
+Completely eliminates the last residual textbook hypothesis (`Secp256k1GroupOrder`) using
+Wave 53a's pure Lean 4 core proof `secp256k1GroupOrder` — ZERO EC hypotheses, ZERO `hNoPin`,
+ZERO `hNoGates`, ZERO `hNoHoist`, ZERO compiler axioms, ZERO `native_decide`! -/
+theorem pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS
+    (c : SContractAST) (m : SMethodAST) (mOpt : ANFMethod) (hex : String)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hNo : NoOpaque64State initialAnf)
+    (hNoPreProp : c.properties.any (·.name == "txPreimage") = false)
+    (hPass3M : typecheckSContractStrictM c = true)
+    (hWF : checkSContractASTWF c = true)
+    (hPub : c.methods.filter (·.isPublic) = [m])
+    (hFoldSafe : checkFoldPruneSafeB (lowerStatefulContract c) = true)
+    (hEcSafe : checkEcOptSafeB (foldConstantsAndPrune (lowerStatefulContract c)) = true)
+    (hVer : checkCompileHexCompleteStateful
+      (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) = true)
+    (hCompileHex : Pipeline.compileHexSafe
+      (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) = .ok hex)
+    (hPubOpt : (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods.filter
+      (·.isPublic) = [mOpt])
+    (hSplit : splitStatefulBody mOpt.body = some sp)
+    (hΓ0 : initialParamTypes? (effectiveStatefulParams m) = some Γ0)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv
+      (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) mOpt
+      (methodUsesCodePart
+        (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods
+        (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).properties mOpt)
+      codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates
+      (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) mOpt initialStack)
+    (hCodeLen : codePart.size =
+      compileHexPinLen (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))))
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      Emit.publicMethodsOf
+        (compileHexStackOf (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c)))) = [sm] →
+      peelParamGates (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) mOpt sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hTyParams : EnvTyped (paramsToTyCtx (effectiveStatefulParams m)) initialAnf.params)
+    (hTyProps : EnvTyped (statefulPropsToTyCtx c.properties) initialAnf.props) :
+    (∃ Γl', typecheckSMethodStrictM c m = some Γl' ∧
+      ∀ ret s', evalStatefulMethodASTFuel Lower.defaultInlineBudget c
+          (methodUsesCodePart
+            (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods
+            (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).properties mOpt)
+          codePart m initialAnf.params initialAnf.props initialAnf.outputs = .ok (ret, s') →
+        STypedState (paramsToTyCtx (effectiveStatefulParams m)) (statefulPropsToTyCtx c.properties) Γl' s') ∧
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (evalStatefulMethodAST c
+          (methodUsesCodePart
+            (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods
+            (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).properties mOpt)
+          codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+        (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
+      (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) :=
+  pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_lowS
+    c m mOpt hex Γ0 codePart sp initialAnf initialStack
+    secp256k1GroupOrder hNo hNoPreProp hPass3M hWF hPub hFoldSafe hEcSafe hVer hCompileHex
+    hPubOpt hSplit hΓ0 hOracle hEntry hGates hCodeLen hPinTop hTyParams hTyProps
+
+/-- **Wave 53a Unconditional Headline Theorem 2 (`pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS`):**
+Multi-method stateful dispatch version with ZERO EC hypotheses (`secp256k1GroupOrder` discharged
+unconditionally in Lean 4 core), ZERO `hNoPin`/`hNoGates`/`hNoHoist`, ZERO compiler axioms,
+and ZERO `native_decide`! -/
+theorem pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS
+    (c : SContractAST) (hex : String)
+    (sel : Nat) (hSel : sel < (c.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (hNo : NoOpaque64State initialAnf)
+    (hNoPreProp : c.properties.any (·.name == "txPreimage") = false)
+    (hPass3M : typecheckSContractStrictM c = true)
+    (hWF : checkSContractASTWF c = true)
+    (hFoldSafe : checkFoldPruneSafeB (lowerStatefulContract c) = true)
+    (hEcSafe : checkEcOptSafeB (foldConstantsAndPrune (lowerStatefulContract c)) = true)
+    (hVer : checkCompileHexCompleteStatefulDispatch
+      (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) = true)
+    (hCompileHex : Pipeline.compileHexSafe
+      (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) = .ok hex)
+    (hSplit : splitStatefulBody
+      (((optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods.filter
+        (·.isPublic))[sel]'(by
+          rw [optimizeEcProgram_public_length _ secp256k1GroupLaw_unconditional hEcSafe,
+              foldConstantsAndPrune_public_length _ hFoldSafe,
+              lowerStatefulContract_public_filter_pm, List.length_map]
+          exact hSel)).body = some sp)
+    (hΓ0 : initialParamTypes?
+      (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)) = some Γ0)
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hEntry : StatefulEntryInv
+      (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c)))
+      (((optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods.filter
+        (·.isPublic))[sel]'(by
+          rw [optimizeEcProgram_public_length _ secp256k1GroupLaw_unconditional hEcSafe,
+              foldConstantsAndPrune_public_length _ hFoldSafe,
+              lowerStatefulContract_public_filter_pm, List.length_map]
+          exact hSel))
+      (methodUsesCodePart
+        (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods
+        (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).properties
+        (((optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods.filter
+          (·.isPublic))[sel]'(by
+            rw [optimizeEcProgram_public_length _ secp256k1GroupLaw_unconditional hEcSafe,
+                foldConstantsAndPrune_public_length _ hFoldSafe,
+                lowerStatefulContract_public_filter_pm, List.length_map]
+            exact hSel)))
+      codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates
+      (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c)))
+      (((optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods.filter
+        (·.isPublic))[sel]'(by
+          rw [optimizeEcProgram_public_length _ secp256k1GroupLaw_unconditional hEcSafe,
+              foldConstantsAndPrune_public_length _ hFoldSafe,
+              lowerStatefulContract_public_filter_pm, List.length_map]
+          exact hSel))
+      initialStack)
+    (hCodeLen : codePart.size =
+      compileHexPinLen (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))))
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      (Emit.publicMethodsOf
+        (compileHexStackOf (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c)))))[sel]? = some sm →
+      peelParamGates (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c)))
+        (((optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods.filter
+          (·.isPublic))[sel]'(by
+            rw [optimizeEcProgram_public_length _ secp256k1GroupLaw_unconditional hEcSafe,
+                foldConstantsAndPrune_public_length _ hFoldSafe,
+                lowerStatefulContract_public_filter_pm, List.length_map]
+            exact hSel)) sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hTyParams : EnvTyped
+      (paramsToTyCtx (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)))
+      initialAnf.params)
+    (hTyProps : EnvTyped (statefulPropsToTyCtx c.properties) initialAnf.props) :
+    (∃ Γl', typecheckSMethodStrictM c ((c.methods.filter (·.isPublic))[sel]'hSel) = some Γl' ∧
+      ∀ ret s', evalStatefulMethodASTFuel Lower.defaultInlineBudget c
+          (methodUsesCodePart
+            (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods
+            (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).properties
+            (((optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods.filter
+              (·.isPublic))[sel]'(by
+                rw [optimizeEcProgram_public_length _ secp256k1GroupLaw_unconditional hEcSafe,
+                    foldConstantsAndPrune_public_length _ hFoldSafe,
+                    lowerStatefulContract_public_filter_pm, List.length_map]
+                exact hSel)))
+          codePart ((c.methods.filter (·.isPublic))[sel]'hSel)
+          initialAnf.params initialAnf.props initialAnf.outputs = .ok (ret, s') →
+        STypedState
+          (paramsToTyCtx (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)))
+          (statefulPropsToTyCtx c.properties) Γl' s') ∧
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (evalStatefulMethodAST c
+          (methodUsesCodePart
+            (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods
+            (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).properties
+            (((optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods.filter
+              (·.isPublic))[sel]'(by
+                rw [optimizeEcProgram_public_length _ secp256k1GroupLaw_unconditional hEcSafe,
+                    foldConstantsAndPrune_public_length _ hFoldSafe,
+                    lowerStatefulContract_public_filter_pm, List.length_map]
+                exact hSel)))
+          codePart ((c.methods.filter (·.isPublic))[sel]'hSel)
+          initialAnf.params initialAnf.props initialAnf.outputs)
+        (Pipeline.Soundness.runParsedBytes bytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+      (∀ sFinal,
+        Pipeline.Soundness.runParsedBytes bytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
+      (∀ badSel : Int, badSel < 0 ∨ badSel ≥ Int.ofNat (c.methods.filter (·.isPublic)).length →
+        ∀ st : StackState,
+          scriptAcceptsClean
+            (Pipeline.Soundness.runParsedBytes bytes
+              { st with stack := .vBigint badSel :: st.stack }) = false) :=
+  pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_lowS
+    c hex sel hSel Γ0 codePart sp initialAnf initialStack
+    secp256k1GroupOrder hNo hNoPreProp hPass3M hWF hFoldSafe hEcSafe hVer hCompileHex
+    hSplit hΓ0 hOracle hEntry hGates hCodeLen hPinTop hTyParams hTyProps
+
+/-! ## 4. Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_lowS
 #audit_axioms pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_lowS
+#audit_axioms pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS
+#audit_axioms pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS
 
 end CompileHexSafePass3MUnified
 end CompSim

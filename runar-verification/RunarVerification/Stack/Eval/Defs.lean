@@ -674,8 +674,30 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
                   else .ok (s'.push (.vBytes (rshiftBytes ab bi.toNat)))
               | _, _ => .error (.typeError "OP_RSHIFT expects bytes/int and int")
           | _ => .error (.unsupported "OP_RSHIFT popN bug")
-  | "OP_LSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (a * (2 ^ b.toNat)))
-  | "OP_RSHIFTNUM" => liftIntBinNum s (fun a b => .vBigint (Int.tdiv a (2 ^ b.toNat)))
+  | "OP_LSHIFTNUM" =>
+      match popN s 2 with
+      | .error e => .error e
+      | .ok (vs, s') =>
+          match vs with
+          | [b, a] =>
+              match asNum? a, asNum? b with
+              | some ai, some bi =>
+                  if bi < 0 then .error (.typeError "OP_LSHIFTNUM negative shift")
+                  else .ok (s'.push (.vBigint (ai * (2 ^ bi.toNat))))
+              | _, _ => .error (.typeError "OP_LSHIFTNUM expects ints")
+          | _ => .error (.unsupported "OP_LSHIFTNUM popN bug")
+  | "OP_RSHIFTNUM" =>
+      match popN s 2 with
+      | .error e => .error e
+      | .ok (vs, s') =>
+          match vs with
+          | [b, a] =>
+              match asNum? a, asNum? b with
+              | some ai, some bi =>
+                  if bi < 0 then .error (.typeError "OP_RSHIFTNUM negative shift")
+                  else .ok (s'.push (.vBigint (Int.tdiv ai (2 ^ bi.toNat))))
+              | _, _ => .error (.typeError "OP_RSHIFTNUM expects ints")
+          | _ => .error (.unsupported "OP_RSHIFTNUM popN bug")
   -- ---------------------------------------------------------------- comparison
   -- Consensus CScriptNum coercion (see `asNum?`): parsed numeric pushes
   -- above OP_16 re-enter as `vBytes`; the comparison + numeric-select

@@ -3230,8 +3230,9 @@ theorem trackerRunS_cMulIter {t : Tracker} {s0 : StackState} {rest alt : List Va
         have nP := tracker_nm_pushInt "_shift" (Int.ofNat bit) nKc
         exact trackerRunS_rawBlock_bin (prod := "_shifted") hP nP
           (by have hTN : (bit : Int).toNat = bit := by omega
-              simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push,
-                hTN, Int.tdiv_eq_ediv_of_nonneg hk])
+              have hNotNeg : ¬ ((bit : Int) < 0) := by omega
+              simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
+                asNum?, asInt?, hNotNeg, hTN, Int.tdiv_eq_ediv_of_nonneg hk])
       · simp only [tShift, shifted, h1, hgt, ↓reduceIte]
         exact ⟨trackerRunS_rename "_shifted" hKc, tracker_nm_rename "_shifted" nKc⟩
   have hTwo := trackerRunS_pushInt "_two" 2 hShift.1

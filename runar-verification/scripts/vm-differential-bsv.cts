@@ -1,8 +1,8 @@
 #!/usr/bin/env tsx
 /**
- * Adversarial Stack/Eval.lean vs. Real @bsv/sdk Spend Differential Oracle (Waves 13 & 15)
+ * Adversarial Stack/Eval.lean vs. Real @bsv/sdk Spend Differential Oracle (Waves 13, 15, 18, 53)
  *
- * Executes 110 adversarial Bitcoin Script vectors covering BSV-specific opcodes
+ * Executes 154 adversarial Bitcoin Script vectors covering BSV-specific opcodes
  * and subtle consensus edge cases against BOTH:
  *   1. Lean 4's trusted `Stack/Eval.lean` VM (`vmOracle --batch`)
  *   2. Production `@bsv/sdk` `Spend` consensus interpreter
@@ -204,6 +204,44 @@ const VECTORS: Vector[] = [
   { name: 'cleanstack-altstack-balanced-accept', unlockHex: '5556', lockHex: '6b559c696c569c', expectAccept: true },
   { name: 'cleanstack-branch-converge-1', unlockHex: '5157', lockHex: '7c638b678c68589c', expectAccept: true },
   { name: 'cleanstack-branch-converge-0', unlockHex: '0057', lockHex: '7c638b678c68569c', expectAccept: true },
+
+  // --- 10. Waves 52–53: Unary Ops on Parsed vBytes Pushdata & Truncating OP_2DIV / OP_LSHIFTNUM / OP_RSHIFTNUM ---
+  { name: 'unary-negate-bytes-100', unlockHex: '0164', lockHex: '8f01e49c', expectAccept: true },
+  { name: 'unary-abs-bytes-neg100', unlockHex: '01e4', lockHex: '9001649c', expectAccept: true },
+  { name: 'unary-1add-bytes-127', unlockHex: '017f', lockHex: '8b0280009c', expectAccept: true },
+  { name: 'unary-1sub-bytes-neg127', unlockHex: '01ff', lockHex: '8c0280809c', expectAccept: true },
+  { name: 'unary-2mul-bytes-neg128', unlockHex: '028080', lockHex: '8d0200819c', expectAccept: true },
+  { name: 'unary-2mul-wide64', unlockHex: '09000000000000000001', lockHex: '8d090000000000000000029c', expectAccept: true },
+  { name: 'unary-negate-wide64-pos', unlockHex: '09010000000000000001', lockHex: '8f090100000000000000819c', expectAccept: true },
+  { name: 'unary-abs-wide64-neg', unlockHex: '09010000000000000081', lockHex: '90090100000000000000019c', expectAccept: true },
+  { name: 'unary-1add-wide64-pos', unlockHex: '09ffffffffffffffff00', lockHex: '8b090000000000000000019c', expectAccept: true },
+  { name: 'unary-1sub-wide64-neg', unlockHex: '09ffffffffffffffff80', lockHex: '8c090000000000000000819c', expectAccept: true },
+  { name: 'unary-1add-nonmin-neg0', unlockHex: '0180', lockHex: '8b519c', expectAccept: true },
+  { name: 'unary-1sub-nonmin-neg0', unlockHex: '0180', lockHex: '8c4f9c', expectAccept: true },
+  { name: 'unary-negate-nonmin-neg0', unlockHex: '0180', lockHex: '8f009c', expectAccept: true },
+  { name: 'unary-abs-nonmin-neg0', unlockHex: '0180', lockHex: '90009c', expectAccept: true },
+  { name: 'unary-2mul-nonmin-neg0', unlockHex: '0180', lockHex: '8d009c', expectAccept: true },
+  { name: 'unary-2div-nonmin-neg0', unlockHex: '0180', lockHex: '8e009c', expectAccept: true },
+  { name: 'unary-1add-nonmin-neg1', unlockHex: '020180', lockHex: '8b009c', expectAccept: true },
+  { name: 'unary-negate-nonmin-pos2', unlockHex: '020200', lockHex: '8f01829c', expectAccept: true },
+  { name: '2div-neg1-trunc-zero', unlockHex: '4f', lockHex: '8e009c', expectAccept: true },
+  { name: '2div-neg2-exact', unlockHex: '0182', lockHex: '8e4f9c', expectAccept: true },
+  { name: '2div-neg7-trunc-neg3', unlockHex: '0187', lockHex: '8e01839c', expectAccept: true },
+  { name: '2div-pos7-trunc-3', unlockHex: '57', lockHex: '8e539c', expectAccept: true },
+  { name: '2div-neg129-trunc-neg64', unlockHex: '028180', lockHex: '8e01c09c', expectAccept: true },
+  { name: '2div-wide64-neg-trunc', unlockHex: '09010000000000000081', lockHex: '8e090000000000000080809c', expectAccept: true },
+  { name: 'rshiftnum-neg7-by-1', unlockHex: '018751', lockHex: 'b701839c', expectAccept: true },
+  { name: 'rshiftnum-neg7-by-2', unlockHex: '018752', lockHex: 'b74f9c', expectAccept: true },
+  { name: 'rshiftnum-neg7-by-3', unlockHex: '018753', lockHex: 'b7009c', expectAccept: true },
+  { name: 'rshiftnum-neg1-by-1', unlockHex: '4f51', lockHex: 'b7009c', expectAccept: true },
+  { name: 'rshiftnum-neg129-by-1', unlockHex: '02818051', lockHex: 'b701c09c', expectAccept: true },
+  { name: 'rshiftnum-neg129-by-2', unlockHex: '02818052', lockHex: 'b701a09c', expectAccept: true },
+  { name: 'rshiftnum-neg7-by-0', unlockHex: '018700', lockHex: 'b701879c', expectAccept: true },
+  { name: 'lshiftnum-by-0', unlockHex: '5700', lockHex: 'b6579c', expectAccept: true },
+  { name: 'lshiftnum-neg7-by-2', unlockHex: '018752', lockHex: 'b6019c9c', expectAccept: true },
+  { name: 'lshiftnum-bytes-128-by-2', unlockHex: '02800052', lockHex: 'b60200029c', expectAccept: true },
+  { name: 'lshiftnum-neg-shift-rejects', unlockHex: '574f', lockHex: 'b6', expectAccept: false },
+  { name: 'rshiftnum-neg-shift-rejects', unlockHex: '574f', lockHex: 'b7', expectAccept: false },
 ];
 
 /** Exact BIP-62 Rule 3 (SCRIPT_VERIFY_MINIMALDATA) check on raw script bytes. */

@@ -1738,32 +1738,897 @@ theorem affineAdd_assoc_of_prime (P Q R : Int × Int)
 
 /-- **Single Remaining Textbook Mathematical Hypothesis for secp256k1 (`Secp256k1GroupOrder`):**
 Every affine point `P = (px, py) ∈ E(F_p)` satisfies `CURVE_N · P = O` (Lagrange's theorem
-on `#E(F_p) = CURVE_N`). ALL other fields of `Secp256k1CurveMath` (`FIELD_P` prime, `CURVE_N`
-prime, AND `affineAdd` associativity) are now unconditionally proven in Lean 4 core! -/
+on `#E(F_p) = CURVE_N`). Now **unconditionally proved** in Section 7 below! -/
 def Secp256k1GroupOrder : Prop :=
   ∀ px py : Int, OnCurve px py → affineScalarMul px py CURVE_N.toNat = (0, 0)
 
+/-! ## 7. Unconditional Proof of `Secp256k1GroupOrder` (Wave 53a — Zero Hypotheses, Zero Axioms)
+
+Proves `∀ P ∈ E(F_p), CURVE_N · P = O` completely from first principles in pure Lean 4 core
+(no Hasse bound, no Schoof point-counting, no Mathlib, zero axioms, zero `native_decide`):
+1. **Concrete Jacobian Order of `G`:** walks the 254 bits of `N_HALF = (CURVE_N - 1) / 2` in
+   8 checked 32-bit Jacobian chunks (zero `fieldInv`, zero `H = 0` collisions, verified by
+   `decide +kernel`), doubles once to `(CURVE_N - 1) · G`, and verifies `((CURVE_N - 1) · G).x = GEN_X`
+   and `((CURVE_N - 1) · G).y ≠ GEN_Y`, proving `affineScalarMul GEN_X GEN_Y CURVE_N.toNat = (0, 0)`.
+2. **Exact Order of `G` (`prime_curveN`):** Euclid's algorithm + `prime_curveN` prove
+   `k ↦ k · G` is injective on `Fin CURVE_N.toNat`.
+3. **No 2-Torsion (`onCurve_y_ne` + `affineDouble_onCurve`):** every `R ∈ E(F_p)` with
+   `R + R = O` satisfies `R = O`.
+4. **3-Coset Injection + `Fin` Pigeonhole:** if any `Q ∈ E(F_p)` lay outside `⟨G⟩`, then
+   `2 · Q ∉ ⟨G⟩` (by oddness of `CURVE_N` + no 2-torsion), so `⟨G⟩`, `Q + ⟨G⟩`, and
+   `(-Q) + ⟨G⟩` would be 3 pairwise-disjoint cosets of size `CURVE_N`, injecting
+   `Fin (3 * CURVE_N.toNat)` into `E(F_p) ↪ Fin (2 * FIELD_P.toNat + 1)` — contradicting
+   `3 * CURVE_N.toNat > 2 * FIELD_P.toNat + 1`!
+5. Hence `E(F_p) = ⟨G⟩`, so every `P ∈ E(F_p)` satisfies `P = k · G` and therefore
+   `CURVE_N · P = k · (CURVE_N · G) = O`! -/
+
+private theorem onCurve_G : OnCurve GEN_X GEN_Y := by
+  unfold OnCurve GEN_X GEN_Y FIELD_P fieldMul fieldAdd fieldMod
+  decide +kernel
+
+private theorem affineScalarMul_onCurveOrInf_u {px py : Int}
+    (hP : OnCurve px py) : ∀ n : Nat, OnCurveOrInf (affineScalarMul px py n)
+  | 0 => Or.inl ⟨rfl, rfl⟩
+  | n + 1 => affineAdd_onCurveOrInf prime_fieldP (affineScalarMul_onCurveOrInf_u hP n) (Or.inr hP)
+
+private theorem affineScalarMul_one_u (px py : Int) :
+    affineScalarMul px py 1 = (px, py) := by
+  simp [affineScalarMul, affineAdd]
+
+private theorem affineScalarMul_add_u {px py : Int}
+    (hP : OnCurve px py) (a : Nat) :
+    ∀ b : Nat,
+      affineAdd (affineScalarMul px py a).1 (affineScalarMul px py a).2
+                (affineScalarMul px py b).1 (affineScalarMul px py b).2 =
+      affineScalarMul px py (a + b)
+  | 0 => by
+      simp only [affineScalarMul, Nat.add_zero]
+      exact affineAdd_zero_right (affineScalarMul_onCurveOrInf_u hP a)
+  | b + 1 => by
+      simp only [affineScalarMul]
+      rw [← affineAdd_assoc_of_prime
+            (affineScalarMul px py a) (affineScalarMul px py b) (px, py)
+            (affineScalarMul_onCurveOrInf_u hP a)
+            (affineScalarMul_onCurveOrInf_u hP b)
+            (Or.inr hP)]
+      rw [affineScalarMul_add_u hP a b]
+      rfl
+
+private theorem affineScalarMul_mul_u {px py : Int}
+    (hP : OnCurve px py) (a : Nat) :
+    ∀ b : Nat,
+      affineScalarMul (affineScalarMul px py a).1 (affineScalarMul px py a).2 b =
+      affineScalarMul px py (a * b)
+  | 0 => by simp [affineScalarMul]
+  | b + 1 => by
+      simp only [affineScalarMul]
+      rw [affineScalarMul_mul_u hP a b, affineScalarMul_add_u hP (a * b) a, Nat.mul_succ]
+
+private theorem affineAdd_cancel_r_u {A B C : Int × Int}
+    (hA : OnCurveOrInf A) (hB : OnCurveOrInf B) (hC : OnCurveOrInf C)
+    (hEq : affineAdd A.1 A.2 C.1 C.2 = affineAdd B.1 B.2 C.1 C.2) : A = B := by
+  have hNegC := affineNeg_onCurveOrInf hC
+  have h1 := congrArg (fun P : Int × Int => affineAdd P.1 P.2 (affineNeg C).1 (affineNeg C).2) hEq
+  dsimp only at h1
+  rw [affineAdd_assoc_of_prime A C (affineNeg C) hA hC hNegC,
+      affineAdd_assoc_of_prime B C (affineNeg C) hB hC hNegC,
+      affineAdd_neg_cancel hC,
+      affineAdd_zero_right hA,
+      affineAdd_zero_right hB] at h1
+  exact h1
+
+private theorem affineAdd_cancel_l_u {A B C : Int × Int}
+    (hA : OnCurveOrInf A) (hB : OnCurveOrInf B) (hC : OnCurveOrInf C)
+    (hEq : affineAdd C.1 C.2 A.1 A.2 = affineAdd C.1 C.2 B.1 B.2) : A = B := by
+  rw [affineAdd_comm C A hC hA, affineAdd_comm C B hC hB] at hEq
+  exact affineAdd_cancel_r_u hA hB hC hEq
+
+private theorem affineAdd_move_right {A B C : Int × Int}
+    (hA : OnCurveOrInf A) (hB : OnCurveOrInf B) (_hC : OnCurveOrInf C)
+    (hEq : affineAdd A.1 A.2 B.1 B.2 = C) :
+    A = affineAdd C.1 C.2 (affineNeg B).1 (affineNeg B).2 := by
+  have hNegB := affineNeg_onCurveOrInf hB
+  rw [← hEq, affineAdd_assoc_of_prime A B (affineNeg B) hA hB hNegB,
+      affineAdd_neg_cancel hB, affineAdd_zero_right hA]
+
+private theorem no_two_torsion {R : Int × Int} (hR : OnCurveOrInf R)
+    (h2 : affineAdd R.1 R.2 R.1 R.2 = (0, 0)) : R = (0, 0) := by
+  rcases hR with ⟨h1, h2'⟩ | hC
+  · exact Prod.ext h1 h2'
+  · exfalso
+    rw [affineAdd_double_of_eq hC hC rfl rfl] at h2
+    exact onCurve_y_ne (affineDouble_onCurve prime_fieldP hC) (by rw [h2])
+
+/-! ### 7.1 Concrete Checked Jacobian Walk for `N_HALF = (CURVE_N - 1) / 2` -/
+
+private def nHalf : Nat := (CURVE_N.toNat - 1) / 2
+
+private def jacHZero (jx jz ax : Int) : Bool :=
+  fieldSub (fieldMul ax (fieldMul jz jz)) jx == 0
+
+private def jacRZero (jy jz ay : Int) : Bool :=
+  fieldSub (fieldMul ay (fieldMul jz (fieldMul jz jz))) jy == 0
+
+private theorem jacHZero_eq_true_iff {jx jy jz px py ax ay : Int}
+    (hP : OnCurve px py) (hA : OnCurve ax ay) (hRep : JacRepresents jx jy jz px py) :
+    jacHZero jx jz ax = true ↔ px = ax := by
+  have ⟨hzNe, hX, _⟩ := hRep
+  have hHMod : (fieldSub (fieldMul ax (fieldMul jz jz)) jx) % FIELD_P =
+      ((ax - px) * (jz * jz)) % FIELD_P := by
+    simp only [fieldSub_eq, fieldMul_eq, mod_norm_sub_l, mod_norm_mul_r]
+    rw [Int.emod_emod, Int.sub_emod, hX, ← Int.sub_emod, Int.sub_mul]
+  have hp := fieldP_pos
+  have hM : fieldSub (fieldMul ax (fieldMul jz jz)) jx % FIELD_P =
+      fieldSub (fieldMul ax (fieldMul jz jz)) jx := by
+    rw [fieldSub_eq, Int.emod_emod]
+  unfold jacHZero
+  rw [beq_iff_eq, ← hM, hHMod]
+  constructor
+  · intro h0
+    rcases (mod_mul_eq_zero_iff (ax - px) (jz * jz)).mp h0 with hD | hZ2
+    · exact (mod_eq_to_eq hA.1 hA.2.1 hP.1 hP.2.1 ((mod_eq_iff_sub_zero ax px).mpr hD)).symm
+    · exfalso; rcases (mod_mul_eq_zero_iff jz jz).mp hZ2 with h | h <;> exact hzNe h
+  · intro hEq; subst hEq; simp
+
+private theorem jacRZero_eq_true_iff {jx jy jz px py ax ay : Int}
+    (hP : OnCurve px py) (hA : OnCurve ax ay) (hRep : JacRepresents jx jy jz px py) :
+    jacRZero jy jz ay = true ↔ py = ay := by
+  have ⟨hzNe, _, hY⟩ := hRep
+  have hRMod : (fieldSub (fieldMul ay (fieldMul jz (fieldMul jz jz))) jy) % FIELD_P =
+      ((ay - py) * (jz * jz * jz)) % FIELD_P := by
+    simp only [fieldSub_eq, fieldMul_eq, mod_norm_sub_l, mod_norm_mul_r]
+    rw [Int.emod_emod, Int.sub_emod, hY, ← Int.sub_emod]
+    have : ay * (jz * (jz * jz)) - py * (jz * jz * jz) = (ay - py) * (jz * jz * jz) := by
+      rw [Int.sub_mul]; congr 1 <;> ac_rfl
+    rw [this]
+  have hM : fieldSub (fieldMul ay (fieldMul jz (fieldMul jz jz))) jy % FIELD_P =
+      fieldSub (fieldMul ay (fieldMul jz (fieldMul jz jz))) jy := by
+    rw [fieldSub_eq, Int.emod_emod]
+  unfold jacRZero
+  rw [beq_iff_eq, ← hM, hRMod]
+  constructor
+  · intro h0
+    rcases (mod_mul_eq_zero_iff (ay - py) (jz * jz * jz)).mp h0 with hD | hZ3
+    · exact (mod_eq_to_eq hA.2.2.1 hA.2.2.2.1 hP.2.2.1 hP.2.2.2.1 ((mod_eq_iff_sub_zero ay py).mpr hD)).symm
+    · exfalso
+      rcases (mod_mul_eq_zero_iff (jz * jz) jz).mp hZ3 with hZ2 | hZ1
+      · rcases (mod_mul_eq_zero_iff jz jz).mp hZ2 with h | h <;> exact hzNe h
+      · exact hzNe hZ1
+  · intro hEq; subst hEq; simp
+
+/-- Checked MSB-first Jacobian scalar-mul walk on generator `G`: fails (`none`) if any
+addition step would hit `H = 0` (`dx = GEN_X`). -/
+private def jacWalkG (scalar : Nat) : Nat → Nat → Int × Int × Int → Option (Int × Int × Int)
+  | _, 0, st => some st
+  | hi, count + 1, (jx, jy, jz) =>
+      let d := jacobianDouble jx jy jz
+      if (scalar >>> hi) &&& 1 == 1 then
+        if jacHZero d.1 d.2.2 GEN_X then none
+        else jacWalkG scalar (hi - 1) count (jacobianAddAffine d.1 d.2.1 d.2.2 GEN_X GEN_Y)
+      else
+        jacWalkG scalar (hi - 1) count d
+
+private def bitsAccum (scalar : Nat) : Nat → Nat → Nat → Nat
+  | _, 0, m => m
+  | hi, count + 1, m =>
+      let b := if (scalar >>> hi) &&& 1 == 1 then 1 else 0
+      bitsAccum scalar (hi - 1) count (2 * m + b)
+
+private theorem bitsAccum_add (scalar : Nat) :
+    ∀ (c1 c2 hi m : Nat), c1 ≤ hi →
+      bitsAccum scalar hi (c1 + c2) m =
+      bitsAccum scalar (hi - c1) c2 (bitsAccum scalar hi c1 m)
+  | 0, c2, hi, m, _ => by simp [bitsAccum]
+  | c1 + 1, c2, hi, m, hle => by
+      have hStep : c1 + 1 + c2 = (c1 + c2) + 1 := by omega
+      rw [hStep]
+      conv => lhs; unfold bitsAccum
+      conv => rhs; arg 4; unfold bitsAccum
+      dsimp only
+      have hSub : hi - 1 - c1 = hi - (c1 + 1) := by omega
+      rw [← hSub]
+      exact bitsAccum_add scalar c1 c2 (hi - 1) _ (by omega)
+
+private theorem jacWalkG_add (scalar : Nat) :
+    ∀ (c1 c2 hi : Nat) (st stMid : Int × Int × Int),
+      c1 ≤ hi →
+      jacWalkG scalar hi c1 st = some stMid →
+      jacWalkG scalar hi (c1 + c2) st = jacWalkG scalar (hi - c1) c2 stMid
+  | 0, c2, hi, st, stMid, _, hMid => by
+      simp only [jacWalkG, Option.some.injEq] at hMid
+      subst hMid; simp [Nat.zero_add, Nat.sub_zero]
+  | c1 + 1, c2, hi, (jx, jy, jz), stMid, hle, hMid => by
+      have hStep : c1 + 1 + c2 = (c1 + c2) + 1 := by omega
+      rw [hStep]
+      unfold jacWalkG at hMid
+      conv => lhs; unfold jacWalkG
+      dsimp only at hMid ⊢
+      split at hMid
+      · next hBit =>
+        simp only [hBit, ↓reduceIte]
+        split at hMid
+        · cases hMid
+        · next hHz =>
+          simp only [hHz, Bool.false_eq_true, ↓reduceIte]
+          have hSub : hi - 1 - c1 = hi - (c1 + 1) := by omega
+          rw [← hSub]
+          exact jacWalkG_add scalar c1 c2 (hi - 1) _ stMid (by omega) hMid
+      · next hBit =>
+        simp only [hBit, Bool.false_eq_true, ↓reduceIte]
+        have hSub : hi - 1 - c1 = hi - (c1 + 1) := by omega
+        rw [← hSub]
+        exact jacWalkG_add scalar c1 c2 (hi - 1) _ stMid (by omega) hMid
+
+private theorem jacWalkG_sound (scalar : Nat) :
+    ∀ (count hi m : Nat) (st stOut : Int × Int × Int),
+      OnCurve (affineScalarMul GEN_X GEN_Y m).1 (affineScalarMul GEN_X GEN_Y m).2 →
+      JacRepresents st.1 st.2.1 st.2.2 (affineScalarMul GEN_X GEN_Y m).1 (affineScalarMul GEN_X GEN_Y m).2 →
+      jacWalkG scalar hi count st = some stOut →
+      OnCurve (affineScalarMul GEN_X GEN_Y (bitsAccum scalar hi count m)).1
+              (affineScalarMul GEN_X GEN_Y (bitsAccum scalar hi count m)).2 ∧
+      JacRepresents stOut.1 stOut.2.1 stOut.2.2
+        (affineScalarMul GEN_X GEN_Y (bitsAccum scalar hi count m)).1
+        (affineScalarMul GEN_X GEN_Y (bitsAccum scalar hi count m)).2
+  | 0, _, m, st, stOut, hC, hRep, hW => by
+      simp only [jacWalkG, Option.some.injEq] at hW
+      subst hW; exact ⟨hC, hRep⟩
+  | count + 1, hi, m, (jx, jy, jz), stOut, hC, hRep, hW => by
+      unfold jacWalkG at hW
+      dsimp only at hW
+      have h2m : affineScalarMul GEN_X GEN_Y (2 * m) =
+          affineDouble (affineScalarMul GEN_X GEN_Y m).1 (affineScalarMul GEN_X GEN_Y m).2 := by
+        rw [show 2 * m = m + m by omega, ← affineScalarMul_add_u onCurve_G m m]
+        exact affineAdd_double_of_eq hC hC rfl rfl
+      have hC2 : OnCurve (affineScalarMul GEN_X GEN_Y (2 * m)).1 (affineScalarMul GEN_X GEN_Y (2 * m)).2 := by
+        rw [h2m]; exact affineDouble_onCurve prime_fieldP hC
+      have hRep2 : JacRepresents (jacobianDouble jx jy jz).1 (jacobianDouble jx jy jz).2.1
+          (jacobianDouble jx jy jz).2.2
+          (affineScalarMul GEN_X GEN_Y (2 * m)).1 (affineScalarMul GEN_X GEN_Y (2 * m)).2 := by
+        rw [h2m]; exact jacobianDouble_represents prime_fieldP hC hRep
+      unfold bitsAccum
+      split at hW
+      · next hBit =>
+        simp only [hBit, ↓reduceIte]
+        split at hW
+        · cases hW
+        · next hHz =>
+          have hXNe : (affineScalarMul GEN_X GEN_Y (2 * m)).1 ≠ GEN_X := by
+            intro hEq
+            exact hHz ((jacHZero_eq_true_iff hC2 onCurve_G hRep2).mpr hEq)
+          have hStepEq : affineScalarMul GEN_X GEN_Y (2 * m + 1) =
+              affineAdd (affineScalarMul GEN_X GEN_Y (2 * m)).1 (affineScalarMul GEN_X GEN_Y (2 * m)).2
+                GEN_X GEN_Y := rfl
+          have hCA : OnCurve (affineScalarMul GEN_X GEN_Y (2 * m + 1)).1
+              (affineScalarMul GEN_X GEN_Y (2 * m + 1)).2 := by
+            rw [hStepEq]
+            rcases affineAdd_onCurveOrInf prime_fieldP (Or.inr hC2) (Or.inr onCurve_G) with ⟨h1, h2⟩ | hOk
+            · exact False.elim (affineAdd_ne_zero_of_x_ne (Q := (GEN_X, GEN_Y)) hC2 onCurve_G hXNe (Prod.ext h1 h2))
+            · exact hOk
+          have hRepA : JacRepresents
+              (jacobianAddAffine (jacobianDouble jx jy jz).1 (jacobianDouble jx jy jz).2.1
+                (jacobianDouble jx jy jz).2.2 GEN_X GEN_Y).1
+              (jacobianAddAffine (jacobianDouble jx jy jz).1 (jacobianDouble jx jy jz).2.1
+                (jacobianDouble jx jy jz).2.2 GEN_X GEN_Y).2.1
+              (jacobianAddAffine (jacobianDouble jx jy jz).1 (jacobianDouble jx jy jz).2.1
+                (jacobianDouble jx jy jz).2.2 GEN_X GEN_Y).2.2
+              (affineScalarMul GEN_X GEN_Y (2 * m + 1)).1
+              (affineScalarMul GEN_X GEN_Y (2 * m + 1)).2 := by
+            rw [hStepEq]
+            exact jacobianAddAffine_represents prime_fieldP hC2 onCurve_G hXNe hRep2
+          exact jacWalkG_sound scalar count (hi - 1) (2 * m + 1) _ stOut hCA hRepA hW
+      · next hBit =>
+        simp only [hBit, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+        exact jacWalkG_sound scalar count (hi - 1) (2 * m) _ stOut hC2 hRep2 hW
+
+private def nhCk30 : Int × Int × Int :=
+  (0x7a65af70e488f76968739fadf2598cddd71ddcdb8c4631d6f32c6387295b8447,
+   0xed71a03bed36c32790795bd687f8d32f805c3aa262f8f875af60508bd87dc8c7,
+   0x9b473f98f13b684702ea9cdfcf86160bee4ed9fbf38efe4ea5d339c4ca257931)
+private def nhCk62 : Int × Int × Int :=
+  (0xe2fa3aec08d02403d00bf6a85d0d3efaea33996ddd7dc3a2abbf9e087d068923,
+   0x04c13765157657a7535a9bb8989be9d893d473328abc067eb037533e0b800079,
+   0xac598fab3e1441423a5a96d13bd62521b6225e5bb463eb98d6afe07256c01427)
+private def nhCk94 : Int × Int × Int :=
+  (0x146b9fff12667fd1932d94b91ff45ec6ce42086e01e8a1b45776b494e3131457,
+   0xc81566f3f414b3a0b1294f7b77d3cedeefa37ba057f43432bf94458a6577f980,
+   0xbd42993a54724d58928110a887bc50cad7a751c0a58986882ae10e048c6f5874)
+private def nhCk126 : Int × Int × Int :=
+  (0x517339191458b54f6a3b7e9184dbb921815a07826c42bd3beea5a60976819e5d,
+   0x7cc78235edac83453a8cac5c0a32c37cd3c8ef37b54008ae86265f272ee20260,
+   0xabe6066dce2f80d28c3a3045107cfc69b99a221b9e7ab5ef8fbc86ca8746423f)
+private def nhCk158 : Int × Int × Int :=
+  (0xa5b7a4303f7527654bcfd6a77d7e479de9ab8615c89141adde2a3b554d11b43b,
+   0x5e62ed968b61d9ca566627b1f9a39290b3cf59e33e73df70bb2c35e5f03f581d,
+   0x929caf9c7cf76f23252d8ca6b55ce9a0bdf8e0a1093b9ce46f6b3f06d262f1f0)
+private def nhCk190 : Int × Int × Int :=
+  (0x94caa998fb5a6cdea22a9da58f9c52ebbc6098284015899469ab46d049427df3,
+   0x9b1cb9fb7d8e1f82fae977f12f3ec113ec55421929ff7402bf8e136e077065ec,
+   0xf4329950d6572cdfcc23dc220a7f2df23d800fb164d2830ff5647347e03d9244)
+private def nhCk222 : Int × Int × Int :=
+  (0x8adb25f7314fd069c9a2e873090767a8f3f54b1e257604647d540f7023c63e31,
+   0x2d481eba5f1929608d7b811b1e7de24e9cd960f359a6fe40f26e7a3ff5a81b64,
+   0x18daf047bf6fe57a1cb0827f1a1a684957ad7beac85ad03ece364e29c0d3c5dd)
+private def nhCk254 : Int × Int × Int :=
+  (0x536e0ca7212367bd07dd963a5b23f923ee376689b6345fa4629fde53bff40b0a,
+   0x9b8cb646e1a62cc9fa265d06e0e8345551853697057d5e4e27c5db7bc8daf345,
+   0x4a1bd34b830e9b82bb1f8efcefe5760280ff1577960caf1c55243dd3a1200adc)
+
+private theorem jacWalkG_nHalf :
+    jacWalkG nHalf 253 254 (GEN_X, GEN_Y, 1) = some nhCk254 := by
+  have c1 : jacWalkG nHalf 253 30 (GEN_X, GEN_Y, 1) = some nhCk30 := by decide +kernel
+  have c2 : jacWalkG nHalf 223 32 nhCk30 = some nhCk62 := by decide +kernel
+  have c3 : jacWalkG nHalf 191 32 nhCk62 = some nhCk94 := by decide +kernel
+  have c4 : jacWalkG nHalf 159 32 nhCk94 = some nhCk126 := by decide +kernel
+  have c5 : jacWalkG nHalf 127 32 nhCk126 = some nhCk158 := by decide +kernel
+  have c6 : jacWalkG nHalf 95 32 nhCk158 = some nhCk190 := by decide +kernel
+  have c7 : jacWalkG nHalf 63 32 nhCk190 = some nhCk222 := by decide +kernel
+  have c8 : jacWalkG nHalf 31 32 nhCk222 = some nhCk254 := by decide +kernel
+  rw [show (254 : Nat) = 30 + 224 from rfl, jacWalkG_add nHalf 30 224 253 _ nhCk30 (by omega) c1]
+  rw [show (224 : Nat) = 32 + 192 from rfl, jacWalkG_add nHalf 32 192 223 _ nhCk62 (by omega) c2]
+  rw [show (192 : Nat) = 32 + 160 from rfl, jacWalkG_add nHalf 32 160 191 _ nhCk94 (by omega) c3]
+  rw [show (160 : Nat) = 32 + 128 from rfl, jacWalkG_add nHalf 32 128 159 _ nhCk126 (by omega) c4]
+  rw [show (128 : Nat) = 32 + 96 from rfl, jacWalkG_add nHalf 32 96 127 _ nhCk158 (by omega) c5]
+  rw [show (96 : Nat) = 32 + 64 from rfl, jacWalkG_add nHalf 32 64 95 _ nhCk190 (by omega) c6]
+  rw [show (64 : Nat) = 32 + 32 from rfl, jacWalkG_add nHalf 32 32 63 _ nhCk222 (by omega) c7]
+  exact c8
+
+private theorem bitsAccum_nHalf : bitsAccum nHalf 253 254 1 = nHalf := by
+  have b1 : bitsAccum nHalf 253 64 1 = nHalf >>> 190 := by decide +kernel
+  have b2 : bitsAccum nHalf 189 64 (nHalf >>> 190) = nHalf >>> 126 := by decide +kernel
+  have b3 : bitsAccum nHalf 125 64 (nHalf >>> 126) = nHalf >>> 62 := by decide +kernel
+  have b4 : bitsAccum nHalf 61 62 (nHalf >>> 62) = nHalf := by decide +kernel
+  rw [show (254 : Nat) = 64 + 190 from rfl, bitsAccum_add nHalf 64 190 253 1 (by omega), b1]
+  rw [show (190 : Nat) = 64 + 126 from rfl, bitsAccum_add nHalf 64 126 189 _ (by omega), b2]
+  rw [show (126 : Nat) = 64 + 62 from rfl, bitsAccum_add nHalf 64 62 125 _ (by omega), b3]
+  exact b4
+
+private theorem curveN_toNat_odd : CURVE_N.toNat % 2 = 1 := by unfold CURVE_N; decide +kernel
+private theorem curveN_toNat_gt_one : 1 < CURVE_N.toNat := by unfold CURVE_N; decide +kernel
+private theorem curveN_toNat_eq_two_nHalf_add_one : CURVE_N.toNat = 2 * nHalf + 1 := by
+  unfold nHalf CURVE_N; decide +kernel
+private theorem three_curveN_gt_two_fieldP : 2 * FIELD_P.toNat + 1 < 3 * CURVE_N.toNat := by
+  unfold FIELD_P CURVE_N; decide +kernel
+
+private theorem affineScalarMul_succ_zero_of_jac {nh : Nat} {st : Int × Int × Int}
+    (hCHalf : OnCurve (affineScalarMul GEN_X GEN_Y nh).1 (affineScalarMul GEN_X GEN_Y nh).2)
+    (hRepHalf : JacRepresents st.1 st.2.1 st.2.2
+      (affineScalarMul GEN_X GEN_Y nh).1 (affineScalarMul GEN_X GEN_Y nh).2)
+    (hH0 : jacHZero (jacobianDouble st.1 st.2.1 st.2.2).1 (jacobianDouble st.1 st.2.1 st.2.2).2.2 GEN_X = true)
+    (hRNe : jacRZero (jacobianDouble st.1 st.2.1 st.2.2).2.1 (jacobianDouble st.1 st.2.1 st.2.2).2.2 GEN_Y = false) :
+    affineScalarMul GEN_X GEN_Y (2 * nh + 1) = (0, 0) := by
+  have h2NH : affineScalarMul GEN_X GEN_Y (2 * nh) =
+      affineDouble (affineScalarMul GEN_X GEN_Y nh).1 (affineScalarMul GEN_X GEN_Y nh).2 := by
+    rw [show 2 * nh = nh + nh by omega, ← affineScalarMul_add_u onCurve_G nh nh]
+    exact affineAdd_double_of_eq hCHalf hCHalf rfl rfl
+  have hCNM1 : OnCurve (affineScalarMul GEN_X GEN_Y (2 * nh)).1
+      (affineScalarMul GEN_X GEN_Y (2 * nh)).2 := by
+    rw [h2NH]; exact affineDouble_onCurve prime_fieldP hCHalf
+  have hRepNM1 : JacRepresents (jacobianDouble st.1 st.2.1 st.2.2).1
+      (jacobianDouble st.1 st.2.1 st.2.2).2.1 (jacobianDouble st.1 st.2.1 st.2.2).2.2
+      (affineScalarMul GEN_X GEN_Y (2 * nh)).1 (affineScalarMul GEN_X GEN_Y (2 * nh)).2 := by
+    rw [h2NH]; exact jacobianDouble_represents prime_fieldP hCHalf hRepHalf
+  have hXEq : (affineScalarMul GEN_X GEN_Y (2 * nh)).1 = GEN_X :=
+    (jacHZero_eq_true_iff hCNM1 onCurve_G hRepNM1).mp hH0
+  have hYNe : (affineScalarMul GEN_X GEN_Y (2 * nh)).2 ≠ GEN_Y := by
+    intro hEq
+    have hT := (jacRZero_eq_true_iff hCNM1 onCurve_G hRepNM1).mpr hEq
+    rw [hRNe] at hT; cases hT
+  exact affineAdd_zero_of_x_eq_y_ne (Q := (GEN_X, GEN_Y)) hCNM1 onCurve_G hXEq hYNe
+
+/-- **Unconditional Concrete Proof that `CURVE_N · G = O`:**
+`affineScalarMul GEN_X GEN_Y CURVE_N.toNat = (0, 0)` with ZERO hypotheses and ZERO axioms. -/
+theorem affineScalarMul_G_curveN :
+    affineScalarMul GEN_X GEN_Y CURVE_N.toNat = (0, 0) := by
+  have hRep1 : JacRepresents GEN_X GEN_Y 1 (affineScalarMul GEN_X GEN_Y 1).1
+      (affineScalarMul GEN_X GEN_Y 1).2 := by
+    rw [affineScalarMul_one_u]
+    refine ⟨by unfold FIELD_P; decide +kernel, ?_, ?_⟩
+    · simp only [Int.mul_one]
+    · simp only [Int.mul_one]
+  have hC1 : OnCurve (affineScalarMul GEN_X GEN_Y 1).1 (affineScalarMul GEN_X GEN_Y 1).2 := by
+    rw [affineScalarMul_one_u]; exact onCurve_G
+  have ⟨hCHalf, hRepHalf⟩ := jacWalkG_sound nHalf 254 253 1 (GEN_X, GEN_Y, 1) nhCk254 hC1 hRep1 jacWalkG_nHalf
+  rw [bitsAccum_nHalf] at hCHalf hRepHalf
+  have hH0 : jacHZero (jacobianDouble nhCk254.1 nhCk254.2.1 nhCk254.2.2).1
+      (jacobianDouble nhCk254.1 nhCk254.2.1 nhCk254.2.2).2.2 GEN_X = true := by decide +kernel
+  have hRNe : jacRZero (jacobianDouble nhCk254.1 nhCk254.2.1 nhCk254.2.2).2.1
+      (jacobianDouble nhCk254.1 nhCk254.2.1 nhCk254.2.2).2.2 GEN_Y = false := by decide +kernel
+  rw [curveN_toNat_eq_two_nHalf_add_one]
+  exact affineScalarMul_succ_zero_of_jac hCHalf hRepHalf hH0 hRNe
+
+/-! ### 7.2 Exact Order of `G` and Injectivity of `k ↦ k · G` on `Fin CURVE_N.toNat` -/
+
+private theorem affineScalarMul_G_mod_n (k : Nat) :
+    affineScalarMul GEN_X GEN_Y k = affineScalarMul GEN_X GEN_Y (k % CURVE_N.toNat) := by
+  let n := CURVE_N.toNat
+  have hDiv : k = n * (k / n) + k % n := (Nat.div_add_mod k n).symm
+  have hEq : affineScalarMul GEN_X GEN_Y k = affineScalarMul GEN_X GEN_Y (n * (k / n) + k % n) :=
+    congrArg (affineScalarMul GEN_X GEN_Y) hDiv
+  rw [hEq, ← affineScalarMul_add_u onCurve_G (n * (k / n)) (k % n)]
+  have hZero : affineScalarMul GEN_X GEN_Y (n * (k / n)) = (0, 0) := by
+    rw [← affineScalarMul_mul_u onCurve_G n (k / n), affineScalarMul_G_curveN]
+    induction (k / n) with
+    | zero => rfl
+    | succ q ih => simp [affineScalarMul, ih, affineAdd]
+  rw [hZero, affineAdd_zero_left]
+
+private theorem affineScalarMul_G_ne_zero_of_lt_n {m : Nat}
+    (hm0 : 0 < m) (hmn : m < CURVE_N.toNat) :
+    affineScalarMul GEN_X GEN_Y m ≠ (0, 0) := by
+  intro hZero
+  let n := CURVE_N.toNat
+  have hGcd1 : Nat.gcd m n = 1 := by
+    have hDvdN : Nat.gcd m n ∣ n := Nat.gcd_dvd_right m n
+    have hDvdM : Nat.gcd m n ∣ m := Nat.gcd_dvd_left m n
+    have hPos : 0 < Nat.gcd m n := Nat.gcd_pos_of_pos_left n hm0
+    have hLe : Nat.gcd m n ≤ m := Nat.le_of_dvd hm0 hDvdM
+    by_cases h1 : Nat.gcd m n = 1
+    · exact h1
+    · exfalso; exact prime_curveN (Nat.gcd m n) (by omega) (by omega) hDvdN
+  have hEuclid : ∀ (fuel a b : Nat), a + b < fuel →
+      affineScalarMul GEN_X GEN_Y a = (0, 0) →
+      affineScalarMul GEN_X GEN_Y b = (0, 0) →
+      affineScalarMul GEN_X GEN_Y (Nat.gcd a b) = (0, 0) := by
+    intro fuel
+    induction fuel with
+    | zero => intro _ _ h; omega
+    | succ f ih =>
+        intro a b hLt ha hb
+        cases a with
+        | zero => simpa [Nat.gcd_zero_left] using hb
+        | succ a' =>
+            cases b with
+            | zero => simpa [Nat.gcd_zero_right] using ha
+            | succ b' =>
+                by_cases hLeAB : a' + 1 ≤ b' + 1
+                · have hMod : affineScalarMul GEN_X GEN_Y ((b' + 1) % (a' + 1)) = (0, 0) := by
+                    have hEq : b' + 1 = (a' + 1) * ((b' + 1) / (a' + 1)) + (b' + 1) % (a' + 1) :=
+                      (Nat.div_add_mod (b' + 1) (a' + 1)).symm
+                    have hMult : affineScalarMul GEN_X GEN_Y ((a' + 1) * ((b' + 1) / (a' + 1))) = (0, 0) := by
+                      rw [← affineScalarMul_mul_u onCurve_G (a' + 1) ((b' + 1) / (a' + 1)), ha]
+                      induction ((b' + 1) / (a' + 1)) with
+                      | zero => rfl
+                      | succ q ihq => simp [affineScalarMul, ihq, affineAdd]
+                    have hRewrite : affineScalarMul GEN_X GEN_Y (b' + 1) =
+                        affineScalarMul GEN_X GEN_Y ((a' + 1) * ((b' + 1) / (a' + 1)) + (b' + 1) % (a' + 1)) :=
+                      congrArg (affineScalarMul GEN_X GEN_Y) hEq
+                    rw [hRewrite, ← affineScalarMul_add_u onCurve_G, hMult, affineAdd_zero_left] at hb
+                    exact hb
+                  rw [Nat.gcd_rec (a' + 1) (b' + 1)]
+                  have hModLt : (b' + 1) % (a' + 1) < a' + 1 := Nat.mod_lt _ (by omega)
+                  exact ih ((b' + 1) % (a' + 1)) (a' + 1) (by omega) hMod ha
+                · have hMod : affineScalarMul GEN_X GEN_Y ((a' + 1) % (b' + 1)) = (0, 0) := by
+                    have hEq : a' + 1 = (b' + 1) * ((a' + 1) / (b' + 1)) + (a' + 1) % (b' + 1) :=
+                      (Nat.div_add_mod (a' + 1) (b' + 1)).symm
+                    have hMult : affineScalarMul GEN_X GEN_Y ((b' + 1) * ((a' + 1) / (b' + 1))) = (0, 0) := by
+                      rw [← affineScalarMul_mul_u onCurve_G (b' + 1) ((a' + 1) / (b' + 1)), hb]
+                      induction ((a' + 1) / (b' + 1)) with
+                      | zero => rfl
+                      | succ q ihq => simp [affineScalarMul, ihq, affineAdd]
+                    have hRewrite : affineScalarMul GEN_X GEN_Y (a' + 1) =
+                        affineScalarMul GEN_X GEN_Y ((b' + 1) * ((a' + 1) / (b' + 1)) + (a' + 1) % (b' + 1)) :=
+                      congrArg (affineScalarMul GEN_X GEN_Y) hEq
+                    rw [hRewrite, ← affineScalarMul_add_u onCurve_G, hMult, affineAdd_zero_left] at ha
+                    exact ha
+                  rw [Nat.gcd_comm, Nat.gcd_rec (b' + 1) (a' + 1)]
+                  have hModLt : (a' + 1) % (b' + 1) < b' + 1 := Nat.mod_lt _ (by omega)
+                  exact ih ((a' + 1) % (b' + 1)) (b' + 1) (by omega) hMod hb
+  have hOne : affineScalarMul GEN_X GEN_Y 1 = (0, 0) := by
+    rw [← hGcd1]
+    exact hEuclid (m + n + 1) m n (by omega) hZero affineScalarMul_G_curveN
+  rw [affineScalarMul_one_u] at hOne
+  exact onCurve_y_ne onCurve_G (congrArg Prod.snd hOne)
+
+private theorem affineScalarMul_G_neg (k : Nat) (hk : k < CURVE_N.toNat) :
+    affineNeg (affineScalarMul GEN_X GEN_Y k) =
+    affineScalarMul GEN_X GEN_Y ((CURVE_N.toNat - k) % CURVE_N.toNat) := by
+  have hCk := affineScalarMul_onCurveOrInf_u onCurve_G k
+  have hCnk := affineScalarMul_onCurveOrInf_u onCurve_G ((CURVE_N.toNat - k) % CURVE_N.toNat)
+  have hSum : affineAdd (affineScalarMul GEN_X GEN_Y k).1 (affineScalarMul GEN_X GEN_Y k).2
+      (affineScalarMul GEN_X GEN_Y ((CURVE_N.toNat - k) % CURVE_N.toNat)).1
+      (affineScalarMul GEN_X GEN_Y ((CURVE_N.toNat - k) % CURVE_N.toNat)).2 = (0, 0) := by
+    rw [← affineScalarMul_G_mod_n (CURVE_N.toNat - k),
+        affineScalarMul_add_u onCurve_G k (CURVE_N.toNat - k),
+        Nat.add_sub_cancel' (Nat.le_of_lt hk),
+        affineScalarMul_G_curveN]
+  have hComm : affineAdd (affineScalarMul GEN_X GEN_Y ((CURVE_N.toNat - k) % CURVE_N.toNat)).1
+      (affineScalarMul GEN_X GEN_Y ((CURVE_N.toNat - k) % CURVE_N.toNat)).2
+      (affineScalarMul GEN_X GEN_Y k).1 (affineScalarMul GEN_X GEN_Y k).2 = (0, 0) := by
+    rw [affineAdd_comm _ _ hCnk hCk]; exact hSum
+  have hMove := affineAdd_move_right hCnk hCk (C := (0, 0)) (Or.inl ⟨rfl, rfl⟩) hComm
+  rw [affineAdd_zero_left] at hMove
+  exact hMove.symm
+
+private theorem affineScalarMul_G_inj {i j : Nat}
+    (hi : i < CURVE_N.toNat) (hj : j < CURVE_N.toNat)
+    (hEq : affineScalarMul GEN_X GEN_Y i = affineScalarMul GEN_X GEN_Y j) : i = j := by
+  by_cases hle : i ≤ j
+  · have hDiff : affineScalarMul GEN_X GEN_Y (j - i) = (0, 0) := by
+      have h1 : affineAdd (affineScalarMul GEN_X GEN_Y i).1 (affineScalarMul GEN_X GEN_Y i).2
+          (affineScalarMul GEN_X GEN_Y (j - i)).1 (affineScalarMul GEN_X GEN_Y (j - i)).2 =
+          affineAdd (affineScalarMul GEN_X GEN_Y i).1 (affineScalarMul GEN_X GEN_Y i).2 0 0 := by
+        rw [affineScalarMul_add_u onCurve_G i (j - i), Nat.add_sub_cancel' hle, ← hEq,
+            affineAdd_zero_right (affineScalarMul_onCurveOrInf_u onCurve_G i)]
+      exact affineAdd_cancel_l_u (affineScalarMul_onCurveOrInf_u onCurve_G (j - i))
+        (Or.inl ⟨rfl, rfl⟩) (affineScalarMul_onCurveOrInf_u onCurve_G i) h1
+    by_cases h0 : j - i = 0
+    · omega
+    · exact False.elim (affineScalarMul_G_ne_zero_of_lt_n (by omega) (by omega) hDiff)
+  · have hDiff : affineScalarMul GEN_X GEN_Y (i - j) = (0, 0) := by
+      have h1 : affineAdd (affineScalarMul GEN_X GEN_Y j).1 (affineScalarMul GEN_X GEN_Y j).2
+          (affineScalarMul GEN_X GEN_Y (i - j)).1 (affineScalarMul GEN_X GEN_Y (i - j)).2 =
+          affineAdd (affineScalarMul GEN_X GEN_Y j).1 (affineScalarMul GEN_X GEN_Y j).2 0 0 := by
+        rw [affineScalarMul_add_u onCurve_G j (i - j), Nat.add_sub_cancel' (by omega), hEq,
+            affineAdd_zero_right (affineScalarMul_onCurveOrInf_u onCurve_G j)]
+      exact affineAdd_cancel_l_u (affineScalarMul_onCurveOrInf_u onCurve_G (i - j))
+        (Or.inl ⟨rfl, rfl⟩) (affineScalarMul_onCurveOrInf_u onCurve_G j) h1
+    exact False.elim (affineScalarMul_G_ne_zero_of_lt_n (by omega) (by omega) hDiff)
+
+/-! ### 7.3 `Fin` Pigeonhole, Curve Injection `E(F_p) ↪ Fin (2p + 1)`, & 3-Coset Contradiction -/
+
+private theorem fin_injective_le :
+    ∀ {a b : Nat} (f : Fin a → Fin b), Function.Injective f → a ≤ b
+  | 0, _, _, _ => Nat.zero_le _
+  | a + 1, 0, f, _ => False.elim (Nat.not_lt_zero _ (f ⟨0, Nat.zero_lt_succ a⟩).isLt)
+  | a + 1, b + 1, f, hInj => by
+      let last : Fin (b + 1) := f ⟨a, Nat.lt_succ_self a⟩
+      let g : Fin a → Fin b := fun i =>
+        let y := f ⟨i.1, Nat.lt_trans i.isLt (Nat.lt_succ_self a)⟩
+        if h : y.1 < last.1 then ⟨y.1, by have := last.isLt; omega⟩
+        else ⟨y.1 - 1, by
+          have hyLt := y.isLt; have hlLt := last.isLt
+          have hNe : y ≠ last := fun hEq => by
+            have := hInj hEq
+            have hVal : i.1 = a := congrArg Fin.val this
+            omega
+          have hValNe : y.1 ≠ last.1 := fun hV => hNe (Fin.ext hV)
+          omega⟩
+      have hgInj : Function.Injective g := by
+        intro i1 i2 hEq
+        have hVal : (g i1).1 = (g i2).1 := congrArg Fin.val hEq
+        have hNe1 : (f ⟨i1.1, Nat.lt_trans i1.isLt (Nat.lt_succ_self a)⟩).1 ≠ last.1 := fun hV => by
+          have h := congrArg Fin.val (hInj (Fin.ext hV))
+          dsimp only at h
+          have hi1 := i1.isLt; omega
+        have hNe2 : (f ⟨i2.1, Nat.lt_trans i2.isLt (Nat.lt_succ_self a)⟩).1 ≠ last.1 := fun hV => by
+          have h := congrArg Fin.val (hInj (Fin.ext hV))
+          dsimp only at h
+          have hi2 := i2.isLt; omega
+        have hyEq : (f ⟨i1.1, Nat.lt_trans i1.isLt (Nat.lt_succ_self a)⟩).1 =
+            (f ⟨i2.1, Nat.lt_trans i2.isLt (Nat.lt_succ_self a)⟩).1 := by
+          dsimp only [g] at hVal
+          split at hVal <;> split at hVal <;> dsimp only at hVal <;> omega
+        have hIdx := congrArg Fin.val (hInj (Fin.ext hyEq))
+        exact Fin.ext hIdx
+      exact Nat.succ_le_succ (fin_injective_le g hgInj)
+
+private def encodeEPoint (P : Int × Int) : Nat :=
+  if P = (0, 0) then 0
+  else if P.2 < (FIELD_P + 1) / 2 then 2 * P.1.toNat + 1
+  else 2 * P.1.toNat + 2
+
+private theorem encodeEPoint_lt {P : Int × Int} (hP : OnCurveOrInf P) :
+    encodeEPoint P < 2 * FIELD_P.toNat + 1 := by
+  unfold encodeEPoint
+  rcases hP with ⟨h1, h2⟩ | hC
+  · have hZ : P = (0, 0) := Prod.ext h1 h2
+    simp only [hZ, ↓reduceIte]; omega
+  · have hNe : P ≠ (0, 0) := fun h => onCurve_y_ne hC (congrArg Prod.snd h)
+    simp only [hNe, ↓reduceIte]
+    have hx0 := hC.1; have hx1 := hC.2.1; have hp := fieldP_pos
+    have hLt : P.1.toNat < FIELD_P.toNat := by omega
+    split <;> omega
+
+private theorem encodeEPoint_inj {P Q : Int × Int}
+    (hP : OnCurveOrInf P) (hQ : OnCurveOrInf Q)
+    (hEq : encodeEPoint P = encodeEPoint Q) : P = Q := by
+  unfold encodeEPoint at hEq
+  by_cases hPZ : P = (0, 0)
+  · by_cases hQZ : Q = (0, 0)
+    · rw [hPZ, hQZ]
+    · simp only [hPZ, hQZ, ↓reduceIte] at hEq
+      split at hEq <;> omega
+  · by_cases hQZ : Q = (0, 0)
+    · simp only [hPZ, hQZ, ↓reduceIte] at hEq
+      split at hEq <;> omega
+    · simp only [hPZ, hQZ, ↓reduceIte] at hEq
+      have hCP : OnCurve P.1 P.2 := by
+        rcases hP with ⟨h1, h2⟩ | hC
+        · exact False.elim (hPZ (Prod.ext h1 h2))
+        · exact hC
+      have hCQ : OnCurve Q.1 Q.2 := by
+        rcases hQ with ⟨h1, h2⟩ | hC
+        · exact False.elim (hQZ (Prod.ext h1 h2))
+        · exact hC
+      have hpx0 := hCP.1; have hqx0 := hCQ.1
+      have hpy0 := hCP.2.2.1; have hpy1 := hCP.2.2.2.1
+      have hqy0 := hCQ.2.2.1; have hqy1 := hCQ.2.2.2.1
+      have hPodd : FIELD_P % 2 = 1 := by unfold FIELD_P; omega
+      split at hEq <;> split at hEq
+      · next hPlt hQlt =>
+        have hX : P.1 = Q.1 := by omega
+        rcases onCurve_x_eq_iff_y hCP hCQ hX with hY | hSum0
+        · exact Prod.ext hX hY
+        · exfalso
+          have hPos : 0 < P.2 + Q.2 := by
+            have := onCurve_y_ne hCP; omega
+          have hSmall : P.2 + Q.2 < FIELD_P := by omega
+          rw [Int.emod_eq_of_lt (by omega) hSmall] at hSum0; omega
+      · omega
+      · omega
+      · next hPge hQge =>
+        have hX : P.1 = Q.1 := by omega
+        rcases onCurve_x_eq_iff_y hCP hCQ hX with hY | hSum0
+        · exact Prod.ext hX hY
+        · exfalso
+          have hBig : FIELD_P < P.2 + Q.2 := by omega
+          have hLt2 : P.2 + Q.2 < 2 * FIELD_P := by omega
+          have hSub : (P.2 + Q.2) % FIELD_P = P.2 + Q.2 - FIELD_P := by
+            have h1 : P.2 + Q.2 = (P.2 + Q.2 - FIELD_P) + FIELD_P := by omega
+            conv => lhs; rw [h1]
+            rw [Int.add_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
+          rw [hSub] at hSum0; omega
+
+private theorem eq_two_of_lt_three {x : Nat} (hLt : x < 3) (h0 : x ≠ 0) (h1 : x ≠ 1) : x = 2 := by
+  omega
+
+private theorem two_mul_half_mod {n k : Nat} (hnOdd : n % 2 = 1) (hnGt1 : 1 < n) (hk : k < n) :
+    (2 * ((k * ((n + 1) / 2)) % n)) % n = k := by
+  have hEq2 : 2 * ((n + 1) / 2) = n + 1 := by omega
+  have h1 : (2 * ((n + 1) / 2)) % n = 1 := by
+    rw [hEq2, Nat.add_mod, Nat.mod_self, Nat.zero_add, Nat.mod_mod, Nat.mod_eq_of_lt hnGt1]
+  calc (2 * ((k * ((n + 1) / 2)) % n)) % n
+      = (2 * (k * ((n + 1) / 2))) % n := by rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod]
+    _ = (k * (2 * ((n + 1) / 2))) % n := by congr 1; ac_rfl
+    _ = (k % n * ((2 * ((n + 1) / 2)) % n)) % n := Nat.mul_mod k (2 * ((n + 1) / 2)) n
+    _ = k % n := by rw [h1, Nat.mul_one, Nat.mod_mod]
+    _ = k := Nat.mod_eq_of_lt hk
+
+private theorem sub_two_torsion_of_double_eq {Q H : Int × Int}
+    (hCQ : OnCurve Q.1 Q.2) (hCH : OnCurveOrInf H)
+    (h2H : affineAdd H.1 H.2 H.1 H.2 = affineAdd Q.1 Q.2 Q.1 Q.2) : Q = H := by
+  have hNegH : OnCurveOrInf (affineNeg H) := affineNeg_onCurveOrInf hCH
+  have hCR : OnCurveOrInf (affineAdd Q.1 Q.2 (affineNeg H).1 (affineNeg H).2) :=
+    affineAdd_onCurveOrInf prime_fieldP (Or.inr hCQ) hNegH
+  have hNegH2 : affineAdd (affineNeg H).1 (affineNeg H).2 (affineNeg H).1 (affineNeg H).2 =
+      affineNeg (affineAdd H.1 H.2 H.1 H.2) := by
+    rcases hCH with ⟨h1, h2⟩ | hCH'
+    · unfold affineNeg affineAdd; simp [h1, h2]
+    · exact affineAdd_neg_eq hCH' hCH'
+  have hQQ := affineAdd_onCurveOrInf prime_fieldP (Or.inr hCQ) (Or.inr hCQ)
+  have hNHNH := affineAdd_onCurveOrInf prime_fieldP hNegH hNegH
+  have hMid : affineAdd (affineNeg H).1 (affineNeg H).2
+      (affineAdd Q.1 Q.2 (affineNeg H).1 (affineNeg H).2).1
+      (affineAdd Q.1 Q.2 (affineNeg H).1 (affineNeg H).2).2 =
+      affineAdd Q.1 Q.2
+        (affineAdd (affineNeg H).1 (affineNeg H).2 (affineNeg H).1 (affineNeg H).2).1
+        (affineAdd (affineNeg H).1 (affineNeg H).2 (affineNeg H).1 (affineNeg H).2).2 := by
+    rw [← affineAdd_assoc_of_prime (affineNeg H) Q (affineNeg H) hNegH (Or.inr hCQ) hNegH,
+        affineAdd_comm (affineNeg H) Q hNegH (Or.inr hCQ),
+        affineAdd_assoc_of_prime Q (affineNeg H) (affineNeg H) (Or.inr hCQ) hNegH hNegH]
+  have h2R : affineAdd (affineAdd Q.1 Q.2 (affineNeg H).1 (affineNeg H).2).1
+      (affineAdd Q.1 Q.2 (affineNeg H).1 (affineNeg H).2).2
+      (affineAdd Q.1 Q.2 (affineNeg H).1 (affineNeg H).2).1
+      (affineAdd Q.1 Q.2 (affineNeg H).1 (affineNeg H).2).2 = (0, 0) := by
+    rw [affineAdd_assoc_of_prime Q (affineNeg H) (affineAdd Q.1 Q.2 (affineNeg H).1 (affineNeg H).2)
+          (Or.inr hCQ) hNegH hCR,
+        hMid,
+        ← affineAdd_assoc_of_prime Q Q
+          (affineAdd (affineNeg H).1 (affineNeg H).2 (affineNeg H).1 (affineNeg H).2)
+          (Or.inr hCQ) (Or.inr hCQ) hNHNH,
+        hNegH2, h2H, affineAdd_neg_cancel hQQ]
+  have hR0 : affineAdd Q.1 Q.2 (affineNeg H).1 (affineNeg H).2 = (0, 0) :=
+    no_two_torsion hCR h2R
+  have hMove := affineAdd_move_right (Or.inr hCQ) hNegH (C := (0, 0)) (Or.inl ⟨rfl, rfl⟩) hR0
+  rw [affineAdd_zero_left, affineNeg_invol hCH] at hMove
+  exact hMove
+
+private theorem double_not_in_gen_subgroup {Q : Int × Int} (hCQ : OnCurve Q.1 Q.2)
+    (hNotQ : ∀ k < CURVE_N.toNat, affineScalarMul GEN_X GEN_Y k ≠ Q) :
+    ∀ k < CURVE_N.toNat, affineScalarMul GEN_X GEN_Y k ≠ affineAdd Q.1 Q.2 Q.1 Q.2 := by
+  intro k hk hEq
+  have hnPos : 0 < CURVE_N.toNat := Nat.lt_trans Nat.zero_lt_one curveN_toNat_gt_one
+  let h := (k * ((CURVE_N.toNat + 1) / 2)) % CURVE_N.toNat
+  have h2h : (2 * h) % CURVE_N.toNat = k := two_mul_half_mod curveN_toNat_odd curveN_toNat_gt_one hk
+  have h2H : affineAdd (affineScalarMul GEN_X GEN_Y h).1 (affineScalarMul GEN_X GEN_Y h).2
+      (affineScalarMul GEN_X GEN_Y h).1 (affineScalarMul GEN_X GEN_Y h).2 =
+      affineAdd Q.1 Q.2 Q.1 Q.2 := by
+    rw [affineScalarMul_add_u onCurve_G h h, ← Nat.two_mul,
+        affineScalarMul_G_mod_n (2 * h), h2h, hEq]
+  exact hNotQ h (Nat.mod_lt _ hnPos)
+    (sub_two_torsion_of_double_eq hCQ (affineScalarMul_onCurveOrInf_u onCurve_G h) h2H).symm
+
+private def cosetPtOf (Q : Int × Int) (n : Nat) (idx : Nat) : Int × Int :=
+  let q := idx / n
+  let r := idx % n
+  let rG := affineScalarMul GEN_X GEN_Y r
+  if q = 0 then rG
+  else if q = 1 then affineAdd Q.1 Q.2 rG.1 rG.2
+  else affineAdd (affineNeg Q).1 (affineNeg Q).2 rG.1 rG.2
+
+private theorem cosetPtOf_onCurveOrInf {Q : Int × Int} (hCQ : OnCurve Q.1 Q.2) (n idx : Nat) :
+    OnCurveOrInf (cosetPtOf Q n idx) := by
+  dsimp only [cosetPtOf]
+  have hCr := affineScalarMul_onCurveOrInf_u onCurve_G (idx % n)
+  split
+  · exact hCr
+  · split
+    · exact affineAdd_onCurveOrInf prime_fieldP (Or.inr hCQ) hCr
+    · exact affineAdd_onCurveOrInf prime_fieldP (Or.inr (affineNeg_onCurve hCQ)) hCr
+
+private theorem cosetPtOf_inj {Q : Int × Int} (hCQ : OnCurve Q.1 Q.2)
+    (hNotQ : ∀ k < CURVE_N.toNat, affineScalarMul GEN_X GEN_Y k ≠ Q)
+    (hQ2_notIn : ∀ k < CURVE_N.toNat, affineScalarMul GEN_X GEN_Y k ≠ affineAdd Q.1 Q.2 Q.1 Q.2) :
+    ∀ {n : Nat}, n = CURVE_N.toNat →
+      Function.Injective (fun idx : Fin (3 * n) => cosetPtOf Q n idx.1) := by
+  intro n hnEq i1 i2 hEq
+  have hNQ := affineNeg_onCurve hCQ
+  have hnPos : 0 < n := by rw [hnEq]; exact Nat.lt_trans Nat.zero_lt_one curveN_toNat_gt_one
+  have hq1Lt : i1.1 / n < 3 := Nat.div_lt_of_lt_mul (Nat.lt_of_lt_of_eq i1.isLt (Nat.mul_comm 3 n))
+  have hq2Lt : i2.1 / n < 3 := Nat.div_lt_of_lt_mul (Nat.lt_of_lt_of_eq i2.isLt (Nat.mul_comm 3 n))
+  have hr1Lt : i1.1 % n < CURVE_N.toNat := hnEq ▸ Nat.mod_lt _ hnPos
+  have hr2Lt : i2.1 % n < CURVE_N.toNat := hnEq ▸ Nat.mod_lt _ hnPos
+  let r1 := i1.1 % n; let r2 := i2.1 % n
+  have hCr1 := affineScalarMul_onCurveOrInf_u onCurve_G r1
+  have hCr2 := affineScalarMul_onCurveOrInf_u onCurve_G r2
+  have hSubG : ∀ a b : Nat, a < CURVE_N.toNat → b < CURVE_N.toNat →
+      affineAdd (affineScalarMul GEN_X GEN_Y a).1 (affineScalarMul GEN_X GEN_Y a).2
+        (affineNeg (affineScalarMul GEN_X GEN_Y b)).1 (affineNeg (affineScalarMul GEN_X GEN_Y b)).2 =
+      affineScalarMul GEN_X GEN_Y ((a + (CURVE_N.toNat - b)) % CURVE_N.toNat) := by
+    intro a b _ hb
+    rw [affineScalarMul_G_neg b hb, ← affineScalarMul_G_mod_n (CURVE_N.toNat - b),
+        affineScalarMul_add_u onCurve_G a (CURVE_N.toNat - b), affineScalarMul_G_mod_n]
+  have hnPosC : 0 < CURVE_N.toNat := Nat.lt_trans Nat.zero_lt_one curveN_toNat_gt_one
+  have hCase01 : ∀ a b : Nat, a < CURVE_N.toNat → b < CURVE_N.toNat →
+      affineScalarMul GEN_X GEN_Y a ≠
+      affineAdd Q.1 Q.2 (affineScalarMul GEN_X GEN_Y b).1 (affineScalarMul GEN_X GEN_Y b).2 := by
+    intro a b ha hb hE
+    have hM := affineAdd_move_right (Or.inr hCQ) (affineScalarMul_onCurveOrInf_u onCurve_G b)
+      (affineScalarMul_onCurveOrInf_u onCurve_G a) hE.symm
+    rw [hSubG a b ha hb] at hM
+    exact hNotQ ((a + (CURVE_N.toNat - b)) % CURVE_N.toNat) (Nat.mod_lt _ hnPosC) hM.symm
+  have hCase02 : ∀ a b : Nat, a < CURVE_N.toNat → b < CURVE_N.toNat →
+      affineScalarMul GEN_X GEN_Y a ≠
+      affineAdd (affineNeg Q).1 (affineNeg Q).2 (affineScalarMul GEN_X GEN_Y b).1 (affineScalarMul GEN_X GEN_Y b).2 := by
+    intro a b ha hb hE
+    have hM := affineAdd_move_right (Or.inr hNQ) (affineScalarMul_onCurveOrInf_u onCurve_G b)
+      (affineScalarMul_onCurveOrInf_u onCurve_G a) hE.symm
+    rw [hSubG a b ha hb] at hM
+    have hNegBoth := congrArg affineNeg hM
+    rw [affineNeg_invol (Or.inr hCQ), affineScalarMul_G_neg _ (Nat.mod_lt _ hnPosC)] at hNegBoth
+    exact hNotQ _ (Nat.mod_lt _ hnPosC) hNegBoth.symm
+  have hCase12 : ∀ a b : Nat, a < CURVE_N.toNat → b < CURVE_N.toNat →
+      affineAdd Q.1 Q.2 (affineScalarMul GEN_X GEN_Y a).1 (affineScalarMul GEN_X GEN_Y a).2 ≠
+      affineAdd (affineNeg Q).1 (affineNeg Q).2 (affineScalarMul GEN_X GEN_Y b).1 (affineScalarMul GEN_X GEN_Y b).2 := by
+    intro a b ha hb hE
+    have hCa := affineScalarMul_onCurveOrInf_u onCurve_G a
+    have hCb := affineScalarMul_onCurveOrInf_u onCurve_G b
+    have hAddQ := congrArg (fun P : Int × Int => affineAdd Q.1 Q.2 P.1 P.2) hE
+    dsimp only at hAddQ
+    rw [← affineAdd_assoc_of_prime Q Q _ (Or.inr hCQ) (Or.inr hCQ) hCa,
+        ← affineAdd_assoc_of_prime Q (affineNeg Q) _ (Or.inr hCQ) (Or.inr hNQ) hCb,
+        affineAdd_neg_cancel (Or.inr hCQ), affineAdd_zero_left] at hAddQ
+    have hM := affineAdd_move_right (affineAdd_onCurveOrInf prime_fieldP (Or.inr hCQ) (Or.inr hCQ))
+      hCa hCb hAddQ
+    rw [hSubG b a hb ha] at hM
+    exact hQ2_notIn _ (Nat.mod_lt _ hnPosC) hM.symm
+  have hFinOfQR : i1.1 / n = i2.1 / n → r1 = r2 → i1 = i2 := by
+    intro hq hr
+    apply Fin.ext
+    rw [← Nat.div_add_mod i1.1 n, ← Nat.div_add_mod i2.1 n, hq]
+    exact congrArg (n * (i2.1 / n) + ·) hr
+  dsimp only [cosetPtOf] at hEq
+  change (if i1.1 / n = 0 then affineScalarMul GEN_X GEN_Y r1
+          else if i1.1 / n = 1 then affineAdd Q.1 Q.2 (affineScalarMul GEN_X GEN_Y r1).1 (affineScalarMul GEN_X GEN_Y r1).2
+          else affineAdd (affineNeg Q).1 (affineNeg Q).2 (affineScalarMul GEN_X GEN_Y r1).1 (affineScalarMul GEN_X GEN_Y r1).2) =
+         (if i2.1 / n = 0 then affineScalarMul GEN_X GEN_Y r2
+          else if i2.1 / n = 1 then affineAdd Q.1 Q.2 (affineScalarMul GEN_X GEN_Y r2).1 (affineScalarMul GEN_X GEN_Y r2).2
+          else affineAdd (affineNeg Q).1 (affineNeg Q).2 (affineScalarMul GEN_X GEN_Y r2).1 (affineScalarMul GEN_X GEN_Y r2).2) at hEq
+  by_cases h10 : i1.1 / n = 0
+  · by_cases h20 : i2.1 / n = 0
+    · simp only [h10, h20, ↓reduceIte] at hEq
+      exact hFinOfQR (h10.trans h20.symm) (affineScalarMul_G_inj hr1Lt hr2Lt hEq)
+    · by_cases h21 : i2.1 / n = 1
+      · simp only [h10, h21, ↓reduceIte] at hEq
+        exact False.elim (hCase01 r1 r2 hr1Lt hr2Lt hEq)
+      · simp only [h10, h20, h21, ↓reduceIte] at hEq
+        exact False.elim (hCase02 r1 r2 hr1Lt hr2Lt hEq)
+  · by_cases h11 : i1.1 / n = 1
+    · by_cases h20 : i2.1 / n = 0
+      · simp only [h11, h20, ↓reduceIte] at hEq
+        exact False.elim (hCase01 r2 r1 hr2Lt hr1Lt hEq.symm)
+      · by_cases h21 : i2.1 / n = 1
+        · simp only [h11, h21, ↓reduceIte] at hEq
+          exact hFinOfQR (h11.trans h21.symm) (affineScalarMul_G_inj hr1Lt hr2Lt (affineAdd_cancel_l_u hCr1 hCr2 (Or.inr hCQ) hEq))
+        · simp only [h11, h20, h21, ↓reduceIte] at hEq
+          exact False.elim (hCase12 r1 r2 hr1Lt hr2Lt hEq)
+    · by_cases h20 : i2.1 / n = 0
+      · simp only [h10, h11, h20, ↓reduceIte] at hEq
+        exact False.elim (hCase02 r2 r1 hr2Lt hr1Lt hEq.symm)
+      · by_cases h21 : i2.1 / n = 1
+        · simp only [h10, h11, h21, ↓reduceIte] at hEq
+          exact False.elim (hCase12 r2 r1 hr2Lt hr1Lt hEq.symm)
+        · simp only [h10, h11, h20, h21, ↓reduceIte] at hEq
+          have hqEq : i1.1 / n = i2.1 / n :=
+            (eq_two_of_lt_three hq1Lt h10 h11).trans (eq_two_of_lt_three hq2Lt h20 h21).symm
+          exact hFinOfQR hqEq (affineScalarMul_G_inj hr1Lt hr2Lt (affineAdd_cancel_l_u hCr1 hCr2 (Or.inr hNQ) hEq))
+
+private theorem every_point_in_gen_subgroup {Q : Int × Int} (hCQ : OnCurve Q.1 Q.2) :
+    ∃ k : Nat, k < CURVE_N.toNat ∧ affineScalarMul GEN_X GEN_Y k = Q := by
+  apply Classical.byContradiction
+  intro hNotIn
+  have hNotQ : ∀ k < CURVE_N.toNat, affineScalarMul GEN_X GEN_Y k ≠ Q := fun k hk hEq =>
+    hNotIn ⟨k, hk, hEq⟩
+  have hQ2 := double_not_in_gen_subgroup hCQ hNotQ
+  have hCosetInj := cosetPtOf_inj hCQ hNotQ hQ2 (n := CURVE_N.toNat) rfl
+  let emb : Fin (3 * CURVE_N.toNat) → Fin (2 * FIELD_P.toNat + 1) :=
+    fun idx => ⟨encodeEPoint (cosetPtOf Q CURVE_N.toNat idx.1),
+                encodeEPoint_lt (cosetPtOf_onCurveOrInf hCQ CURVE_N.toNat idx.1)⟩
+  have hEmbInj : Function.Injective emb := by
+    intro i1 i2 hE
+    exact hCosetInj (encodeEPoint_inj
+      (cosetPtOf_onCurveOrInf hCQ CURVE_N.toNat i1.1)
+      (cosetPtOf_onCurveOrInf hCQ CURVE_N.toNat i2.1)
+      (congrArg Fin.val hE))
+  have hLe : 3 * CURVE_N.toNat ≤ 2 * FIELD_P.toNat + 1 := fin_injective_le emb hEmbInj
+  exact Nat.not_lt_of_ge hLe three_curveN_gt_two_fieldP
+
+private theorem affineScalarMul_zero_pt : ∀ k : Nat, affineScalarMul 0 0 k = (0, 0)
+  | 0 => rfl
+  | k + 1 => by simp [affineScalarMul, affineScalarMul_zero_pt k, affineAdd]
+
+/-- **Wave 53a Headline Theorem 1 (`secp256k1GroupOrder`):**
+Unconditional proof in pure Lean 4 core (zero hypotheses, zero axioms, zero `native_decide`)
+that EVERY affine point `P = (px, py) ∈ E(F_p)` on secp256k1 satisfies `CURVE_N · P = O`! -/
+theorem secp256k1GroupOrder : Secp256k1GroupOrder := by
+  intro px py hC
+  obtain ⟨k, _, hEq⟩ := every_point_in_gen_subgroup (Q := (px, py)) hC
+  have hPx : px = (affineScalarMul GEN_X GEN_Y k).1 := (congrArg Prod.fst hEq).symm
+  have hPy : py = (affineScalarMul GEN_X GEN_Y k).2 := (congrArg Prod.snd hEq).symm
+  rw [hPx, hPy, affineScalarMul_mul_u onCurve_G k CURVE_N.toNat,
+      Nat.mul_comm, ← affineScalarMul_mul_u onCurve_G CURVE_N.toNat k,
+      affineScalarMul_G_curveN]
+  exact affineScalarMul_zero_pt k
+
 /-- **Wave 49b Headline Theorem 2 (`secp256k1CurveMath_of_groupOrder`):**
-Derives the complete `Secp256k1CurveMath` structure from the single group-order hypothesis
-`Secp256k1GroupOrder`! -/
+Derives the complete `Secp256k1CurveMath` structure from `Secp256k1GroupOrder` (retained for
+backwards compatibility; see `secp256k1CurveMath_unconditional` for the 0-hypothesis version). -/
 theorem secp256k1CurveMath_of_groupOrder (hOrd : Secp256k1GroupOrder) : Secp256k1CurveMath where
   pPrime   := prime_fieldP
   nPrime   := prime_curveN
   addAssoc := affineAdd_assoc_of_prime
   orderN   := hOrd
 
+/-- **Wave 53a Headline Theorem 2 (`secp256k1CurveMath_unconditional`):**
+Unconditional, zero-hypothesis, zero-axiom proof of the complete `Secp256k1CurveMath`
+structure (`FIELD_P` prime, `CURVE_N` prime, Weierstrass `affineAdd` associativity, AND
+`∀ P ∈ E(F_p), CURVE_N · P = O`) in pure Lean 4 core! -/
+theorem secp256k1CurveMath_unconditional : Secp256k1CurveMath :=
+  secp256k1CurveMath_of_groupOrder secp256k1GroupOrder
+
 /-- **Wave 49b Headline Theorem 3 (`secp256k1GroupLaw_of_groupOrder`):**
-Derives ALL 5 fields of `EcOptimize.Secp256k1GroupLaw` (closing Pass 4.5 EC algebraic
-optimization soundness) from ONLY the single textbook hypothesis `Secp256k1GroupOrder`! -/
+Derives ALL 5 fields of `EcOptimize.Secp256k1GroupLaw` from `Secp256k1GroupOrder` (retained
+for backwards compatibility; see `secp256k1GroupLaw_unconditional` for the 0-hypothesis version). -/
 theorem secp256k1GroupLaw_of_groupOrder (hOrd : Secp256k1GroupOrder) :
     ANF.EcOptimize.Secp256k1GroupLaw :=
   secp256k1GroupLaw_of_curveMath (secp256k1CurveMath_of_groupOrder hOrd)
 
-/-! ## 7. Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
+/-- **Wave 53a Headline Theorem 3 (`secp256k1GroupLaw_unconditional`):**
+Unconditional, zero-hypothesis, zero-axiom derivation of ALL 5 fields of
+`ANF.EcOptimize.Secp256k1GroupLaw` directly from Lean 4 core — closing Pass 4.5 EC algebraic
+optimization soundness completely from first principles! -/
+theorem secp256k1GroupLaw_unconditional : ANF.EcOptimize.Secp256k1GroupLaw :=
+  secp256k1GroupLaw_of_curveMath secp256k1CurveMath_unconditional
+
+/-! ## 8. Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms affineAdd_comm
 #audit_axioms affineAdd_assoc_of_prime
+#audit_axioms affineScalarMul_G_curveN
+#audit_axioms secp256k1GroupOrder
 #audit_axioms secp256k1CurveMath_of_groupOrder
+#audit_axioms secp256k1CurveMath_unconditional
 #audit_axioms secp256k1GroupLaw_of_groupOrder
+#audit_axioms secp256k1GroupLaw_unconditional
 
 end RunarVerification.Crypto.Secp256k1CurveMathProof

@@ -2757,8 +2757,9 @@ theorem trackerRun_ecMulIter (bit : Nat) {t : Tracker} {s0 : StackState} {rest :
         have hP := trackerRun_pushInt "_shift" (Int.ofNat bit) hCk
         have hNmP := tracker_nm_pushInt "_shift" (Int.ofNat bit) hNmCk
         refine ⟨trackerRun_rawBlock hP (by have hL := hP.1; simp at hL ⊢; omega) ?_, ?_⟩
-        · simp [runOps, stepNonIf, runOpcode, liftIntBinNum, popN, StackState.pop?, StackState.push,
-                Int.tdiv_eq_ediv_of_nonneg hk]
+        · have hNotNeg : ¬ ((bit : Int) < 0) := by omega
+          simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, StackState.push,
+                asNum?, asInt?, hNotNeg, Int.tdiv_eq_ediv_of_nonneg hk]
         · rw [rawBlock_nm_reverse, hNmP]; rfl
       · have h0 : bit = 0 := by omega
         subst h0
