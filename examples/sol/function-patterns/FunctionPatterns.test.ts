@@ -25,13 +25,31 @@ describe('FunctionPatterns (Solidity)', () => {
     });
 
     it('rejects zero', () => {
-      const r = make().call('deposit', { sig: OWNER_SIG, amount: 0n });
+      const c = make();
+      const r = c.call('deposit', { sig: OWNER_SIG, amount: 0n });
       expect(r.success).toBe(false);
+      expect(r.error).toBe('assert failed');
+      // the rejected call must leave the balance untouched ...
+      expect(c.state.balance).toBe(10000n);
+      // ... and the neighbouring call through the same harness (same owner
+      // signature, same contract) is accepted, so the guard under test is what
+      // refused: not the signature, not the call shape (F-1258).
+      expect(c.call('deposit', { sig: OWNER_SIG, amount: 1n }).success).toBe(true);
+      expect(c.state.balance).toBe(10001n);
     });
 
     it('rejects negative', () => {
-      const r = make().call('deposit', { sig: OWNER_SIG, amount: -100n });
+      const c = make();
+      const r = c.call('deposit', { sig: OWNER_SIG, amount: -100n });
       expect(r.success).toBe(false);
+      expect(r.error).toBe('assert failed');
+      // the rejected call must leave the balance untouched ...
+      expect(c.state.balance).toBe(10000n);
+      // ... and the neighbouring call through the same harness (same owner
+      // signature, same contract) is accepted, so the guard under test is what
+      // refused: not the signature, not the call shape (F-1258).
+      expect(c.call('deposit', { sig: OWNER_SIG, amount: 1n }).success).toBe(true);
+      expect(c.state.balance).toBe(10001n);
     });
 
     it('accumulates across calls', () => {
@@ -58,13 +76,31 @@ describe('FunctionPatterns (Solidity)', () => {
     });
 
     it('rejects insufficient balance', () => {
-      const r = make().call('withdraw', { sig: OWNER_SIG, amount: 20000n, feeBps: 0n });
+      const c = make();
+      const r = c.call('withdraw', { sig: OWNER_SIG, amount: 20000n, feeBps: 0n });
       expect(r.success).toBe(false);
+      expect(r.error).toBe('assert failed');
+      // the rejected call must leave the balance untouched ...
+      expect(c.state.balance).toBe(10000n);
+      // ... and the neighbouring call through the same harness (same owner
+      // signature, same contract) is accepted, so the guard under test is what
+      // refused: not the signature, not the call shape (F-1258).
+      expect(c.call('withdraw', { sig: OWNER_SIG, amount: 10000n, feeBps: 0n }).success).toBe(true);
+      expect(c.state.balance).toBe(0n);
     });
 
     it('rejects when fee pushes total over balance', () => {
-      const r = make().call('withdraw', { sig: OWNER_SIG, amount: 10000n, feeBps: 100n });
+      const c = make();
+      const r = c.call('withdraw', { sig: OWNER_SIG, amount: 10000n, feeBps: 100n });
       expect(r.success).toBe(false);
+      expect(r.error).toBe('assert failed');
+      // the rejected call must leave the balance untouched ...
+      expect(c.state.balance).toBe(10000n);
+      // ... and the neighbouring call through the same harness (same owner
+      // signature, same contract) is accepted, so the guard under test is what
+      // refused: not the signature, not the call shape (F-1258).
+      expect(c.call('withdraw', { sig: OWNER_SIG, amount: 9900n, feeBps: 100n }).success).toBe(true);
+      expect(c.state.balance).toBe(1n);
     });
   });
 

@@ -7,7 +7,7 @@ from conftest import load_contract
 contract_mod = load_contract(str(Path(__file__).parent / "FunctionPatterns.runar.py"))
 FunctionPatterns = contract_mod.FunctionPatterns
 
-from runar import ALICE
+from runar import ALICE, check_sig, percent_of
 
 
 def test_deposit():
@@ -47,16 +47,28 @@ def test_deposit_multiple():
     assert c.balance == 10600
 
 
+# F-1258: a bare AssertionError also matches a failed owner check or a fixture
+# mistake. The owner signature is shown to verify first, the match pins the runar
+# assertion (not some other AssertionError), the refused call leaves the balance
+# untouched, and a neighbouring valid call through the same contract is accepted.
 def test_deposit_rejects_zero():
     c = FunctionPatterns(owner=ALICE.pub_key, balance=10000)
-    with pytest.raises(AssertionError):
+    assert check_sig(ALICE.test_sig, ALICE.pub_key)
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
         c.deposit(ALICE.test_sig, 0)
+    assert c.balance == 10000
+    c.deposit(ALICE.test_sig, 1)
+    assert c.balance == 10001
 
 
 def test_deposit_rejects_negative():
     c = FunctionPatterns(owner=ALICE.pub_key, balance=10000)
-    with pytest.raises(AssertionError):
+    assert check_sig(ALICE.test_sig, ALICE.pub_key)
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
         c.deposit(ALICE.test_sig, -100)
+    assert c.balance == 10000
+    c.deposit(ALICE.test_sig, 1)
+    assert c.balance == 10001
 
 
 # ---------------------------------------------------------------------------
@@ -84,15 +96,25 @@ def test_withdraw_full_balance():
 
 def test_withdraw_insufficient_balance():
     c = FunctionPatterns(owner=ALICE.pub_key, balance=10000)
-    with pytest.raises(AssertionError):
+    assert check_sig(ALICE.test_sig, ALICE.pub_key)
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
         c.withdraw(ALICE.test_sig, 20000, 0)
+    assert c.balance == 10000
+    c.withdraw(ALICE.test_sig, 10000, 0)  # neighbouring valid call: the full balance
+    assert c.balance == 0
 
 
 def test_withdraw_fee_exceeds_balance():
     c = FunctionPatterns(owner=ALICE.pub_key, balance=10000)
-    # 10000 balance, withdraw 10000 with 100 bps fee = 100 -> total 10100 > 10000
-    with pytest.raises(AssertionError):
+    assert check_sig(ALICE.test_sig, ALICE.pub_key)
+    # 10000 balance, withdraw 10000 with 100 bps fee = 100 -> total 10100 > 10000.
+    # The amount alone fits the balance, so only the fee pushes the total over.
+    assert percent_of(10000, 100) == 100
+    with pytest.raises(AssertionError, match="runar: assertion failed"):
         c.withdraw(ALICE.test_sig, 10000, 100)
+    assert c.balance == 10000
+    c.withdraw(ALICE.test_sig, 9900, 100)  # neighbouring valid call: 9900 + 99 <= 10000
+    assert c.balance == 1
 
 
 # ---------------------------------------------------------------------------

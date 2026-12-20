@@ -44,11 +44,34 @@ class FunctionPatternsTest {
         assertEquals(Bigint.of(150), c.balance);
     }
 
+    /** The message {@code Builtins.assertThat} raises; any other AssertionError is not the contract's check. */
+    private static final String CONTRACT_ASSERTION = "Rúnar contract assertion failed";
+
+    // F-1258: a refused call must raise the contract's own assertion, leave the
+    // balance untouched, and a neighbouring valid call through the same simulator
+    // (same signature, same contract) must be accepted, so the guard under test is
+    // what refused. The simulator exposes no per-guard diagnostic, so the pairing
+    // is what isolates the guard.
     @Test
     void depositRejectsZero() {
         FunctionPatterns c = make(100);
         ContractSimulator sim = ContractSimulator.stateful(c);
-        assertThrows(AssertionError.class, () -> sim.call("deposit", SIG, Bigint.ZERO));
+        AssertionError err = assertThrows(AssertionError.class, () -> sim.call("deposit", SIG, Bigint.ZERO));
+        assertEquals(CONTRACT_ASSERTION, err.getMessage());
+        assertEquals(Bigint.of(100), c.balance);
+        sim.call("deposit", SIG, Bigint.of(1));
+        assertEquals(Bigint.of(101), c.balance);
+    }
+
+    @Test
+    void depositRejectsNegative() {
+        FunctionPatterns c = make(100);
+        ContractSimulator sim = ContractSimulator.stateful(c);
+        AssertionError err = assertThrows(AssertionError.class, () -> sim.call("deposit", SIG, Bigint.of(-5)));
+        assertEquals(CONTRACT_ASSERTION, err.getMessage());
+        assertEquals(Bigint.of(100), c.balance);
+        sim.call("deposit", SIG, Bigint.of(1));
+        assertEquals(Bigint.of(101), c.balance);
     }
 
     @Test
@@ -64,10 +87,33 @@ class FunctionPatternsTest {
     void withdrawRejectsOverdraft() {
         FunctionPatterns c = make(50);
         ContractSimulator sim = ContractSimulator.stateful(c);
-        assertThrows(
+        AssertionError err = assertThrows(
             AssertionError.class,
             () -> sim.call("withdraw", SIG, Bigint.of(100), Bigint.of(100))
         );
+        assertEquals(CONTRACT_ASSERTION, err.getMessage());
+        assertEquals(Bigint.of(50), c.balance);
+        sim.call("withdraw", SIG, Bigint.of(50), Bigint.ZERO); // neighbouring valid call: the full balance
+        assertEquals(Bigint.ZERO, c.balance);
+    }
+
+    /**
+     * Fee-sensitive overdraft: the amount alone (100) fits the balance (100); only
+     * the 1-satoshi fee (100 bps) pushes the total to 101 > 100. Dropping the fee
+     * from the guard would make this call succeed.
+     */
+    @Test
+    void withdrawRejectsAnOverdraftThatOnlyTheFeeCauses() {
+        FunctionPatterns c = make(100);
+        ContractSimulator sim = ContractSimulator.stateful(c);
+        AssertionError err = assertThrows(
+            AssertionError.class,
+            () -> sim.call("withdraw", SIG, Bigint.of(100), Bigint.of(100))
+        );
+        assertEquals(CONTRACT_ASSERTION, err.getMessage());
+        assertEquals(Bigint.of(100), c.balance);
+        sim.call("withdraw", SIG, Bigint.of(99), Bigint.of(100)); // 99 + 0 (fee floors to 0) <= 100
+        assertEquals(Bigint.of(1), c.balance);
     }
 
     @Test
