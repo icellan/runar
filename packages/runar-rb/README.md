@@ -391,9 +391,9 @@ For a method with arguments:
 # Stateful contract: increment with no args.
 contract.call('increment', [])
 
-# Stateless P2PKH: pass the user-visible args; SDK injects Sig placeholder
-# and replaces it with a real signature signed by the connected signer.
-contract.call('unlock', [signer.get_public_key])
+# Stateless P2PKH: `unlock` takes (sig, pubKey), so pass every user-visible arg.
+# `nil` for the Sig is replaced with a real signature from the connected signer.
+contract.call('unlock', [nil, signer.get_public_key])
 ```
 
 `call` resolves the method's user-visible parameters (anything that isn't `SigHashPreimage`, `_changePKH`, `_changeAmount`, `_newAmount`):

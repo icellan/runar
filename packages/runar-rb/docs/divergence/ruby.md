@@ -4,6 +4,15 @@
 **Branch:** `feat/ruby-format`
 **Scope:** Ruby format (`.runar.rb`) parity against all other formats (TS, Go, Rust, Python)
 
+> **Snapshot.** This report describes the four compilers that existed on
+> 2026-03-20 (TypeScript, Go, Rust, Python), and every "four compilers" below
+> means those four. The repository now ships seven compilers; the other three
+> each have a Ruby parser too (`compilers/zig/src/passes/parse_ruby.zig`,
+> `compilers/ruby/lib/runar_compiler/frontend/parser_ruby.rb`,
+> `compilers/java/src/main/java/runar/compiler/frontend/RbParser.java`), kept in
+> step by the all-tier parser-only conformance check. This report was not re-run
+> for them.
+
 ---
 
 ## Summary
@@ -187,7 +196,7 @@ These items were investigated and confirmed to be correctly aligned:
 
 ## Parser Implementation Status
 
-All four compilers implement the Ruby parser:
+All four compilers analysed here implement the Ruby parser (Zig, Ruby and Java do too; see the snapshot note at the top):
 
 | Compiler   | File | Lines | Status |
 |------------|------|-------|--------|

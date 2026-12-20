@@ -33,7 +33,8 @@ module RubyLsp
         'check_multi_sig' => '`check_multi_sig(sigs, pub_keys) -> Boolean` — Verify m-of-n ' \
           'ECDSA signatures (Bitcoin-style ordered multi-sig).',
         'check_preimage' => '`check_preimage(preimage) -> Boolean` — Verify that the provided ' \
-          'SigHashPreimage matches the current transaction (OP_CHECKDATASIG-based).',
+          'SigHashPreimage matches the current transaction (compiled to an OP_PUSH_TX check ' \
+          'against the BIP-143 preimage; the off-chain Ruby helper always returns true).',
         'verify_rabin_sig' => '`verify_rabin_sig(msg, sig, padding, pub_key) -> Boolean` — ' \
           'Verify a Rabin signature. All arguments are hex-encoded ByteStrings.',
 
@@ -98,9 +99,11 @@ module RubyLsp
 
         # Math utilities
         'safediv' => '`safediv(a, b) -> Bigint` — Integer division truncating toward zero ' \
-          '(Bitcoin Script semantics). Returns 0 when b is 0.',
+          '(Bitcoin Script semantics). Aborts the script when b is 0 (the Ruby helper ' \
+          'raises ZeroDivisionError).',
         'safemod' => '`safemod(a, b) -> Bigint` — Modulo with Bitcoin Script sign semantics ' \
-          '(sign matches dividend). Returns 0 when b is 0.',
+          '(sign matches dividend). Aborts the script when b is 0 (the Ruby helper ' \
+          'raises ZeroDivisionError).',
         'clamp' => '`clamp(value, lo, hi) -> Bigint` — Clamp value to the range [lo, hi].',
         'sign' => '`sign(n) -> Bigint` — Returns 1 for positive, -1 for negative, 0 for zero.',
         'pow' => '`pow(base, exp) -> Bigint` — Integer exponentiation.',
@@ -110,7 +113,8 @@ module RubyLsp
           'amount in basis points (bps / 10,000).',
         'sqrt' => '`sqrt(n) -> Bigint` — Integer square root using Newton\'s method.',
         'gcd' => '`gcd(a, b) -> Bigint` — Greatest common divisor.',
-        'div_mod' => '`div_mod(a, b) -> Bigint` — Returns the quotient of integer division.',
+        'div_mod' => '`div_mod(a, b) -> Bigint` — Compiler alias of the `divmod` builtin: the ' \
+          'quotient of integer division, truncated toward zero. The Ruby helper is `divmod`.',
         'log2' => '`log2(n) -> Bigint` — Floor of base-2 logarithm.',
         'bool' => '`bool(n) -> Boolean` — Convert integer to boolean (false if 0, true otherwise).',
         'within' => '`within(x, lo, hi) -> Boolean` — Returns true when lo <= x < hi.',
@@ -143,9 +147,9 @@ module RubyLsp
         'ec_encode_compressed' => '`ec_encode_compressed(p) -> ByteString` — Encode a ' \
           'secp256k1 Point as a 33-byte compressed public key.',
         'ec_make_point' => '`ec_make_point(x, y) -> Point` — Construct a Point from x and y ' \
-          'coordinates (each a 32-byte ByteString).',
-        'ec_point_x' => '`ec_point_x(p) -> ByteString` — Extract the x coordinate from a Point.',
-        'ec_point_y' => '`ec_point_y(p) -> ByteString` — Extract the y coordinate from a Point.',
+          'coordinates (each a Bigint field element, 0 <= v < p).',
+        'ec_point_x' => '`ec_point_x(p) -> Bigint` — Extract the x coordinate from a Point.',
+        'ec_point_y' => '`ec_point_y(p) -> Bigint` — Extract the y coordinate from a Point.',
       }.freeze
 
       # Documentation strings for Runar type constants.
@@ -160,7 +164,8 @@ module RubyLsp
           'hex-encoded. Subtype of ByteString.',
         'Sig'            => '`Sig` — A DER-encoded ECDSA signature, hex-encoded. ' \
           'Subtype of ByteString.',
-        'Addr'           => '`Addr` — A Bitcoin address string. Subtype of ByteString.',
+        'Addr'           => '`Addr` — A 20-byte public-key hash (hash160), hex-encoded; not a ' \
+          'Base58 address string. Subtype of ByteString.',
         'Sha256'         => '`Sha256` — A 32-byte SHA-256 hash, hex-encoded. ' \
           'Subtype of ByteString.',
         'Ripemd160'      => '`Ripemd160` — A 20-byte RIPEMD-160 hash, hex-encoded. ' \
