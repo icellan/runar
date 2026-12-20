@@ -162,6 +162,10 @@ def runSelfTest : IO UInt32 := do
     , ("altstack-cleared-boundary", "516b", "6c",             false)   -- altstack cleared between unlock & lock
     , ("altstack-underflow-rejects","",     "6c",             false)   -- FROMALT on empty aborts
     , ("codesep-noop",              "51",   "ab",             true)    -- 1 CODESEPARATOR accepts
+    , ("0notequal-bytes-17-f3",     "",     "011192",         true)    -- Wave 55 F3: push 17 (bytes) OP_0NOTEQUAL -> true
+    , ("0notequal-bytes-neg0",      "",     "018092",         false)   -- -0 OP_0NOTEQUAL -> false
+    , ("0notequal-bytes-0080",      "",     "02008092",       false)   -- padded -0 OP_0NOTEQUAL -> false
+    , ("0notequal-bytes-128",       "",     "02800092",       true)    -- 128 OP_0NOTEQUAL -> true
     ]
   let mut passed := 0
   let mut failed := 0

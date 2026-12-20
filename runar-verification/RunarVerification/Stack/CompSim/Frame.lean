@@ -292,10 +292,10 @@ private theorem runOpcode_frame_11 (code : String) (h11 : isArity11 code = true)
     cases hb : Stack.Eval.asBool? v0 with
     | none => simp [hb] at hRun
     | some b => simp only [hb, Except.ok.injEq] at hRun; subst hRun; exact ⟨.vBool (!b) :: ts, by simp, rfl⟩
-  · change (match Stack.Eval.asInt? v0 with
+  · change (match Stack.Eval.asNum? v0 with
       | some i => Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBool (decide (i ≠ 0))))
       | none => Except.error _) = .ok s' at hRun
-    cases hi : Stack.Eval.asInt? v0 with
+    cases hi : Stack.Eval.asNum? v0 with
     | none => simp [hi] at hRun
     | some i => simp only [hi, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
   · exact liftIntUnary_frame _ v0 ts bot alt o p pre s' hRun

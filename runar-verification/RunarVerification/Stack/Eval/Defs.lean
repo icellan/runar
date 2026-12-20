@@ -735,7 +735,9 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
       match s.pop? with
       | none => .error (.unsupported "OP_0NOTEQUAL: empty stack")
       | some (v, s') =>
-          match asInt? v with
+          -- Wave 55 (audit finding F3): decode byte-vector script numbers via `asNum?`
+          -- so pushed script numbers like `01 11 92` (17 OP_0NOTEQUAL) match BSV consensus.
+          match asNum? v with
           | some i => .ok (s'.push (.vBool (decide (i ≠ 0))))
           | none   => .error (.typeError "OP_0NOTEQUAL: not int")
   | "OP_EQUAL" =>

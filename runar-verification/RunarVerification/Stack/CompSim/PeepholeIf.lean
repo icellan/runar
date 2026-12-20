@@ -4501,7 +4501,7 @@ private theorem stepScalarDepth_preserves (op : StackOp) (d d' : Nat) (s s' : St
         | nil => simp [hs] at hLen; omega
         | cons v0 r =>
             simp only [stepNonIf, runOpcode, StackState.pop?, hs] at hRun
-            cases h1 : asInt? v0 with
+            cases h1 : asNum? v0 with
             | none => simp [h1] at hRun
             | some i =>
                 simp only [h1, Except.ok.injEq] at hRun; subst hRun

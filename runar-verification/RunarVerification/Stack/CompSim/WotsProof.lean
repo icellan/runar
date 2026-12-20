@@ -205,8 +205,8 @@ private theorem runOps_wOneChainStep (s0 : StackState) (chainIndex j : Nat)
     subst hd0
     unfold wOneChainStep wOneChainHashBranch wOpc wPushI wPushAdrs wotsChainStep
     simp only [runOps, stepNonIf, runOpcode, StackState.pop?, StackState.push, applyDup,
-      applySwap, applyPick, popN, asInt?, asBytes?, asBytesNum?, asNonNegativeNat?_2,
-      ne_eq, not_true_eq_false, decide_false, asBool?,
+      applySwap, applyPick, popN, asBytes?, asBytesNum?, asNonNegativeNat?_2,
+      ne_eq, asBool?,
       liftBytesBin, liftBytesNumUnary]
     rfl
 

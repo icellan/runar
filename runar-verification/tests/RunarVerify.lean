@@ -479,6 +479,87 @@ def firstDiffByte (a b : String) : Option Nat := Id.run do
     return some (n / 2)
   return none
 
+structure ResourceProfile where
+  scriptBytes : Nat
+  opCount : Nat
+  pushCount : Nat
+  sigOpCount : Nat
+  maxIfNesting : Nat
+  withinGenesisScriptLimit : Bool
+  estimatedFeeSatAt1SatPerKB : Nat
+  deriving Repr
+
+/-- Compute a deterministic O(N)-time, O(1)-stack BSV post-Genesis resource & policy profile
+directly from raw compiled script hex bytes (Wave 56, audit finding F9).
+Distinguishes consensus validity (`cleanStack`, `minimalData`) from policy/economic metrics
+(`scriptBytes`, `opCount`, `sigOpCount`, `maxIfNesting`, 10 MB post-Genesis default policy). -/
+def computeResourceProfile (compiledHex : String) : ResourceProfile := Id.run do
+  let utf8 := compiledHex.toUTF8
+  let hexLen := utf8.size
+  let nBytes := hexLen / 2
+  let hexNib (b : UInt8) : Nat :=
+    if 0x30 ≤ b && b ≤ 0x39 then (b - 0x30).toNat
+    else if 0x61 ≤ b && b ≤ 0x66 then (b - 0x61).toNat + 10
+    else if 0x41 ≤ b && b ≤ 0x46 then (b - 0x41).toNat + 10
+    else 0
+  let byteAt (idx : Nat) : Nat :=
+    let hi := hexNib (utf8.get! (2 * idx))
+    let lo := hexNib (utf8.get! (2 * idx + 1))
+    hi * 16 + lo
+  let mut i := 0
+  let mut ops := 0
+  let mut pushes := 0
+  let mut sigOps := 0
+  let mut ifDepth := 0
+  let mut maxIf := 0
+  while i < nBytes do
+    let b := byteAt i
+    i := i + 1
+    if b == 0 || b == 0x4f || (0x51 ≤ b && b ≤ 0x60) then
+      pushes := pushes + 1
+    else if 1 ≤ b && b ≤ 0x4b then
+      pushes := pushes + 1
+      i := i + b
+    else if b == 0x4c then
+      pushes := pushes + 1
+      if i < nBytes then
+        let sz := byteAt i
+        i := i + 1 + sz
+      else i := nBytes
+    else if b == 0x4d then
+      pushes := pushes + 1
+      if i + 1 < nBytes then
+        let sz := byteAt i + 256 * byteAt (i + 1)
+        i := i + 2 + sz
+      else i := nBytes
+    else if b == 0x4e then
+      pushes := pushes + 1
+      if i + 3 < nBytes then
+        let sz := byteAt i + 256 * byteAt (i + 1) + 65536 * byteAt (i + 2) + 16777216 * byteAt (i + 3)
+        i := i + 4 + sz
+      else i := nBytes
+    else
+      ops := ops + 1
+      if b == 0x63 || b == 0x64 then
+        ifDepth := ifDepth + 1
+        if ifDepth > maxIf then maxIf := ifDepth
+      else if b == 0x68 then
+        if ifDepth > 0 then ifDepth := ifDepth - 1
+      else if b == 0xac || b == 0xad || b == 0xae || b == 0xaf then
+        sigOps := sigOps + 1
+  -- Conservative 1 sat/KB relay fee estimate for (lockingScript + 200B typical tx overhead), min 1 sat
+  let estTxBytes := nBytes + 200
+  let estFee := max 1 ((estTxBytes + 999) / 1000)
+  return {
+    scriptBytes := nBytes
+    opCount := ops
+    pushCount := pushes
+    sigOpCount := sigOps
+    maxIfNesting := maxIf
+    withinGenesisScriptLimit := decide (nBytes ≤ 10000000)
+    estimatedFeeSatAt1SatPerKB := estFee
+  }
+
 structure VerifyResult where
   name : String
   ok : Bool
@@ -486,6 +567,7 @@ structure VerifyResult where
   certified : Bool
   cert : Option CertInfo
   hardening : Option HardeningInfo
+  profile : Option ResourceProfile := none
   compiledBytes : Nat
   error : Option String
   deriving Repr
@@ -525,7 +607,12 @@ def VerifyResult.toJson (r : VerifyResult) : String :=
         (s!"{h.cleanStack}", s!"{h.minimalData}", s!"{h.fullWrapper}", s!"{h.activePinAligned}",
          optStrJson h.cleanStackTheorem, optStrJson h.fullWrapperTheorem)
     | none => ("false", "false", "false", "false", "null", "null")
-  s!"\{\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"compiledBytes\":{r.compiledBytes},\"certificate\":{certJson},\"error\":{errJson}}"
+  let profJson :=
+    match r.profile with
+    | some pr =>
+        s!"\{\"genesisProfile\":\"bsv-post-genesis\",\"scriptBytes\":{pr.scriptBytes},\"opCount\":{pr.opCount},\"pushCount\":{pr.pushCount},\"sigOpCount\":{pr.sigOpCount},\"maxIfNesting\":{pr.maxIfNesting},\"standardMaxScriptBytes\":10000000,\"withinGenesisScriptLimit\":{pr.withinGenesisScriptLimit},\"estimatedFeeSatAt1SatPerKB\":{pr.estimatedFeeSatAt1SatPerKB}}"
+    | none => "null"
+  s!"\{\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"compiledBytes\":{r.compiledBytes},\"profile\":{profJson},\"certificate\":{certJson},\"error\":{errJson}}"
 
 /-- Validate one contract IR JSON string against an optional expected script hex.
 Wave 54 (audit findings F1, F5, F8):
@@ -570,6 +657,7 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
           | .ok compiledHexRaw =>
               let compiledHex := normalizeHex compiledHexRaw
               let nBytes := compiledHex.length / 2
+              let prof := computeResourceProfile compiledHex
               let cert? := certifyProgram fold pEff requireDirect ecChanged
               let certOk := cert?.isSome
               let hard := certifyHardening pEff compiledHex cert?
@@ -596,7 +684,7 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
                       some "Contract compiled cleanly but did not match a direct zero-axiom CompSim gate (--require-direct forbids canonical-ctor fallback)"
                     else some "Contract compiled cleanly but did not match a zero-axiom CompSim gate"
                   { name, ok, byteMatch := none, certified := certOk, cert := cert?,
-                    hardening := some hard, compiledBytes := nBytes, error := err? }
+                    hardening := some hard, profile := some prof, compiledBytes := nBytes, error := err? }
               | some expRaw =>
                   let expHex := normalizeHex expRaw
                   if compiledHex == expHex then
@@ -608,11 +696,11 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
                         some "Byte-exact match, but contract did not match a direct zero-axiom CompSim gate (--require-direct forbids canonical-ctor fallback)"
                       else some "Byte-exact match, but contract did not match a zero-axiom CompSim gate"
                     { name, ok, byteMatch := some true, certified := certOk, cert := cert?,
-                      hardening := some hard, compiledBytes := nBytes, error := err? }
+                      hardening := some hard, profile := some prof, compiledBytes := nBytes, error := err? }
                   else
                     let diffIdx := (firstDiffByte compiledHex expHex).getD 0
                     { name, ok := false, byteMatch := some false, certified := certOk, cert := cert?,
-                      hardening := some hard, compiledBytes := nBytes,
+                      hardening := some hard, profile := some prof, compiledBytes := nBytes,
                       error := some s!"Byte mismatch at byte {diffIdx}: lean={nBytes}B vs expected={expHex.length / 2}B" }
 
 /-- Run `--self-test` across `../conformance/tests` in both fold-OFF and fold-ON modes.
