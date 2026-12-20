@@ -21,15 +21,19 @@ and stateful assumption gaps reported in F4, D1, and D3:
      `SIGHASH_ALL | FORKID`, `ctx.hashOutputs = Crypto.hash256 (serializeOutputs tx.outputs)`
      while under `SIGHASH_SINGLE | FORKID`, `ctx.hashOutputs = Crypto.hash256 (serializeOutput out_i)`.
 
-2. **Constructive Derivation of `PushTxOracleConsistent` from `SpendingTx` + ECDSA (F4, D1):**
+2. **Conditional Derivation of `PushTxOracleConsistent` from ECDSA + Preimage Backends (F4, D1, Deep P2):**
    - `EcdsaVerifySoundForAnyS` states the standard secp256k1 ECDSA verification property for
      the canonical `k = 1, r = Gx` signature `anySDerSig h flag` under `anySPubKey`
      (backed by `anyS_ecdsa_congruence`).
-   - **`pushTxOracleConsistent_of_ecdsaVerify`:** Proves that whenever `authBackend.checkSig`
-     is instantiated to transaction-bound ECDSA verification against `tx`'s BIP-143 preimage
-     `realPre` and `preimageBackend.checkPreimage` checks `hash256 pre = hash256 realPre`,
-     `PushTxOracleConsistent flag` is **DERIVED AS A THEOREM** (not assumed!) AND is
-     **non-vacuous** (`checkPreimage realPre = true` while any tampered digest is rejected!).
+   - **`pushTxOracleConsistent_of_ecdsaVerify`:** Proves a **conditional implication**: IF the
+     two abstract oracle backends `authBackend.checkSig` and `preimageBackend.checkPreimage` are
+     instantiated as transaction-bound ECDSA verification against a real BIP-143 preimage
+     `realPre` (with `SIGHASH_FORKID` check) and digest equality `hash256 pre = hash256 realPre`,
+     THEN `PushTxOracleConsistent flag` follows as a theorem AND is non-vacuous
+     (`checkPreimage realPre = true`). Note: `authBackend` and `preimageBackend` remain abstract
+     project axioms in `ANF/Eval/Defs.lean` and stateful capstones still take `PushTxOracleConsistent`
+     explicitly; this theorem establishes that the oracle hypothesis is sound and satisfiable
+     under standard BSV BIP-143 ECDSA instantiation.
 
 3. **Output-Commitment-Aware Stateful Agreement (`acceptAgreesWithOutputs`, D3):**
    - Strengthens `acceptAgreesClean` so clean script acceptance ALSO proves exact output

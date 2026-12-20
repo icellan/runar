@@ -51,7 +51,31 @@ export interface VerifyLeanCertificateOptions {
    * `OP_RETURN <state>` bytes outside the certificate's SHA-256 digest).
    */
   requireExactLockingScript?: boolean;
+  /**
+   * Wave 60 (audit finding R6): when `true` alongside `requireExactLockingScript`,
+   * accept stateful deployments whose final locking script is
+   * `<certified artifact.script> || 6a || <serializedState>` (zero constructor
+   * splices or inscription mutations; covered by Lean's post-Genesis `OP_RETURN`
+   * theorem `runPostGenesisBytes_code_opReturn_state_eq`). Defaults to `false`.
+   */
+  allowStatefulOpReturnSuffix?: boolean;
 }
+
+/**
+ * Explicit certification coverage granularity for a deployed locking script (Wave 60, R6):
+ * - `'deployed-exact'`: `deployment === 'direct'` and `getLockingScript() === artifact.script` byte-for-byte.
+ * - `'direct-stateful-prefix'`: `deployment === 'direct'`, stateful artifact, and
+ *   `getLockingScript() === artifact.script + '6a' + stateHex` (exact code prefix certified;
+ *   trailing `OP_RETURN <state>` isolated by post-Genesis `runPostGenesisBytes`).
+ * - `'direct-stateless'`: `deployment === 'direct'`, but post-certification splicing/patching/inscription
+ *   modified the code bytes relative to `artifact.script`.
+ * - `'template'`: `deployment === 'canonical-ctor'` (template-level certificate).
+ */
+export type DeployedCoverageLevel =
+  | 'deployed-exact'
+  | 'direct-stateful-prefix'
+  | 'direct-stateless'
+  | 'template';
 
 export interface LeanCertificateVerificationResult {
   valid: boolean;
@@ -76,6 +100,12 @@ export interface DeployedLockingScriptVerificationResult
    * inscription envelopes, or appended state suffixes).
    */
   exactLockingScriptCovered: boolean;
+  /**
+   * Wave 60 (audit finding R6): explicit coverage level distinguishing exact
+   * byte-for-byte deployed match, stateful `OP_RETURN <state>` prefix match,
+   * direct-but-spliced deployments, and template-only certificates.
+   */
+  coverageLevel?: DeployedCoverageLevel;
   /** Lowercase hex of `contract.getLockingScript()`. */
   finalLockingScript?: string;
   /** Lowercase SHA-256 hex digest of `contract.getLockingScript()`. */
@@ -197,21 +227,38 @@ export function verifyLeanCertificate(
 }
 
 /**
- * Wave 54 (audit findings F1 / D4): inspect BOTH the template certificate AND
- * the exact final locking script bytes produced by `RunarContract.getLockingScript()`
- * for concrete `constructorArgs` (after constructor-slot splicing, code-separator
- * offset adjustments, code-part length pin patching, and optional state suffix).
- *
- * Explicitly reports `exactLockingScriptCovered`: `true` iff `deployment === 'direct'`
- * and `finalLockingScript === artifact.script` byte-for-byte. When
- * `options.requireExactLockingScript` is `true`, fails closed whenever post-certification
- * transformations modify the deployed locking script bytes.
+ * Classify how a concrete `contract.getLockingScript()` relates to the certified
+ * `artifact.script` and `certificate.deployment` (Wave 60, audit finding R6).
  */
-export function verifyDeployedLockingScript(
+function classifyCoverageLevel(
   artifact: RunarArtifact,
-  constructorArgs: unknown[],
+  deployment: string,
+  finalLockingScript: string,
+): DeployedCoverageLevel {
+  if (deployment !== 'direct') {
+    return 'template';
+  }
+  const certifiedHex = artifact.script.toLowerCase();
+  if (finalLockingScript === certifiedHex) {
+    return 'deployed-exact';
+  }
+  const hasStateFields = Array.isArray(artifact.stateFields) && artifact.stateFields.length > 0;
+  if (hasStateFields && finalLockingScript.startsWith(`${certifiedHex}6a`)) {
+    return 'direct-stateful-prefix';
+  }
+  return 'direct-stateless';
+}
+
+/**
+ * Wave 60 (audit finding R6): verify an already-instantiated `RunarContract`
+ * immediately before deployment so post-construction mutations (such as attaching
+ * an inscription or altering state) cannot bypass verification.
+ */
+export function verifyContractInstance(
+  contract: RunarContract,
   options: VerifyLeanCertificateOptions = {},
 ): DeployedLockingScriptVerificationResult {
+  const artifact = contract.artifact;
   const base = verifyLeanCertificate(artifact, {
     ...options,
     requireDirect: options.requireDirect || options.requireExactLockingScript,
@@ -222,18 +269,20 @@ export function verifyDeployedLockingScript(
   let finalLockingScript: string | undefined;
   let finalLockingScriptSha256: string | undefined;
   let exactLockingScriptCovered = false;
+  let coverageLevel: DeployedCoverageLevel | undefined;
 
   if (base.valid && base.certificate) {
-    const contract = new RunarContract(artifact, constructorArgs);
     finalLockingScript = contract.getLockingScript().toLowerCase();
     finalLockingScriptSha256 = computeArtifactScriptSha256(finalLockingScript);
-    exactLockingScriptCovered =
-      base.certificate.deployment === 'direct' &&
-      finalLockingScript === artifact.script.toLowerCase();
+    coverageLevel = classifyCoverageLevel(artifact, base.certificate.deployment, finalLockingScript);
+    exactLockingScriptCovered = coverageLevel === 'deployed-exact';
 
-    if (options.requireExactLockingScript && !exactLockingScriptCovered) {
+    const statefulPrefixAllowed =
+      options.allowStatefulOpReturnSuffix === true && coverageLevel === 'direct-stateful-prefix';
+
+    if (options.requireExactLockingScript && !exactLockingScriptCovered && !statefulPrefixAllowed) {
       reasons.push(
-        `deployed locking script SHA-256 (${finalLockingScriptSha256}) differs from certified template artifact.script SHA-256 (${base.computedScriptSha256}); bake constructor args and certify the exact final bytes before funding`,
+        `deployed locking script SHA-256 (${finalLockingScriptSha256}, coverageLevel=${coverageLevel}) differs from certified template artifact.script SHA-256 (${base.computedScriptSha256}); bake constructor args and certify the exact final bytes before funding`,
       );
     }
   }
@@ -244,9 +293,39 @@ export function verifyDeployedLockingScript(
     reasons,
     templateMatched,
     exactLockingScriptCovered,
+    coverageLevel,
     finalLockingScript,
     finalLockingScriptSha256,
   };
+}
+
+/**
+ * Wave 54 / Wave 60 (audit findings F1 / D4 / R6): inspect BOTH the template certificate AND
+ * the exact final locking script bytes produced by `RunarContract.getLockingScript()`
+ * for concrete `constructorArgs` (after constructor-slot splicing, code-separator
+ * offset adjustments, code-part length pin patching, and optional state suffix).
+ *
+ * Reports `coverageLevel` (`'deployed-exact' | 'direct-stateful-prefix' | 'direct-stateless' | 'template'`)
+ * and `exactLockingScriptCovered` (`true` iff `coverageLevel === 'deployed-exact'`).
+ */
+export function verifyDeployedLockingScript(
+  artifact: RunarArtifact,
+  constructorArgs: unknown[],
+  options: VerifyLeanCertificateOptions = {},
+): DeployedLockingScriptVerificationResult {
+  const base = verifyLeanCertificate(artifact, {
+    ...options,
+    requireDirect: options.requireDirect || options.requireExactLockingScript,
+  });
+  if (!base.valid || !base.certificate) {
+    return {
+      ...base,
+      templateMatched: false,
+      exactLockingScriptCovered: false,
+    };
+  }
+  const contract = new RunarContract(artifact, constructorArgs);
+  return verifyContractInstance(contract, options);
 }
 
 /**
@@ -269,32 +348,34 @@ export function assertValidLeanCertificate(
 /**
  * Fail-closed contract factory: verifies the artifact's Lean 4 proof certificate
  * (0 compiler axioms, `nativeDecideInTCB === false`, SHA-256 match against
- * `artifact.script`) BEFORE instantiating `RunarContract`.
- * When `certOptions.requireExactLockingScript` is `true`, also verifies that
- * `deployment === 'direct'` and `contract.getLockingScript()` equals the exact
- * certified `artifact.script` bytes (no unspliced constructor placeholders or
- * unverified post-certification suffixes).
+ * `artifact.script`) BEFORE instantiating `RunarContract`, and when
+ * `certOptions.requireExactLockingScript` is `true`, verifies the exact returned
+ * `RunarContract` instance's `getLockingScript()` directly (no double-instantiation).
  */
 export function createVerifiedContract(
   artifact: RunarArtifact,
   constructorArgs: unknown[],
   certOptions: VerifyLeanCertificateOptions = {},
 ): RunarContract {
+  assertValidLeanCertificate(artifact, {
+    ...certOptions,
+    requireDirect: certOptions.requireDirect || certOptions.requireExactLockingScript,
+  });
+  const contract = new RunarContract(artifact, constructorArgs);
   if (certOptions.requireExactLockingScript) {
-    const dep = verifyDeployedLockingScript(artifact, constructorArgs, certOptions);
+    const dep = verifyContractInstance(contract, certOptions);
     if (!dep.valid || !dep.certificate) {
       throw new Error(`Invalid Lean 4 deployment certificate: ${dep.reasons.join('; ')}`);
     }
-  } else {
-    assertValidLeanCertificate(artifact, certOptions);
   }
-  return new RunarContract(artifact, constructorArgs);
+  return contract;
 }
 
 /**
  * Fail-closed deployment helper: verifies the artifact's Lean 4 proof certificate
- * BEFORE constructing the contract, requesting funding UTXOs, signing, or
- * broadcasting any transaction.
+ * AND the exact `RunarContract` instance's final `getLockingScript()` immediately
+ * before requesting funding UTXOs, signing, or broadcasting any transaction (no
+ * post-check re-instantiation or inscription mutation window — Wave 60, R6).
  */
 export async function deployVerifiedContract(
   artifact: RunarArtifact,
@@ -303,18 +384,22 @@ export async function deployVerifiedContract(
   signer: Signer,
   deployOptions: DeployOptions = {},
   certOptions: VerifyLeanCertificateOptions = {},
-): Promise<{ contract: RunarContract; txid: string; tx: TransactionData; certificate: LeanCertificate }> {
-  let certificate: LeanCertificate;
-  if (certOptions.requireExactLockingScript) {
-    const dep = verifyDeployedLockingScript(artifact, constructorArgs, certOptions);
-    if (!dep.valid || !dep.certificate) {
-      throw new Error(`Invalid Lean 4 deployment certificate: ${dep.reasons.join('; ')}`);
-    }
-    certificate = dep.certificate;
-  } else {
-    certificate = assertValidLeanCertificate(artifact, certOptions);
-  }
+): Promise<{
+  contract: RunarContract;
+  txid: string;
+  tx: TransactionData;
+  certificate: LeanCertificate;
+  coverageLevel: DeployedCoverageLevel;
+}> {
+  const certificate = assertValidLeanCertificate(artifact, {
+    ...certOptions,
+    requireDirect: certOptions.requireDirect || certOptions.requireExactLockingScript,
+  });
   const contract = new RunarContract(artifact, constructorArgs);
+  const dep = verifyContractInstance(contract, certOptions);
+  if (!dep.valid || !dep.certificate || !dep.coverageLevel) {
+    throw new Error(`Invalid Lean 4 deployment certificate: ${dep.reasons.join('; ')}`);
+  }
   const { txid, tx } = await contract.deploy(provider, signer, deployOptions);
-  return { contract, txid, tx, certificate };
+  return { contract, txid, tx, certificate, coverageLevel: dep.coverageLevel };
 }

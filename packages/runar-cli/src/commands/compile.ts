@@ -26,6 +26,7 @@ interface CompileOptions {
 }
 
 interface LeanVerifyOutput {
+  schemaVersion?: number;
   name: string;
   ok: boolean;
   byteMatch: boolean | null;
@@ -34,6 +35,9 @@ interface LeanVerifyOutput {
   minimalData?: boolean;
   fullWrapper?: boolean;
   activePinAligned?: boolean;
+  cleanStackTheorem?: string | null;
+  fullWrapperTheorem?: string | null;
+  methodTheorems?: Array<{ method: string; theorem: string; armKind: string }>;
   compiledBytes: number;
   certificate: {
     theorem: string;
@@ -41,8 +45,47 @@ interface LeanVerifyOutput {
     fold: string;
     compilerAxioms: number;
     nativeDecideInTCB: boolean;
+    wrapperTheorem?: string;
   } | null;
   error: string | null;
+}
+
+/** Strict fail-closed validation of `runarVerify --json` output (Wave 57, R7):
+ * requires explicit positive booleans on every consensus hardening gate, exact
+ * byteMatch === true, and a non-null certificate with a valid theorem string. */
+function validateStrictLeanVerifyOutput(leanRes: LeanVerifyOutput): string | null {
+  if (leanRes.ok !== true) {
+    return leanRes.error ?? 'runarVerify reported ok !== true';
+  }
+  if (leanRes.byteMatch !== true) {
+    return leanRes.error ?? `byteMatch must be true (got ${String(leanRes.byteMatch)})`;
+  }
+  if (leanRes.certified !== true) {
+    return leanRes.error ?? 'contract is not certified by Lean';
+  }
+  if (leanRes.cleanStack !== true) {
+    return leanRes.error ?? `cleanStack must be true (got ${String(leanRes.cleanStack)})`;
+  }
+  if (leanRes.minimalData !== true) {
+    return leanRes.error ?? `minimalData must be true (got ${String(leanRes.minimalData)})`;
+  }
+  if (leanRes.fullWrapper !== true) {
+    return leanRes.error ?? `fullWrapper must be true (got ${String(leanRes.fullWrapper)})`;
+  }
+  if (leanRes.activePinAligned !== true) {
+    return leanRes.error ?? `activePinAligned must be true (got ${String(leanRes.activePinAligned)})`;
+  }
+  if (
+    !leanRes.certificate ||
+    typeof leanRes.certificate.theorem !== 'string' ||
+    leanRes.certificate.theorem.length === 0
+  ) {
+    return leanRes.error ?? 'missing Lean verification certificate';
+  }
+  if (leanRes.certificate.compilerAxioms !== 0 || leanRes.certificate.nativeDecideInTCB !== false) {
+    return 'unexpected trust-base parameters in Lean certificate';
+  }
+  return null;
 }
 
 /** Serialize an ANF program to the JSON shape accepted by Lean's `ANFProgram.fromString`. */
@@ -109,12 +152,14 @@ function verifyWithLean(
     if (opts.requireDirect) args.push('--require-direct');
     args.push('--json', irPath, hexPath);
     let stdout: string;
+    let exitedNonZero = false;
     try {
       stdout = execFileSync(verifyBin, args, {
         encoding: 'utf-8',
         maxBuffer: 16 * 1024 * 1024,
       });
     } catch (err) {
+      exitedNonZero = true;
       const e = err as { stdout?: string; stderr?: string; message?: string };
       stdout = typeof e.stdout === 'string' && e.stdout.trim().length > 0 ? e.stdout : '';
       if (!stdout) {
@@ -122,7 +167,15 @@ function verifyWithLean(
       }
     }
     const line = stdout.trim().split('\n').pop() ?? '';
-    return JSON.parse(line) as LeanVerifyOutput;
+    const parsed = JSON.parse(line) as LeanVerifyOutput;
+    if (exitedNonZero) {
+      return {
+        ...parsed,
+        ok: false,
+        error: parsed.error ?? 'runarVerify exited with non-zero status',
+      };
+    }
+    return parsed;
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -355,10 +408,15 @@ export async function compileCommand(
     const baseName = path.basename(irPath, path.extname(irPath));
     let fromIrCertificate: (NonNullable<LeanVerifyOutput['certificate']> & { scriptSha256: string }) | undefined;
     if (options.verifyLean) {
-      const foldOn = !options.disableConstantFolding;
+      // Wave 57 (R8): `compileFromANF` intentionally skips Pass 4.25 constant folding
+      // and enables Pass 4.5 EC optimization unless `--disable-ec-optimizer` is set.
+      // Mirror the exact pass pipeline in Lean (`foldOn = false`, `ecOptOn = !disableEcOptimizer`).
+      const foldOn = false;
+      const ecOptOn = !options.disableEcOptimizer;
       let leanRes: LeanVerifyOutput;
       try {
         leanRes = verifyWithLean(program, result.scriptHex, foldOn, path.dirname(irPath), {
+          ecOptOn,
           requireDirect: options.verifyLeanDirect,
         });
       } catch (err) {
@@ -366,24 +424,16 @@ export async function compileCommand(
         process.exitCode = 1;
         return;
       }
-      const hardeningFailed =
-        leanRes.cleanStack === false ||
-        leanRes.minimalData === false ||
-        leanRes.fullWrapper === false ||
-        leanRes.activePinAligned === false;
-      if (!leanRes.ok || leanRes.byteMatch === false || !leanRes.certified || hardeningFailed) {
-        console.error(
-          `  Lean verification FAILED (${baseName}): ${leanRes.error ?? 'uncertified, hardening check failed, or byte mismatch'}`,
-        );
+      const strictErr = validateStrictLeanVerifyOutput(leanRes);
+      if (strictErr !== null) {
+        console.error(`  Lean verification FAILED (${baseName}): ${strictErr}`);
         process.exitCode = 1;
         return;
       }
-      if (leanRes.certificate) {
-        fromIrCertificate = {
-          ...leanRes.certificate,
-          scriptSha256: computeScriptSha256(result.scriptHex),
-        };
-      }
+      fromIrCertificate = {
+        ...leanRes.certificate!,
+        scriptSha256: computeScriptSha256(result.scriptHex),
+      };
       const certMsg = `  Lean verified (${baseName}): bytesMatch=${String(leanRes.byteMatch)} certified=${String(leanRes.certified)} theorem=${leanRes.certificate?.theorem ?? 'none'}`;
       if (options.hex) {
         console.error(certMsg);
@@ -611,24 +661,16 @@ export async function compileCommand(
         errorCount++;
         continue;
       }
-      const hardeningFailed =
-        leanRes.cleanStack === false ||
-        leanRes.minimalData === false ||
-        leanRes.fullWrapper === false ||
-        leanRes.activePinAligned === false;
-      if (!leanRes.ok || leanRes.byteMatch === false || !leanRes.certified || hardeningFailed) {
-        console.error(
-          `  Lean verification FAILED (${baseName}): ${leanRes.error ?? 'uncertified, hardening check failed, or byte mismatch'}`,
-        );
+      const strictErr = validateStrictLeanVerifyOutput(leanRes);
+      if (strictErr !== null) {
+        console.error(`  Lean verification FAILED (${baseName}): ${strictErr}`);
         errorCount++;
         continue;
       }
-      if (leanRes.certificate) {
-        artifact.leanCertificate = {
-          ...leanRes.certificate,
-          scriptSha256: computeScriptSha256(scriptHex),
-        };
-      }
+      artifact.leanCertificate = {
+        ...leanRes.certificate!,
+        scriptSha256: computeScriptSha256(scriptHex),
+      };
       const certMsg = `  Lean verified (${baseName}): bytesMatch=${String(leanRes.byteMatch)} certified=${String(leanRes.certified)} theorem=${leanRes.certificate?.theorem ?? 'none'}`;
       if (options.hex) {
         console.error(certMsg);

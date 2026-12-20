@@ -98,6 +98,10 @@ describe('runar compile --verify-lean', () => {
       ok: true,
       byteMatch: true,
       certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
       compiledBytes: 25,
       certificate: {
         theorem: 'RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees',
@@ -143,6 +147,10 @@ describe('runar compile --verify-lean', () => {
       ok: true,
       byteMatch: true,
       certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
       compiledBytes: 25,
       certificate: {
         theorem: 'RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees',
@@ -371,5 +379,102 @@ export class EcOptCheck extends SmartContract {
     await compileCommand([srcPath], { output: outDir, verifyLean: true });
     expect(process.exitCode).toBe(1);
     expect(fs.existsSync(path.join(outDir, 'P2PKH.runar.json'))).toBe(false);
+  });
+
+  it('fails closed when hardening fields are omitted, byteMatch is null, or certificate is missing (Wave 57 R7)', async () => {
+    const srcPath = path.join(tmpDir, 'P2PKH.runar.ts');
+    const outDir = path.join(tmpDir, 'out-r7');
+    fs.writeFileSync(srcPath, P2PKH_CONTRACT, 'utf-8');
+
+    const stubOmitted = makeStubVerifier(tmpDir, 'stub-omitted-hardening.js', {
+      name: 'P2PKH',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      compiledBytes: 25,
+      certificate: {
+        theorem: 'RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees',
+        deployment: 'canonical-ctor',
+        fold: 'fold-off',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+      },
+      error: null,
+    });
+    process.env['RUNAR_VERIFY_BIN'] = stubOmitted;
+    await compileCommand([srcPath], { output: outDir, verifyLean: true });
+    expect(process.exitCode).toBe(1);
+    expect(fs.existsSync(path.join(outDir, 'P2PKH.runar.json'))).toBe(false);
+
+    process.exitCode = undefined;
+    const stubNullBytes = makeStubVerifier(tmpDir, 'stub-null-bytes.js', {
+      name: 'P2PKH',
+      ok: true,
+      byteMatch: null,
+      certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      compiledBytes: 25,
+      certificate: {
+        theorem: 'RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees',
+        deployment: 'canonical-ctor',
+        fold: 'fold-off',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+      },
+      error: null,
+    });
+    process.env['RUNAR_VERIFY_BIN'] = stubNullBytes;
+    await compileCommand([srcPath], { output: outDir, verifyLean: true });
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('aligns --from-ir --verify-lean pass flags with compileFromANF: no --fold, --ec-opt enabled by default (Wave 57 R8)', async () => {
+    const srcPath = path.join(tmpDir, 'P2PKH.runar.ts');
+    const irOutDir = path.join(tmpDir, 'ir-out-r8');
+    const fromIrOutDir = path.join(tmpDir, 'from-ir-out-r8');
+    const capturePath = path.join(tmpDir, 'captured-from-ir.json');
+    fs.writeFileSync(srcPath, P2PKH_CONTRACT, 'utf-8');
+
+    await compileCommand([srcPath], { output: irOutDir, ir: true, disableConstantFolding: true });
+    expect(process.exitCode).toBeUndefined();
+    const emittedArtifact = JSON.parse(fs.readFileSync(path.join(irOutDir, 'P2PKH.runar.json'), 'utf-8'));
+    const irPath = path.join(tmpDir, 'p2pkh-r8.ir.json');
+    fs.writeFileSync(irPath, JSON.stringify(emittedArtifact.ir.anf), 'utf-8');
+
+    const stub = makeStubVerifier(tmpDir, 'stub-from-ir-r8.js', {
+      name: 'P2PKH',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      compiledBytes: 25,
+      certificate: {
+        theorem: 'RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees',
+        deployment: 'canonical-ctor',
+        fold: 'fold-off',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+      },
+      error: null,
+    });
+    process.env['RUNAR_VERIFY_BIN'] = stub;
+    process.env['RUNAR_VERIFY_STUB_CAPTURE'] = capturePath;
+
+    // Even WITHOUT disableConstantFolding, compileFromANF skips folding and runs EC opt.
+    await compileCommand([], {
+      output: fromIrOutDir,
+      fromIr: irPath,
+      verifyLean: true,
+    });
+    expect(process.exitCode).toBeUndefined();
+    const captured = JSON.parse(fs.readFileSync(capturePath, 'utf-8')) as { args: string[] };
+    expect(captured.args).not.toContain('--fold');
+    expect(captured.args).toContain('--ec-opt');
   });
 });

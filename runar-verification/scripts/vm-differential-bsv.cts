@@ -253,6 +253,14 @@ const VECTORS: Vector[] = [
   { name: 'bin2num-normalizes-00', unlockHex: '0100', lockHex: '81009c', expectAccept: true },
   { name: 'bin2num-normalizes-80', unlockHex: '0180', lockHex: '81009c', expectAccept: true },
   { name: 'bin2num-normalizes-0100', unlockHex: '020100', lockHex: '81519c', expectAccept: true },
+  // --- Wave 58 (Deep P1 #1 & #2): OP_SIZE on boolean result & OP_BIN2NUM normalization ---
+  { name: 'w58-0notequal-size-nip-51928277', unlockHex: '', lockHex: '51928277', expectAccept: true },
+  { name: 'w58-0notequal-0-size-nip-00928277', unlockHex: '', lockHex: '00928277', expectAccept: false },
+  { name: 'w58-0notequal-true-size-is-1', unlockHex: '', lockHex: '519282519c697551', expectAccept: true },
+  { name: 'w58-0notequal-false-size-is-0', unlockHex: '', lockHex: '009282009c697551', expectAccept: true },
+  { name: 'w58-bin2num-021100-0notequal', unlockHex: '', lockHex: '0211008192', expectAccept: true },
+  { name: 'w58-equal-true-size-1', unlockHex: '5151', lockHex: '8782519c697551', expectAccept: true },
+  { name: 'w58-equal-false-size-0', unlockHex: '5152', lockHex: '8782009c697551', expectAccept: true },
 ];
 
 /** Exact BIP-62 Rule 3 (SCRIPT_VERIFY_MINIMALDATA) check on raw script bytes. */
