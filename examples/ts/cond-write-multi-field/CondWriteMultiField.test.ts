@@ -20,10 +20,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const FILE = 'CondWriteMultiField.runar.ts';
 const source = readFileSync(join(__dirname, FILE), 'utf8');
 
-function continuation(r: { success: boolean; error?: string; outputs: Record<string, unknown>[] }) {
+function continuation(r: { success: boolean; error?: string; outputs: { satoshis: bigint; [k: string]: unknown }[] }) {
   expect(r.success, r.error).toBe(true);
-  expect(r.outputs.length).toBeGreaterThan(0);
-  return r.outputs[0]!;
+  // F-1249: the contract declares exactly ONE 1,000-satoshi continuation on every
+  // path (`this.addOutput(1000n, this.a, this.b)`). Pin the count and the amount
+  // so an appended output or a changed amount cannot hide behind outputs[0].
+  expect(r.outputs).toHaveLength(1);
+  const out = r.outputs[0]!;
+  expect(out.satoshis).toBe(1000n);
+  return out;
 }
 
 describe('CondWriteMultiField (two writes in one arm)', () => {
