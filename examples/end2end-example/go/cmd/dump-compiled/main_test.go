@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
@@ -109,5 +110,173 @@ func TestDumpCompiledSection6IsArtifactJSON(t *testing.T) {
 	}
 	if !public["settle"] || !public["cancel"] {
 		t.Fatalf("ABI public methods = %v, want settle and cancel", public)
+	}
+}
+
+// replayCancel symbolically executes the emitted script's cancel path. The
+// initial stack is the unlocking script for cancel(aliceSig, bobSig): the
+// parameters in declaration order (first one deepest), then the method
+// selector 1 on top. It returns, for every executed opcode, its 1-based index
+// in the script, its display name and the stack afterwards, plus every
+// (signature, public key) pair a CHECKSIG consumed.
+type traceRow struct {
+	idx   int
+	op    string
+	stack string
+}
+
+func replayCancel(t *testing.T, asm []string) (rows []traceRow, pairs [][2]string) {
+	t.Helper()
+	stack := []string{"aliceSig", "bobSig", "1"}
+	pop := func() string {
+		if len(stack) == 0 {
+			t.Fatal("replay: stack underflow")
+		}
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		return v
+	}
+	// matchingElse returns the index of the OP_ELSE (or OP_ENDIF) paired with
+	// the OP_IF at i.
+	matchingElse := func(i int) int {
+		depth := 0
+		for j := i; j < len(asm); j++ {
+			switch asm[j] {
+			case "OP_IF":
+				depth++
+			case "OP_ENDIF":
+				depth--
+				if depth == 0 {
+					return j
+				}
+			case "OP_ELSE":
+				if depth == 1 {
+					return j
+				}
+			}
+		}
+		t.Fatal("replay: unmatched OP_IF")
+		return -1
+	}
+	for pc := 0; pc < len(asm); pc++ {
+		tok := asm[pc]
+		name := tok
+		switch {
+		case tok == "OP_DUP":
+			v := pop()
+			stack = append(stack, v, v)
+		case tok == "OP_0":
+			stack = append(stack, "0")
+		case tok == "OP_1":
+			stack = append(stack, "1")
+		case tok == "OP_NUMEQUAL":
+			b, a := pop(), pop()
+			stack = append(stack, map[bool]string{true: "true", false: "false"}[a == b])
+		case tok == "OP_NUMEQUALVERIFY":
+			b, a := pop(), pop()
+			if a != b {
+				t.Fatalf("replay: OP_NUMEQUALVERIFY failed on %s, %s", a, b)
+			}
+		case tok == "OP_SWAP":
+			n := len(stack)
+			stack[n-1], stack[n-2] = stack[n-2], stack[n-1]
+		case tok == "OP_VERIFY":
+			if v := pop(); v != "true" {
+				t.Fatalf("replay: OP_VERIFY on %s", v)
+			}
+		case tok == "OP_CHECKSIG":
+			pk, sig := pop(), pop()
+			pairs = append(pairs, [2]string{sig, pk})
+			stack = append(stack, "true")
+		case tok == "OP_ELSE" || tok == "OP_ENDIF":
+			// no stack effect; reaching either is an executed step
+		case tok == "OP_IF":
+			if pop() == "false" {
+				stack2 := append([]string(nil), stack...)
+				rows = append(rows, traceRow{pc + 1, name, strings.Join(stack2, ", ")})
+				pc = matchingElse(pc) - 1 // next iteration executes the OP_ELSE
+				continue
+			}
+		case strings.HasPrefix(tok, "<") && strings.HasSuffix(tok, ">"):
+			switch strings.Trim(tok, "<>") {
+			case alicePubKeyHex:
+				name, tok = "push <alicePK>", "alicePK"
+			case bobPubKeyHex:
+				name, tok = "push <bobPK>", "bobPK"
+			default:
+				t.Fatalf("replay: unexpected push %s", tok)
+			}
+			stack = append(stack, tok)
+		default:
+			t.Fatalf("replay: opcode %s is not handled; extend the replay", tok)
+		}
+		rows = append(rows, traceRow{pc + 1, name, strings.Join(stack, ", ")})
+	}
+	return rows, pairs
+}
+
+// F-1007: the printed cancel-path trace paired each signature with the other
+// party's key (it started from [bobSig, aliceSig, 1], so the first
+// CHECKSIGVERIFY consumed bobSig against alicePK) and listed opcodes the
+// script does not contain.
+//
+// Proves: the opcode-by-opcode rows printed in section 9 are exactly the
+// opcodes the emitted script executes on the cancel path (same index, same
+// opcode, same stack after each), starting from the unlocking script
+// <aliceSig> <bobSig> 1 that cancel(aliceSig, bobSig) takes; that replay's
+// two CHECKSIGs consume (aliceSig, alicePK) and (bobSig, bobPK); and the
+// section 8 and 9 scriptSig lines use the same order.
+// Does not prove: real signature validity (the replay is symbolic), anything
+// about the settle path, or that the compiled script is what the SDK deploys
+// (this tool skips the peephole pass, so its opcodes differ from the artifact's
+// while their stack effect is the same).
+func TestDumpCompiledCancelTraceReplaysTheEmittedPath(t *testing.T) {
+	out := captureMain(t)
+
+	between := func(from, to string) string {
+		i := strings.Index(out, from)
+		j := strings.Index(out, to)
+		if i < 0 || j < 0 || j < i {
+			t.Fatalf("section markers %q .. %q not found in order", from, to)
+		}
+		return out[i:j]
+	}
+	asmRe := regexp.MustCompile(`(?m)^\s+(\d+): +(\S+)$`)
+	var asm []string
+	for _, m := range asmRe.FindAllStringSubmatch(between("  4. BITCOIN SCRIPT ASM", "  5. BITCOIN SCRIPT HEX"), -1) {
+		asm = append(asm, m[2])
+	}
+	if len(asm) == 0 {
+		t.Fatal("no ASM found in section 4")
+	}
+
+	want, pairs := replayCancel(t, asm)
+
+	trace := between("  9. OPCODE-BY-OPCODE STACK TRACE", "  10. SIZE COMPARISON")
+	rowRe := regexp.MustCompile(`(?m)^ *(\d+) +(OP_\w+|push <\w+>) +\[ (.*) \]$`)
+	var got []traceRow
+	for _, m := range rowRe.FindAllStringSubmatch(trace, -1) {
+		var idx int
+		fmt.Sscanf(m[1], "%d", &idx)
+		got = append(got, traceRow{idx, m[2], m[3]})
+	}
+	if len(got) != len(want) {
+		t.Fatalf("printed trace has %d rows, the emitted cancel path executes %d\nprinted: %v\nreplay:  %v", len(got), len(want), got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d: printed %+v, replay of the emitted script gives %+v", i, got[i], want[i])
+		}
+	}
+
+	if len(pairs) != 2 || pairs[0] != [2]string{"aliceSig", "alicePK"} || pairs[1] != [2]string{"bobSig", "bobPK"} {
+		t.Errorf("emitted cancel path consumes %v, want [aliceSig alicePK] then [bobSig bobPK]", pairs)
+	}
+
+	if !strings.Contains(trace, "scriptSig pushes: <aliceSig> <bobSig> <1>") {
+		t.Error("section 9 does not start from scriptSig <aliceSig> <bobSig> <1>")
+	}
+	if !strings.Contains(out, "scriptSig: <aliceSig> <bobSig> 1 ") {
+		t.Error("section 8 TX 2b does not show scriptSig <aliceSig> <bobSig> 1")
 	}
 }

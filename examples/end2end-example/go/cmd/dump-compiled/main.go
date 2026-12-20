@@ -29,6 +29,12 @@ import (
 
 const sep = "══════════════════════════════════════════════════════════════════════════════"
 
+// Constructor arguments baked into the compiled script for the walkthrough.
+const (
+	alicePubKeyHex = "02" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	bobPubKeyHex   = "02" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
 func main() {
 	source, err := os.ReadFile("PriceBet.runar.go")
 	if err != nil {
@@ -65,9 +71,9 @@ func main() {
 	for i := range program.Properties {
 		switch program.Properties[i].Name {
 		case "alicePubKey":
-			program.Properties[i].InitialValue = "02" + strings.Repeat("aa", 32)
+			program.Properties[i].InitialValue = alicePubKeyHex
 		case "bobPubKey":
-			program.Properties[i].InitialValue = "02" + strings.Repeat("bb", 32)
+			program.Properties[i].InitialValue = bobPubKeyHex
 		case "oraclePubKey":
 			program.Properties[i].InitialValue = float64(12345)
 		case "strikePrice":
@@ -449,7 +455,7 @@ Inside cancel(aliceSig, bobSig):
 ┌─────────────────────────────────────────────────────────────────┐
 │  TX 2a: SETTLEMENT (oracle price, winner claims)                │
 ├─────────────────────────────────────────────────────────────────┤
-│  scriptSig: <bobSig> <aliceSig> <padding> <rabinSig> <price> 0 │
+│  scriptSig: <price> <rabinSig> <padding> <aliceSig> <bobSig> 0 │
 │  → verifyRabinSig, price > 0, branch on price vs strike,       │
 │    OP_CHECKSIG with winner's key                                │
 └─────────────────────────────────────────────────────────────────┘
@@ -457,7 +463,7 @@ Inside cancel(aliceSig, bobSig):
 ┌─────────────────────────────────────────────────────────────────┐
 │  TX 2b: CANCELLATION (mutual refund)                            │
 ├─────────────────────────────────────────────────────────────────┤
-│  scriptSig: <bobSig> <aliceSig> 1                               │
+│  scriptSig: <aliceSig> <bobSig> 1                               │
 │  → OP_CHECKSIGVERIFY(aliceSig, alicePK)                         │
 │    OP_CHECKSIG(bobSig, bobPK)                                   │
 └─────────────────────────────────────────────────────────────────┘
@@ -467,27 +473,37 @@ Inside cancel(aliceSig, bobSig):
 	fmt.Println("  9. OPCODE-BY-OPCODE STACK TRACE  (cancel path)  [Go compiler]")
 	fmt.Println(sep)
 	fmt.Print(`
-scriptSig pushes: <bobSig> <aliceSig> <1>
-Stack after scriptSig (top on right): [ bobSig, aliceSig, 1 ]
+scriptSig pushes: <aliceSig> <bobSig> <1>
+Stack after scriptSig (top on right): [ aliceSig, bobSig, 1 ]
+
+Parameters are pushed in declaration order (cancel(aliceSig, bobSig): aliceSig
+is deepest) and the method selector goes on top. Op numbers are the indices of
+section 4. CHECKSIG pops the public key first, then the signature below it.
 
  Op#  Opcode                Stack (top → right)
  ───  ─────────────────────  ─────────────────────────────────────────────
-  1   OP_DUP                [ bobSig, aliceSig, 1, 1 ]
-  2   OP_0                  [ bobSig, aliceSig, 1, 1, 0 ]
-  3   OP_NUMEQUAL           [ bobSig, aliceSig, 1, false ]
-  4   OP_IF                 [ bobSig, aliceSig, 1 ]
+  1   OP_DUP                [ aliceSig, bobSig, 1, 1 ]
+  2   OP_0                  [ aliceSig, bobSig, 1, 1, 0 ]
+  3   OP_NUMEQUAL           [ aliceSig, bobSig, 1, false ]
+  4   OP_IF                 [ aliceSig, bobSig, 1 ]
                             false → jump to OP_ELSE (cancel branch)
 
-       ── skips settle() body (ops 5-54) ──
+       ── skips settle() body (ops 5-85) ──
 
- 55   OP_ELSE               [ bobSig, aliceSig, 1 ]
- 56   OP_DROP               [ bobSig, aliceSig ]
- 57   OP_SWAP               [ aliceSig, bobSig ]
- 58   push <alicePK>        [ aliceSig, bobSig, alicePK ]
- 59   OP_CHECKSIGVERIFY     [ aliceSig ]
- 60   push <bobPK>          [ aliceSig, bobPK ]
- 61   OP_CHECKSIG           [ true ]
- 62   OP_ENDIF              [ true ]
+ 86   OP_ELSE               [ aliceSig, bobSig, 1 ]
+ 87   OP_1                  [ aliceSig, bobSig, 1, 1 ]
+ 88   OP_NUMEQUALVERIFY     [ aliceSig, bobSig ]
+ 89   OP_SWAP               [ bobSig, aliceSig ]
+ 90   push <alicePK>        [ bobSig, aliceSig, alicePK ]
+ 91   OP_SWAP               [ bobSig, alicePK, aliceSig ]
+ 92   OP_SWAP               [ bobSig, aliceSig, alicePK ]
+ 93   OP_CHECKSIG           [ bobSig, true ]
+ 94   OP_VERIFY             [ bobSig ]
+ 95   push <bobPK>          [ bobSig, bobPK ]
+ 96   OP_SWAP               [ bobPK, bobSig ]
+ 97   OP_SWAP               [ bobSig, bobPK ]
+ 98   OP_CHECKSIG           [ true ]
+ 99   OP_ENDIF              [ true ]
 
       Final stack: TRUE → script SUCCEEDS → TX is valid.
 `)
