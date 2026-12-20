@@ -185,3 +185,48 @@ describe('compiler directives — documented slot layout', () => {
     expect(d.script, 'the deployTag value was spliced in without the directive').not.toContain(TAG);
   });
 });
+
+// F-1247: `EmbedTags` carries `@embedAlways` on a FixedArray<bigint, 3> whose
+// initializer is [7n, 9n, 11n]; `unlock` reads only `tags[1]`. The Ruby spec
+// pins the ANNOTATED script only, which would still pass if the optimizer kept
+// unused array slots unconditionally. This pairs the annotated build with an
+// otherwise identical build with ONLY the directive line removed, under both
+// constant-folding settings:
+//   annotated -> pushes 7, 9 and 11 (tags__0, tags__1, tags__2 all kept)
+//   stripped  -> pushes only the 9 the method reads, the threshold check intact.
+// Not proved here: byte parity with the other tiers (conformance fixture
+// `embed-always-fixed-array` owns that).
+describe('compiler directives — @embedAlways on a FixedArray (EmbedTags)', () => {
+  const EMBED_FILE = 'EmbedTags.runar.ts';
+  const embedSource = readFileSync(join(__dirname, EMBED_FILE), 'utf8');
+  const stripped = embedSource.replace('  /** @embedAlways */\n', '');
+
+  const asmOf = (src: string, disableConstantFolding: boolean) => {
+    const r = compile(src, { fileName: EMBED_FILE, disableConstantFolding });
+    expect(r.success, r.diagnostics.map((d) => d.message).join('; ')).toBe(true);
+    return r.artifact!.asm.split(/\s+/);
+  };
+
+  it('the directive line matched, so the stripped variant really differs', () => {
+    expect(stripped).not.toBe(embedSource);
+    expect(stripped).not.toMatch(/^\s*\/\*\* @embedAlways \*\/$/m);
+  });
+
+  it.each([
+    ['constant folding off', true],
+    ['constant folding on', false],
+  ])('stripping the directive removes the 7 and 11 pushes (%s)', (_label, disableConstantFolding) => {
+    const kept = asmOf(embedSource, disableConstantFolding);
+    const dropped = asmOf(stripped, disableConstantFolding);
+
+    // Annotated: all three slots are pushed, in order.
+    expect(kept.slice(0, 3)).toEqual(['OP_7', 'OP_9', 'OP_11']);
+    // Stripped: neither the 7 nor the 11 is emitted anywhere...
+    expect(dropped).not.toContain('OP_7');
+    expect(dropped).not.toContain('OP_11');
+    // ...and the threshold check against 9 survives, as the first thing the
+    // method does (`assert(amount >= tags[1])`).
+    expect(dropped.slice(0, 3)).toEqual(['OP_9', 'OP_GREATERTHANOREQUAL', 'OP_VERIFY']);
+    expect(kept).toContain('OP_GREATERTHANOREQUAL');
+  });
+});
