@@ -217,4 +217,62 @@ describe('BUG-009: checkMultiSig stack layout', () => {
   it('REJECTS a real signature from a key that is not committed', () => {
     expect(runRealMultiSig(['alice', 'bob', 'charlie'], ['alice', 'dave'])).toBe(false);
   });
+
+  // F-0843: signer-backed negatives for the cases the garbage-filler tests in
+  // the example suites cannot isolate. Every spend below carries only real
+  // DER signatures (or a genuinely empty slot), so the rejection comes from
+  // OP_CHECKMULTISIG's ordered-walk / threshold semantics, not from encoding.
+  // The engine verdict is pinned too: a failing real signature must trip the
+  // NULLFAIL rule inside OP_CHECKMULTISIG (reachedEngine === true), not a
+  // harness error before the script ran.
+  function runRealMultiSigDetailed(
+    keyNames: [string, string, string],
+    signers: [string | null, string | null],
+  ) {
+    return runStatelessSigned({
+      source: MULTISIG_SOURCE,
+      fileName: 'MultiSig2of3.runar.ts',
+      method: 'unlock',
+      args: signers.map((n) => (n === null ? new Uint8Array(0) : { signWith: n })),
+      constructorArgs: {
+        pk1: testKey(keyNames[0]).pubKey,
+        pk2: testKey(keyNames[1]).pubKey,
+        pk3: testKey(keyNames[2]).pubKey,
+      },
+      checkInterpreter: false,
+    });
+  }
+
+  it('REJECTS the same real signature twice against distinct committed keys (alice, alice)', () => {
+    // One holder cannot satisfy 2-of-3 by repeating a signature: each
+    // signature consumes the key it matched, and alice's key appears once.
+    const r = runRealMultiSigDetailed(['alice', 'bob', 'charlie'], ['alice', 'alice']);
+    expect(r.reachedEngine).toBe(true);
+    expect(r.vmAccepted).toBe(false);
+    expect(r.vmError).toMatch(/NULLFAIL/);
+  });
+
+  it('REJECTS below-threshold: one real valid signature and one empty slot (alice, empty)', () => {
+    const r = runRealMultiSigDetailed(['alice', 'bob', 'charlie'], ['alice', null]);
+    expect(r.reachedEngine).toBe(true);
+    expect(r.vmAccepted).toBe(false);
+    expect(r.vmError).toMatch(/NULLFAIL/);
+  });
+
+  it('REJECTS below-threshold: an empty slot then one real valid signature (empty, bob)', () => {
+    const r = runRealMultiSigDetailed(['alice', 'bob', 'charlie'], [null, 'bob']);
+    expect(r.reachedEngine).toBe(true);
+    expect(r.vmAccepted).toBe(false);
+    expect(r.vmError).toMatch(/NULLFAIL/);
+  });
+
+  it('ACCEPTS (alice, alice) when alice is committed under TWO pubkey slots: the duplicate-key hazard', () => {
+    // Documents the hazard, not a feature: the compiler accepts a key set with
+    // pk1 == pk2 and the script is consensus-valid, so a single holder
+    // satisfies this "2-of-3". Contrast with the REJECTS (alice, alice) case
+    // above, whose only difference is that bob sits in the second slot.
+    const r = runRealMultiSigDetailed(['alice', 'alice', 'charlie'], ['alice', 'alice']);
+    expect(r.reachedEngine).toBe(true);
+    expect(r.vmAccepted).toBe(true);
+  });
 });

@@ -99,4 +99,63 @@ describe('MultiSig2of3 (Solidity)', () => {
     });
     expect(res.vmAccepted).toBe(true);
   });
+
+  // -----------------------------------------------------------------
+  // F-0843: signer-backed matrix. The garbage-filler negatives above
+  // (SIG1 = 0x30 + 0x11..., SIG_WRONG) fail on encoding or verification
+  // whatever the layout, so "wrong order", "below threshold" and "unrelated
+  // signature" are not isolated by them. Every case below uses real DER
+  // signatures from named test keys (or a genuinely empty slot), so the
+  // verdict comes from OP_CHECKMULTISIG's ordered walk / threshold rule.
+  // -----------------------------------------------------------------
+
+  function runSigned(
+    keys: [string, string, string],
+    signers: [string | null, string | null],
+  ) {
+    return runStatelessSigned({
+      source,
+      fileName: FILE_NAME,
+      method: 'unlock',
+      args: signers.map((n) => (n === null ? new Uint8Array(0) : { signWith: n })),
+      constructorArgs: {
+        pk1: testKey(keys[0]).pubKey,
+        pk2: testKey(keys[1]).pubKey,
+        pk3: testKey(keys[2]).pubKey,
+      },
+      checkInterpreter: false,
+    });
+  }
+
+  const COMMITTED: [string, string, string] = ['alice', 'bob', 'charlie'];
+
+  it('signed matrix: accepts the ordered committed pair (alice, bob)', () => {
+    const r = runSigned(COMMITTED, ['alice', 'bob']);
+    expect(r.reachedEngine).toBe(true);
+    expect(r.vmAccepted).toBe(true);
+  });
+
+  it.each([
+    ['reversed valid signatures (bob, alice)', ['bob', 'alice']],
+    ['one valid signature repeated (alice, alice)', ['alice', 'alice']],
+    ['one valid signature and one empty slot (alice, empty)', ['alice', null]],
+    ['one empty slot and one valid signature (empty, bob)', [null, 'bob']],
+    ['one uncommitted signer (alice, dave)', ['alice', 'dave']],
+  ] as Array<[string, [string | null, string | null]]>)(
+    'signed matrix: rejects %s through the NULLFAIL rule of OP_CHECKMULTISIG',
+    (_name, signers) => {
+      const r = runSigned(COMMITTED, signers);
+      expect(r.reachedEngine).toBe(true);
+      expect(r.vmAccepted).toBe(false);
+      expect(r.vmError).toMatch(/NULLFAIL/);
+    },
+  );
+
+  it('signed matrix: a key set with alice committed twice is satisfied by (alice, alice) (duplicate-key hazard)', () => {
+    // Documents the hazard, not a feature: the compiler accepts pk1 == pk2 and
+    // the script is consensus-valid, so one holder satisfies this "2-of-3".
+    const r = runSigned(['alice', 'alice', 'charlie'], ['alice', 'alice']);
+    expect(r.reachedEngine).toBe(true);
+    expect(r.vmAccepted).toBe(true);
+  });
 });
