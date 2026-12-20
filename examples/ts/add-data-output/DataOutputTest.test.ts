@@ -21,13 +21,20 @@ describe('DataOutputTest', () => {
     expect(r.success).toBe(true);
     expect(c.state.count).toBe(1n);
     // The interpreter records the addDataOutput as a tagged output entry.
-    expect(r.outputs!.some((o) => '_dataScript' in (o as object))).toBe(true);
+    // F-1022: pin the whole output list, not just the presence of a tag: exactly one
+    // entry, zero satoshis, and the byte-exact supplied payload (no extra/duplicate entries).
+    expect(r.outputs).toEqual([{ satoshis: 0n, _dataScript: '6a0568656c6c6f' }]);
   });
 
   it('publish twice tracks state across calls', () => {
     const c = TestContract.fromSource(source, { count: 0n });
-    expect(c.call('publish', { payload: '6a01' }).success).toBe(true);
-    expect(c.call('publish', { payload: '6a02' }).success).toBe(true);
+    const r1 = c.call('publish', { payload: '6a01' });
+    const r2 = c.call('publish', { payload: '6a02' });
+    expect(r1.success).toBe(true);
+    expect(r2.success).toBe(true);
     expect(c.state.count).toBe(2n);
+    // Each call emits only its own payload (no carry-over from the first call).
+    expect(r1.outputs).toEqual([{ satoshis: 0n, _dataScript: '6a01' }]);
+    expect(r2.outputs).toEqual([{ satoshis: 0n, _dataScript: '6a02' }]);
   });
 });
