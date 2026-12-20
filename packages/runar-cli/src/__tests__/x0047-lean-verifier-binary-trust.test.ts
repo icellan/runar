@@ -15,8 +15,8 @@
  *
  * What this test proves:
  * - end to end through `compileCommand`: a planted `runarVerify` above and
- *   beside the source file is never executed (its marker file is absent) and
- *   the command fails;
+ *   beside the source file is never executed: its marker file is absent
+ *   (the tests assert only that; the exit code is not asserted);
  * - `locateRunarVerifyBin` (the locator the CLI calls, with the CLI root
  *   injected) returns the binary under a trusted root, refuses a
  *   group-writable one, a world-writable one and a symlink that escapes the
