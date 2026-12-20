@@ -21,9 +21,9 @@ import static runar.lang.Builtins.verifyRabinSig;
  *
  * <p>Ports {@code examples/go/oracle-price/OraclePriceFeed.runar.go}.
  * Demonstrates the "oracle pattern" where off-chain data (e.g., asset
- * prices) is cryptographically signed by a trusted oracle and verified
- * on-chain using Rabin signatures. Rabin is well-suited for Script
- * because verification is modular multiplication + comparison.
+ * prices) is signed by a trusted oracle and verified on-chain using Rabin signatures (cheap in Script).
+ * Signed message schema: the 8-byte price ONLY; no timestamp, expiry, asset/market id, denomination or settlement context.
+ * Freshness, market identity and denomination are NOT signed: the application must supply them.
  */
 class OraclePriceFeed extends SmartContract {
 

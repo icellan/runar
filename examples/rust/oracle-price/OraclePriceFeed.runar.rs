@@ -13,11 +13,11 @@ use runar::prelude::*;
 ///   2. Price threshold — the price must exceed 50,000 (application-specific business logic)
 ///   3. Receiver authorization — the receiver must provide a valid ECDSA signature to claim the payout
 ///
-/// Use cases: derivatives/futures settlement, price-triggered payouts, conditional
-/// escrow based on market data, insurance contracts.
+/// Use cases (demonstration only): derivatives/futures settlement, price-triggered payouts, conditional escrow, insurance.
+/// Signed message schema: the 8-byte price ONLY; no timestamp, expiry, asset/market id, denomination or settlement context.
 ///
-/// Contract model: Stateless (SmartContract). The oracle's Rabin public key and the
-/// receiver's ECDSA public key are immutable constructor parameters.
+/// Contract model: Stateless (SmartContract); the Rabin and ECDSA public keys are immutable constructor parameters. Freshness,
+/// market identity and denomination are NOT signed: the application must supply them (per-market oracle key, enforced expiry).
 #[runar::contract]
 pub struct OraclePriceFeed {
     /// Rabin public key of the trusted oracle (a large integer modulus, typically 128+ bytes).
