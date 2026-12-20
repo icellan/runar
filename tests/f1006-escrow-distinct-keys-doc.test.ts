@@ -71,4 +71,22 @@ describe('F-1006: Escrow states the distinct, independently controlled keys assu
       expect(text).toMatch(/Verify distinctness and independent control of the three keys when deploying/);
     });
   }
+
+  // Round 2: the Ruby and Zig sources carry no prose, so the precondition is a trailer after the last line of code.
+  for (const path of ['examples/ruby/escrow/Escrow.runar.rb', 'examples/zig/escrow/Escrow.runar.zig']) {
+    it(`${path}: trailer states the distinct-keys precondition`, () => {
+      const text = normalize(read(path));
+      expect(text).toMatch(/with three DISTINCT, independently controlled keys no single party can spend alone/);
+      expect(text).toMatch(/The constructor does not check that buyer, seller and arbiter differ/);
+      expect(text).toMatch(/Verify distinctness and independent control of the three keys when deploying/);
+    });
+  }
+
+  it('docs/formats/solidity.md: the escrow summary carries the precondition and the payee caveat', () => {
+    const text = normalize(read('docs/formats/solidity.md'));
+    expect(text).not.toMatch(/preventing unilateral action by either the buyer or the seller/);
+    expect(text).toMatch(/With three distinct, independently controlled keys the arbiter must co-sign every spend/);
+    expect(text).toMatch(/does not check that the keys differ/);
+    expect(text).toMatch(/does not enforce who is paid/);
+  });
 });

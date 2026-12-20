@@ -226,7 +226,7 @@ contract Escrow is SmartContract {
 }
 ```
 
-This is a dual-sig escrow: both spending paths require two signatures. The arbiter must co-sign every spend, preventing unilateral action by either the buyer or the seller.
+This is a dual-sig escrow: both spending paths require two signatures. With three distinct, independently controlled keys the arbiter must co-sign every spend, so neither the buyer nor the seller can act unilaterally. The contract does not check that the keys differ (the constructor stores them as given), and it does not enforce who is paid: the signers build and verify the payout transaction.
 
 ### Auction
 
