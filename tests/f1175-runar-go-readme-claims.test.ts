@@ -69,4 +69,27 @@ describe('runar-go README', () => {
     }
     expect(readme).not.toMatch(/Test-mode preimage accessors\. Return deterministic mock values\./);
   });
+  // Round 2.
+  it('does not say the ANF interpreter panics on a script-level failure', () => {
+    // runMethod recovers AssertionFailureError / ScriptOpcodeError / IntentIntrinsicError
+    // and returns them as `error` (anf_interpreter.go).
+    expect(readme).not.toMatch(/and so does the ANF interpreter on a script-level failure/);
+    expect(readme).toMatch(/script-level failures[^.]*come back as errors/);
+  });
+
+  it('does not point at API-reference entries that say nothing about panics', () => {
+    expect(readme).not.toMatch(/malformed operands \(see their API-reference entries\)/);
+  });
+
+  it('the section-3 summary line is no longer a four-function list', () => {
+    expect(readme).not.toMatch(
+      /small set of programmer-error panics in `NewRunarContract`, `BuildUnlockingScript`, `InsertUnlockingScript`, and `BuildP2PKHScript`/,
+    );
+    expect(readme).toMatch(/\[Section 14\]\(#14-error-handling\) lists them/);
+  });
+
+  it('documents both SerializeState panic message variants', () => {
+    expect(readme).toMatch(/runar: SerializeState: state field/);
+    expect(readme).toMatch(/runar: SerializeState: bigint state field/);
+  });
 });

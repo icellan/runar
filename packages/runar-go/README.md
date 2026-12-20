@@ -134,7 +134,7 @@ These names are used consistently across all seven Rúnar SDKs (TypeScript, Go, 
 A few Go-specific notes that matter for the rest of this README:
 
 - The SDK is **synchronous**. Provider methods make blocking HTTP / RPC calls; signer methods are CPU-bound. Compose them with goroutines + channels if you need concurrency.
-- Errors are **Go errors**, never panics — except for a small set of programmer-error panics in `NewRunarContract`, `BuildUnlockingScript`, `InsertUnlockingScript`, and `BuildP2PKHScript`. See [Section 14](#14-error-handling).
+- Errors are **Go errors**, never panics — except for a set of programmer-error panics (for example in `NewRunarContract`, `BuildUnlockingScript`, `InsertUnlockingScript`, `BuildP2PKHScript`, `NewGroth16WAContract` and `SerializeState`) and in the mock contract-surface and crypto helpers. [Section 14](#14-error-handling) lists them.
 - State values are typed as `map[string]interface{}` because Go has no sum type. The conventional Go runtime encoding is `int64` for `bigint`, `bool` for `bool`, and a hex string for byte types (`PubKey`, `Addr`, `Sha256`, `Ripemd160`, `Point`, `ByteString`).
 
 ---
@@ -1719,7 +1719,7 @@ Common error messages you will see (all string-matched, no exported sentinel err
 
 ### Programmer-error panics
 
-Several functions panic instead of returning an error; the table lists the SDK entry points. These conditions only happen when calling code passes obviously-wrong arguments — they are not recoverable failure modes you should handle dynamically. The mock contract-surface helpers in [`runar.go`](runar.go) and the EC / BN254 / P-256 / P-384 helpers also panic on malformed operands (see their API-reference entries), and so does the ANF interpreter on a script-level failure; `RunarContract.BuildUnlockingScript` and the state encoder `SerializeState` panic as listed below.
+Several functions panic instead of returning an error; the table lists the SDK entry points. These conditions only happen when calling code passes obviously-wrong arguments — they are not recoverable failure modes you should handle dynamically. The mock contract-surface helpers in [`runar.go`](runar.go) and the EC / BN254 / P-256 / P-384 helpers also panic on malformed operands. The ANF interpreter does not panic out of `ComputeNewState` / `ComputeNewStateAndDataOutputs`: script-level failures (a failed assertion, a division or modulo by zero, a rejected opcode operand) come back as errors (`*AssertionFailureError`, `*ScriptOpcodeError`, `*IntentIntrinsicError`), and only an unrecognised interpreter panic is re-raised. `RunarContract.BuildUnlockingScript` and the state encoder `SerializeState` panic as listed below.
 
 | Function | Panic condition | Panic message format |
 |---|---|---|
@@ -1728,7 +1728,7 @@ Several functions panic instead of returning an error; the table lists the SDK e
 | `InsertUnlockingScript` | input index is out of range for the raw transaction | `insertUnlockingScript: input index N out of range (M inputs)` |
 | `BuildP2PKHScript` | address is not valid 40/66/130-char hex and not a valid Base58Check address | `BuildP2PKHScript: invalid address "...": ...` |
 | `NewGroth16WAContract` | nil artifact, or an artifact with no `Groth16WA` metadata | `NewGroth16WAContract: nil artifact` / `NewGroth16WAContract: artifact has no Groth16WA metadata ...` |
-| `SerializeState` | a state value that cannot be encoded for its field type (a non-boolean for a `bool` field, a bigint that does not fit a fixed-width field) | `runar: SerializeState: state field "..." ...` |
+| `SerializeState` | a state value that cannot be encoded for its field type (a non-boolean for a `bool` field, a bigint that does not fit a fixed-width field) | `runar: SerializeState: state field "..." ...` / `runar: SerializeState: bigint state field "..." = N does not fit ...` |
 
 `NewRunarContract` also panics (with an `InvalidConstructorArgError`) when a constructor arg has the wrong type or shape for its ABI parameter. `Sha256Compress` / `Sha256Finalize` also panic on programmer errors — see their entries in the API reference.
 
