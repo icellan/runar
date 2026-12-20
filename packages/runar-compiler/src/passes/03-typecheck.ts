@@ -2804,10 +2804,14 @@ class TypeChecker {
   ): void {
     // N-109: a call to a contract method consumes the arguments at the
     // parameter positions that method consumes.
-    const methodConsumption = CONSUMING_FUNCTIONS[funcName] || BUILTIN_FUNCTIONS.has(funcName)
+    // F-0738: own entries only. A plain-object index also finds inherited
+    // members, so a helper named `toString` read Object.prototype.toString
+    // here and the compile died with "consumedIndices is not iterable".
+    const builtinConsumption = Object.hasOwn(CONSUMING_FUNCTIONS, funcName) ? CONSUMING_FUNCTIONS[funcName] : undefined;
+    const methodConsumption = builtinConsumption || BUILTIN_FUNCTIONS.has(funcName)
       ? undefined
       : this.methodConsumedParams(funcName);
-    const consumedIndices = CONSUMING_FUNCTIONS[funcName] ?? methodConsumption?.params;
+    const consumedIndices = builtinConsumption ?? methodConsumption?.params;
     if (!consumedIndices) return;
 
     for (const paramIndex of consumedIndices) {
