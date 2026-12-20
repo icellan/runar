@@ -129,6 +129,40 @@ describe('PriceBet', () => {
     }
   });
 
+  // F-0892: isolate oracle verification. The zero-price case also trips the
+  // separate `price > 0` assert, and every other settle test derives the oracle
+  // arguments from the submitted price, so deleting verifyRabinSig would leave
+  // them green. Here the winner authorization is valid and the price is
+  // positive, but the Rabin attestation is for a DIFFERENT positive price.
+  //
+  // Proves: settle depends on the oracle attestation matching the submitted
+  // price, both when the forged price is on the same side of the strike and
+  // when the attested price would have made the other participant the winner.
+  // Does not prove: rejection of a signature under a different oracle key.
+  describe('settle rejects an oracle attestation for a different positive price', () => {
+    const cases: Array<{ name: string; submitted: bigint; attested: bigint; aliceSig: string; bobSig: string }> = [
+      { name: 'same side (Alice wins either way)', submitted: 60000n, attested: 70000n, aliceSig: ALICE_SIG, bobSig: '' },
+      { name: 'attested price would make Bob the winner', submitted: 60000n, attested: 30000n, aliceSig: ALICE_SIG, bobSig: '' },
+      { name: 'submitted price is Bob\'s win, attestation is Alice\'s', submitted: 30000n, attested: 60000n, aliceSig: '', bobSig: BOB_SIG },
+    ];
+
+    for (const { name, submitted, attested, aliceSig, bobSig } of cases) {
+      it(name, () => {
+        const { rabinSig, padding } = signPrice(attested);
+        const result = makeBet().call('settle', { price: submitted, rabinSig, padding, aliceSig, bobSig });
+        expect(result.success).toBe(false);
+      });
+    }
+
+    it('control: the same winner authorization settles with the matching attestation', () => {
+      const { rabinSig, padding } = signPrice(60000n);
+      const result = makeBet().call('settle', {
+        price: 60000n, rabinSig, padding, aliceSig: ALICE_SIG, bobSig: '',
+      });
+      expect(result.success).toBe(true);
+    });
+  });
+
   it('rejects settlement when price is zero', () => {
     const bet = makeBet();
     const { rabinSig, padding } = signPrice(0n);
