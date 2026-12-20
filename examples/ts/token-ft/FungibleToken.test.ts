@@ -690,3 +690,69 @@ describe('merge companion identity is derived independently (F-1154)', () => {
     expect(acceptedSecond.success, acceptedSecond.error).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Per-method guards on the shipped contract: owner authorization (F-1156)
+// ---------------------------------------------------------------------------
+//
+// TestContract's checkSig is a real ECDSA verification over a fixed test
+// message, so a signature made by the wrong key is genuinely refused here
+// (the Java and Ruby suites run a mock that cannot tell the signers apart).
+
+type GuardedMethod = 'transfer' | 'send' | 'merge';
+const GUARDED_METHODS: GuardedMethod[] = ['transfer', 'send', 'merge'];
+
+/** One otherwise-valid call of `method`; only sig / outputSatoshis / src vary. */
+function runGuardedMethod(
+  method: GuardedMethod,
+  over: { sig?: string; outputSatoshis?: bigint; src?: string } = {},
+) {
+  if (method === 'merge') {
+    return runPairMerge(PAIR_A, PAIR_B, true, over);
+  }
+  const token = TestContract.fromSource(over.src ?? source, {
+    owner: ALICE.pubKey,
+    balance: 100n,
+    mergeBalance: 0n,
+    tokenId: TOKEN_ID,
+  });
+  if (method === 'transfer') {
+    return token.call('transfer', {
+      sig: over.sig ?? ALICE_SIG,
+      to: BOB.pubKey,
+      amount: 30n,
+      outputSatoshis: over.outputSatoshis ?? SATS,
+    });
+  }
+  return token.call('send', {
+    sig: over.sig ?? ALICE_SIG,
+    to: BOB.pubKey,
+    outputSatoshis: over.outputSatoshis ?? SATS,
+  });
+}
+
+describe('owner authorization on every method (F-1156)', () => {
+  const OWNER_CHECK = 'assert(checkSig(sig, this.owner));';
+  const NON_OWNER_SIG = signTestMessage(BOB.privKey);
+
+  it('the non-owner signature is a well-formed signature by a different key', () => {
+    expect(NON_OWNER_SIG).not.toBe(ALICE_SIG);
+  });
+
+  it.each(GUARDED_METHODS)('%s accepts the owner and rejects a non-owner signature', (method) => {
+    const control = runGuardedMethod(method);
+    expect(control.success, control.error).toBe(true);
+    expect(control.outputs.length).toBeGreaterThan(0);
+
+    const rejected = runGuardedMethod(method, { sig: NON_OWNER_SIG });
+    expect(rejected.success).toBe(false);
+
+    // The interpreter reports a bare "assert failed". Attribute the rejection to
+    // the owner check by removing exactly that assertion: the same non-owner
+    // call is then accepted, so nothing else was refusing it.
+    expect(source).toContain(OWNER_CHECK);
+    const stripped = source.replaceAll(OWNER_CHECK, '');
+    const accepted = runGuardedMethod(method, { sig: NON_OWNER_SIG, src: stripped });
+    expect(accepted.success, accepted.error).toBe(true);
+  });
+});

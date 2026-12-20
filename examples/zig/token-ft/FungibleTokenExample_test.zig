@@ -200,3 +200,13 @@ test "fungible token merge refuses a companion whose code body differs by one by
     try expectPairMerge(30, 0, 50, 20, true, 30, 70);
     try root.expectAssertFailure("token-ft-merge-companion-code-differs");
 }
+
+// F-1156: owner authorization on every method. transfer's wrong-signature probe
+// already exists above; send and merge get theirs here. Each is paired with the
+// accepted in-process case that differs only in the signature (the send test
+// above and the pair merge).
+test "fungible token send and merge refuse a non-owner signature" {
+    try expectPairMerge(30, 0, 50, 20, true, 30, 70);
+    try root.expectAssertFailure("token-ft-send-wrong-sig");
+    try root.expectAssertFailure("token-ft-merge-wrong-sig");
+}

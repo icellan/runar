@@ -165,6 +165,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "token-ft-merge-prevouts-mismatch")) return probeTokenFTMergePrevoutsMismatch();
     if (std.mem.eql(u8, probe_case, "token-ft-merge-dummy-parent")) return probeTokenFTMergeDummyParent();
     if (std.mem.eql(u8, probe_case, "token-ft-merge-companion-code-differs")) return probeTokenFTMergeCompanionCodeDiffers();
+    if (std.mem.eql(u8, probe_case, "token-ft-send-wrong-sig")) return probeTokenFTSendWrongSig();
+    if (std.mem.eql(u8, probe_case, "token-ft-merge-wrong-sig")) return probeTokenFTMergeWrongSig();
     if (std.mem.eql(u8, probe_case, "token-nft-transfer-wrong-sig")) return probeTokenNFTTransferWrongSig();
     if (std.mem.eql(u8, probe_case, "token-nft-transfer-invalid-satoshis")) return probeTokenNFTTransferInvalidSatoshis();
     if (std.mem.eql(u8, probe_case, "token-nft-burn-wrong-sig")) return probeTokenNFTBurnWrongSig();
@@ -1071,6 +1073,33 @@ fn probeTokenFTMergeCompanionCodeDiffers() !void {
         .scriptCode = p.my_script[2..],
     }));
     token.merge(ctx, runar.signTestMessage(runar.ALICE), p.other_total, p.all_prevouts[0..], p.other_parent[0..], 1);
+}
+
+/// F-1156: `send` from the owner's perspective with BOB's signature. The
+/// accepted control is the in-process "send records a single full-balance
+/// output" test, which differs only in the signature.
+fn probeTokenFTSendWrongSig() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, 25, 5, "token");
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    token.send(ctx, runar.signTestMessage(runar.BOB), runar.BOB.pubKey, 1);
+}
+
+/// F-1156: `merge` over the valid pair fixture (30 first, 70 second, accepted
+/// in-process with the owner's signature) with BOB's signature. Every other
+/// argument is the accepted control's, so only the owner check can refuse it.
+fn probeTokenFTMergeWrongSig() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, 30, 0, "token");
+    const p = ft_pair.prepare(30, 0, 50, 20, true, false);
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
+        .hashPrevouts = runar.hash256(p.all_prevouts[0..]),
+        .outpoint = p.my_outpoint[0..],
+        .scriptCode = p.my_script[2..],
+    }));
+    token.merge(ctx, runar.signTestMessage(runar.BOB), p.other_total, p.all_prevouts[0..], p.other_parent[0..], 1);
 }
 
 fn probeTokenFTMergeDummyParent() !void {
