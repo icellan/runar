@@ -1467,12 +1467,13 @@ jobs:
           set -o pipefail
           ./runar-verification/scripts/run-pipeline-conformance.sh | tee /tmp/pconf.out
           total=$(grep -oE 'PipelineConformance: [0-9]+ fixtures' /tmp/pconf.out | grep -oE '[0-9]+' | head -n1)
-          hard_parse=$(grep -oE 'DEFERRED-parse-failure +: [0-9]+' /tmp/pconf.out | grep -oE '[0-9]+$' | head -n1)
-          hard_wf=$(grep -oE 'DEFERRED-not-well-formed +: [0-9]+' /tmp/pconf.out | grep -oE '[0-9]+$' | head -n1)
-          soft_compile=$(grep -oE 'DEFERRED-compile-safe-error +: [0-9]+' /tmp/pconf.out | grep -oE '[0-9]+$' | head -n1)
-          soft_no_public=$(grep -oE 'DEFERRED-no-public-method +: [0-9]+' /tmp/pconf.out | grep -oE '[0-9]+$' | head -n1)
+          direct_verified=$(grep -oE '^  VERIFIED +: [0-9]+' /tmp/pconf.out | grep -oE '[0-9]+$' | head -n1)
           echo "pconf_total=${total}" >> "$GITHUB_OUTPUT"
-          echo "pconf_modulo_codegen=$((total - hard_parse - hard_wf - soft_compile - soft_no_public))" >> "$GITHUB_OUTPUT"
+          echo "pconf_modulo_codegen=${direct_verified}" >> "$GITHUB_OUTPUT"
+          if [ "${direct_verified:-0}" -lt $((total - 1)) ]; then
+            echo "FAIL: direct zero-axiom VERIFIED (${direct_verified:-0}) dropped below $((total - 1))/${total}"
+            exit 1
+          fi
       - name: Verify byte-exact regression gate (102/103 live + regen-live fixtures)
         id: byte-exact-gate
         working-directory: runar-verification

@@ -22,6 +22,7 @@ interface CompileOptions {
   parseOnly?: boolean;
   emitSourceMap?: string;
   verifyLean?: boolean;
+  verifyLeanDirect?: boolean;
 }
 
 interface LeanVerifyOutput {
@@ -29,6 +30,10 @@ interface LeanVerifyOutput {
   ok: boolean;
   byteMatch: boolean | null;
   certified: boolean;
+  cleanStack?: boolean;
+  minimalData?: boolean;
+  fullWrapper?: boolean;
+  activePinAligned?: boolean;
   compiledBytes: number;
   certificate: {
     theorem: string;
@@ -150,13 +155,15 @@ function computeScriptSha256(scriptHex: string): string {
   return crypto.createHash('sha256').update(Buffer.from(scriptHex, 'hex')).digest('hex');
 }
 
-/** Invoke Lean's `runarVerify` binary to certify `(rawAnf, scriptHex)` in Fold-OFF or Fold-ON mode.
- * Writes `scriptHex` to a temp file (`script.hex`) and passes it positionally rather than via
- * `--hex <argv>` to avoid OS `E2BIG` argv limits on large contracts (P-384 / SLH-DSA / WOTS+). */
+/** Invoke Lean's `runarVerify` binary to certify `(rawAnf, scriptHex)` in Fold-OFF/ON and
+ * optional Pass 4.5 EC-optimization mode (`--ec-opt`), optionally forbidding canonical-ctor
+ * template fallback (`--require-direct`). Writes `scriptHex` to a temp file (`script.hex`)
+ * and passes it positionally rather than via `--hex <argv>` to avoid OS `E2BIG` argv limits. */
 function verifyWithLean(
   rawAnf: unknown,
   scriptHex: string,
   foldOn: boolean,
+  opts: { ecOptOn?: boolean; requireDirect?: boolean } = {},
 ): LeanVerifyOutput {
   // X-0047: located from the CLI's own install location, never from the input.
   const verifyBin = locateRunarVerifyBin(path.dirname(fileURLToPath(import.meta.url)));
@@ -173,6 +180,8 @@ function verifyWithLean(
     fs.writeFileSync(hexPath, scriptHex, 'utf-8');
     const args: string[] = [];
     if (foldOn) args.push('--fold');
+    if (opts.ecOptOn) args.push('--ec-opt');
+    if (opts.requireDirect) args.push('--require-direct');
     args.push('--json', irPath, hexPath);
     let stdout: string;
     try {
@@ -440,15 +449,22 @@ export async function compileCommand(
       const foldOn = !options.disableConstantFolding;
       let leanRes: LeanVerifyOutput;
       try {
-        leanRes = verifyWithLean(program, result.scriptHex, foldOn, path.dirname(irPath));
+        leanRes = verifyWithLean(program, result.scriptHex, foldOn, {
+          requireDirect: options.verifyLeanDirect,
+        });
       } catch (err) {
         console.error(`  Lean verification error: ${(err as Error).message}`);
         process.exitCode = 1;
         return;
       }
-      if (!leanRes.ok || leanRes.byteMatch === false || !leanRes.certified) {
+      const hardeningFailed =
+        leanRes.cleanStack === false ||
+        leanRes.minimalData === false ||
+        leanRes.fullWrapper === false ||
+        leanRes.activePinAligned === false;
+      if (!leanRes.ok || leanRes.byteMatch === false || !leanRes.certified || hardeningFailed) {
         console.error(
-          `  Lean verification FAILED (${baseName}): ${leanRes.error ?? 'uncertified or byte mismatch'}`,
+          `  Lean verification FAILED (${baseName}): ${leanRes.error ?? 'uncertified, hardening check failed, or byte mismatch'}`,
         );
         process.exitCode = 1;
         return;
@@ -636,7 +652,10 @@ export async function compileCommand(
 
     // --verify-lean: translation-validate the compiled locking script against
     // Lean 4's zero-axiom `runarVerify` binary (byte-for-byte parity +
-    // CompSim / ConstantFoldEndToEnd theorem certification).
+    // CompSim / ConstantFold / EcOptimize theorem certification).
+    // Wave 54 (audit finding F8): always obtain the true pre-optimization Pass-4
+    // ANF (with BOTH constant folding AND Pass 4.5 EC optimization disabled) so
+    // Lean verifies every post-Pass-4 optimization inside its own proved pipeline.
     if (options.verifyLean) {
       const scriptHex = artifact['script'];
       if (typeof scriptHex !== 'string') {
@@ -645,17 +664,18 @@ export async function compileCommand(
         continue;
       }
       const foldOn = !options.disableConstantFolding;
+      const ecOptOn = !options.disableEcOptimizer;
       let rawAnf: unknown = compileResult.anf;
-      if (foldOn) {
+      if (foldOn || ecOptOn) {
         try {
           const rawResult = compile(source, {
             fileName: resolvedPath,
             disableConstantFolding: true,
             disablePeephole: options.disablePeephole,
-            disableEcOptimizer: options.disableEcOptimizer,
+            disableEcOptimizer: true,
           }) as CompileResultLike;
           if (!rawResult.success || !rawResult.anf) {
-            console.error('  Lean verification failed: could not obtain pre-fold ANF IR.');
+            console.error('  Lean verification failed: could not obtain pre-optimization Pass-4 ANF IR.');
             errorCount++;
             continue;
           }
@@ -673,15 +693,23 @@ export async function compileCommand(
       }
       let leanRes: LeanVerifyOutput;
       try {
-        leanRes = verifyWithLean(rawAnf, scriptHex, foldOn);
+        leanRes = verifyWithLean(rawAnf, scriptHex, foldOn, {
+          ecOptOn,
+          requireDirect: options.verifyLeanDirect,
+        });
       } catch (err) {
         console.error(`  Lean verification error: ${(err as Error).message}`);
         errorCount++;
         continue;
       }
-      if (!leanRes.ok || leanRes.byteMatch === false || !leanRes.certified) {
+      const hardeningFailed =
+        leanRes.cleanStack === false ||
+        leanRes.minimalData === false ||
+        leanRes.fullWrapper === false ||
+        leanRes.activePinAligned === false;
+      if (!leanRes.ok || leanRes.byteMatch === false || !leanRes.certified || hardeningFailed) {
         console.error(
-          `  Lean verification FAILED (${baseName}): ${leanRes.error ?? 'uncertified or byte mismatch'}`,
+          `  Lean verification FAILED (${baseName}): ${leanRes.error ?? 'uncertified, hardening check failed, or byte mismatch'}`,
         );
         errorCount++;
         continue;

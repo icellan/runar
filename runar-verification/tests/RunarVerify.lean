@@ -1,8 +1,12 @@
 import RunarVerification.ANF.ConstantFold
+import RunarVerification.ANF.ConstantFoldEndToEnd
+import RunarVerification.ANF.EcOptimize
+import RunarVerification.ANF.EcOptimizeProof
 import RunarVerification.ANF.Json
 import RunarVerification.Pipeline
 import RunarVerification.Stack.CompSim.EndToEnd
 import RunarVerification.Stack.CompSim.ConsensusHardening
+import RunarVerification.Stack.CompSim.StatefulConsensusHardening
 import RunarVerification.Stack.CompSim.CleanStackParsed
 import RunarVerification.Stack.CompSim.CompileHexSafeWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers
@@ -50,8 +54,39 @@ structure CertInfo where
   deriving Repr
 
 /-- Match a program against every direct zero-axiom, zero-`native_decide`
-`CompSim` static gate and return the exact certifying Lean theorem name. -/
-def matchDirectTheorem (fold : Bool) (q : ANFProgram) : Option String :=
+`CompSim` static gate and return the exact certifying Lean theorem name.
+When `ecChanged = true` (Pass 4.5 EC algebraic rewrites fired), ONLY theorems in
+`RunarVerification.ANF.EcOptimize` that explicitly compose Pass 4.5 soundness
+(`checkEcOptSafeB`) may be emitted. -/
+def matchDirectTheorem (fold : Bool) (q : ANFProgram) (ecChanged : Bool := false) : Option String :=
+  if ecChanged then
+    if fold then
+      match q.methods.filter (·.isPublic) with
+      | [_] =>
+          if CompSim.compSimCFVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_cf_acceptAgrees"
+          else none
+      | _ :: _ :: _ =>
+          if CompSim.compSimDispatchVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees"
+          else none
+      | [] => none
+    else
+      match q.methods.filter (·.isPublic) with
+      | [_] =>
+          if CompSim.compSimStraightLineVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_straightLine_acceptAgrees"
+          else if CompSim.compSimCFVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_cf_acceptAgrees"
+          else if CompSim.compSimStatefulLowSVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_stateful_acceptAgrees_lowS"
+          else none
+      | _ :: _ :: _ =>
+          if CompSim.compSimDispatchVerifiedB q then
+            some "RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_dispatch_acceptAgrees"
+          else none
+      | [] => none
+  else
   let pref :=
     if fold then "RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_"
     else "RunarVerification.Stack.CompSim.compileSafe_compSim_"
@@ -90,27 +125,87 @@ def matchDirectTheorem (fold : Bool) (q : ANFProgram) : Option String :=
         none
   | [] => none
 
-/-- Certify `pEff` either directly or under canonical constructor deployment
-(`CompSim.bindCanonicalCtorProps`). -/
-def certifyProgram (fold : Bool) (pEff : ANFProgram) : Option CertInfo :=
+/-- Compile-time kernel check (Wave 54, audit finding F5): every theorem name emitted
+by `RunarVerify` MUST resolve to an actual checked Lean declaration in scope. A typo or
+renamed theorem fails the build immediately. -/
+private theorem theoremExistenceChecks : True := by
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_straightLine_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_cf_nestedCall_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_wotsTail_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_stateful_nestedCall_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_stateful_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_stateful_nestedCall_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_rawScript_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_dispatch_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_dispatch_nestedCall_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_statefulDispatch_acceptAgrees_lowS
+  let _ := @RunarVerification.Stack.CompSim.compileSafe_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_straightLine_acceptAgrees
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_nestedCall_acceptAgrees
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_wotsTail_acceptAgrees
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_stateful_nestedCall_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_rawScript_acceptAgrees
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_dispatch_acceptAgrees
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_dispatch_nestedCall_acceptAgrees
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_statefulDispatch_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_straightLine_acceptAgrees
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_cf_acceptAgrees
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_dispatch_acceptAgrees
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_ecOpt_compSim_stateful_acceptAgrees_lowS
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_cf_acceptAgrees
+  let _ := @RunarVerification.ANF.EcOptimize.compileSafe_foldOn_ecOpt_compSim_dispatch_acceptAgrees
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_nestedCall_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_wotsTail_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_rawScript_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_nestedCall_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_stateful_acceptAgreesClean_lowS
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_statefulDispatch_acceptAgreesClean_lowS
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeActivePins.compileHexSafe_activePin_stateful_acceptAgreesClean_lowS
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_stateful_acceptAgreesClean_lowS
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_statefulDispatch_acceptAgreesClean_lowS
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_dispatch_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeWrappers.compileHexSafe_fullWrapper_cf_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape
+  let _ := @RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape
+  let _ := @RunarVerification.Stack.CompSim.CleanStackParsed.runParsedBytes_cleanStackParsed_shape
+  trivial
+
+/-- Certify `pEff` either directly or (unless `requireDirect = true`) under canonical
+constructor deployment (`CompSim.bindCanonicalCtorProps`).
+Wave 54 (audit finding F1): deployment-level verification sets `requireDirect = true`
+so dummy canonical constructor values can never substitute for real deployment args. -/
+def certifyProgram (fold : Bool) (pEff : ANFProgram)
+    (requireDirect : Bool := false) (ecChanged : Bool := false) : Option CertInfo :=
   let fm := if fold then "fold-on" else "fold-off"
-  match matchDirectTheorem fold pEff with
+  match matchDirectTheorem fold pEff ecChanged with
   | some thm => some { theoremName := thm, deploymentMode := "direct", foldMode := fm }
   | none =>
-      let pDep := CompSim.bindCanonicalCtorProps pEff
-      match matchDirectTheorem fold pDep with
-      | some thm =>
-          if (compileSafe pDep).isOk then
-            some { theoremName := thm, deploymentMode := "canonical-ctor", foldMode := fm }
-          else none
-      | none => none
+      if requireDirect then none
+      else
+        let pDep := CompSim.bindCanonicalCtorProps pEff
+        match matchDirectTheorem fold pDep ecChanged with
+        | some thm =>
+            if (compileSafe pDep).isOk then
+              some { theoremName := thm, deploymentMode := "canonical-ctor", foldMode := fm }
+            else none
+        | none => none
 
 /-- Match a program against every full-wrapper / active-pin `Pipeline.compileHexSafe`
 zero-axiom, zero-`native_decide` static gate (covering active W3 boolean / #180/#213 width
 gates, hoisted `OP_CODESEPARATOR`, R-010 prologue, BIP-62 `CLEANSTACK` + `MINIMALDATA`, and
 active R-095 `_codePart` length pins without `hNoPin`). Uses O(1)-stack tail-recursive
 Wave 48 `CompileHexSafeComplete` checkers so ALL 102 conformance contracts (including 1.96 MB
-P-384 / SLH-DSA / secp256k1 / hybrid `r1-k1-wallet`) are certified without stack overflow! -/
+P-384 / SLH-DSA / secp256k1 / hybrid `r1-k1-wallet`) are certified without stack overflow!
+Wave 54 (audit finding F5): each branch explicitly checks the exact static prerequisite of
+the theorem it returns (splitting `compSimCFVerifiedB` vs `compSimCFFuelVerifiedB` and
+`compSimDispatchVerifiedB` vs `compSimDispatchFuelVerifiedB`). -/
 def matchFullWrapperTheorem (isLarge : Bool) (q : ANFProgram) : Option String :=
   match q.methods.filter (·.isPublic) with
   | [m] =>
@@ -123,13 +218,15 @@ def matchFullWrapperTheorem (isLarge : Bool) (q : ANFProgram) : Option String :=
           some "RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_stateful_acceptAgreesClean_lowS"
         else
           none
-      else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteCF q then
+      else if CompSim.compSimCFVerifiedB q && CompSim.CompileHexSafeComplete.checkCompileHexCompleteCF q then
         some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_acceptAgreesClean"
+      else if CompSim.compSimCFFuelVerifiedB q && CompSim.CompileHexSafeComplete.checkCompileHexCompleteCF q then
+        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_nestedCall_acceptAgreesClean"
       else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteWotsTail q then
         some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_wotsTail_acceptAgreesClean"
       else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteRawScript q then
         some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_rawScript_acceptAgreesClean"
-      else if !isLarge && CompSim.CompileHexSafeWrappers.checkCompileHexFullWrapperCF q then
+      else if !isLarge && CompSim.compSimCFVerifiedB q && CompSim.CompileHexSafeWrappers.checkCompileHexFullWrapperCF q then
         some "RunarVerification.Stack.CompSim.CompileHexSafeWrappers.compileHexSafe_fullWrapper_cf_acceptAgreesClean"
       else
         none
@@ -142,9 +239,11 @@ def matchFullWrapperTheorem (isLarge : Bool) (q : ANFProgram) : Option String :=
           some "RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_statefulDispatch_acceptAgreesClean_lowS"
         else
           none
-      else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteDispatch q then
+      else if CompSim.compSimDispatchVerifiedB q && CompSim.CompileHexSafeComplete.checkCompileHexCompleteDispatch q then
         some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_acceptAgreesClean"
-      else if !isLarge && CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperDispatch q then
+      else if CompSim.compSimDispatchFuelVerifiedB q && CompSim.CompileHexSafeComplete.checkCompileHexCompleteDispatch q then
+        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_nestedCall_acceptAgreesClean"
+      else if !isLarge && CompSim.compSimDispatchVerifiedB q && CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperDispatch q then
         some "RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_dispatch_acceptAgreesClean"
       else
         none
@@ -308,7 +407,7 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
         match fwThm? with
         | some thm => some thm
         | none =>
-            if cleanOk then some "RunarVerification.Stack.CompSim.ConsensusHardening.checkCleanStackOps_sound"
+            if cleanOk then some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
             else none
       fullWrapperTheorem := fwThm? }
   else
@@ -332,9 +431,9 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
           let pubs := pTarget.methods.filter (·.isPublic)
           let hasStateful := pubs.any fun m => (CompSim.splitStatefulBody m.body).isSome
           if hasStateful && checkStatefulProgramCleanStackRV pTarget then
-            some "RunarVerification.Stack.CompSim.ConsensusHardening.checkStatefulCleanStackMethod_sound"
+            some "RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape"
           else if !hasStateful && checkStatelessProgramCleanStackRV pTarget then
-            some "RunarVerification.Stack.CompSim.ConsensusHardening.checkCleanStackOps_sound"
+            some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
           else
             match pEff.methods.filter (·.isPublic) with
             | [m] =>
@@ -352,19 +451,33 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
       cleanStackTheorem := cleanThm?
       fullWrapperTheorem := fwThm? }
 
-/-- Normalize a hex string (lowercase, strip whitespace). -/
-def normalizeHex (s : String) : String :=
-  String.ofList (s.toList.filter (fun c => !c.isWhitespace) |>.map Char.toLower)
+/-- Normalize a hex string (lowercase, strip ASCII whitespace) without allocating a `List Char`
+so multi-MB crypto scripts (up to 3.9M hex chars) compare in milliseconds. -/
+def normalizeHex (s : String) : String := Id.run do
+  let bytes := s.toUTF8
+  let n := bytes.size
+  let mut out := ByteArray.emptyWithCapacity n
+  for i in [:n] do
+    let b := bytes.get! i
+    if b == 0x20 || b == 0x0a || b == 0x0d || b == 0x09 then
+      pure ()
+    else if 0x41 ≤ b && b ≤ 0x5a then
+      out := out.push (b + 32)
+    else
+      out := out.push b
+  return String.fromUTF8! out
 
-/-- First differing byte index (0-based) between two hex strings, if any. -/
-def firstDiffByte (a b : String) : Option Nat :=
-  let rec go (i : Nat) : List Char → List Char → Option Nat
-    | [], [] => none
-    | [], _ => some (i / 2)
-    | _, [] => some (i / 2)
-    | x :: xs, y :: ys =>
-        if x == y then go (i + 1) xs ys else some (i / 2)
-  go 0 a.toList b.toList
+/-- First differing byte index (0-based) between two normalized hex strings, O(1)-stack iterative. -/
+def firstDiffByte (a b : String) : Option Nat := Id.run do
+  let ba := a.toUTF8
+  let bb := b.toUTF8
+  let n := min ba.size bb.size
+  for i in [:n] do
+    if ba.get! i != bb.get! i then
+      return some (i / 2)
+  if ba.size != bb.size then
+    return some (n / 2)
+  return none
 
 structure VerifyResult where
   name : String
@@ -414,9 +527,16 @@ def VerifyResult.toJson (r : VerifyResult) : String :=
     | none => ("false", "false", "false", "false", "null", "null")
   s!"\{\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"compiledBytes\":{r.compiledBytes},\"certificate\":{certJson},\"error\":{errJson}}"
 
-/-- Validate one contract IR JSON string against an optional expected script hex. -/
+/-- Validate one contract IR JSON string against an optional expected script hex.
+Wave 54 (audit findings F1, F5, F8):
+- Strict certification (`!allowUncertified`) requires ALL hardening invariants
+  (`minimalData && cleanStack && fullWrapper && activePinAligned`), not just `minimalData`.
+- `requireDirect = true` rejects `"canonical-ctor"` fallback (used for deployment-level checks).
+- `ecOpt = true` runs Pass 4.5 (`ANF.EcOptimize.optimizeEcProgram`) after Pass 4.25 and checks
+  `ANF.EcOptimize.checkEcOptSafeB = true` (failing closed if unsafe!). -/
 def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
-    (irJson : String) (expectedHex? : Option String) : VerifyResult :=
+    (irJson : String) (expectedHex? : Option String)
+    (requireDirect : Bool := false) (ecOpt : Bool := false) : VerifyResult :=
   match ANFProgram.fromString irJson with
   | .error err =>
       { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
@@ -429,11 +549,20 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
         { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
           compiledBytes := 0, error := some "Fold-ON prune safety check failed (checkFoldPruneSafeB = false)" }
       else
-        let pEff := if fold then foldConstantsAndPrune p else p
-        if !(WF.programIsWF pEff) then
+        let pFold := if fold then foldConstantsAndPrune p else p
+        if !(WF.programIsWF pFold) then
           { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
             compiledBytes := 0, error := some "Post-fold ANF well-formedness check failed" }
+        else if ecOpt && !(ANF.EcOptimize.checkEcOptSafeB pFold) then
+          { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
+            compiledBytes := 0, error := some "Pass 4.5 EC optimizer safety check failed (checkEcOptSafeB = false)" }
         else
+          let ecChanged := ecOpt && !(ANF.EcOptimize.optimizeEcTrace pFold).isEmpty
+          let pEff := if ecChanged then ANF.EcOptimize.optimizeEcProgram pFold else pFold
+          if !(WF.programIsWF pEff) then
+            { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
+              compiledBytes := 0, error := some "Post-EC-optimize ANF well-formedness check failed" }
+          else
           match compileHexSafe pEff with
           | .error cerr =>
               { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
@@ -441,27 +570,42 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
           | .ok compiledHexRaw =>
               let compiledHex := normalizeHex compiledHexRaw
               let nBytes := compiledHex.length / 2
-              let cert? := certifyProgram fold pEff
+              let cert? := certifyProgram fold pEff requireDirect ecChanged
               let certOk := cert?.isSome
               let hard := certifyHardening pEff compiledHex cert?
+              let hardOk :=
+                if allowUncertified then hard.minimalData
+                else hard.minimalData && hard.cleanStack && hard.fullWrapper && hard.activePinAligned
+              let hardErr? : Option String :=
+                if !hard.minimalData then
+                  some "compiled script failed BIP-62 MINIMALDATA verification"
+                else if !allowUncertified && !hard.cleanStack then
+                  some "compiled script failed BIP-62 CLEANSTACK verification"
+                else if !allowUncertified && !hard.fullWrapper then
+                  some "compiled script failed full-wrapper compileHexSafe gate"
+                else if !allowUncertified && !hard.activePinAligned then
+                  some "compiled script failed active R-095 codePart pin-alignment check"
+                else none
               match expectedHex? with
               | none =>
-                  let ok := (certOk || allowUncertified) && hard.minimalData
+                  let ok := (certOk || allowUncertified) && hardOk
                   let err? :=
-                    if !hard.minimalData then
-                      some "Compiled script failed BIP-62 MINIMALDATA verification"
+                    if let some he := hardErr? then some s!"Hardening check failed: {he}"
                     else if ok then none
+                    else if requireDirect then
+                      some "Contract compiled cleanly but did not match a direct zero-axiom CompSim gate (--require-direct forbids canonical-ctor fallback)"
                     else some "Contract compiled cleanly but did not match a zero-axiom CompSim gate"
                   { name, ok, byteMatch := none, certified := certOk, cert := cert?,
                     hardening := some hard, compiledBytes := nBytes, error := err? }
               | some expRaw =>
                   let expHex := normalizeHex expRaw
                   if compiledHex == expHex then
-                    let ok := (certOk || allowUncertified) && hard.minimalData
+                    let ok := (certOk || allowUncertified) && hardOk
                     let err? :=
-                      if !hard.minimalData then
-                        some "Byte-exact match, but compiled script failed BIP-62 MINIMALDATA verification"
+                      if let some he := hardErr? then some s!"Byte-exact match, but {he}"
                       else if ok then none
+                      else if requireDirect then
+                        some "Byte-exact match, but contract did not match a direct zero-axiom CompSim gate (--require-direct forbids canonical-ctor fallback)"
                       else some "Byte-exact match, but contract did not match a zero-axiom CompSim gate"
                     { name, ok, byteMatch := some true, certified := certOk, cert := cert?,
                       hardening := some hard, compiledBytes := nBytes, error := err? }
@@ -471,7 +615,9 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
                       hardening := some hard, compiledBytes := nBytes,
                       error := some s!"Byte mismatch at byte {diffIdx}: lean={nBytes}B vs expected={expHex.length / 2}B" }
 
-/-- Run `--self-test` across `../conformance/tests` in both fold-OFF and fold-ON modes. -/
+/-- Run `--self-test` across `../conformance/tests` in both fold-OFF and fold-ON modes.
+Wave 54 (audit finding D5): live byte-exactness is now checked on ALL 102 in-scope fixtures
+(no 100KB cutoff — all 17 multi-MB crypto anchors are live-compiled and byte-compared!). -/
 def runSelfTest : IO UInt32 := do
   let dir := "../conformance/tests"
   let entries ← System.FilePath.readDir dir
@@ -487,6 +633,7 @@ def runSelfTest : IO UInt32 := do
   let mut onCleanStack := 0
   let mut onMinimalData := 0
   let mut onFullWrapper := 0
+  let mut onPinAligned := 0
   let mut deferred := 0
   let mut failures : Array String := #[]
 
@@ -500,14 +647,15 @@ def runSelfTest : IO UInt32 := do
       else
         let irJson ← IO.FS.readFile ir.toString
         let hexStr ← IO.FS.readFile hex.toString
-        -- Fold-OFF: check byte-exactness on all <= 100KB fixtures (fast path) and
-        -- zero-axiom certification + CLEANSTACK + MINIMALDATA on all 102 in-scope fixtures.
-        let exp? := if hexStr.length ≤ 100000 then some hexStr else none
-        let rOff := verifyOne e.fileName false false irJson exp?
+        -- Fold-OFF: live compile + byte-exact comparison + zero-axiom certification +
+        -- CLEANSTACK + MINIMALDATA + fullWrapper + activePinAligned on ALL 102 in-scope fixtures!
+        let rOff := verifyOne e.fileName false false irJson (some hexStr)
         if rOff.ok then
           offCertified := offCertified + 1
           if rOff.byteMatch == some true then
             offByteExact := offByteExact + 1
+          else
+            failures := failures.push s!"[fold-off] {e.fileName}: missing live byte-exact match"
           if let some h := rOff.hardening then
             if h.cleanStack then offCleanStack := offCleanStack + 1
             else failures := failures.push s!"[fold-off] {e.fileName}: CLEANSTACK check failed"
@@ -517,7 +665,7 @@ def runSelfTest : IO UInt32 := do
             else failures := failures.push s!"[fold-off] {e.fileName}: activePinAligned check failed"
         else
           failures := failures.push s!"[fold-off] {e.fileName}: {rOff.error.getD "unknown"}"
-        -- Fold-ON: certify all 102 in-scope fixtures + CLEANSTACK + MINIMALDATA.
+        -- Fold-ON: certify all 102 in-scope fixtures + CLEANSTACK + MINIMALDATA + fullWrapper + activePinAligned.
         let rOn := verifyOne e.fileName true false irJson none
         if rOn.ok then
           onCertified := onCertified + 1
@@ -526,16 +674,18 @@ def runSelfTest : IO UInt32 := do
             else failures := failures.push s!"[fold-on] {e.fileName}: CLEANSTACK check failed"
             if h.minimalData then onMinimalData := onMinimalData + 1
             if h.fullWrapper then onFullWrapper := onFullWrapper + 1
+            if h.activePinAligned then onPinAligned := onPinAligned + 1
+            else failures := failures.push s!"[fold-on] {e.fileName}: activePinAligned check failed"
         else
           failures := failures.push s!"[fold-on] {e.fileName}: {rOn.error.getD "unknown"}"
 
-  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified ({offByteExact} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}; {deferred} deferred, {failures.size} failures)"
+  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified ({offByteExact}/{offCertified} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}, pinAligned={onPinAligned}/{onCertified}; {deferred} deferred, {failures.size} failures)"
   for f in failures do
     IO.println s!"  FAIL: {f}"
   return if failures.isEmpty then 0 else 1
 
 /-- Run `--batch <manifest.tsv>`: each line is `<name>\t<ir_path>\t<expected_hex_or_empty>`. -/
-def runBatch (manifestPath : String) (fold jsonOut allowUncertified : Bool) : IO UInt32 := do
+def runBatch (manifestPath : String) (fold ecOpt jsonOut allowUncertified requireDirect : Bool) : IO UInt32 := do
   let content ← IO.FS.readFile manifestPath
   let lines := content.splitOn "\n" |>.filter (fun l => !(l.trimAscii.isEmpty))
   let mut results : Array VerifyResult := #[]
@@ -548,7 +698,7 @@ def runBatch (manifestPath : String) (fold jsonOut allowUncertified : Bool) : IO
           match rest with
           | h :: _ => if h.trimAscii.isEmpty then none else some h
           | [] => none
-        results := results.push (verifyOne name fold allowUncertified irJson expHex?)
+        results := results.push (verifyOne name fold allowUncertified irJson expHex? requireDirect ecOpt)
     | _ =>
         results := results.push
           { name := line, ok := false, byteMatch := none, certified := false, cert := none,
@@ -575,8 +725,8 @@ def runBatch (manifestPath : String) (fold jsonOut allowUncertified : Bool) : IO
 
 def printUsage : IO Unit := do
   IO.println "Usage:"
-  IO.println "  runarVerify [--fold] [--json] [--allow-uncertified] [--hex <hex>] <ir.json> [script.hex]"
-  IO.println "  runarVerify --batch [--fold] [--json] [--allow-uncertified] <manifest.tsv>"
+  IO.println "  runarVerify [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] [--hex <hex>] <ir.json> [script.hex]"
+  IO.println "  runarVerify --batch [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] <manifest.tsv>"
   IO.println "  runarVerify --self-test"
 
 end RunarVerify
@@ -589,8 +739,10 @@ def main (args : List String) : IO UInt32 := do
     return ← RunarVerify.runSelfTest
 
   let mut fold := false
+  let mut ecOpt := false
   let mut jsonOut := false
   let mut allowUncertified := false
+  let mut requireDirect := false
   let mut batchPath? : Option String := none
   let mut inlineHex? : Option String := none
   let mut positional : List String := []
@@ -598,8 +750,10 @@ def main (args : List String) : IO UInt32 := do
   while i < args.length do
     match args[i]? with
     | some "--fold" => fold := true; i := i + 1
+    | some "--ec-opt" => ecOpt := true; i := i + 1
     | some "--json" => jsonOut := true; i := i + 1
     | some "--allow-uncertified" => allowUncertified := true; i := i + 1
+    | some "--require-direct" => requireDirect := true; i := i + 1
     | some "--batch" =>
         batchPath? := args[i + 1]?
         i := i + 2
@@ -612,7 +766,7 @@ def main (args : List String) : IO UInt32 := do
     | none => i := i + 1
 
   if let some bp := batchPath? then
-    return ← RunarVerify.runBatch bp fold jsonOut allowUncertified
+    return ← RunarVerify.runBatch bp fold ecOpt jsonOut allowUncertified requireDirect
 
   match positional with
   | irPath :: rest =>
@@ -622,7 +776,7 @@ def main (args : List String) : IO UInt32 := do
         | some h, _ => pure (some h)
         | none, hexPath :: _ => pure (some (← IO.FS.readFile hexPath))
         | none, [] => pure none
-      let r := RunarVerify.verifyOne irPath fold allowUncertified irJson expHex?
+      let r := RunarVerify.verifyOne irPath fold allowUncertified irJson expHex? requireDirect ecOpt
       if jsonOut then
         IO.println r.toJson
       else
