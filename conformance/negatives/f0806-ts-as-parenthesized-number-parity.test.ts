@@ -14,7 +14,11 @@ import { buildSourceTiers, compileHex, judge } from './tier-harness.js';
  * HEAD 21ea6b853). Python, Ruby, Java and Zig refuse a parenthesized type
  * outright ("expected type name").
  *
- * What this proves: every available tier refuses both shapes, fold ON; TS,
+ * Round 2 (review): Go's unwrap took a comment inside the parentheses for
+ * the inner type, so a block or line comment inside the parentheses still let
+ * `as (number)` compile there (51a0); it now skips comment nodes.
+ *
+ * What this proves: every available tier refuses all four shapes, fold ON; TS,
  * Go and Rust do so with the N-359 sentence (the other four refuse with their
  * own parse wording, so their rows are verdict-only).
  * What it does NOT prove: that a parenthesized non-number type is handled
@@ -42,7 +46,14 @@ describe('F-0806: `x as (number)` is refused in every .runar.ts frontend', () =>
     expect(tiers.length).toBeGreaterThanOrEqual(2);
   });
 
-  for (const [name, expr] of [['Paren1', 'x as (number)'], ['Paren2', 'x as ((number))']] as const) {
+  // Round 2 (review): a comment inside the parentheses is a tree-sitter
+  // `comment` node, which the Go unwrap took as the inner type.
+  for (const [name, expr] of [
+    ['Paren1', 'x as (number)'],
+    ['Paren2', 'x as ((number))'],
+    ['ParenBlockComment', 'x as (/*c*/ number)'],
+    ['ParenLineComment', 'x as ( // c\n number)'],
+  ] as const) {
     const file = join(DIR, `${name}.runar.ts`);
     writeFileSync(file, contract(name, expr));
     for (const tier of tiers) {

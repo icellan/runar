@@ -2087,7 +2087,16 @@ func (p *parseContext) parseExpression(node *sitter.Node) Expression {
 		t := node.Child(int(node.ChildCount()) - 1)
 		// F-0806: `x as (number)` used to skip the check; unwrap parentheses.
 		for t != nil && t.Type() == "parenthesized_type" {
-			t = t.NamedChild(0)
+			// F-0806 round 2: a comment inside the parentheses is a named
+			// `comment` child; the inner type is the first non-comment one.
+			var inner *sitter.Node
+			for i := 0; i < int(t.NamedChildCount()); i++ {
+				if c := t.NamedChild(i); c.Type() != "comment" {
+					inner = c
+					break
+				}
+			}
+			t = inner
 		}
 		if t != nil && t.Type() == "predefined_type" && p.nodeText(t) == "number" {
 			p.parseTypeExpr(t)

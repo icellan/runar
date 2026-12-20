@@ -29,7 +29,7 @@ describe('F-0806: a parenthesized `number` assertion is refused like a direct on
   it('direct `as number` (N-359 baseline)', () => {
     expect(errors('x as number')).toContain(MSG);
   });
-  for (const expr of ['x as (number)', 'x as ((number))']) {
+  for (const expr of ['x as (number)', 'x as ((number))', 'x as (/*c*/ number)', 'x as ( // c\n number)']) {
     it(`refuses ${expr}`, () => {
       expect(errors(expr)).toContain(MSG);
     });
