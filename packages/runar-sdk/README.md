@@ -717,7 +717,7 @@ console.log(provider.getBroadcastedTxs());        // raw hex strings
 console.log(provider.getBroadcastedTxObjects());  // @bsv/sdk Transaction objects
 ```
 
-`broadcast` returns a deterministic fake txid and stores the raw hex against it (so `getRawTransaction(txid)` works), but does *not* register a `TransactionData` entry. If a downstream call needs `getTransaction(txid)` to succeed, call `provider.addTransaction(...)` first.
+`broadcast` returns the transaction's real txid, stores the raw hex against it (so `getRawTransaction(txid)` works) and registers a `TransactionData` entry, so `getTransaction(txid)` resolves a transaction this provider has accepted. A txid it has never seen still throws; use `provider.addTransaction(...)` to register one by hand.
 
 ### RPCProvider
 
@@ -992,7 +992,7 @@ getBroadcastedTxs(): readonly string[]              // raw hex strings
 getBroadcastedTxObjects(): readonly Transaction[]
 ```
 
-`broadcast()` returns a deterministic fake txid (FNV-style hash of the raw hex) and stores the raw hex but does not register a `TransactionData` entry. Pre-register with `addTransaction()` if downstream `getTransaction(txid)` calls are expected.
+`broadcast()` returns the transaction's real txid, stores the raw hex and registers a `TransactionData` entry for it. Use `addTransaction()` to pre-register a transaction the provider did not broadcast itself (a funding parent, say).
 
 #### `RPCProvider` ([src/providers/rpc-provider.ts](src/providers/rpc-provider.ts))
 
@@ -1083,7 +1083,7 @@ getPrivateKeyHex(): string
 
 Accepts a 64-char hex private key or a WIF (Base58Check) key starting with 5/K/L. Wraps `@bsv/sdk`'s `PrivateKey`, `TransactionSignature`, and `Hash` for real secp256k1 ECDSA signing with BIP-143 sighash. Throws on malformed keys.
 
-The TypeScript SDK does **not** ship a separate `MockSigner` class. Tests construct a `LocalSigner` from a hardcoded test key (the canonical choice is `'00...01'`, the smallest valid secp256k1 private key) — see `packages/runar-sdk/src/__tests__/contract-lifecycle.test.ts`. This intentionally diverges from the Go/Rust/Python/Zig/Ruby/Java SDKs which have a `MockSigner` class.
+`MockSigner` ([src/signers/mock.ts](src/signers/mock.ts), exported from `runar-sdk`) returns a fixed pubkey, a fixed address and a fixed 72-byte DER-shaped signature (`30` + 70 zero bytes + the sighash byte), with the same byte layout as the Go/Rust/Python/Zig/Ruby/Java `MockSigner`. It performs no cryptography, so the signature verifies under no `OP_CHECKSIG`: use it only where signature content does not matter. For anything run under `MockProvider` broadcast validation, construct a `LocalSigner` from a test key instead (the canonical choice is `'00...01'`, the smallest valid secp256k1 private key); see `packages/runar-sdk/src/__tests__/contract-lifecycle.test.ts`.
 
 #### `ExternalSigner` ([src/signers/external.ts](src/signers/external.ts))
 
@@ -1476,11 +1476,11 @@ WIF keys must start with `5`, `K`, or `L` (mainnet) and match the BSV WIF format
 **JSON-imported artifacts have `count: "0n"` strings instead of bigints.**
 Bundlers like Vite serialize JSON without a custom reviver. The SDK's `RunarContract` constructor revives `bigint` initial values automatically by reading the artifact's type metadata. If you serialize state yourself, call `BigInt(value.replace(/n$/, ''))` on the suspect fields first.
 
-**`MockProvider.getTransaction(txid)` throws after `broadcast`.**
-`broadcast` records the raw hex but does not register a `TransactionData` entry. Pre-register via `mock.addTransaction({ txid, ... })`.
+**`MockProvider.getTransaction(txid)` throws for a txid it never saw.**
+`broadcast` registers the transaction it accepts, so `getTransaction(txid)` works for those. A transaction the provider did not broadcast (a funding parent, for example) must be registered first via `mock.addTransaction({ txid, ... })`.
 
 **Browser support.**
-The SDK is ESM and uses native `fetch`. It runs in modern browsers when bundled. The `RPCProvider` (Node Buffer for basic auth) won't run unmodified in browsers — use `WalletProvider` or `WhatsOnChainProvider` instead, or polyfill `Buffer`.
+The SDK is ESM and uses native `fetch`. It runs in modern browsers when bundled. The `RPCProvider` (Node `Buffer` for basic auth) won't run unmodified in browsers — use `WalletProvider` or `WhatsOnChainProvider` instead, or polyfill `Buffer`. The envelope wire protocol (`canonicalJson`, `signEnvelope`, `verifyEnvelope`) does not need `Buffer`: it measures string byte lengths with `TextEncoder`.
 
 **Async vs sync.**
 All network and signing I/O is `async`. Even `MockProvider` returns Promises. Local transformations (`getLockingScript`, `buildUnlockingScript`, `state` getter, `setState`, `serializeState`, `deserializeState`, `selectUtxos`, `estimateDeployFee`, `estimateCallFee`, `computeOpPushTx`, `buildInscriptionEnvelope`) are synchronous.

@@ -319,7 +319,7 @@ export function verifyEnvelope(opts: VerifyEnvelopeOpts): VerifyEnvelopeResult {
   //    to the field-presence check below.
   if (env && typeof env === 'object') {
     if (typeof env.payload === 'string') {
-      const payloadBytes = Buffer.byteLength(env.payload, 'utf8');
+      const payloadBytes = new TextEncoder().encode(env.payload).length;
       if (payloadBytes > InputLimits.MAX_IR_BYTES) {
         return { ok: false, reason: 'too-large' };
       }
