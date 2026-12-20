@@ -64,25 +64,25 @@ pip install -e .
 
 ## Quick start
 
-Deploy a `Counter` contract, increment it twice, then verify the on-chain state. This example uses `MockProvider` so you can run it without any network or node — switch to `RPCProvider` or `WhatsOnChainProvider` (see Section 14) to talk to a real chain.
+Deploy a `Counter` contract, increment it twice, then verify the on-chain state. This example uses `MockProvider` so you can run it without any network or node — switch to `RPCProvider` or `WhatsOnChainProvider` (see Section 14) to talk to a real chain. `MockProvider` validates every broadcast, and runs the scripts through the upstream interpreter whenever the optional `bsv-sdk >= 2.5.0` is installed (CI requires it). The funding coin must therefore be spendable by the signer: the example signs with a real `LocalSigner` and locks the funding UTXO to that signer's own P2PKH script. With `bsv-sdk` installed, a `MockSigner` placeholder signature, or a funding script locked to a made-up hash, is refused with `BroadcastRejected`.
 
 ```python
 import json
 from runar.sdk import (
-    RunarContract, RunarArtifact, MockProvider, MockSigner,
-    DeployOptions, Utxo,
+    RunarContract, RunarArtifact, MockProvider, LocalSigner,
+    DeployOptions, Utxo, build_p2pkh_script,
 )
 
 # 1. Load the compiled artifact (produced by `runar compile Counter.runar.py`)
 with open("Counter.artifact.json") as f:
     artifact = RunarArtifact.from_dict(json.load(f))
 
-# 2. Set up provider + signer + funding UTXO
-signer = MockSigner(address="00" * 20)
+# 2. Set up provider + signer + funding UTXO (locked to the signer's own key)
+signer = LocalSigner("11" * 32)  # throwaway test key
 provider = MockProvider("testnet")
 provider.add_utxo(signer.get_address(), Utxo(
     txid="aa" * 32, output_index=0,
-    satoshis=100_000, script="76a914" + "00" * 20 + "88ac",
+    satoshis=100_000, script=build_p2pkh_script(signer.get_public_key()),
 ))
 
 # 3. Construct the contract with initial state count=0 and connect
@@ -265,7 +265,7 @@ Or programmatically:
 
 ```python
 import json
-from runar_compiler import compile_from_source, artifact_to_json
+from runar_compiler.compiler import compile_from_source, artifact_to_json
 from runar.sdk import RunarArtifact
 
 compiled = compile_from_source("Counter.runar.py")
@@ -280,15 +280,17 @@ artifact = RunarArtifact.from_dict(artifact_dict)
 `RunarContract.deploy(...)` builds a P2PKH-funded transaction whose first output is the contract's locking script, signs all funding inputs, and broadcasts via the provider. The contract instance tracks the resulting UTXO so subsequent `call(...)` invocations spend from it.
 
 ```python
-from runar.sdk import RunarContract, MockProvider, MockSigner, DeployOptions, Utxo
+from runar.sdk import (
+    RunarContract, MockProvider, LocalSigner, DeployOptions, Utxo, build_p2pkh_script,
+)
 
 contract = RunarContract(artifact, [0])  # constructor args matching artifact.abi.constructor_params
 
-signer = MockSigner(address="00" * 20)
+signer = LocalSigner("11" * 32)  # throwaway test key
 provider = MockProvider("testnet")
 provider.add_utxo(signer.get_address(), Utxo(
     txid="aa" * 32, output_index=0,
-    satoshis=100_000, script="76a914" + "00" * 20 + "88ac",
+    satoshis=100_000, script=build_p2pkh_script(signer.get_public_key()),
 ))
 
 contract.connect(provider, signer)
@@ -674,17 +676,17 @@ Typed wrapper:
 
 ```python
 import json
-from runar.sdk import RunarArtifact, MockProvider, MockSigner, DeployOptions, Utxo
+from runar.sdk import RunarArtifact, MockProvider, LocalSigner, DeployOptions, Utxo, build_p2pkh_script
 from generated.counter_contract import CounterContract
 
 with open("artifacts/Counter.json") as f:
     artifact = RunarArtifact.from_dict(json.load(f))
 
-signer = MockSigner(address="00" * 20)
+signer = LocalSigner("11" * 32)  # throwaway test key
 provider = MockProvider("testnet")
 provider.add_utxo(signer.get_address(), Utxo(
     txid="aa" * 32, output_index=0,
-    satoshis=100_000, script="76a914" + "00" * 20 + "88ac",
+    satoshis=100_000, script=build_p2pkh_script(signer.get_public_key()),
 ))
 
 counter = CounterContract(artifact, count=0)
@@ -721,7 +723,7 @@ Method names are converted to `snake_case` (`releaseBySeller` -> `release_by_sel
 
 ### 13a. Off-chain testing
 
-Contracts are normal Python classes — instantiate them directly and call methods. The `runar` package's intrinsics (`check_sig`, `check_preimage`, `verify_wots`, etc.) return `True` for business-logic testing while real hashes (`hash160`, `sha256`, `ripemd160`) are computed for real.
+Contracts are normal Python classes — instantiate them directly and call methods. The `runar` package's `check_preimage` returns `True` for business-logic testing; `check_sig` verifies a real ECDSA signature over a fixed test digest (use `mock_sig()` with `mock_pub_key()`), and real hashes (`hash160`, `sha256`, `ripemd160`) and the post-quantum / Rabin verifiers (`verify_wots`, ...) are computed for real.
 
 ```python
 import pytest
@@ -747,9 +749,9 @@ Mock helpers ([runar/builtins.py](runar/builtins.py)):
 
 | Function | Returns |
 |----------|---------|
-| `mock_sig()` | Deterministic 72-byte placeholder DER signature |
-| `mock_pub_key()` | Deterministic 33-byte compressed pubkey placeholder |
-| `mock_preimage()` | Deterministic 181-byte BIP-143 preimage placeholder |
+| `mock_sig()` | ALICE's real DER ECDSA signature over the fixed test message; passes `check_sig` with `mock_pub_key()` |
+| `mock_pub_key()` | ALICE's real 33-byte compressed public key |
+| `mock_preimage()` | 181 zero bytes (a BIP-143 preimage placeholder; `check_preimage` ignores it) |
 
 Real hashes / verifiers (always real math): `hash160`, `hash256`, `sha256`, `ripemd160`, `verify_rabin_sig`, `verify_wots`, `verify_slh_dsa_sha2_*`, `verify_ecdsa_p256`, `verify_ecdsa_p384`, `ec_add`, `ec_mul`, `ec_mul_gen`, `bb_field_*`, `kb_field_*`, `bn254_field_*`, `merkle_root_*`, `blake3_compress`, `blake3_hash`, `sha256_compress`, `sha256_finalize`.
 
@@ -1012,7 +1014,7 @@ Merkle root computation matching the on-chain implementation.
 
 #### `mock_pub_key() -> bytes` / `mock_sig() -> bytes` / `mock_preimage() -> bytes`
 
-Deterministic placeholders for off-chain testing.
+`mock_sig()` and `mock_pub_key()` return ALICE's real test signature and public key (the signature verifies under `check_sig`); `mock_preimage()` returns 181 zero bytes. All three are deterministic.
 
 #### `mul_div(a: int, b: int, c: int) -> int`
 
@@ -1699,7 +1701,7 @@ def test_wrong_constructor_arity_raises():
 
 **Q. Where do I get an artifact JSON?**
 
-Run `runar compile MyContract.runar.py --out MyContract.artifact.json`, or call `runar_compiler.compile_from_source(...)` and serialize via `artifact_to_json`.
+Run `runar compile MyContract.runar.py --out MyContract.artifact.json`, or call `runar_compiler.compiler.compile_from_source(...)` and serialize via `runar_compiler.compiler.artifact_to_json`.
 
 **Q. `compile_check` raises `RuntimeError("runar_compiler package not available...")`.**
 
@@ -1731,7 +1733,7 @@ For stateless contracts (`SmartContract`) there is no state to update — `get_s
 
 **Q. The contract is rejected on-chain even though my off-chain test passed.**
 
-Off-chain testing uses mock crypto (`check_sig` always True). On-chain, the script verifies real signatures. If your contract calls `check_sig`, the SDK auto-resolves `Sig` parameters to real signatures from the connected `Signer` — so this only happens if you passed a `MockSigner` to a real provider.
+Off-chain testing verifies signatures against a fixed test message (`check_sig` checks real ECDSA over that digest, and `check_preimage` returns `True`). On-chain, the script verifies real signatures over the real transaction digest. If your contract calls `check_sig`, the SDK auto-resolves `Sig` parameters to real signatures from the connected `Signer` — so this only happens if you passed a `MockSigner` to a real provider.
 
 **Q. `WhatsOnChainProvider.get_utxos(address)` returns UTXOs with empty `script` fields.**
 
