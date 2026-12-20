@@ -16,13 +16,15 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compile } from 'runar-compiler';
+import { ALICE, BOB } from 'runar-testing';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'PriceBet.runar.ts'), 'utf8');
 
 // ─── Compile with baked constructor args ────────────────────────────────────
-const ALICE_PK = '02' + 'aa'.repeat(32);
-const BOB_PK   = '02' + 'bb'.repeat(32);
+// The ALICE / BOB test keys PriceBet.test.ts uses: both are valid compressed secp256k1 points.
+const ALICE_PK = ALICE.pubKey;
+const BOB_PK   = BOB.pubKey;
 const ORACLE_PK_INT = 12345n;
 const STRIKE = 50000n;
 
