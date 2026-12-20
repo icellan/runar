@@ -42,7 +42,11 @@ class AnfInterpreterTest {
         );
         assertNotNull(result);
         // Stateless contract: state stays empty
-        assertTrue(result.newState.isEmpty() || !result.newState.containsKey("nonexistent"));
+        // F-0899: was `isEmpty() || !containsKey("nonexistent")`, a tautology
+        // (any map without that one key passes). The interpreter copies
+        // currentState and applies the state delta, so a stateless method
+        // must leave exactly the empty state it was given.
+        assertTrue(result.newState.isEmpty(), "stateless contract must not gain state: " + result.newState);
         assertTrue(result.dataOutputs.isEmpty(), "P2PKH does not emit data outputs");
     }
 

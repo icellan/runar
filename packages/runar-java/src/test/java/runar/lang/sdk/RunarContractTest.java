@@ -59,8 +59,11 @@ class RunarContractTest {
         // name, the value at that field should equal the constructor arg.
         Map<String, Object> state = contract.state();
         assertFalse(state.isEmpty(), "stateful contract: state map populated");
-        assertTrue(state.containsValue(BigInteger.valueOf(42)),
-            "constructor arg must populate the indexed state field; state=" + state);
+        // F-0899: asserted by NAME. containsValue(42) cannot tell which slot
+        // the arg landed in (nor that a wrong slot did not also get it).
+        assertEquals(java.util.Set.of("count"), state.keySet());
+        assertEquals(BigInteger.valueOf(42), state.get("count"),
+            "constructor arg must populate the `count` state field; state=" + state);
     }
 
     @Test
@@ -69,15 +72,20 @@ class RunarContractTest {
         RunarContract contract = new RunarContract(artifact, List.of(BigInteger.valueOf(0)));
         String initial = contract.lockingScript();
 
-        // Mutate state directly — the locking script must change because
-        // ContractScript.renderLockingScript uses the current state map.
-        Map<String, Object> mutable = new HashMap<>(contract.state());
-        String fieldName = mutable.keySet().iterator().next();
-        mutable.put(fieldName, BigInteger.valueOf(1));
-
+        // F-0899: the removed lines built a mutated map that was never used.
+        // A contract constructed with count = 1 stands in for the mutated one;
+        // the locking script must differ ONLY in the state section after the
+        // OP_RETURN separator, and that section must be the serialised state.
         RunarContract mutated = new RunarContract(artifact, List.of(BigInteger.valueOf(1)));
-        assertNotEquals(initial, mutated.lockingScript(),
-            "different state must produce different locking script");
+        String after = mutated.lockingScript();
+        String tail0 = "6a" + StateSerializer.serialize(artifact.stateFields(), Map.of("count", BigInteger.ZERO));
+        String tail1 = "6a" + StateSerializer.serialize(artifact.stateFields(), Map.of("count", BigInteger.ONE));
+        assertNotEquals(tail0, tail1);
+        assertTrue(initial.endsWith(tail0), "initial script must end with the count=0 state section");
+        assertTrue(after.endsWith(tail1), "mutated script must end with the count=1 state section");
+        assertEquals(initial.substring(0, initial.length() - tail0.length()),
+            after.substring(0, after.length() - tail1.length()),
+            "the code part must not change with state");
     }
 
     @Test
