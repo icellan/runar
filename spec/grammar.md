@@ -831,6 +831,8 @@ BuiltinFunction_Preimage
     ;
 ```
 
+> **Note:** `extractScriptCode` returns `CompactSize(len) || scriptCode` (the bytes at preimage offset 104 up to 52 bytes before the end), i.e. the result INCLUDES the CompactSize length prefix: 1 byte for scripts shorter than 253 bytes, `0xfd` + 2 little-endian bytes up to 65535 bytes, `0xfe` + 4 bytes above that. The split points are computed at run time from the preimage length, not at compile time. A contract that compares the result with expected script bytes must strip the prefix first.
+
 > **Note:** Despite the name, `extractInputIndex` returns the **prevout output index** (the index of the output in the *previous* transaction that created the UTXO being spent), NOT the spending input's position in the current transaction's input list.
 
 ### State Management (StatefulSmartContract only)

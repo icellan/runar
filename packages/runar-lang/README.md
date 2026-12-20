@@ -247,7 +247,7 @@ Access preimage fields via `this.txPreimage`:
 | `extractHashSequence` | `(preimage: SigHashPreimage) => Sha256` | Extract 32-byte hashSequence |
 | `extractOutpoint` | `(preimage: SigHashPreimage) => ByteString` | Extract 36-byte outpoint (txid + vout) |
 | `extractInputIndex` | `(preimage: SigHashPreimage) => bigint` | Extract the input vout index |
-| `extractScriptCode` | `(preimage: SigHashPreimage) => ByteString` | Extract the scriptCode field |
+| `extractScriptCode` | `(preimage: SigHashPreimage) => ByteString` | Extract the scriptCode field, including its CompactSize length prefix (`CompactSize(len) \|\| scriptCode`) |
 | `extractAmount` | `(preimage: SigHashPreimage) => bigint` | Extract 8-byte input amount (satoshis) |
 | `extractSequence` | `(preimage: SigHashPreimage) => bigint` | Extract 4-byte nSequence |
 | `extractOutputHash` | `(preimage: SigHashPreimage) => Sha256` | Extract 32-byte hashOutputs |
