@@ -1,6 +1,7 @@
 const std = @import("std");
 const runar = @import("runar");
 const PriceBet = @import("PriceBet.runar.zig").PriceBet;
+const build_options = @import("build_options");
 
 const contract_source = @embedFile("PriceBet.runar.zig");
 
@@ -68,11 +69,7 @@ test "PriceBet.cancel requires a valid signature from each party" {
 // three — with both signatures valid, the branch taken is unobservable and the
 // tests asserted only "does not panic".
 //
-// NOT COVERED HERE, deliberately: Go's `_ZeroPriceRejected`. `runar.assert` is
-// `@panic` (assertion failure IS script-failure semantics), so a rejection case
-// needs the out-of-process probe harness `examples/zig/examples_test.zig`
-// provides via `expectAssertFailure`. This standalone project has none, and
-// building one for a single case is a larger change than the gap it closes.
+// Rejection cases (F-1165) run out of process: see the probe section at the end.
 
 const strike: i64 = 50_000;
 
@@ -127,4 +124,70 @@ test "PriceBet.settle exactly at the strike takes the bob-wins branch" {
         runar.signTestMessage(runar.BOB),
         runar.signTestMessage(runar.BOB),
     );
+}
+
+// ---------------------------------------------------------------------------
+// settle() rejection — F-1165
+// ---------------------------------------------------------------------------
+//
+// `runar.assert` is `@panic`, so a rejection cannot be caught in-process. These
+// cases spawn the assert probe (assert_probe.zig, built by build.zig and passed
+// in as `build_options.assert_probe_path`) and inspect how it ended. The probe
+// prints RUNAR_ASSERT_PANIC only when the panic message is the Runar assertion
+// message, so a crash for another reason (unknown case, bad proof lookup) does
+// not count as a rejection.
+//
+// The case: price 60_000 (positive, above the strike, so alice's branch), alice's
+// signature VALID, and a Rabin proof the oracle issued for 30_000. Nothing but
+// the oracle proof's message binding is wrong. The control is the identical
+// call with the proof for 60_000, which must run to completion.
+
+const assert_panic_tag = "RUNAR_ASSERT_PANIC";
+
+test "PriceBet.settle with the proof for the supplied price runs to completion (control)" {
+    const allocator = std.testing.allocator;
+    const result = try std.process.run(allocator, std.testing.io, .{
+        .argv = &.{ build_options.assert_probe_path, "price-bet-settle-control" },
+        .stdout_limit = .limited(64 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+    });
+    defer {
+        allocator.free(result.stdout);
+        allocator.free(result.stderr);
+    }
+    const ok = switch (result.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!ok) {
+        std.debug.print("control probe did not succeed\nstdout:\n{s}\nstderr:\n{s}\n", .{ result.stdout, result.stderr });
+    }
+    try std.testing.expect(ok);
+}
+
+test "PriceBet.settle rejects an oracle proof issued for a different price" {
+    const allocator = std.testing.allocator;
+    const result = try std.process.run(allocator, std.testing.io, .{
+        .argv = &.{ build_options.assert_probe_path, "price-bet-settle-proof-for-other-price" },
+        .stdout_limit = .limited(64 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+    });
+    defer {
+        allocator.free(result.stdout);
+        allocator.free(result.stderr);
+    }
+    switch (result.term) {
+        .exited => |code| try std.testing.expect(code != 0),
+        .signal => {},
+        else => return error.TestUnexpectedResult,
+    }
+    const saw_assert_panic =
+        std.mem.indexOf(u8, result.stdout, assert_panic_tag) != null or
+        std.mem.indexOf(u8, result.stderr, assert_panic_tag) != null or
+        std.mem.indexOf(u8, result.stdout, runar.assertFailureMessage) != null or
+        std.mem.indexOf(u8, result.stderr, runar.assertFailureMessage) != null;
+    if (!saw_assert_panic) {
+        std.debug.print("probe exited without the Runar assertion marker\nstdout:\n{s}\nstderr:\n{s}\n", .{ result.stdout, result.stderr });
+    }
+    try std.testing.expect(saw_assert_panic);
 }
