@@ -9,9 +9,9 @@
 //   - refund  — buyer + arbiter both sign to authorize a spend intended for the buyer
 //     (e.g., dispute resolved in buyer's favor); the contract does not enforce the buyer as payee.
 //
-// The arbiter serves as the trust anchor — no single party can act alone.
-// Both paths require two signatures (dual-sig), ensuring the arbiter must
-// co-sign every spend. This prevents unilateral action by either party.
+// The arbiter serves as the trust anchor: with three DISTINCT, independently controlled keys no single party can spend alone.
+// The constructor does not check that buyer, seller and arbiter differ; if one party controls two roles' keys the dual-sig no longer holds.
+// Verify distinctness and independent control of the three keys when deploying; nothing in the script or the compiler checks it.
 //
 // Script layout:
 //   Unlocking: <methodIndex> <sig1> <sig2>
