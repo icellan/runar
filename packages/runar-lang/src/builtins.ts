@@ -415,7 +415,11 @@ export function bool(_value: bigint): boolean {
  * Verify a Rabin signature.
  *
  * This is NOT a single opcode — the compiler emits an inlined Rabin
- * verification script (modular exponentiation via OP_MUL / OP_MOD).
+ * verification script that checks
+ * `(sig^2 + padding) mod pubkey == SHA-256(msg) mod pubkey`: one squaring
+ * (OP_MUL), OP_ADD, OP_MOD and a numeric comparison (OP_NUMEQUAL). Operands
+ * and digest are read as unsigned little-endian integers; the script aborts
+ * unless 0 <= padding < 65536 and sig < pubkey. See `oracle/rabin.ts`.
  */
 export function verifyRabinSig(
   _msg: ByteString,
