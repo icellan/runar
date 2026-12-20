@@ -65,3 +65,37 @@ test "nft transfer and burn reject invalid authorization or satoshis" {
     try root.expectAssertFailure("token-nft-transfer-invalid-satoshis");
     try root.expectAssertFailure("token-nft-burn-wrong-sig");
 }
+
+// F-1160: the successor is rebuilt from what the transfer produced. Its owner is
+// the recorded continuation output's owner; tokenId and metadata are the
+// readonly fields the original carries (the output records only the mutable
+// owner). It must authorize the NEW owner's next call, and the old owner's
+// signature on it is refused (probe below, out of process because a failing
+// runar.assert is a panic).
+test "nft transfer yields a successor that authorizes the new owner" {
+    var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
+    defer runtime.deinit();
+    var nft = NFTExample.init(runar.ALICE.pubKey, "token", "metadata");
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    nft.transfer(ctx, runar.signTestMessage(runar.ALICE), runar.BOB.pubKey, 1);
+    try std.testing.expectEqual(@as(usize, 1), ctx.outputs().len);
+    const produced_owner = switch (ctx.outputs()[0].values[0]) {
+        .bytes => |bytes| bytes,
+        else => return error.TestUnexpectedResult,
+    };
+
+    var successor = NFTExample.init(produced_owner, nft.tokenId, nft.metadata);
+    try std.testing.expectEqualSlices(u8, "token", successor.tokenId);
+    try std.testing.expectEqualSlices(u8, "metadata", successor.metadata);
+
+    var runtime2 = runar.StatefulSmartContract.init(std.testing.allocator);
+    defer runtime2.deinit();
+    const ctx2 = try runar.StatefulContext.init(&runtime2, runar.mockPreimage(.{}));
+    successor.transfer(ctx2, runar.signTestMessage(runar.BOB), runar.ALICE.pubKey, 1);
+    try std.testing.expectEqual(@as(usize, 1), ctx2.outputs().len);
+    try expectBytes(ctx2.outputs()[0].values[0], runar.ALICE.pubKey);
+    try std.testing.expectEqualSlices(u8, "token", successor.tokenId);
+    try std.testing.expectEqualSlices(u8, "metadata", successor.metadata);
+
+    try root.expectAssertFailure("token-nft-successor-old-owner-sig");
+}

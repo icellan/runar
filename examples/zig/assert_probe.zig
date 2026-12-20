@@ -173,6 +173,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "token-nft-transfer-wrong-sig")) return probeTokenNFTTransferWrongSig();
     if (std.mem.eql(u8, probe_case, "token-nft-transfer-invalid-satoshis")) return probeTokenNFTTransferInvalidSatoshis();
     if (std.mem.eql(u8, probe_case, "token-nft-burn-wrong-sig")) return probeTokenNFTBurnWrongSig();
+    if (std.mem.eql(u8, probe_case, "token-nft-successor-old-owner-sig")) return probeTokenNFTSuccessorOldOwnerSig();
     if (std.mem.eql(u8, probe_case, "ec-demo-wrong-x")) return probeECDemoWrongX();
     if (std.mem.eql(u8, probe_case, "ec-demo-wrong-encoding")) return probeECDemoWrongEncoding();
     if (std.mem.eql(u8, probe_case, "convergence-proof-invalid-point")) return probeConvergenceProofInvalidPoint();
@@ -1166,6 +1167,28 @@ fn probeTokenNFTTransferInvalidSatoshis() !void {
     var nft = NFTExample.init(runar.ALICE.pubKey, "token", "metadata");
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
     nft.transfer(ctx, runar.signTestMessage(runar.ALICE), runar.BOB.pubKey, 0);
+}
+
+/// F-1160: transfer ALICE -> BOB, rebuild the successor from the produced
+/// output, then spend it with ALICE's (the previous owner's) signature. The
+/// accepted control is the in-process test that spends the same successor with
+/// BOB's signature.
+fn probeTokenNFTSuccessorOldOwnerSig() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var nft = NFTExample.init(runar.ALICE.pubKey, "token", "metadata");
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    nft.transfer(ctx, runar.signTestMessage(runar.ALICE), runar.BOB.pubKey, 1);
+    const produced_owner = switch (ctx.outputs()[0].values[0]) {
+        .bytes => |bytes| bytes,
+        else => return error.UnexpectedOutputValue,
+    };
+
+    var successor = NFTExample.init(produced_owner, nft.tokenId, nft.metadata);
+    var runtime2 = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime2.deinit();
+    const ctx2 = try runar.StatefulContext.init(&runtime2, runar.mockPreimage(.{}));
+    successor.transfer(ctx2, runar.signTestMessage(runar.ALICE), runar.ALICE.pubKey, 1);
 }
 
 fn probeTokenNFTBurnWrongSig() !void {

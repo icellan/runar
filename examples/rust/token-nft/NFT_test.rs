@@ -59,6 +59,45 @@ fn test_transfer_chain() {
     assert_eq!(outputs[0].owner, charlie());
 }
 
+/// F-1160: the successor is rebuilt from what the transfer produced, not from a
+/// hand-assigned owner. Its owner comes from the recorded continuation output;
+/// token_id and metadata are the readonly fields the original carries (the
+/// output records only the mutable owner). It must authorize the NEW owner's
+/// next call and refuse the old owner's.
+#[test]
+fn test_transfer_successor_is_built_from_the_produced_output() {
+    let mut first = new_nft(alice());
+    first.transfer(&ALICE.sign_test_message(), bob(), 1000);
+    let outputs = SimpleNFT::take_outputs();
+    assert_eq!(outputs.len(), 1);
+
+    let successor = || SimpleNFT {
+        owner: outputs[0].owner.clone(),
+        token_id: first.token_id.clone(),
+        metadata: first.metadata.clone(),
+    };
+    assert_eq!(successor().owner, bob());
+    assert_eq!(successor().token_id, b"unique-nft-001".to_vec());
+    assert_eq!(successor().metadata, b"ipfs://QmTest".to_vec());
+
+    // The previous owner can no longer spend the continuation.
+    let stale = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut s = successor();
+        s.transfer(&ALICE.sign_test_message(), alice(), 1000);
+    }));
+    assert!(stale.is_err(), "the old owner's signature must not authorize the successor");
+    let _ = SimpleNFT::take_outputs();
+
+    // The new owner can, handing it on.
+    let mut second = successor();
+    second.transfer(&BOB.sign_test_message(), charlie(), 1000);
+    let next = SimpleNFT::take_outputs();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].owner, charlie());
+    assert_eq!(second.token_id, b"unique-nft-001".to_vec());
+    assert_eq!(second.metadata, b"ipfs://QmTest".to_vec());
+}
+
 #[test]
 fn test_burn() {
     let c = new_nft(alice());
