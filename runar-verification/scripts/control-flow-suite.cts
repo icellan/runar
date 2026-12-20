@@ -454,11 +454,12 @@ export class StatefulDispatchHelperChain extends StatefulSmartContract {
 }
 `,
   },
-  // Negative anti-regression guard: Bug B silent miscompilation in 05-stack-lower.ts / Lower.lean.
-  // Lean's zero-axiom CompSim MUST refuse to certify this contract (certified: false)!
+  // Positive regression test (Wave 65): Bug B in adoptDeclaredResults (`sinkBelow`) is fixed
+  // across all 7 compiler tiers + Lower.lean; Lean's zero-axiom CompSim now certifies it!
   {
     name: 'bug-b-nested-if-no-else',
-    expectCertified: false,
+    expectCertified: true,
+    expectedTheoremPrefix: 'cf_',
     src: `
 import { SmartContract, assert } from 'runar-lang';
 export class NestedIfNoElse extends SmartContract {
@@ -478,6 +479,32 @@ export class NestedIfNoElse extends SmartContract {
       bonus = bonus + 10n;
     }
     assert(acc + bonus === this.target);
+  }
+}
+`,
+  },
+  // Positive regression test (Wave 65): Bug A in adoptDeclaredResults (non-adjacent stale slots
+  // with a live local sitting between two overwritten locals dropped deepest-first).
+  {
+    name: 'bug-a-non-adjacent-sink',
+    expectCertified: true,
+    expectedTheoremPrefix: 'cf_',
+    src: `
+import { SmartContract, assert } from 'runar-lang';
+export class BugANonAdjacentSink extends SmartContract {
+  readonly target: bigint;
+  constructor(target: bigint) { super(target); this.target = target; }
+  public check(a: bigint, b: bigint, c: bigint, flag1: boolean, flag2: boolean) {
+    let x: bigint = a;
+    let mid: bigint = b;
+    let y: bigint = c;
+    if (flag1) {
+      if (flag2) {
+        y = y + 5n;
+        x = x * 2n;
+      }
+    }
+    assert(x * 100n + mid * 10n + y === this.target);
   }
 }
 `,
@@ -550,4 +577,4 @@ if (failures > 0) {
   console.error(`\nControl-Flow Suite FAILED with ${failures} unexpected result(s).`);
   process.exit(1);
 }
-console.log('\nControl-Flow & Function Suite: ALL checks passed (14 certified + 1 Bug B negative guard, both FOLD-OFF and FOLD-ON)!');
+console.log('\nControl-Flow & Function Suite: ALL checks passed (16/16 certified including Bug A & Bug B regressions, both FOLD-OFF and FOLD-ON)!');

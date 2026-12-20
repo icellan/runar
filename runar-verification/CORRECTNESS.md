@@ -14,7 +14,7 @@ standalone CLI/test drivers live under `tests/`), **0 `native_decide` repository
 **0 unproved `@[implemented_by]` compiler twins** (all 33 fast-path peephole/emit/pipeline
 twins migrated to kernel-proved `@[csimp]` in Wave 52; Ratchet 4 in `scripts/check-tcb-drift.sh`
 enforces `implemented_by ≤ 2`, oracle axioms only), and **0 Lean compiler warnings** across
-all 156 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
+all 160 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
 **102/102** in-scope conformance fixtures are directly `VERIFIED` (102/102 in Fold-OFF via
 `pipelineConformance`, and 102/102 in BOTH Fold-OFF and Fold-ON via `foldParity` and
 `runarVerify --self-test` using the kernel-proved `VerifierSoundness.checkStrictVerifyKind`

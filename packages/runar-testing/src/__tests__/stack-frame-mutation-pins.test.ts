@@ -246,8 +246,14 @@ export class SinkDistance extends StatefulSmartContract {
   // no `_changePKH` / `_changeAmount` (no change segment, no entry width gate).
   // Re-measured against the same mutant: it no longer compiles at all
   // ("Invalid stack depth: 6", both modes), so it is still killed.
-  foldOff: '746b3ee4921a52f46e04ebb44ba76331a02cc696af276cbe674ddd6297932c5c',
-  foldOn: 'a112e345410e4540877d73e418ff7784054a0f162349b050828b2489db9cc118',
+  // Wave 65 re-stamp: `adoptDeclaredResults` now decrements `sinkBelow` when a
+  // shallower stale slot is dropped above the deepest drop (`if (crossed < sinkBelow)
+  // sinkBelow--; else sinkBelow = crossed;`), fixing Bugs A & B across all 7 compiler
+  // tiers + Lean `Lower.lean`. Lengths are unchanged (1392 fold-OFF / 1390 fold-ON),
+  // `branch-inherited-layout-directions-vm` passes 12/12, and the `d + nDeclared`
+  // mutant still fails to compile ("Invalid stack depth").
+  foldOff: '010a017c68d0433501b732bd9ce2d9e3dca3dd604f36a016637dcc0a660e5586',
+  foldOn: '7036922e3bac1fd3f78c156679460900e391d0012af74a78d6f7f868b38c456d',
 };
 
 const PINS: Pin[] = [W1, W2, W3, W4];

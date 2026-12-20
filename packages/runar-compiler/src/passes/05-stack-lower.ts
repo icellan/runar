@@ -3531,7 +3531,12 @@ class LoweringContext {
             this.emitOp({ op: 'drop' });
             this.stackMap.pop();
             postEndifDrops++;
-            if (d - nDeclared > sinkBelow) sinkBelow = d - nDeclared;
+            const crossed = d - nDeclared;
+            if (crossed < sinkBelow) {
+              sinkBelow--;
+            } else {
+              sinkBelow = crossed;
+            }
             break;
           }
         }
