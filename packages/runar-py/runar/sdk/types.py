@@ -126,6 +126,28 @@ class CodePartLenSlot:
 
 
 @dataclass
+class LeanCertificate:
+    """Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`."""
+    theorem: str = ''
+    deployment: str = ''
+    fold: str = ''
+    compiler_axioms: int = 0
+    native_decide_in_tcb: bool = False
+    script_sha256: str | None = None
+
+    @staticmethod
+    def from_dict(d: dict) -> LeanCertificate:
+        return LeanCertificate(
+            theorem=d.get('theorem', ''),
+            deployment=d.get('deployment', ''),
+            fold=d.get('fold', ''),
+            compiler_axioms=d.get('compilerAxioms', 0),
+            native_decide_in_tcb=d.get('nativeDecideInTCB', False),
+            script_sha256=d.get('scriptSha256'),
+        )
+
+
+@dataclass
 class RunarArtifact:
     """Compiled output of a Runar compiler."""
     version: str = ''
@@ -155,6 +177,7 @@ class RunarArtifact:
     # public key ({index, name, scheme, length} dicts). None when the artifact
     # predates the field (the SDK then falls back to walking ``anf``).
     pq_pub_key_params: list[dict] | None = None
+    lean_certificate: LeanCertificate | None = None
 
     @staticmethod
     def from_dict(d: dict) -> RunarArtifact:
@@ -226,6 +249,11 @@ class RunarArtifact:
             unsound_primitives=list(d.get('unsoundPrimitives') or []),
             pq_pub_key_params=(
                 [dict(e) for e in d['pqPubKeyParams']] if d.get('pqPubKeyParams') is not None else None
+            ),
+            lean_certificate=(
+                LeanCertificate.from_dict(d['leanCertificate'])
+                if isinstance(d.get('leanCertificate'), dict)
+                else None
             ),
         )
 

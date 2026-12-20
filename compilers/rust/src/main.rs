@@ -88,6 +88,123 @@ struct Args {
     /// --emit-source-map). The artifact carries one by default.
     #[arg(long)]
     no_source_map: bool,
+
+    /// Verify compiled script byte-for-byte with Lean 4 `runarVerify` and attach leanCertificate
+    #[arg(long)]
+    verify_lean: bool,
+
+    /// Like --verify-lean, but fail closed if canonical-ctor template fallback is needed
+    #[arg(long)]
+    verify_lean_direct: bool,
+}
+
+fn find_runar_verify_bin() -> Option<PathBuf> {
+    if let Ok(from_env) = std::env::var("RUNAR_VERIFY_BIN") {
+        if !from_env.is_empty() {
+            let p = PathBuf::from(from_env);
+            return if p.exists() { Some(p) } else { None };
+        }
+    }
+    let mut cur = std::env::current_dir().ok()?;
+    loop {
+        let cand = cur.join("runar-verification").join(".lake").join("build").join("bin").join("runarVerify");
+        if cand.exists() {
+            return Some(cand);
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn verify_with_lean(
+    anf_json: &str,
+    script_hex: &str,
+    fold_on: bool,
+    require_direct: bool,
+) -> Result<runar_compiler_rust::artifact::LeanCertificate, String> {
+    use sha2::{Digest, Sha256};
+
+    let verify_bin = find_runar_verify_bin().ok_or_else(|| {
+        "Lean verifier binary `runarVerify` not found. Build it with `cd runar-verification && lake build runarVerify` or set RUNAR_VERIFY_BIN.".to_string()
+    })?;
+
+    let unique = format!(
+        "runar-rs-lean-verify-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp_dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("create temp dir: {}", e))?;
+    let ir_path = tmp_dir.join("contract.ir.json");
+    let hex_path = tmp_dir.join("script.hex");
+    let result = (|| -> Result<runar_compiler_rust::artifact::LeanCertificate, String> {
+        std::fs::write(&ir_path, anf_json).map_err(|e| format!("write IR: {}", e))?;
+        std::fs::write(&hex_path, script_hex).map_err(|e| format!("write hex: {}", e))?;
+        let mut cmd = std::process::Command::new(&verify_bin);
+        if fold_on {
+            cmd.arg("--fold");
+        }
+        if require_direct {
+            cmd.arg("--require-direct");
+        }
+        cmd.arg("--json").arg(&ir_path).arg(&hex_path);
+        let output = cmd.output().map_err(|e| format!("runarVerify spawn failed: {}", e))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let last_line = stdout
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .ok_or_else(|| format!("runarVerify failed: {}", stderr.trim()))?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(last_line).map_err(|e| format!("parse runarVerify JSON: {}", e))?;
+        if !output.status.success() || parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            let err_msg = parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("runarVerify rejected compilation");
+            return Err(format!("Lean verification failed: {}", err_msg));
+        }
+        for gate in ["byteMatch", "certified", "cleanStack", "minimalData", "fullWrapper", "activePinAligned"] {
+            if parsed.get(gate).and_then(|v| v.as_bool()) != Some(true) {
+                return Err(format!("Lean verification hardening gate failed: {} !== true", gate));
+            }
+        }
+        let cert = parsed
+            .get("certificate")
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| "Lean verification returned missing certificate".to_string())?;
+        let theorem = cert
+            .get("theorem")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Lean verification returned empty theorem".to_string())?
+            .to_string();
+        let deployment = cert.get("deployment").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let fold = cert.get("fold").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let axioms = cert.get("compilerAxioms").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let nd = cert.get("nativeDecideInTCB").and_then(|v| v.as_bool()).unwrap_or(true);
+        if axioms != 0 || nd {
+            return Err(format!("Lean verification trust-base failure: compilerAxioms={} nativeDecideInTCB={}", axioms, nd));
+        }
+        let raw_bytes = hex::decode(script_hex).map_err(|e| format!("decode script hex: {}", e))?;
+        let sha_hex = hex::encode(Sha256::digest(&raw_bytes));
+        Ok(runar_compiler_rust::artifact::LeanCertificate {
+            theorem,
+            deployment,
+            fold,
+            compiler_axioms: axioms,
+            native_decide_in_tcb: nd,
+            script_sha256: Some(sha_hex),
+        })
+    })();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    result
 }
 
 fn main() {
@@ -298,7 +415,7 @@ fn main() {
             }
         }
     } else {
-        let ir_path = args.ir.unwrap();
+        let ir_path = args.ir.as_ref().unwrap();
         match runar_compiler_rust::compile_from_ir_with_options(&ir_path, &opts) {
             Ok(a) => a,
             Err(e) => {
@@ -364,6 +481,43 @@ fn main() {
     // the full hex/asm/artifact output.
     if emit_ir_handled {
         return;
+    }
+
+    if args.verify_lean || args.verify_lean_direct {
+        let anf_json = if let Some(ref ir_path) = args.ir {
+            match std::fs::read_to_string(ir_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("Lean verification error reading IR: {}", e);
+                    process::exit(1);
+                }
+            }
+        } else if let Some(ref anf) = artifact.anf {
+            match serde_json::to_string(anf) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("Lean verification error serializing ANF: {}", e);
+                    process::exit(1);
+                }
+            }
+        } else {
+            eprintln!("Lean verification error: ANF IR not available");
+            process::exit(1);
+        };
+        let fold_on = args.source.is_some() && !args.disable_constant_folding;
+        match verify_with_lean(&anf_json, &artifact.script, fold_on, args.verify_lean_direct) {
+            Ok(cert) => {
+                eprintln!(
+                    "Lean 4 verified: {} ({}, {}, compilerAxioms={})",
+                    cert.theorem, cert.deployment, cert.fold, cert.compiler_axioms
+                );
+                artifact.lean_certificate = Some(cert);
+            }
+            Err(e) => {
+                eprintln!("{}", e);
+                process::exit(1);
+            }
+        }
     }
 
     // Determine output content

@@ -631,6 +631,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         }
     }
 
@@ -733,6 +734,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
         let result = extract_constructor_args(&artifact, "51").unwrap();
         assert!(result.is_empty());
@@ -966,6 +968,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
         assert!(matches_artifact(&artifact, "5151").unwrap());
         assert!(!matches_artifact(&artifact, "5152").unwrap());
@@ -1013,6 +1016,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
         // Script with code + OP_RETURN + state data
         assert!(matches_artifact(&artifact, "51516a0000000000000000").unwrap());
@@ -1198,6 +1202,7 @@ mod n074_script_number_width {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         }
     }
 

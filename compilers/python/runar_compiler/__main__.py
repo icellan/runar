@@ -131,6 +131,18 @@ def main() -> None:
         action="store_true",
         help="Omit the sourceMap key from the artifact (mutually exclusive with --emit-source-map)",
     )
+    parser.add_argument(
+        "--verify-lean",
+        dest="verify_lean",
+        action="store_true",
+        help="Verify compiled script byte-for-byte with Lean 4 `runarVerify` and attach leanCertificate",
+    )
+    parser.add_argument(
+        "--verify-lean-direct",
+        dest="verify_lean_direct",
+        action="store_true",
+        help="Like --verify-lean, but fail closed if canonical-ctor template fallback is needed",
+    )
 
     args = parser.parse_args()
 
@@ -315,6 +327,91 @@ def main() -> None:
     # N-445: --no-source-map drops the sourceMap key from the artifact.
     if args.no_source_map:
         artifact.source_map = None
+
+    if args.verify_lean or args.verify_lean_direct:
+        import hashlib
+        import subprocess
+        import tempfile
+        from runar_compiler.compiler import _serialize_anf_program
+
+        verify_bin = os.environ.get("RUNAR_VERIFY_BIN", "")
+        if verify_bin:
+            if not os.path.exists(verify_bin):
+                verify_bin = ""
+        else:
+            cur = os.path.abspath(os.getcwd())
+            while True:
+                cand = os.path.join(cur, "runar-verification", ".lake", "build", "bin", "runarVerify")
+                if os.path.exists(cand):
+                    verify_bin = cand
+                    break
+                parent = os.path.dirname(cur)
+                if parent == cur:
+                    break
+                cur = parent
+        if not verify_bin:
+            print(
+                "Lean verification error: `runarVerify` binary not found. "
+                "Build it with `cd runar-verification && lake build runarVerify` or set RUNAR_VERIFY_BIN.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        if args.ir:
+            with open(args.ir, "r", encoding="utf-8") as f:
+                anf_json_str = f.read()
+        elif artifact.anf is not None:
+            anf_json_str = json.dumps(_serialize_anf_program(artifact.anf))
+        else:
+            print("Lean verification error: ANF IR not available", file=sys.stderr)
+            sys.exit(1)
+
+        with tempfile.TemporaryDirectory(prefix="runar-py-lean-verify-") as tmpdir:
+            ir_path = os.path.join(tmpdir, "contract.ir.json")
+            hex_path = os.path.join(tmpdir, "script.hex")
+            with open(ir_path, "w", encoding="utf-8") as f:
+                f.write(anf_json_str)
+            with open(hex_path, "w", encoding="utf-8") as f:
+                f.write(artifact.script)
+            cmd = [verify_bin]
+            if args.source and not args.disable_constant_folding:
+                cmd.append("--fold")
+            if args.verify_lean_direct:
+                cmd.append("--require-direct")
+            cmd.extend(["--json", ir_path, hex_path])
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            out_lines = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
+            if not out_lines:
+                print(f"Lean verification error: {proc.stderr.strip() or 'runarVerify failed'}", file=sys.stderr)
+                sys.exit(1)
+            parsed = json.loads(out_lines[-1])
+            if proc.returncode != 0 or parsed.get("ok") is not True:
+                print(f"Lean verification failed: {parsed.get('error') or 'runarVerify rejected'}", file=sys.stderr)
+                sys.exit(1)
+            for gate in ("byteMatch", "certified", "cleanStack", "minimalData", "fullWrapper", "activePinAligned"):
+                if parsed.get(gate) is not True:
+                    print(f"Lean verification hardening gate failed: {gate} != true", file=sys.stderr)
+                    sys.exit(1)
+            cert = parsed.get("certificate")
+            if not isinstance(cert, dict) or not cert.get("theorem"):
+                print("Lean verification returned missing certificate", file=sys.stderr)
+                sys.exit(1)
+            if cert.get("compilerAxioms") != 0 or cert.get("nativeDecideInTCB") is not False:
+                print("Lean verification trust-base failure", file=sys.stderr)
+                sys.exit(1)
+            script_sha = hashlib.sha256(bytes.fromhex(artifact.script)).hexdigest()
+            artifact.lean_certificate = {
+                "theorem": cert["theorem"],
+                "deployment": cert["deployment"],
+                "fold": cert["fold"],
+                "compilerAxioms": cert["compilerAxioms"],
+                "nativeDecideInTCB": cert["nativeDecideInTCB"],
+                "scriptSha256": script_sha,
+            }
+            print(
+                f"Lean 4 verified: {cert['theorem']} ({cert['deployment']}, {cert['fold']}, compilerAxioms=0)",
+                file=sys.stderr,
+            )
 
     # Determine output
     if args.hex:
