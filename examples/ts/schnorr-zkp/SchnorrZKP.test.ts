@@ -206,6 +206,34 @@ describe('SchnorrZKP contract', () => {
     expect(result.success).toBe(false);
   });
 
+  // F-0842: the real malleability witness. rejects_s_at_n / rejects_s_zero
+  // above pass an R that is not the commitment for that s, so they are
+  // rejected by the proof equation whether or not the s-bound gate exists.
+  // Here an honest proof (R, s) is accepted and the SAME proof re-submitted as
+  // (R, s + n) is rejected. The mutation half proves the rejection comes from
+  // the `within(s, 1, n)` gate: the same source with that one assert removed
+  // ACCEPTS (R, s + n), because k*G == (k + n)*G.
+  it('rejects_s_plus_n: honest proof (R, s) verifies, (R, s + n) is rejected by the s-bound gate only', () => {
+    const privKey = 42n;
+    const [pubX, pubY] = scalarMul(GX, GY, privKey);
+    const pubKeyHex = makePointHex(pubX, pubY);
+    const r = 12345n;
+    const [rX, rY] = scalarMul(GX, GY, r);
+    const rHex = makePointHex(rX, rY);
+    const e = deriveChallenge(rHex, pubKeyHex);
+    const s = mod(r + e * privKey, EC_N);
+
+    const c = TestContract.fromSource(source, { pubKey: pubKeyHex });
+    expect(c.call('verify', { rPoint: rHex, s }).success).toBe(true);
+    expect(c.call('verify', { rPoint: rHex, s: s + EC_N }).success).toBe(false);
+
+    const gateless = source.replace(/ *assert\(within\([\s\S]*?\)\);\n/, '');
+    expect(gateless).not.toBe(source);
+    const m = TestContract.fromSource(gateless, { pubKey: pubKeyHex });
+    expect(m.call('verify', { rPoint: rHex, s }).success).toBe(true);
+    expect(m.call('verify', { rPoint: rHex, s: s + EC_N }).success).toBe(true);
+  });
+
   it('nonce_reuse_recovers_key: reusing r across two proofs leaks the private key off-chain', () => {
     // Schnorr is fragile against nonce reuse — when two proofs (e1, s1) and
     // (e2, s2) reuse the same r:

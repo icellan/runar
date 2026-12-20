@@ -94,6 +94,33 @@ def test_rejects_s_zero():
         c.verify(r_point, 0)
 
 
+def test_rejects_s_plus_n_honest_proof(monkeypatch):
+    """F-0842: an honest proof (R, s) verifies; the same proof as (R, s + n) is
+    rejected by the `within(s, 1, n)` gate and by nothing else.
+
+    test_rejects_s_at_n / test_rejects_s_zero above pass an R that is not the
+    commitment for that s, so the proof equation rejects them whether or not
+    the gate exists. Here the proof equation HOLDS for s + n (k*G == (k+n)*G),
+    so only the gate can reject. The monkeypatch half removes the gate and
+    shows (R, s + n) is then accepted, i.e. this test goes red if the
+    `within` assert is deleted.
+    """
+    k = 12345
+    pub_key = ec_mul_gen(k)
+    r = 67890
+    r_point = ec_mul_gen(r)
+    e = _derive_challenge(r_point, pub_key)
+    s = (r + e * k) % EC_N
+
+    c = SchnorrZKP(pub_key=pub_key)
+    c.verify(r_point, s)
+    with pytest.raises(AssertionError):
+        c.verify(r_point, s + EC_N)
+
+    monkeypatch.setattr(contract_mod, "within", lambda *_a, **_k: True)
+    c.verify(r_point, s + EC_N)
+
+
 def test_nonce_reuse_recovers_key():
     """Reusing r across two proofs leaks the private key off-chain.
 

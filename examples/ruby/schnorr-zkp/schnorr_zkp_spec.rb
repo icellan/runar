@@ -31,7 +31,7 @@ RSpec.describe SchnorrZKP do
     r = 67_890
     r_point = ec_mul_gen(r)
     c = SchnorrZKP.new(pub_key)
-    expect { c.verify(r_point, EC_N) }.to raise_error(StandardError)
+    expect { c.verify(r_point, EC_N) }.to raise_error(RuntimeError, 'runar: assertion failed')
   end
 
   it 'rejects_s_zero: s = 0 is rejected' do
@@ -40,7 +40,29 @@ RSpec.describe SchnorrZKP do
     r = 67_890
     r_point = ec_mul_gen(r)
     c = SchnorrZKP.new(pub_key)
-    expect { c.verify(r_point, 0) }.to raise_error(StandardError)
+    expect { c.verify(r_point, 0) }.to raise_error(RuntimeError, 'runar: assertion failed')
+  end
+
+  # F-0842: the real malleability witness. rejects_s_at_n / rejects_s_zero pass
+  # an R that is not the commitment for that s, so the proof equation rejects
+  # them whether or not the s-bound gate exists. Here the proof equation holds
+  # for s + n (k*G == (k + n)*G), so only the `within(s, 1, n)` gate can reject.
+  # The stubbed half removes the gate and shows (R, s + n) is then accepted, so
+  # this example goes red if the `within` assert is deleted.
+  it 'rejects_s_plus_n: honest proof (R, s) verifies, (R, s + n) is rejected by the s-bound gate only' do
+    k = 12_345
+    pub_key = ec_mul_gen(k)
+    r = 67_890
+    r_point = ec_mul_gen(r)
+    e = bin2num(hash256(cat(r_point, pub_key)))
+    s = (r + e * k) % EC_N
+
+    c = SchnorrZKP.new(pub_key)
+    expect { c.verify(r_point, s) }.not_to raise_error
+    expect { c.verify(r_point, s + EC_N) }.to raise_error(RuntimeError, 'runar: assertion failed')
+
+    allow(c).to receive(:within).and_return(true)
+    expect { c.verify(r_point, s + EC_N) }.not_to raise_error
   end
 
   it 'nonce_reuse_recovers_key: reusing r across proofs leaks the private key off-chain' do
