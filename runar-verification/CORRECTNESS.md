@@ -158,11 +158,13 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
     `tests/FrontendVerify.lean` (**46/47 = 97.9%** of stateful conformance fixtures and
     **101/102 = 99.0%** overall passing `pass3=true`; only NEW-008 `oversize-bigint-shift` intentionally
     writes non-minimal `.vBytes` into a `bigint` property).
-  - Unbroken 7-stage pipeline (`FullPipelineCapstone.lean` + `CompileHexSafeEcUnified.lean` + `CompileHexSafePass3MUnified.lean`, Waves 36, 46b, & 50, 16 theorems): composes
+  - Unbroken 7-stage pipeline (`FullPipelineCapstone.lean` + `CompileHexSafeEcUnified.lean` + `CompileHexSafePass3MUnified.lean`, Waves 36, 46b, 50, & 53a, 18 theorems): composes
     Pass 3 (including Wave 46a/50 `StatefulPass3MethodsVerify.typecheckSContractStrictM` arbitrary-depth stateful private helpers, wired live into `tests/FrontendVerify.lean`, **228/228** passing under `verify-frontend-ast.sh --include-large`) + Pass 4 + Pass 4.25 (`foldConstantsAndPrune`) + Pass 4.5 (`optimizeEcProgram`, discharged
-    from the single residual `Secp256k1GroupOrder` hypothesis via Wave 44a + Wave 49) + Pass 5/5.5/6 full-wrapper & active-pin
+    unconditionally in pure Lean 4 core via Wave 44a + Wave 49 + Wave 53a `secp256k1GroupLaw_unconditional`, ZERO EC/group-order hypotheses) + Pass 5/5.5/6 full-wrapper & active-pin
     `Pipeline.compileHexSafe` (`CompileHexSafeComplete.lean`, Wave 48) + BIP-62 `CLEANSTACK` + `MINIMALDATA` in unified capstones
-    (`pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_lowS`,
+    (`pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS`,
+    `pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS`,
+    `pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_lowS`,
     `pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_lowS`,
     `pass3_to_script_foldOn_ecOpt_cf_consensusHardened`,
     `pass3_to_script_foldOn_ecOpt_dispatch_acceptAgrees`,
@@ -174,18 +176,20 @@ Fold-OFF and Fold-ON modes — with **zero compiler axioms** and
     `EcOptimize.NoOpaque64State` from `ScalarInitialState` (`noOpaque64State_of_scalarInitial`), with
     a live kernel `#guard` proving Pass 4.5 genuinely shrinks the compiled script while preserving
     `MINIMALDATA` and `CLEANSTACK`.
-* **Pass 4.5 EC Algebraic Optimizer & First-Principles Curve-Math Proofs (`ANF/EcOptimize.lean`, `ANF/EcOptimizeProof.lean`, `Crypto/Secp256k1Primality.lean`, `Crypto/Secp256k1GroupLaw.lean`, `Crypto/Secp256k1CurveMathProof.lean`,
-  Waves 33, 44a, & 49 — 40 `#audit_axioms`-gated theorems):**
+* **Pass 4.5 EC Algebraic Optimizer & Unconditional First-Principles Curve-Math Proofs (`ANF/EcOptimize.lean`, `ANF/EcOptimizeProof.lean`, `Crypto/Secp256k1Primality.lean`, `Crypto/Secp256k1GroupLaw.lean`, `Crypto/Secp256k1CurveMathProof.lean`,
+  Waves 33, 44a, 49, & 53a — 43 `#audit_axioms`-gated theorems):**
   Formalizes all 12 secp256k1 algebraic rewrite rules (identity `INFINITY`, negation
   involution, inverse cancellation, generator specialization, scalar 0/1/sum identities,
   point-at-infinity short-circuits) plus N-113 subsumed call pruning matching TypeScript
   `04b-ec-optimize.ts`; proves `FIELD_P` and `CURVE_N` primality unconditionally in Lean 4 core
-  (`prime_fieldP`, `prime_curveN`) and proves Weierstrass `affineAdd` associativity algebraically
-  from first principles (`affineAdd_assoc_of_prime`), reducing `Secp256k1CurveMath` from 4 textbook
-  fields to the single residual hypothesis `Secp256k1GroupOrder` (`secp256k1CurveMath_of_groupOrder`,
-  `secp256k1GroupLaw_of_groupOrder`), deriving all 5 fields of `EcOptimize.Secp256k1GroupLaw` with
-  zero EC-implementation assumptions (including direct zero-assumption proofs `ecMul_zero_direct`,
-  `ecMul_one_direct`, `ecAdd_negRight_direct`, `ecAdd_negLeft_direct`), proves each algebraic identity
+  (`prime_fieldP`, `prime_curveN`), proves Weierstrass `affineAdd` associativity algebraically
+  from first principles (`affineAdd_assoc_of_prime`), AND unconditionally proves `Secp256k1GroupOrder`
+  (`∀ P ∈ E(F_p), CURVE_N · P = O`) in pure Lean 4 core (`secp256k1GroupOrder`,
+  `secp256k1CurveMath_unconditional`, `secp256k1GroupLaw_unconditional`, via checked 254-bit
+  Jacobian scalar multiplication + 3-coset `Fin (2p + 1)` pigeonhole, ZERO hypotheses, ZERO Mathlib),
+  deriving all 5 fields of `EcOptimize.Secp256k1GroupLaw` unconditionally (including direct
+  zero-assumption proofs `ecMul_zero_direct`, `ecMul_one_direct`, `ecAdd_negRight_direct`,
+  `ecAdd_negLeft_direct`), proves each algebraic identity
   (`rule1_ecAdd_zeroRight`, `rule2_ecAdd_zeroLeft`, `rule7_ecNegate_involutive`,
   `rule8_ecAdd_negRight`, `rule8r_ecAdd_negLeft`, `rule12_ecMul_G`), proves whole-program ANF
   preservation (`evalBindingsP_optimizeEcProgram_single_public`,
@@ -458,13 +462,15 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    validated empirically by differential testing against both the legacy Python
    reference (`tests/Differential.lean`) and the production `@bsv/sdk` `Spend`
    engine — both hand-crafted adversarial vectors (`tests/VmOracle.lean` +
-   `scripts/verify-vm-differential.sh`, **130/130 exact consensus matches, 0 drifts**,
+   `scripts/verify-vm-differential.sh`, **166/166 exact consensus matches, 0 drifts**,
    plus **103/103 conformance scripts BIP-62 `MINIMALDATA`**) AND randomized differential
-   fuzzing (`scripts/vm-fuzz-bsv.cts` + `scripts/fuzz-vm-differential.sh`, Waves 29, 34, 47b, & 51,
+   fuzzing (`scripts/vm-fuzz-bsv.cts` + `scripts/fuzz-vm-differential.sh`, Waves 29, 34, 47b, 51, & 53b,
    gated in nightly CI `.github/workflows/fuzzer-nightly.yml`:
-   **4,200/4,200 random programs across 14 adversarial opcode families** — including nested
+   **4,500/4,500 random programs across 15 adversarial opcode families** — including nested
    `OP_NOTIF`/`OP_IF`, `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY` edge frames, wide `OP_NUM2BIN`
-   widths (`num2bin_wide`), and `OP_CAT`/`OP_SPLIT` boundary vectors (`cat_split_edge`) — **0 drifts**; Wave 15 closed all
+   widths (`num2bin_wide`), `OP_CAT`/`OP_SPLIT` boundary vectors (`cat_split_edge`), and unary-on-`vBytes` /
+   truncating `OP_2DIV` / `OP_LSHIFTNUM` / `OP_RSHIFTNUM` edge vectors (`unary_shift_edge`, Wave 53b also
+   aligned negative shift rejection in `OP_LSHIFTNUM`/`OP_RSHIFTNUM`) — **0 drifts**; Wave 15 closed all
    9 drifts originally identified in Wave 13: `CastToBool` on negative/padded zero
    `0x80`/`0x0000`/`0x0080`, truncating-toward-zero `OP_DIV`/`OP_MOD`
    (`Int.tdiv`/`Int.tmod`), negative shift count rejection in

@@ -43,7 +43,9 @@ Script (`Pipeline.Soundness.runParsedBytes`).
 
 The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
 
-* **Full-stack unbroken 7-stage `Pass-3 → AST → Fold → EcOpt → Script` (Waves 9, 17, 21b, 31, 35, 36, 38, 40, 44, 46, 48–50, `Frontend/{Pass3Verify,Pass3MethodsVerify,StatefulPass3Verify,StatefulPass3MethodsVerify,LowerProof,StatefulProof,FullPipelineCapstone}.lean`, `Crypto/{Secp256k1Primality,Secp256k1GroupLaw,Secp256k1CurveMathProof}.lean`, `Stack/CompSim/{CompileHexSafeActivePins,CompileHexSafeComplete,CompileHexSafeEcUnified,CompileHexSafePass3MUnified}.lean`):**
+* **Full-stack unbroken 7-stage `Pass-3 → AST → Fold → EcOpt → Script` (Waves 9, 17, 21b, 31, 35, 36, 38, 40, 44, 46, 48–50, 53a, `Frontend/{Pass3Verify,Pass3MethodsVerify,StatefulPass3Verify,StatefulPass3MethodsVerify,LowerProof,StatefulProof,FullPipelineCapstone}.lean`, `Crypto/{Secp256k1Primality,Secp256k1GroupLaw,Secp256k1CurveMathProof}.lean`, `Stack/CompSim/{CompileHexSafeActivePins,CompileHexSafeComplete,CompileHexSafeEcUnified,CompileHexSafePass3MUnified}.lean`):**
+  `pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_unconditional_lowS`,
+  `pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_unconditional_lowS`,
   `pass3M_to_compileHexSafe_foldOn_ecOpt_stateful_complete_lowS`,
   `pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_complete_lowS`,
   `pass3_to_compileHexSafe_foldOn_ecOpt_cf_consensusHardened`,
@@ -62,13 +64,13 @@ The primary, zero-compiler-axiom, zero-`native_decide` capstones are:
   `ast_to_script_{,_foldOn}_{,_ecOpt_}{cf,dispatch}_acceptAgrees`, and
   `ast_to_script_{,_foldOn}_{stateful,statefulDispatch}_acceptAgrees_lowS`
   (`native_decide in TCB: false`).
-* **Pass 4.5 EC Algebraic Optimizer & First-Principles Curve-Math Proofs (Waves 33, 44a, & 49, `ANF/EcOptimizeProof.lean`, `Crypto/{Secp256k1Primality,Secp256k1GroupLaw,Secp256k1CurveMathProof}.lean`):**
+* **Pass 4.5 EC Algebraic Optimizer & Unconditional First-Principles Curve-Math Proofs (Waves 33, 44a, 49, & 53a, `ANF/EcOptimizeProof.lean`, `Crypto/{Secp256k1Primality,Secp256k1GroupLaw,Secp256k1CurveMathProof}.lean`):**
   `compileSafe_{,_foldOn_}ecOpt_compSim_{straightLine,cf,dispatch,stateful}_acceptAgrees*`
-  (14 `#audit_axioms`-gated theorems) + unconditional core primality (`prime_fieldP`, `prime_curveN`)
-  and algebraic Weierstrass `affineAdd` associativity (`affineAdd_assoc_of_prime`), reducing
-  `Secp256k1CurveMath` to the single residual `Secp256k1GroupOrder` hypothesis
-  (`secp256k1CurveMath_of_groupOrder`, `secp256k1GroupLaw_of_groupOrder`, 26 `#audit_axioms`-gated
-  theorems, zero EC-implementation assumptions, `native_decide in TCB: false`).
+  (14 `#audit_axioms`-gated theorems) + unconditional core primality (`prime_fieldP`, `prime_curveN`),
+  algebraic Weierstrass `affineAdd` associativity (`affineAdd_assoc_of_prime`), AND **unconditional
+  pure-Lean-4-core `Secp256k1GroupOrder` proof** (`secp256k1GroupOrder`, `secp256k1CurveMath_unconditional`,
+  `secp256k1GroupLaw_unconditional`, via 254-bit checked Jacobian walk + 3-coset `Fin (2p + 1)` pigeonhole,
+  ZERO EC/group-order hypotheses, ZERO Mathlib, `native_decide in TCB: false`).
 * **Back-half `ANF → [Fold] → Script` (Waves 1–8, `Stack/CompSim/EndToEnd.lean`
   & `ANF/ConstantFoldEndToEnd.lean`):**
   `compileSafe_compSim_{straightLine,cf,cf_nestedCall,dispatch,dispatch_nestedCall,wotsTail,stateful,stateful_nestedCall,statefulDispatch,statefulDispatch_nestedCall,rawScript}_acceptAgrees`
@@ -1948,9 +1950,11 @@ axioms** and only the 2 permanent VM oracle axioms `authBackend` and
   checks (`scripts/verify-frontend-ast.sh --include-large`), and on-demand
   translation validation (`runarVerify` / `scripts/verify-with-lean.sh`).
 * **VM-model differential assurance.** `Stack/Eval/Defs.lean` is checked
-  against the production `@bsv/sdk` `Spend` interpreter via 130/130
-  hand-crafted adversarial vectors (`scripts/verify-vm-differential.sh`) and
-  4,200/4,200 randomized programs across 14 adversarial opcode families
+  against the production `@bsv/sdk` `Spend` interpreter via 166/166
+  hand-crafted adversarial vectors (`scripts/verify-vm-differential.sh`, including
+  Wave 53b unary ops on parsed `vBytes` pushdata, truncating `OP_2DIV` /
+  `OP_RSHIFTNUM`, and negative shift rejection in `OP_LSHIFTNUM` / `OP_RSHIFTNUM`)
+  and 4,500/4,500 randomized programs across 15 adversarial opcode families
   (`scripts/fuzz-vm-differential.sh`), with 0 drifts.
 
 ## Policy

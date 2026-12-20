@@ -1471,7 +1471,7 @@ jobs:
           soft_no_public=$(grep -oE 'DEFERRED-no-public-method +: [0-9]+' /tmp/pconf.out | grep -oE '[0-9]+$' | head -n1)
           echo "pconf_total=${total}" >> "$GITHUB_OUTPUT"
           echo "pconf_modulo_codegen=$((total - hard_parse - hard_wf - soft_compile - soft_no_public))" >> "$GITHUB_OUTPUT"
-      - name: Verify byte-exact regression gate (34/49 live fixtures)
+      - name: Verify byte-exact regression gate (102/103 live + regen-live fixtures)
         id: byte-exact-gate
         working-directory: runar-verification
         # The pipelineGolden binary enforces three regression gates and
@@ -1550,9 +1550,9 @@ jobs:
               printf '| Byte-exact vs. TS reference | (binary did not run) |\n'
             fi
             if [ -n "${PCONF_MODULO_CODEGEN:-}" ] && [ -n "${PCONF_TOTAL:-}" ]; then
-              printf '| pipelineConformance (modulo codegen axioms) | %s/%s |\n' "$PCONF_MODULO_CODEGEN" "$PCONF_TOTAL"
+              printf '| pipelineConformance (0 compiler axioms, 2 VM oracle axioms) | %s/%s |\n' "$PCONF_MODULO_CODEGEN" "$PCONF_TOTAL"
             else
-              printf '| pipelineConformance (modulo codegen axioms) | (did not run) |\n'
+              printf '| pipelineConformance (0 compiler axioms, 2 VM oracle axioms) | (did not run) |\n'
             fi
             printf '\n'
             printf 'Trust manifest: see `runar-verification/TRUST_MANIFEST.md`\n'

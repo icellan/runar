@@ -436,22 +436,19 @@ private theorem mlevel_stepNonIf_2div
   unfold StackState.push
   rw [Int.tdiv_eq_ediv_of_nonneg hNonNeg]
 
-/-- `OP_RSHIFTNUM` on two bigints: pops top (shift) and below (value),
+/-- `OP_RSHIFTNUM` on two bigints: pops top (shift ≥ 0) and below (value ≥ 0),
 pushes `value / 2^shift` (for `0 ≤ a`, `Int.tdiv = ediv`). -/
 private theorem mlevel_stepNonIf_rshiftnum
     (s : StackState) (a : Int) (b : Int) (rest : List Value)
-    (hNonNeg : 0 ≤ a)
+    (hNonNeg : 0 ≤ a) (hBNonNeg : 0 ≤ b)
     (hStk : s.stack = .vBigint b :: .vBigint a :: rest) :
     stepNonIf (.opcode "OP_RSHIFTNUM") s
     = Except.ok { s with stack := .vBigint (a / (2 ^ b.toNat)) :: rest } := by
   show runOpcode "OP_RSHIFTNUM" s = _
   unfold runOpcode
-  show liftIntBinNum s (fun a b => .vBigint (Int.tdiv a (2 ^ b.toNat))) = _
-  unfold liftIntBinNum
   rw [popN_two_cons s (.vBigint b) (.vBigint a) rest hStk]
-  show Except.ok (({ s with stack := rest } : StackState).push
-        (.vBigint (Int.tdiv a (2 ^ b.toNat)))) = _
-  unfold StackState.push
+  have hNotNeg : ¬ (b < 0) := by omega
+  simp only [asNum?, asInt?, hNotNeg, ↓reduceIte, StackState.push]
   rw [Int.tdiv_eq_ediv_of_nonneg hNonNeg]
 
 /-- `OP_CAT`: pops top (bytes b) and below (bytes a), pushes `a ++ b`. -/
@@ -592,7 +589,7 @@ private theorem runOps_mShiftBits_eq
                 (mlevel_stepNonIf_rshiftnum (s.push (.vBigint (Int.ofNat (m + 2))))
                   index (Int.ofNat (m + 2))
                   (.vBigint index :: .vBytes sibling :: .vBytes current :: rest)
-                  hNonNeg hStk2)]
+                  hNonNeg (Int.natCast_nonneg _) hStk2)]
           -- (Int.ofNat (m+2)).toNat = m + 2.
           have hToNat : (Int.ofNat (m + 2)).toNat = m + 2 := rfl
           rw [hToNat]

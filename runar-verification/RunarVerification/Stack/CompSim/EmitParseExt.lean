@@ -2217,6 +2217,26 @@ private theorem runOpcode_div_two (s : StackState) (a b : ANF.Eval.Value) (r : L
       | _, _ => .error (.typeError "OP_DIV expects ints") := by
   cases s; simp only at h; subst h; rfl
 
+private theorem runOpcode_lshiftnum_two (s : StackState) (a b : ANF.Eval.Value) (r : List ANF.Eval.Value)
+    (h : s.stack = b :: a :: r) :
+    runOpcode "OP_LSHIFTNUM" s =
+      match asNum? a, asNum? b with
+      | some ai, some bi =>
+          if bi < 0 then .error (.typeError "OP_LSHIFTNUM negative shift")
+          else .ok ({ s with stack := r }.push (.vBigint (ai * (2 ^ bi.toNat))))
+      | _, _ => .error (.typeError "OP_LSHIFTNUM expects ints") := by
+  cases s; simp only at h; subst h; rfl
+
+private theorem runOpcode_rshiftnum_two (s : StackState) (a b : ANF.Eval.Value) (r : List ANF.Eval.Value)
+    (h : s.stack = b :: a :: r) :
+    runOpcode "OP_RSHIFTNUM" s =
+      match asNum? a, asNum? b with
+      | some ai, some bi =>
+          if bi < 0 then .error (.typeError "OP_RSHIFTNUM negative shift")
+          else .ok ({ s with stack := r }.push (.vBigint (Int.tdiv ai (2 ^ bi.toNat))))
+      | _, _ => .error (.typeError "OP_RSHIFTNUM expects ints") := by
+  cases s; simp only at h; subst h; rfl
+
 private theorem runOpcode_num2bin_two (s : StackState) (val sz : ANF.Eval.Value) (r : List ANF.Eval.Value)
     (h : s.stack = sz :: val :: r) :
     runOpcode "OP_NUM2BIN" s =
@@ -2439,8 +2459,30 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
                 · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
-                · exact liftIntBinNum_sound _ ⟨hStk, hAlt, hOut, hProps, hPre⟩
+                · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
+                  obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
+                  rw [runOpcode_lshiftnum_two sP vpA vpB rP2 hP, runOpcode_lshiftnum_two sO voA voB rO2 hO,
+                      asNum?_eq_of_canonValRel hVA, asNum?_eq_of_canonValRel hVB]
+                  cases asNum? voA with
+                  | none => trivial
+                  | some ai => cases asNum? voB with
+                    | none => trivial
+                    | some bi =>
+                        by_cases hNeg : bi < 0
+                        · simp only [hNeg, ↓reduceIte]; trivial
+                        · simp only [hNeg, ↓reduceIte]; exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
+                  obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
+                  rw [runOpcode_rshiftnum_two sP vpA vpB rP2 hP, runOpcode_rshiftnum_two sO voA voB rO2 hO,
+                      asNum?_eq_of_canonValRel hVA, asNum?_eq_of_canonValRel hVB]
+                  cases asNum? voA with
+                  | none => trivial
+                  | some ai => cases asNum? voB with
+                    | none => trivial
+                    | some bi =>
+                        by_cases hNeg : bi < 0
+                        · simp only [hNeg, ↓reduceIte]; trivial
+                        · simp only [hNeg, ↓reduceIte]; exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
                 · obtain ⟨vpB, rP1, voB, rO1, hP, hO, hVB, hR1⟩ := canonListRel_cons_elim hStk
                   obtain ⟨vpA, rP2, voA, rO2, rfl, rfl, hVA, hR2⟩ := canonListRel_cons_elim hR1
                   rw [runOpcode_div_two sP vpA vpB rP2 hP, runOpcode_div_two sO voA voB rO2 hO,

@@ -401,8 +401,32 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
           by_cases hNeg : bi < 0
           · simp [ha, hb, hNeg] at hRun
           · simp only [ha, hb, hNeg, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
-  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
-  · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
+  · change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1 with
+      | some ai, some bi =>
+          if bi < 0 then Except.error _
+          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (ai * (2 ^ bi.toNat))))
+      | _, _ => Except.error _) = .ok s' at hRun
+    cases ha : Stack.Eval.asNum? v0 with
+    | none => simp [ha] at hRun
+    | some ai => cases hb : Stack.Eval.asNum? v1 with
+      | none => simp [ha, hb] at hRun
+      | some bi =>
+          by_cases hNeg : bi < 0
+          · simp [ha, hb, hNeg] at hRun
+          · simp only [ha, hb, hNeg, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
+  · change (match Stack.Eval.asNum? v0, Stack.Eval.asNum? v1 with
+      | some ai, some bi =>
+          if bi < 0 then Except.error _
+          else Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBigint (Int.tdiv ai (2 ^ bi.toNat))))
+      | _, _ => Except.error _) = .ok s' at hRun
+    cases ha : Stack.Eval.asNum? v0 with
+    | none => simp [ha] at hRun
+    | some ai => cases hb : Stack.Eval.asNum? v1 with
+      | none => simp [ha, hb] at hRun
+      | some bi =>
+          by_cases hNeg : bi < 0
+          · simp [ha, hb, hNeg] at hRun
+          · simp only [ha, hb, hNeg, ↓reduceIte, Except.ok.injEq] at hRun; subst hRun; exact ⟨_ :: ts, by simp, rfl⟩
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun
   · exact liftIntBinNum_frame _ v1 v0 ts bot alt o p pre s' hRun

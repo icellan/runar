@@ -445,6 +445,34 @@ private theorem sound_OP_RSHIFT : OpcodeEntrySound "OP_RSHIFT" .shift := by
     · simp only [hNeg, ↓reduceIte] at h
       injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
 
+private theorem sound_OP_LSHIFTNUM : OpcodeEntrySound "OP_LSHIFTNUM" .binIntToInt := by
+  intro ts ts' s hMatch hSig
+  rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
+  subst hSig; cases s with | mk st alt o p pre =>
+  rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+  rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
+  rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
+  refine ⟨trivial, trivial, fun s' h => ?_⟩
+  simp only [stepNonIf, runOpcode, popN, StackState.pop?, asNum?_vBigint, StackState.push] at h
+  by_cases hNeg : b < 0
+  · simp only [hNeg, ↓reduceIte] at h; cases h
+  · simp only [hNeg, ↓reduceIte] at h
+    injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+
+private theorem sound_OP_RSHIFTNUM : OpcodeEntrySound "OP_RSHIFTNUM" .binIntToInt := by
+  intro ts ts' s hMatch hSig
+  rcases ts with _ | ⟨_ | _ | _, _ | ⟨_ | _ | _, tr⟩⟩ <;> simp only [applyOpcodeSig, Option.some.injEq, reduceCtorEq] at hSig
+  subst hSig; cases s with | mk st alt o p pre =>
+  rcases st with _ | ⟨v0, _ | ⟨v1, sr⟩⟩ <;> try (simp [StackMatchesTypes] at hMatch)
+  rcases v0 with b | _ | _ | _ | _ <;> try exact False.elim hMatch.1
+  rcases v1 with a | _ | _ | _ | _ <;> try exact False.elim hMatch.2.1
+  refine ⟨trivial, trivial, fun s' h => ?_⟩
+  simp only [stepNonIf, runOpcode, popN, StackState.pop?, asNum?_vBigint, StackState.push] at h
+  by_cases hNeg : b < 0
+  · simp only [hNeg, ↓reduceIte] at h; cases h
+  · simp only [hNeg, ↓reduceIte] at h
+    injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
+
 private theorem opcodeSigTable_all_sound :
     ∀ e ∈ opcodeSigTable, OpcodeEntrySound e.1 e.2 := by
   intro e hMem
@@ -636,8 +664,8 @@ private theorem opcodeSigTable_all_sound :
     · injection h with hEq; subst hEq; exact ⟨⟨trivial, hMatch.2.2⟩, rfl⟩
   · exact sound_OP_LSHIFT
   · exact sound_OP_RSHIFT
-  · exact sound_binIntToInt_total "OP_LSHIFTNUM" (fun a b => a * 2 ^ b.toNat) (Or.inr rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
-  · exact sound_binIntToInt_total "OP_RSHIFTNUM" (fun a b => Int.tdiv a (2 ^ b.toNat)) (Or.inr rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
+  · exact sound_OP_LSHIFTNUM
+  · exact sound_OP_RSHIFTNUM
   · exact sound_binIntToInt_total "OP_MIN" (fun a b => min a b) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
   · exact sound_binIntToInt_total "OP_MAX" (fun a b => max a b) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)
   · exact sound_binIntToBool_total "OP_NUMEQUAL" (fun a b => decide (a = b)) (Or.inl rfl) rfl (fun _ _ _ _ _ _ _ => rfl)

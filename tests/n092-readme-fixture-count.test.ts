@@ -115,9 +115,9 @@ describe('N-092: README conformance fixture count consistency', () => {
     expect(deferred, 'the Lean-DEFERRED set changed: re-measure pipelineConformance')
       .toEqual(['bn254-pairing']);
 
-    const numerators = [...readme.matchAll(/\*\*(\d+)\/(\d+) VERIFIED-modulo/g)]
+    const numerators = [...readme.matchAll(/\*\*(\d+)\/(\d+) VERIFIED(?:-modulo)?\b/g)]
       .concat([...readme.matchAll(/^(\d+)\/(\d+) fixtures \(discovered dynamically\) classified/gm)]);
-    expect(numerators.length, 'no VERIFIED-modulo claims found; patterns drifted').toBeGreaterThan(3);
+    expect(numerators.length, 'no VERIFIED / VERIFIED-modulo claims found; patterns drifted').toBeGreaterThan(3);
     for (const m of numerators) {
       expect(parseInt(m[1]!, 10), m[0]).toBe(actualCount - deferred.length);
       expect(parseInt(m[2]!, 10), m[0]).toBe(actualCount);
