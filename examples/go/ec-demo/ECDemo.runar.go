@@ -173,12 +173,12 @@ func (c *ECDemo) CheckNegateRoundtrip() {
 
 // CheckModReduce performs modular reduction and verifies the result.
 //
-// EcModReduce(value, mod) computes ((value % mod) + mod) % mod,
-// ensuring the result is always non-negative. This is essential for
-// EC group arithmetic where scalars must be in [0, n-1].
-//
-// Use cases: reducing Schnorr response values mod n, ensuring private
-// key scalars are in the valid range, hash-to-scalar conversion.
+// EcModReduce(value, mod) computes ((value % mod) + mod) % mod. For mod > 0
+// the result is in [0, mod - 1], never negative. mod is not checked: mod = 0
+// aborts the script (OP_MOD by zero) and mod < 0 gives a non-positive result,
+// e.g. (17, -5) -> -3. EC scalars are reduced mod n, but a residue is not a
+// valid private key: a multiple of n reduces to 0, and keys are in [1, n - 1].
+// Use cases: reducing Schnorr response values mod n, hash-to-scalar conversion.
 func (c *ECDemo) CheckModReduce(value, modulus, expected runar.Bigint) {
 	runar.Assert(runar.EcModReduce(value, modulus) == expected)
 }
