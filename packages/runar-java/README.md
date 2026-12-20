@@ -508,16 +508,28 @@ each P2PKH input with BIP-143 SIGHASH_ALL|FORKID, broadcasts via
 
 ### Reusing a deployed contract
 
-Re-attaching to an existing on-chain contract is one explicit assignment
-away — the SDK does not (yet) ship a `fromTxId` / `fromUtxo` helper:
+Re-attach to an existing on-chain contract with
+[`RunarContract.fromTxId`](src/main/java/runar/lang/sdk/RunarContract.java)
+(fetches the UTXO through a `Provider`; throws `IllegalArgumentException` if the
+provider does not know the outpoint) or `RunarContract.fromUtxo` (when you
+already hold the `UTXO`):
 
 ```java
-RunarContract contract = new RunarContract(artifact, ctorArgs);
-contract.setCurrentUtxo(provider.getUtxo(txid, vout));
+RunarContract contract = RunarContract.fromTxId(artifact, txid, vout, provider);
+// or: RunarContract contract = RunarContract.fromUtxo(artifact, utxo);
 ```
 
-Once `currentUtxo()` is populated, `call(...)` and `prepareCall(...)`
-behave the same as if the contract had just been deployed in-process.
+Both re-read the constructor args from the on-chain locking script, and for a
+stateful contract they re-extract the current state from its state section
+(a stateful script with no state section is refused). Once `currentUtxo()` is
+populated, `call(...)` and `prepareCall(...)` behave the same as if the
+contract had just been deployed in-process.
+
+Do not re-attach with `new RunarContract(artifact, ctorArgs)` followed by
+`setCurrentUtxo(...)`. `setCurrentUtxo` does not re-read state or constructor
+args: it only records which UTXO the next call spends. A stateful contract
+built that way carries its constructor-initial state, so once the on-chain state
+has advanced the next call builds a continuation the covenant rejects.
 
 ### Inscriptions
 
@@ -1990,22 +2002,37 @@ public record CodeSepIndexSlot(int byteOffset, int codeSepIndex) {}
 ```java
 public RunarContract(RunarArtifact artifact, List<Object> constructorArgs);
 
+// Re-attach to a deployed contract: constructor args and (stateful) state are
+// re-extracted from the on-chain script.
+public static RunarContract fromUtxo(RunarArtifact artifact, UTXO utxo);
+public static RunarContract fromTxId(
+    RunarArtifact artifact, String txid, int outputIndex, Provider provider);
+
 public RunarArtifact artifact();
 public Map<String, Object> state();
 public Object state(String fieldName);
 public UTXO currentUtxo();
-public void setCurrentUtxo(UTXO utxo);
+public void setCurrentUtxo(UTXO utxo);   // records the UTXO to spend; does NOT refresh state
 public String lockingScript();
 public RunarContract withInscription(Inscription insc);
 public Inscription inscription();
 
 public DeployOutcome deploy(Provider provider, Signer signer, long satoshis);
 public DeployOutcome deploy(Provider provider, Signer signer, long satoshis, String changeAddress);
+public DeployOutcome deploy(Provider provider, Signer signer, DeployOptions options);
+public DeployWithWalletResult deployWithWallet(
+    WalletProvider provider, DeployWithWalletOptions options);
 
 public CallOutcome call(
     String methodName,
     List<Object> args,
     Map<String, Object> stateUpdates,
+    Provider provider,
+    Signer signer);
+public CallOutcome callWithOptions(
+    String methodName,
+    List<Object> args,
+    CallOptions options,
     Provider provider,
     Signer signer);
 
@@ -2016,11 +2043,18 @@ public PreparedCall prepareCall(
 public PreparedCall prepareCall(
     String methodName, List<Object> args, Map<String, Object> stateUpdates,
     Provider provider, Signer signer);
+public PreparedCall prepareCallWithOptions(
+    String methodName, List<Object> args, CallOptions options,
+    Provider provider, Signer signer);
 
 public CallOutcome finalizeCall(
     PreparedCall prepared, List<byte[]> signatures, Provider provider);
+public CallOutcome finalizeCall(
+    PreparedCall prepared, List<byte[]> signatures, Provider provider,
+    Map<Integer, String> lateArgs);
 
 public record DeployOutcome(String txid, String rawTxHex, UTXO deployedUtxo) {}
+public record DeployWithWalletResult(String txid, String rawTx) {}
 public record CallOutcome(String txid, String rawTxHex, UTXO nextContractUtxo) {}
 ```
 
@@ -2256,9 +2290,11 @@ ContractSimulator.stateless(myContract).call("unlock", sig, pub);
 **"`RunarContract.call` throws `IllegalStateException: contract has not
 been deployed`."**
 
-Either call `deploy(provider, signer, satoshis)` first, or
-`setCurrentUtxo(provider.getUtxo(txid, vout))` if reattaching to an
-already-deployed contract.
+Either call `deploy(provider, signer, satoshis)` first, or re-attach with
+`RunarContract.fromTxId(artifact, txid, vout, provider)` /
+`RunarContract.fromUtxo(artifact, utxo)` if the contract is already deployed
+(see "Reusing a deployed contract"). Do not use `setCurrentUtxo` for this on a
+stateful contract: it does not refresh state.
 
 **"`finalizeCall` throws `signature is not a DER sequence`."**
 
