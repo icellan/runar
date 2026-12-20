@@ -50,9 +50,15 @@ pub fn build(b: *std.Build) void {
 
     const runar_module = createRunarModule(b, target, optimize, frontend_module, bsvz_module);
 
+    // F-1165: the end2end PriceBet contract lives outside this directory (its own
+    // standalone project is not run by CI), so it is exposed to the probe as a
+    // module rather than imported by a path above this build's root.
+    const price_bet_module = createExampleModule(b, "../end2end-example/zig/PriceBet.runar.zig", target, optimize, runar_module);
+    const assert_probe_module = createExampleModule(b, "assert_probe.zig", target, optimize, runar_module);
+    assert_probe_module.addImport("price_bet_example", price_bet_module);
     const assert_probe = b.addExecutable(.{
         .name = "assert_probe",
-        .root_module = createExampleModule(b, "assert_probe.zig", target, optimize, runar_module),
+        .root_module = assert_probe_module,
     });
     b.installArtifact(assert_probe);
 

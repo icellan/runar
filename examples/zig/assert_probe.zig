@@ -32,6 +32,7 @@ const Sha256FinalizeTest = @import("sha256-finalize/Sha256FinalizeTest.runar.zig
 const sphincs_fixtures = @import("sphincs-wallet/fixtures.zig");
 const SPHINCSWallet = @import("sphincs-wallet/SPHINCSWallet.runar.zig").SPHINCSWallet;
 const StateCovenant = @import("state-covenant/StateCovenant.runar.zig").StateCovenant;
+const EndToEndPriceBet = @import("price_bet_example").PriceBet;
 const state_covenant_witness = @import("state-covenant/witness.zig");
 const IntentCurrentBlockHeight = @import("intent-current-block-height/IntentCurrentBlockHeight.runar.zig").IntentCurrentBlockHeight;
 const IntentOutputP2PKH = @import("intent-output-p2pkh/IntentOutputP2PKH.runar.zig").IntentOutputP2PKH;
@@ -192,6 +193,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "sphincs-wallet-wrong-slhdsa-key")) return probeSPHINCSWalletWrongSLHDSAKey();
     if (std.mem.eql(u8, probe_case, "sphincs-wallet-invalid-slhdsa-proof")) return probeSPHINCSWalletInvalidSLHDSAProof();
     // schnorr-zkp-invalid-r-point omitted — see SchnorrZKP_test.zig (BUG-001).
+    if (std.mem.eql(u8, probe_case, "price-bet-end2end-settle-control")) return probePriceBetEndToEndSettle(60_000, 60_000);
+    if (std.mem.eql(u8, probe_case, "price-bet-end2end-settle-proof-for-other-price")) return probePriceBetEndToEndSettle(60_000, 30_000);
     if (std.mem.eql(u8, probe_case, "state-covenant-block-not-increasing")) return probeStateCovenantBlockNotIncreasing();
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-prestate-root")) return probeStateCovenantWrongPreStateRoot();
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-babybear-proof")) return probeStateCovenantWrongBabyBearProof();
@@ -1327,6 +1330,28 @@ fn probeSPHINCSWalletInvalidSLHDSAProof() !void {
 // built from the same valid witness (state_covenant_witness.valid()) with
 // exactly one field corrupted, so the panic is attributable to the named
 // assertion and not an earlier one in the sequence.
+
+/// F-1165: examples/end2end-example/zig/PriceBet.runar.zig `settle` at a positive
+/// price above the strike (50_000), alice's winning-branch signature VALID, with a
+/// Rabin proof the oracle issued for `proof_price`. With proof_price == price it is
+/// the accepted control; with another price only the oracle assertion's message
+/// binding is wrong.
+fn probePriceBetEndToEndSettle(price: i64, proof_price: i64) !void {
+    const bet = EndToEndPriceBet.init(
+        runar.ALICE.pubKey,
+        runar.BOB.pubKey,
+        &runar.testing.rabin_test_key_n,
+        50_000,
+    );
+    const proof = runar.testing.oraclePriceProof(proof_price).?;
+    bet.settle(
+        price,
+        proof.sig,
+        proof.padding,
+        runar.signTestMessage(runar.ALICE),
+        runar.signTestMessage(runar.ALICE),
+    );
+}
 
 fn probeStateCovenantBlockNotIncreasing() !void {
     const w = state_covenant_witness.valid();
