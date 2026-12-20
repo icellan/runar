@@ -52,7 +52,15 @@ test "ECDemo real contract covers the EC helper surface" {
     contract.checkMulGenOnCurve(7);
 }
 
-test "ECDemo rejects mismatched scalar and encoding expectations" {
+// F-1253: the title used to say "scalar and encoding" while the two probes it
+// delegates to are a wrong X coordinate (ecPointX + 1 against checkX) and a
+// wrong compressed encoding (last byte flipped against checkEncodeCompressed).
+// Each probe is an assertion abort; `expectAssertFailure` requires the Runar
+// assertion marker, so a setup error does not satisfy it.
+test "ECDemo checkX rejects a wrong x-coordinate" {
     try root.expectAssertFailure("ec-demo-wrong-x");
+}
+
+test "ECDemo checkEncodeCompressed rejects a wrong compressed encoding" {
     try root.expectAssertFailure("ec-demo-wrong-encoding");
 }

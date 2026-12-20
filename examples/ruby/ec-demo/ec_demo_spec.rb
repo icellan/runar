@@ -30,9 +30,14 @@ RSpec.describe ECDemo do
       expect { c.check_x(pt_x) }.not_to raise_error
     end
 
+    # F-1253: the wrong value is built OUTSIDE the refusal boundary (the lazy `let`s
+    # run EC math, which could itself raise), and the error must be the contract's
+    # own assertion: a bare RuntimeError matches any other runtime failure.
     it 'fails with wrong x-coordinate' do
       c = ECDemo.new(pt)
-      expect { c.check_x(pt_x + 1) }.to raise_error(RuntimeError)
+      wrong_x = pt_x + 1
+      expect(wrong_x).not_to eq(pt_x)
+      expect { c.check_x(wrong_x) }.to raise_error(RuntimeError, 'runar: assertion failed')
     end
   end
 

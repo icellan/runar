@@ -21,8 +21,13 @@ fn test_check_x() {
     c.check_x(x);
 }
 
+// F-1253: a bare #[should_panic] also passes when the FIXTURE (make_test_point,
+// ec_mul, ec_add) panics before the contract runs, or when an unrelated panic
+// fires inside the method. Each negative below names the assert! text of the
+// ONE comparison that must fail (the fixture otherwise supplies correct values),
+// so a fixture or setup panic carries a different message and fails the test.
 #[test]
-#[should_panic]
+#[should_panic(expected = "ec_point_x(&self.pt) == expected_x")]
 fn test_check_x_wrong() {
     let pt = make_test_point(7);
     let x = ec_point_x(&pt);
@@ -39,7 +44,7 @@ fn test_check_y() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "ec_point_y(&self.pt) == expected_y")]
 fn test_check_y_wrong() {
     let pt = make_test_point(7);
     let y = ec_point_y(&pt);
@@ -83,7 +88,7 @@ fn test_check_add() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "ec_point_y(&result) == expected_y")]
 fn test_check_add_wrong() {
     let pt = make_test_point(10);
     let other = make_test_point(20);
@@ -105,7 +110,7 @@ fn test_check_mul() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "ec_point_x(&result) == expected_x")]
 fn test_check_mul_wrong_scalar() {
     let pt = make_test_point(5);
     let result = ec_mul(&pt, 3);
@@ -128,7 +133,7 @@ fn test_check_mul_gen() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "ec_point_y(&result) == expected_y")]
 fn test_check_mul_gen_wrong() {
     let pt = make_test_point(1);
     let result = ec_mul_gen(99);
@@ -176,7 +181,7 @@ fn test_check_mod_reduce_negative() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "ec_mod_reduce(value, modulus) == expected")]
 fn test_check_mod_reduce_wrong() {
     let pt = make_test_point(1);
     let c = ECDemo { pt };

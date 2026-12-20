@@ -7,6 +7,51 @@ import (
 	runar "github.com/icellan/runar/packages/runar-go"
 )
 
+// assertionFailed is the panic value runar.Assert raises on a false condition.
+const assertionFailed = "runar: assertion failed"
+
+// refusalOf runs fn and classifies how it ended: refused is true only for the
+// contract assertion, unrelated carries any other panic value (F-1253).
+func refusalOf(fn func()) (refused bool, unrelated any) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r == assertionFailed {
+				refused = true
+			} else {
+				unrelated = r
+			}
+		}
+	}()
+	fn()
+	return false, nil
+}
+
+// mustRefuse requires fn to be refused by the contract's own assertion; an
+// unrelated panic (index error, nil dereference, a fixture helper) fails the test.
+func mustRefuse(t *testing.T, what string, fn func()) {
+	t.Helper()
+	refused, unrelated := refusalOf(fn)
+	if unrelated != nil {
+		t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", what, unrelated)
+	}
+	if !refused {
+		t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+	}
+}
+
+// The helper itself: an unrelated panic must not be classed as a refusal.
+func TestRefusalOf_ClassifiesPanics(t *testing.T) {
+	if refused, unrelated := refusalOf(func() { panic("index out of range") }); refused || unrelated != "index out of range" {
+		t.Fatalf("an unrelated panic must not count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() { runar.Assert(false) }); !refused || unrelated != nil {
+		t.Fatalf("runar.Assert(false) must count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() {}); refused || unrelated != nil {
+		t.Fatalf("a normal return is neither: refused=%v unrelated=%v", refused, unrelated)
+	}
+}
+
 // Helper: generate a point from a small scalar for use in tests.
 // Uses EcMulGen which does real secp256k1 scalar multiplication.
 func testPoint(scalar int64) runar.Point {
@@ -25,15 +70,14 @@ func TestECDemo_CheckX(t *testing.T) {
 }
 
 func TestECDemo_CheckX_WrongValue(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong x-coordinate")
-		}
-	}()
-
 	pt := testPoint(7)
+	// Fixture check, outside the refusal boundary (F-1253): 999 really is not
+	// this point's X, so the coordinate comparison is the assertion that fires.
+	if runar.BigintBigEqual(runar.EcPointX(pt), big.NewInt(999)) {
+		t.Fatal("fixture error: 999 must differ from the point's X coordinate")
+	}
 	c := &ECDemo{Pt: pt}
-	c.CheckX(big.NewInt(999))
+	mustRefuse(t, "expected assertion failure for wrong x-coordinate", func() { c.CheckX(big.NewInt(999)) })
 }
 
 // ---------------------------------------------------------------------------
@@ -48,15 +92,12 @@ func TestECDemo_CheckY(t *testing.T) {
 }
 
 func TestECDemo_CheckY_WrongValue(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong y-coordinate")
-		}
-	}()
-
 	pt := testPoint(7)
+	if runar.BigintBigEqual(runar.EcPointY(pt), big.NewInt(999)) {
+		t.Fatal("fixture error: 999 must differ from the point's Y coordinate")
+	}
 	c := &ECDemo{Pt: pt}
-	c.CheckY(big.NewInt(999))
+	mustRefuse(t, "expected assertion failure for wrong y-coordinate", func() { c.CheckY(big.NewInt(999)) })
 }
 
 // ---------------------------------------------------------------------------
@@ -71,15 +112,9 @@ func TestECDemo_CheckMakePoint(t *testing.T) {
 }
 
 func TestECDemo_CheckMakePoint_WrongExpected(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong make-point result")
-		}
-	}()
-
 	pt := testPoint(1)
 	c := &ECDemo{Pt: pt}
-	c.CheckMakePoint(big.NewInt(10), big.NewInt(20), big.NewInt(10), big.NewInt(99))
+	mustRefuse(t, "expected assertion failure for wrong make-point result", func() { c.CheckMakePoint(big.NewInt(10), big.NewInt(20), big.NewInt(10), big.NewInt(99)) })
 }
 
 // ---------------------------------------------------------------------------
@@ -109,17 +144,11 @@ func TestECDemo_CheckAdd(t *testing.T) {
 }
 
 func TestECDemo_CheckAdd_WrongResult(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong add result")
-		}
-	}()
-
 	pt := testPoint(3)
 	other := testPoint(5)
 
 	c := &ECDemo{Pt: pt}
-	c.CheckAdd(other, big.NewInt(0), big.NewInt(0))
+	mustRefuse(t, "expected assertion failure for wrong add result", func() { c.CheckAdd(other, big.NewInt(0), big.NewInt(0)) })
 }
 
 // ---------------------------------------------------------------------------
@@ -138,12 +167,6 @@ func TestECDemo_CheckMul(t *testing.T) {
 }
 
 func TestECDemo_CheckMul_WrongScalar(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong scalar result")
-		}
-	}()
-
 	pt := testPoint(3)
 	product := runar.EcMul(pt, 7)
 	expectedX := runar.EcPointX(product)
@@ -151,7 +174,7 @@ func TestECDemo_CheckMul_WrongScalar(t *testing.T) {
 
 	c := &ECDemo{Pt: pt}
 	// Pass scalar=8 but expect result for scalar=7
-	c.CheckMul(8, expectedX, expectedY)
+	mustRefuse(t, "expected assertion failure for wrong scalar result", func() { c.CheckMul(8, expectedX, expectedY) })
 }
 
 // ---------------------------------------------------------------------------
@@ -170,15 +193,9 @@ func TestECDemo_CheckMulGen(t *testing.T) {
 }
 
 func TestECDemo_CheckMulGen_WrongExpected(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong mulgen result")
-		}
-	}()
-
 	pt := testPoint(1)
 	c := &ECDemo{Pt: pt}
-	c.CheckMulGen(42, big.NewInt(0), big.NewInt(0))
+	mustRefuse(t, "expected assertion failure for wrong mulgen result", func() { c.CheckMulGen(42, big.NewInt(0), big.NewInt(0)) })
 }
 
 // ---------------------------------------------------------------------------
@@ -195,15 +212,9 @@ func TestECDemo_CheckNegate(t *testing.T) {
 }
 
 func TestECDemo_CheckNegate_WrongY(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong negated y")
-		}
-	}()
-
 	pt := testPoint(5)
 	c := &ECDemo{Pt: pt}
-	c.CheckNegate(big.NewInt(0))
+	mustRefuse(t, "expected assertion failure for wrong negated y", func() { c.CheckNegate(big.NewInt(0)) })
 }
 
 // ---------------------------------------------------------------------------
@@ -235,15 +246,10 @@ func TestECDemo_CheckModReduce_Negative(t *testing.T) {
 }
 
 func TestECDemo_CheckModReduce_WrongResult(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong mod-reduce result")
-		}
-	}()
-
 	pt := testPoint(1)
 	c := &ECDemo{Pt: pt}
-	c.CheckModReduce(17, 5, 3) // 17 % 5 = 2, not 3
+	// 17 % 5 = 2, not 3
+	mustRefuse(t, "expected assertion failure for wrong mod-reduce result", func() { c.CheckModReduce(17, 5, 3) })
 }
 
 // ---------------------------------------------------------------------------
@@ -259,15 +265,9 @@ func TestECDemo_CheckEncodeCompressed(t *testing.T) {
 }
 
 func TestECDemo_CheckEncodeCompressed_WrongBytes(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong compressed encoding")
-		}
-	}()
-
 	pt := testPoint(9)
 	c := &ECDemo{Pt: pt}
-	c.CheckEncodeCompressed(runar.ByteString("wrong"))
+	mustRefuse(t, "expected assertion failure for wrong compressed encoding", func() { c.CheckEncodeCompressed(runar.ByteString("wrong")) })
 }
 
 // ---------------------------------------------------------------------------
