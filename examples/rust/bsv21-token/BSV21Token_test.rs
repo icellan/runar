@@ -58,6 +58,18 @@ fn test_unlock_rejects_wrong_key() {
     c.unlock(&BOB.sign_test_message(), &wrong_pk);
 }
 
+// F-1036: the wrong-key case pairs Bob's key with Bob's own valid signature, so only
+// the pub_key_hash assertion can reject it. This one holds the owner key fixed
+// (hash160 matches) and supplies a signature made by another key, so only check_sig
+// can reject it.
+#[test]
+#[should_panic]
+fn test_unlock_rejects_unrelated_signature_with_owner_key() {
+    let pk = ALICE.pub_key.to_vec();
+    let c = BSV21Token { pub_key_hash: hash160(&pk) };
+    c.unlock(&BOB.sign_test_message(), &pk);
+}
+
 // ---------------------------------------------------------------------------
 // Compile check (Rúnar frontend: parse -> validate -> typecheck)
 // ---------------------------------------------------------------------------

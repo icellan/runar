@@ -57,6 +57,15 @@ def test_unlock_wrong_key_fails():
         c.unlock(BOB.test_sig, BOB.pub_key)
 
 
+def test_unlock_unrelated_signature_with_owner_key_fails():
+    # F-1036: the wrong-key case above pairs Bob's key with Bob's own valid signature,
+    # so only the pub_key_hash assertion can reject it. Here the owner key is fixed
+    # (hash160 matches) and the signature is Bob's, so only check_sig can reject it.
+    c = BSV21Token(pub_key_hash=hash160(ALICE.pub_key))
+    with pytest.raises(AssertionError):
+        c.unlock(BOB.test_sig, ALICE.pub_key)
+
+
 # ---------------------------------------------------------------------------
 # Compilation
 # ---------------------------------------------------------------------------
