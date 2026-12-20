@@ -333,8 +333,16 @@ class PreparedCall:
     F-369's TS fix.
     """
     # Public -- callers use these to coordinate external signing
-    # 64-char hex -- hash256(preimage) = sha256(sha256(preimage)), the BIP-143
-    # digest external signers ECDSA-sign DIRECTLY (no further hashing).
+    # 64-char hex -- the input-0 BIP-143 ALL|FORKID digest, sha256(sha256(...)),
+    # that the method's user Sig argument(s) sign; external signers ECDSA-sign
+    # it DIRECTLY (no further hashing). It is NOT always hash256(preimage): user
+    # signatures are ALL|FORKID, so when the covenant preimage is built under
+    # another mode (SIGHASH_SINGLE, 0x43, is the default for a mutate-only
+    # method) the digest is recomputed over the same transaction under
+    # ALL|FORKID and `preimage` cannot be used to reproduce it. The two are
+    # equal only when the covenant preimage is itself ALL|FORKID. '' when there
+    # is no covenant preimage and the method has no Sig, or executes an
+    # OP_CODESEPARATOR.
     sighash: str = ''
     preimage: str = ''          # hex -- full BIP-143 preimage
     tx_hex: str = ''            # hex -- built TX (P2PKH funding signed, primary input uses placeholder sigs)

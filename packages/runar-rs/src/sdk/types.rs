@@ -734,12 +734,19 @@ mod tests {
 /// F-369's TS fix.
 #[derive(Debug, Clone)]
 pub struct PreparedCall {
-    /// BIP-143 sighash digest (hex) — `hash256(preimage)`, i.e.
-    /// `sha256(sha256(preimage))`. External signers ECDSA-sign these 32 bytes
-    /// DIRECTLY, with no further hashing.
+    /// The digest (hex, 32 bytes) of input 0 under BIP-143 ALL|FORKID,
+    /// `sha256(sha256(...))`, that the method's user `Sig` argument(s) sign.
+    /// External signers ECDSA-sign these 32 bytes DIRECTLY, with no further
+    /// hashing.
+    /// It is NOT always `hash256(preimage)`: user signatures are ALL|FORKID, so
+    /// when the covenant preimage is built under another mode (SIGHASH_SINGLE,
+    /// 0x43, is the default for a mutate-only method) the digest is recomputed
+    /// over the same transaction under ALL|FORKID and `preimage` cannot be used
+    /// to reproduce it. The two are equal only when the covenant preimage is
+    /// itself ALL|FORKID.
     /// F-0083: with no covenant preimage it is still the input-0 ALL|FORKID
     /// digest for the method's Sig(s), or "" when the method executes an
-    /// OP_CODESEPARATOR (subscript unknown; fail closed).
+    /// OP_CODESEPARATOR (subscript unknown; fail closed) or has no Sig.
     pub sighash: String,
     /// Full BIP-143 preimage (hex).
     pub preimage: String,
