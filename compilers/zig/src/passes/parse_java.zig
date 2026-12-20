@@ -1510,7 +1510,7 @@ const Parser = struct {
             self.current = save_current;
         }
 
-        return self.parseExpressionStatement();
+        return self.parseExpressionStatement(true);
     }
 
     /// Peek ahead to decide if the upcoming tokens form a variable declaration
@@ -1789,7 +1789,7 @@ const Parser = struct {
         // as the TS reference does, so the validator can judge it. An empty
         // slot stays null and is refused via `header_requires_update`.
         if (update == null and self.current.kind != .rparen) {
-            if (self.parseExpressionStatement()) |s| update = self.storeUpdateStmt(s);
+            if (self.parseExpressionStatement(false)) |s| update = self.storeUpdateStmt(s);
         }
         // N-128: the update slot holds exactly one statement. Trailing tokens
         // (`i++, j++`) used to be swallowed by the recovery loop below.
@@ -1828,7 +1828,9 @@ const Parser = struct {
         return .{ .return_stmt = .{ .value = expr, .source_loc = loc } };
     }
 
-    fn parseExpressionStatement(self: *Parser) ?Statement {
+    /// `terminated` is false only for a for-loop update slot, which ends at
+    /// the header's `)` rather than at a `;` (F-0361 must not reach it).
+    fn parseExpressionStatement(self: *Parser, terminated: bool) ?Statement {
         const loc = self.currentSourceLoc();
         const expr = self.parseExpression() orelse {
             _ = self.bump();
@@ -1839,7 +1841,7 @@ const Parser = struct {
         if (self.current.kind == .assign) {
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.expect(.semicolon); // F-0361: required, as in javac
+            if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
             return self.buildAssignment(expr, rhs, loc);
         }
 
@@ -1848,7 +1850,7 @@ const Parser = struct {
             const op_kind = self.current.kind;
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.expect(.semicolon); // F-0361: required, as in javac
+            if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
             return self.buildAssignment(expr, compound_rhs, loc);
@@ -1857,20 +1859,20 @@ const Parser = struct {
         // Postfix ++/-- as a statement
         if (self.current.kind == .plus_plus) {
             _ = self.bump();
-            _ = self.expect(.semicolon); // F-0361: required, as in javac
+            if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
             const inc = self.allocator.create(IncrementExpr) catch return null;
             inc.* = .{ .operand = expr, .prefix = false };
             return .{ .expr_stmt = .{ .expr = .{ .increment = inc }, .source_loc = loc } };
         }
         if (self.current.kind == .minus_minus) {
             _ = self.bump();
-            _ = self.expect(.semicolon); // F-0361: required, as in javac
+            if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
             const dec = self.allocator.create(DecrementExpr) catch return null;
             dec.* = .{ .operand = expr, .prefix = false };
             return .{ .expr_stmt = .{ .expr = .{ .decrement = dec }, .source_loc = loc } };
         }
 
-        _ = self.expect(.semicolon); // F-0361: required, as in javac
+        if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 
