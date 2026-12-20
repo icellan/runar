@@ -43,4 +43,4 @@ pub const CrossCovenantRef = struct {
         runar.assert(value == expectedValue);
     }
 };
-// A hash match is byte authentication against a digest fixed at construction, nothing more: whether they came from a particular output depends on how the digest was obtained and bound to that output, which this contract cannot check.
+// A hash match is byte authentication against a digest fixed at construction, nothing more: whether the bytes came from a particular output depends on how the digest was obtained and bound to that output, which this contract cannot check.

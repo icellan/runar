@@ -72,7 +72,7 @@ describe('F-1003: CrossCovenantRef describes a hash match as byte authentication
   it('Zig port: trailer states byte authentication and the provenance condition', () => {
     const text = normalize(read('examples/zig/cross-covenant/CrossCovenantRef.runar.zig'));
     expect(text).toMatch(/byte authentication against a digest fixed at construction/);
-    expect(text).toMatch(/whether they came from a particular output depends on how the digest was obtained/);
+    expect(text).toMatch(/whether the bytes came from a particular output depends on how the digest was obtained/);
   });
 
   // Round 2: the pattern guide made the same claim the examples no longer make.
