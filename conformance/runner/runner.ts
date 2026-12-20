@@ -587,7 +587,7 @@ export function findGoBinary(): string | null {
     join(process.cwd(), 'runar-go.exe'),
   ];
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate)) return quoteArg(candidate);
   }
   // Try PATH
   try {
@@ -621,7 +621,7 @@ export function findRustBinary(): string | null {
     join(process.cwd(), 'runar-compiler-rust.exe'),
   ];
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate)) return quoteArg(candidate);
   }
   // Try PATH
   try {
@@ -632,7 +632,7 @@ export function findRustBinary(): string | null {
     if (existsSync(join(RUST_COMPILER_DIR, 'Cargo.toml'))) {
       try {
         execSync('cargo --version', { stdio: 'pipe', env: cargoAwareEnv() });
-        return `cargo run --release --manifest-path ${join(RUST_COMPILER_DIR, 'Cargo.toml')} --`;
+        return `cargo run --release --manifest-path ${quoteArg(join(RUST_COMPILER_DIR, 'Cargo.toml'))} --`;
       } catch {
         // Cargo not available
       }
@@ -648,11 +648,53 @@ export function findRustBinary(): string | null {
 // `findGoBinary()` etc. return strings like `"go run ."` or
 // `"cargo run --release --manifest-path /path/Cargo.toml --"`. The legacy
 // runner happily concatenated these into a shell command; the new spawn-based
-// runner wants `[cmd, ...args]`. We split on whitespace — paths with spaces
-// would be a problem, but the strings emitted by find* helpers never contain
-// such paths.
-function splitCmd(s: string): { cmd: string; args: string[] } {
-  const parts = s.split(/\s+/).filter(Boolean);
+// runner wants `[cmd, ...args]`.
+//
+// Any filesystem path a find* helper embeds goes through `quoteArg`, which
+// wraps it in double quotes only when it contains whitespace or a double quote;
+// `splitCmd` reads those quotes back. A path without such characters is emitted
+// bare, so the strings other consumers already split on whitespace are
+// unchanged. (F-0805: a checkout under a directory with a space used to be
+// split into a wrong executable and wrong arguments.)
+export function quoteArg(s: string): string {
+  if (!/[\s"]/.test(s)) return s;
+  return `"${s.replace(/(["\\])/g, '\\$1')}"`;
+}
+
+/**
+ * Split a find* command string into the executable and its arguments. Tokens
+ * are separated by whitespace; a double-quoted token may contain whitespace,
+ * and inside quotes `\"` and `\\` are unescaped. Outside quotes a backslash
+ * is literal (Windows paths).
+ */
+export function splitCmd(s: string): { cmd: string; args: string[] } {
+  const parts: string[] = [];
+  let cur = '';
+  let have = false;
+  let inQuote = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (inQuote) {
+      if (c === '\\' && (s[i + 1] === '"' || s[i + 1] === '\\')) {
+        cur += s[++i]!;
+      } else if (c === '"') {
+        inQuote = false;
+      } else {
+        cur += c;
+      }
+    } else if (c === '"') {
+      inQuote = true;
+      have = true;
+    } else if (/\s/.test(c)) {
+      if (have || cur) parts.push(cur);
+      cur = '';
+      have = false;
+    } else {
+      cur += c;
+      have = true;
+    }
+  }
+  if (have || cur) parts.push(cur);
   if (parts.length === 0) {
     return { cmd: '', args: [] };
   }
@@ -1046,7 +1088,7 @@ export function findZigBinary(): string | null {
     join(process.cwd(), 'runar-zig.exe'),
   ];
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate)) return quoteArg(candidate);
   }
   // Try PATH
   try {
@@ -1073,7 +1115,7 @@ export function findRubyBinary(): string | null {
   if (!existsSync(script)) return null;
   try {
     execSync('ruby --version', { stdio: 'pipe' });
-    return `ruby ${script}`;
+    return `ruby ${quoteArg(script)}`;
   } catch {
     return null;
   }
@@ -1100,7 +1142,7 @@ export function findJavaBinary(): string | null {
   } catch {
     return null;
   }
-  return `java -jar ${jarPath}`;
+  return `java -jar ${quoteArg(jarPath)}`;
 }
 
 /** Locate the built runar-java jar, or null if no jar is on disk. */
