@@ -65,5 +65,9 @@ describe('IntegerBoundary (bigint is arbitrary precision, not int64)', () => {
       constructorArgs: { target: SUM },
     });
     expect(r.agrees, `interpreter=${r.interpreterAccepted} vm=${r.vmAccepted}`).toBe(true);
+    // F-0850: agreement alone is satisfied by BOTH engines rejecting. Pin the
+    // expected verdict of each.
+    expect(r.interpreterAccepted, 'the interpreter must accept').toBe(true);
+    expect(r.vmAccepted, 'the compiled script must accept on ScriptVM').toBe(true);
   });
 });

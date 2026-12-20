@@ -103,5 +103,9 @@ describe('StackTrackerRepro (issue #34 — cross-method parameter shadowing)', (
       `source semantics and script semantics disagree — interpreter=${r.interpreterAccepted} ` +
         `vm=${r.vmAccepted} ${r.interpreterError ?? ''} ${r.vmError ?? ''}`,
     ).toBe(true);
+    // F-0850: agreement alone is satisfied by BOTH engines rejecting. Pin the
+    // expected verdict of each.
+    expect(r.interpreterAccepted, 'the interpreter must accept').toBe(true);
+    expect(r.vmAccepted, 'the compiled script must accept on ScriptVM').toBe(true);
   });
 });

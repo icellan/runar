@@ -59,5 +59,39 @@ describe('GoDslBytestringLiteral (a bare ByteString literal)', () => {
       constructorArgs: { target: 10n, expected: EXPECTED },
     });
     expect(r.agrees, `interpreter=${r.interpreterAccepted} vm=${r.vmAccepted}`).toBe(true);
+    // F-0850: agreement alone is satisfied by BOTH engines rejecting. Pin the
+    // expected verdict of each.
+    expect(r.interpreterAccepted, 'the interpreter must accept').toBe(true);
+    expect(r.vmAccepted, 'the compiled script must accept on ScriptVM').toBe(true);
   });
+
+  // F-0850: the rejecting cases above only ran through TestContract. Run them
+  // through the compiled script as well, each engine pinned independently, so
+  // the byte-vs-text distinction is measured on the emitted Script.
+  it.each([
+    ['accepts target 10, a=4, b=6, literal 006a', 10n, EXPECTED, 4n, 6n, true],
+    ['rejects a wrong sum (b=7)', 10n, EXPECTED, 4n, 7n, false],
+    ['rejects a differing literal (006b)', 10n, '006b', 4n, 6n, false],
+    [
+      'rejects the ASCII text of the literal',
+      10n,
+      Buffer.from('006a', 'utf8').toString('hex'),
+      4n,
+      6n,
+      false,
+    ],
+  ] as Array<[string, bigint, string, bigint, bigint, boolean]>)(
+    'differential: %s by BOTH the interpreter and the ScriptVM',
+    (_name, target, expected, a, b, accepted) => {
+      const r = runDifferentialExecution({
+        source,
+        fileName: FILE,
+        method: 'check',
+        args: [a, b],
+        constructorArgs: { target, expected },
+      });
+      expect(r.interpreterAccepted, `interpreter (vm=${r.vmAccepted})`).toBe(accepted);
+      expect(r.vmAccepted, `vm (interpreter=${r.interpreterAccepted})`).toBe(accepted);
+    },
+  );
 });
