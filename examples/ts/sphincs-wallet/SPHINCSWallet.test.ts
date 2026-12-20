@@ -102,6 +102,35 @@ describe('SPHINCSWallet (Hybrid ECDSA + SLH-DSA-SHA2-128s)', () => {
     expect(result.success).toBe(false);
   });
 
+  it('binds the ECDSA key commitment: a valid Bob witness passes only under Bob\'s commitment (F-1142)', () => {
+    // The existing "wrong ECDSA public key hash" case hands Bob's key to a
+    // wallet together with Alice's signature, so a plain ECDSA failure would
+    // satisfy it even if the HASH160 commitment check regressed. Here the
+    // witness is internally consistent for Bob (Bob's key, Bob's signature,
+    // SLH-DSA authorization over Bob's signature) and ONLY the stored ECDSA
+    // commitment changes between the accepted control and the rejection.
+    const bobSigHex = signTestMessage(BOB.privKey);
+    const bobSlhdsaSig = slhSign(params, hexToU8(bobSigHex), sk);
+    const witness = {
+      slhdsaSig: toHex(bobSlhdsaSig),
+      slhdsaPubKey: toHex(pk),
+      sig: bobSigHex,
+      pubKey: BOB.pubKey,
+    };
+
+    const underBob = TestContract.fromSource(source, {
+      ecdsaPubKeyHash: BOB.pubKeyHash,
+      slhdsaPubKeyHash: toHex(slhdsaPubKeyHash),
+    });
+    expect(underBob.call('spend', witness).success).toBe(true);
+
+    const underAlice = TestContract.fromSource(source, {
+      ecdsaPubKeyHash: ecdsaPubKeyHashHex,
+      slhdsaPubKeyHash: toHex(slhdsaPubKeyHash),
+    });
+    expect(underAlice.call('spend', witness).success).toBe(false);
+  });
+
   it('rejects wrong SLH-DSA public key hash', () => {
     const contract = TestContract.fromSource(source, {
       ecdsaPubKeyHash: ecdsaPubKeyHashHex,

@@ -171,6 +171,43 @@ fn test_spend_wrong_ecdsa_pub_key_hash() {
     assert!(result.is_err(), "expected spend to fail with wrong ECDSA public key hash");
 }
 
+/// Isolates the ECDSA key commitment (F-1142). The witness is internally
+/// consistent for Bob (Bob's real key, Bob's real signature, SLH-DSA
+/// authorization over Bob's signature), so a backend ECDSA failure cannot
+/// explain a rejection. Only the stored ECDSA commitment differs between the
+/// accepted control (Bob's) and the rejection (Alice's), and the panic must
+/// name the commitment assertion.
+#[test]
+fn test_spend_bob_witness_binds_to_ecdsa_commitment() {
+    let (_, alice_hash, kp, slhdsa_pub_key_hash) = setup_keys();
+
+    let bob_pk = BOB.pub_key.to_vec();
+    let bob_sig = BOB.sign_test_message();
+    let slhdsa_sig = slh_sign(&SLH_SHA2_128S, &bob_sig, &kp.sk);
+
+    let under_bob = SPHINCSWallet {
+        ecdsa_pub_key_hash: hash160(&bob_pk),
+        slhdsa_pub_key_hash: slhdsa_pub_key_hash.clone(),
+    };
+    under_bob.spend(&slhdsa_sig, &kp.pk, &bob_sig, &bob_pk);
+
+    let under_alice = SPHINCSWallet {
+        ecdsa_pub_key_hash: alice_hash,
+        slhdsa_pub_key_hash,
+    };
+    let err = std::panic::catch_unwind(|| under_alice.spend(&slhdsa_sig, &kp.pk, &bob_sig, &bob_pk))
+        .expect_err("expected spend to fail when only the ECDSA commitment changes to Alice's");
+    let msg = err
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| err.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default();
+    assert!(
+        msg.contains("hash160(pub_key) == self.ecdsa_pub_key_hash"),
+        "rejection must come from the ECDSA commitment assertion, got: {msg:?}"
+    );
+}
+
 #[test]
 fn test_spend_wrong_slhdsa_pub_key_hash() {
     let (ecdsa_pub_key, ecdsa_pub_key_hash, _, slhdsa_pub_key_hash) = setup_keys();
