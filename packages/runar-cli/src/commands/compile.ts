@@ -52,16 +52,91 @@ function serializeAnfForLean(anf: unknown): string {
   });
 }
 
-/** Locate the Lean `runarVerify` executable via `RUNAR_VERIFY_BIN` or workspace walk-up. */
-function findRunarVerifyBin(startDir: string): string | null {
-  const fromEnv = process.env['RUNAR_VERIFY_BIN'];
-  if (fromEnv && fromEnv.length > 0) {
-    return fs.existsSync(fromEnv) ? fromEnv : null;
+const RUNAR_VERIFY_REL = ['runar-verification', '.lake', 'build', 'bin', 'runarVerify'];
+
+/**
+ * X-0047: refuse a verifier binary we should not execute. The binary is
+ * realpath'd by the caller; this checks that it is a regular executable file
+ * owned by the current user and neither group- nor world-writable. Ownership
+ * and mode bits are not meaningful on Windows, so they are skipped there.
+ */
+function assertTrustedVerifierFile(realBin: string): void {
+  const st = fs.statSync(realBin);
+  if (!st.isFile()) {
+    throw new Error(`Refusing to run Lean verifier ${realBin}: not a regular file.`);
   }
-  let dir = path.resolve(startDir);
+  if (process.platform === 'win32') return;
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(
+      `Refusing to run Lean verifier ${realBin}: not owned by the current user (uid ${String(st.uid)}).`,
+    );
+  }
+  if ((st.mode & 0o022) !== 0) {
+    throw new Error(
+      `Refusing to run Lean verifier ${realBin}: group- or world-writable (mode ${(st.mode & 0o777).toString(8)}).`,
+    );
+  }
+  try {
+    fs.accessSync(realBin, fs.constants.X_OK);
+  } catch {
+    throw new Error(`Refusing to run Lean verifier ${realBin}: not executable.`);
+  }
+}
+
+function isInside(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * Locate the Lean `runarVerify` executable (X-0047). Only trusted places are
+ * consulted, never the input file's directory or the working directory:
+ *
+ * 1. an explicit `RUNAR_VERIFY_BIN` (the user named that path; a symlink they
+ *    named is followed). A path that does not exist yields `null`.
+ * 2. a walk-up from the CLI's OWN module directory (`cliModuleDir`), i.e. the
+ *    monorepo checkout the CLI runs from. An installed CLI (a `node_modules`
+ *    segment in its path) has no walk-up, because the directories above it
+ *    belong to the project being built, not to the CLI.
+ *
+ * The walk-up result must resolve (realpath) to a location inside the
+ * directory it was found under, so a symlink cannot point it elsewhere.
+ * Whatever is located must pass `assertTrustedVerifierFile`; a failure throws
+ * and never falls back to another candidate. Returns `null` when none exists.
+ */
+export function locateRunarVerifyBin(
+  cliModuleDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const fromEnv = env['RUNAR_VERIFY_BIN'];
+  if (fromEnv && fromEnv.length > 0) {
+    if (!fs.existsSync(fromEnv)) return null;
+    const real = fs.realpathSync(fromEnv);
+    assertTrustedVerifierFile(real);
+    return real;
+  }
+  const start = path.resolve(cliModuleDir);
+  if (start.split(path.sep).includes('node_modules')) return null;
+  let dir = start;
   while (true) {
-    const candidate = path.join(dir, 'runar-verification', '.lake', 'build', 'bin', 'runarVerify');
-    if (fs.existsSync(candidate)) return candidate;
+    const candidate = path.join(dir, ...RUNAR_VERIFY_REL);
+    // lstat, not existsSync: a dangling symlink is still a candidate to refuse.
+    if (fs.lstatSync(candidate, { throwIfNoEntry: false })) {
+      let real: string;
+      try {
+        real = fs.realpathSync(candidate);
+      } catch {
+        throw new Error(`Refusing to run Lean verifier ${candidate}: cannot resolve it (dangling link).`);
+      }
+      const root = fs.realpathSync(dir);
+      if (!isInside(root, real)) {
+        throw new Error(
+          `Refusing to run Lean verifier ${candidate}: it resolves to ${real}, outside the trusted root ${root}.`,
+        );
+      }
+      assertTrustedVerifierFile(real);
+      return real;
+    }
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
@@ -74,9 +149,9 @@ function verifyWithLean(
   rawAnf: unknown,
   scriptHex: string,
   foldOn: boolean,
-  startDir: string,
 ): LeanVerifyOutput {
-  const verifyBin = findRunarVerifyBin(startDir);
+  // X-0047: located from the CLI's own install location, never from the input.
+  const verifyBin = locateRunarVerifyBin(path.dirname(fileURLToPath(import.meta.url)));
   if (!verifyBin) {
     throw new Error(
       'Lean verifier binary `runarVerify` not found. Build it with `cd runar-verification && lake build runarVerify` or set RUNAR_VERIFY_BIN.',
@@ -553,7 +628,7 @@ export async function compileCommand(
       }
       let leanRes: LeanVerifyOutput;
       try {
-        leanRes = verifyWithLean(rawAnf, scriptHex, foldOn, path.dirname(resolvedPath));
+        leanRes = verifyWithLean(rawAnf, scriptHex, foldOn);
       } catch (err) {
         console.error(`  Lean verification error: ${(err as Error).message}`);
         errorCount++;
