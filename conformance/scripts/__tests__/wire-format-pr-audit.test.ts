@@ -1709,6 +1709,11 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // test_bip143_interop.py, bip143_interop_spec.rb and bip143_interop.rs; the
     // fixture did not move because no byte did. Each is spent, and must be
     // deleted, on the next edit to its file.
+    // 2026-12-20 — SPENT and deleted (user decision): F-0712 moves the
+    // sdk-anf-interpreter pin (wots-verdict-probe) and edits both
+    // `packages/runar-rs/src/sdk/anf_interpreter.rs` and
+    // `packages/runar-zig/src/sdk_anf_interpreter.zig`, so their content pins
+    // no longer match and the entries suppressed nothing.
     const entries = loadExceptions(REPO_ROOT);
     const zigReviewer =
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
@@ -1721,8 +1726,6 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
         expires: '2027-06-16',
         reviewer: smallmiscReviewer,
       },
-      'packages/runar-rs/src/sdk/anf_interpreter.rs': { expires: '2027-06-16', reviewer: smallmiscReviewer },
-      'packages/runar-zig/src/sdk_anf_interpreter.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_contract.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_state.zig': { expires: '2027-06-16', reviewer: zigReviewer },

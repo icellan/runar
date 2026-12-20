@@ -1,6 +1,6 @@
 {
   "documentation": "Escape hatch for the must-move-a-golden gate (conformance/scripts/wire-format-pr-audit.ts). An entry suppresses ONE exact wire-format path for the PR that adds it, when that change genuinely cannot move any pinned bytes (e.g. a comment-only touch, or a private-helper rename proven byte-identical over the state value-class matrix). Every field is required: \"path\" (exact, no globs), \"reason\" (>= 20 chars), \"date\" (ISO, when it was granted), \"expires\" (ISO, at most 180 days after \"date\" — hard failure once passed), \"sha256\" (64 hex chars: the sha256 of that file's REVIEWED content, so the entry authorises one version of the file and self-invalidates on the next edit, exactly like conformance/golden-provenance-allowlist.json), and \"reviewer\" (sign-off marker, e.g. \"gh:handle\"). Entries are printed on EVERY run of the gate and are reviewed in the diff like any other code. The entry COUNT is asserted to be zero by scripts/__tests__/wire-format-pr-audit.test.ts, so adding one is a deliberate, reviewed edit to that assertion — never a quiet JSON append. Prefer moving a golden. See conformance/README.md -> 'Encoding-change checklist'.",
-    "entries": [
+  "entries": [
     {
       "path": "packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java",
       "reason": "refuse-only / bookkeeping-only (F-0593, F-0677): prepareCall refuses a wrong user-arg count and an oversized script before any tx is built; finalizeCall of an already-committed PreparedCall no longer moves the tracked currentUtxo back to the spent output; no encoder or splicing path changes, so no pinned byte can move",
@@ -8,14 +8,6 @@
       "expires": "2027-06-16",
       "sha256": "cc3f60c15ec1f6a81e9e546438bdf17493f8245b21c682bb6b079a72c2874a22",
       "reviewer": "fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)"
-    },
-    {
-      "path": "packages/runar-zig/src/sdk_anf_interpreter.zig",
-      "reason": "refuse-only (F-0639, F-0641): safediv/divmod(minInt,-1) and out-of-range split lengths now abort through ScriptNumberError instead of panicking, safemod(x,-1) returns 0 without a trapping @rem; split predicates are equivalent for every non-overflowing input, so no pinned byte can move",
-      "date": "2026-12-18",
-      "expires": "2027-06-16",
-      "sha256": "42b003fe4280ab5a50047fd9944f0cad2af8bd0292aceb16555e7b382c59b0e3",
-      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
     },
     {
       "path": "packages/runar-zig/src/sdk_call.zig",
@@ -48,14 +40,6 @@
       "expires": "2027-06-16",
       "sha256": "6c7d8c8fc8eff9633cf5b18b08e6f70f675478cbf037b3f5e0af088fd39d8db4",
       "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
-    },
-    {
-      "path": "packages/runar-rs/src/sdk/anf_interpreter.rs",
-      "reason": "bound-only (F-0680): the ANF interpreter evaluates, it does not splice; a shift count at or past the operand's bit length now returns the same all-zero bytes without building the BigUint, and num2bin/int2str widths above 4 MiB are refused instead of allocated; in-range values compute as before, so no pinned byte can move",
-      "date": "2026-12-18",
-      "expires": "2027-06-16",
-      "sha256": "b06d0c72e64ccb9965eb68d7ff2baf56cb8ebd29a7156164c10a85237ec06225",
-      "reviewer": "fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)"
     },
     {
       "path": "packages/runar-py/runar/sdk/local_signer.py",
