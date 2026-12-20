@@ -61,6 +61,10 @@ fn test_check_inv_roundtrip() {
 // (+1 mod p) and must panic, so dropping any one per-coordinate assertion makes exactly
 // one coordinate fail. Native Rust only: not emitted Script.
 const FIELD_P: i64 = 2013265921;
+const MUL_A: [i64; 4] = [2013265920, 2013265919, 2013265900, 1234567]; // three coefficients within 21 of p
+const MUL_B: [i64; 4] = [2013265919, 2013265918, 7, 2013265800];
+const MUL_E: [i64; 4] = [1972526257, 95089617, 370057285, 2010796957];
+
 const FOLD_X: i64 = 31;
 const FOLD_FX: [i64; 4] = [1082605915, 1318806220, 797456116, 1030451475];
 const FOLD_FNX: [i64; 4] = [1911913, 1095584267, 552172615, 686283703];
@@ -77,6 +81,15 @@ fn rejects<F: FnOnce() + std::panic::UnwindSafe>(f: F) -> bool {
     std::panic::catch_unwind(f).is_err()
 }
 
+fn run_mul(e: [i64; 4]) {
+    let c = BabyBearExt4Demo {};
+    c.check_mul(
+        MUL_A[0], MUL_A[1], MUL_A[2], MUL_A[3],
+        MUL_B[0], MUL_B[1], MUL_B[2], MUL_B[3],
+        e[0], e[1], e[2], e[3],
+    );
+}
+
 fn run_fold(eg: [i64; 4]) {
     let c = BabyBearExt4Demo {};
     c.check_fri_fold(
@@ -86,6 +99,15 @@ fn run_fold(eg: [i64; 4]) {
         FOLD_ALPHA[0], FOLD_ALPHA[1], FOLD_ALPHA[2], FOLD_ALPHA[3],
         eg[0], eg[1], eg[2], eg[3],
     );
+}
+
+#[test]
+fn test_check_mul_independent_reduced_near_modulus_product() {
+    run_mul(MUL_E); // control: the full reference tuple is accepted
+    for i in 0..4 {
+        let e = mutate(MUL_E, i);
+        assert!(rejects(move || run_mul(e)), "mul coordinate {i} + 1 must be rejected");
+    }
 }
 
 #[test]

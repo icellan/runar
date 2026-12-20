@@ -99,6 +99,11 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "bsv21-token-wrong-sig")) return probeBSV21TokenWrongSig();
     if (std.mem.eql(u8, probe_case, "ordinal-nft-wrong-pubkey")) return probeOrdinalNFTWrongPubkey();
     if (std.mem.eql(u8, probe_case, "ordinal-nft-wrong-sig")) return probeOrdinalNFTWrongSig();
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-control")) return probeBabyBearExt4Mul(4);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-mut-0")) return probeBabyBearExt4Mul(0);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-mut-1")) return probeBabyBearExt4Mul(1);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-mut-2")) return probeBabyBearExt4Mul(2);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-mut-3")) return probeBabyBearExt4Mul(3);
     if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-control")) return probeBabyBearExt4Fold(4);
     if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-0")) return probeBabyBearExt4Fold(0);
     if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-1")) return probeBabyBearExt4Fold(1);
@@ -641,6 +646,16 @@ fn probeAuctionCloseWrongSig() !void {
 // vector is the Plonky3-generated "generator power: x = g^1" row of
 // tests/vectors/fri_colinearity.json. `mutated` 0..3 adds one to that single expected
 // coordinate (mod p); 4 leaves the tuple unmodified (the control, which must exit 0).
+fn probeBabyBearExt4Mul(mutated: usize) !void {
+    const p: i64 = 2013265921;
+    const a = [_]i64{ 2013265920, 2013265919, 2013265900, 1234567 };
+    const b = [_]i64{ 2013265919, 2013265918, 7, 2013265800 };
+    var e = [_]i64{ 1972526257, 95089617, 370057285, 2010796957 };
+    if (mutated < 4) e[mutated] = @mod(e[mutated] + 1, p);
+    const c = BabyBearExt4Demo.init();
+    c.checkMul(a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], e[0], e[1], e[2], e[3]);
+}
+
 fn probeBabyBearExt4Fold(mutated: usize) !void {
     const p: i64 = 2013265921;
     const fx = [_]i64{ 1082605915, 1318806220, 797456116, 1030451475 };

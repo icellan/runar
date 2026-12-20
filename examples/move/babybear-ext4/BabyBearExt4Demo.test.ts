@@ -51,6 +51,10 @@ describe('BabyBearExt4Demo (Move)', () => {
 // per-coordinate assertions makes exactly one row fail. Interpreter-level only:
 // this proves the contract's assertion structure + builtin semantics against the
 // reference, not emitted-Script behaviour.
+const MUL_A = [2013265920n, 2013265919n, 2013265900n, 1234567n]; // three coefficients within 21 of p
+const MUL_B = [2013265919n, 2013265918n, 7n, 2013265800n];
+const MUL_E = [1972526257n, 95089617n, 370057285n, 2010796957n];
+
 const FOLD_X = 31n;
 const FOLD_FX = [1082605915n, 1318806220n, 797456116n, 1030451475n];
 const FOLD_FNX = [1911913n, 1095584267n, 552172615n, 686283703n];
@@ -71,6 +75,17 @@ function mutate(e: bigint[], i: number): bigint[] {
 }
 
 describe('BabyBearExt4Demo (Move) independent Ext4 vectors', () => {
+  it.each(MUTATIONS)('checkMul reduced near-modulus product: %s', (_name, i) => {
+    const c = TestContract.fromSource(source, {}, FILE_NAME);
+    const e = mutate(MUL_E, i);
+    const r = c.call('checkMul', {
+      a0: MUL_A[0], a1: MUL_A[1], a2: MUL_A[2], a3: MUL_A[3],
+      b0: MUL_B[0], b1: MUL_B[1], b2: MUL_B[2], b3: MUL_B[3],
+      e0: e[0], e1: e[1], e2: e[2], e3: e[3],
+    });
+    expect(r.success).toBe(i === -1);
+  });
+
   it.each(MUTATIONS)('checkFriFold Plonky3 vector: %s', (_name, i) => {
     const c = TestContract.fromSource(source, {}, FILE_NAME);
     const eg = mutate(FOLD_EG, i);

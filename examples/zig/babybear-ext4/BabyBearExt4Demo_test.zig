@@ -59,6 +59,17 @@ test "checkInv: x * inv(x) = (1,0,0,0)" {
 // exit 0 and each single-coordinate mutation must abort with a Rúnar assertion, so
 // dropping any one of the four per-coordinate asserts leaves exactly one case green.
 // Native Zig run only; not emitted Script. Not run locally (host Zig 0.17 vs repo 0.16).
+test "checkMul accepts the independent near-modulus reduced product" {
+    try root.expectProbeSucceeds("babybear-ext4-mul-control");
+}
+
+test "checkMul rejects each single-coordinate mutation of the independent product" {
+    try root.expectAssertFailure("babybear-ext4-mul-mut-0");
+    try root.expectAssertFailure("babybear-ext4-mul-mut-1");
+    try root.expectAssertFailure("babybear-ext4-mul-mut-2");
+    try root.expectAssertFailure("babybear-ext4-mul-mut-3");
+}
+
 test "checkFriFold accepts the Plonky3 reference tuple" {
     try root.expectProbeSucceeds("babybear-ext4-fold-control");
 }

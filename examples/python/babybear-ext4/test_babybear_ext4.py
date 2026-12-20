@@ -81,6 +81,10 @@ def test_check_mul_nontrivial():
 import pytest  # noqa: E402
 
 FIELD_P = 2013265921
+MUL_A = (2013265920, 2013265919, 2013265900, 1234567)  # three coefficients within 21 of p
+MUL_B = (2013265919, 2013265918, 7, 2013265800)
+MUL_E = (1972526257, 95089617, 370057285, 2010796957)
+
 FOLD_X = 31
 FOLD_FX = (1082605915, 1318806220, 797456116, 1030451475)
 FOLD_FNX = (1911913, 1095584267, 552172615, 686283703)
@@ -93,6 +97,17 @@ MUTATED_COORDINATE = [-1, 0, 1, 2, 3]
 
 def _mutate(e, i):
     return tuple((v + 1) % FIELD_P if k == i else v for k, v in enumerate(e))
+
+
+@pytest.mark.parametrize("i", MUTATED_COORDINATE)
+def test_check_mul_independent_reduced_near_modulus_product(i):
+    c = BabyBearExt4Demo()
+    e = _mutate(MUL_E, i)
+    if i == -1:
+        c.check_mul(*MUL_A, *MUL_B, *e)
+    else:
+        with pytest.raises(AssertionError):
+            c.check_mul(*MUL_A, *MUL_B, *e)
 
 
 @pytest.mark.parametrize("i", MUTATED_COORDINATE)
