@@ -504,8 +504,11 @@ pub fn deploy(
     provider: ?Provider,
     signer: ?Signer,
     options: DeployOptions,
-) ContractError![]u8;
+) ![]u8;
 ```
+
+The error set is inferred: it contains the [`ContractError`](#16-error-handling)
+members plus whatever the provider, signer and builders return.
 
 `DeployOptions`:
 
@@ -513,6 +516,8 @@ pub fn deploy(
 pub const DeployOptions = struct {
     satoshis: i64,             // amount locked into the contract output
     change_address: ?[]const u8 = null, // defaults to the signer's address
+    funding_signer: ?Signer = null,     // signs the P2PKH funding inputs when a different key owns them; defaults to the connected signer
+    acknowledge_unsound: []const []const u8 = &.{}, // builtins the caller accepts although the compiler does not claim them sound; must name each one when the artifact declares unsound_primitives, ignored otherwise
 };
 ```
 
@@ -588,17 +593,29 @@ pub fn call(
     provider: ?Provider,
     signer: ?Signer,
     options: ?CallOptions,
-) ContractError![]u8;
+) ![]u8;
 ```
 
-`CallOptions`:
+`CallOptions` (every field is optional; see
+[src/sdk_types.zig](src/sdk_types.zig) for the full field comments):
 
 ```zig
 pub const CallOptions = struct {
     satoshis: i64 = 0,                        // override continuation amount
     change_address: ?[]const u8 = null,
+    change_pub_key: ?[]const u8 = null,       // key (hex) whose hash160 is the covenant's _changePKH; defaults to the signer's key
     new_state: ?[]const StateValue = null,    // skip ANF auto-state
+    outputs: ?[]const OutputSpec = null,      // several continuation outputs { satoshis, state }; wins over new_state
     data_outputs: ?[]const ContractOutput = null, // skip addDataOutput resolution
+    terminal_outputs: ?[]const ContractOutput = null, // methods that fully spend the contract UTXO: exactly these outputs, no continuation, no change
+    funding_utxos: ?[]const UTXO = null,      // extra P2PKH funding inputs for terminal calls
+    fee_utxo: ?UTXO = null,                   // one P2PKH input consumed entirely as fee on a terminal call
+    additional_contract_inputs: ?[]const UTXO = null, // more contract UTXOs spent in the same call (e.g. merge)
+    additional_contract_input_args: ?[]const []const StateValue = null, // per-input arg overrides for the above
+    locktime: ?u32 = null,                    // nLockTime of the call tx; non-zero also defaults sequence to 0xfffffffe
+    sequence: ?u32 = null,                    // nSequence written on every input
+    funding_signer: ?Signer = null,           // signs the P2PKH funding / fee inputs when a different key owns them
+    max_funding_inputs: ?usize = null,        // cap on funding inputs added to a non-terminal call
 };
 ```
 
@@ -678,72 +695,96 @@ becomes `null` because the script was spent without continuation.
 
 ### 9b. Multi-signer prepareCall / finalizeCall
 
-**Not yet exposed in the Zig SDK.**
-
-The other six SDK tiers (TypeScript, Go, Rust, Python, Java, Ruby) ship a
-two-step calling flow for hardware wallets and multi-party signing:
-`prepareCall(...) → PreparedCall { tx_hex, sighashes }` followed by
-`finalizeCall(prepared, signatures)`. This API is on the Rúnar roadmap
-for the Zig SDK; until it lands, use one of the workarounds below.
-
-**Workaround 1 — implement a custom `Signer` vtable** that proxies the
-sighash digest out to your hardware wallet, prompts the user, and
-returns the DER signature. Because the contract `call` flow signs each
-Sig parameter independently, an `ExternalSigner` that blocks on a UI
-prompt is functionally equivalent to a `prepareCall` / `finalizeCall`
-round-trip — the difference is only that the prompt happens inside
-`call()` instead of between two SDK calls.
+`prepareCall` / `finalizeCall` is the two-step flow for hardware wallets and
+multi-party signing: `prepareCall` builds the call transaction with 72-byte
+zero-filled placeholders at every `Sig` argument, signs the P2PKH funding
+inputs with the connected signer, and returns the BIP-143 sighash for each
+`Sig` placeholder; the caller gets those signed elsewhere and hands the DER
+signatures to `finalizeCall`, which splices them into the unlocking script and
+broadcasts. Both live on `RunarContract` in
+[src/sdk_contract.zig](src/sdk_contract.zig); `PreparedCall` is exported from
+`root.zig`.
 
 ```zig
-fn promptHardwareWallet(
-    allocator: std.mem.Allocator,
-    tx_hex: []const u8,
-    input_index: usize,
-    subscript: []const u8,
-    satoshis: i64,
-    sighash_type: ?u32,
-) runar.sdk_signer.SignerError![]u8 {
-    // Emit tx_hex + (input_index, subscript, satoshis) to your device,
-    // wait for the user to approve, return DER||sighash_byte hex.
-    _ = sighash_type;
-    return device.sign(allocator, tx_hex, input_index, subscript, satoshis);
-}
+pub fn prepareCall(
+    self: *RunarContract,
+    method_name: []const u8,
+    args: []const StateValue,
+    provider: ?Provider,
+    signer: ?Signer,
+    options: ?CallOptions,
+) !PreparedCall;
 
-var signer_state = runar.ExternalSigner{
-    .pub_key = device_pubkey_hex,
-    .address = device_address_str,
-    .sign_fn = promptHardwareWallet,
-};
-const txid = try contract.call(
-    "increment", &.{},
+pub fn finalizeCall(
+    self: *RunarContract,
+    prepared: *PreparedCall,
+    signatures: []const []const u8,
+    provider: ?Provider,
+) ![]u8;
+
+pub fn finalizeCallWithLateArgs(
+    self: *RunarContract,
+    prepared: *PreparedCall,
+    signatures: []const []const u8,
+    late_args: []const LateArg,   // LateArg = struct { index: usize, hex: []const u8 }
+    provider: ?Provider,
+) ![]u8;
+```
+
+The fields a signing UI reads on `PreparedCall`:
+
+| Field | Meaning |
+|-------|---------|
+| `tx_hex` | the transaction with placeholder signatures, for display or inspection |
+| `sighashes` | one 32-byte BIP-143 digest per `Sig` placeholder, hex (64 characters) |
+| `sig_indices` | for each entry of `sighashes`, the index of the matching `Sig` among the method's user-visible arguments |
+
+The remaining fields are opaque state `finalizeCall` consumes. Call
+`prepared.deinit(allocator)` when done.
+
+```zig
+// Sig arguments are passed as .{ .int = 0 } placeholders, as in call().
+var prepared = try contract.prepareCall(
+    "spend",
+    &.{ .{ .int = 0 } },
     provider,
-    signer_state.signer(),
+    signer,
     null,
 );
+defer prepared.deinit(allocator);
+
+// Hand prepared.sighashes[i] to the external signer. It returns a hex DER
+// signature with the SIGHASH_ALL | FORKID byte (0x41) appended, the same
+// format Signer.sign returns.
+const sig = try device.signDigest(allocator, prepared.sighashes[0]);
+defer allocator.free(sig);
+
+const txid = try contract.finalizeCall(
+    &prepared,
+    &[_][]const u8{sig},
+    provider,
+);
+defer allocator.free(txid);
 ```
 
-**Workaround 2 — manually drive the building blocks.** `RunarContract`
-exposes `getLockingScript`, `getCodePartHex`, `getCodeSepIndex`,
-`buildUnlockingScript`, and `adjustCodeSepOffset`; together with
-[`buildCallTransaction`](src/sdk_call.zig),
-[`computeOpPushTx`](src/sdk_oppushtx.zig), and
-[`insertUnlockingScript`](src/sdk_contract.zig) you can replicate the
-two-pass convergence by hand and hand the unsigned tx + computed sighash
-to an off-line signer.
+`signatures` must hold exactly one entry per element of
+`prepared.sig_indices`, in the same order; any other count fails with
+`error.SignatureCountMismatch`. `prepareCall` supports stateless contracts and
+stateful contracts whose public methods take `Sig` parameters. BIP-143 leaves
+the input scripts out of the sighash, so a real DER signature that is a byte or
+two shorter than the placeholder does not invalidate the signature; the
+transaction pays a marginally higher effective fee.
 
-Track the planned `prepareCall` / `finalizeCall` API at the project
-issue tracker
-(<https://github.com/icellan/runar/issues>); when it ships, the surface
-will mirror the Go and Rust shapes:
+`finalizeCallWithLateArgs` additionally fills byte-string arguments whose value
+is only known after signing (a WOTS+ signature over the sha256 of the ECDSA
+signature, for example). Each was passed to `prepareCall` as a hex placeholder
+of the same byte length, so the transaction size and fee do not change. A bad
+late argument returns a `LateArg*` error and leaves `prepared` usable for a
+corrected retry.
 
-```zig
-// Planned, not yet implemented:
-//
-// var prepared = try contract.prepareCall(method, args, provider, signer, options);
-// defer prepared.deinit(allocator);
-// const sigs = try external_device.signEach(prepared.sighashes);
-// const txid = try contract.finalizeCall(prepared, sigs);
-```
+If the signing step can block inside `call()` instead, a custom `Signer`
+(for example an `ExternalSigner` whose `sign_fn` prompts a device) is the
+simpler route; it needs no second SDK call.
 
 ### 9c. BRC-100 wallet signing
 
@@ -960,10 +1001,13 @@ contract.connect(provider, signer);
 const txid = try contract.call("increment", &.{}, null, null, null);
 ```
 
-There is no `fromTxId` helper in the Zig SDK today (the TS, Go, Rust,
-and Python SDKs ship one). To reconnect from a txid, fetch the
-transaction via the provider and construct the UTXO yourself before
-calling `fromUtxo`.
+`RunarContract` itself has only `fromUtxo`. The wrapper that
+[`generateZig`](#12-typed-contract-bindings) emits also has a
+`fromTxId(allocator, artifact, txid, output_index, provider)`, which
+fetches the transaction with `provider.getTransaction`, builds the UTXO from
+the requested output, and calls its own `fromUtxo`. Without a generated
+wrapper, fetch the transaction via the provider and construct the UTXO
+yourself before calling `RunarContract.fromUtxo`.
 
 ---
 
@@ -1008,9 +1052,9 @@ field for tests that want to model rate spikes.
 
 ## 12. Typed contract bindings
 
-`generateZig(allocator, &artifact)` produces a typed Zig wrapper around
-a compiled artifact: a constructor-args struct plus one method stub per
-public ABI entry.
+`generateZig(allocator, &artifact)` produces the source of a typed Zig
+wrapper around a compiled artifact. The wrapper holds a `*RunarContract`
+and forwards to it, so it deploys, calls and reconnects like the SDK itself.
 
 ```zig
 const wrapper_src = try runar.generateZig(allocator, &artifact);
@@ -1021,39 +1065,34 @@ try std.fs.cwd().writeFile(.{
 });
 ```
 
-For the Counter contract the generated source looks like:
+For an artifact named `Counter` the generated file contains (see the header
+comment of [src/sdk_codegen.zig](src/sdk_codegen.zig) for the full list):
 
-```zig
-// GENERATED — do not edit by hand.
-const std = @import("std");
+- `CounterConstructorArgs`, a struct with one typed field per constructor
+  parameter (omitted when the constructor takes none);
+- for stateful contracts, `CounterStatefulCallOptions` and `OutputSpec`; for
+  contracts with terminal methods, `TerminalOutput`;
+- `CounterContract`, a struct wrapping a `*sdk.RunarContract`, with
+  `init`, `fromUtxo`, `fromTxId(allocator, artifact, txid, output_index,
+  provider)`, `deinit`, `connect`, `attachInscription`, `getLockingScript`
+  and `deploy`;
+- one method per public ABI entry point that builds the argument list and
+  calls `RunarContract.call` (or `prepareCall`); `Sig` and `SigHashPreimage`
+  parameters and the compiler-injected stateful parameters are not part of
+  the wrapper signature;
+- `prepare<Method>` / `finalize<Method>` for every method with a `Sig`
+  parameter, forwarding to `prepareCall` / `finalizeCall` ([section 9b](#9b-multi-signer-preparecall--finalizecall));
+- for stateful contracts, one accessor per state field that decodes it from
+  the contract's current state.
 
-pub const CounterArgs = struct {
-    count: i64,
-};
-
-pub const Counter = struct {
-    args: CounterArgs,
-
-    pub fn init(args: CounterArgs) Counter { return .{ .args = args }; }
-
-    /// ABI method `increment`.
-    pub fn increment(self: *Counter) void { _ = self; }
-
-    /// ABI method `decrement`.
-    pub fn decrement(self: *Counter) void { _ = self; }
-};
-```
-
-Today the wrapper is a typed shell over the constructor args plus
-method-name stubs; it is intended to be wired to your own `RunarContract`
-instance in glue code. ABI types map to Zig as follows (see
-[src/sdk_codegen.zig](src/sdk_codegen.zig)):
+ABI types map to Zig as follows:
 
 | ABI type | Zig type |
 |----------|----------|
 | `bigint` | `i64` |
 | `boolean` | `bool` |
 | `Sig`, `PubKey`, `Addr`, `ByteString`, `Ripemd160`, `Sha256`, `Point`, `SigHashPreimage` | `[]const u8` (hex) |
+| `RabinSig`, `RabinPubKey` | `[]const u8` (decimal string, passed as `.big_int`) |
 | anything else | `[]const u8` (hex) |
 
 ---
@@ -1453,13 +1492,30 @@ pub const ConstructorSlot = struct {
 ```zig
 pub const ContractError = error{
     NotDeployed,
+    UnseedableStateField,
     MethodNotFound,
     ArgCountMismatch,
+    InvalidConstructorArg,
+    InvalidMethodArg,
     NoProviderOrSigner,
     DeployFailed,
     CallFailed,
     OutOfMemory,
     InsufficientFunds,
+    SignatureCountMismatch,
+    RawOutputLayoutUnsupported,
+    TerminalAdditionalContractInputsUnsupported,
+    AdditionalContractInputsUnsupported,
+    SingleContinuationMergeUnsupported,
+    ChangeAddressMismatch,
+    LateArgIndexOutOfRange,
+    LateArgSigSlot,
+    LateArgNotByteString,
+    LateArgNotHex,
+    LateArgNoPlaceholder,
+    LateArgLengthMismatch,
+    LateArgDuplicateIndex,
+    PrepareCallExtraOutputsUnsupported,
 };
 
 pub const RunarContract = struct {
@@ -1487,7 +1543,7 @@ pub const RunarContract = struct {
         provider: ?Provider,
         signer: ?Signer,
         options: DeployOptions,
-    ) ContractError![]u8;
+    ) ![]u8;
 
     pub fn call(
         self: *RunarContract,
@@ -1496,7 +1552,29 @@ pub const RunarContract = struct {
         provider: ?Provider,
         signer: ?Signer,
         options: ?CallOptions,
-    ) ContractError![]u8;
+    ) ![]u8;
+
+    pub fn prepareCall(
+        self: *RunarContract,
+        method_name: []const u8,
+        args: []const StateValue,
+        provider: ?Provider,
+        signer: ?Signer,
+        options: ?CallOptions,
+    ) !PreparedCall;
+    pub fn finalizeCall(
+        self: *RunarContract,
+        prepared: *PreparedCall,
+        signatures: []const []const u8,
+        provider: ?Provider,
+    ) ![]u8;
+    pub fn finalizeCallWithLateArgs(
+        self: *RunarContract,
+        prepared: *PreparedCall,
+        signatures: []const []const u8,
+        late_args: []const LateArg,
+        provider: ?Provider,
+    ) ![]u8;
 
     pub fn fromUtxo(
         allocator: std.mem.Allocator,
@@ -1958,6 +2036,7 @@ pub fn hexToBytes(allocator: std.mem.Allocator, hex: []const u8) ![]u8;
 
 ```zig
 pub const InterpreterError = error{ MethodNotFound, OutOfMemory };
+pub const StrictError = error{ MethodNotFound, OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled };
 
 pub const ANFProgram = struct { /* ... */ };
 pub const ANFProperty = struct { /* ... */ };
@@ -2145,12 +2224,12 @@ failure modes without a catch-all.
 |-----------|--------|----------|
 | `ProviderError` | [src/sdk_provider.zig](src/sdk_provider.zig) | `NotFound`, `BroadcastFailed`, `NetworkError`, `OutOfMemory` |
 | `SignerError` | [src/sdk_signer.zig](src/sdk_signer.zig) | `InvalidKey`, `SigningFailed`, `OutOfMemory`, `InvalidEncoding`, `InvalidLength`, `InvalidTransaction` |
-| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `MethodNotFound`, `ArgCountMismatch`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds` |
+| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `SingleContinuationMergeUnsupported`, `ChangeAddressMismatch`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported` |
 | `OpPushTxError` | [src/sdk_oppushtx.zig](src/sdk_oppushtx.zig) | `InvalidKey`, `InvalidTransaction`, `SigningFailed`, `InvalidEncoding`, `OutOfMemory` |
 | `WalletError` | [src/sdk_wallet.zig](src/sdk_wallet.zig) | `WalletUnavailable`, `ActionFailed`, `SigningFailed`, `KeyDerivationFailed`, `InsufficientFunds`, `OutOfMemory`, `InvalidOutpoint` |
 | `DeployError` | [src/sdk_deploy.zig](src/sdk_deploy.zig) | `InsufficientFunds`, `NoUtxos`, `InvalidScript`, `OutOfMemory`, `BuildFailed` |
 | `RPCError` | [src/sdk_rpc_provider.zig](src/sdk_rpc_provider.zig) | `TransportError`, `ProtocolError`, `RPCError`, `OutOfMemory`, `InvalidResponse` |
-| `InterpreterError` | [src/sdk_anf_interpreter.zig](src/sdk_anf_interpreter.zig) | `MethodNotFound`, `OutOfMemory` |
+| `InterpreterError` | [src/sdk_anf_interpreter.zig](src/sdk_anf_interpreter.zig) | `MethodNotFound`, `OutOfMemory`; the strict entry points return `StrictError`: `MethodNotFound`, `OutOfMemory`, `AssertionFailure`, `MissingWitness`, `ScriptNumberError`, `NotModelled` |
 | `TokenWalletError` | [src/sdk_token_wallet.zig](src/sdk_token_wallet.zig) | `NoUtxos`, `ProviderError`, `SignerError`, `OutOfMemory`, `InsufficientBalance` |
 
 `RunarContract.call` and `.deploy` collapse provider/signer/build
@@ -2255,9 +2334,9 @@ of the surface area:
 | `WhatsOnChainProvider`, `GorillaPoolProvider`, `RPCProvider`, `WalletProvider` | **stable** API; HTTP transport plumbing may evolve as `std.http.Client` matures |
 | `RunarArtifact.fromJson` | **stable** — the JSON schema is shared across all seven SDKs |
 | Built-in math / EC / Baby Bear / SLH-DSA / WOTS / Rabin / Blake3 | **stable** for the subset compiled today; new built-ins land additively |
-| `prepareCall` / `finalizeCall` (multi-signer) | **not yet shipped** — see Section 9b |
-| `RunarContract.fromTxId` convenience | **not shipped** — `fromUtxo` works today |
-| `generateZig` typed bindings | **stable** but minimal — wrapper today is name-only |
+| `prepareCall` / `finalizeCall` / `finalizeCallWithLateArgs` (multi-signer) | available on `RunarContract`; `PreparedCall` and `LateArg` are exported from `root.zig` — see Section 9b |
+| `fromTxId` | on the wrapper `generateZig` emits, not on `RunarContract`; `RunarContract.fromUtxo` is the SDK-level entry point |
+| `generateZig` typed bindings | available — the wrapper forwards deploy, call, prepare/finalize and reconnect to `RunarContract` and adds typed state accessors (Section 12) |
 | `sdk_anf_interpreter.*` low-level API | **public but not pinned** — schema may evolve with the IR |
 | `ContractSimulator` (Java SDK feature) | not applicable to Zig — use the off-chain unit-test path in Section 13 instead |
 
