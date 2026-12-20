@@ -204,6 +204,11 @@ fn rabinHead(comptime padding: []const u8, comptime n: []const u8) []const u8 {
 }
 
 const RABIN_HEAD = rabinHead("3b", "77");
+// `++` needs comptime-known slices, and a call made inside a test body is not
+// comptime, so every head a test concatenates is a container-level constant.
+const RABIN_HEAD_BAD_PADDING = rabinHead("3c", "77");
+const RABIN_HEAD_MAX_PADDING = rabinHead("ffff", "77");
+const RABIN_ABORT_HEADS = .{ rabinHead("3b", "0"), rabinHead("3b", "2"), rabinHead("000001", "77") };
 
 test "F-0161 B1 (X-0044): verifyRabinSig feeding update_prop is computed" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -213,7 +218,7 @@ test "F-0161 B1 (X-0044): verifyRabinSig feeding update_prop is computed" {
     ;
     const t = try run(arena.allocator(), RABIN_HEAD ++ tail);
     try std.testing.expectEqual(true, t.boolean);
-    const f = try run(arena.allocator(), rabinHead("3c", "77") ++ tail);
+    const f = try run(arena.allocator(), RABIN_HEAD_BAD_PADDING ++ tail);
     try std.testing.expectEqual(false, f.boolean);
 }
 
@@ -253,11 +258,11 @@ test "X-0044 B1: verifyRabinSig aborts where the script aborts" {
         \\ {"name":"n","value":{"kind":"unary_op","op":"!","operand":"v"}},
         \\ {"name":"u","value":{"kind":"update_prop","name":"p","value":"n"}}]
     ;
-    inline for (.{ rabinHead("3b", "0"), rabinHead("3b", "2"), rabinHead("000001", "77") }) |head| {
+    inline for (RABIN_ABORT_HEADS) |head| {
         try std.testing.expectError(error.ScriptNumberError, run(arena.allocator(), head ++ not_v));
     }
     // 65535 is in range: an answer (false, so !v is true), not an abort.
-    const ok = try run(arena.allocator(), rabinHead("ffff", "77") ++ not_v);
+    const ok = try run(arena.allocator(), RABIN_HEAD_MAX_PADDING ++ not_v);
     try std.testing.expectEqual(true, ok.boolean);
 }
 
