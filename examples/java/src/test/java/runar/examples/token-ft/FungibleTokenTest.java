@@ -79,7 +79,11 @@ class FungibleTokenTest {
     @Test
     void transferRejectsZeroAndNegativeFunding() {
         FungibleToken ok = new FungibleToken(ALICE, Bigint.of(1000), Bigint.ZERO, TOKEN_ID);
-        ContractSimulator.stateful(ok).call("transfer", SIG, BOB, Bigint.of(300), Bigint.of(1));
+        ContractSimulator okSim = ContractSimulator.stateful(ok);
+        okSim.call("transfer", SIG, BOB, Bigint.of(300), Bigint.of(1));
+        for (ContractSimulator.Output out : okSim.outputs()) {
+            assertEquals(java.math.BigInteger.ONE, out.satoshis);
+        }
 
         for (long funding : new long[] {0, -1}) {
             FungibleToken c = new FungibleToken(ALICE, Bigint.of(1000), Bigint.ZERO, TOKEN_ID);
@@ -98,6 +102,7 @@ class FungibleTokenTest {
         ContractSimulator okSim = ContractSimulator.stateful(ok);
         okSim.call("send", SIG, BOB, Bigint.of(1));
         assertEquals(1, okSim.outputs().size());
+        assertEquals(java.math.BigInteger.ONE, okSim.outputs().get(0).satoshis);
 
         for (long funding : new long[] {0, -1}) {
             FungibleToken c = new FungibleToken(ALICE, Bigint.of(500), Bigint.ZERO, TOKEN_ID);
