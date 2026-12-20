@@ -297,12 +297,6 @@ pub fn parseSource(work: std.mem.Allocator, source: []const u8, file_name: []con
     };
 }
 
-/// Where `runPipeline` stops.
-///
-/// The CLI needs the two early stops: `--parse-only` halts after validate and
-/// `--emit-ir` after the ANF optimizers. Stopping early is not just a speed
-/// question — running stack lowering under `--emit-ir` would let a
-/// stack-lowering refusal fail a command that only asked for the IR.
 /// F-0864 (CL-GAP-415, CX-GAP-338): the error diagnostics a FAILED compile
 /// collected, handed back on the caller's allocator.
 ///
@@ -336,6 +330,12 @@ fn dupeLines(allocator: std.mem.Allocator, lines: []const []const u8) error{OutO
     return out;
 }
 
+/// Where `runPipeline` stops.
+///
+/// The CLI needs the two early stops: `--parse-only` halts after validate and
+/// `--emit-ir` after the ANF optimizers. Stopping early is not just a speed
+/// question — running stack lowering under `--emit-ir` would let a
+/// stack-lowering refusal fail a command that only asked for the IR.
 pub const StopAfter = enum { validate, anf, full };
 
 pub const PipelineOptions = struct {
