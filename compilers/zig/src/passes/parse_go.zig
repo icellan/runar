@@ -1038,6 +1038,13 @@ const Parser = struct {
         return self.idents.declare(self.allocator, raw, goToCamelCase(self.allocator, raw));
     }
 
+    /// F-0742: refuse a second recognized base embedding at its `runar` token.
+    fn reportSecondBase(self: *Parser, tok: Token, first: []const u8, second: []const u8) void {
+        const msg = std.fmt.allocPrint(self.allocator, go_second_base_fmt, .{ second, first }) catch return;
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, tok.line, lex_diag.diagCol(tok.col), msg }) catch return;
+        self.errors.append(self.allocator, f) catch {};
+    }
+
     /// F-0272: refuse, at the binding, a parameter or local whose camelCase
     /// name equals the receiver's. Selector resolution compares against one
     /// method-wide receiver name, so a selector on such a binding would
@@ -1046,13 +1053,6 @@ const Parser = struct {
     /// F-0274: also refuses, in every func, a binding spelled `true` or
     /// `false` (predeclared constants in Go, not keywords): every later
     /// `true` / `false` would still be read as the literal.
-    /// F-0742: refuse a second recognized base embedding at its `runar` token.
-    fn reportSecondBase(self: *Parser, tok: Token, first: []const u8, second: []const u8) void {
-        const msg = std.fmt.allocPrint(self.allocator, go_second_base_fmt, .{ second, first }) catch return;
-        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, tok.line, lex_diag.diagCol(tok.col), msg }) catch return;
-        self.errors.append(self.allocator, f) catch {};
-    }
-
     fn checkReceiverShadow(self: *Parser, tok: Token) void {
         if (std.mem.eql(u8, tok.text, "true") or std.mem.eql(u8, tok.text, "false")) {
             const pmsg = std.fmt.allocPrint(self.allocator, go_predeclared_shadow_fmt, .{ tok.text, tok.text }) catch return;
