@@ -1,47 +1,48 @@
 import RunarVerification.Stack.CompSim.BsvConsensusSemantics
+import RunarVerification.Stack.CompSim.Bip143TxDerivation
 import RunarVerification.Stack.CompSim.CompileHexSafeComplete
 import RunarVerification.AxiomAuditCmd
 
 /-!
-# Wave 58 (Audit Finding R4, Deep P1 #1 & #2): Unified BSV Consensus VM & Direct Capstone Lifting
+# Waves 58 & 61a: Unified BSV Consensus VM, Byte-Exact `OP_CODESEPARATOR` Slicing, & Direct Capstone Lifting
 
-Closes Audit Finding **R4** and **Deep Review P1 #1 / #2** by:
+Closes Audit Finding **R4**, **Deep Review P1 #1 / #2**, and **Wave 61a**:
 
 1. **Unifying BSV consensus rules into a single executable & proof-facing byte interpreter
    (`runBsvConsensusBytes`):**
    - **Post-Genesis `OP_RETURN` (`flags.postGenesis`):** stops cleanly at the first top-level
      `OP_RETURN` (`0x6a`) via `splitTopLevelOpReturn` (isolating arbitrary trailing state/inscription
      bytes appended by `getLockingScript()`).
+   - **Byte-Exact `OP_CODESEPARATOR` Tracking (`parseScriptWithOffsets`, Wave 61a):** records exact
+     raw-byte spans `(startOff, endOff)` during script parsing (preserving exact byte offsets even
+     across non-minimal pushdata headers and `OP_NOTIF` branch swaps), sets `env.codeSepOffset := endOff`
+     (`pos + 1`) on `OP_CODESEPARATOR`, propagates updated `codeSepOffset` out of `OP_IF`/`OP_ELSE`/
+     `OP_NOTIF` branches, and wires `bsvConsensusEnvOfSpendingTx` directly to exact BIP-143
+     `scriptCode := fullLockingScript.extract byteOff fullLockingScript.size`.
    - **Strict Numeric `SCRIPT_VERIFY_MINIMALDATA` (`flags.requireMinimalNum`):** rejects any
-     non-minimal `.vBytes` numeric operand (such as `02 11 00 92`) on numeric-consuming opcodes,
-     while permitting `OP_BIN2NUM` (`0x81`) to normalize arbitrary byte vectors (such as
-     `02 11 00 81 92` or shift/bitwise outputs).
+     non-minimal `.vBytes` numeric operand (such as `02 11 00 92`) on numeric-consuming opcodes
+     (including `OP_2MUL`, `OP_2DIV`, `OP_LSHIFTNUM`, `OP_RSHIFTNUM`), while permitting `OP_BIN2NUM`
+     (`0x81`) to normalize arbitrary byte vectors (such as `02 11 00 81 92` or shift/bitwise outputs).
    - **Transaction-Bound `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` (`flags.requireNullFail`):** enforces
-     `SIGHASH_FORKID` (`0x40`), tracks `OP_CODESEPARATOR` offset, and aborts on any non-empty
-     failing signature (BIP-146 `NULLFAIL`).
+     `SIGHASH_FORKID` (`0x40`), tracks byte-exact `OP_CODESEPARATOR` offset, and aborts on any
+     non-empty failing signature (BIP-146 `NULLFAIL`).
    - **Transaction-Bound `OP_CHECKMULTISIG` / `OP_CHECKMULTISIGVERIFY` (`flags.requireNullFail`):**
      enforces BIP-147 `NULLDUMMY` (canonical empty dummy element), ordered `SIGHASH_FORKID` ECDSA
      signature matching, and BIP-146 `NULLFAIL`.
 
-2. **Kernel-verified regression proofs for Deep P1 #1 and #2:**
-   - `op0NotEqual_opSize_opNip_accepts_base`: proves `51 92 82 77` (`OP_1 OP_0NOTEQUAL OP_SIZE OP_NIP`)
-     now accepts cleanly in Lean's MAIN evaluator (`Pipeline.Soundness.runParsedBytes`) after the
-     Wave 58 `asBytesNum? (.vBool _)` fix!
-   - `op0NotEqual_nonMinimal_02_11_00_92_rejected_bsvConsensus`: proves `02 11 00 92` is rejected
-     under `runBsvConsensusBytes` with `MINIMALDATA: non-minimal script number`!
-   - `opBin2Num_02_11_00_92_accepted_bsvConsensus`: proves `02 11 00 81 92` (`OP_BIN2NUM` before
-     `OP_0NOTEQUAL`) accepts cleanly under `runBsvConsensusBytes`!
-   - `checkMultiSig_nonEmptyDummy_rejected_bsvConsensus`: proves BIP-147 `NULLDUMMY` rejects
-     non-empty dummy elements in `OP_CHECKMULTISIG`!
+2. **Kernel-verified regression proofs (Waves 58 & 61a):**
+   - `op0NotEqual_opSize_opNip_accepts_base` / `_bsvConsensus` (`51 92 82 77`)
+   - `op0NotEqual_nonMinimal_02_11_00_92_rejected_bsvConsensus` (`02 11 00 92`)
+   - `opBin2Num_02_11_00_92_accepted_bsvConsensus` (`02 11 00 81 92`)
+   - `checkMultiSig_nonEmptyDummy_rejected_bsvConsensus` / `_emptyDummy_accepted_` (`51/00 00 00 ae`)
+   - `codeSep_byteOffset_straightLine_exact`, `codeSep_byteOffset_ifBranch_propagates`,
+     `codeSep_byteOffset_notif_exact`, `codeSep_byteOffset_spendingTx_scriptCode_exact`
 
 3. **Direct Capstone Lifting Theorems (wired directly onto `CompileHexSafeComplete`!):**
    - `compileHexSafe_complete_cf_bsvConsensus_acceptAgreesClean`
    - `compileHexSafe_complete_dispatch_bsvConsensus_acceptAgreesClean`
    - `compileHexSafe_complete_stateful_bsvConsensus_acceptAgreesClean_lowS`
    - `compileHexSafe_complete_statefulDispatch_bsvConsensus_acceptAgreesClean_lowS`
-   All four lift the `compileHexSafe` capstones directly to `runBsvConsensusBytes` (including
-   arbitrary post-Genesis `OP_RETURN <stateTail>` for stateful contracts) under the explicit,
-   machine-checkable trace compliance predicate `BsvConsensusTraceAligned`!
 
 Zero compiler axioms, zero `sorry`, zero `native_decide` (`native_decide in TCB: false`).
 -/
@@ -87,8 +88,10 @@ def isNullDummyVal : Value → Bool
 def numericOperandCount (op : String) : Nat :=
   match op with
   | "OP_0NOTEQUAL" | "OP_NOT" | "OP_1ADD" | "OP_1SUB" | "OP_NEGATE" | "OP_ABS"
+  | "OP_2MUL" | "OP_2DIV"
   | "OP_PICK" | "OP_ROLL" | "OP_SPLIT" | "OP_LSHIFT" | "OP_RSHIFT" => 1
   | "OP_ADD" | "OP_SUB" | "OP_MUL" | "OP_DIV" | "OP_MOD"
+  | "OP_LSHIFTNUM" | "OP_RSHIFTNUM"
   | "OP_BOOLAND" | "OP_BOOLOR" | "OP_NUMEQUAL" | "OP_NUMEQUALVERIFY" | "OP_NUMNOTEQUAL"
   | "OP_LESSTHAN" | "OP_GREATERTHAN" | "OP_LESSTHANOREQUAL" | "OP_GREATERTHANOREQUAL"
   | "OP_MIN" | "OP_MAX" | "OP_NUM2BIN" => 2
@@ -216,54 +219,614 @@ def stepBsvConsensusNonIf (env : BsvConsensusEnv) (op : StackOp) (s : StackState
   | .opcode code => runBsvConsensusOpcode env code s
   | _ => stepNonIf op s
 
-/-- Execute a `List StackOp` under full BSV consensus rules (`runBsvConsensusOpcode`), advancing
-`env.codeSepOffset` on `OP_CODESEPARATOR` and handling `ifOp` / non-`if` ops identically to `runOps`. -/
-def runBsvConsensusOps (env : BsvConsensusEnv) : List StackOp → StackState → EvalResult StackState
-  | [], s => .ok s
-  | .ifOp thn els :: rest, s =>
+/-! ## Part 1b: Byte-Exact `OP_CODESEPARATOR` Spanned Parser (`Wave 61a`) -/
+
+/-- A `StackOp` annotated with its exact raw-byte span `[startOff, endOff)` in the locking script.
+Recording spans during parsing preserves exact raw byte offsets even across non-minimal pushdata
+headers and `OP_NOTIF` (`0x64`) branch swaps. -/
+inductive SpannedOp where
+  | leaf (op : StackOp) (startOff endOff : Nat)
+  | ifOp (thn : List SpannedOp) (els : Option (List SpannedOp)) (startOff endOff : Nat)
+
+mutual
+/-- Strip raw-byte spans back to plain `StackOp`. -/
+def stripSpannedOp : SpannedOp → StackOp
+  | .leaf op _ _ => op
+  | .ifOp thn none _ _ => .ifOp (stripSpannedOps thn) none
+  | .ifOp thn (some elsB) _ _ => .ifOp (stripSpannedOps thn) (some (stripSpannedOps elsB))
+
+/-- Strip raw-byte spans across a list of `SpannedOp`. -/
+def stripSpannedOps : List SpannedOp → List StackOp
+  | [] => []
+  | sop :: rest => stripSpannedOp sop :: stripSpannedOps rest
+end
+
+mutual
+/-- Span-annotated mirror of `Parse.parseStackOpFuel`, tracking exact raw byte offset `pos`. -/
+def parseStackOpSpannedFuel : Nat → Nat → List UInt8 →
+    Except Parse.ParseError (SpannedOp × Nat × List UInt8)
+  | 0,        _,   _         => .error .outOfFuel
+  | _ + 1,    _,   []        => .error .unexpectedEnd
+  | fuel + 1, pos, bytes@(b :: rest) =>
+      match Parse.parsePushVal? bytes with
+      | some result =>
+          match result with
+          | .error e => .error e
+          | .ok (pv, tail) =>
+              match pv, tail with
+              | .bigint i, 0x7a :: tail' =>
+                  if 0 ≤ i then
+                    let endOff := pos + (bytes.length - tail'.length)
+                    .ok (.leaf (.roll i.toNat) pos endOff, endOff, tail')
+                  else
+                    let endOff := pos + (bytes.length - (0x7a :: tail').length)
+                    .ok (.leaf (.push (.bigint i)) pos endOff, endOff, 0x7a :: tail')
+              | .bigint i, 0x79 :: tail' =>
+                  if 0 ≤ i then
+                    let endOff := pos + (bytes.length - tail'.length)
+                    .ok (.leaf (.pick i.toNat) pos endOff, endOff, tail')
+                  else
+                    let endOff := pos + (bytes.length - (0x79 :: tail').length)
+                    .ok (.leaf (.push (.bigint i)) pos endOff, endOff, 0x79 :: tail')
+              | .bytes payload, 0x7a :: tail' =>
+                  let depth := Parse.decodeScriptNumberL payload.toList
+                  if 0 ≤ depth then
+                    let endOff := pos + (bytes.length - tail'.length)
+                    .ok (.leaf (.roll depth.toNat) pos endOff, endOff, tail')
+                  else
+                    let endOff := pos + (bytes.length - (0x7a :: tail').length)
+                    .ok (.leaf (.push (.bytes payload)) pos endOff, endOff, 0x7a :: tail')
+              | .bytes payload, 0x79 :: tail' =>
+                  let depth := Parse.decodeScriptNumberL payload.toList
+                  if 0 ≤ depth then
+                    let endOff := pos + (bytes.length - tail'.length)
+                    .ok (.leaf (.pick depth.toNat) pos endOff, endOff, tail')
+                  else
+                    let endOff := pos + (bytes.length - (0x79 :: tail').length)
+                    .ok (.leaf (.push (.bytes payload)) pos endOff, endOff, 0x79 :: tail')
+              | _, _ =>
+                  let endOff := pos + (bytes.length - tail.length)
+                  .ok (.leaf (.push pv) pos endOff, endOff, tail)
+      | none =>
+          if b = 0x63 then
+            match parseOpsSpannedFuel fuel (pos + 1) rest true with
+            | .error e => .error e
+            | .ok (thn, posThn, afterThn) =>
+                match afterThn with
+                | 0x67 :: rest' =>
+                    match parseOpsSpannedFuel fuel (posThn + 1) rest' true with
+                    | .error e => .error e
+                    | .ok (els, posEls, afterEls) =>
+                        match afterEls with
+                        | 0x68 :: rest'' =>
+                            let endOff := posEls + 1
+                            .ok (.ifOp thn (some els) pos endOff, endOff, rest'')
+                        | _ => .error .unmatchedIf
+                | 0x68 :: rest' =>
+                    let endOff := posThn + 1
+                    .ok (.ifOp thn none pos endOff, endOff, rest')
+                | _ => .error .unmatchedIf
+          else if b = 0x64 then
+            match parseOpsSpannedFuel fuel (pos + 1) rest true with
+            | .error e => .error e
+            | .ok (thn, posThn, afterThn) =>
+                match afterThn with
+                | 0x67 :: rest' =>
+                    match parseOpsSpannedFuel fuel (posThn + 1) rest' true with
+                    | .error e => .error e
+                    | .ok (els, posEls, afterEls) =>
+                        match afterEls with
+                        | 0x68 :: rest'' =>
+                            let endOff := posEls + 1
+                            .ok (.ifOp els (some thn) pos endOff, endOff, rest'')
+                        | _ => .error .unmatchedIf
+                | 0x68 :: rest' =>
+                    let endOff := posThn + 1
+                    .ok (.ifOp [] (some thn) pos endOff, endOff, rest')
+                | _ => .error .unmatchedIf
+          else
+            match Parse.parseStackOp1? b with
+            | some op => .ok (.leaf op pos (pos + 1), pos + 1, rest)
+            | none => .error (.unknownOpcode b)
+
+/-- Span-annotated mirror of `Parse.parseOpsFuel`. -/
+def parseOpsSpannedFuel : Nat → Nat → List UInt8 → Bool →
+    Except Parse.ParseError (List SpannedOp × Nat × List UInt8)
+  | 0,        _,   _,             _          => .error .outOfFuel
+  | _ + 1,    pos, [],            _          => .ok ([], pos, [])
+  | fuel + 1, pos, bytes@(b :: _), stopAtElse =>
+      if stopAtElse ∧ (b = 0x67 ∨ b = 0x68) then
+        .ok ([], pos, bytes)
+      else
+        match parseStackOpSpannedFuel fuel pos bytes with
+        | .error e => .error e
+        | .ok (sop, pos', rest) =>
+            match parseOpsSpannedFuel fuel pos' rest stopAtElse with
+            | .error e => .error e
+            | .ok (sops, pos'', tail) => .ok (sop :: sops, pos'', tail)
+end
+
+/-- Parse a list of script bytes into span-annotated `SpannedOp`s. -/
+def parseOpsSpanned (bytes : List UInt8) : Except Parse.ParseError (List SpannedOp) :=
+  match parseOpsSpannedFuel (bytes.length + 1) 0 bytes false with
+  | .error e => .error e
+  | .ok (sops, _, tail) =>
+      match tail with
+      | [] => .ok sops
+      | b :: _ => .error (.unknownOpcode b)
+
+/-- Parse a `ByteArray` script into span-annotated `SpannedOp`s with exact byte offsets. -/
+def parseScriptWithOffsets (bs : ByteArray) : Except Parse.ParseError (List SpannedOp) :=
+  parseOpsSpanned bs.toList
+
+mutual
+/-- Predicate asserting every `OP_CODESEPARATOR` node in a `SpannedOp` has exact byte span
+`endOff = startOff + 1` and points at byte `0xab` in `allBytes`. -/
+def spannedOpCodeSepExact (allBytes : List UInt8) : SpannedOp → Prop
+  | .leaf (.opcode name) startOff endOff =>
+      if name = "OP_CODESEPARATOR" then
+        endOff = startOff + 1 ∧ allBytes[startOff]? = some 0xab
+      else True
+  | .leaf _ _ _ => True
+  | .ifOp thn none _ _ =>
+      spannedOpsCodeSepExact allBytes thn
+  | .ifOp thn (some elsB) _ _ =>
+      spannedOpsCodeSepExact allBytes thn ∧ spannedOpsCodeSepExact allBytes elsB
+
+def spannedOpsCodeSepExact (allBytes : List UInt8) : List SpannedOp → Prop
+  | [] => True
+  | sop :: rest => spannedOpCodeSepExact allBytes sop ∧ spannedOpsCodeSepExact allBytes rest
+end
+
+private theorem takeBytes_drop (n : Nat) (bs data tail : List UInt8)
+    (h : Parse.takeBytes n bs = .ok (data, tail)) :
+    tail.length + n = bs.length ∧ tail = bs.drop n := by
+  induction n generalizing bs data tail with
+  | zero =>
+      cases h; simp
+  | succ n ih =>
+      cases bs with
+      | nil => simp [Parse.takeBytes] at h
+      | cons b rest =>
+          simp only [Parse.takeBytes, bind, Except.bind] at h
+          cases hRec : Parse.takeBytes n rest with
+          | error e => rw [hRec] at h; cases h
+          | ok pair =>
+              rcases pair with ⟨d', t'⟩
+              rw [hRec] at h
+              cases h
+              obtain ⟨hLen, hDrop⟩ := ih rest d' t' hRec
+              exact ⟨by simp; omega, by simpa using hDrop⟩
+
+private theorem parsePushVal?_drop (bs : List UInt8) (pv : PushVal) (tail : List UInt8)
+    (h : Parse.parsePushVal? bs = some (.ok (pv, tail))) :
+    tail.length ≤ bs.length ∧ tail = bs.drop (bs.length - tail.length) := by
+  cases bs with
+  | nil => simp [Parse.parsePushVal?] at h
+  | cons b rest =>
+      unfold Parse.parsePushVal? at h
+      dsimp only at h
+      split at h
+      · cases h; exact ⟨Nat.le_succ _, by simp⟩
+      · split at h
+        · cases h; exact ⟨Nat.le_succ _, by simp⟩
+        · split at h
+          · cases h; exact ⟨Nat.le_succ _, by simp⟩
+          · split at h
+            · simp only [bind, Except.bind] at h
+              cases hT : Parse.takeBytes b.toNat rest with
+              | error e => rw [hT] at h; cases h
+              | ok pair =>
+                  rcases pair with ⟨d, t⟩
+                  rw [hT] at h; cases h
+                  obtain ⟨hL, hD⟩ := takeBytes_drop b.toNat rest d t hT
+                  have hSub : (b :: rest).length - t.length = b.toNat + 1 := by
+                    simp only [List.length_cons]; omega
+                  refine ⟨by simp only [List.length_cons]; omega, ?_⟩
+                  rw [hSub]; simpa using hD
+            · split at h
+              · cases rest with
+                | nil => simp [Parse.parsePushdata1] at h
+                | cons n r1 =>
+                    simp only [Parse.parsePushdata1, bind, Except.bind] at h
+                    cases hT : Parse.takeBytes n.toNat r1 with
+                    | error e => rw [hT] at h; cases h
+                    | ok pair =>
+                        rcases pair with ⟨d, t⟩
+                        rw [hT] at h; cases h
+                        obtain ⟨hL, hD⟩ := takeBytes_drop n.toNat r1 d t hT
+                        have hSub : (b :: n :: r1).length - t.length = n.toNat + 2 := by
+                          simp only [List.length_cons]; omega
+                        refine ⟨by simp only [List.length_cons]; omega, ?_⟩
+                        rw [hSub]; simpa using hD
+              · split at h
+                · cases rest with
+                  | nil => simp [Parse.parsePushdata2] at h
+                  | cons b0 r0 =>
+                      cases r0 with
+                      | nil => simp [Parse.parsePushdata2] at h
+                      | cons b1 r1 =>
+                          simp only [Parse.parsePushdata2, bind, Except.bind] at h
+                          cases hT : Parse.takeBytes (b0.toNat ||| (b1.toNat <<< 8)) r1 with
+                          | error e => rw [hT] at h; cases h
+                          | ok pair =>
+                              rcases pair with ⟨d, t⟩
+                              rw [hT] at h; cases h
+                              obtain ⟨hL, hD⟩ := takeBytes_drop _ r1 d t hT
+                              have hSub : (b :: b0 :: b1 :: r1).length - t.length =
+                                  (b0.toNat ||| (b1.toNat <<< 8)) + 3 := by
+                                simp only [List.length_cons]; omega
+                              refine ⟨by simp only [List.length_cons]; omega, ?_⟩
+                              rw [hSub]; simpa using hD
+                · split at h
+                  · cases rest with
+                    | nil => simp [Parse.parsePushdata4] at h
+                    | cons b0 r0 =>
+                        cases r0 with
+                        | nil => simp [Parse.parsePushdata4] at h
+                        | cons b1 r1 =>
+                            cases r1 with
+                            | nil => simp [Parse.parsePushdata4] at h
+                            | cons b2 r2 =>
+                                cases r2 with
+                                | nil => simp [Parse.parsePushdata4] at h
+                                | cons b3 r3 =>
+                                    simp only [Parse.parsePushdata4, bind, Except.bind] at h
+                                    let k := b0.toNat ||| (b1.toNat <<< 8) ||| (b2.toNat <<< 16) ||| (b3.toNat <<< 24)
+                                    cases hT : Parse.takeBytes k r3 with
+                                    | error e => rw [hT] at h; cases h
+                                    | ok pair =>
+                                        rcases pair with ⟨d, t⟩
+                                        rw [hT] at h; cases h
+                                        obtain ⟨hL, hD⟩ := takeBytes_drop k r3 d t hT
+                                        have hSub : (b :: b0 :: b1 :: b2 :: b3 :: r3).length - t.length =
+                                            k + 5 := by
+                                          simp only [List.length_cons]; omega
+                                        refine ⟨by simp only [List.length_cons]; omega, ?_⟩
+                                        rw [hSub]; simpa using hD
+                  · cases h
+
+private theorem parseStackOp1?_codeSep_bool :
+    ∀ n : Fin 256,
+      (match Parse.parseStackOp1? (UInt8.ofNat n.val) with
+       | some (.opcode "OP_CODESEPARATOR") => UInt8.ofNat n.val == 0xab
+       | _ => true) = true := by
+  decide +kernel
+
+private theorem parseStackOp1?_codeSep_eq (b : UInt8)
+    (h : Parse.parseStackOp1? b = some (.opcode "OP_CODESEPARATOR")) : b = 0xab := by
+  have hb := parseStackOp1?_codeSep_bool ⟨b.toNat, b.toFin.isLt⟩
+  have hOf : UInt8.ofNat b.toNat = b := UInt8.ofNat_toNat
+  rw [hOf, h] at hb
+  exact eq_of_beq hb
+
+private theorem drop_drop_add (allBytes : List UInt8) (pos k : Nat) :
+    (allBytes.drop pos).drop k = allBytes.drop (pos + k) := by
+  rw [List.drop_drop, Nat.add_comm]
+
+private theorem drop_succ_of_cons :
+    ∀ (pos : Nat) (allBytes : List UInt8) (b : UInt8) (rest : List UInt8),
+      allBytes.drop pos = b :: rest →
+      allBytes.drop (pos + 1) = rest ∧ allBytes[pos]? = some b
+  | 0, [], _, _, h => by simp at h
+  | 0, x :: xs, b, rest, h => by
+      simp only [List.drop_zero] at h
+      cases h
+      exact ⟨rfl, rfl⟩
+  | pos + 1, [], _, _, h => by simp at h
+  | pos + 1, _ :: xs, b, rest, h => by
+      simp only [List.drop_succ_cons] at h ⊢
+      exact drop_succ_of_cons pos xs b rest h
+
+private theorem parseFuel_spanned_equiv (fuel : Nat) :
+    (∀ (allBytes bytes : List UInt8) (pos : Nat),
+      allBytes.drop pos = bytes →
+      (match parseStackOpSpannedFuel fuel pos bytes with
+       | .error e => Parse.parseStackOpFuel fuel bytes = .error e
+       | .ok (sop, pos', rest) =>
+           Parse.parseStackOpFuel fuel bytes = .ok (stripSpannedOp sop, rest) ∧
+           allBytes.drop pos' = rest ∧
+           spannedOpCodeSepExact allBytes sop)) ∧
+    (∀ (allBytes bytes : List UInt8) (pos : Nat) (stopAtElse : Bool),
+      allBytes.drop pos = bytes →
+      (match parseOpsSpannedFuel fuel pos bytes stopAtElse with
+       | .error e => Parse.parseOpsFuel fuel bytes stopAtElse = .error e
+       | .ok (sops, pos', rest) =>
+           Parse.parseOpsFuel fuel bytes stopAtElse = .ok (stripSpannedOps sops, rest) ∧
+           allBytes.drop pos' = rest ∧
+           spannedOpsCodeSepExact allBytes sops)) := by
+  induction fuel with
+  | zero =>
+      constructor
+      · intro allBytes bytes pos _; simp [parseStackOpSpannedFuel, Parse.parseStackOpFuel]
+      · intro allBytes bytes pos stopAtElse _; simp [parseOpsSpannedFuel, Parse.parseOpsFuel]
+  | succ fuel ih =>
+      obtain ⟨ihOp, ihOps⟩ := ih
+      constructor
+      · intro allBytes bytes pos hDrop
+        cases bytes with
+        | nil => simp [parseStackOpSpannedFuel, Parse.parseStackOpFuel]
+        | cons b rest =>
+            obtain ⟨hDropTail, hGetB⟩ := drop_succ_of_cons pos allBytes b rest hDrop
+            unfold parseStackOpSpannedFuel Parse.parseStackOpFuel
+            cases hPV : Parse.parsePushVal? (b :: rest) with
+            | some res =>
+                cases res with
+                | error e => simp
+                | ok pair =>
+                    rcases pair with ⟨pv, tail⟩
+                    obtain ⟨hLen, hTailDrop⟩ := parsePushVal?_drop (b :: rest) pv tail hPV
+                    have hAllTail : allBytes.drop (pos + ((b :: rest).length - tail.length)) = tail := by
+                      rw [← drop_drop_add, hDrop]; exact hTailDrop.symm
+                    cases pv with
+                    | bigint i =>
+                        cases tail with
+                        | nil =>
+                            exact ⟨rfl, hAllTail, trivial⟩
+                        | cons t0 tail' =>
+                            have hAllTail' : allBytes.drop (pos + ((b :: rest).length - tail'.length)) = tail' := by
+                              have h1 : (b :: rest).length - tail'.length =
+                                  ((b :: rest).length - (t0 :: tail').length) + 1 := by
+                                simp only [List.length_cons] at hLen ⊢; omega
+                              rw [h1, ← Nat.add_assoc, ← drop_drop_add, hAllTail]; rfl
+                            by_cases h7a : t0 = 0x7a
+                            · subst h7a
+                              by_cases hi : 0 ≤ i
+                              · simp only [hi, ↓reduceIte]; exact ⟨rfl, hAllTail', trivial⟩
+                              · simp only [hi, ↓reduceIte]; exact ⟨rfl, hAllTail, trivial⟩
+                            · by_cases h79 : t0 = 0x79
+                              · subst h79
+                                by_cases hi : 0 ≤ i
+                                · simp only [hi, ↓reduceIte]; exact ⟨rfl, hAllTail', trivial⟩
+                                · simp only [hi, ↓reduceIte]; exact ⟨rfl, hAllTail, trivial⟩
+                              · simp [h7a, h79, spannedOpCodeSepExact, stripSpannedOp]
+                                simpa using hAllTail
+                    | bytes payload =>
+                        cases tail with
+                        | nil =>
+                            exact ⟨rfl, hAllTail, trivial⟩
+                        | cons t0 tail' =>
+                            have hAllTail' : allBytes.drop (pos + ((b :: rest).length - tail'.length)) = tail' := by
+                              have h1 : (b :: rest).length - tail'.length =
+                                  ((b :: rest).length - (t0 :: tail').length) + 1 := by
+                                simp only [List.length_cons] at hLen ⊢; omega
+                              rw [h1, ← Nat.add_assoc, ← drop_drop_add, hAllTail]; rfl
+                            by_cases h7a : t0 = 0x7a
+                            · subst h7a
+                              by_cases hd : 0 ≤ Parse.decodeScriptNumberL payload.toList
+                              · simp only [hd, ↓reduceIte]; exact ⟨rfl, hAllTail', trivial⟩
+                              · simp only [hd, ↓reduceIte]; exact ⟨rfl, hAllTail, trivial⟩
+                            · by_cases h79 : t0 = 0x79
+                              · subst h79
+                                by_cases hd : 0 ≤ Parse.decodeScriptNumberL payload.toList
+                                · simp only [hd, ↓reduceIte]; exact ⟨rfl, hAllTail', trivial⟩
+                                · simp only [hd, ↓reduceIte]; exact ⟨rfl, hAllTail, trivial⟩
+                              · simp [h7a, h79, spannedOpCodeSepExact, stripSpannedOp]
+                                simpa using hAllTail
+                    | bool _ =>
+                        exact ⟨rfl, hAllTail, trivial⟩
+            | none =>
+                dsimp only
+                by_cases h63 : b = 0x63
+                · subst h63; simp only [↓reduceIte]
+                  have hThn := ihOps allBytes rest (pos + 1) true hDropTail
+                  cases hT : parseOpsSpannedFuel fuel (pos + 1) rest true with
+                  | error e => rw [hT] at hThn; dsimp only; rw [hThn]
+                  | ok tRes =>
+                      rcases tRes with ⟨thn, posThn, afterThn⟩
+                      rw [hT] at hThn
+                      obtain ⟨hThnEq, hThnDrop, hThnCS⟩ := hThn
+                      dsimp only
+                      cases afterThn with
+                      | nil => rw [hThnEq]
+                      | cons a0 afterRest =>
+                          obtain ⟨hDropA, _⟩ := drop_succ_of_cons posThn allBytes a0 afterRest hThnDrop
+                          by_cases h67 : a0 = 0x67
+                          · subst h67
+                            have hEls := ihOps allBytes afterRest (posThn + 1) true hDropA
+                            cases hE : parseOpsSpannedFuel fuel (posThn + 1) afterRest true with
+                            | error e => rw [hE] at hEls; simp [hE, hThnEq, hEls]
+                            | ok eRes =>
+                                rcases eRes with ⟨els, posEls, afterEls⟩
+                                rw [hE] at hEls
+                                obtain ⟨hElsEq, hElsDrop, hElsCS⟩ := hEls
+                                cases afterEls with
+                                | nil => simp [hE, hThnEq, hElsEq]
+                                | cons e0 afterElsRest =>
+                                    by_cases h68 : e0 = 0x68
+                                    · subst h68
+                                      obtain ⟨hDropE, _⟩ := drop_succ_of_cons posEls allBytes 0x68 afterElsRest hElsDrop
+                                      simp [hE, hThnEq, hElsEq, stripSpannedOp, spannedOpCodeSepExact, hDropE, hThnCS, hElsCS]
+                                    · simp [hE, h68, hThnEq, hElsEq]
+                          · by_cases h68 : a0 = 0x68
+                            · subst h68
+                              rw [hThnEq]
+                              exact ⟨rfl, hDropA, hThnCS⟩
+                            · simp [h67, h68, hThnEq]
+                · simp only [h63, ↓reduceIte]
+                  by_cases h64 : b = 0x64
+                  · subst h64; simp only [↓reduceIte]
+                    have hThn := ihOps allBytes rest (pos + 1) true hDropTail
+                    cases hT : parseOpsSpannedFuel fuel (pos + 1) rest true with
+                    | error e => rw [hT] at hThn; dsimp only; rw [hThn]
+                    | ok tRes =>
+                        rcases tRes with ⟨thn, posThn, afterThn⟩
+                        rw [hT] at hThn
+                        obtain ⟨hThnEq, hThnDrop, hThnCS⟩ := hThn
+                        dsimp only
+                        cases afterThn with
+                        | nil => rw [hThnEq]
+                        | cons a0 afterRest =>
+                            obtain ⟨hDropA, _⟩ := drop_succ_of_cons posThn allBytes a0 afterRest hThnDrop
+                            by_cases h67 : a0 = 0x67
+                            · subst h67
+                              have hEls := ihOps allBytes afterRest (posThn + 1) true hDropA
+                              cases hE : parseOpsSpannedFuel fuel (posThn + 1) afterRest true with
+                              | error e => rw [hE] at hEls; simp [hE, hThnEq, hEls]
+                              | ok eRes =>
+                                  rcases eRes with ⟨els, posEls, afterEls⟩
+                                  rw [hE] at hEls
+                                  obtain ⟨hElsEq, hElsDrop, hElsCS⟩ := hEls
+                                  cases afterEls with
+                                  | nil => simp [hE, hThnEq, hElsEq]
+                                  | cons e0 afterElsRest =>
+                                      by_cases h68 : e0 = 0x68
+                                      · subst h68
+                                        obtain ⟨hDropE, _⟩ := drop_succ_of_cons posEls allBytes 0x68 afterElsRest hElsDrop
+                                        simp [hE, hThnEq, hElsEq, stripSpannedOp, spannedOpCodeSepExact, hDropE, hThnCS, hElsCS]
+                                      · simp [hE, h68, hThnEq, hElsEq]
+                            · by_cases h68 : a0 = 0x68
+                              · subst h68
+                                rw [hThnEq]
+                                exact ⟨rfl, hDropA, ⟨trivial, hThnCS⟩⟩
+                              · simp [h67, h68, hThnEq]
+                  · simp only [h64, ↓reduceIte]
+                    cases h1 : Parse.parseStackOp1? b with
+                    | none => rfl
+                    | some op =>
+                        refine ⟨rfl, hDropTail, ?_⟩
+                        cases op with
+                        | opcode name =>
+                            by_cases hName : name = "OP_CODESEPARATOR"
+                            · subst hName
+                              have hb : b = 0xab := parseStackOp1?_codeSep_eq b h1
+                              subst hb
+                              show (if "OP_CODESEPARATOR" = "OP_CODESEPARATOR" then pos + 1 = pos + 1 ∧ allBytes[pos]? = some 0xab else True)
+                              simp [hGetB]
+                            · simp only [spannedOpCodeSepExact, hName, ↓reduceIte]
+                        | _ => trivial
+      · intro allBytes bytes pos stopAtElse hDrop
+        cases bytes with
+        | nil => exact ⟨rfl, hDrop, trivial⟩
+        | cons b rest =>
+            unfold parseOpsSpannedFuel Parse.parseOpsFuel
+            by_cases hStop : stopAtElse ∧ (b = 0x67 ∨ b = 0x68)
+            · simp only [hStop]
+              exact ⟨rfl, hDrop, trivial⟩
+            · simp only [hStop]
+              have hFirst := ihOp allBytes (b :: rest) pos hDrop
+              cases hF : parseStackOpSpannedFuel fuel pos (b :: rest) with
+              | error e => rw [hF] at hFirst; simp [hFirst]
+              | ok fRes =>
+                  rcases fRes with ⟨sop, pos', rest'⟩
+                  rw [hF] at hFirst
+                  obtain ⟨hFEq, hFDrop, hFCS⟩ := hFirst
+                  simp only [hFEq]
+                  have hRest := ihOps allBytes rest' pos' stopAtElse hFDrop
+                  cases hR : parseOpsSpannedFuel fuel pos' rest' stopAtElse with
+                  | error e => rw [hR] at hRest; simp [hRest]
+                  | ok rRes =>
+                      rcases rRes with ⟨sops, pos'', tail⟩
+                      rw [hR] at hRest
+                      obtain ⟨hREq, hRDrop, hRCS⟩ := hRest
+                      simp only [hREq]
+                      exact ⟨rfl, hRDrop, ⟨hFCS, hRCS⟩⟩
+
+/-- **Wave 61a Spanned-Parser Equivalence (`parseScriptWithOffsets_strip_eq_parseScript`):**
+`parseScriptWithOffsets bs` fails with the EXACT same `ParseError` as `Parse.parseScript bs`,
+and whenever it succeeds with `sops`, `Parse.parseScript bs = .ok (stripSpannedOps sops)` AND
+every `OP_CODESEPARATOR` node in `sops` carries its exact raw byte span `[startOff, startOff + 1)`
+pointing to byte `0xab` in `bs`! -/
+theorem parseScriptWithOffsets_strip_and_codeSep_exact (bs : ByteArray) :
+    match parseScriptWithOffsets bs with
+    | .error e => Parse.parseScript bs = .error e
+    | .ok sops =>
+        Parse.parseScript bs = .ok (stripSpannedOps sops) ∧
+        spannedOpsCodeSepExact bs.toList sops := by
+  unfold parseScriptWithOffsets parseOpsSpanned Parse.parseScript Parse.parseOps
+  have h := (parseFuel_spanned_equiv (bs.toList.length + 1)).2 bs.toList bs.toList 0 false (by simp)
+  cases hP : parseOpsSpannedFuel (bs.toList.length + 1) 0 bs.toList false with
+  | error e => rw [hP] at h; simp [h]
+  | ok res =>
+      rcases res with ⟨sops, pos', tail⟩
+      rw [hP] at h
+      obtain ⟨hEq, _, hCS⟩ := h
+      simp only [hEq]
+      cases tail with
+      | nil => exact ⟨rfl, hCS⟩
+      | cons b _ => rfl
+
+/-- Execute a `List SpannedOp` under full BSV consensus rules (`runBsvConsensusOpcode`), setting
+`env.codeSepOffset := endOff` (exact BIP-143 post-separator raw byte offset `pos + 1`) on
+`OP_CODESEPARATOR` and threading `env` through taken `OP_IF`/`OP_ELSE`/`OP_NOTIF` branches! -/
+def runBsvConsensusSpannedOpsAux (env : BsvConsensusEnv) :
+    List SpannedOp → StackState → EvalResult (StackState × BsvConsensusEnv)
+  | [], s => .ok (s, env)
+  | .ifOp thn els _ _ :: rest, s =>
       match s.pop? with
       | none => .error (.unsupported "OP_IF: empty stack")
       | some (v, s') =>
           match asBool? v with
           | some true =>
-              match runBsvConsensusOps env thn s' with
+              match runBsvConsensusSpannedOpsAux env thn s' with
               | .error e => .error e
-              | .ok s''  => runBsvConsensusOps env rest s''
+              | .ok (s'', env'') => runBsvConsensusSpannedOpsAux env'' rest s''
           | some false =>
               match els with
-              | none => runBsvConsensusOps env rest s'
+              | none => runBsvConsensusSpannedOpsAux env rest s'
               | some elsB =>
-                  match runBsvConsensusOps env elsB s' with
+                  match runBsvConsensusSpannedOpsAux env elsB s' with
                   | .error e => .error e
-                  | .ok s''  => runBsvConsensusOps env rest s''
+                  | .ok (s'', env'') => runBsvConsensusSpannedOpsAux env'' rest s''
           | none => .error (.typeError "OP_IF: non-bool condition")
-  | op :: rest, s =>
+  | .leaf op _ endOff :: rest, s =>
       match stepBsvConsensusNonIf env op s with
       | .error e => .error e
       | .ok s' =>
           let env' :=
             match op with
-            | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := env.codeSepOffset + 1 }
+            | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff }
             | _ => env
-          runBsvConsensusOps env' rest s'
-termination_by ops _ => sizeOf ops
+          runBsvConsensusSpannedOpsAux env' rest s'
+termination_by sops _ => sizeOf sops
 decreasing_by
   all_goals
     simp_wf
     omega
 
-/-- **Unified BSV Consensus Byte Interpreter:**
+/-- State-only projection of `runBsvConsensusSpannedOpsAux`. -/
+def runBsvConsensusSpannedOps (env : BsvConsensusEnv) (sops : List SpannedOp) (s : StackState) :
+    EvalResult StackState :=
+  (runBsvConsensusSpannedOpsAux env sops s).map Prod.fst
+
+/-- **Wave 61a Concrete BIP-143 `SpendingTx` → `BsvConsensusEnv` Constructor:**
+Computes the exact BIP-143 `scriptCode := fullLockingScript.extract byteOff fullLockingScript.size`
+for any `OP_CODESEPARATOR` byte offset `byteOff` (including trailing `OP_RETURN <stateTail>` for
+stateful contracts) and hashes the concrete BIP-143 preimage via `hash256`! -/
+def bsvConsensusEnvOfSpendingTx
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags := {}) : BsvConsensusEnv :=
+  { flags := flags
+    ecdsaVerify := ecdsaVerify
+    computeSighash := fun byteOff sighashType =>
+      let scriptCode := fullLockingScript.extract byteOff fullLockingScript.size
+      (Bip143TxDerivation.txContextOfSpendingTx tx inputIdx scriptCode sighashType).map
+        (fun ctx => ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx))
+    codeSepOffset := 0 }
+
+/-- **Unified BSV Consensus Byte Interpreter (Waves 58 & 61a):**
 Applies post-Genesis `OP_RETURN` splitting (when `env.flags.postGenesis = true`), parses the
-resulting executable script prefix with `Script.Parse.parseScript`, and evaluates with
-`runBsvConsensusOps` (enforcing numeric `MINIMALDATA`, `SIGHASH_FORKID`, `NULLFAIL`, `NULLDUMMY`). -/
+resulting executable script prefix with `parseScriptWithOffsets` (preserving exact raw byte
+offsets for every `OP_CODESEPARATOR` even inside `OP_IF`/`OP_ELSE`/`OP_NOTIF`), and evaluates
+with `runBsvConsensusSpannedOps` (enforcing exact byte-offset `OP_CODESEPARATOR` slicing,
+strict numeric `MINIMALDATA`, `SIGHASH_FORKID`, BIP-146 `NULLFAIL`, and BIP-147 `NULLDUMMY`). -/
 def runBsvConsensusBytes (env : BsvConsensusEnv) (scriptBytes : ByteArray) (s : StackState) :
     EvalResult StackState :=
   let execBytes := if env.flags.postGenesis then (splitTopLevelOpReturn scriptBytes).1 else scriptBytes
-  match Parse.parseScript execBytes with
+  match parseScriptWithOffsets execBytes with
   | .error e => .error (.unsupported s!"parse error: {repr e}")
-  | .ok ops => runBsvConsensusOps env ops s
+  | .ok sops => runBsvConsensusSpannedOps env sops s
 
-/-! ## Part 2: Kernel Regression Theorems for Deep Review P1 #1 & #2 -/
+/-- Full `(StackState × BsvConsensusEnv)` byte-level execution helper (exposing final `codeSepOffset`). -/
+def runBsvConsensusBytesWithEnv (env : BsvConsensusEnv) (scriptBytes : ByteArray) (s : StackState) :
+    EvalResult (StackState × BsvConsensusEnv) :=
+  let execBytes := if env.flags.postGenesis then (splitTopLevelOpReturn scriptBytes).1 else scriptBytes
+  match parseScriptWithOffsets execBytes with
+  | .error e => .error (.unsupported s!"parse error: {repr e}")
+  | .ok sops => runBsvConsensusSpannedOpsAux env sops s
+
+/-! ## Part 2: Kernel Regression Theorems (Waves 58 & 61a) -/
 
 private def sampleConsensusEnv : BsvConsensusEnv :=
   { flags := { requireNullFail := true, requireMinimalNum := true, postGenesis := true }
@@ -322,6 +885,69 @@ theorem checkMultiSig_emptyDummy_accepted_bsvConsensus :
         { stack := [], altstack := [] }) = true := by
   decide +kernel
 
+/-- **Wave 61a Regression 5 (Byte-Exact Straight-Line `OP_CODESEPARATOR` Offset):**
+In `0x61 0xab 0x51` (`OP_NOP OP_CODESEPARATOR OP_1`), `OP_CODESEPARATOR` sits at byte 1, so
+`env.codeSepOffset` advances to exact byte offset `2` (NOT ordinal `1`!). -/
+theorem codeSep_byteOffset_straightLine_exact :
+    (match runBsvConsensusBytesWithEnv sampleConsensusEnv (ByteArray.mk #[0x61, 0xab, 0x51])
+       { stack := [], altstack := [] } with
+     | .ok (_, envFinal) => envFinal.codeSepOffset == 2
+     | .error _ => false) = true := by
+  decide +kernel
+
+/-- **Wave 61a Regression 6 (`OP_CODESEPARATOR` Byte Offset Propagates Out of `OP_IF`/`OP_ELSE`):**
+In `OP_1 OP_IF OP_NOP OP_CODESEPARATOR OP_ELSE OP_CODESEPARATOR OP_ENDIF OP_1`
+(`51 63 61 ab 67 ab 68 51`), taking the then-branch sets `codeSepOffset = 4`, while taking the
+else-branch (`00 63 61 ab 67 ab 68 51`) sets `codeSepOffset = 6`, and BOTH propagate past `OP_ENDIF`! -/
+theorem codeSep_byteOffset_ifBranch_propagates :
+    (match runBsvConsensusBytesWithEnv sampleConsensusEnv
+             (ByteArray.mk #[0x51, 0x63, 0x61, 0xab, 0x67, 0xab, 0x68, 0x51])
+             { stack := [], altstack := [] },
+           runBsvConsensusBytesWithEnv sampleConsensusEnv
+             (ByteArray.mk #[0x00, 0x63, 0x61, 0xab, 0x67, 0xab, 0x68, 0x51])
+             { stack := [], altstack := [] } with
+     | .ok (_, eThen), .ok (_, eElse) => eThen.codeSepOffset == 4 && eElse.codeSepOffset == 6
+     | _, _ => false) = true := by
+  decide +kernel
+
+/-- **Wave 61a Regression 7 (`OP_NOTIF` Preserves Exact Raw Byte Offsets Across Swapped Branches):**
+In `00 64 61 ab 67 ab 68 51` (`OP_0 OP_NOTIF OP_NOP OP_CODESEPARATOR OP_ELSE OP_CODESEPARATOR OP_ENDIF OP_1`),
+`OP_NOTIF` enters its first textual branch (where `OP_CODESEPARATOR` is at byte 3 → `endOff = 4`),
+even though `parseScript` swaps `thn`/`els` into `.ifOp els (some thn)`! -/
+theorem codeSep_byteOffset_notif_exact :
+    (match runBsvConsensusBytesWithEnv sampleConsensusEnv
+             (ByteArray.mk #[0x00, 0x64, 0x61, 0xab, 0x67, 0xab, 0x68, 0x51])
+             { stack := [], altstack := [] },
+           runBsvConsensusBytesWithEnv sampleConsensusEnv
+             (ByteArray.mk #[0x51, 0x64, 0x61, 0xab, 0x67, 0xab, 0x68, 0x51])
+             { stack := [], altstack := [] } with
+     | .ok (_, eFalse), .ok (_, eTrue) => eFalse.codeSepOffset == 4 && eTrue.codeSepOffset == 6
+     | _, _ => false) = true := by
+  decide +kernel
+
+/-- **Wave 61a Regression 8 (Post-Genesis `OP_RETURN <stateTail>` + `bsvConsensusEnvOfSpendingTx`):**
+In `OP_NOP OP_CODESEPARATOR OP_CHECKSIG OP_RETURN 0xde 0xad` (`61 ab ac 6a de ad`), execution stops
+at `OP_RETURN`, `OP_CODESEPARATOR` sets `codeSepOffset = 2`, and `bsvConsensusEnvOfSpendingTx` slices
+`scriptCode = #[0xac, 0x6a, 0xde, 0xad]` (including the trailing `OP_RETURN <stateTail>`)! -/
+theorem codeSep_byteOffset_spendingTx_scriptCode_exact :
+    let fullScript := ByteArray.mk #[0x61, 0xab, 0xac, 0x6a, 0xde, 0xad]
+    let tx : Bip143TxDerivation.SpendingTx :=
+      { version := 1
+        inputs := [{ prevTxid := ByteArray.mk (Array.replicate 32 0x11), prevVout := 0,
+                     prevSatoshis := 1000, sequence := 0xffffffff }]
+        outputs := [{ satoshis := 500, lockingScript := ByteArray.mk #[0x51] }]
+        locktime := 0 }
+    let expectedScriptCode := ByteArray.mk #[0xac, 0x6a, 0xde, 0xad]
+    let expectedSighash :=
+      match Bip143TxDerivation.txContextOfSpendingTx tx 0 expectedScriptCode 0x41 with
+      | some ctx => ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx)
+      | none => ByteArray.empty
+    let env := bsvConsensusEnvOfSpendingTx tx 0 fullScript (fun _ _ sh => sh == expectedSighash)
+    let initStack : StackState :=
+      { stack := [.vBytes (ByteArray.mk #[0x02]), .vBytes (ByteArray.mk #[0x30, 0x41])], altstack := [] }
+    scriptAcceptsClean (runBsvConsensusBytes env fullScript initStack) = true := by
+  decide +kernel
+
 /-! ## Part 3: Trace-Level Consensus Alignment & Direct Equivalence Proof -/
 
 /-- Exact single-opcode alignment condition between `runBsvConsensusOpcode env op s` and
@@ -344,48 +970,50 @@ def OpcodeConsensusAligned (env : BsvConsensusEnv) (op : String) (s : StackState
   ((op = "OP_CHECKMULTISIG" ∨ op = "OP_CHECKMULTISIGVERIFY") →
     runBsvConsensusMultiSig env (op == "OP_CHECKMULTISIGVERIFY") s = runOpcode op s)
 
-/-- Trace-level predicate asserting that every `.opcode` executed along `runOps ops s` satisfies
-`OpcodeConsensusAligned` at the exact runtime state and `codeSepOffset` where it executes. -/
-def BsvConsensusTraceAligned (env : BsvConsensusEnv) : List StackOp → StackState → Prop
+/-- Trace-level predicate asserting that every `.opcode` executed along `runBsvConsensusSpannedOpsAux`
+satisfies `OpcodeConsensusAligned` at the exact runtime state and exact byte-offset `codeSepOffset`
+where it executes (including across taken `OP_IF`/`OP_ELSE`/`OP_NOTIF` branches). -/
+def BsvConsensusSpannedTraceAligned (env : BsvConsensusEnv) : List SpannedOp → StackState → Prop
   | [], _ => True
-  | .ifOp thn els :: rest, s =>
+  | .ifOp thn els _ _ :: rest, s =>
       match s.pop? with
       | some (v, s') =>
           match asBool? v with
           | some true =>
-              BsvConsensusTraceAligned env thn s' ∧
-              match runOps thn s' with
-              | .ok s'' => BsvConsensusTraceAligned env rest s''
+              BsvConsensusSpannedTraceAligned env thn s' ∧
+              match runBsvConsensusSpannedOpsAux env thn s' with
+              | .ok (s'', env'') => BsvConsensusSpannedTraceAligned env'' rest s''
               | .error _ => True
           | some false =>
               match els with
-              | none => BsvConsensusTraceAligned env rest s'
+              | none => BsvConsensusSpannedTraceAligned env rest s'
               | some elsB =>
-                  BsvConsensusTraceAligned env elsB s' ∧
-                  match runOps elsB s' with
-                  | .ok s'' => BsvConsensusTraceAligned env rest s''
+                  BsvConsensusSpannedTraceAligned env elsB s' ∧
+                  match runBsvConsensusSpannedOpsAux env elsB s' with
+                  | .ok (s'', env'') => BsvConsensusSpannedTraceAligned env'' rest s''
                   | .error _ => True
           | none => True
       | none => True
-  | op :: rest, s =>
+  | .leaf op _ endOff :: rest, s =>
       (match op with
        | .opcode code => OpcodeConsensusAligned env code s
+       | .ifOp _ _ => False
        | _ => True) ∧
       match stepNonIf op s with
       | .ok s' =>
           let env' :=
             match op with
-            | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := env.codeSepOffset + 1 }
+            | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff }
             | _ => env
-          BsvConsensusTraceAligned env' rest s'
+          BsvConsensusSpannedTraceAligned env' rest s'
       | .error _ => True
-termination_by ops _ => sizeOf ops
+termination_by sops _ => sizeOf sops
 decreasing_by
   all_goals
     simp_wf
     omega
 
-private theorem runBsvConsensusOpcode_eq_runOpcode (env : BsvConsensusEnv) (op : String) (s : StackState)
+theorem runBsvConsensusOpcode_eq_runOpcode (env : BsvConsensusEnv) (op : String) (s : StackState)
     (hAlign : OpcodeConsensusAligned env op s) :
     runBsvConsensusOpcode env op s = runOpcode op s := by
   obtain ⟨hMin, hCS, hCSV, hCMS⟩ := hAlign
@@ -513,97 +1141,147 @@ private theorem runBsvConsensusOpcode_eq_runOpcode (env : BsvConsensusEnv) (op :
         · have h4b : (op == "OP_CHECKMULTISIGVERIFY") = false := beq_false_of_ne h4
           simp only [h4b, Bool.false_eq_true, ↓reduceIte]
 
-/-- **Wave 58 Core Equivalence (`runBsvConsensusOps_eq_runOps_of_aligned`):**
-On any trace satisfying `BsvConsensusTraceAligned env ops s`, the strict BSV consensus VM
-`runBsvConsensusOps` produces the **EXACT SAME** `EvalResult StackState` as `runOps`! -/
-theorem runBsvConsensusOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (ops : List StackOp)
-    (s : StackState) (hAlign : BsvConsensusTraceAligned env ops s) :
-    runBsvConsensusOps env ops s = runOps ops s := by
-  suffices h : ∀ (n : Nat) (env : BsvConsensusEnv) (ops : List StackOp) (s : StackState),
-      sizeOf ops ≤ n → BsvConsensusTraceAligned env ops s →
-      runBsvConsensusOps env ops s = runOps ops s by
-    exact h (sizeOf ops) env ops s (Nat.le_refl _) hAlign
+/-- **Waves 58 & 61a Core Equivalence (`runBsvConsensusSpannedOps_eq_runOps_of_aligned`):**
+On any trace satisfying `BsvConsensusSpannedTraceAligned env sops s`, the strict BSV consensus VM
+`runBsvConsensusSpannedOps` (with exact byte-offset `OP_CODESEPARATOR` tracking & branch propagation)
+produces the **EXACT SAME** `EvalResult StackState` as `runOps (stripSpannedOps sops) s`! -/
+theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (sops : List SpannedOp)
+    (s : StackState) (hAlign : BsvConsensusSpannedTraceAligned env sops s) :
+    runBsvConsensusSpannedOps env sops s = runOps (stripSpannedOps sops) s := by
+  suffices h : ∀ (n : Nat) (env : BsvConsensusEnv) (sops : List SpannedOp) (s : StackState),
+      sizeOf sops ≤ n → BsvConsensusSpannedTraceAligned env sops s →
+      (runBsvConsensusSpannedOpsAux env sops s).map Prod.fst = runOps (stripSpannedOps sops) s by
+    exact h (sizeOf sops) env sops s (Nat.le_refl _) hAlign
   intro n
   refine Nat.strongRecOn n fun n ih => ?_
-  intro env ops s hSz hAlign
-  cases ops with
-  | nil => simp [runBsvConsensusOps, runOps]
-  | cons op rest =>
+  intro env sops s hSz hAlign
+  cases sops with
+  | nil => simp [runBsvConsensusSpannedOpsAux, stripSpannedOps, runOps, Except.map]
+  | cons sop rest =>
       have hRestLt : sizeOf rest < n := by
         simp only [List.cons.sizeOf_spec] at hSz; omega
-      cases op with
-      | ifOp thn els =>
+      cases sop with
+      | ifOp thn els startOff endOff =>
           have hThnLt : sizeOf thn < n := by
-            simp only [List.cons.sizeOf_spec, StackOp.ifOp.sizeOf_spec] at hSz; omega
-          unfold runBsvConsensusOps runOps
-          unfold BsvConsensusTraceAligned at hAlign
-          cases hPop : s.pop? with
-          | none => rfl
-          | some pair =>
-              rcases pair with ⟨v, s'⟩
-              rw [hPop] at hAlign; dsimp only at hAlign
-              cases hB : asBool? v with
-              | none => simp [hB]
-              | some b =>
-                  rw [hB] at hAlign
-                  cases b with
-                  | true =>
-                      dsimp only at hAlign
-                      obtain ⟨hThnA, hAfterA⟩ := hAlign
-                      simp only [hB]
-                      rw [ih _ hThnLt env thn s' (Nat.le_refl _) hThnA]
-                      cases hThnR : runOps thn s' with
-                      | error e => rfl
-                      | ok s'' =>
-                          rw [hThnR] at hAfterA
-                          exact ih _ hRestLt env rest s'' (Nat.le_refl _) hAfterA
-                  | false =>
-                      dsimp only at hAlign
-                      simp only [hB]
-                      cases els with
-                      | none => exact ih _ hRestLt env rest s' (Nat.le_refl _) hAlign
-                      | some elsB =>
-                          have hElsLt : sizeOf elsB < n := by
-                            simp only [List.cons.sizeOf_spec, StackOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz
-                            omega
+            simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec] at hSz; omega
+          unfold runBsvConsensusSpannedOpsAux
+          cases els with
+          | none =>
+              simp only [stripSpannedOps, stripSpannedOp, runOps]
+              unfold BsvConsensusSpannedTraceAligned at hAlign
+              cases hPop : s.pop? with
+              | none => rfl
+              | some pair =>
+                  rcases pair with ⟨v, s'⟩
+                  rw [hPop] at hAlign; dsimp only at hAlign
+                  cases hB : asBool? v with
+                  | none => simp [hB, Except.map]
+                  | some b =>
+                      rw [hB] at hAlign
+                      cases b with
+                      | true =>
+                          dsimp only at hAlign
+                          obtain ⟨hThnA, hAfterA⟩ := hAlign
+                          simp only [hB]
+                          have hThnEq := ih _ hThnLt env thn s' (Nat.le_refl _) hThnA
+                          cases hThnR : runBsvConsensusSpannedOpsAux env thn s' with
+                          | error e =>
+                              rw [hThnR] at hThnEq
+                              simp only [Except.map] at hThnEq
+                              rw [← hThnEq]; rfl
+                          | ok pair2 =>
+                              rcases pair2 with ⟨s'', env''⟩
+                              rw [hThnR] at hThnEq hAfterA
+                              simp only [Except.map] at hThnEq
+                              rw [← hThnEq]
+                              exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hAfterA
+                      | false =>
+                          dsimp only at hAlign
+                          simp only [hB]
+                          exact ih _ hRestLt env rest s' (Nat.le_refl _) hAlign
+          | some elsB =>
+              have hElsLt : sizeOf elsB < n := by
+                simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz
+                omega
+              simp only [stripSpannedOps, stripSpannedOp, runOps]
+              unfold BsvConsensusSpannedTraceAligned at hAlign
+              cases hPop : s.pop? with
+              | none => rfl
+              | some pair =>
+                  rcases pair with ⟨v, s'⟩
+                  rw [hPop] at hAlign; dsimp only at hAlign
+                  cases hB : asBool? v with
+                  | none => simp [hB, Except.map]
+                  | some b =>
+                      rw [hB] at hAlign
+                      cases b with
+                      | true =>
+                          dsimp only at hAlign
+                          obtain ⟨hThnA, hAfterA⟩ := hAlign
+                          simp only [hB]
+                          have hThnEq := ih _ hThnLt env thn s' (Nat.le_refl _) hThnA
+                          cases hThnR : runBsvConsensusSpannedOpsAux env thn s' with
+                          | error e =>
+                              rw [hThnR] at hThnEq
+                              simp only [Except.map] at hThnEq
+                              rw [← hThnEq]; rfl
+                          | ok pair2 =>
+                              rcases pair2 with ⟨s'', env''⟩
+                              rw [hThnR] at hThnEq hAfterA
+                              simp only [Except.map] at hThnEq
+                              rw [← hThnEq]
+                              exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hAfterA
+                      | false =>
+                          dsimp only at hAlign
                           obtain ⟨hElsA, hAfterA⟩ := hAlign
-                          dsimp only
-                          rw [ih _ hElsLt env elsB s' (Nat.le_refl _) hElsA]
-                          cases hElsR : runOps elsB s' with
-                          | error e => rfl
-                          | ok s'' =>
-                              rw [hElsR] at hAfterA
-                              exact ih _ hRestLt env rest s'' (Nat.le_refl _) hAfterA
-      | opcode code =>
-          unfold runBsvConsensusOps runOps
-          unfold BsvConsensusTraceAligned at hAlign
+                          simp only [hB]
+                          have hElsEq := ih _ hElsLt env elsB s' (Nat.le_refl _) hElsA
+                          cases hElsR : runBsvConsensusSpannedOpsAux env elsB s' with
+                          | error e =>
+                              rw [hElsR] at hElsEq
+                              simp only [Except.map] at hElsEq
+                              rw [← hElsEq]; rfl
+                          | ok pair2 =>
+                              rcases pair2 with ⟨s'', env''⟩
+                              rw [hElsR] at hElsEq hAfterA
+                              simp only [Except.map] at hElsEq
+                              rw [← hElsEq]
+                              exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hAfterA
+      | leaf op startOff endOff =>
+          unfold runBsvConsensusSpannedOpsAux
+          dsimp only [stripSpannedOps, stripSpannedOp]
+          unfold BsvConsensusSpannedTraceAligned at hAlign
           obtain ⟨hOp, hRest⟩ := hAlign
-          have hStep : stepBsvConsensusNonIf env (.opcode code) s = stepNonIf (.opcode code) s := by
-            unfold stepBsvConsensusNonIf stepNonIf
-            exact runBsvConsensusOpcode_eq_runOpcode env code s hOp
-          rw [hStep]
-          cases hR : stepNonIf (.opcode code) s with
-          | error e => rfl
-          | ok s' =>
-              rw [hR] at hRest
-              exact ih _ hRestLt _ rest s' (Nat.le_refl _) hRest
-      | push _ | dup | swap | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
-      | placeholder _ _ | pushCodesepIndex | rawBytes _ =>
-          unfold runBsvConsensusOps runOps
-          unfold BsvConsensusTraceAligned at hAlign
-          obtain ⟨_, hRest⟩ := hAlign
-          dsimp only [stepBsvConsensusNonIf]
-          cases hR : stepNonIf _ s with
-          | error e => rfl
-          | ok s' =>
-              rw [hR] at hRest
-              exact ih _ hRestLt env rest s' (Nat.le_refl _) hRest
+          cases op with
+          | opcode code =>
+              have hStep : stepBsvConsensusNonIf env (.opcode code) s = stepNonIf (.opcode code) s := by
+                unfold stepBsvConsensusNonIf stepNonIf
+                exact runBsvConsensusOpcode_eq_runOpcode env code s hOp
+              rw [hStep]
+              unfold runOps
+              cases hR : stepNonIf (.opcode code) s with
+              | error e => rfl
+              | ok s' =>
+                  rw [hR] at hRest
+                  exact ih _ hRestLt _ rest s' (Nat.le_refl _) hRest
+          | ifOp _ _ =>
+              exact False.elim hOp
+          | push _ | dup | swap | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
+          | placeholder _ _ | pushCodesepIndex | rawBytes _ =>
+              dsimp only [stepBsvConsensusNonIf]
+              unfold runOps
+              cases hR : stepNonIf _ s with
+              | error e => rfl
+              | ok s' =>
+                  rw [hR] at hRest
+                  exact ih _ hRestLt env rest s' (Nat.le_refl _) hRest
 
-/-- Byte-level trace alignment: whenever `parseScript codeBytes = .ok ops`, `BsvConsensusTraceAligned env ops s`. -/
+/-- Byte-level trace alignment: whenever `parseScriptWithOffsets codeBytes = .ok sops`,
+`BsvConsensusSpannedTraceAligned env sops s`. -/
 def BsvConsensusBytesAligned (env : BsvConsensusEnv) (codeBytes : ByteArray) (s : StackState) : Prop :=
-  ∀ ops, Parse.parseScript codeBytes = .ok ops → BsvConsensusTraceAligned env ops s
+  ∀ sops, parseScriptWithOffsets codeBytes = .ok sops → BsvConsensusSpannedTraceAligned env sops s
 
-/-- **Wave 58 Byte-Level Equivalence (including Post-Genesis `OP_RETURN <stateTail>`):**
+/-- **Waves 58 & 61a Byte-Level Equivalence (including Post-Genesis `OP_RETURN <stateTail>`):**
 When `codeBytes` is clean for post-Genesis `OP_RETURN` and `BsvConsensusBytesAligned env codeBytes s`
 holds, `runBsvConsensusBytes` on EITHER `codeBytes` OR `codeBytes ++ #[0x6a] ++ stateTail` produces
 the **EXACT SAME** `EvalResult StackState` as `Pipeline.Soundness.runParsedBytes codeBytes s`! -/
@@ -629,9 +1307,15 @@ theorem runBsvConsensusBytes_eq_runParsedBytes_of_aligned
     | none => simp [splitTopLevelOpReturn_clean_self codeBytes hClean]
     | some tail => simp [splitTopLevelOpReturn_append_opReturn codeBytes tail hClean]
   rw [hSplitEq]
-  cases hP : Parse.parseScript codeBytes with
-  | error e => rfl
-  | ok ops => exact runBsvConsensusOps_eq_runOps_of_aligned env ops s (hAlign ops hP)
+  have hStrip := parseScriptWithOffsets_strip_and_codeSep_exact codeBytes
+  cases hP : parseScriptWithOffsets codeBytes with
+  | error e =>
+      rw [hP] at hStrip
+      rw [hStrip]
+  | ok sops =>
+      rw [hP] at hStrip
+      rw [hStrip.1]
+      exact runBsvConsensusSpannedOps_eq_runOps_of_aligned env sops s (hAlign sops hP)
 
 /-! ## Part 4: Direct Capstone Lifting Theorems (Wired Directly onto `CompileHexSafeComplete`!) -/
 
@@ -818,13 +1502,18 @@ theorem compileHexSafe_complete_statefulDispatch_bsvConsensus_acceptAgreesClean_
 
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
+#audit_axioms parseScriptWithOffsets_strip_and_codeSep_exact
 #audit_axioms op0NotEqual_opSize_opNip_accepts_base
 #audit_axioms op0NotEqual_opSize_opNip_accepts_bsvConsensus
 #audit_axioms op0NotEqual_nonMinimal_02_11_00_92_rejected_bsvConsensus
 #audit_axioms opBin2Num_02_11_00_92_accepted_bsvConsensus
 #audit_axioms checkMultiSig_nonEmptyDummy_rejected_bsvConsensus
 #audit_axioms checkMultiSig_emptyDummy_accepted_bsvConsensus
-#audit_axioms runBsvConsensusOps_eq_runOps_of_aligned
+#audit_axioms codeSep_byteOffset_straightLine_exact
+#audit_axioms codeSep_byteOffset_ifBranch_propagates
+#audit_axioms codeSep_byteOffset_notif_exact
+#audit_axioms codeSep_byteOffset_spendingTx_scriptCode_exact
+#audit_axioms runBsvConsensusSpannedOps_eq_runOps_of_aligned
 #audit_axioms runBsvConsensusBytes_eq_runParsedBytes_of_aligned
 #audit_axioms compileHexSafe_complete_cf_bsvConsensus_acceptAgreesClean
 #audit_axioms compileHexSafe_complete_dispatch_bsvConsensus_acceptAgreesClean
