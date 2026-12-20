@@ -61,7 +61,8 @@
 // Exit code: 0 = all invariants hold; 1 = violation; 2 = usage/internal error.
 // -----------------------------------------------------------------------------
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
 
 // BN254 base field modulus (the `prime` the fp vector files record).
@@ -494,4 +495,16 @@ function main() {
   process.exit(1);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+// Run main() only when this file is the entry point. `import.meta.url` is
+// percent-encoded and symlink-resolved while `process.argv[1]` is raw, so a
+// string comparison silently skipped main() (exit 0, no output) for a symlinked
+// or space-containing path. Compare real paths instead (F-0832).
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+if (invokedDirectly()) main();

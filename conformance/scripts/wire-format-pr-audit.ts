@@ -105,7 +105,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 
 // --- Wire-format implementation paths ---------------------------------------
@@ -1455,8 +1456,18 @@ export function runCli(argv: string[]): number {
   return 1;
 }
 
-const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';
-if (invokedPath && import.meta.url === new URL(`file://${invokedPath}`).href) {
+// Entry-point check on REAL paths: `import.meta.url` has symlinks resolved, and
+// the raw argv[1] does not, so a run through a symlinked directory skipped the
+// gate entirely (exit 0, no output) (F-0832).
+function invokedDirectly(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+if (invokedDirectly()) {
   try {
     process.exit(runCli(process.argv.slice(2)));
   } catch (e) {
