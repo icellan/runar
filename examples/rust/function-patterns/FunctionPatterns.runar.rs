@@ -70,8 +70,8 @@ impl FunctionPatterns {
         self.balance = self.scale_value(self.balance, numerator, denominator);
     }
 
-    /// Normalize clamps the balance to a range and rounds down.
-    /// Demonstrates composing multiple private helper methods.
+    /// Normalize clamps the balance to [lo, hi] and rounds it toward zero to a multiple of
+    /// a positive step: -40, [-100, 100], step 16 gives -32. Composes private helper methods.
     pub fn normalize(&mut self, sig: &Sig, lo: Bigint, hi: Bigint, step: Bigint) {
         self.require_owner(sig);
         let clamped = self.clamp_value(self.balance, lo, hi);
@@ -104,7 +104,7 @@ impl FunctionPatterns {
         clamp(value, lo, hi)
     }
 
-    /// Round down to the nearest multiple of step.
+    /// Round toward zero to a multiple of a positive step: 7777 gives 7000, -40 gives -32 (step 16).
     fn round_down(&self, value: Bigint, step: Bigint) -> Bigint {
         let remainder = safemod(value, step);
         value - remainder
