@@ -559,10 +559,64 @@ func (p *javaParser) match(kind javaTokKind) bool {
 	return false
 }
 
+// javaTokSpelling is how each token kind is written in source, for
+// diagnostics (F-0904). Punctuation and operator tokens carry no value, so
+// without this a mismatch could only name them by their enum number.
+var javaTokSpelling = map[javaTokKind]string{
+	javaTokPackage: "package", javaTokImport: "import", javaTokStatic: "static",
+	javaTokClass: "class", javaTokExtends: "extends", javaTokImplements: "implements",
+	javaTokIf: "if", javaTokElse: "else", javaTokFor: "for", javaTokWhile: "while",
+	javaTokReturn: "return", javaTokTrue: "true", javaTokFalse: "false",
+	javaTokNew: "new", javaTokSuper: "super", javaTokThis: "this", javaTokNull: "null",
+	javaTokAt: "@", javaTokLParen: "(", javaTokRParen: ")", javaTokLBrace: "{",
+	javaTokRBrace: "}", javaTokLBracket: "[", javaTokRBracket: "]", javaTokSemi: ";",
+	javaTokComma: ",", javaTokDot: ".", javaTokColon: ":", javaTokQuestion: "?",
+	javaTokAssign: "=", javaTokEqEq: "==", javaTokBangEq: "!=", javaTokLt: "<",
+	javaTokLtEq: "<=", javaTokGt: ">", javaTokGtEq: ">=", javaTokPlus: "+",
+	javaTokMinus: "-", javaTokStar: "*", javaTokSlash: "/", javaTokPercent: "%",
+	javaTokBang: "!", javaTokTilde: "~", javaTokAmp: "&", javaTokPipe: "|",
+	javaTokCaret: "^", javaTokAmpAmp: "&&", javaTokPipePipe: "||",
+	javaTokPlusEq: "+=", javaTokMinusEq: "-=", javaTokStarEq: "*=", javaTokSlashEq: "/=",
+	javaTokPercentEq: "%=", javaTokPlusPlus: "++", javaTokMinusMinus: "--",
+	javaTokShl: "<<", javaTokShr: ">>", javaTokShlEq: "<<=", javaTokShrEq: ">>=",
+	javaTokAmpEq: "&=", javaTokPipeEq: "|=", javaTokCaretEq: "^=",
+}
+
+// javaKindName names a token kind for an "expected ..." diagnostic.
+func javaKindName(kind javaTokKind) string {
+	switch kind {
+	case javaTokEOF:
+		return "end of file"
+	case javaTokIdent:
+		return "identifier"
+	case javaTokNumber:
+		return "number"
+	case javaTokString:
+		return "string literal"
+	}
+	if s, ok := javaTokSpelling[kind]; ok {
+		return "'" + s + "'"
+	}
+	return fmt.Sprintf("token %d", int(kind))
+}
+
+// javaFoundName names the token actually found: its source text when it has
+// one, else the spelling of its kind.
+func javaFoundName(t javaToken) string {
+	if t.kind == javaTokEOF {
+		return "end of file"
+	}
+	if t.value != "" {
+		return "'" + t.value + "'"
+	}
+	return javaKindName(t.kind)
+}
+
 func (p *javaParser) expect(kind javaTokKind) javaToken {
 	t := p.current()
 	if t.kind != kind {
-		p.addErrorAt(fmt.Sprintf("expected token kind %d, got %d (%q)", kind, t.kind, t.value), t)
+		// "expected token kind" is kept as the prefix: F-0360's test matches it.
+		p.addErrorAt(fmt.Sprintf("expected token kind %s, got %s", javaKindName(kind), javaFoundName(t)), t)
 	}
 	return p.advance()
 }
