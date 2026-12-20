@@ -51,9 +51,11 @@ func toAffineG1(p [2]*big.Int) (affineG1, error) {
 // over codegen.Bn254SixXPlus2NAF(), capturing per-iteration gradients in the
 // order EmitGroth16VerifierWitnessAssisted's initNames slice expects.
 //
-// Pair 1: (p1, q1) — typically (prepared_inputs, gamma_G2)
-// Pair 2: (p2, q2) — typically (proof_C,        delta_G2)
-// Pair 3: (p3, q3) — typically (-proof_A,       proof_B)
+// Pair 1: (p1, q1) — (proof_A,         proof_B)
+// Pair 2: (p2, q2) — (prepared_inputs, -gamma_G2)
+// Pair 3: (p3, q3) — (proof_C,         -delta_G2)
+// (millerLoopProduct in witness.go is the caller; gamma and delta are stored
+// pre-negated in the VK.)
 //
 // Returns:
 //   - gradients: flat slice of Fp values, interleaved as

@@ -27,8 +27,8 @@
     },
     "numPubInputs": {
       "type": "integer",
-      "minimum": 0,
-      "description": "Number of public inputs. Must equal len(ic) - 1."
+      "minimum": 1,
+      "description": "Number of public inputs. Must equal len(ic) - 1 and be at least 1 (the loader, bn254witness.LoadSP1VKFromFile, refuses 0). `runarc groth16-wa` additionally requires exactly 5, the arity of the SP1 Groth16 verifier that the on-chain MSM binding supports."
     },
     "convention": {
       "type": "string",

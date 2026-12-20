@@ -15,17 +15,19 @@ import (
 // using gnark-crypto's G1 arithmetic. The returned point is in Rúnar
 // [x, y] order.
 //
-// This helper replaces the previous on-chain witness-assisted MSM: because
-// gnark-crypto's G1Affine.Add handles the identity case natively, zero
-// public inputs work with no special casing:
+// This helper computes off-chain the point the prover pushes as
+// prepared_inputs. Because gnark-crypto's G1Affine.Add handles the identity
+// case natively, zero public inputs work with no special casing:
 //   - pub_j = 0 produces W_j = identity, which is the additive unit (noop).
 //   - Repeated IC points are fine (doubling is handled internally).
 //   - An identity result is representable (though for a valid VK the final
 //     prepared_inputs is never the identity point).
 //
-// The on-chain verifier now simply on-curve-checks this point and uses it
-// as the G1 input for the second pairing — matching how SP1's Solidity
-// verifier computes the MSM via the BN254 EC precompile.
+// The point is the G1 input of the second pairing. The deployable verifier
+// (EmitGroth16VerifierWitnessAssistedWithMSM) recomputes the same
+// accumulator on chain from the public-input scalars and requires it to
+// equal this point; only the raw EmitGroth16VerifierWitnessAssisted checks
+// nothing beyond "on the curve".
 //
 // Per user decision R86a (N-035), the on-chain witness-assisted MSM binding
 // asserts 0 <= pub_i < r for each public input before folding it into the

@@ -18,9 +18,11 @@
 // final exponentiation: it folds c into the Miller loop's squarings and
 // checks that the product is one (GK-BUG-005 — this replaced a
 // witness-assisted final exponentiation that trusted its witnesses). The
-// same strategy is used by the prepared-inputs MSM: the prover folds public inputs into a single G1
-// accumulator off-chain so the script does not have to run variable-base
-// scalar multiplication.
+// prover also folds the public inputs into a single G1 accumulator
+// (prepared_inputs) off-chain and pushes it. The MSM-binding verifier does
+// not trust that point: it recomputes IC[0] + Σ pub_i·IC[i+1] on chain
+// (pinned inputs are folded in at generation time) and requires equality,
+// whereas the raw verifier only checks that the point is on the curve.
 //
 // This package is the off-chain half of that protocol. It takes a
 // verifying key, a proof, and a list of public input scalars, and produces

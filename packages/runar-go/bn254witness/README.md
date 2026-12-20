@@ -32,8 +32,14 @@ verifies as well. The unlocking script, and so the txid of an unconfirmed
 spend, is therefore third-party malleable (this does not affect soundness:
 the proof and public inputs are the same). `s` is unique. The prepared
 public-input accumulator (`IC[0] + Σ pubⱼ · IC[j+1]`) is also computed
-off-chain, so the script never has to run variable-base G1 scalar
-multiplication either.
+off-chain and pushed by the prover. The MSM-binding verifier that
+`runarc groth16-wa` emits does not take that point on trust: it recomputes
+the accumulator on chain (variable-base G1 scalar multiplication for each
+public input that is not pinned; a pinned input is folded in when the script
+is generated) and requires the result to equal the pushed point. That
+binding is what ties the proof to the pinned statement. A verifier without
+the binding (the raw test verifier) would only check that the pushed point is
+on the curve.
 
 This package is the off-chain half of that protocol.
 
@@ -220,8 +226,9 @@ deserializer.
 `PrecomputeAlphaNegBeta` returns the **pre-final-exponentiation** Miller
 loop value for the pair `(α, -β)`, not the post-final-exp GT element. The
 verifier multiplies this constant into its own Miller loop accumulator
-*before* running the shared final exponentiation, so feeding it a GT
-element would require `FinalExp(pre · post) == 1`, which generally fails.
+*before* the residue check that stands in for the final exponentiation, so
+feeding it a GT element would require `FinalExp(pre · post) == 1`, which
+generally fails.
 Always use `PrecomputeAlphaNegBeta` — never call `gnark.Pair` and pass
 its result.
 

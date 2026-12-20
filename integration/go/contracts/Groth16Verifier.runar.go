@@ -39,10 +39,10 @@ import runar "github.com/icellan/runar/packages/runar-go"
 //
 // # Script Size
 //
-// The witness-assisted Groth16 verifier produces ~50-100 KB of Bitcoin Script,
-// using the codegen in bn254_groth16.go which replaces expensive operations
-// (Fp12 inverse, scalar multiplication, final exponentiation) with
-// witness-assisted verification patterns.
+// This contract is not the witness-assisted verifier: it runs the prepared-
+// inputs scalar multiplication and the full four-pair pairing check, final
+// exponentiation included (Bn254MultiPairing4), on chain, and compiles to a
+// script of about 4.9 MB. `runarc groth16-wa` builds the witness-assisted one.
 type Groth16Verifier struct {
 	runar.SmartContract
 
