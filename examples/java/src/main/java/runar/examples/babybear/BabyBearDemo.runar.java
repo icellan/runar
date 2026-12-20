@@ -30,10 +30,10 @@ import static runar.lang.Builtins.bbFieldSub;
  * {@link Bigint} through {@link runar.lang.Builtins} shims, so the
  * Rúnar Java frontend (parse → validate → typecheck) accepts it as a
  * round-trip {@link runar.lang.sdk.CompileCheck} fixture. The Baby Bear
- * builtins are part of the Go-only crypto family — the Rúnar Java
- * compiler does not yet ship Stack-IR codegen for them, so end-to-end
- * conformance for this fixture is exercised via the Go / TS / Rust /
- * Python / Zig / Ruby compilers.
+ * builtins are conformance-tested on the Go tier only: this fixture's
+ * "compilers": ["go"] allowlist scopes ANF-IR / hex parity to Go, and
+ * the Rúnar Java compiler carries no Baby Bear codegen (it refuses).
+ * All tiers still parse this source.
  */
 class BabyBearDemo extends SmartContract {
 

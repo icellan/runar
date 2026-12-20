@@ -36,9 +36,9 @@ import static runar.lang.Builtins.bbFieldSub;
  * SDK exposes them through {@link runar.lang.Builtins} for source-level
  * compatibility but {@link runar.lang.runtime.MockCrypto} does not yet
  * ship runtime implementations — calling them from the simulator throws.
- * The Rúnar Java compiler also does not yet ship Stack-IR codegen for
- * these operations; end-to-end conformance for this fixture is exercised
- * via the Go / TS / Rust / Python / Zig / Ruby compilers.
+ * The Rúnar Java compiler carries no codegen for these operations (it
+ * refuses); Go is the only conformance target for this fixture, per its
+ * "compilers": ["go"] allowlist, and all tiers still parse this source.
  */
 class BabyBearExt4Demo extends SmartContract {
 

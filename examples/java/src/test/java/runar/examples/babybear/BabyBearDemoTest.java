@@ -14,9 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * <p>The contract is Rúnar-pure source: every argument flows as a
  * {@code Bigint} through {@link runar.lang.Builtins} shims, so the Rúnar
  * Java frontend (parse → validate → typecheck) accepts it via
- * {@link CompileCheck#run(Path)}. Codegen-level conformance for the Baby
- * Bear (Go-only) crypto family is exercised through the other compiler
- * tiers.
+ * {@link CompileCheck#run(Path)}. Go is the only conformance target for
+ * the Baby Bear crypto family (the fixtures carry a "compilers": ["go"]
+ * allowlist); the Java compiler carries no codegen for it.
  */
 class BabyBearDemoTest {
 
