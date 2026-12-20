@@ -210,3 +210,13 @@ test "fungible token send and merge refuse a non-owner signature" {
     try root.expectAssertFailure("token-ft-send-wrong-sig");
     try root.expectAssertFailure("token-ft-merge-wrong-sig");
 }
+
+// F-1157: the funding guard `outputSatoshis >= 1` on every method. The accepted
+// controls (outputSatoshis 1, checked by the transfer, send and pair-merge tests
+// above) differ from these probes only in the funding, which is 0 here.
+test "fungible token refuses zero output funding in transfer, send and merge" {
+    try expectPairMerge(30, 0, 50, 20, true, 30, 70);
+    try root.expectAssertFailure("token-ft-transfer-zero-satoshis");
+    try root.expectAssertFailure("token-ft-send-zero-satoshis");
+    try root.expectAssertFailure("token-ft-merge-zero-satoshis");
+}

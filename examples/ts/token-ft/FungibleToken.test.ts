@@ -756,3 +756,32 @@ describe('owner authorization on every method (F-1156)', () => {
     expect(accepted.success, accepted.error).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Output funding guard: outputSatoshis >= 1 (F-1157)
+// ---------------------------------------------------------------------------
+//
+// The zero-transfer cases above set the token `amount` to zero while keeping the
+// funding positive. These vary ONLY outputSatoshis on an otherwise valid call of
+// each method, and check the satoshis on the accepted control's output.
+
+describe('output funding guard on every method (F-1157)', () => {
+  const FUNDING_GUARD = 'assert(outputSatoshis >= 1n);';
+
+  it.each(GUARDED_METHODS)('%s accepts one satoshi and rejects zero and negative funding', (method) => {
+    const control = runGuardedMethod(method, { outputSatoshis: 1n });
+    expect(control.success, control.error).toBe(true);
+    expect(control.outputs.length).toBeGreaterThan(0);
+    for (const out of control.outputs) expect(out.satoshis).toBe(1n);
+
+    expect(runGuardedMethod(method, { outputSatoshis: 0n }).success).toBe(false);
+    expect(runGuardedMethod(method, { outputSatoshis: -1n }).success).toBe(false);
+
+    // Attribute the rejection to the funding guard: with exactly that assertion
+    // removed, the same zero-funded call is accepted.
+    expect(source).toContain(FUNDING_GUARD);
+    const stripped = source.replaceAll(FUNDING_GUARD, '');
+    const accepted = runGuardedMethod(method, { outputSatoshis: 0n, src: stripped });
+    expect(accepted.success, accepted.error).toBe(true);
+  });
+});
