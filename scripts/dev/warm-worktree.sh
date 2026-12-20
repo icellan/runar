@@ -30,7 +30,7 @@ build() {  # $1 = worktree path, $2 = full|incremental
   # `set -e` is off, so without it only the last step's status would count.
   local w=$1
   run "cd '$w' && pnpm install --frozen-lockfile --prefer-offline >/dev/null && pnpm run build >/dev/null" || return 1
-  run "cd '$w/conformance' && npm install --silent --prefer-offline" || return 1
+  run "cd '$w/conformance' && npm ci --silent --prefer-offline" || return 1
   run "cd '$w/compilers/go' && go build -o runar-go ." || return 1
   run "cd '$w/compilers/rust' && cargo build --release -q" || return 1
   run "cd '$w/compilers/zig' && zig build -Doptimize=ReleaseSafe" || return 1
