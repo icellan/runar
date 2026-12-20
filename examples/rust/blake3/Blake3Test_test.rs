@@ -4,8 +4,12 @@ mod contract;
 use contract::*;
 
 // Cross-language reference vectors for the Rúnar BLAKE3 single-block
-// compression with hardcoded blockLen=64, counter=0, flags=11. Same values
-// pinned in the seven runtime crates.
+// primitives, counter=0, flags=11. Same values pinned in the seven runtime
+// crates. EXPECTED_COMPRESS_ZERO_CV_ZERO_BLOCK is blake3Compress, whose blockLen
+// is always 64. EXPECTED_HASH_ZERO_32 is blake3Hash of 32 zero bytes, which uses
+// the message's ACTUAL length (32) as blockLen: it is the standard BLAKE3 digest
+// (independently reproduced with lukechampine.com/blake3) and is NOT the digest
+// of the zero-padded 64-byte block (4d006976...6ab6a55, blockLen 64).
 const EXPECTED_COMPRESS_ZERO_CV_ZERO_BLOCK: &str =
     "3c523e448860d92eefcfadcebd1873a4c2b22bd0acb7276b78e5ff58fcbd43f2";
 const EXPECTED_HASH_ZERO_32: &str =
