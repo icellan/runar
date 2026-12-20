@@ -45,14 +45,14 @@ import runar "github.com/icellan/runar/packages/runar-go"
 //
 // Blake3Hash(message) is a convenience wrapper for single-block hashing. It
 // zero-pads the message to 64 bytes and calls the compression function with
-// the BLAKE3 IV as the chaining value. The hardcoded parameters are:
-//   - blockLen = 64 (full block, even if the message is shorter)
+// the BLAKE3 IV as the chaining value. The parameters are:
+//   - blockLen = the real message length (0 to 64), as in standard BLAKE3
 //   - flags = 11 (CHUNK_START | CHUNK_END | ROOT)
 //   - counter = 0
 //
 // This means Blake3Hash handles messages up to 64 bytes in a single
-// compression call. For longer messages, use Blake3Compress directly with
-// appropriate chaining.
+// compression call. Longer messages are not supported, and Blake3Compress
+// cannot extend it: its counter, blockLen and flags are fixed.
 //
 // BLAKE3 IV (big-endian hex):
 //
@@ -90,9 +90,9 @@ type Blake3Test struct {
 //   - blockLen = 64 (full block)
 //   - flags = 11 (CHUNK_START | CHUNK_END | ROOT)
 //
-// Use this method when you need full control over the chaining value, for
-// example when verifying intermediate nodes in a BLAKE3 Merkle tree or
-// when implementing multi-block BLAKE3 hashing with custom chaining.
+// Use this method only for one full 64-byte block compressed as a
+// single-chunk root. It cannot chain blocks or compress BLAKE3 tree parent
+// nodes: the counter, block length and flags cannot be supplied.
 func (c *Blake3Test) VerifyCompress(chainingValue runar.ByteString, block runar.ByteString) {
 	result := runar.Blake3Compress(chainingValue, block)
 	runar.Assert(result == c.Expected)
@@ -109,11 +109,11 @@ func (c *Blake3Test) VerifyCompress(chainingValue runar.ByteString, block runar.
 // provides the preimage (message) and the script verifies it hashes to
 // the expected digest baked into the locking script.
 //
-// Note: blockLen is hardcoded to 64 in the compiled script regardless of
-// the actual message length. This means the hash output differs from a
-// standard BLAKE3 implementation that uses the true message length as
-// blockLen. For interoperability with off-chain BLAKE3 libraries, use
-// Blake3Compress directly with the correct blockLen encoding.
+// Note: the real message length is used as blockLen, so for messages of 0
+// to 64 bytes the digest equals the standard BLAKE3 digest and can be
+// checked against off-chain BLAKE3 libraries. Longer messages are not
+// supported; Blake3Compress cannot extend this (it has fixed parameters
+// and no blockLen argument).
 func (c *Blake3Test) VerifyHash(message runar.ByteString) {
 	result := runar.Blake3Hash(message)
 	runar.Assert(result == c.Expected)

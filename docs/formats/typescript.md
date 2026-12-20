@@ -256,8 +256,10 @@ Built-ins are imported from `runar-lang`. The type checker rejects calls to anyt
 > Its output matches the official BLAKE3 KATs across all seven compilers for
 > every input in that range. Bitcoin Script is loop-free, so multi-block /
 > arbitrary-length tree hashing (> 64 bytes) is out of scope. `blake3Compress`
-> exposes the raw single-block compression primitive (`block_len = 64`) for
-> callers that drive their own block schedule. BLAKE3 is little-endian: a 4-byte
+> exposes the raw compression with fixed parameters (`block_len = 64`,
+> `counter = 0`, `flags = CHUNK_START | CHUNK_END | ROOT`) and takes only
+> `(chainingValue, block)`, so it cannot chain blocks or compress a tree parent
+> node. It is not a way to hash longer messages. BLAKE3 is little-endian: a 4-byte
 > Script byte-string is already a little-endian 32-bit word, and the digest is
 > emitted little-endian.
 
