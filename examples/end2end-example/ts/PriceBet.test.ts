@@ -85,6 +85,50 @@ describe('PriceBet', () => {
     expect(result.success).toBe(true);
   });
 
+  // F-0891: which participant must sign. The settle tests above hand BOTH
+  // signatures to the contract, so they cannot tell "only the winner signs"
+  // from "both sign" or from "the loser signs". Here the winner and loser
+  // signature slots are controlled independently; the empty signature is the
+  // well-formed way to make a checkSig answer false (NULLFAIL forbids a
+  // non-empty bad one, it aborts instead of answering).
+  //
+  // Proves: winner-only authorization settles and loser-only authorization
+  // does not, strictly above, strictly below and exactly at the strike.
+  // Does not prove: the oracle check (F-0892) or the cancel path (F-0893).
+  describe('settle authorization (winner vs loser signature slot)', () => {
+    const EMPTY_SIG = '';
+    const cases: Array<{ name: string; price: bigint; winner: 'alice' | 'bob' }> = [
+      { name: 'above strike', price: 60000n, winner: 'alice' },
+      { name: 'below strike', price: 30000n, winner: 'bob' },
+      { name: 'at strike', price: STRIKE, winner: 'bob' },
+    ];
+
+    for (const { name, price, winner } of cases) {
+      const winnerSig = winner === 'alice' ? ALICE_SIG : BOB_SIG;
+      const slot = (winnerSigValue: string, loserSigValue: string) =>
+        winner === 'alice'
+          ? { aliceSig: winnerSigValue, bobSig: loserSigValue }
+          : { aliceSig: loserSigValue, bobSig: winnerSigValue };
+
+      it(`${name}: winner (${winner}) signature alone settles`, () => {
+        const { rabinSig, padding } = signPrice(price);
+        const result = makeBet().call('settle', {
+          price, rabinSig, padding, ...slot(winnerSig, EMPTY_SIG),
+        });
+        expect(result.success).toBe(true);
+      });
+
+      it(`${name}: loser signature alone does not settle`, () => {
+        const { rabinSig, padding } = signPrice(price);
+        const loserSig = winner === 'alice' ? BOB_SIG : ALICE_SIG;
+        const result = makeBet().call('settle', {
+          price, rabinSig, padding, ...slot(EMPTY_SIG, loserSig),
+        });
+        expect(result.success).toBe(false);
+      });
+    }
+  });
+
   it('rejects settlement when price is zero', () => {
     const bet = makeBet();
     const { rabinSig, padding } = signPrice(0n);
