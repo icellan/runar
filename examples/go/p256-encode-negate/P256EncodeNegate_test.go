@@ -60,17 +60,70 @@ func TestP256EncodeNegate_NegateAndEncode(t *testing.T) {
 	mustAccept(t, "CheckEncode on the real encoding", func() {
 		(&P256EncodeNegate{}).CheckEncode(n, enc)
 	})
+	pEnc := runar.P256EncodeCompressed(p)
+	if pEnc == enc {
+		t.Fatal("fixture error: P and -P must compress differently")
+	}
 	mustRefuse(t, "CheckEncode against the other point's encoding", func() {
-		(&P256EncodeNegate{}).CheckEncode(n, runar.P256EncodeCompressed(p))
+		(&P256EncodeNegate{}).CheckEncode(n, pEnc)
 	})
 
 	// The compound method must agree with the two steps run separately.
 	mustAccept(t, "CheckNegateThenEncode", func() {
 		(&P256EncodeNegate{ExpectedCompressed: enc}).CheckNegateThenEncode(p)
 	})
+	skipped := &P256EncodeNegate{ExpectedCompressed: pEnc}
 	mustRefuse(t, "CheckNegateThenEncode skipped the negation", func() {
-		(&P256EncodeNegate{ExpectedCompressed: runar.P256EncodeCompressed(p)}).CheckNegateThenEncode(p)
+		skipped.CheckNegateThenEncode(p)
 	})
+}
+
+// assertionFailed is the panic value runar.Assert raises on a false condition.
+const assertionFailed = "runar: assertion failed"
+
+// refusalOf runs fn and classifies how it ended: refused is true only for the
+// contract assertion, unrelated carries any other panic value (F-1269).
+func refusalOf(fn func()) (refused bool, unrelated any) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r == assertionFailed {
+				refused = true
+			} else {
+				unrelated = r
+			}
+		}
+	}()
+	fn()
+	return false, nil
+}
+
+// mustRefuse requires fn to be refused by the contract's own assertion. The
+// callbacks passed to it contain ONLY the contract call: every expected value is
+// built before it, so a fixture fault panics the test instead of satisfying it,
+// and an unrelated panic inside the method (a malformed point, a bad length)
+// fails it instead of counting as a rejection.
+func mustRefuse(t *testing.T, what string, fn func()) {
+	t.Helper()
+	refused, unrelated := refusalOf(fn)
+	if unrelated != nil {
+		t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", what, unrelated)
+	}
+	if !refused {
+		t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+	}
+}
+
+// The helper itself: an unrelated panic must not be classed as a refusal.
+func TestRefusalOf_ClassifiesPanics(t *testing.T) {
+	if refused, unrelated := refusalOf(func() { panic("index out of range") }); refused || unrelated != "index out of range" {
+		t.Fatalf("an unrelated panic must not count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() { runar.Assert(false) }); !refused || unrelated != nil {
+		t.Fatalf("runar.Assert(false) must count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() {}); refused || unrelated != nil {
+		t.Fatalf("a normal return is neither: refused=%v unrelated=%v", refused, unrelated)
+	}
 }
 
 func mustAccept(t *testing.T, what string, fn func()) {
@@ -78,16 +131,6 @@ func mustAccept(t *testing.T, what string, fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("%s: the contract REFUSED (%v)", what, r)
-		}
-	}()
-	fn()
-}
-
-func mustRefuse(t *testing.T, what string, fn func()) {
-	t.Helper()
-	defer func() {
-		if recover() == nil {
-			t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
 		}
 	}()
 	fn()
