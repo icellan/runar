@@ -46,7 +46,7 @@ function buildLockingScript(pks: [string, string, string]): string {
 }
 
 describe('MultiSig2of3 (TS)', () => {
-  it('compiles a 2-of-3 multisig to Bitcoin Script with OP_CHECKMULTISIG', () => {
+  it('the interpreter refuses checkMultiSig (it cannot verify a signature set); spendability is the ScriptVM block below', () => {
     const contract = TestContract.fromSource(source, { pk1: PK1, pk2: PK2, pk3: PK3 });
     const result = contract.call('unlock', { sig1: SIG1, sig2: SIG2 });
     // R-112: this used to assert `typeof result.success === 'boolean'`, which is
@@ -57,6 +57,32 @@ describe('MultiSig2of3 (TS)', () => {
     // says so. Real spendability is the ScriptVM block below.
     expect(result.success).toBe(false);
     expect(String(result.error)).toMatch(/not supported|checkMultiSig/i);
+  });
+
+  // F-1265: the test above is about the INTERPRETER's refusal, not about what the
+  // compiler emits. This one reads the compiled artifact itself: exactly one
+  // OP_CHECKMULTISIG, closing the script, fed a signature count of 2 and a key
+  // count of 3 with the three keys pulled from the constructor slots, and the
+  // slots bound pk1, pk2, pk3 in ascending offset order. Not proved here: that
+  // the signatures verify (the ScriptVM tests below own that).
+  it('the compiled script ends in OP_CHECKMULTISIG over 2 signatures and 3 constructor keys, bound in order', () => {
+    const r = compile(source);
+    expect(r.success, (r.diagnostics ?? []).map((d) => d.message).join('; ')).toBe(true);
+    const ops = r.artifact!.asm.split(/\s+/);
+    expect(ops.filter((o) => o === 'OP_CHECKMULTISIG')).toHaveLength(1);
+    expect(ops[ops.length - 1]).toBe('OP_CHECKMULTISIG');
+    // ... OP_2 <three key fetches> OP_3 OP_CHECKMULTISIG: m = 2, n = 3.
+    expect(ops.slice(-9).join(' ')).toBe(
+      'OP_2 OP_6 OP_ROLL OP_6 OP_ROLL OP_6 OP_ROLL OP_3 OP_CHECKMULTISIG',
+    );
+    const slots = r.artifact!.constructorSlots ?? [];
+    expect(slots.map((s) => [s.name, s.paramIndex])).toEqual([
+      ['pk1', 0],
+      ['pk2', 1],
+      ['pk3', 2],
+    ]);
+    const offsets = slots.map((s) => s.byteOffset);
+    expect([...offsets].sort((a, b) => a - b)).toEqual(offsets);
   });
 
   it('exposes all three pubkeys as readonly state', () => {
