@@ -36,11 +36,11 @@ import type { PubKey, Sig, ByteString } from 'runar-lang';
  *
  * ATTRIBUTE SLOT ENCODING (fixed-layout template requirement):
  *  - `attestor` is a 33-byte pubkey push -- a fixed-width 33-byte slot.
- *  - `category` is constrained to 1..16 so it always bakes as a SINGLE OP_N
- *    opcode byte (0x51..0x60). 0 would bake as OP_0 (indistinguishable from
- *    an unbaked placeholder); 17+ bakes as a 2-byte push, shifting every
- *    offset after the slot. Fixed-width slots keep the verifier's offsets
- *    compile-time constants.
+ *  - `category` must be 1..16 to bake as a SINGLE OP_N opcode byte (0x51..0x60).
+ *    0 bakes as OP_0 (indistinguishable from an unbaked placeholder); 17+ bakes
+ *    as a multi-byte push, shifting every offset after the slot. That range is
+ *    a DEPLOYER PRECONDITION: nothing enforces it (see the note at end of file).
+ *    Fixed-width slots keep the verifier's offsets compile-time constants.
  *
  * The verifier derives those offsets mechanically from the artifact's
  * verification descriptors (`resolveSlotLayout` / `computeTemplateHash` in
@@ -63,7 +63,7 @@ class AttributedToken extends StatefulSmartContract {
    *  Readonly, baked into the code part -- the field a downstream
    *  CompanionVerifier extracts and checks against its allowlist. */
   readonly attestor: PubKey;
-  /** ATTRIBUTE SLOT #2: category enum (1..16 ONLY -- see encoding note above).
+  /** ATTRIBUTE SLOT #2: category enum (1..16 is a deployer precondition -- see above).
    *  Readonly, baked as a single OP_N opcode byte. */
   readonly category: bigint;
   /** Batch identity -- hash of genesis metadata. Readonly, inherited by all children. */
@@ -141,3 +141,12 @@ class AttributedToken extends StatefulSmartContract {
     this.addOutput(outputSatoshis, this.owner, this.amount, 4n);
   }
 }
+
+// Deployment notes: what this file does and does not enforce.
+//
+// - Category range. 1..16 is a deployer precondition, not a checked invariant.
+//   The constructor stores any bigint, `revoke` asserts only `category >= 1`,
+//   and the SDK (`resolveSlotLayout`, `RunarContract`) reports the encoding it
+//   finds ('op-0' for 0, 'op-n' for 1..16, 'scriptnum-push' for 17 and up)
+//   rather than refusing a value. Only 1..16 bake as the single OP_N byte that
+//   CompanionVerifier's fixed offsets assume.

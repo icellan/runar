@@ -62,9 +62,9 @@ class CompanionVerifier extends StatefulSmartContract {
   /** Byte offset of attribute slot #1 (33-byte attestor pubkey) inside the
    *  companion's locking script (from its constructorSlots). */
   readonly attestorOffset: bigint;
-  /** Byte offset of attribute slot #2 (single OP_N category opcode; the enum
-   *  is constrained to 1..16 so the slot is always exactly 1 byte). Must be
-   *  > attestorOffset + 33. */
+  /** Byte offset of attribute slot #2 (single OP_N category opcode; the slot is
+   *  1 byte only for categories 1..16, a DEPLOYER PRECONDITION that nothing
+   *  enforces). Must be > attestorOffset + 33. */
   readonly categoryOffset: bigint;
   /** Length of the companion code part AFTER the category slot ends
    *  (codeLen - categoryOffset - 1). */
@@ -77,8 +77,8 @@ class CompanionVerifier extends StatefulSmartContract {
   readonly allowedAttestor2: PubKey;
   /** Attribute predicate data: minimum companion amount accepted. */
   readonly minAmount: bigint;
-  /** Attribute predicate data: required category enum value (1..16). The
-   *  companion's baked opcode must equal OP_N for this N (byte = 0x50 + N). */
+  /** Attribute predicate data: required category enum value (use 1..16; not range-checked
+   *  here). The companion's baked opcode must equal OP_N for this N (byte = 0x50 + N). */
   readonly requiredCategory: bigint;
 
   /** Zero pad for sign-safe bin2num on parsed little-endian fields. */
