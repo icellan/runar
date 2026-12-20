@@ -13,9 +13,23 @@
 #   -1              → Both cancel (cancel path, refund split)
 #
 # Prerequisites:
-#   - BSV regtest node running on localhost:18332
-#   - Node wallet loaded and funded (mine some blocks first)
-#   - pnpm install && pnpm run build (from project root)
+#   - Ruby >= 3.0 (packages/runar-rb requires it; CI runs 3.3) and Bundler 2.6.2, the
+#     version recorded in Gemfile.lock (`gem install bundler -v 2.6.2`). Install the
+#     gems once with:
+#       cd examples/end2end-example/ruby && bundle install
+#   - No pnpm install or pnpm run build is needed. The demo is pure Ruby: it loads the
+#     SDK from packages/runar-rb/lib and runs the native Ruby compiler,
+#     compilers/ruby/bin/runar-compiler-ruby (stdlib only), with the `ruby` on PATH.
+#   - A BSV regtest node running on localhost:18332 with the wallet loaded and funded
+#     (mine some blocks first). Start it with `integration/regtest.sh start`, or give
+#     your own node the same bitcoin.conf, because the demo needs two things of it:
+#       * txindex=1: it calls getrawtransaction with a txid and no block hash, which
+#         only finds transactions on a node that indexes all of them;
+#       * acceptance of zero-fee transactions: the funding and spend transactions pay
+#         no fee (inputs equal outputs), so the node's minimum relay fee must allow
+#         that. integration/regtest.sh sets minminingtxfee=0.00000001 and
+#         acceptnonstdtxn=0; check that sendrawtransaction accepts the funding
+#         transaction before relying on a different configuration.
 #
 # Run:
 #   cd examples/end2end-example/ruby && bundle exec ruby regtest_demo.rb
