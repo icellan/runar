@@ -260,3 +260,55 @@ func TestR119_GateIsIdempotentUnderComposition(t *testing.T) {
 		})
 	}
 }
+
+// ---------------------------------------------------------------------------
+// F-0938 -- huge and exactly-negated-modulus operands.
+//
+// The tests above probe 5+p, 2p, -1 and p, never an operand of 2^32 or more.
+// Here each scalar builtin of both fields takes 2^32, 2^64+3, 2^256-1 and -p
+// on EITHER operand and must reject (OP_VERIFY on the OP_WITHIN canonicity
+// gate, or the interpreter's own refusal of an operand it cannot do arithmetic
+// on; both end the script, which is the fail-closed verdict the finding wants).
+//
+// Proves: no such operand is accepted by add, sub, mul or inv of babybear or
+// koalabear, and the canonical neighbours (0, p-1) still run (teeth). Does NOT
+// prove WHICH mechanism rejects an operand wider than the interpreter's script
+// number limit, only that none is accepted; the gate itself is pinned by the
+// 5+p / 2p / -1 / p rows above.
+// ---------------------------------------------------------------------------
+func TestF0938_HugeAndNegatedModulusOperandsRejected(t *testing.T) {
+	for _, F := range fieldTiers() {
+		t.Run(F.name, func(t *testing.T) {
+			p := F.p
+			pm1 := new(big.Int).Sub(p, bi(1))
+			two256m1 := new(big.Int).Sub(new(big.Int).Lsh(bi(1), 256), bi(1))
+			two64p3 := new(big.Int).Add(new(big.Int).Lsh(bi(1), 64), bi(3))
+			bad := []*big.Int{new(big.Int).Lsh(bi(1), 32), two64p3, two256m1, new(big.Int).Neg(p)}
+
+			for _, c := range []struct {
+				name string
+				emit func(func(StackOp))
+			}{{"add", F.add}, {"sub", F.sub}, {"mul", F.mul}} {
+				if !runFieldRaw(t, c.emit, []*big.Int{pm1, pm1}) {
+					t.Fatalf("CONTROL %s(p-1, p-1) rejected", c.name)
+				}
+				for _, b := range bad {
+					if runFieldRaw(t, c.emit, []*big.Int{b, bi(1)}) {
+						t.Errorf("%s(%s, 1) accepted", c.name, b)
+					}
+					if runFieldRaw(t, c.emit, []*big.Int{bi(1), b}) {
+						t.Errorf("%s(1, %s) accepted", c.name, b)
+					}
+				}
+			}
+			if !runFieldRaw(t, F.inv, []*big.Int{pm1}) {
+				t.Fatalf("CONTROL inv(p-1) rejected")
+			}
+			for _, b := range bad {
+				if runFieldRaw(t, F.inv, []*big.Int{b}) {
+					t.Errorf("inv(%s) accepted", b)
+				}
+			}
+		})
+	}
+}
