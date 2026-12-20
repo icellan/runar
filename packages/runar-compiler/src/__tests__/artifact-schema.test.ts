@@ -396,7 +396,7 @@ describe('F-0546: artifact ABIMethod.sigHashType is the FORKID-mode enum', () =>
   for (const t of [65, 66, 67, 193, 194, 195]) {
     it(`accepts sigHashType ${t}`, () => {
       const r = validateArtifact(withSigHashType(t));
-      expect(r.valid, JSON.stringify(r.errors)).toBe(true);
+      expect(r.valid, r.valid ? '' : JSON.stringify(r.errors)).toBe(true);
     });
   }
 });

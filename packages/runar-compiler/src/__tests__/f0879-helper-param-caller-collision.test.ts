@@ -18,6 +18,7 @@
  * reassigned inside the helper, or the `.runar.py` DYN-22 rebind surface.
  */
 import { describe, it, expect } from 'vitest';
+// @ts-expect-error vitest resolves this via alias (runar-testing is not a tsc dep of runar-compiler)
 import { runDifferentialExecution } from 'runar-testing';
 import { compile } from '../index.js';
 
