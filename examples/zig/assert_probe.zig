@@ -122,7 +122,7 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "covenant-vault-control")) return probeCovenantVaultControl();
     if (std.mem.eql(u8, probe_case, "covenant-vault-zero-outputs")) return probeCovenantVaultZeroOutputs();
     if (std.mem.eql(u8, probe_case, "covenant-vault-extra-output")) return probeCovenantVaultExtraOutput();
-    if (std.mem.eql(u8, probe_case, "covenant-vault-reordered")) return probeCovenantVaultReordered();
+    if (std.mem.eql(u8, probe_case, "covenant-vault-prepended-output")) return probeCovenantVaultPrependedOutput();
     if (std.mem.eql(u8, probe_case, "covenant-vault-amount-minus-one")) return probeCovenantVaultAmountMinusOne();
     if (std.mem.eql(u8, probe_case, "covenant-vault-amount-plus-one")) return probeCovenantVaultAmountPlusOne();
     if (std.mem.eql(u8, probe_case, "oracle-price-wrong-rabin-proof")) return probeOraclePriceWrongRabinProof();
@@ -700,7 +700,15 @@ fn probeCovenantVaultExtraOutput() !void {
     vault.spend(runar.signTestMessage(runar.ALICE), preimage);
 }
 
-fn probeCovenantVaultReordered() !void {
+// F-1023: this probe used to be named "reordered", but the contract commits to a
+// SINGLE required output, so there is no accepted multi-output baseline to reorder.
+// The case changes two dimensions at once versus the control (output count 1 -> 2
+// AND the required entry's position 0 -> 1); a rejection therefore cannot be
+// attributed to order alone, and the name now says what it does: an unauthorised
+// output placed BEFORE the required one. (`covenant-vault-extra-output` is the same
+// count change with the extra entry placed AFTER.) An order-only probe would need a
+// fixture whose baseline accepts two outputs; CovenantVault does not.
+fn probeCovenantVaultPrependedOutput() !void {
     const recipient = runar.BOB.pubKeyHash;
     const vault = CovenantVault.init(runar.ALICE.pubKey, recipient, 5000);
     const required = covenantExpectedOutput(recipient, 5000);

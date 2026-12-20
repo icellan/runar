@@ -73,10 +73,15 @@ test "CovenantVault spend rejects a transaction that commits an extra output" {
     try root.expectAssertFailure("covenant-vault-extra-output");
 }
 
-// -- Adversarial: swapped output order ------------------------------------
+// -- Adversarial: extra output placed before the required one --------------
+//
+// F-1023: this is NOT an order-only probe. CovenantVault commits to exactly one
+// output, so it has no accepted multi-output baseline to reorder; prepending an
+// unauthorised output changes the count and the position together. It is named for
+// what it varies.
 
-test "CovenantVault spend rejects a transaction with the required output reordered" {
-    try root.expectAssertFailure("covenant-vault-reordered");
+test "CovenantVault spend rejects a transaction that commits an extra output before the required one" {
+    try root.expectAssertFailure("covenant-vault-prepended-output");
 }
 
 // -- Adversarial: value at boundary ---------------------------------------
