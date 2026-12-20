@@ -29,8 +29,8 @@
 // -------------------
 //   examples/move/post-quantum-wallet/   -- WOTS+ hybrid (ECDSA sig as msg)
 //   examples/move/sphincs-wallet/        -- SLH-DSA hybrid (ECDSA sig as msg)
-//
-// Use those for any real PQ-secured wallet. This file is a teaching artifact.
+// Those two are transaction-binding REFERENCE examples, not a production recommendation.
+// This file is a teaching artifact; the use limits are in the note at the end of this file.
 // =============================================================================
 
 module PostQuantumSLHDSANaiveInsecure {
@@ -45,3 +45,18 @@ module PostQuantumSLHDSANaiveInsecure {
         assert!(verifySlhdsaSha2128s(msg, sig, contract.pubkey), 0);
     }
 }
+
+// Use limits for the post-quantum-wallet and sphincs-wallet companions named
+// above:
+// - Assurance. The post-quantum verifiers are experimental: docs/language-reference.md
+//   marks them so, and the README says to treat the PQ surface as experimental, not
+//   production-ready. This project makes no production-readiness claim for the
+//   companion wallets either.
+// - WOTS+ keys are one-time. post-quantum-wallet may authorize one message per key:
+//   use a fresh WOTS+ key for every UTXO. sphincs-wallet (SLH-DSA) is many-time.
+// - Parameter sets. SLH-DSA-SHA2-128s/128f follow FIPS 205; the 192/256 sets are a
+//   SHA-256-only variant, not FIPS 205.
+// - Size. The locking scripts are about 10 KB (WOTS+) and about 200 KB (SLH-DSA-128s);
+//   check that your broadcast path accepts that size.
+// - Before real funds: review the construction yourself and test a spend of the exact
+//   contract you deploy.
