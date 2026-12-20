@@ -25,6 +25,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compile } from 'runar-compiler';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
@@ -57,10 +58,24 @@ describe('F-1213: the statements the use limits cite exist', () => {
     expect(read('docs/language-reference.md')).toMatch(/### Post-Quantum Signature Verification \(Experimental\)/);
   });
 
-  it('the WOTS+ companion documents its one-time key and both companions their script sizes', () => {
+  it('the WOTS+ companion documents its one-time key', () => {
     expect(normalize(read('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts'))).toMatch(/ONE-TIME KEY/);
-    expect(normalize(read('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts'))).toMatch(/Locking Script Layout \(~10 KB\)/);
-    expect(normalize(read('examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts'))).toMatch(/Locking Script Layout \(~200 KB\)/);
+  });
+
+  // Review round 2: the sizes are checked against compiled artifacts and the committed baseline, not
+  // against the companions' own (stale) "~10 KB" header text.
+  it('the script sizes in the note match the compiled companions and the size baseline', () => {
+    const sizes = JSON.parse(read('conformance/script-size-baseline.json')).fixtures as Record<string, number>;
+    const compiled = (file: string, name: string, off: boolean) =>
+      compile(read(file), { fileName: name, disableConstantFolding: off } as never).artifact!.script.length / 2;
+    for (const off of [false, true]) {
+      const wots = compiled('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts', 'PostQuantumWallet.runar.ts', off);
+      const slh = compiled('examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts', 'SPHINCSWallet.runar.ts', off);
+      expect(wots).toBe(sizes['post-quantum-wallet']);
+      expect(slh).toBe(sizes['sphincs-wallet']);
+      expect(Math.round(wots / 1000), 'WOTS+ wallet, KB').toBe(20);
+      expect(Math.round(slh / 100000) * 100, 'SLH-DSA wallet, KB').toBe(200);
+    }
   });
 });
 
@@ -83,7 +98,7 @@ describe('F-1213: every port qualifies the companion recommendation', () => {
         expect(text).toMatch(/no production-readiness claim/);
         expect(text).toMatch(/WOTS\+ keys are one-time/);
         expect(text).toMatch(/192\/256 sets are a SHA-256-only variant, not FIPS 205/);
-        expect(text).toMatch(/about 10 KB \(WOTS\+\) and about 200 KB \(SLH-DSA-128s\)/);
+        expect(text).toMatch(/about 20 KB \(WOTS\+\) and about 200 KB \(SLH-DSA-128s\)/);
         expect(text).toMatch(/review the construction yourself and test a spend of the exact contract you deploy/);
       });
     });

@@ -56,7 +56,7 @@ module PostQuantumSLHDSANaiveInsecure {
 //   use a fresh WOTS+ key for every UTXO. sphincs-wallet (SLH-DSA) is many-time.
 // - Parameter sets. SLH-DSA-SHA2-128s/128f follow FIPS 205; the 192/256 sets are a
 //   SHA-256-only variant, not FIPS 205.
-// - Size. The locking scripts are about 10 KB (WOTS+) and about 200 KB (SLH-DSA-128s);
+// - Size. The locking scripts are about 20 KB (WOTS+) and about 200 KB (SLH-DSA-128s);
 //   check that your broadcast path accepts that size.
 // - Before real funds: review the construction yourself and test a spend of the exact
 //   contract you deploy.
