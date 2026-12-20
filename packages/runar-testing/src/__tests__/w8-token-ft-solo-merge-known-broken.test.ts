@@ -54,6 +54,16 @@ const REAL_BALANCE = 10n;
 const PHANTOM_BALANCE = 999_999n;
 
 /**
+ * F-0881: the rejection must be the script's own verdict, not any exception.
+ * `finalizeCall` runs a local pre-broadcast dry-run of the primary contract
+ * input on @bsv/sdk Spend and throws this prefix when the SCRIPT refuses. An
+ * SDK pre-check, an encoding error, a provider failure or a harness bug would
+ * all throw something else, and a bare `accepted === false` / `.rejects.toThrow()`
+ * counted every one of them as a rejection of the attack.
+ */
+const SCRIPT_REJECTED = /local pre-broadcast dry-run rejected the primary contract input/;
+
+/**
  * MockProvider never drops spent coins from `getUtxos`. After deploy the
  * synthetic funding UTXO is still selectable, so coin-selection cannot be
  * trusted to pick a specific P2PKH parent. Replace the wallet contents.
@@ -222,6 +232,8 @@ describe('W8 / SoloMerge: token-ft merge authenticates a companion parent', () =
     // Exactly one TOKEN input. The SDK may append a P2PKH fee input after it;
     // that is the token+P2PKH filling of two prevouts, and must also reject.
     expect(res.accepted, res.error).toBe(false);
+    // F-0881: and it was the script that refused, not an unrelated throw.
+    expect(res.error, 'a one-token-input merge must be refused by the covenant script').toMatch(SCRIPT_REJECTED);
     // If the SDK built a call tx (dry-run off the script failure), it still
     // has exactly one TOKEN input. A throw before broadcast is also a reject.
     if (res.tokenInputCount !== undefined) {
@@ -317,6 +329,12 @@ describe('W8 / SoloMerge: token-ft merge authenticates a companion parent', () =
     if (prepareError !== undefined || !prepared) {
       // Rejected before a signature was ever built — still a rejection.
       expect(prepareError, 'prepareCall must throw, not silently return').toBeInstanceOf(Error);
+      // F-0881: any Error used to pass here. The refusal must be the companion
+      // walk running off the end of the P2PKH parent (the interpreter's
+      // abort-faithful `substr`), not an SDK pre-check or an encoding fault.
+      expect((prepareError as Error).message).toMatch(
+        /ANF interpreter could not evaluate the method body[\s\S]*substr: start \d+, length \d+ is outside/,
+      );
       return;
     }
 
@@ -338,7 +356,7 @@ describe('W8 / SoloMerge: token-ft merge authenticates a companion parent', () =
         txHex, 0, sigSubscript, prepared._contractUtxo.satoshis,
       );
     }
-    await expect(contract.finalizeCall(prepared, signatures)).rejects.toThrow();
+    await expect(contract.finalizeCall(prepared, signatures)).rejects.toThrow(SCRIPT_REJECTED);
 
     const callTx = prepared.tx;
     expect(callTx.inputs.length, 'token + P2PKH').toBe(2);
@@ -363,6 +381,12 @@ describe('W8 / SoloMerge: token-ft merge authenticates a companion parent', () =
     const res = await runSoloMerge(PHANTOM_BALANCE + 1n);
 
     expect(res.accepted).toBe(false);
+    // F-0881: a script verdict, not an SDK/harness throw. NOTE this control
+    // fails at the SAME script point as the exploit above (the companion walk
+    // refuses a one-input spend before hashOutputs is ever evaluated), so it
+    // proves the harness reports real Spend verdicts, not that the hashOutputs
+    // binding itself is live.
+    expect(res.error, 'the control must be refused by the covenant script').toMatch(SCRIPT_REJECTED);
   });
 
   it('two honest token inputs with agreeing balances still spend', async () => {
