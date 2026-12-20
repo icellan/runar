@@ -136,7 +136,7 @@ function makeVerifier(overrides: Record<string, unknown> = {}) {
 function verify(
   verifier: ReturnType<typeof makeVerifier>,
   parentTx: string,
-  opts: { tamperParent?: boolean; vout?: number; tamperPrevouts?: boolean } = {},
+  opts: { tamperParent?: boolean; vout?: number; tamperPrevouts?: boolean; suppliedOutputs?: string } = {},
 ) {
   const companionOutpoint = hash256hex(parentTx) + u32le(opts.vout ?? 0);
   const allPrevouts = MY_OUTPOINT + companionOutpoint;
@@ -158,7 +158,9 @@ function verify(
     sig: OWNER_SIG,
     allPrevouts: suppliedPrevouts,
     companionParentTx: suppliedParent,
-    expectedOutputs,
+    // F-1038: the preimage's outputHash above always commits to `expectedOutputs`;
+    // `suppliedOutputs` varies ONLY the bytes handed to the contract.
+    expectedOutputs: opts.suppliedOutputs ?? expectedOutputs,
   });
 }
 
@@ -276,6 +278,29 @@ describe('CompanionVerifier', () => {
     it('allPrevouts that do not hash to the preimage hashPrevouts (prevouts binding)', () => {
       const r = verify(makeVerifier(), buildParentTx(), { tamperPrevouts: true });
       expect(r.success).toBe(false);
+    });
+  });
+
+  // F-1038: the terminal step asserts hash256(expectedOutputs) === the preimage's
+  // outputHash. Every other test supplies the very bytes the preimage commits to, so
+  // deleting that assertion changed no verdict. Here the preimage commitment is kept
+  // fixed (the canonical 1000-sat P2PKH output) and ONLY the output bytes handed to the
+  // contract vary; everything else (sig, prevouts, parent tx, companion attributes) is
+  // the accepted baseline, so the output binding is the only thing that can reject.
+  // Interpreter level (checkSig real, checkPreimage mocked, preimage fields injected):
+  // proves the contract's assertion, not Script execution.
+  describe('output binding (F-1038)', () => {
+    const CANONICAL = 'e803000000000000' + '19' + '76a914' + '22'.repeat(20) + '88ac';
+    const rows: Array<[string, string, boolean]> = [
+      ['the committed output bytes are accepted (baseline)', CANONICAL, true],
+      ['a different amount in the supplied output', 'e903000000000000' + CANONICAL.slice(16), false],
+      ['a different recipient in the supplied output', CANONICAL.slice(0, 32) + '23' + CANONICAL.slice(34), false],
+      ['an extra output appended to the supplied set', CANONICAL + CANONICAL, false],
+      ['an empty supplied output set', '', false],
+    ];
+    it.each(rows)('%s', (_name, suppliedOutputs, accept) => {
+      const r = verify(makeVerifier(), buildParentTx(), { suppliedOutputs });
+      expect(r.success).toBe(accept);
     });
   });
 
