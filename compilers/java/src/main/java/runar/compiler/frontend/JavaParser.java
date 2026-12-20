@@ -722,7 +722,12 @@ public final class JavaParser {
         SourceLocation loc = locationOf(s, cu, filename);
         if (s instanceof VariableTree v) {
             refuseLostSighash(v.getModifiers()); // F-0763
-            TypeNode type = convertType(v.getType(), filename);
+            // F-0791: javac leaves a `var` local's type null (it is inferred
+            // at attribution, which this tier never runs). Read it as the
+            // named type `var`, as TS, Go, Rust, Python, Ruby and Zig do, so
+            // type check refuses it at the declaration instead of a null
+            // dereference here.
+            TypeNode type = v.getType() == null ? resolveNamedType("var") : convertType(v.getType(), filename);
             Expression init = v.getInitializer() != null ? convertExpression(v.getInitializer(), filename, cu) : null;
             if (init == null) {
                 throw new ParseException("local variable " + v.getName() + " must have an initializer in " + filename);
