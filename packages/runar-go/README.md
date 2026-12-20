@@ -566,7 +566,7 @@ What the package does for crypto in test mode (be honest about this):
 - `runar.CheckMultiSig` performs real ordered multi-sig verification using the same `TestMessageDigest`.
 - `runar.CheckPreimage` always returns `true`. Real preimage verification needs a full transaction context that the unit-test harness does not have.
 - `runar.VerifyRabinSig`, `runar.VerifyWOTS`, `runar.VerifySLHDSA_SHA2_*` perform **real** Rabin / WOTS+ / SLH-DSA verification. The 128s/128f SLH-DSA sets are FIPS 205; the 192/256 sets are SHA-256-only, not FIPS 205 (FIPS 205 needs SHA-512 there and Bitcoin Script has none, #137), so a standard 192/256 signature will not verify.
-- `runar.VerifySP1FRI` is the Go-only intrinsic for SP1 v6.0.2 STARK / FRI proof verification — it returns `true` in Go test mode (the heavy lifting lives in the compiled Bitcoin Script). See the doc comment on `VerifySP1FRI` in [`runar.go`](runar.go) for the signature and the docs at `docs/sp1-fri-verifier.md` for the on-chain protocol.
+- `runar.VerifySP1FRI` is the Go-only intrinsic name for SP1 v6.0.2 STARK / FRI proof verification. It is **refused at compile time in v1** (F-007): the Go compiler rejects every contract that calls `verifySP1FRI`, with no override, because the verifier body is not implemented. In Go test mode the native function is a mock that returns `true` and verifies nothing. See the doc comment on `VerifySP1FRI` in [`runar.go`](runar.go) for the signature and `docs/sp1-fri-verifier.md` (§8.0) for what is missing.
 - The `Extract*` family of preimage helpers (`ExtractAmount`, `ExtractLocktime`, `ExtractOutputHash`, `ExtractVersion`, `ExtractSequence`, `ExtractHashPrevouts`, `ExtractOutpoint`) return deterministic test-mode values so business-logic assertions can be exercised without a real preimage.
 - Three deterministic test key pairs are exported as package-level vars: `runar.Alice`, `runar.Bob`, `runar.Charlie`. Use them when writing contracts that involve signatures.
 
@@ -1618,7 +1618,7 @@ The SDK's wire-shape structs for transactions and UTXOs. See full definitions in
 
 #### `VerifyRabinSig` / `VerifyWOTS` / `VerifySLHDSA_SHA2_*` / `VerifySP1FRI`
 
-Real (`VerifyRabinSig`, `VerifyWOTS`, `VerifySLHDSA_SHA2_*`) or mocked (`VerifySP1FRI` returns `true`) verification helpers — see [Section 11.1](#111-off-chain-testing). All compile to full on-chain verifiers. `VerifySP1FRI` is the Go-only intrinsic delivered as part of the R10 milestone — it is the contract-side entry point for SP1 v6.0.2 STARK / FRI proof verification. [runar.go](runar.go).
+Real (`VerifyRabinSig`, `VerifyWOTS`, `VerifySLHDSA_SHA2_*`) or mocked (`VerifySP1FRI` returns `true`) verification helpers — see [Section 11.1](#111-off-chain-testing). `VerifyRabinSig`, `VerifyWOTS` and `VerifySLHDSA_SHA2_*` compile to on-chain verifiers. `VerifySP1FRI` does not: it is **refused at compile time in v1** (F-007), so a contract that calls it cannot be compiled, and the Go native function is only a test-mode mock. See `docs/sp1-fri-verifier.md` §8.0. [runar.go](runar.go).
 
 #### `WalletActionOutput` / `WalletActionResult` / `WalletOutput`
 
@@ -1775,7 +1775,7 @@ Stability tiers (use as a guide for what to build production code on top of):
 |---|---|
 | Stable | `RunarContract` lifecycle (`Deploy`, `Call`, `PrepareCall`, `FinalizeCall`, `FromTxId`, `FromUtxo`, `GetState`, `GetLockingScript`), all `Provider` / `Signer` interfaces, `MockProvider`, `MockSignerImpl`, `LocalSigner`, `ExternalSigner`, `RPCProvider`, `WhatsOnChainProvider`, `GorillaPoolProvider`, `BuildP2PKHScript`, `EncodePushData`, `EncodeScriptInt`, `FindLastOpReturn`, `SerializeState`, `DeserializeState`, the type aliases (`Bigint`, `PubKey`, ...). |
 | Stable, surface still expanding | `WalletProvider` / `WalletSigner` (BRC-100), `Inscription` + BSV-20/21 helpers, `TokenWallet`, `GenerateGo`, `Groth16WAContract`. |
-| Experimental | `VerifySP1FRI` codegen (Go runtime returns `true`; on-chain verifier under R10 follow-up work), Mode-3 witness-assisted Groth16 (`AssertGroth16WitnessAssisted*`, `Groth16PublicInput`, `CallOptions.Groth16WAWitness`). |
+| Experimental | `VerifySP1FRI` (refused at compile time in v1, F-007; the Go runtime mock returns `true` and verifies nothing), Mode-3 witness-assisted Groth16 (`AssertGroth16WitnessAssisted*`, `Groth16PublicInput`, `CallOptions.Groth16WAWitness`). |
 
 The `MockSignerImpl` name (rather than `MockSigner` as in the other SDKs) is preserved because changing it would be a breaking import-name change for existing callers.
 

@@ -12,7 +12,7 @@
 > missing pieces and the post-v1 plan.
 
 > **⚠ Status — Not production-ready.**
-> SP1 FRI verifier codegen is shipped on the **Go tier only** (`compilers/go/codegen/sp1_fri.go`). The other six tiers (TS / Rust / Python / Zig / Ruby / Java) carry the parser surface but have no Stack-IR codegen — contracts that call `verifySP1FRI` from a non-Go tier will fail at the codegen stage with a clear panic pointing here. The Go-native runtime intrinsic (`packages/runar-go/runar.go::VerifySP1FRI`) is a **simulation mock** that always returns `true` — it does NOT verify the proof off-chain. On-chain enforcement happens only in compiled Bitcoin Script.
+> SP1 FRI verifier codegen is shipped on the **Go tier only** (`compilers/go/codegen/sp1_fri.go`). The other six tiers (TS / Rust / Python / Zig / Ruby / Java) carry the parser surface but have no Stack-IR codegen — a contract that calls `verifySP1FRI` is refused in v1 (F-007): the TS, Rust and Python type checkers refuse the call, saying it is refused in every tier, and the Go compiler's validator refuses it too (`SP1FriNotImplementedError`). The Go-native runtime intrinsic (`packages/runar-go/runar.go::VerifySP1FRI`) is a **simulation mock** that always returns `true` — it does NOT verify the proof off-chain. On-chain enforcement happens only in compiled Bitcoin Script.
 >
 > **Status snapshot:**
 > * **Landed (pre-F-007; superseded — see above)**: Go-tier codegen body + measurements below + the `evm-guest` production preset (`compiler.SP1FriPresetMust("evm-guest")`) compiled + executed under the script VM at the natural production tuple (`degreeBits=10, log_blowup=1, log_final_poly_len=0`).
@@ -285,7 +285,12 @@ below is retained for measurement context.)
 
 ## Mainnet readiness
 
-### Recommended deployment
+> **v1 (F-007): not deployable.** `verifySP1FRI` is refused by the compiler, so
+> there is no artifact to deploy. This section records the sizes measured on
+> the pre-F-007 body and the deployment sketch that went with them; it is not
+> a current recommendation.
+
+### Deployment sketch (pre-F-007; not available in v1)
 
 Deploy the SP1 FRI verifier at the **natural production preset**
 (`compiler.SP1FriPresetMust("evm-guest")` — equivalently
@@ -399,10 +404,10 @@ escalates to the next rung:
 
 ### Acceptance criteria
 
-The deployable artifact at the natural production preset is mainnet-ready
-**conditional on miner-policy negotiation** (1.66× over default
-`maxscriptsizepolicy`). It is fully within consensus limits. The
-recommended deployment path is:
+The pre-F-007 artifact at the natural production preset was sized to fit
+within consensus limits, with 1.66× over default `maxscriptsizepolicy`
+needing miner-policy negotiation. That artifact is no longer produced. The
+deployment path that was sketched for it was:
 
 1. Compile via
    `compiler.CompileFromSource("RollupCovenant.runar.go",

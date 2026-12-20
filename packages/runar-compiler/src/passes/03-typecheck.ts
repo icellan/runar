@@ -2001,8 +2001,14 @@ class TypeChecker {
         // lists it) scoped to the Go tier by project policy. "Unknown function"
         // would send the author hunting for a typo. Same sentence as Python's
         // GO_ONLY_BUILTINS (R-258/R-259) and Rust's go_only_builtin_family (N-238).
+        // F-0923: verifySP1FRI is refused by the Go compiler too (F-007), so
+        // "compile this contract with the Go compiler" would send the author
+        // to a compiler that refuses it.
+        const whereTo = callee.name === 'verifySP1FRI'
+          ? `It is refused in every tier in v1 (F-007): the SP1 FRI verifier is not implemented and the Go compiler refuses it too, so there is no tier to compile this contract with. See docs/sp1-fri-verifier.md section 8.0.`
+          : `Compile this contract with the Go compiler, or opt the fixture out of the TypeScript tier via source.json's "compilers" allowlist.`;
         this.errors.push(makeDiagnostic(
-          `builtin '${callee.name}' belongs to the ${goOnlyFamily} family, which is scoped to the Go tier by project policy -- see CLAUDE.md ("EVM/STARK proof-system primitives") and conformance/README.md ("Per-fixture compiler allowlist"). Compile this contract with the Go compiler, or opt the fixture out of the TypeScript tier via source.json's "compilers" allowlist.`,
+          `builtin '${callee.name}' belongs to the ${goOnlyFamily} family, which is scoped to the Go tier by project policy -- see CLAUDE.md ("EVM/STARK proof-system primitives") and conformance/README.md ("Per-fixture compiler allowlist"). ${whereTo}`,
           'error',
           expr.sourceLocation,
         ));

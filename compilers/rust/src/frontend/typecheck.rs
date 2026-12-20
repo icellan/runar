@@ -2051,13 +2051,19 @@ terminal (no state mutation)",
             // or a missing import -- the one thing that is not wrong. Same
             // fix as Python's `GO_ONLY_BUILTINS` table (R-258/R-259).
             if let Some(family) = go_only_builtin_family(name) {
+                // F-0923: the Go compiler refuses verifySP1FRI too (F-007), so
+                // do not send the author there.
+                let where_to = if name == "verifySP1FRI" {
+                    "It is refused in every tier in v1 (F-007): the SP1 FRI verifier is not implemented and the Go compiler refuses it too, so there is no tier to compile this contract with. See docs/sp1-fri-verifier.md section 8.0."
+                } else {
+                    "Compile this contract with the Go compiler, or opt the fixture out of the \
+                     Rust tier via source.json's \"compilers\" allowlist."
+                };
                 self.add_error(format!(
                     "builtin '{}' belongs to the {} family, which is scoped to the Go tier by \
                      project policy — see CLAUDE.md (\"EVM/STARK proof-system primitives\") and \
-                     conformance/README.md (\"Per-fixture compiler allowlist\"). Compile this \
-                     contract with the Go compiler, or opt the fixture out of the Rust tier via \
-                     source.json's \"compilers\" allowlist.",
-                    name, family
+                     conformance/README.md (\"Per-fixture compiler allowlist\"). {}",
+                    name, family, where_to
                 ));
                 for arg in args {
                     self.infer_expr_type(arg, env);

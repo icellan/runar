@@ -1814,14 +1814,23 @@ class _TypeChecker:
                 return "<unknown>"
             if name in GO_ONLY_BUILTINS:
                 family = GO_ONLY_BUILTINS[name]
+                if name == "verifySP1FRI":
+                    # F-0923: the Go compiler refuses it too (F-007).
+                    where_to = (
+                        "It is refused in every tier in v1 (F-007): the SP1 FRI verifier is not implemented and the Go compiler refuses it too, so there is no tier to compile this contract with. See docs/sp1-fri-verifier.md section 8.0."
+                    )
+                else:
+                    where_to = (
+                        "Compile this contract with the Go compiler, or opt the "
+                        "fixture out of the Python tier via source.json's "
+                        "\"compilers\" allowlist."
+                    )
                 self._add_error(
                     f"builtin '{name}' belongs to the {family} family, which is "
                     f"scoped to the Go tier by project policy -- see CLAUDE.md "
                     f"(\"EVM/STARK proof-system primitives\") and "
                     f"conformance/README.md (\"Per-fixture compiler allowlist\"). "
-                    f"Compile this contract with the Go compiler, or opt the "
-                    f"fixture out of the Python tier via source.json's "
-                    f"\"compilers\" allowlist."
+                    f"{where_to}"
                 )
             else:
                 self._add_error(
