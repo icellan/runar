@@ -2,22 +2,22 @@ pragma runar ^0.1.0;
 
 /// @title StateCovenantMechanics
 /// @notice A stateful UTXO chain covenant that guards a state root.
-/// @dev Demonstrates the core pattern for a validity-proof-based state covenant:
-/// each spend advances the state by providing a new state root, a block number,
-/// and proof data. The covenant verifies the proof and enforces monotonic
-/// block number progression.
+/// @dev Demonstrates a state-continuation covenant: each spend advances the state by providing a new state root, a block
+/// number and a batch-data hash. It does NOT verify a proof. advanceState checks exactly four things: the block number
+/// strictly increases, the claimed pre-state root equals the current state root, the readonly verifyingKeyHash is 32
+/// bytes long, and batchDataHash equals hash256(preStateRoot || newStateRoot).
 ///
-/// This contract exercises the key primitives needed for STARK/FRI verification
-/// on BSV: Baby Bear field arithmetic, SHA-256 Merkle proof verification, and
-/// hash256 batch data binding — without implementing the full FRI verifier.
+/// The Baby Bear field arithmetic and SHA-256 Merkle proof checks of a full FRI verifier are not part of this fixture
+/// (they were split out with the Go-only calls); the state continuation itself (updated stateRoot and blockNumber in the
+/// next output) is enforced by the compiler-injected checkPreimage and output construction.
 ///
 /// State fields (persisted across UTXO spends via OP_PUSH_TX):
 ///   - stateRoot: 32-byte hash representing the current state
 ///   - blockNumber: monotonically increasing block counter
 ///
 /// Readonly property (baked into locking script at compile time):
-///   - verifyingKeyHash: commitment to the proof system's verifying key;
-///     also used as the expected Merkle root for commitment verification
+///   - verifyingKeyHash: a commitment baked into the locking script; its only use here is the 32-byte length check in
+///     advanceState, which keeps the readonly property live (it is not a Merkle root in this fixture).
 contract StateCovenantMechanics is StatefulSmartContract {
     bytes stateRoot;
     bigint blockNumber;
@@ -29,7 +29,7 @@ contract StateCovenantMechanics is StatefulSmartContract {
         verifyingKeyHash = _verifyingKeyHash;
     }
 
-    /// @notice Advance the covenant state. Verifies proof data and updates
+    /// @notice Advance the covenant state. Runs the four checks below and updates
     /// state root and block number.
     /// @param newStateRoot The new 32-byte state root after execution
     /// @param newBlockNumber The new block number (must be > current)
@@ -50,10 +50,10 @@ contract StateCovenantMechanics is StatefulSmartContract {
         // R-192: keeps the readonly commitment LIVE. The Go-only merkle check was its only reader, and an eliminated readonly field would make this fixture a different contract from the one it was split out of.
         require(len(verifyingKeyHash) == 32);
 
-        // 3. Verify Baby Bear field multiplication (simplified proof check)
+        // 3. Not checked here: Baby Bear field multiplication (removed from this fixture; no proof is verified).
 
-        // 4. Verify Merkle commitment: the leaf must be in a SHA-256 tree
-        //    whose root matches the verifying key hash
+        // 4. Not checked here: Merkle commitment verification (the other removed call).
+        //    The key hash is a length-checked commitment retained for this fixture, not a Merkle root.
 
         // 5. Batch data hash binding: verify the caller provided the correct
         //    hash256 of the state transition

@@ -1,21 +1,21 @@
 """StateCovenantMechanics -- A stateful UTXO chain covenant that guards a state root.
 
-Demonstrates the core pattern for a validity-proof-based state covenant:
-each spend advances the state by providing a new state root, a block number,
-and proof data. The covenant verifies the proof and enforces monotonic
-block number progression.
+Demonstrates a state-continuation covenant: each spend advances the state by providing a new state root, a block
+number and a batch-data hash. It does NOT verify a proof. advance_state checks exactly four things: the block number
+strictly increases, the claimed pre-state root equals the current state root, the readonly verifying_key_hash is 32
+bytes long, and batch_data_hash equals hash256(pre_state_root || new_state_root).
 
-This contract exercises the key primitives needed for STARK/FRI verification
-on BSV: Baby Bear field arithmetic, SHA-256 Merkle proof verification, and
-hash256 batch data binding -- without implementing the full FRI verifier.
+The Baby Bear field arithmetic and SHA-256 Merkle proof checks of a full FRI verifier are not part of this fixture
+(they were split out with the Go-only calls); the state continuation itself (updated stateRoot and blockNumber in the
+next output) is enforced by the compiler-injected checkPreimage and output construction.
 
 State fields (persisted across UTXO spends via OP_PUSH_TX):
   - state_root: 32-byte hash representing the current state
   - block_number: monotonically increasing block counter
 
 Readonly property (baked into locking script at compile time):
-  - verifying_key_hash: commitment to the proof system's verifying key;
-    also used as the expected Merkle root for commitment verification
+  - verifying_key_hash: a commitment baked into the locking script; its only use here is the 32-byte length check in
+    advance_state, which keeps the readonly property live (it is not a Merkle root in this fixture).
 """
 
 from runar import (
@@ -46,7 +46,7 @@ class StateCovenantMechanics(StatefulSmartContract):
         batch_data_hash: ByteString,
         pre_state_root: ByteString
     ):
-        """Advance the covenant state. Verifies proof data and updates state
+        """Advance the covenant state. Runs the four checks below and updates state
         root and block number."""
         # 1. Block number must strictly increase
         assert_(new_block_number > self.block_number)
@@ -59,10 +59,10 @@ class StateCovenantMechanics(StatefulSmartContract):
         assert_(len_(self.verifying_key_hash) == 32)
 
 
-        # 3. Verify Baby Bear field multiplication (simplified proof check)
+        # 3. Not checked here: Baby Bear field multiplication (removed from this fixture; no proof is verified).
 
-        # 4. Verify Merkle commitment: the leaf must be in a SHA-256 tree
-        #    whose root matches the verifying key hash
+        # 4. Not checked here: Merkle commitment verification (the other removed call).
+        #    The key hash is a length-checked commitment retained for this fixture, not a Merkle root.
 
         # 5. Batch data hash binding: verify the caller provided the correct
         #    hash256 of the state transition
