@@ -867,22 +867,24 @@ function blackjack() {
 
       steps.push({
         title: 'Retrieve on-chain deck commitment',
-        description: 'Fetch the commitment transaction broadcast before cards were dealt and extract the OP_RETURN data.',
+        description: 'Fetch the deck commitment transaction through this app\'s RPC proxy and extract the OP_RETURN data.',
         detail: 'Txid: ' + (a.deckCommitTxid || 'N/A'),
         pass: null
       });
 
       let onChainHash = null;
+      let commitConfirmations = null;
       if (a.deckCommitTxid) {
         try {
           const tx = await this.api('GET', '/api/tx?txid=' + encodeURIComponent(a.deckCommitTxid));
+          commitConfirmations = tx.confirmations;
           const nullOut = tx.vout.find(v => v.scriptPubKey && v.scriptPubKey.type === 'nulldata');
           if (nullOut) {
             const hex = nullOut.scriptPubKey.hex;
             const decoded = this.decodeOpReturnHex(hex);
             if (decoded && decoded.length > 0) {
               onChainHash = decoded[decoded.length - 1].display;
-              steps[0].detail = 'Txid: ' + a.deckCommitTxid + '\nOn-chain hash: ' + onChainHash;
+              steps[0].detail = 'Txid: ' + a.deckCommitTxid + '\nOn-chain hash: ' + onChainHash + '\nConfirmations: ' + (commitConfirmations == null ? 'unknown' : commitConfirmations);
               steps[0].pass = true;
             }
           }
@@ -942,8 +944,8 @@ function blackjack() {
 
       steps.push({
         title: 'Compare computed hash with on-chain commitment',
-        description: 'Verify the SHA-256 output matches the hash stored on the blockchain BEFORE cards were dealt. A match shows the revealed deck is the one the house committed to before dealing.',
-        detail: 'On-chain:  ' + (onChainHash || 'N/A') + '\nComputed:  ' + (computedHash || 'N/A') + '\nMatch: ' + (chainMatch ? 'YES' : 'NO'),
+        description: 'Verify the SHA-256 output equals the hash in the commitment transaction. This shows hash consistency only: it does not prove the commitment preceded play. Ordering also needs that transaction confirmed and its block compared with the deal, which this check does not do.',
+        detail: 'On-chain:  ' + (onChainHash || 'N/A') + '\nComputed:  ' + (computedHash || 'N/A') + '\nMatch: ' + (chainMatch ? 'YES' : 'NO') + '\nCommitment confirmations: ' + (commitConfirmations == null ? 'unknown' : commitConfirmations) + '\nOrdering relative to the deal: not established by this check',
         pass: chainMatch
       });
 
@@ -958,7 +960,7 @@ function blackjack() {
 
       steps.push({
         title: 'Verify dealt cards match committed deck order',
-        description: 'Check that every card dealt to players and the dealer matches the pre-committed deck sequence.',
+        description: 'Check that every card dealt to players and the dealer matches the committed deck sequence.',
         detail: dealDetail || 'No cards to verify',
         pass: dealOk
       });
