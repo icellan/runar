@@ -98,6 +98,47 @@ def test_cancel_requires_both_parties():
     bet.cancel(ALICE.test_sig, BOB.test_sig)
 
 
+# F-1285: `test_cancel_requires_both_parties` above only calls cancel() with two
+# valid signatures, so it would pass if either check_sig were deleted. check_sig
+# is real secp256k1 ECDSA over the fixed test message, so "invalid" below is
+# either the OTHER party's perfectly valid signature (wrong key) or garbage. For
+# each party in turn the other party's signature is valid, so the only assertion
+# left to fire is that party's own. Native Python execution only: this proves
+# nothing about the compiled script.
+@pytest.mark.parametrize("bad_kind", ["other-party-valid-sig", "garbage"])
+def test_cancel_rejects_when_alices_signature_is_invalid(bad_kind):
+    bad = BOB.test_sig if bad_kind == "other-party-valid-sig" else b"\x00" * 72
+    bet = _bet(strike_price=50_000)
+    assert check_sig(BOB.test_sig, BOB.pub_key)
+    with pytest.raises(AssertionError):
+        bet.cancel(bad, BOB.test_sig)
+
+
+@pytest.mark.parametrize("bad_kind", ["other-party-valid-sig", "garbage"])
+def test_cancel_rejects_when_bobs_signature_is_invalid(bad_kind):
+    bad = ALICE.test_sig if bad_kind == "other-party-valid-sig" else b"\x00" * 72
+    bet = _bet(strike_price=50_000)
+    assert check_sig(ALICE.test_sig, ALICE.pub_key)
+    with pytest.raises(AssertionError):
+        bet.cancel(ALICE.test_sig, bad)
+
+
+# F-1285: the branch condition is the STRICT `price > strike_price`, and the
+# existing "at or below strike" row uses a price strictly below. At exactly the
+# strike Bob wins: his signature is the one checked, Alice's is ignored, and
+# Alice's valid signature alone must not be enough.
+def test_settle_exactly_at_strike_pays_bob():
+    bet = _bet(strike_price=60_000)
+    bet.settle(60_000, _RABIN_SIG_60000, _RABIN_PAD_60000, b"\x00" * 72, BOB.test_sig)
+
+
+def test_settle_exactly_at_strike_rejects_alices_signature_alone():
+    bet = _bet(strike_price=60_000)
+    assert check_sig(ALICE.test_sig, ALICE.pub_key)
+    with pytest.raises(AssertionError):
+        bet.settle(60_000, _RABIN_SIG_60000, _RABIN_PAD_60000, ALICE.test_sig, b"\x00" * 72)
+
+
 def test_compile():
     compile_check(
         str(Path(__file__).parent / "PriceBet.runar.py"),
