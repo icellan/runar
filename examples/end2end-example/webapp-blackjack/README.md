@@ -67,7 +67,7 @@ PORT=9090 ./script21
 2. **Deal** — Shuffles a deck on the server, publishes the SHA-256 hash of `salt|deck` in an OP_RETURN output, deploys a `BlackjackBet` smart contract per player
 3. **Player Turns** — Hit or stand
 4. **Dealer Turn** — Dealer draws to 17, outcomes are determined, contracts are settled on-chain using Rabin oracle signatures
-5. **Audit** — The app returns the deck order, salt, and transaction IDs as a JSON download (`/api/audit`). Only the commitment hash is on-chain. The VERIFY button checks that the revealed deck and salt hash to it.
+5. **Audit** — The app returns the audit JSON (deck order, salt, hands, transaction IDs, Rabin signatures) as a download (`/api/audit`). The VERIFY button checks that the revealed deck and salt hash to the commitment published before dealing.
 
 ## Trust model
 
@@ -75,7 +75,8 @@ Everything below runs in one server process on a regtest node, so this is a demo
 
 - **Keys.** `/api/new-game` creates the house key, every player's private key, and the oracle's Rabin key pair (two 130-bit primes, so a modulus of at most 260 bits) in the same server process. No other party holds a key.
 - **Shuffle.** The server shuffles with `crypto/rand`. There is no input from the player, so the player can neither influence nor check the shuffle.
-- **Commitment.** Before dealing, the house publishes SHA-256 of `salt|deck` in an OP_RETURN output. That lets the revealed deck be checked against a hash that was published first, and it shows the dealt cards follow the committed order. It does not prove the shuffle was fair: the same server chose the deck.
+- **Commitment.** Before dealing, the house publishes SHA-256 of `salt|deck` in an OP_RETURN output (a transaction the house builds and signs). That lets the revealed deck be checked against a hash that was published first, and it shows the dealt cards follow the committed order. It does not prove the shuffle was fair: the same server chose the deck.
+- **What is on-chain.** Two OP_RETURN transactions, both authored by the house: the commitment hash before dealing, and, after settlement, the same audit JSON that `/api/audit` returns (deck order, salt, hands, txids, Rabin signatures), recorded as `auditTxid`. The audit transaction is best effort: it is sent only if the house still has a spendable output and the broadcast succeeds. Both are house-authored data, not independent evidence; the audit one is written after the round is over, so only the commitment can constrain the deck.
 - **Settlement.** `BlackjackBet` requires the oracle's Rabin signature over (outcome, threshold, nonce) plus a signature from the player (`settleBlackjack`, `settleWin`) or from the house (`settleLoss`). It does not check the cards or the gameplay. Because the server runs the oracle and holds the house key, it can produce a valid `settleLoss` for any round and take the stake. See the replay note at the top of `BlackjackBet.runar.ts` for the oracle message's limited domain separation.
 - **Verification.** VERIFY reads the audit data (`/api/audit`) and the commit transaction (`/api/tx`, a proxy to the node RPC) from that same server. It is a consistency check made through the party being checked, not an independent check. To check independently, fetch the commit transaction from your own node.
 

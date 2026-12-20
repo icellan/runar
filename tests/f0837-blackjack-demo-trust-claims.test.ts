@@ -6,8 +6,11 @@
  *  - main.go handleNewGame creates the house wallet, every player wallet and
  *    the oracle's Rabin key pair (two 130-bit primes) in one server process;
  *  - deck.go NewShuffledDeck shuffles with crypto/rand and takes no client
- *    input; only SHA-256(salt|deck) is published (an OP_RETURN, handleDeal);
- *    the deck and salt are returned by /api/audit;
+ *    input; before dealing the house broadcasts SHA-256(salt|deck) in an
+ *    OP_RETURN (handleDeal); after settlement handleDealer broadcasts the full
+ *    audit JSON (deck order, salt, hands, txids, Rabin signatures) in another
+ *    house-authored OP_RETURN, best effort, and /api/audit returns the same
+ *    JSON;
  *  - BlackjackBet.runar.ts settleLoss needs only the oracle's Rabin signature
  *    plus the house signature, and no settle method checks the gameplay;
  *  - the VERIFY flow reads the audit data (/api/audit) and the commit tx
@@ -15,9 +18,11 @@
  *
  * Proves: while the shuffle takes no client entropy, neither the README nor
  * the page says "trustless" or "provably fair"; the README names who holds
- * each key, says what the commitment does and does not prove, and no longer
- * says the deck and salt are on-chain; the verifier copy says it reads from
- * the same server and no longer announces "DECK INTEGRITY VERIFIED".
+ * each key, says what the commitment does and does not prove, says exactly
+ * what is on-chain and that the house authors both OP_RETURN transactions
+ * (it no longer says only the hash is on-chain); the verifier copy says it
+ * reads from the same server and no longer announces "DECK INTEGRITY
+ * VERIFIED".
  * Does not prove: that the prose is complete, or anything about the
  * contract/server design (client entropy, an independent oracle key are
  * separate design changes, not made here).
@@ -42,6 +47,9 @@ describe('F-0837: blackjack demo trust claims', () => {
     expect(read('main.go')).toMatch(/GenerateRabinKeyPair\(\)/);
     expect(read('BlackjackBet.runar.ts')).toMatch(/public settleLoss\([^)]*houseSig/);
     expect(read('main.go')).toMatch(/HandleFunc\("\/api\/tx"/);
+    // The deck commitment AND the full audit JSON are both house-signed OP_RETURNs.
+    expect(read('main.go')).toMatch(/buildOpReturnTx\(game\.House, commitInput, \[\]byte\(commit\.Hash\)\)/);
+    expect(read('main.go')).toMatch(/buildOpReturnTx\(game\.House, auditInput, auditJSON\)/);
   });
 
   for (const [name, text] of [['README.md', readme], ['static/index.html', page]] as const) {
@@ -52,9 +60,17 @@ describe('F-0837: blackjack demo trust claims', () => {
     });
   }
 
-  it('README does not say the deck and salt are published on-chain', () => {
-    expect(readme).not.toMatch(/deck order, salt,? and all transaction IDs are published on-chain/i);
+  it('README does not claim independent verification or that only the hash is on-chain', () => {
     expect(readme).not.toMatch(/independent verification/i);
+    expect(readme).not.toMatch(/only the commitment hash is on-chain/i);
+  });
+
+  it('README says what is on-chain and that the house authors it', () => {
+    expect(readme).toMatch(/audit JSON/i);
+    expect(readme).toMatch(/auditTxid/);
+    expect(readme).toMatch(/best[- ]effort/i);
+    expect(readme).toMatch(/house-authored|authored by the house/i);
+    expect(readme).toMatch(/after (the )?settlement/i);
   });
 
   it('README has a trust-model section naming who holds each key', () => {
