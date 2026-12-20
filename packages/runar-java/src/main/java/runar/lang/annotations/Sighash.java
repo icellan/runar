@@ -15,9 +15,15 @@ import java.lang.annotation.Target;
  * {@code NONE}, {@code SINGLE}, {@code FORKID}, {@code ANYONECANPAY}: exactly
  * one base type ({@code ALL}/{@code NONE}/{@code SINGLE}), {@code FORKID}
  * mandatory, e.g. {@code @Sighash("SINGLE|FORKID")}. Without the annotation a
- * public method commits to {@code ALL|FORKID}. The compiler refuses it on a
- * non-public method, on the constructor and on a field, and refuses a
- * malformed flag list, rather than falling back to the default.
+ * public method commits to {@code ALL|FORKID}, with one exception (D25): in a
+ * stateful contract whose continuation methods are all mutate-only (they read
+ * nothing {@code SINGLE} zeroes or redefines), those methods default to
+ * {@code SINGLE|FORKID}, which commits only to the output at the input's own
+ * index, and an explicit pure {@code ALL|FORKID} on them is refused
+ * ({@code ALL|ANYONECANPAY|FORKID} becomes {@code SINGLE|ANYONECANPAY|FORKID}).
+ * The compiler refuses the annotation on a non-public method, on the
+ * constructor and on a field, and refuses a malformed flag list, rather than
+ * falling back to the default.
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
