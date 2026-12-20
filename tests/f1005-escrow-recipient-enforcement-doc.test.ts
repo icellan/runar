@@ -76,4 +76,14 @@ describe('F-1005: Escrow does not claim to enforce the payee', () => {
   it('examples/ruby/escrow/escrow_spec.rb: says the examples run on mock keys and check no payout', () => {
     expect(normalize(read('examples/ruby/escrow/escrow_spec.rb'))).toMatch(/do not check any payout/);
   });
+
+  // Round 2: the Ruby and Zig contract sources carry no prose, so the note is a trailer after the last line of code.
+  for (const path of ['examples/ruby/escrow/Escrow.runar.rb', 'examples/zig/escrow/Escrow.runar.zig']) {
+    it(`${path}: trailer says release and refund authorize a spend and the payee is not enforced`, () => {
+      const text = normalize(read(path));
+      expect(text).toMatch(/the contract does not enforce the seller as payee/);
+      expect(text).toMatch(/the contract does not enforce the buyer as payee/);
+      expect(text).toMatch(/the signers build and verify the payout transaction/);
+    });
+  }
 });

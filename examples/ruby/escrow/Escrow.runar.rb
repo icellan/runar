@@ -24,3 +24,5 @@ class Escrow < Runar::SmartContract
     assert check_sig(arbiter_sig, @arbiter)
   end
 end
+# release authorizes a spend intended for the seller and refund one intended for the buyer; each only checks two signatures.
+# There is no output, amount or recipient predicate: the contract does not enforce the seller as payee, and the contract does not enforce the buyer as payee; the signers build and verify the payout transaction.
