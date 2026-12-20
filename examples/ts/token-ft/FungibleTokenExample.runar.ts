@@ -104,7 +104,7 @@ class FungibleToken extends StatefulSmartContract {
    * @param sig            - Current owner's signature
    * @param otherBalance   - Claimed total balance of the companion input
    * @param allPrevouts    - Concatenated outpoints of all tx inputs (verified via hashPrevouts)
-   * @param otherParentTx  - Full serialized parent transaction of the companion input
+   * @param otherParentTx  - Full serialized parent transaction of the companion input; supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes (any other parent fails the walk)
    * @param outputSatoshis - Satoshis to fund the merged output
    */
   public merge(sig: Sig, otherBalance: bigint, allPrevouts: ByteString, otherParentTx: ByteString, outputSatoshis: bigint) {
