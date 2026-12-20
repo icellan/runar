@@ -134,8 +134,8 @@ PropertyAssignment
 ### Rules
 
 - The constructor MUST call `super(...)` as its first statement.
-- The `super(...)` call MUST pass **all** declared properties in declaration order.
-- Every property MUST be assigned exactly once in the constructor body (via `this.x = ...`).
+- The `super(...)` call MUST pass **all** declared properties that have no declaration initializer, in declaration order.
+- Every property that has no declaration initializer MUST be assigned exactly once in the constructor body (via `this.x = ...`). A property with an initializer (§4) is neither passed to `super(...)` nor assigned.
 - The constructor defines the contract's deployment parameters -- the values passed become the locking script.
 
 ---
@@ -167,7 +167,7 @@ MethodBody
 
 - Public methods are **entry points** -- they correspond to spending paths in the locking script.
 - Public methods MUST return `void`.
-- Public methods MUST end with an `assert(...)` call as their final statement. This assert encodes the spending condition: if it fails, the transaction is invalid.
+- A public method of a `SmartContract` MUST end with an `assert(...)` call as its final statement, or with an `if`/`else` whose branches both end with one. This assert encodes the spending condition: if it fails, the transaction is invalid. Two base classes differ: a public method of an `UnsafeSmartContract` may instead end with a terminal `asm({...})` whose `out_arity` is 1 (an `if`/`else` whose branches each end in an `assert(...)` or such an `asm` also counts); and a public method of a `StatefulSmartContract` has no final-`assert` requirement, because the compiler injects the `checkPreimage` assertion at entry and the state-continuation check at exit, so such a method may end in a state assignment (for example `this.count++;`).
 - Public methods MUST NOT contain a `return` statement, in either spelling. This is a consequence of the two rules above and of the fact that `return` has no early-exit semantics (see §9, Statement Restrictions): `return e;` would return a value from a `void` method, and `return;` would let the method terminate without reaching the `assert` that encodes its spending condition. Restructure the guard as an `if`/`else`, or move the logic into a private helper, where `return` is allowed.
 - Parameters of public methods form part of the **unlocking script** (scriptSig).
 
@@ -362,6 +362,7 @@ Statement
     | AssignmentStatement
     | IfStatement
     | ForStatement
+    | IncrementStatement
     | ExpressionStatement
     | ReturnStatement
     ;
@@ -376,6 +377,11 @@ AssignmentStatement
 
 AssignmentOperator
     = '=' | '+=' | '-=' | '*=' | '/=' | '%='
+    ;
+
+IncrementStatement
+    = AssignmentTarget ( '++' | '--' ) ';'
+    | ( '++' | '--' ) AssignmentTarget ';'
     ;
 
 AssignmentTarget
@@ -394,7 +400,7 @@ Block
     ;
 
 ForStatement
-    = 'for' '(' ('let' | 'var') Identifier ':' 'bigint' '=' Expression ';'
+    = 'for' '(' ('let' | 'var') Identifier [ ':' 'bigint' ] '=' Expression ';'
                 ( Identifier RelOp Expression | Expression RelOp Identifier ) ';'
                 Identifier ( '++' | '--' ) ')' Block
     ;
@@ -724,9 +730,11 @@ BuiltinFunction_NistEC
     ;
 ```
 
-The NIST curves are a separate production because they carry a separate script
--size warning: a single `verifyECDSA_P256` call exceeds the BSV default
-`maxscriptsizepolicy` on its own. See `docs/language-reference.md`.
+The NIST curves are a separate production because of their script size: a
+single `verifyECDSA_P256` call exceeds the BSV default `maxscriptsizepolicy` on
+its own. The compiler emits no size diagnostic for it (or for anything else, see
+`spec/semantics.md`); the size is documented, not gated. See
+`docs/language-reference.md`.
 
 Both verifiers hash their first argument with SHA-256 inside the script
 (`e = SHA-256(msg)`, all 32 bytes, no truncation): `msg` is the raw message,
@@ -878,6 +886,17 @@ BuiltinFunction
     ;
 ```
 
+The built-in constants the type checker also knows (its `KNOWN_GLOBALS`) are:
+
+```ebnf
+BuiltinConstant
+    = 'EC_P'      /* secp256k1 field prime, bigint */
+    | 'EC_N'      /* secp256k1 group order, bigint */
+    | 'EC_G'      /* secp256k1 generator point, Point */
+    | 'SigHash'   /* namespace: SigHash.ALL, SigHash.FORKID, ... */
+    ;
+```
+
 **What "complete" excludes.** The productions above cover every builtin that is
 part of the Rúnar language in ALL SEVEN tiers. They deliberately do not list the
 EVM/STARK proof-system primitives — BabyBear (`bb*`), KoalaBear (`kb*`), BN254
@@ -892,9 +911,12 @@ define it.
 reads the type checker's own tables and requires every non-Go-only builtin to
 appear here.
 
-**Intent intrinsics.** The three in `BuiltinFunction_Intent` are cross-tier
-compiler intrinsics, not library calls: each lowers to an auto-injected witness
-parameter plus the assertions that bind it to the spending transaction.
+**Intent intrinsics.** The four in `BuiltinFunction_Intent` are cross-tier
+compiler intrinsics, not library calls. `requireOutputP2PKH` and
+`extractPrevOutputScript` each lower to an auto-injected witness parameter plus
+the assertions that bind it to the spending transaction; `currentBlockHeight`
+and `continuationAmount` desugar to reads of the preimage's `nLockTime` and of
+`_newAmount` (both described below and under the continuation hash above).
 
 `requireOutputP2PKH(i, pubKeyHash, amount)` asserts that output `i` of the
 spending transaction is a standard 34-byte P2PKH paying `amount` to

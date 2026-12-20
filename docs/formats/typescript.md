@@ -40,7 +40,7 @@ export class P2PKH extends SmartContract {
 - Exactly one contract class per source file.
 - Imports come from `runar-lang` (the developer-facing package). The compiler does not load the runtime; it only parses the import to validate names.
 - The class must extend `SmartContract` or `StatefulSmartContract`.
-- Constructors must call `super(...)` as the first statement, passing every property in declaration order.
+- Constructors must call `super(...)` as the first statement, passing every property that has no declaration initializer, in declaration order.
 
 ---
 
@@ -454,7 +454,7 @@ Every Rúnar compiler parses `.runar.ts` natively. Cross-tier conformance (Stack
 ## Style
 
 - No decorators — TypeScript's own `public`, `private`, `readonly` keywords cover all expressiveness Rúnar needs.
-- Constructor must call `super(...)` as the first statement and pass every property in declaration order.
+- Constructor must call `super(...)` as the first statement and pass every property that has no declaration initializer, in declaration order.
 - `assert()` is the only control-flow primitive; there is no `revert` or `throw`.
 - Only `runar-lang` built-ins and contract methods may be called. Any other identifier (`Math.floor`, `console.log`, third-party imports) fails typecheck.
 - Single-file contracts: one class per `.runar.ts` source.

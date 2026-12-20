@@ -431,7 +431,7 @@ this rule applies.
 
 ## 5. Assert Semantics
 
-The `assert` built-in is central to Rúnar. Every public method must end with an `assert` call (or a sequence of asserts).
+The `assert` built-in is central to Rúnar. Every public method of a `SmartContract` must end with an `assert` call (or a sequence of asserts). An `UnsafeSmartContract` method may instead end with a terminal `asm({...})` whose `out_arity` is 1; a `StatefulSmartContract` method has no such requirement, because the compiler injects the `checkPreimage` assertion at entry and the state-continuation check at exit (see `spec/grammar.md` §6).
 
 ### 5.1 Basic Assert
 
