@@ -4,6 +4,8 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+
+	"github.com/icellan/runar/compilers/go/ir"
 )
 
 // R-091 — this demo compiled with a hand-rolled pass list too.
@@ -65,5 +67,59 @@ func TestBlackjackPathExpandsFixedArrays(t *testing.T) {
 	if len(hex)/2 < 1000 {
 		t.Errorf("script is %d bytes; this contract compiles to ~2.5 KB. A much "+
 			"smaller script means a pass dropped work it should have done.", len(hex)/2)
+	}
+}
+
+// F-1162: the test above compiles the blackjack contract, which has no
+// FixedArray, so it cannot tell whether pass 3b is in the app's compile path.
+// This one sends a contract that DOES carry a FixedArray property and a
+// runtime-indexed read through compileThroughAppPath, the same function
+// compileBlackjackBet uses. With ExpandFixedArrays dropped from that path the
+// array is never split into scalar siblings and the compile fails (or the
+// property list below still holds the array).
+const fixedArrayFixture = `import { SmartContract, assert } from 'runar-lang';
+import type { FixedArray } from 'runar-lang';
+
+export class SlotTable extends SmartContract {
+  readonly table: FixedArray<bigint, 3> = [10n, 20n, 30n];
+
+  constructor() {
+    super();
+  }
+
+  public lookup(i: bigint, expected: bigint) {
+    assert(this.table[i] === expected);
+  }
+}
+`
+
+func TestAppPathExpandsFixedArrayProperties(t *testing.T) {
+	var names []string
+	artifact, err := compileThroughAppPath([]byte(fixedArrayFixture), "SlotTable.runar.ts", func(p *ir.ANFProgram) {
+		for _, prop := range p.Properties {
+			names = append(names, prop.Name)
+		}
+	})
+	if err != nil {
+		t.Fatalf("a FixedArray contract must compile through the app path: %v", err)
+	}
+
+	// Pass 3b replaced the array property with one scalar sibling per element.
+	want := map[string]bool{"table__0": false, "table__1": false, "table__2": false}
+	for _, n := range names {
+		if n == "table" {
+			t.Errorf("the FixedArray property survived into the ANF program (properties: %v); pass 3b is not in the path", names)
+		}
+		if _, ok := want[n]; ok {
+			want[n] = true
+		}
+	}
+	for n, seen := range want {
+		if !seen {
+			t.Errorf("missing expanded property %s (properties: %v)", n, names)
+		}
+	}
+	if len(artifact.Script) < 40 {
+		t.Errorf("script is only %d hex chars; the index chain over three elements is larger", len(artifact.Script))
 	}
 }
