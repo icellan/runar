@@ -872,6 +872,11 @@ func anfEvalValue(
 		if funcName == "verifyRabinSig" {
 			return anfVerifyRabinSig(argNames, env, scriptBytes)
 		}
+		// F-0712: verifyWOTS as the compiled script computes it. Its operands
+		// are ByteStrings, so the minimal-operand gate below does not apply.
+		if funcName == "verifyWOTS" {
+			return anfVerifyWOTS(argVals)
+		}
 		// The single funnel every numeric builtin (`abs`, `min`, `max`,
 		// `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
 		// operands through. Only a NUMERIC byte-op result ever carries
@@ -2554,6 +2559,36 @@ func anfVerifyRabinSig(argNames []string, env map[string]interface{}, scriptByte
 		panic(&ScriptOpcodeError{Opcode: "OP_VERIFY", Message: "verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)"})
 	}
 	return rabinVerifyImpl(ops[0], ops[1], ops[2], ops[3])
+}
+
+// anfVerifyWOTS computes verifyWOTS (the legacy, non-RFC WOTS+) as the
+// compiled script does (F-0712). Where the script ABORTS this panics with a
+// ScriptOpcodeError instead of answering false: the public key is OP_SPLIT at
+// 32 (a shorter key aborts) and the signature size is pinned to 2144 by
+// OP_SIZE / OP_EQUALVERIFY (R-135). Otherwise the verdict is OP_EQUAL of the
+// recomputed root against pk[32..], so a key of any other length (at least
+// 32) is a plain false, which is what wotsVerifyImpl answers for it.
+func anfVerifyWOTS(args []interface{}) bool {
+	if len(args) != 3 {
+		panic(&ScriptOpcodeError{Opcode: "verifyWOTS", Message: fmt.Sprintf("expected 3 operands, got %d", len(args))})
+	}
+	names := [3]string{"msg", "sig", "pubkey"}
+	ops := make([][]byte, 3)
+	for i, v := range args {
+		s, ok := v.(string)
+		b, err := hex.DecodeString(s)
+		if !ok || err != nil {
+			panic(&ScriptOpcodeError{Opcode: "verifyWOTS", Message: fmt.Sprintf("verifyWOTS: %s must be hex-encoded bytes", names[i])})
+		}
+		ops[i] = b
+	}
+	if len(ops[2]) < wotsN {
+		panic(&ScriptOpcodeError{Opcode: "OP_SPLIT", Message: fmt.Sprintf("verifyWOTS: public key is %d bytes, shorter than the 32-byte pubSeed split, the script aborts here (OP_SPLIT)", len(ops[2]))})
+	}
+	if len(ops[1]) != wotsLen*wotsN {
+		panic(&ScriptOpcodeError{Opcode: "OP_EQUALVERIFY", Message: fmt.Sprintf("verifyWOTS: signature is %d bytes, not 2144, the script aborts here (OP_EQUALVERIFY)", len(ops[1]))})
+	}
+	return wotsVerifyImpl(ops[0], ops[1], ops[2])
 }
 
 // anfIsNumericByteOp reports whether a `bin_op` should evaluate through the

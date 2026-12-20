@@ -1088,6 +1088,14 @@ fn evalNode(
             if (std.mem.eql(u8, c.func, "sha256Compress")) {
                 return sha256CompressVal(allocator, getArg(c.args, 0, env), getArg(c.args, 1, env));
             }
+            // F-0712: verifyWOTS as the compiled script computes it. It used
+            // to fall through to the NotModelled refusal, so every stateful
+            // method that calls it was refused. A script abort takes the same
+            // on-chain-abort channel as sha256Compress.
+            if (std.mem.eql(u8, c.func, "verifyWOTS")) {
+                if (c.args.len != 3) return error.NotModelled;
+                return verifyWotsVal(allocator, getArg(c.args, 0, env), getArg(c.args, 1, env), getArg(c.args, 2, env));
+            }
             // Strict mode: a `call(assert, x)` lowering path must enforce the
             // predicate the same way the dedicated `assert` ANF node does.
             // Crypto built-ins (`checkSig`, `checkMultiSig`, `checkPreimage`)
@@ -2361,6 +2369,37 @@ fn sha256CompressVal(allocator: std.mem.Allocator, state_v: ANFValue, block_v: A
     const hex_out = try allocator.alloc(u8, 64);
     _ = bsvz.primitives.hex.encodeLower(&out, hex_out) catch return error.OutOfMemory;
     return .{ .bytes = hex_out };
+}
+
+/// F-0712: `verifyWOTS` (the legacy, non-RFC WOTS+) as the compiled script
+/// computes it. `error.ScriptNumberError` where the script ABORTS: a public key
+/// shorter than the 32-byte OP_SPLIT, or a signature that is not exactly 2144
+/// bytes (R-135 OP_SIZE / OP_EQUALVERIFY). Otherwise the verdict is OP_EQUAL of
+/// the recomputed root against pk[32..], so a key of any other length (at
+/// least 32) is a plain false, which is what `runar_builtins.verifyWOTS`
+/// answers for it. A non-hex operand is refused (NotModelled).
+fn verifyWotsVal(allocator: std.mem.Allocator, msg_v: ANFValue, sig_v: ANFValue, pk_v: ANFValue) error{ OutOfMemory, ScriptNumberError, NotModelled }!ANFValue {
+    const msg_hex = switch (msg_v) {
+        .bytes => |b| b,
+        else => return error.NotModelled,
+    };
+    const sig_hex = switch (sig_v) {
+        .bytes => |b| b,
+        else => return error.NotModelled,
+    };
+    const pk_hex = switch (pk_v) {
+        .bytes => |b| b,
+        else => return error.NotModelled,
+    };
+    const msg = bsvz.primitives.hex.decode(allocator, msg_hex) catch return error.NotModelled;
+    defer allocator.free(msg);
+    const sig = bsvz.primitives.hex.decode(allocator, sig_hex) catch return error.NotModelled;
+    defer allocator.free(sig);
+    const pk = bsvz.primitives.hex.decode(allocator, pk_hex) catch return error.NotModelled;
+    defer allocator.free(pk);
+    if (pk.len < 32) return error.ScriptNumberError;
+    if (sig.len != 67 * 32) return error.ScriptNumberError;
+    return .{ .boolean = runar_builtins.verifyWOTS(msg, sig, pk) };
 }
 
 /// D11: `sha256Finalize(state, remaining, msgBitLen)` as the compiled script

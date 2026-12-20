@@ -593,6 +593,11 @@ module Runar
             return verify_rabin_sig(Array(value['args']), env, Thread.current[:runar_script_bytes] || {})
           end
 
+          # F-0712: verifyWOTS as the compiled script computes it. Its
+          # operands are ByteStrings, so the minimal-operand gate below does
+          # not apply.
+          return verify_wots(Array(value['args']).map { |a| env[a] }) if value['func'] == 'verifyWOTS'
+
           # The single funnel every numeric builtin (+abs+, +min+, +max+,
           # +within+, +safediv+, +clamp+, +sign+, +bool+, ...) reads its
           # operands through. Only a NUMERIC byte-op result ever carries
@@ -1932,6 +1937,31 @@ module Runar
         raise 'verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)' if unsigned.call(sig) >= unsigned.call(n)
 
         Runar::RabinSig.rabin_verify(msg, sig, padding, n)
+      end
+
+      # F-0712: verifyWOTS (the legacy, non-RFC WOTS+) as the compiled script
+      # computes it. Where the script ABORTS this raises instead of answering
+      # false: the public key is OP_SPLIT at 32 (a shorter key aborts) and the
+      # signature size is pinned to 2144 by OP_SIZE / OP_EQUALVERIFY (R-135).
+      # Otherwise the verdict is OP_EQUAL of the recomputed root against
+      # pk[32..], so a key of any other length (at least 32) is a plain false,
+      # which is what Runar::WOTS.verify answers for it.
+      def verify_wots(args)
+        raise "verifyWOTS: expected 3 operands, got #{args.length}" unless args.length == 3
+
+        %w[msg sig pubkey].zip(args).each do |name, v|
+          raise "verifyWOTS: #{name} must be hex-encoded bytes" unless v.is_a?(String) && v.match?(/\A(?:[0-9a-fA-F]{2})*\z/)
+        end
+        msg, sig, pk = args
+        if pk.length / 2 < 32
+          raise "verifyWOTS: public key is #{pk.length / 2} bytes, shorter than the 32-byte pubSeed split, " \
+                'the script aborts here (OP_SPLIT)'
+        end
+        unless sig.length / 2 == 67 * 32
+          raise "verifyWOTS: signature is #{sig.length / 2} bytes, not 2144, the script aborts here (OP_EQUALVERIFY)"
+        end
+
+        Runar::WOTS.verify(msg, sig, pk)
       end
 
       # Render raw stack bytes as a hex string for abort messages.

@@ -1098,6 +1098,10 @@ def _eval_value(
         # require a minimal encoding.
         if value.get('func') == 'verifyRabinSig':
             return _verify_rabin_sig(value.get('args', []), env, script_bytes)
+        # F-0712: verifyWOTS as the compiled script computes it. Its operands
+        # are ByteStrings, so the minimal-operand gate below does not apply.
+        if value.get('func') == 'verifyWOTS':
+            return _verify_wots([env.get(a) for a in value.get('args', [])])
         # The single funnel every numeric builtin (`abs`, `min`, `max`,
         # `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its operands
         # through. Only a NUMERIC byte-op result ever carries threaded bytes,
@@ -1323,6 +1327,34 @@ def _eval_value(
 # ---------------------------------------------------------------------------
 # Binary operations
 # ---------------------------------------------------------------------------
+
+def _verify_wots(args: List[Any]) -> bool:
+    """verifyWOTS (the legacy, non-RFC WOTS+) as the compiled script computes
+    it (F-0712). Where the script ABORTS this raises ValueError instead of
+    answering False: the public key is OP_SPLIT at 32 (a shorter key aborts)
+    and the signature size is pinned to 2144 by OP_SIZE / OP_EQUALVERIFY
+    (R-135). Otherwise the verdict is OP_EQUAL of the recomputed root against
+    pk[32..], so a key of any other length (at least 32) is a plain False,
+    which is what ``wots_verify`` answers for it.
+    """
+    from runar.wots import wots_verify
+    if len(args) != 3:
+        raise ValueError(f'verifyWOTS: expected 3 operands, got {len(args)}')
+    ops = []
+    for name, v in zip(('msg', 'sig', 'pubkey'), args):
+        if not isinstance(v, str) or len(v) % 2 != 0 or re.fullmatch(r'[0-9a-fA-F]*', v) is None:
+            raise ValueError(f'verifyWOTS: {name} must be hex-encoded bytes')
+        ops.append(bytes.fromhex(v))
+    msg, sig, pk = ops
+    if len(pk) < 32:
+        raise ValueError(
+            f'verifyWOTS: public key is {len(pk)} bytes, shorter than the 32-byte pubSeed split, '
+            'the script aborts here (OP_SPLIT)')
+    if len(sig) != 67 * 32:
+        raise ValueError(
+            f'verifyWOTS: signature is {len(sig)} bytes, not 2144, the script aborts here (OP_EQUALVERIFY)')
+    return wots_verify(msg, sig, pk)
+
 
 def _eval_bin_op(op: str, left: Any, right: Any, result_type: Optional[str] = None) -> Any:
     if result_type == 'bytes' or (isinstance(left, str) and isinstance(right, str)):

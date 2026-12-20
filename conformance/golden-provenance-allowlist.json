@@ -4076,6 +4076,24 @@
       "reviewer": "fix-session: wiregate-pins; independent review: remediation/reviews/wiregate-pins.md (Fable)",
       "date": "2026-12-20",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/wots-verdict-probe.json",
+      "sha256": "ebaa50ec62dbc90cf2b254d1546bb68356cc2fba7537d356b68c34addc1157a2",
+      "verified-against": "second-implementation",
+      "reason": "F-0712: NEW cross-SDK ANF-interpreter vector, no existing golden moved (user-approved 2026-12-20). programs/WotsVerdictProbe.runar.ts writes verifyWOTS(msg, sig, pubKey) to okValid, the same signature with one bit flipped (byte 100 ^ 0x01) to okFlipped, and the real signature against another well-formed 64-byte key (last byte ^ 0x01) to okWrongKey. The signature and key are the TypeScript-signed packages/runar-py/tests/vectors/wots_ts_signed.json case 'valid message 1' (runar-testing wotsSign), not produced by any interpreter; every operand is well formed, so the two invalid verdicts are false, not script aborts (the abort cases are pinned by wots-verdict-abort.test.ts on the real Spend engine). The golden (okValid true, okFlipped false, okWrongKey false) was written by hand from the expected script verdict, not from an interpreter, and is checked against an independent authority: cross-interpreter.test.ts's script oracle compiles the contract, spends it on the real @bsv/sdk Spend and the state decoded from the continuation equals this golden. Reproduced by a second implementation in every runnable tier: the TS reference and the Go, Python, Ruby, Rust (driver rebuilt from this tree) and Java (driver jar rebuilt) ANF drivers print the same state in lenient and strict mode; before the fix Go/Python answered null and TS/Java/Ruby/Rust/Zig refused. The Zig driver was not rebuilt (host Zig 0.17.1); the Zig arm was checked by reading and zig ast-check only.",
+      "reviewer": "fix-session: F-0712 verifyWOTS (author only; independent review pending)",
+      "date": "2026-12-20",
+      "review-status": "pending"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/wots-verdict-probe.json",
+      "sha256": "ebaa50ec62dbc90cf2b254d1546bb68356cc2fba7537d356b68c34addc1157a2",
+      "verified-against": "second-implementation",
+      "reason": "F-0712: NEW cross-SDK ANF-interpreter vector, no existing golden moved (user-approved 2026-12-20). programs/WotsVerdictProbe.runar.ts writes verifyWOTS(msg, sig, pubKey) to okValid, the same signature with one bit flipped (byte 100 ^ 0x01) to okFlipped, and the real signature against another well-formed 64-byte key (last byte ^ 0x01) to okWrongKey. The signature and key are the TypeScript-signed packages/runar-py/tests/vectors/wots_ts_signed.json case 'valid message 1' (runar-testing wotsSign), not produced by any interpreter; every operand is well formed, so the two invalid verdicts are false, not script aborts (the abort cases are pinned by wots-verdict-abort.test.ts on the real Spend engine). The golden (okValid true, okFlipped false, okWrongKey false) was written by hand from the expected script verdict, not from an interpreter, and is checked against an independent authority: cross-interpreter.test.ts's script oracle compiles the contract, spends it on the real @bsv/sdk Spend and the state decoded from the continuation equals this golden. Reproduced by a second implementation in every runnable tier: the TS reference and the Go, Python, Ruby, Rust (driver rebuilt from this tree) and Java (driver jar rebuilt) ANF drivers print the same state in lenient and strict mode; before the fix Go/Python answered null and TS/Java/Ruby/Rust/Zig refused. The Zig driver was not rebuilt (host Zig 0.17.1); the Zig arm was checked by reading and zig ast-check only.",
+      "reviewer": "fix-session: F-0712 verifyWOTS (author only; independent review pending)",
+      "date": "2026-12-20",
+      "review-status": "pending"
     }
   ]
 }

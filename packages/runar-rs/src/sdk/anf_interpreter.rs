@@ -1340,6 +1340,15 @@ fn eval_value(
                     binding_name: format!("{} ({})", binding_name, msg),
                 });
             }
+            // F-0712: verifyWOTS as the compiled script computes it. Its
+            // operands are ByteStrings, so the minimal-operand gate below does
+            // not apply. A script abort takes the same channel as Rabin's.
+            if func == "verifyWOTS" {
+                return verify_wots_val(&args).map_err(|msg| AssertionFailureError {
+                    method_name: strict.map(|c| c.method_name.clone()).unwrap_or_default(),
+                    binding_name: format!("{} ({})", binding_name, msg),
+                });
+            }
             // The single funnel every numeric builtin (`abs`, `min`, `max`,
             // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
             // operands through. Only a NUMERIC byte-op result ever carries
@@ -1861,6 +1870,8 @@ fn builtin_is_modelled(func: &str) -> bool {
             // X-0044: computed in `eval_value`'s `call` arm (it needs the
             // threaded stack bytes), so it never reaches `eval_call`.
             | "verifyRabinSig"
+            // F-0712: likewise computed in `eval_value`'s `call` arm.
+            | "verifyWOTS"
     )
 }
 
@@ -1920,6 +1931,40 @@ fn verify_rabin_sig_val(names: &[String], args: &[Val], script_bytes: &HashMap<S
         return Err("verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)".to_string());
     }
     Ok(Val::Bool(crate::rabin::rabin_verify(&ops[0], &ops[1], &ops[2], &ops[3])))
+}
+
+/// F-0712: `verifyWOTS` (the legacy, non-RFC WOTS+) as the compiled script
+/// computes it. Where the script ABORTS this returns `Err` (the abort channel)
+/// instead of answering false: the public key is OP_SPLIT at 32 (a shorter key
+/// aborts) and the signature size is pinned to 2144 by OP_SIZE /
+/// OP_EQUALVERIFY (R-135). Otherwise the verdict is OP_EQUAL of the recomputed
+/// root against pk[32..], so a key of any other length (at least 32) is a
+/// plain false, which is what `wots_verify_impl` answers for it.
+fn verify_wots_val(args: &[Val]) -> Result<Val, String> {
+    if args.len() != 3 {
+        return Err(format!("verifyWOTS: expected 3 operands, got {}", args.len()));
+    }
+    let mut ops = Vec::with_capacity(3);
+    for (name, v) in ["msg", "sig", "pubkey"].iter().zip(args.iter()) {
+        let bytes = match v {
+            Val::Bytes(h) => hex_to_bytes_strict(h),
+            _ => None,
+        };
+        ops.push(bytes.ok_or_else(|| format!("verifyWOTS: {} must be hex-encoded bytes", name))?);
+    }
+    if ops[2].len() < 32 {
+        return Err(format!(
+            "verifyWOTS: public key is {} bytes, shorter than the 32-byte pubSeed split, the script aborts here (OP_SPLIT)",
+            ops[2].len()
+        ));
+    }
+    if ops[1].len() != 67 * 32 {
+        return Err(format!(
+            "verifyWOTS: signature is {} bytes, not 2144, the script aborts here (OP_EQUALVERIFY)",
+            ops[1].len()
+        ));
+    }
+    Ok(Val::Bool(crate::wots::wots_verify_impl(&ops[0], &ops[1], &ops[2])))
 }
 
 /// Minimal Script-number encoding of an arbitrary-width integer.
