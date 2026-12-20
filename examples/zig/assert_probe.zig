@@ -211,6 +211,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-pkh")) return probeIntentOutputP2PKHWrongPkh();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-amount")) return probeIntentOutputP2PKHWrongAmount();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-no-outputs")) return probeIntentOutputP2PKHNoOutputs();
+    if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-match-only-at-index-1")) return probeIntentOutputP2PKHMatchOnlyAtIndex1();
+    if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-index-0-wrong-script-form")) return probeIntentOutputP2PKHIndex0WrongScriptForm();
     if (std.mem.eql(u8, probe_case, "intent-prev-output-script-wrong-hash")) return probeIntentPrevOutputScriptWrongHash();
     if (std.mem.eql(u8, probe_case, "intent-prev-output-script-no-witness")) return probeIntentPrevOutputScriptNoWitness();
     if (std.mem.eql(u8, probe_case, "intent-prev-output-script-empty-witness")) return probeIntentPrevOutputScriptEmptyWitness();
@@ -311,6 +313,35 @@ fn probeIntentOutputP2PKHWrongAmount() !void {
 
 fn probeIntentOutputP2PKHNoOutputs() !void {
     var c = IntentOutputP2PKH.init(runar.hash160(runar.ALICE.pubKey), 5000, 0);
+    c.payBond();
+}
+
+// F-1261: the exact payment exists, but only at output 1; output 0 pays a
+// DIFFERENT recipient with a well-formed P2PKH. requireOutputP2PKH(0, ...) must
+// look at output 0 only, so this must abort.
+fn probeIntentOutputP2PKHMatchOnlyAtIndex1() !void {
+    const alice = runar.hash160(runar.ALICE.pubKey);
+    const decoy = runar.buildChangeOutput(runar.hash160(runar.BOB.pubKey), 5000);
+    const exact = runar.buildChangeOutput(alice, 5000);
+    _ = runar.setMockSerialisedOutputs(runar.cat(decoy, exact));
+    var c = IntentOutputP2PKH.init(alice, 5000, 0);
+    c.payBond();
+}
+
+// F-1261: output 0 carries the right amount and the right 20-byte hash but a
+// DIFFERENT locking-script form (a 23-byte P2SH-shaped script, a9 14 <hash> 87,
+// instead of the 25-byte P2PKH 76 a9 14 <hash> 88 ac); the exact P2PKH payment
+// is only the next output. The 34-byte window at offset 0 therefore spills into
+// output 1's bytes and cannot equal the P2PKH encoding, so this must abort.
+fn probeIntentOutputP2PKHIndex0WrongScriptForm() !void {
+    const alice = runar.hash160(runar.ALICE.pubKey);
+    const p2sh_shaped = runar.cat(
+        runar.cat(runar.num2bin(@as(i64, 5000), 8), runar.hexToBytes("17a914")),
+        runar.cat(alice, runar.hexToBytes("87")),
+    );
+    const exact = runar.buildChangeOutput(alice, 5000);
+    _ = runar.setMockSerialisedOutputs(runar.cat(p2sh_shaped, exact));
+    var c = IntentOutputP2PKH.init(alice, 5000, 0);
     c.payBond();
 }
 
