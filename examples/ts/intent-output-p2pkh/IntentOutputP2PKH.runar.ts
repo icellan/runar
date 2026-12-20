@@ -10,8 +10,8 @@ import { StatefulSmartContract, ByteString, requireOutputP2PKH } from 'runar-lan
  * The auto-injected method parameter `_serialisedOutputs` carries the
  * full serialised output set; the intrinsic asserts hash256 of those
  * bytes matches the preimage's hashOutputs field, then substrings at
- * offset 0 (= outputIndex * 34) to compare against the expected P2PKH
- * bytes.
+ * offset 0 to compare against the expected P2PKH bytes. Only output
+ * index 0 is supported: the compiler refuses any other index.
  */
 class IntentOutputP2PKH extends StatefulSmartContract {
   readonly bondPKH: ByteString;
