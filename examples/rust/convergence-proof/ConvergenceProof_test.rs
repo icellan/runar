@@ -18,8 +18,12 @@ fn test_valid_delta() {
     c.prove_convergence(delta_o); // should not panic
 }
 
+// F-1251: a bare #[should_panic] also passes when the FIXTURE panics (ec_mul_gen,
+// an overflow) before the contract runs. `expected` pins the contract's own
+// X-coordinate comparison, which fires first because the committed points are
+// on the curve; a fixture or on-curve failure carries a different message.
 #[test]
-#[should_panic]
+#[should_panic(expected = "ec_point_x(&diff) == ec_point_x(&expected)")]
 fn test_wrong_delta() {
     let token: Bigint = 42;
     let o_a: Bigint = 100;
@@ -34,7 +38,7 @@ fn test_wrong_delta() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "ec_point_x(&diff) == ec_point_x(&expected)")]
 fn test_different_tokens() {
     let token_a: Bigint = 42;
     let token_b: Bigint = 99;
