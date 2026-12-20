@@ -283,6 +283,16 @@ fn universe(root: &Path) -> BTreeSet<String> {
     out
 }
 
+/// Is this trimmed manifest line the header of a `[[test]]` array-of-tables?
+/// TOML allows a trailing comment and whitespace inside the brackets, and Cargo
+/// registers the target either way; a header written `[[test]] # note` must not
+/// drop its target from this guard's roster (F-0808).
+fn is_test_header(line: &str) -> bool {
+    let no_comment = line.split('#').next().unwrap_or("");
+    let squeezed: String = no_comment.chars().filter(|c| !c.is_whitespace()).collect();
+    squeezed == "[[test]]"
+}
+
 /// The `[[test]]` target paths Cargo.toml registers, relative to `examples/rust`.
 fn registered_test_files(root: &Path) -> Vec<String> {
     let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("reading Cargo.toml");
@@ -291,7 +301,7 @@ fn registered_test_files(root: &Path) -> Vec<String> {
     for line in manifest.lines() {
         let t = line.trim();
         if t.starts_with('[') {
-            in_test = t == "[[test]]";
+            in_test = is_test_header(t);
             continue;
         }
         if in_test {
@@ -554,6 +564,46 @@ fn the_scanner_answers_a_known_tree() {
     assert_eq!(excluded, want_excluded, "excluded set");
 
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// F-0808: valid TOML spellings of the `[[test]]` header must all register their
+/// target. The scanner used to compare the whole trimmed line with `[[test]]`,
+/// so `[[test]] # native coverage` was a registered Cargo target that this
+/// guard's roster silently dropped.
+///
+/// Proves: header comments and bracket whitespace keep the target; a lookalike
+/// table (`[[tests]]`, `[test]`, a `[[test]]` inside a comment) does not
+/// register one. Does not prove: full TOML conformance (multi-line strings,
+/// dotted keys) -- the scanner is still line-based, not a TOML parser.
+#[test]
+fn registered_test_files_accepts_valid_toml_header_spellings() {
+    let dir = std::env::temp_dir().join(format!("runar-exclusion-toml-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"x\"\n\n\
+         [[test]]\nname = \"bare\"\npath = \"a/Bare_test.rs\"\n\n\
+         [[test]] # native coverage\nname = \"commented\"\npath = \"b/Commented_test.rs\"\n\n\
+         [[ test ]]\nname = \"spaced\"\npath = \"c/Spaced_test.rs\"\n\n\
+         [[test]]   \nname = \"trailing\"\npath = \"d/Trailing_test.rs\"  # inline note\n\n\
+         # [[test]]\n\
+         [[tests]]\nname = \"lookalike\"\npath = \"e/Lookalike_test.rs\"\n\n\
+         [test]\npath = \"f/Single_test.rs\"\n",
+    )
+    .unwrap();
+    let got = registered_test_files(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        got,
+        vec![
+            "a/Bare_test.rs".to_string(),
+            "b/Commented_test.rs".to_string(),
+            "c/Spaced_test.rs".to_string(),
+            "d/Trailing_test.rs".to_string(),
+        ],
+        "registered_test_files roster"
+    );
 }
 
 /// F-0688: an inline block comment between two tokens is a separator, so
