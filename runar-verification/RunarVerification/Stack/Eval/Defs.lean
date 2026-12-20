@@ -134,21 +134,20 @@ theorem asBytes?_vBigint_ne_zero {x : Int} (hx : x ≠ 0) : asBytes? (.vBigint x
   | (n + 1 : Nat), _ => rfl
   | Int.negSucc n, _ => rfl
 
-/-- **Byte view of a numeric operand (N-384).** `asBytes?` plus the full
-`vBigint i ↦ encodeMinimalLE i` arm, used ONLY by the length-reading byte ops
-`OP_SIZE` and `OP_SPLIT`. On a real Script stack a number IS its minimal
-sign-magnitude little-endian encoding, so `OP_SIZE` / `OP_SPLIT` on a numeric
-element read those bytes (the N-103 `log2` lowering does exactly this). The
-coercion is kept out of `asBytes?` itself so `OP_EQUAL`, `OP_CAT`, the hashes
-and `OP_CHECKSIG` keep their typed-VM semantics (see the comment above). Every
-value `asBytes?` already accepts goes through unchanged, `vBigint 0` included
-(`encodeMinimalLE 0` is the same empty vector). -/
+/-- **Byte view of a numeric/boolean operand (N-384, Wave 58 Deep P1 #1).** `asBytes?` plus
+`vBigint i ↦ encodeMinimalLE i` AND `vBool b ↦ (if b then #[0x01] else #[])`, used ONLY by
+the length-reading byte ops `OP_SIZE` and `OP_SPLIT`. On a real Bitcoin Script stack, `OP_0NOTEQUAL`
+/ `OP_EQUAL` / comparisons push minimal-encoded `#[0x01]` (true) or `#[]` (false), so `OP_SIZE` /
+`OP_SPLIT` on a boolean element read those exact bytes (fixing `51 92 82 77` = `OP_1 OP_0NOTEQUAL
+OP_SIZE OP_NIP`). Every value `asBytes?` already accepts goes through unchanged, `vBigint 0`
+included (`encodeMinimalLE 0` is the same empty vector). -/
 def asBytesNum? (v : Value) : Option ByteArray :=
   match asBytes? v with
   | some b => some b
   | none =>
       match v with
       | .vBigint i => some (encodeMinimalLE i)
+      | .vBool b   => some (if b then ByteArray.mk #[0x01] else ByteArray.empty)
       | _          => none
 
 @[simp] theorem asBytesNum?_vBytes (b : ByteArray) :
@@ -156,6 +155,11 @@ def asBytesNum? (v : Value) : Option ByteArray :=
 
 @[simp] theorem asBytesNum?_vOpaque (b : ByteArray) :
     asBytesNum? (.vOpaque b) = some b := rfl
+
+/-- Every boolean value reads as its canonical 1-byte (`0x01`) or empty (`#[]`) Script encoding. -/
+@[simp] theorem asBytesNum?_vBool (b : Bool) :
+    asBytesNum? (.vBool b) = some (if b then ByteArray.mk #[0x01] else ByteArray.empty) := by
+  cases b <;> rfl
 
 /-- Every integer value reads as its minimal Script-number encoding. -/
 @[simp] theorem asBytesNum?_vBigint (i : Int) :

@@ -357,6 +357,181 @@ private theorem scanTopLevelOpReturnGo_append_opReturn
                         rw [ih rest.length hRestLt rest depth (b :: acc) hClean rfl]
                         simp [List.reverse_cons, List.append_assoc]
 
+/-- Splitting `codeBytes ++ #[0x6a] ++ stateBytes` at its first top-level `OP_RETURN` recovers
+exactly `(codeBytes, some stateBytes)` whenever `codePrefixCleanForOpReturn codeBytes.toList 0 = true`. -/
+theorem splitTopLevelOpReturn_append_opReturn
+    (codeBytes stateBytes : ByteArray)
+    (hClean : codePrefixCleanForOpReturn codeBytes.toList 0 = true) :
+    splitTopLevelOpReturn (codeBytes ++ ByteArray.mk #[0x6a] ++ stateBytes) =
+      (codeBytes, some stateBytes) := by
+  unfold splitTopLevelOpReturn
+  have hToList : (codeBytes ++ ByteArray.mk #[0x6a] ++ stateBytes).toList =
+      codeBytes.toList ++ (0x6a :: stateBytes.toList) := by
+    rw [Parse.ByteArray.toList_append, Parse.ByteArray.toList_append]
+    simp [Parse.ByteArray.toList_eq_data_toList]
+  rw [hToList, scanTopLevelOpReturnGo_append_opReturn codeBytes.toList 0 [] stateBytes.toList hClean]
+  simp only [List.reverse_nil, List.nil_append]
+  have hMk1 : ByteArray.mk codeBytes.toList.toArray = codeBytes := by
+    cases codeBytes with | mk arr => simp [Parse.ByteArray.toList_eq_data_toList]
+  have hMk2 : ByteArray.mk stateBytes.toList.toArray = stateBytes := by
+    cases stateBytes with | mk arr => simp [Parse.ByteArray.toList_eq_data_toList]
+  rw [hMk1, hMk2]
+
+private theorem scanTopLevelOpReturnGo_clean_only
+    (code : List UInt8) (depth : Nat) (acc : List UInt8)
+    (hClean : codePrefixCleanForOpReturn code depth = true) :
+    scanTopLevelOpReturnGo code depth acc = (acc.reverse ++ code, none) := by
+  suffices h : ∀ (m : Nat) (code : List UInt8) (depth : Nat) (acc : List UInt8),
+      codePrefixCleanForOpReturn code depth = true → code.length = m →
+      scanTopLevelOpReturnGo code depth acc = (acc.reverse ++ code, none) by
+    exact h code.length code depth acc hClean rfl
+  intro m
+  refine Nat.strongRecOn m fun m ih => ?_
+  intro code depth acc hClean hLen
+  cases code with
+  | nil => simp [scanTopLevelOpReturnGo]
+  | cons b rest =>
+      unfold codePrefixCleanForOpReturn at hClean
+      unfold scanTopLevelOpReturnGo
+      by_cases h1 : (1 ≤ b.toNat && b.toNat ≤ 0x4b) = true
+      · simp only [h1, ↓reduceIte] at hClean
+        split at hClean
+        · rename_i hGe
+          have hPush : pushInstructionLen b rest = some b.toNat := by
+            unfold pushInstructionLen; simp only [h1, ↓reduceIte, hGe]
+          rw [hPush]; dsimp only
+          have hDropLt : (rest.drop b.toNat).length < m := by
+            simp only [List.length_cons] at hLen; simp only [List.length_drop]; omega
+          rw [ih (rest.drop b.toNat).length hDropLt (rest.drop b.toNat) depth _ hClean rfl]
+          simp only [List.reverse_append, List.reverse_reverse, List.append_assoc,
+            List.cons_append, List.take_append_drop]
+        · cases hClean
+      · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hClean
+        by_cases h4c : (b.toNat == 0x4c) = true
+        · simp only [h4c, ↓reduceIte] at hClean
+          cases rest with
+          | nil => cases hClean
+          | cons lenB tail =>
+              dsimp only at hClean
+              split at hClean
+              · rename_i hGe
+                have hPush : pushInstructionLen b (lenB :: tail) = some (1 + lenB.toNat) := by
+                  unfold pushInstructionLen; simp only [h1, Bool.false_eq_true, ↓reduceIte, h4c, hGe]
+                rw [hPush]; dsimp only
+                have hTake : (lenB :: tail).take (1 + lenB.toNat) = lenB :: tail.take lenB.toNat := by
+                  simp only [Nat.add_comm 1, List.take_succ_cons]
+                have hDrop : (lenB :: tail).drop (1 + lenB.toNat) = tail.drop lenB.toNat := by
+                  simp only [Nat.add_comm 1, List.drop_succ_cons]
+                rw [hTake, hDrop]
+                have hDropLt : (tail.drop lenB.toNat).length < m := by
+                  simp only [List.length_cons] at hLen; simp only [List.length_drop]; omega
+                rw [ih (tail.drop lenB.toNat).length hDropLt (tail.drop lenB.toNat) depth _ hClean rfl]
+                simp only [List.reverse_append, List.reverse_reverse, List.append_assoc,
+                  List.cons_append, List.take_append_drop]
+              · cases hClean
+        · simp only [h4c, Bool.false_eq_true, ↓reduceIte] at hClean
+          by_cases h4d : (b.toNat == 0x4d) = true
+          · simp only [h4d, ↓reduceIte] at hClean
+            cases rest with
+            | nil => cases hClean
+            | cons lo tail1 =>
+                cases tail1 with
+                | nil => cases hClean
+                | cons hi tail =>
+                    dsimp only at hClean
+                    split at hClean
+                    · rename_i hGe
+                      let sz := lo.toNat + 256 * hi.toNat
+                      have hPush : pushInstructionLen b (lo :: hi :: tail) = some (2 + sz) := by
+                        unfold pushInstructionLen
+                        simp only [h1, h4c, Bool.false_eq_true, ↓reduceIte, h4d]
+                        simp only [sz, hGe, ↓reduceIte]
+                      rw [hPush]; dsimp only
+                      have hTake : (lo :: hi :: tail).take (2 + sz) = lo :: hi :: tail.take sz := by
+                        have hEq : 2 + sz = (sz + 1) + 1 := by omega
+                        rw [hEq, List.take_succ_cons, List.take_succ_cons]
+                      have hDrop : (lo :: hi :: tail).drop (2 + sz) = tail.drop sz := by
+                        have hEq : 2 + sz = (sz + 1) + 1 := by omega
+                        rw [hEq, List.drop_succ_cons, List.drop_succ_cons]
+                      rw [hTake, hDrop]
+                      have hDropLt : (tail.drop sz).length < m := by
+                        simp only [List.length_cons] at hLen; simp only [List.length_drop]; omega
+                      rw [ih (tail.drop sz).length hDropLt (tail.drop sz) depth _ hClean rfl]
+                      simp only [List.reverse_append, List.reverse_reverse, List.append_assoc,
+                        List.cons_append, List.take_append_drop]
+                    · cases hClean
+          · simp only [h4d, Bool.false_eq_true, ↓reduceIte] at hClean
+            by_cases h4e : (b.toNat == 0x4e) = true
+            · simp only [h4e, ↓reduceIte] at hClean
+              cases rest with
+              | nil => cases hClean
+              | cons b0 t1 =>
+                cases t1 with
+                | nil => cases hClean
+                | cons b1 t2 =>
+                  cases t2 with
+                  | nil => cases hClean
+                  | cons b2 t3 =>
+                    cases t3 with
+                    | nil => cases hClean
+                    | cons b3 tail =>
+                        dsimp only at hClean
+                        split at hClean
+                        · rename_i hGe
+                          let sz := b0.toNat + 256 * b1.toNat + 65536 * b2.toNat + 16777216 * b3.toNat
+                          have hPush : pushInstructionLen b (b0 :: b1 :: b2 :: b3 :: tail) = some (4 + sz) := by
+                            unfold pushInstructionLen
+                            simp only [h1, h4c, h4d, Bool.false_eq_true, ↓reduceIte, h4e]
+                            simp only [sz, hGe, ↓reduceIte]
+                          rw [hPush]; dsimp only
+                          have hTake : (b0 :: b1 :: b2 :: b3 :: tail).take (4 + sz) =
+                              b0 :: b1 :: b2 :: b3 :: tail.take sz := by
+                            have hEq : 4 + sz = (((sz + 1) + 1) + 1) + 1 := by omega
+                            rw [hEq, List.take_succ_cons, List.take_succ_cons, List.take_succ_cons, List.take_succ_cons]
+                          have hDrop : (b0 :: b1 :: b2 :: b3 :: tail).drop (4 + sz) = tail.drop sz := by
+                            have hEq : 4 + sz = (((sz + 1) + 1) + 1) + 1 := by omega
+                            rw [hEq, List.drop_succ_cons, List.drop_succ_cons, List.drop_succ_cons, List.drop_succ_cons]
+                          rw [hTake, hDrop]
+                          have hDropLt : (tail.drop sz).length < m := by
+                            simp only [List.length_cons] at hLen; simp only [List.length_drop]; omega
+                          rw [ih (tail.drop sz).length hDropLt (tail.drop sz) depth _ hClean rfl]
+                          simp only [List.reverse_append, List.reverse_reverse, List.append_assoc,
+                            List.cons_append, List.take_append_drop]
+                        · cases hClean
+            · simp only [h4e, Bool.false_eq_true, ↓reduceIte] at hClean
+              have hPush : pushInstructionLen b rest = none := by
+                unfold pushInstructionLen
+                simp only [h1, h4c, h4d, h4e, Bool.false_eq_true, ↓reduceIte]
+              rw [hPush]; dsimp only
+              have hRestLt : rest.length < m := by simp only [List.length_cons] at hLen; omega
+              by_cases hRet : (b == 0x6a && depth == 0) = true
+              · simp only [hRet, ↓reduceIte] at hClean; cases hClean
+              · simp only [hRet, Bool.false_eq_true, ↓reduceIte] at hClean ⊢
+                by_cases hIf : (b == 0x63 || b == 0x64) = true
+                · simp only [hIf, ↓reduceIte] at hClean ⊢
+                  rw [ih rest.length hRestLt rest (depth + 1) (b :: acc) hClean rfl]
+                  simp [List.reverse_cons, List.append_assoc]
+                · simp only [hIf, Bool.false_eq_true, ↓reduceIte] at hClean ⊢
+                  by_cases hEnd : (b == 0x68) = true
+                  · simp only [hEnd, ↓reduceIte] at hClean ⊢
+                    rw [ih rest.length hRestLt rest (depth - 1) (b :: acc) hClean rfl]
+                    simp [List.reverse_cons, List.append_assoc]
+                  · simp only [hEnd, Bool.false_eq_true, ↓reduceIte] at hClean ⊢
+                    rw [ih rest.length hRestLt rest depth (b :: acc) hClean rfl]
+                    simp [List.reverse_cons, List.append_assoc]
+
+/-- Splitting a clean top-level-`OP_RETURN`-free `codeBytes` returns `(codeBytes, none)`. -/
+theorem splitTopLevelOpReturn_clean_self
+    (codeBytes : ByteArray)
+    (hClean : codePrefixCleanForOpReturn codeBytes.toList 0 = true) :
+    splitTopLevelOpReturn codeBytes = (codeBytes, none) := by
+  unfold splitTopLevelOpReturn
+  rw [scanTopLevelOpReturnGo_clean_only codeBytes.toList 0 [] hClean]
+  simp only [List.reverse_nil, List.nil_append]
+  have hMk : ByteArray.mk codeBytes.toList.toArray = codeBytes := by
+    cases codeBytes with | mk arr => simp [Parse.ByteArray.toList_eq_data_toList]
+  rw [hMk]
+
 /-- **Wave 55a Post-Genesis `OP_RETURN` Stateful Locking-Script Suffix Theorem (Audit Finding F3):**
 For ANY compiled code prefix `codeBytes` satisfying `codePrefixCleanForOpReturn codeBytes.toList 0 = true`
 and ANY arbitrary trailing `stateBytes : ByteArray` (serialized state, inscription envelope,
@@ -368,18 +543,8 @@ theorem runPostGenesisBytes_code_opReturn_state_eq
     (hClean : codePrefixCleanForOpReturn codeBytes.toList 0 = true) :
     runPostGenesisBytes (codeBytes ++ ByteArray.mk #[0x6a] ++ stateBytes) s =
       Pipeline.Soundness.runParsedBytes codeBytes s := by
-  unfold runPostGenesisBytes splitTopLevelOpReturn
-  have hToList : (codeBytes ++ ByteArray.mk #[0x6a] ++ stateBytes).toList =
-      codeBytes.toList ++ (0x6a :: stateBytes.toList) := by
-    rw [Parse.ByteArray.toList_append, Parse.ByteArray.toList_append]
-    simp [Parse.ByteArray.toList_eq_data_toList]
-  rw [hToList, scanTopLevelOpReturnGo_append_opReturn codeBytes.toList 0 [] stateBytes.toList hClean]
-  simp only [List.reverse_nil, List.nil_append]
-  have hMk : ByteArray.mk codeBytes.toList.toArray = codeBytes := by
-    cases codeBytes with
-    | mk arr =>
-        simp [Parse.ByteArray.toList_eq_data_toList]
-  rw [hMk]
+  unfold runPostGenesisBytes
+  rw [splitTopLevelOpReturn_append_opReturn codeBytes stateBytes hClean]
 
 /-! ## Part 2: Numeric `SCRIPT_VERIFY_MINIMALDATA` & `OP_BIN2NUM` Normalization (Audit Finding D6) -/
 

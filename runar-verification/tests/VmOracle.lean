@@ -166,6 +166,11 @@ def runSelfTest : IO UInt32 := do
     , ("0notequal-bytes-neg0",      "",     "018092",         false)   -- -0 OP_0NOTEQUAL -> false
     , ("0notequal-bytes-0080",      "",     "02008092",       false)   -- padded -0 OP_0NOTEQUAL -> false
     , ("0notequal-bytes-128",       "",     "02800092",       true)    -- 128 OP_0NOTEQUAL -> true
+    , ("0notequal-size-nip-p1",     "",     "51928277",       true)    -- Wave 58 Deep P1 #1: OP_1 OP_0NOTEQUAL OP_SIZE OP_NIP -> 1
+    , ("0notequal-0-size-nip",      "",     "00928277",       false)   -- OP_0 OP_0NOTEQUAL OP_SIZE OP_NIP -> 0 (rejects)
+    , ("0notequal-true-size-1",     "",     "519282519c697551", true)  -- OP_SIZE(OP_0NOTEQUAL(1)) == 1
+    , ("0notequal-false-size-0",    "",     "009282009c697551", true)  -- OP_SIZE(OP_0NOTEQUAL(0)) == 0
+    , ("bin2num-021100-0notequal",  "",     "0211008192",     true)    -- Wave 58 Deep P1 #2: OP_BIN2NUM normalizes 0x1100 before OP_0NOTEQUAL
     ]
   let mut passed := 0
   let mut failed := 0

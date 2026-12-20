@@ -94,6 +94,7 @@ import RunarVerification.Stack.CompSim.DeployWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeCapstone
 import RunarVerification.Stack.CompSim.DeploymentSplicing
 import RunarVerification.Stack.CompSim.BsvConsensusSemantics
+import RunarVerification.Stack.CompSim.BsvConsensusLifting
 import RunarVerification.Stack.CompSim.Bip143TxDerivation
 import RunarVerification.Stack.CompSim.BoundDeploymentTyping
 import RunarVerification.Stack.CompSim.ShippedContractInvariants
