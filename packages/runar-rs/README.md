@@ -58,7 +58,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-runar = { package = "runar-lang", version = "0.4" }
+runar = { package = "runar-lang", version = "1.0.0-rc.1" }
 ```
 
 The crate is **published as `runar-lang`** and conventionally renamed to
@@ -69,8 +69,10 @@ paths in this README reduce to `runar_lang::…` instead of `runar::…`.
 The proc-macro crate `runar-lang-macros` is pulled in transitively; you do not
 need to declare it explicitly.
 
-Minimum supported Rust version: **1.70** (the SDK uses `let-else`, GATs in trait
-return types, and standard `?` propagation).
+Minimum supported Rust version: **1.87**. `runar-lang` declares no
+`rust-version` of its own; the floor comes from its `runar-compiler-rust`
+dependency (`rust-version = "1.87"` in
+[`compilers/rust/Cargo.toml`](../../compilers/rust/Cargo.toml)).
 
 The SDK has no compile-time feature flags — every provider, signer, and codegen
 helper compiles by default. The transitive dependency surface is documented in
@@ -108,9 +110,9 @@ impl Counter {
 End-to-end deploy + call against a `MockProvider`:
 
 ```rust
-use std::collections::HashMap;
+use runar::sdk::script_utils::build_p2pkh_script;
 use runar::sdk::{
-    DeployOptions, MockProvider, MockSigner,
+    DeployOptions, LocalSigner, MockProvider,
     RunarArtifact, RunarContract, SdkValue, Signer, Utxo,
 };
 
@@ -124,21 +126,24 @@ fn main() -> Result<(), String> {
     // 2. Construct the contract with `count = 0`.
     let mut contract = RunarContract::new(artifact, vec![SdkValue::Int(0)]);
 
-    // 3. Wire up provider + signer (use real ones in production).
+    // 3. Wire up provider + signer. `MockProvider` validates every broadcast by
+    //    executing the inputs it knows, so the funding UTXO must pay to the
+    //    signer's real key: use a `LocalSigner`, not a `MockSigner`.
     let mut provider = MockProvider::testnet();
-    let signer = MockSigner::new();
-    provider.add_utxo(&signer.get_address()?, Utxo {
+    let signer = LocalSigner::new("0000000000000000000000000000000000000000000000000000000000000007")?;
+    let address = signer.get_address()?;
+    provider.add_utxo(&address, Utxo {
         txid: "aa".repeat(32),
         output_index: 0,
         satoshis: 50_000,
-        script: format!("76a914{}88ac", "00".repeat(20)),
+        script: build_p2pkh_script(&address),
     });
 
     // 4. Deploy.
     let (deploy_txid, _tx) = contract.deploy(
         &mut provider,
         &signer,
-        &DeployOptions { satoshis: 5_000, change_address: None },
+        &DeployOptions { satoshis: 5_000, ..Default::default() },
     )?;
     println!("deployed at {}", deploy_txid);
 
@@ -154,10 +159,15 @@ fn main() -> Result<(), String> {
 }
 ```
 
-The `MockProvider` records broadcast hex but does not exercise the on-chain VM.
-For a real chain, swap `MockProvider` → `RPCProvider`, `WhatsOnChainProvider`,
-or `WalletProvider<W>` (Section 12), and `MockSigner` → `LocalSigner` or
-`WalletSigner<W>` (Section 13). The reference end-to-end flow against a
+`MockProvider::testnet()` validates every broadcast (see "How fund-path tests
+fail closed in the Rust tier" below): it runs each input it knows on the bundled
+`bsv-sdk` script interpreter and checks value conservation. That is why the
+example signs with a `LocalSigner` and funds a real P2PKH UTXO: a
+`MockSigner`'s placeholder signature is refused when the funding input runs.
+The stateful covenant input itself cannot be run by that interpreter and is
+reported as unvalidatable. For a real chain, swap `MockProvider` →
+`RPCProvider`, `WhatsOnChainProvider`, or `WalletProvider<W>` (Section 12), and
+`LocalSigner` → `WalletSigner<W>` if the wallet holds the keys (Section 13). The reference end-to-end flow against a
 regtest node lives in
 [`integration/rust/tests/counter.rs`](../../integration/rust/tests/counter.rs).
 
@@ -725,10 +735,12 @@ For every public (`pub fn`) method on a stateful contract, the compiler injects:
    `checkSig` only commits to the post-separator subscript.
 
 The SDK fills all of these in automatically — you only ever pass the
-user-visible arguments to `call()`. The OP_PUSH_TX signature (computed against
-private key `k=1` so the script can derive the corresponding pubkey on its
-own) is also auto-computed; see
-[`compute_op_push_tx_with_code_sep`](src/sdk/oppushtx.rs).
+user-visible arguments to `call()`. The BIP-143 preimage the covenant checks is
+built automatically; see
+[`compute_op_push_tx_preimage_with_code_sep_sighash`](src/sdk/oppushtx.rs). No
+OP_PUSH_TX signature is pushed: since BUG-100 the script derives it on chain
+(against private key `k=1`) from that preimage. `compute_op_push_tx` still
+computes such a signature for callers that want one.
 
 ### ANF auto-state
 
@@ -1096,34 +1108,37 @@ bugs. See [`src/prelude.rs`](src/prelude.rs) for the full list and
 **SDK smoke test** — drive the deploy/call flow against `MockProvider`:
 
 ```rust
+use runar::sdk::script_utils::build_p2pkh_script;
 use runar::sdk::{
-    DeployOptions, MockProvider, MockSigner, RunarContract, SdkValue, Signer, Utxo,
+    DeployOptions, LocalSigner, MockProvider, RunarContract, SdkValue, Signer, Utxo,
 };
 
 fn smoke_test_counter(artifact: runar::sdk::RunarArtifact) -> Result<(), String> {
     let mut contract = RunarContract::new(artifact, vec![SdkValue::Int(0)]);
     let mut provider = MockProvider::testnet();
-    let signer = MockSigner::new();
+    let signer = LocalSigner::new("0000000000000000000000000000000000000000000000000000000000000007")?;
+    let address = signer.get_address()?;
 
-    // Inject a funding UTXO at the signer's mock address.
-    provider.add_utxo(&signer.get_address()?, Utxo {
+    // Inject a funding UTXO that pays to the signer's key: the provider runs
+    // this P2PKH input when it validates the broadcast.
+    provider.add_utxo(&address, Utxo {
         txid: "aa".repeat(32),
         output_index: 0,
         satoshis: 50_000,
-        script: format!("76a914{}88ac", "00".repeat(20)),
+        script: build_p2pkh_script(&address),
     });
 
     let (deploy_txid, _tx) = contract.deploy(
         &mut provider,
         &signer,
-        &DeployOptions { satoshis: 5_000, change_address: None },
+        &DeployOptions { satoshis: 5_000, ..Default::default() },
     )?;
     assert!(!deploy_txid.is_empty());
     Ok(())
 }
 ```
 
-Note the `Signer` import — `MockSigner::get_address()` is on the trait.
+Note the `Signer` import — `LocalSigner::get_address()` is on the trait.
 
 ### 11b. Integration testing against a regtest node
 
@@ -1903,7 +1918,7 @@ fn try_deploy(
     provider: &mut dyn Provider,
     signer:   &dyn Signer,
 ) -> Result<(String, TransactionData), String> {
-    match contract.deploy(provider, signer, &DeployOptions { satoshis: 5_000, change_address: None }) {
+    match contract.deploy(provider, signer, &DeployOptions { satoshis: 5_000, ..Default::default() }) {
         Ok(ok) => Ok(ok),
         Err(e) if e.contains("no UTXOs found") => {
             eprintln!("wallet is empty: {}", e);
