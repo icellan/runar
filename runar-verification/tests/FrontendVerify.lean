@@ -259,13 +259,21 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
               return 1
             let pass3Ok := Frontend.StatefulPass3MethodsVerify.typecheckSContractStrictM c
             let cleanOk := checkStatefulProgramCleanStack certTarget
+            if !cleanOk then
+              IO.eprintln s!"FAIL [{c.contractName}]: stateful CLEANSTACK check failed"
+              return 1
             let nBytes := gotHex.length / 2
+            let ecChanged := !(ANF.EcOptimize.optimizeEcTrace folded).isEmpty
             let theoremName :=
-              match fold, isDispatch with
-              | false, false => "ast_to_script_stateful_acceptAgrees_lowS"
-              | true,  false => "ast_to_script_foldOn_stateful_acceptAgrees_lowS"
-              | false, true  => "ast_to_script_statefulDispatch_acceptAgrees_lowS"
-              | true,  true  => "ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS"
+              match fold, ecChanged, isDispatch with
+              | false, false, false => "ast_to_script_stateful_acceptAgrees_lowS"
+              | false, true,  false => "ast_to_script_ecOpt_stateful_acceptAgrees_lowS"
+              | true,  false, false => "ast_to_script_foldOn_stateful_acceptAgrees_lowS"
+              | true,  true,  false => "ast_to_script_foldOn_ecOpt_stateful_acceptAgrees_lowS"
+              | false, false, true  => "ast_to_script_statefulDispatch_acceptAgrees_lowS"
+              | false, true,  true  => "ast_to_script_ecOpt_statefulDispatch_acceptAgrees_lowS"
+              | true,  false, true  => "ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS"
+              | true,  true,  true  => "ast_to_script_foldOn_ecOpt_statefulDispatch_acceptAgrees_lowS"
             match expectedHex? with
             | some expHex =>
                 if gotHex.toLower != expHex.toLower then
@@ -337,13 +345,21 @@ private def runAstJsonMode (jsonPath : String) (stateful fold : Bool) (expectedH
               (match target.methods.filter (·.isPublic), ANF.parseHex? gotHex with
                | [m], some bs => CompSim.CleanStackParsed.checkCleanStackBytes bs m.params.length
                | _, _ => false)
+            if !cleanOk then
+              IO.eprintln s!"FAIL [{c.contractName}]: stateless CLEANSTACK check failed"
+              return 1
             let nBytes := gotHex.length / 2
+            let ecChanged := !(ANF.EcOptimize.optimizeEcTrace folded).isEmpty
             let theoremName :=
-              match fold, isDispatch with
-              | false, false => "ast_to_script_cf_acceptAgrees"
-              | true,  false => "ast_to_script_foldOn_cf_acceptAgrees"
-              | false, true  => "ast_to_script_dispatch_acceptAgrees"
-              | true,  true  => "ast_to_script_foldOn_dispatch_acceptAgrees"
+              match fold, ecChanged, isDispatch with
+              | false, false, false => "ast_to_script_cf_acceptAgrees"
+              | false, true,  false => "ast_to_script_ecOpt_cf_acceptAgrees"
+              | true,  false, false => "ast_to_script_foldOn_cf_acceptAgrees"
+              | true,  true,  false => "ast_to_script_foldOn_ecOpt_cf_acceptAgrees"
+              | false, false, true  => "ast_to_script_dispatch_acceptAgrees"
+              | false, true,  true  => "ast_to_script_ecOpt_dispatch_acceptAgrees"
+              | true,  false, true  => "ast_to_script_foldOn_dispatch_acceptAgrees"
+              | true,  true,  true  => "ast_to_script_foldOn_ecOpt_dispatch_acceptAgrees"
             match expectedHex? with
             | some expHex =>
                 if gotHex.toLower != expHex.toLower then

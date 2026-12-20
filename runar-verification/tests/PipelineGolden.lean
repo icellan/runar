@@ -1650,6 +1650,9 @@ def main : IO Unit := do
   let regen ← match (← IO.getEnv "RUNAR_VERIFICATION_REGEN") with
     | some _ => pure true
     | none   => pure false
+  let anchorOnly ← match (← IO.getEnv "RUNAR_VERIFICATION_ANCHOR_ONLY") with
+    | some _ => pure true
+    | none   => pure false
   let shardSpec ← readShardSpec
   if shardSpec.isSome && !(full || regen) then
     throw (IO.userError "RUNAR_VERIFICATION_SHARD requires RUNAR_VERIFICATION_FULL=1 or RUNAR_VERIFICATION_REGEN=1")
@@ -1722,8 +1725,14 @@ def main : IO Unit := do
             --   offline copy-paste into `cryptoAxiomPendingExpected`.
             -- * `RUNAR_VERIFICATION_FULL=1`: live compileHex, compare
             --   against `expected-script.hex` directly (pre-existing).
-            if isCryptoPending && !full && !regen then
-              -- Default mode: gate via stored constant.
+            -- Wave 57 (Deep P1 #5): Default mode NOW live-compiles ALL 22
+            -- `cryptoAxiomPending` fixtures via `compileHexSafe` (~7s total)
+            -- and checks BOTH `expected-script.hex` AND stored anchor parity,
+            -- eliminating the stored-anchor-only shortcut. Set
+            -- `RUNAR_VERIFICATION_ANCHOR_ONLY=1` only if offline anchor-only
+            -- comparison is explicitly desired.
+            if isCryptoPending && anchorOnly && !full && !regen then
+              -- Explicit opt-in anchor-only mode.
               match ← loadCryptoAnchor e.fileName with
               | some storedHex =>
                   if expected == storedHex then
@@ -1731,27 +1740,17 @@ def main : IO Unit := do
                     matchedNames := e.fileName :: matchedNames
                     constMatched := e.fileName :: constMatched
                   else
-                    -- Finding #6: stored constant disagrees with the golden
-                    -- (stale). No longer silently dropped — enforced below.
                     constStale := e.fileName :: constStale
               | none =>
                   constUnpopulated := e.fileName :: constUnpopulated
             else if isCryptoPending && !inShard then
               fullShardSkipped := e.fileName :: fullShardSkipped
             else
-              -- 3c: Time each fixture's compile. In full mode, log
-              -- per-fixture progress so users see what's happening
-              -- during multi-hour runs.
               let t0 ← IO.monoMsNow
               match compileHexSafe p with
               | .error err =>
                   IO.eprintln s!"  COMPILE FAIL: {e.fileName}: {toString (repr err)}"
-                  -- Baseline fixtures must compile. Pending fixtures (and any
-                  -- not-yet-inventoried name) are allowed to fail compileHex;
-                  -- they count as not byte-exact. Aborting here used to hide
-                  -- the inventory mismatch for fixtures added after the
-                  -- Phase-3 lock (`byte-builtins` and seven peers).
-                  if baselineMatches.contains e.fileName then
+                  if baselineMatches.contains e.fileName || isCryptoPending then
                     IO.Process.exit 1
                   else
                     pure ()
@@ -1759,10 +1758,21 @@ def main : IO Unit := do
                   let isMatch := expected == actual
                   let t1 ← IO.monoMsNow
                   let elapsedMs := t1 - t0
-                  if (full || regen) && isCryptoPending then
-                    fullTimings := (e.fileName, elapsedMs, isMatch) :: fullTimings
-                    IO.eprintln s!"  [{if regen then "regen" else "full"}] {e.fileName} compiled in {elapsedMs}ms (byte-exact={isMatch})"
-                    (← IO.getStderr).flush
+                  if isCryptoPending then
+                    if full || regen then
+                      fullTimings := (e.fileName, elapsedMs, isMatch) :: fullTimings
+                      IO.eprintln s!"  [{if regen then "regen" else "full"}] {e.fileName} compiled in {elapsedMs}ms (byte-exact={isMatch})"
+                      (← IO.getStderr).flush
+                    -- Also verify stored anchor parity in default live mode so stale anchors never linger.
+                    if !full && !regen then
+                      match ← loadCryptoAnchor e.fileName with
+                      | some storedHex =>
+                          if storedHex == actual then
+                            constMatched := e.fileName :: constMatched
+                          else
+                            constStale := e.fileName :: constStale
+                      | none =>
+                          constUnpopulated := e.fileName :: constUnpopulated
                   if regen && isCryptoPending then
                     -- Compare live hex against stored constant.
                     let status :=
@@ -2053,10 +2063,11 @@ def main : IO Unit := do
     match shardSpec with
     | none =>
         -- Full mode: every discovered fixture EXCEPT the documented
-        -- `lowerDivergencePending` divergences must be byte-exact.
-        let expectedFullMatch := total - lowerDivergencePending.length
+        -- `lowerDivergencePending` and `goOnlyFixtures` (e.g. `bn254-pairing`)
+        -- must be byte-exact.
+        let expectedFullMatch := total - lowerDivergencePending.length - goOnlyFixtures.length
         if matched != expectedFullMatch then
-          IO.eprintln s!"FAIL: full mode requires {expectedFullMatch} of {total} fixtures byte-exact (all but {lowerDivergencePending.length} documented divergences), got {matched}"
+          IO.eprintln s!"FAIL: full mode requires {expectedFullMatch} of {total} fixtures byte-exact (all but {lowerDivergencePending.length} divergences + {goOnlyFixtures.length} go-only), got {matched}"
           IO.Process.exit 1
     | some (s, n) =>
         let mut shardMisses : List String := []

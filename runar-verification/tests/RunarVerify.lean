@@ -12,6 +12,7 @@ import RunarVerification.Stack.CompSim.CompileHexSafeWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeActivePins
 import RunarVerification.Stack.CompSim.CompileHexSafeComplete
+import RunarVerification.Stack.CompSim.VerifierSoundness
 
 open RunarVerification ANF ConstantFold Pipeline Stack Script
 
@@ -104,9 +105,9 @@ def matchDirectTheorem (fold : Bool) (q : ANFProgram) (ecChanged : Bool := false
         some s!"{pref}stateful_acceptAgrees_lowS"
       else if CompSim.compSimStatefulLowSFuelVerifiedB q then
         some s!"{pref}stateful_nestedCall_acceptAgrees_lowS"
-      else if CompSim.compSimStatefulVerifiedB q then
+      else if !fold && CompSim.compSimStatefulVerifiedB q then
         some "RunarVerification.Stack.CompSim.compileSafe_compSim_stateful_acceptAgrees"
-      else if CompSim.compSimStatefulFuelVerifiedB q then
+      else if !fold && CompSim.compSimStatefulFuelVerifiedB q then
         some "RunarVerification.Stack.CompSim.compileSafe_compSim_stateful_nestedCall_acceptAgrees"
       else if CompSim.compSimRawScriptVerifiedB q then
         some s!"{pref}rawScript_acceptAgrees"
@@ -167,11 +168,15 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_nestedCall_acceptAgreesClean
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_stateful_acceptAgreesClean_lowS
   let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_statefulDispatch_acceptAgreesClean_lowS
-  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeActivePins.compileHexSafe_activePin_stateful_acceptAgreesClean_lowS
-  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_stateful_acceptAgreesClean_lowS
-  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_statefulDispatch_acceptAgreesClean_lowS
-  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_dispatch_acceptAgreesClean
-  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeWrappers.compileHexSafe_fullWrapper_cf_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_statefulDispatch_statelessArm_acceptAgreesClean
+  let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_cf_sound
+  let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_cfNestedCall_sound
+  let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_wotsTail_sound
+  let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_rawScript_sound
+  let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_dispatch_sound
+  let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_dispatchNestedCall_sound
+  let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_statefulLowS_sound
+  let _ := @RunarVerification.Stack.CompSim.VerifierSoundness.verifyStrict_statefulDispatchLowS_sound
   let _ := @RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape
   let _ := @RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape
   let _ := @RunarVerification.Stack.CompSim.CleanStackParsed.runParsedBytes_cleanStackParsed_shape
@@ -197,57 +202,17 @@ def certifyProgram (fold : Bool) (pEff : ANFProgram)
             else none
         | none => none
 
-/-- Match a program against every full-wrapper / active-pin `Pipeline.compileHexSafe`
-zero-axiom, zero-`native_decide` static gate (covering active W3 boolean / #180/#213 width
-gates, hoisted `OP_CODESEPARATOR`, R-010 prologue, BIP-62 `CLEANSTACK` + `MINIMALDATA`, and
-active R-095 `_codePart` length pins without `hNoPin`). Uses O(1)-stack tail-recursive
-Wave 48 `CompileHexSafeComplete` checkers so ALL 102 conformance contracts (including 1.96 MB
-P-384 / SLH-DSA / secp256k1 / hybrid `r1-k1-wallet`) are certified without stack overflow!
-Wave 54 (audit finding F5): each branch explicitly checks the exact static prerequisite of
-the theorem it returns (splitting `compSimCFVerifiedB` vs `compSimCFFuelVerifiedB` and
-`compSimDispatchVerifiedB` vs `compSimDispatchFuelVerifiedB`). -/
-def matchFullWrapperTheorem (isLarge : Bool) (q : ANFProgram) : Option String :=
-  match q.methods.filter (·.isPublic) with
-  | [m] =>
-      if (CompSim.splitStatefulBody m.body).isSome then
-        if CompSim.CompileHexSafeComplete.checkCompileHexCompleteStatefulTR q then
-          some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_stateful_acceptAgreesClean_lowS"
-        else if !isLarge && CompSim.CompileHexSafeActivePins.checkCompileHexActivePinStateful q then
-          some "RunarVerification.Stack.CompSim.CompileHexSafeActivePins.compileHexSafe_activePin_stateful_acceptAgreesClean_lowS"
-        else if !isLarge && CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperStateful q then
-          some "RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_stateful_acceptAgreesClean_lowS"
-        else
-          none
-      else if CompSim.compSimCFVerifiedB q && CompSim.CompileHexSafeComplete.checkCompileHexCompleteCF q then
-        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_acceptAgreesClean"
-      else if CompSim.compSimCFFuelVerifiedB q && CompSim.CompileHexSafeComplete.checkCompileHexCompleteCF q then
-        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_cf_nestedCall_acceptAgreesClean"
-      else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteWotsTail q then
-        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_wotsTail_acceptAgreesClean"
-      else if CompSim.CompileHexSafeComplete.checkCompileHexCompleteRawScript q then
-        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_rawScript_acceptAgreesClean"
-      else if !isLarge && CompSim.compSimCFVerifiedB q && CompSim.CompileHexSafeWrappers.checkCompileHexFullWrapperCF q then
-        some "RunarVerification.Stack.CompSim.CompileHexSafeWrappers.compileHexSafe_fullWrapper_cf_acceptAgreesClean"
-      else
-        none
-  | ms@(_ :: _ :: _) =>
-      let isStateful := ms.any fun m => (CompSim.splitStatefulBody m.body).isSome
-      if isStateful then
-        if CompSim.CompileHexSafeComplete.checkCompileHexCompleteStatefulDispatchTR q then
-          some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_statefulDispatch_acceptAgreesClean_lowS"
-        else if !isLarge && CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperStatefulDispatch q then
-          some "RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_statefulDispatch_acceptAgreesClean_lowS"
-        else
-          none
-      else if CompSim.compSimDispatchVerifiedB q && CompSim.CompileHexSafeComplete.checkCompileHexCompleteDispatch q then
-        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_acceptAgreesClean"
-      else if CompSim.compSimDispatchFuelVerifiedB q && CompSim.CompileHexSafeComplete.checkCompileHexCompleteDispatch q then
-        some "RunarVerification.Stack.CompSim.CompileHexSafeComplete.compileHexSafe_complete_dispatch_nestedCall_acceptAgreesClean"
-      else if !isLarge && CompSim.compSimDispatchVerifiedB q && CompSim.CompileHexSafeFullWrappers.checkCompileHexFullWrapperDispatch q then
-        some "RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers.compileHexSafe_fullWrapper_dispatch_acceptAgreesClean"
-      else
-        none
-  | [] => none
+/-- Match a program against the kernel-verified `VerifierSoundness.checkStrictVerifyKind`
+selector (Wave 57, audit finding R7). Every returned `StrictVerifyKind` is backed by a
+kernel-checked soundness theorem in `VerifierSoundness.lean` proving the exact advertised
+`CompileHexSafeComplete` theorem — legacy unproved `hNoPin` fallbacks are completely removed!
+Uses O(1)-stack tail-recursive checkers so ALL 102 conformance contracts (including 1.96 MB
+P-384 / SLH-DSA / secp256k1 / hybrid `r1-k1-wallet`) are certified without stack overflow. -/
+def matchFullWrapperKind (q : ANFProgram) : Option CompSim.VerifierSoundness.StrictVerifyKind :=
+  CompSim.VerifierSoundness.checkStrictVerifyKind q
+
+def matchFullWrapperTheorem (_isLarge : Bool) (q : ANFProgram) : Option String :=
+  (matchFullWrapperKind q).map CompSim.VerifierSoundness.StrictVerifyKind.theoremName
 
 private def checkStatelessProgramCleanStackRV (p : ANFProgram) : Bool :=
   let pubs := p.methods.filter (·.isPublic)
@@ -275,6 +240,7 @@ structure HardeningInfo where
   activePinAligned : Bool
   cleanStackTheorem : Option String
   fullWrapperTheorem : Option String
+  methodTheorems : List (String × CompSim.VerifierSoundness.MethodArmKind × String) := []
   deriving Repr
 
 private def checkMinimalDataBytesFast (bs : ByteArray) : Bool := Id.run do
@@ -394,10 +360,15 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
       | some bs => checkMinimalDataBytesFast bs
       | none => false
     let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
-    let fwThm? :=
-      match matchFullWrapperTheorem true pTarget with
-      | some thm => some thm
-      | none => if isCanonCtor then matchFullWrapperTheorem true pEff else none
+    let fwKind? :=
+      match matchFullWrapperKind pTarget with
+      | some k => some k
+      | none => if isCanonCtor then matchFullWrapperKind pEff else none
+    let fwThm? := fwKind?.map CompSim.VerifierSoundness.StrictVerifyKind.theoremName
+    let methodThms :=
+      match fwKind? with
+      | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
+      | none => []
     let cleanOk := fwThm?.isSome || checkProgramCleanStackIter pTarget
     { cleanStack := cleanOk
       minimalData := minimalData
@@ -409,7 +380,8 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
         | none =>
             if cleanOk then some "RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape"
             else none
-      fullWrapperTheorem := fwThm? }
+      fullWrapperTheorem := fwThm?
+      methodTheorems := methodThms }
   else
     let stackEff := CompSim.CompileHexSafeWrappers.compileHexStackOf pEff
     let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
@@ -420,10 +392,15 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
         match ANF.parseHex? compiledHex with
         | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
         | none => false
-    let fwThm? :=
-      match matchFullWrapperTheorem false pTarget with
-      | some thm => some thm
-      | none => if isCanonCtor then matchFullWrapperTheorem false pEff else none
+    let fwKind? :=
+      match matchFullWrapperKind pTarget with
+      | some k => some k
+      | none => if isCanonCtor then matchFullWrapperKind pEff else none
+    let fwThm? := fwKind?.map CompSim.VerifierSoundness.StrictVerifyKind.theoremName
+    let methodThms :=
+      match fwKind? with
+      | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
+      | none => []
     let cleanThm? : Option String :=
       match fwThm? with
       | some thm => some thm
@@ -449,7 +426,8 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
       fullWrapper := fwThm?.isSome
       activePinAligned := pinAligned
       cleanStackTheorem := cleanThm?
-      fullWrapperTheorem := fwThm? }
+      fullWrapperTheorem := fwThm?
+      methodTheorems := methodThms }
 
 /-- Normalize a hex string (lowercase, strip ASCII whitespace) without allocating a `List Char`
 so multi-MB crypto scripts (up to 3.9M hex chars) compare in milliseconds. -/
@@ -485,15 +463,56 @@ structure ResourceProfile where
   pushCount : Nat
   sigOpCount : Nat
   maxIfNesting : Nat
+  maxStackEstimate : Nat
   withinGenesisScriptLimit : Bool
   estimatedFeeSatAt1SatPerKB : Nat
+  estimatedSpendTxBytes : Nat
+  estimatedSpendFeeSatAt1SatPerKB : Nat
   deriving Repr
 
+/-- Conservative per-opcode stack depth delta `(pop, push)` for O(N) peak stack depth
+estimation in `computeResourceProfile` (Wave 57, audit finding R9). -/
+private def opcodeStackDelta (b : Nat) : Nat × Nat :=
+  if b == 0x6b then (1, 0) -- OP_TOALTSTACK (pop main)
+  else if b == 0x6c then (0, 1) -- OP_FROMALTSTACK (push main)
+  else if b == 0x6d then (2, 0) -- OP_2DROP
+  else if b == 0x6e then (0, 2) -- OP_2DUP
+  else if b == 0x6f then (0, 3) -- OP_3DUP
+  else if b == 0x70 then (0, 2) -- OP_2OVER
+  else if b == 0x73 then (0, 1) -- OP_IFDUP (conservative +1)
+  else if b == 0x74 then (0, 1) -- OP_DEPTH
+  else if b == 0x75 then (1, 0) -- OP_DROP
+  else if b == 0x76 then (0, 1) -- OP_DUP
+  else if b == 0x77 then (1, 0) -- OP_NIP
+  else if b == 0x78 then (0, 1) -- OP_OVER
+  else if b == 0x79 then (1, 1) -- OP_PICK (pops index, pushes copy)
+  else if b == 0x7a then (1, 0) -- OP_ROLL (pops index, moves item)
+  else if b == 0x7d then (0, 1) -- OP_TUCK
+  else if b == 0x7e then (2, 1) -- OP_CAT
+  else if b == 0x7f then (2, 2) -- OP_SPLIT
+  else if b == 0x80 then (2, 1) -- OP_NUM2BIN
+  else if b == 0x81 then (1, 1) -- OP_BIN2NUM
+  else if b == 0x82 then (0, 1) -- OP_SIZE (peeks top, pushes len)
+  else if b == 0x84 || b == 0x85 || b == 0x86 || b == 0x87 then (2, 1) -- AND/OR/XOR/EQUAL
+  else if b == 0x88 then (2, 0) -- OP_EQUALVERIFY
+  else if b == 0x93 || b == 0x94 || b == 0x95 || b == 0x96 || b == 0x97 || b == 0x98 ||
+          b == 0x99 || b == 0x9a || b == 0x9b || b == 0x9c || b == 0x9d || b == 0x9e ||
+          b == 0x9f || b == 0xa0 || b == 0xa1 || b == 0xa2 || b == 0xa3 || b == 0xa4 then
+    (2, 1) -- binary arithmetic/comparison/shifts
+  else if b == 0xa5 then (3, 1) -- OP_WITHIN
+  else if b == 0xac then (2, 1) -- OP_CHECKSIG
+  else if b == 0xad then (2, 0) -- OP_CHECKSIGVERIFY
+  else if b == 0x63 || b == 0x64 || b == 0x69 then (1, 0) -- IF/NOTIF/VERIFY
+  else (0, 0)
+
 /-- Compute a deterministic O(N)-time, O(1)-stack BSV post-Genesis resource & policy profile
-directly from raw compiled script hex bytes (Wave 56, audit finding F9).
-Distinguishes consensus validity (`cleanStack`, `minimalData`) from policy/economic metrics
-(`scriptBytes`, `opCount`, `sigOpCount`, `maxIfNesting`, 10 MB post-Genesis default policy). -/
-def computeResourceProfile (compiledHex : String) : ResourceProfile := Id.run do
+directly from raw compiled script hex bytes + contract metadata (Wave 57, audit finding R9).
+- Accurate Bitcoin-Core-style `sigOpCount`: `OP_CHECKSIG*` counts as 1; `OP_CHECKMULTISIG*`
+  preceded by `OP_1..OP_16` counts as `N` pubkeys (and conservatively 20 otherwise).
+- Static peak stack depth estimate (`maxStackEstimate`) starting from max public method arity.
+- Deployment fee (`estimatedFeeSatAt1SatPerKB`) and spending tx fee (`estimatedSpendFeeSatAt1SatPerKB`,
+  including unlocking witness + typical tx overhead + stateful continuation locking script when stateful). -/
+def computeResourceProfile (p : ANFProgram) (compiledHex : String) : ResourceProfile := Id.run do
   let utf8 := compiledHex.toUTF8
   let hexLen := utf8.size
   let nBytes := hexLen / 2
@@ -506,34 +525,57 @@ def computeResourceProfile (compiledHex : String) : ResourceProfile := Id.run do
     let hi := hexNib (utf8.get! (2 * idx))
     let lo := hexNib (utf8.get! (2 * idx + 1))
     hi * 16 + lo
+  let pubs := p.methods.filter (·.isPublic)
+  let initArgs := pubs.foldl (fun acc m => max acc m.params.length) 0
+  let isStateful := pubs.any fun m => (CompSim.splitStatefulBody m.body).isSome
   let mut i := 0
   let mut ops := 0
   let mut pushes := 0
   let mut sigOps := 0
   let mut ifDepth := 0
   let mut maxIf := 0
+  let mut curStk := initArgs
+  let mut curAlt := 0
+  let mut maxStk := initArgs
+  let mut prevSmallInt : Option Nat := none
+  let mut ifStackSave : Array (Nat × Nat) := #[]
   while i < nBytes do
     let b := byteAt i
     i := i + 1
     if b == 0 || b == 0x4f || (0x51 ≤ b && b ≤ 0x60) then
       pushes := pushes + 1
+      curStk := curStk + 1
+      if curStk + curAlt > maxStk then maxStk := curStk + curAlt
+      prevSmallInt := if 0x51 ≤ b && b ≤ 0x60 then some (b - 0x50) else none
     else if 1 ≤ b && b ≤ 0x4b then
       pushes := pushes + 1
+      curStk := curStk + 1
+      if curStk + curAlt > maxStk then maxStk := curStk + curAlt
+      prevSmallInt := none
       i := i + b
     else if b == 0x4c then
       pushes := pushes + 1
+      curStk := curStk + 1
+      if curStk + curAlt > maxStk then maxStk := curStk + curAlt
+      prevSmallInt := none
       if i < nBytes then
         let sz := byteAt i
         i := i + 1 + sz
       else i := nBytes
     else if b == 0x4d then
       pushes := pushes + 1
+      curStk := curStk + 1
+      if curStk + curAlt > maxStk then maxStk := curStk + curAlt
+      prevSmallInt := none
       if i + 1 < nBytes then
         let sz := byteAt i + 256 * byteAt (i + 1)
         i := i + 2 + sz
       else i := nBytes
     else if b == 0x4e then
       pushes := pushes + 1
+      curStk := curStk + 1
+      if curStk + curAlt > maxStk then maxStk := curStk + curAlt
+      prevSmallInt := none
       if i + 3 < nBytes then
         let sz := byteAt i + 256 * byteAt (i + 1) + 65536 * byteAt (i + 2) + 16777216 * byteAt (i + 3)
         i := i + 4 + sz
@@ -541,23 +583,52 @@ def computeResourceProfile (compiledHex : String) : ResourceProfile := Id.run do
     else
       ops := ops + 1
       if b == 0x63 || b == 0x64 then
+        if curStk > 0 then curStk := curStk - 1
+        ifStackSave := ifStackSave.push (curStk, curAlt)
         ifDepth := ifDepth + 1
         if ifDepth > maxIf then maxIf := ifDepth
+      else if b == 0x67 then -- OP_ELSE: restore branch entry depth
+        if let some (s0, a0) := ifStackSave.back? then
+          curStk := s0
+          curAlt := a0
       else if b == 0x68 then
         if ifDepth > 0 then ifDepth := ifDepth - 1
-      else if b == 0xac || b == 0xad || b == 0xae || b == 0xaf then
+        if !ifStackSave.isEmpty then ifStackSave := ifStackSave.pop
+      else if b == 0xac || b == 0xad then
         sigOps := sigOps + 1
-  -- Conservative 1 sat/KB relay fee estimate for (lockingScript + 200B typical tx overhead), min 1 sat
+        let (pops, pushs) := opcodeStackDelta b
+        curStk := (curStk - pops) + pushs
+      else if b == 0xae || b == 0xaf then
+        let nKeys := prevSmallInt.getD 20
+        sigOps := sigOps + nKeys
+        curStk := if curStk > nKeys + 2 then curStk - (nKeys + 2) + (if b == 0xae then 1 else 0) else 1
+      else
+        if b == 0x6b then curAlt := curAlt + 1
+        else if b == 0x6c && curAlt > 0 then curAlt := curAlt - 1
+        let (pops, pushs) := opcodeStackDelta b
+        curStk := (curStk - pops) + pushs
+      if curStk + curAlt > maxStk then maxStk := curStk + curAlt
+      prevSmallInt := none
+  -- Conservative deployment tx estimate: lockingScript + 200B typical tx overhead
   let estTxBytes := nBytes + 200
   let estFee := max 1 ((estTxBytes + 999) / 1000)
+  -- Conservative spending tx estimate: 200B tx overhead + estimated unlocking witness (~72B/param + 180B preimage if stateful)
+  -- + stateful continuation locking script output when stateful.
+  let witnessEst := initArgs * 72 + (if isStateful then 180 else 0)
+  let contOutputEst := if isStateful then nBytes + 64 else 34
+  let estSpendTxBytes := 200 + witnessEst + contOutputEst
+  let estSpendFee := max 1 ((estSpendTxBytes + 999) / 1000)
   return {
     scriptBytes := nBytes
     opCount := ops
     pushCount := pushes
     sigOpCount := sigOps
     maxIfNesting := maxIf
+    maxStackEstimate := maxStk
     withinGenesisScriptLimit := decide (nBytes ≤ 10000000)
     estimatedFeeSatAt1SatPerKB := estFee
+    estimatedSpendTxBytes := estSpendTxBytes
+    estimatedSpendFeeSatAt1SatPerKB := estSpendFee
   }
 
 structure VerifyResult where
@@ -601,18 +672,21 @@ def VerifyResult.toJson (r : VerifyResult) : String :=
     | some false => "false"
     | none => "null"
   let errJson := optStrJson r.error
-  let (csJson, mdJson, fwJson, pinJson, csThmJson, fwThmJson) :=
+  let (csJson, mdJson, fwJson, pinJson, csThmJson, fwThmJson, methThmsJson) :=
     match r.hardening with
     | some h =>
+        let mItems := h.methodTheorems.map fun (mn, ak, thm) =>
+          s!"\{\"method\":\"{jsonEscape mn}\",\"armKind\":\"{CompSim.VerifierSoundness.MethodArmKind.asString ak}\",\"theorem\":\"{jsonEscape thm}\"}"
         (s!"{h.cleanStack}", s!"{h.minimalData}", s!"{h.fullWrapper}", s!"{h.activePinAligned}",
-         optStrJson h.cleanStackTheorem, optStrJson h.fullWrapperTheorem)
-    | none => ("false", "false", "false", "false", "null", "null")
+         optStrJson h.cleanStackTheorem, optStrJson h.fullWrapperTheorem,
+         s!"[{String.intercalate "," mItems}]")
+    | none => ("false", "false", "false", "false", "null", "null", "[]")
   let profJson :=
     match r.profile with
     | some pr =>
-        s!"\{\"genesisProfile\":\"bsv-post-genesis\",\"scriptBytes\":{pr.scriptBytes},\"opCount\":{pr.opCount},\"pushCount\":{pr.pushCount},\"sigOpCount\":{pr.sigOpCount},\"maxIfNesting\":{pr.maxIfNesting},\"standardMaxScriptBytes\":10000000,\"withinGenesisScriptLimit\":{pr.withinGenesisScriptLimit},\"estimatedFeeSatAt1SatPerKB\":{pr.estimatedFeeSatAt1SatPerKB}}"
+        s!"\{\"genesisProfile\":\"bsv-post-genesis\",\"scriptBytes\":{pr.scriptBytes},\"opCount\":{pr.opCount},\"pushCount\":{pr.pushCount},\"sigOpCount\":{pr.sigOpCount},\"maxIfNesting\":{pr.maxIfNesting},\"maxStackEstimate\":{pr.maxStackEstimate},\"standardMaxScriptBytes\":10000000,\"withinGenesisScriptLimit\":{pr.withinGenesisScriptLimit},\"estimatedFeeSatAt1SatPerKB\":{pr.estimatedFeeSatAt1SatPerKB},\"estimatedSpendTxBytes\":{pr.estimatedSpendTxBytes},\"estimatedSpendFeeSatAt1SatPerKB\":{pr.estimatedSpendFeeSatAt1SatPerKB}}"
     | none => "null"
-  s!"\{\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"compiledBytes\":{r.compiledBytes},\"profile\":{profJson},\"certificate\":{certJson},\"error\":{errJson}}"
+  s!"\{\"schemaVersion\":2,\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"methodTheorems\":{methThmsJson},\"compiledBytes\":{r.compiledBytes},\"profile\":{profJson},\"certificate\":{certJson},\"error\":{errJson}}"
 
 /-- Validate one contract IR JSON string against an optional expected script hex.
 Wave 54 (audit findings F1, F5, F8):
@@ -657,7 +731,7 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
           | .ok compiledHexRaw =>
               let compiledHex := normalizeHex compiledHexRaw
               let nBytes := compiledHex.length / 2
-              let prof := computeResourceProfile compiledHex
+              let prof := computeResourceProfile pEff compiledHex
               let cert? := certifyProgram fold pEff requireDirect ecChanged
               let certOk := cert?.isSome
               let hard := certifyHardening pEff compiledHex cert?
