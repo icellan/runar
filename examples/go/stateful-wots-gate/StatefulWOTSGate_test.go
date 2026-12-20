@@ -33,9 +33,11 @@ func TestStatefulWOTSGate_AdvancesOnAValidSignature(t *testing.T) {
 	}
 }
 
-// The teeth. WOTS+ is a ONE-TIME signature: the row above would pass just as
-// well on a gate that returned true unconditionally, and then anyone could
-// advance the state without holding the key.
+// The teeth. The row above would pass just as well on a gate that returned
+// true unconditionally. This fixture is NOT an authorization gate (the WOTS+
+// public key is a spender-supplied witness, see StatefulWOTSGate.runar.go), so
+// what these rows pin is that Advance verifies the signature it is handed
+// against the key it is handed, and never bumps Count on a failed verification.
 func TestStatefulWOTSGate_RefusesAForgedSignature(t *testing.T) {
 	seed := make([]byte, 32)
 	pubSeed := make([]byte, 32)
@@ -54,9 +56,17 @@ func TestStatefulWOTSGate_RefusesAForgedSignature(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			gate := &StatefulWOTSGate{Count: 41}
+			// F-0856: a bare `recover() == nil` accepts ANY panic, so an
+			// incidental runtime panic inside the verifier would pass as a
+			// rejection. Only the contract's own assertion failure counts
+			// (VerifyWOTS runs before the increment, so Count must also stay put).
 			defer func() {
-				if recover() == nil {
+				r := recover()
+				if r == nil {
 					t.Fatalf("%s: Advance was ACCEPTED", c.name)
+				}
+				if r != "runar: assertion failed" {
+					t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", c.name, r)
 				}
 				if gate.Count != 41 {
 					t.Fatalf("%s: Count advanced to %d on a refused spend", c.name, gate.Count)

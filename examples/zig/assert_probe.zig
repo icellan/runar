@@ -18,6 +18,7 @@ const OrdinalNFT = @import("ordinal-nft/OrdinalNFT.runar.zig").OrdinalNFT;
 const P2Blake3PKH = @import("p2blake3pkh/P2Blake3PKH.runar.zig").P2Blake3PKH;
 const P2PKH = @import("p2pkh/P2PKH.runar.zig").P2PKH;
 const PostQuantumWallet = @import("post-quantum-wallet/PostQuantumWallet.runar.zig").PostQuantumWallet;
+const PostQuantumWOTSNaiveInsecure = @import("post-quantum-wots-naive-INSECURE/PostQuantumWOTSNaiveInsecure.runar.zig").PostQuantumWOTSNaiveInsecure;
 const PostQuantumWOTSPlusWallet = @import("post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet.runar.zig").PostQuantumWOTSPlusWallet;
 const BoundedCounter = @import("property-initializers/BoundedCounter.runar.zig").BoundedCounter;
 // SchnorrZKP omitted — see examples/zig/schnorr-zkp/SchnorrZKP_test.zig
@@ -157,6 +158,9 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-ecdsa-sig")) return probePostQuantumWalletWrongECDSASig();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-wots-key")) return probePostQuantumWalletWrongWOTSKey();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-invalid-wots-proof")) return probePostQuantumWalletInvalidWOTSProof();
+    if (std.mem.eql(u8, probe_case, "post-quantum-wots-naive-valid-control")) return probeWOTSNaiveValidControl();
+    if (std.mem.eql(u8, probe_case, "post-quantum-wots-naive-tampered-sig")) return probeWOTSNaiveTamperedSig();
+    if (std.mem.eql(u8, probe_case, "post-quantum-wots-naive-wrong-message")) return probeWOTSNaiveWrongMessage();
     if (std.mem.eql(u8, probe_case, "post-quantum-wots-plus-wallet-invalid-proof")) return probeWOTSPlusWalletInvalidProof();
     if (std.mem.eql(u8, probe_case, "post-quantum-wots-plus-wallet-wrong-digest")) return probeWOTSPlusWalletWrongDigest();
     if (std.mem.eql(u8, probe_case, "sphincs-wallet-wrong-ecdsa-pubkey")) return probeSPHINCSWalletWrongECDSAPubkey();
@@ -362,6 +366,37 @@ fn probeSelectorOutOfRange() !void {
 fn probeSingleCounterResetZero() !void {
     var c = SingleCounter.init(0);
     c.reset();
+}
+
+// F-0856: the naive WOTS example had no rejection test. The control spends a
+// valid signature with the same key/message plumbing, so the two attacked
+// probes below differ from it only in the tampered byte / the message.
+fn probeWOTSNaiveValidControl() !void {
+    const seed = [_]u8{0x42} ** 32;
+    const pub_seed = [_]u8{0x13} ** 32;
+    const wots_pub_key = runar.testing.wotsPublicKeyFromSeed(&seed, &pub_seed);
+    const wots_sig = runar.testing.wotsSignDeterministic("naive-wots-spend", &seed, &pub_seed);
+    const c = PostQuantumWOTSNaiveInsecure.init(&wots_pub_key);
+    c.spend("naive-wots-spend", &wots_sig);
+}
+
+fn probeWOTSNaiveTamperedSig() !void {
+    const seed = [_]u8{0x42} ** 32;
+    const pub_seed = [_]u8{0x13} ** 32;
+    const wots_pub_key = runar.testing.wotsPublicKeyFromSeed(&seed, &pub_seed);
+    var wots_sig = runar.testing.wotsSignDeterministic("naive-wots-spend", &seed, &pub_seed);
+    wots_sig[17] ^= 0xff;
+    const c = PostQuantumWOTSNaiveInsecure.init(&wots_pub_key);
+    c.spend("naive-wots-spend", &wots_sig);
+}
+
+fn probeWOTSNaiveWrongMessage() !void {
+    const seed = [_]u8{0x42} ** 32;
+    const pub_seed = [_]u8{0x13} ** 32;
+    const wots_pub_key = runar.testing.wotsPublicKeyFromSeed(&seed, &pub_seed);
+    const wots_sig = runar.testing.wotsSignDeterministic("naive-wots-spend", &seed, &pub_seed);
+    const c = PostQuantumWOTSNaiveInsecure.init(&wots_pub_key);
+    c.spend("a-different-message", &wots_sig);
 }
 
 fn probeStatefulWOTSGateTamperedSig() !void {
