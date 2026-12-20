@@ -90,7 +90,9 @@ func TestPostQuantumSLHDSANaiveInsecure_AcceptsAValidSignature(t *testing.T) {
 
 func TestPostQuantumSLHDSANaiveInsecure_RefusesGarbageSignature(t *testing.T) {
 	// The key is the established valid one, so a refusal cannot be a rejected key;
-	// the signature is the wrong length and all zero.
+	// the rows below are an all-zero signature of the wrong length, an all-zero
+	// one of the right length, a tampered valid signature and a valid signature
+	// over a different message.
 	c, msg, sig := slhdsaFixture()
 	tampered := append([]byte{}, sig...)
 	tampered[len(tampered)/2] ^= 0xff
