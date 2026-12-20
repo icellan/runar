@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"sync/atomic"
+	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	crypto "github.com/bsv-blockchain/go-sdk/primitives/hash"
@@ -19,6 +21,9 @@ import (
 )
 
 var rpcID atomic.Int64
+
+// rpcTimeout bounds every upstream RPC (F-1163). A variable so tests can shorten it.
+var rpcTimeout = 30 * time.Second
 
 // OP_PUSH_TX uses a well-known keypair (private key = 1, public key = G)
 // to prove a pushed BIP-143 preimage matches the spending transaction.
@@ -88,9 +93,20 @@ type rpcError struct {
 }
 
 func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
+	return rpcCallContext(context.Background(), method, params...)
+}
+
+// rpcCallContext is rpcCall bound to ctx and to rpcTimeout, whichever ends
+// first (F-1163). The deadline covers the response body read as well as the
+// connection, and the wallet handlers call this while holding the table lock,
+// so a node that never answers costs one bounded error, not a frozen table.
+func rpcCallContext(ctx context.Context, method string, params ...interface{}) (json.RawMessage, error) {
 	if params == nil {
 		params = []interface{}{}
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, rpcTimeout)
+	defer cancel()
 
 	body, _ := json.Marshal(rpcRequest{
 		JSONRPC: "1.0",
@@ -99,7 +115,10 @@ func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 		Params:  params,
 	})
 
-	req, _ := http.NewRequest("POST", rpcURL(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", rpcURL(), bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("RPC %s: build request: %w", method, err)
+	}
 	req.SetBasicAuth(rpcUser(), rpcPass())
 	req.Header.Set("Content-Type", "application/json")
 

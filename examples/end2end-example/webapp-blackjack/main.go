@@ -989,7 +989,7 @@ func handleTx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := rpcCall("getrawtransaction", txid, true)
+	result, err := rpcCallContext(r.Context(), "getrawtransaction", txid, true)
 	if err != nil {
 		jsonError(w, fmt.Sprintf("getrawtransaction: %v", err), 500)
 		return
