@@ -63,6 +63,21 @@ describe('ByteBuiltins — split', () => {
     expect(r.success, r.error).toBe(true);
   });
 
+  // F-1245: `OP_SPLIT` aborts on an out-of-range index, it does not clamp.
+  // Each row's `expectedTail` is the value a CLAMPING implementation would bind
+  // (`slice(-1)` reads from the end; `slice(5)` clamps to empty), so the call can
+  // only fail through the builtin's own refusal — not through a downstream
+  // `tail == expectedTail` mismatch. The error text is pinned to tell the two
+  // apart: a mere `success === false` would also be produced by a wrong tail.
+  it.each([
+    ['a negative index', -1n, 'dd'],
+    ['an index one past the length', 5n, ''],
+  ])('aborts on %s instead of clamping', (_name, idx, clampedTail) => {
+    const r = call('checkSplit', { data: 'aabbccdd', idx, expectedTail: clampedTail });
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/OP_SPLIT requires the first stack item/);
+  });
+
   it('rejects the wrong tail', () => {
     expect(call('checkSplit', { data: 'aabbccdd', idx: 2n, expectedTail: 'ccde' }).success)
       .toBe(false);
