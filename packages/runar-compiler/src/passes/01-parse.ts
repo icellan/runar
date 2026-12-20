@@ -1530,7 +1530,11 @@ function parseExpression(
       // N-359: `number` is not a Rúnar type, so an assertion may not smuggle it
       // past the declaration-site refusal. Every other asserted type (including
       // `const`) stays erased, as in all seven tiers.
-      const assertedType = asExpr.getTypeNode();
+      let assertedType = asExpr.getTypeNode();
+      // F-0806: `x as (number)` used to skip the check; unwrap parentheses.
+      while (assertedType && Node.isParenthesizedTypeNode(assertedType)) {
+        assertedType = assertedType.getTypeNode();
+      }
       if (assertedType && (assertedType.getKind() === SyntaxKind.NumberKeyword || assertedType.getText().trim() === 'number')) {
         parseTypeNode(assertedType, file, errors);
       }

@@ -2084,7 +2084,12 @@ func (p *parseContext) parseExpression(node *sitter.Node) Expression {
 	case "as_expression":
 		// Type assertion: ignore type, parse expression -- except that an
 		// asserted `number` is refused like a `: number` annotation (N-365).
-		if t := node.Child(int(node.ChildCount()) - 1); t != nil && t.Type() == "predefined_type" && p.nodeText(t) == "number" {
+		t := node.Child(int(node.ChildCount()) - 1)
+		// F-0806: `x as (number)` used to skip the check; unwrap parentheses.
+		for t != nil && t.Type() == "parenthesized_type" {
+			t = t.NamedChild(0)
+		}
+		if t != nil && t.Type() == "predefined_type" && p.nodeText(t) == "number" {
 			p.parseTypeExpr(t)
 		}
 		return p.parseExpression(node.Child(0))

@@ -1925,9 +1925,14 @@ fn parse_expression(expr: &Expr, file: &str, errors: &mut Vec<Diagnostic>, cm: &
             // `number` is not a Rúnar type, so an assertion may not smuggle it
             // past the declaration-site refusal; every other asserted type is
             // erased, as in the other six tiers.
-            if let TsType::TsKeywordType(kw) = &*as_expr.type_ann {
+            // F-0806: `x as (number)` used to skip the check; unwrap parentheses.
+            let mut asserted: &TsType = &as_expr.type_ann;
+            while let TsType::TsParenthesizedType(p) = asserted {
+                asserted = &p.type_ann;
+            }
+            if let TsType::TsKeywordType(kw) = asserted {
                 if matches!(kw.kind, TsKeywordTypeKind::TsNumberKeyword) {
-                    parse_type_node(&as_expr.type_ann, file, errors);
+                    parse_type_node(asserted, file, errors);
                 }
             }
             parse_expression(&as_expr.expr, file, errors, cm)
