@@ -75,11 +75,11 @@ class Auction extends StatefulSmartContract {
     void bid(Sig sig, PubKey bidder, Bigint bidAmount) {
         assertThat(checkSig(sig, bidder));
         assertThat(bidAmount.gt(this.highestBid));
-        // The bid must be paid into the pot (N-027): the continuation carries the
-        // prior pot plus the new bid. This example never refunds an outbid bidder,
-        // so the pot is the deposit plus every bid, and close() hands all of it to
-        // the auctioneer. `>=` lets a bidder add more; the compiler's own
-        // `>= input` floor alone would let a bid pay nothing.
+        // The bid must be paid into the pot (N-027): the continuation carries at least the
+        // prior pot plus the new bid. `>=` lets a bidder add more, so the pot is at least the
+        // deposit plus every bid, not exactly that; no outbid bidder is refunded. close() only
+        // authorizes the terminal spend (auctioneer sig + locktime) and commits no payout output:
+        // the signed spend picks the outputs. The compiler's own `>= input` floor alone would let a bid pay nothing.
         assertThat(Bigint.of(continuationAmount()).ge(Bigint.of(extractAmount(this.txPreimage)).plus(bidAmount)));
         this.highestBidder = bidder;
         this.highestBid = bidAmount;
