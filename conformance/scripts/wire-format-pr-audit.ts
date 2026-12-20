@@ -281,15 +281,29 @@ export const WIRE_FORMAT_RULES: readonly WireFormatRule[] = [
   },
   {
     family: 'sdk-transaction-assembly',
-    what: 'continuation-output (codePart ‖ OP_RETURN ‖ state) + multi-contract unlocking-script assembly done OUTSIDE the per-tier contract module',
+    what: 'continuation-output list assembly done OUTSIDE the per-tier contract module (Zig)',
     globs: [
-      // `codePart + "6a" + stateHex`, literally.
-      'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java',
       // Builds the contract-output list, and therefore the output ORDER that
       // hash256(outputs) commits to.
       'packages/runar-zig/src/sdk_call.zig',
-      // Composes the per-input unlocking-script layout for a multi-contract
-      // call: stateful prefix ‖ args ‖ change ‖ newAmount ‖ preimage ‖ selector.
+    ],
+  },
+  {
+    // Split from sdk-transaction-assembly (F-0145): the Java sdk-output driver
+    // now builds every plain deploy through buildDeployTransaction, so this
+    // file has a strong pin and the Zig file above still has none.
+    family: 'java-deploy-builder',
+    what: 'Java static deploy builder: the deployed locking script incl. the initial state section, + the continuation output (codePart ‖ "6a" ‖ state) of the static call builder',
+    globs: [
+      'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java',
+    ],
+  },
+  {
+    // Split from sdk-transaction-assembly (F-0158): TS-only module with no
+    // peer tier; its strong pin is the committed multi-contract vector.
+    family: 'sdk-multi-contract-assembly',
+    what: 'multi-contract per-input unlocking-script layout (TS): stateful prefix ‖ args ‖ change ‖ newAmount ‖ preimage ‖ selector',
+    globs: [
       'packages/runar-sdk/src/multi-contract.ts',
     ],
   },
@@ -341,6 +355,11 @@ export const WIRE_FORMAT_ANCHORS: readonly WireFormatAnchor[] = [
     tokens: ['"6a"'],
     why: 'the Java continuation output is assembled as codePart + "6a" + stateHex',
   },
+  {
+    path: 'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java',
+    tokens: ['contract.lockingScript()'],
+    why: 'F-0145: buildDeployTransaction deploys RunarContract.lockingScript() (state section included), the script the Java sdk-output driver compares it against',
+  },
 ];
 
 export const WIRE_FORMAT_GLOBS: readonly string[] = WIRE_FORMAT_RULES.flatMap((r) => r.globs);
@@ -386,6 +405,10 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   'conformance/anf-interpreter/expected*/*.json',
   // Cross-tier BIP-143 sighash preimage fixture.
   'conformance/sdk-bip143/fixtures.json',
+  // TS multi-contract call vector (F-0158): the expected tx, per-input
+  // unlocking scripts and preimages, reassembled by assembleMultiContractCall
+  // and replayed input by input on @bsv/sdk Spend by sdk-multi-contract.test.ts.
+  'conformance/sdk-multi-contract/vectors.json',
   // Cross-SDK WOTS+ wallet helper fixture: key, locking-script hash, WOTS+
   // signature and unlocking script every SDK reproduces byte for byte, against
   // the TS helper whose spend re-executes on @bsv/sdk Spend. Covers the
@@ -491,9 +514,10 @@ function isStrongPin(path: string): boolean {
 // A wire family with NO entry fails closed: the gate names it and tells the
 // editor to add a mapping here. It never falls back to "any strong pin".
 // `sdk-transaction-assembly` is deliberately unmapped: no strong pin exercises
-// TransactionBuilder.java, sdk_call.zig or multi-contract.ts today (no
-// conformance generator or runner calls them), so its changes need a new pin
-// family or a reviewed exception.
+// sdk_call.zig today (no conformance generator or runner calls it), so its
+// changes need a new pin family or a reviewed exception. TransactionBuilder.java
+// and multi-contract.ts used to sit in it; each was split into its own family
+// once a strong pin executed it (java-deploy-builder, sdk-multi-contract-assembly).
 //
 // Known residual (file-level granularity): the Zig tier's BIP-143 signing
 // serializer, `computeBip143Sighash`, lives in `sdk_contract.zig`, which is
@@ -515,6 +539,7 @@ const SDK_VERTICAL_PINS = [
 const ANF_INTERPRETER_PINS = ['conformance/anf-interpreter/expected*/*.json'] as const;
 const BIP143_FIXTURE_PINS = ['conformance/sdk-bip143/fixtures.json'] as const;
 const REAL_CRYPTO_WITNESS_PINS = ['conformance/witnesses/real-crypto/*.json'] as const;
+const MULTI_CONTRACT_VECTOR_PINS = ['conformance/sdk-multi-contract/vectors.json'] as const;
 
 export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> = {
   // The state section is part of the deployed locking script: sdk-output pins
@@ -592,6 +617,22 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   // interpreters; a stateful witness's expectedState is the TS interpreter's
   // post-state, confirmed by the real engine.
   'sdk-anf-interpreter': [...ANF_INTERPRETER_PINS, ...REAL_CRYPTO_WITNESS_PINS],
+  // The Java sdk-output driver (tools/java-driver Driver.java) builds every
+  // fixture without an inscription or walletDeploy through
+  // TransactionBuilder.buildDeployTransaction and exits non-zero when the
+  // returned lockingScriptHex or output 0 of the signed tx differs from the
+  // locking script it prints, so every sdk-output hex executes the deploy
+  // builder. Limit (file-level granularity): the same file's static call
+  // builders (buildCallTransaction*, the `codePart + "6a" + stateHex`
+  // continuation) are executed by no pin, yet an sdk-output hex satisfies the
+  // family for an edit there too.
+  'java-deploy-builder': [...SDK_OUTPUT_PINS],
+  // TS-only module (no peer SDK implements it), so the oracle is the script
+  // engine: the vector's expected bytes are reassembled by
+  // assembleMultiContractCall and every input is run on @bsv/sdk Spend.
+  // sdk-output / sdk-vertical / the witnesses do NOT count: RunarContract.call
+  // never imports multi-contract.ts.
+  'sdk-multi-contract-assembly': [...MULTI_CONTRACT_VECTOR_PINS],
 };
 
 export interface WitnessKindRequirement {

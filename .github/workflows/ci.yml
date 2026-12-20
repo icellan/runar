@@ -1127,6 +1127,7 @@ jobs:
           conformance/subtype-parity
           conformance/sdk-vertical
           conformance/sdk-call
+          conformance/sdk-multi-contract
           conformance/sdk-output/runner/sdk-runner-refusal-build-isolation.test.ts
           conformance/sdk-output/runner/sdk-runner-stale-tool.test.ts
           conformance/sdk-output/runner/sdk-output-coverage-audit.test.ts

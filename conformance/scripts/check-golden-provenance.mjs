@@ -145,6 +145,13 @@ const GOLDEN_MATCHERS = [
   // risk. The `.runar.ts` contract source in the same directory is input, not a
   // golden, and is deliberately excluded.
   (p) => /^conformance\/sdk-call\/[^/]+\.(json|hex)$/.test(p),
+  // TS multi-contract call vector (F-0158, registered per the README's
+  // "Introducing a NEW golden family" procedure). `sdk-multi-contract/
+  // generate.ts` stamps it from the TS SDK's assembleMultiContractCall, and the
+  // wire-format gate counts it as the strong pin for multi-contract.ts, so a
+  // silent re-stamp is the issue-#122 risk. The `.runar.ts` contracts, the
+  // generator and the test beside it are inputs and code, not goldens.
+  (p) => p === 'conformance/sdk-multi-contract/vectors.json',
   // Decompiler baseline (self-produced coverage/idiom baseline).
   (p) => p === 'packages/decompiler/coverage-baseline.json',
   // Script-size regression baseline. The size gate compares each fixture's

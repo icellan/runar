@@ -751,7 +751,7 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
   it('a wire family with NO declared mapping fails closed, even next to a pin of every strong family', () => {
     expect(WIRE_FAMILY_PIN_GLOBS['sdk-transaction-assembly']).toBeUndefined();
     const res = auditChangedPaths([
-      'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java',
+      'packages/runar-zig/src/sdk_call.zig',
       'conformance/tests/stateful/expected-script.hex',
       'conformance/sdk-output/tests/stateful-bytestring-op-n-state/expected-locking.hex',
       'conformance/sdk-vertical/cases/bigint-0/expected-locking.hex',
@@ -786,6 +786,39 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
       (f) => WIRE_FAMILY_PIN_GLOBS[f] === undefined,
     );
     expect(unmapped).toEqual(['sdk-transaction-assembly']);
+  });
+
+  it('java-deploy-builder: TransactionBuilder.java + a moved sdk-output locking hex ⇒ pass; + only a compiler golden ⇒ FAIL', () => {
+    // F-0145: the Java sdk-output driver builds every plain deploy through
+    // TransactionBuilder.buildDeployTransaction and refuses when its output 0
+    // differs from the locking script, so an sdk-output hex executes the builder.
+    const builder = 'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java';
+    const good = auditChangedPaths([
+      builder,
+      'conformance/sdk-output/tests/f0145-stateful-bytes/expected-locking.hex',
+    ]);
+    expect(good.ok).toBe(true);
+
+    const bad = auditChangedPaths([builder, 'conformance/tests/stateful/expected-script.hex']);
+    expect(bad.ok).toBe(false);
+    expect(bad.uncoveredFamilies.map((u) => u.family)).toEqual(['java-deploy-builder']);
+  });
+
+  it('sdk-multi-contract-assembly: multi-contract.ts + the multi-contract vector ⇒ pass; + an sdk-output hex alone ⇒ FAIL', () => {
+    // F-0158: RunarContract.call never reaches multi-contract.ts, so no
+    // sdk-output / sdk-vertical / witness pin executes it. Only the committed
+    // multi-contract vector (reassembled + replayed on Spend) does.
+    const assembler = 'packages/runar-sdk/src/multi-contract.ts';
+    const good = auditChangedPaths([assembler, 'conformance/sdk-multi-contract/vectors.json']);
+    expect(good.ok).toBe(true);
+
+    const bad = auditChangedPaths([
+      assembler,
+      'conformance/sdk-output/tests/stateful-bytestring-op-n-state/expected-locking.hex',
+      'conformance/tests/stateful/expected-script.hex',
+    ]);
+    expect(bad.ok).toBe(false);
+    expect(bad.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-multi-contract-assembly']);
   });
 
   // --- F-0125 review round 2 -------------------------------------------------

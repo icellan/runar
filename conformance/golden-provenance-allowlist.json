@@ -4067,6 +4067,15 @@
       "reviewer": "fix-session: wiregate-pins (independent review pending)",
       "date": "2026-12-20",
       "review-status": "pending"
+    },
+    {
+      "path": "conformance/sdk-multi-contract/vectors.json",
+      "sha256": "0850c4d2c0f51eec72bc6ce895dd3a70204aec7fc5ebfa247945f38751e6486e",
+      "verified-against": "differential-oracle",
+      "reason": "F-0158 wiregate-pins: NEW golden family (TS multi-contract call vector), registered in GOLDEN_MATCHERS. Stamped by conformance/sdk-multi-contract/generate.ts from assembleMultiContractCall (RFC 6979 LocalSigner, deterministic; --check re-derives). Oracle independent of the assembler: every input of both variants (stateful BumpToken.bump, stateless P2PKH.unlock, stateless covenant with null and concrete SigHashPreimage) is run on @bsv/sdk Spend by the generator before writing and by sdk-multi-contract.test.ts on the committed bytes, and the pre-F-0158 shape (trailing preimage push on the P2PKH input) is rejected by Spend. Reinstating the old preimageInArgs trailing push turns the byte comparison red.",
+      "reviewer": "fix-session: wiregate-pins (independent review pending)",
+      "date": "2026-12-20",
+      "review-status": "pending"
     }
   ]
 }
