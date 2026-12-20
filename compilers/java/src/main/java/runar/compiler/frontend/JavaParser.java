@@ -288,7 +288,7 @@ public final class JavaParser {
 
     private static ContractNode convertClass(ClassTree cls, String filename, Unit cu) {
         refuseLostSighash(cls.getModifiers()); // F-0763
-        ParentClass parentClass = determineParentClass(cls, filename);
+        ParentClass parentClass = determineParentClass(cls, filename, cu);
 
         List<PropertyNode> properties = new ArrayList<>();
         MethodTree constructorTree = null;
@@ -451,13 +451,20 @@ public final class JavaParser {
         }
     }
 
-    private static ParentClass determineParentClass(ClassTree cls, String filename) {
+    private static ParentClass determineParentClass(ClassTree cls, String filename, Unit cu) {
         Tree parent = cls.getExtendsClause();
         if (parent == null) {
             throw new ParseException(
                 "contract class in " + filename
                     + " must extend SmartContract, StatefulSmartContract, or UnsafeSmartContract"
             );
+        }
+        // F-0811: typeSimpleName drops type arguments, so `extends
+        // SmartContract<X>` used to resolve to a plain SmartContract. The
+        // other six tiers refuse it at the `<` with this sentence.
+        if (parent instanceof ParameterizedTypeTree pt) {
+            SourceLocation at = endOf(pt.getType(), cu, filename);
+            throw new ParseException(filename + ":" + at.line() + ":" + at.column() + ": expected '{', got '<'");
         }
         String name = typeSimpleName(parent);
         return switch (name) {
@@ -1538,6 +1545,15 @@ public final class JavaParser {
         if (line < 1) return new SourceLocation(filename, 0, 0);
         long lineStart = lineMap.getStartPosition(line);
         return new SourceLocation(filename, (int) line, (int) Math.max(0, start - lineStart));
+    }
+
+    /** The location just past {@code t}'s last character. */
+    private static SourceLocation endOf(Tree t, Unit cu, String filename) {
+        long end = cu.positions().getEndPosition(cu.cu(), t);
+        LineMap lineMap = cu.cu().getLineMap();
+        if (end == Diagnostic.NOPOS || end < 0 || lineMap == null) return new SourceLocation(filename, 0, 0);
+        long line = lineMap.getLineNumber(end);
+        return new SourceLocation(filename, (int) line, (int) (end - lineMap.getStartPosition(line)));
     }
 
     // ---------------------------------------------------------------
