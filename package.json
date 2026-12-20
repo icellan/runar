@@ -51,7 +51,7 @@
     "examples:java": "cd examples/java && ./gradlew test --no-daemon",
     "examples:all": "pnpm run examples:ts && pnpm run examples:go && pnpm run examples:rust && pnpm run examples:python && pnpm run examples:zig && pnpm run examples:ruby && pnpm run examples:java",
     "e2e:ts": "npx vitest run examples/end2end-example/ts/PriceBet.test.ts",
-    "e2e:go": "cd examples/end2end-example/go && go test ./.",
+    "e2e:go": "cd examples/end2end-example/go && go test ./...",
     "e2e:python": "cd examples/end2end-example/python && PYTHONPATH=../../../packages/runar-py:../../../compilers/python python3 -m pytest -v",
     "e2e:zig": "cd examples/end2end-example/zig && zig build test",
     "e2e:ruby": "cd examples/end2end-example/ruby && bundle exec rspec price_bet_spec.rb --format documentation",
