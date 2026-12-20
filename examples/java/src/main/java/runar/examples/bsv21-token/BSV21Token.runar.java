@@ -29,7 +29,7 @@ import static runar.lang.Builtins.hash160;
  *       the token ID and amount.</li>
  * </ol>
  *
- * <p>The SDK helpers {@code bsv21DeployMint()} and {@code bsv21Transfer()}
+ * <p>The SDK helpers {@code Bsv21.deployMint()} and {@code Bsv21.transfer()}
  * only serialize the inscription payloads; the indexer decides validity (note at end of file).
  */
 class BSV21Token extends SmartContract {
@@ -55,7 +55,7 @@ class BSV21Token extends SmartContract {
 //    and a public key: no token ID, amount, inscription or output data. It
 //    checks the key against `pubKeyHash` and verifies the signature, so it
 //    cannot tell which token the output carries and enforces no balance.
-// 2. Inscription building (SDK). `bsv21DeployMint()` and `bsv21Transfer()`
+// 2. Inscription building (SDK). `Bsv21.deployMint()` and `Bsv21.transfer()`
 //    only serialize the inscription payloads. The inscription travels in a
 //    never-executed OP_FALSE OP_IF ... OP_ENDIF envelope that the script does
 //    not read.

@@ -78,4 +78,16 @@ describe('F-1204: BSV21Token separates authorization, payload building and token
     expect(text).not.toMatch(/full protocol description/);
     expect(text).toMatch(/for an overview/);
   });
+
+  // Review round 2: the Java port named bsv21DeployMint()/bsv21Transfer(), which do not exist.
+  // The real calls are Bsv21.deployMint() and Bsv21.transfer() (runar.lang.sdk.ordinals.Bsv21).
+  it('Java names the SDK helpers that exist in the Java SDK', () => {
+    const sdk = read('packages/runar-java/src/main/java/runar/lang/sdk/ordinals/Bsv21.java');
+    expect(sdk).toMatch(/public static Inscription deployMint\(/);
+    expect(sdk).toMatch(/public static Inscription transfer\(/);
+    const text = normalize(read(JAVA));
+    expect(text).not.toMatch(/bsv21DeployMint|bsv21Transfer/);
+    expect(text).toMatch(/\{@code Bsv21\.deployMint\(\)\} and \{@code Bsv21\.transfer\(\)\}/);
+    expect(text).toMatch(/`Bsv21\.deployMint\(\)` and `Bsv21\.transfer\(\)`/);
+  });
 });
