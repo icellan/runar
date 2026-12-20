@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const here = dirname(fileURLToPath(import.meta.url));
+const here = join(dirname(fileURLToPath(import.meta.url)), '..', 'examples', 'end2end-example', 'ts');
 
 function claimsJson(text: string): boolean {
   return /json|deployment bundle/i.test(text);
@@ -37,7 +37,7 @@ describe('F-0903: dump-compiled.ts artifact section', () => {
       lines.push(a.map(String).join(' '));
     });
     try {
-      await import('./dump-compiled.js');
+      await import('../examples/end2end-example/ts/dump-compiled.js');
     } finally {
       spy.mockRestore();
     }
