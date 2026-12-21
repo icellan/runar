@@ -29,15 +29,15 @@ interface Vector {
   expectAccept?: boolean;
 }
 
-/** Run one (unlockHex, lockHex) pair through real @bsv/sdk Spend. */
-function runBsvSpend(unlockHex: string, lockHex: string): { accepted: boolean; error?: string } {
+/** Run one (unlockHex, lockHex) pair through real @bsv/sdk Spend at nVersion 1 or 2. */
+function runBsvSpend(unlockHex: string, lockHex: string, txVersion: 1 | 2 = 2): { accepted: boolean; error?: string } {
   try {
     const spend = new Spend({
       sourceTXID: '00'.repeat(32),
       sourceOutputIndex: 0,
       sourceSatoshis: 100000,
       lockingScript: LockingScript.fromHex(lockHex),
-      transactionVersion: 2,
+      transactionVersion: txVersion,
       otherInputs: [],
       outputs: [],
       inputIndex: 0,
@@ -357,13 +357,34 @@ function checkMinimalDataHex(hex: string): boolean {
   return true;
 }
 
-// Write batch manifest and invoke Lean vmOracle once.
+// Wave 66: Strict nVersion=1 (SCRIPT_VERIFY_MINIMALDATA) adversarial vectors tested 3-way
+// against Lean `runBsvConsensusBytes` (`--tx-version 1`), `@bsv/sdk` (`transactionVersion: 1`),
+// and Go `go-sdk` (`-tx-version 1`).
+const STRICT_V1_VECTORS: Vector[] = [
+  { name: 'v1-num2bin-nonmin-data-accepts', unlockHex: '', lockHex: '0211005180', expectAccept: true },
+  { name: 'v1-num2bin-nonmin-size-rejects', unlockHex: '', lockHex: '5102010080', expectAccept: false },
+  { name: 'v1-pick-nonmin-depth-rejects', unlockHex: '', lockHex: '5152020100797777', expectAccept: false },
+  { name: 'v1-roll-nonmin-depth-rejects', unlockHex: '', lockHex: '51520201007a77', expectAccept: false },
+  { name: 'v1-rshift-00-numequal-rejects', unlockHex: '', lockHex: '515199009c', expectAccept: false },
+  { name: 'v1-rshift-00-not-rejects', unlockHex: '', lockHex: '51519991', expectAccept: false },
+  { name: 'v1-0notequal-nonmin-021100-rejects', unlockHex: '', lockHex: '02110092', expectAccept: false },
+  { name: 'v1-bin2num-021100-0notequal-accepts', unlockHex: '', lockHex: '0211008192', expectAccept: true },
+  { name: 'v1-numequal-neg0-rejects', unlockHex: '000180', lockHex: '9c', expectAccept: false },
+  { name: 'v1-multisig-nonempty-dummy-rejects', unlockHex: '', lockHex: '510000ae', expectAccept: false },
+  { name: 'v1-multisig-empty-dummy-accepts', unlockHex: '', lockHex: '000000ae', expectAccept: true },
+  { name: 'v1-multisig-nonmin-count-rejects', unlockHex: '', lockHex: '00000100ae', expectAccept: false },
+  { name: 'v1-0notequal-size-nip-accepts', unlockHex: '', lockHex: '51928277', expectAccept: true },
+  { name: 'v1-postgen-opreturn-state-accepts', unlockHex: '5553', lockHex: '93589c6a080102030405060708', expectAccept: true },
+];
+
+// Write batch manifest and invoke Lean vmOracle once for nVersion=2 and once for strict nVersion=1.
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-diff-'));
 const manifestPath = path.join(tmpDir, 'vectors.tsv');
+const manifestV1Path = path.join(tmpDir, 'vectors-v1.tsv');
 try {
   const tsv = VECTORS.map((v) => `${v.name}\t${v.unlockHex}\t${v.lockHex}`).join('\n') + '\n';
   fs.writeFileSync(manifestPath, tsv, 'utf-8');
-  const leanOut = execFileSync(BIN_PATH, ['--batch', manifestPath], {
+  const leanOut = execFileSync(BIN_PATH, ['--tx-version', '2', '--batch', manifestPath], {
     encoding: 'utf-8',
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -374,6 +395,20 @@ try {
     leanMap.set(obj.name, obj);
   }
 
+  // Wave 66: Strict nVersion=1 batch (runBsvConsensusBytes with requireMinimalNum=true)
+  const tsvV1 = STRICT_V1_VECTORS.map((v) => `${v.name}\t${v.unlockHex}\t${v.lockHex}`).join('\n') + '\n';
+  fs.writeFileSync(manifestV1Path, tsvV1, 'utf-8');
+  const leanV1Out = execFileSync(BIN_PATH, ['--tx-version', '1', '--batch', manifestV1Path], {
+    encoding: 'utf-8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const leanV1Map = new Map<string, { accepted: boolean; topHex: string | null; error: string | null }>();
+  for (const line of leanV1Out.trim().split('\n')) {
+    if (!line.trim()) continue;
+    const obj = JSON.parse(line);
+    leanV1Map.set(obj.name, obj);
+  }
+
   // Wave 63: Optional/required second independent BSV VM oracle (Go go-sdk)
   const useGoOracle = fs.existsSync(GO_ORACLE_PATH);
   if (REQUIRE_GO_ORACLE && !useGoOracle) {
@@ -381,8 +416,9 @@ try {
     process.exit(2);
   }
   const goMap = new Map<string, { accepted: boolean; error: string | null }>();
+  const goV1Map = new Map<string, { accepted: boolean; error: string | null }>();
   if (useGoOracle) {
-    const goOut = execFileSync(GO_ORACLE_PATH, ['--batch', manifestPath], {
+    const goOut = execFileSync(GO_ORACLE_PATH, ['-tx-version', '2', '--batch', manifestPath], {
       encoding: 'utf-8',
       maxBuffer: 16 * 1024 * 1024,
     });
@@ -391,15 +427,25 @@ try {
       const obj = JSON.parse(line);
       goMap.set(obj.name, obj);
     }
+    const goV1Out = execFileSync(GO_ORACLE_PATH, ['-tx-version', '1', '--batch', manifestV1Path], {
+      encoding: 'utf-8',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    for (const line of goV1Out.trim().split('\n')) {
+      if (!line.trim()) continue;
+      const obj = JSON.parse(line);
+      goV1Map.set(obj.name, obj);
+    }
   }
 
   let matched = 0;
   let goMatched = 0;
   let goKnownRShiftNumBugs = 0;
+  let v1Matched = 0;
   let failures = 0;
 
   for (const v of VECTORS) {
-    const bsv = runBsvSpend(v.unlockHex, v.lockHex);
+    const bsv = runBsvSpend(v.unlockHex, v.lockHex, 2);
     const lean = leanMap.get(v.name);
     if (!lean) {
       console.error(`FAIL [${v.name}]: missing Lean vmOracle output`);
@@ -445,6 +491,48 @@ try {
     }
   }
 
+  // Wave 66: Validate strict nVersion=1 (SCRIPT_VERIFY_MINIMALDATA) 3-way
+  for (const v of STRICT_V1_VECTORS) {
+    const bsv = runBsvSpend(v.unlockHex, v.lockHex, 1);
+    const lean = leanV1Map.get(v.name);
+    if (!lean) {
+      console.error(`FAIL [v1/${v.name}]: missing Lean vmOracle output`);
+      failures++;
+      continue;
+    }
+    if (v.expectAccept !== undefined && bsv.accepted !== v.expectAccept) {
+      console.error(
+        `FAIL [v1/${v.name}]: BSV v1 oracle sanity mismatch (expected=${v.expectAccept}, bsv=${bsv.accepted}, err=${bsv.error ?? 'none'})`,
+      );
+      failures++;
+      continue;
+    }
+    let ok = true;
+    if (lean.accepted !== bsv.accepted) {
+      ok = false;
+      console.error(
+        `FAIL [v1/${v.name}]: STRICT nVersion=1 DIVERGENCE (Lean vs @bsv/sdk)! bsv=${bsv.accepted} (err=${bsv.error ?? 'none'}) vs lean=${lean.accepted} (err=${lean.error ?? 'none'}, top=${lean.topHex})`,
+      );
+    }
+    if (useGoOracle) {
+      const goRes = goV1Map.get(v.name);
+      if (!goRes) {
+        ok = false;
+        console.error(`FAIL [v1/${v.name}]: missing Go go-sdk v1 oracle output`);
+      } else if (goRes.accepted !== lean.accepted || goRes.accepted !== bsv.accepted) {
+        ok = false;
+        console.error(
+          `FAIL [v1/${v.name}]: STRICT nVersion=1 3-WAY DIVERGENCE! lean=${lean.accepted} bsv=${bsv.accepted} (err=${bsv.error ?? 'none'}) go-sdk=${goRes.accepted} (err=${goRes.error ?? 'none'})`,
+        );
+      }
+    }
+    if (ok) {
+      v1Matched++;
+    } else {
+      failures++;
+    }
+  }
+
   // Wave 18: Verify BIP-62 MINIMALDATA across all checked-in conformance expected-script.hex files
   const conformanceDir = path.resolve(VERIF_DIR, '..', 'conformance', 'tests');
   let minChecked = 0;
@@ -464,10 +552,10 @@ try {
   }
 
   const engineDesc = useGoOracle
-    ? `3-Way Stack/Eval.lean == @bsv/sdk == go-sdk (${goMatched}/${VECTORS.length} Go exact, ${goKnownRShiftNumBugs} known upstream go-sdk v1.2.21 negative-OP_RSHIFTNUM bug)`
-    : 'Stack/Eval.lean vs @bsv/sdk Spend';
+    ? `3-Way runBsvConsensusBytes == @bsv/sdk == go-sdk (${goMatched}/${VECTORS.length} Go v2 exact, ${goKnownRShiftNumBugs} known upstream go-sdk v1.2.21 negative-OP_RSHIFTNUM bug)`
+    : 'runBsvConsensusBytes vs @bsv/sdk Spend';
   console.log(
-    `\nAdversarial VM Differential (${engineDesc}): ${matched}/${VECTORS.length} exact matches, 0 unexpected drifts, ${minChecked - minFailed}/${minChecked} conformance scripts BIP-62 MINIMALDATA, ${failures} failures`,
+    `\nAdversarial VM Differential (${engineDesc}): ${matched}/${VECTORS.length} v2 + ${v1Matched}/${STRICT_V1_VECTORS.length} strict v1 exact matches, 0 unexpected drifts, ${minChecked - minFailed}/${minChecked} conformance scripts BIP-62 MINIMALDATA, ${failures} failures`,
   );
   process.exit(failures === 0 ? 0 : 1);
 } finally {

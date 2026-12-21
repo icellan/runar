@@ -35,11 +35,15 @@ and BIP-143 transaction derivation (`Stack/CompSim/Bip143TxDerivation.lean`):
    - **`ecdsaVerifySecp256k1_pushTx_anyS`:** proves for EVERY 32-byte digest `h` with
      `(beUnsignedInt h + 1) % CURVE_N ≠ 0`, the exact on-chain Rúnar `OP_PUSH_TX` low-S scalar
      `anySScalar h` passes `ecdsaVerifySecp256k1 GEN_X (anySScalar h) (makePoint anySPubX anySPubY) (beUnsignedInt h) = true`!
-   - **`ecdsaVerifySecp256k1_pushTx_anyS_iff`:** exact **soundness + completeness biconditional**:
+   - **`ecdsaVerifySecp256k1_pushTx_anyS_iff`:** exact **soundness + completeness biconditional**
+     for the `k = 1` fixed-nonce (`r = GEN_X`) `OP_PUSH_TX` verification equation under `anySPubKey`:
      `ecdsaVerifySecp256k1 GEN_X s (makePoint anySPubX anySPubY) e' = true ↔ (e' + 1) % CURVE_N = s ∨ (e' + 1) % CURVE_N = CURVE_N - s`!
-   - **`ecdsaVerifyAnySDer_sound`:** connects the concrete DER-encoded `anySDerSig h flag` +
-     `anySPubKey` directly to `Bip143TxDerivation.EcdsaVerifySoundForAnyS` and
-     `pushTxOracleConsistent_of_ecdsaVerify`!
+   - **`ecdsaVerifyAnySDer_sound`:** connects the concrete `k = 1` `anySPubKey` DER-signature
+     verifier (`ecdsaVerifyAnySDer`, which checks `pk == anySPubKey` and parses `(r = GEN_X, s)`)
+     directly to `Bip143TxDerivation.EcdsaVerifySoundForAnyS` and `pushTxOracleConsistent_of_ecdsaVerify`.
+     (Note: `ecdsaVerifyAnySDer` specializes to the `k = 1` `anySPubKey` `OP_PUSH_TX` check rather
+     than arbitrary user pubkeys/nonces; general ECDSA signature verification over arbitrary `(r, s, Q)`
+     is modeled by `ecdsaVerifySecp256k1` above.)
 
 Zero project axioms, zero `sorry`, zero `native_decide` (`native_decide in TCB: false`).
 -/

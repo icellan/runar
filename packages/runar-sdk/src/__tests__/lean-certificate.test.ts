@@ -251,7 +251,7 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       allowStatefulOpReturnSuffix: true,
     });
     expect(mutatedRes.valid).toBe(false);
-    expect(mutatedRes.coverageLevel).toBe('direct-stateless');
+    expect(mutatedRes.coverageLevel).toBe('direct-modified');
   });
 
   it('Wave 62: matches all shared cross-SDK lean-certificate conformance vectors', () => {

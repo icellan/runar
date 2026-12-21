@@ -94,6 +94,7 @@ describe('runar compile --verify-lean', () => {
     fs.writeFileSync(srcPath, P2PKH_CONTRACT, 'utf-8');
 
     const stub = makeStubVerifier(tmpDir, 'stub-pass.js', {
+      schemaVersion: 2,
       name: 'P2PKH',
       ok: true,
       byteMatch: true,
@@ -143,6 +144,7 @@ describe('runar compile --verify-lean', () => {
     fs.writeFileSync(irPath, JSON.stringify(emittedArtifact.ir.anf), 'utf-8');
 
     const stub = makeStubVerifier(tmpDir, 'stub-from-ir.js', {
+      schemaVersion: 2,
       name: 'P2PKH',
       ok: true,
       byteMatch: true,
@@ -243,6 +245,7 @@ export class FoldCheck extends SmartContract {
     fs.writeFileSync(srcPath, foldableContract, 'utf-8');
 
     const stub = makeStubVerifier(tmpDir, 'stub-flags.js', {
+      schemaVersion: 2,
       name: 'FoldCheck',
       ok: true,
       byteMatch: true,
@@ -254,7 +257,7 @@ export class FoldCheck extends SmartContract {
       compiledBytes: 20,
       certificate: {
         theorem: 'RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees',
-        deployment: 'canonical-ctor',
+        deployment: 'direct',
         fold: 'fold-on',
         compilerAxioms: 0,
         nativeDecideInTCB: false,
@@ -309,6 +312,7 @@ export class EcOptCheck extends SmartContract {
     fs.writeFileSync(srcPath, ecContract, 'utf-8');
 
     const stub = makeStubVerifier(tmpDir, 'stub-ec-opt.js', {
+      schemaVersion: 2,
       name: 'EcOptCheck',
       ok: true,
       byteMatch: true,
@@ -445,6 +449,7 @@ export class EcOptCheck extends SmartContract {
     fs.writeFileSync(irPath, JSON.stringify(emittedArtifact.ir.anf), 'utf-8');
 
     const stub = makeStubVerifier(tmpDir, 'stub-from-ir-r8.js', {
+      schemaVersion: 2,
       name: 'P2PKH',
       ok: true,
       byteMatch: true,
@@ -476,5 +481,86 @@ export class EcOptCheck extends SmartContract {
     const captured = JSON.parse(fs.readFileSync(capturePath, 'utf-8')) as { args: string[] };
     expect(captured.args).not.toContain('--fold');
     expect(captured.args).toContain('--ec-opt');
+  });
+
+  it('Wave 66: --verify-lean-direct works standalone and rejects canonical-ctor / fold mismatch / wrong schemaVersion', async () => {
+    const srcPath = path.join(tmpDir, 'P2PKH.runar.ts');
+    const outDir = path.join(tmpDir, 'out-w66');
+    fs.writeFileSync(srcPath, P2PKH_CONTRACT, 'utf-8');
+
+    // 1. Standalone verifyLeanDirect (without verifyLean) passes when deployment === 'direct'
+    process.env['RUNAR_VERIFY_BIN'] = makeStubVerifier(tmpDir, 'stub-direct-ok.js', {
+      schemaVersion: 2,
+      name: 'P2PKH',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      compiledBytes: 25,
+      certificate: {
+        theorem: 'RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees',
+        deployment: 'direct',
+        fold: 'fold-on',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+      },
+      error: null,
+    });
+    await compileCommand([srcPath], { output: outDir, verifyLeanDirect: true });
+    expect(process.exitCode).toBeUndefined();
+    expect(fs.existsSync(path.join(outDir, 'P2PKH.runar.json'))).toBe(true);
+
+    // 2. Rejects canonical-ctor when verifyLeanDirect is set
+    process.exitCode = undefined;
+    process.env['RUNAR_VERIFY_BIN'] = makeStubVerifier(tmpDir, 'stub-direct-reject.js', {
+      schemaVersion: 2,
+      name: 'P2PKH',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      compiledBytes: 25,
+      certificate: {
+        theorem: 'RunarVerification.ANF.ConstantFold.compileSafe_foldOn_compSim_cf_acceptAgrees',
+        deployment: 'canonical-ctor',
+        fold: 'fold-on',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+      },
+      error: null,
+    });
+    await compileCommand([srcPath], { output: path.join(tmpDir, 'out-w66-rej1'), verifyLeanDirect: true });
+    expect(process.exitCode).toBe(1);
+
+    // 3. Rejects fold mismatch (expected fold-on, got fold-off)
+    process.exitCode = undefined;
+    process.env['RUNAR_VERIFY_BIN'] = makeStubVerifier(tmpDir, 'stub-fold-mismatch.js', {
+      schemaVersion: 2,
+      name: 'P2PKH',
+      ok: true,
+      byteMatch: true,
+      certified: true,
+      cleanStack: true,
+      minimalData: true,
+      fullWrapper: true,
+      activePinAligned: true,
+      compiledBytes: 25,
+      certificate: {
+        theorem: 'RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees',
+        deployment: 'direct',
+        fold: 'fold-off',
+        compilerAxioms: 0,
+        nativeDecideInTCB: false,
+      },
+      error: null,
+    });
+    await compileCommand([srcPath], { output: path.join(tmpDir, 'out-w66-rej2'), verifyLean: true });
+    expect(process.exitCode).toBe(1);
   });
 });

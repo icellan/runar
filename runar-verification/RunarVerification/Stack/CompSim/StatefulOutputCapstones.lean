@@ -538,7 +538,11 @@ private def compileCodePart (c : SContractAST) : ByteArray :=
   | .ok hex => (hexToBytes hex).getD ByteArray.empty
   | .error _ => ByteArray.empty
 
-/-- Witness 1: Shipped `Auction.bid` (`SIGHASH_SINGLE | FORKID = 0x43`). -/
+/-- Witness 1: Shipped `Auction.bid` (`SIGHASH_SINGLE | FORKID = 0x43`).
+Wave 66: funded by TWO inputs (10,000 sat contract input + 15,500 sat bidder funding input
+= 25,500 sat total in) producing a 25,000 sat continuation output (`oldPot + newBid = 10,000 + 15,000`)
+and a 500 sat miner fee — satisfying BOTH Bitcoin value conservation (`totalIn ≥ totalOut`)
+AND `ShippedAuctionBidSpec`'s N-027 pot payment requirement (`newPot ≥ oldPot + bidAmount`)! -/
 private def w1Contract : SContractAST := shippedAuctionContract witPkA 850000
 private def w1CodePart : ByteArray := compileCodePart w1Contract
 private def w1InitState : ByteArray :=
@@ -549,12 +553,14 @@ private def w1NewState : ByteArray :=
   (serializeAddOutputValsChecked [.vBytes witPkB, .vBigint 15000]
     (w1Contract.properties.filter (!·.readonly)) ByteArray.empty).toOption.getD ByteArray.empty
 private def w1Out0 : TxOutput := {
-  satoshis := 15000
+  satoshis := 25000
   lockingScript := w1CodePart ++ ByteArray.mk #[0x6a] ++ w1NewState
 }
 private def w1Tx : SpendingTx := {
   version := 1
-  inputs := [{ prevTxid := witTxid0, prevVout := 0, prevSatoshis := 10000, sequence := 0xfffffffe }]
+  inputs :=
+    [ { prevTxid := witTxid0, prevVout := 0, prevSatoshis := 10000, sequence := 0xfffffffe }
+    , { prevTxid := witTxid1, prevVout := 0, prevSatoshis := 15500, sequence := 0xfffffffe } ]
   outputs := [w1Out0]
   locktime := 840000
 }
@@ -564,26 +570,42 @@ private def w1Ctx : TxContext :=
       outpoint := ByteArray.empty, inputIndex := 0, scriptCode := ByteArray.empty,
       amount := 0, sequence := 0, hashOutputs := zeroHash32, locktime := 0, sigHashType := 0x43 }
 
+/-- Total satoshis supplied by all inputs of a `SpendingTx`. -/
+def totalInputSatoshis (tx : SpendingTx) : Nat :=
+  tx.inputs.foldl (fun acc inp => acc + inp.prevSatoshis.toNat) 0
+
+/-- Total satoshis locked by all outputs of a `SpendingTx`. -/
+def totalOutputSatoshis (tx : SpendingTx) : Nat :=
+  tx.outputs.foldl (fun acc out => acc + out.satoshis.toNat) 0
+
 #guard (Pipeline.compileHexSafe (lowerStatefulContract w1Contract)).isOk == true
 #guard checkCompileHexCompleteStatefulDispatchTR (lowerStatefulContract w1Contract) == true
 #guard w1CodePart.size == compileHexPinLen (lowerStatefulContract w1Contract)
 #guard (txContextOfSpendingTx w1Tx 0 w1ScriptCode 0x43).isSome == true
+#guard totalInputSatoshis w1Tx == 25500
+#guard totalOutputSatoshis w1Tx == 25000
 #guard match deserializeStateChecked w1Contract.properties true w1CodePart (TxContext.buildPreimage w1Ctx) with
   | .ok [("highestBidder", .vBytes b), ("highestBid", .vBigint v)] => b == witPkA && v == 10000
   | _ => false
-#guard (computeStateOutputChecked w1CodePart w1NewState 15000).toOption == some (serializeOutput w1Out0)
+#guard (computeStateOutputChecked w1CodePart w1NewState 25000).toOption == some (serializeOutput w1Out0)
 
-/-- **Witness Theorem 1 (Realizability of `Auction.bid` on a concrete `SpendingTx`, `0x43`):**
+/-- **Witness Theorem 1 (Realizability of `Auction.bid` on a value-conserving `SpendingTx`, `0x43`):**
 Proves non-vacuity of the `SpendingTx` → `TxContext` → `extractOutputHash` → `serializeOutput`
-chain on the live-compiled `shippedAuctionContract`! -/
+chain on the live-compiled `shippedAuctionContract`, INCLUDING Bitcoin value conservation
+(`totalInputSatoshis w1Tx = 25500 ≥ 25000 = totalOutputSatoshis w1Tx`, 500 sat fee) AND
+the `ShippedAuctionBidSpec` pot/bid inequalities (`15000 > 10000` and `25000 ≥ 10000 + 15000`). -/
 theorem auction_bid_spendingTx_realizable
     (hHash32 : ∀ b, (ANF.Eval.Crypto.hash256 b).size = 32) :
+    totalInputSatoshis w1Tx ≥ totalOutputSatoshis w1Tx ∧
+    (25000 : Int) ≥ 10000 + 15000 ∧
+    (15000 : Int) > 10000 ∧
     ∃ ctx,
       txContextOfSpendingTx w1Tx 0 w1ScriptCode 0x43 = some ctx ∧
       ValidTxContext ctx ∧
       let pre := TxContext.buildPreimage ctx
       pre.extract (pre.size - 40) (pre.size - 8) =
         ANF.Eval.Crypto.hash256 (serializeOutput w1Out0) := by
+  have hBal : totalInputSatoshis w1Tx ≥ totalOutputSatoshis w1Tx := by decide
   have hInp : w1Tx.inputs[0]? = some { prevTxid := witTxid0, prevVout := 0, prevSatoshis := 10000, sequence := 0xfffffffe } := rfl
   have hOut : w1Tx.outputs[0]? = some w1Out0 := rfl
   have hTxid : witTxid0.size = 32 := by decide
@@ -595,7 +617,22 @@ theorem auction_bid_spendingTx_realizable
       have hV := validTxContext_of_spendingTx hHash32 w1Tx 0 w1ScriptCode 0x43 _ ctx hInp hTxid hC
       have hHO := txContextOfSpendingTx_hashOutputs_single w1Tx 0 w1ScriptCode _ w1Out0 ctx hInp hOut hC
       have hExt := extractOutputHash_buildPreimage ctx hV
-      exact ⟨ctx, rfl, hV, by dsimp only; rw [hExt, hHO]⟩
+      exact ⟨hBal, by omega, by omega, ctx, rfl, hV, by dsimp only; rw [hExt, hHO]⟩
+
+/-- **Wave 66 Negative Witness (`auction_bid_underfunded_impossible`):**
+A single-input 10,000 sat transaction producing a 15,000 sat continuation output fails BOTH
+Bitcoin transaction value conservation (`10000 < 15000`) AND `ShippedAuctionBidSpec`'s N-027
+pot requirement (`15000 < 10000 + 15000`)! -/
+theorem auction_bid_underfunded_impossible :
+    let badOut : TxOutput := { satoshis := 15000, lockingScript := w1CodePart ++ ByteArray.mk #[0x6a] ++ w1NewState }
+    let badTx : SpendingTx :=
+      { version := 1
+        inputs := [{ prevTxid := witTxid0, prevVout := 0, prevSatoshis := 10000, sequence := 0xfffffffe }]
+        outputs := [badOut]
+        locktime := 840000 }
+    ¬ (totalInputSatoshis badTx ≥ totalOutputSatoshis badTx) ∧
+    ¬ ((15000 : Int) ≥ 10000 + 15000) := by
+  exact ⟨by decide, by omega⟩
 
 /-- Witness 2: Shipped `SimpleNFT.transfer` (`SIGHASH_ALL | FORKID = 0x41`). -/
 private def w2Contract : SContractAST := shippedSimpleNftContract witTokId witMeta

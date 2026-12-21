@@ -538,8 +538,12 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    companion parent-tx verification, lifted onto `compileHexSafe` + `scriptAcceptsClean`, while
    honestly documenting `SimpleNFT.burn`'s unconstrained spending outputs), and wires concrete
    `SpendingTx` output-commitment capstones directly into `CompileHexSafeComplete` + 4 live
-   end-to-end `SpendingTx` realizability witnesses (`StatefulOutputCapstones.lean`: `Auction.bid`,
-   `SimpleNFT.transfer`, `FungibleToken.transfer` split, and `FungibleToken.merge` 2-input merge).
+   `SpendingTx` preimage/serialization realizability witnesses (`StatefulOutputCapstones.lean`:
+   `Auction.bid` — updated in Wave 66 to a value-conserving 2-input 25,500-sat-in / 25,000-sat-out
+   tx satisfying both `totalIn ≥ totalOut` and `ShippedAuctionBidSpec`'s `newPot ≥ oldPot + newBid`,
+   `SimpleNFT.transfer`, `FungibleToken.transfer` split, and `FungibleToken.merge` 2-input merge;
+   note these 4 witnesses establish preimage/deserialization/output-hash realizability rather than
+   full concrete ECDSA-signed accepted spends).
    Waves 56–57 also provide BSV post-Genesis resource & spendability profiling (`ResourceProfile`
    in `tests/RunarVerify.lean` + `scripts/report-resource-profile.sh`, 13/13 flagship contracts
    profiled with accurate multisig `sigOpCount`, `maxStackEstimate`, and deploy + spending-tx fee

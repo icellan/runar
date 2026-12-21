@@ -395,9 +395,11 @@ fn compileFromIR(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opt
     var artifact = try emit.emitArtifactStamped(work_allocator, optimized_stack_program, optimized_program, buildTimestamp(&ts_buf, io), !opts.no_source_map);
 
     if (opts.verify_lean) {
-        const canonical_ir = try json_parser.serializeCanonicalJSON(work_allocator, optimized_program);
+        // Wave 66: pass pre-optimization ANF `program` (before ec_optimizer) + ec_opt=true
+        // so Lean verifies Pass 4.5 EC optimization inside its own proved pipeline.
+        const canonical_ir = try json_parser.serializeCanonicalJSON(work_allocator, program);
         const script_hex = try compiler_api.extractArtifactScript(artifact);
-        const cert_json = try runLeanVerify(work_allocator, io, canonical_ir, script_hex, true, opts.verify_lean_direct);
+        const cert_json = try runLeanVerify(work_allocator, io, canonical_ir, script_hex, true, true, opts.verify_lean_direct);
         artifact = try spliceLeanCertificate(work_allocator, artifact, cert_json);
     }
 
@@ -545,9 +547,12 @@ fn compileFromSource(allocator: std.mem.Allocator, io: std.Io, path: []const u8,
     var artifact = try emit.emitArtifactStamped(work_allocator, optimized_stack_program, program, buildTimestamp(&ts_buf, io), !opts.no_source_map);
 
     if (opts.verify_lean) {
-        const canonical_ir = try json_parser.serializeCanonicalJSON(work_allocator, program);
+        // Wave 66: pass true pre-optimization Pass-4 ANF (before constant folding & EC opt)
+        // plus ec_opt=true so Lean verifies every post-Pass-4 optimization inside its own proved pipeline.
+        const pre_opt_prog = pipeline.pre_opt_program orelse program;
+        const canonical_ir = try json_parser.serializeCanonicalJSON(work_allocator, pre_opt_prog);
         const script_hex = try compiler_api.extractArtifactScript(artifact);
-        const cert_json = try runLeanVerify(work_allocator, io, canonical_ir, script_hex, opts.disable_constant_folding, opts.verify_lean_direct);
+        const cert_json = try runLeanVerify(work_allocator, io, canonical_ir, script_hex, opts.disable_constant_folding, true, opts.verify_lean_direct);
         artifact = try spliceLeanCertificate(work_allocator, artifact, cert_json);
     }
 
@@ -755,6 +760,7 @@ fn runLeanVerify(
     canonical_ir: []const u8,
     script_hex: []const u8,
     disable_constant_folding: bool,
+    ec_opt: bool,
     direct: bool,
 ) ![]u8 {
     const now = std.Io.Clock.real.now(io);
@@ -785,6 +791,7 @@ fn runLeanVerify(
     var argv_list: std.ArrayListUnmanaged([]const u8) = .empty;
     try argv_list.append(allocator, bin);
     if (!disable_constant_folding) try argv_list.append(allocator, "--fold");
+    if (ec_opt) try argv_list.append(allocator, "--ec-opt");
     if (direct) try argv_list.append(allocator, "--require-direct");
     try argv_list.appendSlice(allocator, &.{ "--json", anf_path, hex_path });
 
@@ -808,28 +815,74 @@ fn runLeanVerify(
         std.debug.print("Lean verification failed: {s}\n", .{msg});
         return error.LeanVerificationFailed;
     }
+
+    // Wave 66: structured JSON validation via std.json.parseFromSlice (replacing raw substring search).
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, last_line, .{}) catch {
+        std.debug.print("Lean verifier returned invalid JSON: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) {
+        std.debug.print("Lean verifier output is not a JSON object: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    }
+    const root_obj = parsed.value.object;
+    const schema_v = root_obj.get("schemaVersion") orelse {
+        std.debug.print("Lean verification missing schemaVersion: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    };
+    if (schema_v != .integer or schema_v.integer != 2) {
+        std.debug.print("Lean verification schemaVersion mismatch: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    }
     const gates = [_][]const u8{ "ok", "byteMatch", "certified", "cleanStack", "minimalData", "fullWrapper", "activePinAligned" };
     for (gates) |gate| {
-        const pat1 = try std.fmt.allocPrint(allocator, "\"{s}\":true", .{gate});
-        const pat2 = try std.fmt.allocPrint(allocator, "\"{s}\": true", .{gate});
-        if (std.mem.indexOf(u8, last_line, pat1) == null and std.mem.indexOf(u8, last_line, pat2) == null) {
+        const v = root_obj.get(gate) orelse {
+            std.debug.print("Lean verification hardening gate missing ({s}): {s}\n", .{ gate, last_line });
+            return error.LeanVerificationFailed;
+        };
+        if (v != .bool or !v.bool) {
             std.debug.print("Lean verification hardening gate failed ({s}): {s}\n", .{ gate, last_line });
             return error.LeanVerificationFailed;
         }
     }
+    const cert_val = root_obj.get("certificate") orelse {
+        std.debug.print("Lean verifier missing certificate object: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    };
+    if (cert_val != .object) {
+        std.debug.print("Lean verifier certificate is not an object: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    }
+    const cert_map = cert_val.object;
+    const thm_val = cert_map.get("theorem") orelse return error.LeanVerificationFailed;
+    const dep_val = cert_map.get("deployment") orelse return error.LeanVerificationFailed;
+    const fold_val = cert_map.get("fold") orelse return error.LeanVerificationFailed;
+    const ax_val = cert_map.get("compilerAxioms") orelse return error.LeanVerificationFailed;
+    const nd_val = cert_map.get("nativeDecideInTCB") orelse return error.LeanVerificationFailed;
+    if (thm_val != .string or thm_val.string.len == 0 or
+        dep_val != .string or fold_val != .string or
+        ax_val != .integer or ax_val.integer != 0 or
+        nd_val != .bool or nd_val.bool)
+    {
+        std.debug.print("Lean verification trust-base failure: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    }
+    const expected_fold = if (disable_constant_folding) "fold-off" else "fold-on";
+    if (!std.mem.eql(u8, fold_val.string, expected_fold)) {
+        std.debug.print("Lean verification fold mismatch: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    }
+    if (direct and !std.mem.eql(u8, dep_val.string, "direct")) {
+        std.debug.print("Lean verification deployment must be direct: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    }
+
     const cert_obj = extractCertificateObject(last_line) orelse {
         std.debug.print("Lean verifier returned unexpected output: {s}\n", .{last_line});
         return error.LeanVerificationFailed;
     };
-    if ((std.mem.indexOf(u8, cert_obj, "\"compilerAxioms\":0") == null and
-        std.mem.indexOf(u8, cert_obj, "\"compilerAxioms\": 0") == null) or
-        (std.mem.indexOf(u8, cert_obj, "\"nativeDecideInTCB\":false") == null and
-            std.mem.indexOf(u8, cert_obj, "\"nativeDecideInTCB\": false") == null))
-    {
-        std.debug.print("Lean verification trust-base failure: {s}\n", .{cert_obj});
-        return error.LeanVerificationFailed;
-    }
-    if (std.mem.indexOf(u8, cert_obj, "\"scriptSha256\"") != null) {
+    if (cert_map.get("scriptSha256") != null) {
         return try allocator.dupe(u8, cert_obj);
     }
     const sha_hex = try computeScriptSha256Hex(allocator, script_hex);

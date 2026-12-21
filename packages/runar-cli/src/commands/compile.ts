@@ -50,10 +50,17 @@ interface LeanVerifyOutput {
   error: string | null;
 }
 
-/** Strict fail-closed validation of `runarVerify --json` output (Wave 57, R7):
- * requires explicit positive booleans on every consensus hardening gate, exact
- * byteMatch === true, and a non-null certificate with a valid theorem string. */
-function validateStrictLeanVerifyOutput(leanRes: LeanVerifyOutput): string | null {
+/** Strict fail-closed validation of `runarVerify --json` output (Waves 57 & 66, R7):
+ * requires `schemaVersion === 2`, explicit positive booleans on every consensus hardening gate,
+ * exact `byteMatch === true`, matching `fold` mode, `deployment === 'direct'` when `requireDirect`,
+ * and a non-null certificate with a valid theorem string and zero-axiom / zero-native_decide TCB. */
+function validateStrictLeanVerifyOutput(
+  leanRes: LeanVerifyOutput,
+  expected: { foldOn: boolean; requireDirect?: boolean },
+): string | null {
+  if (leanRes.schemaVersion !== 2) {
+    return leanRes.error ?? `unexpected runarVerify schemaVersion (expected 2, got ${String(leanRes.schemaVersion)})`;
+  }
   if (leanRes.ok !== true) {
     return leanRes.error ?? 'runarVerify reported ok !== true';
   }
@@ -81,6 +88,13 @@ function validateStrictLeanVerifyOutput(leanRes: LeanVerifyOutput): string | nul
     leanRes.certificate.theorem.length === 0
   ) {
     return leanRes.error ?? 'missing Lean verification certificate';
+  }
+  const expectedFold = expected.foldOn ? 'fold-on' : 'fold-off';
+  if (leanRes.certificate.fold !== expectedFold) {
+    return `Lean certificate fold mismatch (expected ${expectedFold}, got ${String(leanRes.certificate.fold)})`;
+  }
+  if (expected.requireDirect && leanRes.certificate.deployment !== 'direct') {
+    return `Lean certificate deployment must be "direct" when --verify-lean-direct is set (got ${String(leanRes.certificate.deployment)})`;
   }
   if (leanRes.certificate.compilerAxioms !== 0 || leanRes.certificate.nativeDecideInTCB !== false) {
     return 'unexpected trust-base parameters in Lean certificate';
@@ -407,7 +421,7 @@ export async function compileCommand(
 
     const baseName = path.basename(irPath, path.extname(irPath));
     let fromIrCertificate: (NonNullable<LeanVerifyOutput['certificate']> & { scriptSha256: string }) | undefined;
-    if (options.verifyLean) {
+    if (options.verifyLean || options.verifyLeanDirect) {
       // Wave 57 (R8): `compileFromANF` intentionally skips Pass 4.25 constant folding
       // and enables Pass 4.5 EC optimization unless `--disable-ec-optimizer` is set.
       // Mirror the exact pass pipeline in Lean (`foldOn = false`, `ecOptOn = !disableEcOptimizer`).
@@ -424,7 +438,10 @@ export async function compileCommand(
         process.exitCode = 1;
         return;
       }
-      const strictErr = validateStrictLeanVerifyOutput(leanRes);
+      const strictErr = validateStrictLeanVerifyOutput(leanRes, {
+        foldOn,
+        requireDirect: options.verifyLeanDirect,
+      });
       if (strictErr !== null) {
         console.error(`  Lean verification FAILED (${baseName}): ${strictErr}`);
         process.exitCode = 1;
@@ -615,7 +632,7 @@ export async function compileCommand(
     // Wave 54 (audit finding F8): always obtain the true pre-optimization Pass-4
     // ANF (with BOTH constant folding AND Pass 4.5 EC optimization disabled) so
     // Lean verifies every post-Pass-4 optimization inside its own proved pipeline.
-    if (options.verifyLean) {
+    if (options.verifyLean || options.verifyLeanDirect) {
       const scriptHex = artifact['script'];
       if (typeof scriptHex !== 'string') {
         console.error('  Lean verification failed: artifact has no script hex.');
@@ -661,7 +678,10 @@ export async function compileCommand(
         errorCount++;
         continue;
       }
-      const strictErr = validateStrictLeanVerifyOutput(leanRes);
+      const strictErr = validateStrictLeanVerifyOutput(leanRes, {
+        foldOn,
+        requireDirect: options.verifyLeanDirect,
+      });
       if (strictErr !== null) {
         console.error(`  Lean verification FAILED (${baseName}): ${strictErr}`);
         errorCount++;

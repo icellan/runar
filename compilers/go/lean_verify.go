@@ -22,6 +22,7 @@ type leanVerifyCert struct {
 }
 
 type leanVerifyOutput struct {
+	SchemaVersion    int             `json:"schemaVersion"`
 	OK               bool            `json:"ok"`
 	ByteMatch        *bool           `json:"byteMatch"`
 	Certified        bool            `json:"certified"`
@@ -58,7 +59,7 @@ func findRunarVerifyBin(startDir string) string {
 	return ""
 }
 
-func verifyArtifactWithLean(anfJSON []byte, scriptHex string, foldOn, requireDirect bool) (*compiler.LeanCertificate, error) {
+func verifyArtifactWithLean(anfJSON []byte, scriptHex string, foldOn, ecOptOn, requireDirect bool) (*compiler.LeanCertificate, error) {
 	cwd, _ := os.Getwd()
 	verifyBin := findRunarVerifyBin(cwd)
 	if verifyBin == "" {
@@ -83,6 +84,9 @@ func verifyArtifactWithLean(anfJSON []byte, scriptHex string, foldOn, requireDir
 	args := []string{}
 	if foldOn {
 		args = append(args, "--fold")
+	}
+	if ecOptOn {
+		args = append(args, "--ec-opt")
 	}
 	if requireDirect {
 		args = append(args, "--require-direct")
@@ -112,6 +116,9 @@ func verifyArtifactWithLean(anfJSON []byte, scriptHex string, foldOn, requireDir
 		}
 		return nil, fmt.Errorf("Lean verification failed: %s", msg)
 	}
+	if parsed.SchemaVersion != 2 {
+		return nil, fmt.Errorf("Lean verification schemaVersion mismatch (expected 2, got %d)", parsed.SchemaVersion)
+	}
 	if parsed.ByteMatch == nil || !*parsed.ByteMatch || !parsed.Certified ||
 		!parsed.CleanStack || !parsed.MinimalData || !parsed.FullWrapper || !parsed.ActivePinAligned {
 		return nil, fmt.Errorf("Lean verification hardening gate failed (byteMatch=%v certified=%v cleanStack=%v minimalData=%v fullWrapper=%v activePinAligned=%v)",
@@ -119,6 +126,16 @@ func verifyArtifactWithLean(anfJSON []byte, scriptHex string, foldOn, requireDir
 	}
 	if parsed.Certificate == nil || parsed.Certificate.Theorem == "" {
 		return nil, fmt.Errorf("Lean verification returned missing certificate")
+	}
+	expectedFold := "fold-off"
+	if foldOn {
+		expectedFold = "fold-on"
+	}
+	if parsed.Certificate.Fold != expectedFold {
+		return nil, fmt.Errorf("Lean verification fold mismatch (expected %s, got %s)", expectedFold, parsed.Certificate.Fold)
+	}
+	if requireDirect && parsed.Certificate.Deployment != "direct" {
+		return nil, fmt.Errorf("Lean verification deployment must be direct (got %s)", parsed.Certificate.Deployment)
 	}
 	if parsed.Certificate.CompilerAxioms != 0 || parsed.Certificate.NativeDecideInTCB {
 		return nil, fmt.Errorf("Lean verification trust-base failure: compilerAxioms=%d nativeDecideInTCB=%v",

@@ -50,7 +50,7 @@ program
   .option('--parse-only', 'stop after parse + validate; print "parser ok" on success (requires source input)')
   .option('--emit-source-map <path>', 'after a successful compile, write artifact.sourceMap JSON to <path>')
   .option('--verify-lean', 'certify compiled Bitcoin Script bytes via Lean 4 runarVerify (zero-axiom CompSim/ConstantFold/EcOptimize)')
-  .option('--verify-lean-direct', 'with --verify-lean, require direct certification (forbid canonical-ctor template fallback)')
+  .option('--verify-lean-direct', 'certify compiled Bitcoin Script bytes via Lean 4 runarVerify and require direct certification (implies --verify-lean; forbids canonical-ctor template fallback)')
   .action(compileCommand);
 
 program
@@ -66,6 +66,8 @@ program
   .requiredOption('--network <network>', 'network (mainnet/testnet)')
   .requiredOption('--key <key>', 'private key (WIF format)')
   .option('--satoshis <n>', 'satoshis to lock', '10000')
+  .option('--require-lean-cert', 'verify artifact.leanCertificate and exact deployed locking script via runar-sdk before broadcasting')
+  .option('--allow-stateful-prefix', 'with --require-lean-cert, permit stateful OP_RETURN <state> suffix after the certified code prefix')
   .option(
     '--args <values...>',
     'constructor argument values in ABI order, spliced into the script at its constructorSlots ' +
