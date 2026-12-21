@@ -316,6 +316,10 @@ const LowerError = error{
     /// to fall through to the builtin of that name, skipping every IR rule
     /// keyed on kind `call`. The sentence is in `methodCallTargetDiag()`.
     MethodCallTarget,
+    /// F-0815: a method's maximum stack depth exceeds MAX_STACK_DEPTH
+    /// (spec/stack-ir.md: the compiler MUST verify it never exceeds 800). The
+    /// sentence is in `stackDepthDiag()`.
+    MaxStackDepthExceeded,
 };
 
 // ============================================================================
@@ -1037,6 +1041,10 @@ const LowerCtx = struct {
     fn emit(self: *LowerCtx, inst: types.StackInstruction) !void {
         try self.instructions.append(self.inst_allocator, inst);
         try self.instruction_source_locs.append(self.inst_allocator, self.current_source_loc);
+        // F-0815: sample the depth at every instruction, as every peer's
+        // `emitOp` does, so a transient slot (the index OP_ROLL / OP_PICK
+        // consume) counts toward the maximum.
+        self.trackDepth();
     }
 
     fn emitOp(self: *LowerCtx, op: Opcode) !void {
@@ -7703,6 +7711,12 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
         if (method.is_public) {
             try ctx.cleanupExcessStack();
         }
+        // F-0815: the static depth check every peer tier runs at this point
+        // (after the CLEANSTACK cleanup), with their sentence.
+        if (ctx.max_depth > MAX_STACK_DEPTH) {
+            setStackDepthDiag(method.name, ctx.max_depth);
+            return LowerError.MaxStackDepthExceeded;
+        }
         if (!method.is_public or (!endsWithAssert(bindings) and !endsWithTerminalRawScript(bindings))) {
             try ctx.emitOp(.op_1);
         }
@@ -8199,6 +8213,29 @@ fn setMethodCallTargetDiag(target: []const u8) void {
 pub fn methodCallTargetDiag() []const u8 {
     if (method_call_target_len == 0) return "method_call does not name a private method of this contract";
     return method_call_target_buf[0..method_call_target_len];
+}
+
+/// F-0815: spec/stack-ir.md's static stack-depth limit, as in every peer tier.
+pub const MAX_STACK_DEPTH: u32 = 800;
+
+/// F-0815: the peers' sentence for a method over MAX_STACK_DEPTH.
+pub const stack_depth_fmt = "method '{s}' exceeds maximum stack depth of 800 (actual: {d}). Simplify the contract logic";
+
+threadlocal var stack_depth_buf: [1024]u8 = undefined;
+threadlocal var stack_depth_len: usize = 0;
+
+fn setStackDepthDiag(method_name: []const u8, actual: u32) void {
+    const msg = std.fmt.bufPrint(&stack_depth_buf, stack_depth_fmt, .{ method_name, actual }) catch {
+        stack_depth_len = 0;
+        return;
+    };
+    stack_depth_len = msg.len;
+}
+
+/// The sentence recorded by the last `MaxStackDepthExceeded` refusal on this thread.
+pub fn stackDepthDiag() []const u8 {
+    if (stack_depth_len == 0) return "method exceeds maximum stack depth of 800";
+    return stack_depth_buf[0..stack_depth_len];
 }
 
 pub const ir_output_delegation_error = "output intrinsics must be called from the public method or an inlined helper; --ir method_call delegation is not supported";

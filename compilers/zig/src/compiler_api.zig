@@ -586,7 +586,14 @@ pub fn runPipeline(
     // leave the caller with an unactionable message.
     const stack_program = stack_lower.lower(work, program) catch |err| {
         // F-0173: this refusal's sentence is recorded beside the error name.
-        diag.addError(work, "  stack lowering error: ", if (err == error.MethodCallTarget) stack_lower.methodCallTargetDiag() else @errorName(err));
+        // F-0815: likewise the stack-depth refusal's sentence.
+        const msg = if (err == error.MethodCallTarget)
+            stack_lower.methodCallTargetDiag()
+        else if (err == error.MaxStackDepthExceeded)
+            stack_lower.stackDepthDiag()
+        else
+            @errorName(err);
+        diag.addError(work, "  stack lowering error: ", msg);
         return error.StackLowerFailed;
     };
     const optimized_methods = peephole.optimize(work, stack_program.methods) catch |err| {
