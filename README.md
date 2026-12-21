@@ -223,10 +223,10 @@ runar compile MyContract.runar.ts    # => artifacts/MyContract.runar.json
 ### Go
 
 ```bash
-# In your go.mod, add:
-#   require github.com/icellan/runar/packages/runar-go v1.0.0-rc.1
+# The supported build path is a clone of this repository, using its go.work.
+# Standalone `go get` is not supported yet (see packages/runar-go/README.md).
 # Contracts are real Go — test with go test, compile with the Rúnar Go compiler
-go test ./...
+cd examples/go && go test ./...
 ```
 
 ### Rust
@@ -248,7 +248,7 @@ bundle exec rspec
 ### Python
 
 ```bash
-# pip install runar-lang
+# pip install runar
 # Contracts are real Python — test with pytest, compile with any Rúnar compiler
 PYTHONPATH=packages/runar-py python3 -m pytest
 ```
@@ -270,12 +270,12 @@ Rúnar ships seven deployment SDKs with equivalent capabilities. Each one wraps 
 | Language | Package | Install | Reference |
 |----------|---------|---------|-----------|
 | TypeScript | [`runar-sdk`](packages/runar-sdk/) | `pnpm add runar-sdk` | [README](packages/runar-sdk/README.md) |
-| Go | [`runar-go`](packages/runar-go/) | `go get github.com/icellan/runar/packages/runar-go` | [README](packages/runar-go/README.md) |
-| Rust | [`runar-rs`](packages/runar-rs/) | `cargo add runar` | [README](packages/runar-rs/README.md) |
-| Python | [`runar-py`](packages/runar-py/) | `pip install runar-lang` | [README](packages/runar-py/README.md) |
-| Java | [`runar-java`](packages/runar-java/) | `implementation("build.runar:runar-java")` | [README](packages/runar-java/README.md) |
+| Go | [`runar-go`](packages/runar-go/) | Build from source (clone; `go.work`) | [README](packages/runar-go/README.md) |
+| Rust | [`runar-rs`](packages/runar-rs/) | `cargo add runar-lang --rename runar` | [README](packages/runar-rs/README.md) |
+| Python | [`runar-py`](packages/runar-py/) | `pip install runar` | [README](packages/runar-py/README.md) |
+| Java | [`runar-java`](packages/runar-java/) | Build from source (`cd packages/runar-java && ./gradlew build`); no Maven publication yet | [README](packages/runar-java/README.md) |
 | Ruby | [`runar-rb`](packages/runar-rb/) | `gem install runar-lang` | [README](packages/runar-rb/README.md) |
-| Zig | [`runar-zig`](packages/runar-zig/) | `zig fetch --save runar-zig` | [README](packages/runar-zig/README.md) |
+| Zig | [`runar-zig`](packages/runar-zig/) | Build from source (path dependency on `packages/runar-zig`); there is no Zig registry | [README](packages/runar-zig/README.md) |
 
 Each SDK's Quick Start deploys the same `Counter` contract (stateful, two methods, single `bigint` field) end-to-end, so a developer comparing languages sees identical functionality with idiomatic differences. SDK output is byte-identical across all seven — verified by [`conformance/sdk-output/`](conformance/sdk-output/).
 
