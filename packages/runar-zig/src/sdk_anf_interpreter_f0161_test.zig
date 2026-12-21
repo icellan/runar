@@ -203,6 +203,20 @@ fn rabinHead(comptime padding: []const u8, comptime n: []const u8) []const u8 {
     ;
 }
 
+// cifix7: a digit-only load_const string is a ByteString (hex), never an int.
+// It used to parse as int 0, so the Rabin message "0000" reached
+// verifyRabinSig as empty bytes and padding "000001" as 1.
+test "cifix7: a digit-only load_const string parses as bytes, not an int" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const anf = try interp.parseANFFromJson(arena.allocator(),
+        \\{"contractName":"Probe","properties":[],"methods":[{"name":"m","isPublic":true,"params":[],"body":[
+        \\ {"name":"a","value":{"kind":"load_const","value":"0000"}}]}]}
+    );
+    const v = anf.methods[0].body[0].value.load_const.value;
+    try std.testing.expectEqualStrings("0000", v.bytes);
+}
+
 const RABIN_HEAD = rabinHead("3b", "77");
 // `++` needs comptime-known slices, and a call made inside a test body is not
 // comptime, so every head a test concatenates is a container-level constant.

@@ -3278,10 +3278,14 @@ fn parseJSONToANFValue(allocator: std.mem.Allocator, val: std.json.Value) ANFPar
                     break :blk .{ .wide = try allocator.dupe(u8, digits) };
                 }
             }
-            // Plain numeric string
-            if (std.fmt.parseInt(i64, s, 10)) |n| {
-                break :blk .{ .int = n };
-            } else |_| {}
+            // cifix7: any other JSON string is a ByteString literal. The
+            // compiler emits integers as JSON numbers or "<digits>n", and
+            // ByteString hex as JSON strings, so a digit-only string such as
+            // "0000" is hex bytes. A plain-numeric `parseInt` fallback here
+            // read it as int 0 (whose stack bytes are empty), which handed
+            // `verifyRabinSig` the wrong message and padding. Rust removed
+            // the same fallback; Go keeps the string. A digit-only ByteString
+            // read as a NUMBER is still decimal (`toInt`, F-0161 N1).
             // Dupe the string — the source std.json.Parsed is deinit'd by the
             // caller, so we can't hold a slice into its arena.
             break :blk .{ .bytes = try allocator.dupe(u8, s) };
