@@ -44,7 +44,7 @@ RSpec.describe Runar::SDK::LeanCertificateVerifier do
       version: 'runar-v0.4.4',
       contract_name: 'StatefulCounter',
       script: '517551',
-      abi: Runar::SDK::ABI.new(constructor: Runar::SDK::ABIConstructor.new(params: [Runar::SDK::ABIParam.new(name: 'count', type: 'bigint')])),
+      abi: Runar::SDK::ABI.new(constructor_params: [Runar::SDK::ABIParam.new(name: 'count', type: 'bigint')]),
       state_fields: [Runar::SDK::StateField.new(name: 'count', type: 'bigint', index: 0)],
       lean_certificate: Runar::SDK::LeanCertificate.new(
         theorem: cert.theorem,

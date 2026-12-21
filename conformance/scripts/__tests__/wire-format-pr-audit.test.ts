@@ -1349,6 +1349,18 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // emitted exclusively when `runar compile --verify-lean` is passed. No
     // locking-script, state-framing, constructor-slot, ABI, or preimage bytes
     // can move. Spent, and must be deleted, on the next edit to each file.
+    // 2026-12-21 — sixteen entries (PR #315, Waves 62 & 65):
+    //   - 6 SDK type files (`runar-{go,java,py,rb,rs,zig}`) adding only the
+    //     optional `leanCertificate` metadata field (mirroring PR #300);
+    //   - 3 Rust SDK files (`contract.rs`, `script_utils.rs`, `state.rs`)
+    //     adding only `lean_certificate: None,` to `#[cfg(test)]` literals;
+    //   - 7 `stack-lower` files fixing the `sinkBelow` over-sinking bug in
+    //     `adoptDeclaredResults` (Bugs A & B), which moves no existing
+    //     conformance golden (verified by 6-tier live parity on Bug A/B,
+    //     16/16 TS-to-Lean control-flow suite, 12/12 inherited-layout VM
+    //     tests, 18/18 stack-frame-mutation-pins, and CompanionVerifier
+    //     source-map + decompiler template refreshes).
+    // Spent, and must be deleted, on the next edit to each file.
     const entries = loadExceptions(REPO_ROOT);
     const expiry: Record<string, string> = {
       'packages/runar-sdk/src/contract.ts': '2027-06-06',
@@ -1357,6 +1369,22 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       'packages/runar-ir-schema/src/schemas/artifact.schema.json': '2027-06-16',
       'packages/runar-compiler/src/artifact/assembler.ts': '2027-06-16',
       'packages/runar-compiler/src/ir/artifact.ts': '2027-06-16',
+      'packages/runar-compiler/src/passes/05-stack-lower.ts': '2027-06-19',
+      'compilers/go/codegen/stack.go': '2027-06-19',
+      'compilers/rust/src/codegen/stack.rs': '2027-06-19',
+      'compilers/python/runar_compiler/codegen/stack.py': '2027-06-19',
+      'compilers/ruby/lib/runar_compiler/codegen/stack.rb': '2027-06-19',
+      'compilers/java/src/main/java/runar/compiler/passes/StackLower.java': '2027-06-19',
+      'compilers/zig/src/passes/stack_lower.zig': '2027-06-19',
+      'packages/runar-go/sdk_types.go': '2027-06-19',
+      'packages/runar-java/src/main/java/runar/lang/sdk/RunarArtifact.java': '2027-06-19',
+      'packages/runar-py/runar/sdk/types.py': '2027-06-19',
+      'packages/runar-rb/lib/runar/sdk/types.rb': '2027-06-19',
+      'packages/runar-rs/src/sdk/types.rs': '2027-06-19',
+      'packages/runar-zig/src/sdk_types.zig': '2027-06-19',
+      'packages/runar-rs/src/sdk/contract.rs': '2027-06-19',
+      'packages/runar-rs/src/sdk/script_utils.rs': '2027-06-19',
+      'packages/runar-rs/src/sdk/state.rs': '2027-06-19',
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expiry).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an

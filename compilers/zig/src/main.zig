@@ -690,7 +690,7 @@ fn findRunarVerifyBin(allocator: std.mem.Allocator, io: std.Io) ![]const u8 {
         const trimmed = std.mem.trim(u8, env_bin, " \t\r\n");
         if (trimmed.len > 0) return trimmed;
     }
-    if (std.process.currentPathAlloc(io, allocator)) |cwd| {
+    if (std.Io.Dir.cwd().realPathFileAlloc(io, ".", allocator)) |cwd| {
         var dir: []const u8 = cwd;
         while (true) {
             const candidate = try std.fs.path.join(allocator, &.{ dir, "runar-verification", ".lake", "build", "bin", "runarVerify" });
@@ -758,7 +758,7 @@ fn runLeanVerify(
     direct: bool,
 ) ![]u8 {
     const now = std.Io.Clock.real.now(io);
-    const stamp: u64 = @bitCast(now.toNanoseconds());
+    const stamp: u64 = @truncate(@as(u96, @bitCast(now.toNanoseconds())));
     const anf_path = try std.fmt.allocPrint(allocator, "/tmp/runar-zig-lean-{d}-anf.json", .{stamp});
     const hex_path = try std.fmt.allocPrint(allocator, "/tmp/runar-zig-lean-{d}-script.hex", .{stamp});
     defer std.Io.Dir.cwd().deleteFile(io, anf_path) catch {};
