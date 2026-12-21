@@ -157,7 +157,7 @@ Unlike `addOutput`, which wraps the contract's own code with updated state, `add
 ### CLI
 
 ```bash
-runar compile Counter.runar.ts                   # => artifacts/Counter.json
+runar compile Counter.runar.ts                   # => artifacts/Counter.runar.json
 runar compile Counter.runar.ts --output ./build  # Custom output directory
 runar compile Counter.runar.ts --ir              # Include ANF IR in artifact
 ```
@@ -379,7 +379,7 @@ import { PrivateKey, Transaction, P2PKH, ARC, LockingScript } from '@bsv/sdk';
 import { RunarContract } from 'runar-sdk';
 
 // Load compiled artifact
-const artifact = JSON.parse(readFileSync('artifacts/Counter.json', 'utf8'));
+const artifact = JSON.parse(readFileSync('artifacts/Counter.runar.json', 'utf8'));
 const contract = new RunarContract(artifact, [0n]); // count = 0
 
 // The locking script is the contract bytecode + embedded constructor args
@@ -682,6 +682,8 @@ txid, tx, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis:
 txid, tx, err = contract.Call("unlock", []interface{}{sig, pubKey}, provider, signer, nil)
 ```
 
+This Go snippet shows call shapes only. It adds no funding UTXO, so `Deploy` fails as written; add one for the signer's address with `provider.AddUtxo`.
+
 The Go SDK provides `LocalSigner` which wraps `github.com/bsv-blockchain/go-sdk` for real ECDSA signing with BIP-143 sighash computation. It accepts either a WIF-encoded key or a 64-char hex private key. For custom signing logic (hardware wallets, custodial APIs), use `ExternalSigner` with a callback instead.
 
 ### Rust SDK (`packages/runar-rs/src/sdk/`)
@@ -707,6 +709,8 @@ let (txid, _) = contract.deploy(&mut provider, &signer, &DeployOptions {
 let (txid, _) = contract.call("unlock", &[sig, pub_key], &mut provider, &signer, None)?;
 ```
 
+This Rust snippet shows call shapes only and fails as written. The default `MockProvider` validates broadcasts, so a working version needs a funding UTXO (`provider.add_utxo`) and real signatures (`LocalSigner`, not `MockSigner`).
+
 The Rust SDK provides `LocalSigner` which uses `k256` for real ECDSA signing with manual BIP-143 sighash computation. It accepts either a WIF-encoded key or a 64-char hex private key. For custom signing logic (hardware wallets, custodial APIs), use `ExternalSigner` with a closure instead.
 
 ### Python SDK (`packages/runar-py/runar/sdk/`)
@@ -719,7 +723,7 @@ from runar.sdk import (
 )
 
 # Load artifact
-with open("artifacts/Counter.json") as f:
+with open("artifacts/Counter.runar.json") as f:
     artifact = RunarArtifact.from_dict(json.load(f))
 
 # Provider, signer and a funding UTXO locked to the signer's own key

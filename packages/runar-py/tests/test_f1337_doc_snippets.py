@@ -47,9 +47,23 @@ def test_ordinals_guide_deploy_with_inscription():
     exec(_block('docs/ordinals-guide.md', '**Deploy with inscription'), scope)
 
 
+def test_integration_guide_uses_the_artifact_name_the_cli_writes():
+    text = (ROOT / 'docs/integration-guide.md').read_text()
+    assert 'artifacts/Counter.json' not in text
+
+
+def test_go_and_rust_snippets_say_they_show_call_shapes_only():
+    text = (ROOT / 'docs/integration-guide.md').read_text()
+    for heading in ('### Go SDK', '### Rust SDK'):
+        section = text[text.index(heading):]
+        section = section[:section.index('\n### ', 4)]
+        assert 'call shapes only' in section, heading
+
+
 def test_integration_guide_python_sdk(tmp_path, monkeypatch):
     (tmp_path / 'artifacts').mkdir()
-    (tmp_path / 'artifacts' / 'Counter.json').write_text(
+    # `runar compile Counter.runar.ts` writes artifacts/Counter.runar.json.
+    (tmp_path / 'artifacts' / 'Counter.runar.json').write_text(
         json.dumps(_artifact_json('stateful-counter/Counter.runar.ts')))
     monkeypatch.chdir(tmp_path)
     scope: dict = {}
