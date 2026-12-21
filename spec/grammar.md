@@ -848,6 +848,7 @@ BuiltinFunction_State
 BuiltinFunction_Intent
     = 'requireOutputP2PKH'      /* requireOutputP2PKH(outputIndex: bigint, pubKeyHash: ByteString, amount: bigint): void */
     | 'extractPrevOutputScript' /* extractPrevOutputScript(witnessSlot: bigint, expectedHash: ByteString): ByteString -- hash-preimage check on a caller-supplied string; does NOT read an input (W6) */
+                                /* also extractPrevOutputScript(witnessSlot: bigint, prefixHash: ByteString, prefixLen: bigint): ByteString -- checks a prefix only */
     | 'currentBlockHeight'      /* currentBlockHeight(): bigint */
     | 'continuationAmount'      /* continuationAmount(): bigint -- read-only _newAmount of the default continuation */
     ;
@@ -944,6 +945,13 @@ a constraint on the transaction, which is what the index rule above adds.
 witness parameter, asserts `hash256` of that witness equals `expectedHash`, and
 returns the witness bytes. **`i` must be an integer literal** — the parameter
 name is built from it at compile time.
+
+The 3-argument form `extractPrevOutputScript(i, prefixHash, prefixLen)` asserts
+`hash256(substr(witness, 0, prefixLen)) == prefixHash` and still returns the
+whole witness. `prefixLen` must be an integer literal from 32 to 4 MiB. It is
+weaker than the 2-argument form: the bytes after `prefixLen` are not checked, so
+the spender chooses them freely. Do not trust anything read from that tail
+unless the contract checks it separately.
 
 **`i` is a label, not an input (W6 / GhostInput).** The emitted script contains
 no vin lookup, no parent transaction, no outpoint comparison and no input-count

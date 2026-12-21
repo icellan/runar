@@ -540,9 +540,10 @@ private method:
 extractAmount() needs a checked SigHashPreimage: its argument must be a SigHashPreimage parameter (one a public method must assert with checkPreimage()) or the implicit txPreimage of a StatefulSmartContract; any other value is not bound to the spending transaction, so every field an extractor reads from it is unverified
 ```
 
-`extractPrevOutputScript(index, script)` is not a preimage extractor: it takes
-an input index and a script, and checks the script against the implicit
-`txPreimage` itself.
+`extractPrevOutputScript(index, expectedHash)` is not a preimage extractor. It
+reads no input and no preimage: it asserts that a spender-supplied witness
+hashes to `expectedHash` and returns that witness. `index` only names the
+witness parameter (`spec/grammar.md`, "Intent intrinsics").
 
 **The IR path (D15).** `--ir` / `compileFromANF` skip validate and typecheck,
 so every tier's IR loader re-derives these rules from the ANF: a property
