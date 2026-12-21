@@ -1714,6 +1714,14 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // `packages/runar-rs/src/sdk/anf_interpreter.rs` and
     // `packages/runar-zig/src/sdk_anf_interpreter.zig`, so their content pins
     // no longer match and the entries suppressed nothing.
+    // 2026-12-21 — SPENT and deleted (merging main into remediation/v1-multi-review):
+    // main's seventeen PR #300 / PR #315 entries (the `leanCertificate` type files
+    // in `runar-{go,java,py,rb,rs,zig}` and `runar-compiler` artifact.ts, the three
+    // Rust SDK test-literal files, and the seven `stack-lower` files) and this
+    // branch's `packages/runar-zig/src/sdk_types.zig` entry were pinned to file
+    // versions that this branch's own edits replaced, so the pins no longer match
+    // and the entries suppress nothing; the goldens move in the same change, which
+    // is what the gate asks for.
     const entries = loadExceptions(REPO_ROOT);
     const zigReviewer =
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
@@ -1729,7 +1737,6 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_contract.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_state.zig': { expires: '2027-06-16', reviewer: zigReviewer },
-      'packages/runar-zig/src/sdk_types.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },

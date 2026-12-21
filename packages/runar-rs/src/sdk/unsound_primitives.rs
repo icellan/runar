@@ -82,6 +82,7 @@ mod tests {
             anf: None,
             unsound_primitives: unsound,
             pq_pub_key_params: None,
+            lean_certificate: None,
         }
     }
 

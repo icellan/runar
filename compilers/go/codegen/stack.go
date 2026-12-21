@@ -3695,8 +3695,11 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 					ctx.emitOp(StackOp{Op: "drop"})
 					ctx.sm.pop()
 					postEndifDrops++
-					if d-nDeclared > sinkBelow {
-						sinkBelow = d - nDeclared
+					crossed := d - nDeclared
+					if crossed < sinkBelow {
+						sinkBelow--
+					} else {
+						sinkBelow = crossed
 					}
 					break
 				}

@@ -217,6 +217,24 @@ pub const TerminalOutput = struct {
 /// public-key byte length it needs.
 pub const PqPubKeyParam = struct { index: usize, name: []const u8, scheme: []const u8, length: usize };
 
+/// Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`.
+pub const LeanCertificate = struct {
+    theorem: []const u8 = &.{},
+    deployment: []const u8 = &.{},
+    fold: []const u8 = &.{},
+    compiler_axioms: i64 = 0,
+    native_decide_in_tcb: bool = false,
+    script_sha256: ?[]const u8 = null,
+
+    pub fn deinit(self: *LeanCertificate, allocator: std.mem.Allocator) void {
+        if (self.theorem.len > 0) allocator.free(self.theorem);
+        if (self.deployment.len > 0) allocator.free(self.deployment);
+        if (self.fold.len > 0) allocator.free(self.fold);
+        if (self.script_sha256) |sha| allocator.free(sha);
+        self.* = .{};
+    }
+};
+
 pub const RunarArtifact = struct {
     allocator: std.mem.Allocator,
     version: []const u8 = &.{},
@@ -247,6 +265,7 @@ pub const RunarArtifact = struct {
     /// public key, with the exact byte length each needs. Null when the
     /// artifact predates the field (the SDK then walks `anf_json` instead).
     pq_pub_key_params: ?[]PqPubKeyParam = null,
+    lean_certificate: ?LeanCertificate = null,
 
     pub fn isStateful(self: *const RunarArtifact) bool {
         return self.state_fields.len > 0;
@@ -290,6 +309,7 @@ pub const RunarArtifact = struct {
             }
             a.free(pq);
         }
+        if (self.lean_certificate) |*lc| lc.deinit(a);
         self.* = .{ .allocator = a };
     }
 
@@ -492,6 +512,34 @@ pub const RunarArtifact = struct {
                     cpls[i] = .{ .byte_offset = try artifactIndex(item.object.get("byteOffset")) };
                 }
                 artifact.code_part_len_slots = cpls;
+            }
+        }
+
+        // Parse leanCertificate
+        if (root.get("leanCertificate")) |lc_val| {
+            if (lc_val == .object) {
+                const obj = lc_val.object;
+                var cert = LeanCertificate{};
+                errdefer cert.deinit(allocator);
+                if (obj.get("theorem")) |v| {
+                    if (v == .string) cert.theorem = try allocator.dupe(u8, v.string);
+                }
+                if (obj.get("deployment")) |v| {
+                    if (v == .string) cert.deployment = try allocator.dupe(u8, v.string);
+                }
+                if (obj.get("fold")) |v| {
+                    if (v == .string) cert.fold = try allocator.dupe(u8, v.string);
+                }
+                if (obj.get("compilerAxioms")) |v| {
+                    if (v == .integer) cert.compiler_axioms = v.integer;
+                }
+                if (obj.get("nativeDecideInTCB")) |v| {
+                    if (v == .bool) cert.native_decide_in_tcb = v.bool;
+                }
+                if (obj.get("scriptSha256")) |v| {
+                    if (v == .string) cert.script_sha256 = try allocator.dupe(u8, v.string);
+                }
+                artifact.lean_certificate = cert;
             }
         }
 

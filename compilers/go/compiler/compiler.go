@@ -182,6 +182,20 @@ type Artifact struct {
 	// `omitempty`: an artifact that reaches no unsound primitive is unchanged,
 	// byte for byte, from before this field existed.
 	UnsoundPrimitives []string `json:"unsoundPrimitives,omitempty"`
+
+	// LeanCertificate records the zero-compiler-axiom Lean 4 proof certificate
+	// attached by `--verify-lean` / `--verify-lean-direct`.
+	LeanCertificate *LeanCertificate `json:"leanCertificate,omitempty"`
+}
+
+// LeanCertificate records the Lean 4 proof certificate emitted by `runarVerify`.
+type LeanCertificate struct {
+	Theorem           string `json:"theorem"`
+	Deployment        string `json:"deployment"`
+	Fold              string `json:"fold"`
+	CompilerAxioms    int    `json:"compilerAxioms"`
+	NativeDecideInTCB bool   `json:"nativeDecideInTCB"`
+	ScriptSha256      string `json:"scriptSha256,omitempty"`
 }
 
 const (

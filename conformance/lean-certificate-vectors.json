@@ -1,0 +1,196 @@
+{
+  "description": "Shared cross-SDK Lean 4 proof certificate verification test vectors (Wave 62). Every Rúnar SDK (TS, Go, Rust, Python, Zig, Ruby, Java) must agree on every verdict.",
+  "vectors": [
+    {
+      "name": "valid-direct-op1",
+      "artifact": {
+        "script": "51",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "direct",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
+        }
+      },
+      "options": {},
+      "expectValid": true,
+      "expectScope": "direct"
+    },
+    {
+      "name": "valid-template-canonical-ctor",
+      "artifact": {
+        "script": "76a90088ac",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "canonical-ctor",
+          "fold": "fold-on",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "2cb6b5842f9d353ef44bb46407b03fed4673f4afff473b7a0be550f390d00362"
+        }
+      },
+      "options": {},
+      "expectValid": true,
+      "expectScope": "template"
+    },
+    {
+      "name": "reject-template-when-require-direct",
+      "artifact": {
+        "script": "76a90088ac",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "canonical-ctor",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "2cb6b5842f9d353ef44bb46407b03fed4673f4afff473b7a0be550f390d00362"
+        }
+      },
+      "options": {
+        "requireDirect": true
+      },
+      "expectValid": false
+    },
+    {
+      "name": "reject-missing-certificate",
+      "artifact": {
+        "script": "51"
+      },
+      "options": {},
+      "expectValid": false
+    },
+    {
+      "name": "reject-tampered-script-sha256",
+      "artifact": {
+        "script": "52",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "direct",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
+        }
+      },
+      "options": {},
+      "expectValid": false
+    },
+    {
+      "name": "reject-nonzero-compiler-axioms",
+      "artifact": {
+        "script": "51",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "direct",
+          "fold": "fold-off",
+          "compilerAxioms": 1,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
+        }
+      },
+      "options": {},
+      "expectValid": false
+    },
+    {
+      "name": "reject-native-decide-in-tcb",
+      "artifact": {
+        "script": "51",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "direct",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": true,
+          "scriptSha256": "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
+        }
+      },
+      "options": {},
+      "expectValid": false
+    },
+    {
+      "name": "reject-invalid-theorem-prefix",
+      "artifact": {
+        "script": "51",
+        "leanCertificate": {
+          "theorem": "FakeTheorem.sound",
+          "deployment": "direct",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
+        }
+      },
+      "options": {},
+      "expectValid": false
+    },
+    {
+      "name": "reject-invalid-deployment",
+      "artifact": {
+        "script": "51",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "custom-mode",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
+        }
+      },
+      "options": {},
+      "expectValid": false
+    },
+    {
+      "name": "reject-fold-mismatch",
+      "artifact": {
+        "script": "51",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "direct",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false,
+          "scriptSha256": "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
+        }
+      },
+      "options": {
+        "expectedFold": "fold-on"
+      },
+      "expectValid": false
+    },
+    {
+      "name": "reject-missing-sha256-by-default",
+      "artifact": {
+        "script": "51",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "direct",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false
+        }
+      },
+      "options": {},
+      "expectValid": false
+    },
+    {
+      "name": "accept-missing-sha256-when-not-required",
+      "artifact": {
+        "script": "51",
+        "leanCertificate": {
+          "theorem": "RunarVerification.Stack.CompSim.compileSafe_compSim_cf_acceptAgrees",
+          "deployment": "direct",
+          "fold": "fold-off",
+          "compilerAxioms": 0,
+          "nativeDecideInTCB": false
+        }
+      },
+      "options": {
+        "requireScriptSha256": false
+      },
+      "expectValid": true,
+      "expectScope": "direct"
+    }
+  ]
+}

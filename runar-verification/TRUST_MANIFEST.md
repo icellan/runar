@@ -14,7 +14,7 @@ counts:
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all 156 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
+| Lean compiler warnings | 0 | Across all 160 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 

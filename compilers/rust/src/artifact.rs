@@ -242,6 +242,23 @@ pub struct RunarArtifact {
     pub build_timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anf: Option<ANFProgram>,
+    /// Lean 4 proof certificate attached by `--verify-lean` / `--verify-lean-direct`.
+    #[serde(rename = "leanCertificate", skip_serializing_if = "Option::is_none", default)]
+    pub lean_certificate: Option<LeanCertificate>,
+}
+
+/// Lean 4 proof certificate emitted by `runarVerify`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeanCertificate {
+    pub theorem: String,
+    pub deployment: String,
+    pub fold: String,
+    #[serde(rename = "compilerAxioms")]
+    pub compiler_axioms: i64,
+    #[serde(rename = "nativeDecideInTCB")]
+    pub native_decide_in_tcb: bool,
+    #[serde(rename = "scriptSha256", skip_serializing_if = "Option::is_none")]
+    pub script_sha256: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -490,6 +507,7 @@ pub fn assemble_artifact(
         pq_pub_key_params,
         build_timestamp: now,
         anf,
+        lean_certificate: None,
     })
 }
 

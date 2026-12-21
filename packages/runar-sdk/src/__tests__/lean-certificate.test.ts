@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { LeanCertificate, RunarArtifact } from 'runar-ir-schema';
 import {
   assertValidLeanCertificate,
@@ -249,5 +252,38 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
     });
     expect(mutatedRes.valid).toBe(false);
     expect(mutatedRes.coverageLevel).toBe('direct-stateless');
+  });
+
+  it('Wave 62: matches all shared cross-SDK lean-certificate conformance vectors', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const vectorsPath = resolve(here, '../../../../conformance/lean-certificate-vectors.json');
+    const data = JSON.parse(readFileSync(vectorsPath, 'utf8')) as {
+      vectors: Array<{
+        name: string;
+        artifact: Pick<RunarArtifact, 'script' | 'leanCertificate'>;
+        options?: {
+          expectedFold?: 'fold-on' | 'fold-off';
+          requireScriptSha256?: boolean;
+          requireDirect?: boolean;
+        };
+        expectValid: boolean;
+        expectScope?: string;
+        expectReasonSubstr?: string;
+      }>;
+    };
+    expect(data.vectors.length).toBeGreaterThanOrEqual(12);
+    for (const v of data.vectors) {
+      const res = verifyLeanCertificate(v.artifact, v.options ?? {});
+      expect(res.valid, `vector ${v.name}: reasons=${JSON.stringify(res.reasons)}`).toBe(v.expectValid);
+      if (v.expectScope) {
+        expect(res.scope, `vector ${v.name} scope`).toBe(v.expectScope);
+      }
+      if (v.expectReasonSubstr) {
+        expect(
+          res.reasons.some((r) => r.includes(v.expectReasonSubstr!)),
+          `vector ${v.name}: expected reason containing ${JSON.stringify(v.expectReasonSubstr)}, got ${JSON.stringify(res.reasons)}`,
+        ).toBe(true);
+      }
+    }
   });
 });

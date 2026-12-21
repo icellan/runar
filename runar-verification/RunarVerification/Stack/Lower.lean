@@ -884,6 +884,105 @@ def StackMap.liftFromDepth (sm : StackMap) (d : Nat) : StackMap :=
   | none   => sm
   | some x => x :: sm.removeAtDepth d
 
+/-! ### `alignInheritedLayout` — issue #178's pre-reconcile inherited-slot alignment
+
+Mirrors `05-stack-lower.ts:1637-1739` (`inheritedSlots`, `parentOrder`,
+`alignmentRolls`, `alignInheritedLayout`). After Phase-2 asymmetric consumption
+drops, both arms hold the same inherited parent slots, but an inner `if` or
+rebind may have rotated them out of the parent's pre-`if` order. Rolling the
+minimum suffix into `parentOrder` keeps both arms positionally aligned before
+phase-3 padding and empty-else copy synthesis. Emits `[]` (no-op) whenever the
+arm's inherited slots are already in parent order. -/
+
+def countSlot (sm : StackMap) (name : String) : Nat :=
+  sm.foldl (fun c s => if s == some name then c + 1 else c) 0
+
+def inheritedSlots (parent arm : StackMap) : List Nat :=
+  let rec go (i : Nat) (seen : List String) : List (Option String) → List Nat
+    | [] => []
+    | none :: rest => go (i + 1) seen rest
+    | some n :: rest =>
+        let k := (seen.filter (· == n)).length
+        if k < countSlot parent n then
+          i :: go (i + 1) (n :: seen) rest
+        else
+          go (i + 1) (n :: seen) rest
+  go 0 [] arm.reverse
+
+def parentOrder (parent arm : StackMap) : List String :=
+  let inh := inheritedSlots parent arm
+  let armRev := arm.reverse
+  let inhNames := inh.filterMap (fun i =>
+    match armRev[i]? with
+    | some (some n) => some n
+    | _ => none)
+  let rec go (rem : List String) : List (Option String) → List String
+    | [] => []
+    | none :: rest => go rem rest
+    | some n :: rest =>
+        if rem.contains n then
+          n :: go (rem.erase n) rest
+        else
+          go rem rest
+  go inhNames parent.reverse
+
+def popFirstFor (name : String) : List (String × Nat) → Option (Nat × List (String × Nat))
+  | [] => none
+  | (n, idx) :: rest =>
+      if n == name then some (idx, rest)
+      else (popFirstFor name rest).map fun (found, rest') => (found, (n, idx) :: rest')
+
+def incPrefixLen : List Nat → Option Nat → Nat
+  | [], _ => 0
+  | x :: xs, none => 1 + incPrefixLen xs (some x)
+  | x :: xs, some prev => if x > prev then 1 + incPrefixLen xs (some x) else 0
+
+def alignmentRolls (parent : StackMap) (order : List String) (arm : StackMap) : List Nat :=
+  let inh := inheritedSlots parent arm
+  let armRev := arm.reverse
+  let inhPairs : List (String × Nat) :=
+    inh.filterMap (fun i =>
+      match armRev[i]? with
+      | some (some n) => some (n, i)
+      | _ => none)
+  let (targetInhRev, _) :=
+    order.foldl (init := ([], inhPairs)) fun (acc, pairs) n =>
+      match popFirstFor n pairs with
+      | some (idx, pairs') => (idx :: acc, pairs')
+      | none => (acc, pairs)
+  let nonInh := (List.range arm.length).filter (fun i => !inh.contains i)
+  let target := targetInhRev.reverse ++ nonInh
+  target.drop (incPrefixLen target none)
+
+def alignDepths (parent : StackMap) (order : List String) (arm : StackMap) : List Nat :=
+  let rolls := alignmentRolls parent order arm
+  let (dsRev, _) :=
+    rolls.foldl (init := ([], List.range arm.length)) fun (ds, current) idx =>
+      match current.idxOf? idx with
+      | none => (ds, current)
+      | some pos =>
+          let depth := current.length - 1 - pos
+          let current' := current.eraseIdx pos ++ [idx]
+          if depth == 0 then (ds, current')
+          else (depth :: ds, current')
+  dsRev.reverse
+
+def applyAlignDepths : List Nat → StackMap → List StackOp × StackMap
+  | [], sm => ([], sm)
+  | d :: ds, sm =>
+      let (opsRest, smFinal) := applyAlignDepths ds (sm.liftFromDepth d)
+      (reconcileRoll d ++ opsRest, smFinal)
+
+def alignInheritedLayout (parent : StackMap) (order : List String) (arm : StackMap) :
+    List StackOp × StackMap :=
+  applyAlignDepths (alignDepths parent order arm) arm
+
+def reconcileAndAlignArm (parent : StackMap) (order : List String) (arm : StackMap) (drops : List String) :
+    List StackOp × StackMap :=
+  let (dropOps, smDrop) := removeConsumedAtDepths arm drops
+  let (alignOps, smAlign) := alignInheritedLayout parent order smDrop
+  (dropOps ++ alignOps, smAlign)
+
 /-! ### `sinkBelow` — issue #149's arm-layout repair
 
 An arm may have ROTATED the region it inherited from the enclosing `if`: the
@@ -957,9 +1056,10 @@ def adoptDeclaredResults (sm : StackMap) (results : List String) :
       fun (ops, m, sink) name =>
         match m.findFrom? n name with
         | some d =>
+            let crossed := d - n
             (ops ++ reconcileRoll d ++ [.drop],
              m.removeAtDepth d,
-             max sink (d - n))
+             if crossed < sink then sink - 1 else crossed)
         | none   => (ops, m, sink)
   -- Phase 2: restore the inherited layout (issue #149).
   let (sinkOps, mF) := sinkResultBlock n sinkBelow m
@@ -4317,6 +4417,7 @@ def programNeedsScriptLevelCodeSeparator (progMethods : List ANFMethod)
     || (progMethods.filter (fun mm => mm.name == "constructor" || mm.isPublic)).any
          (fun mm => methodNeedsCodePart progMethods props mm)
 
+set_option maxHeartbeats 400000 in
 mutual
 
 /-- Mirrors TS `LoweringContext.localBindings` (`05-stack-lower.ts:856-857`).
@@ -5240,10 +5341,11 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
           -- two arms left positionally different stacks.
           let dropsForEls := consumedNamesMulti smBranch smEls smThn
           let dropsForThn := consumedNamesMulti smBranch smThn smEls
+          let inhOrder := parentOrder smBranch (removeConsumedAtDepths smThn dropsForThn).2
           let (elsCleanupOps, smElsAfter) :=
-            removeConsumedAtDepths smEls dropsForEls
+            reconcileAndAlignArm smBranch inhOrder smEls dropsForEls
           let (thnCleanupOps, smThnAfter) :=
-            removeConsumedAtDepths smThn dropsForThn
+            reconcileAndAlignArm smBranch inhOrder smThn dropsForThn
           -- Depth balance: if THEN deeper, push empty bytes in ELSE; vice versa.
           --
           -- Issue #150 gap 1. The pad OCCUPIES a stack slot, and the reference

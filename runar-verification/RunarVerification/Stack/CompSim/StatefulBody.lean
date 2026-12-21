@@ -3005,10 +3005,11 @@ private theorem lowerValueP_ifVal_nonempty (progMethods : List ANFMethod) (props
     ifShadowIsNone els smBranch smThn = true →
     let dropsForEls := Lower.consumedNamesMulti smBranch smEls smThn
     let dropsForThn := Lower.consumedNamesMulti smBranch smThn smEls
-    let elsClean := (Lower.removeConsumedAtDepths smEls dropsForEls).1
-    let smElsAfter := (Lower.removeConsumedAtDepths smEls dropsForEls).2
-    let thnClean := (Lower.removeConsumedAtDepths smThn dropsForThn).1
-    let smThnAfter := (Lower.removeConsumedAtDepths smThn dropsForThn).2
+    let inhOrder := Lower.parentOrder smBranch (Lower.removeConsumedAtDepths smThn dropsForThn).2
+    let elsClean := (Lower.reconcileAndAlignArm smBranch inhOrder smEls dropsForEls).1
+    let smElsAfter := (Lower.reconcileAndAlignArm smBranch inhOrder smEls dropsForEls).2
+    let thnClean := (Lower.reconcileAndAlignArm smBranch inhOrder smThn dropsForThn).1
+    let smThnAfter := (Lower.reconcileAndAlignArm smBranch inhOrder smThn dropsForThn).2
     smThnAfter.length = smElsAfter.length →
     let elsFinalOps := elsOps ++ elsClean
     let thnFinalOps := thnOps ++ thnClean
@@ -3021,63 +3022,58 @@ private theorem lowerValueP_ifVal_nonempty (progMethods : List ANFMethod) (props
     (condOps ++ [.ifOp thnFinalOps elseOpt], smPostIf, localBindings) := by
   dsimp only
   intro hShadow hSameLen
-  unfold Lower.lowerValueP
+  rw [lowerValueP_ifVal]
+  rcases hLR : Lower.loadRefLive sm cond idx lu outerProt with ⟨condOps₀, sm1⟩
+  simp only [hLR] at hThnEq hElsEq hShadow hSameLen ⊢
   dsimp only [Lower.rawSlotsInScope, Lower.normalizeRaw, List.contains_nil,
     Bool.false_eq_true, ↓reduceIte]
   rw [hThnEq, hElsEq]
-  dsimp only
-  have hPad0 : ∀ (a b : Bool) (m : StackMap), Lower.padArm a b 0 m = ([], m) := fun _ _ _ => rfl
-  have hGoalEq : ∀ (tOps eOps : List StackOp) (tSm eSm : StackMap),
-      tSm.length = eSm.length →
-      let inhModel := Lower.inheritedModel ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1) tSm
-      let padsBelow : Bool := ([] : List String).isEmpty && !thn.isEmpty && !els.isEmpty
-      let (extraEls, _) := Lower.padArm padsBelow (eSm == inhModel) (tSm.length - eSm.length) eSm
-      let (extraThn, smThnPad) := Lower.padArm padsBelow (tSm == inhModel) (eSm.length - tSm.length) tSm
-      let elsFinalOps := eOps ++ extraEls
-      let thnFinalOps := tOps ++ extraThn
-      let smParentRec := Lower.removeNames ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1)
-          (Lower.lostNamesMulti ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1) smThnPad)
-      let elseOpt := if elsFinalOps.isEmpty then none else some (elsFinalOps ++ [])
-      let smPost := if smThnPad.length > smParentRec.length then smParentRec.push bn else smParentRec
-      ((Lower.loadRefLive sm cond idx lu outerProt).1 ++ [.ifOp (thnFinalOps ++ []) elseOpt], smPost, localBindings) =
-      ((Lower.loadRefLive sm cond idx lu outerProt).1 ++ [.ifOp tOps (if eOps.isEmpty then none else some eOps)],
-       (let smP := Lower.removeNames ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1)
-          (Lower.lostNamesMulti ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1) tSm)
-        if tSm.length > smP.length then smP.push bn else smP),
-       localBindings) := by
-    intro tOps eOps tSm eSm hLen
-    have h1 : tSm.length - eSm.length = 0 := by omega
-    have h2 : eSm.length - tSm.length = 0 := by omega
-    simp only [h1, h2, hPad0, List.append_nil]
+  have hNotShadow : ifValShadowRebind (sm1.popN 1) smThn els = none := by
+    unfold ifValShadowRebind
+    cases els with
+    | nil => exact absurd rfl hElsNE
+    | cons e0 es =>
+        cases es with
+        | nil =>
+            cases smThn with
+            | nil => rfl
+            | cons hd tl =>
+                cases hd with
+                | none => rfl
+                | some topName =>
+                    simp only [ifShadowIsNone] at hShadow
+                    dsimp only
+                    by_cases h1 : ((some topName :: tl).length == (sm1.popN 1).length + 1) = true
+                    · simp only [h1, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+                      split
+                      · rename_i h2
+                        cases hDepth : (sm1.popN 1).depth? topName with
+                        | none => rfl
+                        | some d =>
+                            by_cases hEmpty : (Lower.lostNamesMulti (sm1.popN 1) tl).isEmpty = true
+                            · cases hV : e0.value with
+                              | loadConst cv =>
+                                  cases cv with
+                                  | bytes ba =>
+                                      simp only [hV, h1, hDepth, Option.isSome_some, List.tail_cons, hEmpty] at h2 hShadow
+                                      simp only [h2, Bool.and_true, Bool.not_true, Bool.false_eq_true] at hShadow
+                                  | _ => simp [hV] at h2
+                              | _ => simp [hV] at h2
+                            · simp only [List.tail_cons, Bool.eq_false_iff.mpr hEmpty,
+                                Bool.false_eq_true, ↓reduceIte]
+                      · rfl
+                    · simp only [Bool.eq_false_iff.mpr h1, Bool.not_false, ↓reduceIte]
+        | cons e1 es' => rfl
+  unfold lowerIfValPost
+  rw [hNotShadow]
   cases els with
   | nil => exact absurd rfl hElsNE
   | cons e0 es =>
-      cases es with
-      | nil =>
-          cases smThn with
-          | nil => exact hGoalEq _ _ _ _ hSameLen
-          | cons hd tl =>
-              cases hd with
-              | none => exact hGoalEq _ _ _ _ hSameLen
-              | some topName =>
-                  simp only [ifShadowIsNone] at hShadow
-                  split
-                  · rename_i hSR
-                    by_cases hLenEq : ((some topName :: tl).length == ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1).length + 1) = true
-                    · by_cases hReb : (e0.name = topName && match e0.value with | .loadConst (.bytes ba) => ba.size = 0 | _ => false) = true
-                      · cases hDepth : ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1).depth? topName with
-                        | none => simp [hDepth] at hSR
-                        | some d =>
-                            by_cases hEmpty : (Lower.lostNamesMulti ((Lower.loadRefLive sm cond idx lu outerProt).2.popN 1) tl).isEmpty = true
-                            · simp_all
-                            · simp [hDepth, hEmpty] at hSR
-                      · simp at hReb hSR
-                        exact absurd ((hReb hSR.2.1.1).symm.trans hSR.2.1.2) (by decide)
-                    · simp only [List.length_cons, beq_iff_eq, Nat.add_right_cancel_iff] at hLenEq
-                      simp [hLenEq] at hSR
-                  · exact hGoalEq _ _ _ _ hSameLen
-      | cons e1 es' =>
-          exact hGoalEq _ _ _ _ hSameLen
+      dsimp only
+      have h1 := Nat.sub_eq_zero_of_le (Nat.le_of_eq hSameLen)
+      have h2 := Nat.sub_eq_zero_of_le (Nat.le_of_eq hSameLen.symm)
+      have hPad0 : ∀ (a b : Bool) (m : StackMap), Lower.padArm a b 0 m = ([], m) := fun _ _ _ => rfl
+      simp only [h1, h2, hPad0, List.append_nil]
 
 private theorem initialParamTypes?_names_eq :
     ∀ (params : List ANFParam) (Γ : List (String × ValType)),

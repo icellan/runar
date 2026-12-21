@@ -288,7 +288,8 @@ public final class Cli {
         // runs independently of --emit-ir / --hex, so one invocation can produce
         // several artefacts; with no other output flag it is the sole output.
         if (parsed.emitArtifact != null) {
-            int rc = writeArtifact(anf, parentClassName(contract), parsed.emitArtifact, parsed.noSourceMap);
+            int rc = writeArtifact(anf, parentClassName(contract), parsed.emitArtifact, parsed.noSourceMap,
+                parsed.verifyLean, parsed.verifyLeanDirect, parsed.disableConstantFolding);
             if (rc != 0) return rc;
             if (!parsed.emitIr && !parsed.hex) return 0;
         }
@@ -299,7 +300,7 @@ public final class Cli {
         }
 
         if (parsed.hex) {
-            return emitHex(anf);
+            return emitHex(anf, parsed.verifyLean, parsed.verifyLeanDirect, parsed.disableConstantFolding);
         }
 
         // No output flag specified; default to IR emission for parity with
@@ -460,7 +461,8 @@ public final class Cli {
         // F-038 has none; the field is then omitted and the SDK falls back to
         // `stateFields non-empty` (RunarArtifact#parentStateful).
         if (parsed.emitArtifact != null) {
-            int rc = writeArtifact(anf, anf.parentClass(), parsed.emitArtifact, parsed.noSourceMap);
+            int rc = writeArtifact(anf, anf.parentClass(), parsed.emitArtifact, parsed.noSourceMap,
+                parsed.verifyLean, parsed.verifyLeanDirect, /* disableConstantFolding */ true);
             if (rc != 0) return rc;
             if (!parsed.emitIr && !parsed.hex) return 0;
         }
@@ -484,7 +486,7 @@ public final class Cli {
         }
 
         if (parsed.hex) {
-            return emitHex(anf);
+            return emitHex(anf, parsed.verifyLean, parsed.verifyLeanDirect, /* disableConstantFolding */ true);
         }
 
         out.println(Jcs.stringify(anf));
@@ -519,7 +521,8 @@ public final class Cli {
      *
      * <p>Returns 0 on success, non-zero on failure.
      */
-    private int writeArtifact(AnfProgram anf, String parentClass, String path, boolean noSourceMap) {
+    private int writeArtifact(AnfProgram anf, String parentClass, String path, boolean noSourceMap,
+            boolean verifyLean, boolean verifyLeanDirect, boolean disableConstantFolding) {
         PassLocation.clear();
         try {
             StackProgram stack = lowerChecked(anf);
@@ -756,6 +759,10 @@ public final class Cli {
             if (isStateful) {
                 b.append(",\n  \"anf\": ").append(Jcs.stringify(anf));
             }
+            if (verifyLean) {
+                String certJson = LeanVerifier.verify(anf, emit.scriptHex(), disableConstantFolding, verifyLeanDirect);
+                b.append(",\n  \"leanCertificate\": ").append(certJson);
+            }
             b.append("\n}\n");
 
             Path target = Path.of(path);
@@ -849,12 +856,15 @@ public final class Cli {
         return stack;
     }
 
-    private int emitHex(AnfProgram anf) {
+    private int emitHex(AnfProgram anf, boolean verifyLean, boolean verifyLeanDirect, boolean disableConstantFolding) {
         PassLocation.clear();
         try {
             StackProgram stack = lowerChecked(anf);
             StackProgram optimised = Peephole.run(stack);
             String hex = Emit.run(optimised);
+            if (verifyLean) {
+                LeanVerifier.verify(anf, hex, disableConstantFolding, verifyLeanDirect);
+            }
             out.println(hex);
             return 0;
         } catch (RuntimeException e) {
@@ -878,6 +888,8 @@ public final class Cli {
         stream.println("  --emit-source-map <path>     write the artifact's sourceMap JSON to <path>");
         stream.println("  --no-source-map              omit the sourceMap key from the artifact");
         stream.println("  --emit-artifact <path>       write the deployable artifact JSON to <path>");
+        stream.println("  --verify-lean                verify compiled script against Lean 4 runarVerify and attach leanCertificate");
+        stream.println("  --verify-lean-direct         verify with Lean 4 runarVerify --direct (no canonical-ctor fallback)");
         stream.println("  --daemon                     run in daemon mode (line-delimited JSON RPC on stdin/stdout)");
         stream.println("  --version                    print version and exit");
         stream.println("  -h, --help                   print this help and exit");
@@ -1189,6 +1201,8 @@ public final class Cli {
         // R-007: when non-null, write the deployable artifact JSON (script +
         // constructorSlots + codeSep offsets + ABI) to this path.
         String emitArtifact;
+        boolean verifyLean;
+        boolean verifyLeanDirect;
 
         static Args parse(String[] argv) {
             Args out = new Args();
@@ -1218,6 +1232,11 @@ public final class Cli {
                     case "--emit-source-map" -> out.emitSourceMap = requireValue(list, "--emit-source-map");
                     case "--no-source-map" -> out.noSourceMap = true;
                     case "--emit-artifact" -> out.emitArtifact = requireValue(list, "--emit-artifact");
+                    case "--verify-lean" -> out.verifyLean = true;
+                    case "--verify-lean-direct" -> {
+                        out.verifyLean = true;
+                        out.verifyLeanDirect = true;
+                    }
                     case "--daemon" -> out.daemon = true;
                     case "--version" -> out.version = true;
                     case "-h", "--help" -> out.help = true;

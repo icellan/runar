@@ -4179,6 +4179,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         }
     }
 
@@ -4274,6 +4275,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
         RunarContract::new(artifact, vec![]);
     }
@@ -4318,6 +4320,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::new(
@@ -4361,6 +4364,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::new(
@@ -4413,6 +4417,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let pub_key_hash = "ab".repeat(20);
@@ -4453,6 +4458,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::new(artifact, vec![SdkValue::Int(1000)]);
@@ -4485,6 +4491,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::new(artifact, vec![SdkValue::Int(42)]);
@@ -5224,6 +5231,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::from_txid(artifact, &fake_txid, 0, &provider).unwrap();
@@ -5306,6 +5314,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let mut contract = RunarContract::new(artifact, vec![SdkValue::Int(0)]);
@@ -5354,6 +5363,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::new(
@@ -5589,6 +5599,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::new(artifact, vec![]);
@@ -5622,6 +5633,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::new(artifact, vec![]);
@@ -5655,6 +5667,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::new(artifact, vec![]);
@@ -5688,6 +5701,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let contract = RunarContract::new(artifact, vec![]);
@@ -5746,6 +5760,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         }
     }
 
@@ -5885,6 +5900,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
         // Deployed script bakes tag = 42 at the slot (push 1 byte 0x2a).
         let reconnected = RunarContract::from_utxo(artifact, &Utxo {
@@ -6115,6 +6131,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let mut real = RunarContract::new(artifact.clone(), vec![SdkValue::Int(500)]);

@@ -1055,6 +1055,10 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache-dependency-path: conformance/go.sum
       - name: Install elan
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | bash -s -- -y --default-toolchain none
@@ -1064,8 +1068,9 @@ jobs:
         with:
           path: ~/.elan
           key: elan-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain') }}
-      - name: Cache lean-verify-fuzz Lake build (hierarchical lib-level hit from lake-full- or lake-runarverify-)
-        uses: actions/cache@v4
+      - name: Restore lean-verify-fuzz Lake build cache (hierarchical hit from lake-full- or lake-runarverify-)
+        id: lake-verify-cache
+        uses: actions/cache/restore@v4
         with:
           path: runar-verification/.lake/build
           key: lake-runarverify-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean') }}-${{ hashFiles('runar-verification/tests/RunarVerify.lean', 'runar-verification/tests/VmOracle.lean', 'runar-verification/tests/FrontendVerify.lean') }}
@@ -1089,26 +1094,37 @@ jobs:
       - name: Build Lean runarVerify, vmOracle & frontendVerify binaries
         working-directory: runar-verification
         run: lake build runarVerify vmOracle frontendVerify
-      - name: Run adversarial Stack/Eval.lean vs @bsv/sdk Spend differential oracle
+      - name: Save lean-verify-fuzz Lake build cache
+        if: steps.lake-verify-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: runar-verification/.lake/build
+          key: lake-runarverify-${{ runner.os }}-${{ hashFiles('runar-verification/lean-toolchain', 'runar-verification/lakefile.lean', 'runar-verification/lake-manifest.json') }}-${{ hashFiles('runar-verification/RunarVerification.lean', 'runar-verification/RunarVerification/**/*.lean') }}-${{ hashFiles('runar-verification/tests/RunarVerify.lean', 'runar-verification/tests/VmOracle.lean', 'runar-verification/tests/FrontendVerify.lean') }}
+      - name: Run 3-way adversarial Stack/Eval.lean vs @bsv/sdk vs go-sdk differential oracle
         working-directory: runar-verification
+        env:
+          RUNAR_REQUIRE_GO_VM_ORACLE: '1'
         run: ./scripts/verify-vm-differential.sh
-      - name: Run Lean Stack/Eval.lean vs @bsv/sdk Spend differential VM fuzzer (PR gate — fixed seed, 1500 programs)
+      - name: Run 3-way Lean vs @bsv/sdk vs go-sdk differential VM fuzzer (PR gate — fixed seed, 1600 programs / 16 families)
         if: github.event_name == 'pull_request'
         working-directory: runar-verification
-        run: ./scripts/fuzz-vm-differential.sh --num 1500 --seed 343434
-      - name: Run Lean Stack/Eval.lean vs @bsv/sdk Spend differential VM fuzzer (push / nightly — 3000 programs)
+        env:
+          RUNAR_REQUIRE_GO_VM_ORACLE: '1'
+        run: ./scripts/fuzz-vm-differential.sh --num 1600 --seed 343434
+      - name: Run 3-way Lean vs @bsv/sdk vs go-sdk differential VM fuzzer (push / nightly — 3200 programs / 16 families)
         if: github.event_name != 'pull_request'
         working-directory: runar-verification
         env:
+          RUNAR_REQUIRE_GO_VM_ORACLE: '1'
           INPUT_SEED: ${{ github.event.inputs.seed }}
           RUN_ID: ${{ github.run_id }}
         run: |
           SEED="${INPUT_SEED:-$RUN_ID}"
-          ./scripts/fuzz-vm-differential.sh --num 3000 --seed "$SEED"
+          ./scripts/fuzz-vm-differential.sh --num 3200 --seed "$SEED"
       - name: Run real TS Pass-3 AST -> Lean verified Pass 4-6 bridge (stateless + stateful)
         working-directory: runar-verification
         run: ./scripts/verify-frontend-ast.sh
-      - name: Run TS-to-Lean complex control-flow & Bug B suite (Fold-OFF & Fold-ON)
+      - name: Run TS-to-Lean complex control-flow & Bug A/B regression suite (Fold-OFF & Fold-ON)
         working-directory: runar-verification
         run: ./scripts/verify-control-flow-suite.sh
       - name: Run Lean Pass-3 AST -> Pass-6 differential fuzzer (PR gate — fixed seed, 25 contracts)

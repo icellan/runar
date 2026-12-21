@@ -3768,7 +3768,12 @@ module RunarCompiler::Codegen
                 emit_op({ op: "drop" })
                 @sm.pop
                 post_endif_drops += 1
-                sink_below = d - n_declared if d - n_declared > sink_below
+                crossed = d - n_declared
+                if crossed < sink_below
+                  sink_below -= 1
+                else
+                  sink_below = crossed
+                end
                 break
               end
               d += 1

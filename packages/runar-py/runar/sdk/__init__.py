@@ -2,9 +2,20 @@
 
 from runar.sdk.types import (
     Utxo, TransactionData, Transaction, TxInput, TxOutput,
-    RunarArtifact, Abi, AbiMethod, AbiParam,
+    RunarArtifact, LeanCertificate, Abi, AbiMethod, AbiParam,
     StateField, ConstructorSlot, CodeSepIndexSlot, CodePartLenSlot, DeployOptions, CallOptions, OutputSpec,
     PreparedCall, SdkValue, TerminalOutput,
+)
+from runar.sdk.lean_certificate import (
+    DeployedCoverageLevel,
+    VerifyLeanCertificateOptions,
+    LeanCertificateVerificationResult,
+    DeployedLockingScriptVerificationResult,
+    compute_artifact_script_sha256,
+    verify_lean_certificate,
+    verify_contract_instance,
+    verify_deployed_locking_script,
+    assert_valid_lean_certificate,
 )
 from runar.sdk.input_limits import MAX_SCRIPT_BYTES
 from runar.sdk.errors import ScriptSizeExceededError, assert_script_hex_under_limit

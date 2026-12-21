@@ -1323,6 +1323,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
         let result = extract_state_from_script(&artifact, "76a988ac").expect("refused a well-formed script");
         assert!(result.is_none());
@@ -1349,6 +1350,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
         let result = extract_state_from_script(&artifact, "51").expect("refused a well-formed script");
         assert!(result.is_none());
@@ -1376,6 +1378,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
         // Script with no 0x6a anywhere
         let result = extract_state_from_script(&artifact, "5193885187").expect("refused a well-formed script");
@@ -1412,6 +1415,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let result = extract_state_from_script(&artifact, &full_script).expect("refused a well-formed script");
@@ -1454,6 +1458,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let result = extract_state_from_script(&artifact, &full_script).expect("refused a well-formed continuation").unwrap();
@@ -1489,6 +1494,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            lean_certificate: None,
         };
 
         let result = extract_state_from_script(&artifact, &full_script).expect("refused a well-formed continuation").unwrap();

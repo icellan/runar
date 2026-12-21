@@ -136,6 +136,14 @@ module RunarCompiler
         opts.on("--no-source-map", "Omit the sourceMap key from the artifact (mutually exclusive with --emit-source-map)") do
           options[:no_source_map] = true
         end
+
+        opts.on("--verify-lean", "Verify compiled script byte-for-byte with Lean 4 `runarVerify` and attach leanCertificate") do
+          options[:verify_lean] = true
+        end
+
+        opts.on("--verify-lean-direct", "Like --verify-lean, but fail closed if canonical-ctor template fallback is needed") do
+          options[:verify_lean_direct] = true
+        end
       end
 
       parser.parse!(argv)
@@ -296,6 +304,90 @@ module RunarCompiler
 
       # N-445: --no-source-map drops the sourceMap key from the artifact.
       artifact.source_map = nil if options[:no_source_map]
+
+      if options[:verify_lean] || options[:verify_lean_direct]
+        require "digest"
+        require "open3"
+        require "tmpdir"
+
+        verify_bin = ENV["RUNAR_VERIFY_BIN"].to_s
+        if !verify_bin.empty?
+          verify_bin = "" unless File.exist?(verify_bin)
+        else
+          cur = File.expand_path(Dir.pwd)
+          loop do
+            cand = File.join(cur, "runar-verification", ".lake", "build", "bin", "runarVerify")
+            if File.exist?(cand)
+              verify_bin = cand
+              break
+            end
+            parent = File.dirname(cur)
+            break if parent == cur
+            cur = parent
+          end
+        end
+        if verify_bin.empty?
+          $stderr.puts "Lean verification error: `runarVerify` binary not found. Build it with `cd runar-verification && lake build runarVerify` or set RUNAR_VERIFY_BIN."
+          exit 1
+        end
+
+        anf_json_str =
+          if options[:ir]
+            File.read(options[:ir])
+          elsif !artifact.anf.nil?
+            JSON.generate(RunarCompiler._serialize_anf_program(artifact.anf))
+          else
+            $stderr.puts "Lean verification error: ANF IR not available"
+            exit 1
+          end
+
+        Dir.mktmpdir("runar-rb-lean-verify-") do |tmpdir|
+          ir_path = File.join(tmpdir, "contract.ir.json")
+          hex_path = File.join(tmpdir, "script.hex")
+          File.write(ir_path, anf_json_str)
+          File.write(hex_path, artifact.script)
+          cmd = [verify_bin]
+          cmd << "--fold" if options[:source] && !disable_cf
+          cmd << "--require-direct" if options[:verify_lean_direct]
+          cmd.push("--json", ir_path, hex_path)
+          stdout, stderr, status = Open3.capture3(*cmd)
+          lines = stdout.strip.split("\n").map(&:strip).reject(&:empty?)
+          if lines.empty?
+            $stderr.puts "Lean verification error: #{stderr.strip.empty? ? 'runarVerify failed' : stderr.strip}"
+            exit 1
+          end
+          parsed = JSON.parse(lines.last)
+          if !status.success? || parsed["ok"] != true
+            $stderr.puts "Lean verification failed: #{parsed['error'] || 'runarVerify rejected'}"
+            exit 1
+          end
+          %w[byteMatch certified cleanStack minimalData fullWrapper activePinAligned].each do |gate|
+            if parsed[gate] != true
+              $stderr.puts "Lean verification hardening gate failed: #{gate} != true"
+              exit 1
+            end
+          end
+          cert = parsed["certificate"]
+          if !cert.is_a?(Hash) || cert["theorem"].to_s.empty?
+            $stderr.puts "Lean verification returned missing certificate"
+            exit 1
+          end
+          if cert["compilerAxioms"] != 0 || cert["nativeDecideInTCB"] != false
+            $stderr.puts "Lean verification trust-base failure"
+            exit 1
+          end
+          script_sha = Digest::SHA256.hexdigest([artifact.script].pack("H*"))
+          artifact.lean_certificate = {
+            "theorem" => cert["theorem"],
+            "deployment" => cert["deployment"],
+            "fold" => cert["fold"],
+            "compilerAxioms" => cert["compilerAxioms"],
+            "nativeDecideInTCB" => cert["nativeDecideInTCB"],
+            "scriptSha256" => script_sha,
+          }
+          $stderr.puts "Lean 4 verified: #{cert['theorem']} (#{cert['deployment']}, #{cert['fold']}, compilerAxioms=0)"
+        end
+      end
 
       # Determine output
       if options[:hex]

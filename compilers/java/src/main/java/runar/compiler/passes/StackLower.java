@@ -4558,8 +4558,11 @@ public final class StackLower {
                             emitOp(new DropOp());
                             sm.pop();
                             postEndifDrops++;
-                            if (d - nDeclared > sinkBelow) {
-                                sinkBelow = d - nDeclared;
+                            int crossed = d - nDeclared;
+                            if (crossed < sinkBelow) {
+                                sinkBelow--;
+                            } else {
+                                sinkBelow = crossed;
                             }
                             break;
                         }

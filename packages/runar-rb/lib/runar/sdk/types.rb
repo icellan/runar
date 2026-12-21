@@ -102,12 +102,36 @@ module Runar
     #
     # Use RunarArtifact.from_hash to load from a JSON-parsed Hash, or
     # RunarArtifact.from_json to parse a raw JSON string.
+    # Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`.
+    LeanCertificate = Struct.new(
+      :theorem,
+      :deployment,
+      :fold,
+      :compiler_axioms,
+      :native_decide_in_tcb,
+      :script_sha256,
+      keyword_init: true
+    ) do
+      def self.from_hash(hash)
+        return nil unless hash.is_a?(Hash)
+
+        new(
+          theorem:              hash['theorem'],
+          deployment:           hash['deployment'],
+          fold:                 hash['fold'],
+          compiler_axioms:      hash['compilerAxioms'],
+          native_decide_in_tcb: hash['nativeDecideInTCB'],
+          script_sha256:        hash['scriptSha256']
+        )
+      end
+    end
+
     class RunarArtifact
       attr_reader :version, :compiler_version, :contract_name, :parent_class, :abi,
                   :script, :asm, :state_fields, :constructor_slots,
                   :code_sep_index_slots, :code_part_len_slots,
                   :build_timestamp, :code_separator_index, :code_separator_indices,
-                  :anf, :unsound_primitives, :pq_pub_key_params
+                  :anf, :unsound_primitives, :pq_pub_key_params, :lean_certificate
 
       def initialize(
         version: '',
@@ -135,7 +159,8 @@ module Runar
         # PQ-F1: constructor params passed directly as a post-quantum verifier's
         # public key ({'index','name','scheme','length'} hashes). nil when the
         # artifact predates the field (the SDK then walks +anf+ instead).
-        pq_pub_key_params: nil
+        pq_pub_key_params: nil,
+        lean_certificate: nil
       )
         @version                = version
         @compiler_version       = compiler_version
@@ -154,6 +179,7 @@ module Runar
         @anf                    = anf
         @unsound_primitives     = Array(unsound_primitives)
         @pq_pub_key_params      = pq_pub_key_params
+        @lean_certificate       = lean_certificate
       end
 
       # Parse a camelCase FixedArray metadata hash into SDK-native shape.
@@ -242,7 +268,8 @@ module Runar
           code_separator_indices: hash['codeSeparatorIndices'],
           anf:                    hash['anf'],
           unsound_primitives:     Array(hash['unsoundPrimitives']),
-          pq_pub_key_params:      hash['pqPubKeyParams']&.map(&:dup)
+          pq_pub_key_params:      hash['pqPubKeyParams']&.map(&:dup),
+          lean_certificate:       LeanCertificate.from_hash(hash['leanCertificate'])
         )
       end
 

@@ -248,6 +248,23 @@ pub struct RunarArtifact {
     /// refuses a wrong-length value. Absent on artifacts without PQ keys.
     #[serde(default)]
     pub pq_pub_key_params: Option<Vec<PqPubKeyParam>>,
+    /// Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`.
+    #[serde(default)]
+    pub lean_certificate: Option<LeanCertificate>,
+}
+
+/// Lean 4 proof certificate attached to a `RunarArtifact`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanCertificate {
+    pub theorem: String,
+    pub deployment: String,
+    pub fold: String,
+    pub compiler_axioms: i64,
+    #[serde(rename = "nativeDecideInTCB")]
+    pub native_decide_in_tcb: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_sha256: Option<String>,
 }
 
 /// One entry of `RunarArtifact::pq_pub_key_params` (PQ-F1): `index` is the

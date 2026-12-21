@@ -13,5 +13,11 @@ if [[ ! -x "$VERIF_DIR/.lake/build/bin/vmOracle" ]]; then
   (cd "$VERIF_DIR" && lake build vmOracle)
 fi
 
+# Wave 63: Build independent Go BSV VM oracle (github.com/bsv-blockchain/go-sdk)
+# when Go is available, enabling 3-way differential fuzzing (Lean == @bsv/sdk == go-sdk).
+if command -v go >/dev/null 2>&1 && [[ -f "$REPO_ROOT/conformance/cmd/go-vm-oracle/main.go" ]]; then
+  (cd "$REPO_ROOT/conformance" && go build -o "$VERIF_DIR/.lake/build/bin/goVmOracle" ./cmd/go-vm-oracle)
+fi
+
 cd "$REPO_ROOT"
 exec npx --no-install tsx "$SCRIPT_DIR/vm-fuzz-bsv.cts" "$@"

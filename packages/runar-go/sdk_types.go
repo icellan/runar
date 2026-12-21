@@ -293,6 +293,20 @@ type RunarArtifact struct {
 	// a post-quantum verifier's public key, with the exact byte length each
 	// needs. NewRunarContract refuses a wrong-length value.
 	PqPubKeyParams []PqPubKeyParam `json:"pqPubKeyParams,omitempty"`
+
+	// LeanCertificate records the zero-compiler-axiom Lean 4 soundness theorem
+	// that certified byte-for-byte script parity and semantics preservation.
+	LeanCertificate *LeanCertificate `json:"leanCertificate,omitempty"`
+}
+
+// LeanCertificate records the Lean 4 proof certificate attached by `runarVerify`.
+type LeanCertificate struct {
+	Theorem           string `json:"theorem"`
+	Deployment        string `json:"deployment"`
+	Fold              string `json:"fold"`
+	CompilerAxioms    int    `json:"compilerAxioms"`
+	NativeDecideInTCB bool   `json:"nativeDecideInTCB"`
+	ScriptSha256      string `json:"scriptSha256,omitempty"`
 }
 
 // PqPubKeyParam is one entry of RunarArtifact.PqPubKeyParams: Index is the

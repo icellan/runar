@@ -34,14 +34,6 @@
       "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
     },
     {
-      "path": "packages/runar-zig/src/sdk_types.zig",
-      "reason": "refuse-only (F-0643, F-0641, F-0644): fromJson refuses malformed artifacts instead of panicking or defaulting (every tracked artifact still parses), propagates the ANF re-stringify error, and TransactionData.deinit frees per-entry strings; no reader output for a valid artifact changes",
-      "date": "2026-12-18",
-      "expires": "2027-06-16",
-      "sha256": "6c7d8c8fc8eff9633cf5b18b08e6f70f675478cbf037b3f5e0af088fd39d8db4",
-      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
-    },
-    {
       "path": "packages/runar-py/runar/sdk/local_signer.py",
       "reason": "byte-neutral (F-0074, F-0226, F-0332, F-0321): the network option only picks the get_address version byte (default mainnet unchanged, signing untouched); private keys outside [1, n-1] and non-int/negative/out-of-range input indices are refused; the fallback's private raw-tx parser is replaced by the shared oppushtx._parse_raw_tx, which returns the same fields in the same shape and additionally refuses trailing bytes. Byte-identity of the signing preimage is evidenced by conformance/sdk-bip143/fixtures.json, replayed through LocalSigner's fallback backend (and its bsv backend where bsv-sdk is installed) by packages/runar-py/tests/test_bip143_interop.py; the fixture did not move because no preimage byte did",
       "date": "2026-12-20",

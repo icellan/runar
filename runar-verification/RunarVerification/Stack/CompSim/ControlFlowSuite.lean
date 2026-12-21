@@ -16,10 +16,14 @@
     9. Void / assert-ending stateless private helper (`helperVoidAssertProg`)
    10. 3-level chained private helpers `top → mid → leaf` (`helperChain3Prog`)
    11. 3-method dispatch sharing void, branching, & chained helpers (`dispatchSharedHelpersProg`)
-   12. Negative anti-regression guard for Bug B (`bugBNestedIfNoElseProg`):
-       proves both `compSimCFVerifiedB` and `compSimCFFuelVerifiedB` REJECT the
-       known `05-stack-lower.ts` / `Lower.lean` silent miscompilation where
-       `sinkResultBlock` rolls a stale outer-protected slot above live results.
+   12. Bug B positive regression test (`bugBNestedIfNoElseProg`):
+       formerly a negative guard for the `sinkBelow` off-by-one bug in
+       `adoptDeclaredResults`; Wave 65 fixed `sinkBelow` across all 7 compiler
+       tiers + `Lower.lean`, so both Fold-OFF and Fold-ON now certify cleanly!
+   13. Bug A positive regression test (`bugANonAdjacentSinkProg`):
+       non-adjacent stale slots in `adoptDeclaredResults` where a live variable
+       sits between two overwritten locals dropped deepest-first, verifying the
+       `crossed < sinkBelow ⇒ sinkBelow--` decrement!
 
   Zero new axioms, zero `native_decide`, zero `sorry`.
 -/
@@ -578,13 +582,14 @@ def dispatchSharedHelpersProg : ANFProgram :=
             , ⟨"cok", .assert "cc", none⟩ ]
           isPublic := true } ] }
 
-/-- 12. **Negative anti-regression guard for Bug B (`nested-if-no-else` silent miscompilation)**.
+/-- 12. **Bug B positive regression test (`nested-if-no-else`, fixed in Wave 65)**.
 When `flag1 = true, flag2 = true`, ANF evaluates `acc = (a + b) * 2`, `bonus = 1 + 5 + 10 = 16`,
 so for `(a=3, b=4)` ANF expects `acc + bonus = 30`.
-However, `05-stack-lower.ts` / `Lower.lean`'s `adoptDeclaredResults` sinks depth 2 (which is
-the stale outer-protected `acc = 3`) above the updated `acc = 14`, so the compiled Bitcoin
-Script computes `3 + 16 = 19` instead of `30`!
-Our zero-axiom `CompSim` gate catches this by tagging stale `acc` as `.dead` and MUST reject it. -/
+Prior to Wave 65, `adoptDeclaredResults` used `max sink (d - n)` instead of decrementing
+`sink` when a shallower stale slot was dropped below the deepest drop, causing `sinkResultBlock`
+to erroneously lift the outer stale `acc = 3` above the updated `acc = 14` (yielding `19`).
+With Wave 65's `if crossed < sink then sink - 1 else crossed` fix across all 7 compiler tiers
+and `Lower.lean`, `bugBNestedIfNoElseProg` compiles cleanly and is certified by zero-axiom `CompSim`! -/
 def bugBNestedIfNoElseProg (targetVal : Int := 30) : ANFProgram :=
   { contractName := "BugBNestedIfNoElse"
     properties :=
@@ -622,6 +627,50 @@ def bugBNestedIfNoElseProg (targetVal : Int := 30) : ANFProgram :=
             , ⟨"sum", .binOp "+" "acc" "bonus" (some "bigint"), none⟩
             , ⟨"tgt", .loadProp "target", none⟩
             , ⟨"eq", .binOp "===" "sum" "tgt" (some "bigint"), none⟩
+            , ⟨"ok", .assert "eq", none⟩ ]
+          isPublic := true } ] }
+
+/-- 13. **Bug A positive regression test (non-adjacent stale slots in `adoptDeclaredResults`)**.
+`x`, `mid`, `y` are live on the stack (with `mid` between `x` and `y`). Inside a nested `if`,
+`y` is updated first and `x` second, so `results = ["y", "x"]` and the reverse drop loop drops
+deep `x` first (`crossed = 2`) and shallow `y` second (`crossed = 0 < 2`). Wave 65's fix
+decrements `sinkBelow` from `2` to `1` so only `mid` (not the slot below `x`) is lifted. -/
+def bugANonAdjacentSinkProg (targetVal : Int := 650) : ANFProgram :=
+  { contractName := "BugANonAdjacentSink"
+    properties :=
+      [ { name := "target", type := .bigint, readonly := true, initialValue := some (.int targetVal) } ]
+    methods :=
+      [ { name := "check"
+          params :=
+            [ { name := "a", type := .bigint }
+            , { name := "b", type := .bigint }
+            , { name := "c", type := .bigint }
+            , { name := "flag1", type := .bool }
+            , { name := "flag2", type := .bool } ]
+          body :=
+            [ ⟨"x", .loadParam "a", none⟩
+            , ⟨"mid", .loadParam "b", none⟩
+            , ⟨"y", .loadParam "c", none⟩
+            , ⟨"f1", .loadParam "flag1", none⟩
+            , ⟨"if1", .ifVal "f1"
+                ([ ⟨"f2", .loadParam "flag2", none⟩
+                 , ⟨"if2", .ifVal "f2"
+                     ([ ⟨"k5", .loadConst (.int 5), none⟩
+                      , ⟨"y", .binOp "+" "y" "k5" (some "bigint"), none⟩
+                      , ⟨"k2", .loadConst (.int 2), none⟩
+                      , ⟨"x", .binOp "*" "x" "k2" (some "bigint"), none⟩ ] ++ mergeTail2 "y" "x")
+                     (mergeTail2 "y" "x")
+                     ["y", "x"], none⟩ ] ++ mergeTail2 "y" "x")
+                (mergeTail2 "y" "x")
+                ["y", "x"], none⟩
+            , ⟨"k100", .loadConst (.int 100), none⟩
+            , ⟨"p1", .binOp "*" "x" "k100" (some "bigint"), none⟩
+            , ⟨"k10", .loadConst (.int 10), none⟩
+            , ⟨"p2", .binOp "*" "mid" "k10" (some "bigint"), none⟩
+            , ⟨"s1", .binOp "+" "p1" "p2" (some "bigint"), none⟩
+            , ⟨"s2", .binOp "+" "s1" "y" (some "bigint"), none⟩
+            , ⟨"tgt", .loadProp "target", none⟩
+            , ⟨"eq", .binOp "===" "s2" "tgt" (some "bigint"), none⟩
             , ⟨"ok", .assert "eq", none⟩ ]
           isPublic := true } ] }
 
@@ -682,10 +731,14 @@ def bugBNestedIfNoElseProg (targetVal : Int := 30) : ANFProgram :=
 #guard checkFoldPruneSafeB dispatchSharedHelpersProg == true
 #guard compSimDispatchFuelVerifiedB (foldConstantsAndPrune dispatchSharedHelpersProg) == true
 
--- 12. NEGATIVE ANTI-REGRESSION GUARD (Bug B): CompSim MUST REJECT miscompiled nested-if-no-else!
-#guard compSimCFVerifiedB (bugBNestedIfNoElseProg 30) == false
-#guard compSimCFFuelVerifiedB (bugBNestedIfNoElseProg 30) == false
-#guard compSimCFVerifiedB (foldConstantsAndPrune (bugBNestedIfNoElseProg 30)) == false
-#guard compSimCFFuelVerifiedB (foldConstantsAndPrune (bugBNestedIfNoElseProg 30)) == false
+-- 12. POSITIVE REGRESSION GUARD (Bug B, fixed in Wave 65): CompSim MUST CERTIFY nested-if-no-else!
+#guard compSimCFVerifiedB (bugBNestedIfNoElseProg 30) == true
+#guard checkFoldPruneSafeB (bugBNestedIfNoElseProg 30) == true
+#guard compSimCFVerifiedB (foldConstantsAndPrune (bugBNestedIfNoElseProg 30)) == true
+
+-- 13. POSITIVE REGRESSION GUARD (Bug A, fixed in Wave 65): non-adjacent stale slots in adoptDeclaredResults!
+#guard compSimCFVerifiedB (bugANonAdjacentSinkProg 650) == true
+#guard checkFoldPruneSafeB (bugANonAdjacentSinkProg 650) == true
+#guard compSimCFVerifiedB (foldConstantsAndPrune (bugANonAdjacentSinkProg 650)) == true
 
 end RunarVerification.Stack.CompSim.ControlFlowSuite

@@ -30,6 +30,7 @@ pub const sdk_envelope_sign = @import("sdk_envelope_sign.zig");
 pub const sdk_wallet = @import("sdk_wallet.zig");
 pub const sdk_http_client = @import("sdk_http_client.zig");
 pub const sdk_wots_plus_wallet = @import("sdk_wots_plus_wallet.zig");
+pub const sdk_lean_certificate = @import("sdk_lean_certificate.zig");
 pub const analyzer = @import("analyzer.zig");
 pub const CurlHttpTransport = sdk_http_client.CurlHttpTransport;
 pub const StdHttpTransport = sdk_http_client.StdHttpTransport;

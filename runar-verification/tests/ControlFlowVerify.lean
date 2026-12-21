@@ -241,30 +241,36 @@ def main : IO UInt32 := do
     , ("invalid sel=-1 reject",  -1, [.vBigint 4, .vBool true], false)
     , ("invalid sel=3 reject",    3, [.vBigint 4, .vBool true], false) ])
 
-  -- 12. Concrete reproduction of Bug B (nested-if-no-else silent miscompilation) + CompSim rejection!
-  for (tgt, expAnf, expScript) in [(30, true, false), (19, false, true)] do
-    let pBug := bugBNestedIfNoElseProg tgt
-    if compSimCFVerifiedB pBug || compSimCFFuelVerifiedB pBug then
-      IO.println s!"FAIL [bugB/target={tgt}]: CompSim unexpectedly certified miscompiled Bug B!"
-      errs := errs + 1
-    match Pipeline.compileSafe pBug with
-    | .error e =>
-        IO.println s!"FAIL [bugB/target={tgt}]: compileSafe failed: {repr e}"
-        errs := errs + 1
-    | .ok bytes =>
-        match runStatelessCase pBug bytes [.vBigint 3, .vBigint 4, .vBool true, .vBool true] with
-        | .error e =>
-            IO.println s!"FAIL [bugB/target={tgt}]: {e}"
-            errs := errs + 1
-        | .ok (anfAcc, scrAcc) =>
-            if anfAcc != expAnf || scrAcc != expScript then
-              IO.println s!"FAIL [bugB/target={tgt}]: expected anf={expAnf}/script={expScript}, got anf={anfAcc}/script={scrAcc}"
-              errs := errs + 1
-            else
-              IO.println s!"PASS bugB-anti-regression (target={tgt}: ANF={anfAcc} != Script={scrAcc}, CompSim rejected!)"
+  -- 12. Positive regression test for Bug B (nested-if-no-else, fixed in Wave 65 across all 7 compilers + Lower.lean)
+  -- flag1=T, flag2=T: acc = (3+4)*2 = 14, bonus = 1+5+10 = 16 -> sum = 30 (previously miscompiled to 19!)
+  -- flag1=T, flag2=F: acc = 3+4 = 7, bonus = 1 -> sum = 8
+  -- flag1=F, flag2=T: acc = 3, bonus = 1+10 = 11 -> sum = 14
+  -- flag1=F, flag2=F: acc = 3, bonus = 1 -> sum = 4
+  errs := errs + (← checkStatelessSuite "bugBNestedIfNoElse(30)" (bugBNestedIfNoElseProg 30)
+    [ ("T,T accept (30)",   [.vBigint 3, .vBigint 4, .vBool true,  .vBool true],  true)
+    , ("T,F reject (8)",    [.vBigint 3, .vBigint 4, .vBool true,  .vBool false], false)
+    , ("F,T reject (14)",   [.vBigint 3, .vBigint 4, .vBool false, .vBool true],  false)
+    , ("F,F reject (4)",    [.vBigint 3, .vBigint 4, .vBool false, .vBool false], false) ])
+  errs := errs + (← checkStatelessSuite "bugBNestedIfNoElse(19)" (bugBNestedIfNoElseProg 19)
+    [ ("T,T reject (was buggy 19)", [.vBigint 3, .vBigint 4, .vBool true, .vBool true], false) ])
+
+  -- 13. Positive regression test for Bug A (non-adjacent stale slots in adoptDeclaredResults, fixed in Wave 65)
+  -- a=3, b=4, c=5:
+  -- flag1=T, flag2=T: x=6, mid=4, y=10 -> 6*100 + 4*10 + 10 = 650
+  -- flag1=T, flag2=F: x=3, mid=4, y=5  -> 345
+  -- flag1=F, flag2=T: x=3, mid=4, y=5  -> 345
+  errs := errs + (← checkStatelessSuite "bugANonAdjacentSink(650)" (bugANonAdjacentSinkProg 650)
+    [ ("T,T accept (650)",  [.vBigint 3, .vBigint 4, .vBigint 5, .vBool true,  .vBool true],  true)
+    , ("T,F reject (345)",  [.vBigint 3, .vBigint 4, .vBigint 5, .vBool true,  .vBool false], false)
+    , ("F,T reject (345)",  [.vBigint 3, .vBigint 4, .vBigint 5, .vBool false, .vBool true],  false)
+    , ("F,F reject (345)",  [.vBigint 3, .vBigint 4, .vBigint 5, .vBool false, .vBool false], false) ])
+  errs := errs + (← checkStatelessSuite "bugANonAdjacentSink(345)" (bugANonAdjacentSinkProg 345)
+    [ ("T,T reject (650)",  [.vBigint 3, .vBigint 4, .vBigint 5, .vBool true,  .vBool true],  false)
+    , ("T,F accept (345)",  [.vBigint 3, .vBigint 4, .vBigint 5, .vBool true,  .vBool false], true)
+    , ("F,T accept (345)",  [.vBigint 3, .vBigint 4, .vBigint 5, .vBool false, .vBool true],  true) ])
 
   if errs == 0 then
-    IO.println "ControlFlowVerify: ALL concrete differential + certification + Bug B anti-regression tests PASSED!"
+    IO.println "ControlFlowVerify: ALL concrete differential + certification + Bug A/B regression tests PASSED!"
     return 0
   else
     IO.println s!"ControlFlowVerify: FAILED with {errs} error(s)."

@@ -158,6 +158,8 @@ runar-compiler-go --source MyContract.runar.ts --groth16-wa-vk MyContract.groth1
 | `--disable-constant-folding` | both | Disable the ANF constant folding pass |
 | `--emit-source-map <path>` | both | After a successful compile, write `artifact.sourceMap` JSON to this path |
 | `--no-source-map` | both | Omit the `sourceMap` key from the artifact (it is present by default and can dominate the size of a large artifact). Mutually exclusive with `--emit-source-map` |
+| `--verify-lean` | both | Verify the compiled locking script against the Lean 4 `runarVerify` translation validator and attach `leanCertificate` to the artifact JSON |
+| `--verify-lean-direct` | both | Like `--verify-lean`, but requires direct proof certification (`runarVerify --require-direct`, no canonical-constructor fallback) |
 | `--groth16-wa-vk <path>` | both | Path to a SP1-format Groth16 `vk.json` file; required to compile a `--source`/`--ir` contract whose method body calls `assertGroth16WitnessAssistedWithMSM` (F-305). The method must still bind the proved statement — with `pinnedPublicInputs` in the `vk.json` or `groth16PublicInput(i)` assertions in its body. The raw `assertGroth16WitnessAssisted()` is a compile error (GK-BUG-006): it never sees the public inputs, so it accepts a proof of any statement. Distinct from the `groth16-wa` subcommand below, which synthesizes a bare fixed-VK verifier and takes no `--source`/`--ir` file at all. |
 
 ### `debug` subcommand: step-through Bitcoin Script execution
