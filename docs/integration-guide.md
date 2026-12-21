@@ -338,14 +338,16 @@ const state = extractStateFromScript(artifact, scriptHex);
 
 ### State Encoding
 
-State fields are encoded as Bitcoin Script push data in the order specified by `stateFields[].index`:
+The state section follows `OP_RETURN` and holds the fields in `stateFields[].index` order. It is data, not executed script, and most fields are not push data: a fixed-width field is written as its raw bytes with no length prefix. The SDK (`serializeState`) and the locking script (`getStateScript`) write the same bytes.
 
-| Type | External Encoding (SDK / state construction) | Internal Encoding (locking script `getStateScript`) |
-|------|-----------------------------------------------|-----------------------------------------------------|
-| `bigint` | Minimal-encoded Bitcoin Script number (variable-length, little-endian, sign-magnitude) wrapped in push data | Fixed 8-byte little-endian via `OP_NUM2BIN` |
-| `boolean` | `OP_0` (0x00) for false, `OP_1` (0x51) for true | 1-byte via `OP_NUM2BIN` |
-| `ByteString` | Raw push data | Raw push data |
-| `PubKey` | 33-byte push data (compressed) | 33-byte push data (compressed) |
+| Type | Encoding | Example value | Bytes |
+|------|----------|---------------|-------|
+| `bigint` | 8 bytes, little-endian sign-magnitude (`OP_NUM2BIN 8`) | `42n` | `2a00000000000000` |
+| `boolean` | 1 raw byte, `00` or `01` | `true` | `01` |
+| `ByteString` | Length prefix then data (`<len><data>`; `4c`/`4d`/`4e` forms above 75 bytes). No `OP_1`..`OP_16` short forms | `beef` | `02beef` |
+| `PubKey` | 33 raw bytes | `02` then 32 x `11` | `021111...` |
+
+`Addr` / `Ripemd160` (20 bytes), `Sha256` (32), `Point` / `P256Point` (64) and `P384Point` (96) are raw fixed-width fields like `PubKey`.
 
 ---
 

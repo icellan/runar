@@ -572,12 +572,12 @@ const signer = new WalletSigner({
 
 ## OP_PUSH_TX Helper
 
-For contracts that use `checkPreimage()` (stateful and some stateless patterns), `computeOpPushTx` computes the BIP-143 sighash preimage and OP_PUSH_TX signature.
+For contracts that use `checkPreimage()`, the unlocking script supplies the BIP-143 sighash preimage and no signature: the script derives the OP_PUSH_TX signature from the preimage on-chain. `RunarContract.call()` builds that preimage for you. For manual transaction building, `computeOpPushTxPreimage` returns it.
 
 ```typescript
-import { computeOpPushTx } from 'runar-sdk';
+import { computeOpPushTxPreimage } from 'runar-sdk';
 
-const { sigHex, preimageHex } = computeOpPushTx(txHex, inputIndex, subscript, satoshis);
+const { preimageHex } = computeOpPushTxPreimage(txHex, inputIndex, subscript, satoshis);
 ```
 
 | Parameter | Type | Description |
@@ -586,10 +586,10 @@ const { sigHex, preimageHex } = computeOpPushTx(txHex, inputIndex, subscript, sa
 | `inputIndex` | `number` | The contract input index (usually 0) |
 | `subscript` | `string` | Locking script of the UTXO being spent (hex) |
 | `satoshis` | `number` | Satoshi value of the UTXO being spent |
+| `codeSeparatorIndex` | `number?` | Byte offset of `OP_CODESEPARATOR`, when the artifact has one |
+| `sigHashType` | `number?` | Must match the method's `sigHashType`; default `0x41` |
 
-Returns `{ sigHex: string; preimageHex: string }` — the DER signature (+ sighash byte) and raw BIP-143 preimage, both hex-encoded.
-
-This is called internally by `RunarContract.call()` for stateful contracts. It is exposed for manual transaction building workflows. Uses private key k=1 (public key = generator point G) and enforces low-S.
+`computeOpPushTx` takes the same arguments and also returns `sigHex`, a signature made with private key 1. No compiled Rúnar script consumes it: do not push it in an unlocking script.
 
 ---
 
