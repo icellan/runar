@@ -70,8 +70,9 @@ flagged").
   accepts (`TestVerifyEvmGuest`).
 * **On-chain script-VM**:
   `EmitFullSP1FriVerifierBody(emit, params)` with the production parameter
-  tuple is accepted by the go-sdk Bitcoin Script interpreter
-  (`TestSp1FriVerifier_AcceptsEvmGuestFixture`). Measurements logged in
+  tuple is **rejected** by the go-sdk Bitcoin Script interpreter at the
+  fail-closed `OP_0 OP_VERIFY` abort (F-007; v1 refuses `verifySP1FRI`), which
+  is what `TestSp1FriVerifier_AcceptsEvmGuestFixture` asserts despite its name. Measurements logged in
   `docs/fri-verifier-measurements.md`.
 
 ## Regeneration
