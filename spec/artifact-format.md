@@ -209,6 +209,13 @@ For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 2 }]`, t
 | `index` | `number` | Declaration position of the property among ALL contract properties (after `FixedArray` expansion), initialized and readonly properties included. Use it only to order state fields: it is monotonic but neither 0-based-contiguous nor a constructor-argument position |
 | `ctorParamIndex` | `number` (optional) | Position in `abi.constructor.params` of the constructor argument that seeds this field at deploy, i.e. its position among the properties that have no `initialValue`, the expanded leaves of one `FixedArray` counted once (for any source-compiled contract this is also the position `constructorSlots[].paramIndex` uses, since no constructor parameter can be a `FixedArray`). Present exactly when `initialValue` is absent. SDKs seed the field from `constructorArgs[ctorParamIndex]` and refuse a field that carries neither `initialValue` nor `ctorParamIndex` (an artifact that predates the field must be recompiled) |
 | `initialValue` | (optional) | Compile-time default of an initialized property; the field is not a constructor argument |
+| `encoding` | `string` (optional) | Wire form of the field: `num2bin-le8` (bigint, 8 bytes little-endian sign-magnitude), `bool1` (1 byte), `raw` (fixed-size byte types, no framing) or `pushdata` (variable length, push-data framed) |
+| `byteLength` | `number` (optional) | Serialized length. Omitted for `pushdata` fields. For a `FixedArray` field, the total over its leaves |
+| `byteOffset` | `number` (optional) | Offset from the byte after `OP_RETURN`. Omitted when any preceding field is variable-length |
+| `tailOffset` | `number` (optional) | Negative offset from the end of the locking script. Omitted when this or any following field is variable-length |
+| `fixedArray` | `object` (optional) | On a regrouped `FixedArray` field: `elementType`, `length` and the `syntheticNames` of its scalar leaves |
+
+The four layout descriptors (`encoding`, `byteLength`, `byteOffset`, `tailOffset`) are additive and are emitted by the TypeScript compiler only. Do not require them: an artifact from any other compiler omits them. `annotateStateFieldLayout` in `runar-ir-schema` computes them from `name`, `type` and `index`.
 
 For stateless contracts (no mutable properties), this field is omitted.
 
@@ -251,8 +258,15 @@ The SDK uses these offsets to splice serialized constructor argument values dire
 ### 3.13 `templateDigest`
 
 - **Type**: `TemplateDigest`
-- **Required**: No (present whenever `constructorSlots` is)
+- **Required**: No (emitted by the TypeScript compiler only, whenever it emits `constructorSlots`)
 - **Description**: The recipe for recomputing the slot-excised template identity hash — the digest of the locking script with every constructor-argument slot removed. Two deployments of the same contract with different constructor arguments share a template digest; this is what lets a verifier recognise the contract behind an on-chain script.
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithm` | `"hash256-excised-slots"` | `hash256` over the script with the slot bytes removed |
+| `pieces` | `object[]` | Alternating code and slot pieces in script order, starting and ending with a code piece |
+
+Each piece has `kind` (`"code"` or `"slot"`). A slot piece also has `byteOffset` (the slot's offset in the template script) and `slot` (the constructor parameter name, when known).
 
 ### 3.14 `codeSepIndexSlots`
 
